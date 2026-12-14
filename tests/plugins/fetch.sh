@@ -8,7 +8,7 @@
 # Each zip is checked against its pinned SHA-256. Refused (non-zero exit, so the build stops):
 #   - a slug that is not in the list (#457: it was skipped with exit 0, so a mistyped PLUGINS
 #     slug shipped a build without that plugin and no message);
-#   - a SHA-256 mismatch;
+#   - a SHA-256 mismatch or a zip entry outside the pinned slug directory;
 #   - a symbolic link in an unzipped tree (zip follows links; content.sh refuses them too);
 #   - a child theme whose parent (Template: in style.css) is neither fetched in this run nor
 #     already in the themes directory.
@@ -45,6 +45,27 @@ fetch_zip() (
   exit 1
 )
 
+install_zip() (
+  local z=$1 slug=$2 stage links
+  # The extractor can use Unicode path metadata instead of the ZIP header name.
+  # Check the extracted tree before replacing the installed copy.
+  stage=$(mktemp -d "$dest/.pf-fetch.XXXXXX") || exit 1
+  trap 'rm -rf -- "$stage"' EXIT
+  unzip -q "$z" -d "$stage" || exit 1
+  shopt -s dotglob
+  set -- "$stage"/*
+  if [ "$#" != 1 ] || [ "$1" != "$stage/$slug" ] || [ ! -d "$1" ] || [ -L "$1" ]; then
+    echo "fetch: $kind $slug: the extracted zip must contain only the $slug/ directory" >&2
+    exit 1
+  fi
+  links=$(find "$1" -type l) || exit 1
+  if [ -n "$links" ]; then
+    echo "fetch: $kind $slug: the extracted directory contains a symbolic link" >&2
+    exit 1
+  fi
+  rm -rf -- "${dest:?}/$slug" && mv -- "$1" "$dest/$slug"
+)
+
 want=" $* "
 found=" "
 while read -r slug ver sha _; do
@@ -57,13 +78,34 @@ while read -r slug ver sha _; do
   # The SHA-256 check below refuses the fallback once the plugin moves on.
   fetch_zip "$z" "$sha" "https://downloads.wordpress.org/$kind/$slug.$ver.zip" \
     "https://downloads.wordpress.org/$kind/$slug.zip" || { echo "fetch: $kind $slug $ver: the zip could not be fetched or does not match the pinned SHA-256; refused" >&2; exit 1; }
-  rm -rf "${dest:?}/$slug"
-  unzip -q "$z" -d "$dest"
-  [ -d "$dest/$slug" ] || { echo "fetch: $kind $slug: the zip has no $slug/ directory; refused" >&2; exit 1; }
-  if [ -n "$(find "$dest/$slug" -type l | head -1)" ]; then
-    echo "fetch: $kind $slug has a symbolic link ($(find "$dest/$slug" -type l | head -1)); refused" >&2
-    rm -rf "${dest:?}/$slug"; exit 1
+  # Inspect the pinned archive before touching the existing install.
+  if ! python3 -I - "$z" "$slug" <<'PYZIP'
+import stat
+import sys
+import zipfile
+
+path, slug = sys.argv[1:]
+try:
+    with zipfile.ZipFile(path) as archive:
+        entries = archive.infolist()
+        for entry in entries:
+            if entry.create_system == 3 and stat.S_ISLNK(entry.external_attr >> 16):
+                sys.exit("fetch: the zip contains a symbolic link")
+            name = entry.orig_filename
+            parts = name.removesuffix("/").split("/")
+            if (not name.startswith(slug + "/") or "\\" in name or "\x00" in name
+                    or any(part in ("", ".", "..") for part in parts)):
+                sys.exit(1)
+        if not entries:
+            sys.exit(1)
+except (OSError, ValueError, zipfile.BadZipFile):
+    sys.exit(1)
+PYZIP
+  then
+    echo "fetch: $kind $slug: the zip is unreadable, empty or has an entry outside $slug/; refused" >&2
+    exit 1
   fi
+  install_zip "$z" "$slug"
   found="$found$slug "
   echo "fetch: $kind $slug $ver ($(du -sk "$dest/$slug" | cut -f1) KiB)" >&2
 done < "$list"
