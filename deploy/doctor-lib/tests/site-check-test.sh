@@ -59,6 +59,13 @@ case "$path" in
     [ "$FAKE_SCN" = oddstore ] && body='[null]'
     [ "$FAKE_SCN" = opproduct ] && body='[{"id":7,"permalink":"https://shop.example/_install"}]'
     [ -n "${FAKE_PERMA:-}" ] && body='[{"id":7,"permalink":"https://shop.example'"$FAKE_PERMA"'"}]' ;;
+  /_cron-build)
+    case "$FAKE_SCN" in
+      unprimed) body='{"worker":"abc","cron":"old-wooprimed"}' ;;
+      build-missing) body='{"cron":"old-wooprimed"}' ;;
+      *) body='{"worker":"abc-wooprimed","cron":"old"}' ;;
+    esac ;;
+  /_build) body='{"build":"abc-wooprimed","alarmBuild":"old"}' ;;
   /_ocversions)
     case "$FAKE_SCN" in
       notable|notable_hdr) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false,"objectCacheVersions":"on"}' ;;
@@ -147,6 +154,15 @@ rules() { # <scn>
   check "$1: no guest or operator request carries a cookie or a header option (-b -c -H -e --cookie --header)" "$(grep -Eq -- '(^| )(-b|-c|-H|-e|--cookie|--cookie-jar|--header|--referer)( |$)' "$d/curl.args" && echo yes || echo no)" no
   check "$1: no request went to another host" "$(grep -c 'other.example\|evil.example' "$d/curl.args")" 0
 }
+
+run unprimed; rules unprimed
+check "unprimed Worker fails even when cron is primed" "$rc/$(has x 'WOO_ACTIVE=1' "$T/out.unprimed")" "1/yes"
+run build-missing
+check "missing worker build fails closed" "$rc/$(has x 'cannot verify the build id' "$T/out.build-missing")" "1/yes"
+run b-dosql CHECK_KIND=b-dosql
+check "b-dosql uses the operator build route" "$rc/$(has x 'op /_build' "$T/fake.b-dosql/curl.reqs")" "0/yes"
+run woo-off WOO_ACTIVE=0
+check "no build request with WooCommerce checks disabled" "$rc/$(grep -Ec '^op /_(cron-)?build$' "$T/fake.woo-off/curl.reqs")" "0/0"
 
 run good; rules good
 check "good: exit 0" "$rc" 0
@@ -299,7 +315,7 @@ check "pretty mode: exit 0, /shop/ and the product path asked, no query path ask
 # a query that is not exactly /?product=<slug>: refused with a WARN, never requested (token or guest), and the shop is still the archive
 for q in '/?product=x&rest_route=/x' '/?product=../x' '/?product=x/y' '/?product=x%2fy' '/?product=x#z' '/?product=X' '/?product=-x' '/?product=' '/?product=a=b' '/?page_id=1' '/?p=7' '/?product=x&product=y' '/index.php?product=x' '/a/?product=x' '/?post_type=product' '/?product=x\n'; do
   run qloose "FAKE_PLAIN=1" "FAKE_PERMA=$q"; rules qloose
-  check "query permalink [$q]: exit 0, a WARN, no request carried it (only the archive and /)" "$rc/$(has x 'WARN  product page' "$T/out.qloose")/$(grep -v '^[a-z]* \(/\|/?post_type=product\|/wp-json/wc/store/v1/products?per_page=1\|/_ocversions\)$' "$T/fake.qloose/curl.reqs" | wc -l | tr -d ' ')" "0/yes/0"
+  check "query permalink [$q]: exit 0, a WARN, no request carried it (only the archive and /)" "$rc/$(has x 'WARN  product page' "$T/out.qloose")/$(grep -v '^[a-z]* \(/\|/?post_type=product\|/wp-json/wc/store/v1/products?per_page=1\|/_ocversions\|/_cron-build\)$' "$T/fake.qloose/curl.reqs" | wc -l | tr -d ' ')" "0/yes/0"
 done
 # a slug of 200 characters is requested, 201 is not
 s200=$(printf 'a%.0s' $(seq 1 200)); s201=${s200}a

@@ -3,7 +3,7 @@
 # The post-install check of ONE site: the instrument ggc.sh lacked when every page was BYPASS for hours.
 #   SPIKE_TOKEN=<site operator token> [CHECK_KIND=a|b-dosql] [WOO_ACTIVE=0|1] [OBJECT_CACHE_VERSIONS=0|1] [VERSIONS_REQUIRED=0|1] \
 #     deploy/doctor --check https://site.example
-# Three checks, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does not parse is red):
+# Each check fails closed (a missing header, a non-200, a timeout or a body that does not parse is red):
 #   1. operator GET of /, the shop (WooCommerce active) and one product page: x-d1-failures must be 0.
 #      The shop and product paths follow the permalink mode the Store API shows (pagefeather#1799): path form
 #      (pretty permalinks) is /shop/ and the product path; query form (plain permalinks, /?product=<slug>) is
@@ -17,6 +17,7 @@
 #      VERSIONS_REQUIRED=1 (pagefeather#2377; deploy/wfp/site post_check sets it, the bash twin of versionsRequired in
 #      site-check.mjs): that door installs the table itself, so no table is a FAIL there. A standalone run keeps the WARN.
 #      table true with a missing trigger is red always.
+#   4. active WooCommerce: the deployed build id must end in -wooprimed (#1830).
 # Hardening: every curl call starts with -q, so the caller's curl config (~/.curlrc, CURL_HOME) cannot add -L, -v or anything else.
 # An http:// origin is refused unless the host is localhost or 127.0.0.1. Reply values are printed as printable ASCII only.
 # The token: one environment variable for this process (SPIKE_TOKEN), never an argument. It reaches curl through
@@ -228,6 +229,29 @@ else:
     else
       fail "product page: the Store API answer did not parse (fail closed)"
       paths="/ /shop/"
+    fi
+    if [ "$code" = 200 ]; then
+      case "$KIND" in
+        a) build_path=/_cron-build; build_field=worker ;;
+        b-dosql) build_path=/_build; build_field=build ;;
+      esac
+      build_status=$(fetch op "$build_path")
+      if [ "$build_status" = 200 ] && build=$(python3 -I -c 'import json, re, sys
+try:
+    build = json.load(sys.stdin).get(sys.argv[1])
+    if isinstance(build, str) and re.fullmatch(r"[a-zA-Z0-9._-]+", build):
+        print(build)
+        sys.exit(0)
+except (ValueError, AttributeError):
+    pass
+sys.exit(1)' "$build_field" < "$W/b"); then
+        case "$build" in
+          *-wooprimed) pass "WooCommerce OPcache: the deployed build is primed" ;;
+          *) fail "WooCommerce OPcache: WooCommerce is active on an unprimed build. Rebuild and deploy with WOO_ACTIVE=1" ;;
+        esac
+      else
+        fail "WooCommerce OPcache: cannot verify the build id from $build_path (HTTP $build_status); check the deployed build and the operator token"
+      fi
     fi
   fi
 fi

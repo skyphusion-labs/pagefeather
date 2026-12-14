@@ -186,6 +186,8 @@ function siteWorld(scn = 'good') {
     seen.urls.push(String(url));
     const op = h['x-spike-token'] !== undefined;
     if (op) seen.tokens.add(h['x-spike-token']);
+    if (u.pathname === '/_cron-build') return Response.json({ worker: 'abc-wooprimed' });
+    if (u.pathname === '/_build') return Response.json({ build: 'abc-wooprimed' });
     if (u.pathname === '/wp-json/wc/store/v1/products') return Response.json([{ id: 1, permalink: `https://${u.host}/product/hat/` }]);
     if (u.pathname === '/_ocversions') return Response.json({ ok: true, table: true, complete: true });
     if (op) {
