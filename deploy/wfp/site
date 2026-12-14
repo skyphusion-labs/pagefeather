@@ -171,14 +171,15 @@ update_one_inner() {
   fi
   local ORIGIN="https://$REC_HOST"
   echo "site $s: hostname $REC_HOST, custom domain $REC_CD (recorded or computed by lib.sh site_vars)"
-  local TOK bucket EP rollback new ok=1 snap_key="" live_hash=""
+  local TOK bucket EP rollback new ok=1 snap_key="" live_hash="" hold
   TOK=$(tfr site output -raw spike_token); bucket=$(media_bucket "$s"); EP=$(tfr site output -raw r2_endpoint)
-  rollback=$(entry_build "$s")
-  live_hash=$(entry_config_hash "$s")
+  if ! hold=$(entry_data_hold "$s") || ! rollback=$(entry_build "$s") || ! live_hash=$(entry_config_hash "$s"); then
+    echo "site $s: update REFUSED: could not read the site map entry. Nothing was changed." >&2
+    return 2
+  fi
   echo "site $s: the live build is ${rollback:-unknown}"
   if [ -n "$live_hash" ]; then echo "site $s: the recorded config hash is $live_hash"; else echo "site $s: no config hash is recorded"; fi
   # #515: a held site (its last rollback could not restore the data) is not updated.
-  local hold; hold=$(entry_data_hold "$s")
   if [ -n "$hold" ]; then
     echo "site $s: update REFUSED: a rollback's data restore failed, so the database may be PARTIAL (#515). The hold names the snapshot $bucket/_snapshots/$hold. Nothing was changed." >&2
     print_restore_help "$s" "$ORIGIN" "$bucket" "$hold"
@@ -438,9 +439,11 @@ update_one_inner() {
   [ "${COUNT_ROWS:-0}" = 1 ] && echo "site $s: rows after (rolled back): $(row_count "$ORIGIN" "$TOK")"
   if [ "$restore_failed" = 1 ]; then
     # #515: the database holds only the parts before the failed one. Hold the site.
-    echo "site $s: DATA RESTORE FAILED: the database is PARTIAL. The site map entry is marked, and the next site update REFUSES until the data is restored." >&2
-    if tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$(entry_build "$s")" -var "config_hash=$(entry_config_hash "$s")" -var "data_hold=$snap_key" >/dev/null \
-      && [ "$(entry_data_hold "$s")" = "$snap_key" ]; then
+    echo "site $s: DATA RESTORE FAILED: the database is PARTIAL." >&2
+    local hold_build hold_hash hold_readback
+    if hold_build=$(entry_build "$s") && hold_hash=$(entry_config_hash "$s") \
+      && tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$hold_build" -var "config_hash=$hold_hash" -var "data_hold=$snap_key" >/dev/null \
+      && hold_readback=$(entry_data_hold "$s") && [ "$hold_readback" = "$snap_key" ]; then
       echo "site $s: the hold is recorded (data_hold=$snap_key, read back)" >&2
     else
       echo "site $s: the hold could NOT be recorded in the site map entry: do NOT run site update on $s before the restore" >&2
@@ -462,20 +465,30 @@ restore_one() {
   ws_enter "$s" || return 1
   site_vars "$s" "$SUB" "$KV_ID" || return 1
   kind_a_refuse "$s" || return 2  # #1319
-  local ORIGIN="https://$REC_HOST" TOK bucket EP hold
+  local ORIGIN="https://$REC_HOST" TOK bucket EP hold hold_build hold_hash hold_readback
   TOK=$(tfr site output -raw spike_token); bucket=$(media_bucket "$s"); EP=$(tfr site output -raw r2_endpoint)
-  hold=$(entry_data_hold "$s")
+  if ! hold=$(entry_data_hold "$s"); then
+    echo "site $s: restore REFUSED: could not read the site map entry. Nothing was changed." >&2
+    return 2
+  fi
   key=${key:-$hold}
   key=${key#_snapshots/}
   [ -n "$key" ] || { echo "site $s: no hold is recorded; pass the snapshot key: site restore $s <key under _snapshots/>" >&2; return 2; }
   case "$key" in *[!A-Za-z0-9._/-]*|*..*) echo "site $s: $key is not a snapshot key" >&2; return 2 ;; esac
+  if [ -n "$hold" ] && { ! hold_build=$(entry_build "$s") || ! hold_hash=$(entry_config_hash "$s"); }; then
+    echo "site $s: restore REFUSED: could not read the site map entry. Nothing was changed." >&2
+    return 2
+  fi
   echo "site $s: restore the data from $bucket/_snapshots/$key (replaces the whole database)"
   WFP_S3_ENDPOINT="$EP" SPIKE_TOKEN="$TOK" python3 -I "${WFP_SNAPSHOT:-$WFP/snapshot.py}" dbrestore "$ORIGIN" "$bucket" "$key" || {
     echo "site $s: the restore FAILED; the hold stays${hold:+ (data_hold=$hold)}" >&2; return 1; }
   echo "site $s: rows now: $(row_count "$ORIGIN" "$TOK")"
   if [ -n "$hold" ]; then
-    tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$(entry_build "$s")" -var "config_hash=$(entry_config_hash "$s")" -var "data_hold=" >/dev/null \
-      && [ -z "$(entry_data_hold "$s")" ] || { echo "site $s: RESTORED, but the hold could not be cleared (it still reads $(entry_data_hold "$s"))" >&2; return 1; }
+    if ! tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$hold_build" -var "config_hash=$hold_hash" -var "data_hold=" >/dev/null \
+      || ! hold_readback=$(entry_data_hold "$s") || [ -n "$hold_readback" ]; then
+      echo "site $s: RESTORED, but the hold could not be verified as cleared." >&2
+      return 1
+    fi
     echo "site $s: the hold is cleared (read back)"
   fi
   echo "site restore $s: done"

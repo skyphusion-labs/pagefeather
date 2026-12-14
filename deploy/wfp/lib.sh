@@ -240,18 +240,23 @@ row_count() { # row_count <origin> <token>
   text=$(printf 'header = "x-spike-token: %s"\n' "$2")
   curl_cfg "$text" -s -m 120 "$1/_dbexport" 2>/dev/null | grep -c . || true
 }
+entry_field() { # entry_field <site key> <field>
+  local body
+  body=$(api_get_200 "/storage/kv/namespaces/$KV_ID/values/$1") || return 1
+  printf '%s' "$body" | python3 -I "$WFP/kv_build.py" "$2"
+}
 entry_build() { # entry_build <site>
-  api GET "/storage/kv/namespaces/$KV_ID/values/$(site_key "$1")" | python3 "$WFP/kv_build.py"
+  entry_field "$(site_key "$1")" build
 }
 # The "config_hash" field, recorded next to "build" (#421). Empty when the entry
 # has none (a site recorded before that change). Same read as entry_build.
 entry_config_hash() { # entry_config_hash <site>
-  api GET "/storage/kv/namespaces/$KV_ID/values/$(site_key "$1")" | python3 "$WFP/kv_build.py" config_hash
+  entry_field "$(site_key "$1")" config_hash
 }
 # The "data_hold" field (#515): the snapshot key when a rollback's data restore failed and the
 # database is partial; "" otherwise. site update refuses while it is set.
 entry_data_hold() { # entry_data_hold <site>
-  api GET "/storage/kv/namespaces/$KV_ID/values/$(site_key "$1")" | python3 "$WFP/kv_build.py" data_hold
+  entry_field "$(site_key "$1")" data_hold
 }
 # The recovery for a held site (#515), printed by a failed restore and by a refused update. No
 # secret: the token is read from the workspace when the command runs.
