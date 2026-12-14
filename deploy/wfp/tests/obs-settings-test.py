@@ -266,6 +266,9 @@ r, w = prep("--config=on.toml"); check("#1892 --config=X form is swapped", r.ret
 r, w = prep("-c", "on.toml"); check("#1892 -c X form is swapped", r.returncode == 0 and w[1:] == ["-c", w[0]])
 r, w = prep("--env", "lean", "--config", "env.toml"); j = json.load(open(w[0])) if w else {}
 check("#1892 an --env deploy: the top level AND the env's own observability are OFF", j.get("observability") == {"enabled": False} and j["env"]["lean"]["observability"] == {"enabled": False} and j["env"]["lean"]["name"] == "wp-lean")
+conf("tail.toml", 'name = "wp-tail-test"\ntail_consumers = [{service = "fixture-tail"}]\n')
+r, w = prep("--config", "tail.toml")
+check("#1951 a tail consumer warns even when Workers Logs are off", r.returncode == 0 and "tail_consumers" in r.stderr and "unredacted" in r.stderr)
 r, w = prep("--env", "plain", "--config", "env.toml"); check("#1892 an env whose own block is off: nothing is prepared", r.returncode == 0 and w[0] == "")
 r, w = prep("--config", "off.toml"); check("#1892 a logs-off config is uploaded as it is", r.returncode == 0 and w == ["", "--config", "off.toml"])
 r, w = prep("--dry-run", "--config", "on.toml"); check("#1892 --dry-run is passed through", r.returncode == 0 and w == ["", "--dry-run", "--config", "on.toml"])
