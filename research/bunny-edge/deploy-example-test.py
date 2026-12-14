@@ -1,0 +1,256 @@
+"""Offline checks for the disposable Bunny/Azure deployment example."""
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from subprocess import CompletedProcess
+from types import SimpleNamespace
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location('deploy_example', Path(__file__).with_name('deploy-example.py'))
+example = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(example)
+
+
+class ExampleTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.name = 'pf-edge-0000000000000001'
+        self.run = example.Deployment(self.directory, 'test-account-key', {
+            'name': self.name, 'subscription': '00000000-0000-0000-0000-000000000001',
+        })
+
+    def test_build_asset_upload_retries_the_same_object(self):
+        with patch.object(self.run, 'bunny', side_effect=[RuntimeError('temporary'), None]) as upload, \
+                patch.object(example.time, 'sleep') as sleep:
+            self.run.upload_build_asset('site.zip', {'Id': 42})
+        sleep.assert_called_once_with(3)
+        self.assertEqual(upload.call_count, 2)
+        self.assertEqual(upload.call_args_list[0], upload.call_args_list[1])
+
+    def test_public_asset_inventory_excludes_uploads_and_php(self):
+        for key in ('wp-admin/css/common.css', 'wp-includes/js/jquery.js', 'wp-content/uploads/private.png',
+                    'wp-content/plugins/example/config.php', 'wp-content/.hidden.json'):
+            path = self.directory / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        self.assertEqual([key for key, _ in example.public_files(self.directory)],
+                         ['wp-admin/css/common.css', 'wp-includes/js/jquery.js'])
+
+    def test_exact_published_firewall_ranges(self):
+        feed = '192.0.2.18\n192.0.2.15\n198.51.100.1\n192.0.2.16\n192.0.2.15\n'
+        self.assertEqual(example.firewall_ranges(feed, ['192.0.2.0/24']),
+                         [('192.0.2.15', '192.0.2.16'), ('192.0.2.18', '192.0.2.18')])
+        self.assertEqual(example.firewall_ranges(feed, []),
+                         [('192.0.2.15', '192.0.2.16'), ('192.0.2.18', '192.0.2.18'),
+                          ('198.51.100.1', '198.51.100.1')])
+        with self.assertRaisesRegex(ValueError, 'no matching'):
+            example.firewall_ranges(feed, ['198.51.100.2'])
+
+    def test_azure_uses_tls_site_helper_and_only_selected_firewall_rules(self):
+        commands = []
+        applied = []
+
+        def fake_cli(args, label, **kwargs):
+            commands.append((args, kwargs))
+            if label.startswith('Azure group exists'):
+                return 'false'
+            if label.startswith('Azure account get-access-token'):
+                return 'test-arm-token'
+            if args[1:4] == ['deployment', 'group', 'create']:
+                self.assertEqual(args[args.index('--mode') + 1], 'Incremental')
+                template = json.loads(Path(args[args.index('--template-file') + 1]).read_text())
+                for resource in template['resources']:
+                    self.assertEqual(resource['type'], 'Microsoft.DBforMySQL/flexibleServers/firewallRules')
+                    self.assertTrue(resource['name'].startswith(self.name + '/'))
+                    applied.append({'name': resource['name'].split('/')[1], **resource['properties']})
+            if args[1:4] == ['deployment', 'group', 'show']:
+                return 'Succeeded'
+            if args[1:5] == ['mysql', 'flexible-server', 'firewall-rule', 'list']:
+                return json.dumps(applied)
+            if label == 'Azure site schema and user':
+                out = Path(args[args.index('--out') + 1])
+                out.write_text(json.dumps({'host': kwargs['env']['AZ_MYSQL_HOST'], 'port': 3306}))
+            return ''
+
+        with (patch.object(example, 'command', side_effect=fake_cli),
+              patch.object(example, 'http', side_effect=[(202, b''), (200, b'{"properties":{"state":"Ready"}}')]) as api):
+            result = self.run.provision_azure(self.directory / 'ca.pem', '192.0.2.80',
+                                              [('198.51.100.1', '198.51.100.2')])
+        self.assertEqual(result['host'], self.name + '.mysql.database.azure.com')
+        payload = api.call_args_list[0].kwargs['body']['properties']
+        self.assertEqual(payload['network']['publicNetworkAccess'], 'Enabled')
+        self.assertEqual(api.call_args_list[0].kwargs['headers'], {'Authorization': 'Bearer test-arm-token'})
+        self.assertEqual(commands[-1][1]['env']['AZ_MYSQL_ADMIN_PASSWORD'], payload['administratorLoginPassword'])
+        self.assertNotIn(payload['administratorLoginPassword'], str(commands[-1][0]))
+        self.assertEqual([(r['startIpAddress'], r['endIpAddress']) for r in applied],
+                         [('192.0.2.80', '192.0.2.80'), ('198.51.100.1', '198.51.100.2')])
+
+    def test_azure_firewall_requires_readback_before_continuing(self):
+        with patch.object(self.run, 'az', side_effect=['', 'Succeeded', '[]']):
+            with self.assertRaisesRegex(RuntimeError, 'firewall readback'):
+                self.run.provision_firewall('192.0.2.80', [('198.51.100.1', '198.51.100.2')])
+
+    def test_azure_firewall_reports_failed_deployment(self):
+        with patch.object(self.run, 'az', side_effect=['', 'Failed']):
+            with self.assertRaisesRegex(RuntimeError, 'state Failed'):
+                self.run.provision_firewall('192.0.2.80', [('198.51.100.1', '198.51.100.2')])
+
+    def test_bunny_provisions_public_assets_and_private_media_and_persists_ids(self):
+        answers = [
+            {'id': 3, 'hostname': 'https://test.bunny.run'},
+            {'Id': 4, 'PullZone': {'id': 6, 'url': 'https://test-assets.b-cdn.net'}},
+            {'Id': 5, 'StorageHostname': 'ny.storage.bunnycdn.com', 'Name': self.name + '-media'},
+        ]
+        api = [(200, {'Name': self.name + '-media', 'PullZones': [], 'Password': 'test-zone-key'})]
+        with (patch.object(self.run, 'bunny', side_effect=answers) as cli,
+              patch.object(self.run, 'configure_wordpress_cache') as cache,
+              patch.object(self.run, 'bunny_api', side_effect=api),
+              patch.object(self.run, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'})):
+            _, _, media = self.run.provision_bunny()
+        cache.assert_called_once_with(7)
+        self.assertIn('--pull-zone', cli.call_args_list[1].args)
+        self.assertIn('--no-pull-zone', cli.call_args_list[2].args)
+        self.assertEqual(media['accessKey'], 'test-zone-key')
+        self.assertEqual(self.run.state['asset_zone_id'], 6)
+        self.assertNotIn('test-zone-key', (self.directory / 'run.json').read_text())
+        self.assertEqual((self.directory / 'run.json').stat().st_mode & 0o777, 0o600)
+
+    def test_wordpress_cache_setup_is_confined_to_the_script_zone(self):
+        settings = {'CacheControlMaxAgeOverride': 0, 'CacheControlPublicMaxAgeOverride': -1,
+                    'CacheErrorResponses': False, 'DisableCookies': False}
+        rules = []
+
+        def zone_api(method, path, **kwargs):
+            self.assertIn(path, ('/pullzone/7', '/pullzone/7/edgerules/addOrUpdate'))
+            if method == 'GET':
+                return 200, {**settings, 'EdgeRules': rules.copy()}
+            if path.endswith('addOrUpdate'):
+                rules.append(kwargs['body'])
+            else:
+                self.assertEqual(kwargs['body'], settings)
+            return 200, None
+
+        with patch.object(self.run, 'bunny_api', side_effect=zone_api):
+            self.run.configure_wordpress_cache(7)
+        self.assertEqual([rule['ActionType'] for rule in rules], [5, 26])
+        self.assertEqual(rules[0]['ActionParameter1'], 'Cache-Control')
+        self.assertEqual(rules[0]['ActionParameter2'], '%{ResponseHeaders.X-Pagefeather-Cache-Control}')
+        self.assertEqual(rules[1]['Triggers'][0]['PatternMatches'], ['(absent)'])
+
+    def test_wordpress_cache_setup_requires_rule_readback(self):
+        settings = {'CacheControlMaxAgeOverride': 0, 'CacheControlPublicMaxAgeOverride': -1,
+                    'CacheErrorResponses': False, 'DisableCookies': False, 'EdgeRules': []}
+        with patch.object(self.run, 'bunny_api', return_value=(200, settings)):
+            with self.assertRaisesRegex(RuntimeError, 'Edge Rule'):
+                self.run.configure_wordpress_cache(7)
+
+    def test_up_packages_fixture_secrets_and_publishes_after_install(self):
+        for name in ('php.wasm', 'site.zip', 'ca.pem'):
+            (self.directory / name).write_bytes(b'fixture')
+        run_dir = self.directory / 'run'
+        run_dir.mkdir()
+        self.run.directory = run_dir
+        args = SimpleNamespace(assets=self.directory, azure_ca=self.directory / 'ca.pem',
+                               workstation_ip='192.0.2.8', font=None, public_assets=None, wordpress_only=False)
+        credentials = {'host': 'db.mysql.database.azure.com', 'port': 3306, 'user': 'pfwp',
+                       'database': 'wordpress', 'password': 'test-only-password'}
+        script = {'id': 7, 'hostname': 'https://test.bunny.run'}
+        asset = {'Id': 2, 'PullZone': {'url': 'https://assets.b-cdn.net'}}
+        media = {'endpoint': 'https://ny.storage.bunnycdn.com/test-media/', 'accessKey': 'test-media-key'}
+        steps = []
+        with (patch.object(self.run, 'provision_azure', return_value=credentials),
+              patch.object(self.run, 'provision_bunny', return_value=(script, asset, media)),
+              patch.object(self.run, 'bunny', side_effect=lambda *args: steps.append(args)),
+              patch.object(example, 'command', side_effect=lambda args, label, **kw: steps.append((label, args))),
+              patch.object(example, 'http', return_value=(200, b'Pagefeather Bunny research'))):
+            self.run.up(args, [])
+        self.assertEqual(steps[-3][0], 'Prepare WordPress and WooCommerce')
+        self.assertEqual(steps[-2][:3], ('scripts', 'env', 'push'))
+        self.assertEqual(steps[-1][:2], ('scripts', 'deploy'))
+        self.assertNotIn(credentials['password'], repr(steps))
+        self.assertNotIn(media['accessKey'], repr(steps))
+        self.assertIn(credentials['password'], (run_dir / 'site.env').read_text())
+        self.assertEqual((run_dir / 'site.env').stat().st_mode & 0o777, 0o600)
+        self.assertTrue(self.run.state['published'])
+
+    def test_teardown_records_script_pull_zone_and_removes_azure_after_bunny_error(self):
+        self.run.state.update(script_id=3, asset_id=4, asset_zone_id=6, media_id=5)
+        with (patch.object(self.run, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'}),
+              patch.object(self.run, 'owned_bunny', return_value={'Name': self.name}),
+              patch.object(self.run, 'remove_bunny', side_effect=RuntimeError('Bunny error')) as remove,
+              patch.object(self.run, 'down_azure') as azure):
+            with self.assertRaisesRegex(RuntimeError, 'Teardown incomplete'):
+                self.run.down()
+        remove.assert_called_once_with('pullzone', 7, 'test-edge', edge_script_id=3)
+        azure.assert_called_once()
+        self.assertEqual(json.loads((self.directory / 'run.json').read_text())['script_zone_id'], 7)
+        self.assertFalse(self.run.state.get('removed'))
+
+    def test_teardown_refuses_unowned_resources(self):
+        with patch.object(self.run, 'bunny_api', return_value=(200, {'Name': 'different'})) as api:
+            with self.assertRaisesRegex(RuntimeError, 'unexpected name'):
+                self.run.remove_bunny('storagezone', 8, self.name + '-media')
+        api.assert_called_once_with('GET', '/storagezone/8', statuses=(200, 404, 410))
+        with patch.object(self.run, 'az', side_effect=['true', 'different']) as az:
+            with self.assertRaisesRegex(RuntimeError, 'ownership tag'):
+                self.run.down_azure()
+        self.assertEqual(az.call_count, 2)
+
+    def test_teardown_rejects_a_recorded_pull_zone_for_another_script(self):
+        self.run.state.update(script_id=3, script_zone_id=7, script_zone_name='test-edge')
+        with patch.object(self.run, 'bunny_api', side_effect=[
+            (200, {'Name': self.name}),
+            (200, {'Name': 'test-edge', 'EdgeScriptId': 4}),
+        ]) as api:
+            with self.assertRaisesRegex(RuntimeError, 'different Edge Script'):
+                self.run.down_bunny()
+        self.assertEqual([call.args for call in api.call_args_list],
+                         [('GET', '/compute/script/3'), ('GET', '/pullzone/7')])
+
+    def test_conformance_prepare_failure_removes_the_private_environment_file(self):
+        spec = importlib.util.spec_from_file_location('wp_conformance', Path(__file__).with_name('wp-conformance.py'))
+        conformance = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(conformance)
+        probe = self.directory / 'probe'
+        password = self.directory / 'password'
+        run = self.directory / 'results'
+        probe.write_text('a' * 64)
+        password.write_text('synthetic-password')
+        (self.directory / f'wp-{conformance.PIN}/node_modules/playwright-core').mkdir(parents=True)
+        args = ['wp-conformance.py', 'https://test.bunny.run', '--probe-token-file', str(probe),
+                '--password-file', str(password), '--work-dir', str(self.directory), '--run-dir', str(run)]
+
+        def stop_after_write(_args):
+            (run / 'env').write_text(password.read_text())
+            raise conformance.runner.Stop('test setup failure')
+
+        with (patch.object(sys, 'argv', args), patch.dict(os.environ),
+              patch.object(conformance.subprocess, 'run', return_value=CompletedProcess([], 0, conformance.PIN)),
+              patch.object(conformance, 'seed_wordpress'),
+              patch.object(conformance.runner, 'cmd_prepare', side_effect=stop_after_write)):
+            self.assertEqual(conformance.main(), 3)
+            self.assertNotIn('WP_PASSWORD', os.environ)
+        self.assertFalse((run / 'env').exists())
+
+    def test_successful_teardown_uses_recorded_ids_and_removes_credentials(self):
+        self.run.state.update(script_id=3, script_zone_id=7, script_zone_name='test-edge',
+                              asset_id=4, asset_zone_id=6, media_id=5)
+        (self.directory / 'site.env').write_text('test secret')
+        with (patch.object(self.run, 'owned_bunny', return_value={'Name': self.name}),
+              patch.object(self.run, 'remove_bunny') as remove, patch.object(self.run, 'down_azure') as azure):
+            self.run.down()
+        self.assertEqual([call.args[1] for call in remove.call_args_list], [7, 3, 6, 4, 5])
+        azure.assert_called_once()
+        self.assertFalse((self.directory / 'site.env').exists())
+        self.assertTrue(self.run.state['removed'])
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    unittest.main()
