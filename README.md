@@ -82,6 +82,7 @@ Full figures: [cost](docs/guide/cost.md).
 - [Guide](docs/guide/README.md): install, log in, day-to-day work, limits, cost.
 - [Engineering](docs/engineering/README.md): how it works, conformance, measured results, IaC.
 - [Docs map](docs/README.md) and the [deploy reference](deploy/README.md).
+- [Bunny deployment](deploy/bunny/README.md) is experimental and under development. The guide covers fixture setup, configuration, and measured limits.
 
 If you use an engine mirror, keep logins out of `LEAN_BASE_URL` and `PF_ENGINE_BASE_URL`. Use a public base URL. See [engine download settings](deploy/README.md#engine-download-settings).
 

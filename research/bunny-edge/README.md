@@ -4,8 +4,10 @@ Can a single WordPress site use the Pagefeather engine in Bunny Edge Scripting
 and keep its data in Bunny Database? This research starts with a local Deno
 test. It measures SQL round trips before an edge deployment.
 
-Use the [team handoff](HANDOFF.md) for the combined MySQL and media candidate,
-its disposable fixture, and the installation and conformance research plan.
+The Bunny path is experimental and under development. Start with the
+[deployment guide](../../deploy/bunny/README.md) for the installer, configuration,
+and measured limits. Use the [team handoff](HANDOFF.md) to reproduce installation
+and conformance tests.
 
 ## What was tested
 

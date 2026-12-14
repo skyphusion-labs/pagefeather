@@ -1,8 +1,9 @@
 # Bunny Edge installation and conformance handoff
 
-Start after #2421 merges and the release candidate freeze lifts. Use the
-follow-up revision for both tracks. Record its Git SHA, the engine lock,
-the asset digests, and the SQL backend in every run.
+The Bunny path is experimental and under development. Use the
+[deployment guide](../../deploy/bunny/README.md) to choose a fixture,
+configure it, and check the measured limits. Record the Git SHA, engine
+lock, asset digests, and SQL backend in every run.
 
 The [Bunny platform design](PLATFORM.md) maps the services to Pagefeather
 and records the release checks for an operator-owned install.
@@ -18,7 +19,7 @@ The current component measurements are in [the results](../../docs/results.md#bu
 
 ### Automated MySQL example
 
-Use [deploy-example.py](deploy-example.py) after the freeze. It creates
+Use [deploy-example.py](deploy-example.py) for a disposable fixture. It creates
 the disposable Azure group and MySQL server, the scoped WordPress
 database user, the Bunny script and its pull zone, and separate asset
 and private media zones. It uploads the build, installs the fixture,
