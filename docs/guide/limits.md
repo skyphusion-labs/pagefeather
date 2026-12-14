@@ -259,6 +259,12 @@ The steps are in [onboarding](onboarding.md#the-npm-package-no-clone). These are
 - **The token file** (`--token-file`) is removed only when the Worker upload was never started. After the upload starts, it is kept, and the message names it (#1802, fixed in #2021).
 - **A test gap that stays open (#1733, T1).** No test fails when a caller of `provider-caps-cli.mjs` reads exit 0 alone. The callers are bash scripts, and the package does not ship them. So this limit does not reach the npm path. It stays open for the clone path.
 
+## Standalone Worker media bucket checks (#2254)
+
+`worker remove --delete-data` checks bindings on the returned page of standalone Workers. It has no inventory of dispatch namespace Workers, Pages projects, or later pages. A bucket shared by one of those deployments can pass the check. Keep a dedicated bucket for each standalone site.
+
+If a bucket creation succeeds but its response is lost, a repeated add can refuse because the bucket now exists. The command has no ownership mark on the bucket to prove which run made it. Check the first run's output and the bucket before retrying.
+
 ## Requests to the site's own URL (#1157)
 
 A Worker cannot fetch its own site. Cloudflare refuses a same-zone `fetch()` without a service binding (error 1042, `workers.dev` included). The PHP runtime that asks is also busy with the request that asks. So a `wp_remote_get()` of the site's own URL (a "self-fetch") is answered in one of these ways, in this order:
