@@ -5,13 +5,15 @@
 #   2. no boot pack (OPCACHE_BOOT_SOURCE=none): the boot compiles, logged as fallback:compile, pages
 #      and admin work (there is no fallback module: #411 measured it would cost the memory L1 saves);
 #   3. the split turned off (OPCACHE_SPLIT=off): no boot pack at all, pages still work (OPcache compiles).
-# In every run, GET /_pf/<id>/<chunk> answers 404, with and without the spike token (#412: the
-# packs hold the site's compiled PHP). Exits 1 on any failure.
+# Check that each built pack answers 404 with and without the spike token (#2156).
+# Exits 1 on any failure.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export DEV_ENV=${DEV_ENV:-dosql-local}
 # shellcheck source=port.sh
 . ./port.sh
+# shellcheck source=tests/private-packs.sh
+. ./tests/private-packs.sh
 ST=(-H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}")
 PW=local-spike-password
 ID=$(python3 -c "import re,sys; m=re.search(r'\"id\": \"([^\"]+)\"', open('build/opcache-boot-index.js').read()); print(m.group(1) if m else '')")
@@ -58,10 +60,7 @@ run_case() { # run_case <label> <DEV_VARS> <expected l1 log fragment or "none">
   curl -q -s -o /dev/null "${ST[@]}" -H "x-runtime-recycle: force" "$B/?nocache=fr$RANDOM"
   local l1; l1=$(curl -q -s -D - -o /dev/null "${ST[@]}" "$B/?nocache=l1$RANDOM" | grep -i '^x-perf:' | python3 -c "import json,sys; l=sys.stdin.read(); d=json.loads(l.split(': ',1)[1]) if l else {}; print(str(d.get('boot'))+' '+str(d.get('l1')))")
   ok "$label: a booting request reports l1 '$want' (got: $l1)" "$([[ "$l1" == "1 $want"* ]] && echo 1 || echo 0)"
-  local c1 c2
-  c1=$(curl -q -s -o /dev/null -w '%{http_code}' "$B/_pf/$ID/$CHUNK")
-  c2=$(curl -q -s -o /dev/null -w '%{http_code}' "${ST[@]}" "$B/_pf/$ID/$CHUNK")
-  ok "$label: /_pf/ is never served (stranger $c1, with the spike token $c2)" "$([ "$c1" = 404 ] && [ "$c2" = 404 ] && echo 1 || echo 0)"
+  check_private_packs "$label" "$B" "${ST[@]}" || bad=1
 }
 run_case assets "" 'assets'
 run_case fallback "OPCACHE_BOOT_SOURCE:none" 'fallback:compile:forced'
