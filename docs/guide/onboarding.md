@@ -79,10 +79,11 @@ node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 node deploy/onboard/onboard.mjs azure --name wpref-db --host <server>.mysql.database.azure.com --placement azure:westus2 --out onboard.env
 ```
 
-To find the region of an existing server, run the following with the [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/mysql/flexible-server#az-mysql-flexible-server-show). Set `RG` to the resource group and `SRV` to the server name.
+Set `RG` to the resource group and `SRV` to the server name. Read the server's region display name, then look up the region code for the current subscription. See [Azure CLI server details](https://learn.microsoft.com/en-us/cli/azure/mysql/flexible-server#az-mysql-flexible-server-show) and [Azure CLI region lookup](https://learn.microsoft.com/en-us/cli/azure/account#az-account-list-locations).
 
 ```sh
-az mysql flexible-server show --resource-group "$RG" --name "$SRV" --query location --output tsv
+loc=$(az mysql flexible-server show --resource-group "$RG" --name "$SRV" --query location --output tsv)
+az account list-locations --query "[?displayName=='$loc'].name" --output tsv
 ```
 
 Use the printed value after `azure:`. For example, use `--placement azure:eastus` if the command prints `eastus`.
