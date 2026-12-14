@@ -556,6 +556,7 @@ jobs:
         # against a stub WordPress: the throwaway marker, the deny list, the #761 Basic stop, the cache
         # label, no password in the output, the wrapper configs (node --check) and the baseline compare.
         # vps-gb-browsers-test.sh (#1000): install gb fetches chromium, firefox and webkit. DRY, no download.
+        # tests/conformance/broker (#2545): the parallel box broker's unit tests (every ernst TM-MR1214 MUST has a red case) and its own selftest. No account, no network, no credential.
         run: |
           bash tests/conformance/prepare-content-test.sh
           bash tests/conformance/vps-collect-test.sh
@@ -572,6 +573,8 @@ jobs:
           python3 -I tests/conformance/seed-test.py
           python3 -I tests/conformance/routes-test.py
           python3 -I tests/conformance/serial-flow-test.py
+          python3 -I tests/conformance/broker/run_tests.py
+          python3 -I tests/conformance/broker/broker.py --selftest
       - name: conformance upload persistence probe against a stub (#759)
         run: python3 -I tests/conformance/media_probe_test.py
       - name: x-wasm-mib leaves only with the spike token (#1271)

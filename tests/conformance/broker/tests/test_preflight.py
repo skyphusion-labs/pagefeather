@@ -1,0 +1,101 @@
+"""preflight(): everything is read before the first box. Offline; the Cloudflare, Vultr and receipt inputs are mocked."""
+import json, os, unittest
+from _h import b, par, B4Case, FakeCF, ok, state, routes_for, make_receipt_for, H, PAID, FREE, JOB_BODY
+
+
+class Preflight(B4Case):
+    def arm(self):
+        """A complete mocked world for preflight(): lead files, box.env, Vultr, Cloudflare answers and a good receipt."""
+        api, lb = self.lead_set()
+        self.api = api
+        b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr"); open(b.VULTR_KEY_FILE, "w").write("vultr-key-0123456789abcdef\n")
+        open(os.path.join(self.tmp, "box.env"), "w").write("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=kid0123456789abcdef\nBOX_R2_SECRET=sec-0123456789abcdef-0123\n" % (b.RESULTS_ACCT, b.RESULTS_BUCKET))   # gitleaks:allow (a fake test value)
+        self.lead("perm_allow.json", {"names": ["Workers Scripts Write"]})
+        self.kinds = {"k1": {"cf": {"policies": [{"effect": "allow", "resources": {b.ACCT_KEY: "*"}, "permission_groups": [{"id": "g1"}]}], "life_s": 3600}, "doc": "docs/x.md:1"}}
+        self.lead("kinds.json", self.kinds)
+        self.routes = routes_for(api, b.JOB_ACCT, None)
+        self.routes[("GET", b.token_path("account", "verify", b.JOB_ACCT))] = ok({"id": H("7"), "status": "active"})
+        self.routes[("GET", b.token_path(b.JOB_TOKEN_SHAPE, "groups", b.JOB_ACCT))] = ok([{"id": "g1", "name": "Workers Scripts Write", "scopes": [b.ACCT_SCOPE]}])
+        b.vultr_leftovers = lambda stem=None: {"instances": [], "firewall_groups": []}
+        b.RECEIPT["data"] = make_receipt_for(self.lanes)
+        b.RECEIPT["lanes_bytes"] = json.dumps(self.lanes_obj).encode()
+        # a lane-run root that is not halted
+        os.makedirs(b.RUN_ROOT, exist_ok=True)
+
+    def setUp(self):
+        super().setUp()
+        self._vl = b.vultr_leftovers
+
+    def tearDown(self):
+        b.vultr_leftovers = self._vl
+        super().tearDown()
+
+    def run_pf(self):
+        b.cf = FakeCF(self.routes)
+        return b.preflight()
+
+    def refuses(self, why):
+        with self.assertRaises(b.Refused, msg=why) as cm: self.run_pf()
+        return str(cm.exception)
+
+    def test_each_lane_passes_and_deletes_nothing(self):
+        for lane in ("p", "w"):
+            self.lane(lane)
+            self.arm()
+            b.RECEIPT["data"] = make_receipt_for(self.lanes, {"a1": ("mr1214%s-b01" % lane, JOB_BODY)})
+            kinds = self.run_pf()
+            self.assertEqual(sorted(kinds), ["k1"]); self.assertEqual(b.JOB, lane)
+            self.assertEqual(b.JOB_ACCT, PAID); self.assertNotEqual(b.RESULTS_ACCT, b.JOB_ACCT)
+            self.assertFalse([c for c in b.cf.calls if c[1] != "GET"])   # a preflight deletes nothing
+            self.assertIsNotNone(b.RECEIPT["inner"])
+
+    def test_no_receipt_no_start(self):
+        """MUST 21: a missing receipt refuses the start; so does one that is not a pass, or changed."""
+        self.arm(); b.RECEIPT["data"] = None
+        self.assertIn("receipt", self.refuses("no receipt"))
+        self.arm(); w = make_receipt_for(self.lanes); w["result"] = "fail"; b.RECEIPT["data"] = w
+        self.refuses("not a pass")
+        self.arm(); w = make_receipt_for(self.lanes); w["receipt"]["jobs"]["a1"] = "0" * 64; b.RECEIPT["data"] = w
+        self.assertIn("digest", self.refuses("edited after the digest"))
+
+    def test_each_precondition_refuses(self):
+        self.arm(); os.unlink(os.path.join(b.LEAD_DIR, "baseline_%s.json" % PAID[:8])); self.refuses("no baseline")
+        self.arm(); self.lead("baseline_%s.json" % PAID[:8], dict(state()[1], account=FREE)); self.refuses("baseline of another account")
+        self.arm(); self.kinds["k1"]["azure"] = True; self.lead("kinds.json", self.kinds); self.refuses("azure kind with no azure-admin.env")
+        self.arm(); self.lead("kinds.json", {"k1": dict(self.kinds["k1"], doc="uses pf-mysql-test")}); self.refuses("live server named in kinds.json")
+        self.arm(); open(os.path.join(self.tmp, "box.env"), "w").write("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=k\nBOX_R2_SECRET=s\n" % (b.JOB_ACCT, b.RESULTS_BUCKET))
+        self.refuses("the results endpoint is the job account")
+        self.arm(); par.write_halt(b.RUN_ROOT, b.JOB_ACCT, "a halt"); self.assertIn("halt", self.refuses("the account is halted").lower())
+
+    def test_account_not_at_baseline_refuses(self):
+        self.arm(); self.api["tokens"].append({"id": H("5"), "name": "rogue", "policies": []})
+        self.routes = routes_for(self.api, b.JOB_ACCT, None); self.routes[("GET", b.token_path("account", "verify", b.JOB_ACCT))] = ok({"id": H("7")})
+        self.routes[("GET", b.token_path("account", "groups", b.JOB_ACCT))] = ok([{"id": "g1", "name": "Workers Scripts Write", "scopes": [b.ACCT_SCOPE]}])
+        msg = self.refuses("a token that is not in the baseline")
+        self.assertIn("not at baseline", msg); self.assertIn("rogue", msg)
+
+    def test_hyperdrive_config_on_the_live_server_refuses_the_start(self):
+        self.arm()
+        self.api["hyperdrive"].append({"id": H("1"), "name": "old-az1212", "origin": {"host": "pf-mysql-test.mysql.database.azure.com"}})
+        self.routes[("GET", b.list_path("hyperdrive"))] = ok(self.api["hyperdrive"])
+        msg = self.refuses("a config on the live server")
+        self.assertIn("hyperdrive_guard", msg); self.assertIn(H("1")[:8], msg)
+
+    def test_a_leftover_box_of_the_lane_refuses_the_start(self):
+        self.arm(); b.vultr_leftovers = lambda stem=None: {"instances": ["mr1214p-b09"], "firewall_groups": []}
+        self.assertIn("leftovers", self.refuses("a Vultr leftover"))
+
+    def test_accepted_ca_certificate_does_not_stop_the_start_and_is_logged_loudly(self):
+        self.arm()
+        self.api["ca_certs"].append({"id": "ca-9", "name": b.ACCEPTED_CA_NAME, "issuer": "CN=DigiCert Global Root G2,O=DigiCert Inc", "serial_number": "03:3A:F1:E6:A7:11:A9:A0:BB:28:64:B1:1D:09:FA:E5"})
+        self.routes[("GET", b.list_path("ca_certs"))] = ok(self.api["ca_certs"])
+        self.run_pf()
+        self.assertIn("ACCEPTED (not swept, not a halt)", open(b.LOG).read())
+        self.arm()   # the same certificate with a different serial is an unexpected addition
+        self.api["ca_certs"].append({"id": "ca-9", "name": b.ACCEPTED_CA_NAME, "issuer": "CN=DigiCert Global Root G2,O=DigiCert Inc", "serial_number": "01:02"})
+        self.routes[("GET", b.list_path("ca_certs"))] = ok(self.api["ca_certs"])
+        self.refuses("an unexpected CA")
+
+
+if __name__ == "__main__":
+    unittest.main()

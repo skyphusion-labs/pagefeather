@@ -1,0 +1,44 @@
+[
+  {
+    "bucket": "fi1211l-a-media",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-11T01:10:00Z"
+  },
+  {
+    "bucket": "fi1211wc1-media",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-12T23:10:00Z"
+  },
+  {
+    "bucket": "fi1211wc2-media",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-12T23:10:00Z"
+  },
+  {
+    "bucket": "fi1211wp3-media",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-12T23:20:00Z"
+  },
+  {
+    "bucket": "pf-azure-mysql-tfstate",
+    "objects": 1,
+    "bytes": 34926,
+    "at": "2026-12-12T22:50:00Z"
+  },
+  {
+    "bucket": "pf-cf1209-results",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-12T23:00:00Z"
+  },
+  {
+    "bucket": "pi1211-box-results",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-12T23:10:00Z"
+  }
+]
