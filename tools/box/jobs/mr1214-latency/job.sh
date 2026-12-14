@@ -2,20 +2,41 @@
 # mr1214 latency attribution (#2549), PHASE 3 of 3: the TRUSTED JOB. Root, WITH creds.env, started by the box only after the untrusted phase exited 0 and
 # build-done is marked. MEASURE ONLY: no product change; the product under test is PF_SHA. One Cloudflare account (32ce15b8), names mr1214l- only.
 #
-# Operator step before create: replace __RUN__ (letters and digits, the window label, for example w1) and __CONFIGS__ (a space list from a-c20 a-c100 b; the
+# Operator step before create: replace __RUN__ (letters and digits, the window label, for example w1) and __CONFIGS__ (a space list from a-c20 a-c100 b wa-c100; the
 # same text as untrusted.sh) with sed, then read the file back. The job refuses anything else before any call.
-#   One window: CONFIGS="a-c20 a-c100 b", one box, one 6 h token (plan.json states why). Two windows also work: "a-c20 a-c100" and "b". Each ends with a teardown read back to zero.
+#   One window: CONFIGS="a-c20 a-c100 b wa-c100", one box, one 6 h token (plan.json states why). wa-c100 is the WfP kind a cell (below); it must be the LAST name
+#   (a stop inside it then loses only that cell) and it needs the C100_ keys because it runs on the a-c100 database after a-c100 tore down. Each window ends with a
+#   teardown read back to zero.
+#   Expected run time of the four-cell window: about 1 h per cell (cold idle 300 s, warm-up 90 s, the matrix about 1980 s of load plus 360 s of pauses, the log probe up
+#   to 180 s) so about 4 h, plus the WfP cell's stack and site (Terraform, two Wrangler uploads, the WordPress install: expected 10 to 15 minutes, NOT MEASURED) and
+#   the teardown (a few minutes). That leaves about 1.5 h of the 6 h token; the job stops starting cells 15 minutes before the token ends.
+#
+# The token (minted by the lead) holds exactly 6 groups: Workers Scripts Write, Workers KV Storage Write, Workers R2 Storage Write, Hyperdrive Write,
+# Workers Observability Read, Account: SSL and Certificates Read. The last one is read by a Hyperdrive create (it answers 403 2000 "SSL Read permission is
+# required" without it); token-check reads the CA certificate by id and stops the job first with a clear line.
 #
 # creds.env keys (a FIXED list per CONFIGS, checked before the file is read; a key not in the list, or a missing one, stops the job):
 #   always:       CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
-#   any a-*:      AZ_MYSQL_HOST HD_CA_CERT_ID   (the resident CA certificate id: a UUID with dashes, 36 characters, passed and compared unchanged)
+#   any a-*, wa:  AZ_MYSQL_HOST HD_CA_CERT_ID   (the resident CA certificate id: a UUID with dashes, 36 characters, passed and compared unchanged)
 #   a-c20:        C20_USER C20_PASSWORD C20_DATABASE
-#   a-c100:       C100_USER C100_PASSWORD C100_DATABASE
-# BOX_PUBLIC_KEYS (names, not secrets): CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C20_USER C20_DATABASE C100_USER C100_DATABASE
+#   a-c100 or wa-c100: C100_USER C100_PASSWORD C100_DATABASE
+# BOX_PUBLIC_KEYS (names, not secrets): CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C20_USER C20_DATABASE C100_USER C100_DATABASE   (unchanged by wa-c100)
 #
-# Names: the Workers are mr1214l-a20, mr1214l-a100 and mr1214l-b; the Hyperdrive configs mr1214l-hd20 and mr1214l-hd100; the standalone path adds
-# pf-sa-<worker>-media (R2) and pf-sa-<worker>-oc (KV). Every create and delete goes through a name check (lat_cf.py: mr1214l-* and pf-sa-mr1214l-* only).
+# Names: the Workers are mr1214l-a20, mr1214l-a100 and mr1214l-b; the Hyperdrive configs mr1214l-hd20, mr1214l-hd100 and mr1214l-hdwa; the standalone path adds
+# pf-sa-<worker>-media (R2) and pf-sa-<worker>-oc (KV). The WfP kind a cell (config wa-c100, site mr1214l-wa) owns ONE stack, all from the grammar of TM-MR1214 MUST 4:
+#   dispatch namespace mr1214l-wa-ns, outbound Worker mr1214l-wa-out, site map (KV) mr1214l-wa-sites, probe name wp-wfp-probe-mr1214l-wa (never made: the job does
+#   not run up.sh), dispatcher wp-mr1214l-wa, user script site-mr1214l-wa (inside the namespace), media bucket wp-wfp-mr1214l-wa-media, object cache KV
+#   wp-wfp-mr1214l-wa-oc, and the Hyperdrive config mr1214l-hdwa (made by lat_cf, ADOPTED by the site, so it is the same kind of config as a-c100's).
+# The job sets NAMESPACE, WFP_OUTBOUND, WFP_SITEMAP_TITLE and WFP_PROBE itself, uses LOCAL Terraform state on the box (no state bucket), and REFUSES to run when any of them
+# is a default (wp-wfp, wp-wfp-sites, wp-wfp-outbound, wp-probe), outside the grammar, or not distinct. It does not run up.sh or down.sh (they make and remove pf-purge-budget,
+# wp-cacheprobe and wp-cacheprobe-direct, which have no prefix), sets no zone, no custom domain and no shared dispatcher (workers.dev only), and sets PURGE_BUDGET_BIND=0 so
+# the site never binds the account purge budget (the standalone path does not either). Every create and delete goes through a name check (lat_cf.py, one grammar).
 # The database host must be the exact sprint host (lat_cf.py SPRINT_HOST). The resident CA certificate is referenced by id and never changed.
+#
+# The WfP cell, in order: reset the C100 database to NO tables (the site user drops them: DROP right needed, else the job stops with a line), make and verify the
+# Hyperdrive config, stage the approach A build from the untrusted phase, bring up the stack (Terraform shared root with local state, then the outbound Worker),
+# KIND=a site add with ONBOARD_ENV (adopts the config), read the site token and admin password from the Terraform outputs, then the same probes and cells as a-c100.
+# Logs: the user script is site-mr1214l-wa (the service name the product doctor reads for a namespace script); the dispatcher hop is part of what is measured.
 #
 # Outputs (BOX_OUTPUTS="out.tgz STOP.txt?"): /root/out stays EMPTY until finalize ships the redacted, scanned copy. Inside out.tgz: raw.jsonl, joined-*.jsonl,
 # results-*.json and .md, windows.txt (UTC start and end of every cell, for the Azure metrics read), mysql-status-*.txt, errlog.jsonl, inventory-*.json,
@@ -26,8 +47,10 @@ export HOME=${BOX_ROOT:-/root}
 RUN=__RUN__
 CONFIGS="__CONFIGS__"
 [[ $RUN =~ ^[a-z0-9]{1,8}$ ]] || { echo "RUN is not letters and digits (the operator replaces __RUN__)"; exit 9; }
-for c in $CONFIGS; do case $c in a-c20|a-c100|b) ;; *) echo "CONFIGS holds a name that is not a-c20, a-c100 or b"; exit 9;; esac; done
+for c in $CONFIGS; do case $c in a-c20|a-c100|b|wa-c100) ;; *) echo "CONFIGS holds a name that is not a-c20, a-c100, b or wa-c100"; exit 9;; esac; done
 [ -n "${CONFIGS// /}" ] || { echo "CONFIGS is empty"; exit 9; }
+[ "$(printf '%s\n' $CONFIGS | sort | uniq -d | wc -l | tr -d ' ')" = 0 ] || { echo "CONFIGS names a config twice"; exit 9; }
+case " $CONFIGS " in *" wa-c100 "*) [ "${CONFIGS##* }" = wa-c100 ] || { echo "wa-c100 must be the LAST name of CONFIGS (it runs on the a-c100 database after a-c100 tore down)"; exit 9; } ;; esac
 RT=${BOX_ROOT:-/root}; OUT=$RT/out; O=$RT/stage; PFD=$RT/pf; RAW=$RT/job.raw; HOMEJ=${BOX_PFJOB_WORK:-/home/pfjob/work}; ST=$RT/state   # BOX_ROOT and BOX_PFJOB_WORK: test hooks (tools/box/tests/mr1214-test.py)
 LAT=$PFD/tools/box/jobs/mr1214-latency/lat_cf.py; ATT=$PFD/tests/load/attrib.py
 mkdir -p "$OUT" "$O" "$ST"; chmod 700 "$OUT" "$O" "$ST"; : > "$RAW"; chmod 600 "$RAW"; : > "$RT/vals.extra"; chmod 600 "$RT/vals.extra"
@@ -51,7 +74,9 @@ step() {  # step <name> <command...>: output to its own file; a non-zero exit st
 soft() { local name=$1 rc=0; shift; "$@" > "$O/soft-$name.log" 2>&1 || rc=$?; [ "$rc" = 0 ] || note "could not measure: $name (rc $rc)"; return 0; }
 pfjob_file() { [ -f "$1" ] && [ "$(readlink -f -- "$1")" = "$1" ]; }
 has() { case " $CONFIGS " in *" $1 "*) return 0;; *) return 1;; esac; }
-has_a() { has a-c20 || has a-c100; }
+has_a() { has a-c20 || has a-c100 || has wa-c100; }   # a database host and the CA id are needed
+has_plain_a() { has a-c20 || has a-c100; }           # the standalone approach A cells (bundle-a)
+has_c100() { has a-c100 || has wa-c100; }
 
 # ---- the creds: key names first, then the file is sourced
 creds_keys_ok() {
@@ -71,7 +96,43 @@ creds_keys_ok() {
 WANT="CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID"
 has_a && WANT="$WANT AZ_MYSQL_HOST HD_CA_CERT_ID"
 has a-c20 && WANT="$WANT C20_USER C20_PASSWORD C20_DATABASE"
-has a-c100 && WANT="$WANT C100_USER C100_PASSWORD C100_DATABASE"
+has_c100 && WANT="$WANT C100_USER C100_PASSWORD C100_DATABASE"
+
+
+# ---- the WfP kind a cell: the stack names are CONSTANTS of this file (a test may set the BOX_WFPA_* hooks; the same guard judges them), never read from the environment
+PLACEMENT_A=azure:eastus                      # the placement of every a-* and wa cell (the Azure server is in eastus)
+WA_SITE=${BOX_WFPA_SITE:-mr1214l-wa}; WA_NS=${BOX_WFPA_NAMESPACE:-mr1214l-wa-ns}; WA_OUT=${BOX_WFPA_OUTBOUND:-mr1214l-wa-out}
+WA_SITEMAP=${BOX_WFPA_SITEMAP:-mr1214l-wa-sites}; WA_PROBE=${BOX_WFPA_PROBE:-wp-wfp-probe-mr1214l-wa}; WA_HD=mr1214l-hdwa
+wa_names_ok() {  # prints the refusal and returns 1; 0 only when every stack name is outside the defaults, inside the grammar and distinct
+  local v d seen=" "
+  for v in "$WA_SITE" "$WA_NS" "$WA_OUT" "$WA_SITEMAP" "$WA_PROBE"; do
+    for d in wp-wfp wp-wfp-sites wp-wfp-outbound wp-dispatch wp-probe pf-purge-budget wp-on-cf-tfstate wp-cacheprobe wp-cacheprobe-direct; do
+      [ "$v" != "$d" ] || { echo "the stack name [$v] is a default name: refused"; return 1; }
+    done
+    case $seen in *" $v "*) echo "the stack names are not distinct ([$v] twice): refused"; return 1 ;; esac
+    seen="$seen$v "
+  done
+  [[ $WA_SITE =~ ^mr1214l-[a-z0-9-]{1,16}$ ]] || { echo "the site name is outside mr1214l-<x>: refused"; return 1; }
+  [[ $WA_NS =~ ^mr1214l-[a-z0-9-]{1,40}$ ]] || { echo "NAMESPACE is outside mr1214l-<x>: refused"; return 1; }
+  [[ $WA_OUT =~ ^mr1214l-[a-z0-9-]{1,40}$ ]] || { echo "WFP_OUTBOUND is outside mr1214l-<x>: refused"; return 1; }
+  [[ $WA_SITEMAP =~ ^mr1214l-[a-z0-9-]{1,40}$ ]] || { echo "WFP_SITEMAP_TITLE is outside mr1214l-<x>: refused"; return 1; }
+  [[ $WA_PROBE =~ ^wp-wfp-probe-mr1214l-[a-z0-9-]{1,20}$ ]] || { echo "WFP_PROBE is outside wp-wfp-probe-mr1214l-<x>: refused"; return 1; }
+  # the one grammar function (lat_cf.py) judges every name the stack and the product make, the ones derived from the site name too
+  python3 -I "$LAT" names-check "ns:$WA_NS" "worker:$WA_OUT" "kv:$WA_SITEMAP" "worker:$WA_PROBE" "worker:wp-$WA_SITE" "nsscript:site-$WA_SITE" \
+    "bucket:wp-wfp-$WA_SITE-media" "kv:wp-wfp-$WA_SITE-oc" "hd:$WA_HD" || { echo "a stack name is outside the grammar (lat_cf.py names-check): refused"; return 1; }
+}
+wa_env() {  # in a SUBSHELL, before any lib.sh: the environment of the WfP stack is rebuilt from the constants. Nothing of the caller's WFP_*, TF_VAR_*, zone or default names survives.
+  local v
+  for v in $(compgen -e); do
+    case $v in WFP_*|TF_VAR_*|SHARED_*|NAMESPACE|OUTBOUND|PLACEMENT|SITE_KIND|KIND|HYPERDRIVE_*|ONBOARD_ENV|MYSQL_*|BUILD|PURGE_*|ALLOW_*|ACCOUNT_ID|SAAS_*|SITES|CHECK|CACHE_PROBE|APP|C20_*|C100_*|AZ_MYSQL_*|HD_CA_*|DROP_SETTINGS|OBSERVABILITY|WOO_ACTIVE) unset "$v" ;; esac
+  done
+  export ACCOUNT_ID=$CLOUDFLARE_ACCOUNT_ID NAMESPACE=$WA_NS WFP_OUTBOUND=$WA_OUT WFP_SITEMAP_TITLE=$WA_SITEMAP WFP_PROBE=$WA_PROBE
+}
+wa_effective_check() {  # after lib.sh was sourced: the names lib.sh RESOLVED are the constants (a default that crept in shows here), and the state is local
+  [ "$NAMESPACE" = "$WA_NS" ] && [ "$OUTBOUND" = "$WA_OUT" ] && [ "${TF_VAR_sitemap_title:-}" = "$WA_SITEMAP" ] && [ "$WFP_PROBE" = "$WA_PROBE" ] \
+    && [ -z "${WFP_STATE:-}" ] && [ -z "${WFP_STATE_BUCKET:-}" ] && [ -z "$(compgen -e | grep -E '^(TF_VAR_saas|TF_VAR_zone|WFP_SAAS|WFP_SUBDOMAIN)')" ] && [ "${WFP_CUSTOM_DOMAIN:-0}" = 0 ] \
+    && [ "$NAMESPACE" != wp-wfp ] && [ "$OUTBOUND" != wp-wfp-outbound ] || { echo "REFUSED: the stack names lib.sh resolved are not the constants of this job (or a state, zone or custom domain input is set)"; return 1; }
+}
 
 # ---- teardown and finalize
 HDMADE=$RT/hd-made.txt; : > "$HDMADE"
@@ -80,6 +141,7 @@ status_of() { curl -q -s -o /dev/null -w '%{http_code}' -K <(printf 'header = "A
 teardown_site() {  # teardown_site <name> <kind a|wp>: worker remove, the media bucket of an A site, the Hyperdrive config; each read back
   local name=$1 kind=$2 rc=0 hid
   log "teardown $name"
+  if [ "$kind" = wa ]; then teardown_wa "$name"; return 0; fi
   if [ "$kind" = wp ]; then node "$PFD/bin/pagefeather.mjs" worker remove "$name" --delete-data > "$O/teardown-$name.log" 2>&1 || rc=$?
   else node "$PFD/bin/pagefeather.mjs" worker remove "$name" >> "$O/teardown-$name.log" 2>&1 || rc=$?; fi
   if [ "$rc" != 0 ] || [ "$(status_of "workers/scripts/$name")" != 404 ]; then
@@ -92,6 +154,44 @@ teardown_site() {  # teardown_site <name> <kind a|wp>: worker remove, the media 
       case $hname in mr1214l-hd*) python3 -I "$LAT" hyperdrive-delete "$hid" --made-file "$HDMADE" >> "$O/teardown-$name.log" 2>&1 || note "teardown $name: Hyperdrive $hname did not delete" ;; esac
     done < "$HDMADE"
   fi
+}
+wa_tf_out() {  # wa_tf_out <output name>: one terraform output of the WfP site workspace, on stdout (a secret goes to a file or a pipe, never argv)
+  ( cd "$PFD/deploy/wfp/terraform/site" && TF_WORKSPACE=$WA_SITE terraform output -raw "$1" ) < /dev/null
+}
+wa_collect_secrets() {  # best effort, BEFORE the redaction: every secret value of the WfP site is added to the mask list, even from a failed add
+  local o v
+  for o in admin_password spike_token snapshot_token invoice_token wp_salt; do v=$(wa_tf_out "$o" 2> /dev/null) && addval "$v"; done
+  return 0
+}
+wa_site_remove() ( wa_env; cd "$PFD" || exit 1; PURGE_BUDGET_BIND=0 ./deploy/wfp/site remove "$WA_SITE" < /dev/null )
+wa_stack_down() (
+  wa_env; cd "$PFD" || exit 1
+  . deploy/wfp/lib.sh; need_account; saas_inputs down || exit 2
+  wa_effective_check || exit 23
+  tfr_init shared -input=false > /dev/null || { echo "terraform init of the shared root failed"; exit 1; }
+  shared_namespace_check || exit 2
+  log "outbound Worker $OUTBOUND"
+  (cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name "$OUTBOUND" --force) > /dev/null 2>&1 < /dev/null || true
+  gone "outbound Worker" "/workers/scripts/$OUTBOUND"
+  log "shared: the site map and namespace $NAMESPACE"
+  shared_destroy < /dev/null || exit 1
+  gone "namespace $NAMESPACE" "/workers/dispatch/namespaces/$NAMESPACE"
+)
+teardown_wa() {  # the product remove first, then EVERY owned name by name (each idempotent, each checked by the one grammar), then the stack
+  local name=$1 lg="$O/teardown-$1.log" rc=0 hid hname
+  wa_collect_secrets
+  wa_site_remove >> "$lg" 2>&1 || { rc=$?; note "teardown $name: the product site remove ended rc $rc; the by-name fallback follows"; }
+  python3 -I "$LAT" worker-delete "wp-$name" >> "$lg" 2>&1 < /dev/null || note "teardown $name: the dispatcher wp-$name did not delete: remove it by name"
+  python3 -I "$LAT" worker-delete "site-$name" --namespace "$WA_NS" >> "$lg" 2>&1 < /dev/null || note "teardown $name: the user script site-$name did not delete: remove it by name"
+  python3 -I "$LAT" kv-delete "wp-wfp-$name-oc" >> "$lg" 2>&1 < /dev/null || note "teardown $name: the object cache KV did not delete: remove it by name"
+  python3 -I "$LAT" r2-delete "wp-wfp-$name-media" >> "$lg" 2>&1 < /dev/null || note "teardown $name: the media bucket did not delete: remove it by name"
+  while read -r hid hname; do
+    case $hname in mr1214l-hd*) python3 -I "$LAT" hyperdrive-delete "$hid" --made-file "$HDMADE" >> "$lg" 2>&1 < /dev/null || note "teardown $name: Hyperdrive $hname did not delete" ;; esac
+  done < "$HDMADE"
+  wa_stack_down >> "$lg" 2>&1 || note "teardown $name: the stack removal ended non-zero; the by-name fallback follows"
+  python3 -I "$LAT" worker-delete "$WA_OUT" >> "$lg" 2>&1 < /dev/null || note "teardown $name: the outbound Worker did not delete: remove it by name"
+  python3 -I "$LAT" kv-delete "$WA_SITEMAP" >> "$lg" 2>&1 < /dev/null || note "teardown $name: the site map did not delete: remove it by name"
+  python3 -I "$LAT" namespace-delete "$WA_NS" >> "$lg" 2>&1 < /dev/null || note "teardown $name: the dispatch namespace did not delete: remove it by name"
 }
 teardown_all() {
   [ "$TORN_DOWN" = 0 ] || return 0
@@ -138,6 +238,9 @@ cd "$PFD" || die "no trusted clone" 22
 case $CLOUDFLARE_ACCOUNT_ID in 32ce15b8*) ;; *) die "the account is not the Paid test account 32ce15b8 (a prefix check on the id)" 23 ;; esac
 SPRINT_HOST=rc1212-mysql.mysql.database.azure.com
 if has_a; then [ "$AZ_MYSQL_HOST" = "$SPRINT_HOST" ] || die "the database host is not the exact sprint host" 23; fi
+if has wa-c100; then
+  wamsg=$(wa_names_ok) || { log "CHECK: $wamsg: STOP"; printf 'STOPPED: %s\n' "$wamsg" > "$O/STOP.txt"; exit 23; }
+fi
 
 # ---- the bundles: DATA from the untrusted phase, checked, then extracted into root's own directory
 bundles_stage() {
@@ -149,16 +252,18 @@ bundles_stage() {
   [ -s "$w/list.txt" ] || { echo "CHECK: tarball is empty"; return 30; }
   awk 'substr($0,1,1) !~ /^[-d]$/ { bad = 1 } END { exit bad }' "$w/listv.txt" || { echo "CHECK: a link or special file: refused"; return 31; }
   awk '$0 ~ /^\// || $0 ~ /(^|\/)\.\.(\/|$)/ { bad = 1 } END { exit bad }' "$w/list.txt" || { echo "CHECK: an absolute or .. path: refused"; return 32; }
-  awk '$0 != "./" && $0 !~ /^\.\/bundle-(a|b)(\/|$)/ { bad = 1 } END { exit bad }' "$w/list.txt" || { echo "CHECK: an entry outside bundle-a/ and bundle-b/: refused"; return 33; }
+  awk '$0 != "./" && $0 !~ /^\.\/bundle-(a|b|wa)(\/|$)/ { bad = 1 } END { exit bad }' "$w/list.txt" || { echo "CHECK: an entry outside bundle-a/, bundle-b/ and bundle-wa/: refused"; return 33; }
   rm -rf "$w" "$RT/bundles"; mkdir -p "$RT/bundles"
   tar -xzf "$RT/bundles.tgz" -C "$RT/bundles" --no-same-owner --no-same-permissions || return 34
-  has_a && { [ -f "$RT/bundles/bundle-a/modules/index-a-lean.js" ] || { echo "CHECK: no approach A main module"; return 35; }; }
+  has_plain_a && { [ -f "$RT/bundles/bundle-a/modules/index-a-lean.js" ] || { echo "CHECK: no approach A main module"; return 35; }; }
+  has wa-c100 && { [ -f "$RT/bundles/bundle-wa/build/build-id.js" ] || { echo "CHECK: no approach A build for the WfP cell (bundle-wa/build/build-id.js)"; return 35; }; }
   has b && { [ -f "$RT/bundles/bundle-b/modules/index.js" ] || { echo "CHECK: no b-dosql main module"; return 35; }; }
   echo "staged: $(ls "$RT/bundles" | tr '\n' ' ')"
 }
 
 # ---- before any write: the token life, and the account holds no mr1214l- name (a baseline of zero, or the run stops)
-step token-check python3 -I "$LAT" token-check
+TCARGS=(); has_a && TCARGS+=(--ca-id "$HD_CA_CERT_ID"); has wa-c100 && TCARGS+=(--wfp)
+step token-check python3 -I "$LAT" token-check ${TCARGS[@]+"${TCARGS[@]}"}
 step baseline python3 -I "$LAT" inventory-clean
 cp "$O/step-"*"-baseline.log" "$O/inventory-start.json" 2> /dev/null || true
 step bundles bundles_stage
@@ -188,6 +293,59 @@ site_url() {  # the workers.dev address of an owned Worker: the account subdomai
   [[ $sub =~ ^[a-z0-9-]+$ ]] && echo "https://$1.$sub.workers.dev"
 }
 
+mysql_sql() {  # mysql_sql <user> <pwvar> <db>: SQL on stdin, rows on stdout (tab separated, no header). The password is in MYSQL_PWD for the one command, never argv.
+  local user=$1 pwvar=$2 db=$3
+  # TM-MR1214 MUST 20 (e): the host must be the exact sprint host before a connection is opened
+  [ "$AZ_MYSQL_HOST" = "$SPRINT_HOST" ] || { echo "REFUSED: the database host is not the exact sprint host" >&2; return 1; }
+  command -v mysql > /dev/null && [ -s "$CA_PEM" ] || { echo "no mysql client or no CA file on the box" >&2; return 1; }
+  MYSQL_PWD=${!pwvar} timeout 120 mysql --host="$AZ_MYSQL_HOST" --user="$user" --database="$db" --ssl-mode=VERIFY_IDENTITY --ssl-ca="$CA_PEM" --batch --skip-column-names
+}
+wa_reset_schema() {  # the C100 database holds no table before the WfP site is added (a-c100 left WordPress there): drop every table with the site user, read back zero
+  local t n tables
+  [[ $C100_DATABASE =~ ^[A-Za-z0-9_]{1,64}$ ]] || { echo "the database name is not plain"; return 1; }
+  tables=$(printf "SELECT table_name FROM information_schema.tables WHERE table_schema='%s'\n" "$C100_DATABASE" | mysql_sql "$C100_USER" C100_PASSWORD "$C100_DATABASE") || { echo "could not list the tables of the database"; return 1; }
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    [[ $t =~ ^[A-Za-z0-9_]{1,64}$ ]] || { echo "a table name is not plain: refused"; return 1; }
+  done <<< "$tables"
+  if [ -n "$tables" ]; then
+    { echo "SET FOREIGN_KEY_CHECKS=0;"; while IFS= read -r t; do [ -z "$t" ] || printf 'DROP TABLE IF EXISTS `%s`;\n' "$t"; done <<< "$tables"; } | mysql_sql "$C100_USER" C100_PASSWORD "$C100_DATABASE" \
+      || { echo "the DROP failed: the site user needs the DROP right on its own database (the lead drops the tables by hand, or grants it)"; return 1; }
+  fi
+  n=$(printf "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='%s'\n" "$C100_DATABASE" | mysql_sql "$C100_USER" C100_PASSWORD "$C100_DATABASE") || return 1
+  echo "tables before: $(printf '%s\n' "$tables" | grep -c . || true); tables after: $n"
+  [ "$n" = 0 ] || { echo "the database still holds objects (a view or a table): the lead cleans it by hand"; return 1; }
+}
+wa_stage_build() {  # the approach A build of the untrusted phase (DATA, already checked) becomes the build of root's own clone
+  [ -f "$RT/bundles/bundle-wa/build/build-id.js" ] || { echo "no staged build"; return 1; }
+  rm -rf "$PFD/runtime/build" && cp -R "$RT/bundles/bundle-wa/build" "$PFD/runtime/build" || return 1
+  echo "staged build $(sed -n 's/export default "\(.*\)";/\1/p' "$PFD/runtime/build/build-id.js")"
+}
+wa_stack_up() (
+  wa_env; cd "$PFD" || exit 1
+  . deploy/wfp/lib.sh; need_account; saas_inputs up || exit 2
+  wa_effective_check || exit 23
+  mkdir -p "$GEN"
+  tfr_init shared -input=false > /dev/null || { echo "terraform init of the shared root failed"; exit 1; }
+  log "shared: namespace $NAMESPACE and the site map $WFP_SITEMAP_TITLE (local state)"
+  shared_apply "$NAMESPACE" || exit 1
+  KV_ID=$(tfr shared output -raw kv_namespace_id) || exit 1
+  log "outbound Worker $OUTBOUND"
+  render_outbound > "$GEN/outbound.toml"
+  wrangler_deploy "$GEN" "$RT/outbound.log" --config outbound.toml || { tail -20 "$RT/outbound.log"; exit 1; }
+  echo "stack up: namespace $NAMESPACE, site map id ${KV_ID:0:8}..., outbound $OUTBOUND"
+)
+wa_site_add() (  # the product's own add: KIND=a, the Hyperdrive config adopted from the onboard file, build from the staged directory (BUILD=0), logs on
+  wa_env; cd "$PFD" || exit 1
+  env BUILD=0 KIND=a WOO_ACTIVE=1 OBSERVABILITY=1 PURGE_BUDGET_BIND=0 PLACEMENT="$PLACEMENT_A" ONBOARD_ENV="$ST/wa.onboard.env" ./deploy/wfp/site add "$WA_SITE" < /dev/null
+)
+wa_write_secret_files() {  # the site token and the admin login, from the Terraform outputs of the site workspace, to mode 600 files; every value is also added to the mask list
+  local o v
+  ( umask 077; wa_tf_out spike_token > "$TOKF" ) || return 1
+  ( umask 077; wa_tf_out admin_password | python3 -I -c 'import json,sys; print(json.dumps({"user": "admin", "password": sys.stdin.read().strip()}))' > "$ADMF" ) || return 1
+  for o in admin_password spike_token snapshot_token invoice_token wp_salt; do v=$(wa_tf_out "$o" 2> /dev/null) && addval "$v"; done
+  [ -s "$TOKF" ] && [ -s "$ADMF" ]
+}
 deploy_cfg() {  # deploy_cfg <cfg>: sets NAME KIND URL TOKF ADMF
   local cfg=$1 hid hn user pwvar db rc
   TOKF=$ST/$cfg.token; ADMF=$ST/$cfg.admin.json
@@ -195,12 +353,27 @@ deploy_cfg() {  # deploy_cfg <cfg>: sets NAME KIND URL TOKF ADMF
     a-c20)  NAME=mr1214l-a20;  KIND=a;  hn=mr1214l-hd20;  user=$C20_USER;  pwvar=C20_PASSWORD;  db=$C20_DATABASE ;;
     a-c100) NAME=mr1214l-a100; KIND=a;  hn=mr1214l-hd100; user=$C100_USER; pwvar=C100_PASSWORD; db=$C100_DATABASE ;;
     b)      NAME=mr1214l-b;    KIND=wp ;;
+    wa-c100) NAME=$WA_SITE;    KIND=wa; hn=$WA_HD;       user=$C100_USER; pwvar=C100_PASSWORD; db=$C100_DATABASE ;;
   esac
+  if [ "$KIND" = wa ]; then
+    echo "$NAME wa" >> "$SITES_MADE"   # first: a failure anywhere below is torn down by name
+    wa_reset_schema || return 1
+    hid=$(python3 -I "$LAT" hyperdrive-create "$hn" --host "$AZ_MYSQL_HOST" --port 3306 --database "$db" --user "$user" --password-env "$pwvar" --ca-id "$HD_CA_CERT_ID" --made-file "$HDMADE") || return 1
+    python3 -I "$LAT" hyperdrive-verify "$hid" --ca-id "$HD_CA_CERT_ID" --user "$user" --database "$db" || return 1
+    ( umask 077; printf 'HYPERDRIVE_ID=%s\nPROVIDER=azure\nPLACEMENT=%s\n' "$hid" "$PLACEMENT_A" > "$ST/wa.onboard.env" ) || return 1
+    wa_stage_build || return 1
+    wa_stack_up || return 1
+    wa_site_add || return 1
+    wa_write_secret_files || { echo "no token file or admin file after the site add"; return 1; }
+    URL=$(site_url "wp-$NAME"); [ -n "$URL" ] || { echo "no site URL for wp-$NAME"; return 1; }
+    echo "$URL"
+    return 0
+  fi
   if [ "$KIND" = a ]; then
     hid=$(python3 -I "$LAT" hyperdrive-create "$hn" --host "$AZ_MYSQL_HOST" --port 3306 --database "$db" --user "$user" --password-env "$pwvar" --ca-id "$HD_CA_CERT_ID" --made-file "$HDMADE") || return 1
     echo "$NAME a" >> "$SITES_MADE"
     python3 -I "$LAT" hyperdrive-verify "$hid" --ca-id "$HD_CA_CERT_ID" --user "$user" --database "$db" || return 1
-    A_BUNDLE_DIR=$RT/bundles/bundle-a/modules node "$PFD/bin/pagefeather.mjs" worker add --kind a "$NAME" --hyperdrive "$hid" --placement azure:eastus --token-file "$TOKF" --admin-file "$ADMF" || return 1
+    A_BUNDLE_DIR=$RT/bundles/bundle-a/modules node "$PFD/bin/pagefeather.mjs" worker add --kind a "$NAME" --hyperdrive "$hid" --placement "$PLACEMENT_A" --token-file "$TOKF" --admin-file "$ADMF" || return 1
   else
     echo "$NAME wp" >> "$SITES_MADE"
     BDOSQL_BUNDLE_DIR=$RT/bundles/bundle-b/modules node "$PFD/bin/pagefeather.mjs" worker add --kind wp "$NAME" --token-file "$TOKF" --admin-file "$ADMF" || return 1
@@ -212,6 +385,7 @@ deploy_cfg() {  # deploy_cfg <cfg>: sets NAME KIND URL TOKF ADMF
   echo "$URL"
 }
 
+is_a() { [ "$KIND" = a ] || [ "$KIND" = wa ]; }   # the approach A engine: a standalone Worker (a) or a namespace user script (wa)
 in_window() { [ "$(epoch)" -lt "$DEADLINE" ]; }
 
 fetch_logs() {  # fetch_logs <script> <from_s> <to_s> <file>: the Workers Logs of a window, appended. A failure to read is a STOP (no header fallback).
@@ -225,21 +399,23 @@ run_cfg() {  # run_cfg <cfg>
   : > "$raw"; : > "$logf"
   step "deploy-$cfg" deploy_cfg "$cfg"
   url=$(tail -1 "$O/step-$(printf %02d "$STEPN")-deploy-$cfg.log")
-  [[ $url =~ ^https://mr1214l-[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$ ]] || die "the site URL is not a mr1214l- workers.dev URL" 22
+  [[ $url =~ ^https://(wp-)?mr1214l-[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$ ]] || die "the site URL is not a mr1214l- workers.dev URL" 22
+  # the service name of the Workers Logs: the Worker itself, or for the WfP cell the user script inside the namespace
+  if [ "$KIND" = wa ]; then LOGSVC="site-$NAME"; else LOGSVC=$NAME; fi
   python3 -I "$ATT" floor --site "$url" --cfg "$cfg" --raw "$raw" > /dev/null 2>&1 || note "floor probe failed for $cfg"
   # the instrument first: a token request must carry a timing source, else the cell would read as "unattributed" and look like a result
   local probe_id
   probe_id="a$(printf '%011x' $((RANDOM * RANDOM)))"
   curl -q -s -D "$O/probe-$cfg.hdr" -o /dev/null -K <(printf 'header = "x-spike-token: %s"\nheader = "x-perf-id: %s"\n' "$(tr -d '\n' < "$TOKF")" "$probe_id") "$url/?nocache=probe" || die "probe request failed for $cfg" 22
-  if [ "$KIND" = a ]; then
+  if is_a; then
     grep -qi '^x-php-ms:' "$O/probe-$cfg.hdr" || die "the token request carries no x-php-ms: the instrument cannot produce a reading" 24
-    step "obs-$cfg" python3 -I "$LAT" obs-on "$NAME"
+    if [ "$KIND" = wa ]; then step "obs-$cfg" python3 -I "$LAT" obs-on "$LOGSVC" --namespace "$WA_NS"; else step "obs-$cfg" python3 -I "$LAT" obs-on "$NAME"; fi
     local t_probe; t_probe=$(epoch)
     local tries=0 found=0
     while [ "$tries" -lt 12 ] && [ "$found" = 0 ]; do
       sleep 15; tries=$((tries + 1))
       curl -q -s -o /dev/null -K <(printf 'header = "x-spike-token: %s"\nheader = "x-perf-id: %s"\n' "$(tr -d '\n' < "$TOKF")" "$probe_id") "$url/?nocache=probe2" || true
-      python3 -I "$LAT" logs-query "$NAME" $(( (t_probe - 60) * 1000 )) $(( ($(epoch) + 30) * 1000 )) --probe > "$O/logs-probe-$cfg.json" 2> "$O/logs-probe-$cfg.err" || { cat "$O/logs-probe-$cfg.err" >> "$O/notes.txt"; die "the Workers Logs query failed (call and status in notes.txt); no header fallback" 25; }
+      python3 -I "$LAT" logs-query "$LOGSVC" $(( (t_probe - 60) * 1000 )) $(( ($(epoch) + 30) * 1000 )) --probe > "$O/logs-probe-$cfg.json" 2> "$O/logs-probe-$cfg.err" || { cat "$O/logs-probe-$cfg.err" >> "$O/notes.txt"; die "the Workers Logs query failed (call and status in notes.txt); no header fallback" 25; }
       grep -q "$probe_id" "$O/logs-probe-$cfg.json" && found=1
     done
     [ "$found" = 1 ] || die "the Workers Logs query answers but the perf line of the probe id never appeared in 180 s (the join cannot be made)" 25
@@ -262,19 +438,19 @@ run_cfg() {  # run_cfg <cfg>
     rep=1
     while [ "$rep" -le "$reps" ]; do
       if ! in_window || [ $(( $(epoch) + secs + 60 )) -ge "$DEADLINE" ]; then note "$cfg $cls $users clients rep $rep onward: NOT RUN (the window ended; resume point)"; break; fi
-      [ "$KIND" = a ] && mysql_status "$cfg" "before $cls $users rep $rep" "$STAT_USER" "$STAT_PWVAR" "$STAT_DB"
+      is_a && mysql_status "$cfg" "before $cls $users rep $rep" "$STAT_USER" "$STAT_PWVAR" "$STAT_DB"
       t0=$(epoch)
       python3 -I "$ATT" cell --site "$url" --cfg "$cfg" --cls "$cls" --users "$users" --seconds "$secs" --rep "$rep" --phase warm --raw "$raw" --errlog "$O/errlog.jsonl" --token-file "$TOKF" --admin-file "$ADMF" >> "$O/windows.txt" 2>&1
       t1=$(epoch)
-      if [ "$KIND" = a ]; then
+      if is_a; then
         mysql_status "$cfg" "after $cls $users rep $rep" "$STAT_USER" "$STAT_PWVAR" "$STAT_DB"
-        fetch_logs "$NAME" "$t0" "$t1" "$logf" || die "the Workers Logs of a cell could not be read (call in notes.txt); no header fallback" 25
+        fetch_logs "$LOGSVC" "$t0" "$t1" "$logf" || die "the Workers Logs of a cell could not be read (call in notes.txt); no header fallback" 25
       fi
       sleep 10; rep=$((rep + 1))
     done
   done
   python3 -I "$ATT" floor --site "$url" --cfg "$cfg" --raw "$raw" --rep 0 > /dev/null 2>&1 || true
-  if [ "$KIND" = a ]; then python3 -I "$ATT" join --raw "$raw" --logs "$logf" --out "$O/joined-$cfg.jsonl" > "$O/join-$cfg.txt" 2>&1 || note "join failed for $cfg"
+  if is_a; then python3 -I "$ATT" join --raw "$raw" --logs "$logf" --out "$O/joined-$cfg.jsonl" > "$O/join-$cfg.txt" 2>&1 || note "join failed for $cfg"
   else cp "$raw" "$O/joined-$cfg.jsonl"; fi
   python3 -I "$ATT" report --joined "$O/joined-$cfg.jsonl" --out "$O/results-$cfg.json" || note "report failed for $cfg"
   cp "$raw" "$O/raw-$cfg.jsonl"
@@ -283,7 +459,7 @@ run_cfg() {  # run_cfg <cfg>
 }
 
 for cfg in $CONFIGS; do
-  case $cfg in a-c20) STAT_USER=$C20_USER; STAT_PWVAR=C20_PASSWORD; STAT_DB=$C20_DATABASE ;; a-c100) STAT_USER=$C100_USER; STAT_PWVAR=C100_PASSWORD; STAT_DB=$C100_DATABASE ;; *) STAT_USER=""; STAT_PWVAR=""; STAT_DB="" ;; esac
+  case $cfg in a-c20) STAT_USER=$C20_USER; STAT_PWVAR=C20_PASSWORD; STAT_DB=$C20_DATABASE ;; a-c100|wa-c100) STAT_USER=$C100_USER; STAT_PWVAR=C100_PASSWORD; STAT_DB=$C100_DATABASE ;; *) STAT_USER=""; STAT_PWVAR=""; STAT_DB="" ;; esac
   run_cfg "$cfg"
 done
 log "all configs done"

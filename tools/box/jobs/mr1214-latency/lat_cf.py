@@ -1,26 +1,45 @@
 #!/usr/bin/env python3
-"""Cloudflare calls of the mr1214 latency job (#2549), on one account, for names that start with mr1214l- only.
+"""Cloudflare calls of the mr1214 latency job (#2549), on one account (32ce15b8), for names that start with mr1214l- (or sit in the grammar below) only.
 
 The token comes from CLOUDFLARE_API_TOKEN in the environment and the account from CLOUDFLARE_ACCOUNT_ID. A database password comes from the
 environment variable named by --password-env. Nothing secret is printed; a failure prints the call (method and path), the status and the
 Cloudflare error codes and messages, never a request body.
 
-  token-check                   the token reads back active; refuses a life over 6 h 10 min (TM-MR1214 MUST 14, reason stated in plan.json)
-  hyperdrive-create NAME        origin from --host --port --database --user --password-env; VERIFY_IDENTITY with --ca-id; caching off
-  hyperdrive-delete ID          deletes the config only if it was made by this run (its id is in --made-file) and its name is owned
-  inventory                     prints every name starting with mr1214l- (Workers, KV, R2, Hyperdrive) as JSON, with the counts of each list
-  inventory-clean               exit 0 only when that list is empty and every list was read whole
-  r2-delete NAME                deletes an owned, EMPTY R2 bucket (pf-sa-mr1214l-*), reads back 404
-  obs-on SCRIPT                 Workers Logs on, events only, query string redacted (deploy/wfp/obs_settings.py), read back (else off, exit 3)
-  worker-delete SCRIPT          fallback after worker remove failed: delete an owned Worker, read back 404
-  logs-query SCRIPT FROM TO     the Workers Observability telemetry query for a window (ms epoch), JSON out; --probe prints the call and status
-Owned names: mr1214l-*, pf-sa-mr1214l-*. Nothing else is touched. The RESIDENT CA certificate is referenced by id and never modified.
+  token-check [--ca-id ID] [--wfp]   the token reads back active; refuses a life over 6 h 10 min (TM-MR1214 MUST 14, reason stated in plan.json).
+                                     With --ca-id it reads the resident CA certificate BY ID (GET mtls_certificates/ID): a Hyperdrive create with that id
+                                     answers 403 2000 "SSL Read permission is required" when the token lacks Account: SSL and Certificates Read, so the
+                                     job stops here with a clear line instead. With --wfp it reads the dispatch namespace list (Workers Scripts).
+  hyperdrive-create NAME             origin from --host --port --database --user --password-env; VERIFY_IDENTITY with --ca-id; caching off
+  hyperdrive-delete ID               deletes the config only if it was made by this run (its id is in --made-file) and its name is owned
+  inventory                          prints every owned name (Workers, KV, R2, Hyperdrive, dispatch namespaces and the scripts in the owned ones) as JSON
+  inventory-clean                    exit 0 only when that list is empty and every list was read whole
+  r2-delete NAME                     deletes an owned, EMPTY R2 bucket (pf-sa-mr1214l-* or wp-wfp-mr1214l-*), reads back 404
+  kv-delete TITLE                    deletes the one KV namespace with that exact owned title (by id, the title read again just before), reads back 404
+  obs-on SCRIPT [--namespace NS]     Workers Logs on, events only, query string redacted (deploy/wfp/obs_settings.py), read back (else off, exit 3)
+  worker-delete SCRIPT [--namespace NS]
+                                     fallback after the product remove failed: delete an owned Worker (or an owned site-mr1214l-* script inside an
+                                     owned namespace), read back 404
+  namespace-delete NS                deletes an owned dispatch namespace: each script in it must be an owned site-mr1214l-* name (else refused, nothing
+                                     deleted), the scripts go first, then the namespace; read back 404
+  names-check KIND:NAME ...          exit 0 only when every name is owned for its kind (ns worker nsscript bucket kv hd); the job asks before it makes a stack
+  logs-query SCRIPT FROM TO          the Workers Observability telemetry query for a window (ms epoch), JSON out; --probe prints the call and status
+Owned names (one grammar, ONE function): mr1214l-* (Workers, Hyperdrive, KV, namespaces), and with a prefix pf-sa-, site- (only inside an owned
+namespace), wp-, wp-wfp- and wp-wfp-probe-. Nothing else is touched. The RESIDENT CA certificate is referenced by id and never modified.
 """
 import json, os, re, sys, time, urllib.error, urllib.request
 
-OWNED = re.compile(r"^(pf-sa-)?mr1214l-[a-z0-9-]{1,40}$")
+# The ONE grammar (TM-MR1214 MUST 4): a name is owned when it is mr1214l-<x>, or one of the fixed prefixes plus mr1214l-<x>. The kinds below narrow it.
+OWNED = re.compile(r"^((pf-sa|site|wp|wp-wfp|wp-wfp-probe)-)?mr1214l-[a-z0-9-]{1,40}$")
+OWNED_WORKER = re.compile(r"^((pf-sa|wp|wp-wfp-probe)-)?mr1214l-[a-z0-9-]{1,40}$")   # a plain Worker: never site-
+OWNED_NS_SCRIPT = re.compile(r"^site-mr1214l-[a-z0-9-]{1,40}$")                       # a script inside an owned dispatch namespace
+OWNED_NS = re.compile(r"^mr1214l-[a-z0-9-]{1,40}$")                                   # a dispatch namespace: no prefix
+OWNED_BUCKET = re.compile(r"^(pf-sa|wp-wfp)-mr1214l-[a-z0-9-]{1,40}$")
+OWNED_HD = re.compile(r"^mr1214l-hd[a-z0-9-]{1,30}$")
+OWNED_KV = re.compile(r"^((pf-sa|wp-wfp)-)?mr1214l-[a-z0-9-]{1,40}$")
+TOKEN_GROUPS = ("Workers Scripts Write, Workers KV Storage Write, Workers R2 Storage Write, Hyperdrive Write, Workers Observability Read, "
+                "Account: SSL and Certificates Read")
 API = "https://api.cloudflare.com/client/v4"
-# Up to 6 h 10 min: TM-MR1214 MUST 14 allows more than 3 h only for a row that states why (the plan's token_life_reason: one sequential client host, three configs).
+# Up to 6 h 10 min: TM-MR1214 MUST 14 allows more than 3 h only for a row that states why (the plan's token_life_reason: one sequential client host, four configs).
 MAX_TOKEN_LIFE_S = 6 * 3600 + 600
 # The one exact database host of this sprint (TM-MR1214 MUST 17 and 20): not a pattern.
 SPRINT_HOST = "rc1212-mysql.mysql.database.azure.com"
@@ -37,6 +56,18 @@ def ca_id_ok(v):
 
 def owned(name):
     return isinstance(name, str) and OWNED.match(name) is not None
+
+
+def _m(rx, name):
+    return isinstance(name, str) and rx.match(name) is not None
+
+
+def owned_worker(n): return _m(OWNED_WORKER, n)
+def owned_ns_script(n): return _m(OWNED_NS_SCRIPT, n)
+def owned_ns(n): return _m(OWNED_NS, n)
+def owned_bucket(n): return _m(OWNED_BUCKET, n)
+def owned_hd(n): return _m(OWNED_HD, n)
+def owned_kv(n): return _m(OWNED_KV, n)
 
 
 def acct():
@@ -99,7 +130,8 @@ def listing(path, key=None):
         page += 1
 
 
-def cmd_token_check():
+def cmd_token_check(o=None):
+    o = o or {}
     a = acct()
     st, j = call("GET", "/accounts/%s/tokens/verify" % a)
     if st != 200 or (j.get("result") or {}).get("status") != "active":
@@ -114,11 +146,35 @@ def cmd_token_check():
     if left > MAX_TOKEN_LIFE_S:
         print("refused: the token lives longer than 6 h 10 min (MUST 14 with a stated reason)", file=sys.stderr)
         sys.exit(3)
+    ca = o.get("ca-id")
+    if ca is not None:
+        if not ca_id_ok(ca):
+            print("refused: the CA certificate id is not a UUID (or 32 hex)", file=sys.stderr)
+            sys.exit(3)
+        # the same read a Hyperdrive create makes of the CA certificate: by id, so a missing group shows here and not in the first cell
+        st, j = call("GET", "/accounts/%s/mtls_certificates/%s" % (a, ca), retries=1)
+        if st == 200 and j.get("success"):
+            print(json.dumps({"ca_cert_read": 200}))
+        elif st == 403:
+            print("refused: the token cannot read the CA certificate by id (403 %s). A Hyperdrive create would answer 403 2000 (SSL Read permission is required). "
+                  "The token needs these 6 groups: %s." % (errs(j), TOKEN_GROUPS), file=sys.stderr)
+            sys.exit(3)
+        elif st == 404:
+            print("refused: the CA certificate id does not exist on this account (404): check HD_CA_CERT_ID", file=sys.stderr)
+            sys.exit(3)
+        else:
+            fail("read the CA certificate by id", st, j)
+    if o.get("wfp"):
+        st, j = call("GET", "/accounts/%s/workers/dispatch/namespaces" % a, retries=1)
+        if st != 200 or not j.get("success"):
+            print("refused: the token cannot read the dispatch namespace list (%s %s). The WfP cell needs Workers Scripts Write." % (st, errs(j)), file=sys.stderr)
+            sys.exit(3)
+        print(json.dumps({"dispatch_namespaces_read": 200}))
 
 
 def cmd_hyperdrive_create(name, o):
     a = acct()
-    if not owned(name):
+    if not owned_hd(name):
         sys.exit("refused: %s is not an owned name" % name)
     if o["host"] != SPRINT_HOST:
         sys.exit("refused: the database host is not the sprint host")
@@ -143,7 +199,7 @@ def cmd_hyperdrive_verify(hid, o):
         fail("hyperdrive read", st, j)
     r = j["result"]
     og, mt = r.get("origin") or {}, r.get("mtls") or {}
-    ok = (owned(r.get("name")) and og.get("host") == SPRINT_HOST and mt.get("sslmode") == "VERIFY_IDENTITY"
+    ok = (owned_hd(r.get("name")) and og.get("host") == SPRINT_HOST and mt.get("sslmode") == "VERIFY_IDENTITY"
           and mt.get("ca_certificate_id") == o["ca-id"] and (r.get("caching") or {}).get("disabled") is True and og.get("user") == o["user"] and og.get("database") == o["database"])
     print(json.dumps({"name": r.get("name"), "host_ok": og.get("host") == SPRINT_HOST, "sslmode": mt.get("sslmode"), "ca_ok": mt.get("ca_certificate_id") == o["ca-id"], "caching_disabled": (r.get("caching") or {}).get("disabled"), "ok": ok}))
     sys.exit(0 if ok else 3)
@@ -162,7 +218,7 @@ def cmd_hyperdrive_delete(hid, made_file):
     if st == 404:
         print("already gone")
         return
-    if st != 200 or j["result"].get("name") != made[hid] or not owned(made[hid]):
+    if st != 200 or j["result"].get("name") != made[hid] or not owned_hd(made[hid]):
         sys.exit("refused: the name read now is not the name made")
     st, j = call("DELETE", "/accounts/%s/hyperdrive/configs/%s" % (a, hid))
     if st not in (200, 404):
@@ -191,6 +247,20 @@ def inv():
     hd, n = listing("/accounts/%s/hyperdrive/configs" % a)
     out["hyperdrive"] = [h["name"] for h in hd if "mr1214l-" in h.get("name", "")]
     counts["hyperdrive"] = [len(hd), n]
+    # dispatch namespaces (the WfP cell): the list, then the scripts of every owned one. A namespace is read whole or the inventory stops.
+    nss, n = listing("/accounts/%s/workers/dispatch/namespaces" % a)
+    names = [x.get("namespace_name", "") for x in nss]
+    out["namespaces"] = [x for x in names if "mr1214l-" in x]
+    counts["namespaces"] = [len(nss), n]
+    out["namespace_scripts"] = {}
+    for ns in out["namespaces"]:
+        if not owned_ns(ns):
+            continue
+        sc, n = listing("/accounts/%s/workers/dispatch/namespaces/%s/scripts" % (a, ns))
+        ids = [x.get("id", "") for x in sc]
+        if ids:
+            out["namespace_scripts"][ns] = ids
+        counts["namespace_scripts:" + ns] = [len(sc), n]
     return out, counts
 
 
@@ -203,7 +273,7 @@ def cmd_inventory(clean):
 
 def cmd_r2_delete(name):
     a = acct()
-    if not owned(name) or not name.startswith("pf-sa-"):
+    if not owned_bucket(name):
         sys.exit("refused: not an owned bucket name")
     st, j = call("DELETE", "/accounts/%s/r2/buckets/%s" % (a, name))
     if st not in (200, 404):
@@ -217,28 +287,59 @@ def cmd_r2_delete(name):
     sys.exit("the bucket did not read back 404")
 
 
-def cmd_obs_on(script):
+def cmd_obs_on(script, ns=None):
     """The product's own settings call (deploy/wfp/obs_settings.py redact): one PATCH of logs and redaction that keeps the script's
     exports, read back, and logs OFF if the read back fails. The namespace "-" is an ordinary Worker."""
     acct()
-    if not owned(script):
+    if ns is not None:
+        if not owned_ns(ns) or not owned_ns_script(script):
+            sys.exit("refused: not an owned script name in an owned namespace")
+    elif not owned_worker(script):
         sys.exit("refused: not an owned script name")
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, os.path.join(here, "..", "..", "..", "..", "deploy", "wfp"))
     import obs_settings
     desired = {"enabled": True, "head_sampling_rate": 1, "logs": {"enabled": True, "invocation_logs": False}}
-    rc = obs_settings.redact_or_off("-", script, desired)
-    got, live = obs_settings.read_obs("-", script)
+    rc = obs_settings.redact_or_off(ns or "-", script, desired)
+    got, live = obs_settings.read_obs(ns or "-", script)
     ok = bool(got) and bool(live) and live.get("enabled") is True and (live.get("logs") or {}).get("enabled") is True and live.get("redact_query_string") is True
     print(json.dumps({"script": script, "logs_on": ok, "redact_or_off_rc": rc}))
     if not ok:
         sys.exit(3)
 
 
-def cmd_worker_delete(script):
-    """Fallback only, after worker remove failed: delete an owned Worker script and read back 404."""
+def _ns_script_gone(a, ns, script):
+    """True when the dispatch namespace no longer lists the script (or the namespace is gone)."""
+    st, j = call("GET", "/accounts/%s/workers/dispatch/namespaces/%s/scripts?per_page=1000" % (a, ns))
+    if st == 404:
+        return True
+    if st != 200 or not j.get("success"):
+        return False
+    return script not in [x.get("id") for x in (j.get("result") or [])]
+
+
+def _delete_ns_script(a, ns, script):
+    st, j = call("DELETE", "/accounts/%s/workers/dispatch/namespaces/%s/scripts/%s?force=true" % (a, ns, script))
+    if st not in (200, 404):
+        fail("namespace script delete " + script, st, j)
+    for _ in range(10):
+        if _ns_script_gone(a, ns, script):
+            print("deleted %s from %s, read back gone" % (script, ns))
+            return
+        time.sleep(3)
+    sys.exit("the script did not read back gone")
+
+
+def cmd_worker_delete(script, ns=None):
+    """Fallback only, after the product remove failed: delete an owned Worker script and read back 404. With --namespace: an owned site-mr1214l-*
+    script inside an owned dispatch namespace (the namespace name is checked too)."""
     a = acct()
-    if not owned(script):
+    if ns is not None:
+        if not owned_ns(ns) or not owned_ns_script(script):
+            sys.exit("refused: not an owned script name in an owned namespace")
+        _delete_ns_script(a, ns, script)
+        return
+    if not owned_worker(script):
         sys.exit("refused: not an owned script name")
     st, j = call("DELETE", "/accounts/%s/workers/scripts/%s?force=true" % (a, script))
     if st not in (200, 404):
@@ -252,9 +353,67 @@ def cmd_worker_delete(script):
     sys.exit("the Worker did not read back 404")
 
 
+def cmd_namespace_delete(ns):
+    """An owned dispatch namespace. Every script in it must be an owned site-mr1214l-* name, or nothing is deleted: a resident script in a
+    namespace of ours is a stop, not a delete."""
+    a = acct()
+    if not owned_ns(ns):
+        sys.exit("refused: not an owned namespace name")
+    st, j = call("GET", "/accounts/%s/workers/dispatch/namespaces/%s" % (a, ns))
+    if st == 404:
+        print("already gone")
+        return
+    if st != 200:
+        fail("namespace read", st, j)
+    scripts, _n = listing("/accounts/%s/workers/dispatch/namespaces/%s/scripts" % (a, ns))
+    ids = [x.get("id", "") for x in scripts]
+    if any(not owned_ns_script(i) for i in ids):
+        sys.exit("refused: the namespace holds a script that is not an owned site-mr1214l- name; nothing was deleted")
+    for i in ids:
+        _delete_ns_script(a, ns, i)
+    st, j = call("DELETE", "/accounts/%s/workers/dispatch/namespaces/%s" % (a, ns))
+    if st not in (200, 404):
+        fail("namespace delete " + ns, st, j)
+    for _ in range(10):
+        st, _j = call("GET", "/accounts/%s/workers/dispatch/namespaces/%s" % (a, ns))
+        if st == 404:
+            print("deleted, read back 404")
+            return
+        time.sleep(3)
+    sys.exit("the namespace did not read back 404")
+
+
+def cmd_kv_delete(title):
+    """The one KV namespace with this exact owned title, by id; the title is read again by id just before the DELETE."""
+    a = acct()
+    if not owned_kv(title):
+        sys.exit("refused: not an owned KV title")
+    kv, _n = listing("/accounts/%s/storage/kv/namespaces" % a)
+    ids = [k["id"] for k in kv if k.get("title") == title]
+    if not ids:
+        print("already gone")
+        return
+    if len(ids) > 1:
+        sys.exit("refused: more than one KV namespace has that title")
+    kid = ids[0]
+    st, j = call("GET", "/accounts/%s/storage/kv/namespaces/%s" % (a, kid))
+    if st != 200 or (j.get("result") or {}).get("title") != title or not owned_kv((j.get("result") or {}).get("title")):
+        sys.exit("refused: the title read now is not the title listed")
+    st, j = call("DELETE", "/accounts/%s/storage/kv/namespaces/%s" % (a, kid))
+    if st not in (200, 404):
+        fail("kv delete " + title, st, j)
+    for _ in range(10):
+        st, _j = call("GET", "/accounts/%s/storage/kv/namespaces/%s" % (a, kid))
+        if st == 404:
+            print("deleted, read back 404")
+            return
+        time.sleep(3)
+    sys.exit("the KV namespace did not read back 404")
+
+
 def cmd_logs_query(script, frm, to, probe):
     a = acct()
-    if not owned(script):
+    if not (owned_worker(script) or owned_ns_script(script)):
         sys.exit("refused: not an owned script name")
     path = "/accounts/%s/workers/observability/telemetry/query" % a
     body = {"queryId": "mr1214l-%d" % int(time.time()), "view": "events", "limit": 2000, "dry": False, "timeframe": {"from": int(frm), "to": int(to)},
@@ -267,14 +426,29 @@ def cmd_logs_query(script, frm, to, probe):
     print(json.dumps(j))
 
 
+def cmd_names_check(specs):
+    """names-check kind:name ...  (kind: ns, worker, nsscript, bucket, kv, hd). Exit 0 only when every name is owned for its kind: the ONE grammar
+    the job asks before it makes anything (the names of a stack come from the environment of a product script, so they are judged here first)."""
+    kinds = {"ns": owned_ns, "worker": owned_worker, "nsscript": owned_ns_script, "bucket": owned_bucket, "kv": owned_kv, "hd": owned_hd}
+    bad = []
+    for sp in specs:
+        k, _, n = sp.partition(":")
+        if k not in kinds or not kinds[k](n):
+            bad.append(sp)
+    if bad:
+        print("refused: not owned for their kind: %s" % " ".join(bad), file=sys.stderr)
+        sys.exit(3)
+    print("names ok: %d" % len(specs))
+
+
 def parse(argv):
     o, pos, i = {}, [], 0
     while i < len(argv):
-        if argv[i].startswith("--") and argv[i] not in ("--probe",):
+        if argv[i].startswith("--") and argv[i] not in ("--probe", "--wfp"):
             o[argv[i][2:]] = argv[i + 1]
             i += 2
-        elif argv[i] == "--probe":
-            o["probe"] = True
+        elif argv[i] in ("--probe", "--wfp"):
+            o[argv[i][2:]] = True
             i += 1
         else:
             pos.append(argv[i])
@@ -285,15 +459,18 @@ def parse(argv):
 def main(argv):
     pos, o = parse(argv)
     c = pos[0] if pos else ""
-    if c == "token-check": cmd_token_check()
+    if c == "token-check": cmd_token_check(o)
     elif c == "hyperdrive-create": cmd_hyperdrive_create(pos[1], o)
     elif c == "hyperdrive-verify": cmd_hyperdrive_verify(pos[1], o)
     elif c == "hyperdrive-delete": cmd_hyperdrive_delete(pos[1], o["made-file"])
     elif c == "inventory": cmd_inventory(False)
     elif c == "inventory-clean": cmd_inventory(True)
     elif c == "r2-delete": cmd_r2_delete(pos[1])
-    elif c == "obs-on": cmd_obs_on(pos[1])
-    elif c == "worker-delete": cmd_worker_delete(pos[1])
+    elif c == "obs-on": cmd_obs_on(pos[1], o.get("namespace"))
+    elif c == "worker-delete": cmd_worker_delete(pos[1], o.get("namespace"))
+    elif c == "namespace-delete": cmd_namespace_delete(pos[1])
+    elif c == "kv-delete": cmd_kv_delete(pos[1])
+    elif c == "names-check": cmd_names_check(pos[1:])
     elif c == "logs-query": cmd_logs_query(pos[1], pos[2], pos[3], o.get("probe", False))
     else: sys.exit(__doc__)
 

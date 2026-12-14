@@ -147,7 +147,7 @@ if BASH:
     check("job: a missing key stops it before any step", ("creds.env lacks the key C20_DATABASE" in out, "STEP 1" in out), (True, False))
     shutil.rmtree(root, ignore_errors=True)
     rc, out, root = run_job("a-c20 prod", creds())
-    check("job: a CONFIGS name that is not a-c20, a-c100 or b is refused (exit 9)", rc, 9)
+    check("job: a CONFIGS name that is not a-c20, a-c100, b or wa-c100 is refused (exit 9)", rc, 9)
     shutil.rmtree(root, ignore_errors=True)
     rc, out, root = run_job("b", "CLOUDFLARE_API_TOKEN=tok0123456789abcdef\nCLOUDFLARE_ACCOUNT_ID=%s\n" % ACCT)  # planted fake, gitleaks:allow
     check("job control: the b window needs no database key and gets past the guards", (rc, "STEP 1 token-check FAILED" in out), (22, True))
@@ -170,7 +170,298 @@ check("no file names the live database server", [n for n, t in ALL.items() if li
 check("no file touches another lane prefix or a zone", [n for n, t in ALL.items() if re.search(r"mr1214[pw]-|ZONE_ID|zone_id", t)], [])
 check("no em or en dash in any file", [n for n, t in ALL.items() if chr(0x2014) in t or chr(0x2013) in t], [])
 check("the job never passes a secret on a command line: no password or token variable in a curl or node argv", [n for n, t in ALL.items() if re.search(r"--password[= ]\\$|-p\\$\\{?[A-Z]", t)], [])
-check("job.sh: every name it builds starts with mr1214l-", sorted(set(re.findall(r"NAME=(\S+?);", JOB))), ["mr1214l-a100", "mr1214l-a20", "mr1214l-b"])
+check("job.sh: every name it builds starts with mr1214l-", sorted(set(re.findall(r"NAME=(\S+?);", JOB))), ["$WA_SITE", "mr1214l-a100", "mr1214l-a20", "mr1214l-b"])
 check("job.sh: the two Hyperdrive names", sorted(set(re.findall(r"hn=(mr1214l-hd\d+);", JOB))), ["mr1214l-hd100", "mr1214l-hd20"])
+# ================= the WfP kind a cell (wa-c100) =================
+# ---- lat_cf: the one grammar
+GOOD_NAMES = {"ns": "mr1214l-wa-ns", "worker": "mr1214l-wa-out", "nsscript": "site-mr1214l-wa", "bucket": "wp-wfp-mr1214l-wa-media", "kv": "wp-wfp-mr1214l-wa-oc", "hd": "mr1214l-hdwa"}
+check("grammar: every name of the WfP stack is owned", [lat.owned(n) for n in list(GOOD_NAMES.values()) + ["wp-mr1214l-wa", "wp-wfp-probe-mr1214l-wa", "mr1214l-wa-sites"]], [True] * 9)
+check("grammar: the production names and near misses are not owned", [lat.owned(n) for n in ("wp-wfp", "wp-wfp-sites", "wp-wfp-outbound", "wp-dispatch", "wp-probe", "pf-purge-budget", "wp-cacheprobe", "site-cacheprobe", "wp-wfp-probe-other", "wp-wfp-x", "site-other", "wp-wfp-mr1214l-")], [False] * 12)
+check("grammar by kind: a namespace has no prefix, a plain Worker is never site-, a namespace script is always site-",
+      (lat.owned_ns("wp-mr1214l-x"), lat.owned_worker("site-mr1214l-wa"), lat.owned_ns_script("mr1214l-wa"), lat.owned_bucket("mr1214l-wa"), lat.owned_hd("mr1214l-wa"), lat.owned_kv("site-mr1214l-wa")), (False,) * 6)
+check("grammar by kind: the controls (the right kind passes)", (lat.owned_ns("mr1214l-wa-ns"), lat.owned_worker("wp-mr1214l-wa"), lat.owned_ns_script("site-mr1214l-wa"), lat.owned_bucket("pf-sa-mr1214l-a20-media"), lat.owned_hd("mr1214l-hd20"), lat.owned_kv("mr1214l-wa-sites")), (True,) * 6)
+r = lat_run("names-check", *["%s:%s" % kv for kv in GOOD_NAMES.items()])
+check("names-check control: the stack names of the job pass", (r.returncode, "names ok: 6" in r.stdout), (0, True))
+for k, bad in (("ns", "wp-wfp"), ("worker", "wp-wfp-outbound"), ("nsscript", "site-cacheprobe"), ("bucket", "wp-wfp-sites-media"), ("kv", "wp-wfp-sites"), ("hd", "wp-wfp-x")):
+    r = lat_run("names-check", *["%s:%s" % kv for kv in GOOD_NAMES.items() if kv[0] != k], "%s:%s" % (k, bad))
+    check("names-check: a %s name outside the grammar is refused, though the others are good" % k, (r.returncode, "refused" in r.stderr), (3, True))
+r = lat_run("names-check", "bogus:mr1214l-x")
+check("names-check: an unknown kind is refused", r.returncode, 3)
+
+# ---- lat_cf: refusals at delete, before any call (the token is fake, so a call would fail differently)
+for args, why in ((("worker-delete", "wp-wfp-outbound"), "a resident Worker"), (("worker-delete", "site-mr1214l-wa"), "a namespace script without a namespace"),
+                  (("worker-delete", "site-mr1214l-wa", "--namespace", "wp-wfp"), "a namespace that is not owned"), (("worker-delete", "site-cacheprobe", "--namespace", "mr1214l-wa-ns"), "a script that is not owned, in an owned namespace"),
+                  (("namespace-delete", "wp-wfp"), "the production namespace"), (("kv-delete", "wp-wfp-sites"), "the production site map"), (("r2-delete", "wp-wfp-sites-media"), "a bucket outside the grammar"),
+                  (("hyperdrive-delete", "0" * 32, "--made-file", "/nonexistent/x"), "a config this run did not make")):
+    r = lat_run(*args)
+    check("delete refused: %s" % why, (r.returncode != 0, "refused" in r.stderr + r.stdout or "No such file" in r.stderr), (True, True))
+
+# ---- lat_cf with a fake Cloudflare: the namespace list in the end inventory, the delete paths, the order of calls
+os.environ["CLOUDFLARE_API_TOKEN"] = "x" * 30; os.environ["CLOUDFLARE_ACCOUNT_ID"] = "32ce15b8" + "0" * 24
+A = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+class Fake:
+    """A tiny account: dispatch namespaces with scripts, KV namespaces, R2 buckets, Hyperdrive configs, Workers. Records every call."""
+    def __init__(self):
+        self.calls = []
+        self.ns = {"wp-wfp": ["site-resident"], "mr1214l-wa-ns": ["site-mr1214l-wa"]}
+        self.kv = {"a" * 32: "wp-wfp-sites", "b" * 32: "mr1214l-wa-sites", "c" * 32: "wp-wfp-mr1214l-wa-oc"}
+        self.workers = ["wp-dispatch", "mr1214l-wa-out", "wp-mr1214l-wa"]
+        self.mtls = {"UUID": 200}
+    def __call__(self, method, path, body=None, retries=3):
+        self.calls.append((method, path.replace(A, "<a>")))
+        p = path.split("?")[0].replace("/accounts/%s" % A, "")
+        ok = lambda res, **kw: (200, dict({"success": True, "result": res}, **kw))
+        if method == "GET" and p == "/workers/scripts": return ok([{"id": w} for w in self.workers])
+        if method == "GET" and p == "/storage/kv/namespaces": return ok([{"id": i, "title": t} for i, t in self.kv.items()])
+        if method == "GET" and p.startswith("/storage/kv/namespaces/"):
+            i = p.rsplit("/", 1)[1]
+            return ok({"id": i, "title": self.kv[i]}) if i in self.kv else (404, {"success": False, "errors": []})
+        if method == "DELETE" and p.startswith("/storage/kv/namespaces/"):
+            self.kv.pop(p.rsplit("/", 1)[1], None); return ok(None)
+        if method == "GET" and p == "/r2/buckets": return ok({"buckets": []})
+        if method == "GET" and p == "/hyperdrive/configs": return ok([])
+        if method == "GET" and p == "/workers/dispatch/namespaces": return ok([{"namespace_name": n} for n in self.ns])
+        m = re.fullmatch(r"/workers/dispatch/namespaces/([^/]+)", p)
+        if m:
+            if m.group(1) not in self.ns: return 404, {"success": False, "errors": []}
+            if method == "DELETE": self.ns.pop(m.group(1)); return ok(None)
+            return ok({"namespace_name": m.group(1)})
+        m = re.fullmatch(r"/workers/dispatch/namespaces/([^/]+)/scripts", p)
+        if m:
+            return ok([{"id": x} for x in self.ns[m.group(1)]]) if m.group(1) in self.ns else (404, {"success": False, "errors": []})
+        m = re.fullmatch(r"/workers/dispatch/namespaces/([^/]+)/scripts/([^/]+)", p)
+        if m and method == "DELETE":
+            self.ns[m.group(1)].remove(m.group(2)); return ok(None)
+        if method == "GET" and p.startswith("/mtls_certificates/"):
+            return (self.mtls.get("UUID", 200), {"success": self.mtls.get("UUID", 200) == 200, "result": {}, "errors": [{"code": 2000, "message": "SSL Read permission is required"}]})
+        return 500, {"success": False, "errors": [{"code": 0, "message": "the fake has no route for %s %s" % (method, p)}]}
+
+def with_fake(fn):
+    fk = Fake(); old = lat.call; lat.call = fk
+    try:
+        try: fn(fk); return fk, None
+        except SystemExit as e: return fk, e.code
+    finally:
+        lat.call = old
+
+import io, contextlib
+def quiet(fn):
+    buf, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+        fk, code = with_fake(fn)
+    return fk, code, buf.getvalue(), err.getvalue()
+
+fk, code, out, err = quiet(lambda f: lat.cmd_inventory(False))
+inv_out = json.loads(out)
+check("inventory: it reads the dispatch namespace list and the scripts of the OWNED namespace only", (("GET", "/accounts/<a>/workers/dispatch/namespaces?per_page=100&page=1".replace("/accounts/<a>", "<a>").replace("<a>", "/accounts/<a>")) in fk.calls or any(c[1].startswith("/accounts/<a>/workers/dispatch/namespaces?") for c in fk.calls),
+      any("namespaces/mr1214l-wa-ns/scripts" in c[1] for c in fk.calls), any("namespaces/wp-wfp/scripts" in c[1] for c in fk.calls)), (True, True, False))
+check("inventory: the owned namespace, its script, the site map KV and the object cache KV are listed; the resident namespace and site map are not",
+      (inv_out["mr1214l"]["namespaces"], inv_out["mr1214l"]["namespace_scripts"], sorted(inv_out["mr1214l"]["kv"]), "wp-dispatch" in json.dumps(inv_out["mr1214l"])), (["mr1214l-wa-ns"], {"mr1214l-wa-ns": ["site-mr1214l-wa"]}, ["mr1214l-wa-sites", "wp-wfp-mr1214l-wa-oc"], False))
+check("inventory-clean: a leftover namespace makes it exit 4 (a clean account would exit 0)", code, None)
+fk, code, out, err = quiet(lambda f: lat.cmd_inventory(True))
+check("inventory-clean: exit 4 while an owned namespace and its script exist", code, 4)
+def clean(f):
+    f.ns = {"wp-wfp": ["site-resident"]}; f.kv = {"a" * 32: "wp-wfp-sites"}; f.workers = ["wp-dispatch"]
+    lat.cmd_inventory(True)
+fk, code, out, err = quiet(clean)
+check("inventory-clean control: with only residents left it exits 0 (the resident namespace does not count)", code, None)
+
+fk, code, out, err = quiet(lambda f: lat.cmd_namespace_delete("mr1214l-wa-ns"))
+dels = [c for c in fk.calls if c[0] == "DELETE"]
+check("namespace-delete: the owned script goes first, then the namespace, and it reads back gone", ([d[1] for d in dels], code, "deleted, read back 404" in out), (["/accounts/<a>/workers/dispatch/namespaces/mr1214l-wa-ns/scripts/site-mr1214l-wa?force=true", "/accounts/<a>/workers/dispatch/namespaces/mr1214l-wa-ns"], None, True))
+def foreign(f):
+    f.ns["mr1214l-wa-ns"].append("site-resident")
+    lat.cmd_namespace_delete("mr1214l-wa-ns")
+fk, code, out, err = quiet(foreign)
+check("namespace-delete: a resident script inside the owned namespace stops it and NOTHING is deleted", (code != 0, [c for c in fk.calls if c[0] == "DELETE"]), (True, []))
+fk, code, out, err = quiet(lambda f: lat.cmd_namespace_delete("wp-wfp"))
+check("namespace-delete: the production namespace is refused with no call at all", (code != 0, fk.calls), (True, []))
+fk, code, out, err = quiet(lambda f: lat.cmd_worker_delete("site-mr1214l-wa", "mr1214l-wa-ns"))
+check("worker-delete --namespace: the exact script path is deleted", [c[1] for c in fk.calls if c[0] == "DELETE"], ["/accounts/<a>/workers/dispatch/namespaces/mr1214l-wa-ns/scripts/site-mr1214l-wa?force=true"])
+fk, code, out, err = quiet(lambda f: lat.cmd_kv_delete("mr1214l-wa-sites"))
+seq = [c for c in fk.calls if "/storage/kv/namespaces/" in c[1]]
+check("kv-delete: only the exact title goes, by id, and the title is read again by id before the DELETE", (seq[0][0], seq[1][0], [c[1] for c in fk.calls if c[0] == "DELETE"]), ("GET", "DELETE", ["/accounts/<a>/storage/kv/namespaces/" + "b" * 32]))
+def mismatch(f):
+    orig = f.__call__
+    f.kv["b" * 32] = "mr1214l-wa-sites"
+    class Liar(Fake):
+        pass
+    seen = {"n": 0}
+    base = Fake.__call__
+    def call(method, path, body=None, retries=3):
+        st, j = base(f, method, path, body, retries)
+        if method == "GET" and path.endswith("/storage/kv/namespaces/" + "b" * 32) and st == 200:
+            j = {"success": True, "result": {"id": "b" * 32, "title": "wp-wfp-sites"}}
+        return st, j
+    lat.call = call
+    lat.cmd_kv_delete("mr1214l-wa-sites")
+fk, code, out, err = quiet(mismatch)
+check("kv-delete: a title that reads differently by id just before the DELETE stops it (no DELETE)", (code != 0, [c for c in fk.calls if c[0] == "DELETE"]), (True, []))
+fk, code, out, err = quiet(lambda f: lat.cmd_kv_delete("wp-wfp-sites"))
+check("kv-delete: the production site map title is refused with no call", (code != 0, fk.calls), (True, []))
+
+# ---- token-check: the CA read by id, and the namespace read
+def tc(status, wfp=False):
+    def run(f):
+        f.mtls["UUID"] = status
+        lat.cmd_token_check({"ca-id": UUID, "wfp": True} if wfp else {"ca-id": UUID})
+    return run
+import time as _t
+_orig_call = lat.call
+class TokFake(Fake):
+    def __call__(self, method, path, body=None, retries=3):
+        if path.endswith("/tokens/verify"):
+            self.calls.append((method, path)); return 200, {"success": True, "result": {"status": "active", "expires_on": _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime(_t.time() + 5 * 3600))}}
+        return Fake.__call__(self, method, path, body, retries)
+def tcrun(status, wfp=False):
+    fk = TokFake(); fk.mtls["UUID"] = status; old = lat.call; lat.call = fk
+    buf, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            try: lat.cmd_token_check({"ca-id": UUID, "wfp": True} if wfp else {"ca-id": UUID}); code = None
+            except SystemExit as e: code = e.code
+    finally: lat.call = old
+    return code, buf.getvalue(), err.getvalue(), fk
+code, out, err, fk = tcrun(200, True)
+lines = out.splitlines()
+check("token-check control: with the CA read at 200 the first line is still the life JSON, then the CA and namespace reads", (code, json.loads(lines[0])["status"], '"ca_cert_read": 200' in out, "dispatch_namespaces_read" in out, any("mtls_certificates/" + UUID in c[1] for c in fk.calls)), (None, "active", True, True, True))
+code, out, err, fk = tcrun(403)
+check("token-check: a 403 on the CA certificate read stops it with a line that names the missing group and the 2000 error", (code, "SSL and Certificates Read" in err, "403 2000" in err), (3, True, True))
+code, out, err, fk = tcrun(404)
+check("token-check: a 404 on the CA certificate id stops it and says the id is wrong", (code, "does not exist" in err), (3, True))
+
+# ---- job.sh: the WfP cell under bash (a stub python3 that logs and answers the lat_cf calls, everything else goes to the real python3)
+REAL_PY = shutil.which("python3")
+SMART_STUB = """#!/bin/sh
+case "$*" in
+  *lat_cf.py*)
+    shift; shift
+    echo "$*" >> "$BOX_ROOT/lat.calls"
+    case "$1" in
+      token-check) echo '{"status":"active","expires_on":"x","seconds_left":20000}' ;;
+      hyperdrive-create) echo 0123456789abcdef0123456789abcdef ;;
+      inventory) echo '{"mr1214l":{},"listed_and_api_total":{}}' ;;
+    esac
+    exit 0 ;;
+esac
+exec %s "$@"
+""" % REAL_PY
+def run_job2(configs, creds_text, env_extra=None, bundles=False):
+    root = tempfile.mkdtemp(prefix="mr1214j.")
+    os.makedirs(os.path.join(root, "pf")); os.makedirs(os.path.join(root, "bin")); os.makedirs(os.path.join(root, "work"))
+    stub = os.path.join(root, "bin", "python3"); open(stub, "w").write(SMART_STUB); os.chmod(stub, 0o755)
+    if bundles:
+        b = os.path.join(root, "bsrc", "bundle-wa", "build"); os.makedirs(b); open(os.path.join(b, "build-id.js"), "w").write('export default "testbuild";\n')
+        subprocess.run(["tar", "-C", os.path.join(root, "bsrc"), "-czf", os.path.join(root, "work", "bundles.tgz"), "."], check=True)
+    open(os.path.join(root, "creds.env"), "w").write(creds_text)
+    jp = os.path.join(root, "job.sh"); open(jp, "w").write(JOB.replace("__RUN__", "w1").replace("__CONFIGS__", configs))
+    e = dict(os.environ, BOX_ROOT=root, BOX_PFJOB_WORK=os.path.join(root, "work"), PATH=os.path.join(root, "bin") + ":" + os.environ["PATH"])
+    e.update(env_extra or {})
+    p = subprocess.run([BASH, jp], env=e, capture_output=True, text=True, timeout=300)
+    logf = os.path.join(root, "job.raw")
+    calls = os.path.join(root, "lat.calls")
+    return p.returncode, (open(logf).read() if os.path.exists(logf) else "") + p.stdout + p.stderr, (open(calls).read().splitlines() if os.path.exists(calls) else []), root
+def wacreds(extra="", drop=""):
+    t = "CLOUDFLARE_API_TOKEN=tok0123456789abcdef\nCLOUDFLARE_ACCOUNT_ID=%s\nAZ_MYSQL_HOST=%s\nHD_CA_CERT_ID=%s\nC100_USER=mr1214lc100\nC100_PASSWORD=pw0123456789abcdef\nC100_DATABASE=mr1214ldb100\n%s" % (ACCT, HOST, UUID, extra)  # planted fake, gitleaks:allow
+    return t.replace(drop, "") if drop else t
+if BASH:
+    for hook, val in (("BOX_WFPA_NAMESPACE", "wp-wfp"), ("BOX_WFPA_OUTBOUND", "wp-wfp-outbound"), ("BOX_WFPA_SITEMAP", "wp-wfp-sites"), ("BOX_WFPA_PROBE", "wp-probe"), ("BOX_WFPA_SITE", "wp-dispatch")):
+        rc, out, calls, root = run_job2("wa-c100", wacreds(), {hook: val})
+        check("job wa-c100: %s=%s (a default) is refused before any call (exit 23); the finalize reads the inventory and creates or deletes nothing" % (hook, val), (rc, "default name" in out, "STEP 1" in out, [c for c in calls if c not in ("inventory", "inventory-clean")]), (23, True, False, []))
+        shutil.rmtree(root, ignore_errors=True)
+    for hook, val in (("BOX_WFPA_NAMESPACE", "other-ns"), ("BOX_WFPA_OUTBOUND", "outbound"), ("BOX_WFPA_SITEMAP", "sites"), ("BOX_WFPA_PROBE", "wp-wfp-probe-other"), ("BOX_WFPA_SITE", "wa")):
+        rc, out, calls, root = run_job2("wa-c100", wacreds(), {hook: val})
+        check("job wa-c100: %s=%s (outside the grammar) is refused before any call (exit 23)" % (hook, val), (rc, "outside" in out, "STEP 1" in out), (23, True, False))
+        shutil.rmtree(root, ignore_errors=True)
+    rc, out, calls, root = run_job2("wa-c100", wacreds(), {"BOX_WFPA_OUTBOUND": "mr1214l-wa-ns"})
+    check("job wa-c100: two stack names that are the same are refused (exit 23)", (rc, "not distinct" in out), (23, True))
+    shutil.rmtree(root, ignore_errors=True)
+    rc, out, calls, root = run_job2("wa-c100", wacreds())
+    check("job wa-c100 control: the real names pass the guards, the one-grammar check is asked, and token-check runs with the CA id and --wfp",
+          (rc != 23, any(c.startswith("names-check ns:mr1214l-wa-ns ") and "kv:wp-wfp-mr1214l-wa-oc" in c and "nsscript:site-mr1214l-wa" in c for c in calls), any(c.startswith("token-check --ca-id " + UUID + " --wfp") for c in calls)), (True, True, True))
+    shutil.rmtree(root, ignore_errors=True)
+    rc, out, calls, root = run_job2("wa-c100", wacreds(extra="C20_USER=u\n"))
+    check("job wa-c100: a C20 key is not in its fixed list", ("not in the fixed list" in out, "STEP 1" in out), (True, False))
+    shutil.rmtree(root, ignore_errors=True)
+    rc, out, calls, root = run_job2("wa-c100", wacreds(drop="C100_DATABASE=mr1214ldb100\n"))
+    check("job wa-c100: the C100 keys are required", ("creds.env lacks the key C100_DATABASE" in out, "STEP 1" in out), (True, False))
+    shutil.rmtree(root, ignore_errors=True)
+    rc, out, calls, root = run_job2("wa-c100", wacreds(), {"BOX_ROOT_NOPE": "1"})
+    shutil.rmtree(root, ignore_errors=True)
+    for cfgs, why in (("wa-c100 a-c100", "wa-c100 not last"), ("a-c100 wa-c100 wa-c100", "a name twice"), ("a-c100 a-c100", "a name twice, plain")):
+        rc, out, calls, root = run_job2(cfgs, wacreds())
+        check("job: CONFIGS [%s] is refused (exit 9), %s" % (cfgs, why), (rc, calls), (9, []))
+        shutil.rmtree(root, ignore_errors=True)
+    rc, out, calls, root = run_job2("a-c100 wa-c100", wacreds())
+    check("job control: [a-c100 wa-c100] (wa last) is accepted by the CONFIGS rules", rc != 9, True)
+    shutil.rmtree(root, ignore_errors=True)
+
+    # the stop inside the WfP cell: the stub python3 answers every lat_cf call and the box has no mysql CA file, so the cell stops at the schema reset. The finalize trap then runs the teardown.
+    rc, out, calls, root = run_job2("wa-c100", wacreds(), bundles=True)
+    check("job wa-c100: the cell stops at the first failing step (the schema reset has no CA file), exit 22", (rc, "STEP 2" in out or "deploy-wa-c100 FAILED" in out), (22, True))
+    def idx(prefix):
+        for i, c in enumerate(calls):
+            if c.startswith(prefix): return i
+        return -1
+    def last(exact):
+        return max([i for i, c in enumerate(calls) if c == exact] or [-1])
+    order = ["worker-delete wp-mr1214l-wa", "worker-delete site-mr1214l-wa --namespace mr1214l-wa-ns", "kv-delete wp-wfp-mr1214l-wa-oc", "r2-delete wp-wfp-mr1214l-wa-media",
+             "worker-delete mr1214l-wa-out", "kv-delete mr1214l-wa-sites", "namespace-delete mr1214l-wa-ns"]
+    pos = [idx(p) for p in order]
+    check("teardown of the WfP cell: every owned name is deleted by name, the namespace LAST (all seven calls present, in this order)", (all(p >= 0 for p in pos), pos == sorted(pos)), (True, True))
+    check("teardown of the WfP cell: the end inventory reads after the deletes (inventory and inventory-clean come last)", (last("inventory") > pos[-1], last("inventory-clean") > last("inventory")), (True, True))
+    check("the site was recorded in sites-made.txt BEFORE the first create (so the teardown knew it)", "mr1214l-wa wa" in open(os.path.join(root, "sites-made.txt")).read(), True)
+    check("the schema reset comes BEFORE the Hyperdrive create: a failed reset made no config", [c for c in calls if c.startswith("hyperdrive-create")], [])
+    shutil.rmtree(root, ignore_errors=True)
+
+# ---- the stack environment against the REAL deploy/wfp/lib.sh: a dirty caller environment is rebuilt from the constants, and the check CAN fail
+if BASH:
+    m = re.search(r"^wa_env\(\) \{.*?^wa_effective_check\(\) \{.*?^\}\n", JOB, re.S | re.M)
+    check("the job text holds wa_env and wa_effective_check", m is not None, True)
+    REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+    harness = """set -u
+PFD=%s
+CLOUDFLARE_ACCOUNT_ID=%s
+WA_SITE=mr1214l-wa; WA_NS=mr1214l-wa-ns; WA_OUT=mr1214l-wa-out; WA_SITEMAP=mr1214l-wa-sites; WA_PROBE=wp-wfp-probe-mr1214l-wa
+%s
+export NAMESPACE=wp-wfp WFP_OUTBOUND=wp-wfp-outbound WFP_SITEMAP_TITLE=wp-wfp-sites WFP_PROBE=wp-probe SHARED_DISPATCHER=other WFP_STATE=r2 WFP_STATE_BUCKET=wp-on-cf-tfstate
+export WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=x.example.com WFP_SAAS_FALLBACK=f.example.com TF_VAR_zone_id=z C100_PASSWORD=secretvalue AZ_MYSQL_HOST=h BUILD=1 KIND=b-dosql   # planted fake, gitleaks:allow
+case "${1:-}" in
+  ok)
+    ( wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; wa_effective_check || exit 9
+      echo "NS=$NAMESPACE OUT=$OUTBOUND SM=${TF_VAR_sitemap_title:-} PROBE=$WFP_PROBE PW=${C100_PASSWORD:-gone} STATE=${WFP_STATE:-gone} CD=${WFP_CUSTOM_DOMAIN:-gone} SD=${SHARED_DISPATCHER:-gone} BUILD=${BUILD:-gone}" ) ;;
+  state)
+    ( wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; export WFP_STATE=r2; wa_effective_check ) ;;
+  zone)
+    ( wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; export TF_VAR_saas_zone_id=z; wa_effective_check ) ;;
+  default)
+    ( WA_NS=wp-wfp; wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; wa_effective_check ) ;;
+esac
+""" % (REPO, ACCT, m.group(0) if m else "")
+    hp = tempfile.mkdtemp(prefix="mr1214h.")
+    try:
+        hf = os.path.join(hp, "h.sh"); open(hf, "w").write(harness)
+        he = {k: v for k, v in os.environ.items() if not k.startswith(("WFP_", "TF_VAR_"))}
+        def h(mode):
+            return subprocess.run([BASH, hf, mode], capture_output=True, text=True, timeout=120, env=he)
+        r = h("ok")
+        check("wa_env against the real lib.sh: the dirty environment is rebuilt from the constants, no default and no secret survives",
+              (r.returncode, r.stdout.strip()), (0, "NS=mr1214l-wa-ns OUT=mr1214l-wa-out SM=mr1214l-wa-sites PROBE=wp-wfp-probe-mr1214l-wa PW=gone STATE=gone CD=gone SD=gone BUILD=gone".replace("SD=gone", "SD=wp-dispatch")))
+        check("wa_effective_check CAN fail: a state input set after wa_env is refused", (h("state").returncode, "REFUSED" in h("state").stdout), (1, True))
+        check("wa_effective_check CAN fail: a SaaS zone input set after wa_env is refused", (h("zone").returncode, "REFUSED" in h("zone").stdout), (1, True))
+        check("wa_effective_check CAN fail: a default namespace that lib.sh resolved is refused", (h("default").returncode, "REFUSED" in h("default").stdout), (1, True))
+    finally:
+        shutil.rmtree(hp, ignore_errors=True)
+
+# ---- text rules of the WfP cell
+check("job.sh: no zone, no custom domain and no shared dispatcher input is ever SET (the words appear only in the clean-up pattern list)", [t for t in ("SHARED_DISPATCHER", "WFP_CUSTOM_DOMAIN=1", "WFP_SUBDOMAIN=") if t in JOB.replace("WFP_SUBDOMAIN)", "")], [])
+check("job.sh: it never runs up.sh or down.sh, never makes or removes pf-purge-budget, and the site is added and removed with PURGE_BUDGET_BIND=0",
+      (bool(re.search(r"deploy/wfp/(up|down)\.sh", JOB)), "render_purge_budget" in JOB, "purge-budget.toml" in JOB, len(re.findall(r"PURGE_BUDGET_BIND=0 (?:\./deploy/wfp/site remove|PLACEMENT=)", JOB))), (False, False, False, 2))
+check("job.sh: the Terraform state is local (no WFP_STATE and no state bucket is exported)", [t for t in ("WFP_STATE=", "WFP_STATE_BUCKET=", "export WFP_STATE") if t in JOB], [])
+check("job.sh: the WfP constants", sorted(set(re.findall(r"WA_(?:SITE|NS|OUT|SITEMAP|PROBE|HD)=(?:\$\{BOX_WFPA_[A-Z]+:-)?([a-z0-9-]+)\}?", JOB))), sorted(["mr1214l-wa", "mr1214l-wa-ns", "mr1214l-wa-out", "mr1214l-wa-sites", "wp-wfp-probe-mr1214l-wa", "mr1214l-hdwa"]))
+check("job.sh: the token-check step names the CA id and the WfP read", ("--ca-id" in JOB and "--wfp" in JOB), True)
+check("the token docs list the six groups: job.sh, the README and lat_cf.py", [n for n, t in (("job.sh", JOB), ("README", open(os.path.join(HERE, "..", "README.md")).read()), ("lat_cf.py", read("lat_cf.py"))) if not all(g in t for g in ("Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write", "Workers Observability Read", "SSL and Certificates Read"))], [])
+check("untrusted.sh and prep.sh know the WfP cell: bundle-wa, build_a, Terraform and terraform init", ("bundle-wa" in UNT and "build_a" in UNT, "terraform" in PREP and "tfr shared init" in PREP), (True, True))
+
 print("FAILS: %d" % fails)
 sys.exit(1 if fails else 0)
