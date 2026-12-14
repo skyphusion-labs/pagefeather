@@ -15,11 +15,40 @@ const forms = new Map(projections.map(([kind, fields, ordered], index) => [
 const ordinaryWrite = /^(?:INSERT(?: OR (?:IGNORE|REPLACE|ABORT|FAIL|ROLLBACK))? INTO|REPLACE INTO|UPDATE|DELETE FROM) `?(wp_[a-z_]+)`?(?=\s|\()/i;
 const maximumRows = 512;
 
+function schemaStatements(schema) {
+	return [
+		['SELECT 1 FROM sqlite_schema WHERE type = ? UNION ALL SELECT 1 FROM sqlite_temp_schema WHERE type = ? LIMIT 1', ['trigger', 'trigger']],
+		...projections.map(([kind, fields, ordered]) => [
+			`SELECT table_name, ${fields} FROM \`${metadata}${kind}\` WHERE table_schema = ? AND table_name IN (${tables.map(() => '?').join(', ')})${ordered ? ' ORDER BY table_name, ordinal_position' : ''} LIMIT ${maximumRows + 1}`,
+			[schema, ...tables],
+		]),
+	];
+}
+
 export function createSchemaPrefetch(load) {
 	let snapshot = null;
 	let disabled = false;
 
+	function accept(schema, results) {
+		const [triggers, ...projectionsByTable] = results;
+		// A trigger could change metadata on an otherwise ordinary write.
+		// Let SQLite apply its own collation to noncanonical table names.
+		if (triggers?.rows?.length !== 0 || projectionsByTable.length !== projections.length ||
+			projectionsByTable.some((result) => !result?.cols?.length || !Array.isArray(result.rows) || result.rows.length > maximumRows ||
+				result.rows.some(([name]) => name?.type !== 'text' || !tables.includes(name.value)))) {
+			return false;
+		}
+		snapshot = { schema, results: projectionsByTable };
+		return true;
+	}
+
 	return {
+		startupStatements(schema) {
+			return schemaStatements(schema);
+		},
+		prime(schema, results) {
+			if (results.length && !accept(schema, results)) disabled = true;
+		},
 		async read(sql, params) {
 			const form = forms.get(sql);
 			if (disabled || form === undefined || params.length !== 2 || typeof params[0] !== 'string' || !tables.includes(params[1])) {
@@ -27,24 +56,13 @@ export function createSchemaPrefetch(load) {
 			}
 			const [schema, table] = params;
 			if (!snapshot || snapshot.schema !== schema) {
-				const results = await load([
-					['SELECT 1 FROM sqlite_schema WHERE type = ? UNION ALL SELECT 1 FROM sqlite_temp_schema WHERE type = ? LIMIT 1', ['trigger', 'trigger']],
-					...projections.map(([kind, fields, ordered]) => [
-						`SELECT table_name, ${fields} FROM \`${metadata}${kind}\` WHERE table_schema = ? AND table_name IN (${tables.map(() => '?').join(', ')})${ordered ? ' ORDER BY table_name, ordinal_position' : ''} LIMIT ${maximumRows + 1}`,
-						[schema, ...tables],
-					]),
-				]);
-				const [triggers, ...projectionsByTable] = results;
-				// A trigger could change metadata on an otherwise ordinary write.
-				// Let SQLite apply its own collation to noncanonical table names.
-				if (triggers?.rows?.length !== 0 ||
-					projectionsByTable.some((result) => !result?.cols?.length || !Array.isArray(result.rows) || result.rows.length > maximumRows ||
-						result.rows.some(([name]) => name?.type !== 'text' || !tables.includes(name.value)))) {
+				const results = await load(schemaStatements(schema));
+				if (!accept(schema, results)) {
 					disabled = true;
 					return null;
 				}
-				snapshot = { schema, results: projectionsByTable };
 			}
+
 			const result = snapshot.results[form];
 			return {
 				...result,

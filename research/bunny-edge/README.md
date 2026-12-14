@@ -117,3 +117,102 @@ one SQL request per matching page request.
 python3 -I runtime/tests/deno-smoke.py --http-sql --profile-sql
 python3 -I runtime/tests/deno-smoke.py --http-sql --profile-sql --prefetch-driver-version
 ```
+
+## Disposable Edge Scripting run on 2026-12-13
+
+The standalone runtime probe executed an asynchronous WebAssembly import on
+Bunny. The prepared Pagefeather engine then returned `8.3.36:echo-ok` from a
+PHP round trip through JavaScript. Three cold PHP probes took 383 to 535 ms
+to fetch, compile, and instantiate the engine inside the request. They used
+24 MiB of Wasm memory and one asset request each.
+
+The WordPress probe served the default home page and REST collection, accepted
+a WordPress cookie login, issued a REST nonce, published a post, and read the
+post back. The script used a separate Bunny Database and served the Wasm
+and WordPress ZIP from a disposable storage delivery hostname. Each file is
+verified against its SHA-256 digest before use.
+
+Two platform details mattered:
+
+- Bunny's SQL response includes a regional `base_url`. The same configured
+  database endpoint accepts subsequent batons. The bridge keeps the bearer
+  token on that endpoint throughout the request.
+- The new script's Pull Zone stripped response cookies by default. Setting
+  `DisableCookies` to `false` on that zone enabled the WordPress test and
+  login cookies. Probe responses use `Cache-Control: no-store`.
+
+The first home page on a database imported directly after installation took
+88 SQL calls and two asset fetches in one live run. The later smoke test on
+that database passed after the first page had populated site data. To avoid
+requiring that above-budget request, render the home page locally for the
+final origin before importing the SQLite fixture. This is a synthetic-site
+preparation step. Schema installation and the first theme setup do not run
+inside a live request.
+
+| Workload | DE baseline SQL + assets | NY optimized SQL + assets | NY optimized wall time |
+| --- | ---: | ---: | ---: |
+| Home | 29 + 2 | 27 + 2 | 4.29 s |
+| REST collection | 22 + 2 | 20 + 2 | 3.52 s |
+| Login form | 10 + 2 | 9 + 2 | 2.27 s |
+| Login | 15 + 0 | 14 + 2 | 2.98 s |
+| REST nonce | 13 + 2 | 15 + 0 | 2.64 s |
+| Publish | 45 + 0 | 44 + 2 | 5.91 s |
+| Read the published post | 18 + 2 | 17 + 2 | 2.94 s |
+
+The DE publish took 18.75 s on a warm instance. The NY publish took 5.91 s
+on a cold instance. These runs varied database region and SQL optimization
+together. They do not isolate either effect. PHP's Wasm memory reached
+63.6 MiB in the NY run. That value covers the Wasm heap and cannot represent
+total isolate memory. A second NY smoke run on the same deployment passed
+all seven requests and returned 404 without the probe token. Its warm publish
+used 43 calls and took 5.45 s. Its largest recorded Wasm heap was 75.3 MiB.
+
+The smoke test enforces Bunny's documented 50-subrequest limit, including
+asset fetches and SQL session cleanup. The NY cold publish used 46. This
+run covers the prepared default site and the routes listed above. Media
+storage, taxonomy-heavy edits, scheduled jobs, and plugin conformance need
+separate tests. [Bunny scripting limits](https://bunny.net/docs/scripting/limits)
+
+### Reproduce the disposable run
+
+Prepare the [local Deno runtime](../../runtime/deno/README.md) and install a
+disposable WordPress site with a synthetic password. Bundle the Edge Script
+from the repository root and keep the bundle in the private fixture directory
+(mode 0700).
+
+```sh
+npm exec --yes --package=esbuild@0.28.2 -- esbuild \
+  research/bunny-edge/wordpress.mjs --bundle --format=esm --minify \
+  '--external:npm:*' --external:events --loader:.php=text \
+  --log-override:duplicate-object-key=silent --outfile="$fixture_dir/pagefeather-bunny.mjs"
+```
+
+Use a standalone script with its system hostname, an empty Bunny Database,
+and a storage-backed delivery hostname for `php.wasm` and `site.zip`.
+Copy the prepared `runtime/vendor/php_8_3.wasm` and `runtime/build/site.zip`
+to those asset paths. Allow response cookies on the script's Pull Zone.
+Use these commands after replacing the shell variables with the disposable
+resource addresses and local file paths.
+
+```sh
+(cd runtime && deno run --no-prompt --node-modules-dir=manual \
+  --allow-env=NODE_ENV --allow-read=.,"$fixture_dir" --allow-write="$fixture_dir" \
+  ../research/bunny-edge/warm-fixture.mjs "$fixture_dir" "$bunny_origin")
+python3 -I research/bunny-edge/seed.py "$fixture_dir/wordpress.sqlite" \
+  "$bunny_origin" "$database_url" --token-file "$database_token_file"
+bunny scripts env push "$probe_env_file" --id "$script_id" --all \
+  --secrets PROBE_TOKEN,WORDPRESS_SALT,BUNNY_SQL_TOKEN
+bunny scripts deploy "$fixture_dir/pagefeather-bunny.mjs" "$script_id"
+python3 -I research/bunny-edge/smoke.py "$bunny_origin" \
+  --token-file "$probe_token_file" --password-file "$wordpress_password_file"
+```
+
+The script environment uses `PROBE_ORIGIN` and `PROBE_ASSETS` for the two
+origins. Set `PHP_WASM_SHA256` and `SITE_ZIP_SHA256` to the digests of the
+uploaded files. Set `BUNNY_SQL_URL` to the HTTPS `/v2/pipeline` endpoint.
+Use `PROBE_OPTIMIZED=1` for the startup schema batch and the local response
+to fixed translator projections. Use `PROBE_ENGINE_ONLY=1` to run the PHP
+probe before connecting WordPress; omit it or set it to `0` for WordPress.
+Use distinct random secrets for `PROBE_TOKEN` and `WORDPRESS_SALT`, with
+64 lowercase hexadecimal digits for the salt. Keep the environment file and
+the WordPress password outside the repository.
