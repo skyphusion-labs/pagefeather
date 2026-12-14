@@ -95,11 +95,19 @@ schema for the next attempt.
 
 ### Verify the WordPress cache policy
 
-The automated example disables CDN caching on the WordPress Pull Zone and
-leaves the separate asset zone available for caching. It installs two Edge
-Rules to restore WordPress's browser `Cache-Control` value or remove the
-header when WordPress omitted it. The script sends the original value in
-`X-Pagefeather-Cache-Control` for the rules to read.
+The installer sets the public asset Pull Zone to a one-hour CDN cache
+and keeps the WordPress Pull Zone uncached. The same defaults apply
+with WooCommerce. WordPress marks logged-in, preview, and private pages,
+including the configured cart, checkout, and account pages. The script
+also applies Pagefeather's request rules for WordPress and WooCommerce
+cookies, sensitive URLs, and authenticated requests. Responses that set
+cookies receive a private, no-store browser policy.
+
+Two Edge Rules restore the resulting browser `Cache-Control` header or
+remove that header when WordPress omitted it. The script sends the
+policy in `X-Pagefeather-Cache-Control` for the rules to read. Guest HTML
+stays dynamic until content changes can invalidate cached pages across
+Bunny locations.
 
 For a manual SQLite fixture, apply the same settings before running the
 smoke. Set the WordPress Pull Zone's cache time override to zero, browser
@@ -118,6 +126,19 @@ the administrator. It checks the dashboard and a missing URL, then reads
 the guest post again. It fails if a dynamic response is served from cache,
 the browser policy is wrong, or the guest sees the administrator toolbar.
 The command does not run the upstream suite.
+
+### Verify the WordPress firewall
+
+The installer adds Edge Rules that block sensitive WordPress paths and
+XML-RPC. It also enables Bunny Shield Basic on the site Pull Zone.
+Shield applies its managed WAF in block mode and limits login form
+submissions to five per IP in ten seconds, with a thirty-second block.
+Keep the admin login page, REST, checkout, and scheduled job routes
+available for normal traffic. The installer disables WAF request header
+and body logging and lets larger bodies proceed without Shield
+inspection so WordPress uploads can use the applicable runtime limit.
+Bunny Shield Basic includes two rate limit rules and no custom WAF
+rules. [Bunny Shield plans](https://bunny.net/shield/)
 
 ### Installation stages
 

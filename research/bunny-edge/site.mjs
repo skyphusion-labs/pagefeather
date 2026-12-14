@@ -19,6 +19,7 @@ import { sealTokenHeaders } from '../../runtime/token-headers.mjs';
 import { timingSafeEqualString } from '../../runtime/wp-cli-access.mjs';
 import optionPrime from '../../runtime/deno/prime-options.php';
 import { createMysqlSession, mysqlConfig } from './mysql.mjs';
+import { applyBrowserCachePolicy } from './cache-policy.mjs';
 import { assetKey, servePublicAsset } from './public-assets.mjs';
 import { jobQuery, runWithCronClaim } from './cron-claim.mjs';
 import cronSource from './cron-run.php';
@@ -173,6 +174,7 @@ ${media ? "define( 'R2_UPLOADS', true );" : ''}
 ${backend === 'mysql' ? `define( 'DB_NAME', '${mysql.database}' );` : ''}
 ${mail ? "define( 'SKYPHUSION_ASYNC_EMAIL', true );" : ''}
 define( 'SKYPHUSION_HTTP_BRIDGE_OFF', true );
+define( 'PAGEFEATHER_BUNNY_CACHE_POLICY', true );
 define( 'WP_HTTP_BLOCK_EXTERNAL', true );
 \$_SERVER['HTTPS'] = 'on';
 foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT' ) as \$key ) {
@@ -429,6 +431,7 @@ export async function handle(request, waitUntil) {
 			for (const [name, values] of Object.entries(page.headers)) {
 				for (const value of values) headers.append(name, value);
 			}
+			applyBrowserCachePolicy(request, page.httpStatusCode, headers);
 			headers.set('x-pagefeather-probe-cold', cold ? '1' : '0');
 			headers.set('x-pagefeather-boot-ms', String(cold ? bootMs : 0));
 			headers.set('x-pagefeather-wasm-bytes', String(php[__private__dont__use].HEAPU8.length));

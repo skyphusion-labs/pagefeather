@@ -186,6 +186,16 @@ def public_files(directory):
     return sorted(result)
 
 
+def rule_matches(actual, expected):
+    # Readback can add default fields to a rule and its chained conditions.
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(rule_matches(actual.get(key), value) for key, value in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(actual) == len(expected) and all(
+            rule_matches(left, right) for left, right in zip(actual, expected))
+    return actual == expected
+
+
 class Deployment:
     def __init__(self, directory, key, state):
         self.directory = directory
@@ -390,18 +400,79 @@ class Deployment:
              'Triggers': [has_policy, {**absent, 'PatternMatchingType': 2}]},
             {'Description': 'Pagefeather absent cache policy', 'ActionType': 26, 'Triggers': [absent]},
         )
+        zone = self.apply_edge_rules(zone_id, rules)
+        if any(zone.get(key) != value for key, value in settings.items()):
+            raise RuntimeError('Bunny did not apply the WordPress Pull Zone cache settings')
+
+    def configure_asset_cache(self, zone_id):
+        path = f'/pullzone/{zone_id}'
+        settings = {'CacheControlMaxAgeOverride': 3600, 'CacheErrorResponses': False}
+        self.bunny_api('POST', path, body=settings)
+        _, zone = self.bunny_api('GET', path)
+        if any(zone.get(key) != value for key, value in settings.items()):
+            raise RuntimeError('Bunny did not apply the asset Pull Zone cache settings')
+
+    def configure_wordpress_security(self, zone_id):
+        blocked = {
+            'Pagefeather protected WordPress paths': ['*://*/wp-config.php*', '*://*/wp-content/debug.log',
+                                                     '*://*/.env', '*://*/.git/*', '*://*/wp-content/uploads/*.php*'],
+            'Pagefeather XML-RPC block': ['*://*/xmlrpc.php', '*://*/xmlrpc.php?*'],
+        }
+        self.apply_edge_rules(zone_id, [
+            {'Description': name, 'ActionType': 4,
+             'Triggers': [{'Type': 0, 'PatternMatchingType': 0, 'PatternMatches': patterns}]}
+            for name, patterns in blocked.items()
+        ])
+        self.configure_shield(zone_id)
+
+    def configure_shield(self, zone_id):
+        path = f'/shield/shield-zone/get-by-pullzone/{zone_id}'
+        policy = {'planType': 0, 'learningMode': False, 'wafEnabled': True, 'wafExecutionMode': 1,
+                  'wafRequestHeaderLoggingEnabled': False, 'requestBodyLoggingEnabled': False,
+                  'wafRequestBodyLimitAction': 2, 'wafResponseBodyLimitAction': 2}
+        status, result = self.bunny_api('GET', path, statuses=(200, 202))
+        shield = result.get('data')
+        if status == 202 and (result.get('error') or {}).get('errorKey') == 'not_found_or_unauthorised_access.shieldzone':
+            self.bunny_api('POST', '/shield/shield-zone', body={'pullZoneId': zone_id, 'shieldZone': policy})
+            _, result = self.bunny_api('GET', path)
+            shield = result['data']
+        if (not shield or shield.get('pullZoneId') != zone_id or type(shield.get('shieldZoneId')) is not int
+                or any(shield.get(key) != value for key, value in policy.items())):
+            raise RuntimeError('Bunny Shield Basic policy could not be verified on the site Pull Zone')
+        identifier = shield['shieldZoneId']
+        self.save(shield_zone_id=identifier)
+        limit_path = f'/shield/rate-limits/{identifier}'
+        rule_name = 'Pagefeather WordPress login submissions'
+        rule = {
+            'actionType': 1, 'variableTypes': {'REQUEST_URI': ''}, 'operatorType': 14,
+            'value': r'^/wp-login\.php(?:\?|$)', 'requestCount': 5, 'counterKeyType': 0,
+            'timeframe': 10, 'blockTime': 30,
+            'chainedRuleConditions': [{'variableTypes': {'REQUEST_METHOD': ''}, 'operatorType': 15, 'value': 'POST'}],
+        }
+        _, result = self.bunny_api('GET', limit_path)
+        matches = [item for item in result['data'] if item['ruleName'] == rule_name]
+        if not matches:
+            self.bunny_api('POST', '/shield/rate-limit', body={
+                'shieldZoneId': identifier, 'ruleName': rule_name, 'ruleConfiguration': rule,
+            }, statuses=(200, 202))
+            _, result = self.bunny_api('GET', limit_path)
+            matches = [item for item in result['data'] if item['ruleName'] == rule_name]
+        if len(matches) != 1 or matches[0].get('shieldZoneId') != identifier or not rule_matches(
+                matches[0].get('ruleConfiguration'), rule):
+            raise RuntimeError('Bunny Shield login rate limit could not be verified')
+
+    def apply_edge_rules(self, zone_id, rules):
+        path = f'/pullzone/{zone_id}'
         _, zone = self.bunny_api('GET', path)
         for rule in rules:
             existing = [item for item in zone['EdgeRules'] if item['Description'] == rule['Description']]
             if len(existing) > 1:
-                raise RuntimeError('Duplicate Pagefeather cache Edge Rule')
+                raise RuntimeError('Duplicate Pagefeather Edge Rule')
             identity = {'Guid': existing[0]['Guid']} if existing else {}
             self.bunny_api('POST', path + '/edgerules/addOrUpdate',
                            body={**rule, **identity, 'Enabled': True, 'TriggerMatchingType': 1},
                            statuses=(200, 201, 204))
         _, zone = self.bunny_api('GET', path)
-        if any(zone.get(key) != value for key, value in settings.items()):
-            raise RuntimeError('Bunny did not apply the WordPress Pull Zone cache settings')
         for rule in rules:
             saved = next((item for item in zone['EdgeRules'] if item['Description'] == rule['Description']), {})
             triggers = saved.get('Triggers', [])
@@ -410,7 +481,8 @@ class Deployment:
                     or len(triggers) != len(rule['Triggers'])
                     or any(actual.get(key) != value for actual, expected in zip(triggers, rule['Triggers'])
                            for key, value in expected.items())):
-                raise RuntimeError('Bunny did not apply a WordPress cache Edge Rule')
+                raise RuntimeError('Bunny did not apply a Pagefeather Edge Rule')
+        return zone
 
     def provision_bunny(self):
         print(f'Creating Bunny resources for {self.name}', flush=True)
@@ -431,6 +503,8 @@ class Deployment:
             raise RuntimeError('Could not locate the Edge Script pull zone')
         self.save(script_zone_id=script_zone['Id'], script_zone_name=script_zone['Name'])
         self.configure_wordpress_cache(script_zone['Id'])
+        self.configure_asset_cache(asset['PullZone']['id'])
+        self.configure_wordpress_security(script_zone['Id'])
         _, media_info = self.bunny_api('GET', f"/storagezone/{media['Id']}")
         if media_info['Name'] != self.name + '-media' or media_info['PullZones']:
             raise RuntimeError('The media zone must be private')
@@ -528,6 +602,11 @@ class Deployment:
                 raise RuntimeError('Refusing to delete a pull zone without its fixture Edge Script')
         if script_id is not None:
             self.remove_bunny('compute/script', script_id, self.name)
+        if 'shield_zone_id' in self.state:
+            identifier = int(self.state['shield_zone_id'])
+            status, response = self.bunny_api('GET', f'/shield/shield-zone/{identifier}', statuses=(200, 202, 404))
+            if status == 200 or (response or {}).get('data'):
+                raise RuntimeError('Bunny Shield still exists after Pull Zone deletion')
         for kind, field, suffix in (
             ('pullzone', 'asset_zone_id', '-assets'),
             ('storagezone', 'asset_id', '-assets'),

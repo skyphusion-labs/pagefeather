@@ -155,10 +155,14 @@ class ExampleTest(unittest.TestCase):
         api = [(200, {'Name': self.name + '-media', 'PullZones': [], 'Password': 'test-zone-key'})]
         with (patch.object(self.run, 'bunny', side_effect=answers) as cli,
               patch.object(self.run, 'configure_wordpress_cache') as cache,
+              patch.object(self.run, 'configure_asset_cache') as asset_cache,
+              patch.object(self.run, 'configure_wordpress_security') as security,
               patch.object(self.run, 'bunny_api', side_effect=api),
               patch.object(self.run, 'script_zone', return_value={'Id': 7, 'Name': 'test-edge'})):
             _, _, media = self.run.provision_bunny()
         cache.assert_called_once_with(7)
+        asset_cache.assert_called_once_with(6)
+        security.assert_called_once_with(7)
         self.assertIn('--pull-zone', cli.call_args_list[1].args)
         self.assertIn('--no-pull-zone', cli.call_args_list[2].args)
         self.assertEqual(media['accessKey'], 'test-zone-key')
@@ -194,6 +198,55 @@ class ExampleTest(unittest.TestCase):
         with patch.object(self.run, 'bunny_api', return_value=(200, settings)):
             with self.assertRaisesRegex(RuntimeError, 'Edge Rule'):
                 self.run.configure_wordpress_cache(7)
+
+    def test_asset_cache_is_applied_and_verified_on_the_asset_zone(self):
+        settings = {'CacheControlMaxAgeOverride': 3600, 'CacheErrorResponses': False}
+        with patch.object(self.run, 'bunny_api', return_value=(200, settings)) as api:
+            self.run.configure_asset_cache(6)
+        api.assert_any_call('POST', '/pullzone/6', body=settings)
+        api.assert_any_call('GET', '/pullzone/6')
+        with patch.object(self.run, 'bunny_api', return_value=(200, {})), self.assertRaisesRegex(
+                RuntimeError, 'asset Pull Zone'):
+            self.run.configure_asset_cache(6)
+
+    def test_shield_is_basic_with_managed_rules_and_post_login_limit(self):
+        zone = {'shieldZoneId': 11, 'pullZoneId': 7, 'planType': 0, 'wafEnabled': True,
+                'wafExecutionMode': 1, 'learningMode': False, 'wafRequestHeaderLoggingEnabled': False,
+                'requestBodyLoggingEnabled': False, 'wafRequestBodyLimitAction': 2,
+                'wafResponseBodyLimitAction': 2}
+        rate_limits = []
+        calls = []
+        zone_created = False
+
+        def api(method, path, **kwargs):
+            nonlocal zone_created
+            calls.append((method, path))
+            if path == '/shield/shield-zone/get-by-pullzone/7':
+                if zone_created:
+                    return 200, {'data': zone}
+                return 202, {'error': {'errorKey': 'not_found_or_unauthorised_access.shieldzone'}}
+            if path == '/shield/shield-zone' and method == 'POST':
+                self.assertEqual(kwargs['body']['pullZoneId'], 7)
+                self.assertEqual(kwargs['body']['shieldZone']['planType'], 0)
+                zone_created = True
+                return 200, {}
+            if path == '/shield/rate-limits/11':
+                return 200, {'data': rate_limits}
+            self.assertEqual((method, path), ('POST', '/shield/rate-limit'))
+            body = kwargs['body']
+            self.assertEqual(body['shieldZoneId'], 11)
+            rule = body['ruleConfiguration']
+            self.assertEqual(rule['counterKeyType'], 0)
+            self.assertEqual(rule['requestCount'], 5)
+            self.assertEqual(rule['chainedRuleConditions'][0]['value'], 'POST')
+            rate_limits.append({**body, 'id': 13})
+            return 200, rate_limits[0]
+
+        with patch.object(self.run, 'bunny_api', side_effect=api):
+            self.run.configure_shield(7)
+            self.run.configure_shield(7)
+        self.assertEqual(calls.count(('POST', '/shield/shield-zone')), 1)
+        self.assertEqual(calls.count(('POST', '/shield/rate-limit')), 1)
 
     def test_up_packages_fixture_secrets_and_publishes_after_install(self):
         for name in ('php.wasm', 'site.zip', 'ca.pem'):
@@ -321,12 +374,15 @@ class ExampleTest(unittest.TestCase):
 
     def test_successful_teardown_uses_recorded_ids_and_removes_credentials(self):
         self.run.state.update(script_id=3, script_zone_id=7, script_zone_name='test-edge',
-                              asset_id=4, asset_zone_id=6, media_id=5)
+                              asset_id=4, asset_zone_id=6, media_id=5, shield_zone_id=11)
         (self.directory / 'site.env').write_text('test secret')
         with (patch.object(self.run, 'owned_bunny', return_value={'Name': self.name}),
-              patch.object(self.run, 'remove_bunny') as remove, patch.object(self.run, 'down_azure') as azure):
+              patch.object(self.run, 'remove_bunny') as remove,
+              patch.object(self.run, 'bunny_api', return_value=(202, {})) as api,
+              patch.object(self.run, 'down_azure') as azure):
             self.run.down()
         self.assertEqual([call.args[1] for call in remove.call_args_list], [7, 3, 6, 4, 5])
+        api.assert_called_once_with('GET', '/shield/shield-zone/11', statuses=(200, 202, 404))
         azure.assert_called_once()
         self.assertFalse((self.directory / 'site.env').exists())
         self.assertTrue(self.run.state['removed'])

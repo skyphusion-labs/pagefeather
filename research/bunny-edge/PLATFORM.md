@@ -28,7 +28,8 @@ checks pass. The live fixture and its inputs are in the [installation handoff](H
 ## Where the deployment needs more evidence
 
 - **Cache policy.** The installer now bypasses CDN caching for WordPress and
-  preserves the browser header with Edge Rules. The live SQLite smoke passed
+  enforces private browser responses in WordPress and the runtime, and
+  restores the browser policy with Edge Rules. The live SQLite smoke passed
   guest and logged-in post reads, the dashboard, a guest 404, and a second
   guest read after login. Static content still cached on the separate asset
   zone. Before enabling guest HTML caching, verify cart and checkout,
@@ -53,7 +54,8 @@ checks pass. The live fixture and its inputs are in the [installation handoff](H
   authenticated HTTP tick, a database lease, and a SQL mail outbox. The
   [background jobs design](BACKGROUND-JOBS.md) covers the managed wake,
   retry, snapshot, and failure checks.
-- **Access and multi-site.** Shield controls traffic. An admin identity gate
+- **Access and multi-site.** The installer enables Shield Basic and checks
+  the POST login limit on the site Pull Zone. An admin identity gate
   would need its own identity provider and verification in the Edge Script.
   Keep the first multi-site model one script, database, and media zone per site.
   Read account quotas before provisioning. Validate release rollback and
