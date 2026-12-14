@@ -108,7 +108,18 @@ const envNum = (name, scale) => {
   return v !== undefined && /^[0-9]{1,6}$/.test(v) ? Number(v) * scale : undefined;
 };
 const NULL_BODY = new Set([101, 204, 205, 304]);
-const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const defaultSleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) return reject(signal.reason);
+  const timer = setTimeout(() => {
+    signal?.removeEventListener('abort', abort);
+    resolve();
+  }, ms);
+  function abort() {
+    clearTimeout(timer);
+    reject(signal.reason);
+  }
+  signal?.addEventListener('abort', abort, { once: true });
+});
 const defaultLog = (m) => console.error(m);
 
 // cfRetryFetch(url, init, opts): a drop-in for fetch(url, init) on a Cloudflare API URL. It reads the body to look for
@@ -116,7 +127,6 @@ const defaultLog = (m) => console.error(m);
 // log, tries, baseMs, afterMaxMs.
 export async function cfRetryFetch(url, init = {}, opts = {}) {
   const fetchImpl = opts.fetchImpl || fetch;
-  const sleep = opts.sleep || defaultSleep;
   const log = opts.log || defaultLog;
   const tries = Math.min(Math.max(opts.tries ?? envNum('CF_RETRY_TRIES', 1) ?? CF_RETRY.tries, 1), 10);
   const baseMs = opts.baseMs ?? envNum('CF_RETRY_BASE_S', 1000) ?? CF_RETRY.baseMs;
@@ -124,12 +134,15 @@ export async function cfRetryFetch(url, init = {}, opts = {}) {
   const method = String(init.method || 'GET').toUpperCase();
   const idem = Boolean(opts.idempotent) || CF_IDEMPOTENT.has(method);
   const path = cfApiPath(url);
+  const signal = init.signal ?? (url instanceof Request ? url.signal : undefined);
   for (let t = 1; ; t++) {
+    if (signal?.aborted) throw signal.reason;
     let res = null, text = '', err = null;
     try {
       res = await fetchImpl(url, init);
       text = await res.text();
     } catch (e) { err = e; }
+    if (signal?.aborted) throw signal.reason;
     let why = null, anytime = false;
     if (err) {
       const kind = cfErrorKind(err);
@@ -160,7 +173,8 @@ export async function cfRetryFetch(url, init = {}, opts = {}) {
       if (/^[0-9]+$/.test(ra)) waitMs = Math.min(Number(ra) * 1000, afterMaxMs);
     }
     log(`cf api: ${method} ${path} answered ${why} on try ${t} of ${tries}; retrying in ${waitMs / 1000} s`);
-    await sleep(waitMs);
+    if (opts.sleep) await opts.sleep(waitMs);
+    else await defaultSleep(waitMs, signal);
   }
 }
 

@@ -63,5 +63,35 @@ for (const via of ['cfRetryFetch', 'cfFetch']) {
     check(`${n}: no line holds the token, the account id or the query`, logs.some((m) => m.includes(TOKEN) || m.includes('0123abcd') || m.includes('x=1')), false);
   }
 }
+for (const when of ['before fetch', 'during fetch', 'during backoff']) {
+  const controller = new AbortController();
+  const reason = new Error('caller cancelled');
+  const sent = [], logs = [];
+  const init = { signal: controller.signal };
+  if (when === 'before fetch') controller.abort(reason);
+  let seen;
+  try {
+    await mod.cfRetryFetch(`${mod.CF_API}${PATH}`, init, {
+      fetchImpl: async (_url, { signal }) => {
+        sent.push(1);
+        if (when === 'during fetch') {
+          controller.abort(reason);
+          throw signal.reason;
+        }
+        return new Response('', { status: 503 });
+      },
+      baseMs: 0,
+      log: (m) => {
+        logs.push(m);
+        if (when === 'during backoff') {
+          queueMicrotask(() => controller.abort(reason));
+        }
+      },
+    });
+  } catch (error) { seen = error; }
+  check(`${when}: cancellation returns the caller's reason`, seen === reason, true);
+  check(`${when}: cancellation prevents any further attempt`, sent.length, when === 'before fetch' ? 0 : 1);
+  check(`${when}: cancellation itself is never logged as a retry`, logs.length, when === 'during backoff' ? 1 : 0);
+}
 console.log(`cf.mjs retry: ${fails} failure(s)`);
 process.exit(fails ? 1 : 0);
