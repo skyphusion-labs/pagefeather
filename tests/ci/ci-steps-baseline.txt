@@ -240,6 +240,7 @@ sample-store loader finds the site from every install path (pagefeather#1772)
 zone cache ruleset tests
 product-site redirect ruleset (CR #1460)
 WfP reference tests
+Per-site database isolation on MySQL 8.4 (#2324)
 Golden render gate (issue #328)
 WfP terraform checks (issue #336)
 deploy/destroy.sh checks (offline)

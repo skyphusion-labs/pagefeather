@@ -1015,6 +1015,18 @@ jobs:
     # Every step after the box step, to the Python 3.12 floor: about 12 min. Node 24 and Python 3.12 are switched on inside this part only.
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          # Public fixture password for this disposable service.
+          MYSQL_ROOT_PASSWORD: isolation-fixture
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping --protocol=TCP -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=20
     env:
       # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
       # These are terraform's documented knobs: a 60 s client timeout, 6 retries for discovery and registry calls, 6 for provider downloads.
@@ -1277,6 +1289,19 @@ jobs:
           python3 deploy/wfp/tests/cross-test.py
           deploy/wfp/tests/probe-entry-test.sh
           deploy/wfp/tests/setup-green-test.sh
+      - name: Per-site database isolation on MySQL 8.4 (#2324)
+        env:
+          PF_TEST_MYSQL_HOST: '127.0.0.1'
+          PF_TEST_MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+          PF_TEST_MYSQL_ADMIN_USER: root
+          PF_TEST_MYSQL_ADMIN_PASSWORD: isolation-fixture
+        run: |
+          set -euo pipefail
+          : "${PF_TEST_MYSQL_PORT:?the CI MySQL service must supply a port}"
+          MYSQL_PWD="$PF_TEST_MYSQL_ADMIN_PASSWORD" mysql --no-defaults --protocol=TCP --ssl-mode=REQUIRED \
+            --host="$PF_TEST_MYSQL_HOST" --port="$PF_TEST_MYSQL_PORT" --user="$PF_TEST_MYSQL_ADMIN_USER" \
+            --execute='SET GLOBAL log_bin_trust_function_creators = 1'
+          python3 -I deploy/azure-mysql/tests/live-isolation-test.py
       - name: Golden render gate (issue #328)
         # deploy/tests/render-golden: render_user, the CLI and Worker provisioning uploads, and the
         # bindings.py decision, for a fixed set of site configs, byte for byte against goldens/.

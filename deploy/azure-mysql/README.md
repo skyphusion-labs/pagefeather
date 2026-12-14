@@ -172,7 +172,7 @@ Then put the new password in the Hyperdrive config of the site (same config id).
 ### Tests, and what they do not prove
 
 - `deploy/azure-mysql/tests/site-db-test.py` and `deploy/wfp/tests/grants-check-test.py` (offline, with mutants), `deploy/wfp/tests/az-db-remove-test.sh`, `deploy/tests/grants-guard-test.sh`.
-- `deploy/azure-mysql/tests/live-isolation-test.py` runs the door against a REAL MySQL 8 server and connects as a site user. It skips unless `PF_TEST_MYSQL_PORT` is set. CI does not run it. It ran on a local MySQL 8.4, not on Azure.
+- `deploy/azure-mysql/tests/live-isolation-test.py` runs the door against a REAL MySQL 8 server and connects as a site user. The required CI job runs it on a MySQL 8.4 service container (#2324). Set `PF_TEST_MYSQL_PORT` to run it locally. The test covers the MySQL server in that container. Azure checks use a separate test server.
 - Not measured on Azure: that the admin login can read `mysql.user` (the remove uses it), that `log_bin_trust_function_creators=ON` lets the site user make triggers, that `REQUIRE SSL` refuses a plain connection, and that the Hyperdrive config connects with the site user under the firewall allowlist. The lead proves these on the test server (CR ledger).
 
 ## Before you start
