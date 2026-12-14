@@ -137,6 +137,8 @@ case "$url" in
        rsfailed) body='{"success":false,"result":[]}';;
        rsjson) body='{"success":true,"result":[';;
        rsmissingkind) body='{"success":true,"result":[{"id":"unknown-kind"}]}';;
+       rsnull) body='{"success":true,"result":null}';;
+       rsnoresult) body='{"success":true}';;
        rsnotobject) body='{"success":true,"result":[null]}';;
      esac
      [ -n "${STUB_RSLEFT:-}" ] && [ $torn = 1 ] && body='{"success":true,"result":[{"id":"m1","kind":"managed","phase":"ddos_l7"},{"id":"m2","kind":"managed","phase":"http_request_sbfm"},{"id":"r1","kind":"zone","phase":"http_ratelimit"}]}';;
@@ -201,7 +203,7 @@ def tar_text(r):
 def read_out(r, n):
     p = os.path.join(r["out"], n); return open(p).read() if os.path.exists(p) else None
 def idx(ev, pat): return next((i for i, l in enumerate(ev) if pat in l), None)
-RULESET_FAILURES = ("rshttp", "rsfailed", "rsjson", "rsmissingkind", "rsnotobject")
+RULESET_FAILURES = ("rshttp", "rsfailed", "rsjson", "rsmissingkind", "rsnotobject", "rsnull", "rsnoresult")
 
 def suite(JOBT, label=""):
     """Every behavioural check against one job text. Returns the list of failing check names (the global `fails` is untouched)."""
@@ -283,6 +285,9 @@ def suite(JOBT, label=""):
         stop = read_out(r, "STOP.txt") or ""
         chk("precheck rulesets (%s): refuse before product steps" % mode,
             (r["rc"], npx_words(r), "the zone rulesets could not be read" in stop), (19, ["--version"], True))
+        chk("precheck rulesets (%s): no pscale call and no write to Cloudflare" % mode,
+            ([l for l in r["ev"] if l.startswith("pscale ")],
+             [l for l in r["ev"] if l.startswith("curl ") and not l.startswith("curl GET")]), ([], []))
     # C. the site name
     for bad in ("demo", "psa1206x", "x-np1209", "np1209" + "y" * 40, "NP1209x"):
         r = run_job(JOBT, site=bad)
@@ -507,6 +512,7 @@ MUT = (
     ("N-rs-json", "invalid ruleset JSON counts as an empty list", [('except (OSError, ValueError):\n    sys.exit(1)', 'except (OSError, ValueError):\n    response = {"success": True, "result": []}')]),
     ("N-rs-success", "a failed API result counts as an empty list", [(' or response.get("success") is not True', '')]),
     ("N-rs-kind", "a ruleset without a kind is skipped", [('if not isinstance(kind, str) or not kind:\n        sys.exit(1)', 'if not isinstance(kind, str) or not kind:\n        continue')]),
+    ("N-rs-list", "a missing or non-list ruleset result counts as an empty list", [('if not isinstance(rulesets, list):\n    sys.exit(1)', 'if not isinstance(rulesets, list):\n    rulesets = []')]),
     ("N-rs-entry", "a ruleset that is not an object is skipped", [('if not isinstance(ruleset, dict):\n        sys.exit(1)', 'if not isinstance(ruleset, dict):\n        continue')]),
     ("N-rs-all", "the ruleset count includes Cloudflare-managed rulesets", [('counts.get("zone", 0)', 'sum(counts.values())')]),
     ("N-guard-account", "the harness guard of the account is gone (#2067)", [('guard_account\ncfget() {', 'cfget() {')]),
