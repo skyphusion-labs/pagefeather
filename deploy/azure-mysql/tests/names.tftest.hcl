@@ -56,3 +56,14 @@ run "name_suffix_with_server_name_is_refused" {
 
   expect_failures = [var.server_name]
 }
+
+run "empty_cloudflare_ranges_are_refused" {
+  command = plan
+
+  override_data {
+    target = data.cloudflare_ip_ranges.this
+    values = { ipv4_cidrs = [] }
+  }
+
+  expect_failures = [azurerm_mysql_flexible_server.this]
+}
