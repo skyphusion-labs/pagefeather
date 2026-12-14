@@ -22,8 +22,9 @@
 # isolate cap (the overflow is V8 heap, invisible to x-wasm-mib). tests/woo.py
 # 12/12 with the lean client + LAZY_NODES=on + this cache.
 #
-# WOO_ACTIVE (default 1): prime with WooCommerce active, as before. deploy/deploy.sh OPCACHE_A=1
-# passes its own WOO_ACTIVE. TRACE=1 (#394, OPCACHE_REMOTE): also record the file trace on the
+# WOO_ACTIVE controls activation during priming. WOO controls whether both builds include WooCommerce.
+# Both default to 1 for a direct run. WOO_ACTIVE=0 defaults to a plain WordPress build, and WOO=1
+# can keep WooCommerce files in an inactive bundle. TRACE=1 (#394, OPCACHE_REMOTE) records the file trace on the
 # primed D1 build (file-trace.sh), then cut it to the files the approach-A zips hold
 # (trace-filter.py), so build/file-trace.json is the trace opcache-remote.py and site-remote.py read.
 #
@@ -34,15 +35,21 @@ cd "$(dirname "$0")"
 
 SRC=build/opcache-a-src.zip
 TRACE_SRC=build/file-trace-d1.json
-W=${WOO_ACTIVE:-1}
+W=${WOO_ACTIVE:-${WOO:-1}}
 case "$W" in 0|1) ;; *) echo "WOO_ACTIVE must be 0 or 1, not $W"; exit 2 ;; esac
+bundle_woo=${WOO:-$W}
+case "$bundle_woo" in 0|1) ;; *) echo "WOO must be 0 or 1, not $bundle_woo" >&2; exit 2 ;; esac
+if [ "$W" = 1 ] && [ "$bundle_woo" = 0 ]; then
+  echo "WOO_ACTIVE=1 requires WOO=1" >&2
+  exit 2
+fi
 case "${TRACE:-0}" in 0|1) ;; *) echo "TRACE must be 0 or 1, not $TRACE"; exit 2 ;; esac
 rm -f "$TRACE_SRC"
 
 echo "== 1/4 build the D1 engine (no external database needed) =="
-WOO=1 ./build.sh >/dev/null
+WOO=$bundle_woo WOO_ACTIVE=$W ./build.sh >/dev/null
 
-echo "== 2/4 generate the OPcache cache on D1 (installs WP, activates Woo, runs e2e + woo.py locally) =="
+echo "== 2/4 generate the OPcache cache on D1 (WooCommerce active: $W) =="
 # #1124: a fixed 8798 collides with another seat's wrangler dev. Pick a free
 # port, or the one OPCACHE_A_PORT (else PORT) names. Log it before the server
 # starts. A taken pin stops here and names the holder.
@@ -65,7 +72,7 @@ echo "   generated $(python3 -c "import zipfile;print(len(zipfile.ZipFile('$SRC'
 
 echo "== 3/4 build approach A (ENGINE=a; this wipes opcache.zip to empty) =="
 # WOO_ACTIVE=1: the cache below is primed with WooCommerce, so the build id says -wooprimed (#431).
-ENGINE=a WOO=1 WOO_ACTIVE=$W ./build.sh >/dev/null
+ENGINE=a WOO=$bundle_woo WOO_ACTIVE=$W ./build.sh >/dev/null
 
 echo "== 4/4 bundle the cache for approach A, minus the colliding wp-content/db.php =="
 python3 - "$SRC" <<'PY'

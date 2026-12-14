@@ -229,7 +229,7 @@ The admin memory fixes built on the b-dosql path, for approach A (b-dosql has th
 
 | setting | what it does | needs |
 |---|---|---|
-| `OPCACHE_A=1` | primes OPcache on the D1 build, as `runtime/opcache-a.sh` does (#218): no Docker, no local MySQL. An empty cache fails the deploy. Unset keeps the Docker MariaDB path, and without Docker that path ships no primed OPcache | |
+| `OPCACHE_A=1` | primes OPcache on the D1 build, as `runtime/opcache-a.sh` does (#218): no Docker, no local MySQL. With `WOO_ACTIVE=0`, it primes WordPress and omits WooCommerce from both builds by default. An empty cache fails the deploy. Unset keeps the Docker MariaDB path, and without Docker that path ships no primed OPcache | |
 | `OPCACHE_REMOTE=1` | every OPcache file leaves the bundle, as packs under `/_pf/` (#563). The config gets `run_worker_first = ["/_pf/*"]` | `OPCACHE_A=1` (it records the file trace, cut to A's zips by `trace-filter.py`) |
 | `SITE_REMOTE=1` | `site.zip` leaves the bundle too (#569) | `OPCACHE_REMOTE=1` |
 | `RECYCLE_WASM_MIB` | the runtime recycle line, 64 to 240 MiB (#602). Unset is the engine's own default: 140 on the lean engine, 100 on npm (#771). Variants `a`, `b-dosql` and `b-do` (#1022) | |
