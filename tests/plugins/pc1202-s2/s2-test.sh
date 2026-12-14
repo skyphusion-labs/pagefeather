@@ -37,6 +37,20 @@ valclass_rules() {  # valclass_rules <job.sh>: RULING VALS-CLASSES (#1649). Ever
 rules() {  # rules <dir> <label>: prints a line per violated rule
   local d=$1 f
   valclass_rules "$d/pc1202-s2-job.sh"
+  # #1855: guard the literal eval and source command forms used by this job.
+  # The credential source has its own validation and ordering checks below.
+  awk '
+    /^trap finalize EXIT$/ { found = 1; exit }
+    /^[[:space:]]*#/ { next }
+    {
+      sub(/^set -a; \. "\$RT\/creds\.env";/, "")
+      sub(/^\. tests\/prod-guard\.sh[[:space:]]*$/, "")
+      sub(/^tf_out\(\) \{ \( \. deploy\/wfp\/lib\.sh &&/, "")
+      if ($0 ~ /(^|[;(&|])[[:space:]]*(eval|source|\.)[[:space:]]/)
+        print "job: data-evaluating command before finalize at line " NR
+    }
+    END { if (!found) print "job: missing finalize EXIT trap" }
+  ' "$d/pc1202-s2-job.sh"
   for f in prep untrusted job a-prep; do bash -n "$d/pc1202-s2-$f.sh" 2>/dev/null || echo "syntax: $f"; done
   # the untrusted phase never names a credential, the creds file, a token or the metadata address
   grep -nE 'creds\.env|CLOUDFLARE_API_TOKEN|PC_LOG_TOKEN|MYSQL_PASSWORD|PC_OP_TOKEN|SPIKE_TOKEN|169\.254|sudo|/root' "$d/pc1202-s2-untrusted.sh" | grep -v '^[0-9]*:#' | sed 's/^/untrusted names a credential or root path: /'
@@ -296,6 +310,11 @@ plant pc1202-s2-job.sh 's/cool=${2:-75} rm_done/cool=${2:-75}/' "the wait is not
 plant pc1202-s2-job.sh 's/cool=${2:-75}/cool=${RB_COOLDOWN:-75}/;s/^  \(rm_done=$(date +%s); while\)/  : RB_COOLDOWN \1/' "an environment knob for the wait"
 plant pc1202-s2-job.sh 's/^\(  grep -q .every part is gone. "$l" .*\)$/  rm_done=$(date +%s); while [ $(( $(date +%s) - rm_done )) -lt "$cool" ]; do sleep 1; done\
 \1/' "the wait does not start after the removal"
+# #1855: runtime data may only be evaluated after finalize owns the exit.
+plant pc1202-s2-job.sh '/^trap finalize EXIT$/i\
+eval "$fixture"' "data-evaluating command before finalize"
+plant pc1202-s2-job.sh '/^trap finalize EXIT$/i\
+. "$fixture/env"' "data-evaluating command before finalize"
 # #1820
 plant pc1202-s2-job.sh 's/export KIND=a PLACEMENT="$A_PLACEMENT"/export KIND=a PLACEMENT=azure:westus2/' "names azure or wpref"
 plant pc1202-s2-job.sh '$a\
