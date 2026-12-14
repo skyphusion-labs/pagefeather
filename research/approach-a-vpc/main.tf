@@ -105,6 +105,13 @@ resource "azurerm_mysql_flexible_server_configuration" "versions" {
   value               = "ON"
 }
 
+resource "azurerm_mysql_flexible_server_configuration" "sql_mode" {
+  name                = "sql_mode"
+  resource_group_name = azurerm_resource_group.test.name
+  server_name         = azurerm_mysql_flexible_server.test.name
+  value               = "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+}
+
 resource "azurerm_network_security_group" "connector" {
   name                = "connector"
   resource_group_name = azurerm_resource_group.test.name
