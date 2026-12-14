@@ -431,8 +431,9 @@ def prepare_deploy(argv, cwd="."):
         return list(argv), None
     cfg = p["cfg"]
     selected = (cfg.get("env") or {}).get(p["env"], {}) if p["env"] else cfg
-    if selected.get("tail_consumers"):
-        print("deploy/wr: WARNING: tail_consumers can receive unredacted Worker events. Workers Logs query-string redaction does not protect this stream.", file=sys.stderr)
+    for field in ("tail_consumers", "streaming_tail_consumers"):
+        if selected.get(field):
+            print(f"deploy/wr: WARNING: {field} can receive unredacted Worker events. Workers Logs query-string redaction does not protect this stream.", file=sys.stderr)
     if not p["on"]:
         return list(argv), None
     if not p["script"]:
