@@ -88,9 +88,10 @@ export function renderChildEnv(env = process.env) {
 
 // Collect fragments from lib.sh render_user_parts (same helpers, same refusals).
 export function renderUserParts(site, origin, env = process.env) {
+  // Bash can read ~/.bashrc with piped stdin on macOS. Keep the child on the supplied PATH and allowlist.
   const r = spawnSync(
     'bash',
-    ['-c', '. "$1" >/dev/null; render_user_parts "$2" "$3"', 'x', LIB, site, origin],
+    ['--norc', '-c', '. "$1" >/dev/null; render_user_parts "$2" "$3"', 'x', LIB, site, origin],
     {
       cwd: ROOT,
       encoding: 'utf8',
