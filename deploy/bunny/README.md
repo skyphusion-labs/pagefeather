@@ -1,10 +1,101 @@
-# Bunny deployment with Terraform
+# Experimental Bunny deployment
 
-This first deployment path gives Terraform ownership of public release Storage, its Pull Zone, and private media Storage. The fixture installer deploys the Edge Script, configures its generated site Pull Zone and Shield, and installs WordPress. Use an existing MySQL schema on Azure or another managed server. The installer can also provision a disposable Bunny Database for the SQLite fixture.
+Pagefeather on Bunny is **experimental and under development**. These scripts
+install a disposable, single-site WordPress or WooCommerce fixture at a
+`bunny.run` system URL. Send the generated probe token in the
+`X-Pagefeather-Probe` header on site requests. Use
+synthetic data and offline payments. Public sites, custom domains, updates,
+and rollback still need installation work. The Bunny path has no
+`npx pagefeather` command yet.
 
-Use a separate state directory for each site. Set the Bunny provider's `BUNNYNET_API_KEY` in your shell. Keep the state directory private. The provider stores Storage passwords in state even though the deployment output contains only resource IDs.
+## Choose a deployment path
 
-From the repository root, create a private state directory and plan the three resources:
+Run [the fixture installer](../../research/bunny-edge/deploy-example.py) from
+the repository root. It builds and publishes the Edge Script, configures its
+site Pull Zone and Shield, and installs WordPress. You need Bash, Python 3,
+Node.js with npm, and Deno. Use your own Bunny account and set
+`bunny_key_file` to a private file containing its API key. Choose a new run
+path outside the checkout. The installer creates it.
+
+| Database | Installer options | Resources |
+| --- | --- | --- |
+| Bunny Database (SQLite) | `--sqlite` | The installer creates a fresh database. Use this for basic WordPress experiments. |
+| Existing MySQL | `--mysql-config FILE --mysql-ca PEM` | Prepare an empty schema, a scoped user, and verified TLS. Use this path for a managed Azure server or another MySQL host. Azure MySQL is the tested option for experimental WooCommerce. |
+| Disposable Azure MySQL Flexible Server | [Automated Azure example](../../research/bunny-edge/HANDOFF.md#automated-mysql-example) | The installer creates an Azure resource group, database, and firewall rules. Install the MySQL and Azure CLIs and sign in with `az login`. |
+
+The installer can create the asset and media infrastructure for all three paths.
+Use [Terraform-managed storage](#terraform-managed-storage) with SQLite or
+existing MySQL if you want to manage those resources through Terraform.
+
+## Build and install
+
+Prepare the engine and build matching assets in a clean checkout. These
+commands build the basic WordPress fixture for SQLite. For MySQL, set
+`ENGINE=a`. For WooCommerce, set `WOO=1` and omit `--wordpress-only` on install.
+
+```sh
+umask 077
+scratch_dir=$(mktemp -d)
+fixture_dir="$scratch_dir/assets"
+run_dir="$scratch_dir/site"
+mkdir "$fixture_dir"
+bash runtime/deno/prepare.sh
+ENGINE=d1 WOO=0 bash runtime/build.sh
+cp runtime/vendor/php_8_3.wasm "$fixture_dir/php.wasm"
+cp runtime/build/site.zip "$fixture_dir/site.zip"
+```
+
+For a SQLite WordPress fixture, run the following command. Add
+`--public-assets runtime/build/public` from the same build if you need the
+browser and editor assets for [WordPress conformance](../../research/bunny-edge/HANDOFF.md#run-the-pinned-wordpress-suite-against-an-existing-bunny-site).
+
+```sh
+python3 -B research/bunny-edge/deploy-example.py up "$run_dir" \
+  --bunny-key-file "$bunny_key_file" --assets "$fixture_dir" \
+  --sqlite --wordpress-only
+```
+
+For existing MySQL, install the MySQL client and replace `--sqlite` with
+`--mysql-config "$mysql_config" --mysql-ca "$public_ca_bundle"`. Follow the
+[schema, grant, TLS, and firewall setup](../../research/bunny-edge/HANDOFF.md#use-an-existing-mysql-server).
+For disposable Azure MySQL, replace `--sqlite` with the subscription, CA,
+workstation IP, and Bunny network options from the [automated Azure example](../../research/bunny-edge/HANDOFF.md#automated-mysql-example).
+
+The installer prints the system URL after a successful install and records it
+as `origin` in `"$run_dir/run.json"`. Use the [cache smoke](../../research/bunny-edge/HANDOFF.md#verify-the-wordpress-cache-policy)
+with `"$run_dir/probe-token"` and `"$run_dir/admin-password"` to check the site
+from the workstation. For checkout, uploads, and fonts, pass `--font` during
+install as described below.
+
+## Configuration files and options
+
+| Setting | Where to configure it |
+| --- | --- |
+| Bunny API access | Pass the key file with `--bunny-key-file`. Set `BUNNYNET_API_KEY` to the key for the same account when using Terraform. |
+| Existing MySQL | Set `host`, `port`, `database`, `user`, and `password` in a private mode 0600 JSON file. Pass the server's public CA bundle as a separate PEM file. |
+| Disposable Azure MySQL | Pass the Azure subscription UUID with `--subscription`, the PEM bundle with `--azure-ca`, the installing workstation's public IPv4 address with `--workstation-ip`, and one or more `--bunny-network` entries from the published feed. |
+| Runtime variables and site credentials | The installer writes the generated configuration, administrator password, and probe token in the private run directory. For manual fixtures, use the [environment variable reference](../../research/bunny-edge/HANDOFF.md#configuration-and-fixture-install). |
+| Media and fonts | The installer configures private Bunny Storage. Pass a test WOFF2 file with `--font` to check uploads and fonts, and both checkout paths when WooCommerce is active. |
+| Background jobs, backups, and mail | Use `--qstash-token-file` on both `up` and `down`. See the [background jobs guide](../../research/bunny-edge/BACKGROUND-JOBS.md#deploy-and-monitor) for schedules, SQLite snapshots, and Resend configuration. |
+| Image transforms | Pass a private `--optimizer-config` JSON file. This needs paid Bunny Optimizer and separate staging storage. The adapter has local test coverage. Live processing still needs verification. [Optimizer setup and limits](../../research/bunny-edge/HANDOFF.md#offload-image-editing-to-bunny-optimizer) |
+
+Keep credentials, build inputs that contain secrets, Terraform plans and
+state, and the run directory out of Git and test logs. Keep the run directory
+after a partial install so you can tear it down. Start the next attempt with
+a fresh run directory and an empty schema.
+
+## Terraform-managed storage
+
+The [Bunny Terraform root](terraform/) manages the public release Storage
+zone, its Pull Zone, and the private media Storage zone. The installer
+manages the Edge Script and its generated site Pull Zone. Use Terraform
+1.11 or newer and one private state directory per site. Terraform stores
+Storage passwords in state. Its `deployment` output contains only resource
+identifiers.
+
+From the repository root, copy the Terraform files and the provider lock.
+Set `BUNNYNET_API_KEY` in your shell first. Set `storage_region` on the plan
+if you want a region other than the default, NY.
 
 ```sh
 umask 077
@@ -15,17 +106,66 @@ bash deploy/lib/tf-init.sh "$tf_dir" -input=false
 terraform -chdir="$tf_dir" plan -var="site_name=$site_name" -out=site.tfplan
 ```
 
-Review the plan and apply it with `terraform -chdir="$tf_dir" apply site.tfplan`. Save the state directory and site name. A second plan with the same site name should report no infrastructure changes.
+Review the plan and apply it with `terraform -chdir="$tf_dir" apply site.tfplan`.
+Save the state directory and the plan inputs for later changes. A second
+plan with the same inputs should report zero changes.
 
-Build the [fixture assets](../../research/bunny-edge/HANDOFF.md#resources-and-build) and prepare [an empty MySQL schema with verified TLS](../../research/bunny-edge/HANDOFF.md#use-an-existing-mysql-server). Set `run_dir` to a fresh private path. Use the same Bunny account for Terraform and the installer.
+Add `--terraform-storage "$tf_dir"` to either the SQLite or existing MySQL
+install command. The installer checks the resource IDs, asset cache policy,
+and media isolation before it provisions the site. Each state supports one
+active fixture deployment. Azure server provisioning is a separate step
+when you use Terraform-managed storage.
+
+## Remove a fixture
 
 ```sh
-python3 -B research/bunny-edge/deploy-example.py up "$run_dir" \
-  --bunny-key-file "$bunny_key_file" --assets "$fixture_dir" \
-  --terraform-storage "$tf_dir" \
-  --mysql-config "$mysql_config" --mysql-ca "$public_ca_bundle"
+python3 -B research/bunny-edge/deploy-example.py down "$run_dir" \
+  --bunny-key-file "$bunny_key_file"
 ```
 
-For SQLite, use the SQLite build and pass `--sqlite` in place of the two MySQL flags. Add `--wordpress-only` for a basic WordPress fixture. Each Terraform state supports one active fixture deployment. Use a fresh state for an independent site. Keep the installer ledger if the install stops partway.
+Teardown deletes the Edge Script, site Pull Zone, and other resources the
+installer created, including any fixture-owned SQLite database or disposable
+Azure server. It leaves an existing MySQL schema and Terraform-managed
+resources in place. Terraform protects the private media zone from deletion.
 
-Remove the fixture with `deploy-example.py down "$run_dir" --bunny-key-file "$bunny_key_file"`. The installer removes its script and site Pull Zone. Terraform keeps the asset and media zones, and the operator keeps the MySQL schema. The media zone has Terraform deletion protection. Removing media requires a separate, deliberate change to the Terraform configuration.
+## Measured limits and open work
+
+- **WordPress conformance.** The initial pinned browser suite at `c59f6ce6`
+  passed 17 of 22 cases with Azure MySQL and 7 of 22 with Bunny Database.
+  Failures covered editor, post management, settings, and media flows.
+  WooCommerce and Gutenberg upstream conformance still need runs.
+- **Plugins.** After focused retries, 29 of 30 plugins on MySQL and 26 of 30
+  on SQLite completed install, activation, and deactivation. These checks
+  cover the plugin lifecycle only.
+- **WooCommerce checkout.** On Azure MySQL all seven offline test checkouts
+  returned HTTP 200 and saved one order each. SQLite returned one 200,
+  two 503 responses, and four 504 responses. All four timed-out requests
+  still saved orders. Treat SQLite checkout as a test only. Checkout retry
+  safety remains unverified.
+- **MySQL reachability.** Azure needs TLS and a firewall rule for the
+  installing workstation and each tested Bunny egress range. Restricted
+  connectivity worked from measured locations after the rules covered
+  observed egress. Coverage from all Bunny locations remains unverified.
+  Azure applied rules at about one range per minute in the full-feed trial.
+- **Caching.** Dynamic WordPress traffic bypasses the CDN cache. The
+  public build asset Pull Zone caches for one hour. Guest HTML caching
+  and a shared persistent object cache remain future work. All three
+  cache-header specs passed on MySQL. SQLite passed two before the third
+  timed out waiting for a publish notice.
+- **Background jobs.** Scheduled QStash delivery passed on the SQLite
+  fixture. Live delivery on the restricted Azure MySQL fixture returned
+  HTTP 502 in its test. Restore to a fresh site still needs validation.
+- **Installation.** Live Terraform apply and API readback verified the
+  three storage resources, a zero-change second plan, and protection of
+  the private media zone. A clean end-to-end install using those Terraform
+  resources, recovery after partial setup, and upgrade and rollback
+  still need verification.
+- **Platform budgets.** The fixture fetches PHP/Wasm and the WordPress
+  archive separately from the Edge Script. The published script size,
+  startup, memory, and request budgets are recorded with the
+  [bundle measurements](../../research/bunny-edge/README.md#script-size-and-startup).
+
+See the [measured deployments](../../docs/results.md#automated-bunny-edge-deployment),
+[plugin lifecycle results](../../research/bunny-edge/plugin-lifecycle-results.md),
+and [installation and conformance handoff](../../research/bunny-edge/HANDOFF.md)
+for commands and test scope.
