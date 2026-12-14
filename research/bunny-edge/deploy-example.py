@@ -602,11 +602,6 @@ class Deployment:
                 raise RuntimeError('Refusing to delete a pull zone without its fixture Edge Script')
         if script_id is not None:
             self.remove_bunny('compute/script', script_id, self.name)
-        if 'shield_zone_id' in self.state:
-            identifier = int(self.state['shield_zone_id'])
-            status, response = self.bunny_api('GET', f'/shield/shield-zone/{identifier}', statuses=(200, 202, 404))
-            if status == 200 or (response or {}).get('data'):
-                raise RuntimeError('Bunny Shield still exists after Pull Zone deletion')
         for kind, field, suffix in (
             ('pullzone', 'asset_zone_id', '-assets'),
             ('storagezone', 'asset_id', '-assets'),
@@ -619,6 +614,35 @@ class Deployment:
                 identifier = found['Id'] if found else None
             if identifier is not None:
                 self.remove_bunny(kind, identifier, name)
+        self.down_shield(self.state.get('script_zone_id'))
+
+    def down_shield(self, zone_id):
+        identifier = self.state.get('shield_zone_id')
+        if identifier is None:
+            return
+        path = f'/shield/shield-zone/get-by-pullzone/{int(zone_id)}'
+        _, result = self.bunny_api('GET', path, statuses=(200, 202, 404))
+        shield = (result or {}).get('data')
+        if not shield:
+            return
+        if shield['pullZoneId'] != zone_id or shield['shieldZoneId'] != identifier or shield['planType'] != 0:
+            raise RuntimeError('Refusing to change Shield on another Pull Zone or plan')
+        # The API can retain a Shield record after a Pull Zone is deleted.
+        # Remove the installer rule and disable the managed WAF on that detached record.
+        limits = f'/shield/rate-limits/{identifier}'
+        _, result = self.bunny_api('GET', limits)
+        name = 'Pagefeather WordPress login submissions'
+        for rule in result['data']:
+            if rule['ruleName'] == name and rule['shieldZoneId'] == identifier:
+                self.bunny_api('DELETE', f"/shield/rate-limit/{int(rule['id'])}", statuses=(200, 202, 204, 404))
+        if shield['wafEnabled']:
+            self.bunny_api('PATCH', '/shield/shield-zone',
+                           body={'shieldZoneId': identifier, 'shieldZone': {'wafEnabled': False}}, statuses=(200, 202))
+        _, result = self.bunny_api('GET', path, statuses=(200, 202, 404))
+        if (result or {}).get('data'):
+            _, limits_after = self.bunny_api('GET', limits)
+            if result['data']['wafEnabled'] or any(rule['ruleName'] == name for rule in limits_after['data']):
+                raise RuntimeError('Bunny Shield cleanup could not be verified')
 
     def down_azure(self):
         if self.az('group', 'exists', '--name', self.group, '-o', 'tsv') == 'true':

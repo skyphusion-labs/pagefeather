@@ -372,6 +372,19 @@ class ExampleTest(unittest.TestCase):
             self.assertNotIn('WP_PASSWORD', os.environ)
         self.assertFalse((run / 'env').exists())
 
+    def test_removes_login_limit_and_disables_detached_shield(self):
+        self.run.state['shield_zone_id'] = 11
+        zone = {'pullZoneId': 7, 'shieldZoneId': 11, 'planType': 0, 'wafEnabled': True}
+        rule = {'id': 13, 'shieldZoneId': 11, 'ruleName': 'Pagefeather WordPress login submissions'}
+        with patch.object(self.run, 'bunny_api', side_effect=[
+            (200, {'data': zone}), (200, {'data': [rule]}), (200, None), (200, None),
+            (200, {'data': {**zone, 'wafEnabled': False}}), (200, {'data': []}),
+        ]) as api:
+            self.run.down_shield(7)
+        api.assert_any_call('DELETE', '/shield/rate-limit/13', statuses=(200, 202, 204, 404))
+        api.assert_any_call('PATCH', '/shield/shield-zone',
+                            body={'shieldZoneId': 11, 'shieldZone': {'wafEnabled': False}}, statuses=(200, 202))
+
     def test_successful_teardown_uses_recorded_ids_and_removes_credentials(self):
         self.run.state.update(script_id=3, script_zone_id=7, script_zone_name='test-edge',
                               asset_id=4, asset_zone_id=6, media_id=5, shield_zone_id=11)
@@ -382,7 +395,7 @@ class ExampleTest(unittest.TestCase):
               patch.object(self.run, 'down_azure') as azure):
             self.run.down()
         self.assertEqual([call.args[1] for call in remove.call_args_list], [7, 3, 6, 4, 5])
-        api.assert_called_once_with('GET', '/shield/shield-zone/11', statuses=(200, 202, 404))
+        api.assert_called_once_with('GET', '/shield/shield-zone/get-by-pullzone/7', statuses=(200, 202, 404))
         azure.assert_called_once()
         self.assertFalse((self.directory / 'site.env').exists())
         self.assertTrue(self.run.state['removed'])
