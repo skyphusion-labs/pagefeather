@@ -34,18 +34,24 @@ The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `t
    tar czf wp-content.tar.gz -C /path/to/wordpress wp-content
    ```
 
-2. Run a dry run. It reads the dump and the archive, and prints the `deploy.sh` line that builds the site's theme and active plugins in. On variant `a` the dry run also reads the live site (`/_sqlimport?info=1`, `deploy/import.sh` `a_prepare`, before the dry-run stop), so it needs a deployed site at `URL`; the line is printed before that read:
+2. On a fresh clone, prepare and build the target first. The version check reads the build before the dry run prints an import line.
 
    ```sh
-   URL=https://my-site.acct.workers.dev DUMP=site.sql CONTENT=wp-content.tar.gz SPIKE_TOKEN=x DRY_RUN=1 ./deploy/import.sh
+   (cd runtime && npm ci && ./prepare.sh && ./build.sh)
+   ```
+
+   Run a dry run. Use an explicit `WORK` so the next step can still read the extracted content. It reads the dump and the archive, and prints the `deploy.sh` line that builds the site's theme and active plugins in. On variant `a` the dry run also reads the live site (`/_sqlimport?info=1`, `deploy/import.sh` `a_prepare`, before the dry-run stop), so it needs a deployed site at `URL`; the line is printed before that read:
+
+   ```sh
+   URL=https://my-site.acct.workers.dev DUMP=site.sql CONTENT=wp-content.tar.gz SPIKE_TOKEN=x DRY_RUN=1 WORK=./import-work ./deploy/import.sh
    ```
 
    **On a first run the dry run exits 1. That is expected.** The theme and the plugins are not in the build yet, so it prints `NOT IN THE BUILD (the site will not look or work the same): ...` and stops with exit 1 (measured, import2). The deploy line is printed before that. Read it, then go to step 3. With no `WORK`, a dry run that prints the deploy line keeps its private work directory, because the line's `IMPORT_CONTENT` path is inside it, and the last lines print `kept for the deploy line above: <dir>` and the `rm -rf` line that removes it. Do not remove it before step 3 ends. It holds the site's data (mode 700). A script with `set -e` stops at this line. `ALLOW_MISSING=1` makes the dry run exit 0, and it also imports without this check, so set it only for a dry run.
 
-3. Make the target site with that line. The printed line holds only `IMPORT_CONTENT=...`, `IMPORT_THEMES=...` and `IMPORT_PLUGINS=...`, and ends with `./deploy/deploy.sh`. The `IMPORT_CONTENT` path must still exist: it is the kept directory of step 2 (or your `WORK`). Copy the whole line, with its quotes (`IMPORT_PLUGINS='a b'`), and put `VARIANT=b-dosql MEDIA=1 NAME=my-site` before `./deploy/deploy.sh`. `NAME` is the site name you use again in step 4. `MEDIA=1` makes the R2 media bucket for the uploads. Export `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID` first, as in [Start here, step 4](../../docs/guide/start-here.md#step-4-make-your-site). The result:
+3. Make the target site with that line. The printed line holds only `IMPORT_CONTENT=...`, `IMPORT_THEMES=...` and `IMPORT_PLUGINS=...`, and ends with `./deploy/deploy.sh`. The `IMPORT_CONTENT` path must still exist: it is the kept directory of step 2 (or your `WORK`). Copy the whole line, with its quotes (`IMPORT_PLUGINS='a b'`), and put `VARIANT=b-dosql BENCH=0 MEDIA=1 NAME=my-site` before `./deploy/deploy.sh`. `NAME` is the site name you use again in step 4. `MEDIA=1` makes the R2 media bucket for the uploads. Export `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID` first, as in [Start here, step 4](../../docs/guide/start-here.md#step-4-make-your-site). The result:
 
    ```sh
-   IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... VARIANT=b-dosql MEDIA=1 NAME=my-site ./deploy/deploy.sh
+   IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... VARIANT=b-dosql BENCH=0 MEDIA=1 NAME=my-site ./deploy/deploy.sh
    ```
 
    **Do not run step 4 until this command ends with exit 0.** In one run (import3) `deploy.sh` stopped with exit 1 after 218 s, after the Worker upload, with `the serving version could not be read from the deployments API; the deploy stops`. It was not run again, so we do not know that a second run clears it. The script's own advice is to run the deploy again. [If a command stops](../../docs/guide/operator.md#if-a-command-stops) has the general advice.
@@ -56,7 +62,7 @@ The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `t
    URL=https://my-site.acct.workers.dev NAME=my-site DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/import.sh
    ```
 
-   When step 3 has ended with exit 0, remove the directory that step 2 kept, with the `rm -rf` line the dry run printed. The import of this step makes and removes its own work directory.
+   When step 3 has ended with exit 0, you can remove the work directory from step 2. If the dry run made the directory, use the `rm -rf` line it printed. The import of this step makes and removes its own work directory.
 
    With `CONTENT`, the uploads go to the media bucket. That needs `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID`, as for `deploy.sh`.
 
@@ -66,9 +72,9 @@ The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `t
 
 If `import.sh` or `deploy.sh` stops, read the last lines and see [If a command stops](../../docs/guide/operator.md#if-a-command-stops). `deploy.sh` can be run again with the same command; a transient API read stopped it once (import3, step 3).
 
-The import replaces the whole database of the target site. Log in with the users and passwords of the source site.
+The import replaces the whole database of the target site. Log in with the users and passwords of the source site. To remove the target and its data, follow [Remove a site](../../docs/guide/start-here.md#remove-a-site).
 
-**The source WordPress must not be newer than the build's.** See "Rules and limits" below. Run `wp core version` on the source first.
+**The source WordPress must not be newer than the build's.** The build pins WordPress 7.1.5 in `runtime/build.sh`. On the source, run `wp core version` and `wp option get db_version`. The import compares the source database version with the build, as described under "Rules and limits".
 
 Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for work files you want to keep. With no `WORK`, the import makes a private temporary directory and removes it when the command exits, except after a dry run that prints the deploy line (step 2): that directory is kept, and the dry run prints its path and the `rm -rf` line. The two-step `c1` import needs an explicit `WORK` for both steps.
 
@@ -99,7 +105,7 @@ Tests: `tests/run.sh` section 11. The rows and site facts match the dump path fo
 A mu-plugin always runs, so the import copies none unless you name it. The build's run of `content.sh` lists the source's mu-plugins: `content: mu-plugins in the source, NOT copied unless named in IMPORT_MU_PLUGINS`. To build some in, add `IMPORT_MU_PLUGINS` (file or directory names under `mu-plugins/`) to the `deploy.sh` line the import printed:
 
 ```sh
-IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... IMPORT_MU_PLUGINS="shop-cart.php shop-cart.js" VARIANT=b-dosql MEDIA=1 NAME=my-site ./deploy/deploy.sh
+IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... IMPORT_MU_PLUGINS="shop-cart.php shop-cart.js" VARIANT=b-dosql BENCH=0 MEDIA=1 NAME=my-site ./deploy/deploy.sh
 ```
 
 `runtime/build.sh` and `research/c1-woo-container/build.sh` copy them with `content.sh --mu` AFTER the build's own mu-plugins. A name the build already has (for example `edge-cache.php` or `r2-uploads.php`) is refused, so a site's mu-plugin never replaces one of the framework's. The same rules as for plugins apply: a name with `/` or `..`, a missing name and a symbolic link are refused. A mu-plugin written for the old host (for example one that reads a file only that host had) still needs reading before you name it.
