@@ -109,6 +109,26 @@ a_mysql_session() {
       [ "$got" = 1 ] || { echo "a: the connection check (SELECT 1) answered [$got], not 1" >&2; exit 1; }
       exit 0
     fi
+    # The statement rule of mysql-prepare.py assumes two things about the session: a backslash in a string is an escape (not so
+    # under NO_BACKSLASH_ESCAPES, where \' ENDS a string), and the server reads the client bytes as utf8mb4 (not so after a server
+    # init_connect of SET NAMES sjis, where a multibyte lead byte swallows the backslash). Read both on the connection the load
+    # will use (the SET line first, if any) and stop, with nothing changed, unless the answer is readable, holds no
+    # NO_BACKSLASH_ESCAPES and has character_set_client utf8mb4. The mode is wrapped in CONCAT with a marker: an EMPTY sql_mode is a
+    # valid answer and must not look like no answer (--skip-column-names prints an empty line for it).
+    if [ "$mode" != probe ]; then
+      q="SELECT CONCAT('mode=', @@SESSION.sql_mode, ' cs=', @@SESSION.character_set_client)"
+      [ -z "$A_SQL_MODE" ] || q="SET SESSION sql_mode='$A_SQL_MODE'; $q"
+      got=$(mysql --defaults-file="$cnf" --batch --skip-column-names --default-character-set=utf8mb4 -e "$q" "$MYSQL_DATABASE" < /dev/null) || got=""
+      case "$got" in
+        mode=*" cs="*) ;;
+        *) echo "a: could not read the session sql_mode and character set (answer [$got]), so the statement rule cannot be trusted" >&2; exit 77 ;;
+      esac
+      cs=${got##* cs=}; sm=${got#mode=}; sm=${sm% cs=*}
+      case ",$(printf '%s' "$sm" | tr a-z A-Z)," in
+        *,NO_BACKSLASH_ESCAPES,*) echo "a: the session sql_mode holds NO_BACKSLASH_ESCAPES ($sm): a backslash does not escape a quote there, and the statement rule assumes it does" >&2; exit 77 ;;
+      esac
+      [ "$cs" = utf8mb4 ] || { echo "a: the session character_set_client is $cs, not utf8mb4 (a server init_connect?): the server would read the statements other than the rule did" >&2; exit 77; }
+    fi
     # The client input starts with the site's sql_mode (a_sql_mode; none for a provider with no mode). The mode is allowlisted
     # (no quote, no space) before it is written here.
     : > "$d/load.sql"
@@ -138,6 +158,9 @@ for l in open(sys.argv[1]):
     echo "a: loading $(wc -l < "$WORK/mysql.jsonl" | tr -d " ") statements with the mysql client (login from the environment, option file removed after)"
     mysql --defaults-file="$cnf" --default-character-set=utf8mb4 --binary-mode "$MYSQL_DATABASE" < "$d/load.sql"
   ) || rc=$?
+  if [ "$rc" = 77 ]; then
+    echo "a: the session sql_mode was not safe or not readable (above). NOTHING was changed; the site is as it was. Fix the server mode (or the login) and run again" >&2; exit 1
+  fi
   if [ "$rc" != 0 ] && [ "$mode" = probe ]; then
     echo "a: the connection check failed (exit $rc): the login, the host, the TLS mode or the CA file is wrong. NOTHING was changed; the site is as it was. Fix the cause and run again" >&2; exit 1
   fi

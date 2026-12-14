@@ -24,6 +24,15 @@ if [ -n "$cfg" ] && [ -f "$cfg" ]; then
   python3 -c 'import os,sys,stat; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)), oct(stat.S_IMODE(os.stat(os.path.dirname(sys.argv[1])).st_mode)))' "$cfg" > "$FAKE_OUT/modes"
   cp "$cfg" "$FAKE_OUT/cfg-copy"; echo "$cfg" > "$FAKE_OUT/cfg-path"
 fi
+# The session read before the load (the statement rule needs a known sql_mode and character_set_client): answer it from
+# FAKE_SESSION_MODE (default empty) and FAKE_SESSION_CS (default utf8mb4); FAKE_SESSION_RAW replaces the whole answer.
+for a in "$@"; do
+  case "$a" in *"@@SESSION.sql_mode"*)
+    echo x >> "$FAKE_OUT/session-calls"; printf '%s\n' "$a" > "$FAKE_OUT/session-query"
+    if [ -n "${FAKE_SESSION_RAW+x}" ]; then echo "$FAKE_SESSION_RAW"; else echo "mode=${FAKE_SESSION_MODE:-} cs=${FAKE_SESSION_CS:-utf8mb4}"; fi
+    exit 0 ;;
+  esac
+done
 probe=""; for a in "$@"; do [ "$a" != "SELECT 1" ] || probe=1; done
 if [ -n "$probe" ]; then   # the connection check: no statements, a stdout of 1, or the real client's TLS refusal
   echo x >> "$FAKE_OUT/probe-calls"; cp "$FAKE_OUT/argv" "$FAKE_OUT/probe-argv"
@@ -65,6 +74,22 @@ check "no load dir is left in WORK" "$(ls -d "$T"/work/mysql-load.* 2>/dev/null 
 check "the statements reach mysql on stdin, each ended by a semicolon" "$(grep -c ';$' "$T/stdin")" 3
 check "stdin holds the DROP, CREATE and INSERT" "$(grep -c -e '^DROP TABLE' -e '^CREATE TABLE' -e '^INSERT INTO' "$T/stdin")" 3
 check "the password is not in the output" "$(grep -c 'pw-Z9' "$T/out")" 0
+
+check "the session sql_mode and character set were read once, on the load login, before the load" "$(wc -l < "$T/session-calls" | tr -d ' ')" 1
+
+# the session read: an unsafe or unreadable session stops the load with nothing sent (the statement rule assumes
+# backslash escapes and utf8mb4); a safe mode list that only CONTAINS the letters is allowed
+for c in "NO_BACKSLASH_ESCAPES:utf8mb4:NO_BACKSLASH_ESCAPES" "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES:utf8mb4:NO_BACKSLASH_ESCAPES" "STRICT_TRANS_TABLES:sjis:not utf8mb4"; do
+  m=${c%%:*}; r=${c#*:}; cs=${r%%:*}; why=${r#*:}
+  login; rm -f "$T/calls"; FAKE_SESSION_MODE=$m FAKE_SESSION_CS=$cs run_client; rc=$?
+  check "session mode [$m] cs [$cs]: refused, mysql load not run, says why and that nothing changed" "$rc:$([ -e "$T/calls" ] && echo ran || echo none):$(grep -c -e "$why" "$T/out"):$(grep -c 'NOTHING was changed' "$T/out")" "1:none:1:1"
+done
+for raw in "" "garbage"; do
+  login; rm -f "$T/calls"; FAKE_SESSION_RAW=$raw run_client; rc=$?
+  check "session answer [$raw] unreadable: refused, mysql load not run" "$rc:$([ -e "$T/calls" ] && echo ran || echo none):$(grep -c 'could not read the session sql_mode' "$T/out")" "1:none:1"
+done
+login; rm -f "$T/calls"; FAKE_SESSION_MODE=NO_BACKSLASH_ESCAPESX run_client; rc=$?
+check "a mode that only contains the name (NO_BACKSLASH_ESCAPESX) is not the flag: the load runs" "$rc:$(wc -l < "$T/calls" | tr -d ' ')" "0:1"
 
 # a failing client: the load stops, says so, and the dir is gone
 login; rm -f "$T/calls"; FAKE_RC=1 run_client; rc=$?
