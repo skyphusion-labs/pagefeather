@@ -21,6 +21,7 @@ import { gateSettings, decide, BootRefused } from '../boot-gate.mjs';
 import { bootTestDelayMs, bootTestDelayAt } from '../memory-reuse.mjs';
 import { splitUnitIni, readAheadDefault, planAheadDefault, holdDefault, fetchCapDefault } from '../remote-segments.mjs';
 import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from '../remote-packs.mjs';
+import { wpSaltLines } from '../wp-salts.mjs';
 
 export const OPCACHE_DIR = '/internal/shared/opcache';
 // The scripts OPcache must never cache (#294): the eval file of php.run.
@@ -338,11 +339,7 @@ export async function boot(origin, ctx) {
 	// Keys from the WP_SALT secret, so a deployed site never uses the local ones.
 	const lines = ['<?php'];
 	if (ctx.env.WP_SALT) {
-		for (const k of ['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT']) {
-			const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ctx.env.WP_SALT + ':' + k));
-			const hex = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
-			lines.push(`define('${k}', '${hex}');`);
-		}
+		lines.push(...await wpSaltLines(ctx.env.WP_SALT));
 	}
 	const tSalted = Date.now(); // #1022 E2: after the salts' digests (init's first I/O-like awaits)
 	lines.push(`define('WP_HOME', ${JSON.stringify(origin)});`);
