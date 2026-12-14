@@ -281,10 +281,10 @@ The theme and the active plugins must be in the build (the import checks the loc
 3. Build them in with `site update`. Copy the names from the printed line:
 
    ```sh
-   env IMPORT_CONTENT=<path> IMPORT_THEMES='<theme names>' IMPORT_PLUGINS='<plugin names>' ./deploy/wfp/site update <name>
+   env IMPORT_CONTENT=<path> IMPORT_THEMES='<theme names>' IMPORT_PLUGINS='<plugin names>' REPLACE_INPUTS=1 ./deploy/wfp/site update <name>
    ```
 
-   Copy all three values from the printed line. `IMPORT_CONTENT` is the path of the unpacked content that the dry run made. Do this before `site import`. You can also give the same `IMPORT_*` values to `site add` when you make the site.
+   Copy all three values from the printed line. `IMPORT_CONTENT` is the path of the unpacked content that the dry run made. Do this before `site import`. `REPLACE_INPUTS=1` is necessary when you made the site without `IMPORT_*`: the site then has empty recorded build inputs, and without it `site update` refuses the new ones and changes nothing (see "Reused" below; measured on RC3, rc1212-b17). You can also give the same `IMPORT_*` values to `site add` when you make the site. The dry run keeps its directory and prints an `rm` line for it; run that line after this step. **Known defect on kind a ([#2511](https://github.com/skyphusion-labs/pagefeather/issues/2511), open):** the new build goes live, but `site update` ends with exit 1 and says the build inputs were NOT recorded. Running it again does not help. Until the fix, a later plain `site update` of that site is refused. Measured on RC3 (rc1212-b18); step 4 was not run after it.
 4. Run the import (the second command above, with no `DRY_RUN`).
 
 The import's rules, refusals and steps are in [`deploy/import/README.md`](../import/README.md).
