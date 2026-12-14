@@ -149,7 +149,11 @@ hrun() { # hrun <script> <args...> -- <env words>
 # A copy of the loaders with pins over two tiny files (the real pins name files of 600 KB and 46 MB in a private bucket).
 FX=$T/fx; mkdir -p "$FX/tests/fixtures"; cp "$ROOT"/tests/fixtures/*.sh "$ROOT"/tests/fixtures/*.py "$FX/tests/fixtures/"
 ln -s "$ROOT/tests/prod-guard.sh" "$FX/tests/prod-guard.sh"; ln -s "$ROOT/deploy" "$FX/deploy"
-printf 'INSERT INTO `wp_users` VALUES (1,%sadmin%s,%sx%s);\n-- Dump completed on 2026-01-01\n' "'" "'" "'" "'" | gzip -c > "$T/fx-store.sql.gz"
+# Use a complete wp_users row so the loader prepares the dump before testing the production guard.
+gzip -c > "$T/fx-store.sql.gz" <<'SQL'
+INSERT INTO `wp_users` VALUES (1,'admin','fixture-hash','admin','admin@example.test','','2026-01-01 00:00:00','fixture-reset-key',0,'Admin');
+-- Dump completed on 2026-01-01
+SQL
 printf 'x' | gzip -c > "$T/fx-theme.sqlite.gz"; printf 'y' > "$T/fx-theme.tar.gz"
 shasum_() { shasum -a 256 "$1" | cut -d' ' -f1; }
 printf 'SAMPLE_STORE_SHA256=%s\nSAMPLE_STORE_BYTES=1\n' "$(shasum_ "$T/fx-store.sql.gz")" > "$FX/tests/fixtures/sample-store.env"

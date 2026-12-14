@@ -75,7 +75,11 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.note()
         if "counts=1" in self.path:
-            self.reply({"ok": True, "tables": {"wp_a": {"rows": 2 if scenario() == "counts-differ" else 1}}})
+            sc = scenario()
+            tables = {"wp_a": {"rows": 2 if sc in ("counts-differ", "fixture-other-growth") else 1}}
+            if sc in ("fixture-cron-growth", "fixture-short", "fixture-other-growth"):
+                tables["wp_options"] = {"rows": 0 if sc == "fixture-short" else 2}
+            self.reply({"ok": True, "tables": tables})
         elif route_of(self.path) and "op=status" in self.path:
             self.reply(self.status(route_of(self.path)))
         else:

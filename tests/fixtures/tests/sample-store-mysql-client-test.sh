@@ -147,6 +147,19 @@ check "client stop: no versions table and no trigger is left, for either schema"
 start_site; echo counts-differ > "$T/requests.scenario"; login; run_load; rc=$?
 check "ROWS DIFFER: the load fails, install never ran" "$rc:$(grep -c 'op=install' "$T/requests")" "1:0"
 check "ROWS DIFFER: no versions table and no trigger is left, for either schema" "$(state_):$(pcstate_)" "False 0:False 0"
+# Only the sample-store path can accept growth in the fixture's cron-written tables.
+cp "$T/work/mysql.json" "$T/normal.json"; cp "$T/work/mysql.jsonl" "$T/normal.jsonl"
+echo '{"rows":{"wp_a":1,"wp_options":1}}' > "$T/work/mysql.json"
+echo '{"sql":"CREATE TABLE `wp_options` (`id` int)"}' >> "$T/work/mysql.jsonl"
+start_site; echo fixture-cron-growth > "$T/requests.scenario"; login; run_load; rc=$?
+check "ordinary import requires exact counts for options" "$rc" 1
+start_site; echo fixture-cron-growth > "$T/requests.scenario"; login; SAMPLE_STORE_ALLOW_CRON_ROWS=1 run_load; rc=$?
+check "sample store accepts extra cron rows and reinstalls versions" "$rc:$(grep -c 'op=install' "$T/requests")" "0:2"
+for scenario in fixture-short fixture-other-growth fixture-missing; do
+  start_site; echo "$scenario" > "$T/requests.scenario"; login; SAMPLE_STORE_ALLOW_CRON_ROWS=1 run_load; rc=$?
+  check "sample store rejects $scenario" "$rc:$(grep -c 'op=install' "$T/requests")" "1:0"
+done
+mv "$T/normal.json" "$T/work/mysql.json"; mv "$T/normal.jsonl" "$T/work/mysql.jsonl"
 # the remove is not read back as table false: nothing is dropped, the client never runs
 start_site; echo remove-leaves-table > "$T/requests.scenario"; login; rm -f "$T/calls"; run_load; rc=$?
 check "remove not read back: the load fails and mysql is NOT run (nothing dropped)" "$rc:$(mysql_calls)" "1:0"
