@@ -9,7 +9,7 @@ const message = { from: 'site@example.test', to: 'buyer@example.test', subject: 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-function relay(replies) {
+function relay(replies, { failWrite } = {}) {
 	const events = [];
 	const queue = [...replies];
 	return {
@@ -19,7 +19,11 @@ function relay(replies) {
 			return {
 				ready: async () => events.push('ready'),
 				read: async () => queue.length ? encoder.encode(queue.shift()) : null,
-				write: async (bytes) => events.push(decoder.decode(bytes)),
+				write: async (bytes) => {
+					const line = decoder.decode(bytes);
+					events.push(line);
+					if (failWrite?.(line)) throw new Error('relay lost its connection during write');
+				},
 				startTls: async () => events.push('tls'),
 				close: () => events.push('close'),
 			};
@@ -55,6 +59,22 @@ test('missing STARTTLS closes the socket before any credentials are written', as
 	const r = relay([hello, plain]);
 	await assert.rejects(sendSmtp(server, message, r.dial), { outcome: 'permanent', phase: 'starttls' });
 	assert.deepEqual(r.events, [587, 'ready', 'EHLO [127.0.0.1]\r\n', 'close']);
+});
+
+test('rejects extra plaintext replies bundled with STARTTLS acceptance', async () => {
+	const r = relay([hello, '250-relay\r\n250 STARTTLS\r\n', '220 proceed\r\n250-relay\r\n250 AUTH PLAIN\r\n', plain, ...send]);
+	await assert.rejects(sendSmtp(server, message, r.dial), { outcome: 'retry', phase: 'starttls' });
+	assert.deepEqual(r.events, [587, 'ready', 'EHLO [127.0.0.1]\r\n', 'STARTTLS\r\n', 'close']);
+});
+
+test('a DATA body write failure has unknown delivery status', async () => {
+	const r = relay([hello, ...upgrade, plain, ...send], {
+		failWrite: (line) => line.startsWith('From:'),
+	});
+	await assert.rejects(sendSmtp(server, message, r.dial), { outcome: 'unknown', phase: 'acceptance' });
+	assert.equal(r.events.at(-3), 'DATA\r\n');
+	assert.match(r.events.at(-2), /^From:/);
+	assert.equal(r.events.at(-1), 'close');
 });
 
 test('classifies explicit DATA replies and a lost final reply separately', async () => {

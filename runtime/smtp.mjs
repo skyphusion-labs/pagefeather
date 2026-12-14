@@ -119,8 +119,9 @@ async function readReply(socket) {
  * needs reconciliation before retry because the relay might have accepted it.
  *
  * dial({hostname, port}) returns a socket with ready(), read(), write(bytes),
- * startTls() and close(). Both ready() on 465 and startTls() on 587 must verify
- * the relay's certificate and hostname before resolving.
+ * startTls() and close(). On 465 the socket must use certificate-verified TLS
+ * for all I/O. On 587 startTls() must switch the socket to certificate-verified
+ * TLS before the client sends any credentials.
  */
 export async function sendSmtp(config, message, dial, { timeoutMs = 4500 } = {}) {
 	const { hostname, port, username, password } = config;
