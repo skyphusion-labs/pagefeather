@@ -26,9 +26,18 @@ STATE=""
 trap './run.sh --stop >/dev/null 2>&1; [ -n "$STATE" ] && rm -rf "$STATE"' EXIT
 run_case() { # run_case <label> <DEV_VARS> <expected l1 log fragment or "none">
   local label=$1 vars=$2 want=$3
-  ./run.sh --stop >/dev/null 2>&1; [ -n "$STATE" ] && rm -rf "$STATE"
-  STATE=$(mktemp -d "${TMPDIR:-/tmp}/l1-e2e.XXXXXX"); export PERSIST_TO=$STATE
-  DEV_LOCAL=1 DEV_VARS="$vars" ./run.sh _ping > /dev/null || { echo "FAIL $label: wrangler dev did not start"; bad=1; return; }
+  if [ -n "$STATE" ] || [ -n "${PORT:-}" ] || [ -f .dev-port ] || [ -f .dev-8797.pid ]; then
+    ./run.sh --stop >/dev/null || { echo "FAIL $label: previous wrangler dev did not stop"; bad=1; return; }
+  fi
+  [ -n "$STATE" ] && rm -rf "$STATE"
+  STATE=$(mktemp -d "${TMPDIR:-/tmp}/l1-e2e.XXXXXX") || { echo "FAIL $label: cannot make a work directory"; bad=1; return; }
+  export PERSIST_TO=$STATE
+  if ! WRANGLER_LOG_PATH="$STATE/wrangler.log" WRANGLER_LOG_SANITIZE=true DEV_LOCAL=1 DEV_VARS="$vars" ./run.sh _ping > /dev/null; then
+    echo "FAIL $label: wrangler dev did not start"
+    if [ -s "$STATE/wrangler.log" ]; then tail -n 80 "$STATE/wrangler.log" >&2; fi
+    bad=1
+    return
+  fi
   server_port || { echo "FAIL $label: no port"; bad=1; return; }
   B=http://localhost:$PORT
   curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
