@@ -93,6 +93,16 @@ check("any command: an account other than 32ce15b8 is refused", (r.returncode !=
 r = lat_run("r2-delete", "resident-bucket")
 check("r2-delete: a bucket that is not owned is refused", (r.returncode != 0, "not an owned bucket" in r.stderr + r.stdout), (True, True))
 
+UUID = "f15150c1-86d4-44b1-82f3-b70ad2ce4b77"
+check("ca id: the UUID with dashes is accepted, and so is 32 hex", (lat.ca_id_ok(UUID), lat.ca_id_ok("a" * 32)), (True, True))
+check("ca id: malformed ids are refused", [lat.ca_id_ok(v) for v in ("", "a" * 31, UUID.upper(), UUID[:-1], UUID + "0", UUID.replace("-", "_"), "g" * 32, None)], [False] * 8)
+good_uuid = list(good); good_uuid[-3] = UUID
+r = lat_run("hyperdrive-create", "mr1214l-hd20", *good_uuid, env_=dict(env, CLOUDFLARE_API_TOKEN=""))
+check("hyperdrive-create control: a UUID CA id passes the id check (it stops later, at the missing token)", ("CA id" in r.stderr, "CLOUDFLARE_API_TOKEN is not set" in r.stderr), (False, True))
+bad_ca = list(good); bad_ca[-3] = "not-a-uuid"
+r = lat_run("hyperdrive-create", "mr1214l-hd20", *bad_ca)
+check("hyperdrive-create: a malformed CA id is refused before any call", (r.returncode != 0, "CA id is not a UUID" in r.stderr), (True, True))
+
 # ---- job.sh: the real file under bash with BOX_ROOT in a temp dir. python3 is a stub that exits 7, so nothing here can reach a network.
 def find_bash():
     for c in ("/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/usr/bin/bash", "/bin/bash", shutil.which("bash") or ""):

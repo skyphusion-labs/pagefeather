@@ -26,6 +26,15 @@ MAX_TOKEN_LIFE_S = 6 * 3600 + 600
 SPRINT_HOST = "rc1212-mysql.mysql.database.azure.com"
 
 
+# The id of an account CA certificate (mtls_certificates) is a UUID with dashes (measured on 32ce15b8: 36 characters). A 32 hex id is also accepted.
+# It is passed to Cloudflare and compared on read back exactly as given, never reformatted.
+CA_ID = re.compile(r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$")
+
+
+def ca_id_ok(v):
+    return isinstance(v, str) and CA_ID.match(v) is not None
+
+
 def owned(name):
     return isinstance(name, str) and OWNED.match(name) is not None
 
@@ -114,8 +123,8 @@ def cmd_hyperdrive_create(name, o):
     if o["host"] != SPRINT_HOST:
         sys.exit("refused: the database host is not the sprint host")
     pw = os.environ.get(o["password-env"], "")
-    if not pw or not re.fullmatch(r"[0-9a-f]{32}", o["ca-id"]):
-        sys.exit("refused: no password in the named variable, or the CA id is not 32 hex")
+    if not pw or not ca_id_ok(o["ca-id"]):
+        sys.exit("refused: no password in the named variable, or the CA id is not a UUID (or 32 hex)")
     body = {"name": name, "caching": {"disabled": True}, "mtls": {"sslmode": "VERIFY_IDENTITY", "ca_certificate_id": o["ca-id"]},
             "origin": {"scheme": "mysql", "host": o["host"], "port": int(o["port"]), "database": o["database"], "user": o["user"], "password": pw}}
     st, j = call("POST", "/accounts/%s/hyperdrive/configs" % a, body, retries=1)

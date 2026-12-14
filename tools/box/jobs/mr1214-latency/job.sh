@@ -8,7 +8,7 @@
 #
 # creds.env keys (a FIXED list per CONFIGS, checked before the file is read; a key not in the list, or a missing one, stops the job):
 #   always:       CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
-#   any a-*:      AZ_MYSQL_HOST HD_CA_CERT_ID
+#   any a-*:      AZ_MYSQL_HOST HD_CA_CERT_ID   (the resident CA certificate id: a UUID with dashes, 36 characters, passed and compared unchanged)
 #   a-c20:        C20_USER C20_PASSWORD C20_DATABASE
 #   a-c100:       C100_USER C100_PASSWORD C100_DATABASE
 # BOX_PUBLIC_KEYS (names, not secrets): CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C20_USER C20_DATABASE C100_USER C100_DATABASE
