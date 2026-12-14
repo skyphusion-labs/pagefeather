@@ -162,7 +162,7 @@ W = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | #2 other wp | Paid (other) | 2026-01-01 | 4 | Main 9999999 | **1 of 1 expected, 0 unexpected** |
 | rc-b1 aa serial | Paid (aa, eastus) | 2026-01-02 | 4 | Main `5c54b93d`, 10 rounds | **10 rounds, no suite.** |
 | rc-b1 aa wp | As above | 2026-01-02 | 4 | wp arm | **19 expected, 3 unexpected of 22**, skipped 0. 3 LATENCY. |
-| rc-b1 aa wc | As above | 2026-01-02 | 4 | wc arm | **193 expected, 36 unexpected of 229**. Raw: `docs/results-raw/old/`. |
+| rc-b1 aa wc | As above | 2026-01-02 | 4 | wc arm | **193 expected, 36 unexpected of 229**. Raw: `docs/results-raw/cf1209/`. |
 | rc-b2 bb wp | Paid (bb) | 2026-01-03 | 4 | wp arm | **22 expected, 0 unexpected of 22** |
 | rc-b2 bb wc | As above | 2026-01-03 | 4 | wc arm | **192 expected, 34 unexpected of 229** |
 """
@@ -176,7 +176,7 @@ with tempfile.TemporaryDirectory() as d:
     ok("rc1212: a tier filter reads only the matching tier of that tag (2)", "| stock | stock | 5 of 5 |" in got and "other" not in got)
     ok("rc1212: a serial row is skipped, not fatal (3)", rc == 0 and "serial" not in got)
     ok("rc1212: As above takes the plan of the row before it, a skipped serial row included (3, 4)", "| aa | Paid (aa, eastus) | 19 of 22 | 193 of 229 | not measured |" in got and "| bb | Paid (bb) | 22 of 22 | 192 of 229 |" in got)
-    ok("rc1212: the raw link falls back to an earlier tag, newest first (6)", "[classification](docs/results-raw/old/README.md)" in got)
+    ok("rc1212: the raw link falls back to an earlier tag, newest first (6)", "[classification](docs/results-raw/cf1209/README.md)" in got)
     rc, out = run(d, "--check")
     ok("rc1212: --check is GREEN after the rewrite", rc == 0)
 
