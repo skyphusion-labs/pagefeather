@@ -36,7 +36,7 @@ test('both purge call sites dispose the result AFTER reading its fields', () => 
 	assert.match(src, /createGatewayPurger\(\{ env: ENV, dispose: disposeRpc \}\)/, 'index.js gives the purger disposeRpc');
 	// The PHP object's alarm path: copy every field it reads (ok, errors, error), then dispose (#699: purge-state.mjs
 	// gets the copies, never r).
-	const o = src.indexOf("r = await this.ctx.exports.Pages.purge(['wp-pages']);");
+	const o = src.indexOf("r = await ctx.exports.Pages.purge(['wp-pages']);");
 	assert.ok(o > 0);
 	const oBlock = src.slice(o, o + 800);
 	const oCopied = oBlock.indexOf('const error = (r && r.error) || null;');

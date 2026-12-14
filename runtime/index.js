@@ -1,9 +1,12 @@
 // Spike B2: WordPress in a Worker, database on D1.
+import { toPhpObject as forwardPhpRequest, SENT_HEADER, ORIGIN_HEADER, OVERFLOW_HEADER, OVERFLOW_BUSY_OK_HEADER } from './index/object-transport.mjs';
+import { requestPurge as requestObjectPurge, sendDuePurge as sendObjectPurge, PURGE_STATE_KEY, PURGE_ONLY_KEY } from './index/object-purge.mjs';
+import { createMemoryDiagnostics, HEAP_PHP_PROBE, MEM_ID_RE, heapOf, memIdOf, opcacheStats } from './index/memory-diagnostics.mjs';
 import { handleInner } from './index/php-request.mjs';
 import { fetchRuntimeObject } from './index/object-request.mjs';
 import { runRuntimeAlarm } from './index/alarm-driver.mjs';
 import { routePhpMessage } from './index/php-message.mjs';
-import { boot as bootRuntime, OPCACHE_DIR } from './index/boot.mjs';
+import { boot as bootRuntime } from './index/boot.mjs';
 import { createRuntimeLife, runSiteWpCli } from './index/runtime-life.mjs';
 import { sqlImport } from './sql-import.js';
 import { serveSqlImport } from './sqlimport-route.mjs';
@@ -11,21 +14,17 @@ import { MAX_BODY_BYTES, MAX_UPLOAD_BYTES, deleteFrameR2 as deleteFrameR2WithSta
 import { collapsedSlashRedirect } from './slash-path.mjs';
 import { boundedWait, TIMED_OUT } from './promise-bound.mjs';
 import { wpCronState, idleDecision, parseGmt, IDLE_KEY } from './cron-idle.mjs';
-import { armBeforeRun, recordAlarmFatal, setAlarmRecorded } from './alarm-arm.mjs';
-import { classifyObjectError, objectErrorHeaders, fetchWithMemoryRetry, isResetKind, objectErrorOutcome } from './object-error.mjs';
-import { readRetryBody, attemptRequest } from './retry-body.mjs';
-import { callPhpObject, isObjectCallDeadline, objectCallDeadlineMs, objectCallExempt } from './object-deadline.mjs';
-import { startByMs, startByExempt, tagCallId, disconnectAnswer, tickResponse, TICK_PATH, START_BY_HEADER, CALL_HEADER } from './start-by.mjs';
+import { armBeforeRun, recordAlarmFatal } from './alarm-arm.mjs';
+import { tagCallId, tickResponse, TICK_PATH, START_BY_HEADER, CALL_HEADER } from './start-by.mjs';
 import { SNAPSHOT_PATH, snapshotGate, gateResponse } from './db-snapshot.mjs';
 import { EMAIL_DUE_PATH, aCronObjectOff, approachACronEnabled, approachACronScheduled, cronSelfTickOn, CRON_TICK_PATH, CRON_OBJECT_NAME, CRON_BUILD_PATH, cronVersionAbort, cronBuildState, CRON_WAKE_PATH, CRON_WAKE_HEADER, cronWakeRoute } from './a-cron.mjs';
-import { turnstileEnabled, verifyToken, siteHost, TURNSTILE_ACTION, setResultHeader, turnstileRoute, readRouteFields, readGatedToken, encodeResult, TurnstileSlot, turnstileTimeoutMs, retryAfterFor } from './turnstile.mjs';
+import { turnstileEnabled, turnstileRoute, readRouteFields, TurnstileSlot } from './turnstile.mjs';
 import { adminGate, xmlrpcOff } from './access-gate.mjs';
-import { perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore, serverTimingPhp } from './perf-headers.mjs';
+import { perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore } from './perf-headers.mjs';
 import * as pageVersions from './page-versions.mjs';
-import { resetFailures, writeLossResponse, rolledBackResponse, lossKindOf, frontProbesAnswer, frameProvesRollback, wantsJson, setShapeTables } from './write-loss.mjs';
+import { resetFailures, writeLossResponse, wantsJson, setShapeTables } from './write-loss.mjs';
 import { holdPending } from './mail-gate.mjs'; // #1633: a request's mail is decided after its last failure point
-import { createLedger, memfsBytes, createSqlMeter, LEDGER_MIB, currentSerial } from './mem-ledger.mjs';
-import { createHeapReader, heapMiB } from './heap-reading.mjs'; // hb1202 (#1591): the live malloc heap, operator only
+import { createLedger, createSqlMeter } from './mem-ledger.mjs';
 import { createCronState, CRON_VERSION_PENDING_KEY, CRON_VERSION_ABORT_KEY, CRON_ALARM_BUILD_KEY } from './index/cron.mjs';
 import { OBJECT_CACHE_BYTES, ocReqForget } from './index/object-cache.mjs';
 import { createDbState, createFaultState, shapeTableNames, d1ping, undoFor, txnRecover } from './index/db-bridge.mjs'; // #1999: the database bridge
@@ -34,7 +33,7 @@ import { MAIL_RETRY_PATH, SEND_TIMEOUT_MS, mailRetryDrain, consumeEmailQueue } f
 import wasmModule from './vendor/php_8_3.wasm';
 import * as loader from './vendor/php_8_3.js';
 import { __private__dont__use } from '@php-wasm/universal';
-import { tablePrefix, phpShedResponse, isMediaUpload, newStats, disposeRpc } from './index/pure.mjs'; // #1995: the pure helpers
+import { tablePrefix, phpShedResponse, isMediaUpload, newStats } from './index/pure.mjs'; // #1995: the pure helpers
 import { createLfs } from './index/lazy-fs.mjs'; // #2012: the lazy file system
 import { createPacks } from './index/packs.mjs'; // #2012: the remote and site packs
 import { createVersionsGuard } from './versions-guard.mjs';
@@ -55,13 +54,11 @@ import { probeTrace } from './probe-trace.mjs';
 import { phpRunTraceOn, phpRunLine } from './php-run-trace.mjs';
 import { pageCacheRoute, busyAnswerFor } from './page-copy.mjs';
 import { stampRendered } from './page-stamp.mjs';
-import { NO_CACHE_API, purgeWindowMs, onAsk, onDue, onResult } from './purge-state.mjs';
+import { NO_CACHE_API } from './purge-state.mjs';
 import { schedulePurge, kickPurge, versionedPagesRequest } from './index/page-cache.mjs'; // #1998
-import { budgetAcquire, budgetRefused } from './purge-budget-client.mjs';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import siteZip from './build/site.zip';
 import { probeArm, traceColo, renderRequest, probeObjectName } from './placement-probe.mjs';
-import { plainFileCount } from './opcache-compiled.mjs';
 // Compiled PHP (OPcache file cache) made by opcache.sh with this same PHP build.
 import opcacheZip from './build/opcache.zip';
 // #1022: the bundle's own zips, a fixed cost (#394 floor probes): memfs-held.mjs leaves views of them out.
@@ -146,14 +143,6 @@ const { runtimeLive, releaseRuntime, reuseActive, dropRuntime, dropRuntimeIdle }
 let lastMemTrace = null;
 // #1424: the per-call R2 bridge trace of the request now running (php/r2-uploads.php), same life as lastMemTrace.
 let lastR2Trace = null;
-// The operator's per-request id (#434): x-perf-id, logged on the memory marks and on the reset
-// lines, so a request killed by an isolate reset can be joined to its marks. Operator requests
-// only (a valid spike token), and only a short safe token, so a visitor cannot write into logs.
-const MEM_ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
-async function memIdOf(req, env) {
-	const id = req.headers.get('x-perf-id');
-	return id && MEM_ID_RE.test(id) && await perfHeadersAllowed(req, env) ? { id } : {};
-}
 // The isolate memory ledger (#394, mem-ledger.mjs): off unless MEM_LEDGER=on or an operator request
 // sends x-mem-ledger: 1. ledgerActive is set per request (and per cron leg), ledgerId is its x-perf-id.
 const ledger = createLedger();
@@ -173,52 +162,11 @@ let ledgerFailLogged = false;
 // buffer, and an evicted one stays in the isolate until V8 collects it. The ledger reports what was
 // inflated so far in the request and in the isolate, the upper bound on that garbage.
 let ledgerInfl0 = { n: 0, b: 0, r: 0, ae: 0 };
-const heapOf = (p) => p[__private__dont__use].HEAPU8.length; // a runtime's wasm heap bytes (the ledger, the gate)
 // hb1202 (#1591): the heap instrument (heap-reading.mjs). memory_get_usage() reads 0 here, so the live malloc heap is read from
 // the wasm memory. OFF unless heapOk: set per request, only for HEAP_PROBE=on (a throwaway, deploy/heap-probe.sh) AND a valid spike token AND x-mem-trace naming "heap"; a cron leg
 // clears it. Nothing here runs, and the heapRead bridge message answers {off:true}, when it is false.
 const heapReaders = new WeakMap();
 let heapOk = false;
-function heapSnap() {
-	const php = rt.lastBootedPhp;
-	if (!php) return { ok: false, reason: 'no runtime' };
-	try {
-		let rd = heapReaders.get(php);
-		if (!rd) heapReaders.set(php, (rd = createHeapReader()));
-		return heapMiB(rd.read(php[__private__dont__use].HEAPU8));
-	} catch (e) {
-		return { ok: false, reason: String((e && e.message) || e).slice(0, 80) };
-	}
-}
-// hb1202 (#1591): what PHP can say about its own memory owners, for /_heap. Numbers and names of extensions only.
-const HEAP_PHP_PROBE = `<?php
-$o = array('limit' => ini_get('memory_limit'), 'opcache_enable' => ini_get('opcache.enable'), 'opcache_mc_mib' => (int) ini_get('opcache.memory_consumption'), 'interned_buffer_mib' => (int) ini_get('opcache.interned_strings_buffer'));
-if (function_exists('opcache_get_status') && is_array($st = @opcache_get_status(false))) {
-	$m = isset($st['memory_usage']) ? $st['memory_usage'] : array();
-	$i = isset($st['interned_strings_usage']) ? $st['interned_strings_usage'] : array();
-	$o['opcache'] = array('used' => isset($m['used_memory']) ? $m['used_memory'] : null, 'free' => isset($m['free_memory']) ? $m['free_memory'] : null, 'wasted' => isset($m['wasted_memory']) ? $m['wasted_memory'] : null, 'scripts' => isset($st['opcache_statistics']['num_cached_scripts']) ? $st['opcache_statistics']['num_cached_scripts'] : null);
-	$o['interned'] = array('buffer' => isset($i['buffer_size']) ? $i['buffer_size'] : null, 'used' => isset($i['used_memory']) ? $i['used_memory'] : null, 'free' => isset($i['free_memory']) ? $i['free_memory'] : null, 'strings' => isset($i['number_of_strings']) ? $i['number_of_strings'] : null);
-}
-$o['extensions'] = get_loaded_extensions();
-echo json_encode($o);`;
-function ledgerSnapshot(at) {
-	const php = rt.lastBootedPhp;
-	let memfs = null;
-	try {
-		memfs = php ? memfsBytes(php[__private__dont__use].FS) : null;
-	} catch (e) {
-		memfs = { error: String((e && e.message) || e).slice(0, 80) };
-	}
-	return { at, iso: ISOLATE_ID, rt: rt.runtimeSerial, wasmMiB: php ? LEDGER_MIB(heapOf(php)) : null, runtimes: ledger.runtimes(currentSerial(rt.runtimeSerial, !!rt.bootPromise), heapOf), memReuse: { on: reuseActive(), spareMiB: rt.spare.mib, lastOffer: rt.lastSpareOffer, ...rt.spare.counts }, memfs, inflatedMiB: LEDGER_MIB(lfs.inflatedBytes), ocMiB: LEDGER_MIB(oc.objectCacheBytes), sql: sqlMeter.read(), ...(heapOk ? { heap: heapSnap() } : {}), inflate: { reqN: stats.inflates - ledgerInfl0.n, reqMiB: LEDGER_MIB(stats.inflateBytes - ledgerInfl0.b), isoN: stats.inflates, isoMiB: LEDGER_MIB(stats.inflateBytes), reinflateN: stats.reinflates - ledgerInfl0.r, ...(lfs.inflateArena ? { arena: { mib: LEDGER_MIB(lfs.inflateArena.size), arenaEvict: lfs.inflateArena.counts.evicts - ledgerInfl0.ae, over: lfs.inflateArena.counts.over } } : {}) } };
-}
-// #394 /_headroom: the parts of the ledger that show memory arriving during the probe loop.
-function headroomLedger() {
-	const s = ledgerSnapshot('headroom-step');
-	return { wasmMiB: s.wasmMiB, live: s.runtimes && s.runtimes.live, boots: s.rt, isoMiB: s.inflate && s.inflate.isoMiB, inflatedMiB: s.inflatedMiB };
-}
-function ledgerLog(at, extra) {
-	console.log(JSON.stringify({ m: 'mem-ledger', ...(ledgerId ? { id: ledgerId } : {}), ...ledgerSnapshot(at), ...(extra || {}) }));
-}
 // Performance instrument (docs/research/perf-dosql.md), PHP object only. Counts do not
 // need the clock: in a Worker or a Durable Object, Date.now() moves only at
 // I/O, so a time measured across synchronous PHP and SQLite work can read 0.
@@ -396,6 +344,14 @@ const packs = createPacks(); // #2012: the remote and site packs state of index/
 // The cron state and the context the cron leg runs with (#1997): index/cron.mjs reads these. cron.cronMoreGate was the module let cronMoreGate.
 // Accessors are read live where the old code read the binding; setTickMail writes mailState.tickMail (the email state, #1996).
 const cron = createCronState();
+const { heapSnap, ledgerSnapshot, headroomLedger, ledgerLog, opcacheMark } = createMemoryDiagnostics({
+	rt, heapReaders, ISOLATE_ID, ledger, reuseActive, lfs, oc, sqlMeter, stats,
+}, {
+	get heapOk() { return heapOk; },
+	get ledgerId() { return ledgerId; },
+	get ledgerInfl0() { return ledgerInfl0; },
+});
+
 const cronCtx = {
 	cron, oc, fault, stats, lfs, packs, WRITE_LOSS_EVENT, ENGINE_RECYCLE_MIB, OPCACHE_BOOT, PRIVATE: __private__dont__use,
 	getEnv: () => ENV, runEpoch: () => runEpoch, failureSeq: () => failureSeq,
@@ -446,13 +402,6 @@ const purge = { purgeRequested: false, gatewayPurger: null }; // #1998: the purg
 const mailState = { tickMail: null, cronRunSink: null, objStorage: null, inCronLeg: false, pendingEmails: [], emailDueRequest: false };
 let lastOrigin = null;
 let selfTickKicked = false; // #1310: this isolate sent its one self-tick kick (CRON_SELF_TICK=on)
-// Workers Cache purges always have Free-tier limits: 5 a minute, bursts of 25,
-// per account (#699). The object keeps a refused purge pending and retries it (#699); approach A's gateway hands
-// its purges to the site cron object or retries them itself (a-purge.mjs, #837).
-// The object's purge state (issue #78, #699): purge-state.mjs, in its storage.
-const PURGE_STATE_KEY = 'skyphusion-purge';
-// #837: set on approach A's purge object (requestPurge with purgeOnly): its alarm only sends purges.
-const PURGE_ONLY_KEY = 'skyphusion-purge-only';
 const ORIGIN_KEY = 'skyphusion-origin';
 
 // Keep the two-argument rollback callback used by txnRecover.
@@ -479,48 +428,6 @@ function undo(env = ENV) {
 
 
 
-// #1253: an opcacheStats result plus the file cache's plain-file count and the packed-rewrite counter (null-safe).
-function opcacheMark(st, php) {
-	if (!st) return st;
-	let plain = null;
-	try {
-		plain = plainFileCount(php[__private__dont__use].FS.lookupPath(OPCACHE_DIR).node);
-	} catch {
-		plain = null;
-	}
-	return { ...st, plain, rewrites: stats.opRewrites || 0 };
-}
-// OPcache statistics of the runtime (php.run, not a WordPress request).
-// opHits subtracts 1: this script's own compile counts as a hit or a miss.
-async function opcacheStats(php) {
-	try {
-		const r = await php.run({ code: '<?php $s = function_exists("opcache_get_status") ? opcache_get_status(false) : false; echo json_encode($s ? array("hits" => $s["opcache_statistics"]["hits"], "misses" => $s["opcache_statistics"]["misses"], "cached" => $s["opcache_statistics"]["num_cached_scripts"], "full" => $s["cache_full"]) : null);' });
-		return JSON.parse(r.text) || null;
-	} catch {
-		return null;
-	}
-}
-
-// When the Worker sent the request (Date.now()). The object's inbox wait is its
-// own Date.now() at the start of fetch minus this. With the database in the
-// object, PHP never yields to the event loop (no I/O), so a second request
-// cannot start until the first ends: that wait is before fetch, where no
-// counter in the object can see it. On Cloudflare the two clocks are on two
-// machines (skew of a few ms).
-const SENT_HEADER = 'x-perf-sent';
-// The visitor's origin, from the Worker. On Cloudflare the object got the URL
-// as http://<host>:443/..., so WP_HOME was wrong and every logged-out page
-// answered 301 to that URL (measured 2026-11-05, wp-do-free). The Worker
-// always sets this header (a visitor's value is replaced), and only the
-// Worker can reach the object, so the object can trust it.
-const ORIGIN_HEADER = 'x-wp-public-origin';
-// #296 (3): set by the front Worker on a request it moved to an overflow pool object (overflow.mjs). Only
-// the Worker sets it; a client copy is always dropped. The object then does not arm its cron alarm: N pool
-// objects must not become N WordPress cron runners.
-const OVERFLOW_HEADER = 'x-pf-overflow';
-// #296 (3)(c): set by the front Worker when it can retry this request elsewhere (not Turnstile-gated). The object then
-// answers busy (503, x-php-busy) instead of queueing, before it runs anything. Only the Worker sets it.
-const OVERFLOW_BUSY_OK_HEADER = 'x-pf-busy-ok';
 // A request whose declared body is over this stays in the Worker, which stages large bodies in R2 (#296 (3)).
 const OVERFLOW_MAX_BODY = 1024 * 1024;
 // One picker per isolate, per pool size (the in-flight counts are what this isolate sent).
@@ -537,72 +444,12 @@ export class PhpRuntime extends DurableObject {
 		ENV = env;
 		if (env.DB_IN_DO === 'on' && env.REAL_TRANSACTIONS !== 'off') ctx.blockConcurrencyWhile(async () => { await txnRecover(ctx.storage.sql, ctx.storage, undo, deleteFrameR2); });
 	}
-	// Page cache purges for the whole site (issue #78). PHP runs in this one
-	// object (PHP_DO_POOL=1), so every change of content passes here. The
-	// Worker's PURGE_GAP_MS was per isolate: a burst of parallel writes reached
-	// several isolates and each purged (measured on wp-perf-dosql: 20 purges in
-	// 32 s). Here one alarm sends one purge for everything asked since the last
-	// purge, at most one per PURGE_GAP_MS, as c1 does in its Store object. The
-	// state is stored, so a purge asked for survives an evicted object. A
-	// refused purge stays pending and is retried with a back-off until no cached
-	// copy can still be served (#699, purge-state.mjs). With a pool of more than
-	// one object, each object coalesces on its own.
-	async requestPurge(opts) {
-		const now = Date.now();
-		// #837: approach A's gateway asks with purgeOnly. This object is then the site's purge object: its alarm sends
-		// purges and nothing else (no cron leg, no cron cadence), so a write never starts WP-Cron (a-cron-e2e.sh CONTROL).
-		if (opts && opts.purgeOnly) await this.ctx.storage.put(PURGE_ONLY_KEY, 1);
-		// #699: the rules are purge-state.mjs onAsk. A purge already pending (or waiting out a refusal) covers this change.
-		const a = onAsk(await this.ctx.storage.get(PURGE_STATE_KEY), now);
-		await this.ctx.storage.put(PURGE_STATE_KEY, a.st);
-		if (a.alarmAt != null) await setAlarmRecorded(this.ctx.storage, a.alarmAt, now, 'purge-request');
-		console.log(JSON.stringify({ m: 'purge', asked: 1, t: now, coalesced: a.coalesced ? 1 : 0, waitMs: a.alarmAt != null ? a.alarmAt - now : 0, where: 'object' }));
-		return a.coalesced ? 'coalesced' : 'scheduled';
+	requestPurge(opts) {
+		return requestObjectPurge(this.ctx, opts);
 	}
 
-	// #699 (moved here by #837, unchanged): send a due purge, with the budget, the back-off and the expiry.
-	async sendDuePurge() {
-		// #699: purge-state.mjs. A refused purge stays pending and is retried with a back-off (12, 24, 48 s) until no
-		// cached copy can still be served (PAGE_CACHE_TTL + stale-while-revalidate, purgeWindowMs); then it expires.
-		const due = onDue(await this.ctx.storage.get(PURGE_STATE_KEY), Date.now(), purgeWindowMs(this.env));
-		// #699 part B: before a send, ask the account's purge budget (pf-purge-budget) for a token. Fail-open: with no
-		// binding, or a budget that cannot answer, the send goes ahead as part A (purge-budget-client.mjs).
-		const budgetSite = due.action === 'send' ? siteHost(this.env.SITE_ORIGIN) : '';
-		const gate = due.action === 'send' ? await budgetAcquire(this.env, budgetSite) : null;
-		if (gate && gate.via === 'budget' && !gate.grant) {
-			// Not now: the stored state is untouched (still pending, no attempt counted); come back when the budget says.
-			const now = Date.now();
-			await setAlarmRecorded(this.ctx.storage, gate.retryAt, now, 'purge-budget');
-			console.log(JSON.stringify({ m: 'purge-budget', grant: false, waitMs: gate.retryAt - now, where: 'object' }));
-		} else if (due.action === 'expire') {
-			await this.ctx.storage.put(PURGE_STATE_KEY, due.st);
-			// Not an m: purge line: doctor's guard counts every m: purge line as asked or sent (#688).
-			console.log(JSON.stringify({ m: 'purge-expired', expired: due.st.expired, where: 'object' }));
-		} else if (due.action === 'send') {
-			// Cleared before the purge: a change during the purge asks for the next one.
-			await this.ctx.storage.put(PURGE_STATE_KEY, due.st);
-			let r;
-			try {
-				r = await this.ctx.exports.Pages.purge(['wp-pages']);
-			} catch (e) {
-				r = { ok: false, errors: [String((e && e.message) || e).slice(0, 200)] };
-			}
-			const ok = !!(r && r.ok);
-			const errors = (r && r.errors) || [];
-			const error = (r && r.error) || null;
-			disposeRpc(r); // #510: its fields are copied above
-			const now = Date.now();
-			// A change during the purge may have asked again: onResult reads the current state.
-			const res = onResult(await this.ctx.storage.get(PURGE_STATE_KEY), now, { ok, errors, error }, due.covered);
-			const sent = { t: due.st.lastSent, ok, errors, error, attempt: due.covered.attempts + 1, ageMs: due.st.lastSent - due.covered.firstAsked, outcome: res.outcome, retryMs: res.alarmAt != null ? res.alarmAt - now : 0, budget: gate ? gate.via : null };
-			console.log(JSON.stringify({ m: 'purge', sent: 1, ...sent, where: 'object' }));
-			// The last 20 sends, for /_purgestate: wrangler tail does not show alarm runs.
-			res.st.sends = [...(res.st.sends || []), sent].slice(-20);
-			await this.ctx.storage.put(PURGE_STATE_KEY, res.st);
-			if (res.alarmAt != null) await setAlarmRecorded(this.ctx.storage, res.alarmAt, now, 'purge-retry');
-			// Refused although the budget granted it: another user spent the account bucket. The budget empties itself.
-			if (res.outcome === 'refused' && gate && gate.via === 'budget') await budgetRefused(this.env, budgetSite);
-		}
+	sendDuePurge() {
+		return sendObjectPurge(this.ctx, this.env);
 	}
 
 	async alarm() {
@@ -700,242 +547,9 @@ export class PhpRuntime extends DurableObject {
 	}
 }
 
-// Which object serves a request. PHP_DO_POOL objects (default 1) share the
-// load; each boots its own PHP. Spike endpoints (/_install, /_opcache-dump,
-// /_last, /_mem) always go to php-0, so they see the runtime the tests used.
-function phpObjectName(env, url) {
-	// DB_IN_DO: the object IS the database, so there is one object.
-	const pool = env.DB_IN_DO === 'on' ? 1 : Math.max(1, Math.floor(Number(env.PHP_DO_POOL || 1)));
-	if (pool === 1 || url.pathname.startsWith('/_')) return 'php-0';
-	return 'php-' + Math.floor(Math.random() * pool);
-}
-
-// Seconds a client waits after an overload 503. One object serves about 5
-// uncached pages a second (docs/research/perf-dosql.md), so a full queue drains in
-// seconds, not minutes.
-const OVERLOAD_RETRY_AFTER_S = '5';
-
-// The front Worker verifies a gated POST before it reaches the object (#351, turnstile.mjs). It
-// returns the header value for the object, or null when the request is not a gated form or carries
-// no token (its PHP gate then fails closed on its own). The token and the secret are never logged.
-async function preverifyTurnstile(req, env, url) {
-	const fields = turnstileEnabled(env) ? await readRouteFields(req) : null;
-	const route = turnstileRoute(env, req.method, url, fields);
-	if (!route) return null;
-	const token = await readGatedToken(route, req.clone());
-	if (!token) return { route, value: null, res: null };
-	const t0 = Date.now();
-	const res = await verifyToken(env.TURNSTILE_SECRET, token, req.headers.get('cf-connecting-ip') || '', {
-		timeoutMs: turnstileTimeoutMs(env),
-		expect: { hostname: siteHost(env.SITE_ORIGIN), action: TURNSTILE_ACTION },
-	});
-	console.log(JSON.stringify({ m: 'turnstile', where: 'front', route, success: res.success, codes: res.codes || [], error: res.error, tries: res.tries, ms: Date.now() - t0 }));
-	return { route, value: encodeResult(res, token), res };
-}
-
-// #352: ask the object (a NEW isolate after a reset) what became of a request's frame. One subrequest, on
-// the write-loss path only. null when it cannot answer: then the client gets today's message.
-async function frameProbe(env, name, id) {
-	return (await frameProbeRaw(env, name, id)).frame;
-}
-// bd1201 (#1580): { ok, frame }. ok is true only when the object ANSWERED (frame null then means "no frame row: the request
-// wrote nothing"); a failed probe is ok false, which frameProbe flattens to null as before.
-async function frameProbeRaw(env, name, id) {
-	if (env.REQUEST_FRAMES !== 'on' || !id) return { ok: false, frame: null };
-	try {
-		const stub = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName(name), env.PHP_LOCATION ? { locationHint: env.PHP_LOCATION } : undefined);
-		const r = await stub.fetch(new Request('https://php-object/_frame?id=' + encodeURIComponent(id)));
-		const text = await r.text();
-		let j = null;
-		try { j = JSON.parse(text); } catch {}
-		// The raw answer, so a null state is never a blind spot: status, the body keys, the frame or the reason.
-		console.log(JSON.stringify({ m: 'frame-probe-raw', status: r.status, keys: j && typeof j === 'object' ? Object.keys(j) : null, frame: j ? j.frame ?? null : null, reason: j ? j.reason ?? null : null, body: j ? undefined : text.slice(0, 120) }));
-		if (!r.ok) return { ok: false, frame: null };
-		return { ok: Boolean(j && typeof j === 'object' && !j.reason), frame: (j && j.frame) || null }; // a reason (no undo log) is no proof
-	} catch (e) {
-		console.log(JSON.stringify({ m: 'frame-probe-raw', error: String((e && e.message) || e).slice(0, 200) }));
-		return { ok: false, frame: null };
-	}
-}
-// target (#296 (3), overflow): { name, hint, overflow: true } sends the request to that pool object
-// instead of the PHP_IN_DO object. Without it, everything is as before.
-// #708: the client sees the call id on every answer of the object path (review 5), so a client-seen 503 joins to its
-// object lines. One id per client request (a retry keeps it). /_frame is the operator's own probe and is left as is.
-async function toPhpObject(req, env, url, ctx, target = null) {
-	const callId = (target && target.callId) || crypto.randomUUID();
-	const r = await toPhpObjectCall(req, env, url, ctx, target, callId);
-	return url.pathname === '/_frame' ? r : tagCallId(r, callId); // only an answer no cache keeps (review2 1)
-}
-async function toPhpObjectCall(req, env, url, ctx, target, callId) {
-	const name = target ? target.name : phpObjectName(env, url);
-	const hint = target ? target.hint : env.PHP_LOCATION;
-	// #352: /_frame is the Worker's own probe of the object. A client gets 404; a spike-token holder gets the
-	// frame of ?id= (the proof reads it; the request id is in the x-pf-req response header).
-	const frameSpikeOk = await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN);
-	if (url.pathname === '/_frame' && frameSpikeOk) return Response.json({ frame: await frameProbe(env, name, url.searchParams.get('id') || '') }, { headers: { 'cache-control': 'no-store' } });
-	if (url.pathname === '/_frame') return new Response('Not Found', { status: 404 });
-	// #352: one id per client request (a retry keeps it), so the probe can ask for this request's frame.
-	const pfReq = env.REQUEST_FRAMES === 'on' ? crypto.randomUUID() : null;
-	// Turnstile (#351): verified here, before the object, so the object never waits on siteverify.
-	const pre = await preverifyTurnstile(req, env, url);
-	// The hint applies only when the object is made. D1's primary is in the
-	// Chicago area; "enam" is Eastern North America.
-	let t0 = Date.now();
-	// A GET or HEAD that dies in an object reset (memory #335, or storage #398) is sent once more
-	// (object-error.mjs fetchWithMemoryRetry); each attempt makes its own stub and request. A #605 no-answer on GET/HEAD/OPTIONS is retried once.
-	// #605: if this attempt has not started answering within the deadline, abort it. Exempt
-	// paths (install, import, sqlimport, cron) pass 0 and are not cut. 0 also means the
-	// operator set OBJECT_CALL_DEADLINE_S=off.
-	const objectDeadlineMs = objectCallExempt(url.pathname) ? 0 : objectCallDeadlineMs(env);
-	// #708: a start-by per attempt: the object never starts a request it has not granted by then, so the deadline
-	// above only ever catches a request that started. An exempt path never gets one (review 6).
-	const startByQ = startByMs(env, objectDeadlineMs, { exempt: startByExempt(url.pathname) }); // review2 6: control paths too
-	// #1352: new Request(req) disturbs the body, so a retry threw before the second
-	// fetch. attemptRequest sends the same bytes on every attempt.
-	const replay = await readRetryBody(req);
-	const res = await fetchWithMemoryRetry(
-		() => {
-			const stub = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName(name), hint ? { locationHint: hint } : undefined);
-			const ac = objectDeadlineMs > 0 ? new AbortController() : null;
-			const fwd = attemptRequest(req, replay);
-			// Only this Worker sets the Turnstile answer: a copy from the client is always dropped.
-			setResultHeader(fwd.headers, pre && pre.value);
-			// The same for the overflow mark (#296 (3)).
-			fwd.headers.delete(OVERFLOW_HEADER);
-			if (target && target.overflow) fwd.headers.set(OVERFLOW_HEADER, '1');
-			fwd.headers.delete(OVERFLOW_BUSY_OK_HEADER);
-			if (target && target.busyOk) fwd.headers.set(OVERFLOW_BUSY_OK_HEADER, '1');
-			fwd.headers.set(ORIGIN_HEADER, siteOrigin(env, url));
-			t0 = Date.now();
-			fwd.headers.set(SENT_HEADER, String(t0));
-			if (pfReq) fwd.headers.set('x-pf-req', pfReq);
-			else fwd.headers.delete('x-pf-req');
-			// #708: the call id, and this attempt's start-by or none (serve() already dropped any client copy).
-			fwd.headers.set(CALL_HEADER, callId);
-			if (startByQ > 0) fwd.headers.set(START_BY_HEADER, String(t0 + startByQ));
-			else fwd.headers.delete(START_BY_HEADER);
-			// The signal goes on the request that is sent. Headers are copied from fwd, which
-			// already has the Turnstile answer and the other marks.
-			const sent = ac ? new Request(fwd, { signal: ac.signal }) : fwd;
-			return callPhpObject(stub, sent, {
-				deadlineMs: objectDeadlineMs,
-				controller: ac,
-				method: req.method,
-				objectName: name,
-				json: wantsJson(url.pathname, url.search, req.headers.get('accept')),
-				pfReq,
-			});
-		},
-		req.method,
-		async (e, a) => console.log(JSON.stringify({ m: isObjectCallDeadline(e) ? 'object-deadline-retry' : 'isolate-reset-retry', attempt: a, kind: classifyObjectError(e) || (isObjectCallDeadline(e) ? 'no-answer' : null), path: url.pathname, deadlineMs: e.deadlineMs || null, ...(await memIdOf(req, env)), error: String(e.message).slice(0, 200) })),
-		// bd1201 (#1580): retry only a dead attempt that kept nothing: no frame (it never wrote), or a frame proven rolled back.
-		// A frame the probe cannot read while frames are on is unknown, so it is not retried either.
-		async () => {
-			if (env.REQUEST_FRAMES !== 'on' || !pfReq) return true; // frames off: no proof is possible; today's retry
-			const pr = await frameProbeRaw(env, name, pfReq);
-			const fr = pr.frame;
-			const ok = pr.ok && (fr === null || frameProvesRollback(fr));
-			console.log(JSON.stringify({ m: 'retry-gate', answered: pr.ok, state: fr ? fr.state : null, points: fr ? fr.points : null, retry: ok, path: url.pathname }));
-			return ok;
-		},
-	).catch((e) => {
-		if (req.signal && req.signal.aborted) return { gone: true }; // #721: the caller disconnected (not an object error)
-		throw e;
-	});
-	if (res.gone) {
-		console.log(JSON.stringify({ m: 'disconnect', path: url.pathname, method: req.method, call: callId, writeLoss: disconnectAnswer(req.method).headers.get('x-write-loss') }));
-		return disconnectAnswer(req.method);
-	}
-	if (res.deadline) {
-		console.log(JSON.stringify({ m: 'object-deadline', path: url.pathname, method: req.method, deadlineMs: res.deadlineMs, attempts: res.attempts, call: callId, ...(await memIdOf(req, env)), answered: res.deadline.status }));
-		return res.deadline;
-	}
-	const retried = res.attempts > 1;
-	if (res.error) {
-		const e = res.error;
-		const kind = res.kind;
-		// The object runs one PHP request at a time. Past its queue limit the
-		// runtime refuses with "Durable Object is overloaded" (measured
-		// 2026-11-05: 27 of 400 at 100 clients, docs/research/perf-dosql.md). Uncaught,
-		// that was an exception and a bare 503 with no body. Answer it: a 503
-		// the client can act on, never stored by the page cache in front of the
-		// Worker (a cached error would reach readers after the queue drains).
-		// An isolate memory reset also comes with e.overloaded set; it gets its own
-		// header, x-isolate-reset: memory, not x-overloaded (#335, object-error.mjs).
-		// A storage reset (#398) is a reset too: x-isolate-reset: storage, the same retry and the same
-		// write-loss answer. A platform internal error (#976) is not a reset. On a method that may
-		// have written it still takes the write-loss path (#1004): rows may already be saved, so
-		// the client is not told to try again. GET, HEAD and OPTIONS keep the 503. Other errors
-		// are thrown as before (fetchWithMemoryRetry rethrows them).
-		const reset = isResetKind(kind);
-		const tag = reset ? 'isolate-reset' : kind === 'internal' ? 'platform-internal' : 'overloaded';
-		console.log(JSON.stringify({ m: tag, kind, path: url.pathname, retried, ...(await memIdOf(req, env)), call: callId, error: String(e.message).slice(0, 200) }));
-		// A method that may have written (anything but GET, HEAD or OPTIONS) and died in a reset,
-		// or in a platform internal error (#1004): its earlier writes may be saved (#350; #398 saw
-		// a page create and a delete saved), so no 503 "try again" and never the dispatcher 502
-		// (write-loss.mjs). The frame probe answers rolled back only when it proves rollback.
-		if (objectErrorOutcome(kind, req.method, res.unsafe === true) === 'write-loss') {
-			// #352: "nothing was saved" only when the object PROVES the frame rolled back.
-			const fr = await frameProbe(env, name, pfReq);
-			console.log(JSON.stringify({ m: 'frame-probe', phase: 'request-killed', state: fr ? fr.state : null, points: fr ? fr.points : null }));
-			const wl = frameProvesRollback(fr) ? rolledBackResponse(wantsJson(url.pathname, url.search, req.headers.get('accept')), kind, fr.undone) : writeLossResponse('unknown', wantsJson(url.pathname, url.search, req.headers.get('accept')), kind);
-			// #596: id is the operator perf id. answered is this response's status. PHP never answered here, so there is no phpStatus.
-			console.log(JSON.stringify({ '@event': 'write-loss', m: 'write-loss', kind, method: req.method, path: url.pathname, failed: 'unknown', phase: 'request-killed', ...(await memIdOf(req, env)), call: callId, answered: wl.status }));
-			wl.headers['x-php-object'] = name;
-			if (pfReq) wl.headers['x-pf-req'] = pfReq; // the request id, for a spike-token /_frame read (#352)
-			return new Response(wl.body, { status: wl.status, headers: wl.headers });
-		}
-		const headers = objectErrorHeaders(kind, name, OVERLOAD_RETRY_AFTER_S);
-		if (retried) headers['x-isolate-retry'] = '1';
-		const bodyText = reset
-			? 'The site restarted. Please try again in a few seconds.\n'
-			: kind === 'internal'
-				? 'The site had an internal error. Please try again in a few seconds.\n'
-				: 'The site is busy. Please try again in a few seconds.\n';
-		return new Response(bodyText, {
-			status: 503,
-			headers,
-		});
-	}
-	const r = res.r;
-	// #352: the object answered write-loss itself (its storage failed after a reset, PHP ran on): the frame
-	// was left open in storage; ask the new isolate whether it was rolled back.
-	if (pfReq && frontProbesAnswer(r.status, r.headers)) { // #1631: a refused write or read keeps its own answer
-		const fr = await frameProbe(env, name, pfReq);
-		console.log(JSON.stringify({ m: 'frame-probe', phase: 'object-answered', state: fr ? fr.state : null, points: fr ? fr.points : null }));
-		if (frameProvesRollback(fr)) {
-			const rb = rolledBackResponse(wantsJson(url.pathname, url.search, req.headers.get('accept')), lossKindOf(r.headers), fr.undone); // #1617: carry the object's kind through, never relabel an internal loss as memory
-			rb.headers['x-php-object'] = name;
-			if (pfReq) rb.headers['x-pf-req'] = pfReq;
-			return new Response(rb.body, { status: rb.status, headers: rb.headers });
-		}
-	}
-	const out = new Response(r.body, r);
-	out.headers.set('x-php-object', name);
-	// A Store API checkout refused because the verifier was unreachable: nothing was written, so
-	// the client may retry (#351).
-	const ra = retryAfterFor(pre && pre.route, pre && pre.res, out.status);
-	if (ra) out.headers.set('retry-after', ra);
-	// The answer came from the retry after a memory reset (#335): the instrument for the A/B.
-	if (retried) out.headers.set('x-isolate-retry', '1');
-	// Wall time from the Worker to the object and back, PHP time included.
-	const objectMs = Date.now() - t0;
-	out.headers.set('x-object-ms', String(objectMs));
-	// Server-Timing (docs/research/perf-dosql.md): object = the Worker's own wall time
-	// for the object (its clock moves at this I/O); the rest is from the object.
-	try {
-		const p = JSON.parse(out.headers.get('x-perf') || '{}');
-		const q = JSON.parse(out.headers.get('x-perf-queue') || '{}');
-		const t = [`object;dur=${objectMs}`];
-		if (q.inboxMs !== undefined && q.inboxMs !== null) t.push(`inbox;dur=${q.inboxMs}`);
-		if (q.waitMs !== undefined) t.push(`queue;dur=${q.waitMs};desc="ahead ${q.ahead}"`);
-		if (q.inMs !== undefined && q.inboxMs !== undefined && q.inboxMs !== null) t.push(`in;dur=${q.inMs}`, `outbox;dur=${objectMs - q.inboxMs - q.inMs}`);
-		if (p.bootWaitMs !== undefined) t.push(`boot;dur=${p.bootWaitMs};desc="boot ${p.boot}"`);
-		t.push(...serverTimingPhp(p)); // #716: php is wall time at I/O points, not CPU (the desc says so)
-		out.headers.set('server-timing', t.join(', '));
-		out.headers.set('x-perf-worker', JSON.stringify({ colo: (req.cf && req.cf.colo) || null, iso: ISOLATE_ID }));
-	} catch {}
-	return out;
+const objectTransport = { ISOLATE_ID, memIdOf, siteOrigin };
+function toPhpObject(req, env, url, ctx, target = null) {
+	return forwardPhpRequest(objectTransport, req, env, url, ctx, target);
 }
 
 const site = {

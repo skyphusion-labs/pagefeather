@@ -45,9 +45,9 @@ test('index.js: the cron leg is gated on cronLegDue, and its start is stored bef
 	const purge = body.indexOf('await this.sendDuePurge()');
 	assert.ok(purge > boots, 'the purge still runs after the cron block');
 	assert.ok(!/legDue/.test(body.slice(purge)), 'the purge does not read legDue');
-	const m = src.indexOf('async sendDuePurge() {');
-	const method = src.slice(m, src.indexOf('\n\t}\n', m));
-	assert.ok(m >= 0 && method.includes('const due = onDue('), 'sendDuePurge is the #699 purge step');
+	assert.match(src, /sendDuePurge\(\) \{\s*return sendObjectPurge\(this\.ctx, this\.env\);/, 'the object delegates the send');
+	const method = engineModuleSrc('object-purge').split('export async function sendDuePurge(ctx, env) {')[1];
+	assert.ok(method && method.includes('const due = onDue('), 'sendDuePurge is the #699 purge step');
 	assert.ok(!/legDue/.test(method), 'and it does not read legDue');
 	assert.match(body, /notDue: !legDue/, 'a not-due skip is visible in /_purgestate cronSkip');
 });

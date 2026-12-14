@@ -2,7 +2,7 @@
 // fetchWithMemoryRetry sends a GET, HEAD or OPTIONS once more after a memory reset.
 // toPhpObjectCall builds the forwarded request on each attempt. A body can be read
 // once, so the retry must carry the same bytes as the first attempt.
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchWithMemoryRetry } from '../object-error.mjs';
@@ -118,8 +118,8 @@ test('#1352: a POST body is on the one fetch; a memory reset does not retry a PO
 });
 
 test('index.js reads the retry body once and forwards each attempt through attemptRequest', () => {
-	const src = engineSrc();
-	assert.match(src, /import \{ readRetryBody, attemptRequest \} from '\.\/retry-body\.mjs';/);
+	const src = engineModuleSrc('object-transport');
+	assert.match(src, /import \{ readRetryBody, attemptRequest \} from '\.\.\/retry-body\.mjs';/);
 	const i = src.indexOf('async function toPhpObjectCall(');
 	const body = src.slice(i, src.indexOf('\n}\n', i));
 	const readAt = body.indexOf('const replay = await readRetryBody(req);');

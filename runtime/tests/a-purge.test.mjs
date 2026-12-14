@@ -6,7 +6,7 @@
 // A virtual clock and a model of the account purge bucket (5 a minute, a bucket of 25, code 1134 when empty; #699).
 // The gateway purger is the shipped code. The cron object below is a MODEL of index.js PhpRuntime.requestPurge and its
 // alarm, built on the same purge-state.mjs functions: it proves the decision path, not the deployed object.
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGatewayPurger, aPurgeRoute, WAITUNTIL_BUDGET_MS, PURGE_OBJECT_NAME } from '../a-purge.mjs';
@@ -109,7 +109,7 @@ test('index.js wiring: the hand-off asks the purge object purge-only, and its al
 	assert.match(branch, /await this\.sendDuePurge\(\)/);
 	assert.match(branch, /return;/);
 	assert.doesNotMatch(branch, /alarmRun|armBeforeRun|rearm\(/, 'no cron leg and no cron cadence in the purge-only alarm');
-	assert.match(src, /async requestPurge\(opts\) \{[\s\S]{0,400}opts\.purgeOnly\) await this\.ctx\.storage\.put\(PURGE_ONLY_KEY, 1\)/, 'requestPurge marks the purge object');
+	assert.match(engineModuleSrc('object-purge'), /async function requestPurge\(ctx, opts\) \{[\s\S]{0,400}opts\.purgeOnly\) await ctx\.storage\.put\(PURGE_ONLY_KEY, 1\)/, 'requestPurge marks the purge object');
 	assert.equal((src.match(/await this\.sendDuePurge\(\)/g) || []).length, 2, 'one purge block, called by the cron alarm and the purge-only alarm');
 });
 

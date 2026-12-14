@@ -66,7 +66,7 @@ test('index.js wires it on both sides (index.js imports the wasm engine, so it c
 	assert.ok(/if \(startByQ > 0\) fwd\.headers\.set\(START_BY_HEADER, String\(t0 \+ startByQ\)\);\s*else fwd\.headers\.delete\(START_BY_HEADER\);/.test(src), 'a start-by, or none');
 	assert.ok(!/fwd\.headers\.delete\(CALL_HEADER\);\s*fwd\.headers\.set\(CALL_HEADER/.test(src), 'review 9: no delete-then-set');
 	// review 5: the client sees the call id on every answer of the object path (the wrapper tags what comes back).
-	assert.ok(/async function toPhpObject\(req, env, url, ctx, target = null\) \{[\s\S]{0,400}tagCallId\(/.test(src), 'toPhpObject tags its answer');
+	assert.ok(/async function toPhpObject\(transport, req, env, url, ctx, target = null\) \{[\s\S]{0,400}tagCallId\(/.test(src), 'toPhpObject tags its answer');
 	// review 7: a request refused on arrival writes nothing: the refusal comes before the origin write and the cron rearm.
 	const obj = engineModuleSrc('object-request');
 	const refuse = obj.indexOf('startByResponse()'); const write = obj.indexOf('this.ctx.storage.put(ORIGIN_KEY, origin)');
