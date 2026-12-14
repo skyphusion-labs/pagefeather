@@ -181,6 +181,7 @@ Keep this password safe. The folder `deploy/terraform/terraform.tfstate.d/` hold
 - **Your site:** `https://my-store.<your-workers.dev-name>.workers.dev`. Step 4 prints it.
 - **wp-admin:** add `/wp-admin/` to that address. The user name is `admin`. The password is the one from step 5.
 - **The shop:** add `/shop/`.
+- **Move an existing WordPress site in:** see [import, variant a and a2](../../deploy/import/README.md#variant-a-and-a2). It loads the database with the `mysql` client (`A_LOAD_VIA=mysql`).
 
 The first settings to check are the same as in [Start here](start-here.md#2-how-do-i-get-to-my-site). To update a release install, fetch the tags with `git fetch origin --tags`, then run the step 3 switch command with the new release tag. On main, use `git pull --ff-only`. In the same clone, run the step 4 command again with the same site name and settings.
 
@@ -196,7 +197,7 @@ NAME=my-store ./deploy/destroy.sh
 
 It ends with `Deleted workspace "my-store"!`. It also prints a line that starts with `destroy: no deploy/mysql state`: that line is about a `MYSQL=vultr` server, and with your own server you can ignore it.
 
-**It does not touch your MySQL database.** Your database and its tables stay, with your posts, pages, orders and users (on our test, all 53 tables were still there after the remove). Delete them on your server if you want them gone.
+**It does not touch your MySQL database.** Your database and its tables stay, with your posts, pages, orders and users (on our test, all 53 tables were still there after the remove). Delete them on your server if you want them gone. For a database that `site_db.py create` made on Azure, from the `pagefeather` folder, with the temporary firewall rule in place ([reach the server from your machine](../../deploy/azure-mysql/README.md#reach-the-server-from-your-machine)) and the admin login in `AZ_MYSQL_HOST`, `AZ_MYSQL_ADMIN_USER` and `AZ_MYSQL_ADMIN_PASSWORD`: `python3 -I deploy/azure-mysql/site_db.py drop --database <database> --user <user>`. It reads back that both are gone. Measured on 2026-12-14 (rc1212 W6): `dropped database ... and user ... (read back: 0 and 0)`.
 
 ## 3. What are my limits?
 
