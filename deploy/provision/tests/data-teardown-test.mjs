@@ -231,7 +231,7 @@ ok('5 parseArgs: --keep-database parses on remove only', cli.parseArgs(['remove'
 {
   const w = world({ psThrowsOnDelete: true }); const x = await run(w, DEL, ENV());
   ok('6 a PlanetScale network error never carries the token into the output', x.threw && /PlanetScale request failed/.test(x.text) && !x.text.includes(TOKEN) && !x.text.includes(TOKEN_ID));
-  ok('6 a delete without an HTTP answer reports billing without saying it was sent', /KEPT and KEEPS BILLING/.test(x.text) && !/delete was SENT/.test(x.text));
+  ok('6 a delete without an HTTP answer reports uncertainty and billing', /DELETE outcome UNKNOWN/.test(x.text) && /may still be billing/.test(x.text) && /pscale database delete acme --org/.test(x.text) && !/KEPT|delete was SENT/.test(x.text));
 }
 {
   // the site code is still there: the Hyperdrive config is not deleted (script first, then Hyperdrive)
