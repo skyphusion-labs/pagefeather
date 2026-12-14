@@ -93,5 +93,16 @@ for (const when of ['before fetch', 'during fetch', 'during backoff']) {
   check(`${when}: cancellation prevents any further attempt`, sent.length, when === 'before fetch' ? 0 : 1);
   check(`${when}: cancellation itself is never logged as a retry`, logs.length, when === 'during backoff' ? 1 : 0);
 }
+
+for (const prefix of ['\n', '\r', '\t', ' ']) {
+  let sent = 0, error;
+  try {
+    await mod.cfFetch(prefix + TOKEN, 'GET', PATH, {
+      fetchImpl: async () => { sent++; return new Response('{}'); },
+    });
+  } catch (e) { error = e.message; }
+  check(`token with leading ${JSON.stringify(prefix)} is refused before fetch`, [error, sent], [mod.BAD_TOKEN_SHAPE, 0]);
+}
+check('the token shape still allows trailing shell whitespace', mod.cfTokenShapeOk(TOKEN + '\n'), true);
 console.log(`cf.mjs retry: ${fails} failure(s)`);
 process.exit(fails ? 1 : 0);

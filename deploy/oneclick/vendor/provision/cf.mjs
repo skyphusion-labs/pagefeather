@@ -52,16 +52,14 @@ export async function assetContentHash(bytes, name) {
 // exists in a Worker and in node 22+. A string body is sent verbatim (the caller
 // pre-encoded it, e.g. a KV value); a FormData body is sent as-is (multipart
 // script upload); any other object body is JSON-encoded.
-// The token shape, checked BEFORE any request: printable ASCII with no space, after the edge white space that
-// fetch trims. A line feed, carriage return or NUL inside the value makes fetch throw an error that QUOTES the
-// whole Authorization value, so the value must never reach fetch. Used by cfFetch and by the onboard preflight.
-// The trim is an index scan over the same four characters (space, tab, CR, LF), so the accepted set is the one the regex trim had.
-// (String.prototype.trim would also strip form feed, NBSP and other Unicode space, and accept a token it refused before.) A
-// regex alternation of two `[ws]+` anchors is polynomial on a long run of tabs (CodeQL js/polynomial-redos); this is linear.
+// Check token shape before any request. Fetch trims trailing space, tab, CR and LF.
+// The Bearer prefix puts any leading token whitespace inside the header value.
+// An embedded CR, LF or NUL can make fetch quote the Authorization value in an error.
+// Used by cfFetch and the onboard preflight.
 const isEdgeWs = (c) => c === ' ' || c === '\t' || c === '\r' || c === '\n';
-const trimEdgeWs = (t) => { let a = 0, b = t.length; while (a < b && isEdgeWs(t[a])) a++; while (b > a && isEdgeWs(t[b - 1])) b--; return t.slice(a, b); };
-export const cfTokenShapeOk = (t) => typeof t === 'string' && /^[\x21-\x7e]+$/.test(trimEdgeWs(t));
-export const BAD_TOKEN_SHAPE = 'the Cloudflare API token is malformed (it must be printable ASCII, with no space or line break inside); check the value and set it again';
+const trimTrailingWs = (t) => { let end = t.length; while (end > 0 && isEdgeWs(t[end - 1])) end--; return t.slice(0, end); };
+export const cfTokenShapeOk = (t) => typeof t === 'string' && /^[\x21-\x7e]+$/.test(trimTrailingWs(t));
+export const BAD_TOKEN_SHAPE = 'the Cloudflare API token is malformed (it must be printable ASCII, with no leading or embedded whitespace); check the value and set it again';
 
 // A short, safe label for an error: a system code (ECONNRESET), else the HTTP status, else a fixed word. It never
 // reads the message, so it cannot carry a header or a token.

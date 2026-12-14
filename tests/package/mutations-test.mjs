@@ -75,7 +75,7 @@ mutant('the Node 22 check is removed from the bin', 'shell-test.mjs', [['bin/pag
 mutant('the onboard block loses PS_DIRECT_HOST', 'shell-test.mjs', [['deploy/onboard/onboard.mjs', "'PS_DIRECT_HOST', ", '']]);
 mutant('the site block loses A_MAIN', 'shell-test.mjs', [['deploy/provision/effective.mjs', "'A_MAIN', ", '']]);
 
-mutant('the token shape check goes back to the polynomial regex trim', 'shell-test.mjs', [['deploy/provision/cf.mjs', 'const isEdgeWs =', 'const trimOld = (t) => t.replace(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, \'\');\nconst isEdgeWs ='], ['deploy/provision/cf.mjs', '/^[\\x21-\\x7e]+$/.test(trimEdgeWs(t))', '/^[\\x21-\\x7e]+$/.test(trimOld(t))']]);
+mutant('the token shape check uses a polynomial regex for trailing whitespace', 'shell-test.mjs', [['deploy/provision/cf.mjs', 'const trimTrailingWs = (t) => { let end = t.length; while (end > 0 && isEdgeWs(t[end - 1])) end--; return t.slice(0, end); };', "const trimTrailingWs = (t) => t.replace(/[ \\t\\r\\n]+$/, '');"]]);
 
 mutant('a failed name read fails the command', 'shell-test.mjs', [['deploy/provision/effective.mjs', '  } catch { return null; }', '  } catch (e) { throw e; }']]);
 
