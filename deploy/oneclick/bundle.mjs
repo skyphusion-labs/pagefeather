@@ -7,6 +7,7 @@
 // nothing is written to the bucket unless the whole bundle checks out. With no pin
 // set, nothing is downloaded.
 import { verifyBundle, sha256Hex } from './vendor/release/bundle-manifest.mjs';
+import { PACK_ARCHIVE, packArchiveSize, readPackArchive } from './vendor/release/pack-archive.mjs';
 import { bundlePrefix, aBundlePrefix } from './sites.mjs';
 import { BadRequest } from './vendor/provision/server-config.mjs';
 
@@ -14,10 +15,28 @@ import { BadRequest } from './vendor/provision/server-config.mjs';
 // BadRequest: the Site Health screen shows it as it is (errors.mjs).
 export const RELEASE_BASE_DEFAULT = 'https://github.com/skyphusion-labs/pagefeather/releases/download';
 
-async function get(fetchImpl, url) {
+async function get(fetchImpl, url, size) {
   const res = await fetchImpl(url, { redirect: 'follow', headers: { 'user-agent': 'pagefeather-site-manager' } });
   if (!res.ok) throw new BadRequest(`download ${url}: HTTP ${res.status}`);
-  return new Uint8Array(await res.arrayBuffer());
+  if (size === undefined) return new Uint8Array(await res.arrayBuffer());
+  if (!res.body) throw new BadRequest(`download ${url}: missing archive body`);
+  const bytes = new Uint8Array(size);
+  const reader = res.body.getReader();
+  let offset = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (offset + value.byteLength > size) {
+        await reader.cancel().catch(() => {});
+        throw new BadRequest(`download ${url}: larger than ${size} bytes`);
+      }
+      bytes.set(value, offset);
+      offset += value.byteLength;
+    }
+  } finally { reader.releaseLock(); }
+  if (offset !== size) throw new BadRequest(`download ${url}: ${offset} bytes, expected ${size}`);
+  return bytes;
 }
 
 // Download one bundle, check it whole, then write it. `asset` is the release
@@ -59,6 +78,17 @@ async function fetchPacks(fetchImpl, { base, asset, manifest }) {
   if (!index || index.schema !== 1 || !Array.isArray(index.files) || !index.files.length) {
     throw new BadRequest('remote-packs-index.json is not a pack index');
   }
+  let archived;
+  try {
+    const size = packArchiveSize(index);
+    if (size !== null) {
+      const bytes = await get(fetchImpl, `${base}/${asset}${PACK_ARCHIVE}`, size);
+      archived = readPackArchive(index, bytes);
+    }
+  } catch (e) {
+    if (e instanceof BadRequest) throw e;
+    throw new BadRequest(e.message);
+  }
   const files = [];
   for (const f of index.files) {
     if (!f || typeof f.asset !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(f.asset)) {
@@ -67,7 +97,7 @@ async function fetchPacks(fetchImpl, { base, asset, manifest }) {
     if (typeof f.path !== 'string' || !f.path.startsWith('/_pf/') || f.path.includes('..')) {
       throw new BadRequest('remote-packs-index.json has a bad path');
     }
-    const bytes = await get(fetchImpl, `${base}/${asset}${f.asset}`);
+    const bytes = archived ? archived.get(f.asset) : await get(fetchImpl, `${base}/${asset}${f.asset}`);
     if (bytes.byteLength !== f.size) throw new BadRequest(`${f.asset}: size ${bytes.byteLength}, index says ${f.size}`);
     const h = await sha256Hex(bytes);
     if (h !== f.sha256) throw new BadRequest(`${f.asset}: sha256 does not match the pack index`);

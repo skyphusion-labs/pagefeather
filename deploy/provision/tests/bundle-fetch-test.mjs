@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fetchReleaseBundle, parseSums, loadPin, packageVersion } from '../bundle-fetch.mjs';
 import { addCommand, updateCommand, parseArgs } from '../cli.mjs';
 import { buildManifest } from '../../release/bundle-manifest.mjs';
+import { archivePackAssets } from '../../release/tests/pack-archive-fixture.mjs';
 import { assetContentHash } from '../cf.mjs';
 
 let pass = 0, fail = 0;
@@ -493,6 +494,46 @@ for (const [label, to] of [
     ok('kind a: a name missing from the sums names a.SHA256SUMS', /a\.manifest\.json is not in a\.SHA256SUMS/.test(mA || ''));
     ok('kind wp: a name missing from the sums names SHA256SUMS, not a.SHA256SUMS', /manifest\.json is not in SHA256SUMS/.test(mW || '') && !/a\.SHA256SUMS/.test(mW || ''));
   }
+
+  // New releases: the pin covers the archive, and each entry still has its own hash in the index.
+  const archived = await base();
+  const archiveName = 'a.remote-packs.tar';
+  const indexBytes = archivePackAssets(archived, 'a.');
+  const manifest = JSON.parse(archived.get('a.manifest.json'));
+  manifest.assetsIndexSha256 = sha(indexBytes);
+  archived.set('a.manifest.json', Buffer.from(JSON.stringify(manifest)));
+  const stamp = (assets) => {
+    assets.delete('a.SHA256SUMS');
+    assets.set('a.SHA256SUMS', Buffer.from([...assets].map(([name, bytes]) => `${sha(bytes)}  ${name}\n`).join('')));
+  };
+  stamp(archived);
+  const archivedWp = unprefix(archived);
+  for (const [kind, assets, prefix] of [['a', archived, 'a.'], ['wp', archivedWp, '']]) {
+    const world = makeWorld(archived, { pin: both(archived, archivedWp) });
+    const fetcher = fakeFetch(assets);
+    const got = await run(world, fetcher, { kind });
+    const requests = fetcher.calls.filter((c) => new URL(c.url).hostname === 'github.com');
+    const names = requests.map((c) => c.url.split('/').pop());
+    ok(`${kind}: requests exactly one archive and no individual packs`,
+      names.filter((n) => n === prefix + 'remote-packs.tar').length === 1 &&
+      !names.includes(prefix + 'oc-1.zip') && !names.includes(prefix + 'st-1.zip'));
+    ok(`${kind}: returns the original verified pack bytes`,
+      got.packs.files.every((f) => Buffer.compare(f.bytes, a.get('a.' + f.path.split('/').pop())) === 0));
+    const warm = await run(world, fetcher, { kind });
+    ok(`${kind}: the verified archive is reused from cache`, warm.downloaded === 0 && warm.packs.files.length === 2);
+  }
+
+  const corrupt = Buffer.from(archived.get(archiveName));
+  corrupt[512] ^= 1;
+  const mismatch = await viaAdd(makeWorld(archived), fakeFetch(archived, { serve: { [archiveName]: corrupt } }));
+  ok('archive: sums reject changed bytes before a Cloudflare call',
+    /remote-packs.tar does not match its checksum/.test(mismatch.threw || '') && mismatch.api.calls.length === 0);
+
+  const badMember = new Map(archived).set(archiveName, corrupt);
+  stamp(badMember);
+  const badPack = await viaAdd(makeWorld(badMember), fakeFetch(badMember));
+  ok('archive: the index still rejects changed pack bytes if the sums match',
+    /sha256 does not match the pack index/.test(badPack.threw || '') && badPack.api.calls.length === 0);
 
   // An unknown kind is refused before any request.
   const wu = makeWorld(a, { pin: both(a, wp) }), fu = fakeFetch(wp);

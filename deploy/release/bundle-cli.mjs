@@ -1,6 +1,7 @@
 // The command-line side of bundle-manifest.mjs (issue #405).
 //   node bundle-cli.mjs make <modules dir> <manifest.json> key=value...
 //   node bundle-cli.mjs verify <modules dir> <manifest.json>
+//   node bundle-cli.mjs verify-packs <release dir> <prefix>
 //   node bundle-cli.mjs packs <build dir> <release dir> <prefix> [manifest.json]
 // make: reads every file in the dir (the dry-run outdir with README.md and *.map
 // already removed), writes the manifest. verify: exit 0 only when the dir matches.
@@ -9,6 +10,7 @@ import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { buildManifest, verifyBundle } from './bundle-manifest.mjs';
 import { packagePacks } from './pack-assets.mjs';
+import { packsFromReader } from '../provision/local-packs.mjs';
 
 async function readDir(dir) {
   const files = [];
@@ -42,6 +44,12 @@ try {
     const r = await verifyBundle(await readDir(dir), JSON.parse(await readFile(manifestPath, 'utf8')));
     if (!r.ok) { for (const e of r.errors) console.error(`verify: ${e}`); process.exit(1); }
     console.log('verify: the bundle matches its manifest');
+  } else if (cmd === 'verify-packs' && dir && ['', 'a.'].includes(manifestPath)) {
+    const packs = await packsFromReader(async (name) => {
+      try { return await readFile(join(dir, name)); }
+      catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+    }, dir, [manifestPath]);
+    console.log(packs ? `verify-packs: ${packs.files.length} packs match their index` : 'verify-packs: no remote packs');
   } else if (cmd === 'packs') {
     const buildDir = process.argv[3];
     const releaseDir = process.argv[4];
@@ -59,7 +67,7 @@ try {
     }
     console.log(r.wrote ? `packs: ${r.files} file(s) under ${prefix || '(no prefix)'}` : 'packs: none (remote packs are off)');
   } else {
-    console.error('usage: bundle-cli.mjs make <dir> <manifest.json> key=value... | verify <dir> <manifest.json> | packs <build dir> <release dir> <prefix> [manifest.json]');
+    console.error('usage: bundle-cli.mjs make <dir> <manifest.json> key=value... | verify <dir> <manifest.json> | verify-packs <release dir> <prefix> | packs <build dir> <release dir> <prefix> [manifest.json]');
     process.exit(2);
   }
 } catch (e) {

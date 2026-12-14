@@ -9,6 +9,7 @@
 // site-add that turned them off would answer 503 (empty zips, no ASSETS).
 // A release with no pack index (a bundle built opted out, or any older release)
 // is unchanged, knobs included.
+import { rejects } from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { engineSrc } from '../../../runtime/tests/engine-src.mjs';
@@ -20,6 +21,7 @@ import { addSite, connectDatabase, POST_CHECK } from '../sites.mjs';
 POST_CHECK.waitMs = 0; POST_CHECK.settleMs = 0;
 const noSite = async () => { throw new Error('no network in this test'); };
 import { installBundle } from '../bundle.mjs';
+import { archivePackAssets } from '../../release/tests/pack-archive-fixture.mjs';
 import { buildManifest, sha256Hex } from '../vendor/release/bundle-manifest.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -340,6 +342,65 @@ await ok('Get WordPress files stores the pack index and the packs next to the mo
   assert(b.store.has(prefix + 'index.js'), 'module not stored');
   assert(b.store.has(prefix + 'remote-packs-index.json'), 'pack index not stored');
   for (const f of dosql.files) assert(b.store.has(prefix + 'assets' + f.path), `pack ${f.path} not stored`);
+});
+
+await ok('installBundle downloads one archive per bundle, verifies packs, and writes individual R2 objects', async () => {
+  const assets = new Map();
+  const env = { BUNDLE_VERSION: 'v0.1.0' };
+  const fixtures = [
+    ['', dosql, 'index.js', 'BUNDLE_MANIFEST_SHA256', 'bundles/b-dosql/v0.1.0/'],
+    ['a.', approach, 'index-a-lean.js', 'A_BUNDLE_MANIFEST_SHA256', 'bundles/a/v0.1.0/'],
+  ];
+  for (const [prefix, set, mainModule, pinName] of fixtures) {
+    const bytes = Buffer.from('export default {};');
+    const manifest = await buildManifest([{ name: mainModule, bytes }], {
+      version: '0.1.0', gitSha: 'a'.repeat(40), buildId: set.id, wrangler: '4.107.0',
+      wordpress: '7.1.4', woocommerce: '11.2.1', compatibilityDate: '2026-07-01', mainModule,
+    });
+    assets.set(prefix + mainModule, bytes);
+    assets.set(prefix + 'remote-packs-index.json', set.indexBytes);
+    for (const f of set.files) assets.set(prefix + f.asset, f.bytes);
+    manifest.assetsIndexSha256 = await sha256Hex(archivePackAssets(assets, prefix));
+    const manifestBytes = Buffer.from(JSON.stringify(manifest));
+    assets.set(prefix + 'manifest.json', manifestBytes);
+    env[pinName] = await sha256Hex(manifestBytes);
+  }
+  const asked = [];
+  let override;
+  const fetchImpl = async (url) => {
+    const name = new URL(url).pathname.split('/').pop();
+    asked.push(name);
+    if (override && name === 'a.remote-packs.tar') return new Response(override);
+    return assets.has(name) ? new Response(assets.get(name)) : new Response(null, { status: 404 });
+  };
+  const b = bucket();
+  const result = await installBundle({ ...env, BUNDLES: b }, { fetchImpl });
+  assert(result.ok && result.storeModules === 1, JSON.stringify(result));
+  assert(asked.filter((name) => name.endsWith('remote-packs.tar')).length === 2, JSON.stringify(asked));
+  assert(asked.length === 8, JSON.stringify(asked)); // manifest, module, index and archive for each kind
+  for (const [, set, , , prefix] of fixtures) {
+    for (const f of set.files) {
+      const stored = b.store.get(prefix + 'assets' + f.path);
+      assert(stored && Buffer.compare(stored, f.bytes) === 0, `pack ${prefix}${f.path} was not stored byte for byte`);
+    }
+  }
+
+  const original = assets.get('a.remote-packs.tar');
+  const badHeader = Buffer.from(original);
+  badHeader[156] = 50; // a ustar symbolic link entry
+  const badPack = Buffer.from(original);
+  badPack[512] ^= 1;
+  for (const [bad, message] of [
+    [badHeader, /invalid header/],
+    [badPack, /sha256 does not match the pack index/],
+    [Buffer.concat([original, Buffer.from([0])]), /larger than/],
+    [original.subarray(0, -1), /bytes, expected/],
+  ]) {
+    override = bad;
+    const empty = bucket();
+    await rejects(installBundle({ ...env, BUNDLES: empty }, { fetchImpl }), message);
+    assert(empty.store.size === 0, 'a bad archive wrote to R2');
+  }
 });
 
 console.log(failed === 0 ? `all passed (${run})` : `${failed} failed`);

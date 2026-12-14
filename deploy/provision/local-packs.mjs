@@ -1,12 +1,13 @@
 // The remote packs of an approach A bundle, read from DISK for the CLI (pagefeather#1813). The Worker door reads the same
 // index and packs from R2 (server-config.mjs); both go through remote-packs.mjs, so the checks and the wiring are one.
 //
-// Where they are: build-bundle.sh writes the modules to <out>/modules and the index, the packs and manifest.json to
-// <out>/release, each name prefixed `a.` for approach A (BUNDLE_ENGINE=a). A_PACKS_DIR names that release folder; unset,
-// it is <A_BUNDLE_DIR>/../release, which is where the build puts it. The loader takes `a.remote-packs-index.json` first,
-// then the unprefixed name.
+// build-bundle.sh writes the modules to <out>/modules and the index, pack archive and manifest to <out>/release.
+// Approach A prefixes each release asset with `a.` (BUNDLE_ENGINE=a). Older bundles carry individual packs.
+// A_PACKS_DIR names the release folder and defaults to <A_BUNDLE_DIR>/../release. The loader takes
+// `a.remote-packs-index.json` first, then the unprefixed name.
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { PACK_ARCHIVE, packArchiveSize, readPackArchive } from '../release/pack-archive.mjs';
 import { assertPackIndex, assertPackPath, assertPackBytes, packSet, sha256HexBytes } from './remote-packs.mjs';
 
 const INDEX = 'remote-packs-index.json';
@@ -35,15 +36,15 @@ export async function loadLocalPacks(env) {
 // The same checks over a reader: read(name) returns the bytes of one asset (`a.<name>` or the bare name) or null. The disk
 // loader above reads a folder; the release fetch (bundle-fetch.mjs) hands it the buffers it already verified, so the bytes
 // that were checked are the bytes that go to the site and the folder is never read a second time (TM-NP1209-2).
-export async function packsFromReader(read, dir) {
+export async function packsFromReader(read, dir, prefixes = PREFIXES) {
   let prefix = null, indexBytes = null;
-  for (const p of PREFIXES) {
+  for (const p of prefixes) {
     indexBytes = await read(p + INDEX);
     if (indexBytes) { prefix = p; break; }
   }
   // The manifest pins the index when the build wrote packs (assetsIndexSha256); a pin with no index is a broken release.
   let pin = null;
-  for (const p of PREFIXES) {
+  for (const p of prefixes) {
     const m = await read(p + 'manifest.json');
     if (!m) continue;
     let manifest;
@@ -60,21 +61,27 @@ export async function packsFromReader(read, dir) {
     if (pin) throw new Error(`manifest.json names assetsIndexSha256 but ${INDEX} is missing in ${dir}`);
     return null;
   }
-  if (pin && (await sha256HexBytes(new Uint8Array(indexBytes))) !== pin) {
+  if (pin && (await sha256HexBytes(indexBytes)) !== pin) {
     throw new Error(`${prefix}${INDEX} does not match the assetsIndexSha256 in manifest.json`);
   }
   let index;
   try { index = JSON.parse(indexBytes.toString('utf8')); } catch { throw new Error(`${INDEX} is not JSON`); }
   assertPackIndex(index);
+  let archived;
+  if (packArchiveSize(index) !== null) {
+    const bytes = await read(prefix + PACK_ARCHIVE);
+    if (!bytes) throw new Error(`missing ${prefix}${PACK_ARCHIVE} in ${dir}`);
+    archived = readPackArchive(index, bytes);
+  }
   const files = [];
   for (const f of index.files) {
     assertPackPath(f);
     if (typeof f.asset !== 'string' || !ASSET_RE.test(f.asset) || !f.path.endsWith(`/${f.asset}`)) {
       throw new Error(`${INDEX} has a bad asset name for ${f.path}`);
     }
-    const got = await read(prefix + f.asset);
+    const got = archived ? archived.get(f.asset) : await read(prefix + f.asset);
     if (!got) throw new Error(`missing pack ${f.path} (${prefix}${f.asset} in ${dir})`);
-    const bytes = new Uint8Array(got);
+    const bytes = new Uint8Array(got.buffer, got.byteOffset, got.byteLength);
     await assertPackBytes(f, bytes);
     files.push({ path: f.path, bytes, hash: f.hash, kind: f.kind });
   }
