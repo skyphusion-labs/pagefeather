@@ -280,7 +280,13 @@ DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>         
 
 The theme and the active plugins must be in the build (the import checks the local `runtime/build`). Do it in this order:
 
-1. Run the dry run. `DRY_RUN=1 DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>`. It prints the `IMPORT_*` line.
+1. Run the dry run. `DRY_RUN=1 DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>`. It prints the `IMPORT_*` line for `deploy.sh`, for example:
+
+   ```sh
+   IMPORT_CONTENT=/path/to/unpacked-content IMPORT_THEMES=store-theme IMPORT_PLUGINS=woocommerce ./deploy/deploy.sh
+   ```
+
+   Copy the `IMPORT_*` values into the `site update` command in step 3. With no explicit `WORK`, the dry run keeps the private directory and prints a command to remove it.
 2. **On a first run the dry run exits 1. That is expected.** It prints `NOT IN THE BUILD (the site will not look or work the same): ...` because the theme and plugins are not built in yet (measured, run wfp1).
 3. Build them in with `site update`. Copy the names from the printed line:
 
@@ -288,7 +294,7 @@ The theme and the active plugins must be in the build (the import checks the loc
    env IMPORT_CONTENT=<path> IMPORT_THEMES='<theme names>' IMPORT_PLUGINS='<plugin names>' REPLACE_INPUTS=1 ./deploy/wfp/site update <name>
    ```
 
-   Copy all three values from the printed line. `IMPORT_CONTENT` is the path of the unpacked content that the dry run made. Do this before `site import`. `REPLACE_INPUTS=1` is necessary when you made the site without `IMPORT_*`: the site then has empty recorded build inputs, and without it `site update` refuses the new ones and changes nothing (see "Reused" below; measured on RC3, rc1212-b17). You can also give the same `IMPORT_*` values to `site add` when you make the site. The dry run keeps its directory and prints an `rm` line for it; run that line after this step. **Known defect on kind a ([#2511](https://github.com/skyphusion-labs/pagefeather/issues/2511), open):** the new build goes live, but `site update` ends with exit 1 and says the build inputs were NOT recorded. Running it again does not help. Until the fix, a later plain `site update` of that site is refused. Measured on RC3 (rc1212-b18); step 4 was not run after it.
+   Copy all three values from the printed line. `IMPORT_CONTENT` is the path of the unpacked content that the dry run made. Do this before `site import`. `REPLACE_INPUTS=1` is necessary when you made the site without `IMPORT_*`: the site then has empty recorded build inputs, and without it `site update` refuses the new ones and changes nothing (see "Reused" below; measured on RC3, rc1212-b17). You can also give the same `IMPORT_*` values to `site add` when you make the site. Run the dry run’s printed cleanup command after the build succeeds. **Known defect on kind a ([#2511](https://github.com/skyphusion-labs/pagefeather/issues/2511), open):** the new build goes live, but `site update` ends with exit 1 and says the build inputs were NOT recorded. Running it again does not help. Until the fix, a later plain `site update` of that site is refused. Measured on RC3 (rc1212-b18); step 4 was not run after it.
 4. Run the import (the second command above, with no `DRY_RUN`).
 
 The import's rules, refusals and steps are in [`deploy/import/README.md`](../import/README.md).
