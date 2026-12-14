@@ -13,6 +13,8 @@ The machine that runs `import.sh` needs all of these. Measured on Ubuntu 24.04 w
 - **`php` (the CLI) with the `pdo_sqlite` extension.** On Ubuntu or Debian: `sudo apt-get install -y php-cli php-sqlite3`. Check it: `php -m | grep -x pdo_sqlite` must print `pdo_sqlite`. On macOS, install PHP with Homebrew (`brew install php`) and run the same check; this was not tested on macOS. `import.sh` runs the same check first and stops with exit 2, naming `php-sqlite3`, when it fails. [Start here, step 2](../../docs/guide/start-here.md#step-2-install-the-tools-in-your-terminal) installs no PHP.
 - **`python3`, `curl`, `tar`, `zip` and `unzip`, and Terraform.** These are the tools of Start here, step 2. `NAME` makes the script read the site's Terraform state.
 - **Network access.** Step 1 of "Steps" gets the SQLite driver at `SQLITE_DI_REF` of `runtime/build.sh`.
+- **For variant a and a2 only: the `mysql` client** (`A_LOAD_VIA=mysql`, see "Variant a and a2"). On Ubuntu or Debian: `sudo apt-get install -y mysql-client`. [Start here, MySQL option](../../docs/guide/start-here-mysql.md) installs it for an Azure server.
+- **To remove a site after a test:** [Remove a site](../../docs/guide/start-here.md#remove-a-site) (built-in database) or [Remove a site](../../docs/guide/start-here-mysql.md#remove-a-site) (MySQL option).
 
 The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `tar`).
 
@@ -177,7 +179,7 @@ The container stops (it does not start) if the seed download or its SHA-256 chec
 
 ## Variant a and a2
 
-`a` is PHP in the Worker with MySQL through Hyperdrive: MariaDB on the box of `deploy/mysql` (`MYSQL=vultr`), or PlanetScale (`a2`, `MYSQL=external`). That MySQL accepts only Cloudflare, so the import goes through the site's Worker: `VARIANT=a URL=... NAME=... DUMP=site.sql ./deploy/import.sh`.
+`a` is PHP in the Worker with MySQL through Hyperdrive: MariaDB on the box of `deploy/mysql` (`MYSQL=vultr`), or PlanetScale (`a2`, `MYSQL=external`). Every variant a site carries a Hyperdrive binding, and that includes a site made by `deploy.sh`. So the site's Worker route (`/_sqlimport`, which you get with `VARIANT=a URL=... NAME=... DUMP=site.sql ./deploy/import.sh` and no `A_LOAD_VIA`) refuses a full import: the Worker answers 409 before any statement runs ("Approach A on WfP" below). **Import a variant a site with the `mysql` client:** add `A_LOAD_VIA=mysql` and the login of "The bulk load on kind a" below: `A_LOAD_VIA=mysql VARIANT=a URL=... NAME=... DUMP=site.sql CONTENT=... ./deploy/import.sh`. On an Azure server, your machine needs the temporary firewall rule while the load runs ([reach the server from your machine](../azure-mysql/README.md#reach-the-server-from-your-machine)). Measured on RC3 `5ea1165c` (2026-12-14, Azure): the Worker route was refused, and the client route imported 214 rows in 12 tables ([mysqlimp row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7691088173), [a2 row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7691381273)). For the deploy line of a variant a site, use the step 4 line of [Start here, MySQL option](../../docs/guide/start-here-mysql.md) with the `IMPORT_CONTENT`, `IMPORT_THEMES` and `IMPORT_PLUGINS` values that the dry run prints. To remove the site after a test, see [Remove a site](../../docs/guide/start-here-mysql.md#remove-a-site).
 
 ### Approach A on WfP
 
