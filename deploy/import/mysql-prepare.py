@@ -58,6 +58,9 @@ spec.loader.exec_module(sr)
 spec = importlib.util.spec_from_file_location("ce", os.path.join(here, "cancel-emails.py"))
 ce = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ce)
+spec = importlib.util.spec_from_file_location("cs", os.path.join(here, "check-statement.py"))
+cs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cs)
 
 PREFIX_RE = re.compile(r"^[A-Za-z0-9_]{1,40}$")
 MODE = "sql_mode='NO_AUTO_VALUE_ON_ZERO'"
@@ -392,14 +395,23 @@ def main():
             rows[logs_t] = rows.get(logs_t, 0) + len(enc_rows)
             emit(logs_t.encode(), enc_rows)
             emails["logged"] = len(enc_rows)
+    # The client load sends each entry plus ";" to the mysql client, which runs whatever it is given. So every statement
+    # passes the rule of /_sqlimport (checkStatement, check-statement.py) BEFORE the file is written: one statement per
+    # entry, no ";" or comment outside a string, a CREATE TABLE that is a column list only, the site's own tables only.
+    # Nothing is written when one fails. The head check above sees only the first words of a statement.
+    lines = []
+    for n, st in enumerate(out, 1):
+        try:
+            s = st.decode("utf-8")
+        except UnicodeDecodeError:
+            fail("a statement is not UTF-8: " + st[:80].decode(errors="replace"))
+        why = cs.check_statement(s, NEW)
+        if why:
+            fail(f"statement {n} is refused ({why}); nothing was written: " + s[:120])
+        lines.append(json.dumps({"sql": s}, ensure_ascii=False) + "\n")
     tmp = a.out + ".part"
     with open(tmp, "w", encoding="utf-8") as f:
-        for st in out:
-            try:
-                s = st.decode("utf-8")
-            except UnicodeDecodeError:
-                fail("a statement is not UTF-8: " + st[:80].decode(errors="replace"))
-            f.write(json.dumps({"sql": s}, ensure_ascii=False) + "\n")
+        f.writelines(lines)
     os.replace(tmp, a.out)
     print(json.dumps({"statements": len(out), "rows": dict(sorted(rows.items())), "skipped_tables": skipped, "not_imported": objects, "changed": changed, "hint": os.environ.get("NO_HINT") != "1", "flavour": a.flavour, "emails": emails}, indent=1))
 
