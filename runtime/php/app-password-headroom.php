@@ -33,15 +33,23 @@ if ( ! function_exists( 'skyphusion_app_password_headroom_route' ) ) {
 	 * @return string
 	 */
 	function skyphusion_app_password_headroom_route() {
+		// WordPress checks POST before GET and rewrite rules. Leave form routes to WordPress.
+		if ( array_key_exists( 'rest_route', $_POST ) ) {
+			return '';
+		}
 		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '';
 		$path = (string) parse_url( $uri, PHP_URL_PATH );
-		$rest = isset( $_GET['rest_route'] ) ? (string) $_GET['rest_route'] : '';
-		if ( '' === $rest && 0 === strpos( $path, '/wp-json/' ) ) {
-			$rest = substr( $path, strlen( '/wp-json' ) );
-			$qpos = strpos( $rest, '?' );
-			if ( false !== $qpos ) {
-				$rest = substr( $rest, 0, $qpos );
+		$rest = $_GET['rest_route'] ?? '';
+		if ( ! is_string( $rest ) ) {
+			return '';
+		}
+		if ( 0 === strpos( $path, '/wp-json/' ) ) {
+			$path_route = substr( $path, strlen( '/wp-json' ) );
+			// WordPress gives GET precedence. Only tune requests whose route agrees with the path.
+			if ( array_key_exists( 'rest_route', $_GET ) && $rest !== $path_route ) {
+				return '';
 			}
+			$rest = $path_route;
 		}
 		if ( preg_match( '#^/wp/v2/users/[^/]+/application-passwords(?:/|$)#', $rest ) ) {
 			return $rest;
