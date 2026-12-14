@@ -1,0 +1,449 @@
+{
+  "runtimeRevision": "96487a4a3846796788dcf8b105a25aa3724d6dc4",
+  "wranglerVersion": "4.107.0",
+  "wordpressVersion": "7.1.5",
+  "platform": {
+    "workerPlan": "Workers Paid",
+    "database": "Azure Flexible Server B1ms",
+    "region": "East US",
+    "mysqlVersion": "8.0.46-azure",
+    "publicNetworking": false,
+    "secureTransport": true,
+    "tlsMode": "verify_full",
+    "hyperdriveCache": false
+  },
+  "probe": {
+    "elapsedMilliseconds": [
+      265,
+      123,
+      135
+    ],
+    "unauthenticatedStatus": 404
+  },
+  "load": {
+    "stages": [
+      {
+        "users": 1,
+        "seconds": 75.9,
+        "requests": 19,
+        "rps": 0.25,
+        "errors": 0,
+        "e1102": 0,
+        "status": {
+          "200": 18,
+          "201": 1
+        },
+        "client_load1": 0.05,
+        "client_cpus": 4,
+        "browse": {
+          "n": 16,
+          "ok": 16,
+          "p50": 4.392,
+          "p95": 7.115,
+          "p99": 7.115,
+          "max": 7.115
+        },
+        "checkout": {
+          "n": 1,
+          "ok": 1,
+          "p50": 6.503,
+          "p95": 6.503,
+          "p99": 6.503,
+          "max": 6.503
+        }
+      },
+      {
+        "users": 5,
+        "seconds": 67.3,
+        "requests": 148,
+        "rps": 2.2,
+        "errors": 0,
+        "e1102": 0,
+        "status": {
+          "200": 127,
+          "201": 21
+        },
+        "client_load1": 0.25,
+        "client_cpus": 4,
+        "browse": {
+          "n": 85,
+          "ok": 85,
+          "p50": 1.494,
+          "p95": 4.884,
+          "p99": 5.391,
+          "max": 5.391
+        },
+        "checkout": {
+          "n": 21,
+          "ok": 21,
+          "p50": 3.801,
+          "p95": 6.573,
+          "p99": 8.537,
+          "max": 8.537
+        }
+      },
+      {
+        "users": 10,
+        "seconds": 66.0,
+        "requests": 276,
+        "rps": 4.18,
+        "errors": 0,
+        "e1102": 0,
+        "status": {
+          "200": 234,
+          "201": 42
+        },
+        "client_load1": 0.11,
+        "client_cpus": 4,
+        "browse": {
+          "n": 150,
+          "ok": 150,
+          "p50": 1.531,
+          "p95": 4.781,
+          "p99": 5.744,
+          "max": 5.994
+        },
+        "checkout": {
+          "n": 42,
+          "ok": 42,
+          "p50": 3.728,
+          "p95": 8.426,
+          "p99": 12.945,
+          "max": 12.945
+        }
+      },
+      {
+        "users": 25,
+        "seconds": 68.7,
+        "requests": 562,
+        "rps": 8.18,
+        "errors": 0,
+        "e1102": 0,
+        "status": {
+          "200": 484,
+          "201": 78
+        },
+        "client_load1": 0.34,
+        "client_cpus": 4,
+        "browse": {
+          "n": 328,
+          "ok": 328,
+          "p50": 1.692,
+          "p95": 6.895,
+          "p99": 9.671,
+          "max": 13.612
+        },
+        "checkout": {
+          "n": 78,
+          "ok": 78,
+          "p50": 3.84,
+          "p95": 8.857,
+          "p99": 11.771,
+          "max": 11.771
+        }
+      },
+      {
+        "users": 50,
+        "seconds": 72.2,
+        "requests": 937,
+        "rps": 12.98,
+        "errors": 0,
+        "e1102": 0,
+        "status": {
+          "200": 797,
+          "201": 140
+        },
+        "client_load1": 0.79,
+        "client_cpus": 4,
+        "browse": {
+          "n": 517,
+          "ok": 517,
+          "p50": 2.534,
+          "p95": 7.679,
+          "p99": 10.288,
+          "max": 12.229
+        },
+        "checkout": {
+          "n": 140,
+          "ok": 140,
+          "p50": 4.323,
+          "p95": 9.828,
+          "p99": 12.469,
+          "max": 12.529
+        }
+      },
+      {
+        "users": 100,
+        "seconds": 79.2,
+        "requests": 1243,
+        "rps": 15.68,
+        "errors": 0,
+        "e1102": 0,
+        "status": {
+          "200": 1055,
+          "201": 188
+        },
+        "client_load1": 0.74,
+        "client_cpus": 4,
+        "browse": {
+          "n": 679,
+          "ok": 679,
+          "p50": 4.833,
+          "p95": 12.706,
+          "p99": 20.017,
+          "max": 26.876
+        },
+        "checkout": {
+          "n": 188,
+          "ok": 188,
+          "p50": 7.251,
+          "p95": 13.407,
+          "p99": 18.116,
+          "max": 23.027
+        }
+      }
+    ],
+    "persistedProcessingOrders": 470,
+    "persistedOrderItems": 470,
+    "startedUtc": "2026-12-14T16:53:23Z",
+    "endedUtc": "2026-12-14T17:01:26Z"
+  },
+  "conformance": {
+    "wp": {
+      "suiteRevision": "984163c92ef66b6186538ecf01bacb97fc097541",
+      "suite": "wp",
+      "stats": {
+        "startTime": "2026-12-14T17:21:03.573Z",
+        "duration": 579620.507,
+        "expected": 16,
+        "unexpected": 6,
+        "flaky": 0,
+        "skipped": 0
+      },
+      "setup_errors": 0,
+      "failures": [
+        {
+          "file": "edit-posts.test.js",
+          "line": 72,
+          "status": "unexpected"
+        },
+        {
+          "file": "edit-posts.test.js",
+          "line": 110,
+          "status": "unexpected"
+        },
+        {
+          "file": "empty-trash-restore-trashed-posts.test.js",
+          "line": 13,
+          "status": "unexpected"
+        },
+        {
+          "file": "general-settings-invalid-timezone.test.js",
+          "line": 7,
+          "status": "unexpected"
+        },
+        {
+          "file": "general-settings-invalid-timezone.test.js",
+          "line": 7,
+          "status": "unexpected"
+        },
+        {
+          "file": "profile/applications-passwords.test.js",
+          "line": 43,
+          "status": "unexpected"
+        }
+      ]
+    },
+    "wc": {
+      "suiteRevision": "67e007c3c4cca5725e056ddaaa2ed2fb0e282045",
+      "suite": "wc",
+      "stats": {
+        "startTime": "2026-12-14T17:45:37.739Z",
+        "duration": 6403327.537,
+        "expected": 198,
+        "unexpected": 21,
+        "flaky": 0,
+        "skipped": 10
+      },
+      "setup_errors": 0,
+      "attempts": {
+        "withResults": 229
+      },
+      "failures": [
+        {
+          "file": "cart/cart.spec.ts",
+          "line": 81,
+          "status": "unexpected"
+        },
+        {
+          "file": "cart/cart.spec.ts",
+          "line": 157,
+          "status": "unexpected"
+        },
+        {
+          "file": "cart/cart.spec.ts",
+          "line": 157,
+          "status": "unexpected"
+        },
+        {
+          "file": "checkout/checkout.spec.ts",
+          "line": 269,
+          "status": "unexpected"
+        },
+        {
+          "file": "checkout/checkout.spec.ts",
+          "line": 269,
+          "status": "unexpected"
+        },
+        {
+          "file": "checkout/checkout.spec.ts",
+          "line": 291,
+          "status": "unexpected"
+        },
+        {
+          "file": "checkout/checkout.spec.ts",
+          "line": 342,
+          "status": "unexpected"
+        },
+        {
+          "file": "coupons/cart-checkout-coupons.spec.ts",
+          "line": 77,
+          "status": "unexpected"
+        },
+        {
+          "file": "coupons/cart-checkout-restricted-coupons.spec.ts",
+          "line": 169,
+          "status": "unexpected"
+        },
+        {
+          "file": "coupons/coupons.spec.ts",
+          "line": 50,
+          "status": "unexpected"
+        },
+        {
+          "file": "email/settings-email.spec.ts",
+          "line": 28,
+          "status": "unexpected"
+        },
+        {
+          "file": "email-editor/email-editor-loads.spec.ts",
+          "line": 19,
+          "status": "unexpected"
+        },
+        {
+          "file": "email-editor/email-editor-loads.spec.ts",
+          "line": 38,
+          "status": "unexpected"
+        },
+        {
+          "file": "email-editor/email-editor-loads.spec.ts",
+          "line": 58,
+          "status": "unexpected"
+        },
+        {
+          "file": "email-editor/email-editor-loads.spec.ts",
+          "line": 88,
+          "status": "unexpected"
+        },
+        {
+          "file": "email-editor/email-editor-loads.spec.ts",
+          "line": 110,
+          "status": "unexpected"
+        },
+        {
+          "file": "onboarding/add-product-task.spec.ts",
+          "line": 89,
+          "status": "unexpected"
+        },
+        {
+          "file": "product/product-create-simple.spec.ts",
+          "line": 92,
+          "status": "unexpected"
+        },
+        {
+          "file": "product/update-variations.spec.ts",
+          "line": 187,
+          "status": "unexpected"
+        },
+        {
+          "file": "settings/colour-picker-swatch-height.spec.ts",
+          "line": 10,
+          "status": "unexpected"
+        },
+        {
+          "file": "settings/consumer-token.spec.ts",
+          "line": 14,
+          "status": "unexpected"
+        }
+      ]
+    },
+    "api": {
+      "suiteRevision": "67e007c3c4cca5725e056ddaaa2ed2fb0e282045",
+      "suite": "api",
+      "stats": {
+        "startTime": "2026-12-14T19:33:57.099Z",
+        "duration": 688275.23,
+        "expected": 214,
+        "unexpected": 0,
+        "flaky": 0,
+        "skipped": 0
+      },
+      "setup_errors": 0,
+      "attempts": {
+        "withResults": 214
+      },
+      "failures": []
+    }
+  },
+  "wordpressRestInventory": {
+    "routes": 407,
+    "parameterizedRoutes": 258,
+    "harnessRoutesSkipped": 27,
+    "requestFailures": 6,
+    "failureLocations": [
+      {
+        "route": "/jetpack/v4/connection/data",
+        "as": "admin",
+        "status": "EXC",
+        "kind": "no_answer",
+        "code": null
+      },
+      {
+        "route": "/wc-admin/launch-your-store/woopayments/test-orders/count",
+        "as": "admin",
+        "status": "EXC",
+        "kind": "no_answer",
+        "code": null
+      },
+      {
+        "route": "/wc-admin/mobile-app/send-magic-link",
+        "as": "admin",
+        "status": 500,
+        "kind": "rest_error_5xx",
+        "code": "jetpack_not_connected"
+      },
+      {
+        "route": "/wc-admin/options",
+        "as": "guest",
+        "status": 500,
+        "kind": "rest_error_5xx",
+        "code": "woocommerce_rest_cannot_view"
+      },
+      {
+        "route": "/wc-admin/options",
+        "as": "admin",
+        "status": 500,
+        "kind": "rest_error_5xx",
+        "code": "woocommerce_rest_cannot_view"
+      },
+      {
+        "route": "/wc-admin/plugins/connect-jetpack",
+        "as": "guest",
+        "status": "EXC",
+        "kind": "no_answer",
+        "code": null
+      }
+    ],
+    "runIndexPath": "/wp-json/"
+  }
+}
