@@ -1,0 +1,9 @@
+#!/bin/bash
+# preflight fake: `git clone` copies the template tree of the repo under test; every other command is answered locally.
+[ "${1:-}" != "-C" ] || shift 2
+case "${1:-}" in
+  clone) dest=""; for a in "$@"; do dest=$a; done; mkdir -p "$dest" && cp -R "$PF_PREFLIGHT_TREE/." "$dest/" && exit 0; exit 1 ;;
+  rev-parse) echo "${PF_SHA:-0000000000000000000000000000000000000001}"; exit 0 ;;
+  grep) exit 1 ;;
+  *) exit 0 ;;
+esac

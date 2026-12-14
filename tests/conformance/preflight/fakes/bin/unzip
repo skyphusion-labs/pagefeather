@@ -1,0 +1,4 @@
+#!/bin/bash
+# preflight fake: nothing is installed on the laptop.
+[ "${1:-}" != "--version" ] || echo 11.0.0
+exit 0
