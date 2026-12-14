@@ -77,6 +77,7 @@ Put a deploy script and a test in `tests/<id>/`. Deploy to an account on the pla
 
 ## Designs
 
+- [Shared PHP setup](shared-php-setup.md). A proposal for using the same WordPress request setup on Cloudflare and Deno.
 - [Reference deployment](../research/reference-wfp.md). A design draft from 2026-11-06 for a Workers for Platforms operator (issue #35). The day-one steps are in [Run WordPress sites on your own Workers for Platforms account](../guide/operator.md).
 - [Durable email retry](../research/async-email-durable-retry.md). Durable retry for outgoing email through Queues. It is opt-in.
 - [Vectorize search](../guide/vectorize-search.md). Opt-in semantic search. It is not measured end to end.
