@@ -174,6 +174,9 @@ OPcache's shared memory until a function is first called. It is built in slices 
   `hot_read_bytes` (the bytes the hot load really read, counted inside `pf_lb_pread`, equal to the span and
   string bytes of the bodies it kept; the probe case `hot` pins that), `profile_writes`. The load phases are
   `body_open_ns`, `body_read_ns`, `body_check_ns`, `body_unser_ns` and `body_install_ns`.
+  On b-dosql, leave hot profiling off. The hot-profile build returned HTTP 500 during the WordPress
+  seed and WooCommerce setup on Workers Paid with WfP. Hot profiling is off by default since #2089.
+  See the #2068 rows in [the results](../docs/results.md) and the open memory limit in #1570.
 - **Code that reads opcodes without a call** asks for the body first: named arguments that skip a default
   (`zend_handle_undef_args`), Reflection default values, and the text of an inheritance error. The trait
   collision check compares body ids (`zend_pf_body_id`), not opcodes pointers, because every unloaded body
