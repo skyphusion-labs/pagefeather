@@ -24,8 +24,8 @@ $php  = file_get_contents( $root . '/php/app-password-headroom.php' );
 $idx  = engine_src( $root );
 $bld  = file_get_contents( $root . '/build.sh' );
 ok( 'the gate returns when the constant is off', false !== strpos( $php, "if ( ! defined( 'SKYPHUSION_APP_PASSWORD_HEADROOM' ) || ! SKYPHUSION_APP_PASSWORD_HEADROOM ) {\n\treturn;\n}" ) );
-ok( 'index.js defines the gate on b-dosql', false !== strpos( $idx, "define('SKYPHUSION_APP_PASSWORD_HEADROOM', true)" ) );
-ok( 'index.js honors APP_PASSWORD_HEADROOM=off', false !== strpos( $idx, "ENV.APP_PASSWORD_HEADROOM !== 'off'" ) );
+ok( 'engine boot defines the gate on b-dosql', false !== strpos( $idx, "define('SKYPHUSION_APP_PASSWORD_HEADROOM', true)" ) );
+ok( 'engine boot honors APP_PASSWORD_HEADROOM=off', false !== strpos( $idx, "ctx.env.APP_PASSWORD_HEADROOM !== 'off'" ) );
 ok( 'build.sh copies the mu-plugin', false !== strpos( $bld, 'php/app-password-headroom.php' ) );
 
 $GLOBALS['filters'] = array();

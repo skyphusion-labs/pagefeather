@@ -81,7 +81,7 @@ const src = engineSrc();
 const code = src.split('\n').filter((l) => !/^\s*\/\//.test(l)).map((l) => l.replace(/\/\/.*$/, '')).join('\n');
 test('index.js: every drop retires synchronously, and every PHP run reaps in its own finally', () => {
 	assert.equal([...code.matchAll(/rt\.bootPromise = null/g)].length, 1, 'exactly one, inside dropRuntime');
-	const drop = code.slice(code.indexOf('function dropRuntime() {'), code.indexOf('\n}\n', code.indexOf('function dropRuntime() {')));
+	const drop = code.slice(code.indexOf('function dropRuntime() {'), code.indexOf('\n\t}\n', code.indexOf('function dropRuntime() {')));
 	assert.ok(drop.length > 0, 'dropRuntime() takes no argument');
 	assert.match(drop, /rt\.retirer\.retire\(held\)/);
 	assert.doesNotMatch(drop, /\bawait\b|\.then\(|waitUntil|\bPromise\./, 'no continuation in the drop');
@@ -90,8 +90,8 @@ test('index.js: every drop retires synchronously, and every PHP run reaps in its
 	// A boot that finished after a drop: with reuse off it is queued, never released on the spot (a caller may still use
 	// it). With reuse on (#724 review, finding 4) its callers are handed the current runtime instead, so nothing runs
 	// on it, and it is released at once (its memory comes back as the offer).
-	const late = code.slice(code.indexOf('if (gen !== rt.bootGen) {', code.indexOf('async function boot(origin) {')), code.indexOf('return { php, handler,'));
-	assert.match(late, /if \(reuseActive\(\)\) \{[\s\S]*?rt\.retirer\.retire\(php, true\);\n\t+rt\.retirer\.releaseNow\(php\);\n\t+return handOff\(origin\);\n\t+\}\n(\t+\/\/[^\n]*\n)*\t+rt\.retirer\.retire\(php, true\);\n\t\}/, 'a boot that finished after a drop is queued (reuse off), or released and handed off (reuse on)');
+	const late = code.slice(code.indexOf('if (gen !== rt.bootGen) {', code.indexOf('async function boot(origin, ctx) {')), code.indexOf('return { php, handler,'));
+	assert.match(late, /if \(reuseActive\(\)\) \{[\s\S]*?rt\.retirer\.retire\(php, true\);\n\t+rt\.retirer\.releaseNow\(php\);\n\t+return handOff\(origin, ctx\);\n\t+\}\n(\t+\/\/[^\n]*\n)*\t+rt\.retirer\.retire\(php, true\);\n\t\}/, 'a boot that finished after a drop is queued (reuse off), or released and handed off (reuse on)');
 	assert.ok(!/dropAndRelease/.test(code), 'the continuation-based release is gone');
 	const ev = code.indexOf("if (url.pathname === '/_evict') {");
 	assert.ok(code.indexOf('dropRuntime();', ev) < code.indexOf("this.ctx.abort('evict", ev), '/_evict drops (and so releases, when idle) before it schedules the abort');

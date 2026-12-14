@@ -172,10 +172,12 @@ test('the mapper source does not log, and boot installs it once before the reque
 	const installed = src.indexOf('installPhpBasicAuth(php);');
 	const handlerAt = src.indexOf('const handler = new PHPRequestHandler({');
 	const requestAt = src.indexOf('await handler.request({ url: handoffUrl(');
+	const requestBoot = src.indexOf('const { php, handler, bootMs } = await rt.bootPromise;');
 	assert.ok(made > 0, 'runtime construction');
 	assert.ok(installed > made, 'install after the runtime exists');
 	assert.ok(handlerAt > installed, 'install before the request handler');
-	assert.ok(requestAt > handlerAt, 'the handler serves the request');
+	assert.ok(src.indexOf('return { php, handler, bootMs:', handlerAt) > handlerAt, 'boot returns the handler');
+	assert.ok(requestBoot > 0 && requestAt > requestBoot, 'the handler from boot serves the request');
 	assert.equal(src.split('installPhpBasicAuth(php);').length - 1, 1, 'one install for the object and the Worker');
 	const around = src.slice(installed, installed + 400);
 	assert.equal(/console\s*\./.test(around), false, 'the install site logs');

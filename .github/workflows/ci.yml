@@ -1440,7 +1440,7 @@ jobs:
         # imports check. boot-gate: the arithmetic, the bound, one conversion point. cron-deferred: a refused cron boot
         # is a deferral, resolved inside the PHP lock.
         working-directory: runtime
-        run: node --expose-gc --test tests/memory-reuse.test.mjs tests/boot-gate.test.mjs tests/cron-deferred.test.mjs tests/reuse-flag-off.test.mjs
+        run: node --expose-gc --test tests/memory-reuse.test.mjs tests/boot-gate.test.mjs tests/cron-deferred.test.mjs tests/reuse-flag-off.test.mjs tests/boot-extraction.test.mjs
       - name: The allocator reading of /_memprobe and the memory trace (issue #547)
         # Boots the loader the step above built with USE_ZEND_ALLOC 0 and 1; each reader must tell them apart.
         working-directory: runtime
