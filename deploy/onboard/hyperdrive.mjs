@@ -154,7 +154,7 @@ export async function patchHyperdriveMtls(ctx, id, mtls) {
 // link name is not what this door makes), a trailing dot, a port, userinfo, a path or fragment, and a trailing newline (JS `$`
 // without the m flag does not match before one). Upper case is refused: the API stores the name as given and we make lower case.
 // onboard.mjs imports it (and re-exports it); it lives here because onboard.mjs imports this file.
-export const AZ_HOST_RE = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.mysql\.database\.azure\.com$/;
+export const AZ_HOST_RE = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.mysql\.database\.azure\.com$/;
 
 // Azure only (host is exactly <server>.mysql.database.azure.com, AZ_HOST_RE). No-op when the config already has VERIFY_IDENTITY with the vendored G2 CA.
 // Otherwise: reuse or upload the CA, PATCH, then READ BACK and throw unless the config now says VERIFY_IDENTITY with that CA.
