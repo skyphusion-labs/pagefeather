@@ -798,3 +798,11 @@ Both WordPress runs failed the same 14 tests. Three failures came from upstream 
 Browse latency includes failed responses. At 100 uncached clients, Approach A completed 20.22 successful requests per second and returned 182 HTTP 500, 22 HTTP 404 and 5 HTTP 503 responses. In the same window, the Azure server recorded a one-minute sample with 377 aborted connections and a peak CPU sample of 67.31 percent. The Azure metrics cover the entire sprint server.
 
 The [results data](results-raw/main-compare-2536/summary.json) has the Worker version IDs, per-stage latencies, admin timings, and exact failure locations.
+
+### Comparison with the v0.5.0 release candidate
+
+The [v0.5.0 baseline](results-raw/rc1212/README.md#rc1212-b11-failure-classes-approach-a-azure-mysql-eastus-rc2-5c54b93d) passed 19 of 22 WordPress tests on standalone Approach A. That run used WordPress 7.1.5, a preloaded store, and Cloudflare Browser Run. This run used WordPress 7.2, a plain site, and local Chromium.
+
+Of 19 tests with matching Playwright suite and test titles, 16 passed on the release candidate and 14 passed on current main. Moving a post to Trash and revoking all application passwords passed on main after failing on the release candidate. The logged-out cache header and Empty Trash checks went from pass to fail. The Empty Trash spec moved files between suite versions. All three invalid-timezone cases needed local Docker for setup on the current runner. The different suite and runner limit what this comparison can show about product regressions.
+
+Both comparison Workers returned HTTP 404 after teardown. The temporary Hyperdrive configuration, KV namespaces, R2 buckets, Azure database and user, and firewall rules were gone on read-back. The scoped Cloudflare API token was revoked. The shared Azure server remained Ready.
