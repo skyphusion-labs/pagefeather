@@ -11,7 +11,7 @@ umask 077
 tf_dir=$(mktemp -d)
 cp deploy/bunny/terraform/*.tf deploy/bunny/terraform/.terraform.lock.hcl "$tf_dir/"
 site_name="pf-edge-$(openssl rand -hex 8)"
-terraform -chdir="$tf_dir" init
+bash deploy/lib/tf-init.sh "$tf_dir" -input=false
 terraform -chdir="$tf_dir" plan -var="site_name=$site_name" -out=site.tfplan
 ```
 
