@@ -22,7 +22,7 @@ test('index.js: withPhp logs one php-run line per run, ONLY when the flag is on,
 	const w = src.slice(src.indexOf('function withPhp('), src.indexOf('function withPhp(') + 1400);
 	assert.match(w, /const runTrace = phpRunTraceOn\(ENV\);\n\t\t\tconst runStart = runTrace \? Date\.now\(\) : 0;/, 'the start is read inside the granted run, only when on');
 	assert.match(w, /if \(runTrace\) console\.log\(JSON\.stringify\(phpRunLine\(ISOLATE_ID, runStart, Date\.now\(\), tag\)\)\);/, 'one line at the end, only when on');
-	assert.ok(w.indexOf('phpRunLine(') > w.indexOf('retirer.runEnd()'), 'logged in the finally, after the run ends');
+	assert.ok(w.indexOf('phpRunLine(') > w.indexOf('rt.retirer.runEnd()'), 'logged in the finally, after the run ends');
 });
 test('nothing in deploy/ renders PF_TRACE_PHP_RUNS: it is an operator --var on a throwaway only, so no live site gets it', () => {
 	const { spawnSync } = require_child();

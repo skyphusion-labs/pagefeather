@@ -35,7 +35,7 @@ test('/_heap sits behind the /_ spike gate and boots only on ?boot=1', () => {
 	const gate = src.lastIndexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });", src.indexOf("url.pathname === '/_heap'"));
 	assert.ok(gate > 0, 'the gate comes before the route');
 	assert.ok(src.indexOf("url.pathname === '/_heap'") > gate);
-	assert.ok(src.includes("if (url.searchParams.get('boot') === '1') bootPromise ??= boot(origin);"));
+	assert.ok(src.includes("if (url.searchParams.get('boot') === '1') rt.bootPromise ??= boot(origin);"));
 });
 
 test('mem-trace.php reads the heap only in heap mode, and the default trace is unchanged without it', () => {
@@ -51,7 +51,7 @@ test('/_heap answers 404 unless HEAP_PROBE=on, checked before it boots or reads 
 	const at = src.indexOf("if (url.pathname === '/_heap') {");
 	assert.ok(at > 0);
 	const flag = src.indexOf("if (env.HEAP_PROBE !== 'on') return new Response('Not Found', { status: 404 });", at);
-	assert.ok(flag > at && flag < src.indexOf('bootPromise ??= boot(origin)', at), 'the flag is the first thing the route checks');
+	assert.ok(flag > at && flag < src.indexOf('rt.bootPromise ??= boot(origin)', at), 'the flag is the first thing the route checks');
 });
 
 test('x-mem-trace reaches PHP only with the spike token, under any spelling', () => {

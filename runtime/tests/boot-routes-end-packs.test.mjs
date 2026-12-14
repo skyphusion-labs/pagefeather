@@ -14,8 +14,8 @@ import assert from 'node:assert/strict';
 // Lines that boot and are not a kept-runtime route: a comment; runCron (cron.mjs ends its leg); handOff (a superseded boot's caller gets
 // the current boot, and its own route ends); runSiteWpCli (boots, runs one command and DROPS the runtime in its finally, so no pack
 // object of it is ever reused).
-const EXEMPT = /^\s*\/\/|runCron\(|return \(bootPromise \?\?= boot\(origin\)\);|const booted = await boot\(origin\);/;
-const PAGE_BOOT = '\t\t\tbootPromise ??= boot(origin);\n\t\t\tconst { php, handler, bootMs } = await bootPromise;';
+const EXEMPT = /^\s*\/\/|runCron\(|return \(rt\.bootPromise \?\?= boot\(origin\)\);|const booted = await boot\(origin\);/;
+const PAGE_BOOT = '\t\t\trt.bootPromise ??= boot(origin);\n\t\t\tconst { php, handler, bootMs } = await rt.bootPromise;';
 
 // The route blocks of the engine's request handler: [{ name, start, end, text }], offsets into src.
 export function routeBlocks(src) {
@@ -37,7 +37,7 @@ export function violations(src) {
 	let checked = 0;
 	const covered = [];
 	for (const b of blocks) {
-		if (!/bootPromise/.test(b.text) || /runCron\(/.test(b.text)) continue;
+		if (!/rt\.bootPromise/.test(b.text) || /runCron\(/.test(b.text)) continue;
 		checked++;
 		covered.push(b);
 		if (!/endPackRequest\(packs, runEpochAtStart, runEpoch\);/.test(b.text)) bad.push('route ' + b.name + ' uses bootPromise and never calls endPackRequest(packs)');
@@ -50,7 +50,7 @@ export function violations(src) {
 	}
 	if (!/endPackRequest\(x\.packs, runEpochAtStart, x\.runEpoch\(\)\);/.test(src)) bad.push('cron.mjs does not call endPackRequest(x.packs)');
 	// (2) every boot use is in a checked block, the page path, or a runCron line.
-	const useRe = /await bootPromise|bootPromise \?\?=|(?<!function )\bboot\(origin\)/g;
+	const useRe = /await rt\.bootPromise|rt\.bootPromise \?\?=|(?<!function )\bboot\(origin\)/g;
 	let u;
 	while ((u = useRe.exec(src))) {
 		const inBlock = covered.some((b) => u.index >= b.start && u.index <= b.end);
@@ -80,7 +80,7 @@ test('the gate goes red when one route loses its end (a mutant, in the text)', (
 
 test('the gate goes red on a new route in another shape and on a cron without its end', () => {
 	const src = engineSrc();
-	const fresh = src.replace("if (url.pathname === '/_trace') {", "if (url.pathname === '/_new') {\n\t\t\tconst { php } = await bootPromise;\n\t\t\treturn new Response('x');\n\t\t}\n\t\tif (url.pathname === '/_trace') {");
+	const fresh = src.replace("if (url.pathname === '/_trace') {", "if (url.pathname === '/_new') {\n\t\t\tconst { php } = await rt.bootPromise;\n\t\t\treturn new Response('x');\n\t\t}\n\t\tif (url.pathname === '/_trace') {");
 	assert.notEqual(fresh, src);
 	assert.deepEqual(violations(fresh).bad, ['route /_new uses bootPromise and never calls endPackRequest(packs)']);
 	const noCron = src.replace('endPackRequest(x.packs, runEpochAtStart, x.runEpoch());', 'void 0;');

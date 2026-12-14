@@ -11,7 +11,7 @@ const fn = (name) => { const a = src.indexOf(name); return a < 0 ? '' : src.slic
 test('a drop at the start of a request releases at once ONLY with reuse on (flag off: queued, as main)', () => {
 	const f = fn('function dropRuntimeIdle() {');
 	assert.ok(f, 'no dropRuntimeIdle');
-	assert.match(f, /if \(held && reuseActive\(\)\) retirer\.releaseNow\(held\);/, 'releaseNow (php.exit mid-request) is not behind the flag');
+	assert.match(f, /if \(held && reuseActive\(\)\) rt\.retirer\.releaseNow\(held\);/, 'releaseNow (php.exit mid-request) is not behind the flag');
 });
 
 test('boot() waits only with reuse or the gate on (flag off: no added await, as main)', () => {
@@ -22,7 +22,7 @@ test('boot() waits only with reuse or the gate on (flag off: no added await, as 
 });
 
 test('the recycle line reads bootBytes only with reuse on (flag off: today\'s rule)', () => {
-	assert.match(src, /bootBytes: reuseActive\(\) \? runtimeBootBytes : 0/, 'bootBytes reaches the recycle decision with reuse off');
+	assert.match(src, /bootBytes: reuseActive\(\) \? rt\.runtimeBootBytes : 0/, 'bootBytes reaches the recycle decision with reuse off');
 	// and bootBytes 0 is today's rule exactly
 	const MiB = 1048576;
 	for (const w of [99, 101, 140]) assert.equal(recycleDecision({ wasmBytes: w * MiB, lineBytes: 100 * MiB, bootBytes: 0 }), recycleDecision({ wasmBytes: w * MiB, lineBytes: 100 * MiB }));

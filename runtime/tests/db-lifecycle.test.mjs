@@ -59,7 +59,7 @@ test('withDbRun: no database handler (b-dosql) runs fn unchanged', async () => {
 test('index.js: every locked PHP run goes through withDbRun; no reset outside the lock; the operator DB endpoints run under the lock', () => {
 	const src = engineSrc();
 	assert.match(src, /import \{ withDbRun \} from '\.\/db-lifecycle\.mjs';/);
-	assert.match(src, /retirer\.runStart\(\);\n\t\t\ttry \{\n\t\t\t\treturn await withDbRun\(dbHandler, fn\);/);
+	assert.match(src, /rt\.retirer\.runStart\(\);\n\t\t\ttry \{\n\t\t\t\treturn await withDbRun\(dbHandler, fn\);/);
 	assert.equal((src.match(/dbHandler\.reset\(\)/g) || []).length, 0, 'the reset lives in withDbRun only');
 	assert.match(src, /return dbHandler \? withPhp\(\(\) => d1pingRun\(req, env, url, ctx, dbHandler\)\) : d1pingRun\(req, env, url, ctx, dbHandler\);/);
 	assert.match(src, /const out = await withPhp\(\(\) => cacheVersions\[op\]\(q, tablePrefix\(env\)\)\);/); // the versions ops run under the same lock

@@ -38,7 +38,7 @@ test('#1157 index.js: every bridge hop asks selfFetchRoute, sends pool hops thro
 	assert.match(src, /m: 'self-fetch'/);
 	const refusal = src.match(/^function httpRefusal\(url, ctx\) \{\n[\s\S]*?^\}/m);
 	assert.ok(refusal, 'httpRefusal exists');
-	assert.doesNotMatch(refusal[0], /if \((?:ctx\.)?bootOrigin && url\.hostname === new URL\((?:ctx\.)?bootOrigin\)\.hostname\)/, 'the old blanket refusal is gone');
+	assert.doesNotMatch(refusal[0], /if \((?:(?:ctx|rt)\.)?bootOrigin && url\.hostname === new URL\((?:(?:ctx|rt)\.)?bootOrigin\)\.hostname\)/, 'the old blanket refusal is gone');
 });
 test('the Worker HTTP context reads live state and updates the shared held count', () => {
 	const declaration = engineSrc().match(/^const httpContext = \{\n[\s\S]*?^\};/m);
@@ -47,14 +47,15 @@ test('the Worker HTTP context reads live state and updates the shared held count
 	const { ctx, replace, held } = new Function(`
 		const oc = {}, dbState = {}, stats = {}, purge = {}, ISOLATE_ID = 'fixture';
 		function toPhpObject() {}
-		let ENV = {}, dbHandler = null, bootOrigin = null, runCallId = null, ovHeld = 0;
+		const rt = { bootOrigin: null };
+		let ENV = {}, dbHandler = null, runCallId = null, ovHeld = 0;
 		${declaration[0]}
 		return {
 			ctx: httpContext,
 			replace(env, handler, origin, callId, count) {
 				ENV = env;
 				dbHandler = handler;
-				bootOrigin = origin;
+				rt.bootOrigin = origin;
 				runCallId = callId;
 				ovHeld = count;
 			},

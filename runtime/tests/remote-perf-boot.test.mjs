@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 const src = engineSrc();
 
 test('the remote counters are snapshotted before the request awaits boot()', () => {
-	const boot = src.indexOf('			bootPromise ??= boot(origin);\n			const { php, handler, bootMs } = await bootPromise;');
+	const boot = src.indexOf('			rt.bootPromise ??= boot(origin);\n			const { php, handler, bootMs } = await rt.bootPromise;');
 	assert.ok(boot > 0, 'the main request path awaits the boot');
 	const pre = src.lastIndexOf('const remote0 = remoteCounters(stats);', boot);
 	assert.ok(pre > 0 && boot - pre < 1200, 'remote0 is taken just before the boot');
