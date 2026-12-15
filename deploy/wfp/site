@@ -580,7 +580,7 @@ if not matches:
 import_one() {
   local s=$1
   valid_site "$s" || { echo "bad site name '$s': lower case, digits, hyphens; 1 to 30; not a shared Worker name (probe, dispatch, cacheprobe, cacheprobe-direct, wfp-*), not auto" >&2; return 2; }
-  [ -n "${BUNDLE:-}${SQLITE:-}${DUMP:-}${SSH:-}" ] || { echo "site import needs BUNDLE, SQLITE, DUMP, or SSH" >&2; return 2; }
+  [ -n "${BUNDLE:-}${SQLITE:-}${DUMP:-}${SSH:-}" ] || { echo "site import needs SQLITE=<file>, DUMP=<mysqldump file>, BUNDLE=<transfer archive>, or SSH and SSH_WP" >&2; return 2; }
   need_ws "$s" "no site $s (run site add first)" || return $?
   ws_enter "$s" || return 1
   # The hostname, Custom Domain and zone the workspace records (lib.sh site_vars):
