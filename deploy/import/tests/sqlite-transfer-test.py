@@ -5,12 +5,14 @@ import base64
 import gzip
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -210,10 +212,30 @@ class TransferTest(unittest.TestCase):
                 counts = transfer.rows_per_table(source, [row[1] for row in schema if row[0] == "table"])
                 with patch.dict(os.environ, {"BUNNY_SQL_TEST_LOOPBACK_HTTP": "1"}):
                     transfer.load_bunny(source, schema, counts, endpoint, token)
-                    portable = self.root / "exported-bunny.sqlite"
-                    transfer.export_bunny(portable, endpoint, token)
-                    with closing(sqlite3.connect(portable)) as exported:
+                    # Run the operator entry point with a database URL and no snapshot or bucket.
+                    content = self.root / "content.tar.gz"
+                    font = b"font fixture bytes"
+                    with tarfile.open(content, "w:gz") as archive:
+                        info = tarfile.TarInfo("wp-content/uploads/fonts/test.woff2")
+                        info.size = len(font)
+                        archive.addfile(info, io.BytesIO(font))
+                    bundle = self.root / "exported-bunny.tar.gz"
+                    env = dict(os.environ, VARIANT="bunny-sqlite", WP_TABLE_PREFIX="wp_",
+                               BUNNY_SQL_URL=endpoint, BUNNY_SQL_TOKEN_FILE=str(token),
+                               BUNNY_SQLITE_SNAPSHOT="", BUNNY_SQLITE_SNAPSHOT_KEY="",
+                               MEDIA_BUCKET="", R2_ENDPOINT="", R2_CRED_FILE="",
+                               CONTENT=str(content), OUT=str(bundle))
+                    result = subprocess.run([SCRIPT.parents[1] / "export.sh"], env=env,
+                                            capture_output=True, text=True, timeout=20)
+                    self.assertNotIn("test-token", result.stdout + result.stderr)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    portable = self.root / "unpacked"
+                    subprocess.run([sys.executable, "-I", SCRIPT.with_name("transfer-bundle.py"),
+                                    "unpack", bundle, portable], check=True, timeout=20)
+                    with closing(sqlite3.connect(portable / "database.sqlite")) as exported:
                         self.assert_rows(exported)
+                    with tarfile.open(portable / "wp-content.tar.gz") as archive:
+                        self.assertEqual(archive.extractfile("wp-content/uploads/fonts/test.woff2").read(), font)
                     with self.assertRaisesRegex(ValueError, "empty destination"):
                         transfer.load_bunny(source, schema, counts, endpoint, token)
                 self.assertEqual(len(commits), 1)

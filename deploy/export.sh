@@ -22,9 +22,16 @@ case "$variant" in
   d1) : "${D1_DATABASE:?set D1_DATABASE}" "${D1_CONFIG:?set D1_CONFIG to the Wrangler config}" ;;
   bunny-sqlite)
     export MEDIA_PROTOCOL=${MEDIA_PROTOCOL:-bunny}
-    if [ -z "${BUNNY_SQLITE_SNAPSHOT:-}" ]; then
-      : "${BUNNY_SQLITE_SNAPSHOT_KEY:?set BUNNY_SQLITE_SNAPSHOT or the private BUNNY_SQLITE_SNAPSHOT_KEY}"
-      : "${MEDIA_BUCKET:?set the Bunny Storage zone name}" "${R2_ENDPOINT:?set the regional Bunny Storage endpoint}"         "${R2_CRED_FILE:?set the private Bunny Storage credential file}"
+    if [ -n "${BUNNY_SQLITE_SNAPSHOT:-}" ]; then
+      bunny_source=local_snapshot
+    elif [ -n "${BUNNY_SQLITE_SNAPSHOT_KEY:-}" ]; then
+      : "${MEDIA_BUCKET:?set the Bunny Storage zone name}" "${R2_ENDPOINT:?set the regional Bunny Storage endpoint}" \
+        "${R2_CRED_FILE:?set the private Bunny Storage credential file}"
+      bunny_source=stored_snapshot
+    else
+      : "${BUNNY_SQL_URL:?set the Bunny Database URL or select a SQLite snapshot}" \
+        "${BUNNY_SQL_TOKEN_FILE:?set the private Bunny Database read token file}"
+      bunny_source=database
     fi
     ;;
   a) command -v mysql >/dev/null && command -v mysqldump >/dev/null || { echo "export: install the MySQL mysql and mysqldump clients" >&2; exit 2; } ;;
@@ -85,15 +92,18 @@ else
       "$HERE/wr" d1 export "$D1_DATABASE" --remote --config "$D1_CONFIG" --output "$input" >&2
       ;;
     bunny-sqlite)
-      input=${BUNNY_SQLITE_SNAPSHOT:-}
-      if [ -z "$input" ] && [ -n "${BUNNY_SQLITE_SNAPSHOT_KEY:-}" ]; then
-        input="$WORK/bunny.sql.gz"
-        MEDIA_PROTOCOL=bunny python3 -I "$IMP/media-pull.py" snapshot \
-          "$EP" "$MEDIA_BUCKET" "$R2_CRED_FILE" "$BUNNY_SQLITE_SNAPSHOT_KEY" "$input"
-      elif [ -z "$input" ]; then
-        python3 -I "$IMP/sqlite-transfer.py" export-bunny "$WORK/database.sqlite" \
-          --endpoint "$BUNNY_SQL_URL" --token-file "$BUNNY_SQL_TOKEN_FILE"
-      fi
+      case "$bunny_source" in
+        local_snapshot) input="$BUNNY_SQLITE_SNAPSHOT" ;;
+        stored_snapshot)
+          input="$WORK/bunny.sql.gz"
+          MEDIA_PROTOCOL=bunny python3 -I "$IMP/media-pull.py" snapshot \
+            "$EP" "$MEDIA_BUCKET" "$R2_CRED_FILE" "$BUNNY_SQLITE_SNAPSHOT_KEY" "$input"
+          ;;
+        database)
+          python3 -I "$IMP/sqlite-transfer.py" export-bunny "$WORK/database.sqlite" \
+            --endpoint "$BUNNY_SQL_URL" --token-file "$BUNNY_SQL_TOKEN_FILE"
+          ;;
+      esac
       ;;
     b-dosql)
       input="$WORK/rows.jsonl"
