@@ -61,3 +61,12 @@ run "mr1214_is_general_purpose_not_burstable" {
     error_message = "General Purpose SKU with 1 day of backups."
   }
 }
+
+run "mr1214_autoscales_iops" {
+  command = plan
+
+  assert {
+    condition     = azurerm_mysql_flexible_server.this.storage[0].io_scaling_enabled == true
+    error_message = "A sprint server autoscales IOPS, so a 100-user suite is not held to the IOPS of 128 GiB."
+  }
+}

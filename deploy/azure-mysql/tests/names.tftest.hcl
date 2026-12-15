@@ -34,6 +34,11 @@ run "defaults_keep_the_derived_names" {
     condition     = azurerm_resource_group.this.tags == tomap({ project = "pagefeather", environment = var.environment, managed-by = "terraform" })
     error_message = "With no override, the tags are the three module tags and nothing else."
   }
+
+  assert {
+    condition     = azurerm_mysql_flexible_server.this.storage[0].io_scaling_enabled == false
+    error_message = "The test and prod servers keep provisioned IOPS: autoscale is a sprint setting."
+  }
 }
 
 run "bad_server_name_is_refused" {

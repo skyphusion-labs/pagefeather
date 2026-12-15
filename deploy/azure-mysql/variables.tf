@@ -77,6 +77,12 @@ variable "storage_gb" {
   }
 }
 
+variable "io_scaling_enabled" {
+  description = "Autoscale IOPS (billed per IO). Off by default, so the test and prod servers keep provisioned IOPS. The mr1214 sprint servers turn it on so a 100-user suite is not held to the IOPS of the storage size (Conrad 2026-12-15: size the servers properly)."
+  type        = bool
+  default     = false
+}
+
 variable "mysql_version" {
   description = "MySQL version. 8.0.21 is what the cf1209 conformance server ran (#2084) and what the v0.3.0 baseline ran."
   type        = string

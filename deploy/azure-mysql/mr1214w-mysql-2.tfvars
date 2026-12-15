@@ -12,9 +12,11 @@ server_name = "mr1214w-mysql-2"
 
 # General Purpose, not Burstable (Conrad 2026-12-15): 2 vCores, 8 GiB, no CPU credits to run out in a 3 to 5 hour
 # suite run. rc1212-mysql is B1ms, so numbers from these servers are not comparable with its numbers.
-# Storage 128 GiB: GP IOPS grow with size. IOPS is not a module input and is not measured here.
+# Storage 128 GiB. IOPS autoscale (io_scaling_enabled, billed per IO): provisioned IOPS at 128 GiB would be
+# about 684, too few for a 100-user suite. Read back with az mysql flexible-server show after apply.
 sku_name              = "GP_Standard_D2ds_v4"
 storage_gb            = 128
+io_scaling_enabled    = true
 backup_retention_days = 1
 geo_redundant_backup  = false
 ha_mode               = "Disabled"
