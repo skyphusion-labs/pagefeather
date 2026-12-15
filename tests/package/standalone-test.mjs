@@ -153,6 +153,13 @@ function makeSite(knobs = {}) {
     const u = new URL(url); const h = init.headers || {};
     seen.push({ host: u.host, path: u.pathname + u.search, token: h['x-spike-token'] });
     if (knobs.noSite) return new Response('x', { status: 404, headers: { 'x-wfp-error': 'no-site' } });
+    // wp-login.php (#2576): a right password is a 302 that sets the login cookie, a wrong one is a 200 with the form. knobs.loginPwd is the site's password (unset: any is right).
+    if (u.pathname === '/wp-login.php' && init.method === 'POST') {
+      const pwd = new URLSearchParams(String(init.body)).get('pwd');
+      seen[seen.length - 1].pwd = pwd;
+      if (knobs.loginPwd === undefined || pwd === knobs.loginPwd) return new Response('', { status: 302, headers: { 'set-cookie': 'wordpress_logged_in_abc=x; path=/', location: '/wp-admin/' } });
+      return new Response('<div id="login_error">The password you entered is incorrect.</div>', { status: 200 });
+    }
     if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
     if (u.pathname === '/_ocversions') return new Response(JSON.stringify({ ok: true, table: true, complete: true }), { status: 200 });
     return new Response('<html>', { status: 200, headers: { 'x-d1-failures': String(knobs.failures ?? 0), 'cf-cache-status': 'HIT' } });
@@ -738,6 +745,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
       const u = new URL(url); const method = init.method || 'GET';
       st.calls.push(`${method} ${u.pathname}${u.search}`);
       if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
+      if (u.pathname === '/wp-login.php') return new Response('', { status: 302, headers: { 'set-cookie': 'wordpress_logged_in_abc=x; path=/' } });
       if (u.pathname === '/_ocversions') {
         if (method === 'POST') {
           if (knobs.noTriggers) return new Response(JSON.stringify({ ok: true, versioned: false, reason: 'no triggers' }), { status: 200 });
@@ -758,6 +766,41 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const vPs = verSite(); const cv3 = makeCf();
   const rv3 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv3, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'planetscale', HYPERDRIVE_SQL_MODE: undefined }, extra: { siteFetchImpl: vPs.fetchImpl, checkFetch: async (u, i) => (new URL(u).pathname === '/_ocversions' ? new Response(JSON.stringify({ ok: true, table: false, complete: false }), { status: 200 }) : vPs.fetchImpl(u, i)) } });
   ok('#2366 planetscale (versions off): no /_ocversions call is made by the add, and a missing table is not a failure', !vPs.st.calls.some((c) => c.includes('/_ocversions') && c.startsWith('POST')) && rv3.code === 0, `${rv3.code} ${rv3.err} ${vPs.st.calls.join(' | ')}`);
+}
+
+// ---- pagefeather#2576: an install that answers "already installed", and the admin login in the check
+{
+  const A_ARGS = ['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'];
+  // already installed: exit 1 after the site is made, no password in any file, the message says why
+  const st = makeCf(); const af = join(work, 'already-admin.json');
+  const r = await go([...A_ARGS, '--admin-file', af], st, { extra: { install: async () => ({ installed: true, already: true }) } });
+  ok('already installed: the Worker was made and the exit is 1', r.code === 1 && st.scripts.has('mystore'), `${r.code} ${r.err}`);
+  ok('already installed: no admin file is left (no password written)', !existsSync(af), 'the file is there');
+  ok('already installed: the message says the database held WordPress and the old login applies', /already held WordPress/.test(r.err) && /old admin login still applies/.test(r.err), r.err);
+  ok('already installed: the summary has no password file and says so', /"alreadyInstalled": true/.test(r.out) && /"passwordFile": null/.test(r.out), r.out);
+  ok('already installed: the login probe is not sent', !r.checks.some((c) => c.path === '/wp-login.php'), JSON.stringify(r.checks));
+  // the same for kind wp
+  const sw = makeCf(); const wf = join(work, 'already-wp-admin.json');
+  const rw = await go(['add', '--kind', 'wp', 'blog', '--admin-file', wf], sw, { extra: { install: async () => ({ installed: true, already: true }) } });
+  ok('already installed (kind wp): exit 1 and no admin file', rw.code === 1 && !existsSync(wf), `${rw.code}`);
+  // a fresh install: the check logs in with the admin file's password and passes
+  const s2 = makeCf(); const f2 = join(work, 'fresh-admin.json');
+  const site2 = makeSite();
+  const r2 = await go([...A_ARGS, '--admin-file', f2], s2, { extra: { checkFetch: site2.fetchImpl } });
+  const pw = JSON.parse(readFileSync(f2, 'utf8')).password;
+  ok('a fresh install: the check passes and exit is 0', r2.code === 0 && /"check": "passed"/.test(r2.out), `${r2.code} ${r2.err}`);
+  ok('a fresh install: the login probe sent the admin file password', site2.seen.some((c) => c.path === '/wp-login.php' && c.pwd === pw), JSON.stringify(site2.seen.map((c) => c.path)));
+  // a site whose password is not the file's: the check FAILS and the exit is 1
+  const s3 = makeCf(); const site3 = makeSite({ loginPwd: 'not-the-file-password' });
+  const r3 = await go([...A_ARGS, '--admin-file', join(work, 'wrong-admin.json')], s3, { extra: { checkFetch: site3.fetchImpl } });
+  ok('a wrong password: the check is failed, not passed, exit 1', r3.code === 1 && /"check": "failed"/.test(r3.out) && /did not accept the password/.test(r3.err), `${r3.code} ${r3.out} ${r3.err}`);
+  ok('a wrong password: the password is in no output', !r3.out.includes(pw) && !r3.err.includes(pw), 'leak');
+  // verifyAdminLogin directly: right, wrong, no answer
+  const origin = 'https://x.workers.dev';
+  const good = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), fetchImpl: makeSite({ loginPwd: 'p'.repeat(20) }).fetchImpl });
+  const wrong = await sa.verifyAdminLogin({ origin, password: 'q'.repeat(20), fetchImpl: makeSite({ loginPwd: 'p'.repeat(20) }).fetchImpl });
+  const none = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), fetchImpl: async () => { throw new Error('down'); } });
+  ok('verifyAdminLogin: right password ok, wrong password not ok, no answer not ok', good.ok === true && wrong.ok === false && none.ok === false, JSON.stringify([good, wrong, none]));
 }
 
 done();

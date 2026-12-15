@@ -64,3 +64,4 @@ deploy/oneclick-live/live.mjs | const res = await fetchImpl(url + p, { method: '
 deploy/provision/cli.mjs | curl -sS -H @- -X POST | 1 | a printed install command for the operator to run against the site's /_install, not a call and not the Cloudflare API
 
 # ---- end Node files.
+deploy/provision/standalone.mjs | res = await fetchImpl(`${origin}/wp-login.php`, { | 1 | the admin login probe (#2576): a call to the site itself, not to the Cloudflare API
