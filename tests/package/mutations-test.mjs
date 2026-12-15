@@ -101,6 +101,7 @@ const SF = 'deploy/provision/standalone.mjs';
 mutant('worker: the name rule is not applied in parseArgs (R6)', SA, [[SF, "  checkName(o.name);\n  if (verb === 'add') {", "  if (verb === 'add') {"]]);
 mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (own.state !== 'absent') {\n    refuse(`worker add:", "  if (false) {\n    refuse(`worker add:"]]);
 mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);", "const isAbsentRead = (r) => !r.ok;"]]);
+mutant('worker add --kind wp: the OC_KV namespace id is not injected (pagefeather#2564, Cloudflare 10021)', SA, [[SF, "      ocKv.namespace_id = kv.id;\n", ""]]);
 mutant('worker add: adopts a bucket that already exists', SA, [[SF, "if (b.created !== true) refuse(", "if (false) refuse("]]);
 mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(await ownership(ctx, name), 'remove', name);\n  const live", "await ownership(ctx, name);\n  const live"], [SF, "  requireOurs(await ownership(ctx, name), 'remove', name);\n  // DELETE without force", "  // DELETE without force"]]);
 mutant('worker remove: the mark is not read again before the delete (R1)', SA, [[SF, "  requireOurs(await ownership(ctx, name), 'remove', name);\n  // DELETE without force", "  // DELETE without force"]]);

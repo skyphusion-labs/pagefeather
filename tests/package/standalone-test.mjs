@@ -100,6 +100,9 @@ function makeCf(init = {}) {
           if (st.plan === 'free') return bad(400, 100328);
           if (st.plan === 'weird') return bad(403, 10000);
         }
+        // Cloudflare refuses a kv_namespace binding with no namespace_id (measured: 10021, box run w3 of sprint mr1214, pagefeather#2564)
+        const kvBad = (meta.bindings || []).find((b) => b.type === 'kv_namespace' && !b.namespace_id);
+        if (kvBad) return bad(400, 10021, `binding ${kvBad.name} of type kv_namespace must have a namespace_id specified`);
         const mods = [...init2.body.keys()].filter((k) => k !== 'metadata');
         st.scripts.set(n, { tags: st.dropTags ? [] : (meta.tags || []), bindings: (meta.bindings || []).map((b) => (b.type === 'secret_text' ? { type: 'secret_text', name: b.name } : b)), meta, mods });
         return okJ({ id: n });
@@ -293,6 +296,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const tagIdx = st.calls.findIndex((c, i) => i > putIdx && c.endsWith('/workers/scripts/blog/settings'));
   ok('add: the mark is read back after the upload', putIdx > 0 && tagIdx > putIdx);
   ok('add: the upload carries the DO migration, the tag, the media bucket pf-sa-blog-media', s.meta.migrations && s.meta.migrations.new_sqlite_classes[0] === 'PhpRuntime' && s.meta.tags[0] === sa.TAG && st.buckets.has('pf-sa-blog-media'));
+  { const kvm = s.meta.bindings.filter((b) => b.type === 'kv_namespace' && b.name === 'OC_KV'); const kvId = [...st.kvs.entries()].find(([, t]) => t === 'pf-sa-blog-oc');
+    ok('add --kind wp (pagefeather#2564): the OC_KV binding carries the id of the per-site namespace pf-sa-blog-oc, made before the upload', kvm.length === 1 && !!kvId && kvm[0].namespace_id === kvId[0], JSON.stringify(kvm)); }
   ok('add: the workers.dev route is enabled and the install ran against it', st.calls.some((c) => c.endsWith('/workers/scripts/blog/subdomain')) && r.installs.length === 1 && r.installs[0].hostname === 'blog.acme.workers.dev');
   const j = JSON.parse(r.out);
   ok('add: stdout carries the url and the admin user, and the password file path, never the password', j.url === 'https://blog.acme.workers.dev' && j.admin.user === 'admin' && !('password' in j.admin) && typeof j.admin.passwordFile === 'string' && existsSync(j.admin.passwordFile));
@@ -347,6 +352,13 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const st = makeCf(); st.buckets.add('pf-sa-blog-media');
   const r = await go(['add', '--kind', 'wp', 'blog'], st);
   ok('add with a bucket pf-sa-blog-media that already exists: refused, no script made (never adopted)', r.code === 2 && st.scripts.size === 0 && /not adopted/.test(r.err), `${r.code} ${r.err}`);
+}
+
+// the same for --kind wp (pagefeather#2564: it makes the OC_KV namespace too)
+{
+  const st = makeCf(); st.kvs.set('kv' + '8'.padStart(30, '0'), 'pf-sa-blog-oc');
+  const r = await go(['add', '--kind', 'wp', 'blog'], st);
+  ok('add --kind wp with a KV namespace pf-sa-blog-oc that already exists: refused, no script, not adopted', r.code === 2 && !st.scripts.has('blog') && /not adopted/.test(r.err), `${r.code} ${r.err}`);
 }
 
 // a KV namespace of that name that exists is never adopted (approach A)
