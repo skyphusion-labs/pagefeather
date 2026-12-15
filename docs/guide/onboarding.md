@@ -168,8 +168,19 @@ export PSCALE_ORG=...
 
 **4. Set the Cloudflare token.** Use the token from [Start here, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser), with the PlanetScale Setup permission:
 
+If Ctrl-C interrupts the token prompt and hides terminal input, run `stty echo` to restore it.
+
+Run this block alone. Then run the next block.
+
 ```sh
-export CLOUDFLARE_API_TOKEN=...
+printf 'Cloudflare API token: '
+if stty -echo; then
+  IFS= read -r CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
+  stty echo
+  printf '\n'
+else
+  printf '%s\n' 'Run this prompt in a terminal that supports stty.' >&2
+fi
 ```
 
 **5. Check everything before you make anything.** This makes no database and no bill. It prints every failed check in one run, each with its fix:
@@ -377,9 +388,27 @@ Every secret comes from the environment. The command refuses a secret on the com
 
 **The steps.** Run them in an empty folder. Put your values in place of the dots.
 
+If Ctrl-C interrupts the token prompt and hides terminal input, run `stty echo` to restore it.
+
 ```sh
 mkdir pagefeather-run && cd pagefeather-run
-export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... PSCALE_ORG=...
+```
+
+Run this block alone. Then run the next block.
+
+```sh
+printf 'Cloudflare API token: '
+if stty -echo; then
+  IFS= read -r CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
+  stty echo
+  printf '\n'
+else
+  printf '%s\n' 'Run this prompt in a terminal that supports stty.' >&2
+fi
+```
+
+```sh
+export CLOUDFLARE_ACCOUNT_ID=... PSCALE_ORG=...
 export PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
 export WFP_SAAS_ZONE_ID=... WFP_SAAS_FALLBACK=fallback.<your SaaS zone>
 
