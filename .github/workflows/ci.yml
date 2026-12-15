@@ -928,6 +928,8 @@ jobs:
         run: node --test runtime/tests/import-hold.test.mjs
       - name: b-dosql the store-move cron hold (#479)
         run: node --test runtime/tests/move-hold.test.mjs
+      - name: approach A forwards the move hold to the cron object (#2594)
+        run: node --test runtime/tests/a-move-hold.test.mjs
       - name: b-dosql /_activate reports a plugin that ends the request (issue #289)
         # activate-report.test.mjs runs the real activation script with the php CLI against stubs.
         run: node --test runtime/tests/activate-report.test.mjs

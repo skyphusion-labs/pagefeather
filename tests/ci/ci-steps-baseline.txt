@@ -196,6 +196,7 @@ cf bridge ops (issue #330)
 b-dosql a stale alarm is re-armed (issue #291)
 b-dosql import holds the cron off
 b-dosql the store-move cron hold (#479)
+approach A forwards the move hold to the cron object (#2594)
 b-dosql /_activate reports a plugin that ends the request (issue #289)
 b-dosql the cron tick never runs the Action Scheduler queue runner (issue #335)
 b-dosql Action Scheduler runs only in the alarm, never from a page (issue #358)
