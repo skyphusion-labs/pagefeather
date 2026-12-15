@@ -1175,12 +1175,31 @@ jobs:
         env:
           CF_RETRY_BASE_S: "0"
         run: |
+          # Wrangler is installed here, once. deploy/wr installs it on first use, and two scripts that do that at once would corrupt each other (#2634).
+          [ -x deploy/tools/node_modules/.bin/wrangler ] || (cd deploy/tools && npm ci --silent)
+          # #2634: the scripts run in parallel (tests/ci/par_run.py), each in its own checkout and its own TMPDIR: one line per script,
+          # every failure named, a failed script's log printed in full. The installed Wrangler is linked into each checkout.
+          python3 -I tests/ci/par_run.py --private-tree --link deploy/tools/node_modules <<'LIST'
+          # The slowest scripts first, so the long ones start at once.
+          python3 -I deploy/wfp/tests/down-saas-teardown-test.py
+          bash deploy/wfp/tests/update-build0-test.sh
+          python3 -I deploy/azure-mysql/tests/site-db-test.py
+          bash deploy/provision/tests/setup-mutations.sh
+          deploy/tests/tf-init-mutations.sh
+          deploy/wfp/tests/r2-temp-test.sh
+          bash deploy/wfp/tests/provider-settings-test.sh
+          bash deploy/wfp/tests/ocv-install-test.sh
+          bash tests/prod-guard-test.sh
+          deploy/wfp/tests/render-test.sh
+          deploy/wfp/tests/az-db-remove-test.sh
+          python3 -I deploy/wfp/tests/shared-dispatcher-test.py
+          deploy/wfp/tests/ps-db-remove-test.sh
+          node deploy/oneclick/tests/admin-test.mjs
+          python3 -I deploy/wfp/tests/saas-order-test.py
           node deploy/wfp/tests/dispatcher-test.mjs
           node deploy/wfp/tests/vendor-sync-test.mjs
-          deploy/wfp/tests/render-test.sh
           deploy/wfp/tests/stack-names-test.sh
           deploy/wfp/tests/tf-local-override-test.sh
-          bash tests/prod-guard-test.sh
           python3 -I tests/harness-guard-coverage-test.py
           deploy/wfp/tests/tf-init-remove-test.sh
           deploy/wfp/tests/list-unreadable-test.sh
@@ -1189,7 +1208,6 @@ jobs:
           deploy/wfp/tests/kv-output-test.sh
           deploy/tests/tf-init-test.sh
           deploy/tests/tf-init-grep-test.sh
-          deploy/tests/tf-init-mutations.sh
           deploy/tests/tf-init-cache-test.sh
           deploy/wfp/tests/state-bucket-test.sh
           deploy/wfp/tests/remote-assets-test.sh
@@ -1210,10 +1228,6 @@ jobs:
           runtime/tests/opcache-check-test.sh
           runtime/tests/opcache-shm-test.sh
           runtime/tests/local-creds-test.sh
-          runtime/tests/inspector-port-test.sh
-          runtime/tests/free-port-test.sh
-          runtime/tests/opcache-a-port-test.sh
-          runtime/tests/stop-tree-test.sh
           runtime/tests/opcache-activate-test.sh
           runtime/tests/opcache-server-alive-test.sh
           runtime/tests/prune-php-tree-test.sh
@@ -1223,12 +1237,9 @@ jobs:
           deploy/wfp/tests/account-resolve-test.sh
           deploy/wfp/tests/site-orphan-entry-test.sh
           deploy/wfp/tests/r2-name-retry-test.sh
-          deploy/wfp/tests/ps-db-remove-test.sh
           deploy/wfp/tests/ps-record-test.sh
-          deploy/wfp/tests/az-db-remove-test.sh
           deploy/wfp/tests/down-key-test.sh
           deploy/wfp/tests/gone-wait-test.sh
-          deploy/wfp/tests/r2-temp-test.sh
           deploy/wfp/tests/custom-domain-test.sh
           deploy/wfp/tests/access-gate-wiring-test.sh
           python3 deploy/wfp/tests/check-test.py
@@ -1236,7 +1247,6 @@ jobs:
           # blocks, the no-delete plan guard, the phase B checks, all on a crafted state with the real terraform above.
           python3 -I deploy/wfp/tests/no-skyphusion-defaults-test.py
           python3 -I deploy/wfp/tests/saas-zone-test.py
-          python3 -I deploy/wfp/tests/saas-order-test.py
           python3 -I deploy/wfp/tests/shared-apply-arms-test.py
           python3 -I deploy/wfp/tests/down-guard-test.py
           python3 -I deploy/wfp/tests/saas-belongs-test.py
@@ -1256,9 +1266,7 @@ jobs:
           # #1976 (Ernst B1, N1): a pre-#1889 state (un-indexed SaaS addresses) with real terraform: stage 1 skipped, moves settled before down.
           python3 -I deploy/wfp/tests/saas-oldstate-test.py
           # #1983: down.sh retries the fallback-origin 1039 refusal with a bound, and a gone namespace means gone scripts; six mutants red.
-          python3 -I deploy/wfp/tests/down-saas-teardown-test.py
           # #1976 (Ernst B2): wp-dispatch is deleted on a rerun only when it is this deployment's (bindings read); three mutants red.
-          python3 -I deploy/wfp/tests/shared-dispatcher-test.py
           bash deploy/wfp/tests/kind-a-auto-build-test.sh
           bash deploy/wfp/tests/conformance-early-test.sh
           bash deploy/wfp/tests/conformance-recorded-test.sh
@@ -1306,8 +1314,6 @@ jobs:
           node deploy/provision/tests/custom-hostname-test.mjs
           node deploy/provision/tests/hostname-cli-test.mjs
           node deploy/provision/tests/setup-test.mjs
-          bash deploy/provision/tests/setup-mutations.sh
-          node deploy/oneclick/tests/admin-test.mjs
           node deploy/oneclick/tests/packs-test.mjs
           node deploy/oneclick/tests/button-test.mjs
           deploy/oneclick/tests/dryrun-test.sh
@@ -1316,22 +1322,27 @@ jobs:
           bash deploy/wfp/tests/bindings-callers-test.sh
           bash deploy/wfp/tests/kind-a-pages-test.sh
           bash deploy/wfp/tests/kind-a-update-test.sh
-          bash deploy/wfp/tests/update-build0-test.sh
-          bash deploy/wfp/tests/ocv-install-test.sh
           bash deploy/wfp/tests/hd-duplicate-test.sh
           bash deploy/wfp/tests/hd-skip-b-test.sh
           bash deploy/wfp/tests/hd-empty-list-test.sh
-          bash deploy/wfp/tests/provider-settings-test.sh
           bash deploy/wfp/tests/provider-path-test.sh
           bash deploy/wfp/tests/provider-recover-test.sh
           python3 -I deploy/wfp/tests/grants-check-test.py
           bash deploy/wfp/tests/grants-flow-test.sh
-          python3 -I deploy/azure-mysql/tests/site-db-test.py
           bash deploy/azure-mysql/tests/tf-test.sh
           python3 -I deploy/wfp/tests/bindings-render-test.py
           python3 deploy/wfp/tests/cross-test.py
           deploy/wfp/tests/probe-entry-test.sh
           deploy/wfp/tests/setup-green-test.sh
+          # #2634: the runner's own test (all pass, one and two failures named, a hang cut and killed, the tail, the temp dirs).
+          bash tests/ci/par-run-test.sh
+          runtime/tests/stop-tree-test.sh
+          --- serial tail
+          # Each of these holds one fixed local port on purpose (9230, 8797, 8798): a port is one machine, not one checkout, so they run alone, after the rest.
+          runtime/tests/inspector-port-test.sh
+          runtime/tests/free-port-test.sh
+          runtime/tests/opcache-a-port-test.sh
+          LIST
       - name: Per-site database isolation on MySQL 8.4 (#2324)
         env:
           PF_TEST_MYSQL_HOST: '127.0.0.1'
