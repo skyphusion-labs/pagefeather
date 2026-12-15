@@ -1,6 +1,6 @@
 """The fixes for ernst's review of PR #2559 at bf5de808 (pullrequestreview-6342139890), one class per finding. Offline; every id, name and value here is fake.
-Each test is red on bf5de808 and green after its fix; the PR body maps finding -> commit -> test."""
-import unittest
+Each test is red on bf5de808 (or, where it closes a test gap, red on ernst's mutant) and green after its fix; the PR body maps finding -> commit -> test."""
+import json, os, signal, threading, time, unittest
 from _h import b, par, B4Case, FakeCF, ok, state, routes_for, H, PAID
 
 STEM = "mr1214p-b01"
@@ -124,6 +124,227 @@ class F6OneZoneLanePerZone(B4Case):
             par.parse_lanes(o)
         o["accounts"][other]["zone_id"] = "5" * 32   # the control: a zone lane on another zone parses
         par.parse_lanes(o)
+
+
+GROUPS = [{"id": "g1", "name": "Workers Scripts Write", "scopes": [b.ACCT_SCOPE]}]
+CFG = {"policies": [{"effect": "allow", "resources": {}, "permission_groups": [{"id": "g1"}]}], "life_s": 3600}
+
+
+class TokWorld:
+    """A fake account token API. POST mints the next id (a hook may run INSIDE the call, as a halt from another thread would); DELETE kills it; verify with the value reads 200
+    while it lives and 401 after; GET by id reads 200 while it lives and 404 after. Every call is recorded in order."""
+
+    def __init__(self):
+        self.alive, self.calls, self.n, self.made = {}, [], 0, {}
+        self.on_post = self.on_groups = self.on_item = None
+        self.base = "/accounts/%s/tokens" % PAID
+
+    def __call__(self, tok, method, path, body=None):
+        self.calls.append((method, path))
+        base = self.base
+        if (method, path) == ("GET", base + "/permission_groups"):
+            if self.on_groups:
+                self.on_groups()
+            return ok(GROUPS)
+        if (method, path) == ("POST", base):
+            self.n += 1
+            tid, val = "%032x" % (0xabc000 + self.n), "box-token-value-%02d-0123456789abcdef" % self.n
+            self.alive[tid], self.made[tid] = val, body
+            if self.on_post:
+                self.on_post()
+            return 200, {"success": True, "result": {"id": tid, "value": val, "name": body["name"]}}
+        if (method, path) == ("GET", base + "/verify"):
+            return (200, {"success": True, "result": {"status": "active"}}) if tok in self.alive.values() else (401, {})
+        if path.startswith(base + "/"):
+            tid = path[len(base) + 1:]
+            if method == "DELETE":
+                return (200, {}) if self.alive.pop(tid, None) else (404, {})
+            if method == "GET":
+                if tid not in self.alive:
+                    return 404, {}
+                if self.on_item:
+                    self.on_item()
+                m = self.made[tid]
+                return ok({"id": tid, "expires_on": m["expires_on"], "policies": [dict(p, permission_groups=[{"id": "g1", "name": "Workers Scripts Write"}]) for p in m["policies"]]})
+        return 404, {}
+
+    def posts(self):
+        return [c for c in self.calls if c[0] == "POST"]
+
+    def deleted(self):
+        return [c[1].rsplit("/", 1)[1] for c in self.calls if c[0] == "DELETE"]
+
+
+class MintCase(B4Case):
+    """A box (mr1214p-b02) bound to this thread, the lead's mint cred, and the fake token API."""
+    STEM_B = "mr1214p-b02"
+
+    def setUp(self):
+        super().setUp()
+        self.lead("mint.tok", "mint-cred-value-0123456789abcdef\n")
+        b.ALLOW = {"Workers Scripts Write"}
+        b.BASE_TOKEN_IDS, b.OWN_IDS = {H("1")}, {H("2")}
+        self.w = TokWorld()
+        b.cf = self.w
+        os.makedirs(b.RUN_ROOT, exist_ok=True)
+        self.cfg = json.loads(json.dumps(CFG))
+        self.cfg["policies"][0]["resources"] = {b.ACCT_KEY: "*"}
+        self._saved_sig = dict(getattr(b, "SIGNAL", {}))   # getattr: the same file runs against bf5de808, which has no SIGNAL, to show the tests red there
+        self.d = b.LIVE.bind(self.STEM_B)
+
+    def tearDown(self):
+        b.LIVE.unbind()
+        if hasattr(b, "SIGNAL"):
+            b.SIGNAL.clear(); b.SIGNAL.update(self._saved_sig); b.WAKE.clear()
+        super().tearDown()
+
+    def record(self, stem):
+        p = os.path.join(b.S, "state", stem, "tokens.json")
+        return json.load(open(p)) if os.path.exists(p) else None
+
+
+class F1HaltStopsAMintInFlight(MintCase):
+    """Finding 1 (MUST 7, 15). At bf5de808 a halt that came in while the mint POST was in flight ended the box's token record (None) before the id existed: TypeError, no DELETE,
+    no tokens.json, and end_box_tokens then read True. A halt on the signal path (account=False), or one whose file could not be written, did not stop the next mint."""
+
+    def test_a_halt_during_the_post_deletes_the_new_token_and_refuses_the_mint(self):
+        b.new_live_tokens(self.STEM_B)
+        halter = {}
+
+        def other_box_halts():   # box A (another thread) halts the account while box B's POST is in flight
+            t = threading.Thread(target=b.halt_all, args=("box A saw a leak",))
+            t.start(); halter["t"] = t
+            end = time.time() + 10
+            while par.read_halt(b.RUN_ROOT, PAID) is None and time.time() < end:   # the halt file is the first thing halt_all writes
+                time.sleep(0.01)
+        self.w.on_post = other_box_halts
+        with self.assertRaises(b.Refused):
+            b.mint_cf(self.STEM_B, self.cfg)
+        halter["t"].join(10)
+        self.assertFalse(halter["t"].is_alive())
+        new = "%032x" % (0xabc000 + 1)
+        self.assertIn(new, self.w.deleted())                 # the new id is deleted ...
+        self.assertEqual(self.w.alive, {})                   # ... and is gone: its verify reads 401 and its GET by id 404
+        self.assertIn(("GET", self.w.base + "/" + new), self.w.calls[self.w.calls.index(("DELETE", self.w.base + "/" + new)):])
+        rec = self.record(self.STEM_B)
+        self.assertEqual((rec["cf"], rec["deleted"]), (new, True))   # the id was recorded, then marked deleted
+        self.assertTrue(b.end_box_tokens("again"))           # true now, and only because the id was deleted, not because it was never recorded
+
+    def test_a_halt_between_the_halt_read_and_the_post_refuses_with_no_post(self):
+        b.new_live_tokens(self.STEM_B)
+        self.w.on_groups = lambda: par.write_halt(b.RUN_ROOT, PAID, "lane w halted the account", "mr1214w-")   # arrives during the network read before the POST
+        with self.assertRaises(b.Refused):
+            b.mint_cf(self.STEM_B, self.cfg)
+        self.assertEqual(self.w.posts(), [])
+
+    def test_the_signal_path_halt_refuses_the_next_mint(self):
+        b.halt_all("broker end: interrupted: 15", account=False)
+        self.assertIsNone(par.read_halt(b.RUN_ROOT, PAID))   # the signal path writes no account file ...
+        b.new_live_tokens(self.STEM_B)
+        with self.assertRaises(b.Refused):                   # ... and still stops this process's next mint
+            b.mint_cf(self.STEM_B, self.cfg)
+        self.assertEqual(self.w.posts(), [])
+
+    def test_the_signal_handler_sets_the_halt_and_raises_nothing(self):
+        try:
+            b._sig(signal.SIGTERM, None)   # what the main thread runs on SIGTERM
+        except KeyboardInterrupt:
+            self.fail("the handler raised: an exception from a handler lands anywhere in the main loop")
+        self.assertEqual(b.SIGNAL["n"], signal.SIGTERM)
+        self.assertIn("interrupted", b.HALT["why"])
+        b.new_live_tokens(self.STEM_B)
+        with self.assertRaises(b.Refused):
+            b.mint_cf(self.STEM_B, self.cfg)
+        self.assertEqual(self.w.posts(), [])
+
+    def test_a_halt_whose_file_cannot_be_written_still_refuses_the_mint(self):
+        open(os.path.join(b.RUN_ROOT, "halt"), "w").close()   # a FILE where the halt dir must be: write_halt fails, _Halt swallows the OSError
+        b.HALT["why"] = "box A saw a leak"
+        self.assertIsNone(par.read_halt(b.RUN_ROOT, PAID))    # no account file: only this process's own reason holds the halt
+        b.new_live_tokens(self.STEM_B)
+        with self.assertRaises(b.Refused):
+            b.mint_cf(self.STEM_B, self.cfg)
+        self.assertEqual(self.w.posts(), [])
+
+    def test_no_box_thread_holds_a_signal_mask(self):
+        src = open(b.__file__).read()
+        self.assertNotIn("pthread_sigmask(", src)   # a thread mask does nothing for a handler that runs in the main thread; the record is made under the token lock instead
+
+
+class RunJobCase(MintCase):
+    """run_job with fakes: the job, the box driver (records every call), Vultr, R2, the sweep and the scan."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, self.sweeps = [], []
+        self._rj = {k: getattr(b, k) for k in ("take_job", "static_secret_values", "box", "vultr_leftovers", "purge_prefix", "diff_and_sweep", "control_ok", "hand_over", "seat_note", "secrets", "needles")}
+        b.take_job = lambda attempt, stem: (os.path.join(b.S, "job.sh"), b"echo hi\n")
+        b.static_secret_values = lambda: ([], [])
+        b.vultr_leftovers = lambda stem=None: {"instances": [], "firewall_groups": []}
+        b.purge_prefix = lambda prefix: {"ok": True}
+        b.diff_and_sweep = lambda **kw: (self.sweeps.append(kw), {"clean": True, "hyperdrive_guard": {}})[1]
+        b.secrets = lambda *a, **k: ([], [])
+        b.needles = lambda *a, **k: []
+        b.control_ok = lambda *a, **k: False   # ends run_job after the sweep: nothing to release in these tests
+        b.hand_over = lambda *a, **k: None
+        b.seat_note = lambda *a, **k: None
+        self.status_n = 0
+        self.on_create = self.on_status = None
+
+        def box(run, *args, timeout=900):
+            self.calls.append(args[0])
+            if args[0] == "create":
+                os.makedirs(os.path.join(b.S, "state", run), exist_ok=True)
+                open(os.path.join(b.S, "state", run, "ids.json"), "w").write("{}")
+                if self.on_create:
+                    self.on_create()
+                return 0, "created"
+            if args[0] == "status":
+                self.status_n += 1
+                if self.status_n > 50:
+                    raise AssertionError("the box loop ignored the halt")
+                if self.on_status:
+                    self.on_status(self.status_n)
+                return 0, "running"
+            return 0, "ok"
+        b.box = box
+        self.kinds = {"k": {"cf": self.cfg, "doc": "kind-doc:1"}}
+        for d in ("state", "results", "creds", "jobs"):
+            os.makedirs(os.path.join(b.S, d), exist_ok=True)
+
+    def tearDown(self):
+        for k, v in self._rj.items():
+            setattr(b, k, v)
+        super().tearDown()
+
+    def run_box(self):
+        b.run_job("a1", self.STEM_B, "k", self.kinds)
+
+
+class F1RunJobReadsTheHalt(RunJobCase):
+    """Finding 1, the box thread: a halt stops the mint, the create and the release (the release hands the creds to the box)."""
+
+    def test_a_halt_during_the_mint_post_means_no_create_and_the_token_is_deleted(self):
+        self.w.on_post = lambda: par.write_halt(b.RUN_ROOT, PAID, "box A saw a leak", "mr1214p-")
+        self.run_box()
+        self.assertNotIn("create", self.calls)
+        self.assertEqual(self.w.alive, {})
+        self.assertEqual(self.record(self.STEM_B)["deleted"], True)
+
+    def test_a_halt_after_the_mint_means_no_create(self):
+        self.w.on_item = lambda: par.write_halt(b.RUN_ROOT, PAID, "lane w halted", "mr1214w-")   # the last read of the mint: the mint itself completes
+        self.run_box()
+        self.assertEqual(len(self.w.posts()), 1)
+        self.assertNotIn("create", self.calls)
+        self.assertEqual(self.w.alive, {})
+
+    def test_a_halt_after_the_create_means_no_release(self):
+        self.on_create = lambda: par.write_halt(b.RUN_ROOT, PAID, "lane w halted", "mr1214w-")
+        self.run_box()
+        self.assertIn("create", self.calls)
+        self.assertNotIn("release", self.calls)
+        self.assertIn("destroy", self.calls)
+        self.assertEqual(self.w.alive, {})
 
 
 if __name__ == "__main__":

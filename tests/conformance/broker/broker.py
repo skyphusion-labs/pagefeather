@@ -75,13 +75,13 @@ class _PerBox:
 
     def __init__(self):
         self._t, self._by, self._lock = threading.local(), {}, threading.Lock()
-        self._main = {"run": None, "tokens": None, "tokvals": [], "tokids": [], "creds": None}
+        self._main = {"run": None, "tokens": None, "tokvals": [], "tokids": [], "creds": None, "lock": threading.RLock()}
 
     def _cur(self):
         return getattr(self._t, "d", None) or self._main
 
     def bind(self, stem):
-        d = {"run": stem, "tokens": None, "tokvals": [], "tokids": [], "creds": None}
+        d = {"run": stem, "tokens": None, "tokvals": [], "tokids": [], "creds": None, "lock": threading.RLock()}
         with self._lock:
             self._by[stem] = d
         self._t.d = d
@@ -116,6 +116,17 @@ class _PerBox:
             def __exit__(s, *a):
                 outer._t.d = s.prev
         return _Ctx()
+
+    def lock(self):
+        """The token lock of the current box (MUST 7, 15; ernst #2559 finding 1). mint_cf holds it from the last halt read through the POST to the record of the new id, and
+        end_box_tokens holds it while it deletes. So a halt from another thread (or the main thread) waits for a mint in flight to be RECORDED and then deletes it: a minted id is
+        never without a record, and the record is never dropped before its delete is confirmed. Never call halt_all while holding it (halt_all takes every box's lock)."""
+        d = self._cur()
+        with self._lock:
+            lk = d.get("lock")
+            if lk is None:
+                lk = d["lock"] = threading.RLock()
+        return lk
 
     def all(self):
         with self._lock:
@@ -1252,9 +1263,17 @@ def mark_tokens_deleted(run):
         pass
 
 
+def refuse_if_halted(what):
+    """MUST 7: this process's own halt reason (the signal path, another box's halt, a halt file it could not write) OR the account's halt file stops the next step. Raises Refused."""
+    why = HALT["why"]
+    if why:
+        raise Refused("halted, no %s: %s" % (what, why))
+
+
 def mint_cf(run, cfg, now=None, azure=False):
     now = now or time.time()
     assert_split()
+    refuse_if_halted("mint")                                  # MUST 7: this process's own reason (account=False halts) or the account file
     par.check_not_halted(RUN_ROOT, JOB_ACCT)                  # MUST 7: every lane on the account reads the halt file before EVERY mint
     par.check_no_exclusive(RUN_ROOT, JOB_ACCT, PREFIX)         # MUST 9: another lane's c1 row holds the account alone
     mint = readtok(lead("mint.tok"))
@@ -1262,15 +1281,24 @@ def mint_cf(run, cfg, now=None, azure=False):
     life = check_scopes(cfg, groups, ALLOW, azure)
     body = {"name": run + "-cf", "policies": cfg["policies"], "expires_on": iso(now + life)}
     check_token_body(body, now)
-    c, d = cf(mint, "POST", token_path(JOB_TOKEN_SHAPE, "mint", JOB_ACCT), body)
-    r = d.get("result") if isinstance(d, dict) else None
-    if not isinstance(r, dict) or not r.get("id"):
-        raise Refused("cloudflare mint failed (code %s)" % c)
-    LIVE["tokens"]["cf"] = {"id": r["id"], "value": r.get("value")}  # recorded the moment it exists
-    LIVE["tokids"].append(r["id"])
-    if r.get("value"):
-        LIVE["tokvals"].append(r["value"])
-    persist_tokens()
+    with LIVE.lock():   # ernst #2559 finding 1: no halt can end this box's tokens between the last halt read and the record of the new id
+        refuse_if_halted("mint")                              # read again: cf_groups is a network call, a halt may have come in meanwhile
+        par.check_not_halted(RUN_ROOT, JOB_ACCT)
+        c, d = cf(mint, "POST", token_path(JOB_TOKEN_SHAPE, "mint", JOB_ACCT), body)
+        r = d.get("result") if isinstance(d, dict) else None
+        if not isinstance(r, dict) or not r.get("id"):
+            raise Refused("cloudflare mint failed (code %s)" % c)
+        if LIVE["tokens"] is None:   # never drop a minted id: a record that an exit path ended is made again before the id goes in
+            LIVE["tokens"] = {"run": run, "cf": None, "ps": None}
+        LIVE["tokens"]["cf"] = {"id": r["id"], "value": r.get("value")}  # recorded the moment it exists
+        LIVE["tokids"].append(r["id"])
+        if r.get("value"):
+            LIVE["tokvals"].append(r["value"])
+        persist_tokens()
+    why = HALT["why"]
+    if why:   # a halt came in while the POST was in flight: the new token is deleted at once (DELETE, 401, 404) and the job refused
+        end_box_tokens("halt during the mint: " + why)
+        raise Refused("halted while the mint was in flight (%s): the new token is deleted" % why)
     if c != 200 or not r.get("value"):
         raise Refused("cloudflare mint returned no usable token (code %s)" % c)
     cv, _vx = cf(r["value"], "GET", token_path(JOB_TOKEN_SHAPE, "verify", JOB_ACCT))   # R2 ernst 7: the verify call must read 200 while the token lives, or a later 401 proves nothing
@@ -1486,6 +1514,11 @@ def cf_token_confirm_gone(mint, tid, value):
 def end_box_tokens(why):
     """End of a box (or any exit path): delete the box's tokens, confirm, remove the creds file, mark tokens.json deleted. Idempotent. Cloudflare: the mint cred
     deletes and the token's own use reads 401 (or the mint cred reads 404 with no value). PlanetScale: the ADMIN cred confirms (MUST 1). Not confirmed: HALT."""
+    with LIVE.lock():   # a mint in flight on this box records its id first (mint_cf holds the same lock), then this deletes it
+        return _end_box_tokens(why)
+
+
+def _end_box_tokens(why):
     t = LIVE.get("tokens")
     if not t:
         return True
@@ -2319,31 +2352,36 @@ def run_job(attempt, stem, kind, kinds):
     t0 = time.time()
     LIVE["run"] = run
     try:
-        old = signal.pthread_sigmask(signal.SIG_BLOCK, SIGS)  # no signal between a mint (or the instance POST) and its record
+        # Signals: Python runs a signal handler in the MAIN thread only, so a mask here (a box thread) would do nothing. The handler (_sig) sets this process's halt reason; the
+        # record of a new token is made under the box's token lock (mint_cf), which a halt waits for, and this thread reads the halt before every step (ernst #2559 finding 1).
         try:
-            try:
-                known, _ = static_secret_values()
-                _, meta = mint_set(run, cfg, known)
-                rec["tokens"] = meta
-            except Refused as ex:
-                log(run, "TOKEN MINT REFUSED:", str(ex))
-                end_box_tokens("mint refused")
-                halt_all("token mint refused for %s: %s" % (run, ex))
-                seat_note(attempt, "broker: the lead's token scope was refused; job not run; ask the lead")
-                LIVE["run"] = None
-                return
+            known, _ = static_secret_values()
+            _, meta = mint_set(run, cfg, known)
+            rec["tokens"] = meta
+        except Refused as ex:
+            log(run, "TOKEN MINT REFUSED:", str(ex))
+            end_box_tokens("mint refused")
+            halt_all("token mint refused for %s: %s" % (run, ex))
+            seat_note(attempt, "broker: the lead's token scope was refused, or the account is halted; job not run; ask the lead")
+            LIVE["run"] = None
+            return
+        if HALT["why"]:   # MUST 7: no box is created on a halted account (the tokens are ended below, before anything else)
+            rc, out = 1, "not created: halted (%s)" % HALT["why"]
+            rec["final"] = "halted"
+        else:
             rc, out = box(run, "create", run, job, "--creds")
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, old)
         rec["create"] = "rc %d: %s" % (rc, out[-600:])
         log(run, attempt, "create rc", rc)
         fd = os.path.join(S, "results", run)
         if rc == 0:
             rec["created_at"] = time.strftime("%H:%M:%SZ", time.gmtime())
-            rc2, out2 = box(run, "release", run, os.path.join(S, "creds", run + ".env"), timeout=4000)
+            if HALT["why"]:   # MUST 7: the release hands the creds to the box; never after a halt
+                rc2, out2 = 1, "not released: halted (%s)" % HALT["why"]
+            else:
+                rc2, out2 = box(run, "release", run, os.path.join(S, "creds", run + ".env"), timeout=4000)
             rec["release"] = "rc %d: %s" % (rc2, out2[-400:])
             log(run, "release rc", rc2)
-            final = "timeout"
+            final = "halted" if HALT["why"] else "timeout"
             if rc2 == 0:
                 rec["creds_read_at"] = time.strftime("%H:%M:%SZ", time.gmtime())
                 end = time.time() + JOB_CAP_S
@@ -2354,7 +2392,7 @@ def run_job(attempt, stem, kind, kinds):
                     if re.search(r"(^|\n)done True", st): final = "done"; break
                     if re.search(r"(^|\n)FAILED True", st): final = "FAILED"; break
                     SLEEP(30)
-            else:
+            elif final != "halted":
                 final = "release failed"
             rec["final"] = final
             rec["ended_at"] = time.strftime("%H:%M:%SZ", time.gmtime())
@@ -2404,8 +2442,22 @@ def run_job(attempt, stem, kind, kinds):
         end_box_tokens("run_job exit")  # idempotent; an exception here still ends the tokens (destroy_live handles the box)
 
 
+SIGNAL = {"n": None}            # the first signal the main thread received (SIGINT, SIGTERM, SIGHUP)
+WAKE = threading.Event()        # set by the handler: the main loop's wait ends at once
+
+
+def WAIT(s):
+    """The main loop's pause: ends early on a signal (the handler sets WAKE). Tests replace it."""
+    WAKE.wait(s)
+
+
 def _sig(signum, frame):
-    raise KeyboardInterrupt("signal %d" % signum)
+    """The signal path (MUST 7; ernst #2559 finding 1). Python runs this in the MAIN thread only. It raises nothing (an exception here could land anywhere in the main loop): it sets
+    this process's halt reason, which every box thread reads before its next mint, create, release and status read, and wakes the main loop, which then ends every live box
+    (tokens first) with halt_all(account=False)."""
+    SIGNAL["n"] = SIGNAL["n"] or signum
+    HALT.mine = HALT.mine or "interrupted: signal %d" % signum
+    WAKE.set()
 
 
 def log_fail_note():
@@ -2961,6 +3013,8 @@ def main(argv=None):
         while time.time() < DEADLINE:
             for st_ in [s_ for s_, v_ in running.items() if not v_[0].is_alive()]:
                 running.pop(st_)
+            if SIGNAL["n"]:
+                why = "interrupted: signal %d" % SIGNAL["n"]; break
             if HALT["why"]:
                 why = "HALT: " + HALT["why"]; break
             r = seat('ls -1 "$1/queue" 2>/dev/null', SEAT_DIR)
@@ -2973,6 +3027,8 @@ def main(argv=None):
             if n >= MAX_BOXES and not running:
                 why = "box limit"; break
             for a_ in ready:
+                if SIGNAL["n"] or HALT["why"]:   # no box starts after a signal or a halt; the next turn of the loop ends the broker
+                    break
                 if a_ in done or n >= MAX_BOXES or len(running) >= PARALLEL:
                     continue
                 if not NAME.fullmatch(a_) or a_ + ".sh" not in names:
@@ -3015,7 +3071,7 @@ def main(argv=None):
                 th = threading.Thread(target=_box_thread, args=(a_, stem, verdict[1], kinds, excl), name=stem, daemon=False)
                 running[stem] = (th, verdict[1], serial, excl)
                 th.start()
-            SLEEP(30)
+            WAIT(30)
     except KeyboardInterrupt as ex:
         why = "interrupted: %s" % ex
     finally:
