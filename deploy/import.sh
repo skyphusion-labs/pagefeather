@@ -25,6 +25,10 @@
 # wp-content/uploads into the site's R2 media bucket (MEDIA=1 site; needs NAME,
 # CLOUDFLARE_API_TOKEN and ACCOUNT_ID for the short-lived R2 key).
 #
+# SOURCE_MEDIA_BUCKET pulls uploads from an offloaded S3-compatible bucket.
+# SOURCE_S3_ENDPOINT, SOURCE_S3_REGION, SOURCE_S3_PREFIX and SOURCE_MEDIA_CRED_FILE
+# identify the source. CONTENT or SSH can still supply local uploads and code.
+#
 # BUNDLE is a transfer archive from deploy/import/transfer-bundle.py. It
 # supplies DUMP and CONTENT together for a or b-dosql.
 #
@@ -68,11 +72,11 @@ VARIANT=${VARIANT:-b-dosql}
 if [ -n "${BUNDLE:-}" ]; then
   [ -z "${DUMP:-}${SQLITE:-}${SSH:-}${CONTENT:-}" ] || { echo "BUNDLE replaces DUMP and CONTENT. Give BUNDLE by itself, or use DUMP, SSH or SQLITE." >&2; exit 2; }
   [ -f "$BUNDLE" ] && [ -r "$BUNDLE" ] || { echo "cannot read BUNDLE=$BUNDLE" >&2; exit 2; }
-  [ "$VARIANT" = a ] || [ "$VARIANT" = b-dosql ] || { echo "BUNDLE supports VARIANT=a and VARIANT=b-dosql" >&2; exit 2; }
+  [ "$VARIANT" != c1 ] || { echo "BUNDLE import supports a, b-dosql, d1 and bunny-sqlite" >&2; exit 2; }
 elif [ -n "${SQLITE:-}" ]; then
   [ -z "${DUMP:-}" ] && [ -z "${SSH:-}" ] || { echo "SQLITE replaces DUMP and SSH: set one of them" >&2; exit 2; }
   [ -r "$SQLITE" ] || { echo "cannot read SQLITE=$SQLITE" >&2; exit 2; }
-  [ "${VARIANT:-b-dosql}" = b-dosql ] || { echo "SQLITE input supports VARIANT=b-dosql only" >&2; exit 2; }
+  case "$VARIANT" in b-dosql|d1|bunny-sqlite) ;; *) echo "SQLITE input supports b-dosql, d1 and bunny-sqlite" >&2; exit 2 ;; esac
 elif [ -n "${SSH:-}" ]; then
   : "${SSH_WP:?set SSH_WP to the WordPress directory on the server}"
   [ -z "${DUMP:-}" ] && [ -z "${CONTENT:-}" ] || { echo "SSH replaces DUMP and CONTENT: set one or the other" >&2; exit 2; }
@@ -80,7 +84,12 @@ else
   : "${DUMP:?set DUMP to the mysqldump file (or SSH and SSH_WP, or SQLITE)}"
   [ -r "$DUMP" ] || { echo "cannot read DUMP=$DUMP" >&2; exit 2; }
 fi
-case "$VARIANT" in b-dosql|c1|a) ;; *) echo "VARIANT=$VARIANT: import supports b-dosql, c1 and a (deploy/import/README.md)" >&2; exit 2 ;; esac
+case "$VARIANT" in
+  d1) : "${D1_DATABASE:?set D1_DATABASE}" "${D1_CONFIG:?set D1_CONFIG to the Wrangler config}" ;;
+  bunny-sqlite) : "${BUNNY_SQL_URL:?set BUNNY_SQL_URL}" "${BUNNY_SQL_TOKEN_FILE:?set BUNNY_SQL_TOKEN_FILE}" ;;
+  b-dosql|c1|a) ;;
+  *) echo "VARIANT=$VARIANT: import supports a, b-dosql, c1, d1 and bunny-sqlite" >&2; exit 2 ;;
+esac
 
 # PHP needs pdo_sqlite for every input (#2215): without it the dump step dies with "could not find driver" and exit 255.
 # c1 phase 2 (VERIFY) runs no PHP. The pipe is read from a variable so grep -q cannot SIGPIPE php under pipefail.
@@ -101,12 +110,18 @@ TF="$ROOT/deploy/terraform"
 TF_READY=""
 tf_ready() { [ -n "$TF_READY" ] || { site_state "$TF" && TF_READY=1; }; }
 tfi() { (cd "$TF" && terraform workspace select "$NAME" >/dev/null && terraform "$@"); }
-if [ -z "${SPIKE_TOKEN:-}" ] && [ -n "${NAME:-}" ]; then
-  tf_ready || exit 1
-  SPIKE_TOKEN=$(tfi output -raw spike_token)
-fi
-: "${SPIKE_TOKEN:?set SPIKE_TOKEN}"
-export SPIKE_TOKEN
+# Direct SQLite providers use their own database credentials, not a Worker operator token.
+case "$VARIANT" in
+  d1|bunny-sqlite) ;;
+  *)
+    if [ -z "${SPIKE_TOKEN:-}" ] && [ -n "${NAME:-}" ]; then
+      tf_ready || exit 1
+      SPIKE_TOKEN=$(tfi output -raw spike_token)
+    fi
+    : "${SPIKE_TOKEN:?set SPIKE_TOKEN}"
+    export SPIKE_TOKEN
+    ;;
+esac
 NEW_ORIGIN=$(python3 -c 'import sys,urllib.parse as u; p=u.urlsplit(sys.argv[1]); print(f"{p.scheme}://{p.netloc}")' "$URL")
 URL=$NEW_ORIGIN
 
@@ -160,8 +175,21 @@ fi
 
 if [ -n "${BUNDLE:-}" ]; then
   python3 -I "$IMP/transfer-bundle.py" unpack "$BUNDLE" "$WORK/transfer"
-  DUMP="$WORK/transfer/database.sql"
+  if [ -f "$WORK/transfer/database.sqlite" ]; then
+    if [ "$VARIANT" = a ]; then
+      : "${NATIVE_DDL:?importing a SQLite archive into MySQL needs NATIVE_DDL from the destination}"
+      DUMP="$WORK/transfer/database.sql"
+      python3 -I "$IMP/dosql-to-mysqldump.py" --sqlite "$WORK/transfer/database.sqlite" --ddl "$NATIVE_DDL" --out "$DUMP"
+    else
+      SQLITE="$WORK/transfer/database.sqlite"
+    fi
+  else
+    DUMP="$WORK/transfer/database.sql"
+  fi
   CONTENT="$WORK/transfer/wp-content.tar.gz"
+  if [ -r "$WORK/transfer/media-types.tsv" ]; then
+    export R2_TYPES_FILE="$WORK/transfer/media-types.tsv" R2_TYPES_FILE_SAFE=1
+  fi
 fi
 
 # 0. SSH input: read the source over SSH (deploy/import/remote-export.sh).
@@ -238,7 +266,19 @@ OLD_ORIGIN=${OLD_ORIGIN:-$(python3 -c 'import json,sys; print(json.load(open(sys
 SITEURL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["site"]["siteurl"] or "")' "$WORK/report.json")
 [ "${SITEURL%/}" = "${OLD_ORIGIN%/}" ] || { echo "siteurl ($SITEURL) is not home ($OLD_ORIGIN): WordPress in a subdirectory is not supported" >&2; exit 1; }
 OLD_ORIGIN=${OLD_ORIGIN%/}
-python3 "$IMP/search-replace.py" "$WORK/site.sqlite" "$OLD_ORIGIN" "$NEW_ORIGIN" ${DRY_RUN:+--dry-run} | tee "$WORK/replace.json"
+SRC_CONTENT=""
+MEDIA_CONTENT=""
+if [ -n "${CONTENT:-}" ]; then
+  python3 -I "$IMP/untar.py" "$CONTENT" "$WORK/content"
+  SRC_CONTENT="$WORK/content/wp-content"
+fi
+MEDIA_REWRITE=()
+if [ -n "${MEDIA_FROM_URL:-}" ]; then MEDIA_REWRITE=(--media-from-url "$MEDIA_FROM_URL"); fi
+if [ -n "$SRC_CONTENT" ] && [ -d "$SRC_CONTENT/fonts" ]; then
+  python3 -I "$IMP/media-pull.py" merge "$SRC_CONTENT/fonts" "$SRC_CONTENT/uploads/fonts"
+  MEDIA_REWRITE+=(--legacy-fonts)
+fi
+python3 "$IMP/search-replace.py" "$WORK/site.sqlite" "$OLD_ORIGIN" "$NEW_ORIGIN" ${MEDIA_REWRITE[@]+"${MEDIA_REWRITE[@]}"} ${DRY_RUN:+--dry-run} | tee "$WORK/replace.json"
 
 # 3b. The source site's pending order emails (issue #364): WooCommerce's deferred emails in the
 # woocommerce-emails group belong to the source site, so the new site would send them late or a
@@ -254,9 +294,9 @@ fi
 # temporary R2 credential for that bucket only (#1031, deploy/wfp/r2_temp.py).
 # Used by step 6b, and by deploy/import/c1.sh in the c1 seed phase.
 media_step() {
-  if [ -n "$SRC_CONTENT" ] && [ -d "$SRC_CONTENT/uploads" ] && [ -n "${SKIP_MEDIA:-}" ]; then
+  if [ -n "$MEDIA_CONTENT" ] && [ -d "$MEDIA_CONTENT/uploads" ] && [ -n "${SKIP_MEDIA:-}" ]; then
     echo "media: SKIP_MEDIA is set: the uploads are NOT in R2, so the site's images are missing"
-  elif [ -n "$SRC_CONTENT" ] && [ -d "$SRC_CONTENT/uploads" ] && [ -n "${MEDIA_BUCKET:-}" ]; then
+  elif [ -n "$MEDIA_CONTENT" ] && [ -d "$MEDIA_CONTENT/uploads" ] && [ -n "${MEDIA_BUCKET:-}" ]; then
     # The caller made the key (deploy/wfp "site import", from the site's own
     # workspace) and deletes it after: this step reads no Terraform state.
     # The key: R2_KEY_ID and R2_SECRET, or R2_CRED_FILE (a temporary credential, deploy/wfp #273,
@@ -269,10 +309,10 @@ media_step() {
       : "${R2_KEY_ID:?MEDIA_BUCKET needs R2_KEY_ID or R2_CRED_FILE}" "${R2_SECRET:?MEDIA_BUCKET needs R2_SECRET}"
       export R2_KEY_ID R2_SECRET
     fi
-    "$IMP/media.sh" "$R2_ENDPOINT" "$MEDIA_BUCKET" "$SRC_CONTENT"
-    "$IMP/media.sh" "$R2_ENDPOINT" "$MEDIA_BUCKET" "$SRC_CONTENT" | tee "$WORK/media-check.txt"
+    MEDIA_VERIFY_SHA256=1 "$IMP/media.sh" "$R2_ENDPOINT" "$MEDIA_BUCKET" "$MEDIA_CONTENT"
+    MEDIA_VERIFY_SHA256=1 "$IMP/media.sh" "$R2_ENDPOINT" "$MEDIA_BUCKET" "$MEDIA_CONTENT" | tee "$WORK/media-check.txt"
     grep -q '^media: 0 sent, [0-9]* already there, 0 failed$' "$WORK/media-check.txt" || { echo "media: the check run sent files again" >&2; exit 1; }
-  elif [ -n "$SRC_CONTENT" ] && [ -d "$SRC_CONTENT/uploads" ]; then
+  elif [ -n "$MEDIA_CONTENT" ] && [ -d "$MEDIA_CONTENT/uploads" ]; then
     : "${NAME:?set NAME (the Terraform workspace of deploy.sh) to put the uploads in R2, or SKIP_MEDIA=1}"
     : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}"
     export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
@@ -289,9 +329,9 @@ media_step() {
     export R2_CRED_FILE=$cf R2_CRED_REFRESH
     R2_CRED_REFRESH=$(printf 'python3 -I %q mint %q %q %q' "$ROOT/deploy/wfp/r2_temp.py" "$BUCKET" "$ttl" "$cf")
     EP=$(tfi output -raw r2_endpoint)
-    "$IMP/media.sh" "$EP" "$BUCKET" "$SRC_CONTENT"
+    MEDIA_VERIFY_SHA256=1 "$IMP/media.sh" "$EP" "$BUCKET" "$MEDIA_CONTENT"
     # The second run is the check: every file is there with its size.
-    "$IMP/media.sh" "$EP" "$BUCKET" "$SRC_CONTENT" | tee "$WORK/media-check.txt"
+    MEDIA_VERIFY_SHA256=1 "$IMP/media.sh" "$EP" "$BUCKET" "$MEDIA_CONTENT" | tee "$WORK/media-check.txt"
     grep -q '^media: 0 sent, [0-9]* already there, 0 failed$' "$WORK/media-check.txt" || { echo "media: the check run sent files again" >&2; exit 1; }
     rm -f "$cf" "$cf.flock" "$cf.minted"; unset R2_CRED_FILE R2_CRED_REFRESH
     echo "media: the temporary credential file is removed; the credential expires within $ttl s"
@@ -305,11 +345,29 @@ media_step() {
 # builds the theme and plugins in is printed (and kept in WORK/import-line.txt).
 # For c1 the deploy comes after the seed, with that line, so a theme or plugin
 # may be in the c1 build or in the archive.
-SRC_CONTENT=""
-if [ -n "${CONTENT:-}" ]; then
-  python3 -I "$IMP/untar.py" "$CONTENT" "$WORK/content"
-  SRC_CONTENT="$WORK/content/wp-content"
+if [ -n "${SOURCE_MEDIA_BUCKET:-}" ] && [ -z "${DRY_RUN:-}${SKIP_MEDIA:-}" ]; then
+  [ "$VARIANT" != c1 ] || { echo "media source: use variant a or b-dosql for S3 import" >&2; exit 2; }
+  SOURCE_ACCT=${CLOUDFLARE_ACCOUNT_ID:-${ACCOUNT_ID:-}}
+  SOURCE_EP=${SOURCE_S3_ENDPOINT:-${SOURCE_ACCT:+https://$SOURCE_ACCT.r2.cloudflarestorage.com}}
+  : "${SOURCE_EP:?set SOURCE_S3_ENDPOINT or CLOUDFLARE_ACCOUNT_ID}"
+  # shellcheck source=SCRIPTDIR/import/media-source.sh
+  . "$IMP/media-source.sh"
+  MEDIA_PROTOCOL=${SOURCE_MEDIA_PROTOCOL:-s3} pull_media_source "$SOURCE_EP" "$SOURCE_MEDIA_BUCKET" "${SOURCE_S3_PREFIX-uploads/}" \
+    "${SOURCE_S3_REGION:-auto}" "${SOURCE_MEDIA_CRED_FILE:-}" "$WORK/bucket-content" "$WORK/source-media.json" || exit $?
+  if [ -n "$SRC_CONTENT" ]; then
+    python3 -I "$IMP/media-pull.py" merge "$WORK/bucket-content/uploads" "$SRC_CONTENT/uploads"
+  else
+    MEDIA_CONTENT="$WORK/bucket-content"
+  fi
+  if [ -n "${R2_TYPES_FILE:-}" ]; then
+    cat "$R2_TYPES_FILE" "$WORK/source-media.json.types" > "$WORK/merged-media-types.tsv"
+    export R2_TYPES_FILE="$WORK/merged-media-types.tsv"
+  else
+    export R2_TYPES_FILE="$WORK/source-media.json.types"
+  fi
+  export R2_TYPES_FILE_SAFE=1
 fi
+MEDIA_CONTENT=${MEDIA_CONTENT:-$SRC_CONTENT}
 BUILD_WC="$APP/build/wordpress/wp-content"
 [ "$VARIANT" != c1 ] || BUILD_WC="$ROOT/research/c1-woo-container/build/wordpress/wp-content"
 VARIANT=$VARIANT python3 - "$WORK/report.json" "$BUILD_WC" "$SRC_CONTENT" "$WORK/import-line.txt" <<'PY'
@@ -358,7 +416,18 @@ fi
 
 [ -z "${DRY_RUN:-}" ] || { echo "DRY_RUN: stopped before the import"; exit 0; }
 
-if [ "$VARIANT" = a ]; then
+target_loader=()
+case "$VARIANT" in
+  d1) target_loader=(load-d1 "$WORK/site.sqlite" --config "$D1_CONFIG" --target "$D1_DATABASE") ;;
+  bunny-sqlite) target_loader=(load-bunny "$WORK/site.sqlite" --endpoint "$BUNNY_SQL_URL" --token-file "$BUNNY_SQL_TOKEN_FILE") ;;
+esac
+if [ "${#target_loader[@]}" -gt 0 ]; then
+  # Check before touching media. Send media first so a failed upload does not
+  # leave a formerly empty target that refuses a database retry.
+  python3 -I "$IMP/sqlite-transfer.py" "${target_loader[@]}" --check-only
+  media_step
+  python3 -I "$IMP/sqlite-transfer.py" "${target_loader[@]}"
+elif [ "$VARIANT" = a ]; then
   a_load
 else
 # 5. To a dbmove dump, then into the object. --replace drops the site's tables.
@@ -375,11 +444,22 @@ python3 "$APP/dbmove.py" counts "$URL" > "$WORK/counts-do.json"
 python3 "$IMP/count-check.py" "$WORK/counts-in.json" "$WORK/counts-do.json"
 fi
 
-# 6b. Uploads (media_step, above).
-media_step
+# 6b. Existing Worker destinations send uploads after loading the database.
+[ "${#target_loader[@]}" -gt 0 ] || media_step
 
 # 7. The home page, uncached: status and title.
-code=$(curl -q -s -m 120 -A wp-on-cf-import/1 -o "$WORK/home.html" -w '%{http_code}' "$URL/?nocache=import$RANDOM")
+home_curl_config=""
+if [ "$VARIANT" = bunny-sqlite ] && [ -n "${BUNNY_SITE_TOKEN:-}" ]; then
+  home_curl_config=$(python3 -I -c '
+import os, re, sys, urllib.parse
+u = urllib.parse.urlsplit(sys.argv[1]); token = os.environ["BUNNY_SITE_TOKEN"]
+if u.scheme != "https" or not re.fullmatch(r"[a-z0-9-]+\.bunny\.run", u.netloc) or not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+    sys.exit("import: invalid Bunny site origin or probe token")
+print("header = " + chr(34) + "X-Pagefeather-Probe: " + token + chr(34))
+' "$URL")
+fi
+code=$(printf '%s\n' "$home_curl_config" | curl -q -s -m 120 -K - -A wp-on-cf-import/1 -o "$WORK/home.html" -w '%{http_code}' "$URL/?nocache=import$RANDOM")
+unset home_curl_config
 title=$(python3 -c 'import re,sys,html; m=re.search(r"<title[^>]*>(.*?)</title>", open(sys.argv[1], encoding="utf-8", errors="replace").read(), re.S); print(html.unescape(m.group(1).strip()) if m else "")' "$WORK/home.html")
 echo "GET / -> $code, title: $title"
 [ "$code" = 200 ] || { echo "the home page is not 200" >&2; exit 1; }

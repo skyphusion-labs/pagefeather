@@ -18,7 +18,7 @@ A normal import targets a new site. Replacing an existing site's data requires a
 
 ## Transfer artifact
 
-The first version packages a MySQL-compatible WordPress dump and its wp-content archive. A manifest records the size and SHA-256 of each payload. The importer verifies both before parsing the database or extracting wp-content. The same archive can feed the SQLite or MySQL import path. The [import guide](../../deploy/import/README.md#import-a-transfer-archive) shows this version and the checkout-based export command. A SQLite export currently needs matching native MySQL schema.
+The checkout tools package a MySQL-compatible WordPress dump or a native SQLite file with a wp-content archive. The importer verifies the size and SHA-256 of each payload before reading it. Native SQLite transfers share the same artifact across the Durable Object, D1, and Bunny Database loaders. Conversion from native SQLite to MySQL requires the destination's native MySQL schema. The [import guide](../../deploy/import/README.md#import-a-transfer-archive) gives the source and target settings.
 
 A full export needs a consistent database snapshot and the uploads from the same write window. It also needs the theme and plugin pins that let the destination run the site. Export the uploads as files with verified paths and content digests. Keep storage configuration, API keys, and runtime-owned tables out of the artifact. Treat the archive as private because the database contains user records and password hashes.
 
@@ -27,8 +27,8 @@ A full export needs a consistent database snapshot and the uploads from the same
 | Work | Existing code | Exit criteria |
 | --- | --- | --- |
 | MySQL export | Native MySQL dump, the archive packer, and the media pull tool | Export table rows, binary values, and uploads from a provisioned site in one command. Restore that archive to both database types. |
-| SQLite export | `/_mysqlexport`, the [row converter](../../deploy/import/dosql-to-mysqldump.py), and the media pull tool | A standalone export can be made before choosing the destination. The current converter needs native schema from a prebuilt target. Restore an export to SQLite and use matching native schema when loading it to MySQL. Report missing plugin tables before changing data. |
+| SQLite round trips | The [checkout adapters](../../deploy/import/README.md#export-a-pagefeather-site) use the object dump, Wrangler D1 export, or a private Bunny SQLite snapshot. | Restore the same snapshot on all three deployed backends. Verify driver metadata, plugin tables, and numeric and binary values. |
 | Standalone import and move | [Existing import](../../deploy/import.sh), upload copier, and table count checks | The published CLI works from an empty directory. It identifies the marked Worker, matches the MySQL origin to the direct connection, prepares media and database credentials before loading, and reports how far a failed copy got. |
 | Verification and cutover | Database count checks, media read-back, and the cron hold | Test SQLite to SQLite, SQLite to MySQL, MySQL to SQLite, and MySQL to MySQL. Check posts, users, attachments, plugin rows, serialized URLs, binary fields, and upload content. Exercise credential refusal, interruption, and recovery on disposable sites. |
 
-The same artifact can serve other deployment groups once their tooling can resolve a site, read and load its database, and list and write its media. Keep provider-specific credentials, storage APIs, and routing in those deployment groups.
+R2, regional S3-compatible storage, and Bunny Storage use the same upload tree and read-back checks. Keep database and storage credentials scoped to the source or target. The published CLI still needs to resolve each site and its bindings before starting a transfer.

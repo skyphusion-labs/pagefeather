@@ -106,6 +106,15 @@ cat "$DUMP_FIXTURE"
         self.assertEqual((self.destination / "database.sql").read_bytes(), self.dump.read_bytes())
         self.assertEqual((self.destination / "wp-content.tar.gz").read_bytes(), self.content.read_bytes())
 
+    def test_optional_media_types_are_checked_and_carried(self):
+        types = self.root / "source-media.tsv"
+        content = b"uploads/fonts/test.woff2\tfont/woff2\n"
+        types.write_bytes(content)
+        output = self.root / "with-metadata.tar.gz"
+        self.invoke("pack", "--dump", self.dump, "--content", self.content, "--media-types", types, "--out", output)
+        self.invoke("unpack", output, self.destination)
+        self.assertEqual((self.destination / "media-types.tsv").read_bytes(), content)
+
     def test_existing_outputs_are_preserved(self):
         original = self.bundle.read_bytes()
         self.invoke("pack", "--dump", self.dump, "--content", self.content, "--out", self.bundle,

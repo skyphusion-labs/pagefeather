@@ -38,7 +38,7 @@ state() { python3 -I -c 'import json, sys, urllib.request; d = json.load(urllib.
 run() { # media_step in a subshell (it exits on a failure), output in $T/out
   : > "$T/tf.log"; : > "$T/media.log"; rm -rf "$T/work"; mkdir -m 700 "$T/work"
   # shellcheck disable=SC2034 # read by media_step, which eval brought in
-  ( ROOT=$REPO IMP=$T/imp WORK=$T/work SRC_CONTENT=$T/src/wp-content NAME=site-x TF=$T/tf; export MEDIA_LOG=$T/media.log
+  ( ROOT=$REPO IMP=$T/imp WORK=$T/work MEDIA_CONTENT=$T/src/wp-content NAME=site-x TF=$T/tf; export MEDIA_LOG=$T/media.log
     export CLOUDFLARE_API_TOKEN=test ACCOUNT_ID=test WFP_API="$R2/api"; unset SKIP_MEDIA MEDIA_BUCKET
     media_step; echo "rc=$?" ) > "$T/out" 2>&1 || echo "rc=$?" >> "$T/out"
 }
@@ -61,7 +61,7 @@ mkdir -p "$T/caller-work"
 (
   set -e
   # shellcheck disable=SC2034 # read by media_step
-  IMP="$HERE/.." WORK="$T/caller-work" SRC_CONTENT="$T/src/wp-content"
+  IMP="$HERE/.." WORK="$T/caller-work" MEDIA_CONTENT="$T/src/wp-content"
   unset SKIP_MEDIA R2_CRED_FILE R2_CRED_REFRESH R2_SESSION_TOKEN CLOUDFLARE_API_TOKEN
   MEDIA_BUCKET=caller-media R2_ENDPOINT="http://127.0.0.1:$(cat "$T/s3.port")"
   R2_KEY_ID=fixture-key R2_SECRET=fixture-secret

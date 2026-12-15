@@ -79,6 +79,17 @@ check "export bundle contains the upload bytes" "$(tar xOf "$T/exported/wp-conte
 check "export uses an uploads-only credential" "$(st '(d["mints"][-1]["permission"], d["mints"][-1].get("prefixes"))')" "('object-read-only', ['uploads/'])"
 check "export does not write the source bucket" "$(writes $SRCB)" 0
 
+# Configurable S3 prefixes and signing regions. An equal-size font with different bytes must be replaced.
+seed regional-source legacy/media/fonts/f.woff2 "font-good" font/woff2
+seed regional-source elsewhere/private.txt "private" text/plain
+seed regional-target sites/blog/fonts/f.woff2 "font-old!" font/woff2
+SRC_S3_REGION=eu-west-1 DST_S3_REGION=us-east-2 SRC_S3_PREFIX=legacy/media/ DST_S3_PREFIX=sites/blog/ \
+  "$MOVE" regional-source regional-target > "$T/regional.out" 2>&1
+check "regional move accepts independent SigV4 regions and remaps prefixes" "$?" 0
+check "same-size changed font is rewritten, and the second pass skips it" \
+  "$(writes regional-target):$(grep -c '^media: 0 sent, 1 already there, 0 failed$' "$T/regional.out")" "1:1"
+check "the copy excludes keys outside the selected prefix" "$(nobj regional-target)" 1
+
 # A second whole run copies 0: nothing is written to the target.
 w0=$(writes $DSTB)
 "$MOVE" $SRCB $DSTB > "$T/run2.out" 2>&1; rc=$?

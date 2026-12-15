@@ -35,8 +35,10 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import sys
 import tempfile
+from pathlib import Path
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -182,6 +184,44 @@ class Source:
             fail("could not read /_mysqlexport: " + type(e).__name__)
 
 
+class LocalSource:
+    """Expose the same page and count contract from a private SQLite snapshot."""
+
+    def __init__(self, path):
+        uri = Path(path).resolve(strict=True).as_uri() + "?mode=ro"
+        self.db = sqlite3.connect(uri, uri=True)
+        self.db.execute("PRAGMA trusted_schema=OFF")
+        self.db.execute("BEGIN")
+        self.names = [name for (name,) in self.db.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+        )]
+
+    @staticmethod
+    def quote(name):
+        return '"' + name.replace('"', '""') + '"'
+
+    def get(self, params):
+        if "stats" in params:
+            tables = {}
+            for name in self.names:
+                count = self.db.execute(f"SELECT COUNT(*) FROM {self.quote(name)}").fetchone()[0]
+                tables[name] = {"rows": count, "maxRowid": count}
+            return {"tables": tables}
+        table = params["table"]
+        if table not in self.names:
+            fail("no such table in the SQLite snapshot")
+        offset, limit = int(params["after"]), int(params["limit"])
+        name = self.quote(table)
+        # The source is in one read transaction. Primary-key ordering also works on WITHOUT ROWID tables.
+        pk = [(col[5], self.quote(col[1])) for col in self.db.execute(f"PRAGMA table_info({name})") if col[5]]
+        order = ",".join(col for _, col in sorted(pk)) if pk else "rowid"
+        cur = self.db.execute(f"SELECT * FROM {name} ORDER BY {order} LIMIT ? OFFSET ?", (limit, offset))
+        rows = [[{"$b": base64.b64encode(value).decode("ascii")} if isinstance(value, bytes) else value
+                 for value in row] for row in cur]
+        return {"columns": [col[0] for col in cur.description], "rows": rows, "n": len(rows),
+                "last": offset + len(rows), "done": len(rows) < limit}
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -214,7 +254,15 @@ def selected(stats, prefix, only, exclude):
 
 def run(a, token, work):
     ddl = native_ddl(a.ddl)
-    src = Source(a.url, token)
+    src = LocalSource(a.sqlite) if a.sqlite else Source(a.url, token)
+    try:
+        return dump(a, work, ddl, src)
+    finally:
+        if a.sqlite:
+            src.db.close()
+
+
+def dump(a, work, ddl, src):
     exclude = set(filter(None, (a.exclude if a.exclude is not None else a.prefix + "skyph_cache_versions").split(",")))
     only = [t for t in a.tables.split(",") if t] if a.tables else None
     for t in (only or []) + sorted(exclude):
@@ -280,7 +328,9 @@ def run(a, token, work):
 
 def main():
     ap = argparse.ArgumentParser(description="b-dosql /_mysqlexport to a mysqldump file")
-    ap.add_argument("--url", required=True)
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--url")
+    source.add_argument("--sqlite")
     ap.add_argument("--ddl", required=True, help="mysqldump --no-data of the TARGET (native CREATE TABLEs)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--prefix", default="wp_")
@@ -293,7 +343,9 @@ def main():
         fail("--prefix must be 1 to 40 of A-Z a-z 0-9 _")
     if not 1 <= a.page <= 2000:
         fail("--page must be 1 to 2000")
-    if a.token_file:
+    if a.sqlite:
+        token = ""
+    elif a.token_file:
         st = os.stat(a.token_file)
         if not os.path.isfile(a.token_file) or st.st_uid != os.getuid() or st.st_mode & 0o077:
             fail("--token-file must be a regular file owned by you with mode 600")
@@ -301,7 +353,7 @@ def main():
             token = f.read().strip()
     else:
         token = os.environ.get("SPIKE_TOKEN", "")
-    if not token:
+    if a.url and not token:
         fail("no spike token: --token-file FILE or SPIKE_TOKEN in the environment")
     os.umask(0o077)
     outdir = os.path.dirname(os.path.abspath(a.out))

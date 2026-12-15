@@ -28,7 +28,7 @@ echo "a: the dump's prefix $PREFIX becomes the site's $TO_PREFIX"
 # The source site's pending order emails (issue #364, import.sh step 3b for the other variants):
 # the statements mark them canceled; the SQLite copy of step 2 lists them. IMPORT_KEEP_PENDING_EMAILS=1 keeps them.
 # shellcheck disable=SC2046 # the opt-out is one flag or none
-python3 "$IMP/mysql-prepare.py" "$DUMP" "$WORK/mysql.jsonl" --prefix "$PREFIX" --to-prefix "$TO_PREFIX" --flavour "$FLAVOUR" --max-statement "$MAXST" --old "$OLD_ORIGIN" --new "$NEW_ORIGIN" --emails "$WORK/site.sqlite" $([ "${IMPORT_KEEP_PENDING_EMAILS:-0}" = 1 ] && echo --keep-emails) > "$WORK/mysql.json"
+python3 "$IMP/mysql-prepare.py" "$DUMP" "$WORK/mysql.jsonl" --prefix "$PREFIX" --to-prefix "$TO_PREFIX" --flavour "$FLAVOUR" --max-statement "$MAXST" --old "$OLD_ORIGIN" --new "$NEW_ORIGIN" ${MEDIA_REWRITE[@]+"${MEDIA_REWRITE[@]}"} --emails "$WORK/site.sqlite" $([ "${IMPORT_KEEP_PENDING_EMAILS:-0}" = 1 ] && echo --keep-emails) > "$WORK/mysql.json"
 DRY_RUN=${DRY_RUN:-} python3 - "$WORK/mysql.json" <<'PY'
 import json, os, sys
 r = json.load(open(sys.argv[1]))

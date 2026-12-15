@@ -146,12 +146,21 @@ imp WORK= TMPDIR="$T/kept-work" DUMP="$T/newer.sql" CONTENT="$T/wp-content.tar.g
 check "refused dry run (source newer): nothing is kept" "$code:$(ls -A "$T/kept-work")" "1:"
 
 # A verified bundle uses the same source checks and content paths as separate files.
-mkdir -p "$T/arc/wp-content/uploads"
+mkdir -p "$T/arc/wp-content/uploads" "$T/arc/wp-content/fonts"
+printf old-font > "$T/arc/wp-content/fonts/sample.woff2"
 printf 'image fixture' > "$T/arc/wp-content/uploads/example.jpg"
 tar czf "$T/wp-content.tar.gz" -C "$T/arc" wp-content
 python3 -I "$IMP/transfer-bundle.py" pack --dump "$T/equal.sql" --content "$T/wp-content.tar.gz" --out "$T/site.tar.gz" || exit 1
 imp BUNDLE="$T/site.tar.gz"
 check "bundle preflight reaches dry run and extracts uploads" "$code:$([ -s "$T/work$n/content/wp-content/uploads/example.jpg" ] && echo yes || echo no)" "0:yes"
+check "bundle restores legacy Font Library files under uploads/fonts" "$code:$(cat "$T/work$n/content/wp-content/uploads/fonts/sample.woff2")" "0:old-font"
+python3 -I "$IMP/transfer-bundle.py" pack --sqlite "$T/equal.sqlite" --content "$T/wp-content.tar.gz" --out "$T/sqlite-transfer.tar.gz" || exit 1
+imp BUNDLE="$T/sqlite-transfer.tar.gz"
+check "SQLite archive is accepted for Durable Object SQLite" "$code:$(grep -c '^DRY_RUN:' "$T/out")" "0:1"
+imp VARIANT=d1 D1_CONFIG="$T/wrangler.toml" D1_DATABASE=fixture-d1 BUNDLE="$T/sqlite-transfer.tar.gz" SPIKE_TOKEN=
+check "SQLite archive is accepted for D1 without a Worker token" "$code:$(grep -c '^DRY_RUN:' "$T/out")" "0:1"
+imp VARIANT=bunny-sqlite BUNNY_SQL_URL=https://fixture.lite.bunnydb.net BUNNY_SQL_TOKEN_FILE="$T/bunny.token" BUNDLE="$T/sqlite-transfer.tar.gz" SPIKE_TOKEN=
+check "SQLite archive is accepted for Bunny Database without a Worker token" "$code:$(grep -c '^DRY_RUN:' "$T/out")" "0:1"
 imp BUNDLE="$T/site.tar.gz" DUMP="$T/equal.sql"
 check "bundle and dump are refused together" "$code:$(grep -c 'BUNDLE replaces DUMP and CONTENT' "$T/out")" "2:1"
 printf 'invalid bundle' > "$T/invalid.tar.gz"

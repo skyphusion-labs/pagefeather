@@ -37,7 +37,6 @@ set -euo pipefail
 umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=${1:?source bucket} DST=${2:?target bucket}
-[ "$SRC" != "$DST" ] || { echo "media move: the source and the target are the same bucket" >&2; exit 2; }
 TTL=${R2_TEMP_TTL:-7200} STTL=${SRC_TTL:-900}
 case $STTL in ''|*[!0-9]*) echo "media move: SRC_TTL must be seconds, 60 to 3600" >&2; exit 2 ;; esac
 [ "$STTL" -ge 60 ] && [ "$STTL" -le 3600 ] || { echo "media move: SRC_TTL must be seconds, 60 to 3600" >&2; exit 2; }
@@ -47,6 +46,15 @@ ACCT=${CLOUDFLARE_ACCOUNT_ID:-${ACCOUNT_ID:-}}
 SRC_EP=${SRC_R2_ENDPOINT:-${ACCT:+https://$ACCT.r2.cloudflarestorage.com}}
 DST_EP=${DST_R2_ENDPOINT:-${ACCT:+https://$ACCT.r2.cloudflarestorage.com}}
 [ -n "$SRC_EP" ] && [ -n "$DST_EP" ] || { echo "media move: set CLOUDFLARE_ACCOUNT_ID, or SRC_R2_ENDPOINT and DST_R2_ENDPOINT" >&2; exit 2; }
+SRC_EP=${SRC_EP%/} DST_EP=${DST_EP%/}
+[ "$SRC_EP/$SRC" != "$DST_EP/$DST" ] || { echo "media move: the source and the target are the same bucket" >&2; exit 2; }
+src_prefix=${SRC_S3_PREFIX-uploads/} dst_prefix=${DST_S3_PREFIX-uploads/}
+src_region=${SRC_S3_REGION:-auto} dst_region=${DST_S3_REGION:-auto}
+src_protocol=${SRC_MEDIA_PROTOCOL:-s3} dst_protocol=${DST_MEDIA_PROTOCOL:-s3}
+[ "$src_protocol" != bunny ] || [ -n "${SRC_CRED_FILE:-}" ] || { echo "media move: Bunny needs SRC_CRED_FILE" >&2; exit 2; }
+[ "$dst_protocol" != bunny ] || [ -n "${DST_CRED_FILE:-}" ] || { echo "media move: Bunny needs DST_CRED_FILE" >&2; exit 2; }
+MEDIA_PROTOCOL=$src_protocol S3_PREFIX=$src_prefix S3_REGION=$src_region python3 -I "$HERE/media-pull.py" encoded-prefix >/dev/null
+MEDIA_PROTOCOL=$dst_protocol S3_PREFIX=$dst_prefix S3_REGION=$dst_region python3 -I "$HERE/media-pull.py" encoded-prefix >/dev/null
 W=$(mktemp -d "${TMPDIR:-/tmp}/media-move.XXXXXX")
 cleanup() { rm -rf "${W:?}"; }
 trap cleanup EXIT
@@ -61,9 +69,10 @@ if [ -n "${SRC_CRED_FILE:-}" ]; then
   scred=$SRC_CRED_FILE
 else
   [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || { echo "media move: set CLOUDFLARE_API_TOKEN, or SRC_CRED_FILE and DST_CRED_FILE" >&2; exit 2; }
+  [ -n "$src_prefix" ] || { echo "media move: bucket-root sources need an explicit read-only SRC_CRED_FILE" >&2; exit 2; }
   scred=$W/src.cred
-  python3 -I "$RT" mint "$SRC" "$STTL" "$scred" object-read-only uploads/ || { echo "media move: no source credential; nothing was read or written" >&2; exit 1; }
-  srefresh="python3 -I '$RT' mint '$SRC' '$STTL' '$scred' object-read-only uploads/"
+  python3 -I "$RT" mint "$SRC" "$STTL" "$scred" object-read-only "$src_prefix" || { echo "media move: no source credential; nothing was read or written" >&2; exit 1; }
+  printf -v srefresh 'python3 -I %q mint %q %q %q object-read-only %q' "$RT" "$SRC" "$STTL" "$scred" "$src_prefix"
 fi
 if [ -n "${DST_CRED_FILE:-}" ]; then
   [ -r "$DST_CRED_FILE" ] || { echo "media move: DST_CRED_FILE is not readable" >&2; exit 2; }
@@ -74,23 +83,23 @@ else
   dcred=$W/dst.cred
   python3 -I "$RT" mint "$DST" "$TTL" "$dcred" || { echo "media move: no target credential; nothing was written" >&2; exit 1; }
   # media.sh mints a fresh one on a refusal (an expired temporary key), as import.sh does.
-  refresh="python3 -I '$RT' mint '$DST' '$TTL' '$dcred'"
+  printf -v refresh 'python3 -I %q mint %q %q %q' "$RT" "$DST" "$TTL" "$dcred"
 fi
 
 export TMPDIR=$W/tmp
 echo "media move: pulling $SRC"
-R2_CRED_REFRESH=$srefresh python3 -I "$HERE/media-pull.py" pull "$SRC_EP" "$SRC" "$scred" "$W/wp-content" "$W/manifest.json" \
+MEDIA_PROTOCOL=$src_protocol S3_PREFIX=$src_prefix S3_REGION=$src_region R2_CRED_REFRESH=$srefresh python3 -I "$HERE/media-pull.py" pull "$SRC_EP" "$SRC" "$scred" "$W/wp-content" "$W/manifest.json" \
   || { echo "media move: FAILED while pulling $SRC; the target $DST was not touched" >&2; exit 1; }
 
 echo "media move: pushing to $DST"
-R2_TYPES_FILE=$W/manifest.json.types R2_CRED_FILE=$dcred R2_CRED_REFRESH=$refresh bash "$HERE/media.sh" "$DST_EP" "$DST" "$W/wp-content" \
+MEDIA_PROTOCOL=$dst_protocol S3_PREFIX=$dst_prefix S3_REGION=$dst_region MEDIA_VERIFY_SHA256=1 R2_TYPES_FILE=$W/manifest.json.types R2_CRED_FILE=$dcred R2_CRED_REFRESH=$refresh bash "$HERE/media.sh" "$DST_EP" "$DST" "$W/wp-content" \
   || { echo "media move: FAILED while pushing to $DST; run the same command again to finish" >&2; exit 1; }
-R2_TYPES_FILE=$W/manifest.json.types R2_CRED_FILE=$dcred R2_CRED_REFRESH=$refresh bash "$HERE/media.sh" "$DST_EP" "$DST" "$W/wp-content" > "$W/second.txt" 2>&1 \
+MEDIA_PROTOCOL=$dst_protocol S3_PREFIX=$dst_prefix S3_REGION=$dst_region MEDIA_VERIFY_SHA256=1 R2_TYPES_FILE=$W/manifest.json.types R2_CRED_FILE=$dcred R2_CRED_REFRESH=$refresh bash "$HERE/media.sh" "$DST_EP" "$DST" "$W/wp-content" > "$W/second.txt" 2>&1 \
   || { cat "$W/second.txt" >&2; echo "media move: FAILED on the second run" >&2; exit 1; }
 cat "$W/second.txt"
 grep -q '^media: 0 sent, [0-9]* already there, 0 failed$' "$W/second.txt" \
   || { echo "media move: FAILED: the second run did not send 0 (see above)" >&2; exit 1; }
 
-R2_CRED_REFRESH=$refresh python3 -I "$HERE/media-pull.py" verify "$DST_EP" "$DST" "$dcred" "$W/manifest.json" \
+MEDIA_PROTOCOL=$dst_protocol S3_PREFIX=$dst_prefix S3_REGION=$dst_region R2_CRED_REFRESH=$refresh python3 -I "$HERE/media-pull.py" verify "$DST_EP" "$DST" "$dcred" "$W/manifest.json" \
   || { echo "media move: FAILED the read-back; the target $DST is not equal to $SRC" >&2; exit 1; }
 echo "media move: done; $SRC was only read"

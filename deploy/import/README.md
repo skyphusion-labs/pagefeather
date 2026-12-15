@@ -80,68 +80,106 @@ Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA
 
 ## Import a transfer archive
 
-A transfer archive keeps the SQL dump and wp-content together. Use the same
-dump and wp-content archive from step 1 above to produce it.
+A transfer archive carries a WordPress SQL dump or SQLite file plus wp-content.
+The archive packer takes existing files. Use `--dump site.sql` for a MySQL
+dump or `--sqlite site.sqlite` for a driver-made WordPress SQLite file.
 
 ```sh
 python3 deploy/import/transfer-bundle.py pack --dump site.sql --content wp-content.tar.gz --out site-transfer.tar.gz
 ```
 
-Import it into an existing SQLite site.
+Pick the target database with `VARIANT`.
+
+| Target | Import settings |
+| --- | --- |
+| Durable Object SQLite | `VARIANT=b-dosql` (default). Use `NAME` for a checkout deployment or supply the site's `SPIKE_TOKEN`. |
+| Cloudflare D1 | `VARIANT=d1 D1_CONFIG=wrangler.toml D1_DATABASE=site-db`. Use an empty, dedicated D1 database and the usual Wrangler credentials. |
+| Bunny Database | `VARIANT=bunny-sqlite BUNNY_SQL_URL=...` and `BUNNY_SQL_TOKEN_FILE` with a private write token for an empty, dedicated database. Set `BUNNY_SITE_TOKEN` if the bunny.run test site requires its probe token for the final HTTP check. |
+| MySQL | `VARIANT=a A_LOAD_VIA=mysql` and the [MySQL connection settings](#approach-a-on-wfp). When importing a SQLite archive, also set `NATIVE_DDL` to matching native MySQL table definitions from the destination. |
 
 ```sh
 URL=https://my-site.acct.workers.dev NAME=my-site BUNDLE=site-transfer.tar.gz ./deploy/import.sh
 ```
 
-For a MySQL site, use the same archive with `VARIANT=a A_LOAD_VIA=mysql`
-and the [MySQL connection settings](#approach-a-on-wfp). Both commands use
-the normal database replacement, URL rewrite, and upload verification steps.
 The target needs the source site's active themes and plugins in its build.
-Set `DRY_RUN=1` to check the archive and prepare the import without loading it.
-
-The bundle file is private and contains user records and password hashes.
-The importer checks both payloads against the manifest before it prepares the
-database. The archive packer takes existing files.
+D1 and Bunny Database refuse a populated destination. The existing Durable
+Object and MySQL commands replace data. Set `DRY_RUN=1` to prepare the
+import and check the archive without loading it. The archive contains
+user records and password hashes. Keep it private.
 
 ## Export a Pagefeather site
 
-Stop writes to the source while the database and uploads are collected. On a
-MySQL site, export through the direct database connection. Use the `MYSQL_*`
-settings described in [Approach A on WfP](#approach-a-on-wfp) with a
-read-only user for the source site's database. Use the MySQL `mysql` and
-`mysqldump` clients. Set `WP_TABLE_PREFIX` if the source uses a prefix
-other than `wp_`.
+Stop writes while collecting the database and uploads. Set `OUT` to a new
+archive path and choose the database source.
+
+| Source | Export settings |
+| --- | --- |
+| Durable Object SQLite | `VARIANT=b-dosql URL=...` and the site's `SPIKE_TOKEN`. The existing object dump route carries application rows and schema. Its numeric precision and internal sequence limits also apply here. To export as MySQL SQL, pass matching `NATIVE_DDL`. |
+| Cloudflare D1 | `VARIANT=d1 D1_CONFIG=wrangler.toml D1_DATABASE=site-db`. The export reads the remote database through the pinned Wrangler. |
+| Bunny Database | `VARIANT=bunny-sqlite BUNNY_SQLITE_SNAPSHOT=site.sql.gz` reads a [Bunny SQLite snapshot](../../research/bunny-edge/README.md). Alternatively, set `BUNNY_SQLITE_SNAPSHOT_KEY` to an explicit private snapshot object and supply the Bunny Storage settings below. Take the snapshot during the same write freeze as the uploads. |
+| MySQL | `VARIANT=a` and the [MySQL connection settings](#approach-a-on-wfp). Use a read-only user and install the MySQL `mysql` and `mysqldump` clients. Set `WP_TABLE_PREFIX` for a non-default prefix. Triggers are omitted. |
+
+Use `CONTENT` to include an existing wp-content archive. Set `MEDIA_BUCKET`
+to include uploads from object storage. The export can combine both sources
+and refuses overlapping files with different bytes. The archive keeps the
+supplied theme and plugin files, translations, media, and fonts. Use the
+normal build step to select theme and plugin code for the destination.
 
 ```sh
 VARIANT=a MEDIA_BUCKET=source-media OUT=site-transfer.tar.gz ./deploy/export.sh
 ```
 
-On a SQLite site, give the source Worker URL, its operator token in
-`SPIKE_TOKEN`, and matching native MySQL DDL for the site's tables. The
-[row converter](#move-a-b-dosql-sites-rows-skyphusion-labspagefeather1750)
-explains how to get that DDL and which tables it exports.
+A native SQLite archive can move among the three SQLite backends without
+MySQL DDL. When converting it to MySQL at import, use the
+[row converter's DDL instructions](#move-a-b-dosql-sites-rows-skyphusion-labspagefeather1750).
 
-```sh
-URL=https://old-site.acct.workers.dev NATIVE_DDL=native.sql MEDIA_BUCKET=source-media OUT=site-transfer.tar.gz ./deploy/export.sh
-```
+## Import or move uploads from another storage service
 
-For both exports, provide `CLOUDFLARE_API_TOKEN` and
-`CLOUDFLARE_ACCOUNT_ID` to mint a read-only key for the source bucket's
-`uploads/` prefix. You can use a private read-only `R2_CRED_FILE` or
-supply a local `CONTENT` archive instead. Review the media pull summary
-for skipped keys. Store the bundle privately. The export collects uploads
-and SQL. Keep the site's deployed theme and plugin pins with the bundle.
-For a direct MySQL export, triggers are omitted. The importer writes
-uploads with content types derived from their file names.
+The [SSH source](#read-the-source-over-ssh) and `CONTENT` carry local
+WordPress files. To add offloaded uploads to the same import, set
+`SOURCE_MEDIA_BUCKET` with `SOURCE_S3_ENDPOINT`, `SOURCE_S3_REGION`,
+`SOURCE_S3_PREFIX` and `SOURCE_MEDIA_CRED_FILE` as needed. Use
+`SOURCE_MEDIA_PROTOCOL=bunny` for Bunny Storage HTTP. If the database stores
+absolute URLs pointing to the old object store or CDN, set `MEDIA_FROM_URL`
+to the old public uploads base. The importer maps that base to the new site's
+uploads path, including URLs inside PHP serialized values. Reconfigure any
+offload plugin that still generates URLs from its provider settings.
 
-The published CLI and a single command for the full move are part of the
-[site portability plan](../../docs/engineering/site-portability.md).
+On export and on the import destination, use `MEDIA_BUCKET`, `R2_ENDPOINT`,
+`S3_REGION`, `S3_PREFIX`, `MEDIA_PROTOCOL` and `R2_CRED_FILE`. For R2,
+the account and deploy token can mint a bucket-scoped temporary credential.
+For other providers, provide a private credential file. S3 credentials use
+`R2_KEY_ID`, `R2_SECRET` and optional `R2_SESSION_TOKEN`. Prefixes default
+to `uploads/`. An explicitly empty S3 prefix reads the root and requires a
+read-only credential for a dedicated media bucket.
+
+For Bunny Storage, set `MEDIA_PROTOCOL=bunny`, use the regional Storage HTTP
+endpoint without the zone path, and set the bucket to the zone name. Write
+`BUNNY_STORAGE_ACCESS_KEY` in the private credential file using the zone
+password. Existing Bunny Storage zones work through the
+[Bunny Storage HTTP API](https://bunny.net/docs/api-reference/storage).
+
+For a media-only copy, run `deploy/import/media-move.sh SOURCE TARGET`. Set
+`SRC_MEDIA_PROTOCOL` and `DST_MEDIA_PROTOCOL` independently. Use
+`SRC_R2_ENDPOINT` and `DST_R2_ENDPOINT`, the two credential files
+(`SRC_CRED_FILE` and `DST_CRED_FILE`), and the optional
+`SRC_S3_REGION`, `DST_S3_REGION`, `SRC_S3_PREFIX`, and `DST_S3_PREFIX`
+to choose the two stores and prefixes. Use a read-only source credential.
+The same copy and verification include fonts under `uploads/fonts/`.
+Imports also recognize older archives that store Font Library files in
+`wp-content/fonts/`. A second pass checks SHA-256 before skipping existing
+objects, so a different file of the same size is replaced.
+
+The upload path reports excluded dot files, executable PHP uploads, and
+oversize keys. The site build uses its own database and cache drop-ins and
+loads mu-plugins only when explicitly selected. The published CLI and
+cutover workflow are part of the [site portability plan](../../docs/engineering/site-portability.md).
 
 ## A source that is already SQLite
 
 **Known limit: no step here makes this file from a stock site.** A stock WordPress site on MySQL has no driver-made SQLite file, and this repository has no command that makes one from it. For that site, use `DUMP` (steps 1 to 4 above). Use `SQLITE` only when you already have the file. The SQLite path was not run in the pi1211 stranger rows for this reason.
 
-A site that already keeps its database in SQLite made by the `sqlite-database-integration` driver needs no MySQL dump. A c1 container store is one example, and so is its Litestream replica restored to a file. Give the file as `SQLITE` in place of `DUMP` (variant `b-dosql` only):
+A site that already keeps its database in SQLite made by the `sqlite-database-integration` driver needs no MySQL dump. A c1 container store is one example, and so is its Litestream replica restored to a file. Give the file as `SQLITE` in place of `DUMP` (variants `b-dosql`, `d1`, and `bunny-sqlite`):
 
 ```sh
 URL=https://my-site.acct.workers.dev NAME=my-site SQLITE=store.sqlite CONTENT=wp-content.tar.gz ./deploy/import.sh

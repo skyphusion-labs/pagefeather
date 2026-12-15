@@ -108,6 +108,9 @@ class H(http.server.BaseHTTPRequestHandler):
         auth = self.headers.get("authorization", "")
         i = auth.find("Credential=")
         kid = auth[i + len("Credential="):].split("/", 1)[0] if i >= 0 else None
+        region = {"regional-source": "eu-west-1", "regional-target": "us-east-2"}.get(bucket)
+        if region and f"/{region}/s3/aws4_request" not in auth:
+            return False
         with lock:
             c = creds.get(kid)
             ok = bool(c) and c["bucket"] == bucket and self.headers.get("x-amz-security-token") == c["token"]
