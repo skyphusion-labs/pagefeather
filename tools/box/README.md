@@ -252,3 +252,21 @@ Then `NAMESPACE`, `SITEMAP_TITLE`, `OUTBOUND_NAME` and `STATE_BUCKET_NAME` go in
 - **A failed step fails the job** (exit 22, the box marks FAILED, redacted results still ship): a failed add, grants check, sample load, preseed, seed, prepare, run (an exit other than 0 or 1), summarize, a requested arm with no report, or a test total that is not the expected one (wp 22, wc 229, wc-api 214 on the Hyperdrive tiers and 244 on b-dosql). Playwright exit 1 (failing tests) is a result.
 - **Finalize removes Cloudflare parts only**, by exact name: `site remove` for kind a and b-dosql, `deploy/destroy.sh` for approach A, then a presigned HEAD of the state object `env:/<site>/deploy/<site>/terraform.tfstate` in `wp-on-cf-tfstate` must read 404 (any other answer is "not shown gone", exit 21). After each approach A deploy the same probe must read 200, or the 404 later proves nothing. `resources.txt` (names only) is written before each create and ships in `/root/out`.
 - **A run name is never reused.** `box.py create` reads the run's markers first and refuses (exit 3) when any is present or unreadable. `BOX_RUN_MUST_CONTAIN=bl1203` makes it refuse a run name without that tag (exit 2).
+
+## The mr1214 latency attribution job (`tools/box/jobs/mr1214-latency/`, #2549)
+
+Measure only: where the time goes, per tier and request class, with the share of p50 and p95 for each part (network, hop, queue, boot, php, database, body send, unattributed). `tests/load/attrib.py` is the client; `lat_cf.py` makes the Hyperdrive configs and reads Workers Logs; the three scripts follow the run-3 pattern (`prep.sh` root, no creds; `untrusted.sh` builds the bundles as `pfjob`; `job.sh` root with creds). Account 32ce15b8 only, names `mr1214l-` and `pf-sa-mr1214l-` only, the exact database host `rc1212-mysql.mysql.database.azure.com`.
+
+**Before create.** `sed` the placeholders and read the files back: `__PF_SHA__` (prep and untrusted; the commit that holds this job), `__CONFIGS__` (untrusted and job, the same text) and `__RUN__` (job).
+
+```
+export BOX_OUTPUTS="out.tgz STOP.txt?" BOX_PUBLIC_KEYS="CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C20_USER C20_DATABASE C100_USER C100_DATABASE" BOX_CREDS_FILE=<creds file>
+python3 -I tools/box/box.py create mr1214l-w1 tools/box/jobs/mr1214-latency/job.sh --creds-late --prep tools/box/jobs/mr1214-latency/prep.sh --untrusted tools/box/jobs/mr1214-latency/untrusted.sh
+python3 -I tools/box/box.py release mr1214l-w1 <creds file>     # after build-done
+```
+
+**Windows.** The plan is ONE window: `CONFIGS="a-c20 a-c100 b"`, one box, one token of 6 h (TM-MR1214 MUST 14 allows more than 3 h for a row that states why: one sequential client host runs three configs, so every cell shares one client; the reason is in `plan.json`). Cells take about 40 minutes per config, builds and teardown are extra. The job stops starting cells 15 minutes before the token ends, notes each cell not run (`notes.txt`), then tears down and reads every `mr1214l-` name back absent. Two windows also work (`a-c20 a-c100`, then `b`, 3 h each): the job takes any subset.
+
+**creds.env keys (fixed, checked before the file is read).** Always `CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID`. With `a-c20` or `a-c100`: `AZ_MYSQL_HOST HD_CA_CERT_ID` (the id of the resident CA certificate, a UUID with dashes as `mtls_certificates` returns it, passed and compared unchanged, referenced and never changed). With `a-c20`: `C20_USER C20_PASSWORD C20_DATABASE`. With `a-c100`: `C100_USER C100_PASSWORD C100_DATABASE`. The token needs Workers Scripts Edit, Workers KV Storage Edit, Workers R2 Storage Edit, Hyperdrive Edit and Workers Observability Read; no zone group and no SSL and Certificates Write.
+
+**Limits, stated.** Workers Logs are read through the telemetry query API; the call shape is from the docs, not measured, and the job stops (no header fallback) when it cannot find the probe id in the answer. Date.now() moves only at I/O in a Worker, so CPU between I/O points lands in "unattributed". The tests (`tools/box/tests/mr1214-test.py`) prove the decision paths and the guards on stubs; the first real run is the proof.
