@@ -168,9 +168,9 @@ def run_chain(a, d=None):
         rc, out = d.run(["az", "mysql", "flexible-server", "firewall-rule", "delete", "-g", a["az_rg"], "-n", a["az_server"], "--rule-name", old, "--yes"], dict(os.environ))
         if rc != 0:
             raise Stop("old-destroy", "az firewall-rule delete of %s exited %d: the rule may still let the old IP in" % (old, rc))
-        rc, out = d.run(["az", "mysql", "flexible-server", "firewall-rule", "show", "-g", a["az_rg"], "-n", a["az_server"], "--rule-name", old, "-o", "none"], dict(os.environ))
-        if rc == 0:
-            raise Stop("old-destroy", "the Azure firewall rule %s still reads back after the delete" % old)
+        rc, out = d.run(["az", "mysql", "flexible-server", "firewall-rule", "list", "-g", a["az_rg"], "-n", a["az_server"], "--query", "[?name=='%s'] | length(@)" % old, "-o", "tsv"], dict(os.environ))
+        if rc != 0 or out.strip() != "0":   # gone only when az answered (exit 0) and counted none; "az could not answer" is not "gone"
+            raise Stop("old-destroy", "the Azure firewall rule %s is not read back gone after the delete (az exit %d, count %r)" % (old, rc, out.strip()[:20]))
 
     def old_token():
         if not a.get("old_token_id"):
@@ -228,6 +228,8 @@ def run_chain(a, d=None):
             bad = "the mint command exited %d" % rc
         elif set(m.get("groups") or []) != WANT_GROUPS or len(m.get("groups") or []) != 6:
             bad = "the token holds other groups than the six"
+        elif base_account() is None:
+            bad = "the account of the base env is not readable, so the token account cannot be checked"
         elif m.get("account") != base_account():
             bad = "the token is not on the account of the base env (the mint output has no \"account\", or another one)"
         else:

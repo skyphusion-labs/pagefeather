@@ -1361,9 +1361,10 @@ MUTANTS = (
     ("PB-verify-del", "prebox leaves a config after a failed verify", '                drc, _ = run_cmd(latc + ["hyperdrive-delete", hid, "--made-file", made], env, "hyperdrive-delete")  # always: a verify that failed must not leave the config', '                drc = 0  # always: a verify that failed must not leave the config'),
     ("PB-inv", "prebox ignores owned names left on the account", '                if rc != 0:\n                    run_cmd(latc + ["inventory"]', '                if False:\n                    run_cmd(latc + ["inventory"]'),
     ("CH-fetch-file", "the chain does not read the fetched out.tgz", "        if not (os.path.isfile(f) and os.path.getsize(f) > 0):", "        if False:"),
-    ("CH-groups", "the chain accepts any token groups", '            elif set(m.get("groups") or []) != WANT_GROUPS or len(m.get("groups") or []) != 6:', "            elif False:"),
-    ("CH-life", "the chain accepts any token life", "                if left is None or left > MAX_LIFE_S:", "                if left is None:"),
-    ("CH-policy-del", "a token that failed the policy is not deleted", '                d.run(os.environ.get("PREBOX_DEL_CMD", "false").split() + [tid], dict(os.environ))  # a token that failed the policy is deleted now', "                pass  # a token that failed the policy is deleted now"),
+    ("CH-groups", "the chain accepts any token groups", '        elif set(m.get("groups") or []) != WANT_GROUPS or len(m.get("groups") or []) != 6:', "        elif False:"),
+    ("CH-account", "the chain accepts a token on another account", '        elif m.get("account") != base_account():', "        elif False:"),
+    ("CH-life", "the chain accepts any token life", "            if left is None or left > MAX_LIFE_S:", "            if left is None:"),
+    ("CH-policy-del", "a token that failed the policy is not deleted", '        rc, out = d.run(os.environ.get("PREBOX_DEL_CMD", "false").split() + [tid], dict(os.environ))\n        return "%s; token %s %s"', '        rc, out = 1, ""\n        return "%s; token %s %s"'),
     ("CH-build-failed", "the chain does not stop on a FAILED build", '            if m.get(s):\n                raise Stop(step, "%s reads %s" % (run, s))', '            if False:\n                raise Stop(step, "%s reads %s" % (run, s))'),
     ("CH-ip", "the chain accepts an unassigned IP", 'or ip == "0.0.0.0":', "or False:"),
 )

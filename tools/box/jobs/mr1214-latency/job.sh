@@ -228,7 +228,7 @@ teardown_all() {
   else echo "END: NOT CLEAN: see inventory-end.json; remove those names by hand" >> "$O/notes.txt"; echo "STOPPED: not clean at the end: see inventory-end.json" >> "$O/STOP.txt"; fi
 }
 finalize() {
-  local rc=$? S=$PFD/tests/conformance stop="" vf=$RT/vals.txt x="" f
+  local rc=$? S=$PFD/tests/conformance stop="" vf=$RT/vals.txt x="" f gwhy=""
   local -a missed=()
   trap - EXIT
   set +e; set +o pipefail

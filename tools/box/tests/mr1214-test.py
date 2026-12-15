@@ -453,14 +453,13 @@ if BASH:
     stopf = os.path.join(root, "out", "STOP.txt")
     check("job wa-c100 (box w5): the creds key check runs BEFORE the finalize trap: exit 19, the real reason is in out/STOP.txt, and the finalize never ran (it would have hidden it)",
           (rc, os.path.exists(stopf) and "not in the fixed list" in open(stopf).read(), "finalize start" in out), (19, True, False))
+    shutil.rmtree(root, ignore_errors=True)  # the root of the C20 key test above
     gjob = JOB.replace('python3 -I "$S/scan.py" gather', 'sh -c "echo scan: STOP: a secret-named value C20_PASSWORD is shorter than 8 characters ab! >&2; exit 2" x', 1)
     assert gjob != JOB
     rc, out, root = run_job("a-c20", creds(), job=gjob)
     stopt = open(os.path.join(root, "out", "STOP.txt")).read() if os.path.exists(os.path.join(root, "out", "STOP.txt")) else ""
     check("job finalize (ernst 8): a gather that refuses wipes the output but the STOP line keeps the reason: the failed finalize step, the job rc and step, and scan.py's own line (the key, no value)",
           (rc >= 20, "could not gather the secret values" in stopt, "job rc 22 at step" in stopt, "C20_PASSWORD" in stopt and "shorter" in stopt, "!" in stopt), (True, True, True, True, False))
-
-    shutil.rmtree(root, ignore_errors=True)
     shutil.rmtree(root, ignore_errors=True)
     rc, out, calls, root = run_job2("wa-c100", wacreds(drop="C100_DATABASE=mr1214ldb100\n"))
     check("job wa-c100: the C100 keys are required", ("creds.env lacks the key C100_DATABASE" in out, "STEP 1" in out), (True, False))
@@ -545,6 +544,7 @@ esac
         shutil.rmtree(hp, ignore_errors=True)
 
 # ---- ernst F1 to F6 (#2560 review 6342691673): the controls that were green under mutation now have a red case of their own
+HARNESS_ROOTS = []
 if BASH:
     def fn_text(name, text=JOB):
         m = re.search(r"^%s\(\) (\(|\{)[^\n]*\n" % name, text, re.M)
@@ -878,7 +878,7 @@ if BASH:
           (JOB.find("probe2") >= 0 and JOB.find('smoke_cfg "$cfg" "$url" "$woo"') > JOB.find("probe2"), 0 <= JOB.find('smoke_cfg "$cfg" "$url" "$woo"') < JOB.find('log "cold idle'),
            '[ "$verdict" = 10 ] && break' in JOB, '[ "$verdict" = 11 ] && break' in JOB), (True, True, True, True))
     def harness(script_tail, env_extra=None):
-        rt = tempfile.mkdtemp(prefix="mr1214h.")
+        rt = tempfile.mkdtemp(prefix="mr1214h."); HARNESS_ROOTS.append(rt)  # callers read files from rt after the call: removed at the end of the file
         os.makedirs(os.path.join(rt, "bin")); os.makedirs(os.path.join(rt, "stage"))
         stub = os.path.join(rt, "bin", "python3")
         open(stub, "w").write('#!/bin/sh\ncase " $* " in\n *" cell "*)\n  echo "$*" >> "$RT/cell.calls"\n  case " $* " in *" --cls $STUB_FAIL_CLS "*) echo "$STUB_CELL_OUT"; exit "${STUB_FAIL_RC:-5}";; esac\n  echo \'{"cell": "x"}\'; exit "${STUB_CELL_RC:-0}";;\nesac\nexec %s "$@"\n' % REAL_PY)
@@ -956,5 +956,6 @@ if BASH:
     rc, out, calls, stop, prog, notes, rt = harness(': > "$PROGCFG"\nprogress_state a deploy running\nprogress_push; echo "push rc=$?"\n', {"STUB_CURL_RC": "22"})
     check("progress_push RED path: a failed put never fails the job (rc 0) and is logged in progress.put.log", ("push rc=0" in out, "progress put failed" in open(os.path.join(rt, "progress.put.log")).read()), (True, True))
 
+for _rt in HARNESS_ROOTS: shutil.rmtree(_rt, ignore_errors=True)
 print("FAILS: %d" % fails)
 sys.exit(1 if fails else 0)

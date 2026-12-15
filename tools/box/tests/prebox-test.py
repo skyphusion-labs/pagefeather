@@ -312,8 +312,10 @@ class Deps:
         if tag in self.script:
             r = self.script[tag]
             return r(argv) if callable(r) else r
+        if tag == "az" and "list" in argv:   # the old box's rule read back: a count, 0 once gone; az_list_rc models "az could not answer"
+            if "az_list_rc" in self.script: return self.script["az_list_rc"], ""
+            return 0, ("1" if self.script.get("old_rule_stays") else "0") + "\n"
         if tag == "az" and "show" in argv:
-            if "mr1214l-w4" in argv: return (0 if self.script.get("old_rule_stays") else 1), ""   # the old box's rule: gone after the delete
             return 0, self.script.get("ip", "203.0.113.7") + "\n"
         if tag == "MINT":
             j = json.dumps({"minted": "b" * 32, "expires": self.expires, "groups": sorted(chain.WANT_GROUPS) if self.groups is None else self.groups, "account": self.account}) + "\n"
@@ -410,12 +412,15 @@ check("chain release RED (ernst 6): a release that fails deletes the token (DEL 
 check("chain release RED (ernst 6): no token file after a release stop", os.path.exists(tokfile(td)), False)
 td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = fetch_ok(td)
 e = run_stop(d, td)
-rules = [c for c in d.calls if c and c[0] == "az" and ("delete" in c or ("show" in c and "mr1214l-w4" in c))]
-check("chain old rule (ernst 7): after destroy the old box's Azure rule is deleted by its name and read back gone", ([("delete" in c) for c in rules], [c[c.index("--rule-name") + 1] for c in rules], order(d).index("destroy") < order(d).index("az", order(d).index("destroy"))),
-      ([True, False], ["mr1214l-w4", "mr1214l-w4"], True))
+rules = [c for c in d.calls if c and c[0] == "az" and ("delete" in c or "list" in c)]
+check("chain old rule (ernst 7): after destroy the old box's Azure rule is deleted by its name and read back gone", ([("delete" in c) for c in rules], [c[c.index("--rule-name") + 1] for c in rules if "delete" in c], order(d).index("destroy") < order(d).index("az", order(d).index("destroy"))),
+      ([True, False], ["mr1214l-w4"], True))
 td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = fetch_ok(td); d.script["old_rule_stays"] = True
 e = run_stop(d, td)
 check("chain old rule RED (ernst 7): a rule that still reads back after the delete stops at old-destroy, before the old token delete", (getattr(e, "step", None), [o for o in order(d) if o in ("DEL", "MINT")]), ("old-destroy", []))
+td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = fetch_ok(td); d.script["az_list_rc"] = 1
+e = run_stop(d, td)
+check("chain old rule RED (ernst 7): an az read back that cannot answer (exit 1) is not gone: it stops at old-destroy", (getattr(e, "step", None), [o for o in order(d) if o in ("DEL", "MINT")]), ("old-destroy", []))
 
 # the pre-box on the REAL values and on the mint output (ernst 3, 4, 5)
 for label, kw, want_step in (
