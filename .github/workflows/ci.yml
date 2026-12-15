@@ -224,6 +224,10 @@ jobs:
         # approval-at-head.yml reads the PR and head sha from the queue branch name. This runs the
         # REAL parse block on good and bad refs, and checks the three workflows answer merge_group.
         run: tests/ci/merge-group-ref-test.sh
+      - name: opcache-build path decision sees a renamed file (#2643)
+        # opcache-build.yml decides from git diff --name-only; without --no-renames a file moved out of runtime/ lists only
+        # its new path and the required build skips. This runs the REAL decision block on a rename and on controls.
+        run: tests/ci/opcache-paths-rename-test.sh
       - name: Release bundle manifest (issue #405)
         # deploy/release: the manifest the one-click admin checks a downloaded bundle against. Offline.
         run: |
