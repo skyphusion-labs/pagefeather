@@ -18,17 +18,18 @@ def check(label, ok):
         fails += 1
 
 
-ci = open(os.path.join(cs.ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+ci = open(os.path.join(cs.ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8", newline="").read()
+nightly = open(os.path.join(cs.ROOT, ".github", "workflows", cs.NIGHTLY_FILE), encoding="utf-8", newline="").read()
 base = open(os.path.join(cs.ROOT, "tests", "ci", "ci-steps-baseline.txt"), encoding="utf-8").read().split("\n")
 others = cs.load_others()
-real = cs.check(ci, others, base)
+real = cs.check(ci, others, base, nightly)
 check("the real ci.yml has no failure %s" % real[:3], real == [])
 keys = [b for b in base if b]
 check("the baseline is non-empty and has no duplicate key (its size is not pinned: a baseline edit is the reviewed act)", bool(keys) and len(set(keys)) == len(keys))
 
 
-def red(label, text=None, oth=None, bs=None, want=None):
-    errs = cs.check(ci if text is None else text, others if oth is None else oth, base if bs is None else bs)
+def red(label, text=None, oth=None, bs=None, want=None, nt=None):
+    errs = cs.check(ci if text is None else text, others if oth is None else oth, base if bs is None else bs, nightly if nt is None else nt)
     check("%s -> red%s" % (label, "" if not want else " (%s)" % want),
           bool(errs) and (want is None or any(want in e for e in errs)))
 
@@ -86,6 +87,34 @@ red("a workflow-level concurrency, cancel-in-progress missing", conc_to("concurr
 red("a workflow-level concurrency, an extra key", conc_to("concurrency:\n" + CG + CC + "  extra: 1\n"), want="workflow-level concurrency")
 red("a workflow-level concurrency, cancel-in-progress widened with an or", conc_to("concurrency:\n" + CG + "  cancel-in-progress: ${{ github.event_name == 'pull_request' || true }}\n"), want="workflow-level concurrency")
 red("a job-level concurrency on the aggregator", ci.replace("    if: always()\n", "    if: always()\n    concurrency: {group: x, cancel-in-progress: true}\n", 1), want="aggregator has `concurrency:`")
+# ernst MUST-1: the block is read to the next top-level key, past a blank line or a column-0 comment
+red("a real concurrency block, a blank line, then a second cancel-in-progress", conc_to(conc + "\n  cancel-in-progress: true\n"), want="workflow-level concurrency")
+red("a real concurrency block, a column-0 comment, then a second cancel-in-progress", conc_to(conc + "# note\n  cancel-in-progress: true\n"), want="workflow-level concurrency")
+# line separators other than LF
+for name, sep in (("U+2028", "\u2028"), ("U+2029", "\u2029"), ("U+0085", "\u0085"), ("a bare CR", "\r")):
+    red("ci.yml with %s in a comment" % name, ci.replace("# Cancel a superseded", "# Cancel%sa superseded" % sep, 1), want="line separator")
+    red("ci-nightly-check.yml with %s" % name, None, nt=nightly.replace("# ci runs nightly", "# ci%sruns nightly" % sep, 1), want="line separator")
+# the trigger set is pinned
+for label, mut in (
+    ("pull_request_target added", ci.replace("  merge_group:\n", "  merge_group:\n  pull_request_target:\n", 1)),
+    ("workflow_run added", ci.replace("  merge_group:\n", "  merge_group:\n  workflow_run:\n    workflows: [x]\n", 1)),
+    ("push put back", ci.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n    branches: [main]\n", 1)),
+    ("schedule removed", ci.replace("  schedule:\n    - cron: '17 5 * * *'\n", "", 1)),
+    ("a second cron", ci.replace("    - cron: '17 5 * * *'\n", "    - cron: '17 5 * * *'\n    - cron: '1 1 * * *'\n", 1)),
+    ("a flow-style filter on pull_request", ci.replace("  pull_request:\n", "  pull_request: {branches: [nope]}\n", 1)),
+    ("a branches filter under pull_request", ci.replace("  pull_request:\n", "  pull_request:\n    branches: [nope]\n", 1)),
+):
+    red("the trigger set with %s" % label, mut, want="triggers are not exactly")
+# ci-nightly-check.yml is pinned by sha256
+red("ci-nightly-check.yml with a one-byte change", None, nt=nightly.replace("max_age=93600", "max_age=93601", 1), want="sha256")
+red("ci-nightly-check.yml with a trailing newline added", None, nt=nightly + "\n", want="sha256")
+# no other workflow may share ci's concurrency group
+for label, body in (
+    ("the literal ci-pull_request", "name: x\nconcurrency:\n  group: ci-pull_request-1\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"),
+    ("the literal ci-schedule", "name: x\nconcurrency:\n  group: ci-schedule-${{ github.run_id }}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"),
+    ("group: ci", "name: x\nconcurrency:\n  group: ci\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"),
+):
+    red("a second workflow with %s as its group" % label, None, dict(others, **{"x.yml": body}), want="could equal ci")
 red("a part without its setup step", ci.replace("      - run: php -v\n", "", 1), want="setup steps")
 red("the coverage checkout persists credentials", ci.replace("      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: Install pcov", "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - name: Install pcov", 1), want="coverage job checks out")
 # the failure text says the fix
@@ -98,41 +127,21 @@ red("a top-level key not in the allowlist", ci.rstrip("\n") + "\ndefaults:\n  ru
 red("a paths filter under a trigger", ci.replace("  merge_group:\n", "  merge_group:\n    paths: ['docs/**']\n", 1), want="path filter")
 red("a second on: after the jobs hiding a path filter", ci.rstrip("\n") + "\non:\n  pull_request:\n    paths: ['x']\n", want="twice")
 # the nightly check workflow (#2632): a scheduled job with a write token, so it must stay inert (ernst TM-CI1207, TM-CT1216-26)
-chk = open(os.path.join(cs.ROOT, ".github", "workflows", "ci-nightly-check.yml"), encoding="utf-8").read()
-def chk_errs(t):
-    e = []
-    t = re.sub(r"^[ \t]*#[^\n]*\n", "", t, flags=re.M)  # a comment may say the word checkout
-    if not re.search(r"^on:\n  schedule:\n    - cron: '[0-9]+ [0-9]+ \* \* \*'\n  workflow_dispatch:\n", t, re.M):
-        e.append("trigger")
-    if not re.search(r"^permissions: \{\}\s*$", t, re.M):
-        e.append("top-level permissions")
-    if re.search(r"checkout|download-artifact|^\s+-?\s*uses:", t, re.M):
-        e.append("checkout, artifact or action")
-    if "${{" in t.split("    steps:\n", 1)[-1]:
-        e.append("interpolation in run")
-    perms = re.findall(r"^      ([a-z-]+): (\w+)\s*$", t.split("    env:", 1)[0], re.M)
-    if perms != [("actions", "read"), ("issues", "write")]:
-        e.append("job permissions")
-    if not re.search(r"^  check:\n", t, re.M) or re.search(r"^  ci:\n", t, re.M):
-        e.append("job id")
-    if "max_age=93600 # 26 h" not in t or '"$age" -gt "$max_age"' not in t:
-        e.append("26 h bound")
-    if "event=schedule" not in t or "branch=main" not in t or "status=completed" not in t:
-        e.append("scheduled main run")
-    return e
-check("the real ci-nightly-check.yml is inert %s" % chk_errs(chk), chk_errs(chk) == [])
+chk = nightly
+check("the real ci-nightly-check.yml has no failure %s" % cs.nightly_errs(chk), cs.nightly_errs(chk) == [])
 for label, mut, want in (
     ("a checkout in the nightly check", chk.replace("    steps:\n", "    steps:\n      - uses: actions/checkout@v4\n", 1), "checkout"),
-    ("no top-level permissions in the nightly check", chk.replace("permissions: {}\n", "", 1), "top-level"),
-    ("a wider job permission in the nightly check", chk.replace("      issues: write\n", "      issues: write\n      contents: write\n", 1), "job permissions"),
-    ("a context interpolated in the nightly run block", chk.replace('title="ci nightly failed on main"', 'title="${{ github.head_ref }}"', 1), "interpolation"),
-    ("the 26 h bound removed", chk.replace("max_age=93600 # 26 h in seconds", "max_age=999999999", 1), "26 h bound"),
-    ("the age test removed", chk.replace('"$age" -gt "$max_age"', "false", 1), "26 h bound"),
-    ("the nightly check query losing status=completed", chk.replace("&status=completed", "", 1), "scheduled main run"),
-    ("the nightly check reading any event", chk.replace("event=schedule", "event=push", 1), "scheduled main run"),
-    ("the nightly check trigger a push", chk.replace("  schedule:\n    - cron: '23 8 * * *'\n", "  push:\n", 1), "trigger"),
-    ("the nightly check job named ci", chk.replace("  check:\n", "  ci:\n", 1), "job id"),
+    ("a flow-style uses in the nightly check", chk.replace("    steps:\n", "    steps:\n      - {uses: some/action@v1}\n", 1), "uses:"),
+    ("no top-level permissions in the nightly check", chk.replace("permissions: {}\n", "", 1), "permissions: {}"),
+    ("a context interpolated in the nightly run block", chk.replace('title="ci nightly failed on main"', 'title="${{ github.head_ref }}"', 1), "expression"),
+    ("the 26 h bound removed", chk.replace("max_age=93600 # 26 h in seconds", "max_age=999999999", 1), "sha256"),
+    ("the conclusion test replaced", chk.replace('[ "$conclusion" != "success" ]', "false", 1), "sha256"),
+    ("the final exit 1 changed to exit 0", chk[:chk.rindex("exit 1")] + "exit 0" + chk[chk.rindex("exit 1") + 6:], "sha256"),
+    ("a second job with contents write", chk + "  other:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n    steps:\n      - run: true\n", "sha256"),
+    ("a pull_request_target trigger", chk.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request_target:\n", 1), "sha256"),
+    ("the query losing status=completed", chk.replace("&status=completed", "", 1), "sha256"),
+    ("the issue lookup losing the author filter", chk.replace(" --author app/github-actions", "", 1), "sha256"),
 ):
-    check("%s -> red (%s)" % (label, want), want in " ".join(chk_errs(mut)))
+    check("%s -> red (%s)" % (label, want), any(want in e for e in cs.nightly_errs(mut)))
 print("ci_split_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

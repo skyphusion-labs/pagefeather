@@ -25,6 +25,7 @@ This checks the file the way no single job can check itself:
   python3 -I tests/ci/ci_split.py --list FILE JOB...   print the step keys of those jobs, in order
 It uses no YAML library: ci.yml is read by indent, which is also why a part cannot hide a key.
 """
+import hashlib
 import os
 import re
 import sys
@@ -65,15 +66,71 @@ def top_level_keys(text):
     return keys
 
 
+def block_span(lines, n):
+    """The lines after lines[n] up to the next column-0 line that is not a comment and not blank (the next top-level key)."""
+    out = []
+    for l in lines[n + 1:]:
+        if l and not l[0].isspace() and not l.startswith("#"):
+            break
+        out.append(l)
+    return out
+
+
 def concurrency_ok(text):
-    """The one workflow-level concurrency block ci.yml may have (#2632, ernst TM-CI1207, TM-CT1216-9): read from the WHOLE file,
-    three exact whole lines, so only a pull_request run is cancelled and every other run has its own group (the run id)."""
+    """The one workflow-level concurrency block ci.yml may have (#2632, ernst TM-CI1207, TM-CT1216-9): read from the WHOLE file;
+    the key line, then (to the next top-level key, blank lines and column-0 comments skipped) exactly the two pinned indented
+    lines, so only a pull_request run is cancelled and every other run has its own group (the run id)."""
     lines = text.split("\n")
     at = [n for n, l in enumerate(lines) if l.startswith("concurrency:")]
+    if len(at) != 1 or lines[at[0]] != CONC_LINES[0]:
+        return False
+    body = [l for l in block_span(lines, at[0]) if l.strip() and not l.startswith("#")]
+    return body == CONC_LINES[1:]
+
+
+# The trigger set of ci.yml, pinned (ernst SHOULD-1): pull_request, merge_group, one nightly schedule, workflow_dispatch.
+# Nothing else (a pull_request_target, a workflow_run, a push, a filter) is allowed; comment lines are skipped.
+ON_LINES = ["on:", "  pull_request:", "  merge_group:", "  schedule:", "  workflow_dispatch:"]
+CRON_LINE = re.compile(r"^    - cron: '[0-9]+ [0-9]+ \* \* \*'$")
+
+
+def triggers_ok(text):
+    lines = text.split("\n")
+    at = [n for n, l in enumerate(lines) if l.startswith("on:")]
     if len(at) != 1:
         return False
-    n = at[0]
-    return lines[n:n + 3] == CONC_LINES and (len(lines) <= n + 3 or not lines[n + 3].startswith(" "))
+    body = [lines[at[0]]] + [l for l in block_span(lines, at[0]) if l.strip() and not l.lstrip().startswith("#")]
+    return len(body) == 6 and body[:4] == ON_LINES[:4] and bool(CRON_LINE.match(body[4])) and body[5] == ON_LINES[4]
+
+
+# ci-nightly-check.yml (#2632) holds a write token on a schedule: its whole file is pinned. A change to it is a reviewed
+# change to this constant in the same PR (the sha256 of the file bytes: shasum -a 256 .github/workflows/ci-nightly-check.yml).
+NIGHTLY_FILE = "ci-nightly-check.yml"
+NIGHTLY_SHA256 = "7fc03ea3668b9102acf2e48febd40e7f335726faf52060d1e9069779735ef92e"
+LINE_SEPARATORS = re.compile("[\u2028\u2029\u0085\r]")
+
+
+def nightly_errs(text):
+    """Failures of the nightly check workflow: the readable invariants first, then the whole-file pin."""
+    errs = []
+    body = re.sub(r"^[ \t]*#[^\n]*\n", "", text, flags=re.M)  # a comment may say the word checkout
+    if LINE_SEPARATORS.search(text):
+        errs.append("%s has a line separator other than LF (U+2028, U+2029, U+0085 or a bare CR); the gate and YAML would read it differently" % NIGHTLY_FILE)
+    if not re.search(r"^permissions: \{\}\s*$", body, re.M):
+        errs.append("%s has no top-level `permissions: {}`" % NIGHTLY_FILE)
+    if re.search(r"checkout|download-artifact|\buses:", body):
+        errs.append("%s has a checkout, an artifact download or a `uses:`" % NIGHTLY_FILE)
+    if "${{" in body.split("    steps:\n", 1)[-1]:
+        errs.append("%s has an expression inside its steps" % NIGHTLY_FILE)
+    got = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if got != NIGHTLY_SHA256:
+        errs.append("%s sha256 is %s, not the reviewed pin %s; if the change is wanted, update NIGHTLY_SHA256 in tests/ci/ci_split.py in the same PR (the pin edit is the reviewed act)" % (NIGHTLY_FILE, got, NIGHTLY_SHA256))
+    return errs
+
+
+# Another workflow whose concurrency group could equal ci's would cancel or be cancelled by it. ci's group is
+# `ci-<event>-<pr number or run id>`; refuse the literal forms of it, and `group: ci`, in any other workflow file.
+OTHER_GROUP = re.compile(r"ci-pull_request|ci-merge_group|ci-schedule|ci-workflow_dispatch|group:\s*[\"']?ci[\"']?\s*$", re.M)
 
 
 def unquote(v):
@@ -175,9 +232,16 @@ def other_job_names(text):
     return found
 
 
-def check(ci_text, others, baseline):
+def check(ci_text, others, baseline, nightly=None):
     """others: {file name: text} of the other workflow files. Returns a list of failures."""
     errs = []
+    if LINE_SEPARATORS.search(ci_text):
+        errs.append("ci.yml has a line separator other than LF (U+2028, U+2029, U+0085 or a bare CR); the gate and YAML would read it differently")
+    if nightly is not None:
+        errs.extend(nightly_errs(nightly))
+    if not triggers_ok(ci_text):
+        errs.append("ci.yml triggers are not exactly pull_request, merge_group, one nightly schedule and workflow_dispatch; "
+                    "a pull_request_target, a push, a workflow_run or a filter is refused")
     jobs, bad_lines = parse_full(ci_text)
     for b in bad_lines:
         errs.append("a job line does not parse as `  <id>:` and can hide a job: %r; write each job id alone on its line" % b)
@@ -251,6 +315,8 @@ def check(ci_text, others, baseline):
     if "persist-credentials: false" not in cov:
         errs.append("the coverage job checks out with persist credentials; add `with: persist-credentials: false`")
     for fname, text in sorted(others.items()):
+        if OTHER_GROUP.search(text):
+            errs.append("%s has a concurrency group that could equal ci's (ci-pull_request, ci-merge_group, ci-schedule, ci-workflow_dispatch or `group: ci`); pick another group name" % fname)
         for n in other_job_names(text):
             if n in EXEMPT:
                 errs.append("%s defines a job named %s" % (fname, n))
@@ -294,9 +360,10 @@ def main(argv):
         text = open(argv[2], encoding="utf-8").read()
         print("\n".join(step_keys(text, argv[3:])))
         return 0
-    ci = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
+    ci = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8", newline="").read()  # newline="": a bare CR stays visible
     base = open(os.path.join(ROOT, "tests", "ci", "ci-steps-baseline.txt"), encoding="utf-8").read().split("\n")
-    errs = check(ci, load_others(), base)
+    nightly = open(os.path.join(ROOT, ".github", "workflows", NIGHTLY_FILE), encoding="utf-8", newline="").read()
+    errs = check(ci, load_others(), base, nightly)
     jobs = parse(ci)
     n_steps = sum(len(j["steps"]) for k, j in jobs.items() if k not in EXEMPT)
     for e in errs:

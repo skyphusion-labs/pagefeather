@@ -47,11 +47,11 @@ jobs:
             exit 0
           fi
           printf '%s\n\n- run: %s\n- conclusion: %s\n- age in seconds: %s\n' "$reason" "$url" "$conclusion" "$age" > "$RUNNER_TEMP/body.md"
-          existing=$(gh issue list --state open --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          existing=$(gh issue list --state open --author app/github-actions --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body-file "$RUNNER_TEMP/body.md"
           else
-            gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md"
+            gh issue create --assignee skyphusion-mackaye --title "$title" --body-file "$RUNNER_TEMP/body.md"
           fi
           echo "nightly ci RED: $reason"
           exit 1
