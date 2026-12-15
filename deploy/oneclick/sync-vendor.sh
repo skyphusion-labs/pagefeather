@@ -20,6 +20,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 PAIRS=(
   "deploy/provision/cf.mjs vendor/provision/cf.mjs"
   "deploy/provision/hyperdrive-gate.mjs vendor/provision/hyperdrive-gate.mjs"
+  "deploy/provision/hyperdrive-sql-modes.json vendor/provision/hyperdrive-sql-modes.json"
   "deploy/provision/ops.mjs vendor/provision/ops.mjs"
   "deploy/provision/provider-caps.mjs vendor/provision/provider-caps.mjs"
   "deploy/provision/provision.mjs vendor/provision/provision.mjs"

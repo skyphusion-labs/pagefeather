@@ -26,23 +26,17 @@
 import { validPrefix, classify } from './sql-read.mjs';
 import { versionsReadSql } from './versions-guard.mjs';
 import { BOOT_SQL_SET } from './boot-sql-set.mjs';
+import { normalizeSqlMode } from '../deploy/provision/provider-caps.mjs';
 
 export const PREFETCH_WAIT_MS = 500; // PHP waits this long for a result still in flight, then goes live
 export const SCHEMA_READ_SQL = 'SELECT DATABASE()'; // the text php/wp-config.php sends; a test reads wp-config.php to keep them equal
 export const PREFETCH_MAX_AGE_MS = 10000; // a result older than this (from the send) is not served; a boot p50 is about 2.8 s
-const MODE_RE = /^[A-Za-z_,]*$/;
 
 /** The flag: exactly "on", from the deploy's env. Never a header, never a query string. */
 export function bootPrefetchOn(env) {
 	return Boolean(env) && env.BOOT_SQL_PREFETCH === 'on';
 }
 
-// The WordPress sql_mode the PHP side puts in a SELECT as a hint (php/hyperdrive-sql-mode.php skyphusion_hd_hint, when
-// HYPERDRIVE_SQL_MODE is set). The Worker writes the constant under the same test, so this is the same text PHP will send.
-function sqlModeOf(env) {
-	const v = env && env.HYPERDRIVE_SQL_MODE;
-	return typeof v === 'string' && MODE_RE.test(v) ? v.toUpperCase() : null;
-}
 function hinted(sql, mode) {
 	if (mode === null) return sql;
 	if (!/^SELECT\b/.test(sql) || /^SELECT\s*\/\*\+/.test(sql)) throw new Error('boot prefetch: only a plain SELECT takes the hint');
@@ -53,7 +47,7 @@ function hinted(sql, mode) {
 export function buildBootSet(env, prefix) {
 	if (!validPrefix(prefix)) return { refused: 'prefix' };
 	const ver = Boolean(env) && env.OBJECT_CACHE_VERSIONS === 'on';
-	const mode = sqlModeOf(env);
+	const mode = normalizeSqlMode(env?.HYPERDRIVE_SQL_MODE);
 	const entries = [];
 	// P1: the version read goes first, and is answered before anything after it is sent.
 	if (ver) entries.push({ id: 'gate-versions', gate: true, text: hinted(versionsReadSql(prefix), mode) });

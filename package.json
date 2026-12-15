@@ -38,6 +38,7 @@
     "deploy/provision/dns-wait.mjs",
     "deploy/provision/effective.mjs",
     "deploy/provision/hyperdrive-gate.mjs",
+    "deploy/provision/hyperdrive-sql-modes.json",
     "deploy/provision/is-main.mjs",
     "deploy/provision/local-packs.mjs",
     "deploy/provision/ops.mjs",
