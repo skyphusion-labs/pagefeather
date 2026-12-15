@@ -36,7 +36,7 @@ the Vultr API and the instance metadata for the box's whole life).
 
 Environment: VULTR_API_KEY; BOX_CREDS_FILE and BOX_CREDS2_FILE (every value is checked against the user-data and the job) and BOX_PUBLIC_KEYS (names of
 its keys that are identifiers, exempt; #1405); BOX_R2_ENDPOINT, BOX_R2_BUCKET, BOX_R2_KEY_ID, BOX_R2_SECRET (an R2 S3 key for the results
-bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb); BOX_STARTED_WAIT_S (optional startup wait); BOX_BUILD_TIMEOUT_S (untrusted build, default 7200); BOX_JOB_TIMEOUT_S (--creds2 only: the limit on the whole job, default 10800). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
+bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb); BOX_STARTED_WAIT_S (optional startup wait); BOX_R2_KEY_WAIT_S (how long create waits for a fresh R2 key to answer 404 on <run>/keyprobe, default 120); BOX_BUILD_TIMEOUT_S (untrusted build, default 7200); BOX_JOB_TIMEOUT_S (--creds2 only: the limit on the whole job, default 10800). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
 """
 import base64, calendar, json, os, re, secrets as _secrets, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -479,6 +479,20 @@ def run_markers(st, key):
     return [m for m in MARKERS if st.head("%s/%s" % (key, m)) != 404]
 
 
+def key_active_error(st, key, wait_s=120, poll_s=5, sleep=time.sleep, clock=time.monotonic):
+    """A fresh R2 key answers 401 for a short while after it is minted, and run_markers would then read every marker as present (a run name used
+    before), which names the wrong cause and burns a single-use name (box w7b). Wait, bounded, until a HEAD of <key>/keyprobe (never written by a run)
+    reads 404. Returns None once it does, else the last status. run_markers itself stays fail closed."""
+    deadline, last = clock() + wait_s, None
+    while True:
+        last = st.head("%s/keyprobe" % key)
+        if last == 404:
+            return None
+        if clock() + poll_s > deadline:
+            return last
+        sleep(poll_s)
+
+
 def _sh(s):
     return "'" + str(s).replace("'", "'\\''") + "'"
 
@@ -721,6 +735,12 @@ def main(argv):
                 fh.write(line + "\n")
         elif why_prebox:
             print("pre-box check refused the create: %s. Nothing was created. (A bypass is --no-prebox \"<reason>\": logged, never silent.)" % why_prebox, file=sys.stderr); return 2
+        key_wait = os.environ.get("BOX_R2_KEY_WAIT_S", "120")
+        if not re.fullmatch(r"[0-9]{1,3}", key_wait) or int(key_wait) > 600:
+            print("BOX_R2_KEY_WAIT_S must be from 0 to 600 seconds: refused, nothing created", file=sys.stderr); return 2
+        not_active = key_active_error(st, key, wait_s=int(key_wait))
+        if not_active is not None:
+            print("the R2 key is not active: HEAD %s/keyprobe still reads %s after the wait (it must read 404): nothing was created, the run name is unused" % (key, not_active), file=sys.stderr); return 3
         used = run_markers(st, key)
         if used:
             print("run name %s was used before (markers present or unreadable: %s): pick a new name, nothing was created" % (run, " ".join(used)), file=sys.stderr); return 3

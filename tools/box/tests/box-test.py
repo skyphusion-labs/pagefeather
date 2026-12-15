@@ -613,6 +613,7 @@ os.environ.update(BOX_R2_ENDPOINT="http://127.0.0.1:%d" % mvs.server_port, BOX_R
 os.environ.pop("BOX_CREDS_FILE", None)
 import io, contextlib
 _real_rm = box.run_markers; box.run_markers = lambda *a, **k: []  # no R2 here: the markers check has its own cases (main #1668)
+_real_kae = box.key_active_error; box.key_active_error = lambda *a, **k: None  # the mock's HEAD counts result_ops from the canary PUT on: the keyprobe wait has its own cases (10e)
 MV.result_write_blocked = True
 os.environ["BOX_STATE_DIR"] = MD + "/state-r2-denied"
 err = io.StringIO()
@@ -787,7 +788,31 @@ check("creds2 main: a BOX_CREDS2_FILE value in the job script is REFUSED (Secret
 rc_, err_, ud_ = create2(8, LATE2, env={"BOX_CREDS2_FILE": c2f})
 check("creds2 main: with a clean job the same BOX_CREDS2_FILE lets the create through, and no note about it", (rc_, "no BOX_CREDS2_FILE" in err_), (0, False))
 
+# 10e. a fresh R2 key (box w7b): create waits, bounded, for HEAD <key>/keyprobe to read 404 before the reuse check, and refuses naming the key when it never does.
+class SeqSt:
+    def __init__(self, codes): self.codes, self.keys = list(codes), []
+    def head(self, k): self.keys.append(k); return self.codes.pop(0) if len(self.codes) > 1 else self.codes[0]
+class Clk:
+    def __init__(self): self.t = 0.0; self.slept = []
+    def now(self): return self.t
+    def sleep(self, s): self.slept.append(s); self.t += s
+_clk = Clk(); _sq = SeqSt([401, 401, 404])
+check("fresh key: HEAD reads 401, 401, then 404: key_active_error waits (5 s polls) and returns None", (_real_kae(_sq, "box/r", 120, 5, _clk.sleep, _clk.now), _sq.keys, _clk.slept), (None, ["box/r/keyprobe"] * 3, [5, 5]))
+_clk = Clk(); _sq = SeqSt([401])
+check("fresh key RED: a key that never reads 404 returns the last status after about 120 s, never longer", (_real_kae(_sq, "box/r", 120, 5, _clk.sleep, _clk.now), 115 <= sum(_clk.slept) <= 120), (401, True))
+_clk = Clk(); _sq = SeqSt([404])
+check("fresh key control: a key that reads 404 at once waits for nothing", (_real_kae(_sq, "box/r", 120, 5, _clk.sleep, _clk.now), _clk.slept), (None, []))
+box.key_active_error = lambda st, key, *a, **k: 401
+os.environ.update(BOX_STATE_DIR=MD + "/state-fresh-key", BOX_OUTPUTS="summary.txt")
+_n_created = len(MV.create_calls); _err = io.StringIO()
+with contextlib.redirect_stderr(_err), contextlib.redirect_stdout(io.StringIO()):
+    _rc = box.main(["box.py", "create", "run-fresh-key", MD + "/job.sh"])
+box.key_active_error = lambda *a, **k: None
+check("fresh key: create refuses (exit 3) naming the R2 key as not active and the last status, and creates nothing (not a 'used before' refusal)",
+      (_rc, "R2 key is not active" in _err.getvalue(), "401" in _err.getvalue(), "used before" in _err.getvalue(), len(MV.create_calls) - _n_created, os.path.exists(MD + "/state-fresh-key/ids.json")), (3, True, True, False, 0, False))
+
 os.environ.pop("BOX_OUTPUTS", None)  # the mutant copies inherit this environment: a leftover bad BOX_OUTPUTS made every copy refuse its create (and the control read RED)
+box.key_active_error = _real_kae
 box.run_markers = _real_rm  # N18: put main's function back (the cases above need the stub until here)
 mvs.shutdown(); box.Vultr = _Vultr
 
@@ -1395,6 +1420,10 @@ MUTANTS = (
     ("CH-policy-del", "a token that failed the policy is not deleted", '        rc, out = d.run(os.environ.get("PREBOX_DEL_CMD", "false").split() + [tid], dict(os.environ))\n        return "%s; token %s %s"', '        rc, out = 1, ""\n        return "%s; token %s %s"'),
     ("CH-build-failed", "the chain does not stop on a FAILED build", '            if m.get(s):\n                raise Stop(step, "%s reads %s" % (run, s))', '            if False:\n                raise Stop(step, "%s reads %s" % (run, s))'),
     ("CH-ip", "the chain accepts an unassigned IP", 'or ip == "0.0.0.0":', "or False:"),
+    ("CH-old-cap", "the chain waits only 4 h for the old box", '"old_cap_s": 18000', '"old_cap_s": 14400'),
+    ("P-key-wait", "create does not wait for a fresh R2 key to be active", "        not_active = key_active_error(st, key, wait_s=int(key_wait))", "        not_active = None"),
+    ("PB-limit-create", "prebox creates the Hyperdrive config with no connection limit", '"--ca-id", ca, "--origin-connection-limit", HD_ORIGIN_LIMIT, "--made-file"', '"--ca-id", ca, "--made-file"'),
+    ("PB-limit-verify", "prebox verifies the Hyperdrive config with no connection limit", 'db, "--origin-connection-limit", HD_ORIGIN_LIMIT]', 'db]'),
 )
 if not os.environ.get("BOX_NO_MUTANTS"):
     import concurrent.futures, hashlib
