@@ -168,8 +168,9 @@ def main(a):
         return
     if len(a) >= 3 and a[1] in ("hold", "unhold"):
         # #2594: stop the site's cron (Action Scheduler, WP-Cron) while a client load replaces the database, else its writes
-        # make the row check fail (ROWS DIFFER). A site that cannot hold (a build before the route) gets a WARNING and the
-        # load goes on: the row check stays the gate. A wrong token is a stop (exit 1); nothing has changed yet.
+        # make the row check fail (ROWS DIFFER). A build before the route (404) gets a WARNING and the load goes on: the row
+        # check stays the gate. A wrong token, a transport error, a 5xx or a hold that does not read back is a stop (exit 1;
+        # HOLD_OPTIONAL=1 makes those a WARNING); nothing has changed yet.
         base = a[2].rstrip("/") + "/_hold"
         ms = int(a[3]) if a[1] == "hold" and len(a) >= 4 else HOLD_MS
         try:
@@ -193,10 +194,24 @@ def main(a):
                 print("cron hold: ended and read back (held false)")
             return
         what = "NOT held" if want else "hold NOT ended"
-        print(f"WARNING cron hold: {what}: /_hold answered {code}, read back {rcode} {json.dumps(ro)[:160]}. "
-              + ("A build before #2594 has no /_hold on approach A: the site's cron can write during the load, and the row check then stops it (ROWS DIFFER). Deploy again from this clone to get the hold."
-                 if want else "The hold ends by itself at its time."), file=sys.stderr)
-        return
+        seen = f"/_hold answered {code}, read back {rcode} {json.dumps(ro)[:160]}"
+        if not want:
+            print(f"WARNING cron hold: {what}: {seen}. The hold ends by itself at its time.", file=sys.stderr)
+            return
+        if code == 404:
+            # Only a build before #2594 answers 404 (WordPress's own page): warn and go on, the row check stays the gate.
+            print(f"WARNING cron hold: {what}: {seen}. A build before #2594 has no /_hold on approach A: the site's cron can "
+                  "write during the load, and the row check then stops it (ROWS DIFFER). Deploy again from this clone to get the hold.",
+                  file=sys.stderr)
+            return
+        # ernst N1 on #2595: a transport error, a 5xx or a hold that does not read back is not an old build. Stop before the
+        # first change, because a cron write can pass the row check (an UPDATE moves no count). HOLD_OPTIONAL=1 goes on anyway.
+        if os.environ.get("HOLD_OPTIONAL") == "1":
+            print(f"WARNING cron hold: {what}: {seen}. HOLD_OPTIONAL=1: the load goes on without the hold; the row check is the only gate.", file=sys.stderr)
+            return
+        print(f"CRON NOT HELD: {seen}. Nothing was changed. Fix the site (or the network) and run the import again, "
+              "or set HOLD_OPTIONAL=1 to load without the hold.", file=sys.stderr)
+        sys.exit(1)
     sys.exit(__doc__)
 
 

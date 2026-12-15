@@ -39,6 +39,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(403, raw=b"forbidden")
         if m == "old":  # a build before #2594: WordPress answers /_hold with its 404 page
             return self.send(404, raw=b"<!DOCTYPE html><title>Page not found</title>")
+        if m == "error":
+            return self.send(500, raw=b"error")
         if m == "off":
             return self.send(200, {"ok": True, "held": False, "until": None, "cron": "off"})
         if self.command == "POST":
@@ -104,11 +106,37 @@ class T(unittest.TestCase):
         self.assertIn("WARNING cron hold: NOT held: /_hold answered 404", r.stderr)
         self.assertIn("ROWS DIFFER", r.stderr)
 
-    def test_hold_not_read_back_warns(self):
+    def test_hold_not_read_back_stops(self):
         mode["m"] = "stuck"
         r = run("hold", self.url)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("CRON NOT HELD: /_hold answered 200, read back 200", r.stderr)
+        self.assertIn("Nothing was changed", r.stderr)
+
+    def test_server_error_stops(self):
+        mode["m"] = "error"
+        r = run("hold", self.url)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("CRON NOT HELD: /_hold answered 500", r.stderr)
+
+    def test_transport_error_stops(self):
+        r = run("hold", "http://127.0.0.1:9")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("CRON NOT HELD: /_hold answered 0", r.stderr)
+
+    def test_hold_optional_goes_on(self):
+        mode["m"] = "error"
+        r = subprocess.run([sys.executable, client, "hold", self.url], capture_output=True, text=True,
+                           env={**os.environ, "SPIKE_TOKEN": "fixture-only", "HOLD_OPTIONAL": "1"})
         self.assertEqual(r.returncode, 0)
-        self.assertIn("WARNING cron hold: NOT held", r.stderr)
+        self.assertIn("WARNING cron hold: NOT held: /_hold answered 500", r.stderr)
+        self.assertIn("HOLD_OPTIONAL=1", r.stderr)
+
+    def test_unhold_failure_warns(self):
+        mode["m"] = "error"
+        r = run("unhold", self.url)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("WARNING cron hold: hold NOT ended", r.stderr)
 
     def test_wrong_token_stops(self):
         mode["m"] = "forbidden"
