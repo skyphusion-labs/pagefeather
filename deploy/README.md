@@ -250,6 +250,8 @@ Off unless set; the values are deploy/wfp's (`deploy/observability.sh`). `0` ren
 
 This check applies to Workers observability. An account or zone Logpush job uses its own dataset and fields. If you set up Logpush, review its fields separately before you send request logs to a destination.
 
+Pagefeather does not create Logpush jobs. `deploy/wfp/up.sh` checks the account and any configured Custom Domain or SaaS zone for existing jobs. It reports jobs it finds and says when it cannot list them. Listing requires [Logs Write](https://developers.cloudflare.com/api/logpush/account-jobs/methods/list/). A deploy can use its usual token when it lacks that permission.
+
 **A hand-run deploy resets the redaction (#1410).** Any `wrangler deploy` of a config with logs on (a `--var`, a hotfix, a re-upload) sets `redact_query_string` back to false, because the pinned wrangler has no config key for it. So run Wrangler only through `deploy/wr`: after every successful `deploy` of a TOML config that turns logs on, it runs `obs_settings.py redact-or-off` for that script (`--env`, `--name` and `--dispatch-namespace` are read) and reads it back. If the redaction does not stick, it turns the logs off and exits 3; with logs on and no `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` to check with, it also exits 3. A `--dry-run` skips the step. A copy of `deploy/wr` without `deploy/wfp/obs_settings.py` next to it exits 3 after a real deploy, so the rollback mirror (`rollback_deploy_dir`) carries that file. A deploy outside `deploy/wr` must re-run `python3 -I deploy/wfp/obs_settings.py redact-or-off - <script>` itself.
 
 ## Why `LOCATION` matters
