@@ -18,7 +18,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 client = os.path.join(here, "..", "sqlimport.py")
 mode = {"m": "ok"}
 seen = []
-state = {"until": None}
+state = {"until": None, "leg": 0}
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -49,7 +49,14 @@ class H(http.server.BaseHTTPRequestHandler):
             else:
                 state["until"] = 1_700_003_600_000
         held = state["until"] is not None and m != "stuck"
-        return self.send(200, {"ok": True, "held": held, "until": state["until"] if held else None})
+        out = {"ok": True, "held": held, "until": state["until"] if held else None}
+        if m != "noleg":  # "noleg": a build before the legRunning field
+            # "leg": a cron leg that started before the hold runs for state["leg"] more GETs; "legstuck": it never ends
+            running = m == "legstuck" or (m == "leg" and self.command == "GET" and state["leg"] > 0)
+            if m == "leg" and self.command == "GET" and state["leg"] > 0:
+                state["leg"] -= 1
+            out["legRunning"] = running
+        return self.send(200, out)
 
     def do_GET(self):
         self.answer()
@@ -62,7 +69,8 @@ class H(http.server.BaseHTTPRequestHandler):
 
 
 def run(*args):
-    return subprocess.run([sys.executable, client, *args], capture_output=True, text=True, env={**os.environ, "SPIKE_TOKEN": "fixture-only"})
+    return subprocess.run([sys.executable, client, *args], capture_output=True, text=True,
+                          env={**os.environ, "SPIKE_TOKEN": "fixture-only", "HOLD_LEG_SETTLE_S": "0.05", "HOLD_LEG_WAIT_S": "1"})
 
 
 class T(unittest.TestCase):
@@ -77,14 +85,37 @@ class T(unittest.TestCase):
         cls.srv.shutdown()
 
     def setUp(self):
-        seen.clear(); state["until"] = None; mode["m"] = "ok"
+        seen.clear(); state["until"] = None; state["leg"] = 0; mode["m"] = "ok"
 
     def test_hold_posts_ms_and_reads_back(self):
         r = run("hold", self.url)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual([s[:2] for s in seen], [("POST", "/_hold?ms=3600000"), ("GET", "/_hold")])
+        # The read back, then a second quiet read LEG_SETTLE_S later: no cron leg runs (#1748 live run 2).
+        self.assertEqual([s[:2] for s in seen], [("POST", "/_hold?ms=3600000"), ("GET", "/_hold"), ("GET", "/_hold")])
         self.assertTrue(all(s[2] == "fixture-only" for s in seen))
         self.assertIn("held until 2023-11-14T23:13:20Z (read back)", r.stdout)
+
+    def test_hold_waits_for_a_running_leg(self):
+        mode["m"] = "leg"; state["leg"] = 3
+        r = run("hold", self.url)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("still running; waiting for it to end", r.stderr)
+        self.assertIn("the running cron leg has ended (read back twice)", r.stdout)
+        self.assertIn("held until", r.stdout)
+        self.assertEqual(sum(1 for s in seen if s[0] == "GET"), 5, "3 reads with the leg running, then 2 quiet ones")
+
+    def test_hold_stops_when_the_leg_never_ends(self):
+        mode["m"] = "legstuck"
+        r = run("hold", self.url)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("CRON LEG STILL RUNNING after 1 s with the hold set. Nothing was changed", r.stderr)
+
+    def test_build_without_leg_field_warns_and_goes_on(self):
+        mode["m"] = "noleg"
+        r = run("hold", self.url)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("does not report a running cron leg", r.stderr)
+        self.assertIn("held until", r.stdout)
 
     def test_unhold_reads_back_false(self):
         run("hold", self.url); seen.clear()

@@ -29,6 +29,10 @@ PART_BYTES = 1_500_000
 # #2594: how long a client load holds the site's cron. A load that stops keeps it held until then (never longer than
 # move-hold.mjs MOVE_HOLD_MAX_MS, 2 h), so the cron never runs on a partial database; POST /_hold?off=1 ends it sooner.
 HOLD_MS = 3_600_000
+# #2594: how long the hold waits for a cron leg that started before it (a DO alarm runs at most 15 minutes), and the gap
+# between the two quiet reads.
+LEG_WAIT_S = int(os.environ.get("HOLD_LEG_WAIT_S") or 900)
+LEG_SETTLE_S = float(os.environ.get("HOLD_LEG_SETTLE_S") or 5)
 USER_AGENT = "wp-on-cf-import/1"
 
 
@@ -87,6 +91,44 @@ def versions_gone(base):
     if st.get("table") is not False or st.get("triggers") != []:
         return json.dumps(st)[:200]
     return True
+
+
+def wait_leg(base, ro):
+    """#2594 (#1748 live run 2): the hold stops the next cron leg, not one in flight; a leg that started seconds before
+    the hold wrote a row after the load had made its table (ROWS DIFFER). Wait until /_hold reads legRunning false twice,
+    LEG_SETTLE_S apart (an alarm that read the hold as off just before it was set starts its leg in that gap). A build
+    without the field (legRunning absent) cannot say: warn and go on, the row check stays the gate. Still running after
+    LEG_WAIT_S: stop (exit 1), nothing has changed yet."""
+    import time
+    if "legRunning" not in ro:
+        print("WARNING cron hold: this build does not report a running cron leg; a leg that started before the hold can "
+              "still write during the load (the row check then stops it). Deploy again from this clone.", file=sys.stderr)
+        return True
+    deadline, quiet, waited = time.monotonic() + LEG_WAIT_S, 0, False
+    while True:
+        if ro.get("legRunning") is False:
+            quiet += 1
+            if quiet >= 2:
+                if waited:
+                    print("cron hold: the running cron leg has ended (read back twice)")
+                return True
+        else:
+            quiet, waited = 0, True
+        if time.monotonic() >= deadline:
+            print(f"CRON LEG STILL RUNNING after {LEG_WAIT_S} s with the hold set. Nothing was changed. Run the import again "
+                  "(the hold stays set until its time).", file=sys.stderr)
+            return False
+        if waited and quiet == 0:
+            print("cron hold: a cron leg that started before the hold is still running; waiting for it to end", file=sys.stderr)
+        time.sleep(LEG_SETTLE_S)
+        try:
+            rcode, ro = call("GET", base)
+        except (ValueError, OSError):
+            rcode, ro = 0, {}
+        if rcode != 200 or ro.get("held") is not True:
+            print(f"CRON NOT HELD while waiting for a running leg: read back {rcode} {json.dumps(ro)[:160]}. Nothing was changed.",
+                  file=sys.stderr)
+            return False
 
 
 def main(a):
@@ -186,6 +228,8 @@ def main(a):
             return
         want = a[1] == "hold"
         if code == 200 and o.get("ok") and rcode == 200 and ro.get("held") is want:
+            if want and not wait_leg(base, ro):
+                sys.exit(1)
             if want:
                 import datetime
                 until = datetime.datetime.fromtimestamp(ro["until"] / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

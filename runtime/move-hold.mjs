@@ -8,10 +8,23 @@
 // the store's cron held for at most 2 hours. Operator-only: index.js answers every /_ path with
 // 403 unless the spike token is valid. The front-door half is deploy/wfp/dispatcher/worker.js.
 
+import { CRON_RUN_KEY } from './cron-health.mjs';
+
 export const MOVE_HOLD_PATH = '/_hold';
 export const MOVE_HOLD_KEY = 'move-hold-until';
 export const MOVE_HOLD_MIN_MS = 60 * 1000;
 export const MOVE_HOLD_MAX_MS = 2 * 60 * 60 * 1000;
+// #2594 (#1748 live run 2): the hold stops the NEXT leg, not one in flight. A leg that started a few seconds before the
+// hold wrote a row into a table the client load had just made (ROWS DIFFER, 1 row). So every answer says whether a leg
+// is running (the run record of cron-health.mjs: started, not done), and the import waits until none is. A record
+// older than a Durable Object alarm's 15 minute limit is a leg that died, not one that runs.
+export const LEG_STALE_MS = 15 * 60 * 1000;
+
+// Is a cron leg running now? From the run record (cron-health.mjs CRON_RUN_KEY), read in the same object.
+export function legRunning(run, now) {
+	const at = Number(run && run.startedAt) || 0;
+	return !!run && at > 0 && !run.done && now - at < LEG_STALE_MS;
+}
 
 // What a /_hold request asks for: {read: true}, {until: ms}, {clear: true}, or {error}.
 export function moveHoldAsk(method, url, now) {
@@ -33,5 +46,6 @@ export async function moveHoldRequest(storage, method, url, now = Date.now()) {
 	if (ask.clear) await storage.delete(MOVE_HOLD_KEY);
 	if (ask.until) await storage.put(MOVE_HOLD_KEY, ask.until);
 	const until = Number((await storage.get(MOVE_HOLD_KEY)) || 0);
-	return json({ ok: true, held: until > now, until: until > now ? until : null });
+	const legRun = legRunning(await storage.get(CRON_RUN_KEY), now);
+	return json({ ok: true, held: until > now, until: until > now ? until : null, legRunning: legRun });
 }
