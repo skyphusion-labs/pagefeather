@@ -67,3 +67,16 @@ run "empty_cloudflare_ranges_are_refused" {
 
   expect_failures = [azurerm_mysql_flexible_server.this]
 }
+
+# CR #2612: test.tfvars sets max_connections 341 on the live test server; prod.tfvars sets none, so prod keeps
+# the server default and gets no configuration resource for it.
+run "max_connections_341_on_test_none_on_prod" {
+  command = plan
+
+  assert {
+    condition = (var.environment == "test"
+      ? azurerm_mysql_flexible_server_configuration.this["max_connections"].value == "341"
+    : !contains(keys(azurerm_mysql_flexible_server_configuration.this), "max_connections"))
+    error_message = "test.tfvars sets max_connections 341 (CR #2612); prod.tfvars sets none."
+  }
+}
