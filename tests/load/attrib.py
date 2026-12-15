@@ -17,6 +17,10 @@ Where each part comes from (the limits are printed in the report, and are the sa
 - body send: client total minus time to first byte.
 - b-dosql (Server-Timing, token): inbox + outbox = hop to the Durable Object and back; queue; boot; php minus db; db.
 - approach A (Workers Logs perf line, token, joined by x-perf-id): lockWaitMs = queue; bootWaitMs = boot; phpMs minus dbMs = php; dbMs = db.
+- worker (approach A, needs wallMs): wallMs minus boot minus php, the Worker's own time outside php.request (route, cache lookup, response).
+- unattributed covers, for a row WITH a joined log line: time before the Worker runs beyond the floor probe (the probe never starts a Worker),
+  and the gap between the lock wait and wallMs. For a row WITHOUT one (source none) it is the WHOLE server time, so a low join rate raises
+  the unattributed share by itself: read a cell's `sources` before its unattributed share.
 - unattributed: whatever is left. Date.now() moves only at I/O in a Worker, so CPU time that falls between I/O points is NOT on any
   part and lands here. It is shown, never folded into a part.
 php is the wall time of the php.request call at I/O points (php-request.mjs: phpOnlyMs), and the database calls run inside it, so php
@@ -114,7 +118,7 @@ def server_timing(v):
     return out
 
 
-PARTS = ("network", "hop", "queue", "boot", "php", "db", "send", "unattributed")
+PARTS = ("network", "hop", "queue", "boot", "php", "db", "worker", "send", "unattributed")
 
 
 def parts_of(row, floor_s):
@@ -134,6 +138,11 @@ def parts_of(row, floor_s):
         p["boot"] = float(perf.get("bootWaitMs") or 0) / 1000.0
         p["db"] = db
         p["php"] = max(php - db, 0.0)
+        # worker: the Worker's own time that is neither boot nor php (wallMs starts after the lock wait and holds boot and php, so
+        # what is left is the isolate's route, cache and response work outside php.request). Only when the log line has wallMs.
+        wall = perf.get("wallMs")
+        if wall is not None:
+            p["worker"] = max(float(wall) / 1000.0 - p["boot"] - php, 0.0)
         source = "a-log"
     elif "queue" in st or "object" in st:  # b-dosql, Server-Timing (ms)
         db = st.get("db", 0.0) / 1000.0
@@ -176,7 +185,7 @@ def floor_of(rows):
 
 
 def cell_report(rows, floor_s):
-    ok = [r for r in rows if r.get("code") in (200, 201, 302) and isinstance(r.get("total"), (int, float))]
+    ok = [r for r in rows if r.get("code") in (200, 201) and isinstance(r.get("total"), (int, float))]
     errs = [r for r in rows if r not in ok]
     status = {}
     for r in rows:
@@ -209,20 +218,79 @@ def login(base, user, pw):
         return None
     n = req(o, base, "/wp-admin/admin-ajax.php?action=rest-nonce")
     o.nonce = n["body"].decode().strip() if n["code"] == 200 else ""
-    return o
+    return o if session_ok(o) else None
+
+
+def session_ok(o):
+    """A session is good only when the REST nonce it holds is a real one: a lost session answers "0" or an empty body, and then every
+    rest-write answers 403 and every admin page redirects to the login."""
+    return bool(re.fullmatch(r"[0-9A-Za-z]{6,32}", getattr(o, "nonce", "") or "")) and o.nonce != "0"
+
+
+def login_all(base, adm, n, tries=3, log=None):
+    """n admin sessions, logged in ONE AT A TIME, then every one checked again after the last login (a session that does not hold is
+    logged in again, up to `tries` rounds). WordPress keeps a user's sessions in one usermeta value that each login reads, adds to and
+    writes back, so 100 simultaneous logins of one user lose each other's tokens (mr1214 box run w3: rest-write 403 and admin redirects at
+    100 clients, none at 1). Serial logins cannot lose one. A None in the result is a session that never held."""
+    sessions = [login(base, *adm) for _ in range(n)]
+    for rnd in range(tries):
+        bad = [i for i, o in enumerate(sessions) if o is None or not session_ok(o) or not nonce_holds(base, o)]
+        if log:
+            log("login_all round %d: %d of %d sessions do not hold" % (rnd, len(bad), n))
+        if not bad:
+            break
+        for i in bad:
+            sessions[i] = login(base, *adm)
+    return [o if (o is not None and session_ok(o) and nonce_holds(base, o)) else None for o in sessions]
+
+
+def nonce_holds(base, o):
+    """The session still answers the nonce call with the same nonce it was given at login."""
+    n = req(o, base, "/wp-admin/admin-ajax.php?action=rest-nonce")
+    return n["code"] == 200 and n["body"].decode().strip() == o.nonce
+
+
+def resolve_paths(base, paths, log=None, hops=5):
+    """The final URL of each guest path, found once and not timed. WordPress answers /?p=1, /?page_id=2, /?cat=1 and /?feed=rss2 with a 301 to
+    the pretty permalink, and a 301 is a redirect, not a page (mr1214 box run w3: two thirds of the guest rows were 301). Only a path that ends
+    in a 200 on this host is kept, and the kept path is the final one."""
+    host = urllib.parse.urlsplit(base).netloc
+    out, skipped = [], []
+    for path in paths:
+        cur, ok = path, False
+        for _ in range(hops):
+            r = req(opener(), base, cur)
+            if r["code"] == 200:
+                ok = True
+                break
+            loc = (r["h"].get("Location") if r["h"] else None) if r["code"] in (301, 302, 307, 308) else None
+            if not loc:
+                break
+            u = urllib.parse.urlsplit(urllib.parse.urljoin(base + cur, loc))
+            if u.netloc != host:
+                break
+            cur = u.path + ("?" + u.query if u.query else "")
+        if ok and cur not in out:
+            out.append(cur)
+        elif not ok:
+            skipped.append(path)
+    if log and skipped:
+        log("resolve_paths: not a 200 page, left out: %s" % " ".join(skipped))
+    return out
 
 
 def nc(path):
     return path + ("&" if "?" in path else "?") + "nocache=%08x" % random.getrandbits(32)
 
 
-def one_request(cls, o, base, tok, tag):
+def one_request(cls, o, base, tok, tag, paths=None):
+    paths = paths or PLAIN_PATHS
     pid = "a%011x" % random.getrandbits(44)
     h = {"x-spike-token": tok, "x-perf-id": pid} if (tok and cls in TOKEN_CLASSES) else {}
     if cls == "guest-cached":
-        r = req(o, base, random.choice(PLAIN_PATHS))
+        r = req(o, base, random.choice(paths))
     elif cls == "guest-uncached":
-        r = req(o, base, nc(random.choice(PLAIN_PATHS)), headers=dict(h, **{"Cache-Control": "no-cache"}))
+        r = req(o, base, nc(random.choice(paths)), headers=dict(h, **{"Cache-Control": "no-cache"}))
     elif cls == "admin-page":
         r = req(o, base, random.choice(ADMIN_PATHS), headers=h)
     elif cls == "rest-write":
@@ -240,13 +308,19 @@ def run_cell(a):
     need_admin = a.cls in ("admin-page", "rest-write", "woo-admin")
     adm = read_admin(a.admin_file) if need_admin else None
     tag = "mr1214l-%08x" % random.getrandbits(32)
+    paths = None
+    if a.cls in ("guest-cached", "guest-uncached"):
+        paths = resolve_paths(base, PLAIN_PATHS, log=lambda m: print(m, file=sys.stderr))
+        if not paths:
+            sys.exit("no guest path ends in a 200 page: nothing to time")
+    sessions = login_all(base, adm, a.users, log=lambda m: print(m, file=sys.stderr)) if need_admin else None
     stop = time.time() + a.seconds
     lock = threading.Lock()
     n = [0]
     rows = []
 
-    def worker(_):
-        o = login(base, *adm) if need_admin else opener()
+    def worker(i):
+        o = sessions[i] if need_admin else opener()
         if need_admin and o is None:
             with lock:
                 rows.append(dict(cfg=a.cfg, cls=a.cls, users=a.users, rep=a.rep, phase=a.phase, code="LOGIN", total=0.0, ttfb=None, t0=time.time()))
@@ -254,10 +328,10 @@ def run_cell(a):
         while time.time() < stop and (not a.max_requests or n[0] < a.max_requests):
             with lock:
                 n[0] += 1
-            pid, r = one_request(a.cls, o if need_admin else opener(), base, tok, tag)
+            pid, r = one_request(a.cls, o if need_admin else opener(), base, tok, tag, paths)
             row = dict(cfg=a.cfg, cls=a.cls, users=a.users, rep=a.rep, phase=a.phase, id=pid, t0=round(r["t0"], 3), code=r["code"],
                        total=round(r["total"], 4), ttfb=round(r["ttfb"], 4) if r["ttfb"] is not None else None, hdr=kept_headers(r["h"]))
-            if not (r["code"] in (200, 201, 302)) and a.errlog:
+            if not (r["code"] in (200, 201)) and a.errlog:
                 with lock, open(a.errlog, "a") as fh:
                     fh.write(json.dumps({"cfg": a.cfg, "cls": a.cls, "users": a.users, "rep": a.rep, "c": r["code"], "t0": row["t0"], "s": row["total"],
                                          "h": kept_headers(r["h"], True)}) + "\n")
