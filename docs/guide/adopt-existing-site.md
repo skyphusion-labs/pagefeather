@@ -2,7 +2,7 @@
 
 This page takes a WordPress site from a LAMP host (Linux, Apache or nginx, PHP and MySQL) to an approach A site on Azure Database for MySQL. You copy the database and the uploads. You build the site's theme and plugins into the new site. You check the copy. The old site is only read, so it stays as it is.
 
-**Not yet proven on a live account.** Each step was run on a computer with no cloud account, against a local MySQL 8.4 (see [How this page was tested](#how-this-page-was-tested)). Nobody has run the whole path on Cloudflare and Azure with a store and plugins. Read [Limits](#limits) before you start. Do not use this on a site you cannot rebuild. Keep the old site until you have checked the new one.
+**Run once end to end on a live account (2026-12-15).** A store of 2,609 products and 900 orders with Classic Editor moved to Workers Paid and Azure Database for MySQL, and every count read back equal ([the live run](#the-live-run-2026-12-15)). The old host in that run was a local stand-in on the operator's Mac, so the `scp` and SSH forms of step 2 were not run. The run found two faults in the tools, both fixed in [#2595](https://github.com/skyphusion-labs/pagefeather/pull/2595): this page needs a build that has that fix. Read [Limits](#limits) before you start. Do not use this on a site you cannot rebuild. Keep the old site until you have checked the new one.
 
 ## Who this is for
 
@@ -219,15 +219,18 @@ Do not go on until it ends with exit 0. If you ran `onboard azure` before, delet
    The import writes the login to a mode 600 option file and removes `MYSQL_PASSWORD` from its own environment, so no child process holds it. It does these things in this order:
 
    1. It proves the connection with `SELECT 1`.
-   2. It runs every `CREATE TABLE` under a scratch name and drops it again (`a: DDL dry run: 48 CREATE TABLE statements ...`).
-   3. It removes the site's cache-version tables and reads that back.
-   4. It **drops the site's tables and loads the dump with the `mysql` client** (`a: loading 121 statements ...`).
-   5. It compares the row count of every table with the dump (`rows: every table matches (106515 rows in 48 tables)`).
-   6. It installs a fresh cache-version schema and reads it back.
-   7. It sends the uploads to R2 twice. The second run must send 0 (`media: 0 sent, 68 already there, 0 failed`).
-   8. It asks for the home page (`GET / -> 200, title: ...`).
+   2. It runs every `CREATE TABLE` under a scratch name and drops it again (`a: DDL dry run: 52 CREATE TABLE statements ...`).
+   3. It **holds the new site's cron** and reads the hold back (`cron hold: the site's cron is held until ... (read back)`). If a cron run started just before the hold, it waits for that run to end (`cron hold: a cron leg that started before the hold is still running; waiting for it to end`). Without the hold, the new site's own WooCommerce cron writes rows into the tables while they load, and step 5 stops with `ROWS DIFFER` ([#2594](https://github.com/skyphusion-labs/pagefeather/issues/2594), seen twice in the live run).
+   4. It removes the site's cache-version tables and reads that back.
+   5. It **drops the site's tables and loads the dump with the `mysql` client** (`a: loading 136 statements ...`).
+   6. It compares the row count of every table with the dump (`rows: every table matches (93768 rows in 52 tables)`), then ends the cron hold (`cron hold: ended and read back (held false)`).
+   7. It installs a fresh cache-version schema and reads it back.
+   8. It sends the uploads to R2 twice. The second run must send 0 (`media: 0 sent, 152 already there, 0 failed`).
+   9. It asks for the home page (`GET / -> 200, title: ...`).
 
-   The numbers are from the rehearsal. Yours differ. The upload step needs `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID`.
+   The numbers are from the live run. Yours differ. The load took 2 minutes 9 seconds for the 8.4 MB dump and 152 files. The upload step needs `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID`.
+
+   If the load stops before step 5, nothing of the site changed. A stop after the hold keeps the site's cron held for 1 hour, so the cron does not run on a partial database. The next load sets the hold again.
 
 If the load stops after step 4 began, the database is empty or partial, and the message says so. Fix the cause and run the same command again.
 
@@ -249,7 +252,7 @@ MYSQL_PWD="$MYSQL_PASSWORD" mysql -h "$MYSQL_HOST" -u "$MYSQL_USER" --ssl-mode=V
 
 `VERIFY_IDENTITY` needs a CA file. Without `--ssl-ca` the client stops with `ERROR 2026: CA certificate is required` (measured). Use the same file as the import. `MYSQL_PWD` holds the password for this one command, so it is not in the arguments. The import removed `MYSQL_PASSWORD` from its own environment only, not from your shell. A store with HPOS (WooCommerce, Settings, Advanced, Features) keeps its orders in `wp_wc_orders`, not in `wp_posts`: `orders` then reads 0 on both databases and `orders_hpos` holds the count (the live run: 0 and 900). If a database has no `wp_wc_orders` table, the query stops with `ERROR 1146`: delete that line for both databases.
 
-All the numbers must be equal on the two databases. The number of attachments is not the number of files: WordPress keeps resized copies, and some files are not attachments. Read the files from the upload step instead. It printed `media: N files to check (skipped php=... dot=... long=...)`, and `N` plus the skipped files equals the files under `wp-content/uploads` on the old host.
+All the numbers must be equal on the two databases. If you also count the tables, the new database has 2 more: `wp_skyph_cache_versions` and `wp_skyph_page_version`, the site's own cache-version tables (step 5, item 7). In the live run: 52 tables in the dump, 54 in the new database, and no table of the dump missing. The number of attachments is not the number of files: WordPress keeps resized copies, and some files are not attachments. Read the files from the upload step instead. It printed `media: N files to check (skipped php=... dot=... long=...)`, and `N` plus the skipped files equals the files under `wp-content/uploads` on the old host.
 
 **Delete the Azure firewall rule now,** when the count query has run. This ends the second window. Read back that the rule is gone. If a step fails and you stop, delete the rule before you stop.
 
@@ -266,10 +269,11 @@ Then look at the site yourself:
 
 1. Open the home page. It must show your title and your theme.
 2. Log in at `/wp-login.php` with a user of the OLD site. The admin password that the deploy made does not work any more: the load replaced the users. Delete that password from your notes.
-3. Open **Plugins**. Each plugin you wrote down in step 1 must be there. A plugin that is missing is a gap in the build, not a fault of the copy.
-4. Open **Settings**, **General**. Both addresses must be the new address.
-5. Open three images from the old uploads, and one product page.
-6. E-mail is off until you set it up ([Start here, limits](start-here.md#3-what-are-my-limits)).
+3. **Update the database if WordPress asks.** When the old site ran an older WordPress than the build, wp-admin opens `Database Update Required`. Click **Update WordPress Database**. The import does not run this step. In the live run the old site was at database version 61833 and the build at 64486 (WordPress 7.2): every wp-admin page went to `upgrade.php` until the update ran, and then it said `Update Complete`.
+4. Open **Plugins**. Each plugin you wrote down in step 1 must be there. A plugin that is missing is a gap in the build, not a fault of the copy.
+5. Open **Settings**, **General**. Both addresses must be the new address.
+6. Open three images from the old uploads, and one product page.
+7. E-mail is off until you set it up ([Start here, limits](start-here.md#3-what-are-my-limits)).
 
 ### 8. Switch over
 
@@ -288,7 +292,9 @@ The old site is only read. It stays whole until you delete it.
 | `the connection check failed` | Nothing changed | The login, the host, the TLS mode, the CA file or the firewall rule is wrong. Fix it. |
 | `the DDL dry run failed` | Nothing changed | The server refused a `CREATE TABLE`. Fix the cause it names. |
 | `the mysql client stopped` | The database is empty or partial, and its cache-version tables are removed | Run the same load command again. It replaces everything. |
-| `ROWS DIFFER` after the load | The new site is loaded and wrong | Do not use it. Load again. |
+| `CRON NOT HELD: /_hold answered ...` | Nothing changed | The site did not take the cron hold (a 5xx, a network fault, or a hold that did not read back). Fix the cause it names and run the load again. `HOLD_OPTIONAL=1` loads without the hold and is not advised. A build before [#2595](https://github.com/skyphusion-labs/pagefeather/pull/2595) answers 404: the import warns and goes on, and is likely to stop with `ROWS DIFFER`. Deploy again from a clone that has the fix. |
+| `CRON LEG STILL RUNNING after 900 s` | Nothing changed; the cron stays held for 1 hour | Run the load again. |
+| `ROWS DIFFER` after the load | The new site is loaded and wrong | Do not use it. Load again. If the table names are `actionscheduler_*` or `options`, the site's own cron or a request wrote rows during the load ([#2594](https://github.com/skyphusion-labs/pagefeather/issues/2594)). Check that the load printed `cron hold: ... held until`. |
 | The upload step stops part way | The bucket is partly full | Run the load command again. A key that is there with the same size is not sent again. |
 | The check fails | The site stays | Read the failing line. It names the page and the header. |
 | Any stop while the firewall rule is open | The rule is still there | Delete the rule and read back that it is gone, then read the row for your error. Add the rule again when you run the load again. |
@@ -299,7 +305,8 @@ The old site is only read. It stays whole until you delete it.
 
 ## Limits
 
-- **Not proven end to end on a live account.** The nearest live run is the client load into a small approach A site on Azure (6 posts, 3 pages, 1 media file, no plugins), which passed on 2026-12-14 ([limits](limits.md#what-the-rc1212-runs-did-not-cover)). A store, a plugin build from an archive and the upload step with the Terraform state are not measured live. The rehearsal below ran a store of 2,609 products, but against a local MySQL and stand-ins.
+- **One live run.** The path was run once end to end on Workers Paid and Azure ([the live run](#the-live-run-2026-12-15)). The old host was a stand-in on the operator's Mac, so the `scp` and SSH forms of step 2 and a real LAMP host's `mysqldump` were not run. One store, one plugin from an archive (Classic Editor), one theme.
+- **The hold covers the site's cron, not its visitors.** During the load the new site still answers requests on its address. A request that boots WordPress can write rows (WooCommerce schedules a background job at the end of a request while one is pending), and the row check then stops the load with `ROWS DIFFER`. Load before anyone knows the new address. A cron run that starts in the few seconds between the import's two checks of the hold is not seen ([#2598](https://github.com/skyphusion-labs/pagefeather/issues/2598)); the row check catches it.
 - **Counts, not rows.** The tools compare the number of rows in each table, and the files by size and SHA-256. They do not compare each row's content. The address rewrite is checked in the rehearsal only by reading values back.
 - **A link where the host name is followed by a dot or a longer name is not rewritten.** In the rehearsal, the default Privacy Policy draft says `https://old.example.com.` at the end of a sentence. It kept the old address (1 post of 2,611 that had it). Search your content for the old host name after the load.
 - **Password hashes.** Users move with their hashes. One carried admin login was tested on a new site ([#479, M3](https://github.com/skyphusion-labs/pagefeather/issues/479)). A general proof that every hash works without the old salt is not measured.
@@ -307,11 +314,27 @@ The old site is only read. It stays whole until you delete it.
 - **One database prefix becomes `wp_`.** A table without the prefix is not imported. A multisite network and a site in a subdirectory are refused.
 - **Update the deploy line each time.** See the note on `IMPORT_` in step 3.
 - **Azure each query costs about 15 ms,** and a post save makes about 100 queries ([start-paid limits](start-paid.md#at-a-glance)). The other limits of approach A are on the [limits page](limits.md).
-- **The first deploy can take 11 minutes** ([Start here: MySQL](start-here-mysql.md#step-4-make-your-store)).
+- **The first deploy can take 11 minutes** ([Start here: MySQL](start-here-mysql.md#step-4-make-your-store)). In the live run it took 24 minutes 25 seconds on a heavily loaded Mac; a later deploy of the same site took about 4 minutes.
 
 ## How this page was tested
 
-Dated 2026-12-15, at main `018d0c8e`, on a Mac with no cloud account. This is a rehearsal, not a live run.
+### The live run (2026-12-15)
+
+[#1748](https://github.com/skyphusion-labs/pagefeather/issues/1748), on Cloudflare Workers Paid and the Azure server `adopt1215-mysql` (MySQL 8.0.46, East US). The steps were run as this page gives them. Times are UTC.
+
+- **The old site.** The pinned sample store (WordPress 7.2, WooCommerce 11.2.1, theme Twenty Twenty-Five: 2,609 published products, 900 HPOS orders) plus Classic Editor 1.7.0 and 24 attachments (152 files), on a local MySQL 8.4 that stood in for the old host.
+- **Steps 1 and 2.** The dump was 8.4 MB and the archive 37.8 MB. The SHA-256 of both was equal after the copy, and the old-host folder was deleted and read back.
+- **Step 3.** The dry run exited 1 with `NOT IN THE BUILD (the site will not look or work the same): plugin classic-editor/classic-editor.php` and printed the deploy line.
+- **Step 4.** The first window: one named firewall rule, `site_db.py create`, the rule deleted and read back (`get_after 404`). The deploy with the printed line exited 0 (12:23:13 to 12:47:38).
+- **Step 5.** The dry run exited 0 with `theme and active plugins: all in the build` (71 seconds). The first load (12:49:25) stopped with `ROWS DIFFER` in `wp_actionscheduler_actions`, `_claims`, `_logs` and `wp_options`: the new site's cron wrote rows during the load, and approach A had no route to hold it ([#2594](https://github.com/skyphusion-labs/pagefeather/issues/2594)). After the first fix the second load (13:04:26) held the cron and still stopped, on one row (`wp_actionscheduler_actions` 3516 in the dump, 3517 in the database): a cron run that started seconds before the hold wrote it. Workers analytics for that minute showed only the import's 7 requests and the cron alarm. After the second fix, the third load (13:14:31 to 13:16:40) exited 0: `cron hold: ... held until 2026-12-15T14:15:28Z (read back)`, `rows: every table matches (93768 rows in 52 tables)`, `cron hold: ended and read back (held false)`, `media: 152 sent`, then `media: 0 sent, 152 already there, 0 failed`, `GET / -> 200`. Each load had its own firewall window, deleted and read back.
+- **Step 6.** The same queries on both databases: published products 2609, `shop_order` posts 0, HPOS orders 900, attachments 24, users 1 on both. Tables 52 and 54 (the two cache-version tables).
+- **Step 7.** `deploy/doctor --check` exited 0 (operator `x-d1-failures 0` and guest cache `HIT` on the home page, the shop and a product; the versions table complete). The old admin logged in with the old password. wp-admin asked for the database update (61833 to 64486), which ended with `Update Complete`. Plugins listed Classic Editor and WooCommerce as active. Settings, General showed the new address for both. Three images from the uploads answered 200 with the same SHA-256 as the archive, and a product page answered 200.
+- **Fixes from the run.** [#2595](https://github.com/skyphusion-labs/pagefeather/pull/2595): approach A forwards `/_hold` to the cron object, the import holds the cron for the load, waits for a cron run in flight, and stops on a hold that fails for any reason other than an old build. This page: the hold in step 5, the database update in step 7, the table count in step 6, and the rows in [If something fails](#if-something-fails).
+- **Not run live.** The `scp` and SSH forms of step 2, a real LAMP host, the transfer archive (`BUNDLE=`), a custom domain, and step 8.
+
+### The rehearsal
+
+Dated 2026-12-15, at main `018d0c8e`, on a Mac with no cloud account. This was before the live run.
 
 - **The old site.** A real WordPress 7.2 with WooCommerce 11.2.1 and Classic Editor, installed with WP-CLI against a local MySQL 8.4 (`lamp_` prefix, strict `sql_mode`). A script added 2,609 published products, 900 orders and 60 attachments with 60 files. This is not the maintainer's sample store: that dump is in a private bucket ([#2173](https://github.com/skyphusion-labs/pagefeather/issues/2173)), and the Docker that wp-env needs was not running. The script made a store with the same product and order counts.
 - **The steps.** Step 1 reads, the `mysqldump` of step 2 (6.9 MB) and the `tar` (32 MB), the dry run of step 3 (exit 1, `NOT IN THE BUILD`, the deploy line), the build of that line (`ENGINE=a runtime/build.sh` with the `IMPORT_*` words, the build step of `deploy.sh`), the dry run and the load of step 5, and the queries of step 6.
