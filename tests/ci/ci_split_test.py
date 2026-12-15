@@ -117,7 +117,7 @@ def chk_errs(t):
         e.append("job id")
     if "max_age=93600 # 26 h" not in t or '"$age" -gt "$max_age"' not in t:
         e.append("26 h bound")
-    if "event=schedule" not in t or "branch=main" not in t:
+    if "event=schedule" not in t or "branch=main" not in t or "status=completed" not in t:
         e.append("scheduled main run")
     return e
 check("the real ci-nightly-check.yml is inert %s" % chk_errs(chk), chk_errs(chk) == [])
@@ -128,6 +128,7 @@ for label, mut, want in (
     ("a context interpolated in the nightly run block", chk.replace('title="ci nightly failed on main"', 'title="${{ github.head_ref }}"', 1), "interpolation"),
     ("the 26 h bound removed", chk.replace("max_age=93600 # 26 h in seconds", "max_age=999999999", 1), "26 h bound"),
     ("the age test removed", chk.replace('"$age" -gt "$max_age"', "false", 1), "26 h bound"),
+    ("the nightly check query losing status=completed", chk.replace("&status=completed", "", 1), "scheduled main run"),
     ("the nightly check reading any event", chk.replace("event=schedule", "event=push", 1), "scheduled main run"),
     ("the nightly check trigger a push", chk.replace("  schedule:\n    - cron: '23 8 * * *'\n", "  push:\n", 1), "trigger"),
     ("the nightly check job named ci", chk.replace("  check:\n", "  ci:\n", 1), "job id"),
