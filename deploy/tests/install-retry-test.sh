@@ -167,6 +167,16 @@ ok "never: the 403 header version is not in the output" "$(grep -c ef237fa1 "$T/
 ok "never: the API token matched and was not logged" "$(grep -c 'api auth=match' "$T/log") $(secrets_in "$T/log")" "1 0"
 ok "never: the output has no secret" "$(secrets_in "$T/both")" "0"
 
+# Trace the note reader alone, with the fixture credential exported before tracing starts.
+mkdir -p "$T/traced-note"
+printf '# test fixture\n' > "$T/traced-note/note.py"
+env -i PATH="$PATH" HOME="$HOME" CF_API="http://127.0.0.1:$PORT" \
+  NAME="$API_NAME" ACCOUNT_ID="$API_ACCOUNT" CLOUDFLARE_API_TOKEN="$API_TOKEN" \
+  bash -xc '. "$1"; install_deployment_note "$2"' _ "$ROOT/deploy/install.sh" "$T/traced-note" \
+  > "$T/traced-note.log" 2>&1
+ok "#2558 the deployment note performs the authenticated GET without tracing its token" \
+  "$(grep -c 'api auth=match' "$T/log") $(grep -cF "$API_TOKEN" "$T/traced-note.log" || true)" "2 0"
+
 echo "2b. the deployment API does not answer"
 run_install api-down INSTALL_WAIT_S=2 INSTALL_INTERVAL_S=1 \
   NAME="$API_NAME" ACCOUNT_ID="$API_ACCOUNT" CLOUDFLARE_API_TOKEN="$API_TOKEN"

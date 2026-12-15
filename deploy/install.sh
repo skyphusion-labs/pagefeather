@@ -33,12 +33,11 @@ declare -F cf_curl >/dev/null || . "$(dirname "${BASH_SOURCE[0]}")/lib/cf-api.sh
 # Names and ids only. A miss prints a status code and no body.
 install_deployment_note() {
   local work=$1
-  local token acct name api code port proto
+  local acct name api code port proto
   : > "$work/note"
-  token=${CLOUDFLARE_API_TOKEN:-}
   acct=${ACCOUNT_ID:-}
   name=${NAME:-}
-  [ -n "$token" ] && [ -n "$acct" ] && [ -n "$name" ] || return 0
+  [ -n "${CLOUDFLARE_API_TOKEN:+set}" ] && [ -n "$acct" ] && [ -n "$name" ] || return 0
   [[ "$acct" =~ ^[0-9a-fA-F]{32}$ ]] || return 0
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$ ]] || return 0
   api=${CF_API:-https://api.cloudflare.com/client/v4}
@@ -55,7 +54,8 @@ install_deployment_note() {
     *) return 0 ;;
   esac
   : > "$work/cf.json"
-  code=$(CF_CURL_TOKEN=$token cf_curl -s --proto "=$proto" --connect-timeout 10 -m 20 -o "$work/cf.json" -w '%{http_code}' \
+  code=$(unset CF_CURL_TOKEN
+    cf_curl -s --proto "=$proto" --connect-timeout 10 -m 20 -o "$work/cf.json" -w '%{http_code}' \
     "$api/accounts/$acct/workers/scripts/$name/deployments") || code=000
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   if [ "$code" != 200 ]; then
