@@ -367,9 +367,11 @@ await ok('installBundle downloads one archive per bundle, verifies packs, and wr
   }
   const asked = [];
   let override;
+  let oversized;
   const fetchImpl = async (url) => {
     const name = new URL(url).pathname.split('/').pop();
     asked.push(name);
+    if (oversized?.name === name) return new Response(new Uint8Array(oversized.size));
     if (override && name === 'a.remote-packs.tar') return new Response(override);
     return assets.has(name) ? new Response(assets.get(name)) : new Response(null, { status: 404 });
   };
@@ -386,12 +388,25 @@ await ok('installBundle downloads one archive per bundle, verifies packs, and wr
   }
 
   const original = assets.get('a.remote-packs.tar');
+  for (const [name, size] of [['manifest.json', 65537], ['a.index-a-lean.js', 65537], ['a.remote-packs-index.json', 4194305]]) {
+    oversized = { name, size };
+    const empty = bucket();
+    await rejects(installBundle({ ...env, BUNDLES: empty }, { fetchImpl }), /larger than .* bytes/);
+    assert(empty.store.size === 0, 'an oversized asset wrote to R2');
+  }
+  oversized = undefined;
+  const badPadding = Buffer.from(original);
+  badPadding[512 + approach.files[0].bytes.length] = 1;
+  const badEnd = Buffer.from(original);
+  badEnd[badEnd.length - 1] = 1;
   const badHeader = Buffer.from(original);
   badHeader[156] = 50; // a ustar symbolic link entry
   const badPack = Buffer.from(original);
   badPack[512] ^= 1;
   for (const [bad, message] of [
     [badHeader, /invalid header/],
+    [badPadding, /invalid padding/],
+    [badEnd, /invalid end marker/],
     [badPack, /sha256 does not match the pack index/],
     [Buffer.concat([original, Buffer.from([0])]), /larger than/],
     [original.subarray(0, -1), /bytes, expected/],
