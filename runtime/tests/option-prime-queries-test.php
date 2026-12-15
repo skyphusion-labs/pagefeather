@@ -12,6 +12,7 @@
  *
  * Run: php runtime/tests/option-prime-queries-test.php
  */
+define( 'SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES', 524288 ); // the budget the plugin ships; a plugin that ignores it fails below.
 define( 'PAGEFEATHER_HYPERDRIVE', true ); // approach A; JS_OBJECT_CACHE_VERSIONED is NOT defined on purpose.
 
 $GLOBALS['db_opts'] = array(); // the database: name => value
@@ -78,6 +79,39 @@ ok( 'page 2: no single-row wp_options read left', 0 === singles() );
 ok( 'page 2: the 34 reads are ONE IN query', 1 === $n2 && 0 === strpos( $GLOBALS['queries'][0], 'SELECT option_name, option_value FROM wp_options WHERE option_name IN (' ) );
 ok( 'page 2: no write (nothing new to learn)', 0 === count( array_filter( $GLOBALS['queries'], static fn( $s ) => 0 === strpos( $s, 'UPDATE' ) ) ) );
 ok( 'every page after that stays at one', 1 === guest_page() && 1 === guest_page() );
+
+// The total-bytes budget (#2585 review): a prime loads VALUES on every request, so the list may not grow past
+// SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES of values. 12 options of 60,000 bytes each (every one under the 64 KB per-name cap)
+// are 720,000 bytes: without the budget the whole list is learned and every request loads all of it.
+function loaded_bytes() {
+	$b = 0;
+	foreach ( $GLOBALS['wpdb']->last_result as $r ) { $b += strlen( (string) $r->option_value ); }
+	return $b;
+}
+function listed_bytes() {
+	$b = 0;
+	foreach ( $GLOBALS['db_opts']['skyphusion_hot_options'] ?? array() as $n ) { $b += strlen( (string) ( $GLOBALS['db_opts'][ $n ] ?? '' ) ); }
+	return $b;
+}
+$GLOBALS['db_opts'] = array();
+$big = array();
+for ( $i = 0; $i < 12; $i++ ) { $big[] = "big_$i"; $GLOBALS['db_opts'][ "big_$i" ] = str_repeat( 'v', 60000 ); }
+function big_page( $names ) {
+	$GLOBALS['cache'] = array(); $GLOBALS['queries'] = array(); $GLOBALS['filters'] = array(); $GLOBALS['actions'] = array();
+	$GLOBALS['wpdb'] = new Stub_DB();
+	$GLOBALS['skyphusion_option_prime_loaded'] = false;
+	require __DIR__ . '/../php/option-prime.php';
+	foreach ( $names as $n ) { get_option( $n ); }
+	foreach ( $GLOBALS['actions']['shutdown'] ?? array() as $cb ) { $cb(); }
+}
+big_page( $big );
+ok( 'budget: the learned list holds at most the budget in values (' . listed_bytes() . ' of ' . SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES . ')', listed_bytes() <= SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES && listed_bytes() > 0 );
+big_page( $big );
+ok( 'budget: a prime loads at most the budget (' . loaded_bytes() . ' bytes)', loaded_bytes() <= SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES );
+// An older list (learned before the budget) over the budget is trimmed on the next request.
+$GLOBALS['db_opts']['skyphusion_hot_options'] = $big;
+big_page( array() );
+ok( 'budget: an over-budget list is trimmed at shutdown', listed_bytes() <= SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES && count( $GLOBALS['db_opts']['skyphusion_hot_options'] ) < 12 );
 
 echo $fail ? "\n$fail FAILED\n" : "\nALL PASS\n";
 exit( $fail ? 1 : 0 );

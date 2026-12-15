@@ -33,7 +33,15 @@ if ( ! defined( 'SKYPHUSION_HOT_OPTIONS_MAX' ) ) {
 if ( ! defined( 'SKYPHUSION_HOT_OPTION_MAX_BYTES' ) ) {
 	define( 'SKYPHUSION_HOT_OPTION_MAX_BYTES', 65536 );
 }
+// A budget for the VALUES one prime loads, per request (a prime now runs on every request on approach A, #1825). The
+// per-name cap above and the name cap alone allowed 400 x 64 KB, about 25 MB of option values per request. 512 KiB is
+// about 11 times the autoload set measured on a real store (294 rows, 46 KiB, #2083), and small against the 128 MiB
+// isolate with PHP's heap near 99 MiB. The list is learned and trimmed to fit (shutdown below).
+if ( ! defined( 'SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES' ) ) {
+	define( 'SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES', 524288 );
+}
 $GLOBALS['skyphusion_option_misses'] = array();
+$GLOBALS['skyphusion_prime_bytes']   = null;
 
 $skyphusion_hot = get_option( 'skyphusion_hot_options' );
 $skyphusion_hot = is_array( $skyphusion_hot ) ? array_values( array_filter( $skyphusion_hot, 'is_string' ) ) : array();
@@ -41,14 +49,18 @@ if ( $skyphusion_hot && function_exists( 'wp_prime_option_caches' ) ) {
 	global $wpdb;
 	$skyphusion_q0 = isset( $wpdb->num_queries ) ? (int) $wpdb->num_queries : 0;
 	wp_prime_option_caches( $skyphusion_hot );
-	// A cold prime ran its one IN query: report what it loaded (numbers only), so a read can see the memory it costs.
-	if ( isset( $wpdb->num_queries ) && (int) $wpdb->num_queries > $skyphusion_q0 && function_exists( 'post_message_to_js' ) ) {
+	// A cold prime ran its one IN query: count what it loaded (the shutdown below trims the list to the budget), and report
+	// it (numbers only), so a read can see the memory it costs.
+	if ( isset( $wpdb->num_queries ) && (int) $wpdb->num_queries > $skyphusion_q0 ) {
 		$skyphusion_bytes = 0;
 		$skyphusion_rows  = is_array( $wpdb->last_result ) ? $wpdb->last_result : array();
 		foreach ( $skyphusion_rows as $skyphusion_row ) {
 			$skyphusion_bytes += isset( $skyphusion_row->option_value ) ? strlen( (string) $skyphusion_row->option_value ) : 0;
 		}
-		post_message_to_js( json_encode( array( 'optionPrime' => array( 'n' => count( $skyphusion_rows ), 'bytes' => $skyphusion_bytes, 'listed' => count( $skyphusion_hot ) ) ) ) );
+		$GLOBALS['skyphusion_prime_bytes'] = $skyphusion_bytes;
+		if ( function_exists( 'post_message_to_js' ) ) {
+			post_message_to_js( json_encode( array( 'optionPrime' => array( 'n' => count( $skyphusion_rows ), 'bytes' => $skyphusion_bytes, 'listed' => count( $skyphusion_hot ) ) ) ) );
+		}
 	}
 }
 
@@ -69,20 +81,54 @@ add_filter(
 add_action(
 	'shutdown',
 	static function () {
-		if ( empty( $GLOBALS['skyphusion_option_misses'] ) ) {
+		// Over budget: this request's prime loaded more than the budget (values grew, or an older list). Trim below.
+		$over = null !== $GLOBALS['skyphusion_prime_bytes'] && $GLOBALS['skyphusion_prime_bytes'] > SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES;
+		if ( empty( $GLOBALS['skyphusion_option_misses'] ) && ! $over ) {
 			return;
 		}
 		$have = get_option( 'skyphusion_hot_options' );
 		$have = is_array( $have ) ? array_values( array_filter( $have, 'is_string' ) ) : array();
-		$new  = array();
+		// The values are in this request's cache already (primed, or the miss just loaded them).
+		$size  = static function ( $name ) {
+			return strlen( (string) maybe_serialize( get_option( $name, false ) ) );
+		};
+		$dirty = false;
+		if ( $over ) {
+			// Keep the smallest values that fit the budget, in the list's own order.
+			$sizes = array();
+			foreach ( $have as $i => $name ) {
+				$sizes[ $i ] = $size( $name );
+			}
+			asort( $sizes );
+			$keep = array();
+			$sum  = 0;
+			foreach ( $sizes as $i => $n ) {
+				if ( $sum + $n <= SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES ) {
+					$keep[ $i ] = true;
+					$sum       += $n;
+				}
+			}
+			$kept  = array_values( array_intersect_key( $have, $keep ) );
+			$dirty = count( $kept ) !== count( $have );
+			$have  = $kept;
+		}
+		$total = 0;
+		foreach ( $have as $name ) {
+			$total += $size( $name );
+		}
+		$new = array();
 		foreach ( array_diff( array_keys( $GLOBALS['skyphusion_option_misses'] ), $have ) as $name ) {
-			// The value is in this request's cache already (the miss just loaded it): a big one is never learned.
-			$v = get_option( $name, false );
-			if ( strlen( (string) maybe_serialize( $v ) ) <= SKYPHUSION_HOT_OPTION_MAX_BYTES ) {
-				$new[] = $name;
+			$n = $size( $name );
+			// A big value is never learned, and no name is learned that would take the list past the total budget.
+			if ( $n <= SKYPHUSION_HOT_OPTION_MAX_BYTES && $total + $n <= SKYPHUSION_HOT_OPTIONS_TOTAL_BYTES ) {
+				$new[]  = $name;
+				$total += $n;
 			}
 		}
-		if ( ! $new || count( $have ) >= SKYPHUSION_HOT_OPTIONS_MAX ) {
+		if ( count( $have ) >= SKYPHUSION_HOT_OPTIONS_MAX ) {
+			$new = array();
+		}
+		if ( ! $new && ! $dirty ) {
 			return;
 		}
 		update_option( 'skyphusion_hot_options', array_slice( array_merge( $have, $new ), 0, SKYPHUSION_HOT_OPTIONS_MAX ), true );
