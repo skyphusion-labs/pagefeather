@@ -352,6 +352,39 @@ def nc(path):
     return path + ("&" if "?" in path else "?") + "nocache=%08x" % random.getrandbits(32)
 
 
+LOC_PARAMS = ("page", "path")
+
+
+def redirect_to(r):
+    """Where a 3xx answer goes, for a stop line and a row: the Location PATH and only its `page` and `path` query values (the wc-admin route),
+    never another query value, which could carry a nonce or a key. "" for a non-redirect or a redirect with no Location. Capped at 160 chars (#2649)."""
+    if r.get("code") not in (301, 302, 303, 307, 308):
+        return ""
+    loc = (r.get("h") or {}).get("Location")
+    if not loc:
+        return ""
+    u = urllib.parse.urlsplit(loc)
+    q = [(k, v) for k, v in urllib.parse.parse_qsl(u.query) if k in LOC_PARAMS]
+    return ((u.path or "/") + ("?" + urllib.parse.urlencode(q, safe="/") if q else ""))[:160]
+
+
+def woo_ready(base, adm, log=None):
+    """Mark the WooCommerce onboarding profile skipped, the way a shop owner ends up after the setup wizard, then read wc-admin back. On a new store
+    WooCommerce 11 answers GET /wp-admin/admin.php?page=wc-admin with a 302 to ...&path=/setup-wizard (OnboardingSetupWizard::redirect_to_profiler, hooked on
+    current_screen: wc-admin with no `path` while OnboardingProfile::needs_completion() is true, that is `woocommerce_onboarding_profile` has neither completed
+    nor skipped), so the woo-admin class timed a redirect, not the dashboard (#2649). Returns (ok, reason). ok only when the dashboard answers 200 afterwards."""
+    o = login(base, *adm)
+    if o is None or not session_ok(o):
+        return False, "no admin session held for the onboarding step"
+    r = req(o, base, "/?rest_route=/wc-admin/onboarding/profile", {"skipped": True}, {"X-WP-Nonce": o.nonce})
+    if r["code"] not in (200, 201):
+        return False, "the onboarding profile call answered %s" % r["code"]
+    r = req(o, base, "/wp-admin/admin.php?page=wc-admin")
+    if r["code"] != 200:
+        return False, "wc-admin answers %s%s after the profile was skipped" % (r["code"], (" to " + redirect_to(r)) if redirect_to(r) else "")
+    return True, ""
+
+
 def one_request(cls, o, base, tok, tag, paths=None):
     paths = paths or PLAIN_PATHS
     pid = "a%011x" % random.getrandbits(44)
@@ -486,17 +519,20 @@ def run_cell(a):
             pid, r = one_request(a.cls, o if need_admin else opener(), base, tok, tag, paths)
             row = dict(cfg=a.cfg, cls=a.cls, users=a.users, rep=a.rep, phase=a.phase, id=pid, t0=round(r["t0"], 3), code=r["code"],
                        total=round(r["total"], 4), ttfb=round(r["ttfb"], 4) if r["ttfb"] is not None else None, hdr=kept_headers(r["h"]))
+            loc = redirect_to(r)
+            if loc:
+                row["loc"] = loc
             if not (r["code"] in (200, 201)) and a.errlog:
                 with lock, open(a.errlog, "a") as fh:
                     fh.write(json.dumps({"cfg": a.cfg, "cls": a.cls, "users": a.users, "rep": a.rep, "c": r["code"], "t0": row["t0"], "s": row["total"],
-                                         "h": kept_headers(r["h"], True)}) + "\n")
+                                         "h": kept_headers(r["h"], True), "loc": row.get("loc", "")}) + "\n")
             with lock:
                 rows.append(row)
                 tally.add(r["code"])
                 if not verdict:
                     why_stop = None
                     if smoke and r["code"] not in (200, 201):
-                        verdict.append(("smoke", "a request answered %s" % r["code"]))
+                        verdict.append(("smoke", "a request answered %s%s" % (r["code"], (" to " + row["loc"]) if row.get("loc") else "")))
                     else:
                         why_stop = rate_stop(tally.n, tally.errors, time.time() - t_begin)
                         if why_stop:
@@ -674,6 +710,8 @@ def main(argv):
     c.add_argument("--smoke", action="store_true", help="a smoke cell: ONE error row stops it (exit 5) and a line goes to --stop-file at once")
     c.add_argument("--progress-file", default="", help="the cell's counts as one JSON line, rewritten every 5 s (the job puts it to R2 every 60 s)")
     c.add_argument("--stop-file", default="", help="a line is appended here the moment a smoke cell or the error-rate rule stops a cell")
+    w = sp.add_parser("woo-ready", help="mark the WooCommerce onboarding skipped and require wc-admin to answer 200 (#2649); exit 0 ready, 1 not")
+    w.add_argument("--site", required=True); w.add_argument("--admin-file", required=True)
     g = sp.add_parser("progress", help="write a progress line outside a cell (a step, a stop), or --refresh the time of the line that is there")
     g.add_argument("--out", required=True); g.add_argument("--cfg", default=""); g.add_argument("--cell", default=""); g.add_argument("--state", default="")
     g.add_argument("--stop", default=""); g.add_argument("--refresh", action="store_true")
@@ -685,6 +723,10 @@ def main(argv):
     r = sp.add_parser("report")
     r.add_argument("--joined", required=True); r.add_argument("--out", required=True)
     a = ap.parse_args(argv)
+    if a.cmd == "woo-ready":
+        ok, why = woo_ready(a.site.rstrip("/"), read_admin(a.admin_file))
+        print("woo-ready: %s" % ("ok" if ok else why))
+        return 0 if ok else 1
     if a.cmd == "progress":
         if a.refresh:  # the job's 60 s loop: a step with no client running (deploy, the cold idle) still shows a fresh `at`, so a stale line means a stuck box
             try:
