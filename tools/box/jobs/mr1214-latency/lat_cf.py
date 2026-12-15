@@ -87,13 +87,18 @@ def acct():
     return a
 
 
+FRESH_TOKEN_WAIT_S = 20  # a token minted seconds ago can answer 401 code 10000 until it is active
+
+
 def call(method, path, body=None, retries=3, timeout=60):
     tok = os.environ.get("CLOUDFLARE_API_TOKEN", "")
     if not tok:
         sys.exit("CLOUDFLARE_API_TOKEN is not set")
     data = json.dumps(body).encode() if body is not None else None
     last = None
-    for i in range(retries):
+    waited = 0
+    i = 0
+    while i < retries:
         rq = urllib.request.Request(API + path, data=data, method=method, headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json", "User-Agent": "pf-mr1214-lat/1"})
         try:
             r = urllib.request.urlopen(rq, timeout=timeout)
@@ -105,11 +110,17 @@ def call(method, path, body=None, retries=3, timeout=60):
             except ValueError:
                 j = {"errors": [{"message": "not json"}]}
             last = (e.code, j)
+            if e.code == 401 and any(x.get("code") == 10000 for x in (j.get("errors") or []) if isinstance(x, dict)):
+                if waited >= FRESH_TOKEN_WAIT_S:
+                    return last  # still refused after the wait: as before, the caller sees the 401
+                time.sleep(2); waited += 2
+                continue  # not counted against retries
             if e.code not in (429, 500, 502, 503, 504):
                 return last
         except Exception as e:  # network
             last = (0, {"errors": [{"message": type(e).__name__}]})
-        time.sleep(2 * (i + 1))
+        i += 1
+        time.sleep(2 * i)
     return last
 
 

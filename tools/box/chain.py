@@ -11,7 +11,7 @@ Steps, in order (a step that does not apply is skipped, and the line says so):
                                                                             needed while the old box still runs)
   azure-rule    the new box's IP from the Vultr API, the Azure MySQL firewall rule for it (az), read back
   new-build     wait for build-done of the new box (FAILED, or the cap, stops the chain)
-  old-done      wait for done or FAILED of the old box (its own outputs come back either way), cap --old-cap-s
+  old-done      wait for done or FAILED of the old box (its own outputs come back either way), cap --old-cap-s (default 18000 s = 5 h: a four-cell latency job runs about 4 h 20 m, and the box token lives 6 h)
   old-fetch     box.py fetch <old>; out.tgz must be there and not empty
   old-destroy   box.py destroy <old> (both reads back are box.py's own)
   old-token     delete the old box's Cloudflare token (PREBOX_DEL_CMD <id>; exit 0 only when it reads back gone)
@@ -302,7 +302,7 @@ def calendar_left(expires, now):
 
 
 def parse(argv):
-    a = {"state_root": os.path.expanduser("~/scratch/box"), "az_rg": AZ_RG, "az_server": AZ_SERVER, "build_cap_s": 5400, "old_cap_s": 14400, "poll_s": 30}
+    a = {"state_root": os.path.expanduser("~/scratch/box"), "az_rg": AZ_RG, "az_server": AZ_SERVER, "build_cap_s": 5400, "old_cap_s": 18000, "poll_s": 30}
     names = {"--new": "new", "--old": "old", "--old-token-id": "old_token_id", "--job": "job", "--untrusted": "untrusted", "--prep": "prep", "--configs": "configs",
              "--prebox-label": "prebox_label", "--out-dir": "out_dir", "--state-root": "state_root", "--az-rg": "az_rg", "--az-server": "az_server",
              "--build-cap-s": "build_cap_s", "--old-cap-s": "old_cap_s", "--poll-s": "poll_s"}

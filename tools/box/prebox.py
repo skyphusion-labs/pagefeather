@@ -46,6 +46,7 @@ WANT_GROUPS = {"Workers Scripts Write", "Workers KV Storage Write", "Workers R2 
 PREBOX_MAX_LIFE_S = 20 * 60
 VALUE_CHARS = re.compile(r"^[A-Za-z0-9_.:@+/=-]*$")  # what the job's creds_keys_ok accepts in a value
 TOKEN_HOURS = "0.17"
+HD_ORIGIN_LIMIT = "60"  # the product default since #2597 (site cap 70); the job sets the same value, so a pass here proves the limit the box will set
 
 
 class Fail(Exception):
@@ -323,11 +324,11 @@ def main(argv):
             for d in dbs_of(configs):
                 u, db, pv = base[d.upper() + "_USER"], base[d.upper() + "_DATABASE"], d.upper() + "_PASSWORD"
                 rc, out = run_cmd(latc + ["hyperdrive-create", "mr1214l-hdpb" + d, "--host", base["AZ_MYSQL_HOST"], "--port", "3306", "--database", db, "--user", u,
-                                          "--password-env", pv, "--ca-id", ca, "--made-file", made], env, "hyperdrive-create", capture=True)
+                                          "--password-env", pv, "--ca-id", ca, "--origin-connection-limit", HD_ORIGIN_LIMIT, "--made-file", made], env, "hyperdrive-create", capture=True)
                 hid = out.strip().splitlines()[-1].strip() if out.strip() else ""
                 if rc != 0 or not hid:
                     raise Fail("hyperdrive-create %s" % d)
-                vrc, _ = run_cmd(latc + ["hyperdrive-verify", hid, "--ca-id", ca, "--user", u, "--database", db], env, "hyperdrive-verify")
+                vrc, _ = run_cmd(latc + ["hyperdrive-verify", hid, "--ca-id", ca, "--user", u, "--database", db, "--origin-connection-limit", HD_ORIGIN_LIMIT], env, "hyperdrive-verify")
                 drc, _ = run_cmd(latc + ["hyperdrive-delete", hid, "--made-file", made], env, "hyperdrive-delete")  # always: a verify that failed must not leave the config
                 if vrc != 0:
                     raise Fail("hyperdrive-verify %s%s" % (d, "" if drc == 0 else " (and the delete failed: config id %s is left, remove it by name)" % hid))

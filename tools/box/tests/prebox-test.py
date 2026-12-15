@@ -67,7 +67,7 @@ def create_cli(job_text, prep_text, state, extra=(), run="mr1214l-w5"):
     j, p, u = (os.path.join(d, n) for n in ("job.sh", "prep.sh", "untrusted.sh"))
     open(j, "w").write(job_text); open(p, "w").write(prep_text); open(u, "w").write("true\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOX_")}
-    env.update(BOX_STATE_DIR=state, BOX_R2_ENDPOINT="http://127.0.0.1:9", BOX_R2_BUCKET="b", BOX_R2_KEY_ID="k" * 8, BOX_R2_SECRET="s" * 16, VULTR_API_KEY="v" * 16, BOX_OUTPUTS="out.tgz")
+    env.update(BOX_STATE_DIR=state, BOX_R2_KEY_WAIT_S="0", BOX_R2_ENDPOINT="http://127.0.0.1:9", BOX_R2_BUCKET="b", BOX_R2_KEY_ID="k" * 8, BOX_R2_SECRET="s" * 16, VULTR_API_KEY="v" * 16, BOX_OUTPUTS="out.tgz")
     p = subprocess.run([sys.executable, "-I", os.path.join(BOXDIR, "box.py"), "create", run, j, "--creds-late", "--untrusted", u, "--prep", p] + list(extra),
                        env=env, capture_output=True, text=True, timeout=60)
     return p.returncode, p.stderr
@@ -216,6 +216,7 @@ check("prebox control: token-check carries --ca-id <the id> and --wfp", (UUID in
 check("prebox control: the token was minted for 10 min (0.17 h) under the label name, deleted by id, and its file is gone",
       (mint, dele, os.listdir(os.path.join(s, "tok"))), (["mr1214l-pbw5 0.17"], ["a" * 32], []))
 check("prebox control: the password is passed by env NAME (--password-env C100_PASSWORD), never as an argument", ("--password-env C100_PASSWORD" in lat[1], "pw100pw100" in " ".join(lat)), (True, False))
+check("prebox control: hyperdrive-create and hyperdrive-verify both carry --origin-connection-limit 60 (the product default, #2597)", ("--origin-connection-limit 60" in lat[1], "--origin-connection-limit 60" in lat[2]), (True, True))
 rc, out, lat, mint, dele, mk, s = pre(configs="a-c70 a-c100")
 check("prebox: a-c70 and a-c100 make two Hyperdrive creates (c70, c100) and no --wfp", ([c.split()[0] for c in lat].count("hyperdrive-create"), any("--wfp" in c for c in lat)), (2, False))
 
@@ -342,6 +343,7 @@ td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = fetch_
 seen = {}
 def rel(argv): seen["text"] = open(argv[-1]).read(); return 0, "release ok\n"
 d.script["box.py:release"] = rel
+check("chain: --old-cap-s defaults to 18000 s (5 h), past a four-cell latency job's about 4 h 20 m, and is still settable", (chain_args(tmp())["old_cap_s"], chain.parse(["--new", "n", "--job", "j", "--untrusted", "u", "--prep", "p", "--configs", "wa-c100", "--old-cap-s", "99"])["old_cap_s"]), (18000, 99))
 rc = chain.run_chain(chain_args(td), d)
 check("chain release (box w5): the creds file it puts holds ONLY the WANT keys for wa-c100 (no C70 key from the base env) and the token, and passes the job's creds_keys_ok",
       (sorted(l.split("=")[0] for l in seen["text"].splitlines()), prebox.creds_keys_message(REAL_JOB, ["wa-c100"], seen["text"])),

@@ -1253,6 +1253,31 @@ if BASH:
     rc, out, calls, stop, prog, notes, rt = harness(': > "$PROGCFG"\nprogress_state a deploy running\nprogress_push; echo "push rc=$?"\n', {"STUB_CURL_RC": "22"})
     check("progress_push RED path: a failed put never fails the job (rc 0) and is logged in progress.put.log", ("push rc=0" in out, "progress put failed" in open(os.path.join(rt, "progress.put.log")).read()), (True, True))
 
+# ---- call(): a token minted seconds ago answers 401 code 10000 until it is active (box w7, w7b): retried, bounded, then returned as before
+def call_with(codes, err_code=10000):
+    """lat.call on a fake API that answers the given statuses in order (the last one repeats). Returns (status, urlopen calls, seconds slept)."""
+    state = {"n": 0, "slept": 0}
+    class R:
+        status = 200
+        def read(s): return b'{"success": true}'
+    def urlopen(rq, timeout=60):
+        c = codes[min(state["n"], len(codes) - 1)]; state["n"] += 1
+        if c == 200: return R()
+        raise urllib.error.HTTPError(rq.full_url, c, "x", {}, io.BytesIO(json.dumps({"errors": [{"code": err_code, "message": "Authentication error"}]}).encode()))
+    old = (lat.urllib.request.urlopen, lat.time.sleep, os.environ.get("CLOUDFLARE_API_TOKEN"))
+    lat.urllib.request.urlopen, lat.time.sleep = urlopen, lambda s: state.__setitem__("slept", state["slept"] + s)
+    os.environ["CLOUDFLARE_API_TOKEN"] = "x" * 30
+    try: st, _j = lat.call("GET", "/x")
+    finally:
+        lat.urllib.request.urlopen, lat.time.sleep = old[0], old[1]
+        if old[2] is None: os.environ.pop("CLOUDFLARE_API_TOKEN", None)
+        else: os.environ["CLOUDFLARE_API_TOKEN"] = old[2]
+    return st, state["n"], state["slept"]
+check("call: a 401 code 10000 that clears on the 5th try is retried and gives 200", call_with([401, 401, 401, 401, 200])[:2], (200, 5))
+_st, _n, _slept = call_with([401])
+check("call RED: a 401 code 10000 that never clears is retried for at most 20 s, then returned as 401", (_st, _n > 1, _slept <= 20), (401, True, True))
+check("call control: a 401 with another code (9109) is returned at once, not retried", call_with([401], err_code=9109)[:2], (401, 1))
+
 for _rt in HARNESS_ROOTS: shutil.rmtree(_rt, ignore_errors=True)
 print("FAILS: %d" % fails)
 sys.exit(1 if fails else 0)
