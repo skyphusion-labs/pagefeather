@@ -3,7 +3,7 @@
   python3 -I tools/box/tests/mr1214-test.py          (box-test.py runs it, so CI does)
 They prove the decision paths (the shares add up, the join, the guards refuse), not the live artifact: the first real run is the proof. Each guard test has a
 control that shows the same code PASSES with the right input, so a guard that always refuses would not pass."""
-import concurrent.futures, importlib.util, json, os, re, shutil, subprocess, sys, tempfile
+import concurrent.futures, contextlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JD = os.path.join(HERE, "..", "jobs", "mr1214-latency")
@@ -115,7 +115,7 @@ check("a bash 4+ is available", BASH is not None, True)
 def run_job(configs, creds, run="w1", job=JOB):
     root = tempfile.mkdtemp(prefix="mr1214j.")
     try:
-        os.makedirs(os.path.join(root, "pf")); os.makedirs(os.path.join(root, "bin"))
+        os.makedirs(os.path.join(root, "pf", "tests")); shutil.copy(os.path.join(HERE, "..", "..", "..", "tests", "prod-guard.sh"), os.path.join(root, "pf", "tests", "prod-guard.sh")); os.makedirs(os.path.join(root, "bin"))
         stub = os.path.join(root, "bin", "python3"); open(stub, "w").write("#!/bin/sh\nexit 7\n"); os.chmod(stub, 0o755)
         open(os.path.join(root, "creds.env"), "w").write(creds)
         jp = os.path.join(root, "job.sh"); open(jp, "w").write(job.replace("__RUN__", run).replace("__CONFIGS__", configs))
@@ -416,7 +416,7 @@ exec %s "$@"
 """ % REAL_PY
 def run_job2(configs, creds_text, env_extra=None, bundles=False):
     root = tempfile.mkdtemp(prefix="mr1214j.")
-    os.makedirs(os.path.join(root, "pf")); os.makedirs(os.path.join(root, "bin")); os.makedirs(os.path.join(root, "work"))
+    os.makedirs(os.path.join(root, "pf", "tests")); shutil.copy(os.path.join(HERE, "..", "..", "..", "tests", "prod-guard.sh"), os.path.join(root, "pf", "tests", "prod-guard.sh")); os.makedirs(os.path.join(root, "bin")); os.makedirs(os.path.join(root, "work"))
     stub = os.path.join(root, "bin", "python3"); open(stub, "w").write(SMART_STUB); os.chmod(stub, 0o755)
     if bundles:
         b = os.path.join(root, "bsrc", "bundle-wa", "build"); os.makedirs(b); open(os.path.join(b, "build-id.js"), "w").write('export default "testbuild";\n')
@@ -549,7 +549,7 @@ if BASH:
             os.makedirs(os.path.join(hp, "pf", "deploy", "wfp")); site = os.path.join(hp, "pf", "deploy", "wfp", "site")
             open(site, "w").write("#!/bin/sh\nenv | grep -E '^(NAMESPACE|WFP_OUTBOUND|WFP_SITEMAP_TITLE|WFP_PROBE|PURGE_BUDGET_BIND|SHARED_DISPATCHER|WFP_STATE)=' | sort > \"$REC.$1\"\n"); os.chmod(site, 0o755)
             m_ = re.search(r"^wa_env\(\) \{.*?^\}\n", job_text, re.S | re.M)
-            h_ = "set -u\nPFD=%s\nCLOUDFLARE_ACCOUNT_ID=%s\nWA_SITE=mr1214l-wa; WA_NS=mr1214l-wa-ns; WA_OUT=mr1214l-wa-out; WA_SITEMAP=mr1214l-wa-sites; WA_PROBE=wp-wfp-probe-mr1214l-wa\nPLACEMENT_A=azure:eastus; ST=/nonexistent\n%s\n%s\n%s\nexport NAMESPACE=wp-wfp WFP_OUTBOUND=wp-wfp-outbound WFP_SITEMAP_TITLE=wp-wfp-sites WFP_PROBE=wp-probe PURGE_BUDGET_BIND=1 SHARED_DISPATCHER=x WFP_STATE=r2 REC=%s\nwa_site_add; wa_site_remove\n" % (
+            h_ = "set -u\nPFD=%s\nCLOUDFLARE_ACCOUNT_ID=%s\nWA_SITE=mr1214l-wa; WA_NS=mr1214l-wa-ns; WA_OUT=mr1214l-wa-out; WA_SITEMAP=mr1214l-wa-sites; WA_PROBE=wp-wfp-probe-mr1214l-wa\nPLACEMENT_A=azure:eastus; ST=/nonexistent\npg_guard_wfp() { echo guard >> \"$REC.guard\"; return 0; }\n%s\n%s\n%s\nexport NAMESPACE=wp-wfp WFP_OUTBOUND=wp-wfp-outbound WFP_SITEMAP_TITLE=wp-wfp-sites WFP_PROBE=wp-probe PURGE_BUDGET_BIND=1 SHARED_DISPATCHER=x WFP_STATE=r2 REC=%s\nwa_site_add; wa_site_remove\n" % (
                 os.path.join(hp, "pf"), ACCT, m_.group(0) if m_ else "", fn_text("wa_site_add", job_text), fn_text("wa_site_remove", job_text), os.path.join(hp, "rec"))
             hf = os.path.join(hp, "h.sh"); open(hf, "w").write(h_)
             subprocess.run([BASH, hf], capture_output=True, text=True, timeout=60, env={k: v for k, v in os.environ.items() if not k.startswith(("WFP_", "TF_VAR_"))})
@@ -559,7 +559,7 @@ if BASH:
     want_env = ["NAMESPACE=mr1214l-wa-ns", "PURGE_BUDGET_BIND=0", "WFP_OUTBOUND=mr1214l-wa-out", "WFP_PROBE=wp-wfp-probe-mr1214l-wa", "WFP_SITEMAP_TITLE=mr1214l-wa-sites"]
     good = site_env(JOB)
     check("F1 site add and site remove: the product runs with the constants (NAMESPACE, outbound, site map, probe) and PURGE_BUDGET_BIND=0, a dirty caller environment gone", (good["add"], good["remove"]), (want_env, want_env))
-    nowenv = JOB.replace("wa_site_remove() ( wa_env; cd", "wa_site_remove() ( cd", 1).replace("wa_site_add() (  # the product's own add: KIND=a, the Hyperdrive config adopted from the onboard file, build from the staged directory (BUILD=0), logs on\n  wa_env; cd", "wa_site_add() (\n  cd", 1)
+    nowenv = JOB.replace("wa_site_remove() (\n  wa_env; cd", "wa_site_remove() (\n  cd", 1).replace("wa_site_add() (  # the product's own add: KIND=a, the Hyperdrive config adopted from the onboard file, build from the staged directory (BUILD=0), logs on\n  wa_env; cd", "wa_site_add() (\n  cd", 1)
     check("F1 mutant edit applies (wa_env removed from both)", nowenv != JOB, True)
     mut = site_env(nowenv)
     check("F1 MUTANT: without wa_env the product would run in the default namespace (the test can go red)", (mut["add"] != want_env, mut["remove"] != want_env, "NAMESPACE=wp-wfp" in (mut["add"] or [])), (True, True, True))
@@ -660,6 +660,69 @@ if BASH:
     fk = LogsFake(1500); check("F-logs control: a window under the limit is ONE query and all its events", run_logs(fk, 999000, 2600000), (None, 1500, 1))
     fk = LogsFake(7000); r_ = run_logs(fk, 999000, 8100000); check("F-logs: a window of 7000 events (limit 2000) is asked again as halves and EVERY event comes back", (r_[0], r_[1], r_[2] > 1), (None, 7000, True))
     fk = LogsFake(5000, per_ms=0); fk.ts = [1000500] * 5000; check("F-logs: 5000 events inside one second are a STOP (exit 6), never a silent cut", run_logs(fk, 1000000, 1001000)[0], "6")
+
+# ---- D1 to D4 (ernst delta review 6345850949)
+if BASH:
+    # D1: logs-query through main(), the way the job runs it: FROM and TO are STRINGS
+    class LogsFake2:
+        def __init__(self, n): self.ts = [1000000 + i for i in range(n)]; self.asked = 0
+        def __call__(self, method, path, body=None, retries=3):
+            self.asked += 1; tf = body["timeframe"]
+            ev = [{"timestamp": t, "source": {"m": "perf", "id": "x%d" % t}} for t in self.ts if tf["from"] <= t < tf["to"]][:body["limit"]]
+            return 200, {"success": True, "result": {"events": {"events": ev, "count": len(ev)}}}
+    def logs_main(n, frm="999000", to="8100000"):
+        fk = LogsFake2(n); keep = lat.call; lat.call = fk
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                try: lat.main(["logs-query", "mr1214l-a100", frm, to, "--probe"]); err = None
+                except BaseException as e: err = type(e).__name__
+            ids = set()
+            for line in buf.getvalue().splitlines():
+                for e in json.loads(line)["result"]["events"]["events"]: ids.add(e["source"]["id"])
+            return err, len(ids), fk.asked
+        finally:
+            lat.call = keep
+    r_ = logs_main(1500); check("D1 lat.main logs-query with string FROM and TO: 1500 events are one query (control)", r_, (None, 1500, 1))
+    r_ = logs_main(7000); check("D1 lat.main logs-query with string FROM and TO: 7000 events come back whole through main, in more than one query (old code: TypeError)", (r_[0], r_[1], r_[2] > 1), (None, 7000, True))
+    check("D1 lat.main logs-query: a FROM that is not an integer is refused, no call", (logs_main(10, frm="abc")[0], logs_main(10, frm="abc")[2]), ("SystemExit", 0))
+    # D4: the by-name fallback for the objects the standalone add makes before the upload
+    def teardown_calls(kind, name):
+        hp = tempfile.mkdtemp(prefix="mr1214t.")
+        try:
+            os.makedirs(os.path.join(hp, "bin"))
+            for n_, body in (("python3", "#!/bin/sh\nshift 2\necho \"$*\" >> \"$REC\"\n"), ("node", "#!/bin/sh\nexit 1\n")):
+                open(os.path.join(hp, "bin", n_), "w").write(body); os.chmod(os.path.join(hp, "bin", n_), 0o755)
+            h_ = "set -u\nPFD=/x; LAT=lat.py; O=%s; HDMADE=%s/hd; : > $HDMADE\nlog() { :; }\nnote() { echo \"NOTE $*\" >> \"$REC.notes\"; }\nstatus_of() { echo 404; }\n%s\nteardown_site %s %s\n" % (hp, hp, fn_text("teardown_site"), name, kind)
+            hf = os.path.join(hp, "h.sh"); open(hf, "w").write(h_)
+            subprocess.run([BASH, hf], capture_output=True, text=True, timeout=60, env=dict(os.environ, PATH=os.path.join(hp, "bin") + ":" + os.environ["PATH"], REC=os.path.join(hp, "rec")))
+            return open(os.path.join(hp, "rec")).read().splitlines() if os.path.exists(os.path.join(hp, "rec")) else []
+        finally:
+            shutil.rmtree(hp, ignore_errors=True)
+    cw = teardown_calls("wp", "mr1214l-b")
+    check("D4 teardown of the b cell (kind wp): the Worker, the media bucket and the object cache KV are each deleted by name", (any(c.startswith("worker-delete mr1214l-b") for c in cw), "r2-delete pf-sa-mr1214l-b-media" in cw, "kv-delete pf-sa-mr1214l-b-oc" in cw), (True, True, True))
+    ca = teardown_calls("a", "mr1214l-a20")
+    check("D4 teardown of an a cell: the same two names, by name", ("r2-delete pf-sa-mr1214l-a20-media" in ca, "kv-delete pf-sa-mr1214l-a20-oc" in ca), (True, True))
+    # D3: the NAMESPACE and OUTBOUND equalities have their own red case (a name that is neither the constant nor a default), and removing the clause makes the check pass (so the case can go red)
+    hp = tempfile.mkdtemp(prefix="mr1214h.")
+    try:
+        m2 = re.search(r"^wa_env\(\) \{.*?^wa_effective_check\(\) \{.*?^\}\n", JOB, re.S | re.M)
+        extra_modes = '  nsother)\n    ( wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; NAMESPACE=mr1214l-other-ns; wa_effective_check ) ;;\n  outother)\n    ( wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; OUTBOUND=mr1214l-other-out; wa_effective_check ) ;;\n'
+        hv = extra_modes.join(harness.rsplit("esac\n", 1)) if False else harness[:harness.rindex("esac")] + extra_modes + harness[harness.rindex("esac"):]
+        check("D3 the harness has the two new modes", ("nsother)" in hv, "outother)" in hv), (True, True))
+        he = {k: v for k, v in os.environ.items() if not k.startswith(("WFP_", "TF_VAR_"))}
+        def run_h(text, mode):
+            hf = os.path.join(hp, "h.sh"); open(hf, "w").write(text)
+            return subprocess.run([BASH, hf, mode], capture_output=True, text=True, timeout=120, env=he)
+        for mode, clause, label in (("nsother", '[ "$NAMESPACE" = "$WA_NS" ] && ', "NAMESPACE"), ("outother", '[ "$OUTBOUND" = "$WA_OUT" ] && ', "OUTBOUND")):
+            r = run_h(hv, mode)
+            check("D3 wa_effective_check CAN fail: a %s that is neither the constant nor a default is refused" % label, (r.returncode, "REFUSED" in r.stdout), (1, True))
+            mut_fn = m2.group(0).replace(clause, "", 1) if m2 else ""
+            check("D3 mutant edit applies (the %s equality removed)" % label, mut_fn != (m2.group(0) if m2 else None) and mut_fn != "", True)
+            r = run_h(hv.replace(m2.group(0), mut_fn), mode)
+            check("D3 MUTANT: without the %s equality the odd name passes (the red case can go red)" % label, r.returncode, 0)
+    finally:
+        shutil.rmtree(hp, ignore_errors=True)
 
 # ---- text rules of the WfP cell
 check("job.sh: no zone, no custom domain and no shared dispatcher input is ever SET (the words appear only in the clean-up pattern list)", [t for t in ("SHARED_DISPATCHER", "WFP_CUSTOM_DOMAIN=1", "WFP_SUBDOMAIN=") if t in JOB.replace("WFP_SUBDOMAIN)", "")], [])

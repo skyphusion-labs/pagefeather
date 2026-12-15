@@ -454,6 +454,10 @@ def cmd_logs_query(script, frm, to, probe):
     if not (owned_worker(script) or owned_ns_script(script)):
         sys.exit("refused: not an owned script name")
     path = "/accounts/%s/workers/observability/telemetry/query" % a
+    try:
+        frm, to = int(frm), int(to)   # D1: main hands over strings; the split does arithmetic on them
+    except (TypeError, ValueError):
+        sys.exit("refused: FROM and TO are milliseconds since the epoch (integers)")
     out = []
     logs_window(path, script, frm, to, probe, a, out)
     if len(out) > 1:

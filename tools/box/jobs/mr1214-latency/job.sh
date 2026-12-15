@@ -148,8 +148,11 @@ teardown_site() {  # teardown_site <name> <kind a|wp>: worker remove, the media 
     note "teardown $name: worker remove rc $rc; the owned-name fallback deletes the Worker"
     python3 -I "$LAT" worker-delete "$name" >> "$O/teardown-$name.log" 2>&1 || note "teardown $name: the Worker did not delete: remove it by name"
   fi
-  if [ "$kind" = a ]; then
+  if [ "$kind" = a ] || [ "$kind" = wp ]; then   # D4: the standalone add makes the bucket AND the object cache KV before the upload; no marked Worker may be left to find them by
     python3 -I "$LAT" r2-delete "pf-sa-$name-media" >> "$O/teardown-$name.log" 2>&1 || note "teardown $name: the media bucket did not delete: remove it by name"
+    python3 -I "$LAT" kv-delete "pf-sa-$name-oc" >> "$O/teardown-$name.log" 2>&1 || note "teardown $name: the object cache KV did not delete: remove it by name"
+  fi
+  if [ "$kind" = a ]; then
     while read -r hid hname; do
       case $hname in mr1214l-hd*) python3 -I "$LAT" hyperdrive-delete "$hid" --made-file "$HDMADE" >> "$O/teardown-$name.log" 2>&1 || note "teardown $name: Hyperdrive $hname did not delete" ;; esac
     done < "$HDMADE"
@@ -163,11 +166,16 @@ wa_collect_secrets() {  # best effort, BEFORE the redaction: every secret value 
   for o in admin_password spike_token snapshot_token invoice_token wp_salt; do v=$(wa_tf_out "$o" 2> /dev/null) && addval "$v"; done
   return 0
 }
-wa_site_remove() ( wa_env; cd "$PFD" || exit 1; PURGE_BUDGET_BIND=0 ./deploy/wfp/site remove "$WA_SITE" < /dev/null )
+wa_site_remove() (
+  wa_env; cd "$PFD" || exit 1
+  pg_guard_wfp || exit 23   # D2: before the write, in this subshell
+  PURGE_BUDGET_BIND=0 ./deploy/wfp/site remove "$WA_SITE" < /dev/null
+)
 wa_stack_down() (
   wa_env; cd "$PFD" || exit 1
   . deploy/wfp/lib.sh; need_account; saas_inputs down || exit 2
   wa_effective_check || exit 23
+  pg_guard_wfp || exit 23   # D2 (TM-FI1211-34): the harness guard, in this subshell and its environment, before the first write
   tfr_init shared -input=false > /dev/null || { echo "terraform init of the shared root failed"; exit 1; }
   shared_namespace_check || exit 2
   log "outbound Worker $OUTBOUND"
@@ -236,6 +244,10 @@ export CLOUDFLARE_ACCOUNT_ID
 unset ACCOUNT_ID
 cd "$PFD" || die "no trusted clone" 22
 case $CLOUDFLARE_ACCOUNT_ID in 32ce15b8*) ;; *) die "the account is not the Paid test account 32ce15b8 (a prefix check on the id)" 23 ;; esac
+# D2 (TM-FI1211-34): the ONE harness guard of the repo (tests/prod-guard.sh): production's account and site map are refused by id, before the first write
+# shellcheck source=../../../../tests/prod-guard.sh
+. "$PFD/tests/prod-guard.sh" || die "the harness guard file is missing from the trusted clone" 23
+pg_check_account "$CLOUDFLARE_ACCOUNT_ID" || die "the harness guard refused the account" 23
 SPRINT_HOST=rc1212-mysql.mysql.database.azure.com
 if has_a; then [ "$AZ_MYSQL_HOST" = "$SPRINT_HOST" ] || die "the database host is not the exact sprint host" 23; fi
 # TM-MR1214 MUST 17 (F2): the C100 login and database are THIS lane's (mr1214l...), checked before the first SQL: the reset drops every table of C100_DATABASE
@@ -330,6 +342,7 @@ wa_stack_up() (
   wa_env; cd "$PFD" || exit 1
   . deploy/wfp/lib.sh; need_account; saas_inputs up || exit 2
   wa_effective_check || exit 23
+  pg_guard_wfp --creating || exit 23   # D2: the stack is made here, so a shared state that holds nothing passes; production's site map never does
   mkdir -p "$GEN"
   tfr_init shared -input=false > /dev/null || { echo "terraform init of the shared root failed"; exit 1; }
   log "shared: namespace $NAMESPACE and the site map $WFP_SITEMAP_TITLE (local state)"
@@ -342,6 +355,7 @@ wa_stack_up() (
 )
 wa_site_add() (  # the product's own add: KIND=a, the Hyperdrive config adopted from the onboard file, build from the staged directory (BUILD=0), logs on
   wa_env; cd "$PFD" || exit 1
+  pg_guard_wfp || exit 23   # D2
   env BUILD=0 KIND=a WOO_ACTIVE=1 OBSERVABILITY=1 PURGE_BUDGET_BIND=0 PLACEMENT="$PLACEMENT_A" ONBOARD_ENV="$ST/wa.onboard.env" ./deploy/wfp/site add "$WA_SITE" < /dev/null
 )
 wa_write_secret_files() {  # the site token and the admin login, from the Terraform outputs of the site workspace, to mode 600 files; every value is also added to the mask list
