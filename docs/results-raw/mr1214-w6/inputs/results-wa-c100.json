@@ -1,0 +1,854 @@
+{
+ "floor_s": {
+  "wa-c100": 0.0252
+ },
+ "cells": [
+  {
+   "n": 131,
+   "ok": 131,
+   "errors": 0,
+   "status": {
+    "200": 131
+   },
+   "sources": {
+    "a-log": 124,
+    "none": 7
+   },
+   "total_s": {
+    "p50": 1.651,
+    "p95": 4.163
+   },
+   "p50": {
+    "n": 27,
+    "total_mean_s": 1.6516,
+    "shares": {
+     "network": 0.0153,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0372,
+     "db": 0.3185,
+     "worker": 0.0,
+     "send": 0.0355,
+     "unattributed": 0.5935
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 61.4,
+     "db": 526.1,
+     "worker": 0.0,
+     "send": 58.6,
+     "unattributed": 980.3
+    }
+   },
+   "p95": {
+    "n": 9,
+    "total_mean_s": 4.2077,
+    "shares": {
+     "network": 0.006,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0458,
+     "php": 0.2253,
+     "db": 0.4483,
+     "worker": 0.0,
+     "send": 0.011,
+     "unattributed": 0.2637
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 192.6,
+     "php": 947.8,
+     "db": 1886.2,
+     "worker": 0.0,
+     "send": 46.3,
+     "unattributed": 1109.6
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "admin-page",
+   "users": 1,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 3871,
+   "ok": 3871,
+   "errors": 0,
+   "status": {
+    "200": 3871
+   },
+   "sources": {
+    "a-log": 2427,
+    "none": 1444
+   },
+   "total_s": {
+    "p50": 3.616,
+    "p95": 7.937
+   },
+   "p50": {
+    "n": 775,
+    "total_mean_s": 3.5018,
+    "shares": {
+     "network": 0.0072,
+     "hop": 0.0,
+     "queue": 0.1309,
+     "boot": 0.0144,
+     "php": 0.0666,
+     "db": 0.2155,
+     "worker": 0.0,
+     "send": 0.0084,
+     "unattributed": 0.557
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 458.3,
+     "boot": 50.5,
+     "php": 233.1,
+     "db": 754.8,
+     "worker": 0.0,
+     "send": 29.6,
+     "unattributed": 1950.4
+    }
+   },
+   "p95": {
+    "n": 233,
+    "total_mean_s": 7.9669,
+    "shares": {
+     "network": 0.0032,
+     "hop": 0.0,
+     "queue": 0.2288,
+     "boot": 0.0381,
+     "php": 0.111,
+     "db": 0.1903,
+     "worker": 0.0,
+     "send": 0.0047,
+     "unattributed": 0.4241
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 1822.6,
+     "boot": 303.2,
+     "php": 883.9,
+     "db": 1515.9,
+     "worker": 0.0,
+     "send": 37.5,
+     "unattributed": 3378.5
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "admin-page",
+   "users": 100,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 1888,
+   "ok": 1888,
+   "errors": 0,
+   "status": {
+    "200": 1888
+   },
+   "sources": {
+    "none": 1888
+   },
+   "total_s": {
+    "p50": 0.069,
+    "p95": 0.125
+   },
+   "p50": {
+    "n": 382,
+    "total_mean_s": 0.0687,
+    "shares": {
+     "network": 0.3669,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.0903,
+     "unattributed": 0.5428
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 6.2,
+     "unattributed": 37.3
+    }
+   },
+   "p95": {
+    "n": 115,
+    "total_mean_s": 0.1294,
+    "shares": {
+     "network": 0.1948,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.2893,
+     "unattributed": 0.5159
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 37.4,
+     "unattributed": 66.7
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "guest-cached",
+   "users": 1,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 4147,
+   "ok": 4147,
+   "errors": 0,
+   "status": {
+    "200": 4147
+   },
+   "sources": {
+    "none": 4147
+   },
+   "total_s": {
+    "p50": 0.552,
+    "p95": 1.417
+   },
+   "p50": {
+    "n": 832,
+    "total_mean_s": 0.5544,
+    "shares": {
+     "network": 0.0455,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.2475,
+     "unattributed": 0.7071
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 137.2,
+     "unattributed": 392.0
+    }
+   },
+   "p95": {
+    "n": 250,
+    "total_mean_s": 1.4417,
+    "shares": {
+     "network": 0.0175,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.3587,
+     "unattributed": 0.6238
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 517.2,
+     "unattributed": 899.3
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "guest-cached",
+   "users": 100,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 20,
+   "ok": 20,
+   "errors": 0,
+   "status": {
+    "200": 20
+   },
+   "sources": {
+    "none": 20
+   },
+   "total_s": {
+    "p50": 0.974,
+    "p95": 4.991
+   },
+   "p50": {
+    "n": 5,
+    "total_mean_s": 1.5758,
+    "shares": {
+     "network": 0.016,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.0071,
+     "unattributed": 0.9769
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 11.3,
+     "unattributed": 1539.4
+    }
+   },
+   "p95": {
+    "n": 2,
+    "total_mean_s": 5.099,
+    "shares": {
+     "network": 0.0049,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.0009,
+     "unattributed": 0.9942
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 4.6,
+     "unattributed": 5069.2
+    }
+   },
+   "p95_note": "n under 100: the p95 band holds few rows",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "guest-uncached",
+   "users": 1,
+   "phase": "cold",
+   "reps": 1
+  },
+  {
+   "n": 328,
+   "ok": 328,
+   "errors": 0,
+   "status": {
+    "200": 328
+   },
+   "sources": {
+    "a-log": 318,
+    "none": 10
+   },
+   "total_s": {
+    "p50": 0.615,
+    "p95": 2.945
+   },
+   "p50": {
+    "n": 66,
+    "total_mean_s": 0.6182,
+    "shares": {
+     "network": 0.0408,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0145,
+     "db": 0.3395,
+     "worker": 0.0,
+     "send": 0.021,
+     "unattributed": 0.5842
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 9.0,
+     "db": 209.9,
+     "worker": 0.0,
+     "send": 13.0,
+     "unattributed": 361.2
+    }
+   },
+   "p95": {
+    "n": 21,
+    "total_mean_s": 2.8139,
+    "shares": {
+     "network": 0.009,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0474,
+     "php": 0.3096,
+     "db": 0.1858,
+     "worker": 0.0,
+     "send": 0.016,
+     "unattributed": 0.4323
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 133.4,
+     "php": 871.2,
+     "db": 522.8,
+     "worker": 0.0,
+     "send": 45.0,
+     "unattributed": 1216.3
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "guest-uncached",
+   "users": 1,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 2775,
+   "ok": 2775,
+   "errors": 0,
+   "status": {
+    "200": 2775
+   },
+   "sources": {
+    "a-log": 2648,
+    "none": 127
+   },
+   "total_s": {
+    "p50": 0.63,
+    "p95": 3.745
+   },
+   "p50": {
+    "n": 556,
+    "total_mean_s": 0.6351,
+    "shares": {
+     "network": 0.0397,
+     "hop": 0.0,
+     "queue": 0.0238,
+     "boot": 0.0,
+     "php": 0.0134,
+     "db": 0.3315,
+     "worker": 0.0,
+     "send": 0.0211,
+     "unattributed": 0.5706
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 15.1,
+     "boot": 0.0,
+     "php": 8.5,
+     "db": 210.5,
+     "worker": 0.0,
+     "send": 13.4,
+     "unattributed": 362.4
+    }
+   },
+   "p95": {
+    "n": 168,
+    "total_mean_s": 3.9371,
+    "shares": {
+     "network": 0.0064,
+     "hop": 0.0,
+     "queue": 0.0264,
+     "boot": 0.0588,
+     "php": 0.3619,
+     "db": 0.1731,
+     "worker": 0.0,
+     "send": 0.0032,
+     "unattributed": 0.3703
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 103.9,
+     "boot": 231.4,
+     "php": 1424.7,
+     "db": 681.6,
+     "worker": 0.0,
+     "send": 12.5,
+     "unattributed": 1457.9
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "guest-uncached",
+   "users": 25,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 4966,
+   "ok": 4966,
+   "errors": 0,
+   "status": {
+    "200": 4966
+   },
+   "sources": {
+    "a-log": 4239,
+    "none": 727
+   },
+   "total_s": {
+    "p50": 0.666,
+    "p95": 3.902
+   },
+   "p50": {
+    "n": 995,
+    "total_mean_s": 0.6726,
+    "shares": {
+     "network": 0.0375,
+     "hop": 0.0,
+     "queue": 0.0247,
+     "boot": 0.0,
+     "php": 0.0124,
+     "db": 0.3151,
+     "worker": 0.0,
+     "send": 0.0165,
+     "unattributed": 0.5939
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 16.6,
+     "boot": 0.0,
+     "php": 8.4,
+     "db": 211.9,
+     "worker": 0.0,
+     "send": 11.1,
+     "unattributed": 399.4
+    }
+   },
+   "p95": {
+    "n": 299,
+    "total_mean_s": 4.0648,
+    "shares": {
+     "network": 0.0062,
+     "hop": 0.0,
+     "queue": 0.0109,
+     "boot": 0.0554,
+     "php": 0.354,
+     "db": 0.1747,
+     "worker": 0.0,
+     "send": 0.0039,
+     "unattributed": 0.3949
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 44.3,
+     "boot": 225.2,
+     "php": 1438.8,
+     "db": 710.2,
+     "worker": 0.0,
+     "send": 15.7,
+     "unattributed": 1605.4
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "guest-uncached",
+   "users": 50,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 6438,
+   "ok": 6438,
+   "errors": 0,
+   "status": {
+    "200": 6438
+   },
+   "sources": {
+    "a-log": 5241,
+    "none": 1197
+   },
+   "total_s": {
+    "p50": 0.857,
+    "p95": 3.916
+   },
+   "p50": {
+    "n": 1288,
+    "total_mean_s": 0.8627,
+    "shares": {
+     "network": 0.0292,
+     "hop": 0.0,
+     "queue": 0.0244,
+     "boot": 0.0,
+     "php": 0.0094,
+     "db": 0.2744,
+     "worker": 0.0,
+     "send": 0.0411,
+     "unattributed": 0.6215
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 21.0,
+     "boot": 0.0,
+     "php": 8.1,
+     "db": 236.8,
+     "worker": 0.0,
+     "send": 35.4,
+     "unattributed": 536.1
+    }
+   },
+   "p95": {
+    "n": 388,
+    "total_mean_s": 3.9936,
+    "shares": {
+     "network": 0.0063,
+     "hop": 0.0,
+     "queue": 0.0266,
+     "boot": 0.0428,
+     "php": 0.2661,
+     "db": 0.1569,
+     "worker": 0.0,
+     "send": 0.0122,
+     "unattributed": 0.4892
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 106.3,
+     "boot": 170.8,
+     "php": 1062.7,
+     "db": 626.5,
+     "worker": 0.0,
+     "send": 48.6,
+     "unattributed": 1953.5
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "guest-uncached",
+   "users": 100,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 168,
+   "ok": 168,
+   "errors": 0,
+   "status": {
+    "201": 168
+   },
+   "sources": {
+    "a-log": 168
+   },
+   "total_s": {
+    "p50": 0.61,
+    "p95": 3.413
+   },
+   "p50": {
+    "n": 34,
+    "total_mean_s": 0.6079,
+    "shares": {
+     "network": 0.0415,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0496,
+     "db": 0.3313,
+     "worker": 0.0,
+     "send": 0.0003,
+     "unattributed": 0.5774
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 30.1,
+     "db": 201.4,
+     "worker": 0.0,
+     "send": 0.2,
+     "unattributed": 351.0
+    }
+   },
+   "p95": {
+    "n": 11,
+    "total_mean_s": 3.4454,
+    "shares": {
+     "network": 0.0073,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0651,
+     "php": 0.3022,
+     "db": 0.2588,
+     "worker": 0.0,
+     "send": 0.0,
+     "unattributed": 0.3665
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 224.5,
+     "php": 1041.1,
+     "db": 891.8,
+     "worker": 0.0,
+     "send": 0.2,
+     "unattributed": 1262.7
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "rest-write",
+   "users": 1,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 8996,
+   "ok": 8996,
+   "errors": 0,
+   "status": {
+    "201": 8996
+   },
+   "sources": {
+    "a-log": 7135,
+    "none": 1861
+   },
+   "total_s": {
+    "p50": 0.721,
+    "p95": 4.539
+   },
+   "p50": {
+    "n": 1800,
+    "total_mean_s": 0.737,
+    "shares": {
+     "network": 0.0342,
+     "hop": 0.0,
+     "queue": 0.0661,
+     "boot": 0.0,
+     "php": 0.0237,
+     "db": 0.3573,
+     "worker": 0.0002,
+     "send": 0.0005,
+     "unattributed": 0.5181
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 48.7,
+     "boot": 0.0,
+     "php": 17.5,
+     "db": 263.3,
+     "worker": 0.1,
+     "send": 0.3,
+     "unattributed": 381.8
+    }
+   },
+   "p95": {
+    "n": 541,
+    "total_mean_s": 4.5915,
+    "shares": {
+     "network": 0.0055,
+     "hop": 0.0,
+     "queue": 0.0248,
+     "boot": 0.0571,
+     "php": 0.2715,
+     "db": 0.1803,
+     "worker": 0.0,
+     "send": 0.0002,
+     "unattributed": 0.4606
+    },
+    "ms": {
+     "network": 25.2,
+     "hop": 0.0,
+     "queue": 113.9,
+     "boot": 262.3,
+     "php": 1246.7,
+     "db": 827.7,
+     "worker": 0.0,
+     "send": 0.7,
+     "unattributed": 2115.0
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "wa-c100",
+   "cls": "rest-write",
+   "users": 100,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 239,
+   "ok": 0,
+   "errors": 239,
+   "status": {
+    "302": 239
+   },
+   "cfg": "wa-c100",
+   "cls": "woo-admin",
+   "users": 1,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 9232,
+   "ok": 0,
+   "errors": 9232,
+   "status": {
+    "302": 9232
+   },
+   "cfg": "wa-c100",
+   "cls": "woo-admin",
+   "users": 100,
+   "phase": "warm",
+   "reps": 3
+  }
+ ]
+}

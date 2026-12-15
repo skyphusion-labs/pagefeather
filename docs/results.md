@@ -853,3 +853,46 @@ Ranked from the c100 run (the healthy cap), with the c20 cap case first because 
 | 5 | Isolate boot | 4% (135 ms); 7 to 8% at 25 and 50 clients | #2151, #1169, #394, #1616 | medium |
 
 Queue (4% on c100 at 100 clients, 120 ms) is small when the cap is enough; #1150 gets that number. Network (1%), send (2%) and cache (#296, #699: no purge in these cells) are not material for the guest uncached p95 in this run. Cold boot, the part #1169 and #2151 are about, was not measurable here (see above), so those two issues stay open without a share.
+
+### Does WfP kind a cost latency against plain A on c100? (box w6 against box w4)
+
+Box w6 ran cell `wa-c100`: approach A kind a behind the WfP dispatch namespace, c100 database tier, PF_SHA `6bae1e92`, job done 2026-12-15 12:03Z. It is set against `a-c100` (plain approach A, same 100 connection tier, box w4, PF_SHA `9a25aaec`). Every number below comes from `python3 -I tests/load/attrib_tables.py --w4 docs/results-raw/mr1214-w4/inputs --out docs/results-raw/mr1214-w4 --w6 docs/results-raw/mr1214-w6/inputs --out6 docs/results-raw/mr1214-w6`; the full table is [wa-vs-a-c100.md](results-raw/mr1214-w6/wa-vs-a-c100.md) and the inputs are in [inputs](results-raw/mr1214-w6/inputs/). The wa-c100 guest cells also sit in [guest-tables.md](results-raw/mr1214-w4/guest-tables.md) after a-c100.
+
+**Answer.** On this data kind a is slower than plain A in the tail, and about the same or a little slower at the middle. Guest uncached, warm: p95 is 26 to 34 percent higher at 25, 50 and 100 clients (+0.91, +0.99 and +0.82 s), and p50 is 22 to 40 percent higher at 1, 25 and 50 clients (+0.12 to +0.21 s) but 7 percent lower at 100 clients (0.857 against 0.920 s). Error rate is 0 percent in both at every client count. The extra p95 time sits almost wholly in PHP time outside the database (p95 band, ms: 1063 against 242 at 100 clients, 1439 against 412 at 50, 1425 against 444 at 25), not in the database, lock wait or network. Cached guest pages are close: p50 0.069 against 0.061 s at 1 client and 0.552 against 0.505 s at 100, p95 0.125 against 0.120 and 1.417 against 1.395 s.
+
+Guest uncached, warm, 3 reps per cell (`n` = rows, error rate 0.0% in every row):
+
+| clients | cell | n | p50 s | p95 s | p99 s |
+| --- | --- | --- | --- | --- | --- |
+| 1 | a-c100 | 573 | 0.410 | 0.638 | not in report |
+| 1 | wa-c100 | 328 | 0.615 | 2.945 | not in report |
+| 25 | a-c100 | 3785 | 0.450 | 2.838 | not in report |
+| 25 | wa-c100 | 2775 | 0.630 | 3.745 | not in report |
+| 50 | a-c100 | 6061 | 0.547 | 2.912 | not in report |
+| 50 | wa-c100 | 4966 | 0.666 | 3.902 | not in report |
+| 100 | a-c100 | 6536 | 0.920 | 3.096 | not in report |
+| 100 | wa-c100 | 6438 | 0.857 | 3.916 | not in report |
+
+Cause split (share of the band mean; p50 and p95 band, ms from `ms` in the report). Database time is close in both; PHP outside the database is the part that differs in the p95 band:
+
+| clients | cell | p95 band b | db ms | php ms | queue ms | unattributed share |
+| --- | --- | --- | --- | --- | --- | --- |
+| 25 | a-c100 | 229 | 640 | 444 | 45 | 53% |
+| 25 | wa-c100 | 168 | 682 | 1425 | 104 | 37% |
+| 50 | a-c100 | 364 | 608 | 412 | 29 | 57% |
+| 50 | wa-c100 | 299 | 710 | 1439 | 44 | 39% |
+| 100 | a-c100 | 393 | 498 | 242 | 120 | 66% |
+| 100 | wa-c100 | 388 | 626 | 1063 | 106 | 49% |
+
+At the p50 band, PHP outside the database is 5 to 9 ms in both cells, so the kind a cost is a tail cost, not a per request fixed cost. The server counters read by the box on w6 show no connection cap trouble: 72 status reads, 0 `ERROR 1226`, `Aborted_connects` 19306 on every read (the same value w4 ended on, so no new aborts) and `Max_used_connections` 65.
+
+**What this comparison cannot say.**
+
+- *Different runs, times and boxes.* w4 (plain A) and w6 (kind a) are two runs on two boxes at two times, not one A/B. Differences from the Azure server load, the client host, the time of day and the Workers platform are not separated from the kind a effect.
+- *Different PF code.* w4 ran PF_SHA `9a25aaec`, w6 ran `6bae1e92`. The data cannot say how much of the PHP tail difference comes from the code and how much from WfP.
+- *Cause of the PHP tail.* The data shows the extra time is PHP outside the database in the p95 band. It does not say why (a cold isolate in the dispatch namespace, CPU limits, or the code difference). That needs a run of plain A and kind a on the same sha, back to back.
+- *p99.* Not carried by the `attrib.py report` output and the raw rows were not kept in the w4 or w6 outputs, so p99 cannot be computed from this data. Only p50 and p95 are stated.
+- *Sample sizes.* Cells have 328 to 6536 rows over 3 reps. The 1 client wa-c100 cell has 328 rows and a p95 band of 21 rows (a-c100: 35), so its p95 (2.945 against 0.638 s) and its band shares are rough. The p95 bands at 25 to 100 clients hold 168 to 393 rows. Run to run spread was not measured: one run of each cell.
+- *Join rate (#2584).* Part shares need a joined Workers Logs line. The join rate was 97, 95, 85 and 81 percent on wa-c100 (1, 25, 50 and 100 clients) against 100, 91, 82 and 65 percent on a-c100, and the Logs query rate limit of #2584 is what caps it. Rows that did not join put their whole server time into `unattributed`, so that share is an upper bound in both cells, and the two cells are joined at different rates (most at 100 clients: 81 against 65 percent). Cached guest pages have no log line at all (0 percent) in both cells.
+- *Cold start.* Cold was run at 1 client only, 20 rows, no joined line in either cell (p50 0.974 s kind a against 0.911 s plain A, p95 4.991 against 2.818 s). Do not read a cause into it.
+- *No Azure metrics for w6*, so no per rep CPU or connection series exists for wa-c100.

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Tables for the mr1214 latency study (#2549), box w4, guest cells only. Reads files only, runs no request.
 
-  python3 -I tests/load/attrib_tables.py --w4 <dir with the w4 outputs> --out docs/results-raw/mr1214-w4
+  python3 -I tests/load/attrib_tables.py --w4 <dir with the w4 outputs> --out docs/results-raw/mr1214-w4 \\
+      [--w6 <dir with the w6 outputs> --out6 docs/results-raw/mr1214-w6]
+
+--w6 adds box w6 (cell wa-c100, WfP approach A kind a behind the dispatch namespace, c100 tier): its guest cells join guest-tables.md
+after a-c100, and wa-vs-a-c100.md (written to --out6) sets the two side by side. w6 inputs: results-wa-c100.json, mysql-status-wa-c100.txt.
 
 Inputs (names as the box wrote them): results-a-c20.json, results-a-c100.json (attrib.py report), windows.txt (one JSON line per
 cell run, UTC), steps.txt (step start epochs), azure-metrics-rc1212.json (PT1M) or azure-slim.json (this script writes the slim form:
@@ -17,6 +21,9 @@ import argparse, calendar, json, os, re, sys, time
 PARTS = ("network", "hop", "queue", "boot", "php", "db", "worker", "send", "unattributed")
 SHOWN = ("network", "queue", "boot", "php", "db", "worker", "send", "unattributed")  # hop is b-dosql only
 CFGS = ("a-c20", "a-c100")
+ALLCFGS = ("a-c20", "a-c100", "wa-c100")
+LABEL = {"a-c20": "box w4, plain approach A, 20 max connections", "a-c100": "box w4, plain approach A, 100 max connections",
+         "wa-c100": "box w6, WfP approach A kind a behind the dispatch namespace, 100 max connections"}
 
 
 def epoch(s):
@@ -91,13 +98,54 @@ def order(c):
     return (c["cls"], c["phase"] != "cold", c["users"])
 
 
+def wa_doc(res, res6, w6):
+    """Client side p50, p95, p99 and error rate, and the p50 and p95 band parts, guest-uncached warm and guest-cached warm, a-c100 (w4) against wa-c100 (w6)."""
+    a, wa = res["a-c100"], res6["wa-c100"]
+    L = ["# WfP kind a (wa-c100, box w6) against plain approach A (a-c100, box w4), c100 tier, guest cells, warm", "",
+         "Two different runs at different times on different boxes (w4, then w6). Same tier (100 max connections). Not one controlled A/B.", "",
+         "floor (edge probe p50): a-c100 %.1f ms, wa-c100 %.1f ms" % (1000 * a["floor_s"]["a-c100"], 1000 * wa["floor_s"]["wa-c100"]), "",
+         "| class | clients | cell | n | errors | error rate | p50 s | p95 s | p99 s | joined |", "|---|---|---|---|---|---|---|---|---|---|"]
+    for cls in ("guest-uncached", "guest-cached"):
+        for u in (1, 25, 50, 100):
+            for cfg, r in (("a-c100", a), ("wa-c100", wa)):
+                cs = [c for c in guest_cells(r, cls) if c["users"] == u and c["phase"] == "warm"]
+                if not cs:
+                    continue
+                c = cs[0]
+                j = c.get("sources", {}).get("a-log", 0)
+                p99 = c["total_s"].get("p99")
+                L.append("| %s | %d | %s | %d | %d | %.1f%% | %.3f | %.3f | %s | %s |" % (
+                    cls, u, cfg, c["n"], c["errors"], 100.0 * c["errors"] / c["n"], c["total_s"]["p50"], c["total_s"]["p95"],
+                    "%.3f" % p99 if p99 is not None else "not in the report", "%d of %d (%s)" % (j, c["ok"], pct(j / c["ok"]))))
+    L += ["", "## Cause split, guest-uncached, warm (share of the band mean; unatt. = unattributed)", "",
+          "| clients | cell | band | b | db | queue | php | boot | send | network | unatt. | p50 ms: db, php, queue |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for u in (1, 25, 50, 100):
+        for cfg, r in (("a-c100", a), ("wa-c100", wa)):
+            c = [c for c in guest_cells(r, "guest-uncached") if c["users"] == u and c["phase"] == "warm"][0]
+            for b in ("p50", "p95"):
+                x = c[b]
+                L.append("| %d | %s | %s | %d | %s | %s |" % (u, cfg, b, x["n"], " | ".join(pct(x["shares"][k]) for k in ("db", "queue", "php", "boot", "send", "network", "unattributed")),
+                                                          ", ".join("%.0f" % x["ms"][k] for k in ("db", "php", "queue"))))
+    txt = open(os.path.join(w6, "mysql-status-wa-c100.txt")).read()
+    ab = [int(x) for x in re.findall(r"^Aborted_connects\t(\d+)", txt, re.M)]
+    mx = [int(x) for x in re.findall(r"^Max_used_connections\t(\d+)", txt, re.M)]
+    L += ["", "## Server counters read by the box (mysql-status-wa-c100.txt)", "",
+          "- %d status reads, %d answered ERROR 1226, Aborted_connects seen %s, Max_used_connections seen %s." % (
+              len(re.findall(r"^== ", txt, re.M)), len(re.findall(r"^ERROR 1226", txt, re.M)),
+              "%d to %d" % (min(ab), max(ab)) if ab else "none", "%d to %d" % (min(mx), max(mx)) if mx else "none"), "",
+          "Notes:", "- w6 has no Azure metrics file, so no per rep aborted-connection or CPU series exists for wa-c100.",
+          "- Join rate (rows with a Workers Logs perf line) is below 100 percent in wa-c100 (see the joined column); read unattributed as an upper bound.",
+          "- p99 is printed only if the attrib.py report carries it."]
+    return "\n".join(L) + "\n"
+
+
 def guest_tables(res):
-    L = ["# Guest cells, box w4, share of the p50 and p95 bands per part", "",
-         "Source: results-a-c20.json and results-a-c100.json (attrib.py report). Run count = reps (a rep is one timed window); n = rows.",
+    L = ["# Guest cells, boxes w4 and w6, share of the p50 and p95 bands per part", "",
+         "Source: results-a-c20.json and results-a-c100.json (box w4) and, when given, results-wa-c100.json (box w6); attrib.py report. Run count = reps (a rep is one timed window); n = rows.",
          "p50 band = rows between the 40th and 60th percentile of total time; p95 band = 92nd to 98th. `b` is the band row count.",
          "`joined` = rows with a Workers Logs perf line. A row without one puts its whole server time in `unattributed`.", ""]
-    for cfg in CFGS:
-        L += ["## %s (%s)" % (cfg, "20 max connections" if cfg == "a-c20" else "100 max connections"), "",
+    for cfg in [c for c in ALLCFGS if c in res]:
+        L += ["## %s (%s)" % (cfg, LABEL[cfg]), "",
               "floor (edge probe p50): %.1f ms" % (1000 * res[cfg]["floor_s"][cfg]), "",
               "| class | clients | phase | reps | n | errors | joined | p50 s | p95 s | band | b | " + " | ".join(SHOWN) + " | p50 ms: db, php, queue |",
               "|" + "---|" * (11 + len(SHOWN) + 1)]
@@ -175,10 +223,18 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--w4", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--w6")
+    ap.add_argument("--out6")
     a = ap.parse_args(argv)
     os.makedirs(a.out, exist_ok=True)
     res, wins, az = load_results(a.w4), load_windows(a.w4), load_azure(a.w4, a.out)
-    open(os.path.join(a.out, "guest-tables.md"), "w").write(guest_tables(res))
+    res6 = None
+    if a.w6:
+        res6 = {"wa-c100": json.load(open(os.path.join(a.w6, "results-wa-c100.json")))}
+        os.makedirs(a.out6 or a.out, exist_ok=True)
+    open(os.path.join(a.out, "guest-tables.md"), "w").write(guest_tables(dict(res, **(res6 or {}))))
+    if res6:
+        open(os.path.join(a.out6 or a.out, "wa-vs-a-c100.md"), "w").write(wa_doc(res, res6, a.w6))
     open(os.path.join(a.out, "errors-c20-vs-c100.md"), "w").write(errors_doc(res, wins, az, a.w4))
     open(os.path.join(a.out, "ranked-p95.md"), "w").write(ranked_doc(res))
     return 0
