@@ -151,10 +151,10 @@ if [ "$SITE" = 1 ]; then
   # The lead's ruling on #570: OPcache OFF with SITE_REMOTE is refused at runtime, loudly: a 503 that
   # names it, never a thrash (it cannot fit the fetch budget: every script compiles from source).
   if [ -n "$STATE" ] || [ -n "${PORT:-}" ] || [ -f .dev-port ] || [ -f .dev-8797.pid ]; then
-    ./run.sh --stop >/dev/null || { echo "FAIL $label: previous wrangler dev did not stop"; bad=1; return; }
+    ./run.sh --stop >/dev/null || { echo "FAIL off: previous wrangler dev did not stop" >&2; exit 1; }
   fi
   [ -n "$STATE" ] && rm -rf "$STATE"
-  STATE=$(mktemp -d "${TMPDIR:-/tmp}/remote-e2e.XXXXXX") || { echo "FAIL $label: cannot make a work directory"; bad=1; return; }
+  STATE=$(mktemp -d "${TMPDIR:-/tmp}/remote-e2e.XXXXXX") || { echo "FAIL off: cannot make a work directory" >&2; exit 1; }
   export PERSIST_TO=$STATE
   DEV_LOCAL=1 DEV_VARS="OPCACHE_REMOTE:off" ./run.sh _ping > /dev/null 2>&1 || true
   server_port || true

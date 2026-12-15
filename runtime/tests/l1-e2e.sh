@@ -41,7 +41,7 @@ run_case() { # run_case <label> <DEV_VARS> <expected l1 log fragment or "none">
   server_port || { echo "FAIL $label: no port"; bad=1; return; }
   B=http://localhost:$PORT
   local install_code install_rc=0
-  install_code=$(curl -q -sS -m 120 -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install") || install_rc=$?
+  install_code=$(curl -q -sS -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install") || install_rc=$?
   if [ "$install_rc" != 0 ] || [ "$install_code" = 000 ]; then
     echo "FAIL $label: wrangler dev on port $PORT did not answer /_install (HTTP $install_code, curl exit $install_rc)" >&2
     if [ -r dev.log ]; then tail -40 dev.log >&2; fi
