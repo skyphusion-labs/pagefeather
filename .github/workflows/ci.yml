@@ -448,6 +448,7 @@ jobs:
       - name: The query trace, operator only and measure only (#296 step 3)
         run: |
           php runtime/tests/hyperdrive-qtrace-test.php
+          php runtime/tests/reserved-stock-batch-test.php
           node --test runtime/tests/qtrace.test.mjs
       - name: WooCommerce HPOS Data Caching for approach A, default off (#697)
         run: |

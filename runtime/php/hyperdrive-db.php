@@ -210,6 +210,10 @@ class Hyperdrive_WPDB extends wpdb {
 		} elseif ( preg_match( '/^SELECT\s+SQL_CALC_FOUND_ROWS\b/i', $q ) ) {
 			$reply = $this->hd_calc_found_rows( $query );
 			$this->hd_prev = empty( $reply['ok'] ) ? null : 'calc';
+		} elseif ( is_array( $reply = apply_filters( 'skyphusion_hd_reply', null, $query ) ) ) {
+			// A plugin answered this statement without a round trip (php/reserved-stock-batch.php, #1825). The reply
+			// has the bridge's shape: ok, columns, rows.
+			$this->hd_prev = null;
 		} else {
 			$reply = skyphusion_hd_run( $query );
 			if ( ! empty( $reply['ok'] ) && preg_match( '/^(INSERT|REPLACE|UPDATE)\b/i', $q ) ) {

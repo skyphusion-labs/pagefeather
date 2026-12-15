@@ -84,6 +84,7 @@ MU_PLUGINS=(
 	php/http-external-dns.php
 	php/php-fatal-line.php
 	php/option-prime.php
+	php/reserved-stock-batch.php
 	php/code-lock-notice.php
 	php/demo-store-notice.php
 	php/mem-trace.php
