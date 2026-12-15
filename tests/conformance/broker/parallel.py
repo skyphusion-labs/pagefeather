@@ -19,14 +19,14 @@ The stable API (a change to a name or a signature here is a change to the prefli
   live_server_ref(text) -> bool; host_ok(host) -> bool   (MUST 17, 20 c)
   check_life(life_s, reason=None) -> int    the 3 h box token life cap (MUST 14)
   check_caps(lanes, lane_name, planned, retries) -> dict; check_hyperdrive_room(lanes, lane_name, resident) -> free   (MUST 9)
-  exclusive_begin / exclusive_end / check_no_exclusive; check_declared_idle(record, lanes, account, now)   the c1 row (MUST 9)
+  exclusive_begin / exclusive_end / check_no_exclusive; check_declared_idle(record, lanes, account, now, life_s)   the c1 row (MUST 9)
   claim_run(state_dir, prefix, n) / claim_stem(state_dir, prefix, stem) -> stem   single-use run id by exclusive create (MUST 3)
   lane_lock(run_root, account, prefix) -> fd; other_locks_held(run_root, account, own_prefix) -> [names]   (MUST 2, 9)
   write_halt / read_halt / check_not_halted   the per-account halt file (MUST 7)
   make_receipt(rcpt) / verify_receipt(wrapper, lanes, lane, file_bytes) / stem_for(receipt, attempt, prefix) / verify_job(receipt, attempt, body)   the preflight receipt (MUST 21)
   read_lanes(path) -> (Lanes, bytes); check_kinds_bytes(receipt, lane, data)   receipt_format 2: the lanes file and kinds.json bytes the receipt hashed
 """
-import base64, fcntl, hashlib, json, os, re, urllib.parse
+import base64, datetime, fcntl, hashlib, json, os, re, urllib.parse
 
 SPRINT = "mr1214"
 PREFIX_RE = re.compile(r"^mr1214[a-z]-$")            # a lane prefix: the letter is the lane, the dash ends it (MUST 2)
@@ -543,27 +543,36 @@ def exclusive_begin(run_root, account, prefix):
         raise
 
 
-C1_RECORD_MAX_AGE_S = 12 * 3600   # the lead's record that the declared users are idle is fresh for one window (12 h, the mint token's life)
+C1_RECORD_MAX_AGE_S = 30 * 60
+_IDLE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 
-def check_declared_idle(record, lanes, account, now):
-    """MUST 9, the c1 row (ernst #2559 finding 9 c): the broker cannot see a #2549 run (it holds no lane lock), so a c1 row runs only on the LEAD's record, made after the lead saw every
-    declared user of the account idle: {"account": <32 hex>, "idle": [every declared user name on the account], "recorded_utc": "YYYY-MM-DDTHH:MM:SSZ"}, at most 12 h old and not
-    in the future. No record, another account, a declared user missing from "idle", or a stale record: refused (c1 then reads "not run")."""
-    if not isinstance(record, dict) or set(record) != {"account", "idle", "recorded_utc"}:
-        raise Refused('no lead record that the declared users are idle: {"account", "idle", "recorded_utc"} (MUST 9: c1 holds the account alone)')
+def _idle_time(record, key):
+    value = record[key]
+    if isinstance(value, str) and _IDLE_TIME.fullmatch(value):
+        try:
+            return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=datetime.timezone.utc
+            ).timestamp()
+        except ValueError:
+            pass
+    raise Refused(f"the c1 idle record {key} must be a valid UTC time (YYYY-MM-DDTHH:MM:SSZ)")
+
+
+def check_declared_idle(record, lanes, account, now, life_s):
+    """Require a recent lead observation and an idle commitment covering the entire token lifetime (MUST 9)."""
+    if not isinstance(record, dict) or set(record) != {"account", "idle", "recorded_utc", "hold_until_utc"}:
+        raise Refused('the c1 idle record needs "account", "idle", "recorded_utc" and "hold_until_utc"')
     if record["account"] != account:
         raise Refused("the c1 idle record is for another account")
     want = sorted(n for n, d in lanes._declared.items() if d["account"] == account)
-    if not isinstance(record["idle"], list) or sorted(record["idle"]) != want:
+    idle = record["idle"]
+    if not isinstance(idle, list) or any(not isinstance(name, str) for name in idle) or sorted(idle) != want:
         raise Refused("the c1 idle record must name every declared user of the account (%s)" % ", ".join(want))
-    m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z", record["recorded_utc"]) if isinstance(record["recorded_utc"], str) else None
-    if not m:
-        raise Refused("the c1 idle record time is not YYYY-MM-DDTHH:MM:SSZ")
-    import calendar
-    t = calendar.timegm(tuple(int(x) for x in m.groups()) + (0, 0, 0))
-    if not (now - C1_RECORD_MAX_AGE_S <= t <= now + 300):
-        raise Refused("the c1 idle record is older than 12 h or in the future: the lead looks again")
+    if not (now - C1_RECORD_MAX_AGE_S <= _idle_time(record, "recorded_utc") <= now):
+        raise Refused("the c1 idle record is older than 30 minutes or in the future")
+    if _idle_time(record, "hold_until_utc") < now + life_s:
+        raise Refused("the c1 idle hold ends before the box token expires")
 
 
 def exclusive_end(run_root, account, prefix):

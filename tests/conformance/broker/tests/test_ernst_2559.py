@@ -1,6 +1,7 @@
 """The fixes for ernst's review of PR #2559 at bf5de808 (pullrequestreview-6342139890), one class per finding. Offline; every id, name and value here is fake.
 Each test is red on bf5de808 (or, where it closes a test gap, red on ernst's mutant) and green after its fix; the PR body maps finding -> commit -> test."""
 import json, os, signal, threading, time, unittest
+from unittest.mock import patch
 from _h import b, par, B4Case, FakeCF, ok, state, routes_for, make_receipt_for, H, PAID, RECEIPT_FILES
 
 STEM = "mr1214p-b01"
@@ -530,17 +531,76 @@ class F9DeclaredIdleRecord(B4Case):
     NOW = 1797300000
 
     def rec(self, **kw):
-        r = {"account": PAID, "idle": ["l"], "recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.NOW - 600))}
-        r.update(kw)
-        return r
+        record = {
+            "account": PAID, "idle": ["l"],
+            "recorded_utc": b.iso(self.NOW - 600),
+            "hold_until_utc": b.iso(self.NOW + par.BOX_LIFE_CAP_S),
+        }
+        record.update(kw)
+        return record
 
     def test_a_fresh_full_record_passes_and_every_gap_is_refused(self):
-        par.check_declared_idle(self.rec(), self.lanes, PAID, self.NOW)   # the control
-        bad = {"no record": None, "another account": self.rec(account="5" * 32), "a declared user missing": self.rec(idle=[]), "an extra key": dict(self.rec(), note="x"),
-               "stale (13 h)": self.rec(recorded_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.NOW - 13 * 3600))),
-               "in the future": self.rec(recorded_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.NOW + 3600))), "not a time": self.rec(recorded_utc="today")}
-        for label, r in bad.items():
-            with self.assertRaises(b.Refused, msg=label): par.check_declared_idle(r, self.lanes, PAID, self.NOW)
+        par.check_declared_idle(self.rec(), self.lanes, PAID, self.NOW, par.BOX_LIFE_CAP_S)
+        bad = {
+            "no record": None,
+            "another account": self.rec(account="5" * 32),
+            "a declared user missing": self.rec(idle=[]),
+            "ill-typed idle list": self.rec(idle=[1, "l"]),
+            "an extra key": dict(self.rec(), note="x"),
+            "no hold": {k: v for k, v in self.rec().items() if k != "hold_until_utc"},
+            "hold one second short": self.rec(hold_until_utc=b.iso(self.NOW + par.BOX_LIFE_CAP_S - 1)),
+            "stale (31 min)": self.rec(recorded_utc=b.iso(self.NOW - 31 * 60)),
+            "in the future": self.rec(recorded_utc=b.iso(self.NOW + 1)),
+            "not a time": self.rec(recorded_utc="today"),
+            "invalid date": self.rec(recorded_utc="2026-13-15T00:00:00Z"),
+            "invalid hold": self.rec(hold_until_utc="2026-12-32T00:00:00Z"),
+        }
+        for label, record in bad.items():
+            with self.subTest(label=label), self.assertRaises(b.Refused):
+                par.check_declared_idle(record, self.lanes, PAID, self.NOW, par.BOX_LIFE_CAP_S)
+        with self.assertRaises(b.Refused):
+            par.check_declared_idle(self.rec(), self.lanes, PAID, self.NOW, 12 * 3600)
+
+
+class F9MintIdleRecord(MintCase):
+    """Check the idle record through mint_set with the real token builder and a fake token API."""
+
+    NOW = F9DeclaredIdleRecord.NOW
+
+    def record_idle(self, hold):
+        return self.lead("c1-idle.json", {
+            "account": PAID, "idle": ["l"],
+            "recorded_utc": b.iso(self.NOW - 60),
+            "hold_until_utc": b.iso(self.NOW + hold),
+        })
+
+    def test_record_removed_after_admission_stops_the_mint(self):
+        cfg = {"exclusive": True, "cf": self.cfg}
+        path = self.record_idle(self.cfg["life_s"])
+        b.check_exclusive_idle(cfg, self.NOW)
+        os.unlink(path)
+        with patch.object(b.time, "time", return_value=self.NOW), self.assertRaises(b.Refused):
+            b.mint_set(self.STEM_B, cfg)
+        self.assertEqual(self.w.posts(), [])
+
+    def test_hold_for_three_hours_cannot_mint_a_twelve_hour_token(self):
+        self.cfg.update(life_s=12 * 3600, life_reason="exclusive long fixture")
+        self.record_idle(3 * 3600)
+        cfg = {"exclusive": True, "cf": self.cfg}
+        with patch.object(b.time, "time", return_value=self.NOW), self.assertRaises(b.Refused):
+            b.mint_set(self.STEM_B, cfg)
+        self.assertEqual(self.w.posts(), [])
+
+    def test_token_expiry_uses_the_same_clock_as_the_hold_check(self):
+        self.record_idle(self.cfg["life_s"])
+        cfg = {"exclusive": True, "cf": self.cfg}
+        deadline = b.iso(self.NOW + self.cfg["life_s"])
+        # A fresh clock read in mint_cf would extend the token beyond the hold.
+        ticks = iter((self.NOW,))
+        with patch.object(b.time, "time", side_effect=lambda: next(ticks, self.NOW + 7)):
+            b.mint_set(self.STEM_B, cfg)
+        self.assertEqual(len(self.w.posts()), 1)
+        self.assertEqual(next(iter(self.w.made.values()))["expires_on"], deadline)
 
 
 class F10HyperdriveRoom(B4Case):
@@ -714,7 +774,8 @@ class F5Main(MainCase):
 
     def idle_record(self):
         """Finding 9 (c): the lead's record that every declared user of the account (l, #2549) is idle."""
-        rec = {"account": PAID, "idle": ["l"], "recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        now = time.time()
+        rec = {"account": PAID, "idle": ["l"], "recorded_utc": b.iso(now), "hold_until_utc": b.iso(now + par.LIFE_HARD_CAP_S + 60)}
         json.dump(rec, open(os.path.join(self.tmp, "lead", "lane-p", "c1-idle.json"), "w"))
 
     def test_no_row_starts_while_an_exclusive_row_runs(self):

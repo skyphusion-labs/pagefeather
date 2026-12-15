@@ -1469,6 +1469,12 @@ def write_creds(run, kv):
     return p
 
 
+def check_exclusive_idle(cfg, now):
+    cf_cfg = cfg["cf"]
+    life = par.check_life(cf_cfg.get("life_s", par.BOX_LIFE_CAP_S), cf_cfg.get("life_reason"))
+    par.check_declared_idle(load_json("c1-idle.json"), LANES, JOB_ACCT, now, life)
+
+
 def mint_set(run, cfg, known_secrets=()):  # run is the box stem
     """Mint this box's token set (scopes from the lead's kinds.json, never the job file) and write its creds file. An azure kind also gets the three Azure keys of
     azure-admin.env (checked before any mint)."""
@@ -1481,7 +1487,11 @@ def mint_set(run, cfg, known_secrets=()):  # run is the box stem
         raise Refused("PS TTL: lead ruling needed")   # before ANY mint: no Cloudflare token is made for a kind that cannot run
     if cfg.get("ps") and not ps_ttl_int_ok():
         raise Refused("PS TTL value must be an integer number of seconds, 1 to 86400")
-    cid, cval, exp = mint_cf(run, cfg["cf"], azure=az)
+    now = None
+    if cfg.get("exclusive") is True:
+        now = time.time()
+        check_exclusive_idle(cfg, now)
+    cid, cval, exp = mint_cf(run, cfg["cf"], now=now, azure=az)
     kv = {"CLOUDFLARE_API_TOKEN": cval, "CLOUDFLARE_ACCOUNT_ID": JOB_ACCT}
     meta = {"cf_token_id8": cid[:8], "cf_expires_on": exp}
     if cfg.get("ps"):
@@ -3098,7 +3108,7 @@ def main(argv=None):
                     done.add(a_); log("skip", a_, ": a job of another lane"); continue
                 if excl:
                     try:
-                        par.check_declared_idle(load_json("c1-idle.json"), LANES, JOB_ACCT, time.time())   # MUST 9 (finding 9 c): #2549 holds no lane lock; the lead records it idle
+                        check_exclusive_idle(cfg, time.time())   # MUST 9 (finding 9 c): #2549 holds no lane lock; the lead records it idle
                         par.exclusive_begin(RUN_ROOT, JOB_ACCT, PREFIX)   # MUST 9: refused while any other lane lock or c1 marker is held
                     except Refused as ex:
                         done.add(a_); log("refused", a_, ":", ex); seat_note(a_, "broker: exclusive row not run: %s; ask the lead" % ex); continue
