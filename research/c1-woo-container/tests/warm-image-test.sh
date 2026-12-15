@@ -1,4 +1,5 @@
 #!/bin/bash
+# Operator-run check. The retired container path needs a built c1 image and root inside it.
 # Test of the warm-up (issue #92): container/warm.php and its nginx server on
 # 127.0.0.1:8081. Runs INSIDE the c1 image, as root, with no Litestream:
 #   docker run --rm -v "$PWD/research/c1-woo-container/tests:/t" \
