@@ -15,35 +15,58 @@ import { BadRequest } from './vendor/provision/server-config.mjs';
 // BadRequest: the Site Health screen shows it as it is (errors.mjs).
 export const RELEASE_BASE_DEFAULT = 'https://github.com/skyphusion-labs/pagefeather/releases/download';
 
-async function get(fetchImpl, url, size) {
-  const res = await fetchImpl(url, { redirect: 'follow', headers: { 'user-agent': 'pagefeather-site-manager' } });
-  if (!res.ok) throw new BadRequest(`download ${url}: HTTP ${res.status}`);
-  if (size === undefined) return new Uint8Array(await res.arrayBuffer());
-  if (!res.body) throw new BadRequest(`download ${url}: missing archive body`);
-  const bytes = new Uint8Array(size);
+const MANIFEST_LIMIT = 64 * 1024;
+const INDEX_LIMIT = 4 * 1048576;
+const MEMBER_LIMIT = 64 * 1048576;
+
+async function readBytes(res, url, limit, exact = false) {
+  if (!res.body) throw new BadRequest(`download ${url}: missing body`);
+  const bytes = exact ? new Uint8Array(limit) : null;
+  const chunks = [];
   const reader = res.body.getReader();
   let offset = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (offset + value.byteLength > size) {
+      if (offset + value.byteLength > limit) {
         await reader.cancel().catch(() => {});
-        throw new BadRequest(`download ${url}: larger than ${size} bytes`);
+        throw new BadRequest(`download ${url}: larger than ${limit} bytes`);
       }
-      bytes.set(value, offset);
+      if (bytes) bytes.set(value, offset);
+      else chunks.push(value);
       offset += value.byteLength;
     }
   } finally { reader.releaseLock(); }
-  if (offset !== size) throw new BadRequest(`download ${url}: ${offset} bytes, expected ${size}`);
-  return bytes;
+  if (bytes) {
+    if (offset !== limit) throw new BadRequest(`download ${url}: ${offset} bytes, expected ${limit}`);
+    return bytes;
+  }
+  const joined = new Uint8Array(offset);
+  offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return joined;
+}
+
+async function get(fetchImpl, url, limit, exact = false) {
+  const res = await fetchImpl(url, { redirect: 'follow', headers: { 'user-agent': 'pagefeather-site-manager' } });
+  if (!res.ok) throw new BadRequest(`download ${url}: HTTP ${res.status}`);
+  return readBytes(res, url, limit, exact);
+}
+
+function memberSize(size, name) {
+  if (!Number.isSafeInteger(size) || size < 1 || size > MEMBER_LIMIT) throw new BadRequest(`${name}: invalid size`);
+  return size;
 }
 
 // Download one bundle, check it whole, then write it. `asset` is the release
 // asset name prefix: '' for the b-dosql bundle, 'a.' for the approach-A bundle
 // (#431). Module names inside a manifest never carry the prefix.
 async function fetchBundle(env, fetchImpl, { base, version, pin, asset, prefix, pinName }) {
-  const manifestBytes = await get(fetchImpl, `${base}/${asset}manifest.json`);
+  const manifestBytes = await get(fetchImpl, `${base}/${asset}manifest.json`, MANIFEST_LIMIT);
   const got = await sha256Hex(manifestBytes);
   if (got !== pin) throw new BadRequest(`${asset}manifest.json sha256 ${got} is not the pinned ${pin} (${pinName}); refusing it`);
   const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
@@ -52,7 +75,13 @@ async function fetchBundle(env, fetchImpl, { base, version, pin, asset, prefix, 
   const files = [];
   for (const m of manifest.modules) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(m.name)) throw new BadRequest(`bad module name ${JSON.stringify(m.name)}`);
-    files.push({ name: m.name, bytes: await get(fetchImpl, `${base}/${asset}${m.name}`) });
+    try {
+      const bytes = await get(fetchImpl, `${base}/${asset}${m.name}`, memberSize(m.size, m.name), true);
+      files.push({ name: m.name, bytes });
+    } catch (e) {
+      if (!(e instanceof BadRequest)) throw e;
+      throw new BadRequest(`the bundle does not match its manifest: ${e.message}`);
+    }
   }
   const v = await verifyBundle(files, manifest);
   if (!v.ok) throw new BadRequest(`the bundle does not match its manifest: ${v.errors.join('; ')}`);
@@ -69,7 +98,7 @@ async function fetchPacks(fetchImpl, { base, asset, manifest }) {
   const res = await fetchImpl(indexUrl, { redirect: 'follow', headers: { 'user-agent': 'pagefeather-site-manager' } });
   if (res.status === 404) throw new BadRequest('the manifest names remote packs but the release has no remote-packs-index.json');
   if (!res.ok) throw new BadRequest(`download ${indexUrl}: HTTP ${res.status}`);
-  const indexBytes = new Uint8Array(await res.arrayBuffer());
+  const indexBytes = await readBytes(res, indexUrl, INDEX_LIMIT);
   const got = await sha256Hex(indexBytes);
   if (got !== want) throw new BadRequest(`remote-packs-index.json sha256 ${got} is not the manifest's ${want}`);
   let index;
@@ -82,7 +111,7 @@ async function fetchPacks(fetchImpl, { base, asset, manifest }) {
   try {
     const size = packArchiveSize(index);
     if (size !== null) {
-      const bytes = await get(fetchImpl, `${base}/${asset}${PACK_ARCHIVE}`, size);
+      const bytes = await get(fetchImpl, `${base}/${asset}${PACK_ARCHIVE}`, size, true);
       archived = readPackArchive(index, bytes);
     }
   } catch (e) {
@@ -97,7 +126,7 @@ async function fetchPacks(fetchImpl, { base, asset, manifest }) {
     if (typeof f.path !== 'string' || !f.path.startsWith('/_pf/') || f.path.includes('..')) {
       throw new BadRequest('remote-packs-index.json has a bad path');
     }
-    const bytes = archived ? archived.get(f.asset) : await get(fetchImpl, `${base}/${asset}${f.asset}`);
+    const bytes = archived ? archived.get(f.asset) : await get(fetchImpl, `${base}/${asset}${f.asset}`, memberSize(f.size, f.asset), true);
     if (bytes.byteLength !== f.size) throw new BadRequest(`${f.asset}: size ${bytes.byteLength}, index says ${f.size}`);
     const h = await sha256Hex(bytes);
     if (h !== f.sha256) throw new BadRequest(`${f.asset}: sha256 does not match the pack index`);
