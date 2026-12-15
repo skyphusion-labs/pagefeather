@@ -121,7 +121,7 @@ start_site() { stop_site; : > "$T/requests"; rm -f "$T/requests.scenario" "$T/re
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/port" ] && break; sleep 0.3; done
   PORT=$(cat "$T/port"); }
 stop_site() { [ -z "$SRV" ] || { kill "$SRV"; wait "$SRV"; } 2>/dev/null; SRV=""; }
-run_load() { ( set -e; WORK=$T/work IMP=$IMP TO_PREFIX=wp_ URL="http://127.0.0.1:$PORT"; export SPIKE_TOKEN=tok A_LOAD_VIA=mysql PATH="$T/bin:$PATH"; . "$IMP/mysql.sh"; a_load ) >"$T/load.out" 2>&1; }
+run_load() { ( set -e; WORK=$T/work IMP=$IMP TO_PREFIX=wp_ URL="http://127.0.0.1:$PORT"; export SPIKE_TOKEN=tok A_LOAD_VIA=mysql HOLD_LEG_SETTLE_S=0.05 PATH="$T/bin:$PATH"; . "$IMP/mysql.sh"; a_load ) >"$T/load.out" 2>&1; }
 seq_() { cut -d' ' -f1,2 "$T/requests" | tr '\n' ','; }
 state_() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["table"], s["triggers"])' "$T/requests.state"; }
 pcstate_() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1]))["pc"]; print(s["table"], s["triggers"])' "$T/requests.state"; }
@@ -130,9 +130,9 @@ mysql_calls() { if [ -e "$T/calls" ]; then wc -l < "$T/calls" | tr -d ' '; else 
 start_site; login; rm -f "$T/calls"
 run_load; rc=$?
 check "a_load via mysql passes against the stand-in site" "$rc" 0
-check "order: remove and status of both schemas (before the client), counts, install and status of both" "$(seq_)" "POST /_ocversions?op=remove,GET /_ocversions?op=status,POST /_pcversions?op=remove,GET /_pcversions?op=status,GET /_sqlimport?counts=1,POST /_ocversions?op=install,GET /_ocversions?op=status,POST /_pcversions?op=install,GET /_pcversions?op=status,"
+check "order: the cron hold read back twice (#2594), remove and status of both schemas (before the client), counts, the hold ended, install and status of both" "$(seq_)" "POST /_hold?ms=3600000,GET /_hold,GET /_hold,POST /_ocversions?op=remove,GET /_ocversions?op=status,POST /_pcversions?op=remove,GET /_pcversions?op=status,GET /_sqlimport?counts=1,POST /_hold?off=1,GET /_hold,POST /_ocversions?op=install,GET /_ocversions?op=status,POST /_pcversions?op=install,GET /_pcversions?op=status,"
 check "no request carried replace=1 or a load part" "$(grep -c -e 'replace=1' -e 'preflight' "$T/requests")" 0
-check "every request carried the token" "$(grep -c 'token=yes' "$T/requests")" 9
+check "every request carried the token" "$(grep -c 'token=yes' "$T/requests")" 14
 check "the load output says the versions were removed and reinstalled" "$(grep -c -e 'versions: object-cache table and triggers removed and read back' -e 'versions: page-cache table and triggers removed and read back' -e 'versions: object-cache table and triggers installed and read back' -e 'versions: page-cache table and triggers installed and read back' "$T/load.out")" 4
 check "the versions are back in place after a good load (object cache, then page cache)" "$(state_):$(pcstate_)" "True 15:True 21"
 check "mysql ran once for the load, and the connection check once before it" "$(mysql_calls):$(wc -l < "$T/probe-calls" | tr -d ' ')" "1:1"
@@ -222,7 +222,7 @@ check "DDL refused: the site is still versioned (table true, 15 triggers)" "$(st
 # and a passing dry run goes before the unversion request, the load after
 start_site; login; export MYSQL_HOST=us-east.connect.psdb.cloud; rm -f "$T/calls" "$T/ddl-calls"; run_load; rc=$?
 check "DDL passes: the load runs once and the first load line is the SET" "$rc:$(mysql_calls):$(first "$T/stdin")" "0:1:SET SESSION sql_mode='$PSMODE';"
-check "DDL passes: one dry run, before the first request to the site (the versions removal)" "$(wc -l < "$T/ddl-calls" | tr -d ' '):$(seq_ | cut -d, -f1)" "1:POST /_ocversions?op=remove"
+check "DDL passes: one dry run, before the first request to the site (the cron hold, #2594)" "$(wc -l < "$T/ddl-calls" | tr -d ' '):$(seq_ | cut -d, -f1)" "1:POST /_hold?ms=3600000"
 stop_site
 
 # --- R1 (ernst on #1537): the CA, and a connection check BEFORE anything is changed ---
