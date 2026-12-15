@@ -60,8 +60,16 @@ mkdir -p "$source_dir/research/bunny-edge"
 cat > "$source_dir/research/bunny-edge/deploy-example.py" <<'PYTHON'
 import os
 import sys
-assert 'CLOUDFLARE_API_TOKEN' not in os.environ
-assert 'BUNNYNET_API_KEY' not in os.environ
+assert sys.flags.ignore_environment == 1, 'Python must ignore PYTHON* variables'
+assert sys.dont_write_bytecode, 'Python must leave the checkout unchanged'
+assert sys.flags.no_user_site == 1, 'Python must skip user site-packages'
+allowed = {
+    'PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'XDG_CACHE_HOME', 'DENO_DIR',
+    'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+    'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy',
+    'LC_CTYPE',  # Python can set this when it coerces the C locale.
+}
+assert set(os.environ) <= allowed, 'Unexpected child environment keys: ' + str(sorted(set(os.environ) - allowed))
 if os.path.exists('stop-installer'):
     print('installer failed', file=sys.stderr)
     sys.exit(7)
@@ -77,6 +85,17 @@ check "npx bunny MySQL add maps to the existing installer" "up|$empty/run|--bunn
 out=$(npx --yes "$spec" bunny add --kind mysql run --source "$source_dir" --bunny-key-file keyfile --assets assets --mysql-config mysql.json 2>&1); rc=$?
 check "npx bunny refuses MySQL without a CA" 2 "$rc"
 case "$out" in *'requires both --mysql-config and --mysql-ca'*) echo "PASS missing MySQL CA stops before the installer";; *) echo "FAIL missing MySQL CA: $out"; fail=1;; esac
+bunny_refuses() {
+  local label=$1 expected=$2 output status
+  shift 2
+  output=$(npx --yes "$spec" bunny add run --source "$source_dir" --bunny-key-file keyfile "$@" 2>&1); status=$?
+  check "$label exit" 2 "$status"
+  case "$output" in *"$expected"*) echo "PASS $label message";; *) echo "FAIL $label message: $output"; fail=1;; esac
+}
+bunny_refuses "npx bunny rejects an unknown kind" "usage:" --kind foo --assets assets
+bunny_refuses "npx bunny rejects MySQL options on SQLite" "without MySQL options" --kind sqlite --assets assets --mysql-config mysql.json
+bunny_refuses "npx bunny rejects duplicate options" "one non-empty setting" --kind sqlite --assets assets --assets other
+bunny_refuses "npx bunny rejects an empty option" "one non-empty setting" --kind sqlite --assets assets --public-assets ""
 out=$(npx --yes "$spec" bunny add --kind sqlite run --bunny-key-file keyfile --assets assets 2>&1); rc=$?
 check "npx bunny without a checkout exits 2" 2 "$rc"
 case "$out" in *'--source'*'checkout'*) echo "PASS the package explains the checkout requirement";; *) echo "FAIL missing checkout: $out"; fail=1;; esac
