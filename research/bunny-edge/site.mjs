@@ -60,7 +60,10 @@ export function config() {
 	const assets = new URL(Deno.env.get('PROBE_ASSETS'));
 	const salt = Deno.env.get('WORDPRESS_SALT');
 	const backend = Deno.env.get('PROBE_DB') ?? 'sqlite';
-	if (origin.protocol !== 'https:' || !/^[a-z0-9-]+\.bunny\.run$/.test(origin.hostname) ||
+	const custom = Deno.env.get('BUNNY_CUSTOM_HOSTNAME');
+	const hostname = custom ? origin.hostname === custom && /^[a-z0-9.-]+$/.test(custom)
+		: /^[a-z0-9-]+\.bunny\.run$/.test(origin.hostname);
+	if (origin.href !== origin.origin + '/' || origin.protocol !== 'https:' || origin.port || !hostname ||
 		assets.protocol !== 'https:' || !/^[a-z0-9-]+\.b-cdn\.net$/.test(assets.hostname) ||
 		!/^[a-f0-9]{64}$/.test(salt ?? '') || !['sqlite', 'mysql'].includes(backend)) {
 		throw new Error('Invalid probe configuration');

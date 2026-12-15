@@ -27,6 +27,7 @@ from urllib.request import Request, build_opener
 from smoke import NoRedirect
 from releases import PUBLIC_CHECK, SiteReleases, definition
 from site_transfer import transfer_env
+from site_operations import azure_server, check_archive, firewall_drift, monitor_url
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -43,6 +44,34 @@ SUBSCRIPTION = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 DATABASE_ID = re.compile(r'db_[A-Za-z0-9]+')
 SMTP_RELAY = re.compile(r'(?=.{1,253}:)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?:(?:465|587)', re.IGNORECASE | re.ASCII)
 CLIENT = build_opener(NoRedirect())
+DNS_NAME = re.compile(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?')
+SYSTEM_ORIGIN = re.compile(r'https://[a-z0-9-]+\.bunny\.run')
+
+
+def site_origin(state):
+    system = state.get('system_origin', state.get('origin'))
+    host = state.get('hostname')
+    origin = state.get('origin')
+    if not SYSTEM_ORIGIN.fullmatch(system or '') or (host and not DNS_NAME.fullmatch(host)):
+        raise ValueError('Invalid Bunny site hostname in the ledger')
+    if origin != ('https://' + host if host else system):
+        raise ValueError('Unexpected WordPress origin in the Bunny ledger')
+    return origin, system
+
+
+def install_intent(args):
+    # Store only a digest. A resume must use the same inputs and options.
+    ignored = {'resume', 'prepare_only', 'qstash_token', 'resend_token', 'external_mysql', 'redis', 'optimizer'}
+    options = {key: str(value) for key, value in vars(args).items() if key not in ignored}
+    files = [args.assets / name for name in ('php.wasm', 'site.zip')]
+    files += [path for path in (args.mysql_config, args.mysql_ca, args.restore_bundle) if path]
+    if args.public_assets:
+        files += [path for _, path in public_files(args.public_assets)]
+    digest = hashlib.sha256(json.dumps(options, sort_keys=True).encode())
+    for path in sorted(files):
+        with path.open('rb') as source:
+            digest.update(hashlib.file_digest(source, 'sha256').digest())
+    return digest.hexdigest()
 
 
 def private_write(path, content):
@@ -592,7 +621,11 @@ class Deployment:
             if self.find('compute/script', self.name) is not None:
                 raise RuntimeError('A Bunny site already uses this Terraform deployment')
         script = self.bunny('scripts', 'create', self.name, '--type', 'standalone', '--no-link', output=True)
-        self.save(script_id=script['id'], origin=script['hostname'])
+        system = script['hostname']
+        if not SYSTEM_ORIGIN.fullmatch(system):
+            raise RuntimeError('Bunny returned an unexpected system origin')
+        hostname = self.state.get('hostname')
+        self.save(script_id=script['id'], system_origin=system, origin='https://' + hostname if hostname else system)
         if self.storage_owner == 'fixture':
             asset = self.bunny('storage', 'zones', 'create', self.name + '-assets', '--region', 'NY',
                                '--tier', 'hdd', '--pull-zone', '--no-link', '--force', output=True)
@@ -607,7 +640,13 @@ class Deployment:
             time.sleep(2)
         else:
             raise RuntimeError('Could not locate the Edge Script pull zone')
-        self.save(script_zone_id=script_zone['Id'], script_zone_name=script_zone['Name'])
+        updates = {'script_zone_id': script_zone['Id'], 'script_zone_name': script_zone['Name']}
+        if self.state.get('hostname'):
+            target = script_zone['Name'] + '.b-cdn.net'
+            if not any(host.get('Value') == target for host in script_zone['Hostnames']):
+                raise RuntimeError('Bunny returned an unexpected CNAME target')
+            updates['cname_target'] = target
+        self.save(**updates)
         self.configure_wordpress_cache(script_zone['Id'])
         if self.storage_owner == 'fixture':
             self.configure_asset_cache(asset['PullZone']['id'])
@@ -683,15 +722,15 @@ class Deployment:
     def verify_release_site(self):
         if not self.state.get('published') or self.state.get('removed'):
             raise RuntimeError('The Bunny ledger does not identify a published site')
-        if not re.fullmatch(r'https://[a-z0-9-]+\.bunny\.run', self.state.get('origin', '')):
-            raise ValueError('Invalid Bunny site origin in the ledger')
+        origin, system = site_origin(self.state)
         script_id = self.state['script_id']
         script = self.owned_bunny('compute/script', script_id, self.name)
         zone = self.owned_bunny('pullzone', self.state['script_zone_id'], self.state['script_zone_name'])
-        origin = self.state['origin']
         if (not script or not zone or zone.get('EdgeScriptId') != int(script_id)
-                or script.get('DefaultHostname') != origin
-                or not any(item.get('Value') == urlsplit(origin).hostname for item in zone.get('Hostnames', []))):
+                or script.get('DefaultHostname') != system
+                or not any(item.get('Value') == urlsplit(origin).hostname
+                           and (origin == system or (item.get('HasCertificate') and item.get('ForceSSL')))
+                           for item in zone.get('Hostnames', []))):
             raise RuntimeError('Bunny no longer links the recorded Pull Zone and Edge Script')
 
     def serves_public_assets(self, current=None):
@@ -710,6 +749,14 @@ class Deployment:
             if (response.status != 200 or active != expected or
                     response.headers.get('x-pagefeather-probe-cold') not in ('0', '1')):
                 raise RuntimeError(f'WordPress did not serve the expected release {release}')
+        if self.state.get('hostname'):
+            try:
+                with CLIENT.open(origin.replace('https:', 'http:', 1) + '/', timeout=15):
+                    raise RuntimeError('The custom hostname did not redirect to HTTPS')
+            except HTTPError as error:
+                with error:
+                    if error.code not in (301, 302, 307, 308) or error.headers.get('Location') != origin + '/':
+                        raise RuntimeError('The custom hostname did not redirect to its HTTPS URL') from None
         if self.serves_public_assets(release):
             http('GET', origin + '/' + PUBLIC_CHECK, headers=headers)
         if 'BUNNY_PUBLIC_SITE=1' in (self.directory / 'site.env').read_text().splitlines():
@@ -757,13 +804,68 @@ class Deployment:
             raise RuntimeError(f'{self.backend} database unavailable at {phase}{code}')
         return result
 
-    def backup(self, output):
-        self.verify_release_site()
+    def check_admin(self, password_file=None, user="admin"):
+        origin, _ = site_origin(self.state)
+        credentials = password_file or self.directory / 'wp-password'
+        password = ''.join(credentials.read_text().split())
+        if not password or not re.fullmatch(r'[^\s:]{1,60}', user):
+            raise ValueError('Use an administrator login and application password')
+        headers = {'X-Pagefeather-Probe': secret_file(self.directory / 'probe-token')}
+        unauthenticated, _ = http('GET', origin + '/_ops/status', statuses=(404,))
+        if unauthenticated != 404:
+            raise RuntimeError('Unauthenticated operator access was accepted')
+        auth = base64.b64encode((user + ':' + password).encode()).decode()
+        _, raw = http('GET', origin + '/?rest_route=/wp/v2/users/me&context=edit',
+                      headers={**headers, 'Authorization': 'Basic ' + auth})
+        if 'administrator' not in json.loads(raw).get('roles', []):
+            raise RuntimeError('WordPress did not confirm administrator access')
+        return 'verified'
+
+    def check_firewall(self, resource, networks):
+        config = dict(line.split('=', 1) for line in (self.directory / 'site.env').read_text().splitlines())
+        subscription, group, server = azure_server(resource, config.get('BUNNY_MYSQL_HOST', ''))
+        _, feed = http('GET', EDGE_FEED)
+        output = command(['az', 'mysql', 'flexible-server', 'firewall-rule', 'list',
+                          '--resource-group', group, '--name', server, '--subscription', subscription,
+                          '--only-show-errors', '-o', 'json'], 'Read Azure MySQL firewall')
+        report = firewall_drift(feed.decode(), networks, json.loads(output))
+        if any(report[key] for key in ('missingAddresses', 'unexpectedRules', 'unlistedNetworks', 'wildcardRules')):
+            raise RuntimeError('Azure firewall drift: ' + json.dumps(report, separators=(',', ':')))
+        return report
+
+    def check_backup(self, max_age):
+        path = self.directory / 'backup.json'
+        if not path.is_file():
+            raise RuntimeError('No verified backup has been recorded')
+        return check_archive(private_json(path, 'backup record'), max_age)
+
+    def backup(self, output, quiesce=None):
+        if self.state.get('removed') and self.state.get('retained_data'):
+            site_origin(self.state)
+            if self.storage_owner == 'fixture' and self.owned_bunny('storagezone', self.state['media_id'], self.name + '-media') is None:
+                raise RuntimeError('The retained Bunny media zone is missing')
+        else:
+            self.verify_release_site()
         config = dict(line.split('=', 1) for line in (self.directory / 'site.env').read_text().splitlines())
         media = private_json(self.directory / 'storage-access.json', 'Bunny media credential')
-        with transfer_env(self.directory, config, media, self.state['origin'], self.backend, self.name) as env:
-            command(['bash', str(ROOT / 'deploy/export.sh')], 'Export Bunny site',
-                    env={**env, 'OUT': str(output.resolve())}, timeout=1800, quiet=False)
+        try:
+            if quiesce:
+                command([str(quiesce), 'pause'], 'Pause site writes and drain jobs', timeout=300)
+            with transfer_env(self.directory, config, media, self.state['origin'], self.backend, self.name) as env:
+                command(['bash', str(ROOT / 'deploy/export.sh')], 'Export Bunny site',
+                        env={**env, 'OUT': str(output.resolve())}, timeout=1800, quiet=False)
+        finally:
+            if quiesce:
+                command([str(quiesce), 'resume'], 'Resume site writes and jobs', timeout=300)
+        with tempfile.TemporaryDirectory(dir=self.directory, prefix='verify-backup-') as scratch:
+            command([sys.executable, '-I', str(ROOT / 'deploy/import/transfer-bundle.py'), 'unpack',
+                     str(output), str(Path(scratch) / 'archive')], 'Verify database and media checksums', timeout=1800)
+        info = output.stat()
+        private_write(self.directory / 'backup.json', json.dumps({
+            'archive': str(output.resolve()), 'verifiedAt': int(time.time()),
+            'bytes': info.st_size, 'modifiedAtNs': info.st_mtime_ns,
+        }) + '\n')
+        print('Verified database and media archive checksums', flush=True)
 
     def remove_bunny(self, kind, identifier, name, *, edge_script_id=None):
         current = self.owned_bunny(kind, identifier, name)
@@ -775,7 +877,7 @@ class Deployment:
         self.bunny_api('DELETE', path, statuses=(200, 204, 404, 410))
         self.bunny_api('GET', path, statuses=(404, 410))
 
-    def down_bunny(self):
+    def down_bunny(self, keep_data=False):
         # Capture the automatically linked pull zone before removing the script.
         script_id = self.state.get('script_id')
         if script_id is None and self.storage_owner == 'fixture':
@@ -800,6 +902,8 @@ class Deployment:
                 ('storagezone', 'asset_id', '-assets'),
                 ('storagezone', 'media_id', '-media'),
             ):
+                if keep_data and field == 'media_id':
+                    continue
                 name = self.name + suffix
                 identifier = self.state.get(field)
                 if identifier is None:
@@ -846,8 +950,8 @@ class Deployment:
             self.az('group', 'wait', '--name', self.group, '--deleted', '--timeout', '600', timeout=620)
         if self.az('group', 'exists', '--name', self.group, '-o', 'tsv') != 'false':
             raise RuntimeError('The Azure group still exists')
-    def down(self, qstash_token=None):
-        if self.state.get('removed'):
+    def down(self, qstash_token=None, keep_data=False):
+        if self.state.get('removed') and (keep_data or not self.state.get('retained_data')):
             print('This run is already marked deleted', flush=True)
             return
         if self.state.get('jobs'):
@@ -855,10 +959,10 @@ class Deployment:
                 raise RuntimeError('Supply the QStash token to remove the recorded schedules first')
             self.jobs('stop', qstash_token, self.state['jobs']['region'])
         errors = []
-        cleanup = [('Bunny', self.down_bunny)]
-        if self.database_owner == 'bunny':
+        cleanup = [('Bunny', lambda: self.down_bunny(keep_data))]
+        if not keep_data and self.database_owner == 'bunny':
             cleanup.append(('Bunny Database', self.down_sqlite))
-        elif self.database_owner == 'azure':
+        elif not keep_data and self.database_owner == 'azure':
             cleanup.append(('Azure', self.down_azure))
         for label, clean in cleanup:
             try:
@@ -867,17 +971,37 @@ class Deployment:
                 errors.append(f'{label}: {error}')
         if errors:
             raise RuntimeError('Teardown incomplete. ' + '. '.join(errors))
-        for name in ('site.env', 'mysql-site.json', 'admin-password', 'wp-password', 'probe-token', 'storage-access.json',
-                     'sqlite-token', 'wordpress.sqlite', 'wordpress.sqlite-wal', 'wordpress.sqlite-shm'):
+        for name in (() if keep_data else ('site.env', 'mysql-site.json', 'admin-password', 'wp-password', 'probe-token', 'storage-access.json',
+                     'sqlite-token', 'wordpress.sqlite', 'wordpress.sqlite-wal', 'wordpress.sqlite-shm')):
             (self.directory / name).unlink(missing_ok=True)
-        self.save(removed=True)
-        print('Fixture resources verified deleted', flush=True)
+        self.save(removed=True, retained_data=keep_data)
+        print('Site taken offline. Database and media retained.' if keep_data else 'Fixture resources verified deleted', flush=True)
         if self.storage_owner == 'terraform':
             print('Terraform-owned Bunny Storage and asset Pull Zone retained', flush=True)
         if self.database_owner == 'external':
             print('Operator-owned MySQL database and user retained', flush=True)
 
-    def up(self, args, ranges):
+    def restart_preparation(self):
+        if self.state.get('install_database_started') or self.state.get('published'):
+            raise RuntimeError('Refusing to restart resource preparation after WordPress database writes')
+        self.down_bunny()
+        if self.database_owner == 'bunny':
+            self.down_sqlite()
+        elif self.database_owner == 'azure':
+            self.down_azure()
+        fields = ['script_id', 'script_zone_id', 'script_zone_name', 'system_origin', 'origin', 'cname_target',
+                  'shield_zone_id', 'database_id']
+        if self.storage_owner == 'fixture':
+            fields.extend(['asset_id', 'asset_zone_id', 'media_id'])
+        for field in fields:
+            self.state.pop(field, None)
+        if self.storage_owner == 'fixture':
+            # Bunny can reserve the old Storage name after confirming deletion.
+            self.name = 'pf-edge-' + secrets.token_hex(8)
+            self.group = self.name + '-rg'
+        self.save(name=self.name)
+
+    def prepare_site(self, args, ranges):
         for name in ('php.wasm', 'site.zip'):
             shutil.copyfile(args.assets / name, self.directory / name)
         build_release(self.directory, definition(self.directory, 'initial', args.public_assets))
@@ -899,15 +1023,16 @@ class Deployment:
         private_write(self.directory / 'probe-token', token)
         private_write(self.directory / 'admin-password', secrets.token_urlsafe(30))
         configuration = {
-            'PROBE_ORIGIN': script['hostname'], 'PROBE_ASSETS': asset['PullZone']['url'],
+            'PROBE_ORIGIN': self.state.get('origin', script['hostname']), 'PROBE_ASSETS': asset['PullZone']['url'],
             'PROBE_DB': self.backend, 'PROBE_TOKEN': token, 'WORDPRESS_SALT': secrets.token_hex(32),
             'BUNNY_STORAGE_ENDPOINT': media['endpoint'], 'BUNNY_STORAGE_ACCESS_KEY': media['accessKey'],
         }
+        if self.state.get('hostname'):
+            configuration['BUNNY_CUSTOM_HOSTNAME'] = self.state['hostname']
         configuration.update(getattr(args, 'optimizer', {}))
         configuration.update(getattr(args, 'redis', {}))
         if getattr(args, 'guest_cache', False):
             configuration['BUNNY_GUEST_CACHE'] = '1'
-        net = []
         if sqlite:
             configuration.update(credentials)
         else:
@@ -917,7 +1042,6 @@ class Deployment:
                 configuration['BUNNY_MYSQL_PASSWORD_B64'] = base64.b64encode(credentials['password'].encode()).decode()
             else:
                 configuration['BUNNY_MYSQL_PASSWORD'] = credentials['password']
-            net.append(f'--allow-net={credentials["host"]}:{credentials["port"]}')
             bundle = mysql_ca_payload(args.mysql_ca) if external else base64.b64encode(args.azure_ca.read_bytes()).decode()
             for index, offset in enumerate(range(0, len(bundle), 1800), 1):
                 configuration[f'BUNNY_MYSQL_CA_{index}'] = bundle[offset:offset + 1800]
@@ -948,17 +1072,48 @@ class Deployment:
         if any('\r' in value or '\n' in value for value in configuration.values()):
             raise ValueError('An environment value contains a newline')
         private_write(envfile, ''.join(f'{name}={value}\n' for name, value in configuration.items()))
+        self.save(install_prepared=True, script_id=script['id'], origin=configuration['PROBE_ORIGIN'])
+
+    def prepare_hostname(self):
+        hostname = self.state.get('hostname')
+        if not hostname:
+            return
+        _, system = site_origin(self.state)
+        zone_id = self.state['script_zone_id']
+        script_id = self.state['script_id']
+        zone = self.owned_bunny('pullzone', zone_id, self.state['script_zone_name'])
+        if not zone or zone.get('EdgeScriptId') != int(script_id):
+            raise RuntimeError('Bunny no longer links the recorded Pull Zone and Edge Script')
+        if not any(item.get('Value') == hostname for item in zone['Hostnames']):
+            self.bunny('scripts', 'domains', 'add', hostname, str(script_id), '--pull-zone', str(zone_id))
+        expected = self.state.get('cname_target', urlsplit(system).hostname)
+        registered = self.owned_bunny('pullzone', zone_id, self.state['script_zone_name'])
+        if not any(item.get('Value') == hostname and item.get('HasCertificate') and item.get('ForceSSL')
+                   for item in registered['Hostnames']):
+            print(f'Point {hostname} to {expected} with a CNAME, then repeat add with --resume.', flush=True)
+            self.bunny('scripts', 'domains', 'ssl', hostname, str(script_id), '--pull-zone', str(zone_id))
+        zone = self.owned_bunny('pullzone', zone_id, self.state['script_zone_name'])
+        if not any(item.get('Value') == hostname and item.get('HasCertificate') and item.get('ForceSSL')
+                   for item in zone['Hostnames']):
+            raise RuntimeError('Bunny has not yet verified the custom hostname and forced HTTPS')
+        self.save(install_hostname_ready=True)
+
+    def install_database(self, args, configuration, media, origin):
+        external = self.database_owner == 'external'
+        sqlite = self.backend == 'sqlite'
+        envfile = self.directory / 'site.env'
+        net = [] if sqlite else [f"--allow-net={configuration['BUNNY_MYSQL_HOST']}:{configuration['BUNNY_MYSQL_PORT']}"]
+        credentials = args.external_mysql if external else None
         if external:
             # The schema must still be empty when the fixture installer starts.
             check_external_mysql(credentials, args.mysql_ca)
         restoring = getattr(args, 'restore_bundle', None)
         if restoring:
-            with transfer_env(self.directory, configuration, media, script['hostname'], self.backend, self.name) as env:
+            with transfer_env(self.directory, configuration, media, origin, self.backend, self.name) as env:
                 command(['bash', str(ROOT / 'deploy/import.sh')], 'Restore Bunny site',
                         env={**env, 'BUNDLE': str(restoring.resolve()), 'BUNNY_DEFER_SITE_CHECK': '1',
                              'BUNNY_BUILD_ARCHIVE': str(self.directory / 'site.zip')},
                         timeout=1800, quiet=False)
-            (self.directory / 'admin-password').unlink()
         else:
             command(['deno', 'run', '--no-prompt', f'--env-file={envfile}', '--allow-env',
                      f'--allow-read={self.directory}', f'--allow-write={self.directory}',
@@ -968,18 +1123,65 @@ class Deployment:
                     'Prepare WordPress' if args.wordpress_only else 'Prepare WordPress and WooCommerce', timeout=600)
             if sqlite:
                 token_file = self.directory / 'sqlite-token'
-                private_write(token_file, credentials['BUNNY_SQL_TOKEN'])
+                private_write(token_file, configuration['BUNNY_SQL_TOKEN'])
                 command([sys.executable, '-I', str(HERE / 'seed.py'), str(self.directory / 'wordpress.sqlite'),
-                         script['hostname'], credentials['BUNNY_SQL_URL'], '--token-file', str(token_file)], 'Import SQLite fixture')
+                         origin, configuration['BUNNY_SQL_URL'], '--token-file', str(token_file),
+                         *(['--hostname', self.state['hostname']] if self.state.get('hostname') else [])],
+                        'Import SQLite fixture')
+        self.save(install_database_ready=True)
+        if restoring:
+            (self.directory / 'admin-password').unlink(missing_ok=True)
+
+    def up(self, args, ranges):
+        if not self.state.get('install_prepared'):
+            if getattr(args, 'resume', False):
+                self.restart_preparation()
+            self.prepare_site(args, ranges)
+        if getattr(args, 'prepare_only', False):
+            hostname = self.state.get('hostname')
+            if hostname:
+                print(f"Point {hostname} to {self.state['cname_target']} with a CNAME.", flush=True)
+            print('Preparation complete. Repeat add with --resume to install and publish.', flush=True)
+            return
+        if not self.state.get('install_hostname_ready'):
+            self.prepare_hostname()
+        origin = self.state['origin']
+        envfile = self.directory / 'site.env'
+        configuration = dict(line.split('=', 1) for line in envfile.read_text().splitlines())
+        token = configuration['PROBE_TOKEN']
+        restoring = getattr(args, 'restore_bundle', None)
+        qstash_token = getattr(args, 'qstash_token', None)
+        if not self.state.get('install_database_ready'):
+            if self.state.get('install_database_started') and (restoring or self.backend == 'sqlite'
+                    or not (self.directory / 'wp-password').is_file()):
+                raise RuntimeError('The database write was interrupted. Inspect its state before installing into a fresh schema.')
+            if not self.state.get('install_database_started'):
+                self.save(install_database_started=True)
+                media = private_json(self.directory / 'storage-access.json', 'Bunny media credential')
+                self.install_database(args, configuration, media, origin)
+            else:
+                # The fixture writes its application password only after installing WordPress and WooCommerce.
+                self.save(install_database_ready=True)
+        script_id = self.state['script_id']
         secrets_names = ('PROBE_TOKEN', 'WORDPRESS_SALT', 'BUNNY_MYSQL_PASSWORD', 'BUNNY_MYSQL_PASSWORD_B64', 'BUNNY_STORAGE_ACCESS_KEY',
                          'BUNNY_OPTIMIZER_TOKEN', 'BUNNY_OPTIMIZER_STORAGE_KEY', 'BUNNY_SQL_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'QSTASH_WAKE_TOKEN', 'BUNNY_RESEND_TOKEN',
                          'UPSTASH_REDIS_REST_TOKEN')
-        self.bunny('scripts', 'env', 'push', str(envfile), '--id', str(script['id']), '--all',
+        if not self.state.get('published'):
+            self.publish_initial(script_id, envfile, configuration, secrets_names, token, restoring, origin)
+        if qstash_token and not getattr(args, 'qstash_external_schedules', False):
+            self.jobs('start', qstash_token, args.qstash_region, cron=args.cron, snapshot=args.snapshot)
+        self.save(install_complete=True)
+        print(f'WordPress is ready at {origin}', flush=True)
+        if args.font:
+            self.smoke_fixture(args, origin)
+
+    def publish_initial(self, script_id, envfile, configuration, secrets_names, token, restoring, origin):
+        self.bunny('scripts', 'env', 'push', str(envfile), '--id', str(script_id), '--all',
                    '--secrets', ','.join(name for name in secrets_names if name in configuration))
-        self.bunny('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), str(script['id']))
+        self.bunny('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), str(script_id))
         for _ in range(25):
             try:
-                status, body = http('GET', script['hostname'] + '/', headers={'X-Pagefeather-Probe': token},
+                status, body = http('GET', origin + '/', headers={'X-Pagefeather-Probe': token},
                                     statuses=(200, 404, 502, 503, 504))
                 if status == 200 and (restoring or b'Pagefeather Bunny research' in body):
                     if not restoring or self.check_database()['status'] == 'ready':
@@ -990,19 +1192,17 @@ class Deployment:
         else:
             raise RuntimeError('WordPress did not become reachable on Bunny Edge')
         self.save(published=True, current_release='initial')
-        if qstash_token and not getattr(args, 'qstash_external_schedules', False):
-            self.jobs('start', qstash_token, args.qstash_region, cron=args.cron, snapshot=args.snapshot)
-        print(f'WordPress is ready at {script["hostname"]}', flush=True)
-        if args.font:
-            for path in (() if args.wordpress_only else ('classic', 'store-api')):
-                command([sys.executable, '-B', str(HERE / 'woo-smoke.py'), script['hostname'],
-                         '--fixture', str(self.directory), '--token-file', str(self.directory / 'probe-token'),
-                         '--path', path], f'WooCommerce {path} smoke', timeout=600, quiet=False)
-            command([sys.executable, '-B', str(HERE / 'media-smoke.py'), script['hostname'],
-                     '--token-file', str(self.directory / 'probe-token'), '--font', str(args.font),
-                     '--password-file', str(self.directory / 'wp-password'),
-                     '--storage-access-file', str(self.directory / 'storage-access.json')],
-                    'WordPress media and fonts smoke', timeout=600, quiet=False)
+
+    def smoke_fixture(self, args, origin):
+        for path in (() if args.wordpress_only else ('classic', 'store-api')):
+            command([sys.executable, '-B', str(HERE / 'woo-smoke.py'), origin,
+                 '--fixture', str(self.directory), '--token-file', str(self.directory / 'probe-token'),
+                 '--path', path], f'WooCommerce {path} smoke', timeout=600, quiet=False)
+        command([sys.executable, '-B', str(HERE / 'media-smoke.py'), origin,
+                 '--token-file', str(self.directory / 'probe-token'), '--font', str(args.font),
+                 '--password-file', str(self.directory / 'wp-password'),
+                 '--storage-access-file', str(self.directory / 'storage-access.json')],
+                'WordPress media and fonts smoke', timeout=600, quiet=False)
 
 
 def build_release(directory, release):
@@ -1017,12 +1217,29 @@ def main():
         entry.add_argument('directory', type=Path, help='Private run directory created by up')
         entry.add_argument('--bunny-key-file', type=Path, required=True)
         entry.add_argument('--qstash-token-file', type=Path)
+        if action == 'down':
+            entry.add_argument('--keep-data', action='store_true')
         if action == 'update':
             entry.add_argument('--assets', type=Path, required=True)
             entry.add_argument('--public-assets', type=Path)
+        if action in ('check', 'backup'):
+            entry.add_argument('--alert-url-file', type=Path)
+        if action == 'check':
+            entry.add_argument('--backup-max-age-hours', type=int)
+            entry.add_argument('--azure-firewall-id')
+            entry.add_argument('--bunny-network', action='append', default=[])
+            entry.add_argument('--verify-admin', action='store_true')
+            entry.add_argument('--admin-app-password-file', type=Path)
+            entry.add_argument('--admin-user', default='admin')
         if action == 'backup':
-            entry.add_argument('--out', type=Path, required=True)
+            output = entry.add_mutually_exclusive_group(required=True)
+            output.add_argument('--out', type=Path)
+            output.add_argument('--archive-dir', type=Path)
+            entry.add_argument('--quiesce-script', type=Path)
         if action == 'up':
+            entry.add_argument('--hostname')
+            entry.add_argument('--resume', action='store_true')
+            entry.add_argument('--prepare-only', action='store_true')
             backend = entry.add_mutually_exclusive_group()
             backend.add_argument('--sqlite', action='store_true', help='Use a fresh Bunny Database with the SQLite build')
             backend.add_argument('--mysql-config', type=Path, help='Private JSON credentials for an empty operator-owned MySQL schema')
@@ -1054,7 +1271,10 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     path = args.directory.resolve()
+    alert = None
     try:
+        if getattr(args, 'alert_url_file', None):
+            alert = monitor_url(secret_file(args.alert_url_file), False)
         key = secret_file(args.bunny_key_file)
         args.qstash_token = secret_file(args.qstash_token_file) if args.qstash_token_file else None
         if args.action == 'up':
@@ -1097,12 +1317,19 @@ def main():
             if args.public_assets:
                 if not (args.public_assets / 'wp-includes/js/jquery/jquery.min.js').is_file():
                     raise ValueError('Use a generated WordPress public asset directory')
+            if args.hostname and (not DNS_NAME.fullmatch(args.hostname) or not args.public
+                                  or args.hostname.endswith(('.bunny.run', '.b-cdn.net'))):
+                raise ValueError('Use a custom DNS hostname with --public')
+            if args.resume and not (path / 'run.json').is_file():
+                raise ValueError('Resume requires the original Bunny run directory')
             if args.public and not args.public_assets:
                 raise ValueError('A public Bunny site requires --public-assets from its WordPress build')
             if args.guest_cache and not (args.public and args.terraform_upstash):
                 raise ValueError('Guest caching requires --public and Redis from --terraform-upstash')
             if args.restore_bundle and not args.restore_bundle.is_file():
                 raise ValueError('Use a readable Pagefeather transfer archive')
+            if args.hostname and args.font:
+                raise ValueError('The disposable media harness uses the Bunny system hostname. Run check --verify-admin on the custom hostname.')
             if args.restore_bundle and args.font:
                 raise ValueError('The fixture smoke uses a fresh site installation. Run site checks after restoring the archive')
             if args.font and not args.font.read_bytes().startswith(b'wOF2'):
@@ -1110,7 +1337,8 @@ def main():
             ranges = []
             if external:
                 args.external_mysql = external_mysql_config(args.mysql_config, args.mysql_ca)
-                check_external_mysql(args.external_mysql, args.mysql_ca)
+                if not args.resume:
+                    check_external_mysql(args.external_mysql, args.mysql_ca)
             elif not args.sqlite:
                 _, feed = http('GET', EDGE_FEED)
                 ranges = firewall_ranges(feed.decode(), args.bunny_network)
@@ -1125,33 +1353,76 @@ def main():
                 if args.terraform_storage and upstash_name != name:
                     raise ValueError('Bunny Storage and Upstash Terraform roots must use the same site name')
                 name = upstash_name
-            path.mkdir(mode=0o700)
-            deployment = Deployment(path, key, {**state, 'name': name, 'subscription': args.subscription,
-                                               'backend': 'sqlite' if args.sqlite else 'mysql',
-                                               'database_owner': 'bunny' if args.sqlite else 'external' if external else 'azure'})
+            intent = install_intent(args)
+            if not args.resume:
+                path.mkdir(mode=0o700)
             with lock_run(path):
+                if args.resume:
+                    state = private_json(path / 'run.json', 'Bunny ledger')
+                    if state.get('install_intent') != intent or state.get('removed'):
+                        raise ValueError('Resume requires the original install inputs and an active ledger')
+                    if state.get('install_complete'):
+                        print(f"WordPress is already installed at {state['origin']}", flush=True)
+                        return 0
+                else:
+                    state.update(name=name, subscription=args.subscription, hostname=args.hostname,
+                                 backend='sqlite' if args.sqlite else 'mysql',
+                                 database_owner='bunny' if args.sqlite else 'external' if external else 'azure',
+                                 install_intent=intent)
+                deployment = Deployment(path, key, state)
                 deployment.save()
                 deployment.up(args, ranges)
         else:
             with lock_run(path):
                 deployment = Deployment(path, key, private_json(path / 'run.json', 'Bunny ledger'))
                 if args.action == 'down':
-                    deployment.down(args.qstash_token)
+                    deployment.down(args.qstash_token, args.keep_data)
                 elif args.action == 'backup':
-                    deployment.backup(args.out)
+                    output = args.out
+                    if args.archive_dir:
+                        archive = args.archive_dir.resolve()
+                        if not archive.is_dir() or archive.stat().st_uid != os.getuid() or archive.stat().st_mode & 0o077:
+                            raise ValueError('Use an existing private backup directory owned by the current user')
+                        stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
+                        output = archive / f'{deployment.name}-{stamp}-{secrets.token_hex(4)}.tar.gz'
+                    deployment.backup(output, args.quiesce_script.resolve(strict=True) if args.quiesce_script else None)
                 else:
                     releases = SiteReleases(deployment, build_release)
                     if args.action == 'check':
-                        releases.check(args.qstash_token)
+                        checks = []
+                        if args.admin_user != 'admin' and not args.admin_app_password_file:
+                            raise ValueError('--admin-user requires --admin-app-password-file')
+                        if args.verify_admin or args.admin_app_password_file:
+                            checks.append(('admin', lambda: deployment.check_admin(args.admin_app_password_file, args.admin_user)))
+                        if args.backup_max_age_hours is not None:
+                            if not 1 <= args.backup_max_age_hours <= 8760:
+                                raise ValueError('Backup age must be 1 to 8760 hours')
+                            checks.append(('backup', lambda: deployment.check_backup(args.backup_max_age_hours)))
+                        if args.azure_firewall_id or args.bunny_network:
+                            if deployment.backend != 'mysql' or not args.azure_firewall_id or not args.bunny_network:
+                                raise ValueError('Azure firewall check needs MySQL, an Azure resource ID and Bunny networks')
+                            checks.append(('azureFirewall', lambda: deployment.check_firewall(args.azure_firewall_id, args.bunny_network)))
+                        releases.check(args.qstash_token, checks)
                     elif args.action == 'update':
                         releases.update(args.assets, args.public_assets)
                     else:
                         releases.rollback()
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+        if alert:
+            try:
+                http('POST', monitor_url(alert, True), body={}, statuses=(200, 201, 202, 204))
+            except (OSError, RuntimeError):
+                print('The failure ping could not reach the external monitor.', file=sys.stderr)
         print(f'{args.action} stopped: {error}', file=sys.stderr)
         if args.action in ('up', 'down') and (path / 'run.json').is_file():
-            print(f'Keep the ledger and use down on {path} to remove these resources.', file=sys.stderr)
+            print(f'Keep the run ledger at {path}.', file=sys.stderr)
         return 1
+    if alert:
+        try:
+            http('POST', alert, body={}, statuses=(200, 201, 202, 204))
+        except (OSError, RuntimeError):
+            print('The success ping could not reach the external monitor.', file=sys.stderr)
+            return 1
     return 0
 
 

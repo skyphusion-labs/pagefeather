@@ -110,6 +110,37 @@ and add `--woocommerce`. Keep the run directory to remove the fixture.
 The removal flag authorizes deletion of fixture-owned data, including the
 SQLite database. The installer leaves an existing MySQL schema in place.
 
+## Install on a custom hostname
+
+Use a dedicated hostname and an approved DNS change. Prepare the site
+and read the CNAME target from the command output.
+
+```sh
+npx --yes "$package_spec" bunny add --kind sqlite "$run_dir" \
+  --source "$source_dir" --bunny-key-file "$bunny_key_file" \
+  --assets "$fixture_dir" --public --public-assets "$public_dir" \
+  --hostname "$hostname" --prepare-only
+```
+
+Create a DNS-only CNAME to the displayed target. Repeat the command with
+`--resume` in place of `--prepare-only` and keep the other inputs the same.
+Bunny issues the certificate and forces HTTPS. WordPress stores the
+custom HTTPS origin. The installer never edits DNS.
+
+Resume also works after a publication or schedule error. The run ledger
+keeps the prepared resources and skips a completed database install.
+Before the database install starts, resume can replace incomplete
+disposable resources. An interrupted database import with uncertain
+writes requires inspection or a fresh destination.
+
+After install, run `bunny check --verify-admin` to verify the generated
+WordPress application password, administrator access, and the private
+operator route. On a restored site, pass the source administrator's
+application password with `--admin-app-password-file` and the login with
+`--admin-user`. For browser access,
+open `/wp-admin/` on the custom hostname and sign in with the site's
+administrator account.
+
 ## Check, update, and roll back
 
 Use the original private run directory and the same Bunny account. Run
@@ -189,6 +220,56 @@ the install. For SQLite-to-MySQL moves, follow the
 [transfer guide](../import/README.md#export-a-pagefeather-site) and supply
 native MySQL table definitions to the manual import command.
 
+## Schedule backups and health checks
+
+Run these jobs from a separate host with the private run directory,
+Pagefeather checkout, build artifacts, and credentials. Use the same
+host and private archive filesystem for backup and archive-age checks.
+
+- Run `bunny backup --archive-dir DIR` daily with your scheduler. The
+  command creates a unique archive and reads back the database and media
+  checksums before recording the backup time. Choose retention on the
+  archive filesystem.
+- Run `bunny check --backup-max-age-hours 26` every five minutes. Include
+  `--qstash-token-file` for an installer-managed QStash schedule to check
+  both provider delivery and the site heartbeat. The JSON result also
+  reports the database and mail health.
+- Pass a private `--alert-url-file` to either command. The URL points to an
+  independent heartbeat monitor. A successful run posts to the URL.
+  A failure posts to the same URL with `/fail` appended. Use separate
+  monitor URLs and deadlines for the two jobs.
+
+Schedule the backup during a write freeze. Pass
+`--quiesce-script FILE` to call a trusted operator script with `pause`
+before export and `resume` when export ends, including on error.
+The pause step must stop incoming writes and drain scheduled jobs before
+it exits. Use an idempotent resume step and a bounded write freeze so a
+stopped scheduler cannot leave the site offline.
+
+For example, edit these paths and install the entries on the external
+operator host. Use an executable Node path on that host and the trusted
+checkout that matches the deployment.
+
+```cron
+PF_CLI=/opt/pagefeather/source/bin/pagefeather.mjs
+PF_RUN=/var/lib/pagefeather/site
+PF_KEYS=/var/lib/pagefeather/credentials
+0 3 * * * /usr/bin/node "$PF_CLI" bunny backup "$PF_RUN" --bunny-key-file "$PF_KEYS/bunny" --archive-dir /var/lib/pagefeather/archives --quiesce-script /opt/pagefeather/site-write-freeze --alert-url-file "$PF_KEYS/backup-monitor"
+*/5 * * * * /usr/bin/node "$PF_CLI" bunny check "$PF_RUN" --bunny-key-file "$PF_KEYS/bunny" --qstash-token-file "$PF_KEYS/qstash" --backup-max-age-hours 26 --alert-url-file "$PF_KEYS/site-monitor"
+```
+
+### Check Azure firewall drift
+
+Add `--azure-firewall-id RESOURCE_ID` and one or more
+`--bunny-network CIDR` flags to the health command. Use the Azure resource
+ID of the site's MySQL Flexible Server and the same network selections
+used when planning the allowlist. The operator host needs Azure read
+access. The check reads Bunny's current IPv4 feed and Azure's live
+firewall rules. It reports missing published addresses, unexpected
+Bunny rules, networks with no published addresses, and wildcard rules.
+The check makes no firewall changes. Include the QStash region in the
+allowlist and use the job check to verify that separate route.
+
 ## Cache guest pages
 
 Pass `--guest-cache` with `--public` and `--terraform-upstash`. The Bunny
@@ -263,6 +344,11 @@ npx --yes "$package_spec" bunny remove "$run_dir" --delete-data \
 ```
 
 Pass `--qstash-token-file` when the installer created the job schedules.
+To take the site offline and retain the database and private media, use
+`--keep-data` in place of `--delete-data`. The same ledger can back up the
+retained data after the hostname stops serving. Remove the site's CNAME
+through its DNS change before using that hostname again. Stop any
+externally managed schedules before removal.
 
 Teardown deletes the Edge Script, site Pull Zone, and other resources the
 installer created, including any fixture-owned SQLite database or disposable
@@ -325,8 +411,8 @@ for commands and test scope.
 
 ## Single-site release checks
 
-1. Install on a custom HTTPS hostname. Verify the admin access policy and recover
-   an interrupted install. Add a removal mode that preserves database and media data.
+1. Verify the site on its final hostname, including browser admin login
+   and the site's access policy.
 2. Keep Azure MySQL reachable with verified TLS from the supported Bunny
    locations. Run scheduled jobs, WooCommerce checkout, and order email on
    that path.
@@ -334,6 +420,5 @@ for commands and test scope.
    dashboard login, uploads, and fonts on the restored hostname.
 4. Test guest cache invalidation from two serving regions and repeat
    WooCommerce checkout with guest caching enabled.
-5. Check the deployed revision, QStash delivery, stuck claims, mail backlog,
-   and backup age from the operator CLI. Verify password reset and the order
-   email with the chosen transport.
+5. Configure external health and backup alerts. Verify password reset
+   and order email with the site's chosen transport.

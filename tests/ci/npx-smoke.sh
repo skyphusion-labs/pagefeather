@@ -121,8 +121,11 @@ out=$(npx --yes "$spec" bunny add --kind sqlite run --bunny-key-file keyfile --a
 check "npx bunny without a checkout exits 2" 2 "$rc"
 case "$out" in *'--source'*'checkout'*) echo "PASS the package explains the checkout requirement";; *) echo "FAIL missing checkout: $out"; fail=1;; esac
 out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile 2>&1); rc=$?
-check "npx bunny remove requires --delete-data" 2 "$rc"
-case "$out" in *'requires --delete-data'*) echo "PASS remove refuses before the installer without the deletion flag";; *) echo "FAIL remove refusal: $out"; fail=1;; esac
+check "npx bunny remove requires a data retention choice" 2 "$rc"
+case "$out" in *'requires exactly one of --keep-data or --delete-data'*) echo "PASS remove refuses before the installer without the deletion flag";; *) echo "FAIL remove refusal: $out"; fail=1;; esac
+out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --keep-data); rc=$?
+check "npx bunny remove can retain data" 0 "$rc"
+check "npx bunny retain does not pass the deletion mode" "down|$empty/run|--bunny-key-file|$empty/keyfile|--keep-data" "$out"
 out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --qstash-token-file qstash-token --delete-data); rc=$?
 check "npx bunny remove exits 0" 0 "$rc"
 check "npx bunny remove forwards the run directory and QStash credential path" "down|$empty/run|--bunny-key-file|$empty/keyfile|--qstash-token-file|$empty/qstash-token" "$out"

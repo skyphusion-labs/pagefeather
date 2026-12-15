@@ -3,12 +3,18 @@ import { parseArgs } from 'node:util';
 
 export const USAGE = 'usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]';
 const regions = new Set(['us-east-1', 'eu-central-1']);
-const validOrigin = /^https:\/\/[a-z0-9-]+\.bunny\.run$/;
+function validOrigin(ledger) {
+	const system = /^https:\/\/[a-z0-9-]+\.bunny\.run$/;
+	if (!system.test(ledger.system_origin ?? ledger.origin ?? '')) return false;
+	if (!ledger.hostname) return (ledger.system_origin ?? ledger.origin) === ledger.origin;
+	const hostname = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+	return hostname.test(ledger.hostname) && ledger.origin === 'https://' + ledger.hostname;
+}
 const ledgerName = /^pf-edge-[a-f0-9]{16}$/;
 
 export async function manageBunnyJobs(action, ledger, options, fetcher = fetch) {
 	const { token, region, cron = '*/2 * * * *', snapshot = false, probeToken } = options;
-	if (!validOrigin.test(ledger.origin ?? '') || !ledgerName.test(ledger.name ?? '') || !regions.has(region) || !token) {
+	if (!validOrigin(ledger) || !ledgerName.test(ledger.name ?? '') || !regions.has(region) || !token) {
 		throw new Error('A Bunny fixture ledger, QSTASH_TOKEN, and supported region are required');
 	}
 	if (snapshot && action === 'start' && ledger.backend !== 'sqlite') throw new Error('Daily Bunny snapshots require the SQLite fixture');
@@ -85,7 +91,7 @@ export async function main(argv, env, { out }) {
 	// Record the intended region before writes, so stop can recover a partial start.
 	if (action === 'start') {
 		if (snapshot && ledger.backend !== 'sqlite') throw new Error('Daily Bunny snapshots require the SQLite fixture');
-		if (!validOrigin.test(ledger.origin ?? '') || !ledgerName.test(ledger.name ?? '') || !regions.has(region) ||
+		if (!validOrigin(ledger) || !ledgerName.test(ledger.name ?? '') || !regions.has(region) ||
 			!env.QSTASH_TOKEN || (ledger.jobs?.region && region !== ledger.jobs.region)) throw new Error('Invalid Bunny job configuration');
 		const temporary = `${values.ledger}.${crypto.randomUUID()}.tmp`;
 		ledger.jobs = { region, snapshot };

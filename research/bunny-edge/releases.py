@@ -67,7 +67,7 @@ class SiteReleases:
             raise ValueError(f'Release {release} is missing its local Edge Script bundle')
         return source
 
-    def check(self, qstash_token):
+    def check(self, qstash_token, checks=()):
         if self.pending is not None:
             raise RuntimeError(f'Release {self.pending} is pending. Run bunny rollback to recover the last verified release')
         result = {'origin': self.site.state['origin'], 'database': self.site.backend, 'release': self.current,
@@ -76,6 +76,7 @@ class SiteReleases:
             ('http', lambda: self.site.probe_release(self.current)),
             ('databaseHealth', self.site.check_database),
             ('jobs', lambda: self.site.check_release_jobs(qstash_token)),
+            *checks,
         ):
             try:
                 value = run()

@@ -14,6 +14,8 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from zipfile import ZipFile
 
+from site_operations import check_archive, firewall_drift, monitor_url
+
 SPEC = importlib.util.spec_from_file_location('deploy_example', Path(__file__).with_name('deploy-example.py'))
 example = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(example)
@@ -54,6 +56,81 @@ class ExampleTest(unittest.TestCase):
             with example.transfer_env(self.directory, config, {**media, 'endpoint': 'https://example.com/'},
                                       'https://fixture.bunny.run', 'sqlite', self.name):
                 self.fail('an unrelated endpoint must be rejected')
+
+    def test_resume_from_prepared_inputs_skips_provisioning_and_database_writes(self):
+        self.run.state.update(install_prepared=True, install_database_started=True, install_database_ready=True,
+                              origin='https://fixture.bunny.run', script_id=7)
+        example.private_write(self.directory / 'site.env', 'PROBE_TOKEN=local-test-token\n')
+        with (patch.object(self.run, 'prepare_site') as prepare,
+              patch.object(self.run, 'install_database') as database,
+              patch.object(self.run, 'publish_initial') as publish):
+            self.run.up(SimpleNamespace(resume=True, font=None), [])
+        prepare.assert_not_called()
+        database.assert_not_called()
+        publish.assert_called_once()
+        self.assertTrue(self.run.state['install_complete'])
+
+    def test_remove_keeps_database_and_private_media_configuration(self):
+        self.run.state.update(backend='sqlite', database_owner='bunny')
+        self.run.database_owner = 'bunny'
+        example.private_write(self.directory / 'site.env', 'test')
+        with patch.object(self.run, 'down_bunny') as bunny, patch.object(self.run, 'down_sqlite') as sql:
+            self.run.down(keep_data=True)
+            self.assertTrue((self.directory / 'site.env').is_file())
+            self.assertTrue(self.run.state['retained_data'])
+            sql.assert_not_called()
+            bunny.assert_called_once_with(True)
+            self.run.down()
+            sql.assert_called_once()
+        self.assertFalse((self.directory / 'site.env').exists())
+
+    def test_firewall_detects_removed_broad_and_missing_addresses(self):
+        feed = '192.0.2.1\n192.0.2.3\n'
+        networks = ['192.0.2.0/24']
+        def rule(name, first, last):
+            return dict(name=name, startIpAddress=first, endIpAddress=last)
+        exact = [rule('bunny-one', '192.0.2.1', '192.0.2.1'), rule('bunny-three', '192.0.2.3', '192.0.2.3')]
+        ready = firewall_drift(feed, networks, exact)
+        self.assertFalse(any(value for key, value in ready.items() if key != 'expectedAddresses'))
+        drift = firewall_drift(feed, networks, [rule('bunny-old', '192.0.2.1', '192.0.2.2'),
+                                               rule('unsafe', '0.0.0.0', '255.255.255.255')])
+        self.assertEqual(drift['missingAddresses'], ['192.0.2.3'])
+        self.assertEqual(drift['unexpectedRules'], ['bunny-old'])
+        self.assertEqual(drift['wildcardRules'], ['unsafe'])
+
+    def test_backup_resumes_writes_when_export_fails(self):
+        self.run.state['origin'] = 'https://fixture.bunny.run'
+        example.private_write(self.directory / 'site.env', 'BUNNY_SQL_TOKEN=fixture\n')
+        example.private_write(self.directory / 'storage-access.json', '{}')
+        hook = self.directory / 'freeze'
+        commands = []
+        def command(args, label, **kwargs):
+            commands.append(label)
+            if label == 'Export Bunny site':
+                raise RuntimeError('export stopped')
+        from contextlib import nullcontext
+        with (patch.object(self.run, 'verify_release_site'),
+              patch.object(example, 'transfer_env', return_value=nullcontext({})),
+              patch.object(example, 'command', side_effect=command)):
+            with self.assertRaisesRegex(RuntimeError, 'export stopped'):
+                self.run.backup(self.directory / 'backup.tar.gz', hook)
+        self.assertEqual(commands, ['Pause site writes and drain jobs', 'Export Bunny site', 'Resume site writes and jobs'])
+        self.assertFalse((self.directory / 'backup.json').exists())
+
+    def test_backup_check_reports_age_and_refuses_changed_archive(self):
+        archive = self.directory / 'backup.tar.gz'
+        archive.write_bytes(b'verified archive')
+        record = dict(archive=str(archive), verifiedAt=10, bytes=archive.stat().st_size,
+                      modifiedAtNs=archive.stat().st_mtime_ns)
+        self.assertEqual(check_archive(record, 1, now=30)['ageSeconds'], 20)
+        with self.assertRaisesRegex(RuntimeError, 'outside the allowed age'):
+            check_archive(record, 1, now=4000)
+        archive.write_bytes(b'changed')
+        with self.assertRaisesRegex(RuntimeError, 'changed after verification'):
+            check_archive(record, 1, now=30)
+        self.assertEqual(monitor_url('https://monitor.example/heartbeat', True), 'https://monitor.example/heartbeat/fail')
+        with self.assertRaisesRegex(ValueError, 'Use a private HTTPS'):
+            monitor_url('https://monitor.example/heartbeat?secret=fixture', False)
 
     def test_build_asset_upload_retries_the_same_object(self):
         with patch.object(self.run, 'bunny', side_effect=[RuntimeError('temporary'), None]) as upload, \
