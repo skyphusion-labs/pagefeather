@@ -59,4 +59,5 @@ Manual: [Start here: MySQL](start-here-mysql.md). More notes: [Onboarding](onboa
 
 - A customer's own domain: [Bring your own domain](byo-domain.md).
 - Coming from a LAMP host: [From a LAMP WordPress host](from-lamp.md).
+- Move an existing WordPress site to the MySQL option on Azure: [Adopt an existing site](adopt-existing-site.md).
 - What does not work yet: [Known limitations](limits.md). Please read it before you build.

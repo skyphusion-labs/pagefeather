@@ -1,5 +1,7 @@
 # Import an existing WordPress site (issue #31)
 
+A step-by-step guide for approach A on Azure MySQL is [Adopt an existing site](../../docs/guide/adopt-existing-site.md). This page is the reference.
+
 `deploy/import.sh` moves an existing WordPress site into a site that `deploy/deploy.sh` made: the database, the uploads, and the theme and plugins. The source site is only read. Nothing in the script connects to it: you give it a dump file.
 
 This version supports the variants `b-dosql` (the database is the SQLite of the PHP Durable Object), `c1` (the database, uploads, theme and plugins; see "Variant c1") and `a`, with `a2` (the database, uploads, theme and plugins; see "Variant a and a2"). The design for the other variants is in [issue #31](https://github.com/skyphusion-labs/pagefeather/issues/31). Prior art: [docs/engineering/prior-art.md](../../docs/engineering/prior-art.md), "Moving existing sites".
@@ -74,7 +76,7 @@ If `import.sh` or `deploy.sh` stops, read the last lines and see [If a command s
 
 The import replaces the whole database of the target site. Log in with the users and passwords of the source site. To remove the target and its data, follow [Remove a site](../../docs/guide/start-here.md#remove-a-site).
 
-**The source WordPress must not be newer than the build's.** The build pins WordPress 7.1.5 in `runtime/build.sh`. On the source, run `wp core version` and `wp option get db_version`. The import compares the source database version with the build, as described under "Rules and limits".
+**The source WordPress must not be newer than the build's.** The build pins its WordPress version as `WP_VERSION` in `runtime/build.sh` (7.2 at main `018d0c8e`). On the source, run `wp core version` and `wp option get db_version`. The import compares the source database version with the build, as described under "Rules and limits".
 
 Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for work files you want to keep. With no `WORK`, the import makes a private temporary directory and removes it when the command exits, except after a dry run that prints the deploy line (step 2): that directory is kept, and the dry run prints its path and the `rm -rf` line. The two-step `c1` import needs an explicit `WORK` for both steps.
 

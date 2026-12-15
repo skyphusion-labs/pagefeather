@@ -20,6 +20,7 @@ Friendly never means selling. Each capability states its limit next to it. Measu
 - [guide/start-here-mysql.md](guide/start-here-mysql.md). The MySQL option for a real WooCommerce store (pre-alpha, #1077).
 - [guide/move-to-azure.md](guide/move-to-azure.md). Move a Free blog to an approach A site on Azure MySQL (not yet proven end to end, #1750).
 - [guide/from-lamp.md](guide/from-lamp.md). A LAMP WordPress host, mapped onto this stack.
+- [guide/adopt-existing-site.md](guide/adopt-existing-site.md). Move an existing WordPress site from a LAMP host to an approach A site on Azure MySQL (not yet proven on a live account, #1748).
 - [guide/plugins-and-themes.md](guide/plugins-and-themes.md). How to add, update, and remove plugins and themes.
 - [guide/operator.md](guide/operator.md). Day one on Workers for Platforms: scripts, updates, and teardown.
 - [guide/byo-domain.md](guide/byo-domain.md). A customer's own domain.
