@@ -76,6 +76,38 @@ try:
 finally:
     shutil.rmtree(d, ignore_errors=True)
 
+# ---- rows: one kept row per request (#2548 item 4). The fields are listed, the path carries no query value, the size is bounded.
+check("path_label: query values and the nocache token are gone, keys stay", (att.path_label("/?s=hello&nocache=0badf00d"), att.path_label("/?cat=1"), att.path_label("/hello-world/?nocache=0a")), ("/?s", "/?cat", "/hello-world/"))
+check("path_label: a REST write is its route; an admin query keeps keys only", (att.path_label("/?rest_route=/wp/v2/pages"), att.path_label("/wp-admin/post-new.php?post_type=page")), ("/wp/v2/pages", "/wp-admin/post-new.php?post_type"))
+check("path_label RED: a secret in a query value never reaches the label", "SECRETVAL" in att.path_label("/?s=SECRETVAL&_wpnonce=SECRETVAL"), False)
+d = tempfile.mkdtemp(prefix="mr1214t.")
+try:
+    import gzip
+    perf = {"lockWaitMs": 3, "bootWaitMs": 0, "phpMs": 90, "dbMs": 60, "dbN": 12, "wallMs": 95, "boot": 0, "iso": "abc123", "isoAgeS": 40, "rtAgeS": 38, "opMisses": 2, "opCompiled": 2, "cpuMs": 410.5}
+    mk = lambda i, rep=1: {"cfg": "a-c70", "cls": "guest-uncached", "users": 1, "rep": rep, "phase": "warm", "id": "a%d" % i, "code": 200, "total": 0.5, "ttfb": 0.4, "t0": 1.0, "path": "/?s",
+                           "hdr": {"set-cookie": "wordpress_logged_in=SECRETCOOKIE", "x-wp-nonce": "SECRETNONCE"}, "perf": dict(perf)}
+    rows_in = [mk(i) for i in range(10)] + [mk(99, rep=0), {"cfg": "a-c70", "cls": "cell-window", "n": 10}, {"cfg": "a-c70", "cls": "floor", "total": 0.04}, dict(mk(50), perf=None)]
+    jn, ro = os.path.join(d, "joined.jsonl"), os.path.join(d, "rows.jsonl.gz")
+    open(jn, "w").write("\n".join(json.dumps(r) for r in rows_in) + "\n")
+    st = att.run_rows(type("A", (), {"joined": jn, "out": ro, "max_rows": 100}))
+    kept = [json.loads(l) for l in gzip.open(ro, "rt")]
+    check("rows: 11 requests kept; the warm-up rep, the cell-window and the floor rows are not", (st["rows_in"], st["rows_out"], st["stride"], len(kept)), (11, 11, 1, 11))
+    check("rows: the listed fields, cpuTimeMs from the joined cpu reading", sorted(kept[0]), sorted(["cfg", "cls", "users", "path", "status", "total_s", "cpuTimeMs", "boot", "bootWaitMs", "lockWaitMs", "iso", "dbN", "dbMs", "phpMs", "opMisses", "opCompiled", "isoAgeS", "rtAgeS"]))
+    check("rows: a request with no perf line keeps the client fields only (nothing null-filled)", sorted(kept[-1]), sorted(["cfg", "cls", "users", "path", "status", "total_s"]))
+    blob = gzip.open(ro, "rt").read()
+    check("rows RED: no header, cookie, nonce or wallMs field reaches the file", [w for w in ("SECRETCOOKIE", "SECRETNONCE", "set-cookie", "hdr", "wallMs", "\"id\"") if w in blob], [])
+    st = att.run_rows(type("A", (), {"joined": jn, "out": ro, "max_rows": 4}))
+    check("rows bound: 11 rows over max 4 keep every 3rd (4 rows), and say so", (st["rows_in"], st["rows_out"], st["stride"], len(list(gzip.open(ro, "rt")))), (11, 4, 3, 4))
+    raw, logs, out = (os.path.join(d, n) for n in ("raw.jsonl", "logs.jsonl", "joined2.jsonl"))
+    open(raw, "w").write(json.dumps({"id": "a1", "total": 1, "cls": "guest-uncached"}) + "\n")
+    open(logs, "w").write(json.dumps({"result": {"events": {"events": [{"source": {"m": "perf", "id": "a1", "iso": "zz9", "opMisses": 5, "opCompiled": 4, "isoAgeS": 7, "rtAgeS": 6, "lockWaitMs": 1}}]}}}) + "\n")
+    att.run_join(type("A", (), {"raw": raw, "logs": logs, "out": out}))
+    jp = json.loads(open(out).readline())["perf"]
+    check("join: iso, opMisses, opCompiled, isoAgeS and rtAgeS are carried to the joined row", (jp["iso"], jp["opMisses"], jp["opCompiled"], jp["isoAgeS"], jp["rtAgeS"]), ("zz9", 5, 4, 7, 6))
+finally:
+    shutil.rmtree(d, ignore_errors=True)
+check("job.sh: the rows file is made beside results-<cfg>.json, and a failure is a note, not a stop", ('"$ATT" rows --joined "$O/joined-$cfg.jsonl" --out "$O/rows-$cfg.jsonl.gz"' in read("job.sh"), 'note "rows failed for $cfg"' in read("job.sh")), (True, True))
+
 # ---- the join rate (the w4 finding): the logs of a busy window were read in ONE query capped at 2000 events, so the oldest requests had no
 # log line. The fake API below holds N events and answers like the real one in the one way that matters here: at most `limit` events a call.
 class FakeLogs:

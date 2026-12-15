@@ -8,6 +8,7 @@ reported at p50 and p95 per cell (tier x request class x clients x phase). Subco
   floor   the edge floor: fresh-connection requests to /cdn-cgi/trace (no Worker), the network part of every other row
   join    add the Workers Logs perf line (m:perf, joined by x-perf-id) to approach A rows
   report  the share tables (JSON and Markdown) from a joined file
+  rows    the per-request rows of a joined file, a few fields each, gzipped JSONL (rows-<cfg>.jsonl.gz), bounded in size (#2548, sprint mr1214 item 4)
 
   progress write the small progress line (cell, state, elapsed, requests, 5xx, aborts, client errors) the job puts to R2 every 60 s (#2571)
 
@@ -385,22 +386,43 @@ def woo_ready(base, adm, log=None):
     return True, ""
 
 
+def path_label(path):
+    """The request path as a page label, safe to keep: no query VALUES, no cookie, no nonce, no nocache token. The query KEYS stay (sorted, joined with
+    +) because they name the page type: `/?s=hello` is `/?s`, a `/?cat=1` is `/?cat`. A REST call `/?rest_route=/wp/v2/pages` is its route, `/wp/v2/pages`."""
+    base, _, q = str(path).partition("?")
+    keys = []
+    for part in q.split("&") if q else []:
+        k, _, v = part.partition("=")
+        if k == "rest_route":
+            return urllib.parse.unquote(v).split("?")[0][:120] or base
+        if k and k != "nocache":
+            keys.append(re.sub(r"[^A-Za-z0-9_\[\]-]", "", k)[:30])
+    return base[:200] + ("?" + "+".join(sorted(set(keys))) if keys else "")
+
+
 def one_request(cls, o, base, tok, tag, paths=None):
     paths = paths or PLAIN_PATHS
     pid = "a%011x" % random.getrandbits(44)
     h = {"x-spike-token": tok, "x-perf-id": pid} if (tok and cls in TOKEN_CLASSES) else {}
+    asked = None
     if cls == "guest-cached":
-        r = req(o, base, random.choice(paths))
+        asked = random.choice(paths)
+        r = req(o, base, asked)
     elif cls == "guest-uncached":
-        r = req(o, base, nc(random.choice(paths)), headers=dict(h, **{"Cache-Control": "no-cache"}))
+        asked = random.choice(paths)
+        r = req(o, base, nc(asked), headers=dict(h, **{"Cache-Control": "no-cache"}))
     elif cls == "admin-page":
-        r = req(o, base, random.choice(ADMIN_PATHS), headers=h)
+        asked = random.choice(ADMIN_PATHS)
+        r = req(o, base, asked, headers=h)
     elif cls == "rest-write":
-        r = req(o, base, "/?rest_route=/wp/v2/pages", {"title": "%s %08x" % (tag, random.getrandbits(32)), "status": "draft"}, dict(h, **{"X-WP-Nonce": getattr(o, "nonce", "")}))
+        asked = "/?rest_route=/wp/v2/pages"
+        r = req(o, base, asked, {"title": "%s %08x" % (tag, random.getrandbits(32)), "status": "draft"}, dict(h, **{"X-WP-Nonce": getattr(o, "nonce", "")}))
     elif cls == "woo-admin":
-        r = req(o, base, "/wp-admin/admin.php?page=wc-admin", headers=h)
+        asked = "/wp-admin/admin.php?page=wc-admin"
+        r = req(o, base, asked, headers=h)
     else:
         sys.exit("unknown class " + cls)
+    r["label"] = path_label(asked)
     return pid if h else None, r
 
 
@@ -518,7 +540,8 @@ def run_cell(a):
                 n[0] += 1
             pid, r = one_request(a.cls, o if need_admin else opener(), base, tok, tag, paths)
             row = dict(cfg=a.cfg, cls=a.cls, users=a.users, rep=a.rep, phase=a.phase, id=pid, t0=round(r["t0"], 3), code=r["code"],
-                       total=round(r["total"], 4), ttfb=round(r["ttfb"], 4) if r["ttfb"] is not None else None, hdr=kept_headers(r["h"]))
+                       total=round(r["total"], 4), ttfb=round(r["ttfb"], 4) if r["ttfb"] is not None else None, hdr=kept_headers(r["h"]),
+                       path=r.get("label"))
             loc = redirect_to(r)
             if loc:
                 row["loc"] = loc
@@ -581,6 +604,8 @@ def run_floor(a):
 # ---------------------------------------------------------------------------------------------- join and report
 
 CPU_KEY = "cpuTimeMs"
+# The perf-line fields a joined row keeps. iso, isoAgeS, rtAgeS and opMisses/opCompiled are for the CPU tail (#2548 item 4): which isolate, how old, whether it compiled.
+PERF_KEEP = ("lockWaitMs", "bootWaitMs", "phpMs", "dbMs", "dbN", "dbConnN", "dbConnMs", "wallMs", "boot", "iso", "isoAgeS", "rtAgeS", "opMisses", "opCompiled")
 
 
 def _cpu_ms(env):
@@ -654,7 +679,7 @@ def run_join(a):
                 n += 1
                 if r["id"] in logs:
                     p = logs[r["id"]]
-                    r["perf"] = {k: p.get(k) for k in ("lockWaitMs", "bootWaitMs", "phpMs", "dbMs", "dbN", "dbConnN", "dbConnMs", "wallMs", "boot")}
+                    r["perf"] = {k: p.get(k) for k in PERF_KEEP}
                     c = cpu.get(p.get("rid")) if p.get("rid") else None
                     if c is None and isinstance(p.get("cpuMs"), (int, float)):
                         c = float(p["cpuMs"])
@@ -699,6 +724,43 @@ def run_report(a):
     open(a.out.rsplit(".", 1)[0] + ".md", "w").write("\n".join(md) + "\n")
 
 
+ROWS_MAX = 200000   # rows kept per file; over it a fixed stride keeps every k-th row (w7c: 15,295 rows in the biggest cell, about 63,000 in a cfg)
+ROW_FIELDS = ("cfg", "cls", "users", "path", "status", "total_s", "cpuTimeMs", "boot", "bootWaitMs", "lockWaitMs", "iso", "dbN", "dbMs", "phpMs",
+              "opMisses", "opCompiled", "isoAgeS", "rtAgeS")
+
+
+def row_of(r):
+    """One joined request as the kept row: the listed fields only, a field the row does not have is left out (never null-filled), nothing from the headers."""
+    perf = r.get("perf") or {}
+    out = {"cfg": r.get("cfg"), "cls": r.get("cls"), "users": r.get("users"), "path": r.get("path"), "status": r.get("code"), "total_s": r.get("total")}
+    if perf.get("cpuMs") is not None:
+        out["cpuTimeMs"] = perf["cpuMs"]
+    for k in ("boot", "bootWaitMs", "lockWaitMs", "iso", "dbN", "dbMs", "phpMs", "opMisses", "opCompiled", "isoAgeS", "rtAgeS"):
+        if perf.get(k) is not None:
+            out[k] = perf[k]
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def run_rows(a):
+    import gzip
+    rows = []
+    for line in open(a.joined):
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        if r.get("cls") in ("cell-window", "floor") or r.get("rep") == 0:  # the same rows the report uses
+            continue
+        rows.append(row_of(r))
+    stride = max(1, -(-len(rows) // a.max_rows))
+    kept = rows[::stride]
+    with gzip.open(a.out, "wt") as fo:
+        for r in kept:
+            fo.write(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n")
+    out = {"rows_in": len(rows), "rows_out": len(kept), "stride": stride, "bytes": os.path.getsize(a.out)}
+    print(json.dumps(out))
+    return out
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -720,6 +782,8 @@ def main(argv):
     f.add_argument("--rep", type=int, default=0); f.add_argument("--phase", default="warm")
     j = sp.add_parser("join")
     j.add_argument("--raw", required=True); j.add_argument("--logs", required=True); j.add_argument("--out", required=True)
+    w = sp.add_parser("rows")
+    w.add_argument("--joined", required=True); w.add_argument("--out", required=True); w.add_argument("--max-rows", type=int, default=ROWS_MAX)
     r = sp.add_parser("report")
     r.add_argument("--joined", required=True); r.add_argument("--out", required=True)
     a = ap.parse_args(argv)
@@ -740,7 +804,7 @@ def main(argv):
             sys.exit("progress needs --cell and --state (or --refresh)")
         write_progress(a.out, progress_doc(a.cfg, a.cell, 0, 0, "", a.state, 0, None, a.stop))
         return 0
-    r = {"cell": run_cell, "floor": run_floor, "join": run_join, "report": run_report}[a.cmd](a)
+    r = {"cell": run_cell, "floor": run_floor, "join": run_join, "report": run_report, "rows": run_rows}[a.cmd](a)
     return r if isinstance(r, int) else 0
 
 
