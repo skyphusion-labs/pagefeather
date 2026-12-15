@@ -461,7 +461,8 @@ async function addRun(ctx, a, env, io, adminPassword) {
   // pagefeather#2576: "already installed" means the database held WordPress before this run, so the password generated above was never set.
   // The file that holds it is removed (a password that is not the site's must not sit there), and the run ends non-zero below.
   const already = Boolean(installed && installed.already);
-  if (already) { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }
+  let fileLeft = false; // the admin file still holds a password that does not work (the removal failed)
+  if (already) { try { (io.removeFile || unlinkSync)(a.adminFile); } catch (e) { if (!e || e.code !== 'ENOENT') fileLeft = true; } }
   let check = null;
   if (a.kind === 'a') {
     check = await checkSite({
@@ -481,13 +482,13 @@ async function addRun(ctx, a, env, io, adminPassword) {
   }
   const checkState = check === null ? 'not run' : check.ok ? 'passed' : check.pending ? 'pending' : 'failed';
   out(JSON.stringify({
-    name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, ...(already ? { admin: { user: 'admin', passwordFile: null }, alreadyInstalled: true } : {}), tokenFile: a.tokenFile || null,
+    name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, ...(already ? { admin: { user: 'admin', passwordFile: fileLeft ? a.adminFile : null }, alreadyInstalled: true, ...(fileLeft ? { adminFileHoldsWrongPassword: true } : {}) } : {}), tokenFile: a.tokenFile || null,
     ...(check ? { check: checkState } : {}),
     ...(onboarded ? { database: { hyperdriveId: onboarded.hyperdrive_id, provider: 'planetscale', org: onboarded.ps_org || null, name: onboarded.ps_database || null, madeBy: 'worker add' } } : {}),
   }, null, 2));
   // O4: the site URL and the way in, last.
   if (already) {
-    err(`worker add ${a.name}: ADDED, but the database already held WordPress. The install changed nothing: the old admin login still applies, and no password was written (${a.adminFile} was removed). Log in at ${origin}/wp-login.php with the password the database had before. If it is lost, use "Lost your password?" on that page (needs site mail), or reset it in the database. For a clean site, use an empty database. Exit status 1.`);
+    err(`worker add ${a.name}: ADDED, but the database already held WordPress. The install changed nothing: the old admin login still applies, and no working password was written (${fileLeft ? `${a.adminFile} could NOT be removed and holds a password that does NOT work: delete it by hand` : `${a.adminFile} was removed`}). Log in at ${origin}/wp-login.php with the password the database had before. If it is lost, use "Lost your password?" on that page (needs site mail), or reset it in the database. For a clean site, use an empty database. Exit status 1.`);
     return 1;
   }
   err(`Site: ${origin}   Log in at ${origin}/wp-login.php as admin.`);
@@ -501,6 +502,21 @@ async function addRun(ctx, a, env, io, adminPassword) {
     return 1;
   }
   return 0;
+}
+// A Set-Cookie that SETS a wordpress_logged_in_ cookie: a non-empty value, and not already expired (WordPress clears the cookie with an empty
+// value, Max-Age=0 or a past Expires, and a failed login can carry that).
+function setsLoginCookie(line) {
+  const m = /(?:^|[\s,;])wordpress_logged_in_[^=;\s]*=([^;]*)((?:;.*)?)/.exec(String(line));
+  if (!m) return false;
+  let v = m[1];
+  try { v = decodeURIComponent(v); } catch { /* keep the raw value */ }
+  if (v.trim() === '') return false;
+  const attrs = m[2];
+  const age = /;\s*max-age\s*=\s*(-?\d+)/i.exec(attrs);
+  if (age && Number(age[1]) <= 0) return false;
+  const exp = /;\s*expires\s*=\s*([^;]+)/i.exec(attrs);
+  if (exp) { const t = Date.parse(exp[1]); if (Number.isFinite(t) && t <= Date.now()) return false; }
+  return true;
 }
 // pagefeather#2576: log in as admin with the password the admin file holds. Success is a 302 that sets a wordpress_logged_in_ cookie; a wrong
 // password answers 200 with the login form and an error. Anything else, or no answer, fails (fail closed). The password goes only to this origin
@@ -516,7 +532,7 @@ export async function verifyAdminLogin({ origin, password, fetchImpl = globalThi
     await res.text();
   } catch { return { ok: false, reason: 'admin login: no answer from wp-login.php, so the password in the admin file was not proven' }; }
   const cookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [res.headers.get('set-cookie') || ''];
-  if (res.status >= 300 && res.status < 400 && cookies.some((c) => /(^|[\s,;])wordpress_logged_in_/.test(c))) return { ok: true };
+  if (res.status >= 300 && res.status < 400 && cookies.some(setsLoginCookie)) return { ok: true };
   return { ok: false, reason: `admin login: wp-login.php did not accept the password in the admin file (HTTP ${res.status}, no login cookie). The admin file is not the site's password` };
 }
 const siteFinishCheck = (origin, tokenFile) => `SPIKE_TOKEN="$(cat '${String(tokenFile).replace(/'/g, "'\\''")}')" deploy/doctor --check '${origin}' (from a clone of the repository: the npm package does not ship deploy/doctor)`;

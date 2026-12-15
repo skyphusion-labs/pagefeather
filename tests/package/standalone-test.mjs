@@ -791,16 +791,44 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('a fresh install: the check passes and exit is 0', r2.code === 0 && /"check": "passed"/.test(r2.out), `${r2.code} ${r2.err}`);
   ok('a fresh install: the login probe sent the admin file password', site2.seen.some((c) => c.path === '/wp-login.php' && c.pwd === pw), JSON.stringify(site2.seen.map((c) => c.path)));
   // a site whose password is not the file's: the check FAILS and the exit is 1
-  const s3 = makeCf(); const site3 = makeSite({ loginPwd: 'not-the-file-password' });
-  const r3 = await go([...A_ARGS, '--admin-file', join(work, 'wrong-admin.json')], s3, { extra: { checkFetch: site3.fetchImpl } });
+  const s3 = makeCf(); const site3 = makeSite({ loginPwd: 'not-the-file-password' }); const f3 = join(work, 'wrong-admin.json');
+  const r3 = await go([...A_ARGS, '--admin-file', f3], s3, { extra: { checkFetch: site3.fetchImpl } });
+  const pw3 = JSON.parse(readFileSync(f3, 'utf8')).password; // the password of THIS run
   ok('a wrong password: the check is failed, not passed, exit 1', r3.code === 1 && /"check": "failed"/.test(r3.out) && /did not accept the password/.test(r3.err), `${r3.code} ${r3.out} ${r3.err}`);
-  ok('a wrong password: the password is in no output', !r3.out.includes(pw) && !r3.err.includes(pw), 'leak');
+  ok('a wrong password: the password is in no output', pw3.length >= 12 && pw3 !== pw && site3.seen.some((c) => c.pwd === pw3) && !r3.out.includes(pw3) && !r3.err.includes(pw3), 'leak');
   // verifyAdminLogin directly: right, wrong, no answer
   const origin = 'https://x.workers.dev';
   const good = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), fetchImpl: makeSite({ loginPwd: 'p'.repeat(20) }).fetchImpl });
   const wrong = await sa.verifyAdminLogin({ origin, password: 'q'.repeat(20), fetchImpl: makeSite({ loginPwd: 'p'.repeat(20) }).fetchImpl });
   const none = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), fetchImpl: async () => { throw new Error('down'); } });
   ok('verifyAdminLogin: right password ok, wrong password not ok, no answer not ok', good.ok === true && wrong.ok === false && none.ok === false, JSON.stringify([good, wrong, none]));
+  // F2: no redirect is followed and the request has a time bound
+  let sent = null;
+  await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), fetchImpl: async (u, init) => { sent = init; return new Response('', { status: 200 }); } });
+  ok('verifyAdminLogin: redirect is manual (the password is never sent on to a redirect target)', sent && sent.redirect === 'manual', JSON.stringify(sent && sent.redirect));
+  ok('verifyAdminLogin: the request carries a time bound (an AbortSignal)', sent && sent.signal instanceof AbortSignal, String(sent && sent.signal));
+  const keep = setInterval(() => {}, 10); // AbortSignal.timeout does not keep the loop alive
+  const hung = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), timeoutMs: 20, fetchImpl: (u, init) => new Promise((_, rej) => { if (init.signal) init.signal.addEventListener('abort', () => rej(new Error('aborted'))); else rej(new Error('no time bound')); }) });
+  clearInterval(keep);
+  ok('verifyAdminLogin: a site that never answers is not ok after the bound', hung.ok === false, JSON.stringify(hung));
+  // F3: a 302 that CLEARS the login cookie is not a login
+  const cookieSite = (c) => async () => new Response('', { status: 302, headers: { 'set-cookie': c } });
+  for (const [label, c, want] of [
+    ['a real cookie', 'wordpress_logged_in_abc=admin%7C1234%7Ctok; path=/; HttpOnly', true],
+    ['an empty value', 'wordpress_logged_in_abc=; path=/', false],
+    ['a %20 value', 'wordpress_logged_in_abc=%20; path=/', false],
+    ['Max-Age=0', 'wordpress_logged_in_abc=x; Max-Age=0; path=/', false],
+    ['a past Expires', 'wordpress_logged_in_abc=x; expires=Thu, 01 Jan 1970 00:00:01 GMT; path=/', false],
+    ['another cookie only', 'wordpress_test_cookie=WP%20Cookie%20check; path=/', false],
+  ]) {
+    const rc = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), fetchImpl: cookieSite(c) });
+    ok(`verifyAdminLogin: a 302 with ${label} is ${want ? 'ok' : 'not ok'}`, rc.ok === want, JSON.stringify(rc));
+  }
+  // F4: the admin file cannot be removed: say so, keep the path in the summary, exit 1
+  const sf = makeCf(); const ff = join(work, 'stuck-admin.json');
+  const rf = await go([...A_ARGS, '--admin-file', ff], sf, { extra: { install: async () => ({ installed: true, already: true }), removeFile: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } } });
+  ok('a stuck admin file: exit 1, the path stays in the summary, the file is flagged as a wrong password', rf.code === 1 && existsSync(ff) && JSON.parse(rf.out).admin.passwordFile === ff && JSON.parse(rf.out).adminFileHoldsWrongPassword === true, `${rf.code} ${rf.out}`);
+  ok('a stuck admin file: the message does not say it was removed and says it does NOT work', !/was removed/.test(rf.err) && /could NOT be removed and holds a password that does NOT work/.test(rf.err), rf.err);
 }
 
 done();
