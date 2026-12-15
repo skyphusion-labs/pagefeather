@@ -78,6 +78,65 @@ The import replaces the whole database of the target site. Log in with the users
 
 Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for work files you want to keep. With no `WORK`, the import makes a private temporary directory and removes it when the command exits, except after a dry run that prints the deploy line (step 2): that directory is kept, and the dry run prints its path and the `rm -rf` line. The two-step `c1` import needs an explicit `WORK` for both steps.
 
+## Import a transfer archive
+
+A transfer archive keeps the SQL dump and wp-content together. Use the same
+dump and wp-content archive from step 1 above to produce it.
+
+```sh
+python3 deploy/import/transfer-bundle.py pack --dump site.sql --content wp-content.tar.gz --out site-transfer.tar.gz
+```
+
+Import it into an existing SQLite site.
+
+```sh
+URL=https://my-site.acct.workers.dev NAME=my-site BUNDLE=site-transfer.tar.gz ./deploy/import.sh
+```
+
+For a MySQL site, use the same archive with `VARIANT=a A_LOAD_VIA=mysql`
+and the [MySQL connection settings](#approach-a-on-wfp). Both commands use
+the normal database replacement, URL rewrite, and upload verification steps.
+The target needs the source site's active themes and plugins in its build.
+Set `DRY_RUN=1` to check the archive and prepare the import without loading it.
+
+The bundle file is private and contains user records and password hashes.
+The importer checks both payloads against the manifest before it prepares the
+database. The archive packer takes existing files.
+
+## Export a Pagefeather site
+
+Stop writes to the source while the database and uploads are collected. On a
+MySQL site, export through the direct database connection. Use the `MYSQL_*`
+settings described in [Approach A on WfP](#approach-a-on-wfp) with a
+read-only user for the source site's database. Use the MySQL `mysql` and
+`mysqldump` clients. Set `WP_TABLE_PREFIX` if the source uses a prefix
+other than `wp_`.
+
+```sh
+VARIANT=a MEDIA_BUCKET=source-media OUT=site-transfer.tar.gz ./deploy/export.sh
+```
+
+On a SQLite site, give the source Worker URL, its operator token in
+`SPIKE_TOKEN`, and matching native MySQL DDL for the site's tables. The
+[row converter](#move-a-b-dosql-sites-rows-skyphusion-labspagefeather1750)
+explains how to get that DDL and which tables it exports.
+
+```sh
+URL=https://old-site.acct.workers.dev NATIVE_DDL=native.sql MEDIA_BUCKET=source-media OUT=site-transfer.tar.gz ./deploy/export.sh
+```
+
+For both exports, provide `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID` to mint a read-only key for the source bucket's
+`uploads/` prefix. You can use a private read-only `R2_CRED_FILE` or
+supply a local `CONTENT` archive instead. Review the media pull summary
+for skipped keys. Store the bundle privately. The export collects uploads
+and SQL. Keep the site's deployed theme and plugin pins with the bundle.
+For a direct MySQL export, triggers are omitted. The importer writes
+uploads with content types derived from their file names.
+
+The published CLI and a single command for the full move are part of the
+[site portability plan](../../docs/engineering/site-portability.md).
+
 ## A source that is already SQLite
 
 **Known limit: no step here makes this file from a stock site.** A stock WordPress site on MySQL has no driver-made SQLite file, and this repository has no command that makes one from it. For that site, use `DUMP` (steps 1 to 4 above). Use `SQLITE` only when you already have the file. The SQLite path was not run in the pi1211 stranger rows for this reason.

@@ -25,6 +25,9 @@
 # wp-content/uploads into the site's R2 media bucket (MEDIA=1 site; needs NAME,
 # CLOUDFLARE_API_TOKEN and ACCOUNT_ID for the short-lived R2 key).
 #
+# BUNDLE is a transfer archive from deploy/import/transfer-bundle.py. It
+# supplies DUMP and CONTENT together for a or b-dosql.
+#
 # SSH input: SSH=<user@host> SSH_WP=<WordPress directory on the server> in
 # place of DUMP and CONTENT. The script runs deploy/import/remote-export.sh on
 # the server over SSH; it only reads there (no file, no lock, no temp file),
@@ -62,7 +65,11 @@ IMP="$ROOT/deploy/import"
 . "$ROOT/deploy/lib/site-name.sh"
 [ -z "${NAME:-}" ] || site_name_check || exit 2
 VARIANT=${VARIANT:-b-dosql}
-if [ -n "${SQLITE:-}" ]; then
+if [ -n "${BUNDLE:-}" ]; then
+  [ -z "${DUMP:-}${SQLITE:-}${SSH:-}${CONTENT:-}" ] || { echo "BUNDLE replaces DUMP and CONTENT. Give BUNDLE by itself, or use DUMP, SSH or SQLITE." >&2; exit 2; }
+  [ -f "$BUNDLE" ] && [ -r "$BUNDLE" ] || { echo "cannot read BUNDLE=$BUNDLE" >&2; exit 2; }
+  [ "$VARIANT" = a ] || [ "$VARIANT" = b-dosql ] || { echo "BUNDLE supports VARIANT=a and VARIANT=b-dosql" >&2; exit 2; }
+elif [ -n "${SQLITE:-}" ]; then
   [ -z "${DUMP:-}" ] && [ -z "${SSH:-}" ] || { echo "SQLITE replaces DUMP and SSH: set one of them" >&2; exit 2; }
   [ -r "$SQLITE" ] || { echo "cannot read SQLITE=$SQLITE" >&2; exit 2; }
   [ "${VARIANT:-b-dosql}" = b-dosql ] || { echo "SQLITE input supports VARIANT=b-dosql only" >&2; exit 2; }
@@ -149,6 +156,12 @@ if [ "$VARIANT" = a ] && [ "${A_LOAD_VIA:-}" = mysql ] && [ -n "${MYSQL_STAGED_C
   # shellcheck source=SCRIPTDIR/import/mysql-login.sh
   . "$IMP/mysql-login.sh"
   mysql_login_check || exit 1
+fi
+
+if [ -n "${BUNDLE:-}" ]; then
+  python3 -I "$IMP/transfer-bundle.py" unpack "$BUNDLE" "$WORK/transfer"
+  DUMP="$WORK/transfer/database.sql"
+  CONTENT="$WORK/transfer/wp-content.tar.gz"
 fi
 
 # 0. SSH input: read the source over SSH (deploy/import/remote-export.sh).

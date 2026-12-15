@@ -58,6 +58,27 @@ check "  the mints: source object-read-only, target object-read-write" "$(st 'so
 check "  no credential value in the output" "$(cat "$T/run1.out" "$T/run1.err" | grep -cE 'tmpkey|tmpsecret|sessiontoken')" 0
 check "  the work folder is gone (mode-700 mktemp -d under TMPDIR)" "$(ls -A "$T/tmp" | wc -l | tr -d ' ')" 0
 
+# Export wraps the same read-only pull in a database-and-media bundle.
+mkdir "$T/export-bin"
+cat > "$T/export-bin/mysql" <<'MYSQL'
+#!/bin/bash
+printf 'wp_posts\tBASE TABLE\n'
+MYSQL
+cat > "$T/export-bin/mysqldump" <<'MYSQLDUMP'
+#!/bin/bash
+printf 'CREATE TABLE `wp_posts` (`ID` INT);\n'
+MYSQLDUMP
+chmod +x "$T/export-bin/mysql" "$T/export-bin/mysqldump"
+PATH="$T/export-bin:$PATH" VARIANT=a MYSQL_HOST=example.test MYSQL_USER=reader MYSQL_PASSWORD=fixture \
+  MYSQL_DATABASE=source MYSQL_SSL_MODE=REQUIRED R2_ENDPOINT="$EP" MEDIA_BUCKET="$SRCB" \
+  OUT="$T/export.tar.gz" "$REPO/deploy/export.sh" > "$T/export.out" 2>&1
+check "export writes the archive" "$?" 0
+python3 -I "$HERE/../transfer-bundle.py" unpack "$T/export.tar.gz" "$T/exported"
+check "export bundle passes the integrity check" "$?" 0
+check "export bundle contains the upload bytes" "$(tar xOf "$T/exported/wp-content.tar.gz" wp-content/uploads/2026/01/a.jpg)" aaaaaaaa
+check "export uses an uploads-only credential" "$(st '(d["mints"][-1]["permission"], d["mints"][-1].get("prefixes"))')" "('object-read-only', ['uploads/'])"
+check "export does not write the source bucket" "$(writes $SRCB)" 0
+
 # A second whole run copies 0: nothing is written to the target.
 w0=$(writes $DSTB)
 "$MOVE" $SRCB $DSTB > "$T/run2.out" 2>&1; rc=$?
