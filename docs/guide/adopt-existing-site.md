@@ -10,7 +10,7 @@ This page takes a WordPress site from a LAMP host (Linux, Apache or nginx, PHP a
 - You want the recommended host for a real store: approach A, with your own Azure Database for MySQL ([Start here: MySQL](start-here-mysql.md)).
 - Your site is one WordPress, not a network (multisite), and its address has no path (not `example.com/blog`).
 
-A blog that already runs on Workers Free has its own guide, in review as [#2388](https://github.com/skyphusion-labs/pagefeather/pull/2388) ([#1750](https://github.com/skyphusion-labs/pagefeather/issues/1750)). To learn how this stack maps onto a LAMP host, read [From a LAMP host](from-lamp.md).
+A blog that already runs on Workers has its own guide: [Move a blog to Azure MySQL](move-to-azure.md) ([#1750](https://github.com/skyphusion-labs/pagefeather/issues/1750)). To learn how this stack maps onto a LAMP host, read [From a LAMP host](from-lamp.md).
 
 ## What moves and what does not
 
@@ -160,7 +160,7 @@ VARIANT=a URL=https://my-store.<your-workers.dev-name>.workers.dev SPIKE_TOKEN=x
   DUMP=~/pf-adopt/site.sql CONTENT=~/pf-adopt/wp-content.tar.gz DRY_RUN=1 WORK=~/pf-adopt/work ./deploy/import.sh
 ```
 
-The dry run reads the dump through PHP. It took about 2 minutes for a 7 MB dump (measured, one run).
+The dry run reads the dump through PHP. It took about 2 minutes for a 7 MB dump in the rehearsal. In the live run it took 11 minutes 31 seconds for an 8.4 MB dump on a busy Mac (load average over 100 on 6 cores; 1 minute 11 seconds of CPU), and 71 seconds for the same dump in step 5 when the Mac was idle.
 
 **On a first run the dry run exits 1. That is expected.** (If the build already has the theme and every active plugin, the dry run goes on past this check and asks the new site for its routes. There is no new site yet, so it stops with `a: /_sqlimport?info=1 failed` and exit 1. That stop is not a fault of your dump. The deploy line is printed before it.) The theme and the plugins are not in the build yet. It prints `NOT IN THE BUILD (the site will not look or work the same): ...` and stops. The line before it starts with `to build the site's theme and plugins in, deploy with:`. Copy that line. It has `IMPORT_CONTENT=...`, `IMPORT_THEMES=...` and `IMPORT_PLUGINS=...`, and ends with `./deploy/deploy.sh`.
 
@@ -239,6 +239,7 @@ The load compared the new database with the dump. This step compares the new dat
 cat > ~/pf-adopt/counts.sql <<'SQL'
 SELECT 'products_published', COUNT(*) FROM wp_posts WHERE post_type='product' AND post_status='publish';
 SELECT 'orders', COUNT(*) FROM wp_posts WHERE post_type='shop_order';
+SELECT 'orders_hpos', COUNT(*) FROM wp_wc_orders WHERE type='shop_order';
 SELECT 'attachments', COUNT(*) FROM wp_posts WHERE post_type='attachment';
 SELECT 'users', COUNT(*) FROM wp_users;
 SQL
@@ -246,9 +247,9 @@ CA=${MYSQL_SSL_CA:-/etc/ssl/cert.pem}     # on Debian and Ubuntu: /etc/ssl/certs
 MYSQL_PWD="$MYSQL_PASSWORD" mysql -h "$MYSQL_HOST" -u "$MYSQL_USER" --ssl-mode=VERIFY_IDENTITY --ssl-ca="$CA" --batch --skip-column-names "$MYSQL_DATABASE" < ~/pf-adopt/counts.sql
 ```
 
-`VERIFY_IDENTITY` needs a CA file. Without `--ssl-ca` the client stops with `ERROR 2026: CA certificate is required` (measured). Use the same file as the import. `MYSQL_PWD` holds the password for this one command, so it is not in the arguments. The import removed `MYSQL_PASSWORD` from its own environment only, not from your shell. A store with HPOS (WooCommerce, Settings, Advanced, Features) keeps its orders in `wp_wc_orders` (`WHERE type='shop_order'`) and not in `wp_posts`.
+`VERIFY_IDENTITY` needs a CA file. Without `--ssl-ca` the client stops with `ERROR 2026: CA certificate is required` (measured). Use the same file as the import. `MYSQL_PWD` holds the password for this one command, so it is not in the arguments. The import removed `MYSQL_PASSWORD` from its own environment only, not from your shell. A store with HPOS (WooCommerce, Settings, Advanced, Features) keeps its orders in `wp_wc_orders`, not in `wp_posts`: `orders` then reads 0 on both databases and `orders_hpos` holds the count (the live run: 0 and 900). If a database has no `wp_wc_orders` table, the query stops with `ERROR 1146`: delete that line for both databases.
 
-All four numbers must be equal on the two databases. The number of attachments is not the number of files: WordPress keeps resized copies, and some files are not attachments. Read the files from the upload step instead. It printed `media: N files to check (skipped php=... dot=... long=...)`, and `N` plus the skipped files equals the files under `wp-content/uploads` on the old host.
+All the numbers must be equal on the two databases. The number of attachments is not the number of files: WordPress keeps resized copies, and some files are not attachments. Read the files from the upload step instead. It printed `media: N files to check (skipped php=... dot=... long=...)`, and `N` plus the skipped files equals the files under `wp-content/uploads` on the old host.
 
 **Delete the Azure firewall rule now,** when the count query has run. This ends the second window. Read back that the rule is gone. If a step fails and you stop, delete the rule before you stop.
 
