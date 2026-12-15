@@ -604,6 +604,11 @@ run_cfg() {  # run_cfg <cfg>
   # a woo-admin cell runs only when WooCommerce answers on the Store API
   local woo=0
   [ "$(curl -q -s -o /dev/null -w '%{http_code}' "$url/?rest_route=/wc/store/v1/products")" = 200 ] && woo=1
+  # a new store redirects wc-admin to its setup wizard until the onboarding profile is skipped or completed (#2649): do it as a shop owner would, and require a 200
+  if [ "$woo" = 1 ] && ! python3 -I "$ATT" woo-ready --site "$url" --admin-file "$ADMF" > "$RT/woo-ready.out" 2>&1; then
+    printf 'STOPPED: %s: %s\n' "$cfg" "$(tr -d '\n' < "$RT/woo-ready.out" | cut -c1-300)" >> "$O/STOP.txt"; progress_push
+    die "woo-ready failed for $cfg: wc-admin would answer a redirect, not the dashboard (STOP.txt names why)" 26
+  fi
   progress_state "$cfg" smoke running
   smoke_cfg "$cfg" "$url" "$woo"
   # cold: after the idle gap, 20 requests, one client (n is small: its p95 is not stated)

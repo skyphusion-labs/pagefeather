@@ -1058,7 +1058,7 @@ for c in (200, 201, 500, 503, "EXC", 403, 302, "LOGIN"): t.add(c)
 check("Tally: 5xx, aborts and client errors are separate, and their sum is every row that is not a 200 or 201", (t.n, t.e5xx, t.aborts, t.client, t.errors), (8, 2, 1, 3, 6))
 
 class FfStub(http.server.BaseHTTPRequestHandler):
-    mode = "ok"; flip_after = 15; n = [0]; logins = [0]; lock = threading.Lock()
+    mode = "ok"; flip_after = 15; skipped = [False]; n = [0]; logins = [0]; lock = threading.Lock()
     def log_message(self, *a): pass
     def send(self, code, body=b"", extra=()):
         self.send_response(code)
@@ -1069,6 +1069,8 @@ class FfStub(http.server.BaseHTTPRequestHandler):
         if FfStub.mode == "allbad": return self.send(500, b"x")
         if FfStub.mode == "flip" and k > FfStub.flip_after: return self.send(500, b"x")
         if self.path.startswith("/wp-admin/admin-ajax.php"): return self.send(200, b"0" if FfStub.mode == "nononce" else b"abc123def4")
+        if self.path.startswith("/wp-admin/admin.php?page=wc-admin") and FfStub.mode in ("woo302", "woo302stuck") and not FfStub.skipped[0]:
+            return self.send(302, b"", [("Location", "http://x.test/wp-admin/admin.php?page=wc-admin&path=%2Fsetup-wizard&_wpnonce=PLANTED-NONCE-77")])
         return self.send(200, b"page")
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -1077,6 +1079,9 @@ class FfStub(http.server.BaseHTTPRequestHandler):
             if FfStub.mode == "login502": return self.send(502, b"bad gateway")
             if FfStub.mode == "wrongpw": return self.send(200, b"form again")
             return self.send(302, b"", [("Location", "/wp-admin/"), ("Set-Cookie", "wpsess=t; Path=/")])
+        if self.path.startswith("/?rest_route=/wc-admin/onboarding/profile"):
+            if FfStub.mode == "woo302": FfStub.skipped[0] = True
+            return self.send(200, b"{}")
         return self.send(201, b"{}")
 fsrv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FfStub); threading.Thread(target=fsrv.serve_forever, daemon=True).start()
 FSITE = "http://127.0.0.1:%d" % fsrv.server_address[1]
@@ -1084,7 +1089,7 @@ FW = tempfile.mkdtemp(prefix="mr1214ff.")
 fadm = os.path.join(FW, "adm.json"); open(fadm, "w").write(json.dumps({"user": "admin", "password": "pw"}))
 def ffcell(cls, users, mode, smoke=False, seconds=20.0, max_requests=0, flip_after=15):
     FfStub.mode, FfStub.flip_after = mode, flip_after
-    FfStub.n[0] = FfStub.logins[0] = 0
+    FfStub.n[0] = FfStub.logins[0] = 0; FfStub.skipped[0] = False
     d = tempfile.mkdtemp(prefix="c.", dir=FW)
     a = types.SimpleNamespace(site=FSITE, cfg="ff", cls=cls, users=users, seconds=seconds, rep=1, phase="warm", raw=os.path.join(d, "raw.jsonl"), errlog="", token_file="",
                               admin_file=fadm, max_requests=max_requests, smoke=smoke, progress_file=os.path.join(d, "progress.json"), stop_file=os.path.join(d, "STOP.txt"))
@@ -1127,6 +1132,24 @@ r = ffcell("admin-page", 2, "wrongpw", smoke=True)
 check("smoke RED (w4): an admin login that does not hold (the password is wrong: the form comes back) writes STOP.txt at once and ends the smoke cell (exit 5), after ONE try", (r.rc, "the login answered 200" in r.stop, "STOPPED:" in r.stop, r.logins, r.prog["state"]), (5, True, True, 1, "stopped"))
 r = ffcell("admin-page", 2, "nononce", smoke=True)
 check("smoke RED: a lost session (no nonce) is a STOP (exit 5)", (r.rc, "holds no nonce" in r.stop), (5, True))
+# #2649: the woo-admin class timed a redirect to the WooCommerce setup wizard on a new store
+r = ffcell("woo-admin", 2, "woo302", smoke=True)
+check("smoke RED (#2649): a woo-admin 302 stops the smoke cell and STOP.txt NAMES the target (path, page and path params), and no other query value (a planted nonce) is in it",
+      (r.rc, "answered 302 to /wp-admin/admin.php?page=wc-admin&path=/setup-wizard" in r.stop, "PLANTED-NONCE" in r.stop, '"loc": "/wp-admin/admin.php?page=wc-admin&path=/setup-wizard"' in r.raw, "PLANTED-NONCE" in r.raw), (5, True, False, True, False))
+check("smoke RED (#2649): the progress line carries the target too", "to /wp-admin/admin.php?page=wc-admin&path=/setup-wizard" in (r.prog or {}).get("stop", ""), True)
+FfStub.mode = "woo302"; FfStub.skipped[0] = False
+check("woo_ready RED then GREEN (#2649): onboarding skipped over REST makes wc-admin answer 200", (att.woo_ready(FSITE, ("admin", "pw")), FfStub.skipped[0]), ((True, ""), True))
+FfStub.mode = "woo302"; FfStub.skipped[0] = True
+a_ = types.SimpleNamespace(site=FSITE, cfg="ff", cls="woo-admin", users=2, seconds=5.0, rep=1, phase="warm", raw=os.path.join(FW, "wr.jsonl"), errlog="", token_file="", admin_file=fadm,
+                           max_requests=4, smoke=True, progress_file=os.path.join(FW, "wp.json"), stop_file=os.path.join(FW, "wSTOP.txt"))
+with contextlib.redirect_stdout(_io.StringIO()), contextlib.redirect_stderr(_io.StringIO()): rc_after = att.run_cell(a_)
+check("woo-admin smoke GREEN (#2649): after the profile is skipped the same smoke cell exits 0 with no STOP line", (rc_after, os.path.exists(a_.stop_file)), (0, False))
+FfStub.mode = "woo302stuck"; FfStub.skipped[0] = False
+ok_, why_ = att.woo_ready(FSITE, ("admin", "pw"))
+check("woo_ready RED (#2649): a profile call that does not end the redirect is NOT ready, and the reason names the target", (ok_, "answers 302 to /wp-admin/admin.php?page=wc-admin&path=/setup-wizard" in why_, "PLANTED" in why_), (False, True, False))
+check("job.sh (#2649): run_cfg runs woo-ready only when WooCommerce answers, BEFORE the smoke cells, and a failure is a STOP line and exit 26",
+      (JOB.find('"$ATT" woo-ready') > JOB.find("woo=1"), 0 <= JOB.find('"$ATT" woo-ready') < JOB.find('smoke_cfg "$cfg" "$url" "$woo"'), '[ "$woo" = 1 ] && ! python3 -I "$ATT" woo-ready' in JOB, "wc-admin would answer a redirect" in JOB and JOB.count("woo-ready failed for $cfg") == 1), (True, True, True, True))
+check("redirect_to: a 200, a 3xx with no Location and a Location with no wanted param", (att.redirect_to({"code": 200, "h": {}}), att.redirect_to({"code": 302, "h": {}}), att.redirect_to({"code": 302, "h": {"Location": "/wp-login.php?redirect_to=x&_wpnonce=S"}})), ("", "", "/wp-login.php"))
 
 # login_retry: bounded, and only a transient failure is retried
 sleeps = []
