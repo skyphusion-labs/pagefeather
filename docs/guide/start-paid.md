@@ -49,9 +49,17 @@ It checks your flags even before that. With neither `--hyperdrive` nor `--planet
 
 Run these in an empty folder. Put your values in place of the dots. Choose a short site name in place of `my-site`: lower-case letters, digits and hyphens.
 
+If Ctrl-C interrupts the token prompt and hides terminal input, run `stty echo` to restore it.
+
 ```sh
 mkdir my-site && cd my-site
-export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=...
+printf 'Cloudflare API token: '
+if stty -echo; then
+  IFS= read -r CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
+  stty echo
+  printf '\n'
+fi
+export CLOUDFLARE_ACCOUNT_ID=...
 # Your own MySQL, through a Hyperdrive config you have:
 npx pagefeather@<version> worker add --kind a my-site --hyperdrive <config-id> --placement <aws|gcp|azure>:<region> --token-file ./my-site.token
 ```

@@ -94,8 +94,15 @@ git switch --detach '<release-tag>'
 3. **Another server:** set `PLACEMENT` to your server's cloud and region, in place of `aws:us-east-1`. It is required. On a strict server (MySQL 8 as it comes), keep the `HYPERDRIVE_SQL_MODE` line. On a relaxed server, delete that line.
 4. **Azure** (a host that ends in `.mysql.database.azure.com`): set `PLACEMENT` to `azure:<region>`, the region of your server (it is not in the host name). Delete the `HYPERDRIVE_SQL_MODE` line: the Azure server sets its own `sql_mode` ([deploy/azure-mysql](../../deploy/azure-mysql/README.md)). Do not set `HYPERDRIVE_PROVIDER`. The deploy reads it from the host and prints `derived: HYPERDRIVE_PROVIDER=azure` (`deploy/lib/provider.sh`, `provider_from_host`). Setting `HYPERDRIVE_PROVIDER=azure` yourself is allowed and gives the same result; a different value for an Azure host is refused. For `MYSQL_USER` and `MYSQL_PASSWORD`, see "A new Azure database for this step" below.
 
+If Ctrl-C interrupts the token prompt and hides terminal input, run `stty echo` to restore it.
+
 ```sh
-export CLOUDFLARE_API_TOKEN=...
+printf 'Cloudflare API token: '
+if stty -echo; then
+  IFS= read -r CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
+  stty echo
+  printf '\n'
+fi
 export ACCOUNT_ID=...                # the same id as CLOUDFLARE_ACCOUNT_ID in the onboarding step
 VARIANT=a MYSQL=external \
   MYSQL_HOST=... MYSQL_USER=... MYSQL_PASSWORD=... MYSQL_DATABASE=... \

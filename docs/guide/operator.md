@@ -21,8 +21,15 @@ Nothing is configured in the dashboard; everything below is a command.
 
 You supply your account and a site list. The sites stay up; nothing here tears them down.
 
+If Ctrl-C interrupts the token prompt and hides terminal input, run `stty echo` to restore it.
+
 ```sh
-export CLOUDFLARE_API_TOKEN=...
+printf 'Cloudflare API token: '
+if stty -echo; then
+  IFS= read -r CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
+  stty echo
+  printf '\n'
+fi
 export ACCOUNT_ID=<your Cloudflare account id>
 export SITES="shop blog"            # your site names; the default is "one two"
 # optional: export WFP_STATE=r2 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
