@@ -167,8 +167,9 @@ class AccountMint(B4Case):
             if path == base + "/verify": return (401, {}) if deleted else (200, {})
             return 404, {}
         b.cf = cf2
-        gone, c, v = b.cf_token_confirm_gone("mint", tid, "box-token-value-xyz")
+        gone, c, v, codes = b.cf_token_confirm_gone("mint", tid, "box-token-value-xyz")
         self.assertEqual((gone, c, v), (True, 200, 401)); self.assertEqual(deleted, [base + "/" + tid])
+        self.assertEqual(codes, {"delete": 200, "verify": 401, "get": 404})   # MUST 15: the three statuses for the box record
         # a token that still verifies 200 is NOT confirmed gone (the check can go red)
         b.cf = lambda tok, method, path, body=None: (200, {})
         self.assertFalse(b.cf_token_confirm_gone("mint", tid, "box-token-value-xyz")[0])

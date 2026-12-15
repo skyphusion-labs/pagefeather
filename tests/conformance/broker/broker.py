@@ -1231,6 +1231,7 @@ def cf_groups(mint):
 
 def new_live_tokens(run):
     LIVE["tokens"] = {"run": run, "cf": None, "ps": None}
+    LIVE["token_status"] = []   # MUST 15: this box's DELETE, verify and GET statuses (end_box_tokens appends)
     LIVE["tokvals"] = []
     LIVE["tokids"] = []
 
@@ -1251,11 +1252,13 @@ def persist_tokens():
     log("live box tokens of %s (ids only): cf %s ps %s" % (t["run"], rec["cf"], rec["ps"]))
 
 
-def mark_tokens_deleted(run):
+def mark_tokens_deleted(run, status=None):
     p = os.path.join(S, "state", run, "tokens.json")
     try:
         rec = json.load(open(p))
         rec["deleted"] = True
+        if status:
+            rec["status"] = status   # MUST 15: DELETE, the 401 of verify and the 404 of the GET by id
         with open(p + ".tmp", "w") as f:
             json.dump(rec, f)
         os.replace(p + ".tmp", p)
@@ -1495,7 +1498,8 @@ def mint_set(run, cfg, known_secrets=()):  # run is the box stem
 def cf_token_confirm_gone(mint, tid, value):
     """Delete a Cloudflare box token and confirm. GONE needs ALL of: the DELETE answered 2xx or 404; the token's own verify reads 401 (when its value is known: a live token
     reads 200, so this can go red); and the item GET with the mint cred reads 404. A code of 0 (network), 403 or 500 anywhere is NOT gone (R2 ernst 7). Returns (gone,
-    DELETE code, last check code: the verify code, or the item code when there is no value)."""
+    DELETE code, last check code: the verify code, or the item code when there is no value, and the three statuses {"delete", "verify", "get"} for the box record: MUST 15; verify is
+    None when the value is not known)."""
     if not BASE_TOKEN_IDS or not OWN_IDS or tid in BASE_TOKEN_IDS or tid in OWN_IDS:
         raise Refused("refused to delete a Cloudflare token that is, or may be, in the lead's baseline or a lead token")
     c = v = i = 0
@@ -1506,9 +1510,9 @@ def cf_token_confirm_gone(mint, tid, value):
                 v, _x = cf(value, "GET", token_path(JOB_TOKEN_SHAPE, "verify", JOB_ACCT))
             i, _x = cf(mint, "GET", token_path(JOB_TOKEN_SHAPE, "item", JOB_ACCT, tid))
             if (200 <= c < 300 or c == 404) and (not value or v == 401) and i == 404:
-                return True, c, (v if value else i)
+                return True, c, (v if value else i), {"delete": c, "verify": v if value else None, "get": i}
             SLEEP(5)
-    return False, c, (v if value else i)
+    return False, c, (v if value else i), {"delete": c, "verify": v if value else None, "get": i}
 
 
 def end_box_tokens(why):
@@ -1530,10 +1534,12 @@ def _end_box_tokens(why):
             log("TOKEN DELETE: mint cred unreadable (%s): the lead deletes cf token %s by hand" % (type(ex).__name__, t["cf"]["id"])); mint = None; ok = False
         if mint:
             try:
-                gone, c, v = cf_token_confirm_gone(mint, t["cf"]["id"], t["cf"].get("value"))
+                gone, c, v, codes = cf_token_confirm_gone(mint, t["cf"]["id"], t["cf"].get("value"))
             except Refused as ex:
-                log("TOKEN DELETE REFUSED:", str(ex)); gone, c, v = False, 0, 0
-            log("cf token %s delete (%s): DELETE %d, check %d" % (t["cf"]["id"][:8], why, c, v))
+                log("TOKEN DELETE REFUSED:", str(ex)); gone, c, v, codes = False, 0, 0, {"delete": 0, "verify": None, "get": 0}
+            st = dict(codes, token_id8=t["cf"]["id"][:8], gone=gone, why=str(why)[:120])   # MUST 15 (ernst #2559 finding 12): the three statuses go in the box record
+            LIVE["token_status"] = (LIVE.get("token_status") or []) + [st]
+            log("cf token %s delete (%s): DELETE %d, verify %s, GET by id %s, gone %s" % (t["cf"]["id"][:8], why, codes["delete"], codes["verify"], codes["get"], gone))
             if not gone:
                 ok = False
                 log("TOKEN NOT CONFIRMED DELETED: cf token id %s; the lead deletes it by hand" % t["cf"]["id"])
@@ -1550,7 +1556,7 @@ def _end_box_tokens(why):
             if not gone:
                 ok = False
     if ok:
-        mark_tokens_deleted(t["run"])
+        mark_tokens_deleted(t["run"], LIVE.get("token_status"))
         if LIVE.get("creds"):
             try:
                 os.unlink(LIVE["creds"])
@@ -2220,17 +2226,43 @@ def validate_kinds_static(kinds):
 LEAD_FILES = ("mint.tok", "sweep.tok", "kinds.json", "perm_allow.json")   # per lane; plus the account's baseline_<account8>.json and, for an azure kind, azure-admin.env
 
 
+RECEIPT_FILE_PATHS = (("rules_sha256", os.path.join("preflight", "broker_adapter.py")), ("preflight_sha256", "preflight.py"), ("box_job_sha256", "box-job.sh"))   # relative to the broker dir's parent
+
+
+def _rb(p):
+    try:
+        with open(p, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def broker_source_files():
+    """{file name: bytes} of EVERY *.py file of this broker directory (receipt_format 2, broker_sha256): the code that runs is the code the preflight hashed."""
+    return {fn: _rb(os.path.join(HERE, fn)) for fn in sorted(os.listdir(HERE)) if fn.endswith(".py") and os.path.isfile(os.path.join(HERE, fn))}
+
+
 def receipt_files():
-    """The bytes of the three files the receipt hashes, from this tree (broker dir /..): preflight/broker_adapter.py, preflight.py and box-job.sh. A file that is not there is None, and the
-    check then refuses: the broker does not start on a receipt it cannot check."""
+    """The bytes the receipt hashes, read now: the three files of this tree (broker dir /..: preflight/broker_adapter.py, preflight.py, box-job.sh), every broker source file, the lanes.json
+    bytes this broker parsed, and this lane's kinds.json. A file that is not there is None, and the check then refuses: the broker does not start on a receipt it cannot check."""
     up = os.path.dirname(HERE)
-    out = {}
-    for key, rel in (("rules_sha256", os.path.join("preflight", "broker_adapter.py")), ("preflight_sha256", "preflight.py"), ("box_job_sha256", "box-job.sh")):
-        try:
-            out[key] = open(os.path.join(up, rel), "rb").read()
-        except OSError:
-            out[key] = None
+    out = {key: _rb(os.path.join(up, rel)) for key, rel in RECEIPT_FILE_PATHS}
+    out["broker_files"] = broker_source_files()
+    out["lanes_file"] = RECEIPT["lanes_bytes"] or None
+    out["kinds_file"] = _rb(lead("kinds.json")) if LEAD_DIR else None
     return out
+
+
+def load_kinds_checked():
+    """MUST 21: this lane's kinds.json, read now, as the bytes the preflight hashed (receipt kinds_sha256). Called at the start, on every loop turn and before every mint. Raises Refused."""
+    if RECEIPT["inner"] is None:
+        raise Refused("no verified preflight receipt: kinds.json cannot be checked (MUST 21)")
+    data = _rb(lead("kinds.json"))
+    par.check_kinds_bytes(RECEIPT["inner"], JOB, data)
+    try:
+        return json.loads(data.decode("utf-8"))
+    except ValueError:
+        raise Refused("kinds.json is not JSON")
 
 
 def check_receipt(rc=None, files=None):
@@ -2260,14 +2292,15 @@ def preflight():
     for p in [VULTR_KEY_FILE, os.path.join(S, "box.env")] + [lead(f) for f in LEAD_FILES] + [lead_acct("baseline_%s.json" % JOB_ACCT[:8])]:
         if not os.path.exists(p) or os.path.getsize(p) == 0:
             raise Refused("missing or empty: %s" % os.path.basename(p))
-    kinds = load_json("kinds.json")
-    validate_kinds_static(kinds)
     check_receipt(RECEIPT["data"])
+    kinds = load_kinds_checked()   # the bytes the preflight hashed (MUST 21)
+    validate_kinds_static(kinds)
     if any(c.get("azure") for c in kinds.values()):
         load_azure_admin()
     load_results_bucket()
     ALLOW = load_allow()
     lb = load_lead_baselines()
+    par.check_hyperdrive_room(LANES, JOB, len(lb["hyperdrive"]))   # MUST 9 (ernst #2559 finding 10): the caps fit in the FREE configs, 25 minus the resident ones
     _s3()
     for d in ("state", "jobs", "results", "creds", "broker"):
         os.makedirs(os.path.join(S, d), mode=0o700, exist_ok=True)
@@ -2355,6 +2388,8 @@ def run_job(attempt, stem, kind, kinds):
         # Signals: Python runs a signal handler in the MAIN thread only, so a mask here (a box thread) would do nothing. The handler (_sig) sets this process's halt reason; the
         # record of a new token is made under the box's token lock (mint_cf), which a halt waits for, and this thread reads the halt before every step (ernst #2559 finding 1).
         try:
+            if load_kinds_checked().get(kind) != cfg:   # MUST 21: before every mint, kinds.json is still the file the preflight hashed, and this kind is the one the box was given
+                raise Refused("kind %s is not the kind of the verified kinds.json" % kind)
             known, _ = static_secret_values()
             _, meta = mint_set(run, cfg, known)
             rec["tokens"] = meta
@@ -2401,6 +2436,7 @@ def run_job(attempt, stem, kind, kinds):
             rc3, out3 = box(run, "fetch", run, fd)
             rec["fetch"] = out3
         end_box_tokens("before destroy")
+        rec["token_status"] = LIVE.get("token_status")   # MUST 15 (ernst #2559 finding 12): DELETE, verify 401 and GET by id 404 of each box token
         rc4, out4 = box(run, "destroy", run) if rc == 0 or os.path.exists(os.path.join(S, "state", run, "ids.json")) else (0, "nothing created")
         LIVE["run"] = None
         rec["destroy"] = "rc %d (0 = instance and firewall read back gone, creds object 404): %s" % (rc4, out4[-400:])
@@ -2424,7 +2460,9 @@ def run_job(attempt, stem, kind, kinds):
         req = required_secrets(LIVE["tokvals"], LIVE["tokids"], load_azure_admin()[AZ_SECRET_KEY] if cfg.get("azure") is True else None)
         if not control_ok(sec, nd, ids, required=req):
             halt_all("scan control failed"); rec["scan"] = "control failed: nothing released"
-            log(run, "SCAN CONTROL FAILED"); hand_over(attempt, [], {"attempt": attempt, "run": run, "scan": "broker scan control failed: nothing released; ask the lead"}); return
+            log(run, "SCAN CONTROL FAILED"); hand_over(attempt, [], {"attempt": attempt, "run": run, "scan": "broker scan control failed: nothing released; ask the lead"})
+            json.dump(rec, open(os.path.join(S, "results", run + ".json"), "w"), indent=1)   # the lead's box record is kept on this path too (it held the token statuses only in the log)
+            return
         files, hits, pat = collect_and_scan(fd, rec, nd)
         rec["secret_hits"] = hits
         rec["pattern_hits"] = pat  # family names and counts only, never the matched bytes
@@ -2565,10 +2603,10 @@ def selftest(quiet=False):
         if not cond:
             fails.append(label); say("NOT RED (control failed):", label)
 
-    def raises(label, fn):
+    def raises(label, fn, exc=Refused):
         try:
             fn()
-        except Refused:
+        except exc:
             n[0] += 1; return
         n[0] += 1; fails.append(label); say("NOT RED (no refusal):", label)
 
@@ -2891,7 +2929,9 @@ def selftest(quiet=False):
         fd1b = par.lane_lock(rr_, JOB_ACCT, "mr1214w-")
         red("lock: another lane is not blocked", fd1b is not None)
         red("lock: the other lane's lock is seen as held", par.other_locks_held(rr_, JOB_ACCT, "mr1214p-") == ["%s-mr1214w-lock" % JOB_ACCT[:8]])
-        raises("lock: a lock file outside the run root", lambda: par.lane_lock(rr_, JOB_ACCT, "mr1214p-", path=os.path.join(tmp, "elsewhere", "%s-mr1214p-lock" % JOB_ACCT[:8])))
+        raises("lock: there is no path parameter (one lock file per lane)", lambda: par.lane_lock(rr_, JOB_ACCT, "mr1214p-", path=os.path.join(tmp, "elsewhere", "x")), exc=TypeError)
+        rl_ = os.path.join(tmp, "run-linked"); os.makedirs(rl_); os.makedirs(os.path.join(tmp, "elsewhere-locks")); os.symlink(os.path.join(tmp, "elsewhere-locks"), os.path.join(rl_, "locks"))
+        raises("lock: a locks dir that is a link out of the run root", lambda: par.lane_lock(rl_, JOB_ACCT, "mr1214p-"))
         os.close(fd1); os.close(fd1b)
         fd2 = par.lane_lock(rr_, JOB_ACCT, "mr1214p-"); os.close(fd2)
         red("lock: freed with the fd", True)
@@ -2987,8 +3027,7 @@ def main(argv=None):
     if not ok_:
         print("SELFTEST FAILED: a planted control did not go red:", json.dumps(bad_)); return 2
     try:
-        lanes = par.load_lanes(opts["--lanes"])
-        RECEIPT["lanes_bytes"] = open(opts["--lanes"], "rb").read()
+        lanes, RECEIPT["lanes_bytes"] = par.read_lanes(opts["--lanes"])   # one read: the receipt hashes the bytes that were parsed (MUST 21)
         configure_lane(lanes, opts["--lane"])
         os.makedirs(os.path.join(S, "broker"), mode=0o700, exist_ok=True)
         log("broker v5 start, lane", JOB, PREFIX, "account", JOB_ACCT[:8], "deadline", time.strftime("%H:%M:%SZ", time.gmtime(DEADLINE)), "max boxes", MAX_BOXES, "parallel", PARALLEL)
@@ -3034,10 +3073,10 @@ def main(argv=None):
                 if not NAME.fullmatch(a_) or a_ + ".sh" not in names:
                     done.add(a_); log("skip bad name or no .sh"); continue
                 try:
-                    kinds = load_json("kinds.json", kinds)
+                    kinds = load_kinds_checked()   # MUST 21: a kinds.json changed after the preflight halts the lane
                     validate_kinds_static(kinds)
                 except Refused as ex:
-                    log("kinds.json refused:", ex); halt_all("kinds.json invalid"); break
+                    log("kinds.json refused:", ex); halt_all("kinds.json invalid or changed after the preflight: %s" % ex); break
                 verdict = gate(a_, load_json("assign.json", {}), kinds, load_json("mode.json"), os.path.exists(lead("HANDOVER")))
                 if verdict[0] == "defer":
                     if a_ not in deferred:
@@ -3051,22 +3090,25 @@ def main(argv=None):
                     if a_ not in deferred:
                         deferred.add(a_); log("deferred", a_, ": a serial or exclusive row needs the lane to itself")
                     continue
-                if excl:
-                    try:
-                        par.exclusive_begin(RUN_ROOT, JOB_ACCT, PREFIX)   # MUST 9: refused while any other lane lock is held
-                    except Refused as ex:
-                        done.add(a_); log("refused", a_, ":", ex); seat_note(a_, "broker: exclusive row not run: another lane is running; ask the lead"); continue
                 try:
-                    stem = par.stem_for(RECEIPT["inner"], a_, PREFIX)   # the plan's box for this job
+                    stem = par.stem_for(RECEIPT["inner"], a_, PREFIX)   # the plan's box for this job; read BEFORE the c1 marker, so no refusal here leaves a marker (ernst #2559 finding 9 a)
                 except Refused as ex:
                     done.add(a_); log("refused", a_, ":", ex); seat_note(a_, "broker: job not run: %s" % ex); continue
                 if stem is None:
                     done.add(a_); log("skip", a_, ": a job of another lane"); continue
+                if excl:
+                    try:
+                        par.check_declared_idle(load_json("c1-idle.json"), LANES, JOB_ACCT, time.time())   # MUST 9 (finding 9 c): #2549 holds no lane lock; the lead records it idle
+                        par.exclusive_begin(RUN_ROOT, JOB_ACCT, PREFIX)   # MUST 9: refused while any other lane lock or c1 marker is held
+                    except Refused as ex:
+                        done.add(a_); log("refused", a_, ":", ex); seat_note(a_, "broker: exclusive row not run: %s; ask the lead" % ex); continue
                 done.add(a_)
                 n += 1
                 try:
                     stem = par.claim_stem(os.path.join(S, "state"), PREFIX, stem)   # an exclusive create under the lane lock; single-use (MUST 3)
                 except Refused as ex:
+                    if excl:
+                        par.exclusive_end(RUN_ROOT, JOB_ACCT, PREFIX)   # finding 9 a: a refusal after the marker removes it
                     log("run id refused:", ex); halt_all("run id refused: %s" % ex); break
                 th = threading.Thread(target=_box_thread, args=(a_, stem, verdict[1], kinds, excl), name=stem, daemon=False)
                 running[stem] = (th, verdict[1], serial, excl)

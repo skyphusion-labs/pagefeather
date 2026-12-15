@@ -12,12 +12,11 @@ class Preflight(B4Case):
         open(os.path.join(self.tmp, "box.env"), "w").write("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=kid0123456789abcdef\nBOX_R2_SECRET=sec-0123456789abcdef-0123\n" % (b.RESULTS_ACCT, b.RESULTS_BUCKET))   # gitleaks:allow (a fake test value)
         self.lead("perm_allow.json", {"names": ["Workers Scripts Write"]})
         self.kinds = {"k1": {"cf": {"policies": [{"effect": "allow", "resources": {b.ACCT_KEY: "*"}, "permission_groups": [{"id": "g1"}]}], "life_s": 3600}, "doc": "kind-doc:1"}}
-        self.lead("kinds.json", self.kinds)
         self.routes = routes_for(api, b.JOB_ACCT, None)
         self.routes[("GET", b.token_path("account", "verify", b.JOB_ACCT))] = ok({"id": H("7"), "status": "active"})
         self.routes[("GET", b.token_path(b.JOB_TOKEN_SHAPE, "groups", b.JOB_ACCT))] = ok([{"id": "g1", "name": "Workers Scripts Write", "scopes": [b.ACCT_SCOPE]}])
         b.vultr_leftovers = lambda stem=None: {"instances": [], "firewall_groups": []}
-        b.RECEIPT["data"] = make_receipt_for(self.lanes)
+        self.arm_kinds(self.kinds)   # kinds.json and a receipt that hashes its bytes (receipt_format 2)
         b.RECEIPT["lanes_bytes"] = json.dumps(self.lanes_obj).encode()
         # a lane-run root that is not halted
         os.makedirs(b.RUN_ROOT, exist_ok=True)
@@ -42,7 +41,7 @@ class Preflight(B4Case):
         for lane in ("p", "w"):
             self.lane(lane)
             self.arm()
-            b.RECEIPT["data"] = make_receipt_for(self.lanes, {"a1": ("mr1214%s-b01" % lane, JOB_BODY)})
+            self.arm_kinds(self.kinds, {"a1": ("mr1214%s-b01" % lane, JOB_BODY)})
             kinds = self.run_pf()
             self.assertEqual(sorted(kinds), ["k1"]); self.assertEqual(b.JOB, lane)
             self.assertEqual(b.JOB_ACCT, PAID); self.assertNotEqual(b.RESULTS_ACCT, b.JOB_ACCT)
@@ -61,8 +60,8 @@ class Preflight(B4Case):
     def test_each_precondition_refuses(self):
         self.arm(); os.unlink(os.path.join(b.LEAD_DIR, "baseline_%s.json" % PAID[:8])); self.refuses("no baseline")
         self.arm(); self.lead("baseline_%s.json" % PAID[:8], dict(state()[1], account=FREE)); self.refuses("baseline of another account")
-        self.arm(); self.kinds["k1"]["azure"] = True; self.lead("kinds.json", self.kinds); self.refuses("azure kind with no azure-admin.env")
-        self.arm(); self.lead("kinds.json", {"k1": dict(self.kinds["k1"], doc="uses pf-mysql-test")}); self.refuses("live server named in kinds.json")
+        self.arm(); self.kinds["k1"]["azure"] = True; self.arm_kinds(self.kinds); self.refuses("azure kind with no azure-admin.env")   # re-armed: the receipt matches, so the azure rule is the refusal
+        self.arm(); self.arm_kinds({"k1": dict(self.kinds["k1"], doc="uses pf-mysql-test")}); self.refuses("live server named in kinds.json")
         self.arm(); open(os.path.join(self.tmp, "box.env"), "w").write("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=k\nBOX_R2_SECRET=s\n" % (b.JOB_ACCT, b.RESULTS_BUCKET))
         self.refuses("the results endpoint is the job account")
         self.arm(); par.write_halt(b.RUN_ROOT, b.JOB_ACCT, "a halt"); self.assertIn("halt", self.refuses("the account is halted").lower())
@@ -73,6 +72,23 @@ class Preflight(B4Case):
         self.routes[("GET", b.token_path("account", "groups", b.JOB_ACCT))] = ok([{"id": "g1", "name": "Workers Scripts Write", "scopes": [b.ACCT_SCOPE]}])
         msg = self.refuses("a token that is not in the baseline")
         self.assertIn("not at baseline", msg); self.assertIn("rogue", msg)
+
+    def test_resident_hyperdrive_configs_shrink_the_room_at_the_start(self):
+        """ernst #2559 finding 10 (MUST 9): the caps (p 3 + w 3 + l 1 = 7) must fit in 25 minus the configs the baseline holds: 18 resident fit, 19 refuse the start."""
+        for n, fits in ((18, True), (19, False)):
+            self.arm()
+            api, lb = state()
+            cfgs = [{"id": "%032x" % (0xd00 + i), "name": "resident-hd-%02d" % i, "origin": {"host": "resident-%02d.example.com" % i}} for i in range(n)]
+            api["hyperdrive"] = cfgs
+            lb["hyperdrive"] = {c["id"]: {"name": c["name"], "host": c["origin"]["host"]} for c in cfgs}
+            self.lead("baseline_%s.json" % PAID[:8], lb)
+            self.routes = routes_for(api, b.JOB_ACCT, None)
+            self.routes[("GET", b.token_path("account", "verify", b.JOB_ACCT))] = ok({"id": H("7"), "status": "active"})
+            self.routes[("GET", b.token_path(b.JOB_TOKEN_SHAPE, "groups", b.JOB_ACCT))] = ok([{"id": "g1", "name": "Workers Scripts Write", "scopes": [b.ACCT_SCOPE]}])
+            if fits:
+                self.run_pf()
+            else:
+                self.assertIn("free Hyperdrive", self.refuses("19 resident configs leave 6 free for 7 boxes"))
 
     def test_hyperdrive_config_on_the_live_server_refuses_the_start(self):
         self.arm()

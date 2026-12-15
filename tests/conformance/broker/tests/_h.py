@@ -73,7 +73,8 @@ def make_inv(api, job="p", lb=None):
         b.cf = saved
 
 
-RECEIPT_FILES = {"rules_sha256": b"rules-file", "preflight_sha256": b"preflight-file", "box_job_sha256": b"box-job-file"}   # the bytes the tests stand in for the three files the receipt hashes
+RECEIPT_FILES = {"rules_sha256": b"rules-file", "preflight_sha256": b"preflight-file", "box_job_sha256": b"box-job-file",   # the bytes the tests stand in for the files the receipt hashes
+                 "broker_files": {"broker.py": b"broker-file", "parallel.py": b"parallel-file"}, "lanes_file": b"lanes-file", "kinds_file": b"kinds-file"}   # receipt_format 2
 JOB_BODY = b"echo hi\n"
 
 
@@ -84,9 +85,10 @@ def make_receipt_for(lanes, jobs=None, retries=0, mutate=None, files=None):
     rl = {n: {"account": l.account, "prefix": l.prefix, "retries": retries} for n, l in lanes._lanes.items()}
     caps = {"max_boxes": 12, "lanes": {n: {"max_boxes": l.max_boxes, "parallel": l.parallel} for n, l in lanes._lanes.items()}}
     f = files or RECEIPT_FILES
-    r = {"receipt_format": 1, "round": "t", "jobs": {k: sha(v[1]) for k, v in jobs.items()}, "boxes": {k: v[0] for k, v in jobs.items()}, "kinds": {k: "b-dosql" for k in jobs},
+    r = {"receipt_format": 2, "round": "t", "jobs": {k: sha(v[1]) for k, v in jobs.items()}, "boxes": {k: v[0] for k, v in jobs.items()}, "kinds": {k: "b-dosql" for k in jobs},
          "lanes": rl, "caps": caps, "broker_path": "x", "lanes_sha256": sha(par.canonical(rl).encode()), "caps_sha256": sha(par.canonical(caps).encode()), "fixtures_sha256": sha(b"fx"),
-         "rules": "x", "rules_sha256": sha(f["rules_sha256"]), "preflight_sha256": sha(f["preflight_sha256"]), "box_job_sha256": sha(f["box_job_sha256"])}
+         "rules": "x", "rules_sha256": sha(f["rules_sha256"]), "preflight_sha256": sha(f["preflight_sha256"]), "box_job_sha256": sha(f["box_job_sha256"]),
+         "broker_sha256": {n: sha(v) for n, v in f["broker_files"].items()}, "lanes_file_sha256": sha(f["lanes_file"]), "kinds_sha256": {n: sha(f["kinds_file"]) for n in lanes._lanes}}
     if mutate:
         ol, oc = r["lanes_sha256"], r["caps_sha256"]
         mutate(r)
@@ -119,6 +121,15 @@ class B4Case(unittest.TestCase):
         self._rcpt = (dict(b.RECEIPT), b.receipt_files)
         b.RECEIPT.update(data=None, inner=None, lanes_bytes=b"")
         b.receipt_files = lambda: dict(RECEIPT_FILES)
+
+    def arm_kinds(self, kinds, jobs=None):
+        """Write this lane's kinds.json and a verified receipt whose kinds_sha256 is the hash of those bytes (MUST 21: the broker reads kinds.json only as the bytes the preflight hashed)."""
+        p = self.lead("kinds.json", kinds)
+        files = dict(RECEIPT_FILES, kinds_file=open(p, "rb").read())
+        b.receipt_files = lambda: dict(files)
+        b.RECEIPT["data"] = make_receipt_for(self.lanes, jobs=jobs, files=files)
+        b.RECEIPT["inner"] = b.RECEIPT["data"]["receipt"]
+        return files
 
     def tearDown(self):
         for k, v in self._saved.items():

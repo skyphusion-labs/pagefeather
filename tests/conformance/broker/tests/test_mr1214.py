@@ -49,9 +49,18 @@ class Must2LaneFile(B4Case):
         self.assertEqual(par.other_locks_held(root, PAID, "mr1214p-"), [])
 
     def test_a_lock_path_outside_the_run_root_is_refused(self):
+        """ernst #2559 finding 8: lane_lock has no path parameter (a second lock file for the same lane is not possible), and a locks dir that is a link out of the run root is refused."""
         root = os.path.join(self.tmp, "run"); os.makedirs(root)
-        for p in ("/tmp/x.lock", os.path.join(root, "..", "x.lock")):
-            with self.assertRaises(b.Refused, msg=p): par.lane_lock(root, PAID, "mr1214p-", path=p)
+        with self.assertRaises(TypeError): par.lane_lock(root, PAID, "mr1214p-", path=os.path.join(root, "locks", "x.lock"))
+        linked = os.path.join(self.tmp, "run-linked"); os.makedirs(linked); os.makedirs(os.path.join(self.tmp, "out"))
+        os.symlink(os.path.join(self.tmp, "out"), os.path.join(linked, "locks"))
+        with self.assertRaises(b.Refused): par.lane_lock(linked, PAID, "mr1214p-")
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "out")), [])   # no lock file was made out of the root
+        inside = os.path.join(self.tmp, "run-inside"); os.makedirs(os.path.join(inside, "other"))
+        os.symlink(os.path.join(inside, "other"), os.path.join(inside, "locks"))   # a link that stays under the root is still not THE locks dir
+        with self.assertRaises(b.Refused): par.lane_lock(inside, PAID, "mr1214p-")
+        self.assertEqual(os.listdir(os.path.join(inside, "other")), [])
+        fd = par.lane_lock(root, PAID, "mr1214p-"); os.close(fd)   # the control
 
     def test_the_broker_takes_the_lock_before_it_reads_or_mints(self):
         b.LOCK["fd"] = None
@@ -583,9 +592,19 @@ class Must21Receipt(B4Case):
             with self.assertRaises(b.Refused, msg=key): par.verify_receipt(w, self.lanes, "p", files)
         with self.assertRaises(b.Refused): par.verify_receipt(w, self.lanes, "p", None)
 
-    def test_the_real_files_are_missing_until_the_preflight_lands(self):
-        files = {k: v for k, v in b.__dict__["receipt_files"]().items()}   # the test stand-ins
-        self.assertEqual(set(files), set(par.FILE_HASHES))
+    def test_the_real_receipt_files_are_the_right_files(self):
+        """ernst #2559 finding 7: this ran against the stand-in, so mutant Q6 (receipt_files reads box-job.sh as preflight.py) stayed green. It now calls the REAL receipt_files
+        (#2552 is on main, so the three files are here) and checks each key against its own file, read here by its own path."""
+        real = self._rcpt[1]   # B4Case saved the real function before it put the stand-in in place
+        files = real()
+        conf = os.path.dirname(os.path.dirname(os.path.abspath(b.__file__)))
+        for key, rel in (("rules_sha256", "preflight/broker_adapter.py"), ("preflight_sha256", "preflight.py"), ("box_job_sha256", "box-job.sh")):
+            self.assertEqual(files[key], open(os.path.join(conf, rel), "rb").read(), key)
+        self.assertEqual(len({files[k] for k in par.FILE_HASHES}), 3)   # three different files
+        bdir = os.path.dirname(os.path.abspath(b.__file__))
+        self.assertEqual(sorted(files["broker_files"]), sorted(f for f in os.listdir(bdir) if f.endswith(".py")))
+        for fn in ("broker.py", "parallel.py"):
+            self.assertEqual(files["broker_files"][fn], open(os.path.join(bdir, fn), "rb").read())
         self.assertEqual(set(par.RECEIPT_KEYS) & set(par.FILE_HASHES), set(par.FILE_HASHES))
 
     def test_the_job_to_stem_map_is_the_plans(self):

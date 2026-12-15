@@ -32,6 +32,13 @@
     "hyperdrive_free": 25,
     "other_users_hyperdrive": 4
   },
+  "lead_files": {
+    "lanes_json": "lanes.json",
+    "kinds": {
+      "P": "lane-p/kinds.json",
+      "W": "lane-w/kinds.json"
+    }
+  },
   "fixtures": {
     "objects": [
       "wp-test-fixtures/sample-store/20261112-e84daed3e686.sql.gz"

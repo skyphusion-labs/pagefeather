@@ -26,10 +26,14 @@ def base():
     return json.load(open(EXAMPLE))
 
 
+LEAD_FILES = {"lanes.json": '{"schema": 1, "lanes": "a stand-in for the lead file"}\n', "lane-p/kinds.json": '{"k": "p"}\n', "lane-w/kinds.json": '{"k": "w"}\n'}   # plan.example.json lead_files
+
+
 def run(plan, name, only=None, files=None):
     d = os.path.join(T, name)
     os.makedirs(d)
-    for fn, body in (files or {}).items():
+    for fn, body in dict(LEAD_FILES, **(files or {})).items():
+        os.makedirs(os.path.dirname(os.path.join(d, fn)), exist_ok=True)
         open(os.path.join(d, fn), "w").write(body)
     pp = os.path.join(d, "plan.json")
     json.dump(plan, open(pp, "w"))
@@ -56,8 +60,12 @@ ok("every check is named ok", "PREFLIGHT PASSED" in out and "FAIL" not in out)
 ok("no real network call: 0 real calls on every job", out.count("0 real calls") == 2)
 ok("a receipt is written on a pass", os.path.exists(rcpt))
 rc1 = json.load(open(rcpt)) if os.path.exists(rcpt) else {}
-for k in ("jobs", "kinds", "lanes", "caps", "broker_path", "boxes"):
+for k in ("jobs", "kinds", "lanes", "caps", "broker_path", "boxes", "broker_sha256", "lanes_file_sha256", "kinds_sha256"):
     ok("receipt carries %s" % k, k in rc1.get("receipt", {}))
+r1 = rc1.get("receipt", {})
+ok("receipt_format is 2", r1.get("receipt_format") == 2)
+ok("broker_sha256 names broker.py and parallel.py", {"broker.py", "parallel.py"} <= set(r1.get("broker_sha256", {})))
+ok("kinds_sha256 has one hash per lane", sorted(r1.get("kinds_sha256", {})) == ["P", "W"])
 
 print("rc1212 b05: a step() whose local a callee overwrites; and evidence lost")
 text = open(os.path.join(HERE, "box-job.sh")).read()
@@ -141,6 +149,15 @@ ok("the same plan gives the same digest", rc == 0 and json.load(open(rcpt3))["di
 plan = base(); plan["fixtures"]["objects"] = []
 rc, out, rcpt4 = run(plan, "rcpt4")
 ok("a red run writes NO receipt", rc == 1 and not os.path.exists(rcpt4))
+for label, files in (("kinds.json of lane P", {"lane-p/kinds.json": '{"k": "p", "changed": 1}\n'}), ("lanes.json", {"lanes.json": '{"schema": 1, "lanes": "changed"}\n'})):
+    rc, out, rcpt5 = run(base(), "rcpt5-" + label.split()[0].replace(".", ""), files=files)
+    ok("a changed %s changes the digest (ernst #2559 finding 7)" % label, rc == 0 and json.load(open(rcpt5))["digest"] != d1, out[-300:])
+plan = base(); del plan["lead_files"]
+rc, out, rcpt6 = run(plan, "rcpt6")
+ok("no lead_files: lead-files is red and NO receipt is written", rc == 1 and "lead-files" in failed_names(out) and not os.path.exists(rcpt6), out[-400:])
+plan = base(); plan["lead_files"]["kinds"].pop("W")
+rc, out, rcpt7 = run(plan, "rcpt7")
+ok("a lane with no kinds.json: lead-files is red", rc == 1 and "lead-files" in failed_names(out), out[-400:])
 
 import shutil
 shutil.rmtree(T, ignore_errors=True)

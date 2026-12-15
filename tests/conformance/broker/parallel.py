@@ -18,11 +18,13 @@ The stable API (a change to a name or a signature here is a change to the prefli
   check_baseline_clean(baseline_names, prefixes) -> None   a baseline that holds a name of any mr1214 shape refuses the start (MUST 5)
   live_server_ref(text) -> bool; host_ok(host) -> bool   (MUST 17, 20 c)
   check_life(life_s, reason=None) -> int    the 3 h box token life cap (MUST 14)
-  check_caps(lanes, lane_name, planned, retries) -> dict   (MUST 9)
+  check_caps(lanes, lane_name, planned, retries) -> dict; check_hyperdrive_room(lanes, lane_name, resident) -> free   (MUST 9)
+  exclusive_begin / exclusive_end / check_no_exclusive; check_declared_idle(record, lanes, account, now)   the c1 row (MUST 9)
   claim_run(state_dir, prefix, n) / claim_stem(state_dir, prefix, stem) -> stem   single-use run id by exclusive create (MUST 3)
   lane_lock(run_root, account, prefix) -> fd; other_locks_held(run_root, account, own_prefix) -> [names]   (MUST 2, 9)
   write_halt / read_halt / check_not_halted   the per-account halt file (MUST 7)
   make_receipt(rcpt) / verify_receipt(wrapper, lanes, lane, file_bytes) / stem_for(receipt, attempt, prefix) / verify_job(receipt, attempt, body)   the preflight receipt (MUST 21)
+  read_lanes(path) -> (Lanes, bytes); check_kinds_bytes(receipt, lane, data)   receipt_format 2: the lanes file and kinds.json bytes the receipt hashed
 """
 import base64, fcntl, hashlib, json, os, re, urllib.parse
 
@@ -426,8 +428,9 @@ def parse_lanes(obj):
     return Lanes(obj, lanes, declared, accts)
 
 
-def load_lanes(path):
-    """Read lanes.json from an absolute path; strict JSON (a duplicate key is refused), refuses a file that is not a regular file."""
+def read_lanes(path):
+    """Read lanes.json ONCE from an absolute path: (Lanes, the bytes parsed). Strict JSON (a duplicate key is refused); a file that is not a regular file is refused. The receipt check
+    hashes the same bytes that were parsed (MUST 21), so a file changed between the parse and the hash cannot pass."""
     _abs(path, "lanes.json path")
     if not os.path.isfile(path) or os.path.islink(path):
         raise Refused("lanes.json is not a regular file")
@@ -440,11 +443,16 @@ def load_lanes(path):
             d[k] = v
         return d
     try:
-        with open(path) as f:
-            obj = json.load(f, object_pairs_hook=pairs)
+        with open(path, "rb") as f:
+            data = f.read()
+        obj = json.loads(data.decode("utf-8"), object_pairs_hook=pairs)
     except (OSError, ValueError) as ex:
         raise Refused("lanes.json unreadable: %s" % type(ex).__name__)
-    return parse_lanes(obj)
+    return parse_lanes(obj), data
+
+
+def load_lanes(path):
+    return read_lanes(path)[0]
 
 
 # ---------- locks, run ids, the halt file (MUST 2, 3, 7, 9) ----------
@@ -461,13 +469,14 @@ def lock_file(run_root, account, prefix):
     return os.path.join(run_root, "locks", "%s-%slock" % (account[:8], prefix))
 
 
-def lane_lock(run_root, account, prefix, path=None):
-    """MUST 2: take the lane's flock (non-blocking). A lock file outside the pinned run root, or a lock already held (another process, same lane) is refused. The caller
-    keeps the fd for the life of the process; a crash frees it."""
-    p = path or lock_file(run_root, account, prefix)
-    if not _under(run_root, os.path.dirname(os.path.abspath(p))) or os.path.basename(p) != os.path.basename(lock_file(run_root, account, prefix)):
-        raise Refused("the lock file is not the lane's file under the pinned run root")
+def lane_lock(run_root, account, prefix):
+    """MUST 2: take the lane's flock (non-blocking) on THE lane's lock file, lock_file(run_root, account, prefix): there is no path parameter, so no caller can name a second lock file
+    for the same lane (ernst #2559 finding 8). A locks dir that resolves outside the pinned run root (a link), or a lock already held (another process, same lane), is refused. The
+    caller keeps the fd for the life of the process; a crash frees it."""
+    p = lock_file(run_root, account, prefix)
     os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+    if not _under(run_root, os.path.dirname(p)) or os.path.realpath(os.path.dirname(p)) != os.path.join(os.path.realpath(run_root), "locks"):
+        raise Refused("the lock file is not the lane's file under the pinned run root")
     fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -511,20 +520,50 @@ def exclusive_dir(run_root, account):
 
 
 def exclusive_begin(run_root, account, prefix):
-    """MUST 9, the c1 row: it holds the account alone. Refused while another lane lock is held (a running lane or #2549), or while another lane's c1 marker exists. Writes this lane's marker;
-    every other lane refuses to mint while it exists (check_no_exclusive). Call it under the lane lock; exclusive_end removes it."""
-    held = other_locks_held(run_root, account, prefix)
-    if held:
-        raise Refused("an exclusive (c1) row needs the account alone: other lane locks are held: %s" % ", ".join(held))
+    """MUST 9, the c1 row: it holds the account alone. Writes this lane's marker FIRST, then reads the other markers and the other lane locks, and removes its own marker on a refusal
+    (ernst #2559 finding 9 b): of two lanes that begin at once, at least one sees the other. Refused while another lane lock is held (a running lane) or another lane's c1 marker
+    exists. Every other lane refuses to mint while the marker exists (check_no_exclusive). Call it under the lane lock; exclusive_end removes it. #2549 holds no lane lock, so this
+    cannot see a #2549 run: the broker also requires the lead's record that every declared user is idle (check_declared_idle)."""
     d = exclusive_dir(run_root, account)
     os.makedirs(d, mode=0o700, exist_ok=True)
-    others = [n for n in os.listdir(d) if n != prefix]
-    if others:
-        raise Refused("another lane holds the account exclusively: %s" % ", ".join(others))
+    mine = os.path.join(d, prefix)
     try:
-        os.close(os.open(os.path.join(d, prefix), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        os.close(os.open(mine, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
     except FileExistsError:
         raise Refused("this lane already holds the account exclusively")
+    try:
+        others = [n for n in os.listdir(d) if n != prefix]
+        if others:
+            raise Refused("another lane holds the account exclusively: %s" % ", ".join(others))
+        held = other_locks_held(run_root, account, prefix)
+        if held:
+            raise Refused("an exclusive (c1) row needs the account alone: other lane locks are held: %s" % ", ".join(held))
+    except BaseException:
+        exclusive_end(run_root, account, prefix)
+        raise
+
+
+C1_RECORD_MAX_AGE_S = 12 * 3600   # the lead's record that the declared users are idle is fresh for one window (12 h, the mint token's life)
+
+
+def check_declared_idle(record, lanes, account, now):
+    """MUST 9, the c1 row (ernst #2559 finding 9 c): the broker cannot see a #2549 run (it holds no lane lock), so a c1 row runs only on the LEAD's record, made after the lead saw every
+    declared user of the account idle: {"account": <32 hex>, "idle": [every declared user name on the account], "recorded_utc": "YYYY-MM-DDTHH:MM:SSZ"}, at most 12 h old and not
+    in the future. No record, another account, a declared user missing from "idle", or a stale record: refused (c1 then reads "not run")."""
+    if not isinstance(record, dict) or set(record) != {"account", "idle", "recorded_utc"}:
+        raise Refused('no lead record that the declared users are idle: {"account", "idle", "recorded_utc"} (MUST 9: c1 holds the account alone)')
+    if record["account"] != account:
+        raise Refused("the c1 idle record is for another account")
+    want = sorted(n for n, d in lanes._declared.items() if d["account"] == account)
+    if not isinstance(record["idle"], list) or sorted(record["idle"]) != want:
+        raise Refused("the c1 idle record must name every declared user of the account (%s)" % ", ".join(want))
+    m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)Z", record["recorded_utc"]) if isinstance(record["recorded_utc"], str) else None
+    if not m:
+        raise Refused("the c1 idle record time is not YYYY-MM-DDTHH:MM:SSZ")
+    import calendar
+    t = calendar.timegm(tuple(int(x) for x in m.groups()) + (0, 0, 0))
+    if not (now - C1_RECORD_MAX_AGE_S <= t <= now + 300):
+        raise Refused("the c1 idle record is older than 12 h or in the future: the lead looks again")
 
 
 def exclusive_end(run_root, account, prefix):
@@ -623,10 +662,26 @@ def check_caps(lanes, lane_name, planned, retries):
         raise Refused("lane %s max_boxes %d is below planned %d plus retries %d" % (lane_name, ln.max_boxes, planned, retries))
     if ln.parallel > ln.max_boxes:
         raise Refused("lane %s parallel %d is above max_boxes %d" % (lane_name, ln.parallel, ln.max_boxes))
-    total = sum(l.parallel for l in lanes._lanes.values() if l.account == ln.account) + sum(d["parallel"] for d in lanes._declared.values() if d["account"] == ln.account)
+    total = account_parallel_sum(lanes, ln.account)
     if total > HYPERDRIVE_LIMIT:
         raise Refused("the parallel caps on account %s sum to %d, above the %d free Hyperdrive configs" % (ln.account[:8], total, HYPERDRIVE_LIMIT))
     return {"lane": lane_name, "max_boxes": ln.max_boxes, "parallel": ln.parallel, "planned": planned, "retries": retries, "account_parallel_sum": total}
+
+
+def account_parallel_sum(lanes, account):
+    return sum(l.parallel for l in lanes._lanes.values() if l.account == account) + sum(d["parallel"] for d in lanes._declared.values() if d["account"] == account)
+
+
+def check_hyperdrive_room(lanes, lane_name, resident):
+    """MUST 9 (ernst #2559 finding 10): the parallel caps of every lane and declared user on the account fit in the FREE Hyperdrive configs: 25 minus the configs the baseline already
+    holds (resident: the count of the lead's baseline). Called at preflight, when the baseline is loaded. Raises Refused."""
+    if not isinstance(resident, int) or isinstance(resident, bool) or resident < 0:
+        raise Refused("the resident Hyperdrive count %r is not a count" % (resident,))
+    ln = lanes.lane(lane_name)
+    total, free = account_parallel_sum(lanes, ln.account), HYPERDRIVE_LIMIT - resident
+    if total > free:
+        raise Refused("the parallel caps on account %s sum to %d, above the %d free Hyperdrive configs (25 minus %d in the baseline)" % (ln.account[:8], total, free, resident))
+    return free
 
 
 # ---------- the preflight receipt (MUST 21) ----------
@@ -643,9 +698,15 @@ def receipt_digest(receipt):
     return _sha(canonical(receipt).encode())
 
 
+RECEIPT_FORMAT = 2
 RECEIPT_KEYS = ("receipt_format", "round", "jobs", "boxes", "kinds", "lanes", "caps", "broker_path", "lanes_sha256", "caps_sha256", "fixtures_sha256", "rules", "rules_sha256",
-                "preflight_sha256", "box_job_sha256")   # the keys of rollins's preflight receipt (#2552, receipt_format 1)
+                "preflight_sha256", "box_job_sha256",
+                "broker_sha256", "lanes_file_sha256", "kinds_sha256")   # the keys of the preflight receipt (#2552), receipt_format 2: format 1 plus the three hashes MUST 21 names
 FILE_HASHES = ("rules_sha256", "preflight_sha256", "box_job_sha256")   # the receipt hashes of three files in this tree that the broker recomputes from the bytes it is handed
+# receipt_format 2 (ernst #2559 finding 7, MUST 21): the receipt also binds
+#   broker_sha256      {file name: sha256} of EVERY *.py file of the broker directory (broker.py, parallel.py, ...): a changed, added or removed file refuses the start
+#   lanes_file_sha256  sha256 of the bytes of the lead's lanes.json, the file this broker parsed
+#   kinds_sha256       {lane: sha256} of the bytes of each lane's kinds.json; the broker checks its own lane at the start and again before every mint
 
 
 def make_receipt(rcpt):
@@ -667,7 +728,7 @@ def _box_number(stem):
 def verify_receipt(wrapper, lanes, lane_name, file_bytes):
     """The broker's start check (MUST 21). Raises Refused unless ALL hold:
       * the wrapper says pass with zero failures, and its digest is the digest of its receipt (canonical JSON, as the preflight made it);
-      * the receipt has exactly RECEIPT_KEYS and receipt_format 1;
+      * the receipt has exactly RECEIPT_KEYS and receipt_format 2 (RECEIPT_FORMAT);
       * every job has a sha256, a box and a kind, and no two jobs have one box (a run id is single-use); every box is a stem of some lane in lanes.json;
       * every lane the receipt names is in lanes.json with the SAME account and prefix, and this broker's lane is one of them;
       * lanes_sha256 and caps_sha256 are the hashes of the receipt's own lanes and caps;
@@ -682,8 +743,8 @@ def verify_receipt(wrapper, lanes, lane_name, file_bytes):
         raise Refused("the preflight receipt is not a pass")
     if wrapper.get("digest") != receipt_digest(r):
         raise Refused("the receipt digest is not the digest of its receipt")
-    if set(r) != set(RECEIPT_KEYS) or r["receipt_format"] != 1:
-        raise Refused("the receipt keys are not exactly %s" % ", ".join(RECEIPT_KEYS))
+    if set(r) != set(RECEIPT_KEYS) or r["receipt_format"] != RECEIPT_FORMAT:
+        raise Refused("the receipt is not format %d with exactly the keys %s" % (RECEIPT_FORMAT, ", ".join(RECEIPT_KEYS)))
     jobs, boxes, kinds = r["jobs"], r["boxes"], r["kinds"]
     if not (isinstance(jobs, dict) and isinstance(boxes, dict) and isinstance(kinds, dict)) or not jobs or set(jobs) != set(boxes) or set(jobs) != set(kinds):
         raise Refused("the receipt jobs, boxes and kinds do not name the same jobs (or none)")
@@ -727,7 +788,34 @@ def verify_receipt(wrapper, lanes, lane_name, file_bytes):
             raise Refused("the receipt does not match: %s (that file changed after the preflight)" % key)
     if not _hex64(r["fixtures_sha256"]):
         raise Refused("the receipt fixtures_sha256 is not sha256")
+    fb = file_bytes or {}
+    bf, want = fb.get("broker_files"), r["broker_sha256"]
+    if not isinstance(bf, dict) or not bf or not all(isinstance(k, str) and isinstance(v, bytes) for k, v in bf.items()):
+        raise Refused("cannot verify broker_sha256: the broker files are not here")
+    if not isinstance(want, dict) or not all(_hex64(v) for v in want.values()) or set(want) != set(bf):
+        raise Refused("the receipt does not match: broker_sha256 names the files %s, the broker has %s" % (sorted(want) if isinstance(want, dict) else want, sorted(bf)))
+    for name in sorted(bf):
+        if want[name] != _sha(bf[name]):
+            raise Refused("the receipt does not match: broker file %s changed after the preflight" % name)
+    lf = fb.get("lanes_file")
+    if not isinstance(lf, bytes) or not lf:
+        raise Refused("cannot verify lanes_file_sha256: the lanes.json bytes are not here")
+    if r["lanes_file_sha256"] != _sha(lf):
+        raise Refused("the receipt does not match: lanes.json changed after the preflight")
+    check_kinds_bytes(r, lane_name, fb.get("kinds_file"))
     return r
+
+
+def check_kinds_bytes(receipt, lane_name, data):
+    """MUST 21: the bytes of this lane's kinds.json are the bytes the preflight hashed. The broker calls it at the start and again before every mint (the broker reads kinds.json
+    again on every loop turn). Raises Refused."""
+    ks = receipt.get("kinds_sha256") if isinstance(receipt, dict) else None
+    if not isinstance(ks, dict) or not _hex64(ks.get(lane_name)):
+        raise Refused("the receipt has no kinds_sha256 for lane %s" % lane_name)
+    if not isinstance(data, bytes) or not data:
+        raise Refused("cannot verify kinds_sha256: kinds.json of lane %s is not here" % lane_name)
+    if ks[lane_name] != _sha(data):
+        raise Refused("the receipt does not match: kinds.json of lane %s changed after the preflight" % lane_name)
 
 
 def stem_for(receipt, attempt, prefix):

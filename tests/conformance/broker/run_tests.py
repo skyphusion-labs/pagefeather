@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tests"))
-MIN_TESTS = 190   # a floor that a lost test file trips (201 ran on 2026-12-14); raise it when the suite grows
+MIN_TESTS = 245   # a floor that a lost test file trips (252 ran on 2026-12-14, after the ernst #2559 fixes); raise it when the suite grows
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.discover(os.path.join(HERE, "tests"), pattern="test_*.py", top_level_dir=os.path.join(HERE, "tests"))

@@ -1,7 +1,7 @@
 """The fixes for ernst's review of PR #2559 at bf5de808 (pullrequestreview-6342139890), one class per finding. Offline; every id, name and value here is fake.
 Each test is red on bf5de808 (or, where it closes a test gap, red on ernst's mutant) and green after its fix; the PR body maps finding -> commit -> test."""
 import json, os, signal, threading, time, unittest
-from _h import b, par, B4Case, FakeCF, ok, state, routes_for, H, PAID
+from _h import b, par, B4Case, FakeCF, ok, state, routes_for, make_receipt_for, H, PAID, RECEIPT_FILES
 
 STEM = "mr1214p-b01"
 BV = {"names": {"scripts": {"resident"}}, "ids": {}}   # a non-empty baseline view
@@ -237,6 +237,20 @@ class F1HaltStopsAMintInFlight(MintCase):
             b.mint_cf(self.STEM_B, self.cfg)
         self.assertEqual(self.w.posts(), [])
 
+    def test_a_process_halt_between_the_halt_read_and_the_post_refuses_with_no_post(self):
+        """The in-process reason (a signal, or a halt whose file cannot be written) has no file for check_not_halted to read: the re-read under the lock is what stops the POST."""
+        b.new_live_tokens(self.STEM_B)
+
+        def halt_in_process():
+            b.HALT.mine = "interrupted: signal 15"
+        self.w.on_groups = halt_in_process
+        try:
+            with self.assertRaises(b.Refused):
+                b.mint_cf(self.STEM_B, self.cfg)
+            self.assertEqual(self.w.posts(), [])
+        finally:
+            b.HALT.mine = None
+
     def test_the_signal_path_halt_refuses_the_next_mint(self):
         b.halt_all("broker end: interrupted: 15", account=False)
         self.assertIsNone(par.read_halt(b.RUN_ROOT, PAID))   # the signal path writes no account file ...
@@ -310,6 +324,7 @@ class RunJobCase(MintCase):
             return 0, "ok"
         b.box = box
         self.kinds = {"k": {"cf": self.cfg, "doc": "kind-doc:1"}}
+        self.arm_kinds(self.kinds)
         for d in ("state", "results", "creds", "jobs"):
             os.makedirs(os.path.join(b.S, d), exist_ok=True)
 
@@ -348,6 +363,62 @@ class F1RunJobReadsTheHalt(RunJobCase):
         self.assertEqual(self.w.alive, {})
 
 
+class F7ReceiptBindsTheFiles(B4Case):
+    """Finding 7 (MUST 21): receipt_format 1 bound the jobs, the adapter, preflight.py and box-job.sh only. A changed kinds.json, lanes.json or broker file after the preflight passed.
+    receipt_format 2 binds broker_sha256 (every broker *.py), lanes_file_sha256 and kinds_sha256 per lane; the broker checks them at the start and kinds.json again before every mint."""
+
+    def verify(self, files):
+        return par.verify_receipt(make_receipt_for(self.lanes, files=RECEIPT_FILES), self.lanes, "p", files)
+
+    def test_the_control_a_matching_receipt_passes(self):
+        self.verify(dict(RECEIPT_FILES))
+
+    def test_a_changed_kinds_lanes_or_broker_file_refuses_the_start(self):
+        for label, files in (("kinds.json", dict(RECEIPT_FILES, kinds_file=b"kinds-file-changed")),
+                             ("lanes.json", dict(RECEIPT_FILES, lanes_file=b"lanes-file-changed")),
+                             ("broker.py", dict(RECEIPT_FILES, broker_files=dict(RECEIPT_FILES["broker_files"], **{"broker.py": b"changed"}))),
+                             ("parallel.py", dict(RECEIPT_FILES, broker_files=dict(RECEIPT_FILES["broker_files"], **{"parallel.py": b"changed"}))),
+                             ("a new broker file", dict(RECEIPT_FILES, broker_files=dict(RECEIPT_FILES["broker_files"], **{"extra.py": b"x"}))),
+                             ("a removed broker file", dict(RECEIPT_FILES, broker_files={"broker.py": b"broker-file"})),
+                             ("kinds.json not here", dict(RECEIPT_FILES, kinds_file=None)), ("lanes.json not here", dict(RECEIPT_FILES, lanes_file=None)),
+                             ("no broker files", dict(RECEIPT_FILES, broker_files={}))):
+            with self.assertRaises(b.Refused, msg=label):
+                self.verify(files)
+
+    def test_a_format_1_receipt_is_refused(self):
+        def old(r):
+            r["receipt_format"] = 1
+            for k in ("broker_sha256", "lanes_file_sha256", "kinds_sha256"):
+                r.pop(k)
+        with self.assertRaises(b.Refused):
+            par.verify_receipt(make_receipt_for(self.lanes, mutate=old), self.lanes, "p", RECEIPT_FILES)
+
+    def test_kinds_json_changed_in_the_window_refuses_the_next_mint(self):
+        kinds = {"k": {"cf": {"policies": []}, "doc": "kind-doc:1"}}
+        self.arm_kinds(kinds)
+        self.assertEqual(b.load_kinds_checked(), kinds)   # the control
+        self.lead("kinds.json", {"k": {"cf": {"policies": [{"x": 1}]}, "doc": "kind-doc:1"}})   # the lead (or anyone) edits kinds.json after the preflight
+        with self.assertRaises(b.Refused):
+            b.load_kinds_checked()
+
+    def test_the_lanes_bytes_hashed_are_the_bytes_parsed(self):
+        p = os.path.join(self.tmp, "lanes.json")
+        data = json.dumps(self.lanes_obj).encode()
+        open(p, "wb").write(data)
+        lanes, got = par.read_lanes(p)
+        self.assertEqual(got, data)
+        self.assertEqual(lanes.lane("p").prefix, "mr1214p-")
+
+
+class F7KindsBeforeEveryMint(RunJobCase):
+    def test_a_kinds_change_after_the_receipt_means_no_mint_and_a_halt(self):
+        self.lead("kinds.json", {"k": {"cf": self.cfg, "doc": "kind-doc:2"}})
+        self.run_box()
+        self.assertEqual(self.w.posts(), [])
+        self.assertNotIn("create", self.calls)
+        self.assertIn("token mint refused", par.read_halt(b.RUN_ROOT, PAID) or "")
+
+
 class F5BoxThread(RunJobCase):
     """Finding 5, the box thread (mutants H7, S3, H13 were green): the status loop stops on a halt; the sweep is this box's only; a box error halts the account."""
 
@@ -371,6 +442,117 @@ class F5BoxThread(RunJobCase):
         finally:
             b.run_job = saved
         self.assertIn("job error", par.read_halt(b.RUN_ROOT, PAID) or "")
+
+
+class F8LaneNamesBindToTheLane(B4Case):
+    """Finding 8 (mutants L7 and O4 were green): a lane's prefix is its own letter's, and a sweep scope refuses a stem of another lane."""
+
+    def test_a_lane_with_another_letters_prefix_is_refused(self):
+        o = json.loads(json.dumps(self.lanes_obj)); o["lanes"]["p"]["prefix"] = "mr1214w-"; o["lanes"].pop("w")
+        with self.assertRaises(b.Refused): par.parse_lanes(o)
+        o = json.loads(json.dumps(self.lanes_obj)); o["lanes"]["p"]["prefix"] = "mr1214q-"
+        with self.assertRaises(b.Refused): par.parse_lanes(o)
+        par.parse_lanes(json.loads(json.dumps(self.lanes_obj)))   # the control
+
+    def test_a_scope_refuses_a_stem_of_another_lane(self):
+        for stem in ("mr1214w-b01", "mr1214q-b01", "mr1214p-x01", "mr1214p-"):
+            with self.assertRaises(b.Refused, msg=stem): par.Scope("mr1214p-", stem)
+        self.assertEqual(par.Scope("mr1214p-", "mr1214p-b01").stem, "mr1214p-b01")   # the control
+
+
+class F12TokenStatusInTheRecord(RunJobCase):
+    """Finding 12 (MUST 15): the three statuses of the token end (DELETE, verify 401, GET by id 404) go in the box record and tokens.json, not only in the log."""
+
+    def test_the_box_record_and_tokens_json_carry_the_three_statuses(self):
+        self.run_box()
+        rec = json.load(open(os.path.join(b.S, "results", self.STEM_B + ".json")))
+        st = rec.get("token_status")
+        self.assertTrue(st, rec.keys())
+        self.assertEqual({k: st[0][k] for k in ("delete", "verify", "get", "gone")}, {"delete": 200, "verify": 401, "get": 404, "gone": True})
+        self.assertEqual(self.record(self.STEM_B).get("status"), st)
+
+
+class F9ExclusiveOrder(B4Case):
+    """Finding 9 (MUST 9, the c1 row): the marker is written BEFORE the other locks and markers are read (two lanes that begin at once cannot both pass), and is removed on a refusal."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.tmp, "run"); os.makedirs(self.root)
+        self._olh = par.other_locks_held
+
+    def tearDown(self):
+        par.other_locks_held = self._olh
+        super().tearDown()
+
+    def test_the_marker_exists_when_the_other_locks_are_read(self):
+        seen = []
+
+        def spy(root, account, prefix):
+            seen.append(os.listdir(par.exclusive_dir(root, account)) if os.path.isdir(par.exclusive_dir(root, account)) else [])
+            return self._olh(root, account, prefix)
+        par.other_locks_held = spy
+        par.exclusive_begin(self.root, PAID, "mr1214p-")
+        self.assertEqual(seen, [["mr1214p-"]])
+        par.exclusive_end(self.root, PAID, "mr1214p-")
+
+    def test_a_refusal_leaves_no_marker_of_its_own(self):
+        other = par.lane_lock(self.root, PAID, "mr1214w-")
+        try:
+            with self.assertRaises(b.Refused): par.exclusive_begin(self.root, PAID, "mr1214p-")
+        finally:
+            os.close(other)
+        d = par.exclusive_dir(self.root, PAID)
+        self.assertEqual(os.listdir(d) if os.path.isdir(d) else [], [])
+        par.exclusive_begin(self.root, PAID, "mr1214p-")   # the control: alone, it is taken
+        par.exclusive_end(self.root, PAID, "mr1214p-")
+
+    def test_a_concurrent_begin_by_another_lane_is_seen(self):
+        """The window: lane w begins while lane p is between its own marker and the read. With the marker first, w sees p: never both pass."""
+        def spy(root, account, prefix):
+            if prefix == "mr1214p-":
+                par.other_locks_held = self._olh
+                with self.assertRaises(b.Refused): par.exclusive_begin(root, account, "mr1214w-")   # w begins in p's window: it sees p's marker
+            return self._olh(root, account, prefix)
+        par.other_locks_held = spy
+        try:
+            par.exclusive_begin(self.root, PAID, "mr1214p-")
+        except b.Refused:
+            pass
+        d = par.exclusive_dir(self.root, PAID)
+        self.assertLessEqual(len(os.listdir(d)), 1)   # never two holders
+        for n in os.listdir(d):
+            par.exclusive_end(self.root, PAID, n)
+
+
+class F9DeclaredIdleRecord(B4Case):
+    """Finding 9 (c): #2549 holds no lane lock, so the broker cannot see it run; a c1 row needs the lead's record that every declared user of the account is idle."""
+
+    NOW = 1797300000
+
+    def rec(self, **kw):
+        r = {"account": PAID, "idle": ["l"], "recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.NOW - 600))}
+        r.update(kw)
+        return r
+
+    def test_a_fresh_full_record_passes_and_every_gap_is_refused(self):
+        par.check_declared_idle(self.rec(), self.lanes, PAID, self.NOW)   # the control
+        bad = {"no record": None, "another account": self.rec(account="5" * 32), "a declared user missing": self.rec(idle=[]), "an extra key": dict(self.rec(), note="x"),
+               "stale (13 h)": self.rec(recorded_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.NOW - 13 * 3600))),
+               "in the future": self.rec(recorded_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.NOW + 3600))), "not a time": self.rec(recorded_utc="today")}
+        for label, r in bad.items():
+            with self.assertRaises(b.Refused, msg=label): par.check_declared_idle(r, self.lanes, PAID, self.NOW)
+
+
+class F10HyperdriveRoom(B4Case):
+    """Finding 10 (MUST 9): the caps fit in the FREE Hyperdrive configs (25 minus the resident ones), not in 25."""
+
+    def test_resident_configs_shrink_the_room(self):
+        total = par.account_parallel_sum(self.lanes, PAID)   # p 3 + w 3 + l 1 = 7
+        self.assertEqual(total, 7)
+        self.assertEqual(par.check_hyperdrive_room(self.lanes, "p", 25 - total), total)   # the control: just fits
+        with self.assertRaises(b.Refused): par.check_hyperdrive_room(self.lanes, "p", 25 - total + 1)
+        for bad in (-1, True, "3", None):
+            with self.assertRaises(b.Refused, msg=bad): par.check_hyperdrive_room(self.lanes, "p", bad)
 
 
 class MainCase(MintCase):
@@ -454,7 +636,7 @@ class MainCase(MintCase):
             os.close(b.LOCK["fd"])
         super().tearDown()
 
-    def run_main(self, parallel=2, max_boxes=6, jobs=None, kinds=None, assign=None, boxes=None, handover=False):
+    def run_main(self, parallel=2, max_boxes=6, jobs=None, kinds=None, assign=None, boxes=None, handover=False, drop=()):
         self.lanes_obj["lanes"]["p"].update(parallel=parallel, max_boxes=max_boxes)
         lp = os.path.join(self.tmp, "lanes.json"); json.dump(self.lanes_obj, open(lp, "w"))
         rp = os.path.join(self.tmp, "receipt.json"); json.dump({"receipt": {}}, open(rp, "w"))
@@ -467,8 +649,10 @@ class MainCase(MintCase):
         if handover:
             open(os.path.join(lead, "HANDOVER"), "w").close()
 
+        kinds_sha = par._sha(open(os.path.join(lead, "kinds.json"), "rb").read())
+
         def preflight():
-            b.RECEIPT["inner"] = {"jobs": {j: "0" * 64 for j in self.jobs}, "boxes": boxes}
+            b.RECEIPT["inner"] = {"jobs": {j: "0" * 64 for j in self.jobs if j not in drop}, "boxes": boxes, "kinds_sha256": {"p": kinds_sha}}
             self.events.append(("preflight", b.LOCK["fd"] is not None))
             return kinds
         b.preflight = preflight
@@ -529,7 +713,50 @@ class F5Main(MainCase):
         self.assertEqual(os.listdir(par.exclusive_dir(b.RUN_ROOT, PAID)), [])   # the c1 marker is removed when the row ends
 
     def idle_record(self):
-        pass   # finding 9 (c) adds the lead's record that #2549 is idle
+        """Finding 9 (c): the lead's record that every declared user of the account (l, #2549) is idle."""
+        rec = {"account": PAID, "idle": ["l"], "recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        json.dump(rec, open(os.path.join(self.tmp, "lead", "lane-p", "c1-idle.json"), "w"))
+
+    def test_no_row_starts_while_an_exclusive_row_runs(self):
+        """The exclusive row starts first (a1 sorts before k1): k1 waits until it ends (mutant C2: only the check on running exclusive rows stops it)."""
+        kinds = {"k": {"cf": self.cfg, "doc": "kind-doc:1"}, "x": {"cf": self.cfg, "doc": "kind-doc:1", "exclusive": True}}
+        self.idle_record()
+        self.run_main(parallel=3, jobs=["a1", "k1"], kinds=kinds, assign={"a1": "x", "k1": "k"})
+        self.assertEqual(sorted(s[0] for s in self.started), ["a1", "k1"])
+        self.assertEqual(self.started[0][0], "a1")
+        self.assertFalse(self.overlap("a1", "k1"))
+
+    def test_a_halt_during_a_turn_stops_the_next_start_in_the_same_turn(self):
+        """Mutant H8: the halt is read before EACH start, not only once per turn. The halt comes in right after the first box's claim, inside the same turn."""
+        real = par.claim_stem
+
+        def claim(state_dir, prefix, stem):
+            out = real(state_dir, prefix, stem)
+            par.write_halt(b.RUN_ROOT, PAID, "lane w saw a leak", "mr1214w-")
+            return out
+        par.claim_stem = claim
+        try:
+            self.run_main(parallel=3, max_boxes=6, jobs=["a1", "a2", "a3"])
+        finally:
+            par.claim_stem = real
+        self.assertEqual([s[0] for s in self.started], ["a1"])
+
+    def test_an_exclusive_row_without_the_idle_record_is_not_run_and_leaves_no_marker(self):
+        kinds = {"k": {"cf": self.cfg, "doc": "kind-doc:1"}, "x": {"cf": self.cfg, "doc": "kind-doc:1", "exclusive": True}}
+        self.run_main(parallel=3, jobs=["x1", "k1"], kinds=kinds, assign={"x1": "x", "k1": "k"})
+        self.assertEqual(sorted(s[0] for s in self.started), ["k1"])
+        d = par.exclusive_dir(b.RUN_ROOT, PAID)
+        self.assertEqual(os.listdir(d) if os.path.isdir(d) else [], [])
+
+    def test_an_exclusive_row_refused_by_the_plan_leaves_no_marker(self):
+        """Finding 9 (a): stem_for refuses a job that is not in the receipt; it runs before the marker, so the marker never leaks and lane w still mints."""
+        kinds = {"k": {"cf": self.cfg, "doc": "kind-doc:1"}, "x": {"cf": self.cfg, "doc": "kind-doc:1", "exclusive": True}}
+        self.idle_record()
+        self.run_main(parallel=3, jobs=["x1", "k1"], kinds=kinds, assign={"x1": "x", "k1": "k"}, drop=("x1",))
+        self.assertEqual(sorted(s[0] for s in self.started), ["k1"])
+        d = par.exclusive_dir(b.RUN_ROOT, PAID)
+        self.assertEqual(os.listdir(d) if os.path.isdir(d) else [], [])
+        par.check_no_exclusive(b.RUN_ROOT, PAID, "mr1214w-")
 
     def test_main_holds_the_lane_lock_before_the_first_read(self):
         os.makedirs(self.lanes_obj["run_root"], exist_ok=True)

@@ -66,7 +66,10 @@ Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every
 * A lane-wide sweep runs only when no box of the lane is live (MUST 3).
 * `pf-purge-budget` (one per account, no prefix) is accepted present or absent and never deleted (MUST 12).
 * A halt writes `run_root/halt/<account8>.json`; every lane on the account reads it before every mint; it deletes every live box's tokens first, then destroys the boxes (MUST 7).
-* An `exclusive` kind (the c1 row) runs only while no other lane lock on the account is held, and other lanes refuse to mint while its marker exists (MUST 9).
+* An `exclusive` kind (the c1 row) runs only while no other lane lock on the account is held, and other lanes refuse to mint while its marker exists (MUST 9). The marker is written first,
+  then the other locks and markers are read, and a refusal removes it, so two lanes that begin at once never both pass. #2549 holds no lane lock and the broker cannot see it run, so a c1 row
+  also needs the lead's record `lane-<letter>/c1-idle.json`: `{"account", "idle": [every declared user of the account], "recorded_utc"}`, at most 12 h old. Without it the row is not run.
+* The parallel caps on an account (the declared users included) fit in the FREE Hyperdrive configs: 25 minus the configs the lead's baseline holds (checked at the preflight, MUST 9).
 * Results sit on the results account, which is in no lane and holds no box token (MUST 8). A presign is limited to `box/<lane prefix>*` of the lane's own bucket.
 * Box tokens are account tokens named `<stem>-cf`, 3 h at most, up to 24 h only for a kind that states `life_reason` (MUST 14); a token is gone only when its own verify reads 401.
 * The database host is the one exact sprint host `rc1212-mysql.mysql.database.azure.com`; the live server name is refused in every form (MUST 17, 20c).
@@ -77,20 +80,29 @@ Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every
 `tests/conformance/preflight.sh` (#2546, rollins) writes a receipt only on a full pass: `{"receipt": {...}, "digest", "checks", "failed": 0, "caps", "created_utc", "result": "pass"}`.
 `digest` is the sha256 of the canonical JSON (`sort_keys`, separators `,` and `:`) of `receipt`. The broker refuses to start unless `parallel.verify_receipt` passes:
 
-* the wrapper says pass, zero failures, and the digest is the digest of its `receipt`; the keys are exactly `parallel.RECEIPT_KEYS`; `receipt_format` is 1;
+* the wrapper says pass, zero failures, and the digest is the digest of its `receipt`; the keys are exactly `parallel.RECEIPT_KEYS`; `receipt_format` is 2;
 * every job has a sha256, a box and a kind; no two jobs have one box; every box is a stem of a lane in `lanes.json`;
 * every lane the receipt names is in `lanes.json` with the same account and prefix, and this broker's lane is one of them; `lanes_sha256` and `caps_sha256` are the hashes of the receipt's own
   `lanes` and `caps`;
 * `caps.lanes.<letter>.{max_boxes, parallel}` equal what `lanes.json` installs; the highest box number (or the box count) plus `retries` is within `max_boxes`; `parallel.check_caps` passes
   (the parallel caps on the account, the declared users included, are at most 25, the free Hyperdrive limit);
 * `rules_sha256`, `preflight_sha256` and `box_job_sha256` are the hashes of `tests/conformance/preflight/broker_adapter.py`, `tests/conformance/preflight.py` and
-  `tests/conformance/box-job.sh` as they are now. A file that is not there refuses: until #2546 is merged the broker cannot start, by design.
+  `tests/conformance/box-job.sh` as they are now. A file that is not there refuses;
+* `broker_sha256` names every `*.py` of `tests/conformance/broker/` (`broker.py`, `parallel.py`, `make_lead_baselines.py`, `run_tests.py`) with its sha256, and the set and each hash are the files as they
+  are now; `lanes_file_sha256` is the sha256 of the bytes of the `lanes.json` the broker parsed (read once, hashed and parsed from the same bytes); `kinds_sha256.<letter>` is the sha256
+  of the lead's `lane-<letter>/kinds.json` (ernst #2559 finding 7). A changed broker file, lanes file or kinds file after the preflight refuses the start.
+
+`kinds.json` is checked against `kinds_sha256` again each time the main loop reads it and right before each box's mint: a change while the broker runs halts the lane.
 
 Each job is checked again when it is taken: the file must be a job of the receipt (the attempt id is the job name) and its sha256 must be the receipt's. A changed job is refused. The box
 of a job is the receipt's `boxes[job]`; a job of another lane is skipped.
 
-What the broker does not check from the receipt: `kinds` (the preflight's `SITE_KIND` values are not the lead's `kinds.json` rows), `fixtures_sha256` (the broker has no fixture inventory;
-it checks the shape only), and `round`.
+What the broker does not check from the receipt: `kinds` (the preflight's `SITE_KIND` values are not the lead's `kinds.json` rows; the rows are bound by `kinds_sha256`), `fixtures_sha256`
+(the broker has no fixture inventory; it checks the shape only), and `round`.
+
+Known gap (open, not fixed in #2559): the merged preflight (#2552) still uses its interim `broker_adapter.py`; its plan names lanes `P`/`W` and accounts by 8 hex, while
+`verify_receipt` wants the `lanes.json` letters and full 32-hex accounts and `caps.lanes.<letter>`. A real receipt therefore refuses at the broker start (it fails closed) until the
+adapter calls this module.
 
 ## Module API (for the preflight, #2546)
 

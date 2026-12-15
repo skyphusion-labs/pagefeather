@@ -179,6 +179,7 @@ class Decision(B4Case):
         p("take_job", lambda attempt, stem: (os.path.join(b.S, "jobs", "j.sh"), b"echo hi\n"))
         p("static_secret_values", lambda: ([TOK, AZPW], [PID]))
         p("mint_set", lambda run, cfg, known=(): ("p", {"cf_token_id8": "x"}))
+        p("load_kinds_checked", lambda: {"k": {"cf": {}, "azure": azure}})   # the receipt check of kinds.json is tested in test_ernst_2559.F7ReceiptBindsTheFiles
         p("halt_all", lambda why, account=True: b.HALT.__setitem__("why", why))
         p("box", fake_box)
         p("end_box_tokens", lambda why: True)
