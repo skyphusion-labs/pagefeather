@@ -96,13 +96,20 @@ git switch --detach '<release-tag>'
 
 If Ctrl-C interrupts the token prompt and hides terminal input, run `stty echo` to restore it.
 
+Run this block alone. Then run the next block.
+
 ```sh
 printf 'Cloudflare API token: '
 if stty -echo; then
   IFS= read -r CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
   stty echo
   printf '\n'
+else
+  printf '%s\n' 'Run this prompt in a terminal that supports stty.' >&2
 fi
+```
+
+```sh
 export ACCOUNT_ID=...                # the same id as CLOUDFLARE_ACCOUNT_ID in the onboarding step
 VARIANT=a MYSQL=external \
   MYSQL_HOST=... MYSQL_USER=... MYSQL_PASSWORD=... MYSQL_DATABASE=... \

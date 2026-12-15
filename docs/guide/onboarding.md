@@ -170,12 +170,16 @@ export PSCALE_ORG=...
 
 If Ctrl-C interrupts the token prompt and hides terminal input, run `stty echo` to restore it.
 
+Run this block alone. Then run the next block.
+
 ```sh
 printf 'Cloudflare API token: '
 if stty -echo; then
   IFS= read -r CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
   stty echo
   printf '\n'
+else
+  printf '%s\n' 'Run this prompt in a terminal that supports stty.' >&2
 fi
 ```
 
@@ -388,12 +392,22 @@ If Ctrl-C interrupts the token prompt and hides terminal input, run `stty echo` 
 
 ```sh
 mkdir pagefeather-run && cd pagefeather-run
+```
+
+Run this block alone. Then run the next block.
+
+```sh
 printf 'Cloudflare API token: '
 if stty -echo; then
   IFS= read -r CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
   stty echo
   printf '\n'
+else
+  printf '%s\n' 'Run this prompt in a terminal that supports stty.' >&2
 fi
+```
+
+```sh
 export CLOUDFLARE_ACCOUNT_ID=... PSCALE_ORG=...
 export PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
 export WFP_SAAS_ZONE_ID=... WFP_SAAS_FALLBACK=fallback.<your SaaS zone>
