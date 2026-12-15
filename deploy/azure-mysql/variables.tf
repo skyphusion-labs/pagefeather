@@ -173,6 +173,17 @@ variable "sql_mode" {
   default     = "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
 }
 
+variable "max_connections" {
+  description = "Server-wide max_connections. null (the default) keeps the server's own default (171 on B1ms) and makes no configuration resource. The sum of the site users' MAX_USER_CONNECTIONS plus the admin margin must stay under it (site_db.py checks that before it makes a user)."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.max_connections == null || (var.max_connections >= 10 && var.max_connections == floor(var.max_connections))
+    error_message = "max_connections must be null or a whole number of at least 10. Azure checks the SKU's own top (341 on B1ms, read with az mysql flexible-server parameter show -n max_connections)."
+  }
+}
+
 variable "tags" {
   description = "Tags on the resource group and the server."
   type        = map(string)

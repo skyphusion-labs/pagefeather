@@ -43,6 +43,38 @@ run "sprint_server_is_apart_from_the_live_one" {
   }
 }
 
+run "rc1212_sets_max_connections_341" {
+  command = plan
+
+  assert {
+    condition     = azurerm_mysql_flexible_server_configuration.this["max_connections"].value == "341"
+    error_message = "rc1212.tfvars sets max_connections 341 (CR #2610)."
+  }
+}
+
+run "max_connections_null_makes_no_resource" {
+  command = plan
+
+  variables {
+    max_connections = null
+  }
+
+  assert {
+    condition     = !contains(keys(azurerm_mysql_flexible_server_configuration.this), "max_connections")
+    error_message = "max_connections null keeps the server default and makes no configuration resource."
+  }
+}
+
+run "max_connections_below_10_is_refused" {
+  command = plan
+
+  variables {
+    max_connections = 5
+  }
+
+  expect_failures = [var.max_connections]
+}
+
 run "bad_server_name_is_refused" {
   command = plan
 
