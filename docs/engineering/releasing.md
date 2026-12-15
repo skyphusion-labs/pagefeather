@@ -71,6 +71,8 @@ A version tag `vX.Y.Z` ships the pinned lean engine (`runtime/engine.lock`) in b
 
 The custom engine (variant s1-lean) is a separate prerelease. Its assets are `pagefeather-engine-lean.js` and `pagefeather-engine-lean.wasm`. It carries notices by running `package-notices.sh <release dir> "" lean` before `SHA256SUMS`. That SOURCE names `engine/` at the tag, the pins and licences in `engine/licenses.tsv`, and `.github/workflows/pagefeather-engine.yml` (the variant in the lock, `LEAN_VARIANT`). `release-bundle.yml` does not publish that prerelease. To publish a new engine pin (#1556): put the reviewed pin in `runtime/engine-next.lock` (tag, `LEAN_VARIANT`, `LEAN_BUILD_RUN`, both sha256 values) and merge it; dispatch `pagefeather-engine` on main with `publish=true`, `lock=next` and `from_run` equal to its `LEAN_BUILD_RUN`; read the release assets back against the two hashes; then a second PR makes `engine.lock` say the same and deletes `engine-next.lock`. The default never names an asset that does not exist.
 
+When a release changes `runtime/engine.lock`, add the WfP engine upgrade command to its release notes. See [Updating a site](../../deploy/wfp/README.md#updating-a-site) and #1957.
+
 ## The bundle
 
 See [deploy/release/README.md](../../deploy/release/README.md) for what is in the bundle and how to check it.

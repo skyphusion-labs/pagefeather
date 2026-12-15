@@ -1278,13 +1278,14 @@ use_recorded_inputs() {
   esac
   # #642: the engine, checked in BOTH branches below. It is a file, so the recorded inputs cannot
   # bring it back; an update that builds another engine (or none: npm) is refused unless
-  # REPLACE_INPUTS=1. Before #642 an update without the pair silently rebuilt a lean site on npm.
+  # ENGINE_UPGRADE=1 or REPLACE_INPUTS=1. The content checks below still apply.
   engine_ensure || { echo "the PHP engine cannot be resolved; refused" >&2; return 2; }
   rc=0; python3 -I "$WFP/build_inputs.py" engine-check "$rec" > "$w/engine" 2>&1 || rc=$?
   case "$rc" in
     0) ;;
-    4) if [ "${REPLACE_INPUTS:-0}" = 1 ]; then echo "  REPLACE_INPUTS=1: the engine changes:"; cat "$w/engine"
-       else echo "this run would build another engine than the site runs; refused. Build the site's engine (PHP_ENGINE=npm, or PF_ENGINE_JS and PF_ENGINE_WASM; the default is the pinned lean engine, #771), or REPLACE_INPUTS=1 to change it on purpose:" >&2; cat "$w/engine" >&2; return 2; fi ;;
+    4) if [ "${ENGINE_UPGRADE:-0}" = 1 ]; then echo "  ENGINE_UPGRADE=1: the engine changes:"; cat "$w/engine"
+       elif [ "${REPLACE_INPUTS:-0}" = 1 ]; then echo "  REPLACE_INPUTS=1: the engine changes:"; cat "$w/engine"
+       else echo "this run would build another engine than the site runs; refused. Use the recorded engine (PHP_ENGINE=npm, or PF_ENGINE_JS and PF_ENGINE_WASM), or rerun with ENGINE_UPGRADE=1 to change the engine and keep the recorded content inputs." >&2; cat "$w/engine" >&2; return 2; fi ;;
     *) echo "cannot check the recorded engine; refused:" >&2; cat "$w/engine" >&2; return 2 ;;
   esac
   if [ "$(content_inputs_set)" = 0 ] && [ -z "${WOO_ACTIVE:-}" ]; then
