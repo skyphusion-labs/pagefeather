@@ -46,7 +46,7 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" = merge_group ]; then base="$MG_BASE"; head="$MG_HEAD"; else base="$PR_BASE"; head="$PR_HEAD"; fi
           [ -n "$base" ] && [ -n "$head" ] || { echo "::error::no base/head sha for event $EVENT"; exit 1; }
-          git diff --name-only "$base...$head" > changed.txt
+          git diff --name-only --no-renames -z "$base...$head" | tr '\0' '\n' > changed.txt
           echo "event=$EVENT base=$base head=$head files=$(wc -l < changed.txt)"
           if grep -E '^(runtime/|deploy/deploy\.sh$|deploy/wr$|deploy/tools/|\.github/workflows/opcache-build\.yml$)' changed.txt > matched.txt; then
             echo "matched $(wc -l < matched.txt) file(s); the build and e2e RUN:"; head -20 matched.txt
