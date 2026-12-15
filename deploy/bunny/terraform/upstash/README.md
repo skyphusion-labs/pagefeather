@@ -56,3 +56,6 @@ Choose one schedule owner per site. The Bunny installer can also manage
 schedules when you omit `--qstash-external-schedules` and leave
 `qstash` unset in Terraform. The [runtime configuration reference](../../../../research/bunny-edge/HANDOFF.md#configuration-and-fixture-install)
 lists the settings for manual deployments.
+
+The [live SQLite deployment results](../../../../docs/results.md#automated-bunny-edge-deployment)
+record the Redis cache check, QStash post publication, and snapshot restore.
