@@ -450,6 +450,9 @@ if BASH:
     shutil.rmtree(root, ignore_errors=True)
     rc, out, calls, root = run_job2("wa-c100", wacreds(extra="C20_USER=u\n"))
     check("job wa-c100: a C20 key is not in its fixed list", ("not in the fixed list" in out, "STEP 1" in out), (True, False))
+    stopf = os.path.join(root, "out", "STOP.txt")
+    check("job wa-c100 (box w5): the creds key check runs BEFORE the finalize trap: exit 19, the real reason is in out/STOP.txt, and the finalize never ran (it would have hidden it)",
+          (rc, os.path.exists(stopf) and "not in the fixed list" in open(stopf).read(), "finalize start" in out), (19, True, False))
     shutil.rmtree(root, ignore_errors=True)
     rc, out, calls, root = run_job2("wa-c100", wacreds(drop="C100_DATABASE=mr1214ldb100\n"))
     check("job wa-c100: the C100 keys are required", ("creds.env lacks the key C100_DATABASE" in out, "STEP 1" in out), (True, False))
@@ -593,7 +596,7 @@ if BASH:
             open(os.path.join(hp, "bin", "timeout"), "w").write("#!/bin/sh\nshift\nexec \"$@\"\n")
             for n_ in ("mysql", "timeout"): os.chmod(os.path.join(hp, "bin", n_), 0o755)
             open(os.path.join(hp, "ca.pem"), "w").write("x")
-            body = "set -u\nSPRINT_HOST=%s\nAZ_MYSQL_HOST=%s\nCA_PEM=%s\nC100_USER=%s\nC100_PASSWORD=pw0123456789ab\nC100_DATABASE=%s\n%s\n%s\n" % (HOST, host, os.path.join(hp, "ca.pem"), user, db, fn_text("mysql_sql"), fn_text("wa_reset_schema"))  # planted fake, gitleaks:allow
+            body = "set -u\nSPRINT_HOST=%s\nAZ_MYSQL_HOST=%s\nCA_PEM=%s\nC100_USER=%s\nC100_PASSWORD=pw0123456789ab\nC100_DATABASE=%s\n%s\n%s\n" % (HOST, host, os.path.join(hp, "ca.pem"), user, db, fn_text("mysql_sql"), fn_text("reset_schema") + [l_ for l_ in JOB.splitlines() if l_.startswith("wa_reset_schema()")][0])  # planted fake, gitleaks:allow
             body += ("echo SELECT 1 | mysql_sql \"$C100_USER\" C100_PASSWORD \"$C100_DATABASE\"\n" if mode == "sql" else "wa_reset_schema\n")
             hf = os.path.join(hp, "h.sh"); open(hf, "w").write(body)
             e = dict(os.environ, PATH=os.path.join(hp, "bin") + ":" + os.environ["PATH"], REC=os.path.join(hp, "rec"), STUB_TABLES=tables)
@@ -733,6 +736,215 @@ check("job.sh: the WfP constants", sorted(set(re.findall(r"WA_(?:SITE|NS|OUT|SIT
 check("job.sh: the token-check step names the CA id and the WfP read", ("--ca-id" in JOB and "--wfp" in JOB), True)
 check("the token docs list the six groups: job.sh, the README and lat_cf.py", [n for n, t in (("job.sh", JOB), ("README", open(os.path.join(HERE, "..", "README.md")).read()), ("lat_cf.py", read("lat_cf.py"))) if not all(g in t for g in ("Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write", "Workers Observability Read", "SSL and Certificates Read"))], [])
 check("untrusted.sh and prep.sh know the WfP cell: bundle-wa, build_a, Terraform and terraform init", ("bundle-wa" in UNT and "build_a" in UNT, "terraform" in PREP and "tfr shared init" in PREP), (True, True))
+
+# ---- fail fast (#2571): the error-rate stop, the smoke cell, NOT RUN, the bounded login, the progress line, and the job's smoke and progress wiring
+import io as _io
+att.LOGIN_WAITS_S = (0, 0, 0, 0)   # the real waits are 2, 4, 8, 16 s; a test must not sleep them
+check("fail fast: the limits are fixed numbers (limit 0.5, 20 requests, 180 s window, waits 2 4 8 16 = 30 s, budget 180 s)",
+      (att.ERROR_RATE_LIMIT, att.ERROR_RATE_MIN_N, att.ERROR_RATE_WINDOW_S, (2, 4, 8, 16) == (2, 4, 8, 16), att.LOGIN_BUDGET_S), (0.5, 20, 180, True, 180))
+# the pure rule: control (a healthy cell does not stop), then each way it must stop or must not
+check("rate_stop control: 4 errors of 40 (10%) does not stop", att.rate_stop(40, 4, 30), None)
+check("rate_stop RED: 30 errors of 40 (75%) stops, and the reason names the rate, the count, the limit and the window", [x in (att.rate_stop(40, 30, 30) or "") for x in ("75%", "30 of 40", "50%", "180 s")], [True] * 4)
+check("rate_stop: exactly 50% does not stop (the limit is passed, not met)", att.rate_stop(40, 20, 30), None)
+check("rate_stop: too few requests to read (19 of 19 failed) does not stop yet", att.rate_stop(19, 19, 5), None)
+check("rate_stop: after the first 3 minutes the rule is off (a long cell that degrades late is data)", att.rate_stop(400, 400, 181), None)
+t = att.Tally()
+for c in (200, 201, 500, 503, "EXC", 403, 302, "LOGIN"): t.add(c)
+check("Tally: 5xx, aborts and client errors are separate, and their sum is every row that is not a 200 or 201", (t.n, t.e5xx, t.aborts, t.client, t.errors), (8, 2, 1, 3, 6))
+
+class FfStub(http.server.BaseHTTPRequestHandler):
+    mode = "ok"; flip_after = 15; n = [0]; logins = [0]; lock = threading.Lock()
+    def log_message(self, *a): pass
+    def send(self, code, body=b"", extra=()):
+        self.send_response(code)
+        for k, v in extra: self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        with FfStub.lock: FfStub.n[0] += 1; k = FfStub.n[0]
+        if FfStub.mode == "allbad": return self.send(500, b"x")
+        if FfStub.mode == "flip" and k > FfStub.flip_after: return self.send(500, b"x")
+        if self.path.startswith("/wp-admin/admin-ajax.php"): return self.send(200, b"0" if FfStub.mode == "nononce" else b"abc123def4")
+        return self.send(200, b"page")
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path.startswith("/wp-login.php"):
+            with FfStub.lock: FfStub.logins[0] += 1
+            if FfStub.mode == "login502": return self.send(502, b"bad gateway")
+            if FfStub.mode == "wrongpw": return self.send(200, b"form again")
+            return self.send(302, b"", [("Location", "/wp-admin/"), ("Set-Cookie", "wpsess=t; Path=/")])
+        return self.send(201, b"{}")
+fsrv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FfStub); threading.Thread(target=fsrv.serve_forever, daemon=True).start()
+FSITE = "http://127.0.0.1:%d" % fsrv.server_address[1]
+FW = tempfile.mkdtemp(prefix="mr1214ff.")
+fadm = os.path.join(FW, "adm.json"); open(fadm, "w").write(json.dumps({"user": "admin", "password": "pw"}))
+def ffcell(cls, users, mode, smoke=False, seconds=20.0, max_requests=0, flip_after=15):
+    FfStub.mode, FfStub.flip_after = mode, flip_after
+    FfStub.n[0] = FfStub.logins[0] = 0
+    d = tempfile.mkdtemp(prefix="c.", dir=FW)
+    a = types.SimpleNamespace(site=FSITE, cfg="ff", cls=cls, users=users, seconds=seconds, rep=1, phase="warm", raw=os.path.join(d, "raw.jsonl"), errlog="", token_file="",
+                              admin_file=fadm, max_requests=max_requests, smoke=smoke, progress_file=os.path.join(d, "progress.json"), stop_file=os.path.join(d, "STOP.txt"))
+    so = _io.StringIO()
+    with contextlib.redirect_stdout(so), contextlib.redirect_stderr(_io.StringIO()):
+        t0 = time.time(); rc = att.run_cell(a); dt = time.time() - t0
+    rd = lambda p: open(p).read() if os.path.exists(p) else ""
+    prog = json.loads(rd(a.progress_file)) if rd(a.progress_file) else None
+    return types.SimpleNamespace(rc=rc, out=so.getvalue(), stop=rd(a.stop_file), prog=prog, raw=rd(a.raw), dt=dt, req=FfStub.n[0], logins=FfStub.logins[0])
+
+# the error-rate stop, end to end: the site answers 200 to the path probe, then 500 to everything
+r = ffcell("guest-uncached", 3, "ok", seconds=1.0)
+check("cell control: a healthy cell exits 0, writes no STOP line, and ends with the state cell-done", (r.rc, r.stop, r.prog and r.prog["state"], r.prog and r.prog["e5xx"]), (0, "", "cell-done", 0))
+r = ffcell("guest-uncached", 3, "flip", seconds=60.0)
+check("cell RED: the error-rate stop FIRES (exit 4) long before the 60 s of the cell, with a STOP line naming the rate and the limit",
+      (r.rc, r.dt < 20, "error rate" in r.stop and "50%" in r.stop and "STOPPED:" in r.stop), (4, True, True))
+check("cell RED: the progress line says cell-stopped, counts the 5xx and carries the reason; the rows so far are kept and the cell-window row is written",
+      (r.prog["state"], r.prog["e5xx"] >= 10, r.prog["requests"] >= 20, "error rate" in r.prog["stop"], '"cls": "cell-window"' in r.raw), ("cell-stopped", True, True, True, True))
+r = ffcell("guest-cached", 2, "allbad")
+check("NOT RUN: a site that answers no 200 page is NOT RUN (exit 3) with the reason, and NO row is written (no empty cell)", (r.rc, "not_run" in r.out and "no guest path ends in a 200 page" in r.out, r.raw, r.prog["state"]), (3, True, "", "not-run"))
+r = ffcell("admin-page", 2, "login502")
+check("NOT RUN: a login that answers 502 is retried a bounded number of times (1 + 4 waits = 5 tries), then the cell is NOT RUN (exit 3) with the status in the reason, and no row is written",
+      (r.rc, r.logins, "the login answered 502" in r.out and "after 5 tries" in r.out, r.raw), (3, 5, True, ""))
+r = ffcell("admin-page", 2, "wrongpw")
+check("NOT RUN: a login that answers the form again (a wrong password) is NOT retried: one try, then NOT RUN", (r.rc, r.logins), (3, 1))
+r = ffcell("admin-page", 2, "nononce")
+check("NOT RUN: a login that redirects but holds no nonce (a lost session) is NOT RUN with that reason", (r.rc, "holds no nonce" in r.out, r.raw), (3, True, ""))
+r = ffcell("admin-page", 2, "ok", seconds=1.0, max_requests=6)
+check("NOT RUN control: a site that answers the login and the nonce runs the cell (exit 0) and writes rows", (r.rc, r.raw.count('"code": 200') >= 1), (0, True))
+
+# the smoke cell: ONE error stops it at once
+r = ffcell("guest-uncached", 1, "ok", smoke=True, seconds=20.0, max_requests=8)
+check("smoke control: a healthy smoke cell exits 0 with no STOP line", (r.rc, r.stop), (0, ""))
+r = ffcell("guest-uncached", 1, "flip", smoke=True, seconds=20.0, max_requests=8, flip_after=10)
+check("smoke RED: ONE 500 stops the smoke cell (exit 5) at once, and STOP.txt names the smoke cell and the code",
+      (r.rc, r.dt < 10, "smoke cell ff guest-uncached" in r.stop and "answered 500" in r.stop, r.prog["state"]), (5, True, True, "stopped"))
+r = ffcell("admin-page", 2, "login502", smoke=True)
+check("smoke RED: a login that answers 5xx is a STOP (exit 5) with the reason in STOP.txt, after the bounded retries", (r.rc, "the login answered 502" in r.stop, r.logins), (5, True, 5))
+r = ffcell("admin-page", 2, "wrongpw", smoke=True)
+check("smoke RED (w4): an admin login that does not hold (the password is wrong: the form comes back) writes STOP.txt at once and ends the smoke cell (exit 5), after ONE try", (r.rc, "the login answered 200" in r.stop, "STOPPED:" in r.stop, r.logins, r.prog["state"]), (5, True, True, 1, "stopped"))
+r = ffcell("admin-page", 2, "nononce", smoke=True)
+check("smoke RED: a lost session (no nonce) is a STOP (exit 5)", (r.rc, "holds no nonce" in r.stop), (5, True))
+
+# login_retry: bounded, and only a transient failure is retried
+sleeps = []
+FfStub.mode = "login502"
+o, why = att.login_retry(FSITE, ("admin", "pw"), waits=(2, 4, 8, 16), sleep=sleeps.append)
+check("login_retry: a transient failure sleeps the waits 2, 4, 8, 16 (30 s in all) and no more, then returns the reason", (o, sleeps, "502" in why), (None, [2, 4, 8, 16], True))
+sleeps = []; FfStub.mode = "wrongpw"
+o, why = att.login_retry(FSITE, ("admin", "pw"), waits=(2, 4, 8, 16), sleep=sleeps.append)
+check("login_retry control: a wrong password is not transient: no sleep", (o, sleeps), (None, []))
+sleeps = []; FfStub.mode = "ok"
+o, why = att.login_retry(FSITE, ("admin", "pw"), waits=(2, 4, 8, 16), sleep=sleeps.append)
+check("login_retry control: a good login returns the session with no sleep", (o is not None, sleeps), (True, []))
+shutil.rmtree(FW, ignore_errors=True)
+
+# the progress command
+PW = tempfile.mkdtemp(prefix="mr1214pg.")
+pf = os.path.join(PW, "progress.json")
+rcp = att.main(["progress", "--out", pf, "--cfg", "wa-c100", "--cell", "deploy", "--state", "running"])
+d0 = json.load(open(pf))
+check("progress command: it writes cfg, cell, state and zero counts, with a UTC time", (rcp, d0["cfg"], d0["cell"], d0["state"], d0["requests"], d0["at"].endswith("Z")), (0, "wa-c100", "deploy", "running", 0, True))
+d0["at"] = "2000-01-01T00:00:00Z"; json.dump(d0, open(pf, "w"))
+att.main(["progress", "--out", pf, "--refresh"])
+d1 = json.load(open(pf))
+check("progress --refresh: a fresh `at` and everything else unchanged", (d1["at"] != "2000-01-01T00:00:00Z", {k: v for k, v in d1.items() if k != "at"} == {k: v for k, v in d0.items() if k != "at"}), (True, True))
+check("progress --refresh with NO file is not a crash (the job's loop can run before the first line)", att.main(["progress", "--out", os.path.join(PW, "none.json"), "--refresh"]), 0)
+shutil.rmtree(PW, ignore_errors=True)
+
+# job.sh: the wiring, run for real as bash functions with a stub python3 for the client
+def fn_one(name, text=JOB):
+    m = re.search(r"^%s\(\) \{[^\n]*\n" % name, text, re.M)
+    if not m: return ""
+    first = m.group(0)
+    if first.rstrip().endswith("}") and first.count("{") == first.count("}"): return first
+    end = re.compile(r"^\}\n", re.M).search(text, m.end())
+    return text[m.start():end.end()] if end else ""
+sys.path.insert(0, os.path.join(HERE, ".."))
+import box as _box
+check("job.sh: the pre-box gate reads it (BOX_PREBOX line, CONFIGS line) and prep.sh (PF_SHA line)",
+      (bool(_box.PREBOX_REQUIRED.search(JOB)), _box.prebox_facts(JOB.replace("__CONFIGS__", "wa-c100"), PREP.replace("__PF_SHA__", "a" * 40))), (True, ("a" * 40, ["wa-c100"])))
+check("job.sh: the progress loop starts after the finalize trap and the finalize stops it and puts a last line",
+      (0 <= JOB.find("trap finalize EXIT") < JOB.find("progress_loop &"), "kill \"$PROG_PID\"" in JOB, 'progress_state - job stopped' in JOB), (True, True, True))
+if BASH:
+    FN = "".join(fn_one(n) for n in ("progress_push", "progress_state", "cell_run", "cell_reason", "cell_verdict", "smoke_cfg"))
+    check("job.sh: the functions of the fail-fast wiring were found", [n for n in ("progress_push", "progress_state", "cell_run", "cell_reason", "cell_verdict", "smoke_cfg") if not fn_one(n)], [])
+    check("job.sh: run_cfg runs the smoke cells after the instrument probes and BEFORE the cold idle, and the rep loop acts on cell_verdict",
+          (JOB.find("probe2") >= 0 and JOB.find('smoke_cfg "$cfg" "$url" "$woo"') > JOB.find("probe2"), 0 <= JOB.find('smoke_cfg "$cfg" "$url" "$woo"') < JOB.find('log "cold idle'),
+           '[ "$verdict" = 10 ] && break' in JOB, '[ "$verdict" = 11 ] && break' in JOB), (True, True, True, True))
+    def harness(script_tail, env_extra=None):
+        rt = tempfile.mkdtemp(prefix="mr1214h.")
+        os.makedirs(os.path.join(rt, "bin")); os.makedirs(os.path.join(rt, "stage"))
+        stub = os.path.join(rt, "bin", "python3")
+        open(stub, "w").write('#!/bin/sh\ncase " $* " in\n *" cell "*)\n  echo "$*" >> "$RT/cell.calls"\n  case " $* " in *" --cls $STUB_FAIL_CLS "*) echo "$STUB_CELL_OUT"; exit "${STUB_FAIL_RC:-5}";; esac\n  echo \'{"cell": "x"}\'; exit "${STUB_CELL_RC:-0}";;\nesac\nexec %s "$@"\n' % REAL_PY)
+        os.chmod(stub, 0o755)
+        cstub = os.path.join(rt, "bin", "curl")   # a curl stub: one line per call, the exit code from STUB_CURL_RC
+        open(cstub, "w").write('#!/bin/sh\necho "$*" >> "$RT/curl.calls"\nexit "${STUB_CURL_RC:-0}"\n'); os.chmod(cstub, 0o755)
+        pre = ('set -uo pipefail\nRT=%s; O=$RT/stage; ATT=%s; PROG=$RT/progress.json; PROGCFG=$RT/progress.cfg; TOKF=/dev/null; ADMF=/dev/null; LOGSVC=svc; export RT\n'
+               'epoch() { date -u +%%s; }\nlog() { echo "$*"; }\nnote() { echo "$*" >> "$O/notes.txt"; }\ndie() { echo "DIE $2: $1"; exit "$2"; }\n'
+               'is_a() { [ "${STUB_IS_A:-0}" = 1 ]; }\nfetch_logs() { echo "fetch_logs $*" >> "$RT/fl.calls"; return "${STUB_LOGS_RC:-0}"; }\n') % (rt, os.path.join(HERE, "..", "..", "..", "tests", "load", "attrib.py"))
+        hf = os.path.join(rt, "h.sh"); open(hf, "w").write(pre + FN + script_tail)
+        e = dict(os.environ, PATH=os.path.join(rt, "bin") + ":" + os.environ["PATH"], STUB_FAIL_CLS="none")
+        e.update(env_extra or {})
+        p = subprocess.run([BASH, hf], capture_output=True, text=True, timeout=60, env=e)
+        rd = lambda n: open(os.path.join(rt, n)).read() if os.path.exists(os.path.join(rt, n)) else ""
+        return p.returncode, p.stdout + p.stderr, rd("cell.calls").splitlines(), rd("stage/STOP.txt"), rd("progress.json"), rd("stage/notes.txt"), rt
+    rc, out, calls, stop, prog, notes, rt = harness('smoke_cfg a-c100 http://x.invalid 0\n')
+    check("smoke_cfg control: a healthy site runs guest-uncached, admin-page and rest-write (no woo-admin when WooCommerce does not answer), each --smoke, rep 0, with the progress and stop files",
+          (rc, [c.split("--cls ")[1].split()[0] for c in calls], all(" --smoke " in c and "--rep 0" in c and "--progress-file" in c and "--stop-file" in c for c in calls)), (0, ["guest-uncached", "admin-page", "rest-write"], True))
+    rc, out, calls, stop, prog, notes, rt = harness('smoke_cfg a-c100 http://x.invalid 1\n')
+    check("smoke_cfg: with WooCommerce answering, woo-admin is a fourth smoke cell", [c.split("--cls ")[1].split()[0] for c in calls][-1], "woo-admin")
+    rc, out, calls, stop, prog, notes, rt = harness('smoke_cfg a-c100 http://x.invalid 0\n', {"STUB_FAIL_CLS": "admin-page"})
+    check("smoke_cfg RED: a smoke cell that exits 5 ends the job at once (die 26 names the cell), the cells after it never run, and the progress line is put now",
+          (rc, "DIE 26: smoke cell admin-page failed" in out, [c.split("--cls ")[1].split()[0] for c in calls]), (26, True, ["guest-uncached", "admin-page"]))
+    rc, out, calls, stop, prog, notes, rt = harness('smoke_cfg a-c100 http://x.invalid 0\n', {"STUB_IS_A": "1", "STUB_LOGS_RC": "1"})
+    check("smoke_cfg RED: a CUT logs query on the smoke window is a STOP (die 25), STOP.txt names the cell and the cut, and the progress line says stopped",
+          (rc, "DIE 25" in out, "the Workers Logs query was cut" in stop, '"state": "stopped"' in prog, len(calls)), (25, True, True, True, 1))
+    rc, out, calls, stop, prog, notes, rt = harness('smoke_cfg a-c100 http://x.invalid 0\n', {"STUB_IS_A": "1"})
+    check("smoke_cfg control: with the logs query answering, every smoke cell also reads its window (3 reads, none cut)", (rc, open(os.path.join(rt, "fl.calls")).read().count("fetch_logs")), (0, 3))
+    rc, out, calls, stop, prog, notes, rt = harness('cell_run --site x; echo "rc=$?"\nsed -n 1p "$O/windows.txt"\n', {"STUB_FAIL_CLS": "any"})
+    check("cell_run: the client's output joins windows.txt and its exit code is returned unchanged", (rc, "rc=0" in out), (0, True))
+    rc, out, calls, stop, prog, notes, rt = harness('cell_run --site x --cls rest-write; echo "rc=$?"\ncell_reason\n', {"STUB_FAIL_CLS": "rest-write", "STUB_FAIL_RC": "3", "STUB_CELL_OUT": '{"cell": "rest-write", "not_run": "the login answered 502 (after 5 tries)"}'})
+    check("cell_run and cell_reason: exit 3 comes back as 3, and the NOT RUN reason is read from the client's JSON line", ("rc=3" in out, "the login answered 502 (after 5 tries)" in out), (True, True))
+    # (#2571, box w4) every a cell resets its database BEFORE the Hyperdrive config and the site are made: a database that still holds WordPress keeps the old admin password
+    def a_harness(tables, user="mr1214lc20", db="mr1214ldb20", sticky=""):
+        hp = tempfile.mkdtemp(prefix="mr1214a.")
+        try:
+            os.makedirs(os.path.join(hp, "bin")); rec = os.path.join(hp, "rec")
+            open(rec + ".tables", "w").write(tables)
+            open(os.path.join(hp, "bin", "mysql"), "w").write('#!/bin/sh\nq=$(cat)\ncase "$q" in\n *table_name*) cat "$REC.tables" ;;\n *COUNT*) wc -l < "$REC.tables" | tr -d " " ;;\n *DROP*) echo "mysql DROP" >> "$REC.order"; [ -n "$STICKY" ] || : > "$REC.tables" ;;\nesac\n')
+            open(os.path.join(hp, "bin", "timeout"), "w").write("#!/bin/sh\nshift\nexec \"$@\"\n")
+            open(os.path.join(hp, "bin", "node"), "w").write('#!/bin/sh\necho "node $*" >> "$REC.order"\nexit 1\n')
+            open(os.path.join(hp, "bin", "python3"), "w").write('#!/bin/sh\ncase "$*" in *lat_cf*) echo "lat $3" >> "$REC.order"; [ "$3" = hyperdrive-create ] && echo 0123456789abcdef0123456789abcdef; exit 0;; esac\nexec %s "$@"\n' % REAL_PY)
+            for n_ in ("mysql", "timeout", "node", "python3"): os.chmod(os.path.join(hp, "bin", n_), 0o755)
+            open(os.path.join(hp, "ca.pem"), "w").write("x")
+            body = ("SPRINT_HOST=%s; AZ_MYSQL_HOST=%s; CA_PEM=%s/ca.pem; C20_USER=%s; C20_PASSWORD=pwxxxxxxxxxxxx; C20_DATABASE=%s; C100_USER=%s; C100_PASSWORD=pwxxxxxxxxxxxx; C100_DATABASE=%s\n"
+                    "LAT=/x/lat_cf.py; ST=%s; HDMADE=%s/hd; SITES_MADE=%s/sites; PFD=/x; RT=%s; PLACEMENT_A=azure:eastus; HD_CA_CERT_ID=c\n%s\n%s\n%s\ndeploy_cfg a-c20; echo \"rc=$?\"\n"
+                    % (HOST, HOST, hp, user, db, user, db, hp, hp, hp, hp, fn_one("mysql_sql"), fn_one("reset_schema"), fn_one("deploy_cfg")))  # planted fake, gitleaks:allow
+            hf = os.path.join(hp, "h.sh"); open(hf, "w").write(body)
+            r = subprocess.run([BASH, hf], capture_output=True, text=True, timeout=60, env=dict(os.environ, PATH=os.path.join(hp, "bin") + ":" + os.environ["PATH"], REC=rec, STICKY=sticky))
+            return r.stdout + r.stderr, (open(rec + ".order").read().split("\n")[:-1] if os.path.exists(rec + ".order") else [])
+        finally:
+            shutil.rmtree(hp, ignore_errors=True)
+    out_, order_ = a_harness("t1\nt2\n")
+
+    check("a cell: order is DROP, then hyperdrive-create, then the site add (worker add)", (order_[0], order_[1], order_[-1].startswith("node ")), ("mysql DROP", "lat hyperdrive-create", True))
+    out_, order_ = a_harness("")
+    check("a cell control: an already empty database sends no DROP and goes on to the Hyperdrive create", ("mysql DROP" in order_, "lat hyperdrive-create" in order_), (False, True))
+    out_, order_ = a_harness("t1\nt2\n", sticky="1")
+    check("a cell RED: a database that still holds tables after the DROP stops the cell BEFORE any Hyperdrive config or site is made (rc=1)", ("rc=1" in out_, "still holds objects" in out_, [o for o in order_ if o.startswith(("lat", "node"))]), (True, True, []))
+    out_, order_ = a_harness("t1\n", db="otherlane")
+    check("a cell RED: a database that is not this lane's is refused, nothing dropped, nothing made", ("rc=1" in out_, order_), (True, []))
+    for crc, want_rc, want_note in (("0", 0, ""), ("3", 10, "NOT RUN (the login answered 502 (after 5 tries))"), ("4", 11, "STOPPED EARLY by the error rate"), ("1", 10, "NOT RUN (the client exited 1; see STOP.txt)"), ("5", 10, "the client exited 5")):
+        rc, out, calls, stop, prog, notes, rt = harness('printf "%s\\n" \'{"cell": "x", "not_run": "the login answered 502 (after 5 tries)"}\' > "$RT/cell.out"\ncell_verdict ' + crc + ' a-c100 rest-write 100 2; echo "verdict=$?"\n')
+        check("cell_verdict %s: returns %d and the note says %r" % (crc, want_rc, want_note), ("verdict=%d" % want_rc in out, want_note in notes, ("a-c100 rest-write 100 clients rep 2 onward" in notes) if want_note else notes == ""), (True, True, True))
+    rc, out, calls, stop, prog, notes, rt = harness('progress_state wa-c100 deploy running\nprogress_state - job stopped "job rc 22 at step 4 x"\ncat "$PROG"\n')
+    d_ = json.loads(out.strip().splitlines()[-1])
+    check("progress_state: a line between cells (cfg, cell, state, and a stop reason), counts zero", (d_["cell"], d_["state"], d_["stop"], d_["requests"]), ("job", "stopped", "job rc 22 at step 4 x", 0))
+    rc, out, calls, stop, prog, notes, rt = harness('progress_state a deploy running\nprogress_push; echo "push rc=$?"\n')
+    check("progress_push control: with NO cfg (a test, or a box made without a progress url) it is a quiet no-op", ("push rc=0" in out, os.path.exists(os.path.join(rt, "curl.calls"))), (True, False))
+    rc, out, calls, stop, prog, notes, rt = harness(': > "$PROGCFG"\nprogress_state a deploy running\nprogress_push; echo "push rc=$?"\n', {"STUB_CURL_RC": "0"})
+    cc = open(os.path.join(rt, "curl.calls")).read().splitlines() if os.path.exists(os.path.join(rt, "curl.calls")) else []
+    check("progress_push: with the cfg it puts through `curl -K <cfg>` (the url is in the cfg, not argv), 15 s limit, twice here (state, then push)", (len(cc), all("-K " + rt + "/progress.cfg" in c and "-m 15" in c for c in cc)), (2, True))
+    rc, out, calls, stop, prog, notes, rt = harness(': > "$PROGCFG"\nprogress_state a deploy running\nprogress_push; echo "push rc=$?"\n', {"STUB_CURL_RC": "22"})
+    check("progress_push RED path: a failed put never fails the job (rc 0) and is logged in progress.put.log", ("push rc=0" in out, "progress put failed" in open(os.path.join(rt, "progress.put.log")).read()), (True, True))
 
 print("FAILS: %d" % fails)
 sys.exit(1 if fails else 0)

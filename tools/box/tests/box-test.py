@@ -1219,6 +1219,12 @@ else:
     if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
     check("mr1214 latency job: tools/box/tests/mr1214-test.py passes (exit 0)", _rc, 0)
 
+# 12f. the fail-fast tools (#2571): the pre-box check (prebox.py), the create gate and the status progress line (box.py), the chain (chain.py). Needs nothing outside tools/box,
+# so it runs in a mutation copy too: the P-, PB- and CH- mutants below are caught by it.
+_rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "prebox-test.py")], env=dict(os.environ), limit=900)
+if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
+check("fail-fast tools: tools/box/tests/prebox-test.py passes (exit 0)", _rc, 0)
+
 # 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
@@ -1333,6 +1339,33 @@ MUTANTS = (
     ("J-ua-post", "the wpcheck login POST goes out without a User-Agent (Python's default: Cloudflare 1010)", 'headers={"User-Agent": UA, "content-type"', 'headers={"content-type"'),
     ("J-ua-get", "the wpcheck GET goes out without a User-Agent", 'headers={"User-Agent": UA}', 'headers={}'),
     ("J-brace", "the remove token stays exported in the job shell (remove_and_read as a brace body)", _fn, _brace),
+    # fail fast (#2571): P- edits box.py, PB- edits prebox.py, CH- edits chain.py; prebox-test.py (step 12f, run inside each copy) must go red
+    ("P-gate", "create does not call the pre-box gate", "why_prebox = prebox_error(job, prep, run, d)", "why_prebox = None"),
+    ("P-age", "a stale pre-box marker passes", "    if age > PREBOX_MAX_AGE_S:", "    if False:"),
+    ("P-sha", "a marker for another PF_SHA passes", '    if m.get("sha") != sha:', "    if False:"),
+    ("P-run", "a marker for another run passes", '    if m.get("run") != run:', "    if False:"),
+    ("P-configs", "a marker for other CONFIGS passes", '    if m.get("configs") != configs:', "    if False:"),
+    ("P-bypass-log", "--no-prebox is not logged", '            with open(os.path.join(d, "prebox-bypass.log"), "a") as fh:\n                fh.write(line + "\\n")', "            pass"),
+    ("P-bypass-reason", "--no-prebox takes no reason", '            if not reason.strip() or reason.startswith("--"):', "            if False:"),
+    ("P-status-404", "status reads a missing progress object as unreadable, not none", '    if code == 404:\n        return "progress none', '    if False:\n        return "progress none'),
+    ("P-status-json", "status crashes on a progress object that is not JSON", '    except ValueError:\n        return "progress unreadable (not JSON)"', '    except ZeroDivisionError:\n        return "progress unreadable (not JSON)"'),
+    ("P-status-clean", "status prints control characters from the box", '"".join(ch if 32 <= ord(ch) < 127 else "?" for ch in str(v))[:n]', "str(v)[:n]"),
+    ("P-names", "create asks for no progress.json put url", '["box.log", "progress.json"]', '["box.log"]'),
+    ("P-ud-cfg", "the user-data makes no progress.cfg", '"printf \'url = \\"%%s\\"\\\\nupload-file = \\"/root/progress.json\\"\\\\n\' %s >> /root/progress.cfg" % _sh(puts["progress.json"])] if "progress.json" in puts else []', '"true"] if False else []'),
+    ("P-ud-mode", "progress.cfg is not 0600", '": > /root/progress.cfg; chmod 600 /root/progress.cfg"', '": > /root/progress.cfg; chmod 644 /root/progress.cfg"'),
+    ("PB-ca", "prebox accepts a 32 hex CA id", '        if not CA_UUID.fullmatch(env["HD_CA_CERT_ID"]):', "        if False:"),
+    ("PB-wfp", "prebox token-check never asks for --wfp", 'wfp = ["--wfp"] if any(c.startswith("wa-") for c in configs) else []', "wfp = []"),
+    ("PB-caid", "prebox token-check never reads the CA id", '(["--ca-id", ca] if ca else [])', "[]"),
+    ("PB-rm-marker", "prebox leaves an older marker after a failed run", "        os.remove(marker)  # a failed run must leave NO marker, an older pass included", "        pass  # a failed run must leave NO marker, an older pass included"),
+    ("PB-token-del", "prebox passes when the token delete is not confirmed", '            if rc != 0:\n                failure = (failure + "; " if failure else "") + "token-delete:', '            if False:\n                failure = (failure + "; " if failure else "") + "token-delete:'),
+    ("PB-verify-del", "prebox leaves a config after a failed verify", '                drc, _ = run_cmd(latc + ["hyperdrive-delete", hid, "--made-file", made], env, "hyperdrive-delete")  # always: a verify that failed must not leave the config', '                drc = 0  # always: a verify that failed must not leave the config'),
+    ("PB-inv", "prebox ignores owned names left on the account", '                if rc != 0:\n                    run_cmd(latc + ["inventory"]', '                if False:\n                    run_cmd(latc + ["inventory"]'),
+    ("CH-fetch-file", "the chain does not read the fetched out.tgz", "        if not (os.path.isfile(f) and os.path.getsize(f) > 0):", "        if False:"),
+    ("CH-groups", "the chain accepts any token groups", '            elif set(m.get("groups") or []) != WANT_GROUPS or len(m.get("groups") or []) != 6:', "            elif False:"),
+    ("CH-life", "the chain accepts any token life", "                if left is None or left > MAX_LIFE_S:", "                if left is None:"),
+    ("CH-policy-del", "a token that failed the policy is not deleted", '                d.run(os.environ.get("PREBOX_DEL_CMD", "false").split() + [tid], dict(os.environ))  # a token that failed the policy is deleted now', "                pass  # a token that failed the policy is deleted now"),
+    ("CH-build-failed", "the chain does not stop on a FAILED build", '            if m.get(s):\n                raise Stop(step, "%s reads %s" % (run, s))', '            if False:\n                raise Stop(step, "%s reads %s" % (run, s))'),
+    ("CH-ip", "the chain accepts an unassigned IP", 'or ip == "0.0.0.0":', "or False:"),
 )
 if not os.environ.get("BOX_NO_MUTANTS"):
     import concurrent.futures, hashlib
@@ -1343,7 +1376,7 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         shutil.copytree(os.path.join(HERE, "..", "..", "..", "tests", "conformance"), root + "/tests/conformance", ignore=shutil.ignore_patterns("__pycache__"))  # the real finalize test runs scan.py and redact.py
         os.makedirs(root + "/tests/load"); shutil.copy(os.path.join(HERE, "..", "..", "..", "tests", "load", "attrib.py"), root + "/tests/load/attrib.py")  # mr1214-test.py (step 12e) loads it
         os.makedirs(root + "/deploy/wfp/tests"); shutil.copy(os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), root + "/deploy/wfp/tests/fake-s3.py")
-        bp = root + ("/tools/box/jobs/fr1208-proof/job.sh" if name.startswith("J-") else "/tools/box/box.py"); src = open(bp).read(); loaded = None
+        bp = root + ("/tools/box/jobs/fr1208-proof/job.sh" if name.startswith("J-") else "/tools/box/prebox.py" if name.startswith("PB-") else "/tools/box/chain.py" if name.startswith("CH-") else "/tools/box/box.py"); src = open(bp).read(); loaded = None
         if edit:
             a, b = edit
             if src.count(a) != 1: return name, "NOT LOADED (edit text occurs %d times)" % src.count(a), None

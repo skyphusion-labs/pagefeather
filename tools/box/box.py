@@ -6,6 +6,11 @@
                                                 --creds-late: <untrusted> runs FIRST as a non-root user with no creds; <job-script>
                                                 runs as root only after build-done and the creds (see build_userdata).
                                                 A run name that already has an ids.json is refused.
+                                                PRE-BOX GATE (#2571): a job script that holds the line `# BOX_PREBOX: required` (the mr1214 latency job) is created
+                                                only when `prebox-ok` in the run's state dir was written by `prebox.py` for the SAME run, the SAME PF_SHA (the
+                                                `PF_SHA=` line of --prep) and the SAME CONFIGS (the `CONFIGS=` line of the job), under 30 minutes ago. Otherwise create
+                                                refuses, before any call, and names why. `--no-prebox "<reason>"` bypasses it: loud on stderr and appended to
+                                                `prebox-bypass.log` in the state dir, never silent. The marker is a guard against forgetting, not a security boundary.
   box.py release <run> <creds-file>             put the creds at the box's ONE presigned GET, wait for its read marker,
                                                 delete them (always, even on Ctrl-C), read back 404 (a HEAD that still finds
                                                 them FAILS). A --creds-late run is REFUSED unless build-done reads 200 and
@@ -15,7 +20,10 @@
                                                 read 404, the instance (ids.json) reads active and running in the Vultr API, and destroy has not run. It puts at
                                                 the creds2 key only, stops waiting the moment FAILED or done appears, deletes in a finally, and passes only on
                                                 creds2-read 200 AND a HEAD 404 after. Run it by hand, once wants-creds2 reads 200 (TM-FR1208-BOX 15).
-  box.py status  <run>                          the box's markers in R2 (started, build-done, creds-read, wants-creds2, creds2-read, done, FAILED)
+  box.py status  <run>                          the box's markers in R2 (started, build-done, creds-read, wants-creds2, creds2-read, done, FAILED), then ONE line
+                                                `progress ...` from progress.json (the job puts it every 60 s: state, cfg, cell, elapsed, requests, 5xx, aborts,
+                                                client errors, age, a stop reason). A missing or unreadable object prints `progress none` or `progress unreadable`;
+                                                a lead's watcher stops on `state=stopped`, `state=cell-stopped` or a `stop=` field (#2571).
   box.py fetch   <run> <out-dir>                download the box's outputs
   box.py destroy <run>                          delete the instance, then the firewall; read both back gone; read the creds
                                                 objects (creds and creds2; delete any that is there) and fail unless each reads 404;
@@ -30,7 +38,7 @@ Environment: VULTR_API_KEY; BOX_CREDS_FILE and BOX_CREDS2_FILE (every value is c
 its keys that are identifiers, exempt; #1405); BOX_R2_ENDPOINT, BOX_R2_BUCKET, BOX_R2_KEY_ID, BOX_R2_SECRET (an R2 S3 key for the results
 bucket); BOX_REGION (lax), BOX_PLAN (vhf-3c-8gb); BOX_STARTED_WAIT_S (optional startup wait); BOX_BUILD_TIMEOUT_S (untrusted build, default 7200); BOX_JOB_TIMEOUT_S (--creds2 only: the limit on the whole job, default 10800). State (ids) goes to $BOX_STATE_DIR (default ~/scratch/box/<run>).
 """
-import base64, json, os, re, secrets as _secrets, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, calendar, json, os, re, secrets as _secrets, sys, time, urllib.error, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import presign as _presign  # noqa: E402
@@ -42,6 +50,97 @@ CREDS2_MARKERS = ("wants-creds2", "creds2-read")  # presigned only for a --creds
 CREDS2_KEYS = ("PS_REMOVE_TOKEN_ID", "PS_REMOVE_TOKEN")
 DEFAULT_TUNE = dict(build_timeout_s=7200, creds_polls=240, creds_poll_s=15, job_timeout_s=10800, creds2_polls=240, creds2_poll_s=15, put_retry_s=5)
 MAX_URL_LIFE_S = 12 * 3600  # a creds2 url never lives longer than this (TM 7); create refuses a derived life past it
+
+# The pre-box gate (#2571). tools/box/prebox.py writes PREBOX_MARKER in the run's state dir after every check passed; create reads it.
+PREBOX_MARKER = "prebox-ok"
+PREBOX_MAX_AGE_S = 30 * 60
+PREBOX_REQUIRED = re.compile(r"^# BOX_PREBOX: required$", re.M)
+PREBOX_SHA = re.compile(r"^PF_SHA=([0-9a-f]{40})$", re.M)
+PREBOX_CONFIGS = re.compile(r'^CONFIGS="([^"\n]*)"$', re.M)
+
+
+def prebox_facts(job_text, prep_text):
+    """(sha, configs) a prebox marker must match: the PF_SHA= line of the prep script and the CONFIGS="..." line of the job, or None for one that is not there."""
+    s = PREBOX_SHA.search(prep_text or "")
+    c = PREBOX_CONFIGS.search(job_text or "")
+    return (s.group(1) if s else None), (c.group(1).split() if c else None)
+
+
+def write_prebox_marker(state_dir, run, sha, configs, inventory="clean", now=None):
+    now = int(time.time() if now is None else now)
+    doc = {"run": run, "sha": sha, "configs": list(configs), "inventory": inventory, "at": now, "at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))}
+    path = os.path.join(state_dir, PREBOX_MARKER)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(doc, fh)
+        fh.write("\n")
+    os.replace(tmp, path)
+    return doc
+
+
+def prebox_error(job_text, prep_text, run, state_dir, now=None):
+    """Why create must refuse for want of a fresh pre-box pass, or None. Only a job that holds `# BOX_PREBOX: required` is gated."""
+    if not PREBOX_REQUIRED.search(job_text or ""):
+        return None
+    sha, configs = prebox_facts(job_text, prep_text)
+    if sha is None:
+        return "the job needs a pre-box pass, and --prep holds no PF_SHA=<40 hex> line to match it against"
+    if configs is None:
+        return 'the job needs a pre-box pass, and holds no CONFIGS="..." line (the operator step was not done)'
+    path = os.path.join(state_dir, PREBOX_MARKER)
+    try:
+        m = json.load(open(path))
+        if not isinstance(m, dict):
+            raise ValueError("not an object")
+    except OSError:
+        return "no pre-box pass for this run (%s is missing): run tools/box/prebox.py first" % path
+    except ValueError:
+        return "the pre-box marker %s is unreadable: run tools/box/prebox.py again" % path
+    now = time.time() if now is None else now
+    if m.get("run") != run:
+        return "the pre-box marker is for run %r, not %r" % (m.get("run"), run)
+    if m.get("sha") != sha:
+        return "the pre-box marker is for another PF_SHA (marker %s, prep %s): run prebox.py again" % (str(m.get("sha"))[:12], sha[:12])
+    if m.get("configs") != configs:
+        return "the pre-box marker is for other CONFIGS (marker %s, job %s): run prebox.py again" % (" ".join(map(str, m.get("configs") or [])), " ".join(configs))
+    at = m.get("at")
+    if not isinstance(at, (int, float)) or isinstance(at, bool):
+        return "the pre-box marker has no time: run prebox.py again"
+    age = now - at
+    if age < -60:
+        return "the pre-box marker is dated in the future: run prebox.py again"
+    if age > PREBOX_MAX_AGE_S:
+        return "the pre-box marker is %d min old (the limit is %d): run prebox.py again" % (age // 60, PREBOX_MAX_AGE_S // 60)
+    return None
+
+
+def _clean(v, n=120):
+    """A value from the box, made safe to print: printable ASCII only, cut to n."""
+    return "".join(ch if 32 <= ord(ch) < 127 else "?" for ch in str(v))[:n]
+
+
+def progress_line(st, key, now=None):
+    """The one `progress ...` line of `status`, from progress.json: never raises (a missing, unreadable or odd object is a line, not a crash)."""
+    code, body = st.get("%s/progress.json" % key)
+    if code == 404:
+        return "progress none (no progress.json yet)"
+    if code != 200:
+        return "progress unreadable (HTTP %s)" % code
+    try:
+        d = json.loads(body.decode("utf-8", "replace"))
+        if not isinstance(d, dict):
+            raise ValueError("not an object")
+    except ValueError:
+        return "progress unreadable (not JSON)"
+    age = ""
+    try:
+        age = " age=%ds" % max(0, int((time.time() if now is None else now) - calendar.timegm(time.strptime(str(d.get("at")), "%Y-%m-%dT%H:%M:%SZ"))))
+    except (ValueError, OverflowError):
+        age = " age=unknown"
+    stop = _clean(d.get("stop", ""))
+    return "progress state=%s cfg=%s cell=%s elapsed=%ss requests=%s 5xx=%s aborts=%s client_errors=%s%s%s" % (
+        _clean(d.get("state", "?")), _clean(d.get("cfg", "")), _clean(d.get("cell", "")), _clean(d.get("elapsed_s", "?")), _clean(d.get("requests", "?")),
+        _clean(d.get("e5xx", "?")), _clean(d.get("aborts", "?")), _clean(d.get("client_errors", "?")), age, (" stop=%s" % stop) if stop else "")
 
 PUT_REQUEST = r'''put_request() {
   local max_time=$1 retry_time=$2 code attempt
@@ -217,7 +316,7 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
         "REQ=( %s )" % req,
         # finish <rc>: ONE exit path. The creds file is removed, every output is shipped, a required output that is absent or empty
         # turns rc into 1 (pc1202 M6), and the terminal marker is written.
-        'finish() { local rc=$1 jrc=$1 f; rm -f /root/creds.env /root/creds.env.part /root/get.cfg /root/creds2.env /root/creds2.env.part; rm -rf /root/creds2.d',
+        'finish() { local rc=$1 jrc=$1 f; rm -f /root/creds.env /root/creds.env.part /root/get.cfg /root/progress.cfg /root/creds2.env /root/creds2.env.part; rm -rf /root/creds2.d',
         '  for f in /root/out/*; do if [ -f "$f" ]; then put "$f" "out/$(basename "$f")" || rc=1; fi; done',
         '  for f in "${REQ[@]}"; do [ -s "/root/out/$f" ] || { echo "required output missing or empty: $f"; rc=1; }; done',
         '  echo "job script rc $jrc, final rc $rc"; put /root/box.log box.log || rc=1; if [ "$rc" = 0 ]; then mark done || rc=1; fi; [ "$rc" = 0 ] || mark FAILED; exit "$rc"; }',
@@ -239,6 +338,9 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
         "  loginctl list-users --no-legend > /root/lu.txt 2>/dev/null; if [ -n \"$(awk '$2==\"pfjob\"' /root/lu.txt)\" ]; then echo 'pfjob has a systemd user manager'; bad=1; fi",
         "  if [ -e /var/lib/systemd/linger/pfjob ]; then echo 'pfjob has lingering enabled'; bad=1; fi",
         '  return $bad; }',
+        # the progress.json url (#2571): a root-only curl -K file the trusted job reads (url and the file to upload), never an argv, a variable or the environment
+        *([": > /root/progress.cfg; chmod 600 /root/progress.cfg",
+           "printf 'url = \"%%s\"\\nupload-file = \"/root/progress.json\"\\n' %s >> /root/progress.cfg" % _sh(puts["progress.json"])] if "progress.json" in puts else []),
         "mkdir -p /root/out; mark started || finish 1",
         "echo %s | base64 -d > /root/job.sh" % b64(job_script),
     ]
@@ -597,16 +699,30 @@ def main(argv):
         need = os.environ.get("BOX_RUN_MUST_CONTAIN", "")  # a sprint tag every run name must carry (TM-BL1203 MUST 3)
         if need and need not in run:
             print("run name %s does not contain %s (BOX_RUN_MUST_CONTAIN): refused" % (run, need), file=sys.stderr); return 2
-        used = run_markers(st, key)
-        if used:
-            print("run name %s was used before (markers present or unreadable: %s): pick a new name, nothing was created" % (run, " ".join(used)), file=sys.stderr); return 3
-        if os.path.exists(os.path.join(d, "ids.json")):
-            print("run %s already has an ids.json in %s: refused (a second create would lose the first box's ids and reuse its urls)" % (run, d), file=sys.stderr); return 2
         flags = argv[4:]
         def opt(name):
             return open(flags[flags.index(name) + 1]).read() if name in flags else None
         job = open(argv[3]).read(); late = "--creds-late" in flags; want_creds = "--creds" in flags or late; creds2 = "--creds2" in flags
         untrusted, prep = opt("--untrusted"), opt("--prep")
+        # the pre-box gate (#2571): refused before any call. --no-prebox "<reason>" is the loud, logged bypass.
+        why_prebox = prebox_error(job, prep, run, d)
+        if why_prebox and "--no-prebox" in flags:
+            reason = flags[flags.index("--no-prebox") + 1] if flags.index("--no-prebox") + 1 < len(flags) else ""
+            if not reason.strip() or reason.startswith("--"):
+                print('--no-prebox needs a reason: --no-prebox "<why>": refused, nothing created', file=sys.stderr); return 2
+            sha_b = (prebox_facts(job, prep)[0] or "unknown")
+            line = "%s run=%s sha=%s PREBOX BYPASSED (%s): %s" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), run, sha_b, _clean(why_prebox, 200), _clean(reason, 200))
+            print("PREBOX BYPASSED: " + line, file=sys.stderr)
+            with open(os.path.join(d, "prebox-bypass.log"), "a") as fh:
+                fh.write(line + "\n")
+        elif why_prebox:
+            print("pre-box check refused the create: %s. Nothing was created. (A bypass is --no-prebox \"<reason>\": logged, never silent.)" % why_prebox, file=sys.stderr); return 2
+        used = run_markers(st, key)
+        if used:
+            print("run name %s was used before (markers present or unreadable: %s): pick a new name, nothing was created" % (run, " ".join(used)), file=sys.stderr); return 3
+        if os.path.exists(os.path.join(d, "ids.json")):
+            print("run %s already has an ids.json in %s: refused (a second create would lose the first box's ids and reuse its urls)" % (run, d), file=sys.stderr); return 2
+
         if late and untrusted is None:
             print("--creds-late needs --untrusted <file>", file=sys.stderr); return 2
         if creds2 and not late:
@@ -639,7 +755,7 @@ def main(argv):
         if "out.tgz" in opt_outs:
             print("out.tgz is the required output of the conformance job and cannot be optional (out.tgz?): refused, nothing created", file=sys.stderr); return 2
         # the creds2 markers get their own short-lived urls, below
-        names = [m for m in MARKERS if m not in CREDS2_MARKERS] + ["box.log"] + ["out/" + n for n in outs + opt_outs]
+        names = [m for m in MARKERS if m not in CREDS2_MARKERS] + ["box.log", "progress.json"] + ["out/" + n for n in outs + opt_outs]
         puts = {n: st.presign("PUT", "%s/%s" % (key, n), exp) for n in names}
         # the creds object has a key no other run shares, and its GET url outlives the build limit, the creds poll and a margin, not 6 days
         creds_name = "creds-%s.env" % _secrets.token_hex(8)
@@ -696,6 +812,7 @@ def main(argv):
         print("release2", {k: v for k, v in r.items()}); return 0 if r["ok"] else 1
     if cmd == "status":
         for m in MARKERS: print(m, st.head("%s/%s" % (key, m)) == 200)  # build-done is set only by --creds-late
+        print(progress_line(st, key))
         return 0
     if cmd == "fetch":
         why = outputs_error(os.environ.get("BOX_OUTPUTS", ""))
