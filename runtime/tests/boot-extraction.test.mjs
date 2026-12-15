@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { zipSync } from 'fflate';
 import { BootRefused, createGateClock } from '../boot-gate.mjs';
 import { boot } from '../index/boot.mjs';
 import { createRuntimeLife } from '../index/runtime-life.mjs';
@@ -41,6 +47,40 @@ test('a boot superseded during instantiation wait returns the replacement for it
 	rt.instantiating = null;
 	resolve();
 	assert.equal(await superseded, existing);
+});
+
+test('Worker boot writes only allowed SQL modes to wp-runtime.php', async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'boot-sql-mode-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	globalThis.require ??= createRequire(import.meta.url);
+	const loaderPath = join(dir, 'loader.mjs');
+	writeFileSync(loaderPath, readFileSync(new URL('../vendor/php_8_3.js', import.meta.url)));
+	const assets = {
+		loader: await import(pathToFileURL(loaderPath)),
+		wasmModule: new WebAssembly.Module(readFileSync(new URL('../vendor/php_8_3.wasm', import.meta.url))),
+		siteZip: zipSync({ wordpress: {} }),
+		opcacheZip: zipSync({}),
+	};
+	for (const [mode, want] of [
+		['ANSI_QUOTES', null],
+		['no_engine_substitution', 'NO_ENGINE_SUBSTITUTION'],
+	]) {
+		await t.test(mode, async () => {
+			const rt = { bootGen: 0, runtimeSerial: 0, memOf: new WeakMap() };
+			const { php } = await boot(origin, bootContext(rt, {
+				env: { HYPERDRIVE_SQL_MODE: mode }, assets, packs: {},
+				ledger: { register() {} }, remoteOn: () => false,
+			}));
+			try {
+				const config = php.readFileAsText('/wordpress/wp-runtime.php');
+				assert.match(config, /define\('WP_HOME'/);
+				const define = config.split('\n').find((line) => line.startsWith("define('HYPERDRIVE_SQL_MODE'"));
+				assert.equal(define ?? null, want ? `define('HYPERDRIVE_SQL_MODE', ${JSON.stringify(want)});` : null);
+			} finally {
+				php.exit(0);
+			}
+		});
+	}
 });
 
 test('a dropped runtime is released after the active run and changes only its own state', () => {
