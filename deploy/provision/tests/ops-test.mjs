@@ -261,7 +261,7 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
   ok('installWordPress: no SPIKE_TOKEN throws (needs the site secret to authorize)', threw);
   threw = false; try { await installWordPress({ hostname: 'x.dev', spikeToken: 'tok', adminPassword: 'short', fetchImpl: async () => ({}) }); } catch { threw = true; }
   ok('installWordPress: an admin password under 12 chars throws', threw);
-  let m = 0; const retryF = async () => { m++; if (m < 2) return { ok: false, status: 403, json: async () => ({}) }; return { ok: true, status: 200, json: async () => ({ out: '{"installed":true}' }) }; };
+  let m = 0; const retryF = async () => { m++; if (m < 2) return { ok: false, status: 503, json: async () => ({}) }; return { ok: true, status: 200, json: async () => ({ out: '{"installed":true}' }) }; };
   const r3 = await installWordPress({ hostname: 'x.dev', spikeToken: 'tok', adminPassword: 'abcdefghijkl', fetchImpl: retryF, retries: 3, intervalMs: 1 });
   ok('installWordPress: retries a transient failure then succeeds', r3.installed === true && m === 2);
   // the dispatch-binding path routes via env.DISPATCHER.get(scriptName).fetch(), no public HTTP
@@ -293,26 +293,45 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
     const el = clock.t - t0;
     ok('1815: no-site forever: fails after at least 90 s and under 95 s', threw !== null && el >= 90_000 && el < 95_000);
   }
-  // everything else keeps the short budget (6 tries, 2 s apart)
-  const others = [
-    ['401', () => new Response('Unauthorized SECRETBODY', { status: 401 })],
-    ['403', () => new Response('Forbidden SECRETBODY', { status: 403 })],
+  // #2572: 401 and 403 fail on try 1 (a wrong token never waits); 404 and 5xx are waited out for the 120 s budget.
+  const leak = (logs) => !logs.join('\n').match(/SECRETBODY|SECRETTOKEN|SECRETPASSWORD|x-spike-token|x-admin-password/);
+  for (const [label, make] of [['401', () => new Response('Unauthorized SECRETBODY', { status: 401 })], ['403', () => new Response('Forbidden SECRETBODY', { status: 403 })]]) {
+    const clock = mkClock(); const t0 = clock.t; let n = 0; const logs = []; let threw = null;
+    try { await installWordPress({ ...args, retries: 6, clock, log: (l) => logs.push(l), fetchImpl: async () => (n++, make()) }); } catch (e) { threw = e; }
+    ok(`2572: ${label} fails on try 1, no wait`, threw !== null && n === 1 && clock.t === t0 && /after 1 tries/.test(threw.message));
+    ok(`2572: ${label}: the log has the status and no header, body or token`, logs.length === 1 && leak(logs) && /HTTP \d{3}/.test(logs[0]));
+  }
+  const waited = [
     ['503', () => new Response('SECRETBODY', { status: 503 })],
     ['404 with another body', () => new Response('SECRETBODY', { status: 404, headers: { 'x-wfp-error': 'no-site' } })],
     ['404 with no x-wfp-error', () => new Response('No site at this address.\n', { status: 404 })],
     ['404 with another x-wfp-error', () => new Response('No site at this address.\n', { status: 404, headers: { 'x-wfp-error': 'bad-entry' } })],
   ];
-  for (const [label, make] of others) {
+  for (const [label, make] of waited) {
     const clock = mkClock(); const t0 = clock.t; let n = 0; const logs = []; let threw = null;
     try { await installWordPress({ ...args, retries: 6, clock, log: (l) => logs.push(l), fetchImpl: async () => (n++, make()) }); } catch (e) { threw = e; }
-    ok(`1815: ${label}: the short budget (6 tries, under 15 s)`, threw !== null && n === 6 && clock.t - t0 < 15_000);
-    ok(`1815: ${label}: the log has the status and no header, body or token`, logs.length === 6 && !logs.join('\n').match(/SECRETBODY|SECRETTOKEN|SECRETPASSWORD|x-spike-token|x-admin-password/) && /HTTP \d{3}/.test(logs[0]));
+    const el = clock.t - t0;
+    ok(`2572: ${label} past the budget: fails after 100 s and within 120 s, naming the budget`, threw !== null && el >= 100_000 && el <= 120_000 && n > 6 && /120 s install budget/.test(threw.message));
+    ok(`2572: ${label}: the log has the status and no header, body or token`, logs.length === n && leak(logs) && /HTTP \d{3}/.test(logs[0]));
+    ok(`2572: ${label}: the wait grows from 2 s and stops at 10 s`, clock.slept[0] === 2000 && clock.slept[1] === 4000 && clock.slept[2] === 8000 && Math.max(...clock.slept) === 10_000);
   }
-  // a different answer after no-site ends the extra wait (the short budget counts the other answers)
+  // the w4 sequence (box run 2026-12-15): 404, 500, 500, 503, 503, 404, then 200
+  {
+    const clock = mkClock(); const seq = [404, 500, 500, 503, 503, 404]; let n = 0;
+    const r = await installWordPress({ ...args, retries: 6, clock, fetchImpl: async () => (n < seq.length ? new Response('x', { status: seq[n++] }) : (n++, GOOD())) });
+    ok('2572: the w4 sequence (404, 500, 500, 503, 503, 404, then 200) installs', r.installed === true && n === 7);
+  }
+  // a redirect is never followed and never waited on
   {
     const clock = mkClock(); let n = 0; let threw = null;
-    try { await installWordPress({ ...args, retries: 3, clock, fetchImpl: async () => (n++ < 10 ? NOSITE() : new Response('x', { status: 503 })) }); } catch (e) { threw = e; }
-    ok('1815: after no-site, a 503 is counted against the short budget', threw !== null && n === 10 + 3);
+    try { await installWordPress({ ...args, clock, fetchImpl: async () => (n++, new Response('', { status: 302, headers: { location: 'https://other.example/' } })) }); } catch (e) { threw = e; }
+    ok('2572: a redirect fails on try 1', threw !== null && n === 1 && /redirect/.test(threw.message));
+  }
+  // a different answer after no-site: the 503 is waited out on the budget, counted from the first try
+  {
+    const clock = mkClock(); const t0 = clock.t; let n = 0; let threw = null;
+    try { await installWordPress({ ...args, clock, fetchImpl: async () => (n++ < 10 ? NOSITE() : new Response('x', { status: 503 })) }); } catch (e) { threw = e; }
+    ok('2572: after no-site, a 503 is waited out on the budget from the first try', threw !== null && n > 10 && clock.t - t0 <= 120_000);
   }
   // finding 21: body.errors is cleaned and capped in the thrown message
   {

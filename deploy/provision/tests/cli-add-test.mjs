@@ -43,7 +43,7 @@ const parsedFor = (tokenFile) => ({ cmd: 'add', kind: 'a', name: 'atest', hyperd
 async function run(api, tokenFile, extraEnv, overrides = {}) {
   const outs = [], errs = [];
   const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tokenFile), env(extraEnv),
-    { out: (s) => outs.push(s), err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0, ...overrides } });
+    { out: (s) => outs.push(s), err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0, ...overrides } });
   return { r, outText: outs.join('\n'), errText: errs.join('\n') };
 }
 const count = (hay, needle) => hay.split(needle).length - 1;
@@ -134,12 +134,12 @@ ok('N6: --token-file - is refused', await rej(() => parseArgs(['add', '--kind', 
   const outs = [];
   const api = fakeApi();
   const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(undefined), env({ GITHUB_ACTIONS: 'true', CI: 'true' }),
-    { out: (x) => outs.push(x), err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
+    { out: (x) => outs.push(x), err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 } });
   ok('N7: ::add-mask:: of the password is the first stdout line, before the JSON', outs.length === 2 && outs[0] === `::add-mask::${r.summary.admin.password}` && outs[1].startsWith('{'));
   for (const actions of [undefined, 'false', '1']) {
     const quiet = [];
     await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: fakeApi().fetchImpl }, parsedFor(undefined), env({ GITHUB_ACTIONS: actions }),
-      { out: (x) => quiet.push(x), err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
+      { out: (x) => quiet.push(x), err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 } });
     ok(`N7: GITHUB_ACTIONS=${actions} emits JSON without a mask line`, quiet.length === 1 && quiet[0].startsWith('{'));
   }
 }
@@ -185,7 +185,7 @@ ok('N6: --token-file - is refused', await rej(() => parseArgs(['add', '--kind', 
   const runCheck = async (checkFetch, tag) => {
     const outs = [], errs = [];
     const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: fakeApi().fetchImpl }, parsedFor(join(dir, `${tag}.token`)), env({ POST_CHECK: '1', WOO_ACTIVE: '0' }),
-      { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0 }, checkFetch, checkClock: { sleep, retryMs: 3000 } });
+      { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 }, checkFetch, checkClock: { sleep, retryMs: 3000 } });
     return { r, errText: errs.join('\n') };
   };
   try {
@@ -266,7 +266,7 @@ const markedEntry = (extra = {}, startedAt = new Date(Date.now() - 3600e3).toISO
 async function runWith(api, tf, over = {}) {
   const outs = [], errs = [];
   const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf), env(),
-    { out: (s) => outs.push(s), err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0, ...over } });
+    { out: (s) => outs.push(s), err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0, ...over } });
   return { r, outText: outs.join('\n'), errText: errs.join('\n') };
 }
 {
@@ -350,7 +350,7 @@ async function runWith(api, tf, over = {}) {
   const runCap = async (api, tf) => {
     const outs = [], errs = [];
     let msg = null;
-    try { await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf), env(), { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0 } }); }
+    try { await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf), env(), { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 } }); }
     catch (e) { msg = e.message; }
     return { msg, errText: errs.join('\n') };
   };
@@ -378,7 +378,7 @@ async function runWith(api, tf, over = {}) {
   const api = fakeApi(); const inner = api.fetchImpl;
   api.fetchImpl = async (url, init = {}) => ((init.method || 'GET') === 'PUT' && /\/scripts\/site-atest$/.test(url) ? { ok: false, status: 500, json: async () => ({ success: false, errors: [{ code: 1 }] }), text: async () => '{"success":false,"errors":[{"code":1}]}' } : inner(url, init));
   let m = null;
-  try { await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf3), env(), { out: () => {}, err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0, onUploadStart: () => {} } }); } catch (e) { m = e; }
+  try { await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf3), env(), { out: () => {}, err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0, onUploadStart: () => {} } }); } catch (e) { m = e; }
   ok('1802 an override of onUploadStart does not hide the upload start: the file is kept', m !== null && existsSync(tf3));
 }
 // pagefeather#1802 item 4: the already-exists hint says the placeholder is to be replaced, not run.
@@ -403,7 +403,7 @@ async function runWith(api, tf, over = {}) {
   };
   const outs = [], errs = [];
   const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf), env({ POST_CHECK: undefined, POST_CHECK_WAIT_S: '0', WOO_ACTIVE: '0' }),
-    { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0 }, checkFetch, checkClock: { sleep: async () => {}, retryMs: 0 } });
+    { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 }, checkFetch, checkClock: { sleep: async () => {}, retryMs: 0 } });
   const outText = outs.join('\n'), errText = errs.join('\n'), all = `${outText}\n${errText}`;
   const token = readFileSync(tf, 'utf8').trim();
   const pw = JSON.parse(outText).admin.password;
