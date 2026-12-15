@@ -69,6 +69,9 @@ allowed = {
     'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy',
     'LC_CTYPE',  # Python can set this when it coerces the C locale.
 }
+if sys.platform == 'darwin':
+    # macOS adds this locale setting even to a process started with an empty environment.
+    allowed.add('__CF_USER_TEXT_ENCODING')
 assert set(os.environ) <= allowed, 'Unexpected child environment keys: ' + str(sorted(set(os.environ) - allowed))
 if os.path.exists('stop-installer'):
     print('installer failed', file=sys.stderr)
