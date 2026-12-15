@@ -40,7 +40,14 @@ run_case() { # run_case <label> <DEV_VARS> <expected l1 log fragment or "none">
   fi
   server_port || { echo "FAIL $label: no port"; bad=1; return; }
   B=http://localhost:$PORT
-  curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
+  local install_code install_rc=0
+  install_code=$(curl -q -sS -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install") || install_rc=$?
+  if [ "$install_rc" != 0 ] || [ "$install_code" = 000 ]; then
+    echo "FAIL $label: wrangler dev on port $PORT did not answer /_install (HTTP $install_code, curl exit $install_rc)" >&2
+    if [ -r dev.log ]; then tail -40 dev.log >&2; fi
+    bad=1
+    return
+  fi
   curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null
   # #1556: a runtime that booted has dropped its boot files (index.js dropBootPack), and a lazy-body engine keeps a body
   # it has not loaded yet in the .bin it came from. So: recycle, boot a new runtime with a plain request, then log in
