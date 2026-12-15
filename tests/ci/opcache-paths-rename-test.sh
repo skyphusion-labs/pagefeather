@@ -45,6 +45,15 @@ decide() {
     cat "$T/out"
 }
 
+# decide_mg <repo dir> <base> <head>: the same block as a merge_group run (the PR pair is empty)
+decide_mg() {
+    : >"$T/out"
+    (cd "$1" && EVENT=merge_group PR_BASE= PR_HEAD= MG_BASE="$2" MG_HEAD="$3" GITHUB_OUTPUT="$T/out" bash "$T/block.sh" >"$T/log" 2>&1) || {
+        echo "block failed:"; cat "$T/log"; return 1
+    }
+    cat "$T/out"
+}
+
 mkrepo() {
     rm -rf "$T/r"
     mkdir -p "$T/r/runtime" "$T/r/attic" "$T/r/docs"
@@ -72,6 +81,26 @@ check "a rename wholly outside the covered paths does not run" "$(decide "$T/r" 
 mkrepo
 echo seven >>"$T/r/runtime/x.js" && git -C "$T/r" commit -q -am edit
 check "an edit of a covered file runs" "$(decide "$T/r" "$BASE" "$(git -C "$T/r" rev-parse HEAD)")" "run=true"
+
+# 4. a file moved AND edited in one commit: git shows a delete and an add, and the old path is covered
+mkrepo
+git -C "$T/r" mv runtime/x.js attic/x.js && echo extra >>"$T/r/attic/x.js" && git -C "$T/r" commit -q -am move-edit
+check "a move plus an edit out of runtime/ makes the decision run" "$(decide "$T/r" "$BASE" "$(git -C "$T/r" rev-parse HEAD)")" "run=true"
+
+# 5. the merge_group branch of the block: a rename out of runtime/ runs
+mkrepo
+git -C "$T/r" mv runtime/x.js attic/x.js && git -C "$T/r" commit -q -m move
+check "merge_group: a rename out of runtime/ makes the decision run" "$(decide_mg "$T/r" "$BASE" "$(git -C "$T/r" rev-parse HEAD)")" "run=true"
+
+# 6. non-ASCII paths are listed unquoted: a new runtime/caf\303\251.js is seen
+mkrepo
+printf 'x\n' >"$T/r/runtime/caf$(printf '\303\251').js" && git -C "$T/r" add -A && git -C "$T/r" commit -q -m nonascii
+check "a new non-ASCII file under runtime/ makes the decision run" "$(decide "$T/r" "$BASE" "$(git -C "$T/r" rev-parse HEAD)")" "run=true"
+
+# 7. a git failure still fails the block (pipefail through the pipe)
+mkrepo
+if decide "$T/r" "0000000000000000000000000000000000000000" "$(git -C "$T/r" rev-parse HEAD)" >/dev/null 2>&1; then rc=0; else rc=1; fi
+check "a bad base sha fails the block" "$rc" "1"
 
 echo "opcache-paths-rename-test: $FAILS failure(s)"
 [ "$FAILS" = 0 ]
