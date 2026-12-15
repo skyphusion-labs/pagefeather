@@ -6,6 +6,8 @@
   sqlimport.py load   <base-url> <file.jsonl> [--replace]
   sqlimport.py unversion <base-url>              remove the object-cache and page-cache versions tables and triggers, read back table false and no triggers
   sqlimport.py versions <base-url>               install the object-cache and page-cache versions tables and triggers, read them back (#1659, #1736)
+  sqlimport.py hold   <base-url> [ms]            hold the site's cron (POST /_hold?ms=, default HOLD_MS) and read it back (#2594)
+  sqlimport.py unhold <base-url>                 end that hold and read it back
 
 SPIKE_TOKEN in the environment is sent as x-spike-token, with User-Agent
 wp-on-cf-import/1 (the edge refuses urllib's default, #72). load sends the
@@ -24,6 +26,9 @@ import urllib.error
 import urllib.request
 
 PART_BYTES = 1_500_000
+# #2594: how long a client load holds the site's cron. A load that stops keeps it held until then (never longer than
+# move-hold.mjs MOVE_HOLD_MAX_MS, 2 h), so the cron never runs on a partial database; POST /_hold?off=1 ends it sooner.
+HOLD_MS = 3_600_000
 USER_AGENT = "wp-on-cf-import/1"
 
 
@@ -160,6 +165,37 @@ def main(a):
                     print(f"VERSIONS NOT INSTALLED BUT A PART IS LEFT ({route}; want table false, no triggers): {json.dumps(st)[:300]}", file=sys.stderr)
                     sys.exit(1)
                 print(f"versions: {what} not installed, stays unversioned ({o.get('reason')}); status reads table false, no triggers")
+        return
+    if len(a) >= 3 and a[1] in ("hold", "unhold"):
+        # #2594: stop the site's cron (Action Scheduler, WP-Cron) while a client load replaces the database, else its writes
+        # make the row check fail (ROWS DIFFER). A site that cannot hold (a build before the route) gets a WARNING and the
+        # load goes on: the row check stays the gate. A wrong token is a stop (exit 1); nothing has changed yet.
+        base = a[2].rstrip("/") + "/_hold"
+        ms = int(a[3]) if a[1] == "hold" and len(a) >= 4 else HOLD_MS
+        try:
+            code, o = call("POST", base + (f"?ms={ms}" if a[1] == "hold" else "?off=1"), b"")
+            rcode, ro = call("GET", base)
+        except (ValueError, OSError) as e:
+            code, o, rcode, ro = 0, {"error": str(e)[:200]}, 0, {}
+        if code == 403:
+            print("cron hold: the site refused the token (403). Nothing was changed. Check SPIKE_TOKEN (or NAME).", file=sys.stderr)
+            sys.exit(1)
+        if code == 200 and o.get("cron") == "off":
+            print("cron hold: this site's cron is off (A_CRON off), nothing to hold")
+            return
+        want = a[1] == "hold"
+        if code == 200 and o.get("ok") and rcode == 200 and ro.get("held") is want:
+            if want:
+                import datetime
+                until = datetime.datetime.fromtimestamp(ro["until"] / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                print(f"cron hold: the site's cron is held until {until} (read back). A load that stops keeps it held until then; POST /_hold?off=1 ends it")
+            else:
+                print("cron hold: ended and read back (held false)")
+            return
+        what = "NOT held" if want else "hold NOT ended"
+        print(f"WARNING cron hold: {what}: /_hold answered {code}, read back {rcode} {json.dumps(ro)[:160]}. "
+              + ("A build before #2594 has no /_hold on approach A: the site's cron can write during the load, and the row check then stops it (ROWS DIFFER). Deploy again from this clone to get the hold."
+                 if want else "The hold ends by itself at its time."), file=sys.stderr)
         return
     sys.exit(__doc__)
 

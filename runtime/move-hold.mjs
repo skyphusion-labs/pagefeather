@@ -8,6 +8,7 @@
 // the store's cron held for at most 2 hours. Operator-only: index.js answers every /_ path with
 // 403 unless the spike token is valid. The front-door half is deploy/wfp/dispatcher/worker.js.
 
+export const MOVE_HOLD_PATH = '/_hold';
 export const MOVE_HOLD_KEY = 'move-hold-until';
 export const MOVE_HOLD_MIN_MS = 60 * 1000;
 export const MOVE_HOLD_MAX_MS = 2 * 60 * 60 * 1000;

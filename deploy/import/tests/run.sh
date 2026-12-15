@@ -61,6 +61,8 @@ python3 "$HERE/test_search_replace.py" 2> "$T/unit.err" || { cat "$T/unit.err"; 
 check "search-replace unit tests" "$(tail -1 "$T/unit.err")" "OK"
 python3 "$HERE/test_user_agent.py" 2> "$T/ua.err" || { cat "$T/ua.err"; fails=$((fails + 1)); }
 check "dbmove.py sends its own User-Agent" "$(tail -1 "$T/ua.err")" "OK"
+python3 "$HERE/test_sqlimport_hold.py" 2> "$T/hold.err" || { cat "$T/hold.err"; fails=$((fails + 1)); }
+check "a client load holds the site's cron (#2594)" "$(grep -x OK "$T/hold.err" || true)" "OK"
 
 # 4. To a dbmove dump and back to counts.
 python3 "$IMP/dbmove-file.py" from-sqlite "$T/fx.sqlite" "$T/fx.jsonl" > /dev/null

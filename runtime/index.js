@@ -19,7 +19,8 @@ import { wpCronState, idleDecision, parseGmt, IDLE_KEY } from './cron-idle.mjs';
 import { armBeforeRun, recordAlarmFatal } from './alarm-arm.mjs';
 import { tagCallId, tickResponse, TICK_PATH, START_BY_HEADER, CALL_HEADER } from './start-by.mjs';
 import { SNAPSHOT_PATH, snapshotGate, gateResponse } from './db-snapshot.mjs';
-import { EMAIL_DUE_PATH, aCronObjectOff, approachACronEnabled, approachACronScheduled, cronSelfTickOn, CRON_TICK_PATH, CRON_OBJECT_NAME, CRON_BUILD_PATH, cronVersionAbort, cronBuildState, CRON_WAKE_PATH, CRON_WAKE_HEADER, cronWakeRoute } from './a-cron.mjs';
+import { EMAIL_DUE_PATH, aCronObjectOff, approachACronEnabled, approachACronScheduled, cronSelfTickOn, CRON_TICK_PATH, CRON_OBJECT_NAME, CRON_BUILD_PATH, cronVersionAbort, cronBuildState, CRON_WAKE_PATH, CRON_WAKE_HEADER, cronWakeRoute, moveHoldRoute } from './a-cron.mjs';
+import { MOVE_HOLD_PATH } from './move-hold.mjs';
 import { turnstileEnabled, turnstileRoute, readRouteFields, TurnstileSlot } from './turnstile.mjs';
 import { adminGate, xmlrpcOff } from './access-gate.mjs';
 import { perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore } from './perf-headers.mjs';
@@ -628,6 +629,23 @@ const site = {
 			const out = new Response(r.body, r);
 			out.headers.set('cache-control', 'no-store');
 			return out;
+		}
+		// #2594: the move hold on approach A (a-cron.mjs moveHoldRoute). The cron object's alarm honours it, so a client load
+		// (deploy/import/mysql.sh) stops the site's cron while it replaces the database. Spike token: the /_ gate above, and
+		// the object checks it again. Cron off: answer that and do not call the object. Other tiers fall through, as before.
+		if (url.pathname === MOVE_HOLD_PATH) {
+			const route = moveHoldRoute(env);
+			if (route === 'off') return Response.json({ ok: true, held: false, until: null, cron: 'off' }, { headers: { 'cache-control': 'private, no-store' } });
+			if (route === 'forward') {
+				const stub = env.PHP_RUNTIME.get(env.PHP_RUNTIME.idFromName(CRON_OBJECT_NAME));
+				const r = await stub.fetch(new Request(`https://do.internal${MOVE_HOLD_PATH}${url.search}`, {
+					method: req.method,
+					headers: { 'x-spike-token': env.SPIKE_TOKEN, 'x-wp-public-origin': siteOrigin(env, url) },
+				}));
+				const out = new Response(r.body, r);
+				out.headers.set('cache-control', 'private, no-store');
+				return out;
+			}
 		}
 		if (env.MEDIA && (req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/wp-content/uploads/')) return serveUpload(req, env, url);
 		// Signed invoice PDF download (issue #227). The Worker verifies the HMAC the

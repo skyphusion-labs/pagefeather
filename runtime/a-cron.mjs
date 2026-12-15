@@ -131,6 +131,20 @@ export function cronWakeRoute(env) {
 }
 
 /**
+ * #2594: the move hold (move-hold.mjs, POST /_hold) on approach A. The cron runs in the cron object, and that object's
+ * alarm skips its leg while the hold is set (index/alarm-driver.mjs), so the hold must be stored there. Before this the
+ * Worker sent /_hold to WordPress (its 404 page), and a client load (deploy/import/mysql.sh) could not stop the site's
+ * cron: Action Scheduler wrote rows during the load and the row check stopped it (ROWS DIFFER, the #1748 live run).
+ * 'forward': send /_hold to the cron object. 'off': approach A with the cron off, nothing runs, nothing to hold.
+ * 'object': every other tier; the request reaches the site's object as before (object-request.mjs answers it there).
+ */
+export function moveHoldRoute(env) {
+	if (approachACronEnabled(env) && env && env.PHP_RUNTIME) return 'forward';
+	if (aCronObjectOff(env)) return 'off';
+	return 'object';
+}
+
+/**
  * Pull the cron alarm in to now, through pullIn (interval 0). Idempotent: an alarm already at or before now is left as
  * pullIn leaves it. This does not run a cron leg.
  * #1381: with NO alarm (a fresh site, before the first Workers Cron tick), or a stale one (more than STALE_MS past: its
