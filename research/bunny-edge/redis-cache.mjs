@@ -37,7 +37,8 @@ export async function createRedisObjectCache({ endpoint, token }, site, request 
 	}
 
 	// Stop fetching and populating after a failure in this PHP invocation.
-	// A flush still attempts invalidation.
+	// Deletes and flushes are rare and still attempt invalidation, each
+	// with the same 500 ms deadline.
 	return function beginRequest() {
 		let failed = false;
 		return async function objectCache(op) {

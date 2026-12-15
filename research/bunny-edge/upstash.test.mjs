@@ -29,6 +29,7 @@ test('Redis shares salted theme values and flushes the hash for a single site', 
 	const rest = async (url, request) => {
 		assert.equal(url, redis.endpoint);
 		assert.equal(request.redirect, 'error');
+		assert.ok(request.signal instanceof AbortSignal);
 		assert.equal(request.headers.Authorization, 'Bearer test-token');
 		const [command, key, ...args] = JSON.parse(request.body);
 		calls.push([command, ...args]);
@@ -57,7 +58,8 @@ test('Redis shares salted theme values and flushes the hash for a single site', 
 	assert.deepEqual(calls.at(-1), ['HMGET', field, other, field]);
 	await second({ op: 'flush_group', g: 'options\0' });
 	assert.deepEqual(await first({ op: 'get', k: [field] }), { v: ['YQ=='] });
-	await first({ op: 'set', k: field, v: 'A'.repeat(256 * 1024 + 4) });
+	assert.deepEqual(await first({ op: 'set', k: field, v: 'A'.repeat(256 * 1024 + 4) }), { ok: false });
+	assert.deepEqual(calls.at(-1), ['HDEL', field]);
 	assert.deepEqual(await second({ op: 'get', k: [field] }), { v: [null] });
 	await first({ op: 'set', k: field, v: 'YQ==' });
 	await second({ op: 'flush_group', g: 'theme_json\0' });
@@ -107,12 +109,21 @@ test('QStash verifies the original body and destination before dispatching a nam
 	assert.deepEqual(await qstashJob(make(url, raw), url, origin, assert.fail), { error: 'invalid-signature', status: 401 });
 	const other = new URL('/_jobs/tick?extra=1', origin);
 	const signed = { 'upstash-signature': 'synthetic-signature' };
+	const get = new Request(url, { headers: signed });
+	assert.deepEqual(await qstashJob(get, url, origin, async () => true), { error: 'not-found', status: 404 });
 	assert.deepEqual(await qstashJob(make(other, raw, signed), other, origin, assert.fail), { error: 'not-found', status: 404 });
 	assert.deepEqual(await qstashJob(make(url, 'x'.repeat(1025), signed), url, origin, assert.fail), { error: 'body-too-large', status: 413 });
 	assert.deepEqual(await qstashJob(make(url, raw, signed), url, origin, async (payload) => {
 		assert.deepEqual(payload, { signature: 'synthetic-signature', body: raw, url: url.href });
 		return true;
 	}), { snapshot: false });
+	const rejected = { error: 'invalid-signature', status: 401 };
+	assert.deepEqual(await qstashJob(make(url, raw, signed), url, origin, async () => false), rejected);
+	assert.deepEqual(await qstashJob(make(url, raw, signed), url, origin, async () => {
+		throw new Error('Signature verification failed');
+	}), rejected);
 	assert.deepEqual(await qstashJob(make(url, '{"job":"snapshot"}', signed), url, origin, async () => true),
+		{ error: 'invalid-job', status: 400 });
+	assert.deepEqual(await qstashJob(make(url, '{"job":"wp-cron","extra":true}', signed), url, origin, async () => true),
 		{ error: 'invalid-job', status: 400 });
 });

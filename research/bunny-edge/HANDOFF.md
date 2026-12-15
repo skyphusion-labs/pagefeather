@@ -246,6 +246,8 @@ Put no credentials in the repository or the shell command line.
 
 Redis starts with fingerprinted WordPress theme data. Entries expire
 within five minutes and are scoped to the site and WordPress archive.
+WordPress unserializes cache values. Protect the write-capable Redis REST
+token like the database password.
 When Redis is unavailable, WordPress rebuilds the theme data. Options,
 transients, and WooCommerce state stay on the site's SQL path. Redis
 and QStash can run independently. SQL remains responsible for job claims
