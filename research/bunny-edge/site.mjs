@@ -28,6 +28,8 @@ import { pluginSmtp, smtpPluginRelay } from '../../runtime/plugin-smtp.mjs';
 import { createDenoSmtpDial } from '../../runtime/deno/smtp.mjs';
 import { deadMailCount, drainMail, enqueueMail, mailConfig, prepareOutbox, siteMailId } from './mail-outbox.mjs';
 import { uploadSqliteSnapshot } from './sqlite-snapshot.mjs';
+import { qstashConfig, qstashJob, wakeCron } from './qstash.mjs';
+import { createRedisObjectCache, redisCacheConfig } from './redis-cache.mjs';
 
 const docroot = '/wordpress';
 const queue = createPhpLock({ staleAction: 'shed' });
@@ -64,24 +66,19 @@ export function config() {
 	const endpoint = Deno.env.get('BUNNY_STORAGE_ENDPOINT');
 	const accessKey = Deno.env.get('BUNNY_STORAGE_ACCESS_KEY');
 	const media = endpoint || accessKey ? createBunnyStorage(endpoint, accessKey) : null;
-	const currentSigningKey = Deno.env.get('QSTASH_CURRENT_SIGNING_KEY');
-	const nextSigningKey = Deno.env.get('QSTASH_NEXT_SIGNING_KEY');
-	const wakeToken = Deno.env.get('QSTASH_WAKE_TOKEN');
-	const qstashRegion = Deno.env.get('QSTASH_REGION') ?? 'us-east-1';
 	const engineOnly = Deno.env.get('PROBE_ENGINE_ONLY') === '1';
-	if ((currentSigningKey || nextSigningKey || wakeToken) && (!currentSigningKey || !nextSigningKey || engineOnly ||
-		!['us-east-1', 'eu-central-1'].includes(qstashRegion))) {
-		throw new Error('Bunny cron requires a WordPress site, both QStash signing keys and a supported region');
-	}
+	const { cron, wake } = qstashConfig(Deno.env, engineOnly);
+	const redis = redisCacheConfig(Deno.env);
+	if (redis && engineOnly) throw new Error('Bunny Redis cache requires a WordPress site');
 	const mail = mailConfig(Deno.env);
 	const smtpEnv = {
 		SMTP_PLUGIN_RELAY: Deno.env.get('SMTP_PLUGIN_RELAY'),
 		MAIL_ALLOWED_TO: Deno.env.get('MAIL_ALLOWED_TO'),
 		DEMO_LOCK: Deno.env.get('DEMO_LOCK'),
 	};
-	if (mail && !currentSigningKey) throw new Error('Bunny mail requires a configured cron runner');
+	if (mail && !cron) throw new Error('Bunny mail requires a configured cron runner');
 	const snapshots = Deno.env.get('BUNNY_JOB_SNAPSHOTS') === '1';
-	if (snapshots && (!currentSigningKey || !media || backend !== 'sqlite')) {
+	if (snapshots && (!cron || !media || backend !== 'sqlite')) {
 		throw new Error('Bunny snapshots require signed jobs, SQLite and private Storage');
 	}
 	return {
@@ -90,8 +87,7 @@ export function config() {
 		mysql: backend === 'mysql' ? mysqlConfig(Deno.env) : null,
 		publicAssets: Deno.env.get('PROBE_PUBLIC_ASSETS') === '1',
 		engineOnly, optimized: Deno.env.get('PROBE_OPTIMIZED') === '1',
-		cron: currentSigningKey ? { currentSigningKey, nextSigningKey } : null,
-		wake: wakeToken ? { token: wakeToken, region: qstashRegion } : null, mail, smtpEnv,
+		cron, wake, redis, mail, smtpEnv,
 		backup: snapshots ? createBunnyStorage(endpoint, accessKey, fetch, '_snapshots') : null,
 	};
 }
@@ -117,12 +113,13 @@ function siteSql({ backend, mysql, optimized }) {
 	});
 }
 
-export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron, mail, smtpEnv, images }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
+export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron, redis, mail, smtpEnv, images }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
 	const start = performance.now();
 	phase = 'assets';
+	const siteHash = Deno.env.get('SITE_ZIP_SHA256');
 	const [module, site] = await Promise.all([
 		readAsset(assets, '/php.wasm', Deno.env.get('PHP_WASM_SHA256'), requests).then((wasm) => WebAssembly.compile(wasm)),
-		engineOnly ? null : readAsset(assets, '/site.zip', Deno.env.get('SITE_ZIP_SHA256'), requests),
+		engineOnly ? null : readAsset(assets, '/site.zip', siteHash, requests),
 	]);
 	phase = 'instantiate';
 	const id = await loadPHPRuntime({ init: (_host, settings) => init('WEB', settings) }, {
@@ -150,9 +147,13 @@ export async function boot({ origin, assets, salt, media, backend, mysql, public
 	const jobs = { due: false, cronPhase: 'boot' };
 	const smtpDial = smtpPluginRelay(smtpEnv) ? createDenoSmtpDial() : null;
 	const mediaState = { dbState: {}, env: { MEDIA: media }, stats: newStats() };
+	const beginRedisRequest = redis ? await createRedisObjectCache(redis, [origin, siteHash, salt]) : null;
+	let objectCache;
+	function beginCacheRequest() { objectCache = beginRedisRequest?.(); }
 	php.onMessage((raw) => sql.message(raw, async (message) => {
 		const parsed = parseMessage(message);
 		if (parsed.ok && parsed.m.pluginSmtp) return JSON.stringify(await pluginSmtp(parsed.m.pluginSmtp, smtpEnv, smtpDial));
+		if (objectCache && parsed.ok && parsed.m.oc) return JSON.stringify(await objectCache(parsed.m.oc));
 		if (media && parsed.ok && parsed.m.r2) {
 			if (images && parsed.m.r2.op === 'bunnyImage') {
 				try { return JSON.stringify(await images(parsed.m.r2)); }
@@ -192,6 +193,7 @@ ${media && images ? "define( 'PAGEFEATHER_BUNNY_IMAGES', true );" : ''}
 ${backend === 'mysql' ? `define( 'DB_NAME', '${mysql.database}' );` : ''}
 ${smtpDial ? "define( 'PAGEFEATHER_PLUGIN_SMTP', true );" : ''}
 ${mail ? "define( 'SKYPHUSION_ASYNC_EMAIL', true );" : ''}
+${redis ? "define( 'JS_OBJECT_CACHE', true );\ndefine( 'JS_OBJECT_CACHE_PERSIST_GROUPS', '' );\ndefine( 'JS_THEME_JSON_CACHE', true );" : ''}
 define( 'SKYPHUSION_HTTP_BRIDGE_OFF', true );
 define( 'PAGEFEATHER_BUNNY_CACHE_POLICY', true );
 define( 'WP_HTTP_BLOCK_EXTERNAL', true );
@@ -207,23 +209,7 @@ unset( \$key );
 		php, documentRoot: docroot, absoluteUrl: origin, cookieStore: false,
 		getFileNotFoundAction: () => ({ type: 'internal-redirect', uri: '/index.php' }),
 	});
-	return { handler, php, sql, jobs, bootMs: Math.round(performance.now() - start) };
-}
-
-async function wakeCron(settings) {
-	const { token, region } = settings.wake;
-	try {
-		const response = await fetch(`https://qstash-${region}.upstash.io/v2/publish/${settings.origin}/_jobs/tick`, {
-			method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500),
-			headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
-				'Upstash-Retries': '1', 'Upstash-Timeout': '35s',
-				'Upstash-Deduplication-Id': `pf-${new URL(settings.origin).hostname}-${Math.floor(Date.now() / 5000)}` },
-			body: '{"job":"wp-cron"}',
-		});
-		await response.body?.cancel();
-		if (response.ok) return;
-	} catch { /* The scheduled tick will find due work. */ }
-	console.log(JSON.stringify({ event: 'cron-wake-failed' }));
+	return { handler, php, sql, jobs, beginCacheRequest, bootMs: Math.round(performance.now() - start) };
 }
 
 async function hasDuePhpWork(sql, backend, now = Date.now()) {
@@ -277,33 +263,12 @@ async function cronStatus(settings) {
 }
 
 async function handleCron(request, url, settings) {
-	const snapshot = url.pathname === '/_jobs/snapshot';
-	if (!settings.cron || (snapshot && !settings.backup) || request.method !== 'POST' ||
-		url.href !== settings.origin + url.pathname) {
+	if (!settings.cron || (url.pathname === '/_jobs/snapshot' && !settings.backup)) {
 		return responseJson({ error: 'not-found' }, 404);
 	}
-	const signature = request.headers.get('upstash-signature');
-	if (!signature || signature.length > 2048) return responseJson({ error: 'invalid-signature' }, 401);
-	const bytes = await boundedRequestBody(request, url, 1024);
-	if (bytes === null) return responseJson({ error: 'body-too-large' }, 413);
-	let body;
-	try {
-		body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-		if (!(await new Receiver(settings.cron).verify({ signature, body, url: url.href }))) {
-			return responseJson({ error: 'invalid-signature' }, 401);
-		}
-	} catch {
-		return responseJson({ error: 'invalid-signature' }, 401);
-	}
-	try {
-		const job = JSON.parse(body);
-		if (job?.job !== (snapshot ? 'snapshot' : 'wp-cron') || Object.keys(job).length !== 1) {
-			return responseJson({ error: 'invalid-job' }, 400);
-		}
-	} catch {
-		return responseJson({ error: 'invalid-job' }, 400);
-	}
-	if (snapshot) {
+	const job = await qstashJob(request, url, settings.origin, (data) => new Receiver(settings.cron).verify(data));
+	if (job.error) return responseJson({ error: job.error }, job.status);
+	if (job.snapshot) {
 		const sql = siteSql(settings);
 		try {
 			const snapshotClaim = await runWithCronClaim(sql, crypto.randomUUID(), async () => {
@@ -331,10 +296,11 @@ async function handleCron(request, url, settings) {
 				if (await hasDuePhpWork(sql, settings.backend)) {
 					const requests = { assets: 0 };
 					runtime ??= await boot(settings, requests);
-					const { php, jobs, sql: phpSql } = runtime;
+					const { php, jobs, sql: phpSql, beginCacheRequest } = runtime;
 					jobs.due = false;
 					jobs.cronPhase = 'boot';
 					phpSql.beginRequest('POST');
+					beginCacheRequest();
 					let result;
 					try {
 						result = await php.run({ code: cronSource });
@@ -412,7 +378,7 @@ export async function handle(request, waitUntil) {
 		try {
 			const cold = !runtime;
 			runtime ??= await boot(settings, requests);
-			const { handler, php, sql, jobs, bootMs } = runtime;
+			const { handler, php, sql, jobs, bootMs, beginCacheRequest } = runtime;
 			phase = 'php';
 			if (settings.engineOnly) {
 				const start = performance.now();
@@ -432,6 +398,7 @@ export async function handle(request, waitUntil) {
 				stripOperatorHeaders(headers, false);
 				sealTokenHeaders(headers, false);
 				sql.beginRequest(request.method);
+				beginCacheRequest();
 				page = await handler.request({
 					url: settings.origin + url.pathname + url.search, method: request.method, headers, body,
 				});

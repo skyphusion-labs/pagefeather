@@ -240,7 +240,20 @@ Put no credentials in the repository or the shell command line.
 | `BUNNY_MYSQL_HOST`, `BUNNY_MYSQL_PORT`, `BUNNY_MYSQL_DATABASE`, `BUNNY_MYSQL_USER`, `BUNNY_MYSQL_PASSWORD` | MySQL DNS hostname, port (default 3306), schema, site user, and site user password as a secret. Use the server's DNS name for certificate verification. |
 | `BUNNY_MYSQL_CA_1` through `BUNNY_MYSQL_CA_4` | Optional consecutive pieces of the base64-encoded public CA bundle. Keep each piece below 2 KB. Deno uses its trust store when these are absent. |
 | `BUNNY_SQL_URL`, `BUNNY_SQL_TOKEN`, `PROBE_OPTIMIZED` | For SQLite, set the pipeline URL, database token as a secret, and `1` for the measured SQL settings. |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Optional Redis object cache for either database backend. Set both. Use the Redis HTTPS endpoint and store its write-capable REST token as an Edge Script secret. |
+| `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY`, `QSTASH_WAKE_TOKEN`, `QSTASH_REGION` | Both signing keys enable the QStash receiver. Add the optional publish token for immediate wakes. Use `us-east-1` (default) or `eu-central-1`. See the [background jobs guide](BACKGROUND-JOBS.md#deploy-and-monitor) for schedules and monitoring. |
 | `SMTP_PLUGIN_RELAY` | Optional relay DNS name and port for a [WordPress SMTP plugin](../../deploy/README.md#smtp-with-a-wordpress-mail-plugin). |
+
+Redis starts with fingerprinted WordPress theme data. Entries expire
+within five minutes and are scoped to the site and WordPress archive.
+WordPress unserializes cache values. Protect the write-capable Redis REST
+token like the database password.
+When Redis is unavailable, WordPress rebuilds the theme data. Options,
+transients, and WooCommerce state stay on the site's SQL path. Redis
+and QStash can run independently. SQL remains responsible for job claims
+and the mail outbox. The [Upstash Terraform example](../../deploy/bunny/terraform/upstash/README.md)
+shows how to pass the Redis settings to the installer and choose a
+schedule owner.
 
 For Azure, use the recommended CA certificates. The following command
 prints only the public certificate pieces so you can append them to the

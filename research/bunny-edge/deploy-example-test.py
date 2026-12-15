@@ -175,6 +175,18 @@ class ExampleTest(unittest.TestCase):
                   self.assertRaisesRegex(ValueError, 'Terraform deployment output')):
                 example.terraform_storage(self.directory)
 
+    def test_reads_only_named_upstash_outputs_and_checks_the_redis_origin(self):
+        values = {'UPSTASH_REDIS_REST_URL': 'https://test-cache.upstash.io',
+                  'UPSTASH_REDIS_REST_TOKEN': 'test-redis-key'}
+        with patch.object(example, 'command', side_effect=[json.dumps(self.name), json.dumps(values)]) as terraform:
+            self.assertEqual(example.terraform_upstash(self.directory), (self.name, values))
+        self.assertEqual([call.args[0][2:] for call in terraform.call_args_list],
+                         [['output', '-json', 'site_name'], ['output', '-json', 'redis_environment']])
+        wrong_host = {**values, 'UPSTASH_REDIS_REST_URL': 'https://test-cache.upstash.io.example.org'}
+        with (patch.object(example, 'command', side_effect=[json.dumps(self.name), json.dumps(wrong_host)]),
+              self.assertRaisesRegex(ValueError, 'Invalid Upstash Terraform outputs')):
+            example.terraform_upstash(self.directory)
+
     def test_terraform_storage_is_verified_and_retained(self):
         run = example.Deployment(self.directory, 'key', {
             'name': self.name, 'backend': 'mysql', 'database_owner': 'external',
@@ -323,28 +335,45 @@ class ExampleTest(unittest.TestCase):
         self.run.directory = run_dir
         args = SimpleNamespace(assets=self.directory, azure_ca=self.directory / 'ca.pem',
                                workstation_ip='192.0.2.8', font=None, public_assets=None, wordpress_only=False,
-                               smtp_plugin_relay='smtp.example.com:587', mail_allowed_to='tester@example.com')
+                               smtp_plugin_relay='smtp.example.com:587', mail_allowed_to='tester@example.com',
+                               redis={'UPSTASH_REDIS_REST_URL': 'https://test-cache.upstash.io',
+                                      'UPSTASH_REDIS_REST_TOKEN': 'test-redis-key'},
+                               qstash_token='test-qstash-token', qstash_region='eu-central-1',
+                               qstash_external_schedules=True, snapshot=False)
         credentials = {'host': 'db.mysql.database.azure.com', 'port': 3306, 'user': 'pfwp',
                        'database': 'wordpress', 'password': 'test-only-password'}
         script = {'id': 7, 'hostname': 'https://test.bunny.run'}
         asset = {'Id': 2, 'PullZone': {'url': 'https://assets.b-cdn.net'}}
         media = {'endpoint': 'https://ny.storage.bunnycdn.com/test-media/', 'accessKey': 'test-media-key'}
         steps = []
+        def http(_method, url, **_kwargs):
+            if url == 'https://qstash-eu-central-1.upstash.io/v2/keys':
+                return 200, b'{"current":"current-test-key","next":"next-test-key"}'
+            return 200, b'Pagefeather Bunny research'
+
         with (patch.object(self.run, 'provision_azure', return_value=credentials),
               patch.object(self.run, 'provision_bunny', return_value=(script, asset, media)),
               patch.object(self.run, 'bunny', side_effect=lambda *args: steps.append(args)),
               patch.object(example, 'command', side_effect=lambda args, label, **kw: steps.append((label, args))),
-              patch.object(example, 'http', return_value=(200, b'Pagefeather Bunny research'))):
+              patch.object(example, 'http', side_effect=http),
+              patch.object(self.run, 'jobs') as jobs):
             self.run.up(args, [])
+        jobs.assert_not_called()
         self.assertEqual(steps[-3][0], 'Prepare WordPress and WooCommerce')
         self.assertEqual(steps[-2][:3], ('scripts', 'env', 'push'))
         self.assertEqual(steps[-1][:2], ('scripts', 'deploy'))
         self.assertNotIn(credentials['password'], repr(steps))
         self.assertNotIn(media['accessKey'], repr(steps))
+        self.assertNotIn('test-redis-key', repr(steps))
+        self.assertNotIn('test-qstash-token', repr(steps))
+        self.assertIn('UPSTASH_REDIS_REST_TOKEN', steps[-2][-1].split(','))
         self.assertIn(credentials['password'], (run_dir / 'site.env').read_text())
         env = dict(line.split('=', 1) for line in (run_dir / 'site.env').read_text().splitlines())
         self.assertEqual(env['SMTP_PLUGIN_RELAY'], 'smtp.example.com:587')
         self.assertEqual(env['MAIL_ALLOWED_TO'], 'tester@example.com')
+        self.assertEqual(env['UPSTASH_REDIS_REST_TOKEN'], 'test-redis-key')
+        self.assertEqual(env['QSTASH_CURRENT_SIGNING_KEY'], 'current-test-key')
+        self.assertEqual(env['QSTASH_REGION'], 'eu-central-1')
         self.assertNotIn('BUNNY_RESEND_TOKEN', env)
         self.assertEqual((run_dir / 'site.env').stat().st_mode & 0o777, 0o600)
         self.assertTrue(self.run.state['published'])

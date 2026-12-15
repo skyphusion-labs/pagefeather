@@ -37,7 +37,7 @@ if (settings.backend === 'sqlite') {
 }
 
 try {
-	const { php, sql } = await boot({ ...settings, media: null }, { assets: 0 }, {
+	const { php, sql } = await boot({ ...settings, media: null, redis: null }, { assets: 0 }, {
 		sqlOverride: localSql,
 		readAsset: async (_origin, path, hash) => verifyAsset(await Deno.readFile(join(directory, path.slice(1))), hash),
 	});

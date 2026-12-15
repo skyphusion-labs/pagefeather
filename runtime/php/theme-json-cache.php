@@ -18,10 +18,10 @@
  *   invalidate on for such a filter. So:
  *     - The cache is keyed on a SALT, a fingerprint of every input core itself
  *       uses: the active theme and parent with their versions, the WordPress
- *       version, the locale, the active plugins, and a counter that changes on
+ *       version, the locale, the active plugins, and a token that changes on
  *       every write of the user global styles (and on a customizer save and a
  *       theme switch). A change of any input is a new salt, so the old values
- *       are never read again. Saving a global style changes the counter, so the
+ *       are never read again. Saving a global style changes the token, so the
  *       next page computes fresh (tests/load/cache_coherence.py, the #44
  *       regression). The salt lives in the object cache's group salt
  *       (JS_Object_Cache::set_group_salt), applied to the whole 'theme_json'
@@ -34,8 +34,8 @@
  *       per request, exactly as core marks it. A plugin whose filter output
  *       depends on state the salt cannot see is therefore never cached.
  *
- * On only with the object cache across requests (JS_OBJECT_CACHE, one object is
- * the only writer) and with JS_THEME_JSON_CACHE (THEME_JSON_CACHE=off turns it
+ * On only with the object cache across requests (JS_OBJECT_CACHE) and
+ * with JS_THEME_JSON_CACHE (THEME_JSON_CACHE=off turns it
  * off). The salt is set at wp_loaded, after all plugins and the theme have
  * registered their filters, and before the front-end stylesheet or the editor
  * settings are built. Front-end pages carry X-Theme-JSON-Cache: salt:<8hex>,
@@ -49,7 +49,7 @@ if ( ! defined( 'JS_OBJECT_CACHE' ) || ! defined( 'JS_THEME_JSON_CACHE' ) ) {
 class Skyphusion_Theme_JSON_Cache {
 	/** The core cache group this salts. Core marks it non-persistent. */
 	const GROUP = 'theme_json';
-	/** Option: counts up on every write of the user global styles, a customizer save, and a theme switch. */
+	/** Option: changes on a write of the user global styles, a customizer save, and a theme switch. */
 	const GLOBAL_STYLES_CHANGED = 'skyphusion_global_styles_changed';
 
 	/** The four filters that change theme.json data. A non-core callback on any of them is unsafe. */
@@ -122,13 +122,10 @@ class Skyphusion_Theme_JSON_Cache {
 	}
 }
 
-// The global-styles counter. These writes go through WordPress in the one
-// object, so the hooks see every change: a save, trash or delete of a user
-// wp_global_styles post, a customizer save, and a theme switch or preview. It
-// counts up, so it never repeats (a time would not do: the clock in the object
-// moves only at I/O, so two writes in one request would read the same time).
+// Give every change a new token. Concurrent writers on different isolates
+// can read the same old option or clock value before either writes.
 $skyphusion_global_styles_changed = function () {
-	update_option( Skyphusion_Theme_JSON_Cache::GLOBAL_STYLES_CHANGED, (string) ( (int) get_option( Skyphusion_Theme_JSON_Cache::GLOBAL_STYLES_CHANGED, '0' ) + 1 ), true );
+	update_option( Skyphusion_Theme_JSON_Cache::GLOBAL_STYLES_CHANGED, wp_generate_uuid4(), true );
 };
 foreach ( array( 'save_post_wp_global_styles', 'customize_save_after', 'switch_theme', 'start_previewing_theme' ) as $skyphusion_hook ) {
 	add_action( $skyphusion_hook, $skyphusion_global_styles_changed );

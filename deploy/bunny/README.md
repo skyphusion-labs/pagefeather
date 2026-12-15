@@ -127,6 +127,7 @@ See [Remove a fixture](#remove-a-fixture).
 | Runtime variables and site credentials | The installer writes the generated configuration, administrator password, and probe token in the private run directory. For manual fixtures, use the [environment variable reference](../../research/bunny-edge/HANDOFF.md#configuration-and-fixture-install). |
 | Media and fonts | The installer configures private Bunny Storage. Pass a test WOFF2 file with `--font` to check uploads and fonts, and both checkout paths when WooCommerce is active. |
 | Background jobs, backups, and mail | Use `--qstash-token-file` on both `up` and `down`. See the [background jobs guide](../../research/bunny-edge/BACKGROUND-JOBS.md#deploy-and-monitor) for schedules, SQLite snapshots, and Resend configuration. |
+| Redis object cache and Terraform-managed schedules | Pass `--terraform-upstash` with the applied [Upstash module](terraform/upstash/README.md). For Terraform-owned QStash schedules, use `--qstash-external-schedules` and configure the matching token and region. |
 | WordPress plugin SMTP | Pass `--smtp-plugin-relay smtp.example.com:465` and configure the same relay in the plugin. See [SMTP setup and recipient limits](../README.md#smtp-with-a-wordpress-mail-plugin). |
 | Image transforms | Pass a private `--optimizer-config` JSON file. This needs paid Bunny Optimizer and separate staging storage. The adapter has local test coverage. Live processing still needs verification. [Optimizer setup and limits](../../research/bunny-edge/HANDOFF.md#offload-image-editing-to-bunny-optimizer) |
 
@@ -202,18 +203,23 @@ resources in place. Terraform protects the private media zone from deletion.
   observed egress. Coverage from all Bunny locations remains unverified.
   Azure applied rules at about one range per minute in the full-feed trial.
 - **Caching.** Dynamic WordPress traffic bypasses the CDN cache. The
-  public build asset Pull Zone caches for one hour. Guest HTML caching
-  and a shared persistent object cache remain future work. All three
-  cache-header specs passed on MySQL. SQLite passed two before the third
-  timed out waiting for a publish notice.
-- **Background jobs.** Scheduled QStash delivery passed on the SQLite
-  fixture. Live delivery on the restricted Azure MySQL fixture returned
-  HTTP 502 in its test. Restore to a fresh site still needs validation.
+  public build asset Pull Zone caches for one hour. The optional Redis
+  object cache stores fingerprinted theme data for up to five minutes.
+  Live SQLite testing verified a Redis read and regeneration after
+  eviction. Guest HTML caching still needs publish and purge checks across
+  locations and cache bypass checks for logged-in and checkout requests.
+  All three cache-header specs passed on MySQL. SQLite passed two before
+  the third timed out waiting for a publish notice.
+- **Background jobs.** A Terraform-managed QStash schedule published a
+  WordPress post on the SQLite fixture. A signed snapshot restored in
+  SQLite and passed its integrity check. Live job delivery on the
+  restricted Azure MySQL fixture returned HTTP 502 in its test. Restoring
+  a full site with its media and fonts still needs validation.
 - **Installation.** Live Terraform apply and API readback verified the
   three storage resources, a zero-change second plan, and protection of
-  the private media zone. A clean end-to-end install using those Terraform
-  resources, recovery after partial setup, and upgrade and rollback
-  still need verification.
+  the private media zone. Separately, the packaged installer used applied
+  Upstash Terraform outputs in a live SQLite installation. A clean
+  install with Terraform-managed Bunny Storage still needs verification.
 - **Platform budgets.** The fixture fetches PHP/Wasm and the WordPress
   archive separately from the Edge Script. The published script size,
   startup, memory, and request budgets are recorded with the
@@ -223,3 +229,20 @@ See the [measured deployments](../../docs/results.md#automated-bunny-edge-deploy
 [plugin lifecycle results](../../research/bunny-edge/plugin-lifecycle-results.md),
 and [installation and conformance handoff](../../research/bunny-edge/HANDOFF.md)
 for commands and test scope.
+
+## Single-site release checks
+
+1. Install on a custom HTTPS hostname. Verify the admin access policy, recover
+   an interrupted install, and update and roll back to a known release. Verify
+   that removing the deployment leaves database and media data available by default.
+2. Keep Azure MySQL reachable with verified TLS from the supported Bunny
+   locations. Run scheduled jobs, WooCommerce checkout, and order email on
+   that path.
+3. Restore a fresh deployment from a database and media export. Verify admin
+   login and uploads and fonts. Repeat checkout on the restored MySQL site.
+4. Verify guest page caching with publish, purge, and private-route tests.
+   Keep the Redis theme object cache and the CDN page cache independently
+   configurable.
+5. Check the deployed revision, QStash delivery, stuck claims, mail backlog,
+   and backup age from the operator CLI. Verify password reset and the order
+   email with the chosen transport.

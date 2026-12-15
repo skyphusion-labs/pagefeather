@@ -79,6 +79,9 @@ export CLOUDFLARE_API_TOKEN=not-for-the-bunny-child BUNNYNET_API_KEY=also-not-fo
 out=$(npx --yes "$spec" bunny add --kind sqlite run --source "$source_dir" --bunny-key-file keyfile --assets 'build assets'); rc=$?
 check "npx bunny SQLite add exits 0" 0 "$rc"
 check "npx bunny SQLite add maps to the existing installer" "up|$empty/run|--bunny-key-file|$empty/keyfile|--assets|$empty/build assets|--sqlite|--wordpress-only" "$out"
+out=$(npx --yes "$spec" bunny add --kind sqlite run --source "$source_dir" --bunny-key-file keyfile --assets assets --terraform-upstash 'upstash state' --qstash-token-file qstash-token --qstash-region eu-central-1 --qstash-external-schedules --snapshot); rc=$?
+check "npx bunny add accepts Terraform Upstash options" 0 "$rc"
+check "npx bunny passes the Upstash root and QStash credential path to the installer" "up|$empty/run|--bunny-key-file|$empty/keyfile|--qstash-token-file|$empty/qstash-token|--assets|$empty/assets|--sqlite|--terraform-upstash|$empty/upstash state|--qstash-region|eu-central-1|--qstash-external-schedules|--snapshot|--wordpress-only" "$out"
 out=$(npx --yes "$spec" bunny add --kind mysql run --source "$source_dir" --bunny-key-file keyfile --assets 'build assets' --mysql-config mysql.json --mysql-ca ca.pem --public-assets public --woocommerce); rc=$?
 check "npx bunny MySQL add exits 0" 0 "$rc"
 check "npx bunny MySQL add maps to the existing installer" "up|$empty/run|--bunny-key-file|$empty/keyfile|--assets|$empty/build assets|--mysql-config|$empty/mysql.json|--mysql-ca|$empty/ca.pem|--public-assets|$empty/public" "$out"
@@ -102,9 +105,9 @@ case "$out" in *'--source'*'checkout'*) echo "PASS the package explains the chec
 out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile 2>&1); rc=$?
 check "npx bunny remove requires --delete-data" 2 "$rc"
 case "$out" in *'requires --delete-data'*) echo "PASS remove refuses before the installer without the deletion flag";; *) echo "FAIL remove refusal: $out"; fail=1;; esac
-out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --delete-data); rc=$?
+out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --qstash-token-file qstash-token --delete-data); rc=$?
 check "npx bunny remove exits 0" 0 "$rc"
-check "npx bunny remove forwards the run directory" "down|$empty/run|--bunny-key-file|$empty/keyfile" "$out"
+check "npx bunny remove forwards the run directory and QStash credential path" "down|$empty/run|--bunny-key-file|$empty/keyfile|--qstash-token-file|$empty/qstash-token" "$out"
 touch "$source_dir/stop-installer"
 out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --delete-data 2>&1); rc=$?
 check "npx bunny propagates a failed installer exit" 7 "$rc"
