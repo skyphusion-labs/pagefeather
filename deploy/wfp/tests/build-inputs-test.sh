@@ -197,6 +197,10 @@ check "    it uses the recorded inputs" "$(grep -c 'using the recorded build inp
 run_update norecord "${IN[@]}"; check "the recorded inputs but no engine (npm): refused" "$?" 2
 run_update norecord "${IN[@]}" PF_ENGINE_JS="$T/e1.js" PF_ENGINE_WASM="$T/e2.wasm"; check "another engine: refused" "$?" 2
 run_update norecord "${IN[@]}" "${E1[@]}"; check "the same inputs and the same engine: allowed" "$?" 0
+run_update norecord ENGINE_UPGRADE=1
+check "#1957 an engine-only upgrade keeps the recorded content tree" "$?:$(grep '^REC_TREE=' "$T/vars")" "0:REC_TREE=$tree"
+run_update norecord ENGINE_UPGRADE=1 PLUGINS=unexpected
+check "#1957 engine-only mode still refuses different Plugin inputs" "$?" 2
 run_update norecord REPLACE_INPUTS=1 "${IN[@]}"; check "REPLACE_INPUTS=1 with no engine: allowed (a change to npm on purpose)" "$?" 0
 check "  it says the engine changes" "$(grep -c 'engine:' "$T/use.out")" 1
 # A record from before #642 has no engine key: it reads as npm, so a run with no engine is unchanged.

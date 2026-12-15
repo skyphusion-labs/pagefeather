@@ -329,6 +329,8 @@ Tests (offline): `site-cmd-test.sh` refuses `site import` with no source, for a 
 ./deploy/wfp/site schedule <name>   # the daily snapshot cron of an existing site (#533, "The scheduled snapshot")
 ```
 
+After a lean engine pin changes, a plain update refuses if the new engine differs from the recorded one. To upgrade the engine and reuse the recorded content and settings, run `ENGINE_UPGRADE=1 ./deploy/wfp/site update <name>` without new content or settings. The command records the new engine after the update passes. The recorded-content check still applies. See [#1957](https://github.com/skyphusion-labs/pagefeather/issues/1957).
+
 A kind a site uses the same `site update` command. It rebuilds approach A and uploads the user Worker. It does not snapshot MySQL. `site restore` and `site schedule` still refuse a kind a site.
 
 Workers for Platforms has no gradual deployments for user Workers, and `b-dosql` keeps its data in the Durable Object and its code in the Worker bundle. So an update re-uploads the SAME script (`site-<name>`): the object and its data persist, the code swaps. `site update`:
