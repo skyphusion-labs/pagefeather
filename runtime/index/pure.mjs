@@ -9,6 +9,14 @@ export function tablePrefix(env) {
 // #766: a failed READ statement (SELECT, WITH): PHP saw an empty result, whatever the error's class.
 export function readFailed(failures) { return (failures || []).some((f) => f && /^\s*(SELECT|WITH)\b/i.test(String(f.sql || ''))); }
 export const OC_SEP = String.fromCharCode(0); // the NUL that object-cache-js.php puts after the group in a pkey
+// pagefeather#2646: object-cache groups that NEVER go to L2 (the KV namespace), on any approach. KV is eventually consistent
+// and not read-your-writes across isolates or locations: a delete (WordPress deletes user_meta on every login, logout, password
+// change and session destroy) may not have landed when the next request reads, and that read returned the OLD copy and warmed
+// L1 with it. For session_tokens that is a fresh login that does not hold, and, worse, a destroyed session that stays valid on
+// other isolates for the KV edge TTL (about 60 s). These groups hold sessions, logins and capabilities (wp_capabilities is
+// user meta), so their one authority is the database. L1 (the isolate Map, per object on b) and the per request PHP array stay.
+export const OC_L2_NEVER_GROUPS = Object.freeze(['users', 'user_meta', 'userlogins', 'useremail', 'usernicename', 'userslugs']);
+export function ocL2Allowed(k) { return !OC_L2_NEVER_GROUPS.includes(ocGroupOf(k)); }
 export function ocGroupOf(k) { const i = k.indexOf(OC_SEP); return i < 0 ? k : k.slice(0, i); }
 export function dbTableOf(sql) { const m = /\b(?:FROM|INTO|UPDATE|JOIN)\s+`?([A-Za-z0-9_]+)`?/i.exec(sql); if (m) return m[1].toLowerCase(); const w = /^\s*([A-Za-z]+)/.exec(sql); return w ? w[1].toLowerCase() : "?"; }
 export function diffCounts(now, was) { const o = {}; for (const k in now) { const dv = now[k] - (was[k] || 0); if (dv) o[k] = dv; } return o; }

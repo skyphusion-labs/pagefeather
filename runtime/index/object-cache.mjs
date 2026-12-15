@@ -14,7 +14,7 @@
 import { createL2Writer } from '../oc-l2-writer.mjs';
 import { OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap } from '../object-cache-cap.mjs';
 import { isVersionedKey, l1ExpFor } from '../oc-l1.mjs';
-import { ocGroupOf, ocKvKey } from './pure.mjs';
+import { ocGroupOf, ocKvKey, ocL2Allowed } from './pure.mjs';
 
 // Object cache across requests (php/object-cache.php, docs/research/perf-dosql.md), in
 // the PHP object with DB_IN_DO only: one object is the only writer, so
@@ -92,7 +92,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		return {};
 	}
 	const now = Date.now();
-	const l2 = ocL2On(getEnv());
+	const l2all = ocL2On(getEnv());
 	if (op.op === 'get') {
 		const out = [];
 		for (const k of op.k) {
@@ -104,7 +104,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 			}
 			if (e) objectCacheDrop(k, oc); // expired
 			ocCount(k, "miss", stats);
-			if (l2) {
+			if (l2all && ocL2Allowed(k)) { // #2646: identity groups never read KV
 				let kv = null;
 				const tl2 = Date.now();
 				try { kv = await getEnv().OC_KV.get(ocKvKey(k)); } catch { kv = null; }
@@ -131,14 +131,14 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 			// A rejected replacement must not leave the previous value readable.
 			cancelHeldCacheWrites(getUndoLog(), (key) => key === op.k);
 			objectCacheDrop(op.k, oc);
-			if (l2 && oc.ocCtx) {
+			if (l2all && oc.ocCtx) {
 				try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocKvKey(op.k))); } catch {}
 			}
 			return { ok: false };
 		}
 		const ttlS = op.ttl;
 		ocStore(op.k, op.v, isVersionedKey(op.k) ? 0 : ttlS > 0 ? now + ttlS * 1000 : 0, oc); // #1078: a versioned key cannot go stale
-		if (l2 && oc.ocCtx) {
+		if (l2all && ocL2Allowed(op.k) && oc.ocCtx) { // #2646
 			const ttl = Math.max(60, ttlS > 0 ? ttlS : 60);
 			const key = op.k, kvKey = ocKvKey(key), value = op.v, ctx = oc.ocCtx;
 			const doSet = () => {
@@ -160,7 +160,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		const keys = new Set(op.k);
 		cancelHeldCacheWrites(getUndoLog(), (key) => keys.has(key));
 		let n = 0;
-		for (const k of op.k) { ocCount(k, "del", stats); if (objectCacheDrop(k, oc)) n++; if (l2 && oc.ocCtx) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocKvKey(k))); } catch {} } }
+		for (const k of op.k) { ocCount(k, "del", stats); if (objectCacheDrop(k, oc)) n++; if (l2all && oc.ocCtx) { try { oc.ocCtx.waitUntil(ocL2Writer(oc, getEnv).del(ocKvKey(k))); } catch {} } }
 		return { n };
 	}
 	if (op.op === 'cap') {
