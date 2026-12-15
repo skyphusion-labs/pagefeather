@@ -98,6 +98,18 @@ class ExampleTest(unittest.TestCase):
         self.assertEqual(drift['unexpectedRules'], ['bunny-old'])
         self.assertEqual(drift['wildcardRules'], ['unsafe'])
 
+    def test_firewall_flags_broad_rules_and_keeps_exact_cloudflare_ranges(self):
+        rules = [
+            dict(name='unmanaged', startIpAddress='1.0.0.0', endIpAddress='255.255.255.255'),
+            dict(name='cf-104_16_0_0-13', startIpAddress='104.16.0.0', endIpAddress='104.23.255.255'),
+            dict(name='cf-wider', startIpAddress='104.16.0.0', endIpAddress='104.24.255.255'),
+            dict(name='workstation', startIpAddress='192.0.2.40', endIpAddress='192.0.2.40'),
+            dict(name='bunny-one', startIpAddress='192.0.2.1', endIpAddress='192.0.2.1'),
+        ]
+        report = firewall_drift('192.0.2.1', ['192.0.2.1/32'], rules, '104.16.0.0/13')
+        self.assertEqual(report['wildcardRules'], ['cf-wider', 'unmanaged'])
+        self.assertEqual(report['missingAddresses'], [])
+
     def test_backup_resumes_writes_when_export_fails(self):
         self.run.state['origin'] = 'https://fixture.bunny.run'
         example.private_write(self.directory / 'site.env', 'BUNNY_SQL_TOKEN=fixture\n')

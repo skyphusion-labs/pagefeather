@@ -828,7 +828,10 @@ class Deployment:
         output = command(['az', 'mysql', 'flexible-server', 'firewall-rule', 'list',
                           '--resource-group', group, '--name', server, '--subscription', subscription,
                           '--only-show-errors', '-o', 'json'], 'Read Azure MySQL firewall')
-        report = firewall_drift(feed.decode(), networks, json.loads(output))
+        rules = json.loads(output)
+        cloudflare = http('GET', 'https://www.cloudflare.com/ips-v4')[1].decode() if any(
+            rule['name'].startswith('cf-') for rule in rules) else ''
+        report = firewall_drift(feed.decode(), networks, rules, cloudflare)
         if any(report[key] for key in ('missingAddresses', 'unexpectedRules', 'unlistedNetworks', 'wildcardRules')):
             raise RuntimeError('Azure firewall drift: ' + json.dumps(report, separators=(',', ':')))
         return report

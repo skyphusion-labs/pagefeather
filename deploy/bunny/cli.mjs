@@ -89,7 +89,7 @@ export async function main([verb, ...args], env, io) {
 
   const { values, positionals, tokens } = parsed;
   const flags = tokens.filter((token) => token.kind === 'option' && token.name !== 'bunny-network').map((token) => token.name);
-  if (flags.length !== new Set(flags).size || Object.values(values).includes('')) {
+  if (flags.length !== new Set(flags).size || Object.values(values).flat().includes('')) {
     refuse('Each Bunny option takes one non-empty setting.');
   }
   if (positionals.length !== 1 || !positionals[0] || !values['bunny-key-file']) refuse(USAGE);
