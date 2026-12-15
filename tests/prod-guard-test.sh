@@ -89,6 +89,8 @@ plan ok held "$TEST_K"; guard -- ACCOUNT_ID=$TEST_A
 ok "(d) a test account and a test site map id: passes (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
 plan ok empty fail; guard --creating -- ACCOUNT_ID=$TEST_A
 ok "(d) --creating, a test account, no shared state yet: passes (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
+plan ok empty "$PROD_K"; guard --creating -- ACCOUNT_ID=$TEST_A
+ok "(d) --creating checks the site map in an outputs-only state" "$([ "$RC" != 0 ] && [ "$(has 'PRODUCTION one')" = 1 ] && echo 1 || echo 0)"
 plan ok held "$TEST_K"; guard --creating -- ACCOUNT_ID=$TEST_A
 ok "(d) --creating with a state that holds a test site map: passes" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
 # (h) #2568: a fresh LOCAL root with --creating. terraform state list exits 1 on a root with no state; with --creating and local state that is the
@@ -116,8 +118,18 @@ fresh; mkdir -p "$GR/terraform.tfstate.d/w"; plan ok fail "$TEST_K"; gguard --cr
 ok "(h) --creating, a workspace state dir is present but state list fails: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
 fresh; echo x > "$GR/terraform.tfstate.backup"; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
 ok "(h) --creating, a state backup is present but state list fails: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
-fresh; for v in TF_DATA_DIR TF_WORKSPACE TF_CLI_ARGS TF_CLI_ARGS_state_list; do plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A "$v=x"
+fresh; for v in TF_DATA_DIR TF_WORKSPACE TF_CLI_ARGS TF_CLI_ARGS_state_list TF_CLI_ARGS_init TF_CLI_ARGS_apply TF_CLI_ARGS_plan; do plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A "$v=x"
   ok "(h) --creating, $v set, state cannot be listed: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"; done
+for file in other.tfstate backend_override.tf .terraform/environment; do
+  fresh
+  [ "$file" != .terraform/environment ] || mkdir -p "$GR/.terraform"
+  : > "$GR/$file"
+  plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
+  ok "(h) --creating, $file exists, state cannot be listed: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+  cenv bash -c '. "$0"; pg_fresh_local_root "$1"' "$G/tests/prod-guard.sh" "$GR"
+  ok "(h) $file directly disqualifies the root as fresh" "$([ "$?" != 0 ] && echo 1 || echo 0)"
+  rm -f "$GR/$file"
+done
 # a fresh root is not a blank cheque: a state that lists but holds the production map, or an init that fails, still refuses
 fresh; plan ok held "$PROD_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
 ok "(h) --creating, state listed, holds the production site map: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"

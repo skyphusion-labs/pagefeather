@@ -70,11 +70,14 @@ pg_fresh_local_root() {
   local d=$1 f v
   [ -d "$d" ] || return 1
   [ -z "${WFP_STATE:-}" ] || [ "$WFP_STATE" = local ] || return 1
-  for v in TF_DATA_DIR TF_WORKSPACE TF_CLI_ARGS TF_CLI_ARGS_state TF_CLI_ARGS_state_list TF_CLI_ARGS_init; do [ -z "${!v-}" ] || return 1; done
+  for v in TF_DATA_DIR TF_WORKSPACE; do [ -z "${!v-}" ] || return 1; done
+  if compgen -v TF_CLI_ARGS > /dev/null; then return 1; fi
   for f in terraform.tfstate terraform.tfstate.backup terraform.tfstate.d backend_override.tf .terraform/terraform.tfstate .terraform/environment; do
     [ ! -e "$d/$f" ] && [ ! -L "$d/$f" ] || return 1
   done
-  ls "$d"/*.tfstate "$d"/*.tfstate.* > /dev/null 2>&1 && return 1
+  for f in "$d"/*.tfstate "$d"/*.tfstate.*; do
+    [ ! -e "$f" ] && [ ! -L "$f" ] || return 1
+  done
   grep -qE '^[[:space:]]*backend[[:space:]]*"|"backend"' "$d"/*.tf "$d"/*.tf.json 2> /dev/null && return 1
   return 0
 }
@@ -96,11 +99,12 @@ pg_guard_wfp() {
       # #2568: terraform state list exits 1 on a root that has no state yet. With --creating and LOCAL state only, that is the empty state,
       # decided from the file system (never from the error text): the root has no state file, no workspace dir, no backend and no
       # backend override, and nothing in the environment moves the state or the data dir. Anything else is a refusal.
-      if [ "$creating" = 1 ] && pg_fresh_local_root "$WFP/terraform/shared"; then held=""
+      if [ "$creating" = 1 ] && pg_fresh_local_root "$WFP/terraform/shared"; then held=""; id=""
       else echo "harness guard: the shared state could not be listed: REFUSED" >&2; exit 1; fi
+    else
+      id=$(tfr shared output -raw kv_namespace_id 2> /dev/null) || id=""
     fi
-    if [ -z "$held" ] && [ "$creating" = 1 ]; then echo "harness guard: no shared state yet (the harness makes it): the account is not production's, so it may go on"; exit 0; fi
-    id=$(tfr shared output -raw kv_namespace_id 2> /dev/null) || id=""
+    if [ -z "$held" ] && [ -z "$id" ] && [ "$creating" = 1 ]; then echo "harness guard: no shared state yet (the harness makes it): the account is not production's, so it may go on"; exit 0; fi
     pg_check_sitemap "$id" || exit 1
   )
 }
