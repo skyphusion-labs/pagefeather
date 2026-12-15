@@ -52,11 +52,11 @@ The rest are in [Limits](#limits).
 - A way to open and close one Azure firewall rule for your computer. The server admits only Cloudflare's address ranges, so the load cannot reach it from your computer until you add a named rule ([reach the server from your machine](../../deploy/azure-mysql/README.md#reach-the-server-from-your-machine)). A new rule can take up to 5 minutes to work.
 - On the old host: shell access, `mysqldump` (or WP-CLI), and `tar`. Or SSH access (see the note in [step 2](#2-export-the-database-and-the-files)).
 
-Every secret comes from the environment or from a mode 600 file, never from the command line.
+Every secret comes from the environment or from a mode 600 file, never from the command line. A value you type with `export NAME=value` is not on the command line of a process, but the shell saves it in its history file. This page reads the token with a prompt instead.
 
 ## The steps
 
-Use your own names in place of `my-store` (the new site) and `old.example.com` (the old address). Run every command from the top folder of your clone, in one shell, with `umask 077` set. A new shell loses the variables, so set them again.
+Use your own names in place of `my-store` (the new site) and `old.example.com` (the old address). Steps 1 and 2 run on the **old host**. Steps 3 to 8 run on **your computer**, from the top folder of your clone, in one shell, with `umask 077` set. A new shell loses the variables, so set them again.
 
 ```sh
 umask 077
@@ -90,7 +90,7 @@ These reads change nothing on the old site.
    mysql -e "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND ENGINE <> 'InnoDB'" DATABASE
    ```
 
-   An empty answer is fine. If it lists a table, the import refuses it (see [If something fails](#if-something-fails)). Convert the table in a copy of the database, not in the live one: restore the dump into a scratch database, run `ALTER TABLE <name> ENGINE=InnoDB` there, and dump the scratch database in step 2. Check that the plugin that owns the table works on InnoDB.
+   An empty answer is fine. If it lists a table, the import refuses it (see [If something fails](#if-something-fails)). Convert the table in a copy of the database, not in the live one: restore the dump into a scratch database, run `ALTER TABLE <name> ENGINE=InnoDB` there, and dump the scratch database in step 2. Check that the plugin that owns the table works on InnoDB. The scratch database holds a full copy of your users, so drop it as soon as step 2 is done (see "Clean up").
 4. **One site, no subdirectory.** `wp option get home` and `wp option get siteurl` must be the same address with no path. `wp core is-installed --network` must exit 1 (not a multisite network).
 5. **The counts to compare at the end.** Run the queries of [step 6](#6-read-the-counts-back) on the old database and write down the answers.
 
@@ -98,21 +98,42 @@ These reads change nothing on the old site.
 
 **Stop writes on the old site first** (a maintenance page, or a read-only window), and pause its WP-Cron. A write after the dump is not in the copy. A WooCommerce order that arrives during the copy is lost.
 
+0. **A private folder on the old host.** The dump and the archive hold every password hash, e-mail address and order. Make them readable by you only, in a folder outside the web root (your home folder is fine, a folder under `public_html` is not):
+
+   ```sh
+   umask 077
+   mkdir -m 700 ~/pf-export
+   ```
+
+   Check later with `ls -ld ~/pf-export` (`drwx------`) and `ls -l ~/pf-export` (`-rw-------`). If the old host gives you SSH access and you do not want any file on it, use the `SSH=` source of the import instead. It writes nothing on the old host ([import README](../../deploy/import/README.md)).
 1. **The dump.** `--hex-blob` is required: without it the import stops at the first `_binary` value. The other flags are the ones that `deploy/import/remote-export.sh` uses.
 
    ```sh
-   mysqldump --defaults-extra-file="$HOME/.old-site.cnf" --hex-blob --single-transaction --skip-lock-tables --no-tablespaces DATABASE > ~/pf-adopt/site.sql
+   mysqldump --defaults-extra-file="$HOME/.old-site.cnf" --hex-blob --single-transaction --skip-lock-tables --no-tablespaces DATABASE > ~/pf-export/site.sql
    ```
 
-   `~/.old-site.cnf` is a mode 600 file with a `[client]` section (`user`, `password`, `host`), so the password is not on the command line. `wp db export ~/pf-adopt/site.sql --hex-blob` also works when WP-CLI is installed.
+   `~/.old-site.cnf` is a mode 600 file with a `[client]` section (`user`, `password`, `host`), so the password is not on the command line. `wp db export ~/pf-export/site.sql --hex-blob` also works when WP-CLI is installed.
 2. **The files.**
 
    ```sh
-   tar czf ~/pf-adopt/wp-content.tar.gz -C /path/to/wordpress --exclude=wp-content/cache --exclude=wp-content/upgrade wp-content
+   tar czf ~/pf-export/wp-content.tar.gz -C /path/to/wordpress --exclude=wp-content/cache --exclude=wp-content/upgrade wp-content
    ```
 
    Add the folders of your backup plugins to the excludes. The archive may have `wp-content/` at its top, or the content of `wp-content` itself. On macOS, `tar` adds `._` files. The import skips them.
 3. **Scan the archive** if you do not trust the source (see the limit on uploads above).
+4. **Copy both files to your computer, then delete them on the old host.** Run this on your computer (`umask 077` is set, the folder `~/pf-adopt` is mode 700):
+
+   ```sh
+   scp -p 'USER@OLD-HOST:pf-export/site.sql' 'USER@OLD-HOST:pf-export/wp-content.tar.gz' ~/pf-adopt/
+   ```
+
+   Compare the size and the SHA-256 on both sides (`shasum -a 256` on macOS, `sha256sum` on Linux). They must be equal. Then, on the old host, delete the files by their exact names and read back that the folder is empty:
+
+   ```sh
+   rm ~/pf-export/site.sql ~/pf-export/wp-content.tar.gz && rmdir ~/pf-export && ls -ld ~/pf-export
+   ```
+
+   The last command must say `No such file or directory`. Do not use a browser download from the web root, and do not email the files. If you must dump again, make the folder again.
 
 **Read the old host over SSH instead.** `SSH=user@old-host SSH_WP=/var/www/html`, in place of `DUMP` and `CONTENT` on the import command, makes the import run `deploy/import/remote-export.sh` on the old host over `ssh`. It only reads. The old host needs bash, and WP-CLI or `php` and `mysqldump` ([import README](../../deploy/import/README.md#read-the-source-over-ssh)). It was tested only against a fake `ssh`, not a real server. This page uses files, because you can look at them.
 
@@ -132,7 +153,7 @@ Build the engine in your clone, as the deploy does. The import compares the old 
 (cd runtime && npm ci && ./prepare.sh && ./build.sh)
 ```
 
-Run a **dry run**. It reads the dump and the archive, changes nothing, and prints the `deploy.sh` line that builds the old site's theme and plugins into the new site. It needs no new site yet and no database login. `WORK` is a folder of yours, so that the next step can still read the extracted archive.
+Run a **dry run**. It reads the dump and the archive, changes nothing, and prints the `deploy.sh` line that builds the old site's theme and plugins into the new site. It needs no database login. `WORK` is a folder of yours that the dry run makes (it must not exist or must be empty). Keep it: the extracted archive in it is what the deploy copies the plugins from.
 
 ```sh
 VARIANT=a URL=https://my-store.<your-workers.dev-name>.workers.dev SPIKE_TOKEN=x \
@@ -141,7 +162,7 @@ VARIANT=a URL=https://my-store.<your-workers.dev-name>.workers.dev SPIKE_TOKEN=x
 
 The dry run reads the dump through PHP. It took about 2 minutes for a 7 MB dump (measured, one run).
 
-**On a first run the dry run exits 1. That is expected.** The theme and the plugins are not in the build yet. It prints `NOT IN THE BUILD (the site will not look or work the same): ...` and stops. The line before it starts with `to build the site's theme and plugins in, deploy with:`. Copy that line. It has `IMPORT_CONTENT=...`, `IMPORT_THEMES=...` and `IMPORT_PLUGINS=...`, and ends with `./deploy/deploy.sh`.
+**On a first run the dry run exits 1. That is expected.** (If the build already has the theme and every active plugin, the dry run goes on past this check and asks the new site for its routes. There is no new site yet, so it stops with `a: /_sqlimport?info=1 failed` and exit 1. That stop is not a fault of your dump. The deploy line is printed before it.) The theme and the plugins are not in the build yet. It prints `NOT IN THE BUILD (the site will not look or work the same): ...` and stops. The line before it starts with `to build the site's theme and plugins in, deploy with:`. Copy that line. It has `IMPORT_CONTENT=...`, `IMPORT_THEMES=...` and `IMPORT_PLUGINS=...`, and ends with `./deploy/deploy.sh`.
 
 Before it, the dry run prints what it read: the table prefix, the number of statements and rows, the address, the theme and the active plugins. Compare them with step 1.
 
@@ -154,18 +175,19 @@ The line names every active plugin, WooCommerce too. The build already has a pin
 | Keep it in `IMPORT_PLUGINS` and `IMPORT_THEMES` (the printed line). The build copies it from your archive. | A paid plugin, your own plugin, a child theme, or a version you must keep. | The files of the old host, as they are. |
 | Take it out of the printed line. Put its slug in `PLUGINS=` or `THEMES=`, and add a pin line (slug, version, SHA-256) to your pin list ([add a pin](plugins-and-themes.md#add-a-pin)). | A plugin or theme that WordPress.org publishes. | The release you pinned, checked by its hash. |
 
-A child theme needs its parent in the same build. Keep the work folder until the deploy ends: the `IMPORT_CONTENT` path must exist. It holds your site's data.
+A child theme needs its parent in the same build. Keep the work folder `~/pf-adopt/work`: the `IMPORT_CONTENT` path must exist, now and for every later deploy of this site. It holds your site's data. **Do not delete it and do not use it as `WORK` again.** The tools refuse a folder that has files in it (`site.sqlite exists; remove it first`, `content exists; remove it first`), and the message tells you to delete the very folder you must keep. Each dry run below has its own `WORK`.
 
 The deploy records `PLUGINS` and `THEMES`. It does not record `IMPORT_CONTENT`, `IMPORT_THEMES` or `IMPORT_PLUGINS`. A later deploy of this site (an update) must carry the same `IMPORT_` words, and the folder must still exist, or the plugins that came from the old host leave the build. Keep a copy of the extracted `wp-content` and of the line.
 
 ### 4. Make the new site
 
-Make the database and the user for this site on your Azure server, and open the firewall rule for your computer. Follow "A new Azure database for this step" in [Start here: MySQL](start-here-mysql.md#step-4-make-your-store). You end with `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD` and `MYSQL_DATABASE` in your environment. The database is empty.
+Make the database and the user for this site on your Azure server. This is the **first window** of the firewall rule: add the named rule for your computer, run `site_db.py`, delete the rule and read back that it is gone. The deploy does not need the rule. Follow "A new Azure database for this step" in [Start here: MySQL](start-here-mysql.md#step-4-make-your-store). You end with `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD` and `MYSQL_DATABASE` in your environment. The database is empty.
 
 Then run the deploy command of Start here for Azure, with the printed line in front. Keep `WOO_ACTIVE=1` for a site with WooCommerce. `MEDIA=1` makes the R2 bucket for the uploads. Leave it out only if the old site has no uploads.
 
 ```sh
-export CLOUDFLARE_API_TOKEN=... ACCOUNT_ID=...
+stty -echo; printf 'Cloudflare API token: '; read -r CLOUDFLARE_API_TOKEN; stty echo; echo; export CLOUDFLARE_API_TOKEN
+export ACCOUNT_ID=...          # not a secret
 IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... \
   VARIANT=a MYSQL=external PLACEMENT=azure:<region> \
   WOO_ACTIVE=1 MEDIA=1 BENCH=0 NAME=my-store ./deploy/deploy.sh
@@ -181,11 +203,13 @@ Do not go on until it ends with exit 0. If you ran `onboard azure` before, delet
 
    ```sh
    VARIANT=a A_LOAD_VIA=mysql URL=https://my-store.<your-workers.dev-name>.workers.dev NAME=my-store \
-     DUMP=~/pf-adopt/site.sql CONTENT=~/pf-adopt/wp-content.tar.gz DRY_RUN=1 WORK=~/pf-adopt/work ./deploy/import.sh
+     DUMP=~/pf-adopt/site.sql CONTENT=~/pf-adopt/wp-content.tar.gz DRY_RUN=1 WORK=~/pf-adopt/work-check ./deploy/import.sh
    ```
 
+   This dry run uses its own folder `work-check`. It does not touch the Azure server, so the firewall rule stays closed. When you have read the output, delete `work-check` by its exact path (`rm -r ~/pf-adopt/work-check`). Keep `work`.
+
    Read the last lines. They show the server version, the dump's prefix and the site's (`wp_`), the number of statements and rows, how many values got the new address, the pending e-mails, and every table it will not import.
-2. **Load.** The firewall rule must be open, and `MYSQL_*` and the Cloudflare variables must be set. The import makes and removes its own work folder, so leave `DRY_RUN` and `WORK` out.
+2. **Load.** This is the **second window** of the firewall rule. Add the named rule for your computer now (a new rule can take up to 5 minutes, [reach the server from your machine](../../deploy/azure-mysql/README.md)). `MYSQL_*` and the Cloudflare variables must be set. The import makes and removes its own work folder, so leave `DRY_RUN` and `WORK` out.
 
    ```sh
    VARIANT=a A_LOAD_VIA=mysql URL=https://my-store.<your-workers.dev-name>.workers.dev NAME=my-store \
@@ -226,7 +250,7 @@ MYSQL_PWD="$MYSQL_PASSWORD" mysql -h "$MYSQL_HOST" -u "$MYSQL_USER" --ssl-mode=V
 
 All four numbers must be equal on the two databases. The number of attachments is not the number of files: WordPress keeps resized copies, and some files are not attachments. Read the files from the upload step instead. It printed `media: N files to check (skipped php=... dot=... long=...)`, and `N` plus the skipped files equals the files under `wp-content/uploads` on the old host.
 
-**Close the Azure firewall rule now.** Read back that it is gone.
+**Delete the Azure firewall rule now,** when the count query has run. This ends the second window. Read back that the rule is gone. If a step fails and you stop, delete the rule before you stop.
 
 ### 7. Check the new site
 
@@ -266,10 +290,11 @@ The old site is only read. It stays whole until you delete it.
 | `ROWS DIFFER` after the load | The new site is loaded and wrong | Do not use it. Load again. |
 | The upload step stops part way | The bucket is partly full | Run the load command again. A key that is there with the same size is not sent again. |
 | The check fails | The site stays | Read the failing line. It names the page and the header. |
+| Any stop while the firewall rule is open | The rule is still there | Delete the rule and read back that it is gone, then read the row for your error. Add the rule again when you run the load again. |
 
 **Undo.** Nothing changes the old site, so there is nothing to undo there. To throw the new site away, follow [Remove a site](start-here-mysql.md#remove-a-site). `deploy/destroy.sh` does not delete your database. Delete it by hand, or it keeps billing.
 
-**Clean up.** Delete `~/pf-adopt` and the work folder (they hold password hashes and e-mail addresses), each by its exact path. Delete the API token in Cloudflare. Check that the Azure firewall rule is gone.
+**Clean up.** On **your computer**: delete `~/pf-adopt` and the work folders (they hold password hashes and e-mail addresses), each by its exact path. Delete the API token in Cloudflare. Check that the Azure firewall rule is gone. On the **old host**: check that `~/pf-export` is gone (step 2, item 4); delete `~/.old-site.cnf` (it holds the database password); and drop the scratch database of step 1, item 3 (`mysql -e 'DROP DATABASE SCRATCHNAME'`, then `SHOW DATABASES` must not list it). Keep your old host's own backups as you planned.
 
 ## Limits
 
@@ -293,5 +318,8 @@ Dated 2026-12-15, at main `018d0c8e`, on a Mac with no cloud account. This is a 
 - **Read back.** Products 2,609, orders 900, attachments 61, users 1, tables 48 on both databases. The load printed `rows: every table matches (106515 rows in 48 tables)`, and the upload step sent 68 files, then 0.
 - **The transfer archive.** `transfer-bundle.py pack` made a 32.8 MB bundle (mode 600). The import with `BUNDLE=` loaded it into a second local database with the same read-back: 2,609 products, 900 orders, 61 attachments, 1 user, 48 tables. Both runs shared one stand-in S3 server, so the second run's uploads read "already there".
 - **The MyISAM refusal.** With one table changed to `ENGINE=MyISAM`, the import stopped with `mysql-prepare: statement 14 is refused (ENGINE MyISAM is not InnoDB); nothing was written`, and the target database was unchanged. The Worker route's statement check refuses the same statement (`ENGINE MyISAM is not InnoDB`, `runtime/sql-import.js`).
+
+- **The work folders (review fix, 2026-12-15).** Before the fix, step 3 and step 5, item 1 gave the same `WORK`. Run in a row on `deploy/import/tests/fixture.sql` and a small archive: the first run exit 1 (`NOT IN THE BUILD`, as the page says), the second run exit 2 with `site.sqlite exists; remove it first`. With a separate `WORK=.../work-check` for the second run, it got past that point and stopped at the same `NOT IN THE BUILD` check (exit 1), with no refusal. This used an archive that lacks a plugin, so the run did not reach the live routes.
+- **The old-host folder (review fix).** Under `umask 077`: `mkdir -m 700` gave `drwx------`, the dump and the archive were `-rw-------`, a copy with `cp -p` kept the mode and the same SHA-256, and after the delete `ls -ld` said `No such file or directory`. The `scp` form was not run (no old host).
 
 **What the rehearsal did not run.** The real site's routes: stand-ins answered `/_sqlimport?info=1`, `?counts=1`, the cache-version routes and the home page, with real counts from the local MySQL. R2: a stand-in S3 server took the uploads, with a key given in the environment. The Terraform state (`NAME`), the temporary R2 key, the Azure firewall rule, the Hyperdrive connection, the Azure certificate chain (the local server used `MYSQL_SSL_MODE=REQUIRED`), the deploy itself, `deploy/doctor --check`, and the SSH source.

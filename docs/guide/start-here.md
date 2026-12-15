@@ -107,10 +107,10 @@ cd pagefeather
 
 ### Step 4: make your site
 
-Put your token and your Account ID in place of the dots. Choose a short site name in place of `my-site`: lower-case letters, numbers and dashes.
+Type your token at the prompt (it is not shown, and it stays out of your shell history). Put your Account ID in place of the dots. Choose a short site name in place of `my-site`: lower-case letters, numbers and dashes.
 
 ```sh
-export CLOUDFLARE_API_TOKEN=...
+stty -echo; printf 'Cloudflare API token: '; read -r CLOUDFLARE_API_TOKEN; stty echo; echo; export CLOUDFLARE_API_TOKEN
 export ACCOUNT_ID=...
 VARIANT=b-dosql MEDIA=1 BENCH=0 NAME=my-site ./deploy/deploy.sh
 ```
