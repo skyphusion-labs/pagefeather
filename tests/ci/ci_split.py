@@ -106,7 +106,7 @@ def triggers_ok(text):
 # ci-nightly-check.yml (#2632) holds a write token on a schedule: its whole file is pinned. A change to it is a reviewed
 # change to this constant in the same PR (the sha256 of the file bytes: shasum -a 256 .github/workflows/ci-nightly-check.yml).
 NIGHTLY_FILE = "ci-nightly-check.yml"
-NIGHTLY_SHA256 = "7fc03ea3668b9102acf2e48febd40e7f335726faf52060d1e9069779735ef92e"
+NIGHTLY_SHA256 = "da4e88c71436e6d03531af26d7ffe77f8d8c2c26ceff9709aac5ce3a19f296c5"
 LINE_SEPARATORS = re.compile("[\u2028\u2029\u0085\r]")
 
 
@@ -232,11 +232,24 @@ def other_job_names(text):
     return found
 
 
+def ascii_errs(text):
+    """Failures for the first byte of a workflow file that is not printable ASCII (0x20..0x7E) or LF (ernst SHOULD-6)."""
+    data = text.encode("utf-8")
+    for i, b in enumerate(data):
+        if not (0x20 <= b <= 0x7E or b == 0x0A):
+            line = data.count(b"\n", 0, i) + 1
+            col = i - (data.rfind(b"\n", 0, i) + 1) + 1
+            return ["ci.yml has a byte that is not printable ASCII or LF: 0x%02X at line %d, column %d (byte offset %d); "
+                    "only 0x20 to 0x7E and LF are allowed, so a lookalike, a tab, a NUL, a DEL or a BOM cannot hide in the file" % (b, line, col, i)]
+    return []
+
+
 def check(ci_text, others, baseline, nightly=None):
     """others: {file name: text} of the other workflow files. Returns a list of failures."""
     errs = []
     if LINE_SEPARATORS.search(ci_text):
         errs.append("ci.yml has a line separator other than LF (U+2028, U+2029, U+0085 or a bare CR); the gate and YAML would read it differently")
+    errs.extend(ascii_errs(ci_text))
     if nightly is not None:
         errs.extend(nightly_errs(nightly))
     if not triggers_ok(ci_text):

@@ -6,6 +6,10 @@ name: ci-nightly-check
 # Inert by construction (ernst TM-CI1207): NO checkout, no `uses:`, no run from the repo; only gh with GITHUB_TOKEN, and every
 # value reaches the script through env:, never as a ${{ }} inside run:. The issue body is the run url, conclusion and age only.
 # A schedule and a workflow_dispatch only take effect once this file is on main.
+# LIMITS, stated so nobody reads this watcher as more than it is:
+# 1. It runs on the same Actions scheduler as the run it watches. One Actions outage, or the Actions setting turned off, stops both
+#    and reads as no issue. Only a check from outside GitHub Actions closes that gap. That check is not built here.
+# 2. When the API call fails, `set -e` ends the job red and NO issue is opened. Red is the safe side: a red check run is the signal.
 on:
   schedule:
     - cron: '23 8 * * *'

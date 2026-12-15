@@ -94,6 +94,21 @@ red("a real concurrency block, a column-0 comment, then a second cancel-in-progr
 for name, sep in (("U+2028", "\u2028"), ("U+2029", "\u2029"), ("U+0085", "\u0085"), ("a bare CR", "\r")):
     red("ci.yml with %s in a comment" % name, ci.replace("# Cancel a superseded", "# Cancel%sa superseded" % sep, 1), want="line separator")
     red("ci-nightly-check.yml with %s" % name, None, nt=nightly.replace("# ci runs nightly", "# ci%sruns nightly" % sep, 1), want="line separator")
+# ernst SHOULD-6: ci.yml holds printable ASCII and LF only; each planted byte is named in the failure
+for label, mut, want in (
+    ("a U+2019 in a comment", ci.replace("# Cancel a superseded", "# Cancel a superseded\u2019s", 1), "0xE2"),
+    ("a tab byte", ci.replace("# Cancel a superseded", "# Cancel\ta superseded", 1), "0x09"),
+    ("a NUL", ci.replace("# Cancel a superseded", "# Cancel\x00a superseded", 1), "0x00"),
+    ("a 0x7F", ci.replace("# Cancel a superseded", "# Cancel\x7fa superseded", 1), "0x7F"),
+    ("a UTF-8 BOM at the start", "\ufeff" + ci, "0xEF"),
+):
+    red("ci.yml with %s" % label, mut, want=want)
+e1 = cs.ascii_errs(ci.replace("# Cancel a superseded", "# Cancel\ta superseded", 1))
+want_line = [l.startswith("# Cancel a superseded") for l in ci.split("\n")].index(True) + 1
+check("the failure names the line and the byte (0x09, column 9) %s" % e1, len(e1) == 1 and "0x09 at line %d, column 9" % want_line in e1[0])
+ctl = ci.replace("# Cancel a superseded", "# Cancel - a superseded, plain ASCII", 1)
+check("green control: a plain ASCII edit of the same comment has no ascii failure", cs.ascii_errs(ctl) == [] and cs.ascii_errs(ci) == [])
+check("green control: the real ci.yml has no byte outside 0x20..0x7E and LF", all(0x20 <= b <= 0x7E or b == 10 for b in ci.encode("utf-8")))
 # the trigger set is pinned
 for label, mut in (
     ("pull_request_target added", ci.replace("  merge_group:\n", "  merge_group:\n  pull_request_target:\n", 1)),
