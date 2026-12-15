@@ -1,3 +1,4 @@
+import { ALLOWED_SQL_MODES, sqlModeOk } from '../deploy/provision/provider-caps.mjs';
 // The versions read, judged on its own (#1720; threat model T6 on #1725).
 //
 // With OBJECT_CACHE_VERSIONS=on and no <prefix>skyph_cache_versions table (a provider without
@@ -25,14 +26,8 @@ export function versionsReadSql(prefix) {
 // The ONE hint form the PHP side adds when HYPERDRIVE_SQL_MODE is set (php/hyperdrive-sql-mode.php skyphusion_hd_hint):
 // `SELECT /*+ SET_VAR(sql_mode='<MODE>') */ grp, v FROM ...`, MODE a comma list of names, upper case. Without this form the
 // read of a site with a sql_mode (PlanetScale, Azure) never matched and stayed a failed statement (#1720 reopened). It is
-// matched whole: the mode names must all be in the allowlist, and nothing else may be in the statement. The list is a copy of
-// ALLOWED_SQL_MODES (deploy/provision/provider-caps.mjs; this file is bundled alone); versions-guard.test.mjs fails if they differ.
-export const HINT_SQL_MODES = Object.freeze([
-	'ALLOW_INVALID_DATES', 'ERROR_FOR_DIVISION_BY_ZERO', 'NO_AUTO_VALUE_ON_ZERO', 'NO_DIR_IN_CREATE', 'NO_ENGINE_SUBSTITUTION',
-	'NO_UNSIGNED_SUBTRACTION', 'NO_ZERO_DATE', 'NO_ZERO_IN_DATE', 'ONLY_FULL_GROUP_BY', 'PAD_CHAR_TO_FULL_LENGTH', 'REAL_AS_FLOAT',
-	'STRICT_ALL_TABLES', 'STRICT_TRANS_TABLES', 'TIME_TRUNCATE_FRACTIONAL', 'TRADITIONAL',
-]);
-const HINT_MODES = new Set(HINT_SQL_MODES);
+// matched whole and checked against the shared allowlist.
+export const HINT_SQL_MODES = ALLOWED_SQL_MODES;
 const HINT_HEAD = "SELECT /*+ SET_VAR(sql_mode='";
 const HINT_MID = "') */ ";
 function hintedMode(sql, prefix, body = `grp, v FROM ${prefix}skyph_cache_versions`) {
@@ -40,7 +35,7 @@ function hintedMode(sql, prefix, body = `grp, v FROM ${prefix}skyph_cache_versio
 	const tail = `${HINT_MID}${body}`;
 	if (!sql.endsWith(tail)) return null;
 	const modes = sql.slice(HINT_HEAD.length, sql.length - tail.length);
-	if (!modes || !modes.split(',').every((m) => HINT_MODES.has(m))) return null;
+	if (!modes || !sqlModeOk(modes)) return null;
 	return modes;
 }
 export function isVersionsRead(sql, prefix) {

@@ -21,12 +21,30 @@
  * WordPress dependency, so tests/a2/sql-mode-test.php can test them.
  */
 
-/** The mode to use, or null when the feature is off. Only mode names and commas. */
+/** The mode to use, or null when unset or outside the allowlist. */
 function skyphusion_hd_sql_mode() {
 	static $mode = false;
-	if ( false === $mode ) {
-		$v    = defined( 'HYPERDRIVE_SQL_MODE' ) ? (string) HYPERDRIVE_SQL_MODE : getenv( 'HYPERDRIVE_SQL_MODE' );
-		$mode = ( false === $v || ! preg_match( '/^[A-Za-z_,]*$/', $v ) ) ? null : strtoupper( $v );
+	if ( false !== $mode ) {
+		return $mode;
+	}
+	$mode = null;
+	$value = defined( 'HYPERDRIVE_SQL_MODE' ) ? (string) HYPERDRIVE_SQL_MODE : getenv( 'HYPERDRIVE_SQL_MODE' );
+	if ( false === $value || strlen( $value ) > 400 ) {
+		return $mode;
+	}
+	if ( '' === $value ) {
+		return $mode = '';
+	}
+	$path = __DIR__ . '/hyperdrive-sql-modes.json';
+	if ( ! is_file( $path ) ) {
+		// Support the offline PHP tests that load the drop-in from the source tree.
+		$path = __DIR__ . '/../../deploy/provision/hyperdrive-sql-modes.json';
+	}
+	$json = @file_get_contents( $path );
+	$allowed = false === $json ? null : json_decode( $json, true );
+	$names = explode( ',', strtoupper( $value ) );
+	if ( is_array( $allowed ) && ! array_diff( $names, $allowed ) && count( $names ) === count( array_unique( $names ) ) ) {
+		$mode = implode( ',', $names );
 	}
 	return $mode;
 }

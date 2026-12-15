@@ -12,27 +12,13 @@
 // ANSI is the combination that carries the last two. IGNORE_SPACE and HIGH_NOT_PRECEDENCE change
 // how the engine's own statements parse. None of the five is on the list.
 
+import sqlModes from './hyperdrive-sql-modes.json' with { type: 'json' };
+
 // The sql_mode WordPress needs on a STRICT server that will not keep a session SET: carried per
 // statement by runtime/php/hyperdrive-sql-mode.php.
 export const WP_SQL_MODE = 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 
-export const ALLOWED_SQL_MODES = Object.freeze([
-  'ALLOW_INVALID_DATES',
-  'ERROR_FOR_DIVISION_BY_ZERO',
-  'NO_AUTO_VALUE_ON_ZERO',
-  'NO_DIR_IN_CREATE',
-  'NO_ENGINE_SUBSTITUTION',
-  'NO_UNSIGNED_SUBTRACTION',
-  'NO_ZERO_DATE',
-  'NO_ZERO_IN_DATE',
-  'ONLY_FULL_GROUP_BY',
-  'PAD_CHAR_TO_FULL_LENGTH',
-  'REAL_AS_FLOAT',
-  'STRICT_ALL_TABLES',
-  'STRICT_TRANS_TABLES',
-  'TIME_TRUNCATE_FRACTIONAL',
-  'TRADITIONAL',
-]);
+export const ALLOWED_SQL_MODES = Object.freeze(sqlModes);
 const ALLOWED = new Set(ALLOWED_SQL_MODES);
 
 // sqlMode: the per-statement mode the provider needs ('' none). triggers: whether the backend can
@@ -166,6 +152,13 @@ export function sqlModeOk(v) {
   if (v === '') return true;
   const parts = v.split(',');
   return new Set(parts).size === parts.length && parts.every((p) => ALLOWED.has(p));
+}
+
+// The runtime accepts ASCII mode names in either case and carries the canonical form.
+export function normalizeSqlMode(value) {
+  if (typeof value !== 'string' || value.length > 400 || !/^[A-Za-z_,]*$/.test(value)) return null;
+  const mode = value.toUpperCase();
+  return sqlModeOk(mode) ? mode : null;
 }
 
 // The refusal text for a bad mode. The value is JSON-quoted and cut, so a newline or a quote in it

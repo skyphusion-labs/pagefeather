@@ -1,4 +1,5 @@
 // Boot the PHP runtime with the Worker state supplied by the caller.
+import { normalizeSqlMode } from '../../deploy/provision/provider-caps.mjs';
 import { installPhpBasicAuth } from '../php-auth.mjs';
 import { installPhpSelf } from '../php-self.mjs';
 import { cachePurgeEnabled } from '../purge-zone.mjs';
@@ -350,9 +351,10 @@ export async function boot(origin, ctx) {
 	// bridge, and WordPress blocks external requests, as before the bridge.
 	if (ctx.env.HTTP_BRIDGE === 'off') lines.push(`define('SKYPHUSION_HTTP_BRIDGE_OFF', true);`, `define('WP_HTTP_BLOCK_EXTERNAL', true);`);
 	// Variant a on a strict MySQL (PlanetScale): the sql_mode each statement
-	// carries (php/hyperdrive-sql-mode.php). Mode names and commas only.
-	if (typeof ctx.env.HYPERDRIVE_SQL_MODE === 'string' && /^[A-Za-z_,]*$/.test(ctx.env.HYPERDRIVE_SQL_MODE))
-		lines.push(`define('HYPERDRIVE_SQL_MODE', ${JSON.stringify(ctx.env.HYPERDRIVE_SQL_MODE)});`);
+	// carries (php/hyperdrive-sql-mode.php). Use the shared allowlist.
+	const sqlMode = normalizeSqlMode(ctx.env.HYPERDRIVE_SQL_MODE);
+	if (sqlMode !== null)
+		lines.push(`define('HYPERDRIVE_SQL_MODE', ${JSON.stringify(sqlMode)});`);
 	// The object cache across requests (php/object-cache.php): only where one
 	// object is the only writer. OBJECT_CACHE=off turns it off (to measure).
 	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on' && ctx.env.OBJECT_CACHE !== 'off') lines.push(`define('JS_OBJECT_CACHE', true);`);

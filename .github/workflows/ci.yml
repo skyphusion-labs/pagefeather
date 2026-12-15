@@ -428,7 +428,7 @@ jobs:
           php runtime/tests/r2-reserve-release-test.php
       - name: Approach A SQL mode tests (issue #50)
         run: |
-          for mode in off on bad const; do
+          for mode in off on bad const unsafe; do
             php tests/a2/sql-mode-test.php "$mode"
           done
       - name: Engine libgd feature patch (issues #582 and #590)

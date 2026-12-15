@@ -12,6 +12,7 @@ const B2 = new URL('..', import.meta.url);
 const READ = /\b(file_get_contents|fopen|readfile|fpassthru|file|get_file_data|php_strip_whitespace|highlight_file|show_source|parse_ini_file)\s*\(/g;
 // file:function-or-call -> why it never reads a remote site .php
 const ALLOWED = {
+	'php/hyperdrive-sql-mode.php:file_get_contents': 'reads the shipped hyperdrive-sql-modes.json beside the drop-in or its source-tree copy for offline tests. A failed read refuses the configured mode',
 	'php/r2-uploads.php:file_get_contents': 'skyphusion_r2_staged reads an UPLOAD temp file (at most 4 KiB, R2STAGED header checked), never a site file',
 };
 function phpReads() {

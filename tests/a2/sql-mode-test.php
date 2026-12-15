@@ -19,6 +19,8 @@ if ( 'on' === $which ) {
 } elseif ( 'const' === $which ) {
 	define( 'HYPERDRIVE_SQL_MODE', $MODE );
 	putenv( 'HYPERDRIVE_SQL_MODE=NO_ENGINE_SUBSTITUTION' );
+} elseif ( 'unsafe' === $which ) {
+	define( 'HYPERDRIVE_SQL_MODE', 'NO_ENGINE_SUBSTITUTION,ANSI_QUOTES' );
 } elseif ( 'bad' === $which ) {
 	putenv( "HYPERDRIVE_SQL_MODE=NO_ENGINE_SUBSTITUTION') */ DROP TABLE x; -- " );
 }
@@ -84,8 +86,8 @@ if ( 'const' === $which ) {
 	echo "$runs checks, $fails failed\n";
 	exit( $fails ? 1 : 0 );
 }
-if ( 'bad' === $which ) {
-	check( 'bad: a mode that is not names and commas is refused', skyphusion_hd_sql_mode(), null );
+if ( in_array( $which, array( 'bad', 'unsafe' ), true ) ) {
+	check( 'bad: a mode outside the allowlist is refused', skyphusion_hd_sql_mode(), null );
 	check( 'bad: SELECT unchanged', sent( 'SELECT 1' ), array( 'SELECT 1' ) );
 	echo "$runs checks, $fails failed\n";
 	exit( $fails ? 1 : 0 );

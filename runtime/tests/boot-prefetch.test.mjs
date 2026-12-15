@@ -111,6 +111,9 @@ test('the list carries the sql_mode hint exactly as php/hyperdrive-sql-mode.php 
 	const b = buildBootSet({ HYPERDRIVE_SQL_MODE: 'strict_trans_tables,no_engine_substitution' }, 'wp_');
 	assert.equal(b.entries[0].text, "SELECT /*+ SET_VAR(sql_mode='STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION') */ option_name, option_value FROM wp_options WHERE autoload IN ( 'yes', 'on', 'auto-on', 'auto' )");
 	assert.equal(buildBootSet({ HYPERDRIVE_SQL_MODE: "x'; DROP" }, 'wp_').entries[0].text, ALLOPT, 'a mode the Worker would not define is not used');
+	for (const mode of ['ANSI_QUOTES', 'NO_ENGINE_SUBSTITUTION,NO_BACKSLASH_ESCAPES', 'TRADITIONAL,TRADITIONAL', 'ſTRICT_TRANS_TABLES']) {
+		assert.equal(buildBootSet({ HYPERDRIVE_SQL_MODE: mode }, 'wp_').entries[0].text, ALLOPT, mode);
+	}
 	const g = buildBootSet({ OBJECT_CACHE_VERSIONS: 'on', HYPERDRIVE_SQL_MODE: 'TRADITIONAL' }, 'wp_');
 	assert.equal(g.entries[0].text, "SELECT /*+ SET_VAR(sql_mode='TRADITIONAL') */ grp, v FROM wp_skyph_cache_versions");
 });
