@@ -15,6 +15,7 @@
 define( 'PAGEFEATHER_HYPERDRIVE', true );
 $GLOBALS['sent'] = array(); $GLOBALS['rows'] = array(); $GLOBALS['primed'] = null; $GLOBALS['filters'] = array();
 function add_filter( $h, $cb, $p = 10, $n = 1 ) { $GLOBALS['filters'][ $h ][] = $cb; return true; }
+function add_action( $h, $cb, $p = 10, $n = 1 ) { $GLOBALS['actions'][ $h ][] = $cb; return true; }
 function get_stylesheet() { return 'twentytwentyfive'; }
 function get_template() { return 'twentytwentyfive'; }
 function get_post( $p ) { return $p; }
@@ -63,6 +64,11 @@ ok( 'an ids-only query is not answered', null === Skyphusion_Template_Prime::sha
 ok( 'another post type is not answered', null === Skyphusion_Template_Prime::shape( str_replace( "'wp_template_part'", "'post'", $one ) ) );
 ok( 'a changed ORDER BY is not answered', null === Skyphusion_Template_Prime::shape( str_replace( 'post_date DESC', 'post_title ASC', $one ) ) );
 
+foreach ( array( 'private', 'pending', 'future', 'inherit' ) as $stx ) {
+	ok( "a query that lists '$stx' is not answered (the load does not read it)", null === Skyphusion_Template_Prime::shape( str_replace( "wp_posts.post_status = 'trash'", "wp_posts.post_status = '$stx'", $one ) ) );
+}
+ok( 'a query that adds private to publish is not answered', null === Skyphusion_Template_Prime::shape( str_replace( "'publish'))", "'publish' OR wp_posts.post_status = 'private'))", $list ) ) );
+
 // 2. One load statement, many lookups; answers match what the database would return.
 $rows = array(
 	post( 7, 'wp_template_part', 'header', 'publish', '2026-01-02 00:00:00', 4 ),
@@ -97,6 +103,11 @@ Skyphusion_Template_Prime::guard( "START TRANSACTION" );
 ok( 'reads, a write to wp_options or wp_usermeta, and transaction control keep it', 'loaded' === Skyphusion_Template_Prime::$state && array( 7 ) === ids( pre( $one ) ) );
 Skyphusion_Template_Prime::guard( "UPDATE wp_posts SET post_content = 'new' WHERE ID = 7" );
 ok( 'a write to wp_posts ends it', 'off' === Skyphusion_Template_Prime::$state && null === pre( $one ) );
+ok( 'the raw mysqli path is hooked: skyphusion_hd_statement runs the same guard', isset( $GLOBALS['actions']['skyphusion_hd_statement'] ) && $GLOBALS['actions']['skyphusion_hd_statement'][0] === $GLOBALS['filters']['query'][0] );
+reset_state( $rows );
+pre( $one );
+call_user_func( $GLOBALS['actions']['skyphusion_hd_statement'][0], "UPDATE wp_posts SET post_content = 'raw mysqli' WHERE ID = 7" );
+ok( 'a raw mysqli write to wp_posts (via the action) ends it', 'off' === Skyphusion_Template_Prime::$state && null === pre( $one ) );
 foreach ( array( "INSERT INTO wp_term_relationships VALUES (1,2)", "DELETE FROM wp_term_taxonomy WHERE term_id = 1", "UPDATE wp_postmeta SET meta_value = 1", "REPLACE INTO wp_terms VALUES (1)", "TRUNCATE TABLE wp_posts", "CALL something()", "SET autocommit = 0" ) as $w ) {
 	reset_state( $rows );
 	Skyphusion_Template_Prime::guard( $w );

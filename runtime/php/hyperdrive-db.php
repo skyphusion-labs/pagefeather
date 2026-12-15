@@ -80,6 +80,11 @@ function skyphusion_hd_ddl( $query, $mode ) {
 
 /** A statement as wpdb runs it: with WordPress's sql_mode on a strict server (HYPERDRIVE_SQL_MODE). Also used by mysqli. */
 function skyphusion_hd_run( $query ) {
+	// Every statement of this request passes here, wpdb's and the raw mysqli shim's (which skip the `query` filter). A plugin that must
+	// see every write (php/template-prime.php) hooks this action. Not defined yet before WordPress loads: then nobody listens.
+	if ( function_exists( 'do_action' ) ) {
+		do_action( 'skyphusion_hd_statement', $query );
+	}
 	$mode = skyphusion_hd_sql_mode();
 	if ( null === $mode ) {
 		return skyphusion_hd_call( $query );

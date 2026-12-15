@@ -17,6 +17,8 @@
  *   term_taxonomy id in it belongs to a theme this request loaded. Anything else (an added JOIN, a changed WHERE, a
  *   found-rows request, an `ids` query, an area filter, another theme) runs as core wrote it. Approach A only
  *   (PAGEFEATHER_HYPERDRIVE); SKYPHUSION_TEMPLATE_PRIME_OFF turns it off to measure.
+ * Limits: switch_to_blog() is not handled (pagefeather is not multisite). Writes by a connection other than this request's
+ *   (another process) are by design not seen: the rows are one request old at most, like any read in a request.
  * Bounds: at most 300 rows and 2 MiB of post content; past either the request runs every lookup as core wrote it.
  */
 
@@ -28,6 +30,8 @@ $GLOBALS['skyphusion_template_prime_loaded'] = true;
 final class Skyphusion_Template_Prime {
 	const MAX_ROWS  = 300;
 	const MAX_BYTES = 2097152;
+	/** The statuses load() reads; shape() refuses a query that lists any other. */
+	const LOADED_STATUSES = array( 'publish', 'auto-draft', 'draft', 'trash' );
 
 	/** @var string idle (nothing read yet) | loaded | off (a write, or past a bound: core runs its own queries) */
 	public static $state = 'idle';
@@ -87,6 +91,9 @@ final class Skyphusion_Template_Prime {
 		}
 		preg_match_all( "/'([a-z0-9_-]+)'/", isset( $m['slugs'] ) ? $m['slugs'] : '', $sl );
 		preg_match_all( "/post_status = '([a-z-]+)'/", $m['st'], $st );
+		if ( array_diff( $st[1], self::LOADED_STATUSES ) ) {
+			return null; // load() reads only these statuses: a query that lists private, pending or future is core's
+		}
 		return array(
 			'slugs'    => isset( $m['slugs'] ) && '' !== $m['slugs'] ? array_map( 'strtolower', $sl[1] ) : null,
 			'tts'      => ! empty( $m['tts'] ) ? array_map( 'intval', preg_split( '/,\s?/', $m['tts'] ) ) : null,
@@ -107,7 +114,7 @@ final class Skyphusion_Template_Prime {
 		$sql = $wpdb->prepare(
 			"SELECT tt.term_taxonomy_id AS skyphusion_tt, p.* FROM {$wpdb->term_taxonomy} tt INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id"
 			. " LEFT JOIN {$wpdb->term_relationships} tr ON tr.term_taxonomy_id = tt.term_taxonomy_id"
-			. " LEFT JOIN {$wpdb->posts} p ON p.ID = tr.object_id AND p.post_type IN ('wp_template','wp_template_part') AND p.post_status IN ('publish','auto-draft','draft','trash')"
+			. " LEFT JOIN {$wpdb->posts} p ON p.ID = tr.object_id AND p.post_type IN ('wp_template','wp_template_part') AND p.post_status IN ('" . implode( "','", self::LOADED_STATUSES ) . "')"
 			. " WHERE tt.taxonomy = 'wp_theme' AND t.name IN ($in) LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 			array_merge( $themes, array( self::MAX_ROWS + 1 ) )
 		);
@@ -196,4 +203,6 @@ final class Skyphusion_Template_Prime {
 }
 
 add_filter( 'query', array( 'Skyphusion_Template_Prime', 'guard' ), 1 );
+// Raw mysqli writes (php/hyperdrive-mysqli.php) skip the `query` filter; skyphusion_hd_run() announces every statement.
+add_action( 'skyphusion_hd_statement', array( 'Skyphusion_Template_Prime', 'guard' ), 1 );
 add_filter( 'posts_pre_query', array( 'Skyphusion_Template_Prime', 'pre_query' ), 10, 2 );
