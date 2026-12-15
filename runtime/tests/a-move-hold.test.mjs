@@ -5,7 +5,7 @@
 // (A_CRON off), and leaves every other tier as before. The spike token gate runs first.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { engineSrc } from './engine-src.mjs';
 import { moveHoldRoute } from '../a-cron.mjs';
 import { MOVE_HOLD_PATH } from '../move-hold.mjs';
 
@@ -27,7 +27,7 @@ test('#2594 the DO tiers are left as before: the site object answers /_hold', ()
 });
 
 test('#2594 index.js: the forward sits after the spike token gate and goes to the cron object', () => {
-	const src = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+	const src = engineSrc();
 	assert.equal(MOVE_HOLD_PATH, '/_hold');
 	const gate = src.indexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });");
 	const hold = src.indexOf('if (url.pathname === MOVE_HOLD_PATH) {');
