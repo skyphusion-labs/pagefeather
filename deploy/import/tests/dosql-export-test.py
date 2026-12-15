@@ -10,7 +10,7 @@ Completeness: a dropped row, a write during the copy, a changed column and a bad
 naming the table and leave no dump. DOSQL_TOOL points the test at another copy of the tool (mutation runs).
 Exit 0 only when all pass.
 """
-import base64, importlib.util, json, os, random, re, sqlite3, subprocess, sys, tempfile, threading
+import base64, importlib.util, json, os, random, re, sqlite3, subprocess, sys, tarfile, tempfile, threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs
 
@@ -257,6 +257,32 @@ s = Src()
 fill(s, [(h, h, None, None) for h in HOSTILE] + [("b", "b", None, b) for b in BLOBS] + [("n", "n", n, None) for n in NUMS],
      [(f"opt{i}", h) for i, h in enumerate(HOSTILE)], HOSTILE)
 roundtrip(s, "table")
+# The export wrapper feeds the same converter into the transfer archive.
+# Run this against the shipped wrapper, even when DOSQL_TOOL is a mutant.
+upload = os.path.join(W, "attachment.txt")
+with open(upload, "wb") as fh:
+    fh.write(b"media fixture")
+content = os.path.join(W, "wp-content.tar.gz")
+with tarfile.open(content, "w:gz") as tar:
+    tar.add(upload, arcname="wp-content/uploads/attachment.txt")
+bundle = os.path.join(W, "site-transfer.tar.gz")
+env = dict(os.environ, VARIANT="b-dosql", URL=s.url, NATIVE_DDL=os.path.join(W, "native.sql"),
+           CONTENT=content, SPIKE_TOKEN=TOKEN, DOSQL_TEST_LOOPBACK_HTTP="1", OUT=bundle,
+           WP_TABLE_PREFIX="wp_")
+proc = subprocess.run([os.path.join(IMP, "..", "export.sh")], capture_output=True, text=True, env=env)
+ok("SQLite export writes a transfer bundle without printing the source token", proc.returncode == 0 and TOKEN not in proc.stdout + proc.stderr)
+if proc.returncode == 0:
+    unpacked = os.path.join(W, "from-bundle")
+    extract = subprocess.run([sys.executable, "-I", os.path.join(IMP, "transfer-bundle.py"),
+                              "unpack", bundle, unpacked], capture_output=True, text=True)
+    ok("SQLite export bundle passes integrity checks", extract.returncode == 0)
+    if extract.returncode == 0:
+        got, err = prepared(os.path.join(unpacked, "database.sql"), "export-wrapper")
+        ok("SQLite export transfers every application row", got is not None and all(got[t] == expect(s, t) for t in DDLCOLS))
+        with tarfile.open(os.path.join(unpacked, "wp-content.tar.gz")) as tar:
+            ok("SQLite export keeps the upload bytes", tar.extractfile("wp-content/uploads/attachment.txt").read() == b"media fixture")
+else:
+    print(proc.stderr[-400:])
 for name, h in HOSTILE_NAMED.items():
     row = s.db.execute("SELECT display_name FROM wp_users WHERE display_name = ?", (h,)).fetchone()
     ok(f"named value present in the fixture: {name}", row is not None)

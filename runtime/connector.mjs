@@ -13,7 +13,15 @@
 // reset() forgets the connection without touching it (it may belong to another I/O context); end() clears the references
 // FIRST, then closes. A connect still in flight is closed once it lands, and never becomes the cached connection after a
 // reset or an end.
+//
+// #2583 (the c20 tier, a database user capped at 20 connections): when the cap is full, a connect either hangs in the
+// Hyperdrive queue or is refused (errno 1040, 1203 or 1226). A second immediate attempt cannot help: the cap is still
+// full, and it adds one more connect to the queue and doubles the wait (6 s, not 3 s) while the run holds the PHP lock.
+// So a full cap is NOT retried. A connect timeout (one full bound spent) and a capacity refusal fail at once with a named
+// error (capFull = true) and a '@event' connect-capped line; the next statement, or the next request, tries again.
+// Every other connect failure (a lost network) is still retried once.
 export const CONNECT_MS = 3000;
+export const CAP_ERRNOS = new Set([1040, 1203, 1226]);
 export const END_MS = 2000;
 const TIMED_OUT = Symbol('timed out');
 
@@ -41,7 +49,9 @@ export function createConnector(factory, { attempts = 2, connectMs = CONNECT_MS,
 					log({ '@event': 'connect-timeout', m: 'connect-timeout', attempt: i + 1, ms: connectMs });
 					// A late connect is closed when it lands; it never becomes this run's connection.
 					attempt.then((late) => late && late.end && late.end().catch(() => {}), () => {});
-					throw new Error('connect timed out after ' + connectMs + ' ms');
+					const te = new Error('connect timed out after ' + connectMs + ' ms (database connection cap full or unreachable; not retried)');
+					te.capFull = true;
+					throw te;
 				}
 				if (onOpen) {
 					try { onOpen(Date.now() - t0, i + 1); } catch { /* a counter never fails the connect */ }
@@ -49,6 +59,13 @@ export function createConnector(factory, { attempts = 2, connectMs = CONNECT_MS,
 				return c;
 			} catch (e) {
 				last = e;
+				if (e && e.capFull) break;
+				if (e && CAP_ERRNOS.has(e.errno)) {
+					log({ '@event': 'connect-capped', m: 'connect-capped', errno: e.errno, attempt: i + 1 });
+					e.capFull = true;
+					e.message = 'database connection cap reached (errno ' + e.errno + '): ' + e.message + ' (not retried)';
+					break;
+				}
 			}
 		}
 		throw last;

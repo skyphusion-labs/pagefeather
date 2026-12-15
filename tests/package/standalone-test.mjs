@@ -1,6 +1,7 @@
 // `pagefeather worker` (pagefeather#2230): the gates of the adopt1211 threat model, in process, against a stateful stand-in for the
 // Cloudflare API. No network, no account. Every gate has a mutation in mutations-test.mjs that turns the test of it RED.
-import { mkdtempSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { imp, pkgRoot, harness } from './lib.mjs';
@@ -104,7 +105,7 @@ function makeCf(init = {}) {
         const kvBad = (meta.bindings || []).find((b) => b.type === 'kv_namespace' && !b.namespace_id);
         if (kvBad) return bad(400, 10021, `binding ${kvBad.name} of type kv_namespace must have a namespace_id specified`);
         const mods = [...init2.body.keys()].filter((k) => k !== 'metadata');
-        st.scripts.set(n, { tags: st.dropTags ? [] : (meta.tags || []), bindings: (meta.bindings || []).map((b) => (b.type === 'secret_text' ? { type: 'secret_text', name: b.name } : b)), meta, mods });
+        st.scripts.set(n, { tags: st.dropTags ? [] : (meta.tags || []), bindings: (meta.bindings || []).map((b) => (b.type === 'secret_text' ? { type: 'secret_text', name: b.name } : b)), meta, mods, zipBytes: mods.filter((k) => k.endsWith('.zip')).reduce((a, k) => a + init2.body.get(k).size, 0) });
         return okJ({ id: n });
       }
     }
@@ -153,6 +154,13 @@ function makeSite(knobs = {}) {
     const u = new URL(url); const h = init.headers || {};
     seen.push({ host: u.host, path: u.pathname + u.search, token: h['x-spike-token'] });
     if (knobs.noSite) return new Response('x', { status: 404, headers: { 'x-wfp-error': 'no-site' } });
+    // wp-login.php (#2576): a right password is a 302 that sets the login cookie, a wrong one is a 200 with the form. knobs.loginPwd is the site's password (unset: any is right).
+    if (u.pathname === '/wp-login.php' && init.method === 'POST') {
+      const pwd = new URLSearchParams(String(init.body)).get('pwd');
+      seen[seen.length - 1].pwd = pwd;
+      if (knobs.loginPwd === undefined || pwd === knobs.loginPwd) return new Response('', { status: 302, headers: { 'set-cookie': 'wordpress_logged_in_abc=x; path=/', location: '/wp-admin/' } });
+      return new Response('<div id="login_error">The password you entered is incorrect.</div>', { status: 200 });
+    }
     if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
     if (u.pathname === '/_ocversions') return new Response(JSON.stringify({ ok: true, table: true, complete: true }), { status: 200 });
     return new Response('<html>', { status: 200, headers: { 'x-d1-failures': String(knobs.failures ?? 0), 'cf-cache-status': 'HIT' } });
@@ -738,6 +746,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
       const u = new URL(url); const method = init.method || 'GET';
       st.calls.push(`${method} ${u.pathname}${u.search}`);
       if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
+      if (u.pathname === '/wp-login.php') return new Response('', { status: 302, headers: { 'set-cookie': 'wordpress_logged_in_abc=x; path=/' } });
       if (u.pathname === '/_ocversions') {
         if (method === 'POST') {
           if (knobs.noTriggers) return new Response(JSON.stringify({ ok: true, versioned: false, reason: 'no triggers' }), { status: 200 });
@@ -758,6 +767,154 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const vPs = verSite(); const cv3 = makeCf();
   const rv3 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv3, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'planetscale', HYPERDRIVE_SQL_MODE: undefined }, extra: { siteFetchImpl: vPs.fetchImpl, checkFetch: async (u, i) => (new URL(u).pathname === '/_ocversions' ? new Response(JSON.stringify({ ok: true, table: false, complete: false }), { status: 200 }) : vPs.fetchImpl(u, i)) } });
   ok('#2366 planetscale (versions off): no /_ocversions call is made by the add, and a missing table is not a failure', !vPs.st.calls.some((c) => c.includes('/_ocversions') && c.startsWith('POST')) && rv3.code === 0, `${rv3.code} ${rv3.err} ${vPs.st.calls.join(' | ')}`);
+}
+
+// ---- pagefeather#2576: an install that answers "already installed", and the admin login in the check
+{
+  const A_ARGS = ['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'];
+  // already installed: exit 1 after the site is made, no password in any file, the message says why
+  const st = makeCf(); const af = join(work, 'already-admin.json');
+  const r = await go([...A_ARGS, '--admin-file', af], st, { extra: { install: async () => ({ installed: true, already: true }) } });
+  ok('already installed: the Worker was made and the exit is 1', r.code === 1 && st.scripts.has('mystore'), `${r.code} ${r.err}`);
+  ok('already installed: no admin file is left (no password written)', !existsSync(af), 'the file is there');
+  ok('already installed: the message says the database held WordPress and the old login applies', /already held WordPress/.test(r.err) && /old admin login still applies/.test(r.err), r.err);
+  ok('already installed: the summary has no password file and says so', /"alreadyInstalled": true/.test(r.out) && /"passwordFile": null/.test(r.out), r.out);
+  ok('already installed: the login probe is not sent', !r.checks.some((c) => c.path === '/wp-login.php'), JSON.stringify(r.checks));
+  // the same for kind wp
+  const sw = makeCf(); const wf = join(work, 'already-wp-admin.json');
+  const rw = await go(['add', '--kind', 'wp', 'blog', '--admin-file', wf], sw, { extra: { install: async () => ({ installed: true, already: true }) } });
+  ok('already installed (kind wp): exit 1 and no admin file', rw.code === 1 && !existsSync(wf), `${rw.code}`);
+  // a fresh install: the check logs in with the admin file's password and passes
+  const s2 = makeCf(); const f2 = join(work, 'fresh-admin.json');
+  const site2 = makeSite();
+  const r2 = await go([...A_ARGS, '--admin-file', f2], s2, { extra: { checkFetch: site2.fetchImpl } });
+  const pw = JSON.parse(readFileSync(f2, 'utf8')).password;
+  ok('a fresh install: the check passes and exit is 0', r2.code === 0 && /"check": "passed"/.test(r2.out), `${r2.code} ${r2.err}`);
+  ok('a fresh install: the login probe sent the admin file password', site2.seen.some((c) => c.path === '/wp-login.php' && c.pwd === pw), JSON.stringify(site2.seen.map((c) => c.path)));
+  // a site whose password is not the file's: the check FAILS and the exit is 1
+  const s3 = makeCf(); const site3 = makeSite({ loginPwd: 'not-the-file-password' }); const f3 = join(work, 'wrong-admin.json');
+  const r3 = await go([...A_ARGS, '--admin-file', f3], s3, { extra: { checkFetch: site3.fetchImpl } });
+  const pw3 = JSON.parse(readFileSync(f3, 'utf8')).password; // the password of THIS run
+  ok('a wrong password: the check is failed, not passed, exit 1', r3.code === 1 && /"check": "failed"/.test(r3.out) && /did not accept the password/.test(r3.err), `${r3.code} ${r3.out} ${r3.err}`);
+  ok('a wrong password: the password is in no output', pw3.length >= 12 && pw3 !== pw && site3.seen.some((c) => c.pwd === pw3) && !r3.out.includes(pw3) && !r3.err.includes(pw3), 'leak');
+  // verifyAdminLogin directly: right, wrong, no answer
+  const origin = 'https://x.workers.dev';
+  const good = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), fetchImpl: makeSite({ loginPwd: 'p'.repeat(20) }).fetchImpl });
+  const wrong = await sa.verifyAdminLogin({ origin, password: 'q'.repeat(20), fetchImpl: makeSite({ loginPwd: 'p'.repeat(20) }).fetchImpl });
+  const none = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), fetchImpl: async () => { throw new Error('down'); } });
+  ok('verifyAdminLogin: right password ok, wrong password not ok, no answer not ok', good.ok === true && wrong.ok === false && none.ok === false, JSON.stringify([good, wrong, none]));
+  // F2: no redirect is followed and the request has a time bound
+  let sent = null;
+  await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), fetchImpl: async (u, init) => { sent = init; return new Response('', { status: 200 }); } });
+  ok('verifyAdminLogin: redirect is manual (the password is never sent on to a redirect target)', sent && sent.redirect === 'manual', JSON.stringify(sent && sent.redirect));
+  ok('verifyAdminLogin: the request carries a time bound (an AbortSignal)', sent && sent.signal instanceof AbortSignal, String(sent && sent.signal));
+  const keep = setInterval(() => {}, 10); // AbortSignal.timeout does not keep the loop alive
+  const hung = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), timeoutMs: 20, fetchImpl: (u, init) => new Promise((_, rej) => { if (init.signal) init.signal.addEventListener('abort', () => rej(new Error('aborted'))); else rej(new Error('no time bound')); }) });
+  clearInterval(keep);
+  ok('verifyAdminLogin: a site that never answers is not ok after the bound', hung.ok === false, JSON.stringify(hung));
+  // F3: a 302 that CLEARS the login cookie is not a login
+  const cookieSite = (c) => async () => new Response('', { status: 302, headers: { 'set-cookie': c } });
+  for (const [label, c, want] of [
+    ['a real cookie', 'wordpress_logged_in_abc=admin%7C1234%7Ctok; path=/; HttpOnly', true],
+    ['an empty value', 'wordpress_logged_in_abc=; path=/', false],
+    ['a %20 value', 'wordpress_logged_in_abc=%20; path=/', false],
+    ['Max-Age=0', 'wordpress_logged_in_abc=x; Max-Age=0; path=/', false],
+    ['a past Expires', 'wordpress_logged_in_abc=x; expires=Thu, 01 Jan 1970 00:00:01 GMT; path=/', false],
+    ['another cookie only', 'wordpress_test_cookie=WP%20Cookie%20check; path=/', false],
+  ]) {
+    const rc = await sa.verifyAdminLogin({ origin, password: 'p'.repeat(20), fetchImpl: cookieSite(c) });
+    ok(`verifyAdminLogin: a 302 with ${label} is ${want ? 'ok' : 'not ok'}`, rc.ok === want, JSON.stringify(rc));
+  }
+  // F4: the admin file cannot be removed: say so, keep the path in the summary, exit 1
+  const sf = makeCf(); const ff = join(work, 'stuck-admin.json');
+  const rf = await go([...A_ARGS, '--admin-file', ff], sf, { extra: { install: async () => ({ installed: true, already: true }), removeFile: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } } });
+  ok('a stuck admin file: exit 1, the path stays in the summary, the file is flagged as a wrong password', rf.code === 1 && existsSync(ff) && JSON.parse(rf.out).admin.passwordFile === ff && JSON.parse(rf.out).adminFileHoldsWrongPassword === true, `${rf.code} ${rf.out}`);
+  ok('a stuck admin file: the message does not say it was removed and says it does NOT work', !/was removed/.test(rf.err) && /could NOT be removed and holds a password that does NOT work/.test(rf.err), rf.err);
+}
+
+// ---- pagefeather#394: worker add / update --kind wp carries the remote packs, from the bundle build-bundle.sh makes
+// The b-dosql bundle is built with the packs ON by default: its zip modules are EMPTY and the packs are in <bundle>/../release. Before this,
+// the standalone door read no packs for kind wp: the site had empty zips and no OPCACHE_REMOTE (503), and a build that kept the zips in the
+// Worker held them in isolate memory (about 44 MiB, #394 probe), the memory the platform resets the object isolate for between requests.
+{
+  const { assetContentHash } = await imp('deploy/provision/cf.mjs');
+  const sha = (b) => createHash('sha256').update(b).digest('hex');
+  const EMPTY_ZIP = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]);
+  const FULL_ZIP = Buffer.alloc(40000, 7); // stands for the 19 and 21 MiB zips the opt-out build keeps in the Worker
+  let bn = 0;
+  async function makeB({ packs = true, empty = true, prefix = '' } = {}) {
+    const out = join(work, `bundle-b-${++bn}`);
+    mkdirSync(join(out, 'modules'), { recursive: true }); mkdirSync(join(out, 'release'), { recursive: true });
+    writeFileSync(join(out, 'modules', 'index.js'), 'export default {}');
+    for (const z of ['site.zip', 'opcache.zip']) writeFileSync(join(out, 'modules', z), empty ? EMPTY_ZIP : FULL_ZIP);
+    if (packs) {
+      const oc = Buffer.from('opcache pack bytes'); const st = Buffer.from('site pack bytes!!');
+      const files = [
+        { asset: 'oc-1.zip', path: '/_pf/BID/oc-1.zip', size: oc.length, sha256: sha(oc), hash: await assetContentHash(oc, 'oc-1.zip'), kind: 'opcache', bytes: oc },
+        { asset: 'st-1.zip', path: '/_pf/BID/st-1.zip', size: st.length, sha256: sha(st), hash: await assetContentHash(st, 'st-1.zip'), kind: 'site', bytes: st },
+      ];
+      const index = { schema: 1, buildId: 'BID', opcache: { id: 'BID' }, site: { id: 'BID' }, files: files.map(({ bytes, ...f }) => f) };
+      for (const f of files) writeFileSync(join(out, 'release', `${prefix}${f.asset}`), f.bytes);
+      writeFileSync(join(out, 'release', `${prefix}remote-packs-index.json`), JSON.stringify(index) + '\n');
+    }
+    return { modules: join(out, 'modules'), release: join(out, 'release') };
+  }
+  const WPADD = ['add', '--kind', 'wp', 'bpacks'];
+  const envB = (b, x = {}) => ({ ...baseEnv, BDOSQL_BUNDLE_DIR: b.modules, ...x });
+  const real = { loadBundle: undefined }; // the default loader: the real bundle folder, not a stub
+
+  // N sequential requests on the deployed site, modelled from what the upload holds (a reading, never a pass bar: AGENTS.md "What measured means").
+  const heldPrint = (label, st) => console.log(`INFO  ${label}: zip module bytes in the uploaded Worker = ${st.scripts.get('bpacks').zipBytes}`);
+
+  const b1 = await makeB();
+  const s1 = makeCf();
+  const r1 = await go(WPADD, s1, { env: envB(b1), extra: real });
+  const m1 = s1.scripts.get('bpacks') && s1.scripts.get('bpacks').meta;
+  const bind1 = (m1 && m1.bindings) || [];
+  ok('#394 add --kind wp from a remote-packs bundle: exit 0', r1.code === 0, `${r1.code} ${r1.err} ${r1.thrown && r1.thrown.message}`);
+  ok('#394 the assets session is on the ACCOUNT script and holds both pack paths', s1.sessions && s1.sessions.length === 1 && s1.sessions[0].name === 'bpacks' && Object.keys(s1.sessions[0].manifest).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip', JSON.stringify(s1.sessions));
+  ok('#394 the upload carries the assets jwt and run_worker_first /_pf/*', m1 && m1.assets && m1.assets.jwt === 'SESSION-JWT' && m1.assets.config.run_worker_first[0] === '/_pf/*', JSON.stringify(m1 && m1.assets));
+  ok('#394 ASSETS bound once, OPCACHE_REMOTE and SITE_REMOTE on', bind1.filter((x) => x.type === 'assets' && x.name === 'ASSETS').length === 1 && bind1.some((x) => x.name === 'OPCACHE_REMOTE' && x.text === 'on') && bind1.some((x) => x.name === 'SITE_REMOTE' && x.text === 'on'), JSON.stringify(bind1.map((x) => x.name)));
+  ok('#394 the session came before the script PUT', s1.calls.findIndex((c) => c.includes('assets-upload-session')) !== -1 && s1.calls.findIndex((c) => c.includes('assets-upload-session')) < s1.calls.findIndex((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/bpacks')));
+  ok('#394 the isolate-held bundle: the zip modules are the empty ones (22 bytes each) and the packs are served instead', !!s1.sessions && s1.scripts.get('bpacks') && s1.scripts.get('bpacks').zipBytes === 44, String(s1.scripts.get('bpacks') && s1.scripts.get('bpacks').zipBytes));
+  heldPrint('remote packs', s1);
+
+  // BDOSQL_PACKS_DIR names the release folder when it is not next to the modules
+  const b2 = await makeB(); const elsewhere = join(work, 'elsewhere-b'); mkdirSync(elsewhere);
+  for (const f of ['oc-1.zip', 'st-1.zip', 'remote-packs-index.json']) { writeFileSync(join(elsewhere, f), readFileSync(join(b2.release, f))); rmSync(join(b2.release, f)); }
+  const s2 = makeCf(); const r2 = await go(WPADD, s2, { env: envB(b2, { BDOSQL_PACKS_DIR: elsewhere }), extra: real });
+  ok('#394 BDOSQL_PACKS_DIR is read when set', r2.code === 0 && s2.sessions && s2.sessions.length === 1, `${r2.code} ${r2.err}`);
+
+  // empty zips and no index: refused before anything is made (the site would answer 503)
+  const b3 = await makeB({ packs: false, empty: true }); const s3 = makeCf(); const r3 = await go(WPADD, s3, { env: envB(b3), extra: real });
+  ok('#394 empty pack zips and no remote-packs-index.json: refused (exit 2), nothing made', r3.code === 2 && /empty pack zips/.test(r3.err) && s3.writes().length === 0 && s3.buckets.size === 0 && !s3.scripts.has('bpacks'), `${r3.code} ${r3.err} ${s3.writes()}`);
+
+  // the opt-out build (OPCACHE_REMOTE=0 at build): the zips ride in the Worker, no packs, as before
+  const b4 = await makeB({ packs: false, empty: false }); const s4 = makeCf(); const r4 = await go(WPADD, s4, { env: envB(b4), extra: real });
+  const m4 = s4.scripts.get('bpacks') && s4.scripts.get('bpacks').meta;
+  ok('#394 a build with the zips kept (opt-out): exit 0, no assets session, no ASSETS, no remote vars', r4.code === 0 && !s4.sessions && m4 && !m4.assets && !m4.bindings.some((x) => x.type === 'assets' || x.name === 'OPCACHE_REMOTE' || x.name === 'SITE_REMOTE'), `${r4.code} ${r4.err}`);
+  heldPrint('zips kept in the Worker', s4);
+
+  // the knob cannot turn the packs off after the fact
+  const b5 = await makeB(); const s5 = makeCf(); const r5 = await go(WPADD, s5, { env: envB(b5, { OPCACHE_REMOTE: '0' }), extra: real });
+  ok('#394 OPCACHE_REMOTE=0 with a bundle that carries packs: refused (exit 2), no Worker made', r5.code === 2 && /cannot be turned off/.test(r5.err) && !s5.scripts.has('bpacks') && s5.buckets.size === 0, `${r5.code} ${r5.err}`);
+
+  // a bundle with a tampered pack (SAME length, so the size check passes and the sha256 check is the one that runs) is refused before any bucket or KV is made
+  const b6 = await makeB(); writeFileSync(join(b6.release, 'oc-1.zip'), 'opcache pack bytez'); const s6 = makeCf(); const r6 = await go(WPADD, s6, { env: envB(b6), extra: real });
+  ok('#394 a same-size tampered pack: refused by the sha256 check, nothing written, no bucket, no KV, no Worker', r6.thrown && /sha256 does not match/.test(r6.thrown.message) && s6.writes().length === 0 && s6.buckets.size === 0 && s6.kvs.size === 0 && !s6.scripts.has('bpacks'), `${r6.code} ${r6.thrown && r6.thrown.message} ${s6.writes()}`);
+
+  // a release folder holding BOTH engines (build-bundle.sh: a.-prefixed approach A files beside the b-dosql ones): kind wp gets its own packs only
+  const b8 = await makeB(); const ap = Buffer.from('approach A pack');
+  writeFileSync(join(b8.release, 'a.oc-9.zip'), ap);
+  writeFileSync(join(b8.release, 'a.remote-packs-index.json'), JSON.stringify({ schema: 1, buildId: 'ABID', opcache: { id: 'ABID' }, site: null, files: [{ asset: 'oc-9.zip', path: '/_pf/ABID/oc-9.zip', size: ap.length, sha256: sha(ap), hash: await assetContentHash(ap, 'oc-9.zip'), kind: 'opcache' }] }) + '\n');
+  const s8 = makeCf(); const r8 = await go(WPADD, s8, { env: envB(b8), extra: real });
+  ok('#394 a two-engine release folder: the site gets the b-dosql packs, never approach A\'s', r8.code === 0 && s8.sessions && Object.keys(s8.sessions[0].manifest).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip', `${r8.code} ${r8.err} ${JSON.stringify(s8.sessions)}`);
+
+  // update: the packs go up again, the live ASSETS binding is not doubled
+  const b7 = await makeB(); const su = makeCf(); seed(su, 'bpacks', [sa.TAG], [...WP, { type: 'assets', name: 'ASSETS' }, { type: 'plain_text', name: 'OPCACHE_REMOTE', text: 'on' }]);
+  const ru = await go(['update', 'bpacks'], su, { env: envB(b7), extra: real });
+  const mu = su.scripts.get('bpacks').meta;
+  ok('#394 update --kind wp with packs: new jwt, one ASSETS, one OPCACHE_REMOTE, SITE_REMOTE on', ru.code === 0 && mu.assets && mu.assets.jwt === 'SESSION-JWT' && mu.bindings.filter((x) => x.name === 'ASSETS').length === 1 && mu.bindings.filter((x) => x.name === 'OPCACHE_REMOTE').length === 1 && mu.bindings.some((x) => x.name === 'SITE_REMOTE' && x.text === 'on'), `${ru.code} ${ru.err} ${ru.thrown && ru.thrown.message} ${JSON.stringify(mu.bindings && mu.bindings.map((x) => x.name))}`);
 }
 
 done();

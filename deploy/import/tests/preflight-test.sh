@@ -145,4 +145,72 @@ check "dry run with no CONTENT: nothing is kept" "$(ls -A "$T/kept-work")" ""
 imp WORK= TMPDIR="$T/kept-work" DUMP="$T/newer.sql" CONTENT="$T/wp-content.tar.gz"
 check "refused dry run (source newer): nothing is kept" "$code:$(ls -A "$T/kept-work")" "1:"
 
+# A verified bundle uses the same source checks and content paths as separate files.
+mkdir -p "$T/arc/wp-content/uploads" "$T/arc/wp-content/fonts"
+printf old-font > "$T/arc/wp-content/fonts/sample.woff2"
+printf 'image fixture' > "$T/arc/wp-content/uploads/example.jpg"
+tar czf "$T/wp-content.tar.gz" -C "$T/arc" wp-content
+python3 -I "$IMP/transfer-bundle.py" pack --dump "$T/equal.sql" --content "$T/wp-content.tar.gz" --out "$T/site.tar.gz" || exit 1
+imp BUNDLE="$T/site.tar.gz"
+check "bundle preflight reaches dry run and extracts uploads" "$code:$([ -s "$T/work$n/content/wp-content/uploads/example.jpg" ] && echo yes || echo no)" "0:yes"
+check "bundle restores legacy Font Library files under uploads/fonts" "$code:$(cat "$T/work$n/content/wp-content/uploads/fonts/sample.woff2")" "0:old-font"
+python3 -I "$IMP/transfer-bundle.py" pack --sqlite "$T/equal.sqlite" --content "$T/wp-content.tar.gz" --out "$T/sqlite-transfer.tar.gz" || exit 1
+imp BUNDLE="$T/sqlite-transfer.tar.gz"
+check "SQLite archive is accepted for Durable Object SQLite" "$code:$(grep -c '^DRY_RUN:' "$T/out")" "0:1"
+imp VARIANT=d1 D1_CONFIG="$T/wrangler.toml" D1_DATABASE=fixture-d1 BUNDLE="$T/sqlite-transfer.tar.gz" SPIKE_TOKEN=
+check "SQLite archive is accepted for D1 without a Worker token" "$code:$(grep -c '^DRY_RUN:' "$T/out")" "0:1"
+imp VARIANT=bunny-sqlite BUNNY_SQL_URL=https://fixture.lite.bunnydb.net BUNNY_SQL_TOKEN_FILE="$T/bunny.token" BUNDLE="$T/sqlite-transfer.tar.gz" SPIKE_TOKEN=
+check "SQLite archive is accepted for Bunny Database without a Worker token" "$code:$(grep -c '^DRY_RUN:' "$T/out")" "0:1"
+imp BUNDLE="$T/site.tar.gz" DUMP="$T/equal.sql"
+check "bundle and dump are refused together" "$code:$(grep -c 'BUNDLE replaces DUMP and CONTENT' "$T/out")" "2:1"
+printf 'invalid bundle' > "$T/invalid.tar.gz"
+imp BUNDLE="$T/invalid.tar.gz"
+check "invalid bundle stops before reading the database" "$code:$([ -e "$T/work$n/report.json" ] && echo yes || echo no)" "1:no"
+
+if python3 -I - "$R/deploy/import.sh" "$T/site.tar.gz" "$T/mysql-bundle" <<'PYMYSQL'
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+
+requests = []
+
+class Info(BaseHTTPRequestHandler):
+    def do_GET(self):
+        requests.append(self.path)
+        body = json.dumps(dict(version="8.4.0", flavour="mysql", max_allowed_packet=4194304, prefix="wp_")).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+
+with HTTPServer(("127.0.0.1", 0), Info) as server:
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        script, bundle, work = sys.argv[1:]
+        env = dict(os.environ, URL=f"http://127.0.0.1:{server.server_port}", SPIKE_TOKEN="test",
+                   VARIANT="a", BUNDLE=bundle, DRY_RUN="1", WORK=work, ALLOW_MISSING="1",
+                   MYSQL_HOST="example.test", MYSQL_USER="fixture", MYSQL_PASSWORD="fixture password",
+                   MYSQL_DATABASE="site_fixture", MYSQL_SSL_MODE="REQUIRED")
+        result = subprocess.run([script], env=env, text=True, capture_output=True, timeout=30)
+        assert "fixture password" not in result.stdout + result.stderr
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "DRY_RUN: stopped before the import" in result.stdout, result.stdout
+        assert Path(work, "mysql.jsonl").stat().st_size > 0
+        assert Path(work, "content/wp-content/uploads/example.jpg").is_file()
+        assert requests == ["/_sqlimport?info=1"], requests
+    finally:
+        server.shutdown()
+        thread.join()
+PYMYSQL
+then
+  echo "ok   MySQL bundle dry run prepares statements and media with a read-only target probe"
+else
+  echo "FAIL MySQL bundle dry run"
+  fails=$((fails + 1))
+fi
+
 [ "$fails" = 0 ] && echo "preflight tests: all ok" || { echo "preflight tests: $fails failed"; exit 1; }

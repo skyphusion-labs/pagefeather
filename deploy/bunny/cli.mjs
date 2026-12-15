@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 export const USAGE = 'usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>\n'
-  + '         [--source <checkout>] [--public-assets <dir>] [--woocommerce]\n'
+  + '         [--source <checkout>] [--public-assets <dir>] [--woocommerce] [--smtp-plugin-relay <host:port>]\n'
   + '         MySQL requires --mysql-config <file> --mysql-ca <pem>.\n'
   + '       pagefeather bunny remove <run-dir> --bunny-key-file <file> --delete-data [--source <checkout>]\n\n'
   + 'Experimental disposable Bunny Edge sites. Use --source to point npx at a trusted Pagefeather checkout.\n'
@@ -25,6 +25,8 @@ const addOptions = {
   'mysql-config': { type: 'string' },
   'mysql-ca': { type: 'string' },
   'public-assets': { type: 'string' },
+  'smtp-plugin-relay': { type: 'string' },
+  'mail-allowed-to': { type: 'string' },
   woocommerce: { type: 'boolean' },
 };
 const removeOptions = { ...shared, 'delete-data': { type: 'boolean' } };
@@ -73,6 +75,8 @@ export async function main([verb, ...args], env, io) {
       installerArgs.push('--sqlite');
     }
     if (values['public-assets']) installerArgs.push('--public-assets', resolve(values['public-assets']));
+    if (values['smtp-plugin-relay']) installerArgs.push('--smtp-plugin-relay', values['smtp-plugin-relay']);
+    if (values['mail-allowed-to']) installerArgs.push('--mail-allowed-to', values['mail-allowed-to']);
     if (!values.woocommerce) installerArgs.push('--wordpress-only');
   } else if (!values['delete-data']) {
     refuse('Bunny remove requires --delete-data. It deletes fixture-owned data and retains existing MySQL data.');

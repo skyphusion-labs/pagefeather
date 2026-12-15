@@ -1,3 +1,4 @@
+import { parseSmtpRelay } from './smtp.mjs';
 // Who a b-dosql site sends as. The address is MAIL_FROM when it is set.
 // Otherwise it is wordpress@<the site host>, and only when that host can be a
 // sending domain. workers.dev, localhost and the example names cannot, so a
@@ -109,11 +110,21 @@ export function allowedTo(env) {
 	return list;
 }
 
+function relaySetting(env) {
+	const value = env?.SMTP_PLUGIN_RELAY;
+	if (!value) return null;
+	if (env.DEMO_LOCK === 'on') throw new Error('SMTP_PLUGIN_RELAY cannot be used with DEMO_LOCK');
+	const relay = parseSmtpRelay(value);
+	if (!relay) throw new Error('SMTP_PLUGIN_RELAY must be a DNS hostname followed by :465 or :587');
+	return relay;
+}
+
 // One send_email binding. Restricted to the resolved address when there is one, and to MAIL_ALLOWED_TO's
 // destinations when it is set (#1056).
 export function sendEmailBinding(env) {
 	const email = resolveMailFrom(env);
 	const to = allowedTo(env);
+	if (relaySetting(env)) return '';
 	if (!email) {
 		if (to.length) throw new Error('MAIL_ALLOWED_TO needs MAIL_FROM (or a site host that can send): with no sender the site sends nothing');
 		return 'send_email = [{ name = "EMAIL" }]';
@@ -126,6 +137,13 @@ export function sendEmailBinding(env) {
 // #1135: MAIL_ALLOWED_TO is rendered from allowedTo(env), the SAME list sendEmailBinding renders as
 // allowed_destination_addresses, so the runtime pre-check and the binding cannot drift (tests/mail-from.test.mjs).
 export function mailVarLines(env) {
+	const relay = relaySetting(env);
+	if (relay) {
+		const lines = [`SMTP_PLUGIN_RELAY = "${relay.hostname}:${relay.port}"`];
+		const to = allowedTo(env);
+		if (to.length) lines.push('MAIL_ALLOWED_TO = "' + tomlString(to.join(','), 'MAIL_ALLOWED_TO') + '"');
+		return lines.join('\n');
+	}
 	const email = resolveMailFrom(env);
 	if (!email) return '';
 	const lines = ['MAIL_FROM = "' + tomlString(email, 'MAIL_FROM') + '"'];

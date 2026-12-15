@@ -128,7 +128,7 @@ mkdirSync(join(bundle, 'b'));
 writeFileSync(join(bundle, 'b', 'index-a-lean.js'), 'export default {}');
 const addParsed = { cmd: 'add', kind: 'a', name: 'alpha', hyperdrive: 'HD', placement: 'none' };
 const addEnv = (extra = {}) => ENV({ A_BUNDLE_DIR: join(bundle, 'b'), POST_CHECK: '0', DNS_WAIT_S: '0', ...extra });
-const addRun = (a, env, tokenFile) => cli.addCommand(a.ctx, { ...addParsed, tokenFile }, env, { ...quiet, provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
+const addRun = (a, env, tokenFile) => cli.addCommand(a.ctx, { ...addParsed, tokenFile }, env, { ...quiet, provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 } });
 {
   const a = api(); const tf = join(bundle, 'outside.token');
   const msg = await rej(() => addRun(a, addEnv({ WP_HOSTNAME: 'alpha.attacker.example' }), tf));

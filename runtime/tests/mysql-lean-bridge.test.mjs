@@ -146,13 +146,13 @@ live('mysqlOneShot is bounded: an end() that never settles still returns its ans
 	assert.equal(r.ok, true);
 	assert.ok(Date.now() - t0 < 3500, 'bounded: ' + (Date.now() - t0) + ' ms');
 });
-live('mysqlOneShot: a connect that never settles answers ok:false within the connect bound (two attempts)', async () => {
+live('mysqlOneShot: a connect that never settles answers ok:false within the connect bound (one attempt, #2583)', async () => {
 	lean.connect = never;
 	const t0 = Date.now();
 	const r = await bridge.mysqlOneShot(ENV, 'SELECT 1');
 	assert.equal(r.ok, false);
 	assert.match(r.error, /connect timed out/);
-	assert.ok(Date.now() - t0 < 8000, 'two bounded attempts: ' + (Date.now() - t0) + ' ms');
+	assert.ok(Date.now() - t0 < 4500, 'one bounded attempt: ' + (Date.now() - t0) + ' ms');
 });
 
 // The lead's guard against #1101's miss (#1102 fixed the mysql2 bridge, which the default deploy does not load). The DEFAULT
@@ -190,11 +190,11 @@ async function eventsDuring(fn) {
 	return lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((o) => o && o.m);
 }
 const named = (ev, m) => ev.filter((o) => o.m === m && o['@event'] === m);
-live('EVENT: a run connect that never settles logs connect-timeout for each of its two attempts', async () => {
+live('EVENT: a run connect that never settles logs connect-timeout for its one attempt (#2583)', async () => {
 	lean.connect = never;
 	bridge.mysqlReset();
 	const ev = await eventsDuring(async () => { assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'SELECT 1' })).ok, false); });
-	assert.deepEqual(named(ev, 'connect-timeout').map((o) => o.attempt), [1, 2], JSON.stringify(ev));
+	assert.deepEqual(named(ev, 'connect-timeout').map((o) => o.attempt), [1], JSON.stringify(ev));
 	await bridge.mysqlEnd();
 });
 live('EVENT: a run end() that never settles logs db-end-timeout after end', async () => {
@@ -218,7 +218,7 @@ live('EVENT: an end() while the connect is still pending logs db-end-timeout aft
 live('EVENT: mysqlOneShot logs connect-timeout through its own connector too', async () => {
 	lean.connect = never;
 	const ev = await eventsDuring(async () => { assert.equal((await bridge.mysqlOneShot(ENV, 'SELECT 1')).ok, false); });
-	assert.deepEqual(named(ev, 'connect-timeout').map((o) => o.attempt), [1, 2], JSON.stringify(ev));
+	assert.deepEqual(named(ev, 'connect-timeout').map((o) => o.attempt), [1], JSON.stringify(ev));
 });
 live('EVENT: a healthy run logs neither event (so a zero count is a real zero)', async () => {
 	lean.connect = async () => okConn();

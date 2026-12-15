@@ -169,6 +169,12 @@ mutant('worker update: a failed repair PATCH is accepted', SA, [[SF, '    if (!p
 mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
 // the admin password never reaches stdout or stderr; it goes to a new 0600 file
 mutant('worker add: the admin password is printed in the JSON on stdout', SA, [[SF, "admin: { user: 'admin', passwordFile: a.adminFile }", "admin: { user: 'admin', password: adminPassword, passwordFile: a.adminFile }"]]);
+// pagefeather#2576: the admin login probe and the already-installed gate
+mutant('worker add: the login probe follows redirects', SA, [[SF, "method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),", "method: 'POST', signal: AbortSignal.timeout(timeoutMs),"]]);
+mutant('worker add: the login probe has no time bound', SA, [[SF, "method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),", "method: 'POST', redirect: 'manual',"]]);
+mutant('worker add: a cleared login cookie counts as a login', SA, [[SF, "cookies.some(setsLoginCookie)", "cookies.some((c) => /wordpress_logged_in_/.test(c))"]]);
+mutant('worker add: the login failure reason holds the password', SA, [[SF, "(HTTP ${res.status}, no login cookie). The admin file", "(HTTP ${res.status}, no login cookie, password ${password}). The admin file"]]);
+mutant('worker add: a stuck admin file is reported as removed', SA, [[SF, "fileLeft ? a.adminFile : null", "null"]]);
 mutant('worker add: the admin password is named in the stderr hint', SA, [[SF, "err(`The admin password is in ${a.adminFile} (mode 600), not printed.", "err(`The admin password is ${adminPassword} and in ${a.adminFile} (mode 600), not printed."]]);
 mutant('worker add: the admin file is not mode 600', SA, [[SF, "fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_NOFOLLOW || 0), 0o644)"]]);
 mutant('worker add: an existing admin file is written over (no O_EXCL, no O_NOFOLLOW)', SA, [[SF, "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC, 0o600)"]]);
@@ -181,5 +187,9 @@ mutant('worker add: the default admin file is not ./<name>.admin.json', SA, [[SF
 mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import { randomBytes } from 'node:crypto';", "import { randomBytes } from 'node:crypto';\nimport { spawn } from 'node:child_process';"]]);
 mutant('worker: the secret-on-argv guard is off (T2)', SA, [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
 mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: {', '  workerx: {']]);
+
+mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kind === 'a' || kind === 'wp' ? remotePackConfig", "kind === 'a' ? remotePackConfig"]]);
+mutant('worker: kind wp reads the a. prefixed packs (pagefeather#394, ernst 1)', SA, [[SF, "loadLocalPacks(packsEnv, [''])", "loadLocalPacks(packsEnv)"]]);
+mutant('worker: the pack sha256 check is off (pagefeather#394, ernst 2)', SA, [['deploy/provision/remote-packs.mjs', 'if (h !== f.sha256)', 'if (false && h !== f.sha256)']]);
 
 done();

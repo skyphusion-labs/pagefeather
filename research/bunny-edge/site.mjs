@@ -24,6 +24,8 @@ import { applyBrowserCachePolicy } from './cache-policy.mjs';
 import { assetKey, servePublicAsset } from './public-assets.mjs';
 import { jobQuery, runWithCronClaim } from './cron-claim.mjs';
 import cronSource from './cron-run.php';
+import { pluginSmtp, smtpPluginRelay } from '../../runtime/plugin-smtp.mjs';
+import { createDenoSmtpDial } from '../../runtime/deno/smtp.mjs';
 import { deadMailCount, drainMail, enqueueMail, mailConfig, prepareOutbox, siteMailId } from './mail-outbox.mjs';
 import { uploadSqliteSnapshot } from './sqlite-snapshot.mjs';
 
@@ -72,6 +74,11 @@ export function config() {
 		throw new Error('Bunny cron requires a WordPress site, both QStash signing keys and a supported region');
 	}
 	const mail = mailConfig(Deno.env);
+	const smtpEnv = {
+		SMTP_PLUGIN_RELAY: Deno.env.get('SMTP_PLUGIN_RELAY'),
+		MAIL_ALLOWED_TO: Deno.env.get('MAIL_ALLOWED_TO'),
+		DEMO_LOCK: Deno.env.get('DEMO_LOCK'),
+	};
 	if (mail && !currentSigningKey) throw new Error('Bunny mail requires a configured cron runner');
 	const snapshots = Deno.env.get('BUNNY_JOB_SNAPSHOTS') === '1';
 	if (snapshots && (!currentSigningKey || !media || backend !== 'sqlite')) {
@@ -84,7 +91,7 @@ export function config() {
 		publicAssets: Deno.env.get('PROBE_PUBLIC_ASSETS') === '1',
 		engineOnly, optimized: Deno.env.get('PROBE_OPTIMIZED') === '1',
 		cron: currentSigningKey ? { currentSigningKey, nextSigningKey } : null,
-		wake: wakeToken ? { token: wakeToken, region: qstashRegion } : null, mail,
+		wake: wakeToken ? { token: wakeToken, region: qstashRegion } : null, mail, smtpEnv,
 		backup: snapshots ? createBunnyStorage(endpoint, accessKey, fetch, '_snapshots') : null,
 	};
 }
@@ -110,7 +117,7 @@ function siteSql({ backend, mysql, optimized }) {
 	});
 }
 
-export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron, mail, images }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
+export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron, mail, smtpEnv, images }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
 	const start = performance.now();
 	phase = 'assets';
 	const [module, site] = await Promise.all([
@@ -141,9 +148,11 @@ export async function boot({ origin, assets, salt, media, backend, mysql, public
 		finally { await sql.endRequest(); }
 	}
 	const jobs = { due: false, cronPhase: 'boot' };
+	const smtpDial = smtpPluginRelay(smtpEnv) ? createDenoSmtpDial() : null;
 	const mediaState = { dbState: {}, env: { MEDIA: media }, stats: newStats() };
 	php.onMessage((raw) => sql.message(raw, async (message) => {
 		const parsed = parseMessage(message);
+		if (parsed.ok && parsed.m.pluginSmtp) return JSON.stringify(await pluginSmtp(parsed.m.pluginSmtp, smtpEnv, smtpDial));
 		if (media && parsed.ok && parsed.m.r2) {
 			if (images && parsed.m.r2.op === 'bunnyImage') {
 				try { return JSON.stringify(await images(parsed.m.r2)); }
@@ -181,6 +190,7 @@ ${publicAssets ? "define( 'CONCATENATE_SCRIPTS', false );" : ''}
 ${media ? "define( 'R2_UPLOADS', true );" : ''}
 ${media && images ? "define( 'PAGEFEATHER_BUNNY_IMAGES', true );" : ''}
 ${backend === 'mysql' ? `define( 'DB_NAME', '${mysql.database}' );` : ''}
+${smtpDial ? "define( 'PAGEFEATHER_PLUGIN_SMTP', true );" : ''}
 ${mail ? "define( 'SKYPHUSION_ASYNC_EMAIL', true );" : ''}
 define( 'SKYPHUSION_HTTP_BRIDGE_OFF', true );
 define( 'PAGEFEATHER_BUNNY_CACHE_POLICY', true );

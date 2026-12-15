@@ -375,7 +375,7 @@ check "import.sh: SQLITE with DUMP refused" "$code:$(grep -c 'SQLITE replaces DU
 set +e
 SQLITE="$T/src.sqlite" VARIANT=c1 URL=x "$IMP/../import.sh" > /dev/null 2> "$T/c1.err"; code=$?
 set -e
-check "import.sh: SQLITE with VARIANT=c1 refused" "$code:$(grep -c 'b-dosql only' "$T/c1.err" || true)" "2:1"
+check "import.sh: SQLITE with VARIANT=c1 refused" "$code:$(grep -c 'SQLITE input supports b-dosql, d1 and bunny-sqlite' "$T/c1.err" || true)" "2:1"
 
 # Pending order emails (issue #364): cancel-emails.py marks the source's pending
 # woocommerce-emails actions canceled, never deletes, logs each, and keeps them on --keep.

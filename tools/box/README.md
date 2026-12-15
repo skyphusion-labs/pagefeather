@@ -257,7 +257,7 @@ Then `NAMESPACE`, `SITEMAP_TITLE`, `OUTBOUND_NAME` and `STATE_BUCKET_NAME` go in
 
 Measure only: where the time goes, per tier and request class, with the share of p50 and p95 for each part (network, hop, queue, boot, php, database, body send, unattributed). `tests/load/attrib.py` is the client; `lat_cf.py` makes the Hyperdrive configs and reads Workers Logs; the three scripts follow the run-3 pattern (`prep.sh` root, no creds; `untrusted.sh` builds the bundles as `pfjob`; `job.sh` root with creds). Account 32ce15b8 only, names from one grammar (`mr1214l-*`, and with a prefix `pf-sa-`, `site-` inside an owned namespace, `wp-`, `wp-wfp-`, `wp-wfp-probe-`; `lat_cf.py` `owned`) only, the exact database host `rc1212-mysql.mysql.database.azure.com`.
 
-**Before create.** `sed` the placeholders and read the files back: `__PF_SHA__` (prep and untrusted; the commit that holds this job), `__CONFIGS__` (untrusted and job, the same text) and `__RUN__` (job).
+**Before create.** `sed` the placeholders and read the files back: `__PF_SHA__` (prep and untrusted; the commit that holds this job), `__CONFIGS__` (untrusted and job, the same text) and `__RUN__` (job), `__INVOCATION_LOGS__` (job; 0 or 1: 1 turns on the invocation log, the only source of the Worker cpuTimeMs, and stores client IPs and request headers in Workers Logs for up to 7 days) and `__LOGS_SETTLE_S__` (job; whole seconds 0 to 300, 90 is the default to use). The job refuses anything else with exit 9.
 
 ```
 export BOX_OUTPUTS="out.tgz STOP.txt?" BOX_PUBLIC_KEYS="CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C20_USER C20_DATABASE C100_USER C100_DATABASE" BOX_CREDS_FILE=<creds file>

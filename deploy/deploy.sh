@@ -182,8 +182,11 @@ esac
 if [ -n "${REQUEST_FRAMES:-}" ] && [ "${VARIANT:-}" != b-dosql ]; then echo "REQUEST_FRAMES is for variant b-dosql (the object-SQLite undo log), not ${VARIANT:-unset}" >&2; exit 2; fi
 # MAIL_ALLOWED_TO (#1056): the send_email destination allowlist; a bad list, or one with no sender, is refused
 # before any step (runtime/mail-from.mjs). c1 checks its own (variants/c1-config.sh).
-if [ -n "${MAIL_ALLOWED_TO:-}" ] && [ "$VARIANT" != c1 ]; then
-  SITE_ORIGIN="${SITE_ORIGIN:-}" MAIL_FROM="${MAIL_FROM:-}" MAIL_ALLOWED_TO="$MAIL_ALLOWED_TO" node "$APP/mail-from.mjs" --binding > /dev/null || exit 2
+if [ -n "${SMTP_PLUGIN_RELAY:-}" ] && [ "$VARIANT" = c1 ]; then
+  echo "SMTP_PLUGIN_RELAY requires variant a or b-dosql" >&2; exit 2
+fi
+if { [ -n "${MAIL_ALLOWED_TO:-}" ] || [ -n "${SMTP_PLUGIN_RELAY:-}" ]; } && [ "$VARIANT" != c1 ]; then
+  SITE_ORIGIN="${SITE_ORIGIN:-}" MAIL_FROM="${MAIL_FROM:-}" MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" node "$APP/mail-from.mjs" --binding > /dev/null || exit 2
 fi
 # SITE_TITLE (#1098): checked before Terraform records this run's inputs. The same
 # rule as render-conf.sh. Unset is the site name, written there as SITE_NAME.
