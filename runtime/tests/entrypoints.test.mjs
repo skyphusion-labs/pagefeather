@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runRuntimeAlarm } from '../index/alarm-driver.mjs';
+import { CRON_RUN_KEY } from '../cron-health.mjs';
+import { MOVE_HOLD_KEY, moveHoldRequest } from '../move-hold.mjs';
 import { CRON_LAST_KEY, CRON_SKIP_KEY } from '../index/cron.mjs';
 import { fetchRuntimeObject } from '../index/object-request.mjs';
 import { routePhpMessage } from '../index/php-message.mjs';
@@ -55,6 +57,47 @@ test('an alarm that is not due still sends purges and leaves the next alarm in p
 	assert.equal(values.get(CRON_SKIP_KEY).notDue, true);
 	assert.equal(purgeSent, true);
 	assert.equal(state.ENV, env);
+});
+
+test('a move hold set during the cron idle check prevents a new cron leg', async () => {
+	const checkingIdle = Promise.withResolvers();
+	const idleResult = Promise.withResolvers();
+	const values = new Map();
+	const storage = {
+		get: async (key) => values.get(key),
+		put: async (key, value) => values.set(key, value),
+		delete: async (key) => values.delete(key),
+		getAlarm: async () => Date.now() + 30_000,
+	};
+	const env = { SITE_ORIGIN: 'https://site.example', A_CRON: 'on' };
+	let purges = 0;
+	let legs = 0;
+	const object = {
+		env,
+		ctx: { storage },
+		cronIdle() {
+			checkingIdle.resolve();
+			return idleResult.promise;
+		},
+		async sendDuePurge() { purges++; },
+	};
+	const state = {
+		phpPending: 0, lastSpikeEndAt: 0, SPIKE_CRON_GRACE_MS: 0, dbState: {}, stats: {}, lfs: {}, rt: {},
+		sqlMeter: { reset() {} }, mailState: { pendingEmails: [] },
+		cronCtx: { getEnv: () => env, withPhp: async () => { legs++; return { deferred: 'fixture' }; } },
+	};
+	const alarm = runRuntimeAlarm.call(object, state);
+	await checkingIdle.promise;
+	const hold = await moveHoldRequest(storage, 'POST', new URL('https://site.example/_hold?ms=60000'));
+	assert.deepEqual((await hold.json()).legRunning, false);
+	assert.ok(values.has(MOVE_HOLD_KEY));
+	idleResult.resolve({ idle: false });
+	await alarm;
+	assert.equal(legs, 0);
+	assert.equal(values.has(CRON_RUN_KEY), false);
+	assert.equal(values.has(CRON_LAST_KEY), false);
+	assert.equal(values.get(CRON_SKIP_KEY).moveHeld, true);
+	assert.equal(purges, 1);
 });
 
 test('a stale PHP message can report progress but cannot reach the transaction handler', async () => {

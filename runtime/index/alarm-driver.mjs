@@ -39,7 +39,7 @@ export async function runRuntimeAlarm(workerState) {
 		const importHeld = cronHeld(await this.ctx.storage.get(IMPORT_HOLD_KEY), Date.now());
 		if (importHeld) console.log(JSON.stringify({ m: 'cron', held: 'import' }));
 		// A store move holds the cron for its copy (#479, move-hold.mjs).
-		const moveHeld = cronHeld(await this.ctx.storage.get(MOVE_HOLD_KEY), Date.now());
+		let moveHeld = cronHeld(await this.ctx.storage.get(MOVE_HOLD_KEY), Date.now());
 		if (moveHeld) console.log(JSON.stringify({ m: 'cron', held: 'move' }));
 		// A purge alarm (every PURGE_GAP_MS under writes) runs the cron leg only when the last one
 		// started at least CRON_INTERVAL_MS ago (#470): the purge still goes out below either way.
@@ -61,6 +61,11 @@ export async function runRuntimeAlarm(workerState) {
 			await this.ctx.storage.put(IDLE_KEY, { n: idle.streak + 1, t: Date.now() });
 			console.log(JSON.stringify({ m: 'cron', skipped: 'idle', streak: idle.streak + 1, nextInMs: idle.alarmAt - Date.now(), backedOff, wpNext: idle.wp && idle.wp.next, asNext: idle.as && idle.as.next }));
 		}
+		// #2598: cronIdle can wait on MySQL while the operator sets a move hold.
+		if (!moveHeld && (legDue || emailRush) && !(idle && idle.idle)) {
+			moveHeld = cronHeld(await this.ctx.storage.get(MOVE_HOLD_KEY), Date.now());
+			if (moveHeld) console.log(JSON.stringify({ m: 'cron', held: 'move' }));
+		}
 		const cronGo = (legDue || emailRush) && !bo.waitMs && !importHeld && !moveHeld && workerState.phpPending === 0 && Date.now() - workerState.lastSpikeEndAt > SPIKE_CRON_GRACE_MS && cronOrigin && this.env && !(idle && idle.idle);
 		// Why a tick skipped the cron, for /_purgestate cronSkip (#291: a skip was invisible).
 		if (!cronGo) await this.ctx.storage.put(CRON_SKIP_KEY, { t: Date.now(), notDue: !legDue, sinceLastMs: lastCron ? Date.now() - Number(lastCron) : null, backoff: bo.waitMs ? { deaths: bo.deaths, waitMs: bo.waitMs } : null, importHeld, moveHeld, phpPending: workerState.phpPending, sinceSpikeMs: Date.now() - workerState.lastSpikeEndAt, origin: !!cronOrigin });
@@ -71,15 +76,15 @@ export async function runRuntimeAlarm(workerState) {
 			await setAlarmRecorded(this.ctx.storage, Date.now() + EMAIL_RETRY_MS, Date.now(), 'email-due');
 		}
 		if (cronGo) {
+			// The run record (#471), synced before PHP runs, so a leg the isolate kills is counted.
+			const runStart = cronRunStart(prevRun, Date.now());
+			if (runStart.died) console.log(JSON.stringify({ m: 'cron', died: runStart.rec.deaths, lastMark: runStart.rec.prevMark, lastFatal: runStart.rec.prevFatal }));
+			await this.ctx.storage.put(CRON_RUN_KEY, runStart.rec);
 			if (emailRush) await this.ctx.storage.delete(EMAIL_DUE_KEY);
 			if (idle && idle.streak) await this.ctx.storage.delete(IDLE_KEY); // #390: work again, the back-off starts over
 			// Stored BEFORE the run (#470): a run an isolate reset kills still counts as the last one.
 			await this.ctx.storage.put(CRON_LAST_KEY, Date.now());
 			await this.ctx.storage.delete(CRON_BACKLOG_KEY); // #1120: consumed by this leg; a leg that dies leaves no mark behind
-			// The run record (#471), synced before PHP runs, so a leg the isolate kills is counted.
-			const runStart = cronRunStart(prevRun, Date.now());
-			if (runStart.died) console.log(JSON.stringify({ m: 'cron', died: runStart.rec.deaths, lastMark: runStart.rec.prevMark, lastFatal: runStart.rec.prevFatal }));
-			await this.ctx.storage.put(CRON_RUN_KEY, runStart.rec);
 			if (typeof this.ctx.storage.sync === 'function') await this.ctx.storage.sync();
 			// #394: the ledger at the start of a cron leg, when MEM_LEDGER=on (a cron leg has no operator header).
 			workerState.heapOk = false; workerState.dbClockCur = null; workerState.ledgerActive = this.env.MEM_LEDGER === 'on'; workerState.ledgerId = null; workerState.ledgerFailLogged = false; sqlMeter.reset();
