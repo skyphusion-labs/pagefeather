@@ -844,3 +844,22 @@ MySQL test resource group were deleted and verified absent.
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
 | WASIX engine HTTP and SQL | Wasmer Free | 2026-12-15 | n/a | Deploy engine `29856dd9` with Wasmer CLI 7.6.0 and run the [HTTP verifier](../tests/wasix-edge/README.md) from macOS. | PHP 8.3.36 served 3 of 3 distinct, uncached HTTP 200 responses. Each request wrote and read a row in SQLite and Wasmer-managed MySQL. The engine exposed the lazy-body OPcache setting. The malformed request returned HTTP 400. After cleanup, the Wasmer API returned no app or database, and the hostname served the provider's Not Found page. |
+
+## WASIX WordPress and WooCommerce on Azure MySQL
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| WASIX WordPress and WooCommerce with Azure MySQL | Wasmer Free in Ashburn, Azure Flexible MySQL B1ms in East US | 2026-12-15 | n/a | Deploy engine `29856dd9` with Wasmer CLI 7.6.0. Install WordPress 7.2, log in, and load a published post. Run 15 sequential HTTPS requests per route before and after activating WooCommerce 11.2.1. Add a virtual product to a Store API cart and complete bank-transfer checkout. | MySQL 8.0.46 connected over certificate-verified TLS. WordPress installed, published a post, and loaded the dashboard. The Store API created a $12.00 order in 2,993 ms. An independent query to Azure found the post and the on-hold order with the expected product and quantity. All 75 timing requests passed. |
+
+The client ran on macOS. Each sample downloaded the full response with a
+unique query string and Wasmer CDN caching disabled. The p95 is the
+nearest-rank percentile. Two observed Wasmer egress addresses were
+allowed by individual Azure firewall rules for this run.
+
+| Route | WordPress p50 / p95 | WooCommerce active p50 / p95 |
+| --- | --- | --- |
+| Anonymous homepage | 450 / 588 ms | 667 / 882 ms |
+| REST posts | 296 / 323 ms | 584 / 717 ms |
+| Store API product | n/a | 442 / 521 ms |
+
+[Raw timings and database readback](results-raw/wasix-wordpress-azure-2026-12-15.json)
