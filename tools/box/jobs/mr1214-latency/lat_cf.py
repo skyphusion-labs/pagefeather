@@ -9,7 +9,9 @@ Cloudflare error codes and messages, never a request body.
                                      With --ca-id it reads the resident CA certificate BY ID (GET mtls_certificates/ID): a Hyperdrive create with that id
                                      answers 403 2000 "SSL Read permission is required" when the token lacks Account: SSL and Certificates Read, so the
                                      job stops here with a clear line instead. With --wfp it reads the dispatch namespace list (Workers Scripts).
-  hyperdrive-create NAME             origin from --host --port --database --user --password-env; VERIFY_IDENTITY with --ca-id; caching off
+  hyperdrive-create NAME             origin from --host --port --database --user --password-env; VERIFY_IDENTITY with --ca-id; caching off;
+                                     --origin-connection-limit N (1..100) sends the top-level origin_connection_limit (absent: Cloudflare's unread default)
+  hyperdrive-verify ID               reads the config back; with --origin-connection-limit N it fails (exit 3) unless the read value equals N
   hyperdrive-delete ID               deletes the config only if it was made by this run (its id is in --made-file) and its name is owned
   inventory                          prints every owned name (Workers, KV, R2, Hyperdrive, dispatch namespaces and the scripts in the owned ones) as JSON
   inventory-clean                    exit 0 only when that list is empty and every list was read whole
@@ -178,8 +180,19 @@ def cmd_token_check(o=None):
         print(json.dumps({"dispatch_namespaces_read": 200}))
 
 
+def limit_of(o):
+    """--origin-connection-limit N: a whole number 1..100, or None when the flag is absent. Anything else is refused before any call."""
+    if "origin-connection-limit" not in o:
+        return None
+    v = o["origin-connection-limit"]
+    if not re.fullmatch(r"[0-9]{1,3}", str(v)) or not 1 <= int(v) <= 100:
+        sys.exit("refused: --origin-connection-limit must be a whole number from 1 to 100")
+    return int(v)
+
+
 def cmd_hyperdrive_create(name, o):
     a = acct()
+    lim = limit_of(o)
     if not owned_hd(name):
         sys.exit("refused: %s is not an owned name" % name)
     if o["host"] != SPRINT_HOST:
@@ -189,6 +202,8 @@ def cmd_hyperdrive_create(name, o):
         sys.exit("refused: no password in the named variable, or the CA id is not a UUID (or 32 hex)")
     body = {"name": name, "caching": {"disabled": True}, "mtls": {"sslmode": "VERIFY_IDENTITY", "ca_certificate_id": o["ca-id"]},
             "origin": {"scheme": "mysql", "host": o["host"], "port": int(o["port"]), "database": o["database"], "user": o["user"], "password": pw}}
+    if lim is not None:
+        body["origin_connection_limit"] = lim   # top level, as deploy/onboard/hyperdrive.mjs sends it; absent: Cloudflare keeps its unread default
     st, j = call("POST", "/accounts/%s/hyperdrive/configs" % a, body, retries=1)
     if st != 200 or not j.get("success"):
         fail("hyperdrive create " + name, st, j)
@@ -200,6 +215,7 @@ def cmd_hyperdrive_create(name, o):
 
 def cmd_hyperdrive_verify(hid, o):
     a = acct()
+    lim = limit_of(o)
     st, j = call("GET", "/accounts/%s/hyperdrive/configs/%s" % (a, hid))
     if st != 200:
         fail("hyperdrive read", st, j)
@@ -207,7 +223,14 @@ def cmd_hyperdrive_verify(hid, o):
     og, mt = r.get("origin") or {}, r.get("mtls") or {}
     ok = (owned_hd(r.get("name")) and og.get("host") == SPRINT_HOST and mt.get("sslmode") == "VERIFY_IDENTITY"
           and mt.get("ca_certificate_id") == o["ca-id"] and (r.get("caching") or {}).get("disabled") is True and og.get("user") == o["user"] and og.get("database") == o["database"])
-    print(json.dumps({"name": r.get("name"), "host_ok": og.get("host") == SPRINT_HOST, "sslmode": mt.get("sslmode"), "ca_ok": mt.get("ca_certificate_id") == o["ca-id"], "caching_disabled": (r.get("caching") or {}).get("disabled"), "ok": ok}))
+    got = r.get("origin_connection_limit")
+    lim_ok = True
+    if lim is not None:
+        lim_ok = got == lim and not isinstance(got, bool)
+        ok = ok and lim_ok
+        if not lim_ok:
+            print("hyperdrive %s origin_connection_limit read back %r, expected %d: the config does not hold the limit" % (r.get("name"), got, lim), file=sys.stderr)
+    print(json.dumps({"name": r.get("name"), "origin_connection_limit": got, "limit_ok": lim_ok, "host_ok": og.get("host") == SPRINT_HOST, "sslmode": mt.get("sslmode"), "ca_ok": mt.get("ca_certificate_id") == o["ca-id"], "caching_disabled": (r.get("caching") or {}).get("disabled"), "ok": ok}))
     sys.exit(0 if ok else 3)
 
 

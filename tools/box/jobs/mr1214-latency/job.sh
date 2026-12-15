@@ -4,7 +4,7 @@
 #
 # BOX_PREBOX: required
 # (the line above makes `box.py create` refuse this job without a fresh pre-box pass: tools/box/prebox.py, #2571; the name is read by box.py, keep it on its own line)
-# Operator step before create: replace __RUN__ (letters and digits, the window label, for example w1) and __CONFIGS__ (a space list from a-c20 a-c100 b wa-c100; the
+# Operator step before create: replace __RUN__ (letters and digits, the window label, for example w1) and __CONFIGS__ (a space list from a-c70 a-c100 b wa-c100; the
 # same text as untrusted.sh) with sed, then read the file back. The job refuses anything else before any call.
 # Also replace __INVOCATION_LOGS__ (0 or 1) and __LOGS_SETTLE_S__ (whole seconds, 0 to 300; 90 is the measured-safe default). 1 turns the invocation
 # log on for the throwaway Workers: it is the only event that carries cpuTimeMs, so with 0 the cpu part of the attribution reads 0 ("cpu channel off"
@@ -12,7 +12,7 @@
 # request to those Workers for up to 7 days, and deleting a Worker does not delete them; the full answers stay in $RT (logs-*.jsonl, logs-probe-*.json),
 # never in the shipped $O. After the last cell the logs are read once (settle wait, then a read of at most 300 s, both clipped so that the read ends 420 s
 # after the last cell could start, leaving 480 s of the 900 s teardown margin); a read that fails is noted as NOT RUN and the rows are kept.
-#   One window: CONFIGS="a-c20 a-c100 b wa-c100", one box, one 6 h token (plan.json states why). wa-c100 is the WfP kind a cell (below); it must be the LAST name
+#   One window: CONFIGS="a-c70 a-c100 b wa-c100", one box, one 6 h token (plan.json states why). wa-c100 is the WfP kind a cell (below); it must be the LAST name
 #   (a stop inside it then loses only that cell) and it needs the C100_ keys because it runs on the a-c100 database after a-c100 tore down. Each window ends with a
 #   teardown read back to zero.
 #   Expected run time of the four-cell window: about 1 h per cell (cold idle 300 s, warm-up 90 s, the matrix about 1980 s of load plus 360 s of pauses, the log probe up
@@ -26,11 +26,11 @@
 # creds.env keys (a FIXED list per CONFIGS, checked before the file is read; a key not in the list, or a missing one, stops the job):
 #   always:       CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
 #   any a-*, wa:  AZ_MYSQL_HOST HD_CA_CERT_ID   (the resident CA certificate id: a UUID with dashes, 36 characters, passed and compared unchanged)
-#   a-c20:        C20_USER C20_PASSWORD C20_DATABASE
+#   a-c70:        C70_USER C70_PASSWORD C70_DATABASE
 #   a-c100 or wa-c100: C100_USER C100_PASSWORD C100_DATABASE
-# BOX_PUBLIC_KEYS (names, not secrets): CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C20_USER C20_DATABASE C100_USER C100_DATABASE   (unchanged by wa-c100)
+# BOX_PUBLIC_KEYS (names, not secrets): CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C70_USER C70_DATABASE C100_USER C100_DATABASE   (unchanged by wa-c100)
 #
-# Names: the Workers are mr1214l-a20, mr1214l-a100 and mr1214l-b; the Hyperdrive configs mr1214l-hd20, mr1214l-hd100 and mr1214l-hdwa; the standalone path adds
+# Names: the Workers are mr1214l-a70, mr1214l-a100 and mr1214l-b; the Hyperdrive configs mr1214l-hd70, mr1214l-hd100 and mr1214l-hdwa; the standalone path adds
 # pf-sa-<worker>-media (R2) and pf-sa-<worker>-oc (KV). The WfP kind a cell (config wa-c100, site mr1214l-wa) owns ONE stack, all from the grammar of TM-MR1214 MUST 4:
 #   dispatch namespace mr1214l-wa-ns, outbound Worker mr1214l-wa-out, site map (KV) mr1214l-wa-sites, probe name wp-wfp-probe-mr1214l-wa (never made: the job does
 #   not run up.sh), dispatcher wp-mr1214l-wa, user script site-mr1214l-wa (inside the namespace), media bucket wp-wfp-mr1214l-wa-media, object cache KV
@@ -62,7 +62,7 @@ LOGS_SETTLE_S=__LOGS_SETTLE_S__
 [[ $RUN =~ ^[a-z0-9]{1,8}$ ]] || { echo "RUN is not letters and digits (the operator replaces __RUN__)"; exit 9; }
 [[ $INVOCATION_LOGS =~ ^[01]$ ]] || { echo "INVOCATION_LOGS is not 0 or 1 (the operator replaces __INVOCATION_LOGS__)"; exit 9; }
 [[ $LOGS_SETTLE_S =~ ^[0-9]{1,3}$ ]] && [ "$LOGS_SETTLE_S" -le 300 ] || { echo "LOGS_SETTLE_S is not a whole number of seconds from 0 to 300 (the operator replaces __LOGS_SETTLE_S__)"; exit 9; }
-for c in $CONFIGS; do case $c in a-c20|a-c100|b|wa-c100) ;; *) echo "CONFIGS holds a name that is not a-c20, a-c100, b or wa-c100"; exit 9;; esac; done
+for c in $CONFIGS; do case $c in a-c70|a-c100|b|wa-c100) ;; *) echo "CONFIGS holds a name that is not a-c70, a-c100, b or wa-c100"; exit 9;; esac; done
 [ -n "${CONFIGS// /}" ] || { echo "CONFIGS is empty"; exit 9; }
 [ "$(printf '%s\n' $CONFIGS | sort | uniq -d | wc -l | tr -d ' ')" = 0 ] || { echo "CONFIGS names a config twice"; exit 9; }
 case " $CONFIGS " in *" wa-c100 "*) [ "${CONFIGS##* }" = wa-c100 ] || { echo "wa-c100 must be the LAST name of CONFIGS (it runs on the a-c100 database after a-c100 tore down)"; exit 9; } ;; esac
@@ -100,8 +100,8 @@ step() {  # step <name> <command...>: output to its own file; a non-zero exit st
 soft() { local name=$1 rc=0; shift; "$@" > "$O/soft-$name.log" 2>&1 || rc=$?; [ "$rc" = 0 ] || note "could not measure: $name (rc $rc)"; return 0; }
 pfjob_file() { [ -f "$1" ] && [ "$(readlink -f -- "$1")" = "$1" ]; }
 has() { case " $CONFIGS " in *" $1 "*) return 0;; *) return 1;; esac; }
-has_a() { has a-c20 || has a-c100 || has wa-c100; }   # a database host and the CA id are needed
-has_plain_a() { has a-c20 || has a-c100; }           # the standalone approach A cells (bundle-a)
+has_a() { has a-c70 || has a-c100 || has wa-c100; }   # a database host and the CA id are needed
+has_plain_a() { has a-c70 || has a-c100; }           # the standalone approach A cells (bundle-a)
 has_c100() { has a-c100 || has wa-c100; }
 
 # ---- the creds: key names first, then the file is sourced
@@ -121,7 +121,7 @@ creds_keys_ok() {
 }
 WANT="CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID"
 has_a && WANT="$WANT AZ_MYSQL_HOST HD_CA_CERT_ID"
-has a-c20 && WANT="$WANT C20_USER C20_PASSWORD C20_DATABASE"
+has a-c70 && WANT="$WANT C70_USER C70_PASSWORD C70_DATABASE"
 has_c100 && WANT="$WANT C100_USER C100_PASSWORD C100_DATABASE"
 
 
@@ -150,7 +150,7 @@ wa_names_ok() {  # prints the refusal and returns 1; 0 only when every stack nam
 wa_env() {  # in a SUBSHELL, before any lib.sh: the environment of the WfP stack is rebuilt from the constants. Nothing of the caller's WFP_*, TF_VAR_*, zone or default names survives.
   local v
   for v in $(compgen -e); do
-    case $v in WFP_*|TF_VAR_*|SHARED_*|NAMESPACE|OUTBOUND|PLACEMENT|SITE_KIND|KIND|HYPERDRIVE_*|ONBOARD_ENV|MYSQL_*|BUILD|PURGE_*|ALLOW_*|ACCOUNT_ID|SAAS_*|SITES|CHECK|CACHE_PROBE|APP|C20_*|C100_*|AZ_MYSQL_*|HD_CA_*|DROP_SETTINGS|OBSERVABILITY|WOO_ACTIVE) unset "$v" ;; esac
+    case $v in WFP_*|TF_VAR_*|SHARED_*|NAMESPACE|OUTBOUND|PLACEMENT|SITE_KIND|KIND|HYPERDRIVE_*|ONBOARD_ENV|MYSQL_*|BUILD|PURGE_*|ALLOW_*|ACCOUNT_ID|SAAS_*|SITES|CHECK|CACHE_PROBE|APP|C70_*|C100_*|AZ_MYSQL_*|HD_CA_*|DROP_SETTINGS|OBSERVABILITY|WOO_ACTIVE) unset "$v" ;; esac
   done
   export ACCOUNT_ID=$CLOUDFLARE_ACCOUNT_ID NAMESPACE=$WA_NS WFP_OUTBOUND=$WA_OUT WFP_SITEMAP_TITLE=$WA_SITEMAP WFP_PROBE=$WA_PROBE
 }
@@ -249,7 +249,7 @@ finalize() {
   cp "$RT/findings-prep.txt" "$O/findings-prep.txt" 2> /dev/null || true
   cp "$RAW" "$O/job.log" || true
   [ "$rc" = 0 ] || printf 'STOPPED: job rc %s at step %s. Sites, Hyperdrive configs and database users may still exist: read inventory-end.json, remove by name.\n' "$rc" "${FAILED_STEP:-before the first step}" >> "$O/STOP.txt"
-  python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN --env CLOUDFLARE_API_TOKEN,C20_PASSWORD,C100_PASSWORD --env-file "$RT/creds.env" --lines-file "$RT/vals.extra" > "$RT/gather.out" 2>&1 || stop="could not gather the secret values"
+  python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN --env CLOUDFLARE_API_TOKEN,C70_PASSWORD,C100_PASSWORD --env-file "$RT/creds.env" --lines-file "$RT/vals.extra" > "$RT/gather.out" 2>&1 || stop="could not gather the secret values"
   [ -n "$stop" ] || { python3 -I "$S/redact.py" --values-file "$vf" --enforce "$O" > "$O/finalize.log" 2>&1 || stop="redact failed"; }
   [ -n "$stop" ] || { python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed"; }
   [ -n "$stop" ] || { tar -czf "$RT/out.tgz.tmp" -C "$O" . || stop="tar failed"; }
@@ -275,7 +275,7 @@ progress_loop &
 PROG_PID=$!
 
 set -a; . "$RT/creds.env"; set +a
-addval "$CLOUDFLARE_API_TOKEN"; addval "${C20_PASSWORD-}"; addval "${C100_PASSWORD-}"
+addval "$CLOUDFLARE_API_TOKEN"; addval "${C70_PASSWORD-}"; addval "${C100_PASSWORD-}"
 export CLOUDFLARE_ACCOUNT_ID
 unset ACCOUNT_ID
 cd "$PFD" || die "no trusted clone" 22
@@ -290,8 +290,8 @@ if has_a; then [ "$AZ_MYSQL_HOST" = "$SPRINT_HOST" ] || die "the database host i
 if has_c100; then
   [[ $C100_USER =~ ^mr1214l[a-z0-9_]*$ ]] && [[ $C100_DATABASE =~ ^mr1214l[a-z0-9_]*$ ]] || die "C100_USER and C100_DATABASE must match mr1214l[a-z0-9_]* (a database of another lane is never reset)" 23
 fi
-if has a-c20; then
-  [[ $C20_USER =~ ^mr1214l[a-z0-9_]*$ ]] && [[ $C20_DATABASE =~ ^mr1214l[a-z0-9_]*$ ]] || die "C20_USER and C20_DATABASE must match mr1214l[a-z0-9_]* (a database of another lane is never reset)" 23
+if has a-c70; then
+  [[ $C70_USER =~ ^mr1214l[a-z0-9_]*$ ]] && [[ $C70_DATABASE =~ ^mr1214l[a-z0-9_]*$ ]] || die "C70_USER and C70_DATABASE must match mr1214l[a-z0-9_]* (a database of another lane is never reset)" 23
 fi
 if has wa-c100; then
   wamsg=$(wa_names_ok) || { log "CHECK: $wamsg: STOP"; printf 'STOPPED: %s\n' "$wamsg" > "$O/STOP.txt"; exit 23; }
@@ -355,7 +355,7 @@ mysql_sql() {  # mysql_sql <user> <pwvar> <db>: SQL on stdin, rows on stdout (ta
   command -v mysql > /dev/null && [ -s "$CA_PEM" ] || { echo "no mysql client or no CA file on the box" >&2; return 1; }
   MYSQL_PWD=${!pwvar} timeout 120 mysql --host="$AZ_MYSQL_HOST" --user="$user" --database="$db" --ssl-mode=VERIFY_IDENTITY --ssl-ca="$CA_PEM" --batch --skip-column-names
 }
-# reset_schema <user> <pwvar> <db>: the database holds no table before a site is added, for EVERY a cell (#2571: box w4 lost its admin and rest-write cells because a-c20 and
+# reset_schema <user> <pwvar> <db>: the database holds no table before a site is added, for EVERY a cell (#2571: box w4 lost its admin and rest-write cells because a-c70 and
 # a-c100 still held WordPress from w3, so `worker add --kind a` kept the old admin password and the admin file's password was wrong). Drops every table with the site user, reads back zero.
 reset_schema() {
   local user=$1 pwvar=$2 db=$3 t n tables
@@ -407,11 +407,12 @@ wa_write_secret_files() {  # the site token and the admin login, from the Terraf
   for o in admin_password spike_token snapshot_token invoice_token wp_salt; do v=$(wa_tf_out "$o" 2> /dev/null) && addval "$v"; done
   [ -s "$TOKF" ] && [ -s "$ADMF" ]
 }
+HD_ORIGIN_LIMIT=60   # Hyperdrive origin_connection_limit of every config (site cap 70 = 60 + headroom 10, pagefeather#2597); sent at create and read back at verify
 deploy_cfg() {  # deploy_cfg <cfg>: sets NAME KIND URL TOKF ADMF
   local cfg=$1 hid hn user pwvar db rc
   TOKF=$ST/$cfg.token; ADMF=$ST/$cfg.admin.json
   case $cfg in
-    a-c20)  NAME=mr1214l-a20;  KIND=a;  hn=mr1214l-hd20;  user=$C20_USER;  pwvar=C20_PASSWORD;  db=$C20_DATABASE ;;
+    a-c70)  NAME=mr1214l-a70;  KIND=a;  hn=mr1214l-hd70;  user=$C70_USER;  pwvar=C70_PASSWORD;  db=$C70_DATABASE ;;
     a-c100) NAME=mr1214l-a100; KIND=a;  hn=mr1214l-hd100; user=$C100_USER; pwvar=C100_PASSWORD; db=$C100_DATABASE ;;
     b)      NAME=mr1214l-b;    KIND=wp ;;
     wa-c100) NAME=$WA_SITE;    KIND=wa; hn=$WA_HD;       user=$C100_USER; pwvar=C100_PASSWORD; db=$C100_DATABASE ;;
@@ -419,8 +420,9 @@ deploy_cfg() {  # deploy_cfg <cfg>: sets NAME KIND URL TOKF ADMF
   if [ "$KIND" = wa ]; then
     echo "$NAME wa" >> "$SITES_MADE"   # first: a failure anywhere below is torn down by name
     wa_reset_schema || return 1
-    hid=$(python3 -I "$LAT" hyperdrive-create "$hn" --host "$AZ_MYSQL_HOST" --port 3306 --database "$db" --user "$user" --password-env "$pwvar" --ca-id "$HD_CA_CERT_ID" --made-file "$HDMADE") || return 1
-    python3 -I "$LAT" hyperdrive-verify "$hid" --ca-id "$HD_CA_CERT_ID" --user "$user" --database "$db" || return 1
+    hid=$(python3 -I "$LAT" hyperdrive-create "$hn" --host "$AZ_MYSQL_HOST" --port 3306 --database "$db" --user "$user" --password-env "$pwvar" --ca-id "$HD_CA_CERT_ID" --origin-connection-limit "$HD_ORIGIN_LIMIT" --made-file "$HDMADE") || return 1
+    python3 -I "$LAT" hyperdrive-verify "$hid" --ca-id "$HD_CA_CERT_ID" --user "$user" --database "$db" --origin-connection-limit "$HD_ORIGIN_LIMIT" || return 1
+    echo "hyperdrive $hn origin_connection_limit $HD_ORIGIN_LIMIT (read back)"
     ( umask 077; printf 'HYPERDRIVE_ID=%s\nPROVIDER=azure\nPLACEMENT=%s\n' "$hid" "$PLACEMENT_A" > "$ST/wa.onboard.env" ) || return 1
     wa_stage_build || return 1
     wa_stack_up || return 1
@@ -433,9 +435,10 @@ deploy_cfg() {  # deploy_cfg <cfg>: sets NAME KIND URL TOKF ADMF
   if [ "$KIND" = a ]; then
     # an empty database first (w3 left WordPress in both): else `worker add` keeps the old admin password and every admin and rest-write cell fails its login
     reset_schema "$user" "$pwvar" "$db" || return 1
-    hid=$(python3 -I "$LAT" hyperdrive-create "$hn" --host "$AZ_MYSQL_HOST" --port 3306 --database "$db" --user "$user" --password-env "$pwvar" --ca-id "$HD_CA_CERT_ID" --made-file "$HDMADE") || return 1
+    hid=$(python3 -I "$LAT" hyperdrive-create "$hn" --host "$AZ_MYSQL_HOST" --port 3306 --database "$db" --user "$user" --password-env "$pwvar" --ca-id "$HD_CA_CERT_ID" --origin-connection-limit "$HD_ORIGIN_LIMIT" --made-file "$HDMADE") || return 1
     echo "$NAME a" >> "$SITES_MADE"
-    python3 -I "$LAT" hyperdrive-verify "$hid" --ca-id "$HD_CA_CERT_ID" --user "$user" --database "$db" || return 1
+    python3 -I "$LAT" hyperdrive-verify "$hid" --ca-id "$HD_CA_CERT_ID" --user "$user" --database "$db" --origin-connection-limit "$HD_ORIGIN_LIMIT" || return 1
+    echo "hyperdrive $hn origin_connection_limit $HD_ORIGIN_LIMIT (read back)"
     A_BUNDLE_DIR=$RT/bundles/bundle-a/modules node "$PFD/bin/pagefeather.mjs" worker add --kind a "$NAME" --hyperdrive "$hid" --placement "$PLACEMENT_A" --token-file "$TOKF" --admin-file "$ADMF" || return 1
   else
     echo "$NAME wp" >> "$SITES_MADE"
@@ -476,6 +479,46 @@ sweep_join() {  # sweep_join <cfg> <raw> <logf> <from_s>: keep the rows, read th
   python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if (d.get("join_rate") or 0) >= 0.95 and not d.get("truncated_windows") else 1)' "$O/join-$cfg.txt" || note "$cfg: join rate under 95 percent or a truncated log window: $(cat "$O/join-$cfg.txt")"
   python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("cpu_joined") else 1)' "$O/join-$cfg.txt" || note "$cfg: cpu channel off (no row joined a cpuTimeMs): the cpu part reads 0"
   return 0
+}
+
+# qtrace_request <cfg> <url>: ONE request of /?post_type=product with the spike token the job already holds for this site ($TOKF, written by worker add) and
+# x-pf-qtrace: 1 (runtime gate: spike token AND the header). The Worker does NOT answer with the trace: it logs one `m: qtrace` line (keyed by the x-perf-id) to Workers Logs,
+# so qtrace_pick reads that line out of the logs the sweep already fetched. No new secret path: no token file means NOT RUN with that reason.
+qtrace_request() {
+  local cfg=$1 url=$2 qid code
+  rm -f "$RT/qtrace-$cfg.id"
+  if [ ! -s "$TOKF" ]; then echo "NOT RUN: the job holds no spike token for the site of $cfg (no token file after worker add); no path is built for it" > "$O/qtrace-$cfg.txt"; return 0; fi
+  qid="q$(printf '%011x' $((RANDOM * RANDOM)))"
+  code=$(curl -q -s -o /dev/null -w '%{http_code}' -m 120 -K <(printf 'header = "x-spike-token: %s"\nheader = "x-pf-qtrace: 1"\nheader = "x-perf-id: %s"\n' "$(tr -d '\n' < "$TOKF")" "$qid") "$url/?post_type=product") || code=000
+  if [ "$code" != 200 ]; then echo "NOT RUN: the qtrace request of $cfg answered HTTP $code (expected 200)" > "$O/qtrace-$cfg.txt"; return 0; fi
+  echo "$qid" > "$RT/qtrace-$cfg.id"
+}
+# qtrace_pick <cfg> <logf>: the qtrace line of that request out of the Workers Logs read (after sweep_join). The file is redacted with the other outputs at finalize.
+qtrace_pick() {
+  local cfg=$1 logf=$2 qid
+  [ -s "$RT/qtrace-$cfg.id" ] || return 0   # qtrace_request already wrote the NOT RUN line
+  qid=$(cat "$RT/qtrace-$cfg.id")
+  if [ ! -s "$logf" ]; then echo "NOT RUN: no Workers Logs were read for $cfg, so the qtrace line of request $qid could not be picked" > "$O/qtrace-$cfg.txt"; return 0; fi
+  python3 -I -c '
+import json, sys
+qid = sys.argv[2]
+found = []
+def walk(x):
+    if isinstance(x, dict):
+        if x.get("m") == "qtrace" and x.get("id") == qid:
+            found.append(json.dumps(x, sort_keys=True)); return
+        for v in x.values(): walk(v)
+    elif isinstance(x, list):
+        for v in x: walk(v)
+    elif isinstance(x, str) and "qtrace" in x and qid in x:
+        try: walk(json.loads(x))
+        except ValueError: pass
+for line in open(sys.argv[1]):
+    try: walk(json.loads(line))
+    except ValueError: pass
+print(found[0] if found else "", end="")
+sys.exit(0 if found else 1)
+' "$logf" "$qid" > "$O/qtrace-$cfg.txt" || echo "NOT RUN: no qtrace line with id $qid is in the Workers Logs read for $cfg (the log may not have arrived, or the gate was closed)" > "$O/qtrace-$cfg.txt"
 }
 
 # One cell through the client. Its output joins windows.txt; the exit code is the client's: 0 done, 3 NOT RUN (a reason on stdout), 4 stopped by the error rate
@@ -595,7 +638,9 @@ run_cfg() {  # run_cfg <cfg>
   if is_a; then
     # One read after the last cell: the cold and warm-up requests are in it, and the logs of the last seconds have had time to arrive.
     # (w4: a read after each cell, capped at 2000 events a query, joined 76 % of the requests; every log line it did return joined.)
+    [ "$cfg" = a-c70 ] && qtrace_request "$cfg" "$url"   # after the last cell, before the one log read, so the read holds its line
     sweep_join "$cfg" "$raw" "$logf" "$sweep_from"
+    [ "$cfg" = a-c70 ] && qtrace_pick "$cfg" "$logf"
   else cp "$raw" "$O/raw-$cfg.jsonl"; cp "$raw" "$O/joined-$cfg.jsonl"; fi
   python3 -I "$ATT" report --joined "$O/joined-$cfg.jsonl" --out "$O/results-$cfg.json" || note "report failed for $cfg"
   # the cell finished: the site is torn down now, so a later failure cannot leave it
@@ -603,7 +648,7 @@ run_cfg() {  # run_cfg <cfg>
 }
 
 for cfg in $CONFIGS; do
-  case $cfg in a-c20) STAT_USER=$C20_USER; STAT_PWVAR=C20_PASSWORD; STAT_DB=$C20_DATABASE ;; a-c100|wa-c100) STAT_USER=$C100_USER; STAT_PWVAR=C100_PASSWORD; STAT_DB=$C100_DATABASE ;; *) STAT_USER=""; STAT_PWVAR=""; STAT_DB="" ;; esac
+  case $cfg in a-c70) STAT_USER=$C70_USER; STAT_PWVAR=C70_PASSWORD; STAT_DB=$C70_DATABASE ;; a-c100|wa-c100) STAT_USER=$C100_USER; STAT_PWVAR=C100_PASSWORD; STAT_DB=$C100_DATABASE ;; *) STAT_USER=""; STAT_PWVAR=""; STAT_DB="" ;; esac
   run_cfg "$cfg"
 done
 log "all configs done"

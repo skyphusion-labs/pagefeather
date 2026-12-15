@@ -6,14 +6,14 @@ CA id or database login stops here and not after a 20 to 40 minute box build. St
 
 <run>        the BOX run name the marker is for (what `box.py create` gets, for example mr1214l-w5)
 --label      1 to 8 letters and digits, used in the token and Hyperdrive names (default: <run> without a leading `mr1214l-`)
---configs    the same space list as the job's CONFIGS (a-c20 a-c100 wa-c100 b)
+--configs    the same space list as the job's CONFIGS (a-c70 a-c100 wa-c100 b)
 --prep       the prep script the box gets: its PF_SHA= line is what the marker is bound to (box.py create compares it)
 --skip-inventory   only while another mr1214l box still runs (its names are not leftovers); the marker records `inventory: skipped`
 --lat        lat_cf.py to call (default: the one beside this tools/box tree)
 --job        the job script whose creds_keys_ok and WANT rules judge the creds file (default: the latency job.sh beside this tree); --scan: scan.py (default tests/conformance)
 
 The operator's side, by environment (names, not secrets; the files and commands are the operator's, so no credential path lives in the repo):
-  PREBOX_BASE_ENV    a KEY=value file: CLOUDFLARE_ACCOUNT_ID, AZ_MYSQL_HOST, HD_CA_CERT_ID and, per config, C20_* or C100_* (USER, PASSWORD, DATABASE)
+  PREBOX_BASE_ENV    a KEY=value file: CLOUDFLARE_ACCOUNT_ID, AZ_MYSQL_HOST, HD_CA_CERT_ID and, per config, C70_* or C100_* (USER, PASSWORD, DATABASE)
   PREBOX_MINT_CMD    a command run as `<cmd> <name> <hours>`: mints the box token (the SAME six groups the box gets) for 10 minutes, writes the token to
                      $PREBOX_TOKEN_DIR/<name>.cf (mode 600) and prints one JSON line (stdout only):
                      {"minted": "<32 hex token id>", "groups": ["<the six group names>"], "expires": "YYYY-MM-DDTHH:MM:SSZ", "account": "<32 hex account id>"}
@@ -35,7 +35,7 @@ sys.path.insert(0, HERE)
 import box  # noqa: E402
 
 LAT_DEFAULT = os.path.join(HERE, "jobs", "mr1214-latency", "lat_cf.py")
-CONFIGS_OK = ("a-c20", "a-c100", "wa-c100", "b")
+CONFIGS_OK = ("a-c70", "a-c100", "wa-c100", "b")
 # The id of an account CA certificate is a UUID WITH dashes (36 characters). lat_cf.py also accepts 32 hex, and a Hyperdrive create with that form answered
 # an error on box w2; so the pre-box refuses it before any call (the job and the README state the same).
 CA_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -72,7 +72,7 @@ def read_env_file(path):
 def dbs_of(configs):
     out = []
     for c in configs:
-        d = {"a-c20": "c20", "a-c100": "c100", "wa-c100": "c100"}.get(c)
+        d = {"a-c70": "c70", "a-c100": "c100", "wa-c100": "c100"}.get(c)
         if d and d not in out:
             out.append(d)
     return out
@@ -105,7 +105,7 @@ def local_check(run, label, configs, env):
 
 # ---- the creds file the box will get (#2571, box w5): ONLY the keys the job WANTs for its CONFIGS, built here exactly as the chain's release builds it, and judged by the
 # job's OWN functions (creds_keys_ok and the WANT rules, read out of job.sh), then by the same `scan.py gather` call the job's finalize makes. Box w5 died because the
-# whole base env (it holds the C20_* keys) was released for CONFIGS=wa-c100: creds_keys_ok stopped at "a key that is not in the fixed list", and the finalize then hid why.
+# whole base env (it holds the C70_* keys) was released for CONFIGS=wa-c100: creds_keys_ok stopped at "a key that is not in the fixed list", and the finalize then hid why.
 JOB_DEFAULT = os.path.join(HERE, "jobs", "mr1214-latency", "job.sh")
 SCAN_DEFAULT = os.path.join(HERE, "..", "..", "tests", "conformance", "scan.py")
 
@@ -131,7 +131,7 @@ def job_want(job_path, configs):
 
 def creds_text(want, source):
     """The creds.env text: exactly the WANT keys, in order, values from `source` (a dict). A wanted key the source lacks is a Fail naming the key; the keys of the
-    source that the job does not want are NEVER written (the base env holds C20_* and C100_* both)."""
+    source that the job does not want are NEVER written (the base env holds C70_* and C100_* both)."""
     missing = [k for k in want if not source.get(k)]
     if missing:
         raise Fail("creds-check: the base env lacks %s" % " ".join(missing))
@@ -160,7 +160,7 @@ def gather_check(job_path, text, scan_py):
         raise Fail("creds-check: job.sh has no scan.py gather call to repeat")
     if not os.path.isfile(scan_py):
         raise Fail("creds-check: scan.py is not at %s" % scan_py)
-    env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", "C20_PASSWORD", "C100_PASSWORD")}
+    env = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", "C70_PASSWORD", "C100_PASSWORD")}
     for line in text.splitlines():
         k, _, v = line.partition("=")
         env[k] = v
@@ -309,7 +309,7 @@ def main(argv):
             if not tok:
                 raise Fail("mint: the token file is empty")
             env = dict(os.environ, CLOUDFLARE_API_TOKEN=tok, CLOUDFLARE_ACCOUNT_ID=base["CLOUDFLARE_ACCOUNT_ID"])
-            for k in ("AZ_MYSQL_HOST", "HD_CA_CERT_ID", "C20_PASSWORD", "C100_PASSWORD"):
+            for k in ("AZ_MYSQL_HOST", "HD_CA_CERT_ID", "C70_PASSWORD", "C100_PASSWORD"):
                 if k in base:
                     env[k] = base[k]
             ca = base.get("HD_CA_CERT_ID")
