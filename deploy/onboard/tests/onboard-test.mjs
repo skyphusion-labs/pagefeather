@@ -289,6 +289,25 @@ await ok('azure --dry-run: no request, no command; the plan names the host, the 
   return r.dryRun === true && r.host === AZ_HOST && r.database === 'wpsite' && /site_db\.py create/.test(r.note) && /grants_check\.py --azure/.test(r.note) && /sets no server parameter/.test(r.note)
     && !t.includes(ADMIN_USER) && !t.includes(ADMIN_PW) && fetchImpl.calls.length === 0 && run.calls.length === 0 && !/az mysql|relax/i.test(t);
 });
+const hdFails = (m, p, b) => (m === 'POST' && p.endsWith('/hyperdrive/configs') ? { status: 400, obj: { success: false, result: null, errors: [{ code: 2008, message: 'origin_connection_limit too high' }] } } : cfHandler(m, p, b));
+await ok('#2583 S1: the Hyperdrive create fails -> site_db.py drop runs on the same database and user, with the admin env only, and the config error is still thrown', async () => {
+  const run = siteDbRun(), io = makeIo({ env: azEnv(), fetchImpl: fakeFetch(hdFails), run });
+  let m = null;
+  try { await onboard('azure', io); } catch (e) { m = e.message; }
+  const d = run.calls.filter((c) => c.cmd === 'python3' && c.args[2] === 'drop');
+  return /origin_connection_limit too high/.test(m || '') && d.length === 1
+    && d[0].args.slice(3).join(' ') === `--database wpsite --user ${SITE_USER}` && d[0].opt.env.AZ_MYSQL_HOST === AZ_HOST && !('CLOUDFLARE_API_TOKEN' in d[0].opt.env)
+    && io._logs.some((l) => l.includes(`database wpsite and user ${SITE_USER} were dropped`));
+});
+await ok('#2583 S1: a drop that fails is logged with the hand command, and the config error is still thrown', async () => {
+  const base = siteDbRun();
+  const run = async (cmd, args, opt) => (args[2] === 'drop' ? (base.calls.push({ cmd, args, opt }), { code: 2, stdout: '', stderr: 'x' }) : base(cmd, args, opt));
+  run.calls = base.calls;
+  const io = makeIo({ env: azEnv(), fetchImpl: fakeFetch(hdFails), run });
+  let m = null;
+  try { await onboard('azure', io); } catch (e) { m = e.message; }
+  return /origin_connection_limit too high/.test(m || '') && io._logs.some((l) => l.includes('failed (code 2); drop them by hand: site_db.py drop --database wpsite --user'));
+});
 await ok('azure: a stopped run (the Hyperdrive create fails) names the hand drop command with both names, writes no out file, leaves no credential file, and the error holds no password', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');
   const fetchImpl = fakeFetch((m, p, b) => (m === 'POST' && p.endsWith('/hyperdrive/configs') ? { status: 400, obj: { success: false, result: null, errors: [{ code: 2008, message: `bad origin ${JSON.stringify(b.origin)}` }] } } : cfHandler(m, p, b)));

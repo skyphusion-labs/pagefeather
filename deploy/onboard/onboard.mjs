@@ -513,6 +513,16 @@ export async function onboard(provider, io) {
     // The site password lives only in memory, so the environment scrub cannot know it. Remove it from the message here.
     const pw = origin && origin.password;
     if (pw && String(pw).length >= 8 && e && typeof e.message === 'string') e.message = e.message.split(String(pw)).join('[removed]');
+    // #2583 (ernst S1 on #2597): no config means the database and user just made are of no use, and their cap would stay
+    // in the server's sum. Drop them through the remove door (site_db.py drop: verify, drop, read back). A failed drop
+    // is logged with the hand command; the config error is thrown in both cases.
+    if (provider === 'azure' && AZ_NAME_RE.test(String(database)) && AZ_NAME_RE.test(String(user))) {
+      const d = await io.run('python3', ['-I', SITE_DB_PY, 'drop', '--database', database, '--user', user], { env: azDbEnv({ ...io.env, AZ_MYSQL_HOST: host }) })
+        .catch(() => ({ code: 2 }));
+      io.log(d.code === 0
+        ? `azure: the Hyperdrive config was not made, so database ${database} and user ${user} were dropped (site_db.py drop, read back)`
+        : `azure: the Hyperdrive config was not made, and the drop of database ${database} and user ${user} failed (code ${d.code}); drop them by hand: site_db.py drop --database ${database} --user ${user}`);
+    }
     throw e;
   }
   io.log(`hyperdrive: created config ${cfg.id} (caching disabled) for ${provider}`);

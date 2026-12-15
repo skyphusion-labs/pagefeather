@@ -61,14 +61,16 @@ try:
     cap = site_db.default_max_connections()
     ok("#2583 the site user has MAX_USER_CONNECTIONS %d (SHOW CREATE USER on the live server)" % cap,
        re.search(r"MAX_USER_CONNECTIONS %d\b" % cap, admin("SHOW CREATE USER %s" % site_db.account(uA))) is not None)
-    total = site_db.scalar(admin, "SELECT @@GLOBAL.max_connections")
+    total, used = site_db.server_room(admin, 1)
+    over = total - used - site_db.ADMIN_RESERVE + 1  # one past the room: only the room check can refuse it (ernst N2 on #2597)
     dbC, uC = "pftc" + tag, "uc" + tag
+    why = ""
     try:
-        site_db.make_site(admin, dbC, uC, ADMIN, max_connections=total, say=quiet); refused = False
-    except site_db.Refused:
-        refused = True
-    ok("#2583 a cap of the whole server (%d) is REFUSED on the live server, and nothing was made" % total,
-       refused and site_db.count_schema(admin, dbC) == 0 and site_db.count_user(admin, uC) == 0)
+        site_db.make_site(admin, dbC, uC, ADMIN, max_connections=over, say=quiet); refused = False
+    except site_db.Refused as e:
+        refused, why = True, str(e)
+    ok("#2583 a cap one past the room (%d of %d, %d in use) is REFUSED by the room check on the live server, and nothing was made" % (over, total, used),
+       1 <= over <= 500 and refused and "max_connections is %d" % total in why and site_db.count_schema(admin, dbC) == 0 and site_db.count_user(admin, uC) == 0)
     try:
         site_db.verify(admin, dbA, uA, ADMIN); v = True
     except Exception:
