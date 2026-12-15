@@ -4,6 +4,7 @@ from _h import b, par, mk, B4Case, FakeCF, ok, state, make_inv, routes_for, H, P
 
 SHAPE = os.path.join(OUT, "tests", "shape")
 STEM = "mr1214p-b01"
+BV = {"names": {"scripts": {"resident"}, "r2": {"resbucket"}}, "ids": {}}   # a non-empty baseline view: the delete gate refuses an empty one (ernst #2559 finding 4)
 
 
 def shape_files():
@@ -191,7 +192,8 @@ class Compare(DiffCase):
         self.assertEqual(sorted(rep["to_delete"]["r2"]), ["mr1214p-b01-media", "pf-sa-mr1214p-b01-media"]); self.assertEqual(rep["left"]["r2"], ["stray"])
         self.assertEqual(rep["to_delete"]["d1"], ["mr1214p-b01db"])
         self.assertEqual(rep["to_delete"]["tokens"], ["mr1214p-b01-cf"])
-        self.assertEqual(rep["declared"]["tokens"], ["mr1214p-lead-key"])   # a name of the lane that is not a box token: judged by nobody, never swept
+        self.assertEqual(rep["left"]["tokens"], ["mr1214p-lead-key"])   # a name of the lane that is not a box token: class (d), left and a halt, never swept (ernst #2559 finding 2)
+        self.assertFalse(rep["declared"].get("tokens"))
 
     def test_tokens_are_compared_by_id(self):
         def m(a, l):
@@ -273,7 +275,7 @@ class Compare(DiffCase):
         rep = self.diff(lambda a, l: a["r2"]["buckets"].append({"name": b.RESULTS_BUCKET}))   # a bucket with the lane's results name on the LANE account is a defect, but not a delete
         self.assertNotIn(b.RESULTS_BUCKET, rep["to_delete"].get("r2", []))
         with self.assertRaises(b.Refused):
-            b.delete_obj("t", "r2", b.RESULTS_BUCKET, b.RESULTS_BUCKET, par.Scope(b.PREFIX, STEM, ()), {})
+            b.delete_obj("t", "r2", b.RESULTS_BUCKET, b.RESULTS_BUCKET, par.Scope(b.PREFIX, STEM, ()), BV)
 
     def test_a_hyperdrive_origin_host_change_of_a_resident_config_is_modified(self):
         rep = self.diff(lambda a, l: a["hyperdrive"][0]["origin"].__setitem__("host", "other.example.com"))
@@ -321,7 +323,7 @@ class SubscriptionsAndTokens(DiffCase):
     def test_a_changed_subscription_is_a_non_clean_diff_never_swept(self):
         def new(a, l): a["subscriptions"].append({"id": H("7"), "rate_plan": "mr1214p-plan", "state": "Paid"})   # a lane-looking name: still never swept
         rep = self.diff(new)
-        self.assertEqual(rep["declared"]["subscriptions"], ["mr1214p-plan"]); self.assertFalse(rep["to_delete"])
+        self.assertEqual(rep["left"]["subscriptions"], ["mr1214p-plan"]); self.assertFalse(rep["to_delete"])   # a lane-looking name with no box shape: class (d) (ernst #2559 finding 2)
         rep = self.diff(lambda a, l: a["subscriptions"].append({"id": H("7"), "rate_plan": "other-plan", "state": "Paid"}))
         self.assertEqual(rep["left"]["subscriptions"], ["other-plan"]); self.assertFalse(rep["to_delete"])
         rep = self.diff(lambda a, l: a["subscriptions"].pop())
@@ -430,9 +432,9 @@ class SweepAndGuard(B4Case):
         for kind, name, oid in (("r2", b.RESULTS_BUCKET, "x"), ("r2", "resbucket", "x"), ("scripts", "mr1214p-b01-x#dup2", "x"), ("tokens", "mr1214p-lead-key", H("1")),   # gitleaks:allow (a fake test value)
                                 ("tokens", "mr1214p-b01-cf", "own"), ("zones", "mr1214pz", "x"), ("hyperdrive", "other", "x"), ("scripts", "mr1214p-b02-x", "x")):
             with self.assertRaises(b.Refused, msg=(kind, name)):
-                b.delete_obj("t", kind, name, oid, sc, {})
+                b.delete_obj("t", kind, name, oid, sc, BV)
         b.OWN_IDS = set()
-        with self.assertRaises(b.Refused): b.delete_obj("t", "tokens", "mr1214p-b01-cf", H("1"), sc, {})   # own ids unknown: refuse
+        with self.assertRaises(b.Refused): b.delete_obj("t", "tokens", "mr1214p-b01-cf", H("1"), sc, BV)   # own ids unknown: refuse
 
 
 if __name__ == "__main__":

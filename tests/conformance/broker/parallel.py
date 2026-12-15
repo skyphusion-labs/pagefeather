@@ -161,10 +161,14 @@ class Scope:
         return bool(m)
 
     def is_declared_other(self, name):
-        """Class (b): a declared prefix of another box, lane or user: not judged, never deleted. Another box of THIS lane counts (it is not ours)."""
+        """Class (b): a declared prefix of another lane or user, or (in a box scope only) a name in the exact shape of ANOTHER box of this lane: not judged, never deleted.
+        A name of this lane's own prefix that has no box shape (mr1214p-zzz, mr1214pbanana, wp-mr1214p-x, mr1214p-b1) is NOT class (b): no box owns it, so it is class (d),
+        left and a halt (MUST 6). In the lane-wide scope every box shape of the lane is owned, so no name of the own prefix is class (b) there (ernst #2559 finding 2)."""
         if self.owns(name):
             return False
-        return any(prefix_shaped(p, name) for p in self.declared) or (prefix_shaped(self.prefix, name) and not self.owns(name))
+        if any(prefix_shaped(p, name) for p in self.declared):
+            return True
+        return self.stem is not None and lane_owned(self.prefix, name)
 
 
 def classify(scope, baseline, kind, name, oid=None):
@@ -191,10 +195,22 @@ def check_baseline_clean(baseline_names, prefixes):
         raise Refused("the baseline holds %d name(s) of an mr1214 shape (first: %s): refusing to start" % (len(bad), bad[0]))
 
 
+def baseline_usable(baseline):
+    """A baseline view the delete gate can judge against: {"names": {kind: iterable}, "ids": {kind: iterable}} with at least one name or id. None, a malformed view or an
+    EMPTY one is not usable: an empty view would let every owned name through the baseline rule, so it reads as no baseline (fail closed, MUST 5)."""
+    if not isinstance(baseline, dict) or not isinstance(baseline.get("names"), dict) or not isinstance(baseline.get("ids"), dict):
+        return False
+    return any(len(v) for v in baseline["names"].values()) or any(len(v) for v in baseline["ids"].values())
+
+
 def check_delete(scope, baseline, kind, name, oid=None, read_name=None, own_ids=(), results_buckets=()):
     """MUST 5: a resident cannot be deleted, by construction. Raises Refused unless ALL hold: the kind is sweepable; the name is owned by this scope (token names by the
     per-box token shape); the name and the id are not in the baseline; the name is not a singleton or a results bucket; a token id is not one of the broker's own; and for a kind
     deleted by id, read_name(kind, oid) returns the SAME name right now (the id was read again just before the DELETE)."""
+    if not isinstance(scope, Scope):
+        raise Refused("refused to delete: no scope")
+    if not baseline_usable(baseline):
+        raise Refused("refused to delete: no baseline, or an empty one (a read of a real account is never empty)")
     if kind not in SWEEPABLE or kind in RESIDENT_ONLY:
         raise Refused("refused to delete kind %r" % (kind,))
     if not isinstance(name, str) or not name or "#dup" in name:

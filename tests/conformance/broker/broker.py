@@ -686,15 +686,20 @@ def _read_name(tok, kind, oid):
     return v if isinstance(v, str) else None
 
 
-def delete_obj(tok, kind, name, oid, scope=None, baseline=None):
+def delete_obj(tok, kind, name, oid, scope, baseline):
     """Delete one NEW object by exact name and read it back 404, after parallel.check_delete: the kind is sweepable; the name is owned by this scope (the box, or the lane when none is
     live); the name and id are not in the baseline; not a singleton or the results bucket; a token is a per-box token and not the broker's own; a kind deleted by id is read by id again
-    and must still carry the name. The caller builds the delete list only from compare()'s to_delete, which is built only through scope.owns."""
+    and must still carry the name. The caller builds the delete list only from compare()'s to_delete, which is built only through scope.owns.
+    MUST 5 (ernst #2559 finding 4): there is NO default. No scope, no baseline (or an empty one), or a lane-wide scope while a box of the lane is live: refused, fail closed."""
     if kind not in DEL_PATHS and kind != "tokens":
         raise Refused("refused to delete %s %r" % (kind, name))
-    scope = scope or scope_for(None)
-    base = baseline if baseline is not None else (LEAD_BASE.get("cache") or {"names": {}, "ids": {}})
-    par.check_delete(scope, base, kind, name, oid, read_name=lambda k, i: _read_name(tok, k, i), own_ids=OWN_IDS, results_buckets=(RESULTS_BUCKET,))
+    if not isinstance(scope, par.Scope):
+        raise Refused("refused to delete %s %r: no scope (the box, or the lane when no box is live)" % (kind, name))
+    if scope.stem is None and LIVE.stems_live():
+        raise Refused("refused to delete %s %r: a lane-wide scope while a box of the lane is live (%s)" % (kind, name, ", ".join(LIVE.stems_live())))
+    if baseline is None:
+        raise Refused("refused to delete %s %r: no baseline" % (kind, name))
+    par.check_delete(scope, baseline, kind, name, oid, read_name=lambda k, i: _read_name(tok, k, i), own_ids=OWN_IDS, results_buckets=(RESULTS_BUCKET,))
     if kind == "tokens":
         p = token_path(JOB_TOKEN_SHAPE, "item", JOB_ACCT, str(oid))
         dc, _ = cf(tok, "DELETE", p)
@@ -2726,7 +2731,13 @@ def selftest(quiet=False):
         raises("results: a minted token reads back naming the results account", lambda: check_minted(mr, gg, now, pol_r["policies"]))
         mg = {"expires_on": iso(now + 3600), "policies": cfgs("g2")["policies"]}
         red("results: the same read-back on the job account passes", check_minted(mg, gg, now, cfgs("g2")["policies"]) is None)
-        raises("results: delete_obj never deletes the results bucket", lambda: delete_obj("t", "r2", RESULTS_BUCKET, RESULTS_BUCKET))
+        _bv = {"names": {"scripts": {"resident"}}, "ids": {}}
+        _sc1 = par.Scope(PREFIX, "mr1214p-b01", ())
+        raises("results: delete_obj never deletes the results bucket", lambda: delete_obj("t", "r2", RESULTS_BUCKET, RESULTS_BUCKET, _sc1, _bv))
+        raises("delete: delete_obj with no scope", lambda: delete_obj("t", "scripts", "mr1214p-b01-x", None, None, _bv))
+        raises("delete: delete_obj with no baseline", lambda: delete_obj("t", "scripts", "mr1214p-b01-x", None, _sc1, None))
+        raises("delete: delete_obj with an empty baseline", lambda: delete_obj("t", "scripts", "mr1214p-b01-x", None, _sc1, {"names": {}, "ids": {}}))
+        raises("delete: an owned name that is in the baseline", lambda: par.check_delete(_sc1, {"names": {"scripts": {"mr1214p-b01-x"}}, "ids": {}}, "scripts", "mr1214p-b01-x"))
         lead_tmp = os.path.join(tmp, "lead"); os.makedirs(os.path.join(lead_tmp, "lane-p"))
         LEAD_DIR = lead_tmp
         # the zone: lane p has one, lane w has none (MUST 9)
