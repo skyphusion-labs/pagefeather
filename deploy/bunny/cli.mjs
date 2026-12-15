@@ -9,10 +9,12 @@ export const USAGE = 'usage: pagefeather bunny add --kind mysql|sqlite <run-dir>
   + '         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]\n'
   + '         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]\n'
   + '         [--qstash-external-schedules] [--snapshot]\n'
+  + '         [--guest-cache] [--restore-bundle <file>]\n'
   + '         MySQL requires --mysql-config <file> --mysql-ca <pem>.\n'
   + '       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>]\n'
   + '       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]\n'
   + '       pagefeather bunny rollback <run-dir> --bunny-key-file <file>\n'
+  + '       pagefeather bunny backup <run-dir> --bunny-key-file <file> --out <file>\n'
   + '       pagefeather bunny remove <run-dir> --bunny-key-file <file> --delete-data [--source <checkout>] [--qstash-token-file <file>]\n\n'
   + 'Experimental disposable Bunny Edge sites. Use --source to point npx at a trusted Pagefeather checkout.\n'
   + 'Add installs WordPress by default. Use a fresh private run path and keep it for removal.\n'
@@ -35,6 +37,8 @@ const addOptions = {
   'smtp-plugin-relay': { type: 'string' },
   'mail-allowed-to': { type: 'string' },
   'terraform-upstash': { type: 'string' },
+  'guest-cache': { type: 'boolean' },
+  'restore-bundle': { type: 'string' },
   'qstash-region': { type: 'string' },
   'qstash-external-schedules': { type: 'boolean' },
   snapshot: { type: 'boolean' },
@@ -47,6 +51,7 @@ const commands = {
   check: { action: 'check', options: shared },
   update: { action: 'update', options: { ...shared, assets: { type: 'string' }, 'public-assets': { type: 'string' } } },
   rollback: { action: 'rollback', options: shared },
+  backup: { action: 'backup', options: { ...shared, out: { type: 'string' } } },
 };
 
 // The installer reads credentials from files. Pass only local tool and network settings to it.
@@ -104,12 +109,17 @@ export async function main([verb, ...args], env, io) {
     if (values['smtp-plugin-relay']) installerArgs.push('--smtp-plugin-relay', values['smtp-plugin-relay']);
     if (values['mail-allowed-to']) installerArgs.push('--mail-allowed-to', values['mail-allowed-to']);
     if (values['terraform-upstash']) installerArgs.push('--terraform-upstash', resolve(values['terraform-upstash']));
+    if (values['guest-cache']) installerArgs.push('--guest-cache');
+    if (values['restore-bundle']) installerArgs.push('--restore-bundle', resolve(values['restore-bundle']));
     if (values['qstash-region']) installerArgs.push('--qstash-region', values['qstash-region']);
     if (values['qstash-external-schedules']) installerArgs.push('--qstash-external-schedules');
     if (values.snapshot) installerArgs.push('--snapshot');
     if (!values.woocommerce) installerArgs.push('--wordpress-only');
   } else if (verb === 'update' && values['public-assets']) {
     installerArgs.push('--public-assets', resolve(values['public-assets']));
+  } else if (verb === 'backup') {
+    if (!values.out) refuse('Bunny backup requires --out with a new archive path.');
+    installerArgs.push('--out', resolve(values.out));
   } else if (verb === 'remove' && !values['delete-data']) {
     refuse('Bunny remove requires --delete-data. It deletes fixture-owned data and keeps operator-owned MySQL data.');
   }

@@ -26,6 +26,7 @@ from urllib.request import Request, build_opener
 
 from smoke import NoRedirect
 from releases import PUBLIC_CHECK, SiteReleases, definition
+from site_transfer import transfer_env
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -201,15 +202,16 @@ def check_external_mysql(credentials, ca_path):
         raise ValueError('External MySQL needs install privileges at schema scope')
 
 
-def http(method, url, *, headers=None, body=None, statuses=(200,)):
+def http(method, url, *, headers=None, body=None, statuses=(200,), read_error_body=False):
     data = json.dumps(body).encode() if body is not None else None
     request = Request(url, data=data, headers={'Content-Type': 'application/json', **(headers or {})}, method=method)
     try:
         with CLIENT.open(request, timeout=30) as response:
             status, result = response.status, response.read()
     except HTTPError as error:
-        status, result = error.code, b''
-        error.close()
+        with error:
+            status = error.code
+            result = error.read(4096) if read_error_body and status in statuses else b''
     if status not in statuses:
         raise RuntimeError(f'{method} {urlsplit(url).hostname} returned HTTP {status}')
     return status, result
@@ -299,10 +301,22 @@ class Deployment:
         env = {**os.environ, 'QSTASH_TOKEN': token}
         if action == 'check':
             env['BUNNY_PROBE_TOKEN'] = secret_file(self.directory / 'probe-token')
-        result = command(args, f'Bunny jobs {action}', env=env)
+            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=60, check=False)
+            if result.returncode:
+                diagnostic = re.fullmatch(r'error: ((?:Bunny job status|QStash (?:schedule|delivery) read) returned HTTP [0-9]{3})',
+                                          result.stderr.strip())
+                if diagnostic:
+                    raise RuntimeError(diagnostic[1])
+                if result.stdout:
+                    failures = json.loads(result.stdout).get('failures', [])
+                    names = ('scheduled-delivery', 'heartbeat', 'claim', 'mail', 'snapshot')
+                    detail = ', '.join(name for name in names if name in failures)
+                    if detail:
+                        raise RuntimeError('Bunny job checks failed for ' + detail)
+                raise RuntimeError('Bunny job check could not verify QStash and the site')
+            return json.loads(result.stdout)['health']
+        command(args, f'Bunny jobs {action}', env=env)
         self.state.update(json.loads((self.directory / 'run.json').read_text()))
-        if action == 'check':
-            return json.loads(result)['health']
 
     def sqlite_name(self):
         return 'pf-site-' + self.name[-8:]
@@ -722,6 +736,35 @@ class Deployment:
             raise RuntimeError('The Bunny job heartbeat, claim, mail outbox, or snapshot check failed')
         return status
 
+    def check_database(self):
+        headers = {'X-Pagefeather-Probe': secret_file(self.directory / 'probe-token')}
+        status, raw = http('GET', self.state['origin'] + '/_ops/status', headers=headers,
+                           statuses=(200, 404, 503), read_error_body=True)
+        if status == 404:
+            return {'database': self.backend, 'status': 'legacy-probe'}
+        try:
+            result = json.loads(raw)
+        except ValueError:
+            result = {}
+        if not isinstance(result, dict):
+            result = {}
+        if status != 200 or result.get('status') != 'ready' or result.get('database') != self.backend:
+            phase = result.get('phase', result.get('status'))
+            errno = result.get('errno')
+            if phase not in ('tcp', 'greeting', 'tls', 'authentication', 'session', 'query', 'empty'):
+                phase = 'unknown'
+            code = f' (MySQL {errno})' if type(errno) is int else ''
+            raise RuntimeError(f'{self.backend} database unavailable at {phase}{code}')
+        return result
+
+    def backup(self, output):
+        self.verify_release_site()
+        config = dict(line.split('=', 1) for line in (self.directory / 'site.env').read_text().splitlines())
+        media = private_json(self.directory / 'storage-access.json', 'Bunny media credential')
+        with transfer_env(self.directory, config, media, self.state['origin'], self.backend, self.name) as env:
+            command(['bash', str(ROOT / 'deploy/export.sh')], 'Export Bunny site',
+                    env={**env, 'OUT': str(output.resolve())}, timeout=1800, quiet=False)
+
     def remove_bunny(self, kind, identifier, name, *, edge_script_id=None):
         current = self.owned_bunny(kind, identifier, name)
         if current is None:
@@ -862,6 +905,8 @@ class Deployment:
         }
         configuration.update(getattr(args, 'optimizer', {}))
         configuration.update(getattr(args, 'redis', {}))
+        if getattr(args, 'guest_cache', False):
+            configuration['BUNNY_GUEST_CACHE'] = '1'
         net = []
         if sqlite:
             configuration.update(credentials)
@@ -906,17 +951,26 @@ class Deployment:
         if external:
             # The schema must still be empty when the fixture installer starts.
             check_external_mysql(credentials, args.mysql_ca)
-        command(['deno', 'run', '--no-prompt', f'--env-file={envfile}', '--allow-env',
-                 f'--allow-read={self.directory}', f'--allow-write={self.directory}',
-                 *net,
-                 str(self.directory / 'prepare-fixture.mjs'), str(self.directory),
-                 str(self.directory / 'admin-password'), *([] if args.wordpress_only else ['--woo'])],
-                'Prepare WordPress' if args.wordpress_only else 'Prepare WordPress and WooCommerce', timeout=600)
-        if sqlite:
-            token_file = self.directory / 'sqlite-token'
-            private_write(token_file, credentials['BUNNY_SQL_TOKEN'])
-            command([sys.executable, '-I', str(HERE / 'seed.py'), str(self.directory / 'wordpress.sqlite'),
-                     script['hostname'], credentials['BUNNY_SQL_URL'], '--token-file', str(token_file)], 'Import SQLite fixture')
+        restoring = getattr(args, 'restore_bundle', None)
+        if restoring:
+            with transfer_env(self.directory, configuration, media, script['hostname'], self.backend, self.name) as env:
+                command(['bash', str(ROOT / 'deploy/import.sh')], 'Restore Bunny site',
+                        env={**env, 'BUNDLE': str(restoring.resolve()), 'BUNNY_DEFER_SITE_CHECK': '1',
+                             'BUNNY_BUILD_ARCHIVE': str(self.directory / 'site.zip')},
+                        timeout=1800, quiet=False)
+            (self.directory / 'admin-password').unlink()
+        else:
+            command(['deno', 'run', '--no-prompt', f'--env-file={envfile}', '--allow-env',
+                     f'--allow-read={self.directory}', f'--allow-write={self.directory}',
+                     *net,
+                     str(self.directory / 'prepare-fixture.mjs'), str(self.directory),
+                     str(self.directory / 'admin-password'), *([] if args.wordpress_only else ['--woo'])],
+                    'Prepare WordPress' if args.wordpress_only else 'Prepare WordPress and WooCommerce', timeout=600)
+            if sqlite:
+                token_file = self.directory / 'sqlite-token'
+                private_write(token_file, credentials['BUNNY_SQL_TOKEN'])
+                command([sys.executable, '-I', str(HERE / 'seed.py'), str(self.directory / 'wordpress.sqlite'),
+                         script['hostname'], credentials['BUNNY_SQL_URL'], '--token-file', str(token_file)], 'Import SQLite fixture')
         secrets_names = ('PROBE_TOKEN', 'WORDPRESS_SALT', 'BUNNY_MYSQL_PASSWORD', 'BUNNY_MYSQL_PASSWORD_B64', 'BUNNY_STORAGE_ACCESS_KEY',
                          'BUNNY_OPTIMIZER_TOKEN', 'BUNNY_OPTIMIZER_STORAGE_KEY', 'BUNNY_SQL_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'QSTASH_WAKE_TOKEN', 'BUNNY_RESEND_TOKEN',
                          'UPSTASH_REDIS_REST_TOKEN')
@@ -927,9 +981,10 @@ class Deployment:
             try:
                 status, body = http('GET', script['hostname'] + '/', headers={'X-Pagefeather-Probe': token},
                                     statuses=(200, 404, 502, 503, 504))
-                if status == 200 and b'Pagefeather Bunny research' in body:
-                    break
-            except (OSError, TimeoutError):
+                if status == 200 and (restoring or b'Pagefeather Bunny research' in body):
+                    if not restoring or self.check_database()['status'] == 'ready':
+                        break
+            except (OSError, RuntimeError, TimeoutError):
                 pass
             time.sleep(8)
         else:
@@ -957,7 +1012,7 @@ def build_release(directory, release):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest='action', required=True)
-    for action in ('up', 'down', 'check', 'update', 'rollback'):
+    for action in ('up', 'down', 'check', 'update', 'rollback', 'backup'):
         entry = actions.add_parser(action)
         entry.add_argument('directory', type=Path, help='Private run directory created by up')
         entry.add_argument('--bunny-key-file', type=Path, required=True)
@@ -965,6 +1020,8 @@ def main():
         if action == 'update':
             entry.add_argument('--assets', type=Path, required=True)
             entry.add_argument('--public-assets', type=Path)
+        if action == 'backup':
+            entry.add_argument('--out', type=Path, required=True)
         if action == 'up':
             backend = entry.add_mutually_exclusive_group()
             backend.add_argument('--sqlite', action='store_true', help='Use a fresh Bunny Database with the SQLite build')
@@ -982,6 +1039,8 @@ def main():
             entry.add_argument('--wordpress-only', action='store_true', help='Install the WordPress fixture without WooCommerce')
             entry.add_argument('--public-assets', type=Path, help='The runtime/build/public directory for browser conformance')
             entry.add_argument('--public', action='store_true', help='Serve ordinary WordPress requests at the Bunny system hostname')
+            entry.add_argument('--guest-cache', action='store_true', help='Cache eligible guest HTML at the Bunny edge')
+            entry.add_argument('--restore-bundle', type=Path, help='Restore a transfer archive into the newly created site')
             entry.add_argument('--font', type=Path, help='Run the checkout and media smoke tests with this test WOFF2 file')
             entry.add_argument('--qstash-region', choices=('us-east-1', 'eu-central-1'), default='us-east-1')
             entry.add_argument('--qstash-external-schedules', action='store_true', help='Configure the QStash receiver and wake token while an operator manages schedules')
@@ -1040,6 +1099,12 @@ def main():
                     raise ValueError('Use a generated WordPress public asset directory')
             if args.public and not args.public_assets:
                 raise ValueError('A public Bunny site requires --public-assets from its WordPress build')
+            if args.guest_cache and not (args.public and args.terraform_upstash):
+                raise ValueError('Guest caching requires --public and Redis from --terraform-upstash')
+            if args.restore_bundle and not args.restore_bundle.is_file():
+                raise ValueError('Use a readable Pagefeather transfer archive')
+            if args.restore_bundle and args.font:
+                raise ValueError('The fixture smoke uses a fresh site installation. Run site checks after restoring the archive')
             if args.font and not args.font.read_bytes().startswith(b'wOF2'):
                 raise ValueError('Use a WOFF2 test font')
             ranges = []
@@ -1072,6 +1137,8 @@ def main():
                 deployment = Deployment(path, key, private_json(path / 'run.json', 'Bunny ledger'))
                 if args.action == 'down':
                     deployment.down(args.qstash_token)
+                elif args.action == 'backup':
+                    deployment.backup(args.out)
                 else:
                     releases = SiteReleases(deployment, build_release)
                     if args.action == 'check':

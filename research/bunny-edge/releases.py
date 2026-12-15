@@ -70,11 +70,21 @@ class SiteReleases:
     def check(self, qstash_token):
         if self.pending is not None:
             raise RuntimeError(f'Release {self.pending} is pending. Run bunny rollback to recover the last verified release')
-        self.site.probe_release(self.current)
-        jobs = self.site.check_release_jobs(qstash_token)
         result = {'origin': self.site.state['origin'], 'database': self.site.backend, 'release': self.current,
-                  'previousRelease': self.previous, 'jobs': jobs}
+                  'previousRelease': self.previous, 'failures': {}}
+        for name, run in (
+            ('http', lambda: self.site.probe_release(self.current)),
+            ('databaseHealth', self.site.check_database),
+            ('jobs', lambda: self.site.check_release_jobs(qstash_token)),
+        ):
+            try:
+                value = run()
+                result[name] = 'ready' if name == 'http' else value
+            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+                result['failures'][name] = str(error)
         print(json.dumps(result), flush=True)
+        if result['failures']:
+            raise RuntimeError('Bunny site checks failed for ' + ', '.join(result['failures']))
 
     def update(self, assets, public_assets):
         self.check_before_switch()

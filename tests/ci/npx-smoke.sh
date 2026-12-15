@@ -97,6 +97,12 @@ check "npx bunny update forwards the new artifacts" "update|$empty/run|--bunny-k
 out=$(npx --yes "$spec" bunny rollback run --source "$source_dir" --bunny-key-file keyfile); rc=$?
 check "npx bunny rollback exits 0" 0 "$rc"
 check "npx bunny rollback reads the existing run" "rollback|$empty/run|--bunny-key-file|$empty/keyfile" "$out"
+out=$(npx --yes "$spec" bunny backup run --source "$source_dir" --bunny-key-file keyfile --out 'private backup.tar.gz'); rc=$?
+check "npx bunny backup exits 0" 0 "$rc"
+check "npx bunny backup forwards the output archive path" "backup|$empty/run|--bunny-key-file|$empty/keyfile|--out|$empty/private backup.tar.gz" "$out"
+out=$(npx --yes "$spec" bunny add --kind sqlite run --source "$source_dir" --bunny-key-file keyfile --assets assets --restore-bundle 'private backup.tar.gz'); rc=$?
+check "npx bunny restore install exits 0" 0 "$rc"
+check "npx bunny restore forwards the archive to the fresh installer" "up|$empty/run|--bunny-key-file|$empty/keyfile|--assets|$empty/assets|--sqlite|--restore-bundle|$empty/private backup.tar.gz|--wordpress-only" "$out"
 out=$(npx --yes "$spec" bunny add --kind mysql run --source "$source_dir" --bunny-key-file keyfile --assets assets --mysql-config mysql.json 2>&1); rc=$?
 check "npx bunny refuses MySQL without a CA" 2 "$rc"
 case "$out" in *'requires both --mysql-config and --mysql-ca'*) echo "PASS missing MySQL CA stops before the installer";; *) echo "FAIL missing MySQL CA: $out"; fail=1;; esac

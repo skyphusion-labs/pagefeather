@@ -1,6 +1,7 @@
 """Offline checks for the disposable Bunny/Azure deployment example."""
 import base64
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from zipfile import ZipFile
 
 SPEC = importlib.util.spec_from_file_location('deploy_example', Path(__file__).with_name('deploy-example.py'))
@@ -26,6 +28,32 @@ class ExampleTest(unittest.TestCase):
         self.run = example.Deployment(self.directory, 'test-account-key', {
             'name': self.name, 'subscription': '00000000-0000-0000-0000-000000000001',
         })
+
+    def test_database_probe_reports_an_authenticated_connection_failure(self):
+        self.run.state.update(backend='mysql', origin='https://fixture.bunny.run')
+        example.private_write(self.directory / 'probe-token', 'test-probe')
+        body = b'{"status":"unavailable","phase":"tls","errno":9000,"detail":"private"}'
+        response = HTTPError(self.run.state['origin'], 503, 'unavailable', {}, io.BytesIO(body))
+        with patch.object(example.CLIENT, 'open', side_effect=response) as call:
+            with self.assertRaisesRegex(RuntimeError, r'^mysql database unavailable at tls \(MySQL 9000\)$'):
+                self.run.check_database()
+        self.assertEqual(call.call_args.args[0].get_header('X-pagefeather-probe'), 'test-probe')
+
+    def test_transfer_environment_stays_on_the_site_owned_bunny_zone(self):
+        media = {'endpoint': f'https://ny.storage.bunnycdn.com/{self.name}-media/', 'accessKey': 'test-key'}
+        config = {'BUNNY_SQL_TOKEN': 'test-sql-token', 'BUNNY_SQL_URL': 'https://fixture.lite.bunnydb.net/v2/pipeline'}
+        with patch.dict(os.environ, {'CLOUDFLARE_API_TOKEN': 'unused', 'R2_ENDPOINT': 'https://example.com'}):
+            with example.transfer_env(self.directory, config, media, 'https://fixture.bunny.run', 'sqlite', self.name) as env:
+                self.assertNotIn('CLOUDFLARE_API_TOKEN', env)
+                self.assertEqual(env['MEDIA_PROTOCOL'], 'bunny')
+                self.assertEqual(env['R2_ENDPOINT'], 'https://ny.storage.bunnycdn.com')
+                credential = Path(env['BUNNY_SQL_TOKEN_FILE'])
+                self.assertEqual(credential.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(credential.exists())
+        with self.assertRaisesRegex(ValueError, 'site-owned Bunny media zone'):
+            with example.transfer_env(self.directory, config, {**media, 'endpoint': 'https://example.com/'},
+                                      'https://fixture.bunny.run', 'sqlite', self.name):
+                self.fail('an unrelated endpoint must be rejected')
 
     def test_build_asset_upload_retries_the_same_object(self):
         with patch.object(self.run, 'bunny', side_effect=[RuntimeError('temporary'), None]) as upload, \

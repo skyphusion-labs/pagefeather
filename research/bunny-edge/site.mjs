@@ -30,6 +30,7 @@ import { deadMailCount, drainMail, enqueueMail, mailConfig, prepareOutbox, siteM
 import { uploadSqliteSnapshot } from './sqlite-snapshot.mjs';
 import { qstashConfig, qstashJob, wakeCron } from './qstash.mjs';
 import { createRedisObjectCache, redisCacheConfig } from './redis-cache.mjs';
+import { allowGuestResponse, guestCache, guestRequest, guestResponse, stripGuestMarker } from './guest-cache.mjs';
 
 const docroot = '/wordpress';
 const release = typeof BUNNY_RELEASE === 'undefined' ? null : BUNNY_RELEASE;
@@ -71,6 +72,10 @@ export function config() {
 	const { cron, wake } = qstashConfig(Deno.env, engineOnly);
 	const redis = redisCacheConfig(Deno.env);
 	if (redis && engineOnly) throw new Error('Bunny Redis cache requires a WordPress site');
+	const cachePages = Deno.env.get('BUNNY_GUEST_CACHE') === '1';
+	if (cachePages && (!redis || Deno.env.get('BUNNY_PUBLIC_SITE') !== '1')) {
+		throw new Error('Bunny guest page caching requires a public WordPress site and Redis');
+	}
 	const mail = mailConfig(Deno.env);
 	const smtpEnv = {
 		SMTP_PLUGIN_RELAY: Deno.env.get('SMTP_PLUGIN_RELAY'),
@@ -89,7 +94,7 @@ export function config() {
 		mysql: backend === 'mysql' ? mysqlConfig(Deno.env) : null,
 		publicAssets: release?.publicAssets ?? Deno.env.get('PROBE_PUBLIC_ASSETS') === '1',
 		engineOnly, optimized: Deno.env.get('PROBE_OPTIMIZED') === '1',
-		cron, wake, redis, mail, smtpEnv,
+		cron, wake, redis, cachePages, cacheRelease: release?.id ?? Deno.env.get('SITE_ZIP_SHA256'), mail, smtpEnv,
 		backup: snapshots ? createBunnyStorage(endpoint, accessKey, fetch, '_snapshots') : null,
 	};
 }
@@ -115,7 +120,7 @@ function siteSql({ backend, mysql, optimized }) {
 	});
 }
 
-export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron, redis, mail, smtpEnv, images }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
+export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron, redis, cachePages, mail, smtpEnv, images }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
 	const start = performance.now();
 	phase = 'assets';
 	const siteHash = release?.site ?? Deno.env.get('SITE_ZIP_SHA256');
@@ -146,7 +151,7 @@ export async function boot({ origin, assets, salt, media, backend, mysql, public
 		try { await prepareOutbox(sql, backend); }
 		finally { await sql.endRequest(); }
 	}
-	const jobs = { due: false, cronPhase: 'boot' };
+	const jobs = { due: false, cronPhase: 'boot', pageDirty: false };
 	const smtpDial = smtpPluginRelay(smtpEnv) ? createDenoSmtpDial() : null;
 	const mediaState = { dbState: {}, env: { MEDIA: media }, stats: newStats() };
 	const beginRedisRequest = redis ? await createRedisObjectCache(redis, [origin, siteHash, salt]) : null;
@@ -156,6 +161,10 @@ export async function boot({ origin, assets, salt, media, backend, mysql, public
 		const parsed = parseMessage(message);
 		if (parsed.ok && parsed.m.pluginSmtp) return JSON.stringify(await pluginSmtp(parsed.m.pluginSmtp, smtpEnv, smtpDial));
 		if (objectCache && parsed.ok && parsed.m.oc) return JSON.stringify(await objectCache(parsed.m.oc));
+		if (cachePages && parsed.ok && parsed.m.cache === 'purge') {
+			jobs.pageDirty = true;
+			return '{}';
+		}
 		if (media && parsed.ok && parsed.m.r2) {
 			if (images && parsed.m.r2.op === 'bunnyImage') {
 				try { return JSON.stringify(await images(parsed.m.r2)); }
@@ -198,6 +207,7 @@ ${mail ? "define( 'SKYPHUSION_ASYNC_EMAIL', true );" : ''}
 ${redis ? "define( 'JS_OBJECT_CACHE', true );\ndefine( 'JS_OBJECT_CACHE_PERSIST_GROUPS', '' );\ndefine( 'JS_THEME_JSON_CACHE', true );" : ''}
 define( 'SKYPHUSION_HTTP_BRIDGE_OFF', true );
 define( 'PAGEFEATHER_BUNNY_CACHE_POLICY', true );
+${cachePages ? "define( 'PAGEFEATHER_BUNNY_GUEST_CACHE', true );" : ''}
 define( 'WP_HTTP_BLOCK_EXTERNAL', true );
 \$_SERVER['HTTPS'] = 'on';
 foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT' ) as \$key ) {
@@ -232,6 +242,12 @@ async function hasDuePhpWork(sql, backend, now = Date.now()) {
 	}
 }
 
+async function invalidateGuestPages(settings, jobs) {
+	if (!jobs.pageDirty) return;
+	try { await (await guestCache(settings)).invalidate(); }
+	catch { console.log(JSON.stringify({ event: 'guest-cache-invalidation-failed' })); }
+}
+
 async function recordTick(sql, backend, result) {
 	const query = (statement, params) => jobQuery(sql, backend, statement, params);
 	await query('CREATE TABLE IF NOT EXISTS _pagefeather_cron_status (id INTEGER PRIMARY KEY, completed_at BIGINT NOT NULL, wp_events INTEGER NOT NULL, actions INTEGER NOT NULL)');
@@ -264,6 +280,23 @@ async function cronStatus(settings) {
 	}
 }
 
+async function databaseStatus(settings) {
+	const sql = siteSql(settings);
+	try {
+		const result = await jobQuery(sql, settings.backend, 'SELECT 1 FROM wp_options LIMIT 1');
+		if (!result.rows.length) return responseJson({ database: settings.backend, status: 'empty' }, 503);
+		return responseJson({ database: settings.backend, status: 'ready' });
+	} catch (error) {
+		const failure = sql.connectionFailure?.();
+		const detail = { database: settings.backend, status: 'unavailable', phase: failure?.phase ?? 'query',
+			...(failure ? { errno: failure.errno } : { error: errorCode(error) }) };
+		console.log(JSON.stringify({ event: 'bunny-database-check-failed', ...detail }));
+		return responseJson(detail, 503);
+	} finally {
+		await sql.endRequest().catch(() => {});
+	}
+}
+
 async function handleCron(request, url, settings) {
 	if (!settings.cron || (url.pathname === '/_jobs/snapshot' && !settings.backup)) {
 		return responseJson({ error: 'not-found' }, 404);
@@ -291,15 +324,18 @@ async function handleCron(request, url, settings) {
 		}
 	}
 	const tick = await queue.run(async () => {
+		const sql = siteSql(settings);
+		let jobPhase = 'claim';
 		try {
-			const sql = siteSql(settings);
 			const claim = await runWithCronClaim(sql, crypto.randomUUID(), async () => {
+				jobPhase = 'run';
 				const outcome = { ran: 0, actions: 0, mail: 'disabled' };
 				if (await hasDuePhpWork(sql, settings.backend)) {
 					const requests = { assets: 0 };
 					runtime ??= await boot(settings, requests);
 					const { php, jobs, sql: phpSql, beginCacheRequest } = runtime;
 					jobs.due = false;
+					jobs.pageDirty = false;
 					jobs.cronPhase = 'boot';
 					phpSql.beginRequest('POST');
 					beginCacheRequest();
@@ -310,7 +346,8 @@ async function handleCron(request, url, settings) {
 						result = error?.response;
 						if (!result) throw error;
 					} finally {
-						await phpSql.endRequest();
+						try { await phpSql.endRequest(); }
+						finally { await invalidateGuestPages(settings, jobs); }
 					}
 					const ran = /\nPAGEFEATHER_CRON:([01]):([012])\n$/.exec(result.text);
 					if (result.exitCode !== 0 || !ran) {
@@ -343,7 +380,10 @@ async function handleCron(request, url, settings) {
 			if (!claim.ran) return responseJson({ error: 'cron-claimed' }, 503);
 			return responseJson(claim.result, claim.result.error ? 502 : 200);
 		} catch {
-			return responseJson({ error: 'cron-failed', phase: runtime?.jobs?.cronPhase ?? 'boot' }, 502);
+			const database = sql.connectionFailure?.();
+			const failure = { error: 'cron-failed', phase: jobPhase, ...(database ? { database } : {}) };
+			console.log(JSON.stringify({ event: 'bunny-cron-failed', ...failure }));
+			return responseJson(failure, database ? 503 : 502);
 		}
 	}, { signal: request.signal, shedMs: 1000, priority: -1 });
 	return tick === PHP_SHED ? responseJson({ error: 'busy' }, 503) : tick;
@@ -361,6 +401,12 @@ export async function handle(request, waitUntil) {
 	}
 	const settings = config();
 	if (url.origin !== settings.origin) return responseJson({ error: 'unknown-origin' }, 404);
+	if (url.pathname.startsWith('/_ops/')) {
+		if (operator && request.method === 'GET' && url.pathname === '/_ops/status' && !settings.engineOnly) {
+			return databaseStatus(settings);
+		}
+		return responseJson({ error: 'not-found' }, 404);
+	}
 	if (url.pathname.startsWith('/_jobs/')) {
 		if (operator && url.pathname === '/_jobs/status' && settings.cron && request.method === 'GET') return cronStatus(settings);
 		return responseJson({ error: 'not-found' }, 404);
@@ -380,6 +426,13 @@ export async function handle(request, waitUntil) {
 	}
 	const body = await boundedRequestBody(request, url);
 	if (body === null) return new Response('Request too large', { status: 413 });
+	let pageCache;
+	if (settings.cachePages && !operator && guestRequest(request, url)) {
+		try {
+			pageCache = await (await guestCache(settings)).lookup(url, request.headers);
+			if (pageCache?.response) return guestResponse(pageCache.response, 'hit');
+		} catch { console.log(JSON.stringify({ event: 'guest-cache-lookup-failed' })); }
+	}
 	const result = await queue.run(async () => {
 		const requests = { assets: 0 };
 		try {
@@ -399,6 +452,7 @@ export async function handle(request, waitUntil) {
 			let page;
 			let calls;
 			jobs.due = false;
+			jobs.pageDirty = false;
 			try {
 				const headers = Object.fromEntries(request.headers);
 				delete headers['x-pagefeather-probe'];
@@ -411,11 +465,15 @@ export async function handle(request, waitUntil) {
 				});
 			} finally {
 				phase = 'sql-cleanup';
-				calls = await sql.endRequest();
+				try { calls = await sql.endRequest(); }
+				finally { await invalidateGuestPages(settings, jobs); }
 			}
 			phase = 'response';
 			const dialFailure = sql.connectionFailure?.();
-			if (dialFailure) return responseJson({ error: 'mysql-unavailable', ...dialFailure }, 503);
+			if (dialFailure) {
+				console.log(JSON.stringify({ event: 'bunny-mysql-unavailable', ...dialFailure }));
+				return responseJson({ error: 'mysql-unavailable', ...(operator ? dialFailure : {}) }, 503);
+			}
 			if (jobs.due && settings.wake && page.httpStatusCode < 500 && waitUntil) {
 				try { waitUntil(wakeCron(settings)); }
 				catch { console.log(JSON.stringify({ event: 'cron-wake-unavailable' })); }
@@ -425,6 +483,15 @@ export async function handle(request, waitUntil) {
 				for (const value of values) headers.append(name, value);
 			}
 			applyBrowserCachePolicy(request, page.httpStatusCode, headers);
+			const cacheable = pageCache && !jobs.pageDirty && allowGuestResponse(page.httpStatusCode, headers, page.bytes.length);
+			stripGuestMarker(headers);
+			if (cacheable) {
+				try {
+					if (await pageCache.store(headers, page.bytes)) {
+						return guestResponse(new Response(page.bytes, { headers }), 'miss');
+					}
+				} catch { console.log(JSON.stringify({ event: 'guest-cache-store-failed' })); }
+			}
 			if (operator) {
 				headers.set('x-pagefeather-probe-cold', cold ? '1' : '0');
 				if (release) headers.set('x-pagefeather-release', release.id);

@@ -95,15 +95,18 @@ export async function main(argv, env, { out }) {
 	const result = await manageBunnyJobs(action, ledger, {
 		region, snapshot, cron: values.cron, token: env.QSTASH_TOKEN, probeToken: env.BUNNY_PROBE_TOKEN,
 	});
-	out(JSON.stringify(result));
 	if (action === 'check') {
 		const { completedAt, claimStartedAt, deadMail, oldestMailAt, snapshotAt, lastScheduledDeliveryAt } = result.health;
 		const bound = Number(values['max-age-seconds']) * 1000;
 		const now = Date.now();
-		if (!lastScheduledDeliveryAt || now - lastScheduledDeliveryAt > bound ||
-			!completedAt || now - completedAt > bound || (claimStartedAt && now - claimStartedAt > bound) || deadMail ||
-			(oldestMailAt && now - oldestMailAt > bound) ||
-			(ledger.jobs?.snapshot && (!snapshotAt || now - snapshotAt > 26 * 60 * 60 * 1000))) return 1;
+		const expired = (at, maxAge = bound) => !at || now - at > maxAge;
+		result.failures = [];
+		if (expired(lastScheduledDeliveryAt)) result.failures.push('scheduled-delivery');
+		if (expired(completedAt)) result.failures.push('heartbeat');
+		if (claimStartedAt && expired(claimStartedAt)) result.failures.push('claim');
+		if (deadMail || (oldestMailAt && expired(oldestMailAt))) result.failures.push('mail');
+		if (ledger.jobs?.snapshot && expired(snapshotAt, 26 * 60 * 60 * 1000)) result.failures.push('snapshot');
 	}
-	return 0;
+	out(JSON.stringify(result));
+	return result.failures?.length ? 1 : 0;
 }

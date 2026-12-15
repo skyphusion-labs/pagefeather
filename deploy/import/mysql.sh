@@ -119,7 +119,12 @@ a_sql_mode() {
   A_SQL_MODE=""
   # shellcheck source=SCRIPTDIR/../lib/provider.sh
   . "$IMP/../lib/provider.sh"
-  if [ -n "$m" ]; then
+  if [ "${BUNNY_MYSQL_IMPORT:-0}" = 1 ]; then
+    # Match research/bunny-edge/mysql.mjs so WooCommerce zero-date defaults
+    # import under the same session mode that created them.
+    m="ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+    how="Bunny WordPress session mode"
+  elif [ -n "$m" ]; then
     caps_check_mode "$m" || return 1
     how="the site's HYPERDRIVE_SQL_MODE"
   else
@@ -239,8 +244,12 @@ if [ "${A_LOAD_VIA:-}" = mysql ]; then
   # #2594: hold the site's cron (its Action Scheduler wrote rows during a live load, ROWS DIFFER) after the two checks
   # that change nothing and before the first change. It ends only after the row check passes (below); a load that stops
   # keeps it until it ends by itself (sqlimport.py HOLD_MS), so the cron never runs on a partial database.
-  python3 "$IMP/sqlimport.py" hold "$URL"
-  if [ "${BUNNY_MYSQL_IMPORT:-0}" != 1 ]; then python3 "$IMP/sqlimport.py" unversion "$URL"; fi
+  # Bunny restore installs before publish. For a manual Bunny load, the
+  # operator pauses QStash and writes. The Worker hold belongs to Approach A.
+  if [ "${BUNNY_MYSQL_IMPORT:-0}" != 1 ]; then
+    python3 "$IMP/sqlimport.py" hold "$URL"
+    python3 "$IMP/sqlimport.py" unversion "$URL"
+  fi
   a_load_client
 else python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace; fi
 if [ "${BUNNY_MYSQL_IMPORT:-0}" = 1 ]; then
@@ -278,9 +287,10 @@ if extra:
 else:
     print(f"rows: every table matches ({sum(want.values())} rows in {len(made)} tables)")
 PY
-[ "${A_LOAD_VIA:-}" != mysql ] || python3 "$IMP/sqlimport.py" unhold "$URL"
-# Install a fresh versions table and triggers (#1659) and read them back, or the site runs without them and no error
-# shows. Each new group starts at the install time in milliseconds. An isolate that still holds an entry under an old
-# version number cannot read it as valid.
-if [ "${BUNNY_MYSQL_IMPORT:-0}" != 1 ]; then python3 "$IMP/sqlimport.py" versions "$URL"; fi
+if [ "${BUNNY_MYSQL_IMPORT:-0}" != 1 ]; then
+  [ "${A_LOAD_VIA:-}" != mysql ] || python3 "$IMP/sqlimport.py" unhold "$URL"
+  # Read back the fresh versions table and triggers (#1659). The new
+  # timestamp keeps existing isolates from accepting old cache versions.
+  python3 "$IMP/sqlimport.py" versions "$URL"
+fi
 }

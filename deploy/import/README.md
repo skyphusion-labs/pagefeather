@@ -96,7 +96,7 @@ Pick the target database with `VARIANT`.
 | --- | --- |
 | Durable Object SQLite | `VARIANT=b-dosql` (default). Use `NAME` for a checkout deployment or supply the site's `SPIKE_TOKEN`. |
 | Cloudflare D1 | `VARIANT=d1 D1_CONFIG=wrangler.toml D1_DATABASE=site-db`. Use an empty, dedicated D1 database and the usual Wrangler credentials. |
-| Bunny MySQL | `VARIANT=bunny-mysql` and the same direct `MYSQL_*` credentials. Use an empty dedicated database or one whose WordPress home matches `URL`. |
+| Bunny MySQL | `VARIANT=bunny-mysql` and the same direct `MYSQL_*` credentials. Use an empty dedicated database or one whose WordPress home matches `URL`. Pause writes and QStash jobs before loading a running Bunny site. |
 | Bunny Database | `VARIANT=bunny-sqlite BUNNY_SQL_URL=...` and `BUNNY_SQL_TOKEN_FILE` with a private write token for an empty, dedicated database. Set `BUNNY_SITE_TOKEN` if the bunny.run test site requires its probe token for the final HTTP check. |
 | MySQL | `VARIANT=a A_LOAD_VIA=mysql` and the [MySQL connection settings](#approach-a-on-wfp). When importing a SQLite archive, also set `NATIVE_DDL` to matching native MySQL table definitions from the destination. |
 
