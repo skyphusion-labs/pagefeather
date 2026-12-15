@@ -147,12 +147,22 @@ ok('A3 php_env: a newline is refused', refuses({ php_env: 'a\nb' }, /PHP_ENV/));
 // #2251: the render child gets an allowlist, not the caller's environment. A `node` shim first on PATH records the
 // environment of the child (render_user_parts runs node) and then runs the real node, so the record is what the child
 // really held. The secrets below must not be in it; a setting (OBSERVABILITY) and PATH must be.
-import { mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as WT from '../wrangler-toml.mjs';
 const { renderUserParts } = WT;
 const RENDER_ENV_ALLOW = WT.RENDER_ENV_ALLOW || null; // absent on the old code: the check below then fails
 const shimDir = mkdtempSync(join(tmpdir(), 'wt-shim-'));
+const shellHome = join(shimDir, 'home');
+mkdirSync(shellHome);
+writeFileSync(join(shellHome, '.bashrc'), ': > "$HOME/bashrc-ran"\n');
+writeFileSync(join(shimDir, 'bash'), '#!/bin/sh\nprintf "%s\\n" "$1" > "$HOME/bash-first-arg"\nexec /bin/bash "$@"\n', { mode: 0o755 });
+const STARTUP_ENV = {
+  BASH_ENV: join(shellHome, '.bashrc'), ENV: join(shellHome, '.bashrc'),
+  SHELLOPTS: 'xtrace', BASHOPTS: 'extdebug', PS4: 'startup-trace', NODE_OPTIONS: '--trace-warnings',
+};
+const childEnv = WT.renderChildEnv(STARTUP_ENV);
+for (const key of Object.keys(STARTUP_ENV)) ok(`the render environment drops ${key}`, !Object.hasOwn(childEnv, key));
 const record = join(shimDir, 'child-env.txt');
 writeFileSync(join(shimDir, 'node'), `#!/bin/sh\nenv >> '${record}'\nexec '${process.execPath}' "$@"\n`);
 chmodSync(join(shimDir, 'node'), 0o755);
@@ -162,8 +172,13 @@ const SECRETS = {
   SPIKE_TOKEN: 'sentinel-spike', TURNSTILE_SECRET: 'sentinel-turnstile', GITHUB_TOKEN: 'sentinel-gh', NPM_TOKEN: 'sentinel-npm',
 };
 try {
-  renderUserParts('one', 'https://wp-one.sub.workers.dev', { ...baseEnv, PATH: `${shimDir}:${process.env.PATH}`, OBSERVABILITY: '1', ...SECRETS });
+  renderUserParts('one', 'https://wp-one.sub.workers.dev', {
+    ...baseEnv, ...STARTUP_ENV, HOME: shellHome, PATH: `${shimDir}:${process.env.PATH}`, OBSERVABILITY: '1', ...SECRETS,
+  });
 } catch (e) { console.log('render for the env record threw:', e.message); }
+const shellArgs = join(shellHome, 'bash-first-arg');
+ok('the render child starts Bash with --norc', existsSync(shellArgs) && readFileSync(shellArgs, 'utf8') === '--norc\n');
+ok('the render child leaves the .bashrc marker absent', !existsSync(join(shellHome, 'bashrc-ran')));
 const seen = existsSync(record) ? readFileSync(record, 'utf8') : '';
 ok('the render child ran (the shim recorded an environment)', /^PATH=/m.test(seen));
 ok('the render child keeps the setting it reads (OBSERVABILITY)', /^OBSERVABILITY=1$/m.test(seen));

@@ -12,16 +12,12 @@ fails=0
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 kb() { printf '%s' "$1" | python3 "$WFP/kv_build.py"; }
 
-# kv_build.py directly (real double-quotes; a literal trailing code line).
-ok "a real entry with a trailing code line -> the build" "$([ "$(kb '{"script":"site-one","build":"bld-1"}
-200')" = bld-1 ] && echo 1 || echo 0)"
-ok "a 404 error body -> empty" "$([ -z "$(kb '{"success":false}
-404')" ] && echo 1 || echo 0)"
-ok "no build field -> empty" "$([ -z "$(kb '{"script":"site-one"}
-200')" ] && echo 1 || echo 0)"
-ok "not JSON -> empty" "$([ -z "$(kb 'nonsense
-200')" ] && echo 1 || echo 0)"
-ok "empty -> empty" "$([ -z "$(kb '')" ] && echo 1 || echo 0)"
+# kv_build.py receives the JSON body of a successful read.
+ok "a real entry -> the build" "$([ "$(kb '{"script":"site-one","build":"bld-1"}')" = bld-1 ] && echo 1 || echo 0)"
+ok "no build field -> empty" "$([ -z "$(kb '{"script":"site-one"}')" ] && echo 1 || echo 0)"
+ok "a JSON array is rejected" "$(! kb '[]' >/dev/null 2>&1 && echo 1 || echo 0)"
+ok "a non-string build is rejected" "$(! kb '{"build":null}' >/dev/null 2>&1 && echo 1 || echo 0)"
+ok "an empty body is rejected" "$(! kb '' >/dev/null 2>&1 && echo 1 || echo 0)"
 
 # entry_build end to end against the fake account. WFP_API must be set BEFORE
 # lib.sh is sourced (api reads it at source time).
@@ -37,5 +33,23 @@ b1=$(WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=t KV_ID=kv
 b2=$(WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=t KV_ID=kv1 SUB=sub bash -c '. "'"$LIB"'"; entry_build two')
 ok "entry_build one -> its recorded build (got [$b1])" "$([ "$b1" = bld-xyz ] && echo 1 || echo 0)"
 ok "entry_build two (no build field) -> empty (got [$b2])" "$([ -z "$b2" ] && echo 1 || echo 0)"
+# A failed GET must not look like a valid entry with a missing field.
+(
+  KV_ID=kv1 SUB=sub
+  . "$LIB"
+  api() { printf '%s\n%s' "$fixture_body" "$status"; }
+  for reader in entry_build entry_config_hash entry_data_hold; do
+    for status in 403 502; do
+      fixture_body='{"errors":[{"message":"denied"}]}'
+      got=$("$reader" one 2>"$T/err"); rc=$?
+      ok "$reader rejects HTTP $status without a value" "$([ "$rc" != 0 ] && [ -z "$got" ] && grep -q "HTTP $status" "$T/err" && echo 1 || echo 0)"
+    done
+    status=200
+    fixture_body='not JSON'
+    got=$("$reader" one 2>"$T/err"); rc=$?
+    ok "$reader rejects malformed JSON without a value" "$([ "$rc" != 0 ] && [ -z "$got" ] && echo 1 || echo 0)"
+  done
+  exit "$fails"
+) || fails=$?
 echo "$fails failing check(s)"
 exit $fails

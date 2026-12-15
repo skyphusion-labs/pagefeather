@@ -52,16 +52,14 @@ export async function assetContentHash(bytes, name) {
 // exists in a Worker and in node 22+. A string body is sent verbatim (the caller
 // pre-encoded it, e.g. a KV value); a FormData body is sent as-is (multipart
 // script upload); any other object body is JSON-encoded.
-// The token shape, checked BEFORE any request: printable ASCII with no space, after the edge white space that
-// fetch trims. A line feed, carriage return or NUL inside the value makes fetch throw an error that QUOTES the
-// whole Authorization value, so the value must never reach fetch. Used by cfFetch and by the onboard preflight.
-// The trim is an index scan over the same four characters (space, tab, CR, LF), so the accepted set is the one the regex trim had.
-// (String.prototype.trim would also strip form feed, NBSP and other Unicode space, and accept a token it refused before.) A
-// regex alternation of two `[ws]+` anchors is polynomial on a long run of tabs (CodeQL js/polynomial-redos); this is linear.
+// Check token shape before any request. Fetch trims trailing space, tab, CR and LF.
+// The Bearer prefix puts any leading token whitespace inside the header value.
+// An embedded CR, LF or NUL can make fetch quote the Authorization value in an error.
+// Used by cfFetch and the onboard preflight.
 const isEdgeWs = (c) => c === ' ' || c === '\t' || c === '\r' || c === '\n';
-const trimEdgeWs = (t) => { let a = 0, b = t.length; while (a < b && isEdgeWs(t[a])) a++; while (b > a && isEdgeWs(t[b - 1])) b--; return t.slice(a, b); };
-export const cfTokenShapeOk = (t) => typeof t === 'string' && /^[\x21-\x7e]+$/.test(trimEdgeWs(t));
-export const BAD_TOKEN_SHAPE = 'the Cloudflare API token is malformed (it must be printable ASCII, with no space or line break inside); check the value and set it again';
+const trimTrailingWs = (t) => { let end = t.length; while (end > 0 && isEdgeWs(t[end - 1])) end--; return t.slice(0, end); };
+export const cfTokenShapeOk = (t) => typeof t === 'string' && /^[\x21-\x7e]+$/.test(trimTrailingWs(t));
+export const BAD_TOKEN_SHAPE = 'the Cloudflare API token is malformed (it must be printable ASCII, with no leading or embedded whitespace); check the value and set it again';
 
 // A short, safe label for an error: a system code (ECONNRESET), else the HTTP status, else a fixed word. It never
 // reads the message, so it cannot carry a header or a token.
@@ -108,7 +106,18 @@ const envNum = (name, scale) => {
   return v !== undefined && /^[0-9]{1,6}$/.test(v) ? Number(v) * scale : undefined;
 };
 const NULL_BODY = new Set([101, 204, 205, 304]);
-const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const defaultSleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) return reject(signal.reason);
+  const timer = setTimeout(() => {
+    signal?.removeEventListener('abort', abort);
+    resolve();
+  }, ms);
+  function abort() {
+    clearTimeout(timer);
+    reject(signal.reason);
+  }
+  signal?.addEventListener('abort', abort, { once: true });
+});
 const defaultLog = (m) => console.error(m);
 
 // cfRetryFetch(url, init, opts): a drop-in for fetch(url, init) on a Cloudflare API URL. It reads the body to look for
@@ -116,7 +125,6 @@ const defaultLog = (m) => console.error(m);
 // log, tries, baseMs, afterMaxMs.
 export async function cfRetryFetch(url, init = {}, opts = {}) {
   const fetchImpl = opts.fetchImpl || fetch;
-  const sleep = opts.sleep || defaultSleep;
   const log = opts.log || defaultLog;
   const tries = Math.min(Math.max(opts.tries ?? envNum('CF_RETRY_TRIES', 1) ?? CF_RETRY.tries, 1), 10);
   const baseMs = opts.baseMs ?? envNum('CF_RETRY_BASE_S', 1000) ?? CF_RETRY.baseMs;
@@ -124,12 +132,15 @@ export async function cfRetryFetch(url, init = {}, opts = {}) {
   const method = String(init.method || 'GET').toUpperCase();
   const idem = Boolean(opts.idempotent) || CF_IDEMPOTENT.has(method);
   const path = cfApiPath(url);
+  const signal = init.signal ?? (url instanceof Request ? url.signal : undefined);
   for (let t = 1; ; t++) {
+    if (signal?.aborted) throw signal.reason;
     let res = null, text = '', err = null;
     try {
       res = await fetchImpl(url, init);
       text = await res.text();
     } catch (e) { err = e; }
+    if (signal?.aborted) throw signal.reason;
     let why = null, anytime = false;
     if (err) {
       const kind = cfErrorKind(err);
@@ -160,7 +171,8 @@ export async function cfRetryFetch(url, init = {}, opts = {}) {
       if (/^[0-9]+$/.test(ra)) waitMs = Math.min(Number(ra) * 1000, afterMaxMs);
     }
     log(`cf api: ${method} ${path} answered ${why} on try ${t} of ${tries}; retrying in ${waitMs / 1000} s`);
-    await sleep(waitMs);
+    if (opts.sleep) await opts.sleep(waitMs);
+    else await defaultSleep(waitMs, signal);
   }
 }
 

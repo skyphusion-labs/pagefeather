@@ -6,12 +6,15 @@
 // --dry-run leaking no secret, and that a password never reaches a log or stdout.
 process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import assert from 'node:assert';
+import { spawnSync } from 'node:child_process';
 import { readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
-import { WP_SQL_MODE } from '../hyperdrive.mjs';
-import { parseArgs, onboard, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
+import { WP_SQL_MODE, pemFingerprints, upgradeAzureTls } from '../hyperdrive.mjs';
+import { AZURE_CA_PEM, AZURE_CA_SHA256, AZURE_CA_NAME } from '../azure-ca.mjs';
+import { X509Certificate } from 'node:crypto';
+import { parseArgs, onboard, main, resolveTlsUpgrade, AZ_HOST_RE, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
 import { existsSync } from 'node:fs';
 import { derivePlacement, placementFromHost, checkDbName, deriveAccount, deriveOrg, PS_REGION_PLACEMENT } from '../derive.mjs';
 
@@ -20,6 +23,22 @@ async function ok(n, fn) {
   try { const r = await fn(); if (r) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } }
   catch (e) { fail++; console.log('FAIL', n, '- threw -', e.message); }
 }
+await ok('Azure server-host boundaries agree with the conformance box', async () => {
+  const job = await readFile(new URL('../../../tests/conformance/box-job.sh', import.meta.url), 'utf8');
+  const [, pattern] = /^AZ_HOST_RE='([^']+)'/m.exec(job);
+  const suffix = '.mysql.database.azure.com';
+  const rows = [['ab', false], ['abc', true], ['a-b', true], ['a'.repeat(63), true],
+    ['a'.repeat(64), false], ['-abc', false], ['abc-', false], ['ab.c', false]];
+  const hosts = rows.map(([label]) => label + suffix).concat('abc.example.com');
+  const shell = spawnSync('bash', ['-c',
+    're=$1; shift; for host; do if [[ $host =~ $re ]]; then echo yes; else echo no; fi; done',
+    'bash', pattern, ...hosts], { encoding: 'utf8' });
+  assert.equal(shell.status, 0, shell.stderr);
+  const expected = rows.map(([, allowed]) => allowed).concat(false);
+  assert.deepEqual(shell.stdout.trim().split('\n').map((result) => result === 'yes'), expected);
+  assert.deepEqual(hosts.map((host) => AZ_HOST_RE.test(host)), expected);
+  return true;
+});
 const throws = (fn) => { try { fn(); return false; } catch { return true; } };
 async function rejects(fn) { try { await fn(); return false; } catch { return true; } }
 
@@ -43,8 +62,11 @@ function fakeRun(impl) {
 }
 // A CF handler that creates a config and echoes a stripped origin (no password,
 // as real CF does), plus a planetScale signature on the signature route.
+const CA_ID = 'ca000000000000000000000000000001';
 function cfHandler(m, p, b) {
   if (p.endsWith('/createDatabaseSignature')) return { obj: { success: true, result: { account_id: 'ACCT', timestamp: 1, signature: 'sig' }, errors: [] } };
+  if (m === 'GET' && p.split('?')[0].endsWith('/mtls_certificates')) return { obj: { success: true, result: [], errors: [] } };
+  if (m === 'POST' && p.endsWith('/mtls_certificates')) return { obj: { success: true, result: { id: CA_ID, name: b.name, ca: true }, errors: [] } };
   if (m === 'POST' && p.endsWith('/hyperdrive/configs')) return { obj: { success: true, result: { id: '0123456789abcdef0123456789abcdef', name: b.name, origin: { scheme: 'mysql', host: b.origin.host, database: b.origin.database, user: b.origin.user }, caching: { disabled: true } }, errors: [] } };
   if (m === 'GET' && p.includes('/hyperdrive/configs/')) return { obj: { success: true, result: { id: p.split('/').pop(), origin: { host: 'srv1.mysql.database.azure.com', database: 'wpsite', user: 'u0123456789abcdef' } }, errors: [] } };
   return { obj: { success: true, result: null, errors: [] } };
@@ -66,8 +88,8 @@ await ok('parseArgs accepts a provider and --name/--out/--dry-run', () => {
   const a = parseArgs(['external', '--name', 'wp-x', '--out', '/t/f', '--dry-run']);
   return a.provider === 'external' && a.opts.name === 'wp-x' && a.opts.out === '/t/f' && a.opts.dryRun === true;
 });
-await ok('parseArgs lists all four providers', () =>
-  JSON.stringify(PROVIDERS) === JSON.stringify(['azure', 'external', 'planetscale', 'vultr']));
+await ok('parseArgs lists every provider', () =>
+  JSON.stringify(PROVIDERS) === JSON.stringify(['aws', 'azure', 'external', 'gcp', 'planetscale', 'vultr']));
 await ok('parseArgs rejects an unknown provider', () => throws(() => parseArgs(['mongo', '--name', 'x'])));
 await ok('parseArgs rejects a missing provider with exit code 2, lists every provider, and names no default (#2301)', () => {
   try { parseArgs([]); return false; } catch (e) { return e.exitCode === 2 && PROVIDERS.every((p) => e.message.includes(p)) && /no default/.test(e.message) && !/the default/i.test(e.message); }
@@ -108,6 +130,7 @@ await ok('external: a missing env var is rejected', async () =>
 const ADMIN_USER = 'wpadminlogin', ADMIN_PW = 'AdminSecretPW0123456789012345678901234567';
 const SITE_USER = 'u0123456789abcdef', SITE_PW = 'SitePasswordAbcdefghijklmnopqrstuvwx1234';
 const AZ_HOST = 'srv1.mysql.database.azure.com';
+const AZ_PLACEMENT = 'azure:westus2';
 function siteDbRun(over = {}) {
   const calls = [];
   const f = async (cmd, args, opt) => {
@@ -123,14 +146,14 @@ function siteDbRun(over = {}) {
   f.calls = calls;
   return f;
 }
-const azEnv = (more = {}) => ({ AZ_MYSQL_HOST: AZ_HOST, AZ_MYSQL_ADMIN_USER: ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW, CLOUDFLARE_API_TOKEN: 'cf-token-xyz', ...more });
+const azEnv = (more = {}) => ({ AZ_MYSQL_HOST: AZ_HOST, AZ_MYSQL_ADMIN_USER: ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW, CLOUDFLARE_API_TOKEN: 'cf-token-xyz', PLACEMENT: AZ_PLACEMENT, ...more });
 const noAdmin = (io, r, extra = []) => [ADMIN_USER, ADMIN_PW, ...extra].every((v) => noSecret(io, r, v));
 
 await ok('azure: the Hyperdrive origin is the per-site user and password from site_db.py, on the derived database; the admin login is nowhere in it (F8)', async () => {
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
   const io = makeIo({ env: azEnv(), fetchImpl, run });
   const r = await onboard('azure', io);
-  const post = fetchImpl.calls.find((c) => c.method === 'POST');
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
   return r.sql_mode === '' && r.hyperdrive_id === '0123456789abcdef0123456789abcdef'
     && post.body.origin.user === SITE_USER && post.body.origin.password === SITE_PW && post.body.origin.database === 'wpsite' && post.body.origin.host === AZ_HOST
     && post.body.caching.disabled === true
@@ -150,7 +173,7 @@ await ok('azure: AZ_MYSQL_USER and AZ_MYSQL_PASSWORD (the old admin-as-site inpu
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
   const io = makeIo({ env: azEnv({ AZ_MYSQL_USER: 'wpadmin', AZ_MYSQL_PASSWORD: 'OldAdminPW', AZ_MYSQL_DATABASE: 'wordpress' }), fetchImpl, run });
   await onboard('azure', io);
-  const post = fetchImpl.calls.find((c) => c.method === 'POST');
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
   return post.body.origin.user === SITE_USER && post.body.origin.database === 'wpsite' && !JSON.stringify(post.body).includes('OldAdminPW') && !JSON.stringify(run.calls).includes('OldAdminPW');
 });
 await ok('azure: the out file carries AZ_DATABASE, AZ_USER and MADE_BY=onboard, and no admin login, password or host', async () => {
@@ -159,11 +182,11 @@ await ok('azure: the out file carries AZ_DATABASE, AZ_USER and MADE_BY=onboard, 
   const r = await onboard('azure', io);
   const text = await readFile(f, 'utf8');
   await rm(dir, { recursive: true, force: true });
-  return text === `HYPERDRIVE_ID=0123456789abcdef0123456789abcdef\nSQL_MODE=\nPROVIDER=azure\nAZ_DATABASE=wpsite\nAZ_USER=${SITE_USER}\nMADE_BY=onboard\n`
+  return text === `HYPERDRIVE_ID=0123456789abcdef0123456789abcdef\nSQL_MODE=\nPROVIDER=azure\nPLACEMENT=azure:westus2\nAZ_DATABASE=wpsite\nAZ_USER=${SITE_USER}\nMADE_BY=onboard\n`
     && ![ADMIN_USER, ADMIN_PW, SITE_PW, AZ_HOST].some((v) => text.includes(v)) && noAdmin(io, r, [SITE_PW]);
 });
 await ok('azure: no host is a clear stop, in a run, in a dry run and with an empty value; there is no default server', async () => {
-  const noHost = { AZ_MYSQL_ADMIN_USER: ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW };
+  const noHost = { AZ_MYSQL_ADMIN_USER: ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW, PLACEMENT: AZ_PLACEMENT };
   const msgs = [];
   for (const env of [noHost, { ...noHost, AZ_MYSQL_HOST: '' }]) {
     for (const dryRun of [false, true]) {
@@ -177,7 +200,7 @@ await ok('azure: no host is a clear stop, in a run, in a dry run and with an emp
 await ok('azure: the admin login is required (a run with only a host stops before any call)', async () => {
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
   let m = null;
-  try { await onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST }, fetchImpl, run })); } catch (e) { m = e.message; }
+  try { await onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run })); } catch (e) { m = e.message; }
   return /AZ_MYSQL_ADMIN_USER/.test(m || '') && !fetchImpl.calls.some((c) => c.method === 'POST') && run.calls.length === 0;
 });
 await ok('azure (F11): the host must be <server>.mysql.database.azure.com exactly; a PlanetScale host, a look-alike and a bare suffix are refused', () => {
@@ -191,7 +214,7 @@ await ok('azure: a refusal of site_db.py (exit 1) or a failure (exit 2) stops th
     try { await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run, out: f })); } catch (e) { m = e.message; }
     const wrote = existsSync(f);
     await rm(dir, { recursive: true, force: true });
-    if (!m || !m.includes(`code ${code}`) || fetchImpl.calls.some((c) => c.method === 'POST') || wrote) return false;
+    if (!m || !m.includes(`code ${code}`) || fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs')) || wrote) return false;
   }
   return true;
 });
@@ -200,7 +223,7 @@ await ok('azure (F8): a credential that is the admin login, or for another host 
     const fetchImpl = fakeFetch(cfHandler);
     let m = null;
     try { await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun(over) })); } catch (e) { m = e.message; }
-    if (!m || fetchImpl.calls.some((c) => c.method === 'POST')) return false;
+    if (!m || fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'))) return false;
   }
   return true;
 });
@@ -227,7 +250,7 @@ await ok('azure: a stopped run (the Hyperdrive create fails) names the hand drop
   return m !== null && io._logs.some((l) => l.includes(`to undo by hand: site_db.py drop --database wpsite --user ${SITE_USER}`)) && !wrote && !cred
     && !m.includes(SITE_PW) && !io._logs.join('\n').includes(SITE_PW) && !m.includes(ADMIN_PW);
 });
-await ok('azure: with no site_db.py (the package) a real run stops first, before any secret is required, any request or any command (item 3)', async () => {
+await ok('azure: with no site_db.py (the package) the dry run names the clone requirement and a real run stops before any request or command', async () => {
   const { cp } = await import('node:fs/promises');
   const root = await mkdtemp(join(tmpdir(), 'az-pkg-'));
   const here = new URL('..', import.meta.url).pathname; // deploy/onboard/
@@ -235,10 +258,11 @@ await ok('azure: with no site_db.py (the package) a real run stops first, before
   await cp(join(here, '..', 'provision'), join(root, 'deploy', 'provision'), { recursive: true });
   const mod = await import(join(root, 'deploy', 'onboard', 'onboard.mjs'));
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  const plan = await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run, dryRun: true }));
   let m = null;
-  try { await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST }, fetchImpl, run })); } catch (e) { m = e.message; }
+  try { await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run })); } catch (e) { m = e.message; }
   await rm(root, { recursive: true, force: true });
-  return /site_db\.py is not present/.test(m || '') && !/AZ_MYSQL_ADMIN/.test(m || '') && fetchImpl.calls.length === 0 && run.calls.length === 0;
+  return plan.dryRun === true && /real.*needs a clone/.test(plan.note) && /site_db\.py is not present/.test(m || '') && !/AZ_MYSQL_ADMIN/.test(m || '') && fetchImpl.calls.length === 0 && run.calls.length === 0;
 });
 await ok('azure: --host with no value, or followed by an option, is an error', () =>
   throws(() => parseArgs(['azure', '--name', 'x', '--host'])) && throws(() => parseArgs(['azure', '--host', '--dry-run'])));
@@ -250,18 +274,69 @@ await ok('azure: the run never writes a server parameter: no az command, no sql_
 await ok('azure REUSE: with HYPERDRIVE_ID it verifies and does NOT recreate, runs no command, and the file has no MADE_BY', async () => {
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun(), dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');
   const id = 'fedcba9876543210fedcba9876543210';
-  const io = makeIo({ env: { HYPERDRIVE_ID: id }, fetchImpl, run, out: f });
+  const io = makeIo({ env: { HYPERDRIVE_ID: id, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run, out: f });
   const r = await onboard('azure', io);
   const text = await readFile(f, 'utf8');
   await rm(dir, { recursive: true, force: true });
   return r.reused === true && r.hyperdrive_id === id && !fetchImpl.calls.some((c) => c.method === 'POST') && run.calls.length === 0 && !/MADE_BY|AZ_/.test(text)
     && fetchImpl.calls.find((c) => c.method === 'GET').path.endsWith(id);
 });
+await ok('azure REUSE: a missing or non-Azure origin host is refused before any write', async () => {
+  const id = 'fedcba9876543210fedcba9876543210';
+  for (const host of [undefined, 'db.example.com', 'srv1.mysql.database.azure.com.example.com']) {
+    const fetchImpl = fakeFetch(() => ({ obj: { success: true, result: { id, origin: { host, user: SITE_USER } } } }));
+    const run = siteDbRun();
+    const io = makeIo({ env: { HYPERDRIVE_ID: id, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run });
+    let message;
+    try { await onboard('azure', io); } catch (error) { message = error.message; }
+    if (!/origin host must be/.test(message || '') || fetchImpl.calls.length !== 1
+      || fetchImpl.calls[0].method !== 'GET' || run.calls.length !== 0) return false;
+  }
+  return true;
+});
 await ok('azure REUSE: a config that runs as the admin login is refused', async () => {
   const fetchImpl = fakeFetch(cfHandler);
   let m = null;
-  try { await onboard('azure', makeIo({ env: { HYPERDRIVE_ID: 'fedcba9876543210fedcba9876543210', AZ_MYSQL_ADMIN_USER: SITE_USER }, fetchImpl, run: siteDbRun() })); } catch (e) { m = e.message; }
+  try { await onboard('azure', makeIo({ env: { HYPERDRIVE_ID: 'fedcba9876543210fedcba9876543210', AZ_MYSQL_ADMIN_USER: SITE_USER, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run: siteDbRun() })); } catch (e) { m = e.message; }
   return /admin login/.test(m || '');
+});
+// ---- azure PLACEMENT (#2367) ----
+await ok('azure (#2367): the out file carries PLACEMENT, from --placement or PLACEMENT; site add reads it from there', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'az-pl-'));
+  const texts = [];
+  for (const placement of ['azure:westus2', 'azure:eastus']) {
+    const f = join(dir, `o-${placement.slice(6)}.env`);
+    await onboard('azure', makeIo({ env: azEnv({ PLACEMENT: placement }), fetchImpl: fakeFetch(cfHandler), run: siteDbRun(), out: f }));
+    texts.push(await readFile(f, 'utf8'));
+  }
+  await rm(dir, { recursive: true, force: true });
+  return texts[0].includes('\nPLACEMENT=azure:westus2\n') && texts[1].includes('\nPLACEMENT=azure:eastus\n');
+});
+await ok('azure (#2367): --placement is parsed, takes a value, and is for azure only', () => {
+  const p = parseArgs(['azure', '--name', 'x', '--placement', 'azure:westus2']);
+  return p.opts.placement === 'azure:westus2'
+    && throws(() => parseArgs(['azure', '--placement'])) && throws(() => parseArgs(['azure', '--placement', '--dry-run']))
+    && throws(() => parseArgs(['planetscale', '--placement', 'aws:us-east-1']));
+});
+await ok('azure (#2367): no PLACEMENT, or one that is not valid, is a refusal with exit code 2 before any request, command or database, in a run, a dry run and a reuse run', async () => {
+  for (const bad of [undefined, '', 'westus2', 'azure:', 'azure:West US', 'azure:westus2\nX=1', 'azure:a']) {
+    for (const extra of [{}, { dryRun: true }, { reuse: true }]) {
+      const env = azEnv({ PLACEMENT: bad });
+      if (bad === undefined) delete env.PLACEMENT;
+      if (extra.reuse) env.HYPERDRIVE_ID = 'fedcba9876543210fedcba9876543210';
+      const fetchImpl = fakeFetch(cfHandler), run = siteDbRun(), dir = await mkdtemp(join(tmpdir(), 'az-pl-')), f = join(dir, 'o.env');
+      let e = null;
+      try { await onboard('azure', makeIo({ env, fetchImpl, run, out: f, dryRun: Boolean(extra.dryRun) })); } catch (x) { e = x; }
+      const wrote = existsSync(f);
+      await rm(dir, { recursive: true, force: true });
+      if (!e || e.exitCode !== 2 || !/PLACEMENT|--placement/.test(e.message) || fetchImpl.calls.length || run.calls.length || wrote) return false;
+    }
+  }
+  return true;
+});
+await ok('azure (#2367): the dry-run plan names the placement', async () => {
+  const r = await onboard('azure', makeIo({ env: azEnv(), fetchImpl: fakeFetch(cfHandler), run: siteDbRun(), dryRun: true }));
+  return r.dryRun === true && r.placement === AZ_PLACEMENT;
 });
 await ok('azure --check: names what a run needs, offline; a missing host and a missing admin login fail it; nothing is made', async () => {
   const run = siteDbRun(), fetchImpl = fakeFetch(cfHandler);
@@ -270,6 +345,38 @@ await ok('azure --check: names what a run needs, offline; a missing host and a m
   const text = JSON.stringify(good) + JSON.stringify(bad);
   return good.check === true && good.ok === true && bad.ok === false && bad.items.filter((i) => i.level === 'fail').length >= 2
     && !text.includes(ADMIN_PW) && fetchImpl.calls.length === 0 && run.calls.every((c) => c.args[0] === '--version');
+});
+// pagefeather#2428: --check judges the mysql client that site_db.py runs; a box without one fails, naming the package.
+const noMysqlRun = (bin = 'mysql') => {
+  const calls = [];
+  const f = async (cmd, args, opt) => {
+    calls.push({ cmd, args, opt });
+    if (cmd === bin) throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' });
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  f.calls = calls;
+  return f;
+};
+await ok('azure --check (#2428): no mysql client on PATH FAILS the check, names mysql-client and the brew line, and makes nothing', async () => {
+  const run = noMysqlRun(), fetchImpl = fakeFetch(cfHandler);
+  const r = await onboard('azure', { ...makeIo({ env: azEnv(), fetchImpl, run }), check: true });
+  const bad = r.items.filter((i) => i.level === 'fail');
+  const text = JSON.stringify(r);
+  return r.ok === false && bad.length === 1 && /mysql client is missing/.test(bad[0].msg) && /not found on PATH/.test(bad[0].msg)
+    && /sudo apt-get install -y mysql-client/.test(bad[0].fix) && /brew install mysql-client/.test(bad[0].fix)
+    && fetchImpl.calls.length === 0 && !text.includes(ADMIN_PW) && run.calls.every((c) => c.args[0] === '--version');
+});
+await ok('azure --check (#2428): PF_MYSQL_BIN is the client that is looked for (missing: fails and says so; present: passes)', async () => {
+  const miss = await onboard('azure', { ...makeIo({ env: azEnv({ PF_MYSQL_BIN: '/opt/nope/mysql' }), fetchImpl: fakeFetch(cfHandler), run: noMysqlRun('/opt/nope/mysql') }), check: true });
+  const run = siteDbRun();
+  const here = await onboard('azure', { ...makeIo({ env: azEnv({ PF_MYSQL_BIN: '/opt/ok/mysql' }), fetchImpl: fakeFetch(cfHandler), run }), check: true });
+  return miss.ok === false && miss.items.some((i) => i.level === 'fail' && /PF_MYSQL_BIN=\/opt\/nope\/mysql/.test(i.msg))
+    && here.ok === true && run.calls.some((c) => c.cmd === '/opt/ok/mysql') && !run.calls.some((c) => c.cmd === 'mysql');
+});
+await ok('azure: PF_MYSQL_BIN reaches the site_db.py child (the check and the run name the same client)', async () => {
+  const run = siteDbRun();
+  await onboard('azure', makeIo({ env: azEnv({ PF_MYSQL_BIN: '/opt/ok/mysql' }), fetchImpl: fakeFetch(cfHandler), run }));
+  return run.calls.find((c) => c.cmd === 'python3').opt.env.PF_MYSQL_BIN === '/opt/ok/mysql';
 });
 await ok('azure: parseArgs lists azure, keeps no default, takes --host only for azure, and allows --check', () => {
   const a = parseArgs(['azure', '--name', 'x', '--host', AZ_HOST]), c = parseArgs(['azure', '--check']);
@@ -372,6 +479,17 @@ await ok('planetscale DEFAULT (ps1204, #1707): no PS_REGION gives us-east, the d
   return PS_DEFAULT_REGION === 'us-east' && region === 'us-east'
     && r.host === 'us-east.connect.psdb.cloud' && post.body.origin.host === 'us-east.connect.psdb.cloud'
     && r.host !== PS_ANYCAST_HOST && post.body.origin.host !== PS_ANYCAST_HOST;
+});
+await ok('planetscale: anycast spelling variants are refused before running the provider CLI', async () => {
+  for (const host of ['AWS.connect.psdb.cloud', 'aws.connect.psdb.cloud.', ' aws.connect.psdb.cloud ']) {
+    const args = [];
+    await assert.rejects(onboard('planetscale', makeIo({
+      env: { PSCALE_ORG: 'org', PS_DB_NAME: 'd', PS_DIRECT_HOST: host },
+      fetchImpl: fakeFetch(cfHandler), run: async (...call) => { args.push(call); return psRun()(...call); },
+    })), /refusing the anycast host/);
+    assert.deepEqual(args, []);
+  }
+  return true;
 });
 await ok('planetscale: refuses the anycast optimized host', async () =>
   rejects(() => onboard('planetscale', makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'd', PS_DIRECT_HOST: PS_ANYCAST_HOST }, fetchImpl: fakeFetch(cfHandler), run: psRun() }))));
@@ -647,6 +765,283 @@ await ok('derive placementFromHost (#1766): a PlanetScale direct host gives the 
   const non = [placementFromHost('db.example.com'), placementFromHost('us-east.connect.psdb.cloud.example.com'), placementFromHost('a.b.connect.psdb.cloud'), placementFromHost(''), placementFromHost(undefined)];
   return a.value === 'aws:us-east-1' && b.value === 'aws:us-west-2' && !any.value && /not in the placement table/.test(any.stop) && !unk.value && !!unk.stop
     && non.every((x) => !x.value && !x.stop);
+});
+
+// ---- azure: VERIFY_IDENTITY with the DigiCert Global Root G2 CA (pagefeather#2371) ---------------------------------------
+const FAKE_PEM = '-----BEGIN CERTIFICATE-----\nAAECAwQFBgcICQ==\n-----END CERTIFICATE-----\n'; // some other certificate: other bytes, other fingerprint
+const caList = (items) => (m, p, b) => (m === 'GET' && p.split('?')[0].endsWith('/mtls_certificates')) ? { obj: { success: true, result: items, errors: [] } } : cfHandler(m, p, b);
+await ok('azure CA: the vendored PEM has the DigiCert Global Root G2 fingerprint (the node X509 parser and the Web Crypto path agree)', async () =>
+  new X509Certificate(AZURE_CA_PEM.trim()).fingerprint256 === AZURE_CA_SHA256 && (await pemFingerprints(AZURE_CA_PEM)).join() === AZURE_CA_SHA256
+  && AZURE_CA_SHA256 === 'CB:3C:CB:B7:60:31:E5:E0:13:8F:8D:D3:9A:23:F9:DE:47:FF:C3:5E:43:C1:14:4C:EA:27:D4:6A:5A:B1:CB:5F');
+await ok('azure CA: a CA with the right fingerprint is reused (any name), nothing is uploaded, and the create body carries the mtls fields', async () => {
+  const fetchImpl = fakeFetch(caList([{ id: 'ca00000000000000000000000000beef', name: 'someone-elses-name', ca: true, certificates: AZURE_CA_PEM }]));
+  const io = makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() });
+  await onboard('azure', io);
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return !fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'))
+    && post.body.mtls.ca_certificate_id === 'ca00000000000000000000000000beef' && post.body.mtls.sslmode === 'VERIFY_IDENTITY' && post.body.caching.disabled === true;
+});
+await ok('azure CA: a CA with another fingerprint is NOT reused: the vendored PEM is uploaded as pagefeather-azure-digicert-g2, ca true, and its id is used', async () => {
+  const fetchImpl = fakeFetch(caList([{ id: 'ca00000000000000000000000000dead', name: AZURE_CA_NAME, ca: true, certificates: FAKE_PEM }]));
+  await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() }));
+  const up = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'));
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return up && up.body.name === AZURE_CA_NAME && up.body.ca === true && (await pemFingerprints(up.body.certificates)).join() === AZURE_CA_SHA256
+    && post.body.mtls.ca_certificate_id === CA_ID && post.body.mtls.sslmode === 'VERIFY_IDENTITY';
+});
+await ok('azure CA: a matching certificate that is not a CA (ca false) is not reused; no list at all uploads', async () => {
+  const fetchImpl = fakeFetch(caList([{ id: 'ca00000000000000000000000000f00d', name: 'x', ca: false, certificates: AZURE_CA_PEM }]));
+  await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() }));
+  return fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'));
+});
+await ok('azure CA: a token without the permission stops BEFORE site_db.py makes a database, and the error names the permission', async () => {
+  const fetchImpl = fakeFetch((m, p, b) => (p.split('?')[0].endsWith('/mtls_certificates') ? { status: 403, obj: { success: false, errors: [{ code: 10000, message: 'Authentication error' }], result: null } } : cfHandler(m, p, b)));
+  const run = siteDbRun();
+  let m = '';
+  try { await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run })); } catch (e) { m = e.message; }
+  return /SSL and Certificates, Write/.test(m) && !/permission, read and edit/.test(m) && run.calls.length === 0 && !fetchImpl.calls.some((c) => c.path.endsWith('/hyperdrive/configs'));
+});
+await ok('azure CA: a CA on PAGE 2 of the list is found (result_info is followed); a miss on page 1 does not upload a duplicate', async () => {
+  const filler = Array.from({ length: 50 }, (_, i) => ({ id: `f${i}`, name: `f${i}`, ca: true, certificates: FAKE_PEM }));
+  const fetchImpl = fakeFetch((m, p, b) => {
+    if (m === 'GET' && p.split('?')[0].endsWith('/mtls_certificates')) {
+      const page = Number(/page=(\d+)/.exec(p)[1]);
+      return { obj: { success: true, result: page === 1 ? filler : [{ id: 'ca00000000000000000000000000cafe', name: 'x', ca: true, certificates: AZURE_CA_PEM }], result_info: { page, per_page: 50, total_pages: 2, total_count: 51 }, errors: [] } };
+    }
+    return cfHandler(m, p, b);
+  });
+  await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() }));
+  const gets = fetchImpl.calls.filter((c) => c.method === 'GET' && c.path.includes('/mtls_certificates'));
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return gets.length === 2 && /page=1/.test(gets[0].path) && /page=2/.test(gets[1].path) && post.body.mtls.ca_certificate_id === 'ca00000000000000000000000000cafe'
+    && !fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'));
+});
+await ok('azure CA: a certificate text that holds the root AND another certificate is not reused (exactly one certificate, exactly the root)', async () => {
+  const fetchImpl = fakeFetch(caList([{ id: 'ca00000000000000000000000000b00b', name: 'bundle', ca: true, certificates: `${AZURE_CA_PEM.trim()}\n${FAKE_PEM}` }]));
+  await onboard('azure', makeIo({ env: azEnv(), fetchImpl, run: siteDbRun() }));
+  const post = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return (await pemFingerprints(`${AZURE_CA_PEM.trim()}\n${FAKE_PEM}`)).length === 2
+    && fetchImpl.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates')) && post.body.mtls.ca_certificate_id === CA_ID;
+});
+await ok('azure CA: the out file and the log carry no certificate text', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');
+  const io = makeIo({ env: azEnv(), fetchImpl: fakeFetch(cfHandler), run: siteDbRun(), out: f });
+  await onboard('azure', io);
+  const text = await readFile(f, 'utf8');
+  await rm(dir, { recursive: true, force: true });
+  return !/BEGIN CERTIFICATE|ca_certificate|sslmode/i.test(text) && !io._logs.join('\n').includes('BEGIN CERTIFICATE');
+});
+await ok('azure REUSE: a config without VERIFY_IDENTITY gets one note line and is not changed; one with it gets none', async () => {
+  const id = 'fedcba9876543210fedcba9876543210';
+  const mk = (mtls) => fakeFetch((m, p, b) => (m === 'GET' && p.includes('/hyperdrive/configs/')) ? { obj: { success: true, result: { id, origin: { host: AZ_HOST, database: 'wpsite', user: SITE_USER }, ...(mtls ? { mtls } : {}) }, errors: [] } } : cfHandler(m, p, b));
+  const f1 = mk(null), io1 = makeIo({ env: { HYPERDRIVE_ID: id, PLACEMENT: AZ_PLACEMENT }, fetchImpl: f1, run: siteDbRun() });
+  await onboard('azure', io1);
+  const f2 = mk({ ca_certificate_id: 'x', sslmode: 'VERIFY_IDENTITY' }), io2 = makeIo({ env: { HYPERDRIVE_ID: id, PLACEMENT: AZ_PLACEMENT }, fetchImpl: f2, run: siteDbRun() });
+  await onboard('azure', io2);
+  const notes = (io) => io._logs.filter((l) => /does not use VERIFY_IDENTITY/.test(l)).length;
+  return notes(io1) === 1 && notes(io2) === 0 && [f1, f2].every((f) => f.calls.every((c) => c.method === 'GET'));
+});
+
+// ---- azure TLS upgrade of an existing config (pagefeather#2380) ----
+const UP_ID = 'fedcba9876543210fedcba9876543210';
+// A stateful CF mock: one config (mtls, host), a CA list, and knobs for the PATCH.
+function upgradeMock(o = {}) {
+  const { mtls = null, caList = [], patchStatus = 200, patchApplies = true } = o;
+  const host = 'host' in o ? o.host : AZ_HOST; // an explicit undefined must stay undefined (the origin has no host key)
+  const st = { mtls, patched: [] };
+  const f = fakeFetch((m, p, b) => {
+    if (m === 'GET' && p.includes('/hyperdrive/configs/')) return { obj: { success: true, result: { id: UP_ID, origin: { host, database: 'wpsite', user: SITE_USER }, ...(st.mtls ? { mtls: st.mtls } : {}) }, errors: [] } };
+    if (m === 'PATCH' && p.endsWith(`/hyperdrive/configs/${UP_ID}`)) {
+      st.patched.push(b);
+      if (patchStatus !== 200) return { status: patchStatus, obj: { success: false, result: null, errors: [{ code: 2010, message: 'patch refused' }] } };
+      if (patchApplies) st.mtls = b.mtls;
+      return { obj: { success: true, result: { id: UP_ID, mtls: st.mtls }, errors: [] } };
+    }
+    if (m === 'GET' && p.split('?')[0].endsWith('/mtls_certificates')) return { obj: { success: true, result: caList, errors: [] } };
+    return cfHandler(m, p, b);
+  });
+  f.st = st;
+  return f;
+}
+const G2_CA = { id: 'ca0000000000000000000000000000aa', ca: true, certificates: AZURE_CA_PEM };
+const upIo = (fetchImpl, over = {}) => makeIo({ env: { HYPERDRIVE_ID: UP_ID, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run: siteDbRun(), ...over });
+await ok('azure TLS upgrade: without the opt-in nothing is written (note only); with --tls-upgrade parseArgs accepts it for azure only', async () => {
+  const f = upgradeMock();
+  await onboard('azure', upIo(f));
+  return f.calls.every((c) => c.method === 'GET') && parseArgs(['azure', '--tls-upgrade']).opts.tlsUpgrade === true
+    && throws(() => parseArgs(['external', '--tls-upgrade'])) && throws(() => parseArgs(['azure', '--check', '--tls-upgrade']));
+});
+await ok('azure TLS upgrade: no-op when the config already has VERIFY_IDENTITY with the G2 CA (no PATCH, no upload)', async () => {
+  const f = upgradeMock({ mtls: { ca_certificate_id: G2_CA.id, sslmode: 'VERIFY_IDENTITY' }, caList: [G2_CA] });
+  const io = { ...upIo(f), tlsUpgrade: true };
+  await onboard('azure', io);
+  return !f.calls.some((c) => c.method === 'PATCH' || c.method === 'POST') && io._logs.some((l) => /already uses VERIFY_IDENTITY/.test(l));
+});
+await ok('azure TLS upgrade: VERIFY_IDENTITY with a CA that is NOT the G2 root is upgraded, not skipped', async () => {
+  const f = upgradeMock({ mtls: { ca_certificate_id: 'otherca', sslmode: 'VERIFY_IDENTITY' }, caList: [G2_CA] });
+  await onboard('azure', { ...upIo(f), tlsUpgrade: true });
+  return f.st.patched.length === 1 && f.st.patched[0].mtls.ca_certificate_id === G2_CA.id;
+});
+await ok('azure TLS upgrade: refuses a non-Azure host before any PATCH or upload', async () => {
+  const f = upgradeMock({ host: 'db.example.com' });
+  let m = null;
+  try { await onboard('azure', { ...upIo(f), tlsUpgrade: true }); } catch (e) { m = e.message; }
+  return /not an Azure MySQL host/.test(m || '') && !f.calls.some((c) => c.method === 'PATCH' || c.method === 'POST');
+});
+await ok('azure TLS upgrade: the PATCH body is { mtls } only, with no password, origin or any other key; the CA is REUSED (no upload)', async () => {
+  const f = upgradeMock({ caList: [G2_CA] });
+  const io = { ...upIo(f, { env: { HYPERDRIVE_ID: UP_ID, PLACEMENT: AZ_PLACEMENT, AZ_MYSQL_ADMIN_PASSWORD: ADMIN_PW } }), tlsUpgrade: true };
+  const r = await onboard('azure', io);
+  const body = f.st.patched[0];
+  return Object.keys(body).join() === 'mtls' && Object.keys(body.mtls).sort().join() === 'ca_certificate_id,sslmode'
+    && !/password/i.test(JSON.stringify(body)) && !JSON.stringify(f.calls).includes(ADMIN_PW)
+    && body.mtls.ca_certificate_id === G2_CA.id && body.mtls.sslmode === 'VERIFY_IDENTITY'
+    && !f.calls.some((c) => c.method === 'POST') && r.reused === true && io._logs.some((l) => /upgraded to VERIFY_IDENTITY.*reused/.test(l));
+});
+await ok('azure TLS upgrade: with no CA on the account it uploads the vendored one once, then PATCHes it', async () => {
+  const f = upgradeMock();
+  await onboard('azure', { ...upIo(f), tlsUpgrade: true });
+  const posts = f.calls.filter((c) => c.method === 'POST');
+  return posts.length === 1 && posts[0].path.endsWith('/mtls_certificates') && f.st.patched[0].mtls.ca_certificate_id === CA_ID;
+});
+await ok('azure TLS upgrade: a read-back that does not show VERIFY_IDENTITY throws and claims no success', async () => {
+  const f = upgradeMock({ caList: [G2_CA], patchApplies: false });
+  const io = { ...upIo(f), tlsUpgrade: true };
+  let m = null;
+  try { await onboard('azure', io); } catch (e) { m = e.message; }
+  return /did not take/.test(m || '') && !io._logs.some((l) => /upgraded to/.test(l));
+});
+await ok('azure TLS upgrade: a PATCH failure surfaces the Cloudflare error and claims no success', async () => {
+  const f = upgradeMock({ caList: [G2_CA], patchStatus: 400 });
+  const io = { ...upIo(f), tlsUpgrade: true };
+  let m = null;
+  try { await onboard('azure', io); } catch (e) { m = e.message; }
+  return /patchHyperdriveMtls/.test(m || '') && /patch refused|2010/.test(m || '') && !io._logs.some((l) => /upgraded to/.test(l));
+});
+await ok('azure TLS upgrade: the dry run states the plan and makes no request', async () => {
+  const f = upgradeMock();
+  const r = await onboard('azure', { ...upIo(f, { dryRun: true }), tlsUpgrade: true });
+  return r.dryRun === true && r.tls_upgrade === true && /PATCH only the mtls/.test(r.note) && f.calls.length === 0;
+});
+await ok('azure TLS upgrade: refused without HYPERDRIVE_ID or for another provider', async () => {
+  const a = await rejects(() => onboard('azure', { ...makeIo({ env: azEnv(), fetchImpl: fakeFetch(cfHandler), run: siteDbRun() }), tlsUpgrade: true }));
+  const b = await rejects(() => onboard('external', { ...makeIo({ env: { MYSQL_HOST: 'h', MYSQL_USER: 'u', MYSQL_PASSWORD: 'p', MYSQL_DATABASE: 'd' }, fetchImpl: fakeFetch(cfHandler) }), tlsUpgrade: true }));
+  return a && b;
+});
+
+const awsEnv = {
+  MYSQL_HOST: 'wp.cluster-abc123.us-east-1.rds.amazonaws.com', MYSQL_DATABASE: 'wordpress',
+  MYSQL_USER: 'wpuser', MYSQL_PASSWORD: 'fixture-aws-password',
+  MYSQL_PORT: '3307', MYSQL_CA_CERTIFICATE_ID: '01234567-89ab-cdef-0123-456789abcdef',
+};
+await ok('AWS onboarding creates only a MySQL Hyperdrive config with verified TLS', async () => {
+  const fetchImpl = fakeFetch(cfHandler);
+  const run = fakeRun();
+  const io = makeIo({ env: awsEnv, fetchImpl, run });
+  const r = await onboard('aws', io);
+  const body = fetchImpl.calls[0]?.body;
+  return r.provider === 'aws' && r.sql_mode === '' && fetchImpl.calls.length === 1 && run.calls.length === 0
+    && body.origin.scheme === 'mysql' && body.origin.port === 3307 && body.caching.disabled === true
+    && body.mtls.sslmode === 'VERIFY_IDENTITY' && body.mtls.ca_certificate_id === awsEnv.MYSQL_CA_CERTIFICATE_ID
+    && !io._logs.join(' ').includes(awsEnv.MYSQL_PASSWORD);
+});
+await ok('AWS refuses invalid connection inputs before any request', async () => {
+  for (const overrides of [{ MYSQL_CA_CERTIFICATE_ID: '' }, { MYSQL_PORT: '65536' }, { MYSQL_HOST: 'wp.cluster-ro-abc123.us-east-1.rds.amazonaws.com' }, { MYSQL_ACCESS_CLIENT_ID: 'access-fixture' }]) {
+    const fetchImpl = fakeFetch(cfHandler);
+    if (!(await rejects(() => onboard('aws', makeIo({ env: { ...awsEnv, ...overrides }, fetchImpl, run: fakeRun() })))) || fetchImpl.calls.length) return false;
+  }
+  return true;
+});
+await ok('Cloud SQL onboarding verifies the database CA when using a public IP', async () => {
+  const env = { ...awsEnv, MYSQL_HOST: '203.0.113.10', MYSQL_PORT: '' };
+  const fetchImpl = fakeFetch(cfHandler);
+  const r = await onboard('gcp', makeIo({ env, fetchImpl, run: fakeRun() }));
+  const body = fetchImpl.calls[0].body;
+  return r.provider === 'gcp' && r.sql_mode === '' && fetchImpl.calls.length === 1
+    && body.origin.host === env.MYSQL_HOST && body.origin.port === 3306
+    && body.mtls.sslmode === 'VERIFY_CA' && body.mtls.ca_certificate_id === env.MYSQL_CA_CERTIFICATE_ID;
+});
+await ok('Cloud SQL DNS onboarding and its dry run use VERIFY_IDENTITY', async () => {
+  const env = { ...awsEnv, MYSQL_HOST: 'mysql.example.com' };
+  const fetchImpl = fakeFetch(cfHandler);
+  const plan = await onboard('gcp', makeIo({ env, fetchImpl, run: fakeRun(), dryRun: true }));
+  if (plan.tls !== 'VERIFY_IDENTITY' || fetchImpl.calls.length !== 0) return false;
+  await onboard('gcp', makeIo({ env, fetchImpl, run: fakeRun() }));
+  const body = fetchImpl.calls[0]?.body;
+  return body?.origin.host === env.MYSQL_HOST && body.mtls.sslmode === 'VERIFY_IDENTITY'
+    && body.mtls.ca_certificate_id === env.MYSQL_CA_CERTIFICATE_ID;
+});
+
+// ---- azure TLS upgrade: host check and AZ_TLS_UPGRADE (pagefeather#2399) ----
+// One anchored AZ_HOST_RE everywhere. Privatelink names (x.privatelink.mysql.database.azure.com) are REFUSED: one label only.
+// Upper case is REFUSED too: the API stores the name as given, and this door makes lower case names.
+// Labels are srv1, never one character: AZ_HOST_RE needs 2 or more, so a one-letter label would be refused for the wrong reason.
+const BAD_HOSTS = [
+  ['suffix then a dot-label', 'srv1.mysql.database.azure.com.evil'], ['trailing dot', 'srv1.mysql.database.azure.com.'],
+  ['port', 'srv1.mysql.database.azure.com:3306'], ['userinfo', 'u@srv1.mysql.database.azure.com'],
+  ['path', 'evil.example/srv1.mysql.database.azure.com'], ['fragment', 'evil.example#.mysql.database.azure.com'],
+  ['no dot before suffix', 'srvmysql.database.azure.com'], ['bare suffix', 'mysql.database.azure.com'],
+  ['bare suffix, leading dot', '.mysql.database.azure.com'], ['trailing newline', 'srv1.mysql.database.azure.com\n'],
+  ['trailing space', 'srv1.mysql.database.azure.com '], ['multi-label', 'a.srv1.mysql.database.azure.com'],
+  ['privatelink', 'srv1.privatelink.mysql.database.azure.com'], ['upper case', 'SRV1.MYSQL.DATABASE.AZURE.COM'],
+  ['null', null], ['undefined', undefined], ['array', ['srv1.mysql.database.azure.com']],
+];
+for (const [label, host] of BAD_HOSTS) {
+  await ok(`azure TLS upgrade host refusal: ${label}: upgradeAzureTls makes exactly one GET; through onboard only GETs; no PATCH, no CA upload`, async () => {
+    const f = upgradeMock({ host, caList: [G2_CA] });
+    let m = null;
+    try { await upgradeAzureTls({ token: 'TOKEN', acct: 'ACCT', fetchImpl: f }, UP_ID); } catch (e) { m = e.message; }
+    const direct = /not an Azure MySQL host/.test(m || '') && f.calls.length === 1 && f.calls[0].method === 'GET' && f.st.patched.length === 0;
+    const g = upgradeMock({ host, caList: [G2_CA] });
+    let m2 = null;
+    try { await onboard('azure', { ...upIo(g), tlsUpgrade: true }); } catch (e) { m2 = e.message; }
+    return direct && /not an Azure MySQL host/.test(m2 || '') && g.calls.length > 0 && g.calls.every((c) => c.method === 'GET') && g.st.patched.length === 0;
+  });
+}
+await ok('azure TLS upgrade host: a plain <server>.mysql.database.azure.com is accepted (the regex is not just closed)', async () => {
+  const f = upgradeMock({ host: 'srv-1.mysql.database.azure.com', caList: [G2_CA] });
+  await onboard('azure', { ...upIo(f), tlsUpgrade: true });
+  return f.st.patched.length === 1 && AZ_HOST_RE.test('srv-1.mysql.database.azure.com');
+});
+
+// AZ_TLS_UPGRADE with main(): the merged env value is read in main, before the preflight and before any request.
+async function runMain(argv, env) {
+  const realFetch = globalThis.fetch, realLog = console.log, realErr = console.error, realExit = process.exitCode;
+  let calls = 0, printed = 0, err = null;
+  globalThis.fetch = async () => { calls++; return { status: 401, ok: false, text: async () => '{"success":false,"result":null,"errors":[]}' }; };
+  console.log = () => { printed++; }; console.error = () => {};
+  try { await main(argv, env); } catch (e) { err = e.message; }
+  finally { globalThis.fetch = realFetch; console.log = realLog; console.error = realErr; process.exitCode = realExit; }
+  return { calls, printed, err };
+}
+const AZ_CHECK_ENV = { PATH: process.env.PATH, AZ_MYSQL_HOST: AZ_HOST, CLOUDFLARE_API_TOKEN: 'TOKEN', CLOUDFLARE_ACCOUNT_ID: 'ACCT' };
+await ok('AZ_TLS_UPGRADE=1 with --check is refused, naming AZ_TLS_UPGRADE, with zero fetch calls and no report', async () => {
+  const r = await runMain(['azure', '--check'], { ...AZ_CHECK_ENV, AZ_TLS_UPGRADE: '1' });
+  return /AZ_TLS_UPGRADE/.test(r.err || '') && /--check/.test(r.err) && r.calls === 0 && r.printed === 0;
+});
+for (const [label, v] of [['unset', undefined], ['empty', ''], ['0', '0']]) {
+  await ok(`AZ_TLS_UPGRADE ${label} with --check runs the check (a report is printed)`, async () => {
+    const env = { ...AZ_CHECK_ENV }; if (v !== undefined) env.AZ_TLS_UPGRADE = v;
+    const r = await runMain(['azure', '--check'], env);
+    return r.err === null && r.printed === 1 && resolveTlsUpgrade({ check: true }, env) === false;
+  });
+}
+for (const v of ['true', 'yes', ' 1', '1 ', '01', 'on']) {
+  await ok(`AZ_TLS_UPGRADE=${JSON.stringify(v)} is refused (only unset, empty, 0 or 1), with or without --check, zero fetch calls`, async () => {
+    const a = await runMain(['azure', '--check'], { ...AZ_CHECK_ENV, AZ_TLS_UPGRADE: v });
+    const b = await runMain(['azure', '--name', 'wp-site'], { ...AZ_CHECK_ENV, HYPERDRIVE_ID: UP_ID, AZ_TLS_UPGRADE: v });
+    return [a, b].every((r) => /AZ_TLS_UPGRADE must be unset, empty, 0 or 1/.test(r.err || '') && r.calls === 0 && r.printed === 0);
+  });
+}
+await ok('AZ_TLS_UPGRADE=1 turns the upgrade on (env form); the flag still works; both off by default', async () => {
+  return resolveTlsUpgrade({}, { AZ_TLS_UPGRADE: '1' }) === true && resolveTlsUpgrade({ tlsUpgrade: true }, {}) === true
+    && resolveTlsUpgrade({}, {}) === false && resolveTlsUpgrade({}, { AZ_TLS_UPGRADE: '0' }) === false;
+});
+await ok('AZ_TLS_UPGRADE=1 left exported makes onboard planetscale throw (loud, never silent), with zero fetch calls', async () => {
+  const r = await runMain(['planetscale', '--name', 'wp-site'], { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'TOKEN', CLOUDFLARE_ACCOUNT_ID: 'ACCT', AZ_TLS_UPGRADE: '1' });
+  const f = fakeFetch(cfHandler);
+  const direct = await rejects(() => onboard('planetscale', { ...makeIo({ env: { HYPERDRIVE_ID: UP_ID }, fetchImpl: f }), tlsUpgrade: true }));
+  return /needs the azure provider and HYPERDRIVE_ID/.test(r.err || '') && r.calls === 0 && direct && f.calls.length === 0;
 });
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

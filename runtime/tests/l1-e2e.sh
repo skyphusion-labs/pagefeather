@@ -5,13 +5,15 @@
 #   2. no boot pack (OPCACHE_BOOT_SOURCE=none): the boot compiles, logged as fallback:compile, pages
 #      and admin work (there is no fallback module: #411 measured it would cost the memory L1 saves);
 #   3. the split turned off (OPCACHE_SPLIT=off): no boot pack at all, pages still work (OPcache compiles).
-# In every run, GET /_pf/<id>/<chunk> answers 404, with and without the spike token (#412: the
-# packs hold the site's compiled PHP). Exits 1 on any failure.
+# Check that each built pack answers 404 with and without the spike token (#2156).
+# Exits 1 on any failure.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export DEV_ENV=${DEV_ENV:-dosql-local}
 # shellcheck source=port.sh
 . ./port.sh
+# shellcheck source=tests/private-packs.sh
+. ./tests/private-packs.sh
 ST=(-H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}")
 PW=local-spike-password
 ID=$(python3 -c "import re,sys; m=re.search(r'\"id\": \"([^\"]+)\"', open('build/opcache-boot-index.js').read()); print(m.group(1) if m else '')")
@@ -24,9 +26,18 @@ STATE=""
 trap './run.sh --stop >/dev/null 2>&1; [ -n "$STATE" ] && rm -rf "$STATE"' EXIT
 run_case() { # run_case <label> <DEV_VARS> <expected l1 log fragment or "none">
   local label=$1 vars=$2 want=$3
-  ./run.sh --stop >/dev/null 2>&1; [ -n "$STATE" ] && rm -rf "$STATE"
-  STATE=$(mktemp -d "${TMPDIR:-/tmp}/l1-e2e.XXXXXX"); export PERSIST_TO=$STATE
-  DEV_LOCAL=1 DEV_VARS="$vars" ./run.sh _ping > /dev/null || { echo "FAIL $label: wrangler dev did not start"; bad=1; return; }
+  if [ -n "$STATE" ] || [ -n "${PORT:-}" ] || [ -f .dev-port ] || [ -f .dev-8797.pid ]; then
+    ./run.sh --stop >/dev/null || { echo "FAIL $label: previous wrangler dev did not stop"; bad=1; return; }
+  fi
+  [ -n "$STATE" ] && rm -rf "$STATE"
+  STATE=$(mktemp -d "${TMPDIR:-/tmp}/l1-e2e.XXXXXX") || { echo "FAIL $label: cannot make a work directory"; bad=1; return; }
+  export PERSIST_TO=$STATE
+  if ! WRANGLER_LOG_PATH="$STATE/wrangler.log" WRANGLER_LOG_SANITIZE=true DEV_LOCAL=1 DEV_VARS="$vars" ./run.sh _ping > /dev/null; then
+    echo "FAIL $label: wrangler dev did not start"
+    if [ -s "$STATE/wrangler.log" ]; then tail -n 80 "$STATE/wrangler.log" >&2; fi
+    bad=1
+    return
+  fi
   server_port || { echo "FAIL $label: no port"; bad=1; return; }
   B=http://localhost:$PORT
   curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
@@ -58,10 +69,7 @@ run_case() { # run_case <label> <DEV_VARS> <expected l1 log fragment or "none">
   curl -q -s -o /dev/null "${ST[@]}" -H "x-runtime-recycle: force" "$B/?nocache=fr$RANDOM"
   local l1; l1=$(curl -q -s -D - -o /dev/null "${ST[@]}" "$B/?nocache=l1$RANDOM" | grep -i '^x-perf:' | python3 -c "import json,sys; l=sys.stdin.read(); d=json.loads(l.split(': ',1)[1]) if l else {}; print(str(d.get('boot'))+' '+str(d.get('l1')))")
   ok "$label: a booting request reports l1 '$want' (got: $l1)" "$([[ "$l1" == "1 $want"* ]] && echo 1 || echo 0)"
-  local c1 c2
-  c1=$(curl -q -s -o /dev/null -w '%{http_code}' "$B/_pf/$ID/$CHUNK")
-  c2=$(curl -q -s -o /dev/null -w '%{http_code}' "${ST[@]}" "$B/_pf/$ID/$CHUNK")
-  ok "$label: /_pf/ is never served (stranger $c1, with the spike token $c2)" "$([ "$c1" = 404 ] && [ "$c2" = 404 ] && echo 1 || echo 0)"
+  check_private_packs "$label" "$B" "${ST[@]}" || bad=1
 }
 run_case assets "" 'assets'
 run_case fallback "OPCACHE_BOOT_SOURCE:none" 'fallback:compile:forced'

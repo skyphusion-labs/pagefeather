@@ -56,6 +56,10 @@ cases() {  # cases <root>: every check against the lib.sh and entry points under
   ck "both set and EQUAL: fine" "$([ $RC = 0 ] && [ "$(has "acct=$A2 cf=$A2")" = 1 ] && echo 1 || echo 0)"
   probe "$r" ACCOUNT_ID=$A2
   ck "only ACCOUNT_ID set: used, and exported as CLOUDFLARE_ACCOUNT_ID" "$([ $RC = 0 ] && [ "$(has "acct=$A2 cf=$A2")" = 1 ] && echo 1 || echo 0)"
+  probe "$r" ACCOUNT_ID=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  ck "uppercase ACCOUNT_ID: refused before use" "$([ $RC = 2 ] && [ "$(has 'ACCOUNT_ID must be')" = 1 ] && [ "$(has RESULT)" = 0 ] && echo 1 || echo 0)"
+  probe "$r" CLOUDFLARE_ACCOUNT_ID=bad/path
+  ck "path-shaped CLOUDFLARE_ACCOUNT_ID: refused before use" "$([ $RC = 2 ] && [ "$(has 'CLOUDFLARE_ACCOUNT_ID must be')" = 1 ] && [ "$(has RESULT)" = 0 ] && echo 1 || echo 0)"
   # 2. derive from the token
   rm -f "$T/accts.json.hits" "$T/node.log"
   probe "$r" CLOUDFLARE_API_TOKEN=tok PLANETSCALE_SERVICE_TOKEN=svc-zq7 PLANETSCALE_SERVICE_TOKEN_ID=svcid-zq7
@@ -102,6 +106,7 @@ PY
   rm -rf "$M"
 }
 echo "C. mutants of lib.sh"
+mutant no-format-check 'if [ -n "${!_acct_var:-}" ] && ! [[ "${!_acct_var}" =~ ^[0123456789abcdef]{32}$ ]]; then' 'if false; then'
 mutant no-cf-map 'ACCOUNT_ID=${ACCOUNT_ID:-${CLOUDFLARE_ACCOUNT_ID:-}}' 'ACCOUNT_ID=${ACCOUNT_ID:-}'
 mutant silent-precedence '  [ -z "$_ACCT_CONFLICT" ] || { echo "$_ACCT_CONFLICT" >&2; exit 2; }' '  :'
 mutant conflict-after-merge 'if [ -z "${_ACCT_CONFLICT+x}" ]; then' 'if true; then'

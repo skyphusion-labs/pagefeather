@@ -16,6 +16,7 @@ tgz="$work/$name"; spec="file:$tgz"
 empty="$work/empty dir"; mkdir "$empty"
 export npm_config_cache="$work/npm-cache" npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false
 cd "$empty" || exit 1
+empty=$(pwd -P)
 want=$(cat "$root/VERSION")
 
 out=$(npx --yes "$spec" --version 2>"$work/err"); rc=$?
@@ -37,9 +38,9 @@ check "npx file:<tarball> onboard --help exits 0" 0 "$rc"
 out=$(env -u AZ_MYSQL_HOST npx --yes "$spec" onboard azure --name smokedb --dry-run 2>&1); rc=$?
 check "npx file:<tarball> onboard azure with no host exits 1" 1 "$rc"
 case "$out" in *"no default server"*) echo "PASS onboard azure with no host says there is no default server";; *) echo "FAIL onboard azure with no host says there is no default server: $out"; fail=1;; esac
-out=$(env -u AZ_MYSQL_HOST npx --yes "$spec" onboard azure --name smokedb --host smoke.mysql.database.azure.com --dry-run 2>&1); rc=$?
+out=$(env -u AZ_MYSQL_HOST npx --yes "$spec" onboard azure --name smokedb --host smoke.mysql.database.azure.com --placement azure:eastus --dry-run 2>&1); rc=$?
 check "npx file:<tarball> onboard azure --host --dry-run exits 0" 0 "$rc"
-out=$(env -u AZ_MYSQL_HOST -u HYPERDRIVE_ID npx --yes "$spec" onboard azure --name smokedb --host smoke.mysql.database.azure.com 2>&1); rc=$?
+out=$(env -u AZ_MYSQL_HOST -u HYPERDRIVE_ID npx --yes "$spec" onboard azure --name smokedb --host smoke.mysql.database.azure.com --placement azure:eastus 2>&1); rc=$?
 check "npx file:<tarball> a real onboard azure run from the package exits 1" 1 "$rc"
 case "$out" in *"needs a clone of the repository"*) echo "PASS a real onboard azure run from the package says it needs a clone";; *) echo "FAIL a real onboard azure run from the package says it needs a clone: $out"; fail=1;; esac
 out=$(npx --yes "$spec" onboard 2>&1); rc=$?
@@ -47,6 +48,49 @@ check "npx file:<tarball> onboard with no provider is refused (exit 2, #2301)" 2
 case "$out" in *"no default"*) echo "PASS onboard with no provider says there is no default";; *) echo "FAIL onboard with no provider says there is no default: $out"; fail=1;; esac
 out=$(npx --yes "$spec" onboard planetscale --name smoke-db --dry-run 2>&1); rc=$?
 check "npx file:<tarball> onboard planetscale --dry-run works with no network" 0 "$rc"
+
+out=$(npx --yes "$spec" bunny --help 2>&1); rc=$?
+check "npx bunny --help exits 0" 0 "$rc"
+case "$out" in *'bunny add --kind mysql|sqlite'*'bunny remove'*) echo "PASS bunny help lists both backends and remove";; *) echo "FAIL bunny help: $out"; fail=1;; esac
+
+# A fake checkout records exactly what the installed CLI passes to the installer.
+# The surrounding commands use no cloud account or credentials.
+source_dir="$work/fixture source"
+mkdir -p "$source_dir/research/bunny-edge"
+cat > "$source_dir/research/bunny-edge/deploy-example.py" <<'PYTHON'
+import os
+import sys
+assert 'CLOUDFLARE_API_TOKEN' not in os.environ
+assert 'BUNNYNET_API_KEY' not in os.environ
+if os.path.exists('stop-installer'):
+    print('installer failed', file=sys.stderr)
+    sys.exit(7)
+print('|'.join(sys.argv[1:]))
+PYTHON
+export CLOUDFLARE_API_TOKEN=not-for-the-bunny-child BUNNYNET_API_KEY=also-not-for-the-bunny-child
+out=$(npx --yes "$spec" bunny add --kind sqlite run --source "$source_dir" --bunny-key-file keyfile --assets 'build assets'); rc=$?
+check "npx bunny SQLite add exits 0" 0 "$rc"
+check "npx bunny SQLite add maps to the existing installer" "up|$empty/run|--bunny-key-file|$empty/keyfile|--assets|$empty/build assets|--sqlite|--wordpress-only" "$out"
+out=$(npx --yes "$spec" bunny add --kind mysql run --source "$source_dir" --bunny-key-file keyfile --assets 'build assets' --mysql-config mysql.json --mysql-ca ca.pem --public-assets public --woocommerce); rc=$?
+check "npx bunny MySQL add exits 0" 0 "$rc"
+check "npx bunny MySQL add maps to the existing installer" "up|$empty/run|--bunny-key-file|$empty/keyfile|--assets|$empty/build assets|--mysql-config|$empty/mysql.json|--mysql-ca|$empty/ca.pem|--public-assets|$empty/public" "$out"
+out=$(npx --yes "$spec" bunny add --kind mysql run --source "$source_dir" --bunny-key-file keyfile --assets assets --mysql-config mysql.json 2>&1); rc=$?
+check "npx bunny refuses MySQL without a CA" 2 "$rc"
+case "$out" in *'requires both --mysql-config and --mysql-ca'*) echo "PASS missing MySQL CA stops before the installer";; *) echo "FAIL missing MySQL CA: $out"; fail=1;; esac
+out=$(npx --yes "$spec" bunny add --kind sqlite run --bunny-key-file keyfile --assets assets 2>&1); rc=$?
+check "npx bunny without a checkout exits 2" 2 "$rc"
+case "$out" in *'--source'*'checkout'*) echo "PASS the package explains the checkout requirement";; *) echo "FAIL missing checkout: $out"; fail=1;; esac
+out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile 2>&1); rc=$?
+check "npx bunny remove requires --delete-data" 2 "$rc"
+case "$out" in *'requires --delete-data'*) echo "PASS remove refuses before the installer without the deletion flag";; *) echo "FAIL remove refusal: $out"; fail=1;; esac
+out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --delete-data); rc=$?
+check "npx bunny remove exits 0" 0 "$rc"
+check "npx bunny remove forwards the run directory" "down|$empty/run|--bunny-key-file|$empty/keyfile" "$out"
+touch "$source_dir/stop-installer"
+out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --delete-data 2>&1); rc=$?
+check "npx bunny propagates a failed installer exit" 7 "$rc"
+check "npx bunny shows the installer error" "installer failed" "$out"
+unset CLOUDFLARE_API_TOKEN BUNNYNET_API_KEY
 
 # Nothing was written inside the package folder: the npx copy holds exactly the golden list (plus what npm itself adds).
 pkgdir=$(find "$work/npm-cache/_npx" -type d -path '*/node_modules/pagefeather' | head -n 1)

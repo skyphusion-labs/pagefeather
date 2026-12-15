@@ -15,6 +15,12 @@ Pagefeather is a framework for WordPress and WooCommerce on Cloudflare. There ar
 
 WooCommerce on b-dosql is a light storefront. A real store uses approach A ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
 
+## Bunny Edge research
+
+Follow the [Bunny CLI setup guide](https://bunny.net/agent-setup.md) for Bunny Edge research. Run `bunny whoami` to verify the account and profile before changing remote resources.
+
+Run `bunny skills install` to add the project-local agent skill. The installer also updates `AGENTS.md`. Submit repository guidance changes through a pull request.
+
 ## Repository layout
 
 Put a file where its kind goes. The inventory and the rulings behind this layout are in [docs/engineering/layout.md](docs/engineering/layout.md) ([#1841](https://github.com/skyphusion-labs/pagefeather/issues/1841)).
@@ -72,6 +78,8 @@ Do not name another project in the docs. Do not compare this project with anothe
 The pull request gate is [.github/workflows/ci.yml](.github/workflows/ci.yml); before a pull request, run every `run:` step that names a file you changed, copied from that file at your branch's head.
 
 Always run the two quick checks, the "PHP syntax" and "Shell syntax" steps in that file.
+
+Shell scripts and their tests must also run under macOS `/bin/bash` (bash 3.2). CI has bash 5 only, so CI does not find a bash 3.2 failure. Run each shell test that you changed with `/bin/bash` on macOS. If you cannot, say so in the pull request. A known trap: in bash 3.2, a bare `case` pattern such as `http)` inside `$( ... )` is a syntax error. Write `(http)` instead.
 
 Run `deploy/tests/precheck.sh` before every push. It is one command, about a minute, with no network and no credentials, and it runs main's fast repo-wide checks (the curl `-q` and argv tests, the dash check, the secret scan, shell and JS syntax, doc links, README conformance, the wrangler render tests, the ci split gate) by calling the same scripts the `ci` steps call. It exits non-zero and names each check that failed. A test (`tests/ci/precheck_wired.py`) keeps its list a subset of the `ci` steps.
 

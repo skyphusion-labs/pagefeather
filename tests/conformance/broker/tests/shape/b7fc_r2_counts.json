@@ -1,0 +1,44 @@
+[
+  {
+    "bucket": "fx-bkt-58",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-11T01:10:00Z"
+  },
+  {
+    "bucket": "fx-bkt-59",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-12T23:10:00Z"
+  },
+  {
+    "bucket": "fx-bkt-60",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-12T23:10:00Z"
+  },
+  {
+    "bucket": "fx-bkt-61",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-12T23:20:00Z"
+  },
+  {
+    "bucket": "fx-bkt-56",
+    "objects": 1,
+    "bytes": 34926,
+    "at": "2026-12-12T22:50:00Z"
+  },
+  {
+    "bucket": "fx-bkt-62",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-12T23:00:00Z"
+  },
+  {
+    "bucket": "fx-bkt-57",
+    "objects": 0,
+    "bytes": 0,
+    "at": "2026-12-12T23:10:00Z"
+  }
+]

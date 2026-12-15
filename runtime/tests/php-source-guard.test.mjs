@@ -67,7 +67,8 @@ test('a path that never stops decoding is refused', () => {
 
 test('index.js refuses such a path before the one call that hands a request to PHP', () => {
 	const src = engineSrc();
-	assert.match(src, /import \{ phpSourcePath, strictIsFile \} from '\.\/php-source-guard\.mjs';/);
+	assert.match(src, /import \{ phpSourcePath \} from '\.\.\/php-source-guard\.mjs';/);
+	assert.match(src, /import \{ strictIsFile \} from '\.\.\/php-source-guard\.mjs';/);
 	const guard = src.indexOf("if (phpSourcePath(url.pathname)) return new Response('Not Found', { status: 404");
 	const calls = [...src.matchAll(/handler\.request\(/g)].map((m) => m.index);
 	assert.equal(calls.length, 1, 'one call hands a web request to PHP; a second one needs its own guard');

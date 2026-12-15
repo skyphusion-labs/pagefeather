@@ -56,7 +56,8 @@
 # /_sqlimport is used on kind a only for append-only steps: info, counts, the object-cache versions reinstall
 # (#1659) and the one admin-password UPDATE. The mysql client must be on PATH; the source IP must be allowed.
 #
-# Steps: check the pin -> gunzip into a mode-700 work dir -> deploy/wfp/site import
+# Steps: check the pin -> gunzip into a mode-700 work dir -> disable the dump admin password and reset key
+# -> deploy/wfp/site import
 # (b-dosql: dump to SQLite; kind a / VARIANT=a: the mysql client, above) -> clear this
 # site's uploads (the fixture is the dump only, so the bucket must not keep the
 # previous store's files) -> replace the admin password with this site's own
@@ -65,8 +66,9 @@
 # UPDATE on the site users table) -> read back: upload objects are 0, a real
 # admin login, the published products through the Store API (?rest_route=, which
 # works under any permalink structure), the orders and users (b-dosql:
-# /_dbcounts; kind a: /_sqlimport?counts=1). Exit 1 on any mismatch. A failed
-# password replace stops the load; the dump admin password must not remain.
+# /_dbcounts; kind a: /_sqlimport?counts=1). A short load always fails. On
+# kind a, six fixture tables may gain rows from cron while the import runs.
+# A failed password replace stops the load with the imported admin password disabled.
 # The clear lists uploads/ in this site's own bucket (wp-wfp-<site>-media), prints the count,
 # deletes each key, and reads the count back. It does not touch _snapshots/ or _build/, and it
 # does not run unless the pin matched and the import replaced the database.
@@ -98,9 +100,9 @@ trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 LOGIN_PW=${MYSQL_PASSWORD:-}; unset MYSQL_PASSWORD
 gzip -dc "$SAMPLE_STORE" > "$WORK/store.sql"
 tail -c 200 "$WORK/store.sql" | grep -q "Dump completed" || { echo "sample store: the dump has no Dump completed footer; nothing loaded" >&2; exit 1; }
-# The admin login, from the dump itself (ID 1).
-LOGIN=$(python3 -I "$HERE/sample-store-admin.py" "$WORK/store.sql")
-[ -n "$LOGIN" ] || { echo "sample store: no admin (ID 1) row in the dump" >&2; exit 1; }
+# Strip the fixture's admin credentials before the import can reach the site.
+LOGIN=$(python3 -I "$HERE/sample-store-admin.py" "$WORK/store.sql" "$WORK/store-import.sql")
+mv "$WORK/store-import.sql" "$WORK/store.sql"
 
 # #2067: the checks above are local (the pin, the dump). The first read of an account is below, so the guard is here: it refuses the
 # production account or site map before anything is read or written (it reads the effective values).
@@ -136,6 +138,7 @@ if [ "$KIND" = a ]; then
   MYSQL_PASSWORD=$LOGIN_PW; LOGIN_PW=""
   mysql_login_stage "$WORK" || { echo "sample store: kind a site $s: the database login is unusable; nothing loaded" >&2; exit 1; }
   export A_LOAD_VIA=mysql
+  export SAMPLE_STORE_ALLOW_CRON_ROWS=1
 else
   LOGIN_PW=""
 fi
@@ -194,21 +197,21 @@ want() { if [ "$2" = "$3" ]; then echo "  ok   $1: $2"; else echo "  FAIL $1: go
 php -r '$p = rtrim(stream_get_contents(STDIN), "\n"); echo "\$wp" . password_hash(base64_encode(hash_hmac("sha384", $p, "wp-sha384", true)), PASSWORD_BCRYPT);' < "$WORK/pw" > "$WORK/hash"
 if [ "$KIND" = a ]; then
   PREFIX=$(curl -q -s -m 60 -K <(hdr) "$O/_sqlimport?info=1" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("prefix") or "")')
-  [ -n "$PREFIX" ] || { echo "sample store: kind a site did not report its table prefix (/_sqlimport?info=1); dump admin password left; stopping" >&2; exit 1; }
+  [ -n "$PREFIX" ] || { echo "sample store: kind a site did not report its table prefix (/_sqlimport?info=1); admin password remains disabled; stopping" >&2; exit 1; }
   python3 -I -c "
 import json, re, sys
 prefix, path = sys.argv[1], sys.argv[2]
 if not re.fullmatch(r'[A-Za-z0-9_]{1,40}', prefix):
-    raise SystemExit('sample store: bad table prefix from /_sqlimport?info=1; dump admin password left; stopping')
+    raise SystemExit('sample store: bad table prefix from /_sqlimport?info=1; admin password remains disabled; stopping')
 h = open(path).read()
 if '\\\\' in h or '\\x00' in h:
-    raise SystemExit('sample store: password hash has a backslash or NUL; dump admin password left; stopping')
+    raise SystemExit('sample store: password hash has a backslash or NUL; admin password remains disabled; stopping')
 lit = h.replace(chr(39), chr(39) * 2)
 sql = 'UPDATE \`%susers\` SET \`user_pass\` = \'%s\', \`user_activation_key\` = \'\' WHERE \`ID\` = 1' % (prefix, lit)
 print(json.dumps({'sql': sql}))
 " "$PREFIX" "$WORK/hash" > "$WORK/pw.ndjson"
   r=$(curl -q -s -m 120 -X POST -K <(hdr) -H 'content-type: application/x-ndjson' --data-binary "@$WORK/pw.ndjson" "$O/_sqlimport")
-  case "$r" in *'"ok":true'*'"statements":1'*) echo "sample store: admin password replaced (kind a /_sqlimport, user ID 1, $LOGIN)" ;; *) echo "sample store: kind a password update failed (dump admin password may remain): ${r:0:200}" >&2; exit 1 ;; esac
+  case "$r" in *'"ok":true'*'"statements":1'*) echo "sample store: admin password replaced (kind a /_sqlimport, user ID 1, $LOGIN)" ;; *) echo "sample store: kind a password update failed (admin password remains disabled): ${r:0:200}" >&2; exit 1 ;; esac
 else
   python3 -I -c 'import json, sys; print(json.dumps({"sql": "UPDATE wp_users SET user_pass = ?, user_activation_key = ? WHERE ID = 1", "params": [open(sys.argv[1]).read(), ""]}))' "$WORK/hash" > "$WORK/pw.ndjson"
   r=$(curl -q -s -m 120 -X POST -K <(hdr) -H 'content-type: application/x-ndjson' --data-binary "@$WORK/pw.ndjson" "$O/_dbimport?append=1")

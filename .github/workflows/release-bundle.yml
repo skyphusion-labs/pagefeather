@@ -149,11 +149,13 @@ jobs:
           (cd "$d" && sha256sum -c SHA256SUMS)
           for m in $(node -e 'for (const x of require(process.argv[1]).modules) console.log(x.name)' "$d/manifest.json"); do cp "$d/$m" "$d/modules/"; done
           node deploy/release/bundle-cli.mjs verify "$d/modules" "$d/manifest.json"
+          node deploy/release/bundle-cli.mjs verify-packs "$d" ""
           # The approach-A bundle: the same check, each module read from its a.-prefixed asset.
           mkdir -p "$d/modules-a"
           (cd "$d" && sha256sum -c a.SHA256SUMS)
           for m in $(node -e 'for (const x of require(process.argv[1]).modules) console.log(x.name)' "$d/a.manifest.json"); do cp "$d/a.$m" "$d/modules-a/$m"; done
           node deploy/release/bundle-cli.mjs verify "$d/modules-a" "$d/a.manifest.json"
+          node deploy/release/bundle-cli.mjs verify-packs "$d" a.
           for f in NOTICE SOURCE LICENSES.tar.gz a.NOTICE a.SOURCE a.LICENSES.tar.gz; do
             [ -f "$d/$f" ] || { echo "::error::published release is missing $f (#584)"; exit 1; }
           done

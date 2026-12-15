@@ -184,7 +184,7 @@ render_conf() {
   if [ "${RENDER_WFP:-0}" = 1 ]; then
     case "${BOOT_SQL_PREFETCH:-}" in ''|off) ;; *) echo "BOOT_SQL_PREFETCH is for deploy/deploy.sh (approach A standalone) only, never a WfP site" >&2; return 2 ;; esac
   else
-    boot_sql_prefetch_check "$VARIANT" || return 2
+    boot_sql_prefetch_check "$VARIANT" "${NAME:-}" || return 2
     boot_sql_prefetch_line
   fi
   # OBJECT_CALL_DEADLINE_S, OBJECT_START_BY_S (#703, #708): deploy/object-time.sh. Unset writes nothing.

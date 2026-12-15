@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Tests of the offline preflight (#2546). Every seeded defect must turn ITS check red, and the clean plan must stay green.
+
+    python3 -I tests/conformance/preflight-test.py
+
+The four rc1212 defects (#2232), then the TM-MR1214 MUST 21 reds, then one green case. Each red case also proves the
+instrument could say red: the same plan without the defect is green (the control). Runs with no network; the preflight
+itself refuses a socket and scrubs the environment of its shells."""
+import copy, json, os, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SH = os.path.join(HERE, "preflight.sh")
+EXAMPLE = os.path.join(HERE, "preflight", "plan.example.json")
+fails = 0
+T = tempfile.mkdtemp(prefix="pf-preflight-test-")
+
+
+def ok(label, cond, extra=""):
+    global fails
+    print("  %s %s%s" % ("ok  " if cond else "FAIL", label, ("\n       " + extra) if (extra and not cond) else ""))
+    if not cond:
+        fails += 1
+
+
+def base():
+    return json.load(open(EXAMPLE))
+
+
+ACCT, RES, ZONE = "32ce15b8" + "0" * 24, "2" * 32, "3" * 32   # fake ids; the account starts with a listed test account (the job refuses any other)
+
+
+def lanes_obj():
+    """A lanes.json in the broker's own schema (parallel.parse_lanes reads it): fake ids, lanes p and w on one account, the declared user l, a results account that is no lane."""
+    return {"schema": 1, "run_root": "/abs/run-root", "seat": "seatuser",
+            "paths": {"lead_dir": "/abs/lead", "seat_dir": "/abs/seat", "vultr_key_file": "/abs/vultr.key"},
+            "accounts": {ACCT: {"token_shape": "account", "zone_id": ZONE}},
+            "results": {"account": RES, "buckets": {"p": "mr1214p-results", "w": "mr1214w-results"}},
+            "lanes": {"p": {"account": ACCT, "prefix": "mr1214p-", "max_boxes": 6, "parallel": 2, "zone": True},
+                      "w": {"account": ACCT, "prefix": "mr1214w-", "max_boxes": 6, "parallel": 2, "zone": False}},
+            "declared": {"l": {"account": ACCT, "prefix": "mr1214l-", "parallel": 1, "owner": "#2549"}}}
+
+
+def lanes_text(mut=None):
+    o = lanes_obj()
+    if mut:
+        mut(o)
+    return json.dumps(o, indent=1, sort_keys=True) + "\n"
+
+
+LEAD_FILES = {"lanes.json": lanes_text(), "lane-p/kinds.json": '{"k": "p"}\n', "lane-w/kinds.json": '{"k": "w"}\n'}   # plan.example.json lead_files
+
+
+def run(plan, name, only=None, files=None):
+    d = os.path.join(T, name)
+    os.makedirs(d)
+    for fn, body in dict(LEAD_FILES, **(files or {})).items():
+        os.makedirs(os.path.dirname(os.path.join(d, fn)), exist_ok=True)
+        open(os.path.join(d, fn), "w").write(body)
+    pp = os.path.join(d, "plan.json")
+    json.dump(plan, open(pp, "w"))
+    cmd = ["bash", SH, "--plan", pp, "--receipt", os.path.join(d, "receipt.json")] + (["--only", only] if only else [])
+    r = subprocess.run(cmd, capture_output=True, text=True, env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"})
+    return r.returncode, r.stdout + r.stderr, os.path.join(d, "receipt.json")
+
+
+def failed_names(out):
+    return [l[5:].split(":")[0] for l in out.splitlines() if l.startswith("FAIL ")]
+
+
+def red_on(label, plan, check, name, only="p-approach-a", files=None):
+    rc, out, _ = run(plan, name, only, files)
+    f = failed_names(out)
+    ok("%s: exit 1" % label, rc == 1, out[-400:])
+    ok("%s: %s is named red" % (label, check), any(x.startswith(check) for x in f), "failed: %s" % f)
+
+
+print("green control")
+rc, out, rcpt = run(base(), "green")
+green_out = out
+ok("the example plan passes (exit 0)", rc == 0, out[-1500:])
+ok("every check is named ok", "PREFLIGHT PASSED" in out and "FAIL" not in out)
+ok("no real network call: 0 real calls on every job", out.count("0 real calls") == 2)
+ok("a receipt is written on a pass", os.path.exists(rcpt))
+ok("the green run names broker-accepts-receipt as ok (the self-check ran)", "ok   broker-accepts-receipt" in green_out, green_out[-600:])
+rc1 = json.load(open(rcpt)) if os.path.exists(rcpt) else {}
+for k in ("jobs", "kinds", "lanes", "caps", "broker_path", "boxes", "broker_sha256", "lanes_file_sha256", "kinds_sha256"):
+    ok("receipt carries %s" % k, k in rc1.get("receipt", {}))
+r1 = rc1.get("receipt", {})
+ok("receipt_format is 2", r1.get("receipt_format") == 2)
+ok("broker_sha256 names broker.py and parallel.py", {"broker.py", "parallel.py"} <= set(r1.get("broker_sha256", {})))
+ok("kinds_sha256 has one hash per lane", sorted(r1.get("kinds_sha256", {})) == ["p", "w"])
+
+print("rc1212 b05: a step() whose local a callee overwrites; and evidence lost")
+text = open(os.path.join(HERE, "box-job.sh")).read()
+head = "helper() { name=changed; }\nstep() { local name=$1; helper; echo \"$name\"; }\n"
+b05 = text.replace("set -u\n", "set -u\n" + head, 1)
+plan = base()
+j = plan["jobs"][0]
+j["script"] = "job.sh"
+j.pop("inputs")
+inputs = base()["jobs"][0]["inputs"]
+hdr = "\n".join("%s='%s'" % kv for kv in sorted(inputs.items())) + "\n"
+mk = lambda t: t.split("\n", 1)[0] + "\n" + hdr + t.split("\n", 1)[1]
+red_on("b05 locals", plan, "locals-clobber", "b05a", files={"job.sh": mk(b05)})
+lost = text.replace('cp "$R/report.json" "$O/report-$label.json" 2>/dev/null', ':', 1)
+assert lost != text
+red_on("b05 evidence lost", plan, "dry-run", "b05b", files={"job.sh": mk(lost)})
+rc, out, _ = run(plan, "b05c", "p-approach-a", {"job.sh": mk(text)})
+ok("b05 control: the unmodified job text is green", rc == 0, out[-800:])
+
+print("rc1212 b09: token budget over MUST 7's 24 h cap")
+plan = base()
+del plan["jobs"][0]["inputs"]["ARM_SECS"]            # the old default: three arms at 36000 s plus 7200 s = 32 h
+plan["lanes"]["p"]["token_ttl_s"] = 86400
+red_on("b09", plan, "token-budget", "b09")
+plan = base(); plan["lanes"]["p"]["token_ttl_s"] = 90000
+red_on("b09 token life above 24 h", plan, "token-budget", "b09b")
+plan = base(); del plan["jobs"][0]["token_life_reason"]
+red_on("MUST 14: more than 3 h with no stated reason", plan, "token-budget", "b09c")
+
+print("rc1212 b10: a fixture object the bucket does not hold")
+plan = base(); plan["fixtures"]["objects"] = ["wp-test-fixtures/sample-store/20261112-OTHER.sql.gz"]
+red_on("b10", plan, "fixtures", "b10")
+red_on("b10 (the dry run fetch 404s too)", plan, "dry-run", "b10b")
+
+print("rc1212 MAX_BOXES: the cap counts the highest reserved number")
+plan = base(); plan["jobs"][0]["box"] = "mr1214p-b14"
+red_on("cap below the highest number", plan, "broker-caps", "cap", only=None)
+def lanes_mut(f):
+    return {"lanes.json": lanes_text(f)}
+red_on("cap below boxes plus retries (lanes.json max_boxes 1)", base(), "broker-caps", "cap2", only=None, files=lanes_mut(lambda o: o["lanes"]["p"].update(max_boxes=1, parallel=1)))
+red_on("parallel caps above the free Hyperdrive configs (lanes.json)", base(), "broker-caps", "cap3", only=None, files=lanes_mut(lambda o: o["lanes"]["p"].update(parallel=25)))
+plan = base(); plan["broker"]["max_boxes"] = 8
+rc, out, _ = run(plan, "cap4")
+ok("a cap in the plan is refused: the caps come from lanes.json (MUST 21)", rc == 1 and "plan" in failed_names(out), out[-500:])
+plan = base(); plan["lanes"]["p"]["account"] = "32ce15b8"
+rc, out, _ = run(plan, "acct8")
+ok("an account in the plan is refused: it comes from lanes.json (MUST 2)", rc == 1 and "plan" in failed_names(out), out[-500:])
+
+print("MUST 21 and the guard checks")
+plan = base(); del plan["jobs"][1]["inputs"]["NAMESPACE"]; plan["jobs"][1]["inputs"]["NAMESPACE"] = "wp-wfp"
+red_on("a default NAMESPACE (the live stack's name)", plan, "owned-names", "own1", only="w-b-dosql")
+plan = base(); plan["jobs"][0]["inputs"]["STATE_BUCKET_NAME"] = "wp-on-cf-tfstate"
+red_on("the live state bucket", plan, "owned-names", "own2")
+plan = base(); plan["jobs"][0]["inputs"]["SITE_WP"] = "mr1214pb99a"
+red_on("a site name of another box", plan, "owned-names", "own3")
+plan = base(); plan["jobs"][0]["creds"] = {"MYSQL_HOST": "pf-mysql-test.mysql.database.azure.com"}
+red_on("pf-mysql-test as the database host", plan, "no-pf-mysql-test", "pm1")
+plan = base(); plan["jobs"][0]["creds"] = {"NOTE": "pf%2Dmysql%2Dtest"}
+red_on("pf-mysql-test, URL-encoded", plan, "no-pf-mysql-test", "pm2")
+plan = base(); plan["jobs"][0]["creds"] = {"MYSQL_HOST": "rc1212-mysql2.mysql.database.azure.com"}
+red_on("a host that is not the exact sprint host", plan, "no-pf-mysql-test", "pm3")
+plan = base(); plan["jobs"][0]["inputs"]["WFP_ZONE_ID"] = "0123456789abcdef0123456789abcdef"
+red_on("a zone variable on a kind that is not a zone kind", plan, "zone-vars", "zone")
+rc, out, _ = run(base(), "prod", files=lanes_mut(lambda o: (o["accounts"].update({"fabcb25d" + "0" * 24: o["accounts"].pop(ACCT)}), [l.update(account="fabcb25d" + "0" * 24) for l in o["lanes"].values()], o["declared"]["l"].update(account="fabcb25d" + "0" * 24))))
+ok("a lane on production is refused (MUST 10)", rc == 1 and "plan" in failed_names(out), out[-600:])
+rc, out, _ = run(base(), "pref", files=lanes_mut(lambda o: o["lanes"]["w"].update(prefix="mr1214p-x-")))
+ok("a prefix that does not match the grammar is refused (MUST 2)", rc == 1 and "plan" in failed_names(out), out[-600:])
+
+print("no network, no credentials")
+text2 = text.replace("set -u\n", "set -u\ncurl -q -s https://example.invalid/x >/dev/null\n", 1)
+plan = base(); plan["jobs"][0]["script"] = "job.sh"; del plan["jobs"][0]["inputs"]
+red_on("a call the fakes do not model", plan, "no-network", "net", files={"job.sh": mk(text2)})
+tokenenv = subprocess.run(["bash", SH, "--plan", os.path.join(T, "green", "plan.json"), "--only", "p-approach-a", "--receipt", os.path.join(T, "g2.json")],
+                          capture_output=True, text=True, env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "CLOUDFLARE_API_TOKEN": "REAL-LOOKING-TOKEN-0123456789", "GH_TOKEN": "x"})
+ok("a token in the caller's environment never reaches the job (still green, 0 real calls)", tokenenv.returncode == 0 and "REAL-LOOKING" not in tokenenv.stdout, tokenenv.stdout[-500:])
+
+print("the receipt")
+d1 = rc1.get("digest")
+plan = base(); plan["jobs"][0]["inputs"]["ARM_SECS"] = "12000"
+rc, out, rcpt2 = run(plan, "rcpt2")
+d2 = json.load(open(rcpt2))["digest"] if rc == 0 and os.path.exists(rcpt2) else None
+ok("a changed job changes the digest", d1 and d2 and d1 != d2, "%s %s" % (d1, d2))
+rc, out, rcpt3 = run(base(), "rcpt3")
+ok("the same plan gives the same digest", rc == 0 and json.load(open(rcpt3))["digest"] == d1)
+plan = base(); plan["fixtures"]["objects"] = []
+rc, out, rcpt4 = run(plan, "rcpt4")
+ok("a red run writes NO receipt", rc == 1 and not os.path.exists(rcpt4))
+for label, files in (("kinds.json of lane P", {"lane-p/kinds.json": '{"k": "p", "changed": 1}\n'}), ("lanes.json", {"lanes.json": lanes_text(lambda o: o["lanes"]["p"].update(max_boxes=7))})):
+    rc, out, rcpt5 = run(base(), "rcpt5-" + label.split()[0].replace(".", ""), files=files)
+    ok("a changed %s changes the digest (ernst #2559 finding 7)" % label, rc == 0 and json.load(open(rcpt5))["digest"] != d1, out[-300:])
+plan = base(); del plan["lead_files"]
+rc, out, rcpt6 = run(plan, "rcpt6")
+ok("no lead_files: the plan is red and NO receipt is written", rc == 1 and "plan" in failed_names(out) and not os.path.exists(rcpt6), out[-400:])
+plan = base(); plan["lead_files"]["kinds"].pop("w")
+rc, out, rcpt7 = run(plan, "rcpt7")
+ok("a lane with no kinds.json: lead-files is red", rc == 1 and "lead-files" in failed_names(out), out[-400:])
+
+print("receipt format 2 against the broker's real reader (#2562, MUST 21)")
+sys.path.insert(0, os.path.join(HERE, "broker"))
+import parallel as par
+import broker as brk   # the broker's own file readers: receipt_files() reads these same paths
+ROUND = os.path.join(T, "green")
+
+
+def broker_files(lanes_b, kinds_b, broker_files=None):
+    """The dict the broker hands verify_receipt: its own readers (RECEIPT_FILE_PATHS, broker_source_files), the lanes.json bytes it parsed, this lane's kinds.json."""
+    up = os.path.dirname(brk.HERE)
+    out = {key: brk._rb(os.path.join(up, rel)) for key, rel in brk.RECEIPT_FILE_PATHS}
+    out["broker_files"] = broker_files if broker_files is not None else brk.broker_source_files()
+    out["lanes_file"], out["kinds_file"] = lanes_b, kinds_b
+    return out
+
+
+def refused(wrapper, lane, files):
+    try:
+        par.verify_receipt(wrapper, lanes, lane, files)
+    except par.Refused as e:
+        return str(e)
+    return None
+
+
+good = json.load(open(rcpt))
+lb = open(os.path.join(ROUND, "lanes.json"), "rb").read()
+lanes, lanes_bytes = par.read_lanes(os.path.join(ROUND, "lanes.json"))
+kb = {l: open(os.path.join(ROUND, "lane-%s" % l, "kinds.json"), "rb").read() for l in ("p", "w")}
+ok("the receipt keys are exactly the broker's RECEIPT_KEYS", set(good["receipt"]) == set(par.RECEIPT_KEYS) and good["receipt"]["receipt_format"] == par.RECEIPT_FORMAT)
+for l in ("p", "w"):
+    r = refused(good, l, broker_files(lb, kb[l]))
+    ok("the broker's verify_receipt accepts the preflight's receipt for lane %s" % l, r is None, str(r))
+ok("the receipt lanes are the lanes.json letters with the full account and prefix", good["receipt"]["lanes"] == {l: {"account": ACCT, "prefix": "mr1214%s-" % l, "retries": 1} for l in ("p", "w")}, str(good["receipt"]["lanes"]))
+ok("caps.lanes.<letter> are the lanes.json caps", good["receipt"]["caps"] == {"lanes": {l: {"max_boxes": 6, "parallel": 2} for l in ("p", "w")}}, str(good["receipt"]["caps"]))
+ok("the lanes file hash is the hash of the bytes the broker parsed", good["receipt"]["lanes_file_sha256"] == par._sha(lanes_bytes))
+
+
+def reseal(r):
+    return {"receipt": r, "digest": par.receipt_digest(r), "checks": 1, "failed": 0, "caps": r["caps"], "created_utc": "", "result": "pass"}
+
+
+old1 = json.loads(json.dumps(good["receipt"]))   # the format the merged preflight (#2552) wrote: format 1 keys, plan lanes P and W, 8 hex accounts, the plan's caps
+for k in ("broker_sha256", "lanes_file_sha256", "kinds_sha256"):
+    del old1[k]
+old1["receipt_format"] = 1
+old1["lanes"] = {"P": {"account": "32ce15b8", "prefix": "mr1214p-", "token_ttl_s": 54000, "retries": 1}, "W": {"account": "32ce15b8", "prefix": "mr1214w-", "token_ttl_s": 54000, "retries": 1}}
+old1["caps"] = {"max_boxes": 8, "counter": "lane", "lanes": {"P": {"max_boxes": 6, "parallel": 2}, "W": {"max_boxes": 6, "parallel": 2}}}
+r = refused(reseal(old1), "p", broker_files(lb, kb["p"]))
+ok("an old format 1 receipt (the interim lane and caps model) is refused by the broker", r is not None and "format" in r, str(r))
+old2 = json.loads(json.dumps(good["receipt"]))   # format 2 keys but the interim lane model: plan lanes P and W, 8 hex accounts
+old2["lanes"] = {"P": {"account": "32ce15b8", "prefix": "mr1214p-", "retries": 1}}
+old2["lanes_sha256"] = par._sha(par.canonical(old2["lanes"]).encode())
+r = refused(reseal(old2), "p", broker_files(lb, kb["p"]))
+ok("format 2 keys with the interim plan lane model are refused", r is not None, str(r))
+r = refused(good, "p", broker_files(lb, b'{"k": "changed"}\n'))
+ok("a changed kinds.json after the receipt is refused", r is not None and "kinds.json" in r, str(r))
+r = refused(good, "p", broker_files(lb + b" ", kb["p"]))
+ok("a changed lanes.json after the receipt is refused", r is not None and "lanes.json" in r, str(r))
+bf = dict(brk.broker_source_files()); bf["parallel.py"] = bf["parallel.py"] + b"#"
+r = refused(good, "p", broker_files(lb, kb["p"], bf))
+ok("a changed broker file after the receipt is refused", r is not None and "parallel.py" in r, str(r))
+
+print("the preflight's own self-check goes red when the broker would refuse")
+sys.path.insert(0, HERE)
+import preflight as pf
+plan, probs = pf.load_plan(os.path.join(ROUND, "plan.json"))
+ok("the green plan loads in-process with no problem", not probs, str(probs))
+texts = {j["name"]: pf.build_text(j, ROUND) for j in plan["jobs"]}
+lead = pf.lead_files(plan, ROUND)
+fb = pf.file_bytes(plan, lead)
+w = pf.make_wrapper(plan, texts, lead, fb)
+ok("broker_accepts is empty for the real receipt (control)", pf.broker_accepts(plan, w, lead, fb) == [], str(pf.broker_accepts(plan, w, lead, fb)))
+w2 = json.loads(json.dumps(w)); w2["receipt"]["lanes"]["p"]["account"] = "32ce15b8"; w2["digest"] = par.receipt_digest(w2["receipt"])
+bad = pf.broker_accepts(plan, w2, lead, fb)
+ok("broker_accepts names the lane when the receipt carries an 8 hex account", len(bad) >= 1 and "lane p" in bad[0], str(bad))
+w3 = json.loads(json.dumps(w)); w3["receipt"]["receipt_format"] = 1; w3["digest"] = par.receipt_digest(w3["receipt"])
+ok("broker_accepts names a wrong format", any("format" in x for x in pf.broker_accepts(plan, w3, lead, fb)), str(pf.broker_accepts(plan, w3, lead, fb)))
+
+print("ernst review of #2566 (findings 1, 2, 3, 7)")
+# finding 1: a plan that only the self-check refuses. The box mr1214p-b1 passes the plan grammar and every job check, but is not a broker stem (mr1214<letter>-bNN), so
+# parallel.verify_receipt refuses it. The exit 1, the one red check and NO receipt prove main() runs broker-accepts-receipt before it writes.
+plan = base(); jb = plan["jobs"][0]
+jb["box"] = "mr1214p-b1"
+jb["inputs"].update({"SITE_WP": "mr1214pb1a", "SITE_WC": "mr1214pb1b", "SITE_WCAPI": "mr1214pb1c", "STATE_BUCKET_NAME": "mr1214p-b1-tfstate"})
+rc, out, rcpt8 = run(plan, "selfcheck", only=None)
+ok("a box the broker refuses: the self-check alone is red, exit 1, NO receipt (main runs broker-accepts-receipt before the write)",
+   rc == 1 and failed_names(out) == ["broker-accepts-receipt"] and "the broker would refuse the receipt for lane p" in out and not os.path.exists(rcpt8), "%s\n%s" % (failed_names(out), out[-700:]))
+# finding 2: the plan does not pick the sprint host
+plan = base(); plan["lanes"]["p"]["mysql_host"] = "other-server.mysql.database.azure.com"
+rc, out, rcpt9 = run(plan, "host1")
+ok("a lane mysql_host that is not the sprint host is refused (parallel.host_ok), NO receipt", rc == 1 and "plan" in failed_names(out) and "sprint host" in out and not os.path.exists(rcpt9), out[-500:])
+plan = base(); plan["lanes"]["p"]["mysql_host"] = "pf-mysql-test.mysql.database.azure.com"
+rc, out, _ = run(plan, "host2")
+ok("the live server as the lane host is refused", rc == 1 and "plan" in failed_names(out), out[-500:])
+# finding 3: the resident Hyperdrive count is required and shrinks the room
+plan = base(); del plan["broker"]["other_users_hyperdrive"]
+rc, out, _ = run(plan, "hd0")
+ok("broker.other_users_hyperdrive is required (no silent 0)", rc == 1 and "plan" in failed_names(out) and "other_users_hyperdrive" in out, out[-500:])
+plan = base(); plan["broker"]["other_users_hyperdrive"] = -1
+rc, out, _ = run(plan, "hd0b")
+ok("a negative resident count is refused", rc == 1 and "plan" in failed_names(out), out[-500:])
+HD = lambda o: (o["lanes"]["p"].update(max_boxes=12, parallel=11), o["lanes"]["w"].update(max_boxes=12, parallel=10))   # 11 + 10 + the declared user 1 = 22
+red_on("parallel caps (22) above the room left by 4 resident configs (21): check_hyperdrive_room", base(), "broker-caps", "hd1", only=None, files={"lanes.json": lanes_text(HD)})
+# control for the case above, in process: the same lanes are fine when the baseline holds no resident config, so it is the resident count that made it red
+hd = os.path.join(T, "hdctl"); os.makedirs(os.path.join(hd, "lane-p")); os.makedirs(os.path.join(hd, "lane-w"))
+for fn, body in dict(LEAD_FILES, **{"lanes.json": lanes_text(HD)}).items():
+    open(os.path.join(hd, fn), "w").write(body)
+hplan = base(); json.dump(hplan, open(os.path.join(hd, "plan.json"), "w"))
+hp, hprobs = pf.load_plan(os.path.join(hd, "plan.json"))
+LB = {"p": [("p-approach-a", "mr1214p-b01")], "w": [("w-b-dosql", "mr1214w-b01")]}
+red = pf.check_caps(hp, LB)[0]
+hp["broker"]["other_users_hyperdrive"] = 0
+green = pf.check_caps(hp, LB)[0]
+ok("the 22 parallel caps: red with 4 resident configs, green with 0 (the resident count decides)", not hprobs and len(red) >= 1 and "Hyperdrive" in red[0] and green == [], "%s %s %s" % (hprobs, red, green))
+# finding 7: plan shapes that ended in a traceback
+plan = base(); plan["lanes"]["p"] = "x"
+rc, out, _ = run(plan, "shape1")
+ok("a lane that is a string is refused with a message, no traceback", rc == 1 and "plan" in failed_names(out) and "Traceback" not in out, out[-500:])
+plan = base(); plan["broker"] = 5
+rc, out, _ = run(plan, "shape2")
+ok("a broker that is a number is refused with a message, no traceback", rc == 1 and "plan" in failed_names(out) and "Traceback" not in out, out[-500:])
+
+import shutil
+shutil.rmtree(T, ignore_errors=True)
+print("\n%d failing case(s)" % fails)
+sys.exit(1 if fails else 0)

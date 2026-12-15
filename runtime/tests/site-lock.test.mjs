@@ -66,7 +66,7 @@ test('index.js sendEmail returns nothing when the demo lock is on, before any se
 });
 
 test('index.js adds the lock defines to the generated wp-config', () => {
-	assert.ok(src.includes('lines.push(...lockDefines(ENV));'));
+	assert.ok(src.includes('lines.push(...lockDefines(ctx.env));'));
 });
 
 // The Hyperdrive store (#431) runs index-a-lean.js. It must reuse index.js's worker
@@ -77,8 +77,8 @@ test('approach A (index-a-lean.js) boots through index.js, so its wp-config gets
 	assert.match(lean, /^import worker, \{[^}]*\} from '\.\/index\.js';$/m, 'index-a-lean.js does not take its worker from index.js');
 	assert.match(lean, /^export default worker;$/m, 'index-a-lean.js does not export index.js worker');
 	assert.ok(!/wp-config|lockDefines|define\(/.test(lean), 'index-a-lean.js writes wp-config itself');
-	const boot = src.slice(src.indexOf('async function boot(origin) {'));
-	const at = boot.indexOf('lines.push(...lockDefines(ENV));');
+	const boot = src.slice(src.indexOf('async function boot(origin, ctx) {'));
+	const at = boot.indexOf('lines.push(...lockDefines(ctx.env));');
 	assert.ok(at > 0, 'boot does not add the lock defines');
 	const before = boot.slice(0, at).split('\n').slice(-3).join('\n');
 	assert.ok(!/^\s*if \(/m.test(before.split('\n').pop()), 'the lock defines line is gated');

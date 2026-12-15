@@ -10,10 +10,16 @@ This page lists what does not work yet, or works only with care, so you can plan
 
 PlanetScale speed: [results](../results.md), sections "#1706 load on PlanetScale, approach A" and "#1819 load on PlanetScale, WfP kind a", and the "#1738 admin speed" rows.
 
-**Conformance on main (run #2068, 2026-12-09 to 2026-12-10, main `f3622c64`, [results](../results.md#2068-conformance-on-every-tier-sprint-cf1209)).** MySQL is PlanetScale `us-east` with `PLACEMENT=aws:us-east-1`. Each item below is measured, and the limits of each measurement are in that section.
+**Conformance on the release candidate (rc1212, RC2 main `5c54b93d`, 2026-12-13, Azure MySQL eastus, [results](../results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)).** Each arm ran once, on a paid test account, so a LATENCY failure here is not reproduced. The per-test tables are in the [raw README](../results-raw/rc1212/README.md).
+- **Approach A:** WordPress 19 of 22, WooCommerce 193 of 229, REST API 214 of 214. The 3 WordPress failures are LATENCY, each with a server request of 2 s or more in its window. Of the 36 WooCommerce failures, 28 are LATENCY (9 of them strict-mode alert failures). No write-loss, memory-reset or PHP-fatal event fell in the arm windows.
+- **WfP kind a:** WordPress 22 of 22, WooCommerce 192 of 229 (3 skipped), REST API 214 of 214. Of the 34 WooCommerce failures, 28 are LATENCY.
+- **WfP b-dosql:** WordPress 19 of 22, WooCommerce 171 of 229 (8 skipped), REST API 239 of 244 (2 skipped). This tier loses writes after isolate memory resets: see [the measured write-load windows](#woocommerce-on-the-built-in-database-the-measured-write-load-windows-1572-1593-1632).
+- **c1 (the container path):** not run. See [what the rc1212 runs did not cover](#what-the-rc1212-runs-did-not-cover).
+
+**Earlier run, and the last PlanetScale measurement (run #2068, 2026-12-09 to 2026-12-10, main `f3622c64`, [results](../results.md#2068-conformance-on-every-tier-sprint-cf1209)).** MySQL is PlanetScale `us-east` with `PLACEMENT=aws:us-east-1`. Each item below is measured, and the limits of each measurement are in that section.
 - **Approach A on PlanetScale:** WordPress has a median of 20.5 of 22 over 6 runs (17 to 22), and the REST API passes 214 of 214. Three of the six runs are a control at `5f0eb9b0`. It contains the #2028 and #2029 split steps and tests only the later ones (#2037, #2030, #2038, #2039, #2041). It gave the same spread. The WooCommerce browser suite did not start: its login setup timed out on cold isolate boots. The cause is the per-query cost (about 15 ms) and the query count, about 100 for a post save ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). The same build on Azure westus2 had a median of 22 of 22. Azure costs the same per query, but it runs with the options cache versions on, so it makes about half the queries. Those versions need database triggers, which PlanetScale does not have.
 - **WfP kind a on PlanetScale:** WordPress passes 20 of 22, WooCommerce 184 of 229 and the REST API 213 of 214. Most new WooCommerce failures have a slow request in the window ([#1078](https://github.com/skyphusion-labs/pagefeather/issues/1078)). Five email update-propagation tests read the wrong state with every request answered ([#2086](https://github.com/skyphusion-labs/pagefeather/issues/2086), cause not found).
-- **WfP b-dosql does not run on main:** its seeds fail with 500. The lazy engine's hot-profile default is the cause. With that default off, every seed passes (wc 162 of 229, wc-api 239 of 244). The fix is [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089).
+- **WfP b-dosql did not run in #2068:** its seeds failed with 500. The lazy engine's hot-profile default was the cause. With that default off, every seed passed (wc 162 of 229, wc-api 239 of 244). The fix, [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), is closed, and the rc1212 run above did run this tier.
 
 **The built-in database (b-dosql) is for small or simple sites.** Measured in run #1682 (2026-12-04, v0.3.0): WooCommerce passed 82 of 229 on WfP b-dosql, against 219 of 229 on approach A and 196 of 229 on WfP kind a. In run #2068, b-dosql with the hot profile off passed 162 of 229, and the v0.3.0 engine passed 191 of 229 (one run each). These defects are open (checked on GitHub 2026-12-06):
 - [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572): write loss and Durable Object memory resets with WooCommerce.
@@ -22,6 +28,33 @@ PlanetScale speed: [results](../results.md), sections "#1706 load on PlanetScale
 - [#1719](https://github.com/skyphusion-labs/pagefeather/issues/1719): wordfence and wpforms-lite fail on memory.
 - [#1714](https://github.com/skyphusion-labs/pagefeather/issues/1714): wordpress-seo activation fails.
 - [#1790](https://github.com/skyphusion-labs/pagefeather/issues/1790): complianz-gdpr, duplicator and google-listings-and-ads break a site.
+
+## What the rc1212 runs did not cover
+
+Dated 2026-12-14 (sprint rc1212, [#2232](https://github.com/skyphusion-labs/pagefeather/issues/2232)). A path with no row is not shown to work, and not shown to fail.
+
+**What passed on RC2 `5c54b93d`, and the limit of each row** (stranger rows on [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861)):
+- **Import into a built-in database site (b-dosql):** PASS ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7672228031)). The source site had one active plugin, not two, because a fixture download failed, so an import of two plugins is not measured.
+- **WfP kind a install on Azure MySQL:** PASS ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7672939459)). This is the install half only. The `site import` half did not run (below).
+- **The Free start (built-in database):** PASS ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7673759519)). One run. The account is a test account with earlier residents, not a new sign-up, and the macOS lines of step 2 did not run.
+
+**What passed on RC3 `5ea1165c` (2026-12-14, Paid window W6, Azure `rc1212-mysql`), and the limit of each row:**
+- **Import into approach A (mysqlimp) with the client load (`A_LOAD_VIA=mysql`):** PASS on the import path ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7691088173)). All 12 tables matched (214 rows), and the media, REST facts, logins and theme were equal. One run, on a small source site (6 posts, 3 pages, 1 media file, no plugins), so a store or a large site is not measured. After the import, `wp_posts` had one more row than the source. It appeared after the site served its first requests, and its post type was not recorded.
+- **The a2 import (`deploy/import/README.md`, variant a):** the Worker route (`/_sqlimport`) is refused on a standalone `deploy.sh` site before any statement runs, as the README says (the client printed the refusal text; the row did not record the status code). The client route (`A_LOAD_VIA=mysql`) PASSED, with the same checks and limits as the row above ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7691381273)). On RC3 the refusal also printed a false warning that the tables had been dropped ([#2504](https://github.com/skyphusion-labs/pagefeather/issues/2504); the fix is [#2505](https://github.com/skyphusion-labs/pagefeather/pull/2505)).
+
+**Not run:**
+- **c1 (the container path), conformance:** not run. `tests/conformance/box-job.sh` has no c1 kind. A c1 kind needs a token with Account API Tokens edit, which no broker path carries, a security-reviewed change to the box job's token and host checks, and its own Paid window ([ruling](https://github.com/skyphusion-labs/pagefeather/issues/2232#issuecomment-7681961984)). Follow it in [#2489](https://github.com/skyphusion-labs/pagefeather/issues/2489).
+- **c1 install and c1 import, stranger rows:** not run, for the same token reason ([MUST 8 ruling](https://github.com/skyphusion-labs/pagefeather/issues/2232#issuecomment-7669585768)). Follow it in [#2489](https://github.com/skyphusion-labs/pagefeather/issues/2489).
+- **WfP kind a `site import` on Azure:** not measured on RC2 or RC3. On RC3 the run reached step 3 of the [WfP import](../../deploy/wfp/README.md) (`site update` with the `IMPORT_*` line) twice and stopped there both times ([b16 and b17](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7692209717), [b18](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7692848253)). Without `REPLACE_INPUTS=1` the update is refused (the docs now say to set it). With it, the new build goes live and the site check passes, but `site update` ends with exit 1 and records no build inputs: a product defect on kind a, [#2511](https://github.com/skyphusion-labs/pagefeather/issues/2511) (open). Until it is fixed, a later plain `site update` of that site is refused. No page says how to get the site user's login for the load ([#2426](https://github.com/skyphusion-labs/pagefeather/issues/2426), open; a fix is in review as [#2453](https://github.com/skyphusion-labs/pagefeather/pull/2453)).
+- **WfP `site import` from a driver-made SQLite file:** not run. No step in this repository makes that file from a stock site; the docs say so ([WfP](../../deploy/wfp/README.md), [import](../../deploy/import/README.md#a-source-that-is-already-sqlite)). Use a MySQL dump. The pi1211 row has the reason ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618732103)).
+- **`npx pagefeather` through the WfP and standalone groups:** no rc1212 row on #1861. It needs the released version ([plan](https://github.com/skyphusion-labs/pagefeather/issues/2232#issuecomment-7671327730), item 3 of [#2232](https://github.com/skyphusion-labs/pagefeather/issues/2232)).
+- **AWS and Google Cloud MySQL:** Azure is the recommended host, and every rc1212 row ran the Azure branch. `onboard aws` and `onboard gcp` (RDS, Aurora and Cloud SQL, [#2381](https://github.com/skyphusion-labs/pagefeather/pull/2381)) have offline tests only and never ran live ([ruling](https://github.com/skyphusion-labs/pagefeather/issues/2232#issuecomment-7668373375); [setup page](../../deploy/README.md#aws-and-google-cloud-mysql-origins)).
+
+**Open defects from the rc1212 rows** (open on 2026-12-14):
+- [#2425](https://github.com/skyphusion-labs/pagefeather/issues/2425): seven import doc defects. For example, on a fresh clone the dry run stops at the version check before it prints the deploy line, and Start here installs no PHP.
+- [#2426](https://github.com/skyphusion-labs/pagefeather/issues/2426): the site user's login for `site import` on Azure (above).
+- [#2449](https://github.com/skyphusion-labs/pagefeather/issues/2449): five WfP kind a on Azure doc gaps, such as the import client and firewall rule, and what `site remove` and `down.sh` leave behind. A fix is in review as [#2456](https://github.com/skyphusion-labs/pagefeather/pull/2456).
+- [#2511](https://github.com/skyphusion-labs/pagefeather/issues/2511) (product): on WfP kind a, `site update` with `IMPORT_*` goes live but records no build inputs and ends with exit 1 (above).
 
 ## Open from the sb1120 conformance runs (#759)
 
@@ -149,7 +182,11 @@ On the built-in database (b-dosql) with WooCommerce, a write-heavy request can s
 
 One window is 16 batch product creates on one throwaway site. Run #1572. Build ids, the protocol and the raw lines: [results](../results.md).
 
+**Newer run, 2026-12-13 (rc1212-b13, RC2 main `5c54b93d`).** On WfP b-dosql with WooCommerce, writes are lost after Durable Object isolate memory resets. The WooCommerce suite passed 171 of 229. Of its 50 failures, 25 have a write-loss event in the test window and 3 have a 5xx in the test error. In the arm windows, write-loss events were 3 (wp), 28 (wc) and 2 (wc-api), and isolate memory resets were 11 in wc and 2 in wc-api ([results](../results.md#2232-rc2-conformance-on-azure-mysql-paid-window-w5-sprint-rc1212)). The same run counted 14 `frame-recover` events with an open frame, where rows were undone ([rc1212 checkpoint 13](https://github.com/skyphusion-labs/pagefeather/issues/2232#issuecomment-7681828972)). This is the open class of [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572) (also [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022) and [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570)); no new issue was filed. It is one run with no repeat. Use the MySQL option for a store.
+
 #### Conformance notes for this tier (from the README, 2026-12-04)
+
+These notes are dated 2026-12-04. The newest run is the 2026-12-13 paragraph above: wc passed 171 of 229, wc-api 239 of 244, and write loss is still open.
 
 - **Built-in database (b-dosql)** loses writes under the WordPress suite ([#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). The WooCommerce suites now run to the end on b-dosql, but the result is not stable because of the memory limit ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)): the REST API suite (wc-api) passed 193 of 244 in its one run, and the WooCommerce suite (wc) passed between 49 and 110 of 229 across three runs on the same product code. Use the MySQL option for a store until those are fixed. The table above is run #1558. Newer runs on this tier (v0.3.0 product code, the sample store loaded, runs wc1202s, wc1202w, wc1202k and wc1202g) passed 18 to 20 of 22 in the WordPress suite across four runs; the failures were memory resets, the accepted limit below ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). In the three runs that measured WooCommerce, wc passed 110, 49 and 60 of 229 (wc1202w, wc1202k, wc1202g). wc-api ran only in wc1202g; in the other two it did not run, because of a harness defect ([#1672](https://github.com/skyphusion-labs/pagefeather/issues/1672)) and a store reset that lost a write ([#1676](https://github.com/skyphusion-labs/pagefeather/issues/1676)). The rows are `#1632 wc1202s`, `#1632 wc1202w`, `#1632 wc1202k` and `#1632 wc1202g` (WfP b-dosql) in [results](../results.md); they are not in the table because the table holds one run.
 
@@ -221,6 +258,12 @@ The steps are in [onboarding](onboarding.md#the-npm-package-no-clone). These are
 - **`site add` prints the admin password once, on stdout** (#1802, above). Do not run it where stdout is kept.
 - **The token file** (`--token-file`) is removed only when the Worker upload was never started. After the upload starts, it is kept, and the message names it (#1802, fixed in #2021).
 - **A test gap that stays open (#1733, T1).** No test fails when a caller of `provider-caps-cli.mjs` reads exit 0 alone. The callers are bash scripts, and the package does not ship them. So this limit does not reach the npm path. It stays open for the clone path.
+
+## Standalone Worker media bucket checks (#2254)
+
+`worker remove --delete-data` checks bindings on the returned page of standalone Workers. It has no inventory of dispatch namespace Workers, Pages projects, or later pages. A bucket shared by one of those deployments can pass the check. Keep a dedicated bucket for each standalone site.
+
+If a bucket creation succeeds but its response is lost, a repeated add can refuse because the bucket now exists. The command has no ownership mark on the bucket to prove which run made it. Check the first run's output and the bucket before retrying.
 
 ## Requests to the site's own URL (#1157)
 
@@ -426,6 +469,10 @@ What does not fit:
 Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were over the 64 MiB Worker bundle limit, and SEOPress (63.05 MiB) was over the 62 MiB upload gate. Those figures were measured before remote packs (#279); not re-measured under the default remote packs (#634). Remote packs (SITE_REMOTE) became the default in #595.
 
 #1022 and #1253 are open. #1022 is the memory reset when `post-new.php` runs on a hot isolate. #1253 is the compiled-script set a cold boot opens.
+
+## Database move checks row counts (#2374)
+
+The move from the built-in database to MySQL compares row counts. It has no per-table content digest. Equal counts do not catch a changed value, such as a rounded large integer or a change to invalid UTF-8 during export. The JSON export uses JavaScript numbers, which cannot represent every integer above 2^53 - 1 exactly.
 
 ## A killed media upload on approach A (#1039)
 

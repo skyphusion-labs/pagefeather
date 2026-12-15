@@ -130,7 +130,7 @@ c1_config() {
   # URL), so it must be known before the deploy: ask the API for the account's
   # workers.dev subdomain.
   if [ -z "${PUBLIC_HOST:-}" ]; then
-    # cf_curl puts the token in a mode-600 config, not in the arguments (ps).
+    # cf_curl streams the token to curl on stdin.
     sub=$(cf_curl -sf "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/workers/subdomain" \
       | python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["subdomain"])')
     PUBLIC_HOST="$NAME.$sub.workers.dev"

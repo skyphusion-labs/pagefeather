@@ -63,7 +63,7 @@ export PSCALE_ORG=... PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN
 npx pagefeather@<version> worker add --kind a my-site --planetscale --token-file ./my-site.token
 ```
 
-- **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). The `worker` command is on `main` and in no release yet: the latest release, 0.4.3, does not have it (`git tag --contains 45dc1bbb` lists no tag, read 2026-12-11). Use the first release after 0.4.3. Until then, run it from a clone as `node bin/pagefeather.mjs worker add ...`. A clone has no pinned bundle, so first build one: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <folder>` (2 min 48 s on the laptop, measured 2026-12-11). Then set `A_BUNDLE_DIR=<folder>/modules` on the `worker add` line. Without it, the command refuses and makes nothing ([A_BUNDLE_DIR](onboarding.md#step-3-add-a-type-a-site)).
+- **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). Use `pagefeather@0.5.0` or later. The `worker` command first shipped in 0.5.0 ([#2230](https://github.com/skyphusion-labs/pagefeather/issues/2230); `npx -y pagefeather@0.5.0 worker --help` exits 0, run 2026-12-14). A release before 0.5.0 does not have it. Only for such a version, run it from a clone as `node bin/pagefeather.mjs worker add ...`. A clone has no pinned bundle, so first build one: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <folder>` (2 min 48 s on the laptop, measured 2026-12-11). Then set `A_BUNDLE_DIR=<folder>/modules` on the `worker add` line. Without it, the command refuses and makes nothing ([A_BUNDLE_DIR](onboarding.md#step-3-add-a-type-a-site)).
 - The one command checks the plan, fetches the bundle, then (with `--planetscale` only) makes the PlanetScale database and the Hyperdrive config (named after the site), then makes the Worker, marks it as yours (the tag `pagefeather-standalone`), installs WordPress and checks the site. It prints no secret. It prints a JSON summary with the site address and the check result (and the database name, with `--planetscale`), and the login page last.
 - With `--hyperdrive <id>`, no database is made and the placement is required.
 - **It never prints the admin password.** It writes `my-site.admin.json` (mode 600) with the user and the password. Log in, change the password, then delete that file.
@@ -92,8 +92,18 @@ npx pagefeather@<version> worker add --kind a my-site --planetscale --token-file
    pscale database delete <database> --org "$PSCALE_ORG" --force
    ```
 
-   `<database>` is `database.name` in the JSON summary of `worker add`. `--force` is needed when there is no terminal ([why](onboarding.md#get-planetscale-through-cloudflare)). The Hyperdrive config `my-site` stays on your account until you delete it too ([how](../../deploy/onboard/README.md)).
-3. Delete the token file `my-site.token` and the admin file `my-site.admin.json`, and delete the API token in Cloudflare.
+   `<database>` is `database.name` in the JSON summary of `worker add`. `--force` is needed when there is no terminal ([why](onboarding.md#get-planetscale-through-cloudflare)). The Hyperdrive config `my-site` stays on your account until you delete it too (step 3).
+3. Delete the media bucket and the Hyperdrive config. `worker remove` keeps both. Run these in a clone of this repository, with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` set (the token needs Workers R2 Storage Edit and Hyperdrive Edit). The bucket is named `pf-sa-<site>-media`. Delete its files first, because Cloudflare refuses to delete a bucket that is not empty. The Hyperdrive id is `HYPERDRIVE_ID` in `onboard.env`, or the `--hyperdrive` value you gave to `worker add`:
+
+   ```sh
+   ./deploy/wr r2 bucket list                              # find pf-sa-my-site-media
+   # empty the bucket (dashboard: R2, the bucket, Settings, or any S3 tool), then:
+   ./deploy/wr r2 bucket delete pf-sa-my-site-media
+   ./deploy/wr hyperdrive delete <hyperdrive-id>
+   ```
+
+   This cannot be undone. The media files of the site are in that bucket.
+4. Delete the token file `my-site.token` and the admin file `my-site.admin.json`, and delete the API token in Cloudflare.
 
 ## Other ways to install
 

@@ -1,0 +1,4 @@
+#!/bin/bash
+# preflight fake: the same on macOS and Ubuntu. `-c` accepts (the pinned zip is a fake file; the hash itself is not checked here).
+case "${1:-}" in -c) cat >/dev/null; echo "(fake): OK"; exit 0 ;; esac
+if [ $# -gt 0 ]; then shasum -a 256 "$@"; else shasum -a 256 | sed 's/-$/-/'; fi

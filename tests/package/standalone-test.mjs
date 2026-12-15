@@ -61,6 +61,7 @@ function makeCf(init = {}) {
       }
       if (method === 'PATCH') {
         if (!s) return nf(10007);
+        if (st.failTagRepair) return bad(400, 10000);
         const parts = [...init2.body.keys()];
         const settings = JSON.parse(await init2.body.get('settings').text());
         (st.patches = st.patches || []).push({ path, parts, settings, type: init2.body.get('settings').type });
@@ -90,6 +91,7 @@ function makeCf(init = {}) {
         if (st.doShared && st.doShared.includes(n) && !query.includes('force=true')) return bad(403, 10064);
         if (st.breakOnDelete) (st.brokenSettings = st.brokenSettings || new Set()).add(n);
         if (!st.deleteStuck || n.startsWith('pf-plancheck-')) st.scripts.delete(n);
+        if (st.delete404) return nf(10007);
         return okJ({});
       }
       if (method === 'PUT') {
@@ -98,6 +100,9 @@ function makeCf(init = {}) {
           if (st.plan === 'free') return bad(400, 100328);
           if (st.plan === 'weird') return bad(403, 10000);
         }
+        // Cloudflare refuses a kv_namespace binding with no namespace_id (measured: 10021, box run w3 of sprint mr1214, pagefeather#2564)
+        const kvBad = (meta.bindings || []).find((b) => b.type === 'kv_namespace' && !b.namespace_id);
+        if (kvBad) return bad(400, 10021, `binding ${kvBad.name} of type kv_namespace must have a namespace_id specified`);
         const mods = [...init2.body.keys()].filter((k) => k !== 'metadata');
         st.scripts.set(n, { tags: st.dropTags ? [] : (meta.tags || []), bindings: (meta.bindings || []).map((b) => (b.type === 'secret_text' ? { type: 'secret_text', name: b.name } : b)), meta, mods });
         return okJ({ id: n });
@@ -160,7 +165,7 @@ async function go(args0, st, { env = baseEnv, extra = {} } = {}) {
   const args = args0[0] === 'add' && !args0.some((x) => String(x).startsWith('--admin-file')) ? [...args0, '--admin-file', join(work, `admin-${++adminSeq}.json`)] : args0;
   const o = []; const e = []; const installs = [];
   const site = makeSite();
-  const io = { checkFetch: site.fetchImpl, out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
+  const io = { checkFetch: site.fetchImpl, out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, siteFetchImpl: makeSite().fetchImpl, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
   let code; let thrown = null;
   try { code = await sa.main(args, env, io); } catch (x) { thrown = x; }
   return { code, thrown, out: o.join('\n'), err: e.join('\n'), installs, checks: (extra.checkFetch ? [] : site.seen) };
@@ -291,6 +296,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const tagIdx = st.calls.findIndex((c, i) => i > putIdx && c.endsWith('/workers/scripts/blog/settings'));
   ok('add: the mark is read back after the upload', putIdx > 0 && tagIdx > putIdx);
   ok('add: the upload carries the DO migration, the tag, the media bucket pf-sa-blog-media', s.meta.migrations && s.meta.migrations.new_sqlite_classes[0] === 'PhpRuntime' && s.meta.tags[0] === sa.TAG && st.buckets.has('pf-sa-blog-media'));
+  { const kvm = s.meta.bindings.filter((b) => b.type === 'kv_namespace' && b.name === 'OC_KV'); const kvId = [...st.kvs.entries()].find(([, t]) => t === 'pf-sa-blog-oc');
+    ok('add --kind wp (pagefeather#2564): the OC_KV binding carries the id of the per-site namespace pf-sa-blog-oc, made before the upload', kvm.length === 1 && !!kvId && kvm[0].namespace_id === kvId[0], JSON.stringify(kvm)); }
   ok('add: the workers.dev route is enabled and the install ran against it', st.calls.some((c) => c.endsWith('/workers/scripts/blog/subdomain')) && r.installs.length === 1 && r.installs[0].hostname === 'blog.acme.workers.dev');
   const j = JSON.parse(r.out);
   ok('add: stdout carries the url and the admin user, and the password file path, never the password', j.url === 'https://blog.acme.workers.dev' && j.admin.user === 'admin' && !('password' in j.admin) && typeof j.admin.passwordFile === 'string' && existsSync(j.admin.passwordFile));
@@ -345,6 +352,13 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const st = makeCf(); st.buckets.add('pf-sa-blog-media');
   const r = await go(['add', '--kind', 'wp', 'blog'], st);
   ok('add with a bucket pf-sa-blog-media that already exists: refused, no script made (never adopted)', r.code === 2 && st.scripts.size === 0 && /not adopted/.test(r.err), `${r.code} ${r.err}`);
+}
+
+// the same for --kind wp (pagefeather#2564: it makes the OC_KV namespace too)
+{
+  const st = makeCf(); st.kvs.set('kv' + '8'.padStart(30, '0'), 'pf-sa-blog-oc');
+  const r = await go(['add', '--kind', 'wp', 'blog'], st);
+  ok('add --kind wp with a KV namespace pf-sa-blog-oc that already exists: refused, no script, not adopted', r.code === 2 && !st.scripts.has('blog') && /not adopted/.test(r.err), `${r.code} ${r.err}`);
 }
 
 // a KV namespace of that name that exists is never adopted (approach A)
@@ -407,6 +421,22 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('update: the mark is read again right before the upload', rur.code === 2 && ur.writes().length === 0, `${rur.code} ${ur.writes()}`);
 }
 
+// #2255: update must restore an ownership mark dropped by the upload.
+{
+  const repair = makeCf({ dropTags: true });
+  seed(repair, 'blog', [sa.TAG], WP);
+  const result = await go(['update', 'blog'], repair);
+  ok('update repairs the missing ownership mark and preserves the page cache exports',
+    result.code === 0 && repair.scripts.get('blog').tags.includes(sa.TAG)
+      && repair.patches?.length === 1 && repair.patches[0].settings.exports?.Pages?.cache?.enabled === true);
+
+  const failed = makeCf({ dropTags: true, failTagRepair: true });
+  seed(failed, 'blog', [sa.TAG], WP);
+  const refused = await go(['update', 'blog'], failed);
+  ok('update reports a refused tag repair as an error',
+    /tagWorker.*uploaded WITHOUT/.test(refused.thrown?.message || '') && !failed.scripts.get('blog').tags.includes(sa.TAG));
+}
+
 // ---- R4: a b-dosql remove without --delete-data refuses and names the flag
 {
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media');
@@ -437,6 +467,12 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const ru = makeCf({ unreadable: ['other'] }); seed(ru, 'blog', [sa.TAG], WP); ru.buckets.add('pf-sa-blog-media'); seed(ru, 'other', [], []);
   const rru = await go(['remove', 'blog', '--delete-data'], ru);
   ok('another script whose bindings cannot be read counts as sharing: the bucket is kept, exit 3 (R3)', rru.code === 3 && ru.buckets.has('pf-sa-blog-media') && !deletes(ru).some((c) => c.includes('/r2/')) && /could not be read/.test(rru.err), `${rru.code} ${rru.err}`);
+  const missing = makeCf({ delete404: true });
+  seed(missing, 'blog', [sa.TAG], [...WP, A[2]]);
+  missing.buckets.add('pf-sa-blog-media');
+  missing.kvs.set(kvA, 'pf-sa-blog-oc');
+  const rm = await go(['remove', 'blog', '--delete-data'], missing);
+  ok('a Worker DELETE 404 stops with exit 3 and sends no data DELETE', (rm.thrown?.exitCode ?? rm.code) === 3 && deletes(missing).length === 1 && missing.buckets.has('pf-sa-blog-media') && missing.kvs.has(kvA) && !rm.out.includes('database went with it'), JSON.stringify(deletes(missing)));
   const stuck = makeCf({ deleteStuck: true }); seed(stuck, 'blog', [sa.TAG], WP);
   const rs = await go(['remove', 'blog', '--delete-data'], stuck);
   ok('a Worker that does not read back gone: an error with exit code 3, and no data delete', rs.thrown && rs.thrown.exitCode === 3 && /did not read back gone/.test(rs.thrown.message) && deletes(stuck).length === 1, `${rs.code} ${rs.thrown && rs.thrown.message}`);
@@ -693,6 +729,35 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const mu = su.scripts.get('packsite').meta;
   ok('#2285 update --kind a: the cache config is sent again', mu.cache_options && mu.cache_options.enabled === true && mu.exports.Pages.cache.enabled === true && mu.exports.default.cache.enabled === false, JSON.stringify(mu.exports));
   ok('#2280 update --kind a with packs: new jwt, one ASSETS binding, one SITE_REMOTE', ru.code === 0 && mu.assets && mu.assets.jwt === 'SESSION-JWT' && mu.bindings.filter((x) => x.name === 'ASSETS').length === 1 && mu.bindings.filter((x) => x.name === 'SITE_REMOTE').length === 1, `${ru.code} ${ru.err} ${ru.thrown && ru.thrown.message} ${JSON.stringify(mu.bindings && mu.bindings.map((x) => x.name))}`);
+  // pagefeather#2366: worker add --kind a makes the object cache versions table when the flag is on, and a table that is not complete is exit 1.
+  // One stateful stand-in is both the install door and the check door, as the real site is: the table is missing until POST op=install,
+  // and while it is missing every guest answer carries x-oc-versions: no-table (the #1720 fail-safe the check used to WARN on).
+  const verSite = (knobs = {}) => {
+    const st = { table: false, calls: [] };
+    const fetchImpl = async (url, init = {}) => {
+      const u = new URL(url); const method = init.method || 'GET';
+      st.calls.push(`${method} ${u.pathname}${u.search}`);
+      if (u.pathname === '/wp-json/wc/store/v1/products') return new Response('{}', { status: 404 });
+      if (u.pathname === '/_ocversions') {
+        if (method === 'POST') {
+          if (knobs.noTriggers) return new Response(JSON.stringify({ ok: true, versioned: false, reason: 'no triggers' }), { status: 200 });
+          st.table = true; return new Response(JSON.stringify({ ok: true, versioned: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true, table: st.table, complete: st.table, triggers: st.table ? ['a', 'b', 'c'] : [] }), { status: 200 });
+      }
+      return new Response('<html>', { status: 200, headers: { 'x-d1-failures': '0', 'cf-cache-status': 'HIT', ...(st.table ? {} : { 'x-oc-versions': 'no-table' }) } });
+    };
+    return { st, fetchImpl };
+  };
+  const vOk = verSite(); const cv1 = makeCf();
+  const rv1 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv1, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'azure' }, extra: { siteFetchImpl: vOk.fetchImpl, checkFetch: vOk.fetchImpl } });
+  ok('#2366 azure add: the table is installed (status, install, status) and the check passes', rv1.code === 0 && vOk.st.table === true && vOk.st.calls.filter((c) => c.startsWith('POST /_ocversions?op=install')).length === 1 && JSON.parse(rv1.out).check === 'passed', `${rv1.code} ${rv1.err} ${vOk.st.calls.join(' | ')}`);
+  const vBad = verSite({ noTriggers: true }); const cv2 = makeCf();
+  const rv2 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv2, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'azure' }, extra: { siteFetchImpl: vBad.fetchImpl, checkFetch: vBad.fetchImpl } });
+  ok('#2366 the table cannot be made: exit 1, check failed, the message names /_ocversions', rv2.code === 1 && JSON.parse(rv2.out).check === 'failed' && /FAIL\s+\/_ocversions: .*no versions table/.test(rv2.err), `${rv2.code} ${rv2.out} ${rv2.err}`);
+  const vPs = verSite(); const cv3 = makeCf();
+  const rv3 = await go(['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], cv3, { env: { ...baseEnv, HYPERDRIVE_PROVIDER: 'planetscale', HYPERDRIVE_SQL_MODE: undefined }, extra: { siteFetchImpl: vPs.fetchImpl, checkFetch: async (u, i) => (new URL(u).pathname === '/_ocversions' ? new Response(JSON.stringify({ ok: true, table: false, complete: false }), { status: 200 }) : vPs.fetchImpl(u, i)) } });
+  ok('#2366 planetscale (versions off): no /_ocversions call is made by the add, and a missing table is not a failure', !vPs.st.calls.some((c) => c.includes('/_ocversions') && c.startsWith('POST')) && rv3.code === 0, `${rv3.code} ${rv3.err} ${vPs.st.calls.join(' | ')}`);
 }
 
 done();

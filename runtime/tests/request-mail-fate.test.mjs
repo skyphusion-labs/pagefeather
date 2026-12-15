@@ -124,7 +124,7 @@ test('#1633 index.js: handle defers in an object and holds the answered-failure 
 test('#1633 index.js: the object fetch creates a gate, holds on every failure return and releases after the frame close', () => {
 	assert.match(src, /ctx\.mailGate = createMailGate\(\{/);
 	assert.match(src, /ctx\.mailGate\.hold\(e && e\.runEnded \? 'run-ended' : 'threw'/);
-	assert.match(src, /if \(myEpoch !== runEpoch\) \{ ctx\.mailGate\.hold\('run-ended'/);
+	assert.match(src, /if \(myEpoch !== workerState\.runEpoch\) \{ ctx\.mailGate\.hold\('run-ended'/);
 	assert.match(src, /ctx\.mailGate\.hold\('frame-close'/);
 	assert.match(src, /if \(ctx\.mailGate\.deferred\) ctx\.mailGate\.hold\('threw'/);
 	const holdAt = src.indexOf("ctx.mailGate.hold('frame-close'");
@@ -167,13 +167,13 @@ test('#1633 B1: an ended run\'s mail is held in abandonRun, so a cron drain cann
 	assert.match(src, /holdPending\(\{ peek: \(\) => mailState\.pendingEmails, clear: \(\) => \{ mailState\.pendingEmails = \[\]; \}/);
 });
 test('#1633 B1: the late paths do not own the list when the epoch moved', () => {
-	assert.match(src, /ctx\.mailGate\.hold\(e && e\.runEnded \? 'run-ended' : 'threw', \{ method: req\.method, path: url\.pathname \}, \{ owns: myEpoch === runEpoch \}\)/);
+	assert.match(src, /ctx\.mailGate\.hold\(e && e\.runEnded \? 'run-ended' : 'threw', \{ method: req\.method, path: url\.pathname \}, \{ owns: myEpoch === workerState\.runEpoch \}\)/);
 	assert.match(src, /ctx\.mailGate\.hold\('run-ended', \{ method: req\.method, path: url\.pathname \}, \{ owns: false \}\)/);
-	assert.match(src, /if \(ctx\.mailGate\.deferred\) ctx\.mailGate\.hold\('threw', \{ method: req\.method, path: url\.pathname \}, \{ owns: myEpoch === runEpoch \}\)/);
+	assert.match(src, /if \(ctx\.mailGate\.deferred\) ctx\.mailGate\.hold\('threw', \{ method: req\.method, path: url\.pathname \}, \{ owns: myEpoch === workerState\.runEpoch \}\)/);
 });
 
 test('request mail state is guarded after the body read and before the mail decision', () => {
 	const src = engineSrc();
-	assert.match(src, /body = await phpRequestBody\(req\);[^\n]*\n\s*\}\n\s*if \(runEpochAtStart !== runEpoch\) throw new RunEnded\(\);\n[^]*?mailState\.pendingEmails = \[\];/);
-	assert.match(src, /if \(runEpochAtStart !== runEpoch\) throw new RunEnded\(\);\n\s*if \(mailState\.pendingEmails\.length\) \{/);
+	assert.match(src, /body = await phpRequestBody\(req\);[^\n]*\n\s*\}\n\s*if \(runEpochAtStart !== workerState\.runEpoch\) throw new RunEnded\(\);\n[^]*?mailState\.pendingEmails = \[\];/);
+	assert.match(src, /if \(runEpochAtStart !== workerState\.runEpoch\) throw new RunEnded\(\);\n\s*if \(mailState\.pendingEmails\.length\) \{/);
 });

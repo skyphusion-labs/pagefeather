@@ -34,9 +34,13 @@ export ACCOUNT_ID=...             # your Cloudflare account id. No default: ever
 ./deploy/wfp/down.sh              # removes all of it; every step is checked against the API (a SaaS home in the state needs WFP_SAAS_DOWN=<zone id>, see Limits)
 ```
 
-**Names, and the three you can change.** The scripts use fixed names: the dispatch namespace `wp-wfp`, the outbound Worker `wp-wfp-outbound`, the site map (a KV namespace) `wp-wfp-sites`, the purge budget Worker `pf-purge-budget`, the stale-entry probe `wp-probe`, and for each site `<name>` the dispatcher `wp-<name>`, the user Worker `site-<name>` and the media bucket `wp-wfp-<name>-media`. Three of them have an override, for an account that holds another stack: `NAMESPACE` (the dispatch namespace), `WFP_OUTBOUND` (the outbound Worker) and `WFP_SITEMAP_TITLE` (the site map title). `WFP_OUTBOUND` and `WFP_SITEMAP_TITLE` must be a lower case name of 3 to 52 characters (a-z, 0-9, hyphen); a bad value stops the command with exit 2 before any write (`deploy/wfp/lib.sh`, the block that starts "cf1209"). Set the same values for every command of that stack: `up.sh`, `site` and `down.sh`. A `down.sh` run with other values looks for the default names, not your stack.
+**Stack names and overrides.** Default names include the dispatch namespace `wp-wfp`, the outbound Worker `wp-wfp-outbound`, the site map (a KV namespace) `wp-wfp-sites`, the purge budget Worker `pf-purge-budget`, the stale-entry probe `wp-probe`, and for each site `<name>` the dispatcher `wp-<name>`, the user Worker `site-<name>` and the media bucket `wp-wfp-<name>-media`. For an account that holds another stack, set `NAMESPACE` (the dispatch namespace), `WFP_OUTBOUND` (the outbound Worker) and `WFP_SITEMAP_TITLE` (the site map title). `WFP_OUTBOUND` and `WFP_SITEMAP_TITLE` must be a lower case name of 3 to 52 characters (a-z, 0-9, hyphen); a bad value stops the command with exit 2 before any write (`deploy/wfp/lib.sh`, the block that starts "cf1209"). Set the same values for every command of that stack: `up.sh`, `site` and `down.sh`. A `down.sh` run with other values looks for the default names, not your stack.
 
-Known limit: `pf-purge-budget`, `wp-probe`, the `wp-` and `site-` prefixes and the media bucket pattern have no override. On an account that holds another pagefeather stack, they are the same names, so the two stacks collide on them. `pf-purge-budget` is one per account by design. This needs a code change; it is tracked in [#2226](https://github.com/skyphusion-labs/pagefeather/issues/2226).
+Set `WFP_PROBE=wp-wfp-probe-<stack>` to give the stale-entry probe a separate name. Use the same value for `up.sh` and `down.sh`. By default it is `wp-probe`.
+
+Known limit: `pf-purge-budget`, the `wp-` and `site-` prefixes and the media bucket pattern have no override. On an account that holds another pagefeather stack, they are the same names, so the two stacks collide on them. `pf-purge-budget` is one per account by design. This needs a code change; it is tracked in [#2226](https://github.com/skyphusion-labs/pagefeather/issues/2226).
+
+A Worker configured with `tail_consumers` can send unredacted events to another Worker. The query-string redaction for Workers Logs does not cover that stream. The deploy warns when the selected configuration names a tail consumer (#1951).
 
 `up.sh` (day one; afterwards `site add` and `site remove` change one site at a time):
 1. builds `b-dosql` once (`runtime`);
@@ -44,7 +48,7 @@ Known limit: `pf-purge-budget`, `wp-probe`, the `wp-` and `site-` prefixes and t
 3. deploys the outbound Worker (before the dispatcher, whose config binds it, when a SaaS zone is set);
 4. deploys the account's purge budget `pf-purge-budget` when it is absent (see below);
 5. runs `site.sh up <name>` for each site;
-6. makes the stale-entry probe `wp-probe`;
+6. makes the stale-entry probe with the name in `WFP_PROBE`;
 7. runs `check.py`, which prints its record and writes it to a private temp file outside the clone (the last line names it), so a plain `up.sh` leaves the clone clean (#1933). To keep the record as `day1-<time>.json` in a directory, set `RESULTS_DIR=<dir>` (for a research record, `deploy/wfp/results`).
 
 `site.sh up <name>` keeps the order that the site map's caching needs (KV can take 60 s or more, and it caches "absent"):
@@ -204,7 +208,7 @@ KIND=a PLACEMENT=aws:us-east-1 MYSQL_HOST=us-east.connect.psdb.cloud MYSQL_DATAB
   - A good update records the placement it used. The next update can reuse that record.
   - Verify reads `/_cron-build` on the user Worker. `/_build` stays the b-dosql object check.
   - `DEMO_LOCK` stays as recorded. A file `deploy/wfp/demo-sites/<name>` forces `DEMO_LOCK=on` when that file exists.
-- **Provider settings are recorded (#1721).** `HYPERDRIVE_PROVIDER` (`planetscale`, `azure`, `vultr`, `external`; from the onboard file, or set in the run) derives, from one table (`deploy/provision/provider-caps.mjs`), `HYPERDRIVE_SQL_MODE` and `OBJECT_CACHE_VERSIONS` (0 for `planetscale`: no triggers, so a versions table cannot exist, and with the flag on no page is edge-cached). `site add` records the provider, the mode and the versions flag in the site settings (`_build/settings.json`); a plain `site update` keeps them. A run that sets one replaces it. `DROP_SETTINGS=HYPERDRIVE_SQL_MODE` drops the mode on purpose (an update that would drop it from a live site is refused otherwise), and a rollback puts the recorded value back or names it in `ROLLBACK LEFT`. `HYPERDRIVE_SQL_MODE` is a comma list of mode names from one allowlist: `NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES` and `PIPES_AS_CONCAT` are never on it. A recorded value is checked before it is used (a bad one stops the update and names the key), and again at the line that renders it (`render-conf.sh`). No login is ever a setting.
+- **Provider settings are recorded (#1721).** `HYPERDRIVE_PROVIDER` (`planetscale`, `azure`, `aws`, `gcp`, `vultr`, `external`; from the onboard file, or set in the run) derives, from one table (`deploy/provision/provider-caps.mjs`), `HYPERDRIVE_SQL_MODE` and `OBJECT_CACHE_VERSIONS` (0 for `planetscale`: no triggers, so a versions table cannot exist, and with the flag on no page is edge-cached). `site add` records the provider, the mode and the versions flag in the site settings (`_build/settings.json`); a plain `site update` keeps them. A run that sets one replaces it. `DROP_SETTINGS=HYPERDRIVE_SQL_MODE` drops the mode on purpose (an update that would drop it from a live site is refused otherwise), and a rollback puts the recorded value back or names it in `ROLLBACK LEFT`. `HYPERDRIVE_SQL_MODE` is a comma list of mode names from one allowlist: `NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES` and `PIPES_AS_CONCAT` are never on it. A recorded value is checked before it is used (a bad one stops the update and names the key), and again at the line that renders it (`render-conf.sh`). No login is ever a setting.
 - **`site add --kind a` refuses a MySQL user whose grants reach past `MYSQL_DATABASE` (#1545).** Hyperdrive scopes the login, not the schema, so a user with a grant on another schema lets a plugin read `other_db.wp_users`. Use one MySQL user per site. The laptop cannot reach MySQL, so the check runs after the Worker is up: it reads `GET /_sqlimport?grants=1` (token-gated, read only) and `deploy/wfp/grants_check.py` accepts only `USAGE` on `*.*` plus grants on `MYSQL_DATABASE`. It runs before the install writes anything. A refusal (or an answer it cannot read: a timeout, 404, 409, non-JSON) runs the remove and reads every part back gone, exit 2. The site is live for about 1 to 2 minutes first; only token-gated paths answer then. Limit: an unescaped `_` in a database grant is a one-character wildcard in MySQL, and the guard cannot see a sibling schema that differs in that character; grant with `\\_`.
 - **`site import` works on a kind a site, with a MySQL dump.** Set `A_LOAD_VIA=mysql` and the `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD` and `MYSQL_DATABASE` login in the environment of the command. The `mysql` client loads the dump. Without `A_LOAD_VIA=mysql`, the load goes to `/_sqlimport`, which refuses a plain `mysqldump` with a 409, because the dump has a `DROP TABLE IF EXISTS` before every `CREATE`. On kind a, `/_sqlimport` refuses `replace=1` and any body with a `DROP` (409). It still answers the read-only info, counts and grants checks. The steps and the login are in [deploy/import/README.md](../import/README.md#approach-a-on-wfp). `SQLITE` is refused.
 - **`site restore` and `site schedule` refuse a kind a site.** They restore a `b-dosql` site's SQLite, or they arm its snapshot cron.
@@ -212,6 +216,16 @@ KIND=a PLACEMENT=aws:us-east-1 MYSQL_HOST=us-east.connect.psdb.cloud MYSQL_DATAB
 - **Limits and cost:** 25 Hyperdrive configs per Workers Paid account ([Plan limits](../../docs/guide/cost.md#plan-limits)); Workers for Platforms $25 a month plus the $5 Workers Paid plan it needs; then the owner's MySQL.
 
 `down.sh` removes every site that `site list` shows. When the shared state holds the SaaS route it removes that route first (a targeted destroy), then deletes `wp-dispatch` and reads it back gone (API 404), then the rest; the Worker is never deleted while the route still points at it. The destroy retries ONE refusal, with a bound (#1983): right after the zone's fallback origin is destroyed Cloudflare refuses to delete the fallback DNS record for a while (HTTP 400, code 1039, "configured as a fallback origin"; measured live 2026-12-08, it cleared within a minute), so a failed destroy is run again when ONE terraform error holds both the exact token `"code":1039` and the words "fallback origin" (the destroy runs with `-no-color`; terraform wraps its text at about 78 columns, so `shared_plan.py fallback-1039` strips the border and joins the error's lines first; an id that merely holds 1039, or the two halves in two separate errors, are not retried; the real wrapped output is `tests/fixtures/terraform-1039-wrapped.txt`), every `SHARED_DESTROY_POLL_S` (10) seconds up to `SHARED_DESTROY_WAIT_S` (180, 1 to 600). Any other failure stops at once; a 1039 that outlasts the bound stops `down.sh` with exit 1 and the terraform output, never a success. A rerun after a partial destroy also finishes: a script of a namespace that reads 404 is gone, not unknown, so the shared destroy and the purge budget are reached, but only when that namespace is THIS deployment's: before any removal `down.sh` refuses (exit 2, nothing removed) when the state's recorded namespace is not `$NAMESPACE`, and the namespace-404 reading says "gone" only when the state holds no namespace or one named `$NAMESPACE`. The bound is about `SHARED_DESTROY_WAIT_S`: it is checked before each sleep, so the run overruns it by at most one terraform destroy. The poll is a whole number of seconds (1 or more); `wait_gone`'s `GONE_POLL_S` is unchanged (its tests use fractions). Before the first site goes, `down.sh` settles a pre-#1889 state with `terraform state mv` of the five un-indexed SaaS addresses to `[0]` (the move the moved blocks make; no API call), and a state it cannot read stops it with exit 2, nothing removed. On a rerun after a partial down (no route in the state, the Worker still deployed) it deletes `wp-dispatch` only when it is this deployment's: the state still holds SaaS zone resources, or the Worker's active bindings name this namespace or this site map (the name is one per account, so another deployment's live dispatcher is left, named). A non-200 answer or unreadable bindings also leave it, with the reason printed; what it deletes it reads back gone. It removes the purge budget only when nothing still binds it (below).
+
+#### Remove an Azure kind a site
+
+`site remove <name>` removes the site's Hyperdrive config and its object cache KV namespace (`wp-wfp-<name>-oc`, if present). `down.sh` removes those resources for each site it tears down. The [RC2 WfP kind a run](https://github.com/skyphusion-labs/pagefeather/issues/2449) read both resources back as gone.
+
+The shared Azure CA certificate stays in the Cloudflare account. Cloudflare refuses to delete a certificate that a Hyperdrive config has used, even after the config is gone. See [TLS to Hyperdrive](../azure-mysql/README.md#tls-to-hyperdrive-measured-pagefeather2371) for the measured limit.
+
+#### AWS and Cloud SQL origins
+
+Follow the [AWS and Cloud SQL setup](../README.md#aws-and-google-cloud-mysql-origins) for direct creation. To use a config made with `onboard aws` or `onboard gcp`, pass `ONBOARD_ENV` and `PLACEMENT` to `site add`. The add reads back the required TLS mode and checks that the config has a CA. Cloud SQL needs the explicit provider because a public IP does not identify the service. An existing external config can keep `HYPERDRIVE_PROVIDER=external`.
 
 #### `site remove` and the PlanetScale database (#1749)
 
@@ -263,6 +277,15 @@ Each untouched site must be unchanged: its dispatcher's etag and `modified_on`, 
 
 ## Importing an existing site
 
+To move an archive between WfP, standalone Workers, and Bunny, use
+`OUT=site.tar.gz deploy/wfp/site export my-site` and
+`BUNDLE=site.tar.gz deploy/wfp/site import my-site`. The commands read the
+site's workspace and use its media bucket. Approach A also needs its direct
+MySQL login, with a host, port, and database that match its Hyperdrive
+origin. The [transfer matrix](../import/README.md#transfer-between-deployment-paths)
+shows the settings for the other paths.
+
+
 ```sh
 SQLITE=store.sqlite CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>   # a source that is already driver-made SQLite (see the limit below)
 DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>         # a MySQL dump (--hex-blob)
@@ -272,15 +295,21 @@ DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>         
 
 The theme and the active plugins must be in the build (the import checks the local `runtime/build`). Do it in this order:
 
-1. Run the dry run. `DRY_RUN=1 DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>`. It prints the `IMPORT_*` line.
+1. Run the dry run. `DRY_RUN=1 DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>`. It prints the `IMPORT_*` line for `deploy.sh`, for example:
+
+   ```sh
+   IMPORT_CONTENT=/path/to/unpacked-content IMPORT_THEMES=store-theme IMPORT_PLUGINS=woocommerce ./deploy/deploy.sh
+   ```
+
+   Copy the `IMPORT_*` values into the `site update` command in step 3. With no explicit `WORK`, the dry run keeps the private directory and prints a command to remove it.
 2. **On a first run the dry run exits 1. That is expected.** It prints `NOT IN THE BUILD (the site will not look or work the same): ...` because the theme and plugins are not built in yet (measured, run wfp1).
 3. Build them in with `site update`. Copy the names from the printed line:
 
    ```sh
-   env IMPORT_CONTENT=<path> IMPORT_THEMES='<theme names>' IMPORT_PLUGINS='<plugin names>' ./deploy/wfp/site update <name>
+   env IMPORT_CONTENT=<path> IMPORT_THEMES='<theme names>' IMPORT_PLUGINS='<plugin names>' REPLACE_INPUTS=1 ./deploy/wfp/site update <name>
    ```
 
-   Copy all three values from the printed line. `IMPORT_CONTENT` is the path of the unpacked content that the dry run made. Do this before `site import`. You can also give the same `IMPORT_*` values to `site add` when you make the site.
+   Copy all three values from the printed line. `IMPORT_CONTENT` is the path of the unpacked content that the dry run made. Do this before `site import`. `REPLACE_INPUTS=1` is necessary when you made the site without `IMPORT_*`: the site then has empty recorded build inputs, and without it `site update` refuses the new ones and changes nothing (see "Reused" below; measured on RC3, rc1212-b17). You can also give the same `IMPORT_*` values to `site add` when you make the site. Run the dry run’s printed cleanup command after the build succeeds. **Known defect on kind a ([#2511](https://github.com/skyphusion-labs/pagefeather/issues/2511), open):** the new build goes live, but `site update` ends with exit 1 and says the build inputs were NOT recorded. Running it again does not help. Until the fix, a later plain `site update` of that site is refused. Measured on RC3 (rc1212-b18); step 4 was not run after it.
 4. Run the import (the second command above, with no `DRY_RUN`).
 
 The import's rules, refusals and steps are in [`deploy/import/README.md`](../import/README.md).
@@ -289,7 +318,7 @@ The import's rules, refusals and steps are in [`deploy/import/README.md`](../imp
 
 The live proof of this path is the runbook [docs/runbooks/import-proof.md](../../docs/runbooks/import-proof.md). It has not been run in full. One run is measured: a MySQL-dump `site import` on a `b-dosql` site on Workers for Platforms, Workers Paid, at main `fcefa1f60302`, with source WordPress 7.1.5. It passed ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618732103)): the posts, pages, media, users, theme and plugins matched, and the source passwords worked. It was not run for a `SQLITE` source, for a kind a site, or with a SaaS zone or a custom domain. A source newer than the build's WordPress (7.2 at that time) sends the admin to `upgrade.php` (see `deploy/import/README.md`).
 
-Tests (offline): `site-cmd-test.sh` refuses `site import` with no source, for a site that does not exist and for a bad name, with no write to the account. `tf-test.sh` checks the key's graph. The caller-key path of `import.sh` (MEDIA_BUCKET, R2_ENDPOINT, R2_KEY_ID and R2_SECRET) has no offline test; it runs end to end only against a live site.
+Tests (offline): `site-cmd-test.sh` refuses `site import` with no source, for a site that does not exist and for a bad name, with no write to the account. `tf-test.sh` checks the key's graph. [`deploy/import/tests/media-mint-test.sh`](../import/tests/media-mint-test.sh) runs the media step of `import.sh` with caller-provided `MEDIA_BUCKET`, `R2_ENDPOINT`, `R2_KEY_ID` and `R2_SECRET`. It checks that the uploader sends one object to a local S3 fixture, finds the same object on its check pass and makes no Terraform calls.
 
 ## Updating a site
 
@@ -311,6 +340,8 @@ Workers for Platforms has no gradual deployments for user Workers, and `b-dosql`
 5. waits until `/_build` shows the new build (measured 2026-11-06: a re-upload flips it in about 1 s, with the object idle), then checks the site answers 200.
 
 If the verify fails, it rolls back: it restores the data from the snapshot and re-deploys the code that was live. **A rollback drops any write made between the snapshot and the rollback**, and the command and this doc both say so.
+
+A locally cached DNS failure can cause the same rollback when the update reattaches a custom domain (#1568). Before updating a site whose domain was detached, check that the machine running the update can resolve the site's host. If the update reports that the build never went live and the last build was `none`, check DNS from that machine before retrying. That output means polling did not see a build ID. Check the rollback result too, because it uses the same host.
 
 **When the data restore fails (#515).** The restore sends the snapshot to `/_dbimport` in parts: `replace=1` for part 0, which drops every table, and `append=1` for the rest. If a part fails, the database holds only the parts before it. Measured on pf394a, 2026-11-14: a 502 on part 6 of 17 left a site with no admin user, posts or pages. So `snapshot.py dbrestore` now:
 
@@ -393,7 +424,11 @@ A site's code is built from inputs: `PLUGINS`, `THEMES`, `IMPORT_CONTENT` with `
 
 The build id carries what was built: the sha, `-dirty`, `-c<8 hex>` (the content id) and `-wooprimed` (`WOO_ACTIVE=1`), so a different build of one sha is never skipped as "already at build" (`runtime/build-id.sh`). The content id (`runtime/content-id.py`) covers the content inputs and every file under the built `wp-content` plugins, themes and mu-plugins. That includes the engine mu-plugins `build.sh` copies in (`MU_PLUGINS`) before the id is computed, so a change to one of those engine files changes the content id. `SUITE` and `THEME_SUITE` are hashed as the pin file's bytes, not as its path, so the same pins at another path are the same id. Tests: `tests/build-inputs-test.sh`, `tests/update-inputs-test.sh`, `runtime/tests/build-id-test.sh`, `runtime/tests/content-id-test.py`, `runtime/tests/content-id-pins-test.py`.
 
+When an update reuses the stored tree, the build still uses runtime files from the current checkout. The content id can change even when the imported files and their input settings are the same (#1956). If it changes, the update stores the imported tree under the new id. After an update, check the `build inputs recorded` line for the content id and archive key. The content id should match the `-c<8 hex>` suffix in the deployed build id. The archive key identifies the imported files to replay on the next update.
+
 `update --all` runs the sites in `site list` order, one at a time, and stops at the first failure: the failed site is rolled back and the sites after it are left on their old version, so a bad version never rolls across the estate.
+
+**The options versions table (#2377).** A kind a site with `OBJECT_CACHE_VERSIONS` on (the default; PlanetScale derives 0) gets its versions table from the add (`site.sh up`) and from every update. A new build installs it after the build is live, recorded and its rollback artifact written. An update that finds nothing to upload ("already at build; nothing to do") still makes one status read, and installs the table only when it is not complete: a complete table is never re-installed (an install drops and re-makes the triggers, and an options write in that gap would bump no version). A failed install FAILS the update (exit 1) and does NOT roll back: the code is good and the rollback of a kind a site is only the code. Run the update again; it reads the status first, so a table that finished meanwhile gets no second install. The post check is red when versions are on and the table is missing, also when the provider cannot make triggers (the install then says it is inert): set `OBJECT_CACHE_VERSIONS=0` and update again. `POST_CHECK=0` skips the check, never the install. Because a failed install is a failed update, `update --all` stops there like at any failure: the line `update --all: updated: ...; failed: <site>; not reached: <sites>` names the failed site and every site it did not reach; fix the cause and run `update --all` again (the sites already updated are no-ops that read one status). The gap while a partly versioned table is re-made: on a live site with a table that is present but not complete, an options write between the drop and the re-make of a trigger bumps no version, and a failed re-install removes the table. Do that update when the site has little traffic. Tests: `tests/ocv-install-test.sh`, `deploy/tests/a-settings-test.sh` (section 1b), `deploy/doctor-lib/tests/site-check-test.sh`.
 
 ### PHP settings for one site: PHP_INI (#394)
 

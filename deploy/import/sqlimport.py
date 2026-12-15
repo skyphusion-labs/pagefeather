@@ -27,13 +27,21 @@ PART_BYTES = 1_500_000
 USER_AGENT = "wp-on-cf-import/1"
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect())
+
+
 def call(method, url, body=None):
     h = {"User-Agent": USER_AGENT, "x-spike-token": os.environ.get("SPIKE_TOKEN", "")}
     if body is not None:
         h["content-type"] = "application/x-ndjson"
     req = urllib.request.Request(url, data=body, method=method, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with OPENER.open(req, timeout=300) as r:
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         raw = e.read()
@@ -99,7 +107,12 @@ def main(a):
             code, o = call("POST", url + ("?replace=1" if replace and i == 0 else ""), body)
             if code != 200 or not o.get("ok"):
                 print(f"STOPPED at part {i}, line {o.get('line')}: {o.get('error')} (statements that ran in this part: {o.get('ran')}, tables dropped first: {o.get('dropped')})", file=sys.stderr)
-                if replace:
+                if replace and i == 0 and code == 409:
+                    # The Worker refuses replace=1 (and a DROP in the body) on approach A before any statement runs
+                    # (runtime/sqlimport-route.mjs), so nothing was dropped. Saying otherwise sends the operator after
+                    # a loss that did not happen.
+                    print("The site refused the load before any statement ran (409): nothing was dropped or imported. Use the client path (A_LOAD_VIA=mysql, deploy/import/README.md#approach-a-on-wfp).", file=sys.stderr)
+                elif replace:
                     print("The site's own tables (its prefix) were dropped before part 0, so the database is now EMPTY or PARTIAL. Fix the cause and import again (with --replace).", file=sys.stderr)
                 sys.exit(1)
             total += o["statements"]

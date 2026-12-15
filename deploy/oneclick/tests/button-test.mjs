@@ -146,5 +146,24 @@ await ok('ensure-namespace: a refused read or make fails with the Workers for Pl
   assert(/CLOUDFLARE_API_TOKEN/.test(msg), msg);
 });
 
+await ok('ensure-namespace refuses malformed tokens before account discovery', async () => {
+  for (const token of ['fixture\nmore', '\nfixture', ' fixture']) {
+    const a = api({});
+    let rejected = false;
+    try { await ensureNamespace({ token, name: 'pagefeather', fetchImpl: a.fetchImpl }); }
+    catch (e) { rejected = /token is malformed/.test(e.message); }
+    assert(rejected && a.calls.length === 0, 'malformed token must stop before fetch');
+  }
+});
+
+await ok('ensure-namespace reports a safe network error', async () => {
+  let message = '';
+  try {
+    await ensureNamespace({ token: 'fixture-credential', account: 'A', name: 'pagefeather',
+      fetchImpl: async () => { throw new Error('transport details: fixture-credential'); } });
+  } catch (e) { message = e.message; }
+  assert(message === 'Cloudflare request failed (error)', 'unexpected network error message');
+});
+
 console.log(`cases_run=${run} failed=${failed}`);
 process.exit(failed ? 1 : 0);

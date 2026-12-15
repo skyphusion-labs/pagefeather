@@ -35,11 +35,11 @@ Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full
 
 | suite | upstream | pin |
 |---|---|---|
-| `wp` | `wordpress-develop` `tests/e2e` | 7.1.5 (`984163c92ef6`) |
+| `wp` | `wordpress-develop` `tests/e2e` | 7.2.0 (`790d8bafc313`) |
 | `wc` | `woocommerce` `plugins/woocommerce/tests/e2e`, core profile | 11.2.1 (`67e007c3c4cc`) |
 | `wc-api` | the same checkout, its `tests/api-tests` (the API half, #785) | 11.2.1 (`67e007c3c4cc`) |
 | `wc-cpt` | the same checkout, its `@hpos` tests with HPOS OFF, as upstream `envs/default-hpos-disabled` (#759) | 11.2.1 (`67e007c3c4cc`) |
-| `gb` | `gutenberg` `test/e2e` | `89408c2b9bd9`: the sha that wordpress-develop 7.1.5 names; GB_SHA follows the WordPress version (#1201) |
+| `gb` | `gutenberg` `test/e2e` | `616b106293ce`: the sha that wordpress-develop 7.2.0 names; GB_SHA follows the WordPress version (#1201) |
 
 ## The files
 
@@ -178,3 +178,8 @@ Gutenberg 23.6 runs `npm run build`. Its `build.mjs` runs parallel `tsc --build`
     bash tests/conformance/gaps-php-test.sh
 
 Each guard was checked by a mutation: with the guard removed, its own test case fails.
+
+
+### Nonce redaction limits (#2419)
+
+The shape check covers common named nonce fields, including quoted HTML inputs with the name before the value. It has no HTML, multipart, or nested URL parser. It can miss inputs with reversed or unquoted attributes, multipart fields, and nonce keys inside encoded JSON, double-encoded strings, or header arrays. A bare nonce without a key also has no shape to match. The values file masks known values independently of their field name.

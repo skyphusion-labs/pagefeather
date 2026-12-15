@@ -295,5 +295,32 @@ rm -f "$HERE/.dev-port" "$HERE/.dev-$P_DEV.pid"
 
 ok "the canary is still alive at the end" "$(alive "$CANARY" && echo 1 || echo 0)"
 
+# #2528: a Wrangler child can release its socket before shutting down.
+P_EXIT=$(free_port)
+python3 -I - "$T" <<'PY' &
+import os, pathlib, signal, sys, time
+
+work = pathlib.Path(sys.argv[1])
+os.setsid()
+
+def stop(*_):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(1)
+    (work / "exited").touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+(work / "ready").touch()
+time.sleep(30)
+PY
+PARENT=$!
+for _ in $(seq 1 50); do [ -f "$T/ready" ] && break; sleep 0.1; done
+printf '%s\n' "$PARENT" > "$HERE/.dev-$P_EXIT.pid"
+ok "stop waits for a recorded child even when the port is already free" \
+  "$([ -f "$T/ready" ] && PORT="$P_EXIT" "$HERE/run.sh" --stop && [ -f "$T/exited" ] && echo 1 || echo 0)"
+kill_pid "$PARENT"
+PARENT=
+rm -f "$HERE/.dev-$P_EXIT.pid"
+
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]

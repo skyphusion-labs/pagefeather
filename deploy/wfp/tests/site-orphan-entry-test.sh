@@ -50,7 +50,7 @@ case "$*" in
 esac
 SH
 chmod +x "$T/bin/terraform"
-export PATH="$T/bin:$PATH" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=test-account
+export PATH="$T/bin:$PATH" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export STUB_LOG=$T/stub.log GONE_WAIT_S=1 GONE_POLL_S=1
 unset CLOUDFLARE_ACCOUNT_ID WFP_STATE
 fails=0

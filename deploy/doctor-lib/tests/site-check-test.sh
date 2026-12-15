@@ -56,8 +56,16 @@ fi
 case "$path" in
   /wp-json/wc/store/v1/products*)
     body='[{"id":7,"permalink":"https://evil.example/product/hoodie/"}]'
+    [ "$FAKE_SCN" = oddstore ] && body='[null]'
     [ "$FAKE_SCN" = opproduct ] && body='[{"id":7,"permalink":"https://shop.example/_install"}]'
     [ -n "${FAKE_PERMA:-}" ] && body='[{"id":7,"permalink":"https://shop.example'"$FAKE_PERMA"'"}]' ;;
+  /_cron-build)
+    case "$FAKE_SCN" in
+      unprimed) body='{"worker":"abc","cron":"old-wooprimed"}' ;;
+      build-missing) body='{"cron":"old-wooprimed"}' ;;
+      *) body='{"worker":"abc-wooprimed","cron":"old"}' ;;
+    esac ;;
+  /_build) body='{"build":"abc-wooprimed","alarmBuild":"old"}' ;;
   /_ocversions)
     case "$FAKE_SCN" in
       notable|notable_hdr) body='{"ok":true,"table":false,"triggers":[],"versions":null,"complete":false,"objectCacheVersions":"on"}' ;;
@@ -147,11 +155,26 @@ rules() { # <scn>
   check "$1: no request went to another host" "$(grep -c 'other.example\|evil.example' "$d/curl.args")" 0
 }
 
+run unprimed; rules unprimed
+check "unprimed Worker fails even when cron is primed" "$rc/$(has x 'WOO_ACTIVE=1' "$T/out.unprimed")" "1/yes"
+run build-missing
+check "missing worker build fails closed" "$rc/$(has x 'cannot verify the build id' "$T/out.build-missing")" "1/yes"
+run b-dosql CHECK_KIND=b-dosql
+check "b-dosql uses the operator build route" "$rc/$(has x 'op /_build' "$T/fake.b-dosql/curl.reqs")" "0/yes"
+run woo-off WOO_ACTIVE=0
+check "no build request with WooCommerce checks disabled" "$rc/$(grep -Ec '^op /_(cron-)?build$' "$T/fake.woo-off/curl.reqs")" "0/0"
+
 run good; rules good
 check "good: exit 0" "$rc" 0
 check "good: names a pass" "$(has x 'site check: passed' "$T/out.good")" yes
 check "good: the product page came from the Store API, as a path on the named origin" "$(has x 'guest GET /product/hoodie/: second answer cf-cache-status HIT' "$T/out.good")" yes
 check "good: a guest page was fetched twice (first, then the second)" "$(grep -c '^guest /shop/$' "$T/fake.good/curl.reqs")" 2
+
+caller_locale=$(locale -a | awk 'tolower($0) ~ /utf-?8/ { print; exit }')
+if [ -n "$caller_locale" ]; then
+  run locale "LC_ALL=$caller_locale"
+  check "UTF-8 caller: the checker uses the C locale for product validation" "$rc/$(grep -qx 'LC_ALL=C' "$T/fake.locale/python.env" && echo yes || echo no)" "0/yes"
+fi
 
 # pagefeather#1960: a MISS or EXPIRED second answer is re-read until HIT or the cap (SITE_CHECK_HIT_WAIT_S, step SITE_CHECK_HIT_STEP_S).
 # UPDATING, STALE and REVALIDATED are served from the edge cache: a pass, no re-read (PAGE_CACHE_TTL 120 s, the measured cause).
@@ -211,6 +234,21 @@ check "notable with OBJECT_CACHE_VERSIONS=0: not red" "$rc" 0
 run notable_hdr; rules notable_hdr
 check "notable_hdr: exit 0 (the fail-safe)" "$rc" 0
 check "notable_hdr: a WARN says options stay per request" "$(has x 'WARN  /_ocversions' "$T/out.notable_hdr")" yes
+# pagefeather#2377: the FAIL is opt-in (VERSIONS_REQUIRED=1, set by deploy/wfp/site post_check), never global. A standalone run
+# (unset, empty, 0) keeps the WARN above; required turns the inert or failed install into a FAIL that names the fix.
+for vr in "" 0; do
+  run notable_hdr VERSIONS_REQUIRED=$vr; rules notable_hdr
+  check "notable_hdr, VERSIONS_REQUIRED=[$vr]: still a WARN, exit 0 (a standalone check keeps it)" "$rc/$(has x 'WARN  /_ocversions' "$T/out.notable_hdr")" 0/yes
+done
+run notable_hdr VERSIONS_REQUIRED=1; rules notable_hdr
+check "notable_hdr, VERSIONS_REQUIRED=1: red (exit 1), a FAIL that says the table is a failed or inert install" "$rc/$(has x 'FAIL  /_ocversions' "$T/out.notable_hdr")/$(has x 'failed or inert install' "$T/out.notable_hdr")" 1/yes/yes
+check "notable_hdr, VERSIONS_REQUIRED=1: the FAIL names the way out (OBJECT_CACHE_VERSIONS=0)" "$(has x 'Set OBJECT_CACHE_VERSIONS=0 and run the update again' "$T/out.notable_hdr")" yes
+run notable_hdr VERSIONS_REQUIRED=1 OBJECT_CACHE_VERSIONS=0; rules notable_hdr
+check "notable_hdr, VERSIONS_REQUIRED=1 with OBJECT_CACHE_VERSIONS=0: not red (versions off is a choice, not an inert install)" "$rc" 0
+run good VERSIONS_REQUIRED=1; rules good
+check "good, VERSIONS_REQUIRED=1: a complete table still passes" "$rc" 0
+run good VERSIONS_REQUIRED=2
+check "VERSIONS_REQUIRED=2: refused (exit 2)" "$rc" 2
 
 # pagefeather#1840: with OBJECT_CACHE_VERSIONS unset the doctor reads the site's own setting (objectCacheVersions in the
 # /_ocversions answer) and has no default. An operator value still wins. A setting it cannot read is "could not check", never a pass.
@@ -258,6 +296,13 @@ for pp in '/a/../_zq' '/./_zq' '/%2e%2e/_zq' '//_zq' '/%5Fzq' '/a//zq' '/a/./zq'
 done
 run opperma 'FAKE_PERMA=/product/a.b_zq/'; rules opperma
 check "product path [/product/a.b_zq/]: a plain path is requested" "$rc/$(grep -c '^op /product/a.b_zq/$' "$T/fake.opperma/curl.reqs")" "0/1"
+pp=$(python3 -c 'print("/product/" + "zq" * 101)')
+run opperma "FAKE_PERMA=$pp"; rules opperma
+check "a product path over 200 characters is never requested" "$rc/$(has x 'WARN  product page' "$T/out.opperma")/$(grep -c 'zq' "$T/fake.opperma/curl.reqs")" "0/yes/0"
+run opperma 'FAKE_PERMA=/product/zq\n'
+check "a product permalink ending in LF is never requested" "$rc/$(has x 'WARN  product page' "$T/out.opperma")/$(grep -c 'zq' "$T/fake.opperma/curl.reqs")" "0/yes/0"
+run oddstore
+check "a valid Store API list with an unusable first product warns" "$rc/$(has x 'WARN  product page' "$T/out.oddstore")" "0/yes"
 # pagefeather#1799: the shop and product paths follow the permalink mode the product permalink shows.
 # plain mode: the query-form permalink, /shop/ is a 404 on this fake, the archive and /?product=<slug> are the paths
 run plain 'FAKE_PLAIN=1' 'FAKE_PERMA=/?product=edge-mug-1794219179'; rules plain
@@ -270,7 +315,7 @@ check "pretty mode: exit 0, /shop/ and the product path asked, no query path ask
 # a query that is not exactly /?product=<slug>: refused with a WARN, never requested (token or guest), and the shop is still the archive
 for q in '/?product=x&rest_route=/x' '/?product=../x' '/?product=x/y' '/?product=x%2fy' '/?product=x#z' '/?product=X' '/?product=-x' '/?product=' '/?product=a=b' '/?page_id=1' '/?p=7' '/?product=x&product=y' '/index.php?product=x' '/a/?product=x' '/?post_type=product' '/?product=x\n'; do
   run qloose "FAKE_PLAIN=1" "FAKE_PERMA=$q"; rules qloose
-  check "query permalink [$q]: exit 0, a WARN, no request carried it (only the archive and /)" "$rc/$(has x 'WARN  product page' "$T/out.qloose")/$(grep -v '^[a-z]* \(/\|/?post_type=product\|/wp-json/wc/store/v1/products?per_page=1\|/_ocversions\)$' "$T/fake.qloose/curl.reqs" | wc -l | tr -d ' ')" "0/yes/0"
+  check "query permalink [$q]: exit 0, a WARN, no request carried it (only the archive and /)" "$rc/$(has x 'WARN  product page' "$T/out.qloose")/$(grep -v '^[a-z]* \(/\|/?post_type=product\|/wp-json/wc/store/v1/products?per_page=1\|/_ocversions\|/_cron-build\)$' "$T/fake.qloose/curl.reqs" | wc -l | tr -d ' ')" "0/yes/0"
 done
 # a slug of 200 characters is requested, 201 is not
 s200=$(printf 'a%.0s' $(seq 1 200)); s201=${s200}a

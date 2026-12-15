@@ -2,7 +2,7 @@
 // Moved verbatim first; the scope rule below is the change.
 // GET and HEAD /wp-content/uploads/<path> come from R2, not PHP, with Range
 // support (video seeking needs it). No PHP lock.
-export async function serveUpload(req, env, url) {
+export async function serveUpload(req, env, url, isProtected = protectedUploadKey) {
 	let key;
 	try {
 		key = 'uploads/' + decodeURIComponent(url.pathname.slice('/wp-content/uploads/'.length));
@@ -12,7 +12,7 @@ export async function serveUpload(req, env, url) {
 	// R2 keys are at most 1,024 bytes. A longer path cannot exist.
 	if (new TextEncoder().encode(key).length > 1024) return new Response('not found', { status: 404 });
 	// A folder a stock install's web server refuses (deny from all) is refused here too, before R2 is read.
-	if (protectedUploadKey(key)) return new Response('forbidden', { status: 403 });
+	if (isProtected(key)) return new Response('forbidden', { status: 403 });
 	let o;
 	try {
 		o = await env.MEDIA.get(key, { onlyIf: req.headers, range: req.headers });

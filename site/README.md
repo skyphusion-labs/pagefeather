@@ -10,19 +10,21 @@ Do not add the theme tree back here. The product mark for this engine README is 
 
 Worker IaC and `deploy/deploy.sh` stay in this engine repository. No zone change without a CR issue.
 
+The live site has no Terraform state (the clone that made it is gone), and `deploy.sh` without state refuses to deploy over an existing Worker (#2235). Redeploy the theme with `CODE_ONLY=1`: it builds and uploads the code and the theme, and skips Terraform, the secrets and the install. The live Worker has no R2 media bucket, so `MEDIA=0`.
+
 Clone the marketing repository, then import the theme from that checkout:
 
 ```sh
 MARKETING=/path/to/pagefeather-dev
 
-IMPORT_CONTENT="$MARKETING/wp-content" IMPORT_THEMES=pagefeather-site REPLACE_INPUTS=1 \
-  VARIANT=b-dosql LOCATION=enam MEDIA=1 WOO_ACTIVE=0 BENCH=0 \
+CODE_ONLY=1 IMPORT_CONTENT="$MARKETING/wp-content" IMPORT_THEMES=pagefeather-site \
+  VARIANT=b-dosql LOCATION=enam MEDIA=0 WOO_ACTIVE=0 BENCH=0 \
   OPCACHE_REMOTE=1 SITE_REMOTE=1 \
-  CUSTOM_DOMAIN=www.pagefeather.dev \
+  SITE_ORIGIN=https://www.pagefeather.dev MAIL_FROM=wordpress@www.pagefeather.dev \
   NAME=pagefeather ./deploy/deploy.sh
 ```
 
-Activate `pagefeather-site` in Appearance > Themes after the import.
+Run it with `DRY_RUN=1` first and compare the vars and bindings in `runtime/wrangler.deploy.pagefeather.toml` with the live Worker's active version. Then deploy, and purge the host `www.pagefeather.dev` on the zone: guest HTML is cached for one year, and purge on publish is unbuilt here (below). The theme is already active; a code-only deploy does not change it. The full steps are in the pagefeather-dev README. Measured 2026-12-14 (the 0.5.0 site update): the dry run matched the live bindings, and the deploy exited 0.
 
 ## Zone edge cache (CR #1461)
 

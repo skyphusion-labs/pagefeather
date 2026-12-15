@@ -90,7 +90,7 @@ test('a response that carries none of them is returned untouched', () => {
 const src = engineSrc();
 
 test('every answer of the Worker passes through the scrub', () => {
-	assert.match(src, /import \{ perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore, serverTimingPhp \} from '\.\/perf-headers\.mjs';/);
+	assert.match(src, /import \{ perfHeadersAllowed, scrubPerfHeaders, isOperatorRequest, noStoreAnywhere, operatorNoStore \} from '\.\/perf-headers\.mjs';/);
 	assert.match(src, /async fetch\(req, env, ctx\) \{\s*(\/\/[^\n]*\n\s*)*return operatorNoStore\(scrubPerfHeaders\(busyAnswerFor\(req, new URL\(req\.url\), env, await this\.serve\(req, env, ctx\)\), await perfHeadersAllowed\(req, env\)\), req\);/);
 	assert.match(src, /async serve\(req, env, ctx\) \{\s*ENV = env;/);
 });

@@ -18,9 +18,9 @@ test('x-mem-trace and x-mem-off reach PHP only with a valid spike token', () => 
 });
 
 test('the trace header is set only with a valid spike token, and cleared every request', () => {
-	assert.ok(src.includes("if (spikeOk && lastMemTrace) out.set('x-mem-trace', JSON.stringify(lastMemTrace).slice(0, 7900));"));
+	assert.ok(src.includes("if (spikeOk && workerState.lastMemTrace) out.set('x-mem-trace', JSON.stringify(workerState.lastMemTrace).slice(0, 7900));"));
 	assert.ok(/lastMemTrace = null;\n\t+const r = await handler\.request\(/.test(src), 'reset before PHP runs');
-	assert.ok(src.includes("if (m.memTrace) { lastMemTrace = m.memTrace; return '1'; }"));
+	assert.ok(src.includes("if (m.memTrace) { workerState.lastMemTrace = m.memTrace; return '1'; }"));
 });
 
 test('x-mem-trace is a perf header: a visitor never gets it', () => {

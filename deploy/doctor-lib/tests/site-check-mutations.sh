@@ -78,6 +78,10 @@ mutate "a wait of 0 still waits" '[ "$waited" -lt "$HIT_WAIT" ] || break' '[ "$w
 mutate "a step of 0 is accepted" '""|*[!0-9]*|0|0[0-9]*) echo "check: SITE_CHECK_HIT_STEP_S' '""|*[!0-9]*) echo "check: SITE_CHECK_HIT_STEP_S'
 mutate "table true, complete false passes" 'TF?) fail' 'TF?) warn'
 mutate "no table passes without the fail-safe header" 'else fail "/_ocversions: $vsrc and the table is incomplete (table false)' 'else warn "/_ocversions: $vsrc and the table is incomplete (table false)'
+# pagefeather#2377: the opt-in FAIL (a required door), and only when asked
+mutate "VERSIONS_REQUIRED=1 still warns on an inert table" '[ "$NO_TABLE" = 1 ] && [ "$REQ" = 1 ]; then fail' '[ "$NO_TABLE" = 1 ] && [ "$REQ" = never ]; then fail'
+mutate "a standalone check fails on an inert table (the FAIL is global)" '[ "$NO_TABLE" = 1 ] && [ "$REQ" = 1 ]; then fail' '[ "$NO_TABLE" = 1 ]; then fail'
+mutate "VERSIONS_REQUIRED is not validated" 'case "$REQ" in ""|0|1) ;; *) echo "check: VERSIONS_REQUIRED is 0 or 1" >&2; exit 2 ;; esac' ':'
 # pagefeather#1840: no default; the site's own setting; an unreadable setting is "could not check", never a pass
 mutate "an unreadable site setting passes" 'if [ -z "$v" ]; then fail "could not check the versions table: /_ocversions has no table' 'if [ -z "$v" ]; then pass "could not check the versions table: /_ocversions has no table'
 mutate "an unset OBJECT_CACHE_VERSIONS defaults to on" 'v=$VERS; vsrc=' 'v=${VERS:-1}; vsrc='
@@ -102,12 +106,17 @@ unset SPIKE_TOKEN
 '
 mutate "a guest request carries a cookie (-b)" 'curl -q -s -m "$T"' 'curl -q -s -b "a=b" -m "$T"'
 mutate "an http:// origin is accepted for any host" 'localhost|127.0.0.1) ;;' '*) ;;'
+mutate "a product path above 200 characters is requested" '[ "${#product}" -le 200 ] || ppbad=1' ':'
 mutate "a product path that starts with /_ is requested" 'case "$product" in /_*) ppbad=1' 'case "$product" in /_never) ppbad=1'
 mutate "a product path with an empty segment (//) is requested" 'in *//*) ppbad=1' 'in *//never*) ppbad=1'
 mutate "a product path with a . segment is requested" 'in */.|*/./*) ppbad=1' 'in */.never) ppbad=1'
 mutate "a product path with a .. segment is requested" 'in */..|*/../*) ppbad=1' 'in */..never) ppbad=1'
 mutate "a product path with a % is requested" 'in *%*) ppbad=1' 'in *%never*) ppbad=1'
-mutate "the path charset admits a backslash or a control character" '[A-Za-z0-9._~%/-]*)?$' '[^?#]*)?$'
+if locale -a | awk 'tolower($0) ~ /utf-?8/ { found=1 } END { exit !found }'; then
+  mutate "the checker inherits the caller locale" 'export LC_ALL=C' ':'
+fi
+mutate "a trailing LF is accepted in a product permalink" '[A-Za-z0-9._~%/-]*)?\Z' '[A-Za-z0-9._~%/-]*)?$'
+mutate "the path charset admits a backslash or a control character" '[A-Za-z0-9._~%/-]*)?\Z' '[^?#]*)?\Z'
 mutate "only CI withholds the first failure, not GITHUB_ACTIONS" '"${CI:-}${GITHUB_ACTIONS:-}"' '"${CI:-}"'
 mutate "only GITHUB_ACTIONS withholds the first failure, not CI" '"${CI:-}${GITHUB_ACTIONS:-}"' '"${GITHUB_ACTIONS:-}"'
 mutate "the Location host is printed raw" 'host=$(san "$loc" |' 'host=$(printf '"'"'%s'"'"' "$loc" |'

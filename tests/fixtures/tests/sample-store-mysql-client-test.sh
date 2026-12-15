@@ -24,6 +24,15 @@ if [ -n "$cfg" ] && [ -f "$cfg" ]; then
   python3 -c 'import os,sys,stat; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)), oct(stat.S_IMODE(os.stat(os.path.dirname(sys.argv[1])).st_mode)))' "$cfg" > "$FAKE_OUT/modes"
   cp "$cfg" "$FAKE_OUT/cfg-copy"; echo "$cfg" > "$FAKE_OUT/cfg-path"
 fi
+# The session read before the load (the statement rule needs a known sql_mode and character_set_client): answer it from
+# FAKE_SESSION_MODE (default empty) and FAKE_SESSION_CS (default utf8mb4); FAKE_SESSION_RAW replaces the whole answer.
+for a in "$@"; do
+  case "$a" in *"@@SESSION.sql_mode"*)
+    echo x >> "$FAKE_OUT/session-calls"; printf '%s\n' "$a" > "$FAKE_OUT/session-query"
+    if [ -n "${FAKE_SESSION_RAW+x}" ]; then echo "$FAKE_SESSION_RAW"; else echo "mode=${FAKE_SESSION_MODE:-} cs=${FAKE_SESSION_CS:-utf8mb4}"; fi
+    exit 0 ;;
+  esac
+done
 probe=""; for a in "$@"; do [ "$a" != "SELECT 1" ] || probe=1; done
 if [ -n "$probe" ]; then   # the connection check: no statements, a stdout of 1, or the real client's TLS refusal
   echo x >> "$FAKE_OUT/probe-calls"; cp "$FAKE_OUT/argv" "$FAKE_OUT/probe-argv"
@@ -65,6 +74,22 @@ check "no load dir is left in WORK" "$(ls -d "$T"/work/mysql-load.* 2>/dev/null 
 check "the statements reach mysql on stdin, each ended by a semicolon" "$(grep -c ';$' "$T/stdin")" 3
 check "stdin holds the DROP, CREATE and INSERT" "$(grep -c -e '^DROP TABLE' -e '^CREATE TABLE' -e '^INSERT INTO' "$T/stdin")" 3
 check "the password is not in the output" "$(grep -c 'pw-Z9' "$T/out")" 0
+
+check "the session sql_mode and character set were read once, on the load login, before the load" "$(wc -l < "$T/session-calls" | tr -d ' ')" 1
+
+# the session read: an unsafe or unreadable session stops the load with nothing sent (the statement rule assumes
+# backslash escapes and utf8mb4); a safe mode list that only CONTAINS the letters is allowed
+for c in "NO_BACKSLASH_ESCAPES:utf8mb4:NO_BACKSLASH_ESCAPES" "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES:utf8mb4:NO_BACKSLASH_ESCAPES" "STRICT_TRANS_TABLES:sjis:not utf8mb4"; do
+  m=${c%%:*}; r=${c#*:}; cs=${r%%:*}; why=${r#*:}
+  login; rm -f "$T/calls"; FAKE_SESSION_MODE=$m FAKE_SESSION_CS=$cs run_client; rc=$?
+  check "session mode [$m] cs [$cs]: refused, mysql load not run, says why and that nothing changed" "$rc:$([ -e "$T/calls" ] && echo ran || echo none):$(grep -c -e "$why" "$T/out"):$(grep -c 'NOTHING was changed' "$T/out")" "1:none:1:1"
+done
+for raw in "" "garbage"; do
+  login; rm -f "$T/calls"; FAKE_SESSION_RAW=$raw run_client; rc=$?
+  check "session answer [$raw] unreadable: refused, mysql load not run" "$rc:$([ -e "$T/calls" ] && echo ran || echo none):$(grep -c 'could not read the session sql_mode' "$T/out")" "1:none:1"
+done
+login; rm -f "$T/calls"; FAKE_SESSION_MODE=NO_BACKSLASH_ESCAPESX run_client; rc=$?
+check "a mode that only contains the name (NO_BACKSLASH_ESCAPESX) is not the flag: the load runs" "$rc:$(wc -l < "$T/calls" | tr -d ' ')" "0:1"
 
 # a failing client: the load stops, says so, and the dir is gone
 login; rm -f "$T/calls"; FAKE_RC=1 run_client; rc=$?
@@ -122,6 +147,19 @@ check "client stop: no versions table and no trigger is left, for either schema"
 start_site; echo counts-differ > "$T/requests.scenario"; login; run_load; rc=$?
 check "ROWS DIFFER: the load fails, install never ran" "$rc:$(grep -c 'op=install' "$T/requests")" "1:0"
 check "ROWS DIFFER: no versions table and no trigger is left, for either schema" "$(state_):$(pcstate_)" "False 0:False 0"
+# Only the sample-store path can accept growth in the fixture's cron-written tables.
+cp "$T/work/mysql.json" "$T/normal.json"; cp "$T/work/mysql.jsonl" "$T/normal.jsonl"
+echo '{"rows":{"wp_a":1,"wp_options":1}}' > "$T/work/mysql.json"
+echo '{"sql":"CREATE TABLE `wp_options` (`id` int)"}' >> "$T/work/mysql.jsonl"
+start_site; echo fixture-cron-growth > "$T/requests.scenario"; login; run_load; rc=$?
+check "ordinary import requires exact counts for options" "$rc" 1
+start_site; echo fixture-cron-growth > "$T/requests.scenario"; login; SAMPLE_STORE_ALLOW_CRON_ROWS=1 run_load; rc=$?
+check "sample store accepts extra cron rows and reinstalls versions" "$rc:$(grep -c 'op=install' "$T/requests")" "0:2"
+for scenario in fixture-short fixture-other-growth fixture-missing; do
+  start_site; echo "$scenario" > "$T/requests.scenario"; login; SAMPLE_STORE_ALLOW_CRON_ROWS=1 run_load; rc=$?
+  check "sample store rejects $scenario" "$rc:$(grep -c 'op=install' "$T/requests")" "1:0"
+done
+mv "$T/normal.json" "$T/work/mysql.json"; mv "$T/normal.jsonl" "$T/work/mysql.jsonl"
 # the remove is not read back as table false: nothing is dropped, the client never runs
 start_site; echo remove-leaves-table > "$T/requests.scenario"; login; rm -f "$T/calls"; run_load; rc=$?
 check "remove not read back: the load fails and mysql is NOT run (nothing dropped)" "$rc:$(mysql_calls)" "1:0"
@@ -292,6 +330,30 @@ login; rm -f "$T/calls" "$T/cfg-path" "$T/staged-kept"
 ( . "$IMP/mysql-login.sh"; mysql_login_stage "$T/work" && WORK=$T/work IMP=$IMP PATH="$T/bin:$PATH" && . "$IMP/mysql.sh" && a_load_client; r=$?; [ -f "$MYSQL_STAGED_CNF" ] && echo kept > "$T/staged-kept"; rm -rf "$MYSQL_STAGE_DIR"; exit $r ) >"$T/out" 2>&1; rc=$?
 check "a staged login: the client runs with the staged file and the password is not in the output" "$rc:$(mysql_calls):$(grep -c 'pw-Z9' "$T/out")" "0:1:0"
 check "a staged login: the caller's file is still there after the client (the caller owns it)" "$(cat "$T/staged-kept" 2>/dev/null)" kept
+staged_symlink_check() (
+  . "$1"
+  login
+  WORK="$T/work"
+  mysql_login_stage "$WORK" || exit 2
+  trap 'rm -rf "$MYSQL_STAGE_DIR"' EXIT
+  mv "$MYSQL_STAGED_CNF" "$MYSQL_STAGED_CNF.real"
+  ln -s "$MYSQL_STAGED_CNF.real" "$MYSQL_STAGED_CNF"
+  mysql_login_check
+)
+staged_symlink_check "$IMP/mysql-login.sh" > "$T/out" 2>&1; rc=$?
+check "a symlink at the staged option file is refused" "$rc:$(grep -c 'gone or not ours' "$T/out")" "1:1"
+sed 's/\[ ! -L "\$MYSQL_STAGED_CNF" \]/true/' "$IMP/mysql-login.sh" > "$T/mysql-login-mutant.sh"
+staged_symlink_check "$T/mysql-login-mutant.sh" > "$T/out" 2>&1; rc=$?
+check "mutant without the symlink check accepts the file" "$rc" 0
+(
+  . "$IMP/mysql-login.sh"
+  login
+  MYSQL_STAGED_CNF="$T/untrusted.cnf"
+  mysql_login_stage "$T/work" || exit 2
+  trap 'rm -rf "$MYSQL_STAGE_DIR"' EXIT
+  [ "$MYSQL_STAGED_CNF" != "$T/untrusted.cnf" ] && [ -f "$MYSQL_STAGED_CNF" ]
+); rc=$?
+check "staging ignores a caller-supplied MYSQL_STAGED_CNF" "$rc" 0
 login; MYSQL_SSL_MODE=PREFERRED run_client; rc=$?
 check "MYSQL_SSL_MODE=PREFERRED is refused" "$rc:$(grep -c 'PREFERRED' "$T/out")" "1:1"
 login; MYSQL_SSL_MODE=REQUIRED run_client; rc=$?

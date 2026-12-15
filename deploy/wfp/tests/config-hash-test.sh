@@ -71,10 +71,10 @@ ok "a bad secrets file does not print its body" "$(cat "$T/bad.out" "$T/bad.err"
 
 # kv_build.py reads config_hash the same way it reads build. A missing field is empty.
 # The code line has no trailing newline after it (lib.sh api's -w '\n%{http_code}').
-kb() { printf '%s' "$1"$'\n'"200" | python3 "$WFP/kv_build.py" "$2"; }
+kb() { printf '%s' "$1" | python3 "$WFP/kv_build.py" "$2"; }
 check "kv_build.py config_hash" "$(kb '{"build":"bld","config_hash":"abc"}' config_hash)" "abc"
 check "kv_build.py config_hash missing" "$(kb '{"build":"bld"}' config_hash)" ""
-check "kv_build.py still defaults to build" "$(printf '%s' '{"build":"bld","config_hash":"abc"}'$'\n''200' | python3 "$WFP/kv_build.py")" "bld"
+check "kv_build.py still defaults to build" "$(printf '%s' '{"build":"bld","config_hash":"abc"}' | python3 "$WFP/kv_build.py")" "bld"
 
 # update_upload_reasons: the three upload reasons, plus a missing hash.
 check "same build, same hash: no reason" "$(update_upload_reasons b b "$h1" "$h1")" ""
@@ -97,7 +97,7 @@ export POST_CHECK=0  # psi1205 (#1723): this test is about the config hash; the 
 # #771: the npm engine keeps this offline (the default, lean, is fetched; tests/engine-resolve-test.sh).
 export PHP_ENGINE=npm
 export WOO_ACTIVE=0 ALLOW_DIRTY=1 NO_SNAPSHOT=1 BUILD_WAIT=4 BUILD_POLL_S=0.2 BUILD_EVICT_AFTER=3
-export ACCOUNT_ID=test-account CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp
+export ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp
 export SALT=salt-value-aaa SPIKE=spike-value-bbb
 APP="$T/app"
 mkdir -p "$APP/build" "$APP/node_modules" "$APP/vendor" "$T/bin"
@@ -259,6 +259,31 @@ read_entry() { WFP_API="$WFP_API" CLOUDFLARE_API_TOKEN=test KV_ID=kv1 SUB=sub ba
 got_entry=$(read_entry)
 check "entry_build reads the recorded build" "$(printf '%s\n' "$got_entry" | sed -n 1p)" "bld-same"
 check "entry_config_hash: a site with no hash reads empty" "$(printf '%s\n' "$got_entry" | sed -n 2p)" ""
+
+# #2482: real HTTP failures from the fake KV API must stop the update before writes.
+set_entry_status() {
+  python3 -I -c '
+import json, sys
+path, status = sys.argv[1:]
+with open(path) as f:
+    state = json.load(f)
+entry = state["sites"]["shop"]
+if status:
+    entry["entry_status"] = int(status)
+else:
+    entry.pop("entry_status", None)
+with open(path, "w") as f:
+    json.dump(state, f)
+' "$STATE" "$1"
+}
+u0=$(lines "$UPLOAD_LOG"); a0=$(lines "$APPLY_LOG")
+for status in 403 502; do
+  set_entry_status "$status"
+  CF_RETRY_TRIES=1 run_update
+  check "KV HTTP $status: update refuses before upload or apply" "$RC:$(lines "$UPLOAD_LOG"):$(lines "$APPLY_LOG")" "2:$u0:$a0"
+  ok "KV HTTP $status: the operator sees the failed read" "$(printf '%s\n' "$OUT" | grep -q "HTTP $status" && echo 1 || echo 0)"
+done
+set_entry_status ""
 
 # 1. No recorded hash: upload once, and say so.
 u0=$(lines "$UPLOAD_LOG"); a0=$(lines "$APPLY_LOG")

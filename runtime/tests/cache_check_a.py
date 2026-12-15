@@ -8,6 +8,7 @@
 # unless waived by name. STRICT_SKIPS=1 fails on a SKIP outside the fixed, listed ones. Reads after a write must come from at least A_ISOLATES
 # isolates (floor 2): a green check on one isolate proves nothing about a cache that is shared.
 # CACHE_EXPECT=off says the site has no cross-request cache for posts (A1 then SKIPs, not FAILs).
+# A8_ALLOW_REMOVE=1 opts in to removing and reinstalling the versions table. Use it only on a throwaway site.
 # A11_EXPECT_RED=1 is for a run against a site whose bump is OFF: A3 and A4 must go RED, and then A11 passes.
 # An authenticated read sends X-WP-Nonce (a cookie request with no nonce runs as user 0 in WordPress and is refused: bq1211, #2190). The nonce
 # goes in the header only, never in a URL, and no line of output holds a nonce, cookie, token or password (X1 of TM-BQ1211-ERNST).
@@ -586,6 +587,9 @@ def _a5_delete(o, check, uid, user, created):
 
 
 def _a8(o, anon, check, skip, chk, BURST, T, pid, post_path, body_re):
+    if os.environ.get("A8_ALLOW_REMOVE") != "1":
+        skip("A8", "versions-table removal requires A8_ALLOW_REMOVE=1 on a throwaway site", fixed=True)
+        return
     st = req(o, "/_ocversions")
     sd = _json(body(st)) or {}
     if st["code"] != 200 or not (sd.get("objectCacheVersions") == "on" or sd.get("signal")):

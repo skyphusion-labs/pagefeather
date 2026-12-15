@@ -58,6 +58,9 @@ spec.loader.exec_module(sr)
 spec = importlib.util.spec_from_file_location("ce", os.path.join(here, "cancel-emails.py"))
 ce = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ce)
+spec = importlib.util.spec_from_file_location("cs", os.path.join(here, "check-statement.py"))
+cs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cs)
 
 PREFIX_RE = re.compile(r"^[A-Za-z0-9_]{1,40}$")
 MODE = "sql_mode='NO_AUTO_VALUE_ON_ZERO'"
@@ -251,6 +254,8 @@ def main():
     ap.add_argument("--max-statement", type=int, required=True)
     ap.add_argument("--old")
     ap.add_argument("--new")
+    ap.add_argument("--media-from-url", action="append", default=[])
+    ap.add_argument("--legacy-fonts", action="store_true")
     ap.add_argument("--emails", help="import.sh's SQLite copy of the dump: cancel its pending order emails (#364)")
     ap.add_argument("--keep-emails", action="store_true", help="with --emails: count them only (IMPORT_KEEP_PENDING_EMAILS=1)")
     a = ap.parse_args()
@@ -262,7 +267,12 @@ def main():
         fail("--to-prefix must be 1 to 40 of A-Z a-z 0-9 _")
     NEW = a.to_prefix
     old = a.prefix.encode()
-    rep = sr.Replacer(a.old, a.new) if a.old and a.new else None
+    if (a.media_from_url or a.legacy_fonts) and not (a.old and a.new):
+        fail("--media-from-url and --legacy-fonts need --old and --new")
+    try:
+        rep = sr.Replacer(a.old, a.new, a.media_from_url, a.legacy_fonts) if a.old and a.new else None
+    except ValueError as error:
+        fail(str(error))
     if os.environ.get("NO_HINT") == "1":
         head = lambda t: b"INSERT INTO `" + t + b"` VALUES "
     elif a.flavour == "mysql":
@@ -392,14 +402,23 @@ def main():
             rows[logs_t] = rows.get(logs_t, 0) + len(enc_rows)
             emit(logs_t.encode(), enc_rows)
             emails["logged"] = len(enc_rows)
+    # The client load sends each entry plus ";" to the mysql client, which runs whatever it is given. So every statement
+    # passes the rule of /_sqlimport (checkStatement, check-statement.py) BEFORE the file is written: one statement per
+    # entry, no ";" or comment outside a string, a CREATE TABLE that is a column list only, the site's own tables only.
+    # Nothing is written when one fails. The head check above sees only the first words of a statement.
+    lines = []
+    for n, st in enumerate(out, 1):
+        try:
+            s = st.decode("utf-8")
+        except UnicodeDecodeError:
+            fail("a statement is not UTF-8: " + st[:80].decode(errors="replace"))
+        why = cs.check_statement(s, NEW)
+        if why:
+            fail(f"statement {n} is refused ({why}); nothing was written: " + s[:120])
+        lines.append(json.dumps({"sql": s}, ensure_ascii=False) + "\n")
     tmp = a.out + ".part"
     with open(tmp, "w", encoding="utf-8") as f:
-        for st in out:
-            try:
-                s = st.decode("utf-8")
-            except UnicodeDecodeError:
-                fail("a statement is not UTF-8: " + st[:80].decode(errors="replace"))
-            f.write(json.dumps({"sql": s}, ensure_ascii=False) + "\n")
+        f.writelines(lines)
     os.replace(tmp, a.out)
     print(json.dumps({"statements": len(out), "rows": dict(sorted(rows.items())), "skipped_tables": skipped, "not_imported": objects, "changed": changed, "hint": os.environ.get("NO_HINT") != "1", "flavour": a.flavour, "emails": emails}, indent=1))
 

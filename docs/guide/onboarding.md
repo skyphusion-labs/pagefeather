@@ -64,16 +64,33 @@ The onboarding step reads your provider choice and makes the Hyperdrive configur
 
 Output of this step: the id of one Hyperdrive configuration, plus the `SQL_MODE` the provider needs. Step 3 takes both as input.
 
-Set your Cloudflare account id and an API token that can edit Hyperdrive, then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `azure`, `external`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
+Set your Cloudflare account id and an API token that can edit Hyperdrive (for `azure`, also SSL and Certificates, Write), then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `azure`, `external`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
 node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 ```
 
+**Azure checks the server name.** `onboard azure` makes the config with Hyperdrive TLS mode `VERIFY_IDENTITY` and the DigiCert Global Root G2 CA certificate. If Azure moves the server to a chain under another root, connections fail until the CA changes; the CA certificate cannot be deleted once used. Read [TLS to Hyperdrive](../../deploy/azure-mysql/README.md#tls-to-hyperdrive-measured-pagefeather2371) before you rely on it.
+
+**Azure needs the region.** The region is not in the host name, so `onboard azure` cannot work it out. Give it with `--placement azure:<region>` (or `PLACEMENT=azure:<region>`), the region of your Azure MySQL server. It is required. With none, or a value that is not `<aws|gcp|azure>:<region>`, the command exits 2 and makes nothing: no request, no database. The command writes it to `onboard.env`, and step 3 reads it from there:
+
+```sh
+node deploy/onboard/onboard.mjs azure --name wpref-db --host <server>.mysql.database.azure.com --placement azure:westus2 --out onboard.env
+```
+
+Set `RG` to the resource group and `SRV` to the server name. Read the server's region display name, then look up the region code for the current subscription. See [Azure CLI server details](https://learn.microsoft.com/en-us/cli/azure/mysql/flexible-server#az-mysql-flexible-server-show) and [Azure CLI region lookup](https://learn.microsoft.com/en-us/cli/azure/account#az-account-list-locations).
+
+```sh
+loc=$(az mysql flexible-server show --resource-group "$RG" --name "$SRV" --query location --output tsv)
+az account list-locations --query "[?displayName=='$loc'].name" --output tsv
+```
+
+Use the printed value after `azure:`. For example, use `--placement azure:eastus` if the command prints `eastus`.
+
 The onboarding step reads `CLOUDFLARE_ACCOUNT_ID` (or `ACCOUNT_ID`). `deploy/deploy.sh`, on the [MySQL Start here](start-here-mysql.md#step-4-make-your-store) path, needs `ACCOUNT_ID`. Both hold the same account id.
 
-It prints a JSON summary and writes `onboard.env` (mode 0600), which holds `HYPERDRIVE_ID` and `SQL_MODE` (the file carries no secret, only the config id and the mode string). `SQL_MODE` is set for PlanetScale only, whose Vitess engine is strict. Azure is relaxed at the server, so its `SQL_MODE` stays empty, as it does for the other providers. Add `--dry-run` to print the plan without creating anything. See [deploy/onboard/onboard.mjs](../../deploy/onboard/onboard.mjs) (PR #242).
+It prints a JSON summary and writes `onboard.env` (mode 0600), which holds `HYPERDRIVE_ID`, `SQL_MODE` and `PLACEMENT` (the file carries no secret, only the config id, the mode string and the region; PlanetScale derives `PLACEMENT` from its region, Azure takes it from `--placement`). `SQL_MODE` is set for PlanetScale only, whose Vitess engine is strict. Azure is relaxed at the server, so its `SQL_MODE` stays empty, as it does for the other providers. Add `--dry-run` to print the plan without creating anything. See [deploy/onboard/onboard.mjs](../../deploy/onboard/onboard.mjs) (PR #242).
 
 ### PlanetScale for a new site
 
@@ -338,6 +355,7 @@ You can run the same steps with no clone of this repository. The npm package `pa
   | Account | Workers Scripts Edit | setup, teardown, site add and remove |
   | Account | Workers KV Storage Edit | setup, teardown, site add and remove |
   | Account | Hyperdrive Edit | onboard, site add and remove |
+  | Account | SSL and Certificates Write | `onboard azure` (finds or uploads the CA certificate for `VERIFY_IDENTITY`); the account group, not the zone group of the same name below; not "Access: Mutual TLS Certificates", which a list call refuses (measured, pagefeather#2371) |
   | Account | Hyperdrive PlanetScale Setup | onboard (Hyperdrive Edit does not cover it) |
   | Account | Workers R2 Storage Edit | site remove (the media bucket) |
   | Account | Queues Edit | site remove (the email queues) |
@@ -407,7 +425,16 @@ After a site is added:
 - The install ran: a user exists and the tables are in the database (the check `/_install` reports `installed: true` with `user_id: 1`; on a strict server a bad `sql_mode` shows `user_id: 0`).
 - For a store, turn on WooCommerce in wp-admin, as on any WordPress host: go to **Plugins**, and select **Activate** under WooCommerce. Then run a test checkout. `WOO_ACTIVE=1` does not do this on `site update`. There it is a build input only (`woo_active_for_build` in `deploy/wfp/lib.sh`), and `site update` refuses a build that would not prime WooCommerce when the live store already answers on the Store API. On `site add`, `WOO_ACTIVE=1` makes the add activate WooCommerce after the install. The add command in step 3 does not set it.
 
-`site add` reports the deployed Worker URL. Check the site by hand: `curl -sI https://<worker>.workers.dev/` for a 200, and open `/_install` to confirm `installed: true` with `user_id: 1`.
+`site add` reports the deployed Worker URL. Check the site by hand: `curl -sI https://<worker>.workers.dev/` for a 200, and send a POST to `/_install` to confirm `installed: true` with `user_id: 1`. `/_install` is a POST, and it needs the site's operator token (see the next paragraph for where it is). Without it, the answer is 403 "forbidden". Send the token in the header `x-spike-token`, but not in the command line and not in a URL. Put the header in a curl config file that only you can read, and pass the file with `-K`:
+
+```sh
+CFG=$(mktemp)   # mktemp makes the file readable by you only
+printf 'header = "x-spike-token: %s"\n' "$SPIKE_TOKEN" > "$CFG"
+curl -q -s -X POST -K "$CFG" https://<worker>.workers.dev/_install
+rm -f "$CFG"
+```
+
+`SPIKE_TOKEN` is set as in the next paragraph. On a site that is already installed, the call changes nothing, and the answer says `already`: that also shows the install ran. `deploy/doctor --check` does the same inside, so it is the shorter way.
 
 **The post-install check, `deploy/doctor --check`.** `site add` runs it at the end with the token it holds. To run it again, you need the site's operator token. It is the Terraform output `spike_token` of the site's workspace, next to `admin_password` ([operator.md](operator.md#day-one-an-empty-account-to-a-couple-of-sites)). With `WFP_STATE=r2`, set the three R2 variables first (see "State in R2"). Put the token in the environment of the one command, never in the command line or a URL:
 

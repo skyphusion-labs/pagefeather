@@ -166,6 +166,9 @@ await refused('the Hyperdrive list cannot be read', { hdListFails: true });
 await refused('the Hyperdrive list has more pages', { listPages: 2 });
 await refused('another site binds the same Hyperdrive config', { otherScripts: { 'site-other': [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }] }, otherEntries: { 'other.skyphusionwp.dev': { script: 'site-other', kind: 'a' } } }, ENV(), /also bound by site-other/);
 await refused('a half-made site code with NO map entry binds the same config (the script list is the source)', { otherScripts: { 'site-halfmade': [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }] } }, ENV(), /also bound by site-halfmade/);
+await refused('six full pages cannot prove the binding is unshared', {
+  otherScripts: Object.fromEntries(Array.from({ length: 599 }, (_, i) => [`site-fixture-${i}`, []])),
+}, ENV(), /scripts of the namespace cannot be listed/);
 const twin = (database, user, host = 'us-east.connect.psdb.cloud') => ({ [HD2]: cfgOf(HD2, { name: 'twin', origin: { scheme: 'mysql', host, database, user } }) });
 await refused('another config on acme@replica', { otherConfigs: twin('acme@replica', 'u2') }, ENV(), /also used by the Hyperdrive config b+/);
 await refused('another config on acme@primary', { otherConfigs: twin('acme@primary', 'u2') }, ENV(), /also used by the Hyperdrive config b+/);
@@ -228,6 +231,7 @@ ok('5 parseArgs: --keep-database parses on remove only', cli.parseArgs(['remove'
 {
   const w = world({ psThrowsOnDelete: true }); const x = await run(w, DEL, ENV());
   ok('6 a PlanetScale network error never carries the token into the output', x.threw && /PlanetScale request failed/.test(x.text) && !x.text.includes(TOKEN) && !x.text.includes(TOKEN_ID));
+  ok('6 a delete without an HTTP answer reports uncertainty and billing', /DELETE outcome UNKNOWN/.test(x.text) && /may still be billing/.test(x.text) && /pscale database delete acme --org/.test(x.text) && !/KEPT|delete was SENT/.test(x.text));
 }
 {
   // the site code is still there: the Hyperdrive config is not deleted (script first, then Hyperdrive)

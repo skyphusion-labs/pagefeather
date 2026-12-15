@@ -1,6 +1,6 @@
 locals {
-  rg_name     = "rg-pf-mysql-${var.environment}"
-  server_name = "pf-mysql-${var.environment}${var.name_suffix}"
+  rg_name     = coalesce(var.resource_group_name, "rg-pf-mysql-${var.environment}")
+  server_name = coalesce(var.server_name, "pf-mysql-${var.environment}${var.name_suffix}")
   tags        = merge({ project = "pagefeather", environment = var.environment, managed-by = "terraform" }, var.tags)
 
   delete_lock = coalesce(var.delete_lock, var.environment == "prod")
@@ -67,6 +67,11 @@ resource "azurerm_mysql_flexible_server" "this" {
   tags = local.tags
 
   lifecycle {
+    precondition {
+      condition     = var.firewall_open_all || length(local.cf_rules) > 0
+      error_message = "The Cloudflare IPv4 range list is empty. Refusing to configure a server without its firewall allowlist."
+    }
+
     # Azure picks the zones; a plan must not try to move them back.
     ignore_changes = [zone, high_availability[0].standby_availability_zone]
   }

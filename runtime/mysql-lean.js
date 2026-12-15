@@ -15,14 +15,13 @@
 // Hyperdrive runs adjacent to the Worker in Cloudflare's network, so the hop is
 // an internal trusted link; caching_sha2_password full auth sends the password
 // over that link the same way Hyperdrive's own documented drivers do.
-import { connect } from 'cloudflare:sockets';
-
 // Capability flags we assert.
 const CLIENT_LONG_PASSWORD = 0x00000001;
 const CLIENT_FOUND_ROWS = 0x00000002; // mysqli/WordPress expects matched-rows semantics off; mysql2 default leaves this off, so we do too.
 const CLIENT_LONG_FLAG = 0x00000004;
 const CLIENT_CONNECT_WITH_DB = 0x00000008;
 const CLIENT_PROTOCOL_41 = 0x00000200;
+const CLIENT_SSL = 0x00000800;
 const CLIENT_TRANSACTIONS = 0x00002000;
 const CLIENT_SECURE_CONNECTION = 0x00008000;
 const CLIENT_PLUGIN_AUTH = 0x00080000;
@@ -120,8 +119,8 @@ export class LeanMysql {
 		this.querySent = false;
 	}
 
-	static async connect({ host, user, password, database, port }) {
-		const socket = connect({ hostname: host, port: Number(port) || 3306 });
+	static async connect({ host, user, password, database, port }, connectSocket) {
+		const socket = connectSocket({ hostname: host, port: Number(port) || 3306 });
 		const c = new LeanMysql(socket);
 		await c.handshake(user, password || '', database || '');
 		return c;
@@ -164,13 +163,15 @@ export class LeanMysql {
 		await this.writer.write(packet);
 	}
 
-	async handshake(user, password, database) {
+	async handshake(user, password, database, upgrade = null) {
 		const { payload } = await this.readPacket();
 		let pos = 0;
 		const protocol = payload[pos++];
 		if (protocol === 0xff) throw mysqlErr(payload); // server rejected before handshake
 		// server version, NUL-terminated
-		while (payload[pos] !== 0x00) pos++;
+		if (protocol !== 10) throw new Error('mysql: unexpected greeting protocol');
+		pos = payload.indexOf(0, pos);
+		if (pos < 0 || pos + 16 > payload.length) throw new Error('mysql: invalid greeting');
 		pos++;
 		pos += 4; // connection id
 		const salt1 = payload.subarray(pos, pos + 8);
@@ -207,7 +208,11 @@ export class LeanMysql {
 		if (pluginName === 'caching_sha2_password') authResp = await scrambleCachingSha2(password, salt);
 		else authResp = await scrambleNative(password, salt);
 
-		await this.sendHandshakeResponse(user, database, authResp, pluginName);
+		if (upgrade) {
+			if (!(caps & CLIENT_SSL)) throw new Error('mysql: server did not offer TLS');
+			if (this.inbuf.length) throw new Error('mysql: unexpected data before TLS upgrade');
+		}
+		await this.sendHandshakeResponse(user, database, authResp, pluginName, upgrade);
 
 		// Auth result: OK (0x00), ERR (0xff), AuthSwitchRequest (0xfe), or
 		// AuthMoreData (0x01) for caching_sha2_password.
@@ -220,8 +225,8 @@ export class LeanMysql {
 			if (tag === 0xff) throw mysqlErr(p);
 			if (tag === 0xfe) {
 				// AuthSwitchRequest: plugin name NUL-terminated, then new salt.
-				let e = 1;
-				while (p[e] !== 0x00) e++;
+				const e = p.indexOf(0, 1);
+				if (e < 0) throw new Error('mysql: invalid auth switch packet');
 				const newPlugin = td.decode(p.subarray(1, e));
 				const newSalt0 = p.subarray(e + 1);
 				const newSalt = newSalt0.length && newSalt0[newSalt0.length - 1] === 0x00 ? newSalt0.subarray(0, newSalt0.length - 1) : newSalt0;
@@ -258,9 +263,10 @@ export class LeanMysql {
 		}
 	}
 
-	async sendHandshakeResponse(user, database, authResp, pluginName) {
+	async sendHandshakeResponse(user, database, authResp, pluginName, upgrade) {
 		let caps = CLIENT_LONG_PASSWORD | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
 		if (database) caps |= CLIENT_CONNECT_WITH_DB;
+		if (upgrade) caps |= CLIENT_SSL;
 		const parts = [];
 		const head = new Uint8Array(32);
 		head[0] = caps & 0xff;
@@ -280,7 +286,12 @@ export class LeanMysql {
 		parts.push(new Uint8Array([authResp.length]), authResp);
 		if (database) parts.push(te.encode(database), new Uint8Array([0]));
 		parts.push(te.encode(pluginName), new Uint8Array([0]));
-		await this.writePacket(1, concat(parts));
+		if (upgrade) {
+			// Send the fixed SSLRequest header over TCP. Credentials follow only after verified TLS.
+			await this.writePacket(1, head);
+			await upgrade();
+		}
+		await this.writePacket(upgrade ? 2 : 1, concat(parts));
 	}
 
 	// Run one text query. Returns either

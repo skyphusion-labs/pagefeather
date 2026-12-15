@@ -24,7 +24,7 @@
 # ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION; see
 # runtime/php/hyperdrive-sql-mode.php. Unset: no change; a comma list of the
 # allowed mode names, deploy/provision/provider-caps.mjs),
-# HYPERDRIVE_PROVIDER (variant a: planetscale, azure, vultr or external; planetscale
+# HYPERDRIVE_PROVIDER (variant a: planetscale, azure, aws, gcp, vultr or external; planetscale
 # derives HYPERDRIVE_SQL_MODE and turns OBJECT_CACHE_VERSIONS off, #1721),
 # WOO_EXTRAS=off (every variant's Worker config): the b2 mu-plugin forces
 # WooCommerce order attribution, usage tracking, marketplace suggestions and
@@ -82,6 +82,8 @@
 # `wrangler deploy --dry-run` and deploys nothing. .github/workflows/deploy-workers.yml runs it for
 # the sites in deploy/live-sites/.
 set -euo pipefail
+# These commands use existing database bindings and never need the PlanetScale service token.
+unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P) # physical, as deploy/wfp/lib.sh: a symlinked checkout path is the same tree
 TF="$ROOT/deploy/terraform"
 APP="$ROOT/runtime"
@@ -143,7 +145,16 @@ fi
 . "$ROOT/deploy/lib/provider.sh"
 # #1766: variant a with a PlanetScale MYSQL_HOST derives HYPERDRIVE_PROVIDER from the one host table, so the strict-mode
 # sql_mode and OBJECT_CACHE_VERSIONS=0 follow with nothing typed. An explicit provider wins; one that disagrees with the host is refused.
-if [ "$VARIANT" = a ]; then provider_from_host || exit 2; fi
+MYSQL_HYPERDRIVE_SSLMODE=
+if [ "$VARIANT" = a ]; then
+  provider_from_host || exit 2
+  if [ "$CODE_ONLY" != 1 ]; then
+    managed_mysql_prepare || exit 2
+    if [ -n "$MYSQL_HYPERDRIVE_SSLMODE" ] && [ "${MYSQL:-external}" = vultr ]; then
+      echo "MYSQL=vultr cannot provision an AWS or Cloud SQL database" >&2; exit 2
+    fi
+  fi
+fi
 if [ -n "${HYPERDRIVE_SQL_MODE+x}" ] || [ -n "${HYPERDRIVE_PROVIDER:-}" ]; then
   [ "$VARIANT" = a ] || { echo "HYPERDRIVE_SQL_MODE and HYPERDRIVE_PROVIDER are for variant a only" >&2; exit 2; }
   # #1721: one allowlist of sql_mode names and one provider table (deploy/provision/provider-caps.mjs), the same ones
@@ -203,7 +214,7 @@ db_clock_tick_check "$VARIANT" "${NAME:-}" || exit 2
 # BOOT_SQL_PREFETCH (bq1211, #2246): the boot statement prefetch, a throwaway-only experiment; refused here before any step. Never recorded.
 # shellcheck source=SCRIPTDIR/boot-sql-prefetch.sh
 . "$ROOT/deploy/boot-sql-prefetch.sh"
-boot_sql_prefetch_check "$VARIANT" || exit 2
+boot_sql_prefetch_check "$VARIANT" "${NAME:-}" || exit 2
 # PAGE_CACHE_TTL (#759): the edge page cache seconds on b-dosql (0 = off); checked before any step.
 # shellcheck source=SCRIPTDIR/page-cache-ttl.sh
 . "$ROOT/deploy/page-cache-ttl.sh"
@@ -340,6 +351,11 @@ this_inputs=$(deploy_inputs_value)
     echo "mysql_host     = \"$MYSQL_HOST\""
     echo "mysql_user     = \"$MYSQL_USER\""
     echo "mysql_database = \"$MYSQL_DATABASE\""
+    if [ -n "${MYSQL_HYPERDRIVE_SSLMODE:-}" ]; then
+      echo "mysql_port = $((10#${MYSQL_PORT:-3306}))"
+      echo "mysql_sslmode = \"$MYSQL_HYPERDRIVE_SSLMODE\""
+      echo "mysql_ca_certificate_id = \"$MYSQL_CA_CERTIFICATE_ID\""
+    fi
   fi
 } > "$TF/sites/$NAME.tfvars"
 # #1108: never delete an existing media bucket by default (deploy/lib/media-guard.sh). DESTROY_MEDIA=1 does it on purpose.

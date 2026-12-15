@@ -45,7 +45,7 @@ test('#1022 bootPhases: marks without the init split still give the phases, with
 });
 test('#1022 index.js: boot() takes the marks and returns them; the perf line carries bootPh on a boot only', () => {
 	const src = engineSrc();
-	const at = src.indexOf('async function boot(origin) {');
+	const at = src.indexOf('async function boot(origin, ctx) {');
 	const boot = src.slice(at, src.indexOf('\n}\n', at) + 2); // the whole of boot(), to its closing brace
 	assert.match(boot, /const tB0 = Date\.now\(\);/);
 	assert.match(boot, /const tWaitDone = Date\.now\(\);/);

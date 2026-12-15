@@ -49,7 +49,7 @@ test('#1098 INSTALL uses that title and does not hard-code the old project name'
 });
 
 test('#1098 /_install passes SITE_TITLE, the site name, and the origin host', () => {
-	assert.match(indexSrc, /import \{ INSTALL \} from '\.\/install-wordpress\.mjs';/);
+	assert.match(indexSrc, /import \{ INSTALL \} from '\.\.\/install-wordpress\.mjs';/);
 	assert.match(installHandler, /php\.run\(\{ code: INSTALL \}\)/);
 	assert.match(installHandler, /installSiteTitle/);
 	assert.match(installHandler, /x-site-title/);

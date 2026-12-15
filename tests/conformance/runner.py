@@ -77,6 +77,18 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Site:
     def __init__(self, base):
         self.base = base.rstrip("/")
+        self.probe = None
+        origin = os.environ.get("PF_BUNNY_CONFORMANCE_ORIGIN")
+        if origin:
+            if self.base != origin or not re.fullmatch(r"https://[a-z0-9-]+\.bunny\.run", origin):
+                raise Stop("the Bunny probe is scoped to its exact system origin")
+            try:
+                with open(os.environ["PF_BUNNY_CONFORMANCE_TOKEN_FILE"]) as token_file:
+                    self.probe = token_file.read().strip()
+            except (KeyError, OSError):
+                raise Stop("cannot read the Bunny probe token file") from None
+            if not re.fullmatch(r"[a-f0-9]{64}", self.probe):
+                raise Stop("invalid Bunny probe token file")
         self.jar = http.cookiejar.CookieJar()
         self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar), NoRedirect)
         self.nonce = None
@@ -85,6 +97,11 @@ class Site:
         url = self.base + (path if keep_path else rest_path(path))
         h = {"User-Agent": "pf-conformance/759"}
         h.update(headers or {})
+        if self.probe:
+            target = urllib.parse.urlsplit(url)
+            if target.scheme + "://" + target.netloc != self.base:
+                raise Stop("the Bunny request left its configured origin")
+            h["X-Pagefeather-Probe"] = self.probe
         body = None
         if raw is not None:
             body = raw
@@ -563,6 +580,14 @@ def config_text(suite, run_dir, suite_dir, stock=False, tier=None):
             "config.globalSetup = [ %s, %s ];" % (json.dumps(pf_setup), json.dumps(assert_login)),
             "config.testIgnore = withIgnore( upstream.testIgnore );",
             map_line,
+        ]
+    if os.environ.get("PF_BUNNY_CONFORMANCE_ORIGIN"):
+        if suite != "wp" or stock:
+            raise Stop("Bunny existing-site mode runs the WordPress suite only")
+        lines += [
+            "const privateUse = { trace: 'off', screenshot: 'off', video: 'off', serviceWorkers: 'block' };",
+            "config.use = { ...config.use, ...privateUse };",
+            "config.projects = config.projects?.map( ( p ) => ( { ...p, use: { ...p.use, ...privateUse } } ) );",
         ]
     lines.append("export default config;")
     return "\n".join(lines) + "\n"

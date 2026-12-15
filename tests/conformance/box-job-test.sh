@@ -134,6 +134,8 @@ echo "== B2: the removal fails (the credential stays live) and the values are st
 R=$T/rmfail; mkroot "$R" "$here"; echo 1 > "$R/remove.rc"; run "$R"
 ok "rc is 21 and /root/out has the redacted result, not a STOP" "$([ "$(cat "$R/rc")" = 21 ] && [ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
 ok "0 canaries in out and tar, and the log says the site is STILL UP" "$(! leak "$R/out" "$R/box.log" && grep -q 'STILL UP' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/jobfail-rmfail; mkroot "$R" "$here"; echo 1 > "$R/remove.rc"; echo 'exit 22' >> "$R/body.sh"; run "$R"
+ok "a failed job with a failed remove exits 21 and records the original job status" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'finalize start (job rc 22)' "$R/out/job.log" && grep -q 'STILL UP' "$R/out/job.log" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/noreg.sh" '  for s in $ADDED; do register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; done' ':'
 R=$T/m-reg; mkroot "$R" "$here"; run "$R" "$T/m/noreg.sh"
 ok "MUTANT finalize does not read the site outputs: the 5 site values LEAK (the test can go red)" "$(grep -rEa "$APW|$SPK|$SNP|$INV|$SLT" "$R/out" > /dev/null && echo 0 || echo 1)"
@@ -301,6 +303,26 @@ echo 'not json' | python3 -I "$TE" --budget 5000 --now $NOW > /dev/null; ok "an 
 mutate "$TE" "$T/m/te.py" 'if left < a.budget:' 'if left < 0:'
 exp_at $((NOW+1000)) | python3 -I "$T/m/te.py" --budget 5000 --now $NOW > /dev/null; ok "MUTANT the comparison weakened: the expiring token is NOT refused (the test can go red)" "$([ $? = 0 ] && echo 0 || echo 1)"
 ok "box-job.sh runs token-expiry.py before any site is added and exits 18 on its exit 4 (structural: the real path needs a Cloudflare token)" "$(awk '/token-expiry.py" --budget/{a=NR} /exit 18/{b=NR} /site add \$s start/{c=NR} END{exit !(a&&b&&c&&a<b&&b<c)}' "$here/box-job.sh" && echo 0 || echo 1)"
+# Run the real preflight lines with a fake token verification response.
+token_preflight() (
+  local script=$1
+  S=$here ARMS=wp ARM_SECS=3600
+  cfapi() { cat "$T/verify.json"; }
+  log() { printf '%s\n' "$*"; }
+  sed -n '/^ver=$(cfapi tokens\/verify)/,/exit 18; }$/p' "$script" > "$T/token-preflight.sh"
+  [ -s "$T/token-preflight.sh" ] || exit 1
+  . "$T/token-preflight.sh"
+  exit 0
+)
+exp_at "$(($(date +%s) + 3600))" | jq '.result.id = "fixture-id"' > "$T/verify.json"
+token_preflight "$here/box-job.sh" > "$T/token-preflight.out"; ec=$?
+ok "the job preflight exits 18 on a token that expires inside its budget" "$([ "$ec" = 18 ] && grep -q 'token expires before the run can end' "$T/token-preflight.out" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/expiry.sh" '[ $texp != 4 ]' '[ $texp != 9 ]'
+token_preflight "$T/m/expiry.sh" > "$T/token-preflight.out"; ec=$?
+ok "MUTANT checking the wrong expiry status bypasses exit 18" "$([ "$ec" = 0 ] && echo 0 || echo 1)"
+exp_at "$(($(date +%s) + 86400))" | jq '.result.id = "fixture-id"' > "$T/verify.json"
+token_preflight "$here/box-job.sh" > "$T/token-preflight.out"
+ok "the job preflight permits a token that outlives its budget" $?
 echo "== #1656: the sample store path survives sourcing lib.sh, and a failed load stops the arm"
 samplebody() {  # samplebody <root> <with fixture 1|0>: the job body calls load_sample, then runs a stand-in arm only when it returned 0
   local r=$1
@@ -1117,6 +1139,24 @@ mutate "$here/box-job.sh" "$T/m/expected-db.sh" 'if [ -n "${!expected:-}" ] && [
 R=$T/expected-db-mutant; mkroot "$R" "$here"; mysql_creds "$R"
 prerun "$R" "$T/m/expected-db.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARMS=wp EXPECT_DB_WP=bl1203other
 ok "MUTANT a mismatched database reaches apt-get when the guard is removed" "$(wentOn "$R")"
+
+echo "-- rc1212 (#2232): ARM_SECS is a bounded job input, and the token budget counts only the suite arms named"
+for v in 1800 14400 36000; do
+  R=$T/p-arms-$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARM_SECS=$v
+  ok "ARM_SECS=$v passes the preflight (reaches apt-get)" "$(wentOn "$R")"
+done
+for v in 1799 36001 0 01800 abc "1800;x" armSecsFixture2232 ""; do
+  R=$T/p-arms-bad-x$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARM_SECS="$v"
+  [ -z "$v" ] && { ok "ARM_SECS set empty takes the default 36000 and passes the preflight" "$(wentOn "$R")"; continue; }
+  ok "ARM_SECS=$v is refused before any API call and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'ARM_SECS must be a whole number' "$R/out/STOP.txt" && ! grep -Fq 'armSecsFixture2232' "$R/out/STOP.txt" && echo 0 || echo 1)"
+done
+budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
+ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 52200 s (fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 52200 ] && echo 0 || echo 1)"
+ok "budget: the default three arms at 36000 is 115200 s, as before" "$([ "$(budget_of 'wp wc wc-api' 36000)" = 115200 ] && echo 0 || echo 1)"
+ok "budget: wp alone at 36000 is 43200 s" "$([ "$(budget_of 'wp' 36000)" = 43200 ] && echo 0 || echo 1)"
+ok "budget: serial cache wp at ARM_SECS=1800 is 13500 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 13500 ] && echo 0 || echo 1)"
+ok "the job hands \$BUDGET itself to token-expiry.py (structural, ernst #2450 MUST 1)" "$(grep -Fq 'token-expiry.py" --budget "$BUDGET"' "$here/box-job.sh" && echo 0 || echo 1)"
+ok "the suite arm timeout is ARM_SECS (structural)" "$(grep -Fq 'timeout "$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && echo 0 || echo 1)"
 
 echo "-- pq1210 (#2101): DB_CLOCK_TICK and the serial arm, approach-a only; refused before any API call"
 for v in on off; do

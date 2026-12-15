@@ -307,6 +307,9 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
   const pv = await varsOfRun(ps);
   ok('1722: a PlanetScale host, no provider in the body: the WordPress sql_mode', ps.res.status === 200 && pv && pv.HYPERDRIVE_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION');
   ok('1722: a PlanetScale host: OBJECT_CACHE_VERSIONS is absent (no triggers on Vitess)', pv && !('OBJECT_CACHE_VERSIONS' in pv));
+  const forced = await run(makeEnv({ OBJECT_CACHE_VERSIONS: '1' }), req(base), { hyperdriveHost: PS_HOST });
+  ok('1753: forcing cache versions without provider triggers returns 400 before any write',
+    forced.res.status === 400 && forced.json.error === 'OBJECT_CACHE_VERSIONS=1 requires a provider that supports triggers.' && !wrote(forced));
   // an explicit matching provider
   const ps2 = await run(makeEnv(), req({ ...base, provider: 'planetscale' }), { hyperdriveHost: PS_HOST });
   ok('1722: body provider planetscale on a PlanetScale host: same mode', ps2.res.status === 200 && (await varsOfRun(ps2)).HYPERDRIVE_SQL_MODE === 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION');
@@ -445,6 +448,15 @@ const metaOf = async (call) => JSON.parse(await call.body.get('metadata').text()
     const nv = await run(makeEnv(), req(aBody), { site: never.site });
     ok('1784: Path A, no-site past the bound: 200, installed, check.passed false, check.pending true, one PENDING item, no FAIL item', nv.res.status === 200 && nv.json.installed === true && nv.json.check.passed === false && nv.json.check.pending === true && nv.json.check.items.every((i) => i.status === 'PENDING') && slept.reduce((a, b) => a + b, 0) >= 75000);
     ok('1784: Path A pending: no operator token reached the site', never.seen.tokens.size === 0);
+    const redirects = [];
+    const redirected = await run(makeEnv(), req(aBody), { site: async (url, init) => {
+      redirects.push({ url, redirect: init.redirect, tokenSent: 'x-spike-token' in init.headers });
+      return new Response(null, { status: 302, headers: { location: 'https://other.example/private' } });
+    } });
+    ok('1771: a redirect during readiness returns one FAIL and sends no operator token',
+      redirected.res.status === 200 && redirected.json.installed && !redirected.json.check.passed
+        && redirected.json.check.items.length === 1 && /redirect to host \[other\.example\]/.test(redirected.json.check.items[0].detail)
+        && redirects.length === 11 && redirects.every((r) => r.redirect === 'manual' && !r.tokenSent && r.url === 'https://chk.skyphusionwp.dev/'));
     // The same-account refusal (a Worker fetching a workers.dev site of its own account): 404 "error code: 1042", no x-wfp-error.
     slept.length = 0;
     const seen1042 = { urls: [], tokens: new Set() };

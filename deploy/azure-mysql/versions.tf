@@ -12,8 +12,8 @@ terraform {
     }
   }
 
-  # State lives in an R2 bucket (proposed name: pf-azure-mysql-tfstate). The state HOLDS THE ADMIN
-  # PASSWORD in clear text, so the bucket is private and never shared with a site. The backend is
+  # State lives in an R2 bucket (proposed name: pf-azure-mysql-tfstate). The state holds no password
+  # (a write-only argument), but it does hold names and ids, so the bucket is private and never shared with a site. The backend is
   # partial on purpose: the bucket, key and endpoint come from a backend config file that is NOT
   # committed. See README.md ("Init") and backend.hcl.example.
   backend "s3" {}

@@ -76,8 +76,8 @@ if [ ! -s "$T/port" ] || ! kill -0 "$SRV" 2>/dev/null; then
   echo "$fails failing case(s)"
   exit 1
 fi
-export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=test
-ACCOUNT_ID=test
+export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$T/port")" WFP_S3_KEY_ID=test-key WFP_S3_SECRET=test-secret CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 . "$HERE/../lib.sh"
 B=wp-wfp-t-media
 
@@ -133,6 +133,13 @@ python3 -I "$HERE/../build_inputs.py" get "$B" "$T/rec1003.json"
 check "#1003:   the recorded content id is the build id's" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("content_id"))' "$T/rec1003.json")" "$EXP"
 run_update record "${IN[@]}" REC_ID="abcdef012345-e187d5fa1-c00000000-wooprimed"; check "#1003: a build id whose content id is not this tree's: not recorded" "$?" 1
 check "#1003:   and it says so" "$(grep -c 'is not the content id of the build id' "$T/rec.out")" 1
+# #2511: the final kind a build bundles WooCommerce with WOO=1 even with priming off.
+printf '1\n' > "$APP/build/build-woo"
+EXP=$(cd "$APP" && env -u PLUGINS -u THEMES -u SUITE -u THEME_SUITE "${IN[@]}" IMPORT_PLUGINS=shop WOO=1 WOO_ACTIVE=0 python3 -I content-id.py build/wordpress/wp-content build/public/wp-content)
+run_update record "${IN[@]}" IMPORT_PLUGINS=shop WOO_ACTIVE=0 SITE_KIND=a REPLACE_INPUTS=1 REC_ID="abcdef012345-a-e187d5fa1-$EXP"
+check "#2511: kind a records an import even with WooCommerce priming off" "$?" 0
+rm -f "$APP/build/build-woo"
+run_update record "${IN[@]}" REPLACE_INPUTS=1; check "restore the store fixture for the following cases" "$?" 0
 # 3. THE GGC CASE: an update that passes NO input builds with the recorded ones and the stored tree.
 run_update norecord; check "THE GGC CASE: an update with no input is allowed" "$?" 0
 check "  it says it uses the recorded inputs" "$(grep -c 'using the recorded build inputs' "$T/use.out")" 1
@@ -242,12 +249,13 @@ rm "$SRC/plugins/shop/hosts"
 PYC="$T/pyc"
 mkdir -p "$PYC"
 cp "$HERE/../build_inputs.py" "$HERE/../snapshot.py" "$PYC/"
-# #2078: snapshot.py imports cf_retry from ../lib, as in the repo.
-mkdir -p "$T/lib"; cp "$HERE/../../lib/cf_retry.py" "$T/lib/"
+# Keep snapshot.py's imports beside the fixture in the same layout as the repo.
+mkdir -p "$T/lib"
+cp "$HERE/../../lib/cf_retry.py" "$HERE/../../lib/http_no_redirect.py" "$T/lib/"
 python3 -I -c 'import runpy, sys; sys.dont_write_bytecode = False; sys.pycache_prefix = None; sys.argv = ["build_inputs.py", "env-json", "c00000000", "", "b"]; runpy.run_path("'"$PYC"'/build_inputs.py", run_name="__main__")' > "$T/pyc.out" 2>&1
 check "the bytecode probe ran" "$?" 0
 check "build_inputs.py writes no __pycache__ next to snapshot.py" "$([ -e "$PYC/__pycache__" ] && echo present || echo none)" none
-check "build_inputs.py writes no __pycache__ next to cf_retry.py" "$([ -e "$T/lib/__pycache__" ] && echo present || echo none)" none
+check "build_inputs.py writes no __pycache__ beside its shared imports" "$([ -e "$T/lib/__pycache__" ] && echo present || echo none)" none
 
 # 7. The wiring in deploy/wfp/site: read before the refusals and the snapshot, recorded after a good update.
 S="$HERE/../site"

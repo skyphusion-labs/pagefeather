@@ -9,6 +9,9 @@ This page is the map. The repository holds a framework you run on your own Cloud
 | **WordPress / LAMP** | Install a site, log in, day-2 work, plain limits and cost | [Guide](guide/README.md) |
 | **Engineering** | Workers, Durable Objects, Hyperdrive, conformance, measured results, IaC | [Engineering](engineering/README.md) |
 
+The [Bunny deployment guide](../deploy/bunny/README.md) covers the experimental
+Bunny path under development, including the fixture installer and measured limits.
+
 Friendly never means selling. Each capability states its limit next to it. Measured figures link to [results.md](results.md) or the evidence page they came from.
 
 ## WordPress / LAMP (easy path)

@@ -1,6 +1,6 @@
 {
   "name": "pagefeather",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "description": "Pagefeather: WordPress and WooCommerce on Cloudflare. The command line to provision sites and databases.",
   "type": "module",
   "bin": {
@@ -21,6 +21,8 @@
   "files": [
     "bin/pagefeather.mjs",
     "bin/shell.mjs",
+    "deploy/bunny/cli.mjs",
+    "deploy/onboard/azure-ca.mjs",
     "deploy/onboard/derive.mjs",
     "deploy/onboard/hyperdrive.mjs",
     "deploy/onboard/onboard.mjs",
@@ -28,6 +30,7 @@
     "deploy/onboard/tools.json",
     "deploy/provision/bundle-fetch.mjs",
     "deploy/provision/bundle-pin.json",
+    "deploy/provision/bunny-jobs.mjs",
     "deploy/provision/cf.mjs",
     "deploy/provision/cli.mjs",
     "deploy/provision/data-teardown.mjs",
@@ -50,6 +53,7 @@
     "deploy/provision/standalone.mjs",
     "deploy/provision/wp-site-config.mjs",
     "deploy/release/bundle-manifest.mjs",
+    "deploy/release/pack-archive.mjs",
     "deploy/wfp/dispatcher/worker.js",
     "deploy/wfp/outbound/worker.js"
   ]

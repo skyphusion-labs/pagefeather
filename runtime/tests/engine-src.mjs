@@ -26,3 +26,7 @@ export function engineSrc(runtimeDir = join(HERE, '..')) {
 	for (const n of names) parts.push(readFileSync(join(runtimeDir, 'index', n), 'utf8'));
 	return parts.join('\n');
 }
+
+export function engineModuleSrc(name) {
+	return readFileSync(join(HERE, '..', 'index', name + '.mjs'), 'utf8');
+}

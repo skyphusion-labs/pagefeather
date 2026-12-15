@@ -7,13 +7,15 @@
 #   2. cap 0 (REMOTE_FETCH_CAP:0): no pack is fetched, every open of a warm file fails clean, OPcache
 #      compiles from source, and the same pages STILL work (rfCapped > 0, rfN 0);
 #   3. off (OPCACHE_REMOTE:off): no remote node at all, the pages still work (x-perf remote 'off').
-# In every run, GET /_pf/<id>/oc-0.zip answers 404, with and without the spike token (#412).
+# Check that each built pack answers 404 with and without the spike token (#2156).
 # Exits 1 on any failure.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export DEV_ENV=${DEV_ENV:-dosql-local}
 # shellcheck source=port.sh
 . ./port.sh
+# shellcheck source=tests/private-packs.sh
+. ./tests/private-packs.sh
 B=
 ST=(-H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}")
 PW=local-spike-password
@@ -89,7 +91,14 @@ run_case() { # run_case <label> <DEV_VARS> <python test on the perf_sum line>
   DEV_LOCAL=1 DEV_VARS="$vars" ./run.sh _ping > /dev/null || { echo "FAIL $label: wrangler dev did not start"; bad=1; return; }
   server_port || { echo "FAIL $label: no port"; bad=1; return; }
   B=http://localhost:$PORT
-  curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null
+  local install_code install_rc=0
+  install_code=$(curl -q -sS -m 120 -o /dev/null -w '%{http_code}' "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_install") || install_rc=$?
+  if [ "$install_rc" != 0 ] || [ "$install_code" = 000 ]; then
+    echo "FAIL $label: wrangler dev on port $PORT did not answer /_install (HTTP $install_code, curl exit $install_rc)" >&2
+    if [ -r "dev.log" ]; then tail -40 dev.log >&2; fi
+    bad=1
+    return
+  fi
   curl -q -s "${ST[@]}" -X POST -H "x-admin-password: $PW" "$B/_activate?plugin=woocommerce/woocommerce.php" > /dev/null
   ./e2e.sh "$B" > "build/remote-e2e-$label.log" 2>&1; local e2e=$?
   ok "$label: e2e.sh (pages, login, admin, editor, REST write)" "$([ $e2e = 0 ] && echo 1 || echo 0)"
@@ -105,11 +114,7 @@ held_bound = lambda: hold() + (0 if sys.argv[3] == '1' else 2 * 1280) + 1200
 # #569: on a SITE_REMOTE build the boot self-check must have passed (siteRemote ends with selfcheck ok).
 site_ok = (n('rsN') > 0 and n('rsFail') == 0 and n('rsCapped') == 0 and d['site'].endswith('selfcheck_ok')) if sys.argv[2] == '1' else n('rsN') == 0
 print(1 if ($want) and site_ok else 0)" "$line" "$SITE" "$HAVE_PLAN")"
-  local c1 c2
-  local pk=oc-0.zip; [ "$SITE" = 1 ] && pk=st-0.zip
-  c1=$(curl -q -s -o /dev/null -w '%{http_code}' "$B/_pf/$ID/$pk")
-  c2=$(curl -q -s -o /dev/null -w '%{http_code}' "${ST[@]}" "$B/_pf/$ID/$pk")
-  ok "$label: /_pf/ packs are never served (stranger $c1, with the spike token $c2)" "$([ "$c1" = 404 ] && [ "$c2" = 404 ] && echo 1 || echo 0)"
+  check_private_packs "$label" "$B" "${ST[@]}" || bad=1
 }
 # Read the hold budget from the boot. Allow one open pack over the budget.
 # Only builds without a boot plan also allow space for two read-ahead packs.

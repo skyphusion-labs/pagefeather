@@ -25,6 +25,24 @@ ok("a clean text is unchanged", redact.redact_text(clean) == (clean, 0))
 cook = "\n".join(l for l in dirty.splitlines() if "ookie" in l)
 c1, _ = redact.redact_text(cook); c2, m = redact.redact_text(c1)
 ok("redacting a cookie line twice changes nothing more", c2 == c1 and m == 0)
+for label, text, expected in (
+    ("encoded question mark", "redirect_to=%2Fwp-admin%2F%3F_wpnonce%3Daabbccddee",
+     "redirect_to=%2Fwp-admin%2F%3F_wpnonce%3D***"),
+    ("encoded ampersand", "r=a%26_wpnonce%3Daabbccddee%26next%3D1",
+     "r=a%26_wpnonce%3D***%26next%3D1"),
+    ("encoded byte in a query value", "_wpnonce=aabb%63cddee99&next=1",
+     "_wpnonce=***&next=1"),
+    ("escaped plus and equals in a plugin nonce", "security=aaaa%2Bbbbb%3D%26next%3D1",
+     "security=***%26next%3D1"),
+):
+    ok("nonce: " + label, redact.redact_text(text) == (expected, 1))
+    ok("nonce: " + label + " is idempotent", redact.redact_text(expected) == (expected, 0))
+for name in ('ajax_nonce', 'wc_ajax_nonce', 'my_plugin_nonce', 'closedpostboxesnonce', '_ajax_nonce-add-meta'):
+    value = f'{name}=aabbccddee'
+    ok("nonce: masks the named field " + name, redact.redact_text(value) == (f'{name}=***', 1))
+for name in ('nonce', 'security', 'woocommerce-cart-nonce'):
+    value = f'<input name="{name}" value="aabbccddee">'
+    ok("nonce: masks the input " + name, redact.redact_text(value) == (f'<input name="{name}" value="***">', 1))
 # ---- #1630 / TM-WC1202 T14: the config-echo shape, mask by value in four encodings, the allowlist ----
 import base64, json, tempfile, urllib.parse, shutil
 echo = ("{ user: 'admin', password: 'DUMMYsitePW12345', \"password\":\"DUMMYsitePW12345\", admin_password=DUMMYsitePW12345, "

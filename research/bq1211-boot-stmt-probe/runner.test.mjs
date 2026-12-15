@@ -27,7 +27,7 @@ const DEF = Symbol('default'); // the fake answers what the upload said, unless 
 // Options for the review fixes: hdLost (the create lands, the answer is a 500), hdExists (a bq1211 config is already there),
 // forcePreviews (the platform reads preview URLs back as on whatever was sent), cpuRead and obsRead (what the settings read answers),
 // lagUp ({settings, secrets, script}: that many 404s on each read after the FIRST upload, measured on the real API 2026-12-11) and nfCode (the code of a 404).
-function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = false, settings404 = false, openDoor = false, dbDown = false, stale = 1, uploadStatus = 200, hdLost = false, hdExists = false, forcePreviews = false, cpuRead = null, obsRead = DEF, lagUp = {}, nfCode = 10007, edge1042 = 0 } = {}) {
+function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = false, settings404 = false, openDoor = false, dbDown = false, stale = 1, uploadStatus = 200, hdLost = false, hdExists = false, forcePreviews = false, cpuRead = null, obsRead = DEF, omitObservability = false, deleteStatus = 200, lagUp = {}, nfCode = 10007, edge1042 = 0 } = {}) {
 	const w = { edge1042, nfCode, staleServed: 0, scripts: new Map(), hds: new Map(), calls: [], deletes: [], uploads: 0, secretSeen: null, versions: [], sdOn: false, prev: null, urls: [], sd: null };
 	if (hdExists) w.hds.set('hd-old', { name: 'bq1211-old-config', gone: 0 });
 	if (scriptExists) w.scripts.set(SCRIPT, { nonce: 'x', secret: 'theirs', gone: 0, probe: null, meta: { limits: { cpu_ms: 2000 }, observability: { enabled: false } } });
@@ -70,7 +70,7 @@ function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = fa
 			if (m === 'DELETE' && !sub) {
 				w.deletes.push(`script ${name}`);
 				if (s) s.gone = 1;
-				return ok(null);
+				return deleteStatus === 200 ? ok(null) : new Response(null, { status: deleteStatus });
 			}
 			if (m === 'POST' && sub === 'subdomain') { w.sdOn = true; w.sd = JSON.parse(init.body); return ok(w.sd); }
 			if (m === 'GET') {
@@ -79,7 +79,7 @@ function world({ accounts = [ACCT], lag = 0, brokenHd = false, scriptExists = fa
 				if (s.lag && s.lag[lk] > 0) { s.lag[lk]--; return nf(nfCode); }
 				if (s.gone) { if (s.gone++ > lag) { w.scripts.delete(name); return nf(); } }
 				if (sub === 'subdomain') return ok({ enabled: true, previews_enabled: false, ...(w.sd || {}), ...(forcePreviews ? { previews_enabled: true } : {}) });
-				return ok({ placement: { region: 'aws:us-east-1' }, limits: cpuRead === null ? s.meta.limits : { cpu_ms: cpuRead }, observability: obsRead === DEF ? s.meta.observability : obsRead });
+				return ok({ placement: { region: 'aws:us-east-1' }, limits: cpuRead === null ? s.meta.limits : { cpu_ms: cpuRead }, observability: omitObservability ? undefined : obsRead === DEF ? s.meta.observability : obsRead });
 			}
 		}
 		if (p === '/hyperdrive/configs' && m === 'POST') {
@@ -318,6 +318,13 @@ test('R7: Cloudflare read lag is polled, bounded: a delete that shows 200 for th
 	assert.equal((await run(cfg)).code, 0, logs.join('\n'));
 	assert.equal(w.scripts.size + w.hds.size, 0);
 });
+test('R7: a failed DELETE response is reported even if a later read sees the Worker gone', async () => {
+	const w = world({ deleteStatus: 403 });
+	const { cfg, logs } = cfgFor(w);
+	assert.equal((await run(cfg)).code, 1);
+	assert.match(logs.join('\n'), /TEARDOWN FAIL: worker script: DELETE answered HTTP 403/);
+	assert.equal(w.scripts.size + w.hds.size, 0);
+});
 test('R7: a Hyperdrive config that does not go away is a nonzero exit, named', async () => {
 	const w = world({ brokenHd: true });
 	const { cfg, logs } = cfgFor(w);
@@ -454,18 +461,18 @@ test('R7: a before-read that is still 404 at the bound fails the run (a read tha
 	assert.equal(r.code, 1);
 	assert.match(logs.join('\n'), /TEARDOWN FAIL: worker secret PROBE_TOKEN: the read answered 404 before the delete, not 200/);
 });
-test('observability: the API answers null or nothing for a script uploaded with enabled false: that is off, the run goes on', async () => {
-	for (const obsRead of [null, undefined]) {
+test('observability: the API answers null for a script uploaded with enabled false: that is off, the run goes on', async () => {
+	for (const obsRead of [null]) {
 		const w = world({ obsRead });
 		const { cfg, logs } = cfgFor(w);
 		assert.equal((await run(cfg)).code, 0, String(obsRead) + '\n' + logs.join('\n'));
 	}
-	for (const o of [null, undefined, { enabled: false }]) assert.equal(observabilityOff(o), true);
-	for (const o of [{ enabled: true }, {}, { enabled: 'false' }, { enabled: 0 }, [], 'off', 0, false]) assert.equal(observabilityOff(o), false, JSON.stringify(o));
+	for (const o of [null, { enabled: false }, { enabled: false, logs: { enabled: false } }]) assert.equal(observabilityOff(o), true);
+	for (const o of [undefined, { enabled: false, logs: { enabled: true } }, { enabled: false, logs: { enabled: 'false' } }, { enabled: true }, {}, { enabled: 'false' }, { enabled: 0 }, [], 'off', 0, false]) assert.equal(observabilityOff(o), false, JSON.stringify(o));
 });
 test('observability: enabled true, an empty object or a string is a stop, and the teardown still runs', async () => {
-	for (const obsRead of [{ enabled: true }, {}, 'off']) {
-		const w = world({ obsRead });
+	for (const obsRead of [undefined, { enabled: false, logs: { enabled: true } }, { enabled: true }, {}, 'off']) {
+		const w = world({ obsRead, omitObservability: obsRead === undefined });
 		const { cfg, logs } = cfgFor(w);
 		const r = await run(cfg);
 		assert.equal(r.code, 1, JSON.stringify(obsRead));

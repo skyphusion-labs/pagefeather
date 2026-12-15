@@ -12,7 +12,7 @@ trap 'rm -rf "$T"' EXIT
 # shellcheck source=SCRIPTDIR/lib.sh
 . "$ROOT/deploy/tests/lib.sh"
 FENCE="$T/fence"; fence_dir "$FENCE"
-chk() { local v=$1; shift; env -i PATH="$PATH" ROOT="$ROOT" "$@" bash -c ". '$ROOT/deploy/boot-sql-prefetch.sh' && boot_sql_prefetch_check '$v'" 2> "$T/chk.err"; }
+chk() { local v=$1; shift; env -i PATH="$PATH" ROOT="$ROOT" "$@" bash -c ". '$ROOT/deploy/boot-sql-prefetch.sh' && boot_sql_prefetch_check '$v' pq9x" 2> "$T/chk.err"; }
 line() { env -i PATH="$PATH" ROOT="$ROOT" "$@" bash -c ". '$ROOT/deploy/boot-sql-prefetch.sh' && boot_sql_prefetch_line"; }
 
 echo "1. the one rule (deploy/boot-sql-prefetch.sh)"
@@ -28,11 +28,16 @@ ok "off renders nothing" "$([ -z "$(line BOOT_SQL_PREFETCH=off THROWAWAY=1)" ] &
 for bad in 1 yes ON On true 0 ' on' 'on ' SECRETVALUE; do chk a BOOT_SQL_PREFETCH="$bad" THROWAWAY=1; ok "BOOT_SQL_PREFETCH='$bad': refused" "$([ $? = 2 ] && grep -q 'must be on, off or unset' "$T/chk.err" && echo 1 || echo 0)"; done
 chk a BOOT_SQL_PREFETCH=SECRETVALUE THROWAWAY=1; ok "a bad value is never printed" "$([ $? = 2 ] && ! grep -q SECRETVALUE "$T/chk.err" && echo 1 || echo 0)"
 
+for live in woocap ggc; do
+  BOOT_SQL_PREFETCH=on THROWAWAY=1 bash -c ". '$ROOT/deploy/boot-sql-prefetch.sh' && boot_sql_prefetch_check a '$live'" 2>"$T/chk.err"
+  ok "live marker for $live refuses prefetch" "$([ $? = 2 ] && grep -q 'live site' "$T/chk.err" && echo 1 || echo 0)"
+done
+
 echo "2. deploy/deploy.sh refuses before any step"
 refuse "BOOT_SQL_PREFETCH=on needs THROWAWAY=1" VARIANT=a BOOT_SQL_PREFETCH=on
 refuse "BOOT_SQL_PREFETCH must be on, off or unset" VARIANT=a BOOT_SQL_PREFETCH=1 THROWAWAY=1
 refuse "BOOT_SQL_PREFETCH=on is for variant a" VARIANT=b-dosql BOOT_SQL_PREFETCH=on THROWAWAY=1
-ok "deploy.sh sources the rule and checks it" "$(grep -q 'boot_sql_prefetch_check "\$VARIANT" || exit 2' "$ROOT/deploy/deploy.sh" && echo 1 || echo 0)"
+ok "deploy.sh sources the rule and checks it" "$(grep -q 'boot_sql_prefetch_check "\$VARIANT" "\${NAME:-}" || exit 2' "$ROOT/deploy/deploy.sh" && echo 1 || echo 0)"
 
 echo "3. render_conf: deploy.sh renders the line for on only; off and unset render nothing; the WfP emitter never renders it"
 APP="$ROOT/runtime"
@@ -56,6 +61,8 @@ render "$T/off.toml" BOOT_SQL_PREFETCH=off THROWAWAY=1; rc=$?
 ok "off: rendered (rc $rc), no BOOT_SQL_PREFETCH line" "$([ $rc = 0 ] && ! grep -q BOOT_SQL_PREFETCH "$T/off.toml" && echo 1 || echo 0)"
 render "$T/bad.toml" BOOT_SQL_PREFETCH=on; rc=$?
 ok "on without THROWAWAY: render_conf itself refuses (rc $rc), no line" "$([ $rc = 2 ] && ! grep -q BOOT_SQL_PREFETCH "$T/bad.toml" && echo 1 || echo 0)"
+render "$T/live.toml" NAME=ggc BOOT_SQL_PREFETCH=on THROWAWAY=1; rc=$?
+ok "a live marker blocks the renderer" "$([ $rc = 2 ] && grep -q 'live site' "$T/render.err" && ! grep -q BOOT_SQL_PREFETCH "$T/live.toml" && echo 1 || echo 0)"
 render "$T/junk.toml" BOOT_SQL_PREFETCH=1 THROWAWAY=1; rc=$?
 ok "a bad value: render_conf itself refuses (rc $rc), no line" "$([ $rc = 2 ] && ! grep -q BOOT_SQL_PREFETCH "$T/junk.toml" && echo 1 || echo 0)"
 render "$T/wfp.toml" BOOT_SQL_PREFETCH=on THROWAWAY=1 RENDER_WFP=1 RENDER_SCRIPT=site-pq9x; rc=$?

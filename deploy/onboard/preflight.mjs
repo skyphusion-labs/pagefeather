@@ -115,7 +115,7 @@ async function checkCloudflare({ acct, token, fetchImpl }, { withSignature = tru
   }
   if (!cfTokenShapeOk(token)) {
     return [
-      item('cf-token', 'fail', `Cloudflare: CLOUDFLARE_API_TOKEN is malformed (printable ASCII, no space or line break inside; the value is not shown)`, fix),
+      item('cf-token', 'fail', `Cloudflare: CLOUDFLARE_API_TOKEN is malformed (printable ASCII, no leading or embedded whitespace, value hidden)`, fix),
       item('cf-hyperdrive', 'skip', 'Hyperdrive: not checked, the Cloudflare token is malformed'),
       ...(withSignature ? [item('cf-signature', 'skip', 'createDatabaseSignature: not checked, the Cloudflare token is malformed')] : []),
     ];

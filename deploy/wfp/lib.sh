@@ -42,10 +42,19 @@ NAMESPACE=${NAMESPACE:-wp-wfp}
 #   WFP_SITEMAP_TITLE  the site map KV title (default wp-wfp-sites; terraform/shared reads TF_VAR_sitemap_title)
 #   WFP_STATE_BUCKET   the R2 state bucket of WFP_STATE=r2 (default wp-on-cf-tfstate)
 # A value that is not a lower-case name of 3 to 52 characters (a-z, 0-9, hyphen) stops the caller before any write (exit 2).
-for _n in WFP_OUTBOUND WFP_SITEMAP_TITLE WFP_STATE_BUCKET; do
+for _n in WFP_OUTBOUND WFP_SITEMAP_TITLE WFP_STATE_BUCKET WFP_PROBE; do
   if [ -n "${!_n:-}" ] && ! [[ "${!_n}" =~ ^[a-z0-9][a-z0-9-]{1,50}[a-z0-9]$ ]]; then echo "$_n is not a lower-case name of 3 to 52 characters (a-z, 0-9, hyphen): [${!_n}]. Nothing was changed." >&2; exit 2; fi
 done
 OUTBOUND=${WFP_OUTBOUND:-wp-wfp-outbound}
+WFP_PROBE=${WFP_PROBE:-wp-probe}
+case "$WFP_PROBE" in
+  wp-probe|wp-wfp-probe-*) ;;
+  *) echo "WFP_PROBE must be wp-probe or start with wp-wfp-probe-. Nothing was changed." >&2; exit 2 ;;
+esac
+if [ "$WFP_PROBE" = "$OUTBOUND" ]; then
+  echo "WFP_PROBE and the outbound Worker must have different names. Nothing was changed." >&2
+  exit 2
+fi
 STATE_BUCKET_WFP=${WFP_STATE_BUCKET:-wp-on-cf-tfstate}
 if [ -n "${WFP_SITEMAP_TITLE:-}" ]; then export TF_VAR_sitemap_title=$WFP_SITEMAP_TITLE; else unset TF_VAR_sitemap_title; fi
 # The account has NO default: a deploy that forgot it would otherwise send its
@@ -59,7 +68,14 @@ if [ -n "${WFP_SITEMAP_TITLE:-}" ]; then export TF_VAR_sitemap_title=$WFP_SITEMA
 # DERIVE_CF_API is a test seam. The derivation child runs with the PlanetScale service token OUT of its environment (#1749).
 if [ -z "${_ACCT_CONFLICT+x}" ]; then
   _ACCT_CONFLICT=""
-  if [ -n "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$ACCOUNT_ID" != "$CLOUDFLARE_ACCOUNT_ID" ]; then
+  for _acct_var in ACCOUNT_ID CLOUDFLARE_ACCOUNT_ID; do
+    if [ -n "${!_acct_var:-}" ] && ! [[ "${!_acct_var}" =~ ^[0123456789abcdef]{32}$ ]]; then
+      _ACCT_CONFLICT="$_acct_var must be 32 lower-case hex characters. Nothing was changed."
+      break
+    fi
+  done
+  unset _acct_var
+  if [ -z "$_ACCT_CONFLICT" ] && [ -n "${ACCOUNT_ID:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$ACCOUNT_ID" != "$CLOUDFLARE_ACCOUNT_ID" ]; then
     _ACCT_CONFLICT="ACCOUNT_ID ($ACCOUNT_ID) and CLOUDFLARE_ACCOUNT_ID ($CLOUDFLARE_ACCOUNT_ID) are both set and differ: unset the stale one, and nothing was changed"
   fi
 fi
@@ -224,24 +240,29 @@ row_count() { # row_count <origin> <token>
   text=$(printf 'header = "x-spike-token: %s"\n' "$2")
   curl_cfg "$text" -s -m 120 "$1/_dbexport" 2>/dev/null | grep -c . || true
 }
+entry_field() { # entry_field <site key> <field>
+  local body
+  body=$(api_get_200 "/storage/kv/namespaces/$KV_ID/values/$1") || return 1
+  printf '%s' "$body" | python3 -I "$WFP/kv_build.py" "$2"
+}
 entry_build() { # entry_build <site>
-  api GET "/storage/kv/namespaces/$KV_ID/values/$(site_key "$1")" | python3 "$WFP/kv_build.py"
+  entry_field "$(site_key "$1")" build
 }
 # The "config_hash" field, recorded next to "build" (#421). Empty when the entry
 # has none (a site recorded before that change). Same read as entry_build.
 entry_config_hash() { # entry_config_hash <site>
-  api GET "/storage/kv/namespaces/$KV_ID/values/$(site_key "$1")" | python3 "$WFP/kv_build.py" config_hash
+  entry_field "$(site_key "$1")" config_hash
 }
 # The "data_hold" field (#515): the snapshot key when a rollback's data restore failed and the
 # database is partial; "" otherwise. site update refuses while it is set.
 entry_data_hold() { # entry_data_hold <site>
-  api GET "/storage/kv/namespaces/$KV_ID/values/$(site_key "$1")" | python3 "$WFP/kv_build.py" data_hold
+  entry_field "$(site_key "$1")" data_hold
 }
 # The recovery for a held site (#515), printed by a failed restore and by a refused update. No
 # secret: the token is read from the workspace when the command runs.
 print_restore_help() { # print_restore_help <site> <origin> <bucket> <snapshot key>
   echo "  restore it:  deploy/wfp/site restore $1            (restores $3/_snapshots/$4, then clears the hold)" >&2
-  echo "  or by hand:  python3 -I deploy/wfp/snapshot.py dbrestore $2 \"\$(cd deploy/wfp/terraform/site && terraform workspace select $1 >/dev/null && terraform output -raw spike_token)\" $3 $4" >&2
+  echo "  or by hand:  SPIKE_TOKEN=\"\$(cd deploy/wfp/terraform/site && terraform workspace select $1 >/dev/null && terraform output -raw spike_token)\" python3 -I deploy/wfp/snapshot.py dbrestore $2 $3 $4" >&2
   echo "               (then clear the hold: deploy/wfp/site restore $1, or an apply with -var data_hold=)" >&2
 }
 # sha256 of the rendered user config and the sorted secret key names (#421).
@@ -369,10 +390,11 @@ with os.fdopen(fd, "w") as f:
 }
 # The secret NAMES a namespace script holds (one per line), from the API; never a value.
 ns_secret_names() { # ns_secret_names <script>
-  api GET "/workers/dispatch/namespaces/$NAMESPACE/scripts/$1/secrets" | sed '$d' | python3 -I -c 'import json, sys
+  api_get_200 "/workers/dispatch/namespaces/$NAMESPACE/scripts/$1/secrets" | python3 -I -c 'import json, sys
 try:
-    r = json.load(sys.stdin).get("result")
-except ValueError:
+    data = json.load(sys.stdin)
+    r = data["result"] if data["success"] is True else None
+except (KeyError, TypeError, ValueError):
     sys.exit(1)
 if not isinstance(r, list):
     sys.exit(1)
@@ -1346,10 +1368,14 @@ record_settings() {
 # used that same recorded tree (REC_TREE).
 record_build_inputs() {
   local b=$1 id=$2 w=$3 cid key="" woo want
-  # The same two trees build-id.sh hashes, AND the same WOO: build_dosql runs build.sh with
-  # WOO=$(woo_active_for_build), and content-id.py hashes WOO. Without it the record named another
-  # content id than the live build (cf759a, 2026-11-20: c7a1d63b0 live, cceae63d2 recorded, #1003).
-  woo=$(woo_active_for_build) || return 1
+  # Hash the two trees and the WOO value that build.sh used. On kind a, the bundled
+  # plugins can differ from the plugins active during priming (#2511).
+  if [ -f "$APP/build/build-woo" ]; then
+    IFS= read -r woo < "$APP/build/build-woo" || return 1
+  else
+    # Older b-dosql builds set WOO from the priming flag (#1003).
+    woo=$(woo_active_for_build) || return 1
+  fi
   cid=$(cd "$APP" && WOO=$woo python3 -I content-id.py build/wordpress/wp-content build/public/wp-content) || return 1
   # A build id that carries a content id must carry THIS one, or the record would describe other
   # content than the site runs: refused, so the update reports its inputs as not recorded.
@@ -1600,7 +1626,7 @@ curl_cfg() {
     curl -q -K "$cfg" "$@"
   )
 }
-# API calls go through cf_curl (#2078): the token in a mode-600 -K file, never in argv, and the bounded retry rule
+# API calls go through cf_curl (#2078): the token through curl config on stdin, and the bounded retry rule
 # (5xx, Cloudflare 10002, 429, a drop, a timeout) of deploy/lib/cf-api.sh.
 # shellcheck source=../lib/cf-api.sh
 . "$WFP/../lib/cf-api.sh"
@@ -1610,6 +1636,45 @@ api() { # api [--cf-idempotent] <method> <path> [curl args...]: prints the body,
   cf_curl $idem -s -m 60 -X "$m" -w '\n%{http_code}' "$API$p" "$@"
 }
 api_code() { api "$@" | tail -1; }
+# The API applies the retry rule. Only pass a successful HTTP read to a body parser.
+api_get_200() {
+  local reply code
+  reply=$(api GET "$@") || return 1
+  code=${reply##*$'\n'}
+  [[ $code =~ ^[0-9]{3}$ ]] || code=000
+  [ "$code" = 200 ] || { printf 'Cloudflare GET could not be read (HTTP %s)\n' "$code" >&2; return 1; }
+  printf '%s' "${reply%$'\n'*}"
+}
+
+# #1950: account and zone Logpush jobs send their own datasets. A normal
+# deploy token may not be able to list them. Never print the API body.
+report_logpush_scope() {
+  local label=$1 path=$2 body count
+  if ! body=$(CF_RETRY_TRIES=1 api_get_200 "$path" --connect-timeout 3 -m 5 2>/dev/null) ||
+    ! count=$(printf '%s' "$body" | python3 -I -c '
+import json, sys
+reply = json.load(sys.stdin)
+if not isinstance(reply, dict) or reply.get("success") is not True or not isinstance(reply.get("result"), list):
+    sys.exit(1)
+print(len(reply["result"]))
+' 2>/dev/null); then
+    printf 'Logpush jobs could not be listed for %s. Check them separately.\n' "$label" >&2
+  elif [ "$count" -gt 0 ]; then
+    printf 'Logpush for %s lists %s job(s). Workers Logs redaction does not cover these jobs.\n' "$label" "$count" >&2
+  fi
+}
+report_logpush_jobs() {
+  local zbase=${WFP_API:-https://api.cloudflare.com/client/v4} zone="" saas=${TF_VAR_saas_zone_id:-}
+  zbase=${zbase%/accounts/"$ACCOUNT_ID"}
+  report_logpush_scope account /logpush/jobs
+  if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ]; then
+    zone=$WFP_ZONE_ID
+    API=$zbase report_logpush_scope "zone $zone" "/zones/$zone/logpush/jobs"
+  fi
+  if [ -n "$saas" ] && [ "$saas" != "$zone" ]; then
+    API=$zbase report_logpush_scope "SaaS zone $saas" "/zones/$saas/logpush/jobs"
+  fi
+}
 # The bounded gone checks (#789, deploy/lib/gone-wait.sh): a just-deleted script can read back as present for 30 s
 # or more, so each check polls up to GONE_WAIT_S (90) and an unreadable read (000, 5xx, unknown) is never gone.
 # shellcheck source=../lib/gone-wait.sh

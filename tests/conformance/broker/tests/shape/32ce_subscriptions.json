@@ -1,0 +1,65 @@
+[
+  {
+    "id": "1e91900c981d8fd7f854f22edad270db",
+    "rate_plan": "workers_planetscale_paid",
+    "state": "Paid",
+    "price": 0,
+    "frequency": "monthly"
+  },
+  {
+    "id": "041b87ab2e7a5e0d7280927fb7e16993",
+    "rate_plan": "r2_paid",
+    "state": "Paid",
+    "price": 0,
+    "frequency": "monthly"
+  },
+  {
+    "id": "729f4f4476420964b992f137e286fef4",
+    "rate_plan": "teams_free",
+    "state": "Paid",
+    "price": 0,
+    "frequency": "monthly"
+  },
+  {
+    "id": "6179dece60aa4440849bf5c873ed06ac",
+    "rate_plan": "workers_paid",
+    "state": "Paid",
+    "price": 5,
+    "frequency": "monthly"
+  },
+  {
+    "id": "349589c38a4fad97c590a17c6f5030b3",
+    "rate_plan": "observability_paid",
+    "state": "Paid",
+    "price": 0,
+    "frequency": "monthly"
+  },
+  {
+    "id": "cdf8c4d5116d80fd7fab469f3172d94a",
+    "rate_plan": "pro",
+    "state": "Paid",
+    "price": 25,
+    "frequency": "monthly"
+  },
+  {
+    "id": "d02fde65bcd8fe0a25e6ca931dde38c7",
+    "rate_plan": "workers_for_platforms",
+    "state": "Paid",
+    "price": 25,
+    "frequency": "monthly"
+  },
+  {
+    "id": "338d56b9c6eba045fb99912cf763f320",
+    "rate_plan": "ssl_for_saas_basic",
+    "state": "Paid",
+    "price": 0,
+    "frequency": "monthly"
+  },
+  {
+    "id": "69edec59d55c9b5a566f23ff35dcccec",
+    "rate_plan": "images_v2_stream_basic",
+    "state": "Paid",
+    "price": 0,
+    "frequency": "monthly"
+  }
+]

@@ -7,9 +7,14 @@ The README holds a block between two markers:
     ...generated...
     <!-- conformance:end -->
 
-The `run=` value is one or more run tags, comma separated, oldest first. Every docs/results.md row
-whose Id starts with a tag is read. An Id is `<tag> <tier> <suite>`, where suite is wp, wc or wc-api
-(one row may hold `wc and wc-api`; a row may end `, repeat`). A tier is the plan text of its rows.
+The `run=` value is one or more run tags, comma separated, oldest first. A tag is `#<number>` or
+lowercase words joined by hyphens (`rc1212-b11`). A tag may carry a tier filter, `tag:prefix` (for example
+`#2068:stock`): then only the rows of that tag whose tier starts with the prefix are read.
+Every docs/results.md row whose Id starts with a tag is read. An Id is `<tag> <tier> <suite>`, where suite
+is wp, wc or wc-api (one row may hold `wc and wc-api`; a row may end `, repeat`). A row whose Id ends in
+` serial` is not a suite arm: it is skipped, but its plan counts for the next rule and its build counts for the footer. A plan cell `As above`
+takes the plan of the row before it in the same tag (the script exits 2 when there is none).
+A tier is the plan text of its rows.
 A table cell comes from the LAST listed run that has a row for that tier and suite; inside that run
 a `, repeat` row wins over the first row. The cell is the row's own bold result:
 `**N of T expected, ...**`, `**N expected, M unexpected of T**` (M skipped may follow), or
@@ -27,6 +32,10 @@ Every docs/results.md row whose Id starts with `<tag> limit ` is read. Its bold 
 `**N of T ok, W write-loss, R resets**`. The block is a table of those rows, so the README holds no number that
 docs/results.md does not.
 
+The classification link is the first raw-run directory (`docs/results-raw/<dir>/`) cited by a row the table
+used: the newest tag's rows first, then earlier tags, newest first. The build is `Main <sha>` in a row's
+command cell, with or without a backtick before the sha.
+
 Usage:
   readme_conformance.py [--check] [README] [RESULTS]
 Without --check the block is rewritten in place. With --check the script exits 1 when the block
@@ -36,7 +45,8 @@ Exit 2 when the markers, the run tag or any row is missing or cannot be read.
 import re
 import sys
 
-BEGIN = re.compile(r"<!-- conformance:begin run=(#\d+(?:,#\d+)*) -->\n")
+TAG = r"(?:#\d+|[a-z0-9]+(?:-[a-z0-9]+)*)(?::[A-Za-z0-9_.-]+)?"
+BEGIN = re.compile(r"<!-- conformance:begin run=(%s(?:,%s)*) -->\n" % (TAG, TAG))
 RAW_DIR = re.compile(r"docs/results-raw/([A-Za-z0-9_-]+)/")
 END = "<!-- conformance:end -->"
 LIMIT_BEGIN = re.compile(r"<!-- limit:begin run=(#\d+) -->\n")
@@ -62,8 +72,10 @@ def cells(line):
     return parts if len(parts) >= 6 else None
 
 
-def read_rows(results_text, tag):
+def read_rows(results_text, tag, prefix=None):
     rows = []
+    skipped = []  # command cells of skipped non-suite rows: their build ids still belong to the tag
+    prev_plan = None
     for line in results_text.splitlines():
         if not line.startswith("| " + tag + " "):
             continue
@@ -72,16 +84,26 @@ def read_rows(results_text, tag):
             die("row cannot be split into 6 cells: " + line[:80])
         rid, plan, date, _wr, command, result = c[0], c[1], c[2], c[3], " | ".join(c[4:-1]), c[-1]
         name = rid[len(tag) + 1:]
+        if plan == "As above":
+            if prev_plan is None:
+                die("plan cell is 'As above' with no row before it in " + tag + ": " + rid)
+            plan = prev_plan
+        prev_plan = plan
+        if name.endswith(" serial"):
+            skipped.append(command)
+            continue
         m = re.match(r"^(.*?) (wc and wc-api|wp|wc|wc-api)(, repeat)?$", name)
         if not m:
             die("row Id does not end in a suite: " + rid)
         tier = m.group(1)
+        if prefix is not None and not tier.startswith(prefix):
+            continue
         suites = ("wc", "wc-api") if m.group(2) == "wc and wc-api" else (m.group(2),)
         rows.append({"tier": tier, "plan": plan, "date": date, "command": command, "result": result,
                      "suites": suites, "repeat": bool(m.group(3)), "tag": tag})
     if not rows:
-        die("no docs/results.md row starts with " + tag)
-    return rows
+        die("no docs/results.md row starts with " + tag + (" with a tier starting " + prefix if prefix else ""))
+    return rows, skipped
 
 
 def cell(result):
@@ -141,7 +163,11 @@ def notes(rows, skip_issues=()):
 def build(results_text, tags):
     """One table from several runs. Tier identity is the plan text. A cell comes from the last run with a row
     for that tier and suite, and inside that run a ', repeat' row wins. Tier names come from the first run."""
-    per = [(t, read_rows(results_text, t)) for t in tags]
+    specs = [t.split(":", 1) if ":" in t else [t, None] for t in tags]
+    tags = [t for t, _p in specs]
+    read = [(t, read_rows(results_text, t, p)) for t, p in specs]
+    per = [(t, rs) for t, (rs, _sk) in read]
+    skipped = {t: sk for t, (_rs, sk) in read}
     names, order = {}, []
     for _t, rows in per:
         for r in rows:
@@ -176,16 +202,17 @@ def build(results_text, tags):
             continue
         who = "Stock" if all(r["plan"] in stock for r in rows) else "Pagefeather"
         dates = ", ".join(sorted({r["date"] for r in rows}))
-        builds = sorted({m for r in rows for m in re.findall(r"\bMain ([0-9a-f]{7,40})\b", r["command"])})
+        cmds = [r["command"] for r in rows] + skipped[t]
+        builds = sorted({m for c in cmds for m in re.findall(r"\bMain `?([0-9a-f]{7,40})\b", c)})
         parts.append("%s: run %s, %s%s" % (who, t, dates, ", build " + ", ".join(builds) if builds else ""))
-    # The classification page is the raw-run directory the newest run's own rows cite.
+    # The classification page is the raw-run directory the newest run's rows cite, else an earlier run's.
     raw = None
-    for r in used:
-        if r["tag"] == tags[-1]:
-            m = RAW_DIR.search(r["result"] + " " + r["command"])
-            if m:
-                raw = "docs/results-raw/%s/README.md" % m.group(1)
-                break
+    for t in reversed(tags):
+        for r in used:
+            if r["tag"] == t and raw is None:
+                m = RAW_DIR.search(r["result"] + " " + r["command"])
+                if m:
+                    raw = "docs/results-raw/%s/README.md" % m.group(1)
     out.append("Passed tests of expected, per suite. %s. Every row and its command: [results](docs/results.md)." % "; ".join(parts)
                + (" Why each test failed: [classification](%s)." % raw if raw else ""))
     return "\n".join(out) + "\n"

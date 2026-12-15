@@ -13,6 +13,8 @@ The machine that runs `import.sh` needs all of these. Measured on Ubuntu 24.04 w
 - **`php` (the CLI) with the `pdo_sqlite` extension.** On Ubuntu or Debian: `sudo apt-get install -y php-cli php-sqlite3`. Check it: `php -m | grep -x pdo_sqlite` must print `pdo_sqlite`. On macOS, install PHP with Homebrew (`brew install php`) and run the same check; this was not tested on macOS. `import.sh` runs the same check first and stops with exit 2, naming `php-sqlite3`, when it fails. [Start here, step 2](../../docs/guide/start-here.md#step-2-install-the-tools-in-your-terminal) installs no PHP.
 - **`python3`, `curl`, `tar`, `zip` and `unzip`, and Terraform.** These are the tools of Start here, step 2. `NAME` makes the script read the site's Terraform state.
 - **Network access.** Step 1 of "Steps" gets the SQLite driver at `SQLITE_DI_REF` of `runtime/build.sh`.
+- **For variant a and a2 only: the `mysql` client** (`A_LOAD_VIA=mysql`, see "Variant a and a2"). On Ubuntu or Debian: `sudo apt-get install -y mysql-client`. [Start here, MySQL option](../../docs/guide/start-here-mysql.md) installs it for an Azure server. Run `mysql --version` on the machine that runs the import. See [Approach A on WfP](#approach-a-on-wfp) for the login and TLS settings.
+- **To remove a site after a test:** [Remove a site](../../docs/guide/start-here.md#remove-a-site) (built-in database) or [Remove a site](../../docs/guide/start-here-mysql.md#remove-a-site) (MySQL option).
 
 The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `tar`).
 
@@ -32,18 +34,24 @@ The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `t
    tar czf wp-content.tar.gz -C /path/to/wordpress wp-content
    ```
 
-2. Run a dry run. It reads the dump and the archive, and prints the `deploy.sh` line that builds the site's theme and active plugins in. On variant `a` the dry run also reads the live site (`/_sqlimport?info=1`, `deploy/import.sh` `a_prepare`, before the dry-run stop), so it needs a deployed site at `URL`; the line is printed before that read:
+2. On a fresh clone, prepare and build the target first. The version check reads the build before the dry run prints an import line.
 
    ```sh
-   URL=https://my-site.acct.workers.dev DUMP=site.sql CONTENT=wp-content.tar.gz SPIKE_TOKEN=x DRY_RUN=1 ./deploy/import.sh
+   (cd runtime && npm ci && ./prepare.sh && ./build.sh)
    ```
 
-   **On a first run the dry run exits 1. That is expected.** The theme and the plugins are not in the build yet, so it prints `NOT IN THE BUILD (the site will not look or work the same): ...` and stops with exit 1 (measured, import2). The deploy line is printed before that. Read it, then go to step 3. A script with `set -e` stops at this line. `ALLOW_MISSING=1` makes the dry run exit 0, and it also imports without this check, so set it only for a dry run.
-
-3. Make the target site with that line. The printed line holds only `IMPORT_CONTENT=...`, `IMPORT_THEMES=...` and `IMPORT_PLUGINS=...`, and ends with `./deploy/deploy.sh`. Copy the whole line, with its quotes (`IMPORT_PLUGINS='a b'`), and put `VARIANT=b-dosql MEDIA=1 NAME=my-site` before `./deploy/deploy.sh`. `NAME` is the site name you use again in step 4. `MEDIA=1` makes the R2 media bucket for the uploads. Export `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID` first, as in [Start here, step 4](../../docs/guide/start-here.md#step-4-make-your-site). The result:
+   Run a dry run. Use an explicit `WORK` so the next step can still read the extracted content. It reads the dump and the archive, and prints the `deploy.sh` line that builds the site's theme and active plugins in. On variant `a` the dry run also reads the live site (`/_sqlimport?info=1`, `deploy/import.sh` `a_prepare`, before the dry-run stop), so it needs a deployed site at `URL`; the line is printed before that read:
 
    ```sh
-   IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... VARIANT=b-dosql MEDIA=1 NAME=my-site ./deploy/deploy.sh
+   URL=https://my-site.acct.workers.dev DUMP=site.sql CONTENT=wp-content.tar.gz SPIKE_TOKEN=x DRY_RUN=1 WORK=./import-work ./deploy/import.sh
+   ```
+
+   **On a first run the dry run exits 1. That is expected.** The theme and the plugins are not in the build yet, so it prints `NOT IN THE BUILD (the site will not look or work the same): ...` and stops with exit 1 (measured, import2). The deploy line is printed before that. Read it, then go to step 3. With no `WORK`, a dry run that prints the deploy line keeps its private work directory, because the line's `IMPORT_CONTENT` path is inside it, and the last lines print `kept for the deploy line above: <dir>` and the `rm -rf` line that removes it. Do not remove it before step 3 ends. It holds the site's data (mode 700). A script with `set -e` stops at this line. `ALLOW_MISSING=1` makes the dry run exit 0, and it also imports without this check, so set it only for a dry run.
+
+3. Make the target site with that line. The printed line holds only `IMPORT_CONTENT=...`, `IMPORT_THEMES=...` and `IMPORT_PLUGINS=...`, and ends with `./deploy/deploy.sh`. The `IMPORT_CONTENT` path must still exist: it is the kept directory of step 2 (or your `WORK`). Copy the whole line, with its quotes (`IMPORT_PLUGINS='a b'`), and put `VARIANT=b-dosql BENCH=0 MEDIA=1 NAME=my-site` before `./deploy/deploy.sh`. `NAME` is the site name you use again in step 4. `MEDIA=1` makes the R2 media bucket for the uploads. Export `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID` first, as in [Start here, step 4](../../docs/guide/start-here.md#step-4-make-your-site). The result:
+
+   ```sh
+   IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... VARIANT=b-dosql BENCH=0 MEDIA=1 NAME=my-site ./deploy/deploy.sh
    ```
 
    **Do not run step 4 until this command ends with exit 0.** In one run (import3) `deploy.sh` stopped with exit 1 after 218 s, after the Worker upload, with `the serving version could not be read from the deployments API; the deploy stops`. It was not run again, so we do not know that a second run clears it. The script's own advice is to run the deploy again. [If a command stops](../../docs/guide/operator.md#if-a-command-stops) has the general advice.
@@ -54,6 +62,8 @@ The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `t
    URL=https://my-site.acct.workers.dev NAME=my-site DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/import.sh
    ```
 
+   When step 3 has ended with exit 0, you can remove the work directory from step 2. If the dry run made the directory, use the `rm -rf` line it printed. The import of this step makes and removes its own work directory.
+
    With `CONTENT`, the uploads go to the media bucket. That needs `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID`, as for `deploy.sh`.
 
    `NAME` reads `SPIKE_TOKEN` from the Terraform workspace of `deploy.sh`. You can set `SPIKE_TOKEN` instead.
@@ -62,17 +72,144 @@ The source server needs only what step 1 below uses (`wp` or `mysqldump`, and `t
 
 If `import.sh` or `deploy.sh` stops, read the last lines and see [If a command stops](../../docs/guide/operator.md#if-a-command-stops). `deploy.sh` can be run again with the same command; a transient API read stopped it once (import3, step 3).
 
-The import replaces the whole database of the target site. Log in with the users and passwords of the source site.
+The import replaces the whole database of the target site. Log in with the users and passwords of the source site. To remove the target and its data, follow [Remove a site](../../docs/guide/start-here.md#remove-a-site).
 
-**The source WordPress must not be newer than the build's.** See "Rules and limits" below. Run `wp core version` on the source first.
+**The source WordPress must not be newer than the build's.** The build pins WordPress 7.1.5 in `runtime/build.sh`. On the source, run `wp core version` and `wp option get db_version`. The import compares the source database version with the build, as described under "Rules and limits".
 
-Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for the work files.
+Options: `DRY_RUN=1` stops before the import and shows what changes. `SKIP_MEDIA=1` does not send the uploads (the script says that the images are missing). `OLD_ORIGIN` sets the old site address (default: the `home` option of the dump). `ALLOW_MISSING=1` imports when the theme or an active plugin is not in the build. `WORK` sets the directory for work files you want to keep. With no `WORK`, the import makes a private temporary directory and removes it when the command exits, except after a dry run that prints the deploy line (step 2): that directory is kept, and the dry run prints its path and the `rm -rf` line. The two-step `c1` import needs an explicit `WORK` for both steps.
+
+## Import a transfer archive
+
+A transfer archive carries a WordPress SQL dump or SQLite file plus wp-content.
+The archive packer takes existing files. Use `--dump site.sql` for a MySQL
+dump or `--sqlite site.sqlite` for a driver-made WordPress SQLite file.
+
+```sh
+python3 deploy/import/transfer-bundle.py pack --dump site.sql --content wp-content.tar.gz --out site-transfer.tar.gz
+```
+
+Pick the target database with `VARIANT`.
+
+| Target | Import settings |
+| --- | --- |
+| Durable Object SQLite | `VARIANT=b-dosql` (default). Use `NAME` for a checkout deployment or supply the site's `SPIKE_TOKEN`. |
+| Cloudflare D1 | `VARIANT=d1 D1_CONFIG=wrangler.toml D1_DATABASE=site-db`. Use an empty, dedicated D1 database and the usual Wrangler credentials. |
+| Bunny MySQL | `VARIANT=bunny-mysql` and the same direct `MYSQL_*` credentials. Use an empty dedicated database or one whose WordPress home matches `URL`. |
+| Bunny Database | `VARIANT=bunny-sqlite BUNNY_SQL_URL=...` and `BUNNY_SQL_TOKEN_FILE` with a private write token for an empty, dedicated database. Set `BUNNY_SITE_TOKEN` if the bunny.run test site requires its probe token for the final HTTP check. |
+| MySQL | `VARIANT=a A_LOAD_VIA=mysql` and the [MySQL connection settings](#approach-a-on-wfp). When importing a SQLite archive, also set `NATIVE_DDL` to matching native MySQL table definitions from the destination. |
+
+```sh
+URL=https://my-site.acct.workers.dev NAME=my-site BUNDLE=site-transfer.tar.gz ./deploy/import.sh
+```
+
+The target needs the source site's active themes and plugins in its build.
+D1 and Bunny Database require an empty destination. The Durable Object and
+MySQL commands replace data. D1 rejects an archive before sending uploads
+when a generated statement exceeds its
+[100,000-byte limit](https://developers.cloudflare.com/d1/platform/limits/).
+The D1 loader writes normal quoted text and uses hex when text contains NUL.
+Set `DRY_RUN=1` to prepare the
+import and check the archive without loading it. The archive contains
+user records and password hashes. Keep it private.
+
+## Export a Pagefeather site
+
+Stop writes while collecting the database and uploads. Set `OUT` to a new
+archive path and choose the database source.
+
+| Source | Export settings |
+| --- | --- |
+| Durable Object SQLite | `VARIANT=b-dosql URL=...` and the site's `SPIKE_TOKEN`. The existing object dump route carries application rows and schema. Its numeric precision and internal sequence limits also apply here. To export as MySQL SQL, pass matching `NATIVE_DDL`. |
+| Cloudflare D1 | `VARIANT=d1 D1_CONFIG=wrangler.toml D1_DATABASE=site-db`. The export reads the remote database through the pinned Wrangler. |
+| Bunny Database | `VARIANT=bunny-sqlite BUNNY_SQL_URL=...` and `BUNNY_SQL_TOKEN_FILE` with a private read token. The export pages a consistent database view. You can also set `BUNNY_SQLITE_SNAPSHOT` to a local SQL snapshot or `BUNNY_SQLITE_SNAPSHOT_KEY` to a private Bunny Storage snapshot captured during the same write freeze as the uploads. |
+| Cloudflare or Bunny MySQL | `VARIANT=a` for Cloudflare or `VARIANT=bunny-mysql` for Bunny and the [MySQL connection settings](#approach-a-on-wfp). Use a read-only user and install the MySQL `mysql` and `mysqldump` clients. Set `WP_TABLE_PREFIX` for a non-default prefix. Triggers are omitted. |
+
+Use `CONTENT` to include an existing wp-content archive. Set `MEDIA_BUCKET`
+to include uploads from object storage. The export can combine both sources
+and refuses overlapping files with different bytes. The archive keeps the
+supplied theme and plugin files, translations, media, and fonts. Use the
+normal build step to select theme and plugin code for the destination.
+
+```sh
+VARIANT=a MEDIA_BUCKET=source-media OUT=site-transfer.tar.gz ./deploy/export.sh
+```
+
+A native SQLite archive can move among the three SQLite backends without
+MySQL DDL. When converting it to MySQL at import, use the
+[row converter's DDL instructions](#move-a-b-dosql-sites-rows-skyphusion-labspagefeather1750).
+
+## Transfer between deployment paths
+
+Each path reads and writes the same archive. MySQL exports carry a MySQL
+dump. Native SQLite archives use the WordPress SQLite driver and the
+`wp_` prefix. A MySQL destination loading a SQLite archive needs
+`NATIVE_DDL` from the destination. The importer matches tables when the
+MySQL destination has a different prefix.
+
+| Path | Export | Import |
+| --- | --- | --- |
+| Cloudflare standalone Approach A | `deploy/export.sh` with `VARIANT=a` and the direct MySQL and R2 settings | `deploy/import.sh` with the same database kind, the site URL and operator token, and the target settings |
+| Cloudflare standalone Durable Object SQLite | `deploy/export.sh` with `VARIANT=b-dosql` and the site's URL, token, and R2 settings | `deploy/import.sh` with the target URL and token. Use `NAME` for a Terraform-managed site. |
+| Cloudflare WfP Approach A | `OUT=site.tar.gz deploy/wfp/site export my-site` with the direct MySQL credentials | `BUNDLE=site.tar.gz deploy/wfp/site import my-site` with the direct MySQL credentials. Both commands check the credentials' host, port, and database against Hyperdrive. |
+| Cloudflare WfP Durable Object SQLite | `OUT=site.tar.gz deploy/wfp/site export my-site` | `BUNDLE=site.tar.gz deploy/wfp/site import my-site` |
+| Cloudflare D1 | `deploy/export.sh` with `VARIANT=d1` and the source D1 settings | `deploy/import.sh` with `VARIANT=d1` and an empty destination D1 database |
+| Bunny MySQL | `deploy/export.sh` with `VARIANT=bunny-mysql` and the source MySQL and Bunny Storage settings | `deploy/import.sh` with `VARIANT=bunny-mysql` and the destination settings |
+| Bunny Database | `deploy/export.sh` with `VARIANT=bunny-sqlite`, Bunny Database access, and Bunny Storage settings | `deploy/import.sh` with `VARIANT=bunny-sqlite` and an empty destination Bunny Database |
+
+For a standalone Worker made with `pagefeather worker add`, use its saved
+operator token and the site-specific `pf-sa-<name>-media` bucket. With an R2
+deploy token and the account ID, the checkout commands mint the bucket
+credential. A named WfP site's commands use the existing Terraform workspace
+and site map. For another storage provider supply the private credentials
+described below. The retired c1 path is outside this transfer matrix.
+
+## Import or move uploads from another storage service
+
+The [SSH source](#read-the-source-over-ssh) and `CONTENT` carry local
+WordPress files. To add offloaded uploads to the same import, set
+`SOURCE_MEDIA_BUCKET` with `SOURCE_S3_ENDPOINT`, `SOURCE_S3_REGION`,
+`SOURCE_S3_PREFIX` and `SOURCE_MEDIA_CRED_FILE` as needed. Use
+`SOURCE_MEDIA_PROTOCOL=bunny` for Bunny Storage HTTP. If the database stores
+absolute URLs pointing to the old object store or CDN, set `MEDIA_FROM_URL`
+to the old public uploads base. The importer maps that base to the new site's
+uploads path, including URLs inside PHP serialized values. Reconfigure any
+offload plugin that still generates URLs from its provider settings.
+
+On export and on the import destination, use `MEDIA_BUCKET`, `R2_ENDPOINT`,
+`S3_REGION`, `S3_PREFIX`, `MEDIA_PROTOCOL` and `R2_CRED_FILE`. For R2,
+the account and deploy token can mint a bucket-scoped temporary credential.
+For other providers, provide a private credential file. S3 credentials use
+`R2_KEY_ID`, `R2_SECRET` and optional `R2_SESSION_TOKEN`. Prefixes default
+to `uploads/`. An explicitly empty S3 prefix reads the root and requires a
+read-only credential for a dedicated media bucket.
+
+For Bunny Storage, set `MEDIA_PROTOCOL=bunny`, use the regional Storage HTTP
+endpoint without the zone path, and set the bucket to the zone name. Write
+`BUNNY_STORAGE_ACCESS_KEY` in the private credential file using the zone
+password. Existing Bunny Storage zones work through the
+[Bunny Storage HTTP API](https://bunny.net/docs/api-reference/storage).
+
+For a media-only copy, run `deploy/import/media-move.sh SOURCE TARGET`. Set
+`SRC_MEDIA_PROTOCOL` and `DST_MEDIA_PROTOCOL` independently. Use
+`SRC_R2_ENDPOINT` and `DST_R2_ENDPOINT`, the two credential files
+(`SRC_CRED_FILE` and `DST_CRED_FILE`), and the optional
+`SRC_S3_REGION`, `DST_S3_REGION`, `SRC_S3_PREFIX`, and `DST_S3_PREFIX`
+to choose the two stores and prefixes. Use a read-only source credential.
+The same copy and verification include fonts under `uploads/fonts/`.
+Imports also recognize older archives that store Font Library files in
+`wp-content/fonts/`. A second pass checks SHA-256 before skipping existing
+objects, so a different file of the same size is replaced.
+
+The upload path reports excluded dot files, executable PHP uploads, and
+oversize keys. The site build uses its own database and cache drop-ins and
+loads mu-plugins only when explicitly selected. The published CLI and
+cutover workflow are part of the [site portability plan](../../docs/engineering/site-portability.md).
 
 ## A source that is already SQLite
 
 **Known limit: no step here makes this file from a stock site.** A stock WordPress site on MySQL has no driver-made SQLite file, and this repository has no command that makes one from it. For that site, use `DUMP` (steps 1 to 4 above). Use `SQLITE` only when you already have the file. The SQLite path was not run in the pi1211 stranger rows for this reason.
 
-A site that already keeps its database in SQLite made by the `sqlite-database-integration` driver needs no MySQL dump. A c1 container store is one example, and so is its Litestream replica restored to a file. Give the file as `SQLITE` in place of `DUMP` (variant `b-dosql` only):
+A site that already keeps its database in SQLite made by the `sqlite-database-integration` driver needs no MySQL dump. A c1 container store is one example, and so is its Litestream replica restored to a file. Give the file as `SQLITE` in place of `DUMP` (variants `b-dosql`, `d1`, and `bunny-sqlite`):
 
 ```sh
 URL=https://my-site.acct.workers.dev NAME=my-site SQLITE=store.sqlite CONTENT=wp-content.tar.gz ./deploy/import.sh
@@ -95,7 +232,7 @@ Tests: `tests/run.sh` section 11. The rows and site facts match the dump path fo
 A mu-plugin always runs, so the import copies none unless you name it. The build's run of `content.sh` lists the source's mu-plugins: `content: mu-plugins in the source, NOT copied unless named in IMPORT_MU_PLUGINS`. To build some in, add `IMPORT_MU_PLUGINS` (file or directory names under `mu-plugins/`) to the `deploy.sh` line the import printed:
 
 ```sh
-IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... IMPORT_MU_PLUGINS="shop-cart.php shop-cart.js" VARIANT=b-dosql MEDIA=1 NAME=my-site ./deploy/deploy.sh
+IMPORT_CONTENT=... IMPORT_THEMES=... IMPORT_PLUGINS=... IMPORT_MU_PLUGINS="shop-cart.php shop-cart.js" VARIANT=b-dosql BENCH=0 MEDIA=1 NAME=my-site ./deploy/deploy.sh
 ```
 
 `runtime/build.sh` and `research/c1-woo-container/build.sh` copy them with `content.sh --mu` AFTER the build's own mu-plugins. A name the build already has (for example `edge-cache.php` or `r2-uploads.php`) is refused, so a site's mu-plugin never replaces one of the framework's. The same rules as for plugins apply: a name with `/` or `..`, a missing name and a symbolic link are refused. A mu-plugin written for the old host (for example one that reads a file only that host had) still needs reading before you name it.
@@ -161,7 +298,7 @@ Variant `a` (MySQL) builds its statements from the dump, not from the SQLite cop
 
 `c1` keeps its database in SQLite on the container disk, and Litestream replicates it to R2 at `REPLICA_PATH` (default `store`) in the replica bucket. The import does not change that replica. It runs in two phases:
 
-1. **Seed.** `VARIANT=c1 URL=... NAME=my-store DUMP=site.sql ./deploy/import.sh`, with `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID`. The script makes the database as for `b-dosql` (steps 1 to 3), with no WAL beside it. It puts the file at `<new path>.seed.sqlite` in the replica bucket, with the site's Litestream key (object read and write on the replica bucket only; `deploy/terraform/c1.tf`). The new path is `import-<time>`. Then it prints two lines: the `deploy.sh` line and the check line.
+1. **Seed.** `VARIANT=c1 URL=... NAME=my-store WORK=./import-work DUMP=site.sql ./deploy/import.sh`, with `CLOUDFLARE_API_TOKEN` and `ACCOUNT_ID`. The script makes the database as for `b-dosql` (steps 1 to 3), with no WAL beside it. It puts the file at `<new path>.seed.sqlite` in the replica bucket, with the site's Litestream key (object read and write on the replica bucket only; `deploy/terraform/c1.tf`). The new path is `import-<time>`. Then it prints two lines: the `deploy.sh` line and the check line.
 2. **Deploy** with `REPLICA_PATH=<new path> SEED_SHA256=<sha>`, and with your other `c1` options the same as before. The next container finds no replica at the new path, so it loads the seed (`research/c1-woo-container/container/seed.sh`). Then Litestream replicates it, and every later start restores it.
 3. **Check.** `VARIANT=c1 VERIFY=1 WORK=<the same WORK> ... ./deploy/import.sh` reads `/_stats.php?what=seed`: the SHA-256 and the rows of each table that the container loaded before PHP ran. It compares them with the seed, then gets `/`.
 
@@ -175,7 +312,9 @@ The container stops (it does not start) if the seed download or its SHA-256 chec
 
 ## Variant a and a2
 
-`a` is PHP in the Worker with MySQL through Hyperdrive: MariaDB on the box of `deploy/mysql` (`MYSQL=vultr`), or PlanetScale (`a2`, `MYSQL=external`). That MySQL accepts only Cloudflare, so the import goes through the site's Worker: `VARIANT=a URL=... NAME=... DUMP=site.sql ./deploy/import.sh`.
+`a` is PHP in the Worker with MySQL through Hyperdrive: MariaDB on the box of `deploy/mysql` (`MYSQL=vultr`), or PlanetScale (`a2`, `MYSQL=external`). Every variant a site carries a Hyperdrive binding, and that includes a site made by `deploy.sh`. So the site's Worker route (`/_sqlimport`, which you get with `VARIANT=a URL=... NAME=... DUMP=site.sql ./deploy/import.sh` and no `A_LOAD_VIA`) refuses a full import: the Worker answers 409 before any statement runs ("Approach A on WfP" below). **Import a variant a site with the `mysql` client:** add `A_LOAD_VIA=mysql` and the login of "The bulk load on kind a" below: `A_LOAD_VIA=mysql VARIANT=a URL=... NAME=... DUMP=site.sql CONTENT=... ./deploy/import.sh`. On an Azure server, your machine needs the temporary firewall rule while the load runs ([reach the server from your machine](../azure-mysql/README.md#reach-the-server-from-your-machine)). Measured on RC3 `5ea1165c` (2026-12-14, Azure): the Worker route was refused, and the client route imported 214 rows in 12 tables ([mysqlimp row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7691088173), [a2 row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7691381273)). For the deploy line of a variant a site, use the step 4 line of [Start here, MySQL option](../../docs/guide/start-here-mysql.md) with the `IMPORT_CONTENT`, `IMPORT_THEMES` and `IMPORT_PLUGINS` values that the dry run prints. To remove the site after a test, see [Remove a site](../../docs/guide/start-here-mysql.md#remove-a-site).
+
+The import reads server settings and checks the final row counts through the site's Worker. The DDL preflight and bulk load connect to the database through the `mysql` client.
 
 ### Approach A on WfP
 
@@ -184,6 +323,8 @@ The container stops (it does not start) if the seed download or its SHA-256 chec
 **The bulk load on kind a goes through the `mysql` client**, against the provider database, with the statements `mysql-prepare.py` makes: `A_LOAD_VIA=mysql` in the environment of `deploy/import.sh` (or `deploy/wfp/site import`, or `tests/fixtures/load-sample-store.sh`, which sets it for a kind a site) makes `a_load` pipe the same DROP, CREATE and INSERT statements into `mysql` instead of sending them to `/_sqlimport`. Then the row counts are compared through `/_sqlimport?counts=1` (read only) and the object-cache and page-cache versions schemas (`/_ocversions`, `/_pcversions`) are handled around the load (#1659, #1478, skyphusion-labs/pagefeather#1736): `sqlimport.py unversion` removes each versions table and its triggers and reads back `table:false` and no triggers BEFORE the client runs (a stop after the client's DROP then leaves no versions row, which would keep a salt that never moves), and `sqlimport.py versions` installs them fresh (the table is new, so there is no old number to keep; both caches start their version rows at the install time in ms) after the row counts match, and reads them back. Its not-installed answer fails unless the status reads `table:false` and no triggers.
 
 A fresh versions table starts each group at the install time in milliseconds so workers do not reuse old cached entries.
+
+For an Azure site, use the site's own database user and database name. The onboarding output names them, but it does not contain the password. If you did not keep a password for that user, see [Azure per-site password rotation](../azure-mysql/README.md#rotation-f4). Update the existing Hyperdrive configuration with the new password before you run the import. Use the same per-site login for `MYSQL_USER` and `MYSQL_PASSWORD` on the machine that runs the client.
 
 **The DDL runs under the site's sql_mode (pagefeather#1795).** A strict server (PlanetScale: `NO_ZERO_DATE`) refuses `DEFAULT '0000-00-00 00:00:00'` in a CREATE TABLE with ERROR 1067, and the CREATE statements carry no per-statement mode (only the INSERTs do). So the client input starts with `SET SESSION sql_mode='<mode>'`: the site's recorded `HYPERDRIVE_SQL_MODE`, else the provider's mode from the one table (`deploy/provision/provider-caps.mjs`, asked through its node CLI; the provider is `HYPERDRIVE_PROVIDER` or derived from `MYSQL_HOST`). The mode passes the table's allowlist before it is written; a bad one stops the run before anything changes. A provider with no mode (azure, vultr, external) sends no SET; the same SET is valid on MySQL 8 and MariaDB. Before the versions removal and the drop, a DDL dry run (`a_load_ddl`) runs every CREATE TABLE under a scratch name `<prefix>impchk_<n>` with the same SET and drops it at once, as `/_sqlimport?preflight=1` does: a DDL the server refuses leaves the site as it was.
 
@@ -257,6 +398,8 @@ So the hint keeps id 0 on both servers, and without it both renumber.
 
 - It uses R2's S3 API (`curl --aws-sigv4`, as `deploy/variants/r2-empty.sh` does) with a temporary R2 credential for this site's media bucket only (object read and write), minted from the deploy token by `deploy/wfp/r2_temp.py` (#1031, the deploy/wfp path, #273). It needs Workers R2 Storage Write, not API Tokens Write. Terraform makes no key, so nothing is left to delete. The credential cannot be revoked alone: it expires after `R2_TEMP_TTL` (21600 s), and `media.sh` mints a fresh one on a refusal. Its file is mode 600 in the work directory, and it is removed after the step.
 - Not sent: PHP files and dot files (for example `.htaccess`), which the Worker never runs or serves, and paths whose key is longer than 1,024 bytes.
+- Content type (#1750, M14): `media.sh` never types an upload into an active type by its name. With `R2_TYPES_FILE` (lines of key, TAB, type) a key gets exactly that stored type. Without it, only image (not SVG), audio, video, PDF and plain text names are typed by name; every other name, `.svg` and `.html` included, is stored as `application/octet-stream`, which is what WordPress itself stores for a name it does not allow.
+- Moving the media of one site to another site's bucket: `deploy/import/media-move.sh <source bucket> <target bucket>` (#1750). It mints an `object-read-only` credential for the source, limited to the `uploads/` prefix (the source bucket also holds database snapshots; `r2_temp.py mint <bucket> <ttl> <file> object-read-only uploads/`, the API's `permission` and `prefixes` fields, https://developers.cloudflare.com/r2/api/s3/temporary-credentials/), pulls every key under `uploads/` with `media-pull.py` (each key refused if it is not a safe local path, the stored Content-Type recorded), pushes with `media.sh` twice (the second must send 0), and reads the target back: object count and total bytes equal, key by key, and one HEAD per stored type. Keys `media.sh` does not send (`.php`, dot files, over 1,024 bytes, folder markers) are counted apart. Uploads are copied as they are, HTML and SVG included. Exit 1 on a partial copy, naming the counts; run it again to finish. The source is only read. Offline test: `tests/media-move-test.sh`. Not run live yet. It needs about the size of the uploads in free disk.
 - Resumable: a key that exists with the same size is not sent again. `import.sh` runs `media.sh` twice, and the second run must send nothing. That is the check.
 - Only a HEAD of 404, or a 200 with another size, means "send it" (issue #124). A HEAD that is refused or fails (401, 403, a curl error, a 5xx) is tried again for `R2_RETRY_S` (90) s, and then the file fails with the code (`fail head 403 <key>`). It never counts as missing: on 2026-11-06 (`wp-c1-w92b`) the check run sent a file again right after the first run, which is what a refused HEAD did then. A PUT of 401 or 403 is tried again in the same way. `tests/media-refuse-test.sh` covers it.
 - `JOBS` (default 8) sets the requests at a time.
@@ -272,7 +415,7 @@ So the hint keeps id 0 on both servers, and without it both renumber.
 - **The site address.** `home` and `siteurl` must be the same origin with no path. WordPress in a subdirectory is not supported. Both schemes (`http://` and `https://`) of the old host change to the new origin. So does the JSON form (`https:\/\/`). A longer host (`old.example.com.other.net`) or another port does not change. The `guid` column does not change (WordPress uses it as an identifier). A `C:` serialized value (custom serialization) does not change, and the output counts it.
 - **The source WordPress version must not be newer than the build's.** `import.sh` checks it after the dump is read (`version-check.py`): the source's `db_version` option (the same for `DUMP`, `SSH` and `SQLITE`) against `$wp_db_version` in the build's own `wp-includes/version.php` (`runtime/build/wordpress`, else the cached `wordpress-<WP_VERSION>.zip`; for c1 the c1 build). A newer source stops the import with exit 1 and a message naming both numbers; a source with no `db_version`, or a build it cannot read (run `runtime/build.sh`), also stops it. The reason, measured (import3, [row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618207661)): a WordPress 7.2 source on the 7.1.5 build logged in and served pages, but every admin page redirected to `/wp-admin/upgrade.php`. Not tested: whether `upgrade.php` completes, and what it does to a newer database. An older source passes (not tested). `IMPORT_SKIP_VERSION_CHECK=1` skips the check; the offline tests use it.
 - **Not supported:** a multisite network (a `<prefix>blogs` table), and a dump that is not one site.
-- **The work files hold the site's data** (user e-mail addresses and password hashes). The directory is mode 700. Remove it when you are done.
+- **The work files hold the site's data** (user e-mail addresses and password hashes). The directory is mode 700. If you set `WORK`, remove it when you are done.
 - **Numbers.** A dump file from `dbmove-file.py` writes a whole REAL value as `1.0`. The Worker writes it as `1`. The columns are REAL, so SQLite stores both as REAL. That is why step 6 compares row counts, not the text of the rows.
 
 ## Terraform state
@@ -339,3 +482,19 @@ The first deployed run stopped at the import with error 1010 (see "Local tests c
 ## Tests
 
 `deploy/import/tests/run.sh` runs offline (CI step "Import tests"); `KEEP=1` keeps its work files. The dump fixtures are hand-written in the shape of mysqldump 8.0 output; they are not a real site. The archive fixtures are made by the test. The upload loop runs against `tests/fake-s3.py`, a stand-in that accepts any `AWS4-HMAC-SHA256` request: it tests the keys, the content types and the resume, not R2 or the signature.
+
+`deploy/import/tests/dosql-export-test.py` tests `dosql-to-mysqldump.py` (CI step "Import count and volume tests"). A stub serves `/_mysqlexport` from a real SQLite store; the converter's dump goes through the real `mysql-prepare.py`, and every value must come back equal (hostile table plus a seeded fuzz). A missed row, a write during the copy, a column that drifts and a table the target lacks must each exit non-zero naming the table. `DOSQL_TOOL=<copy>` runs the test against a mutated copy of the tool.
+
+## Move a b-dosql site's rows (skyphusion-labs/pagefeather#1750)
+
+`deploy/import/dosql-to-mysqldump.py` reads a b-dosql site over `/_mysqlexport` and writes a mysqldump file that `import.sh` with `A_LOAD_VIA=mysql` accepts. It is the first of the four pieces of the Free to Azure move; it does not hold the cron, load, or move media.
+
+    umask 077
+    mysqldump --no-data --skip-comments --no-tablespaces -h HOST -u USER -p DB > native.sql   # the TARGET's native DDL
+    SPIKE_TOKEN=... dosql-to-mysqldump.py --url https://SOURCE --ddl native.sql --out dump.sql   # or --token-file F
+
+- **Complete or nothing.** Per table the rows paged must equal the count before and after the copy, and the last rowid must reach MAX(rowid) (the check `runtime/mysql-export.mjs` leaves to the caller; reads can miss rows, #519). Otherwise it exits non-zero naming the table and writes no file.
+- **Tables.** Under `--prefix` (default `wp_`); the driver's `_wp_sqlite_*`, other prefixes and `<prefix>skyph_cache_versions` never move. `--tables` and `--exclude` override. A source table the target's DDL lacks is an error naming it.
+- **The token** comes from `--token-file` or `SPIKE_TOKEN`, never argv, and is never printed. Only `https://` is accepted, a redirect is an error and is not followed, and a `--token-file` must be a regular file of yours with mode 600. The dump holds password hashes and e-mail addresses: it is mode 600, work files are in a mode 700 directory under `$TMPDIR`, removed on exit, INT, TERM and HUP.
+- **Values** are written by their JSON type (text is always a quoted string, so a title `NULL` or `0x41` stays text), columns are matched to the native DDL by name (a column on one side only is an error), and table and column names come from the native DDL only: a source table whose name is not `[A-Za-z0-9_]{1,64}` is listed under `not_moved` in the report and never written. An integer beyond 2^53 stops the run (the export already rounded it). Content equality is not proven, only counts (see #2374 for the digest follow-up).
+- **Limits.** Literals use mysqldump's backslash escapes: a server in `NO_BACKSLASH_ESCAPES` mode would read them wrongly (the load path sets its own `sql_mode`; the Hyperdrive path is not measured here). Values were also loaded into a local MySQL 8.4 and compared byte for byte (239 post rows and 235 option values hex-compared, 0 differed, 2026-12-12; ad hoc, not in CI). The hold, the load and the read-back are not done by this tool.

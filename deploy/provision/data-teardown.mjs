@@ -186,7 +186,7 @@ export async function planDataTeardown(ctx, env, { ns, name, confirm = confirmBy
 
   // 5-6: the PlanetScale database. Without the token, the organization or the confirmation it is KEPT, loudly (never silently skipped).
   const cred = psCredentials(env);
-  if (cred.malformed.length) throw refuse(name, `${cred.malformed.join(' and ')} is malformed (printable ASCII with no space or line break); check the value and set it again.`);
+  if (cred.malformed.length) throw refuse(name, `${cred.malformed.join(' and ')} is malformed (printable ASCII with no leading, embedded or trailing whitespace); check the value and set it again.`);
   if (cred.missing.length) {
     return { hyperdrive, database: { org: cred.org || null, name, action: 'keep', why: `${cred.missing.join(', ')} not set` }, notes, preLeft: [] };
   }
@@ -252,6 +252,7 @@ export async function executeDataTeardown(ctx, env, plan, { ns, name, psFetch = 
   if (db.action !== 'delete') { keepDb(db.why); return { done, leftBehind }; }
   // The database: the SAME database that was proven (id and login re-read just before), DELETE, then read back 404 (polled).
   const cred = psCredentials(env);
+  let deleteAttempted = false;
   let sentStatus;
   const reportUnconfirmed = (detail) => keepDb(`the delete was SENT (HTTP ${sentStatus}) but the database could not be read back gone (${detail}); it may still be deleting`, false);
   try {
@@ -261,6 +262,7 @@ export async function executeDataTeardown(ctx, env, plan, { ns, name, psFetch = 
     let rows;
     try { rows = await listLogins(cred, psFetch, db.name); } catch { keepDb('its password list could not be read again just before the delete; nothing was deleted'); return { done, leftBehind }; }
     if (!hasMark(rows, db.user, db.pwName)) { keepDb(`its login is no longer a live password named ${JSON.stringify(db.pwName)}; nothing was deleted`); return { done, leftBehind }; }
+    deleteAttempted = true;
     const del = await psCall(cred, psFetch, 'DELETE', dbPath(db.org, db.name));
     if (del.status < 200 || del.status >= 300) { keepDb(`the delete answered HTTP ${del.status}; check it with pscale database show`); return { done, leftBehind }; }
     sentStatus = del.status;
@@ -272,7 +274,8 @@ export async function executeDataTeardown(ctx, env, plan, { ns, name, psFetch = 
     }
   } catch (e) {
     const detail = String((e && e.message) || e).slice(0, 200);
-    if (sentStatus === undefined) keepDb(detail);
+    if (!deleteAttempted) keepDb(detail);
+    else if (sentStatus === undefined) leftBehind.push(dbLeft(db.org, db.name, `DELETE outcome UNKNOWN: no HTTP answer (${detail}); the database may still be billing`, true));
     else reportUnconfirmed(detail);
     return { done, leftBehind };
   }

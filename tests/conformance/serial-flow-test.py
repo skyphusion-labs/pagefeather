@@ -262,8 +262,18 @@ ok("a 302 without a logged-in cookie stops with a safe login message", safe_miss
 ok("an unanswered request names only the exception class", safe_no_answer(sf))
 out = os.path.join(tmp, "bad-rest-id.csv")
 p = drive(SRC, Stub(rest_id=float("inf")), 1, 0, out)
-ok("an unexpected REST id error prints only the exception class",
-   p.returncode == 1 and p.stderr.strip() == "serial-flow: FAILED: OverflowError" and not leaked(open(out).read(), p.stdout, p.stderr))
+def source_line(text):
+    with open(SRC) as src:
+        return next(n for n, line in enumerate(src, 1) if text in line)
+
+
+def failure_at(result, kind, source, filename="serial-flow.py"):
+    expected = "serial-flow: FAILED: %s at %s:%d" % (kind, filename, source_line(source))
+    return result.returncode == 1 and result.stderr.strip() == expected and not leaked(result.stdout, result.stderr)
+
+
+ok("an unexpected REST id error reports the innermost source line",
+   failure_at(p, "OverflowError", "new_id = int(") and not leaked(open(out).read()))
 
 print("-- usage")
 base_env = dict(os.environ, B="http://127.0.0.1:9", ADMIN_PASSWORD="x")
@@ -274,8 +284,9 @@ r = subprocess.run([sys.executable, "-I", SRC, "--out", os.path.join(tmp, "u.csv
 ok("plain http to a non-loopback host is refused (the password would cross in clear): exit 2", r.returncode == 2)
 r = subprocess.run([sys.executable, "-I", SRC, "--out", os.path.join(tmp, "u.csv")], env={k: v for k, v in base_env.items() if k != "ADMIN_PASSWORD"}, capture_output=True, text=True)
 ok("no ADMIN_PASSWORD: exit 2", r.returncode == 2)
-r = subprocess.run([sys.executable, "-I", SRC, "--out", os.path.join(tmp, "missing", "u.csv")], env=base_env, capture_output=True, text=True)
-ok("a CSV open failure prints only the exception class", r.returncode == 1 and r.stderr.strip() == "serial-flow: FAILED: FileNotFoundError")
+r = subprocess.run([sys.executable, "-I", SRC, "--out", os.path.join(tmp, PASSWORD, "u.csv")], env=base_env, capture_output=True, text=True)
+ok("a CSV open failure reports its source line without the path from the error",
+   failure_at(r, "FileNotFoundError", "fd = os.open("))
 
 
 def mutant(name, old, new):
@@ -327,6 +338,14 @@ if m:
 m = mutant("no-cookie-password", 'a login challenge is on)")', 'a login challenge is on): " + password)')
 if m:
     ok("MUTANT a password in the no-cookie message fails the login output check", not safe_missing_cookie(m, os.path.join(tmp, "no-cookie-mutant.csv")))
+
+m = mutant("no-location", 'print("serial-flow: FAILED: %s at %s:%d" % (type(e).__name__, filename, frame.tb_lineno), file=sys.stderr)',
+           'print("serial-flow: FAILED: %s" % type(e).__name__, file=sys.stderr)')
+if m:
+    r = subprocess.run([sys.executable, "-I", m, "--out", os.path.join(tmp, PASSWORD, "u.csv")],
+                       env=base_env, capture_output=True, text=True)
+    ok("MUTANT the class alone fails the source location check",
+       r.returncode == 1 and not failure_at(r, "FileNotFoundError", "fd = os.open(", os.path.basename(m)))
 
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)

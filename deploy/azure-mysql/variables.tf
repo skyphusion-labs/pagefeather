@@ -1,10 +1,20 @@
 variable "environment" {
-  description = "The environment this server belongs to. One server per environment."
+  description = "The environment this server belongs to. test and prod are the two long-lived servers (one each). sprint is a short-lived server apart from both: it MUST set resource_group_name and server_name, and its names must not start with pf-mysql-, so it can never plan against the test or prod server."
   type        = string
 
   validation {
-    condition     = contains(["test", "prod"], var.environment)
-    error_message = "environment must be test or prod."
+    condition     = contains(["test", "prod", "sprint"], var.environment)
+    error_message = "environment must be test, prod or sprint."
+  }
+
+  validation {
+    condition     = var.environment != "sprint" || (var.resource_group_name != null && var.server_name != null)
+    error_message = "environment sprint needs resource_group_name and server_name: it has no derived names."
+  }
+
+  validation {
+    condition     = var.environment != "sprint" || (!startswith(lower(coalesce(var.server_name, "x")), "pf-mysql-") && !startswith(lower(coalesce(var.resource_group_name, "x")), "rg-pf-mysql-"))
+    error_message = "A sprint server must not use the pf-mysql- or rg-pf-mysql- prefix: those names belong to the test and prod servers."
   }
 }
 
@@ -16,6 +26,33 @@ variable "name_suffix" {
   validation {
     condition     = can(regex("^(-[a-z0-9]+)*$", var.name_suffix)) && length(var.name_suffix) <= 20
     error_message = "name_suffix is empty, or lower case letters, digits and hyphens that start with a hyphen (20 characters at most)."
+  }
+}
+
+variable "resource_group_name" {
+  description = "Override the resource group name. null keeps the derived name rg-pf-mysql-<environment>. Set it (with server_name) to make a second server that is apart from the environment server, for example a sprint server."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.resource_group_name == null || can(regex("^[A-Za-z0-9_().-]{0,89}[A-Za-z0-9_()-]$", coalesce(var.resource_group_name, "-")))
+    error_message = "resource_group_name is 1 to 90 characters: letters, digits, underscore, hyphen, period and parentheses; it does not end in a period."
+  }
+}
+
+variable "server_name" {
+  description = "Override the server name. null keeps the derived name pf-mysql-<environment><name_suffix>. The name is a public DNS label (<name>.mysql.database.azure.com), so it must be unique across Azure. name_suffix is ignored when this is set, so the two cannot be set together."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.server_name == null || can(regex("^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$", coalesce(var.server_name, "-")))
+    error_message = "server_name is 3 to 63 characters: lower case letters, digits and hyphens, with no hyphen at the start or the end."
+  }
+
+  validation {
+    condition     = var.server_name == null || var.name_suffix == ""
+    error_message = "server_name and name_suffix cannot both be set: name_suffix only changes the derived name."
   }
 }
 

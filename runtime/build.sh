@@ -4,11 +4,11 @@
 #   build/public/   static files (no .php) served by Workers static assets
 set -euo pipefail
 cd "$(dirname "$0")"
-WP_VERSION=7.1.5
+WP_VERSION=7.2
 # The sha1 wordpress.org publishes for wordpress-$WP_VERSION.zip, pinned here so the check does not trust a
-# checksum fetched beside the zip. 7.1.5: cross-checked against the per-file md5s of api.wordpress.org's
-# checksum API (3,783 files) and the WordPress/WordPress 7.1.5 tag.
-WP_SHA1=d7d004a092a4e8f2b28dc8f4089a11fea9a38807
+# checksum fetched beside the zip. 7.2 (#2497): equal to the .sha1 file wordpress.org publishes beside the zip,
+# and to the sha1 of the zip downloaded on 2026-12-14.
+WP_SHA1=9f3496c6e1d8f6a7d7fe14fffaf9d67af2cb8e17
 SQLITE_DI_REF=f05c1f9
 # WooCommerce. wordpress.org publishes no checksum for plugin zips, so the
 # SHA-256 of the 2026-11-04 download is pinned here.
@@ -104,7 +104,7 @@ cp php/turnstile-block-checkout.js "$wp/wp-content/mu-plugins/turnstile-forms/bl
 # The classic checkout Turnstile script (issue #400), beside it.
 cp php/turnstile-classic-checkout.js "$wp/wp-content/mu-plugins/turnstile-forms/classic-checkout.js"
 mkdir -p "$wp/wp-content/mu-plugins/r2-uploads"
-cp php/cf-images-editor.php "$wp/wp-content/mu-plugins/r2-uploads/"
+cp php/cf-images-editor.php php/bunny-images-editor.php "$wp/wp-content/mu-plugins/r2-uploads/"
 # IMPORT_MU_PLUGINS: the existing site's own mu-plugins, by name, after the
 # build's (so a name the build has is refused, never replaced). content.sh --mu.
 [ -z "${IMPORT_CONTENT:-}" ] || [ -z "${IMPORT_MU_PLUGINS:-}" ] || ../deploy/import/content.sh --mu "$IMPORT_CONTENT" "$wp/wp-content"
@@ -194,4 +194,6 @@ echo "public/ $(find build/public -type f | wc -l | tr -d ' ') files"
 ) || exit 2
 BUILD_ID=$(./build-id.sh "$wp/wp-content")
 printf 'export default %s;\n' "\"$BUILD_ID\"" > build/build-id.js
+# The input recorder recomputes the content hash from this tree and the exact WOO value.
+printf '%s\n' "${WOO-}" > build/build-woo
 echo "build-id $BUILD_ID"

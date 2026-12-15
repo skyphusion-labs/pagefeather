@@ -48,8 +48,8 @@ const go = async (argv, env = {}, subcommands) => {
   }
   const noHost = await go(['onboard', 'azure', '--name', 'shop-db', '--dry-run'], {});
   ok('onboard azure with no host exits 1 and says there is no default server; no plan is printed', noHost.code === 1 && /needs the server host/.test(noHost.err) && noHost.out === '', `${noHost.code} ${noHost.err}`);
-  const az = await go(['onboard', 'azure', '--name', 'shop-db', '--host', 'srv1.mysql.database.azure.com', '--dry-run'], {});
-  ok('onboard azure --host --dry-run runs the real main and prints a plan (no network, no admin value)', az.code === 0 && /"dryRun": true/.test(az.out) && /"database": "shopdb"/.test(az.out) && /site_db\.py create/.test(az.out), `${az.code} ${az.err}`);
+  const az = await go(['onboard', 'azure', '--name', 'shop-db', '--host', 'srv1.mysql.database.azure.com', '--placement', 'azure:eastus', '--dry-run'], {});
+  ok('onboard azure --host --dry-run runs the real main and prints a plan (no network, no admin value)', az.code === 0 && /"dryRun": true/.test(az.out) && /"database": "shopdb"/.test(az.out) && /site_db\.py create/.test(az.out) && /azure:eastus/.test(az.out), `${az.code} ${az.err}`);
   const bad = await go(['onboard', 'mystery', '--dry-run'], {});
   ok('onboard with an unknown provider exits 2 with the usage', bad.code === 2 && /usage: pagefeather onboard/.test(bad.err));
   const none = await go(['onboard'], {});
@@ -405,15 +405,16 @@ const go = async (argv, env = {}, subcommands) => {
   ok('on this Node the same bin runs (the control)', cur.status === 0 && /^\d+\.\d+\.\d+/.test(cur.stdout));
 }
 
-// CodeQL js/polynomial-redos: the token shape check is linear, and accepts what it accepted before
+// CodeQL js/polynomial-redos: the token shape check is linear.
 {
   const { cfTokenShapeOk } = await imp('deploy/provision/cf.mjs');
   const t0 = Date.now();
-  const heavy = [cfTokenShapeOk('a' + '\t'.repeat(50000) + 'b'), cfTokenShapeOk('\t'.repeat(50000)), cfTokenShapeOk('x' + ' '.repeat(50000) + '\n' + 'y'), cfTokenShapeOk('\t'.repeat(50000) + 'tok' + '\t'.repeat(50000))];
+  const heavy = [cfTokenShapeOk('a' + '\t'.repeat(50000) + 'b'), cfTokenShapeOk('\t'.repeat(50000)), cfTokenShapeOk('x' + ' '.repeat(50000) + '\n' + 'y'), cfTokenShapeOk('\t'.repeat(50000) + 'tok' + '\t'.repeat(50000)), cfTokenShapeOk('tok' + '\t'.repeat(50000))];
   const ms = Date.now() - t0;
-  ok('a run of tabs, in four shapes, is judged fast (linear)', ms < 300, `${ms} ms`);
-  ok('the long-tab inputs are judged right: tabs inside or alone are false, edge tabs around a token are true', heavy.join() === 'false,false,false,true', heavy.join());
-  ok('the accepted set is unchanged: edge space, tab, CR, LF trimmed; inner space, form feed, NBSP, empty refused', cfTokenShapeOk(' tok\r\n') && cfTokenShapeOk('\ttok') && !cfTokenShapeOk('a b') && !cfTokenShapeOk('\ftok') && !cfTokenShapeOk('\u00a0tok') && !cfTokenShapeOk('') && !cfTokenShapeOk(' \t ') && !cfTokenShapeOk('to\nk') && !cfTokenShapeOk(null));
+  ok('long whitespace runs are judged fast (linear)', ms < 300, `${ms} ms`);
+  ok('long whitespace runs are accepted only after a token', heavy.join() === 'false,false,false,false,true', heavy.join());
+  ok('trailing space, tab, CR and LF are accepted', cfTokenShapeOk('tok \t\r\n'));
+  ok('leading or embedded whitespace, non-ASCII and empty tokens are refused', !cfTokenShapeOk(' tok\r\n') && !cfTokenShapeOk('\ttok') && !cfTokenShapeOk('a b') && !cfTokenShapeOk('\ftok') && !cfTokenShapeOk('\u00a0tok') && !cfTokenShapeOk('') && !cfTokenShapeOk(' \t ') && !cfTokenShapeOk('to\nk') && !cfTokenShapeOk(null));
 }
 
 // pagefeather#2234 (design #2183): the WfP commands live under `wfp`; the bare 0.4.x spelling is an alias for one MINOR

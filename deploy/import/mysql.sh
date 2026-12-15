@@ -9,8 +9,61 @@
 # stops leaves the site empty or partial, and the script says where it stopped.
 # Uses: ROOT IMP APP WORK URL DUMP OLD_ORIGIN NEW_ORIGIN from import.sh.
 
+# Query only through the staged login. The password never reaches argv.
+a_direct_query() {
+  mysql --defaults-file="$MYSQL_STAGED_CNF" --no-login-paths --protocol=TCP \
+    --batch --skip-column-names --default-character-set=utf8mb4 -e "$1" "$MYSQL_DATABASE"
+}
+
+a_direct_info() {
+  local reply version packet sql_mode prefix=${WP_TABLE_PREFIX:-wp_} home
+  [[ "$prefix" =~ ^[A-Za-z0-9_]{1,40}$ ]] || { echo "a: invalid WP_TABLE_PREFIX" >&2; return 1; }
+  # A target with tables must identify itself by its WordPress home address.
+  reply=$(a_direct_query "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()") || return
+  if [ "$reply" != 0 ]; then
+    home=$(a_direct_query "SELECT option_value FROM \`${prefix}options\` WHERE option_name='home'") || return
+    [ "${home%/}" = "$NEW_ORIGIN" ] || { echo "a: the MySQL destination has data and its WordPress home does not match URL" >&2; return 1; }
+  fi
+  reply=$(a_direct_query 'SELECT VERSION(), @@max_allowed_packet, @@sql_mode') || return
+  IFS=$'\t' read -r version packet sql_mode <<< "$reply"
+  [[ "$packet" =~ ^[0-9]+$ ]] || { echo "a: cannot read the server packet limit" >&2; return 1; }
+  python3 -I -c '
+import json, sys
+version, packet, mode, prefix = sys.argv[1:]
+print(json.dumps(dict(version=version, flavour="mariadb" if "mariadb" in version.lower() else "mysql",
+                      max_allowed_packet=int(packet), sql_mode=mode, prefix=prefix)))
+' "$version" "$packet" "$sql_mode" "$prefix"
+}
+
+a_direct_counts() {
+  local sql
+  sql=$(python3 -I - "$WORK/mysql.jsonl" <<'PYSQL'
+import json, re, sys
+for raw in open(sys.argv[1]):
+    match = re.match(r"CREATE TABLE `([A-Za-z0-9_]{1,64})`", json.loads(raw)["sql"])
+    if match:
+        name = match[1]
+        print(f"SELECT '{name}', COUNT(*) FROM `{name}`;")
+PYSQL
+  ) || return
+  mysql --defaults-file="$MYSQL_STAGED_CNF" --no-login-paths --protocol=TCP \
+    --batch --skip-column-names "$MYSQL_DATABASE" <<< "$sql" > "$WORK/mysql-counts.tsv" || return
+  python3 -I - "$WORK/mysql-counts.tsv" <<'PYJSON'
+import json, sys
+tables = {}
+for line in open(sys.argv[1]):
+    name, rows = line.rstrip("\n").split("\t")
+    tables[name] = {"rows": int(rows)}
+print(json.dumps({"tables": tables}))
+PYJSON
+}
+
 a_prepare() {
-python3 "$IMP/sqlimport.py" info "$URL" > "$WORK/server.json" || { cat "$WORK/server.json" >&2; echo "a: /_sqlimport?info=1 failed (is this a variant a site, deployed with this code?)" >&2; exit 1; }
+if [ "${BUNNY_MYSQL_IMPORT:-0}" = 1 ]; then
+  a_direct_info > "$WORK/server.json" || exit 1
+else
+  python3 "$IMP/sqlimport.py" info "$URL" > "$WORK/server.json" || { cat "$WORK/server.json" >&2; echo "a: /_sqlimport?info=1 failed (is this a variant a site, deployed with this code?)" >&2; exit 1; }
+fi
 FLAVOUR=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["flavour"])' "$WORK/server.json")
 PACKET=$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])).get("max_allowed_packet"); print(v or "")' "$WORK/server.json")
 [ -n "$PACKET" ] || { echo "a: the server did not report max_allowed_packet ($(cat "$WORK/server.json")): not importing with a guessed size" >&2; exit 1; }
@@ -28,7 +81,7 @@ echo "a: the dump's prefix $PREFIX becomes the site's $TO_PREFIX"
 # The source site's pending order emails (issue #364, import.sh step 3b for the other variants):
 # the statements mark them canceled; the SQLite copy of step 2 lists them. IMPORT_KEEP_PENDING_EMAILS=1 keeps them.
 # shellcheck disable=SC2046 # the opt-out is one flag or none
-python3 "$IMP/mysql-prepare.py" "$DUMP" "$WORK/mysql.jsonl" --prefix "$PREFIX" --to-prefix "$TO_PREFIX" --flavour "$FLAVOUR" --max-statement "$MAXST" --old "$OLD_ORIGIN" --new "$NEW_ORIGIN" --emails "$WORK/site.sqlite" $([ "${IMPORT_KEEP_PENDING_EMAILS:-0}" = 1 ] && echo --keep-emails) > "$WORK/mysql.json"
+python3 "$IMP/mysql-prepare.py" "$DUMP" "$WORK/mysql.jsonl" --prefix "$PREFIX" --to-prefix "$TO_PREFIX" --flavour "$FLAVOUR" --max-statement "$MAXST" --old "$OLD_ORIGIN" --new "$NEW_ORIGIN" ${MEDIA_REWRITE[@]+"${MEDIA_REWRITE[@]}"} --emails "$WORK/site.sqlite" $([ "${IMPORT_KEEP_PENDING_EMAILS:-0}" = 1 ] && echo --keep-emails) > "$WORK/mysql.json"
 DRY_RUN=${DRY_RUN:-} python3 - "$WORK/mysql.json" <<'PY'
 import json, os, sys
 r = json.load(open(sys.argv[1]))
@@ -109,6 +162,26 @@ a_mysql_session() {
       [ "$got" = 1 ] || { echo "a: the connection check (SELECT 1) answered [$got], not 1" >&2; exit 1; }
       exit 0
     fi
+    # The statement rule of mysql-prepare.py assumes two things about the session: a backslash in a string is an escape (not so
+    # under NO_BACKSLASH_ESCAPES, where \' ENDS a string), and the server reads the client bytes as utf8mb4 (not so after a server
+    # init_connect of SET NAMES sjis, where a multibyte lead byte swallows the backslash). Read both on the connection the load
+    # will use (the SET line first, if any) and stop, with nothing changed, unless the answer is readable, holds no
+    # NO_BACKSLASH_ESCAPES and has character_set_client utf8mb4. The mode is wrapped in CONCAT with a marker: an EMPTY sql_mode is a
+    # valid answer and must not look like no answer (--skip-column-names prints an empty line for it).
+    if [ "$mode" != probe ]; then
+      q="SELECT CONCAT('mode=', @@SESSION.sql_mode, ' cs=', @@SESSION.character_set_client)"
+      [ -z "$A_SQL_MODE" ] || q="SET SESSION sql_mode='$A_SQL_MODE'; $q"
+      got=$(mysql --defaults-file="$cnf" --batch --skip-column-names --default-character-set=utf8mb4 -e "$q" "$MYSQL_DATABASE" < /dev/null) || got=""
+      case "$got" in
+        mode=*" cs="*) ;;
+        *) echo "a: could not read the session sql_mode and character set (answer [$got]), so the statement rule cannot be trusted" >&2; exit 77 ;;
+      esac
+      cs=${got##* cs=}; sm=${got#mode=}; sm=${sm% cs=*}
+      case ",$(printf '%s' "$sm" | tr a-z A-Z)," in
+        *,NO_BACKSLASH_ESCAPES,*) echo "a: the session sql_mode holds NO_BACKSLASH_ESCAPES ($sm): a backslash does not escape a quote there, and the statement rule assumes it does" >&2; exit 77 ;;
+      esac
+      [ "$cs" = utf8mb4 ] || { echo "a: the session character_set_client is $cs, not utf8mb4 (a server init_connect?): the server would read the statements other than the rule did" >&2; exit 77; }
+    fi
     # The client input starts with the site's sql_mode (a_sql_mode; none for a provider with no mode). The mode is allowlisted
     # (no quote, no space) before it is written here.
     : > "$d/load.sql"
@@ -138,6 +211,9 @@ for l in open(sys.argv[1]):
     echo "a: loading $(wc -l < "$WORK/mysql.jsonl" | tr -d " ") statements with the mysql client (login from the environment, option file removed after)"
     mysql --defaults-file="$cnf" --default-character-set=utf8mb4 --binary-mode "$MYSQL_DATABASE" < "$d/load.sql"
   ) || rc=$?
+  if [ "$rc" = 77 ]; then
+    echo "a: the session sql_mode was not safe or not readable (above). NOTHING was changed; the site is as it was. Fix the server mode (or the login) and run again" >&2; exit 1
+  fi
   if [ "$rc" != 0 ] && [ "$mode" = probe ]; then
     echo "a: the connection check failed (exit $rc): the login, the host, the TLS mode or the CA file is wrong. NOTHING was changed; the site is as it was. Fix the cause and run again" >&2; exit 1
   fi
@@ -160,22 +236,46 @@ if [ "${A_LOAD_VIA:-}" = mysql ]; then
   # stops here, before the versions removal and before the load drops anything.
   a_load_probe
   a_load_ddl
-  python3 "$IMP/sqlimport.py" unversion "$URL"
+  if [ "${BUNNY_MYSQL_IMPORT:-0}" != 1 ]; then python3 "$IMP/sqlimport.py" unversion "$URL"; fi
   a_load_client
 else python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace; fi
-python3 "$IMP/sqlimport.py" counts "$URL" > "$WORK/counts.json"
-python3 - "$WORK/mysql.json" "$WORK/counts.json" "$WORK/mysql.jsonl" <<'PY'
+if [ "${BUNNY_MYSQL_IMPORT:-0}" = 1 ]; then
+  a_direct_counts > "$WORK/counts.json"
+else
+  python3 "$IMP/sqlimport.py" counts "$URL" > "$WORK/counts.json"
+fi
+python3 - "$WORK/mysql.json" "$WORK/counts.json" "$WORK/mysql.jsonl" "$TO_PREFIX" \
+  "${SAMPLE_STORE_ALLOW_CRON_ROWS:-}" <<'PY'
 import json, re, sys
 want = json.load(open(sys.argv[1]))["rows"]
 got = json.load(open(sys.argv[2]))["tables"]
 made = {re.match(r"CREATE TABLE `([^`]+)`", json.loads(l)["sql"]).group(1) for l in open(sys.argv[3]) if json.loads(l)["sql"].startswith("CREATE TABLE")}
-diff = {t: (want.get(t, 0), got.get(t, {}).get("rows")) for t in made if want.get(t, 0) != got.get(t, {}).get("rows")}
+# Only the pinned sample-store loader allows growth in these six cron-written tables (#1829).
+prefix, sample_store = sys.argv[4:]
+cron_tables = {prefix + suffix for suffix in (
+    "actionscheduler_claims", "actionscheduler_logs", "options",
+    "wc_order_product_lookup", "wc_customer_lookup", "wc_order_stats",
+)} if sample_store == "1" else set()
+diff = {}
+extra = {}
+for table in sorted(made):
+    expected = want.get(table, 0)
+    actual = got.get(table, {}).get("rows")
+    if type(actual) is int and actual == expected:
+        continue
+    if table in cron_tables and type(actual) is int and actual > expected:
+        extra[table] = actual - expected
+    else:
+        diff[table] = (expected, actual)
 if diff:
     sys.exit(f"a: ROWS DIFFER (dump, database): {diff}")
-print(f"rows: every table matches ({sum(want.values())} rows in {len(made)} tables)")
+if extra:
+    print(f"rows: accepted extra rows in sample-store cron tables: {extra}")
+else:
+    print(f"rows: every table matches ({sum(want.values())} rows in {len(made)} tables)")
 PY
 # Install a fresh versions table and triggers (#1659) and read them back, or the site runs without them and no error
 # shows. Each new group starts at the install time in milliseconds. An isolate that still holds an entry under an old
 # version number cannot read it as valid.
-python3 "$IMP/sqlimport.py" versions "$URL"
+if [ "${BUNNY_MYSQL_IMPORT:-0}" != 1 ]; then python3 "$IMP/sqlimport.py" versions "$URL"; fi
 }

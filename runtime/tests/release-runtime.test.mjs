@@ -12,7 +12,7 @@ test('releaseRuntime clears lastBootedPhp and exits the runtime, never throwing'
 	const start = src.indexOf('function releaseRuntime(php) {');
 	assert.ok(start >= 0, 'releaseRuntime not found');
 	const body = src.slice(start, src.indexOf('\n}\n', start));
-	assert.match(body, /if \(lastBootedPhp === php\) lastBootedPhp = null;/);
+	assert.match(body, /if \(rt\.lastBootedPhp === php\) rt\.lastBootedPhp = null;/);
 	assert.match(body, /try \{\s*php\.exit\(0\);\s*\} catch/);
 });
 

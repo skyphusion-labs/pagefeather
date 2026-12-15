@@ -44,6 +44,7 @@ function fakeFetch() {
     const body = typeof opts.body === 'string' ? JSON.parse(opts.body) : opts.body;
     let obj = { success: true, result: null, errors: [] };
     if (path.endsWith('/createDatabaseSignature')) obj = { success: true, result: { account_id: 'A', timestamp: 1, signature: 's' }, errors: [] };
+    else if (path.split('?')[0].endsWith('/mtls_certificates')) obj = { success: true, result: opts.method === 'GET' ? [] : { id: 'ca000000000000000000000000000001', ca: true }, errors: [] };
     else if (opts.method === 'POST' && path.endsWith('/hyperdrive/configs')) obj = { success: true, result: { id: '0123456789abcdef0123456789abcdef', name: body.name, origin: { scheme: 'mysql', host: body.origin.host, database: body.origin.database, user: body.origin.user }, caching: { disabled: true } }, errors: [] };
     return { status: 200, ok: true, text: async () => JSON.stringify(obj) };
   };
@@ -79,7 +80,7 @@ await ok('pscale gets the PlanetScale token and NOT the Cloudflare token (nor an
 
 await ok('the Azure site step gets the admin login and the host, and no Cloudflare token, database password or other secret', async () => {
   await clear();
-  await onboard('azure', io({ AZ_MYSQL_HOST: 'srv1.mysql.database.azure.com', AZ_MYSQL_ADMIN_USER: 'sentinel-az-admin', AZ_MYSQL_ADMIN_PASSWORD: 'sentinel-az-admin-pw' }));
+  await onboard('azure', io({ PLACEMENT: 'azure:westus2', AZ_MYSQL_HOST: 'srv1.mysql.database.azure.com', AZ_MYSQL_ADMIN_USER: 'sentinel-az-admin', AZ_MYSQL_ADMIN_PASSWORD: 'sentinel-az-admin-pw' }));
   const envs = await recorded('python3');
   return envs.length === 1 && envs[0].AZ_MYSQL_ADMIN_USER === 'sentinel-az-admin' && envs[0].AZ_MYSQL_ADMIN_PASSWORD === 'sentinel-az-admin-pw'
     && lacks(envs, Object.keys(SECRETS)) && 'PATH' in envs[0] && 'HOME' in envs[0];

@@ -312,7 +312,7 @@ S3D=$(mktemp -d)
 python3 -I "$WFP/tests/fake-s3.py" "$S3D/port" >/dev/null 2>&1 &
 S3PID=$!
 for _ in $(seq 1 50); do [ -s "$S3D/port" ] && break; sleep 0.1; done
-export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$S3D/port")" WFP_S3_KEY_ID=k WFP_S3_SECRET=s CLOUDFLARE_ACCOUNT_ID=test
+export WFP_S3_ENDPOINT="http://127.0.0.1:$(cat "$S3D/port")" WFP_S3_KEY_ID=k WFP_S3_SECRET=s CLOUDFLARE_ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 mkdir -p "$S3D/w"
 printf '%s\n' '{"v":1,"settings":{"MAIL_FROM":"wp@example.com"},"secrets":[]}' > "$S3D/w/settings.json"
 SITE_KIND=a

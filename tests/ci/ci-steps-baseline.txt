@@ -44,6 +44,8 @@ R2 bridge per-call trace is operator-only and keeps no file names (#1424)
 R2 stat cache keeps a real head and a short list (#1424)
 A downloadable product file stored in R2 opens through WooCommerce's force download
 A deleted upload frees its reserved file name (#946)
+Approach A SQL mode tests (issue #50)
+Engine libgd feature patch (issues #582 and #590)
 Approach A literal tests (issue #79)
 A PHP fatal or a 500 wp_die reaches the Worker as one scrubbed line (#1153)
 A fatal line has stack frames and no argument values (#1636)
@@ -70,11 +72,13 @@ Approach A object cache source invariants (issue #218)
 Import tests
 Import count and volume tests (#1867)
 Multi-site load harness with a local stub (#1867)
+Import client load statements are checked, one per entry
 approach A /_sqlimport reaches the PhpRuntime object when PHP_IN_DO=on (issue #551)
 approach A /_sqlimport runs on a connection of its own, on a real kind a env (issue #1478)
 Import refuses early without pdo_sqlite and for a source newer than the build (issue #2215)
 Import media refusal tests
 Import media uses a temporary R2 credential, not an account token (issue #1031)
+Media move, pull from one bucket and push to another and read back (issue #1750; M12, M13, M14)
 plugin-memory.py never counts a page-cache copy as a fresh runtime (issue #344)
 Gate 2 plugin harness, offline (#426)
 Conformance content and runner, offline (#759)
@@ -136,6 +140,7 @@ b-dosql Worker dependencies, as locked (for the arena test)
 b-dosql the reused inflate arena keeps every file's bytes (issue #394 step 2)
 b-dosql a PHP write to a lazy bundle file survives the evict, real MEMFS code (issue #530)
 a boot request's perf line splits its boot wait into phases, bootPh (issue #1022)
+WordPress boot salt digests run concurrently and keep their names
 b-dosql the perf line's fsKiB counts MEMFS bytes and never inflates a lazy file (issue #1022)
 the placement probe is off by default, key-gated, and never stored (issue #1277)
 approach A boots count the scripts compiled from source, opCompiled (issue #1253)
@@ -236,6 +241,7 @@ sample-store loader finds the site from every install path (pagefeather#1772)
 zone cache ruleset tests
 product-site redirect ruleset (CR #1460)
 WfP reference tests
+Per-site database isolation on MySQL 8.4 (#2324)
 Golden render gate (issue #328)
 WfP terraform checks (issue #336)
 deploy/destroy.sh checks (offline)

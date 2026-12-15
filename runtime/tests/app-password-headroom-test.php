@@ -24,8 +24,8 @@ $php  = file_get_contents( $root . '/php/app-password-headroom.php' );
 $idx  = engine_src( $root );
 $bld  = file_get_contents( $root . '/build.sh' );
 ok( 'the gate returns when the constant is off', false !== strpos( $php, "if ( ! defined( 'SKYPHUSION_APP_PASSWORD_HEADROOM' ) || ! SKYPHUSION_APP_PASSWORD_HEADROOM ) {\n\treturn;\n}" ) );
-ok( 'index.js defines the gate on b-dosql', false !== strpos( $idx, "define('SKYPHUSION_APP_PASSWORD_HEADROOM', true)" ) );
-ok( 'index.js honors APP_PASSWORD_HEADROOM=off', false !== strpos( $idx, "ENV.APP_PASSWORD_HEADROOM !== 'off'" ) );
+ok( 'engine boot defines the gate on b-dosql', false !== strpos( $idx, "define('SKYPHUSION_APP_PASSWORD_HEADROOM', true)" ) );
+ok( 'engine boot honors APP_PASSWORD_HEADROOM=off', false !== strpos( $idx, "ctx.env.APP_PASSWORD_HEADROOM !== 'off'" ) );
 ok( 'build.sh copies the mu-plugin', false !== strpos( $bld, 'php/app-password-headroom.php' ) );
 
 $GLOBALS['filters'] = array();
@@ -73,6 +73,23 @@ $_SERVER['REQUEST_URI'] = '/wp-admin/profile.php';
 ok( 'profile.php does not match', '' === skyphusion_app_password_headroom_route() );
 $_SERVER['REQUEST_URI'] = '/wp-json/wp/v2/users/1/application-passwords-extra';
 ok( 'a longer name does not match', '' === skyphusion_app_password_headroom_route() );
+
+$_SERVER['REQUEST_URI'] = '/wp-json/wp/v2/posts';
+$_GET['rest_route']     = '/wp/v2/users/1/application-passwords';
+ok( 'tuning skips a query route that disagrees with the REST path', '' === skyphusion_app_password_headroom_route() );
+$_SERVER['REQUEST_URI'] = '/wp-json/wp/v2/users/1/application-passwords';
+ok( 'matching path and query routes still match', $_GET['rest_route'] === skyphusion_app_password_headroom_route() );
+$_GET['rest_route'] = '';
+ok( 'an explicit empty query route disagrees with the REST path', '' === skyphusion_app_password_headroom_route() );
+$_GET['rest_route'] = array( '/wp/v2/users/1/application-passwords' );
+ok( 'an array query route is ignored', '' === skyphusion_app_password_headroom_route() );
+
+unset( $_GET['rest_route'] );
+$_POST['rest_route'] = '/wp/v2/posts';
+ok( 'a form route overrides the application-password path', '' === skyphusion_app_password_headroom_route() );
+$_GET['rest_route'] = '/wp/v2/users/1/application-passwords';
+ok( 'conflicting form and query routes skip the tuning', '' === skyphusion_app_password_headroom_route() );
+unset( $_POST['rest_route'], $_GET['rest_route'] );
 
 echo $fails . " failing\n";
 exit( $fails ? 1 : 0 );

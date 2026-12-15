@@ -1,0 +1,16 @@
+[
+  {
+    "id": "1d9186d38cd6e04e9477e9b69056486b",
+    "name": "fx-tok-01",
+    "status": "active",
+    "expires_on": null,
+    "issued_on": "2026-12-11T07:42:36Z"
+  },
+  {
+    "id": "bbb3930ecc1a0fbb99ef8e0b4a71310b",
+    "name": "fx-tok-02",
+    "status": "active",
+    "expires_on": null,
+    "issued_on": "2026-11-24T02:42:51Z"
+  }
+]

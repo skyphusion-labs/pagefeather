@@ -20,7 +20,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ZONE_NAME=${ZONE_NAME:-pagefeather.com}
 WWW_NAME="www.${ZONE_NAME}"
 
-# The call goes through cf_curl (#2078): the token in a mode-600 -K config, never in argv, and the bounded retry rule.
+# The call goes through cf_curl (#2078): the token through curl config on stdin, and the bounded retry rule.
 # shellcheck source=../lib/cf-api.sh
 . "$SCRIPT_DIR/../lib/cf-api.sh"
 cf() {

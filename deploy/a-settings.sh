@@ -191,26 +191,62 @@ a_vars() {
   return 0
 }
 
+# _ocv_call <site url> <token> <GET|POST> <status|install> <timeout s> (pagefeather#2377): one /_ocversions call. The body is on
+# stdout and the status is 0 ONLY for HTTP 200: a 3xx (a redirect is never followed, so the token goes nowhere else), an HTML
+# page or any other code is a failure, never read as "not complete" (that would go on to POST and say "installed").
+# --proto allows https only; plain http only for localhost and 127.0.0.1 (a local wrangler dev), as deploy/doctor --check does.
+# The token reaches curl through -K (a process substitution), never argv, and no line here prints it.
+_ocv_call() {
+  local url=$1 tok=$2 method=$3 op=$4 t=$5 proto r code
+  local https_re='^https://[A-Za-z0-9.-]+(:[0-9]+)?$' http_re='^http://(localhost|127\.0\.0\.1)(:[0-9]+)?$'
+  if [[ $url =~ $https_re ]]; then proto='=https'
+  elif [[ $url =~ $http_re ]]; then proto='=http'
+  else echo "versions table: the site url must be https://host[:port] (http:// is for localhost and 127.0.0.1 only); the token is never sent in clear text" >&2; return 1
+  fi
+  r=$(curl -q -s --proto "$proto" -m "$t" -X "$method" -K <(printf 'header = "x-spike-token: %s"\n' "$tok") -w '\n%{http_code}' "$url/_ocversions?op=$op") \
+    || { echo "versions table: $op: no answer within ${t}s (or a connection failure)" >&2; return 1; }
+  code=${r##*$'\n'}
+  [ "$code" = 200 ] || { echo "versions table: $op answered HTTP $code, not 200 (a redirect is never followed)" >&2; return 1; }
+  printf '%s' "${r%$'\n'*}"
+}
+# _ocv_complete <status body>: 0 complete, 1 a JSON object that is not complete, 3 not a JSON object (an HTML page, a cut-off body).
+_ocv_complete() {
+  python3 -I -c 'import json, sys
+try:
+    d = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(3)
+sys.exit(3 if not isinstance(d, dict) else 0 if d.get("complete") is True else 1)' "$1" 2>/dev/null
+}
+
 # a_ocv_install <site url> <spike token> (#734): the options versions table for OBJECT_CACHE_VERSIONS=on, which no
 # deploy installed before. A status read first: a complete table is NEVER re-installed (install drops and re-makes the
 # triggers, and an options write in that gap would bump no version). Otherwise install, then read back. A provider
 # that cannot make triggers answers versioned false: the var is then on but inert (safe; options stay per request),
 # said loudly. A failed read or install stops the deploy: the default's state would be unknown. No token is printed.
+# #2377: the token is checked for the curl-config charset first; every call goes through _ocv_call (https only, 200 only);
+# an answer that is not a JSON object fails closed. A client timeout on the install leaves the server work running: a rerun
+# reads the status first, so a table that finished meanwhile is complete and gets no second POST.
+# A_OCV_INSTALL_TIMEOUT_S (whole seconds, default 120) is the install's client timeout; the tests shorten it.
 a_ocv_install() {
-  local url=$1 tok=$2 st out
-  st=$(curl -q -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") \
+  local url=$1 tok=$2 st out rc t=${A_OCV_INSTALL_TIMEOUT_S:-120}
+  case "$t" in ""|*[!0-9]*|0) t=120 ;; esac
+  case "$tok" in
+    ""|*[!A-Za-z0-9._~+/=-]*) echo "versions table: the token is empty or holds a character outside A-Za-z0-9._~+/=- ; refused (it goes into a curl config)" >&2; return 1 ;;
+  esac
+  st=$(_ocv_call "$url" "$tok" GET status 60) \
     || { echo "versions table: the status read failed; OBJECT_CACHE_VERSIONS is on and its state is unknown, so the deploy stops (#734)" >&2; return 1; }
-  if python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("complete") is True else 1)' "$st" 2>/dev/null; then
-    echo "  versions table: already complete"; return 0
-  fi
-  out=$(curl -q -s -f -m 120 -X POST -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=install") \
-    || { echo "versions table: the install failed; the deploy stops (#734)" >&2; return 1; }
+  rc=0; _ocv_complete "$st" || rc=$?
+  if [ "$rc" = 0 ]; then echo "  versions table: already complete"; return 0; fi
+  if [ "$rc" = 3 ]; then echo "versions table: the status answer is not a JSON object (a proxy page or a cut-off body); the deploy stops (#2377)" >&2; return 1; fi
+  out=$(_ocv_call "$url" "$tok" POST install "$t") \
+    || { echo "versions table: the install failed; the deploy stops (#734). A rerun reads the status first and does not install a table that finished meanwhile" >&2; return 1; }
   if python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("versioned") is False else 1)' "$out" 2>/dev/null; then
     echo "  WARNING: OBJECT_CACHE_VERSIONS is on but INERT on this site: $(python3 -I -c 'import json, sys; print(str(json.loads(sys.argv[1]).get("reason", ""))[:200])' "$out"). Options stay per request (safe). Deploy with OBJECT_CACHE_VERSIONS=0 to make that explicit."
     return 0
   fi
-  st=$(curl -q -s -f -m 60 -K <(printf 'header = "x-spike-token: %s"\n' "$tok") "$url/_ocversions?op=status") || st='{}'
-  if python3 -I -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1]).get("complete") is True else 1)' "$st" 2>/dev/null; then
+  st=$(_ocv_call "$url" "$tok" GET status 60) || st='{}'
+  if _ocv_complete "$st"; then
     echo "  versions table: installed, complete"; return 0
   fi
   echo "versions table: installed, but the read-back is not complete; the deploy stops (#734)" >&2; return 1

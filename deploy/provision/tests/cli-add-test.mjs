@@ -393,7 +393,14 @@ async function runWith(api, tf, over = {}) {
   const api = fakeApi();
   const tf = join(dir, 'postcheck.token');
   const seen = [];
-  const checkFetch = async (url, init = {}) => { seen.push({ url, headers: init.headers || {} }); return new Response('boom', { status: 500 }); };
+  const checkFetch = async (url, init = {}) => {
+    const headers = init.headers || {};
+    seen.push({ url, headers });
+    // Readiness succeeds so the failure comes from the request that carries the token.
+    return headers['x-spike-token']
+      ? new Response('boom', { status: 500 })
+      : new Response('ready', { status: 200 });
+  };
   const outs = [], errs = [];
   const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf), env({ POST_CHECK: undefined, POST_CHECK_WAIT_S: '0', WOO_ACTIVE: '0' }),
     { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0 }, checkFetch, checkClock: { sleep: async () => {}, retryMs: 0 } });

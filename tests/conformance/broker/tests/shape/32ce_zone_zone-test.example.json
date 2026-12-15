@@ -1,0 +1,61 @@
+{
+  "dns": [],
+  "workers_routes": [],
+  "custom_hostnames": [],
+  "fallback_origin": {
+    "success": false,
+    "origin": null,
+    "status": null
+  },
+  "rulesets": [
+    {
+      "id": "a0768492732b9977898d0c08f8eac519",
+      "name": "Cloudflare Normalization Ruleset",
+      "kind": "managed",
+      "phase": "http_request_sanitize",
+      "last_updated": "2024-08-01T17:37:11.538019Z"
+    },
+    {
+      "id": "6f8e3a58642051b4395aaa04f6861ba5",
+      "name": "Cloudflare Exposed Credentials Check Ruleset",
+      "kind": "managed",
+      "phase": "http_request_firewall_managed",
+      "last_updated": "2024-08-01T17:37:12.291474Z"
+    },
+    {
+      "id": "64da9f740544bc2e744f6cc3ec9774cc",
+      "name": "Cloudflare OWASP Core Ruleset",
+      "kind": "managed",
+      "phase": "http_request_firewall_managed",
+      "last_updated": "2026-03-26T10:19:36.910009Z"
+    },
+    {
+      "id": "eb4dddf5131875230181149769186232",
+      "name": "Cloudflare Managed Response Firewall Default",
+      "kind": "managed",
+      "phase": "http_response_firewall_custom",
+      "last_updated": "2026-10-21T07:52:48.743926Z"
+    },
+    {
+      "id": "88c721ce7cfc0b461fea6a8e463d400f",
+      "name": "Cloudflare Managed Free Ruleset",
+      "kind": "managed",
+      "phase": "http_request_firewall_managed",
+      "last_updated": "2026-12-11T18:04:32.770432Z"
+    },
+    {
+      "id": "d956a235c07db139c87614334e00c1f3",
+      "name": "Cloudflare Managed Ruleset",
+      "kind": "managed",
+      "phase": "http_request_firewall_managed",
+      "last_updated": "2026-12-11T18:04:33.924143Z"
+    },
+    {
+      "id": "b2be7e26faec698a9c72323208f569c8",
+      "name": "DDoS L7 ruleset",
+      "kind": "managed",
+      "phase": "ddos_l7",
+      "last_updated": "2026-12-11T23:36:21.330707Z"
+    }
+  ]
+}

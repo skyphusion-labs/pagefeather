@@ -1,0 +1,8 @@
+{
+  "name": "pagefeather-bunny-edge-tools",
+  "private": true,
+  "dependencies": {
+    "@bunny.net/cli": "0.25.0",
+    "esbuild": "0.28.2"
+  }
+}

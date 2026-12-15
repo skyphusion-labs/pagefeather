@@ -1,5 +1,5 @@
 // #962: the email editor list goes ahead of templates/lookup.
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPhpLock } from '../php-lock.mjs';
@@ -73,7 +73,7 @@ test('a queued list runs before an earlier lookup, and a lookup that has started
 
 test('index.js yields an idle lookup and passes the list priority on both PHP paths', () => {
 	const src = engineSrc();
-	const obj = src.slice(src.indexOf('\tasync fetch(raw) {'), src.indexOf('function phpObjectName('));
+	const obj = engineModuleSrc('object-request');
 	const yieldAt = obj.indexOf('templateLookupYield(req.method, url, phpLock)');
 	const run = obj.indexOf('const objectRun = await withPhp(');
 	const between = obj.slice(yieldAt, run);

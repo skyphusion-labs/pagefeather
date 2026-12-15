@@ -89,6 +89,16 @@ def control():
             "shape-cookie.log": "cookie: wordpress_logged_in_27e2304b6d8f4e1f9d0a1b2c3d4e5f60=admin%7C1%7CPLANT%7Chm\n",
             "shape-url.log": "https://admin:PlantedPw99@host/x\n",
             "shape-nonce-query.log": "GET /wp-admin/post.php?action=trash&_wpnonce=1a2b3c4d5e\n",
+            "shape-nonce-input.log": '<input name="_wpnonce" value="aabbccddee">\n',
+            "shape-nonce-script.log": 'var wpApiSettings = {"nonce":"aabbccddee"};\n',
+            "shape-nonce-ajax.log": 'action=save&_ajax_nonce=aabbccddee\n',
+            "shape-nonce-security.log": 'action=save&security=aabbccddee\n',
+            "shape-nonce-suffix.log": 'GET /?x=1&_wpnonce_custom=aabbccddee\n',
+            "shape-nonce-encoded.log": 'data=_wpnonce%3Daabbccddee%26foo%3D1\n',
+            "shape-nonce-redirect.log": 'redirect_to=%2Fwp-admin%2F%3F_wpnonce%3Daabbccddee\n',
+            "shape-nonce-encoded-ampersand.log": 'r=a%26_wpnonce%3Daabbccddee%26next%3D1\n',
+            "shape-nonce-prefixed.log": 'wc_ajax_nonce=aabbccddee&closedpostboxesnonce=1122334455\n',
+            "shape-nonce-woocommerce-input.log": '<input name="woocommerce-cart-nonce" value="aabbccddee">\n',
             "shape-nonce-header.log": 'request headers: {"X-WP-Nonce": "5e4d3c2b1a"}\n',
         }
         for n, t in plant.items():

@@ -110,7 +110,7 @@ srvhas() { python3 -I -c 'import json,sys; S=json.load(open(sys.argv[1])); print
 python3 -I "$HERE/fake-account.py" "$T/port" "$STATE" & pid=$!
 trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; rm -rf "$T"' EXIT
 for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
-export PATH="$T/bin:$PATH" PF_MYSQL_BIN="$T/bin/mysql" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=test-account
+export PATH="$T/bin:$PATH" PF_MYSQL_BIN="$T/bin/mysql" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export GONE_WAIT_S=1 GONE_POLL_S=1
 export AZ_MYSQL_ADMIN_USER=pfadmin AZ_MYSQL_ADMIN_PASSWORD=AdminSecretPw0123456789abcdefghijkl
 unset CLOUDFLARE_ACCOUNT_ID WFP_STATE DELETE_DATABASE WFP_NO_DB_DELETE WFP_CONFIRM_TTY
@@ -157,10 +157,10 @@ runcase "azc2 another config uses the same host and user: REFUSED, kept" azc2 0 
 rm -f "$T/srv/server.json"
 # azd, aze, azf: the confirmation
 addsite azd 7 "$HOST" dbd ud1aa; addrec azd "$HOST" dbd ud1aa; addsrv dbd ud1aa
-runcase "azd no terminal and no DELETE_DATABASE: kept" azd 0 no "no terminal to confirm on" "" WFP_CONFIRM_TTY=/nonexistent/tty
+runcase "azd no terminal and no DELETE_DATABASE: kept, the exact hand command with the recorded names, and the warning that a second remove cannot drop it (#2367)" azd 0 no "site_db.py drop --database dbd --user ud1aa.*" "" WFP_CONFIRM_TTY=/nonexistent/tty
 rm -f "$T/srv/server.json"
 addsite aze 8 "$HOST" dbe ue1aa; addrec aze "$HOST" dbe ue1aa; addsrv dbe ue1aa
-runcase "aze DELETE_DATABASE=wrong: kept" aze 0 no "DELETE_DATABASE does not equal the database name" "" DELETE_DATABASE=wrong
+runcase "aze DELETE_DATABASE=wrong: kept, and the warning that a second remove finds no site (#2367)" aze 0 no "a second site remove finds no site" "" DELETE_DATABASE=wrong
 rm -f "$T/srv/server.json"
 addsite azf 9 "$HOST" dbf uf1aa; addrec azf "$HOST" dbf uf1aa; addsrv dbf uf1aa
 echo dbf > "$T/tty-ok"; echo nope > "$T/tty-bad"

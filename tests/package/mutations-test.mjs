@@ -75,7 +75,7 @@ mutant('the Node 22 check is removed from the bin', 'shell-test.mjs', [['bin/pag
 mutant('the onboard block loses PS_DIRECT_HOST', 'shell-test.mjs', [['deploy/onboard/onboard.mjs', "'PS_DIRECT_HOST', ", '']]);
 mutant('the site block loses A_MAIN', 'shell-test.mjs', [['deploy/provision/effective.mjs', "'A_MAIN', ", '']]);
 
-mutant('the token shape check goes back to the polynomial regex trim', 'shell-test.mjs', [['deploy/provision/cf.mjs', 'const isEdgeWs =', 'const trimOld = (t) => t.replace(/^[ \\t\\r\\n]+|[ \\t\\r\\n]+$/g, \'\');\nconst isEdgeWs ='], ['deploy/provision/cf.mjs', '/^[\\x21-\\x7e]+$/.test(trimEdgeWs(t))', '/^[\\x21-\\x7e]+$/.test(trimOld(t))']]);
+mutant('the token shape check uses a polynomial regex for trailing whitespace', 'shell-test.mjs', [['deploy/provision/cf.mjs', 'const trimTrailingWs = (t) => { let end = t.length; while (end > 0 && isEdgeWs(t[end - 1])) end--; return t.slice(0, end); };', "const trimTrailingWs = (t) => t.replace(/[ \\t\\r\\n]+$/, '');"]]);
 
 mutant('a failed name read fails the command', 'shell-test.mjs', [['deploy/provision/effective.mjs', '  } catch { return null; }', '  } catch (e) { throw e; }']]);
 
@@ -101,6 +101,7 @@ const SF = 'deploy/provision/standalone.mjs';
 mutant('worker: the name rule is not applied in parseArgs (R6)', SA, [[SF, "  checkName(o.name);\n  if (verb === 'add') {", "  if (verb === 'add') {"]]);
 mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (own.state !== 'absent') {\n    refuse(`worker add:", "  if (false) {\n    refuse(`worker add:"]]);
 mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);", "const isAbsentRead = (r) => !r.ok;"]]);
+mutant('worker add --kind wp: the OC_KV namespace id is not injected (pagefeather#2564, Cloudflare 10021)', SA, [[SF, "      ocKv.namespace_id = kv.id;\n", ""]]);
 mutant('worker add: adopts a bucket that already exists', SA, [[SF, "if (b.created !== true) refuse(", "if (false) refuse("]]);
 mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(await ownership(ctx, name), 'remove', name);\n  const live", "await ownership(ctx, name);\n  const live"], [SF, "  requireOurs(await ownership(ctx, name), 'remove', name);\n  // DELETE without force", "  // DELETE without force"]]);
 mutant('worker remove: the mark is not read again before the delete (R1)', SA, [[SF, "  requireOurs(await ownership(ctx, name), 'remove', name);\n  // DELETE without force", "  // DELETE without force"]]);
@@ -163,6 +164,8 @@ mutant('worker update: the cache metadata is missing (#2285)', SA, [[SF, '    ..
 mutant('worker add: the cache metadata is sent for kind a only, a wp upload has none (#2285)', SA, [[SF, '      ...pageCacheMetadata(), // #2285: both kinds. b-dosql via wrangler has the Workers Cache config, so a standalone wp upload must too', "      ...(a.kind === 'a' ? pageCacheMetadata() : {}),"]]);
 mutant('worker update: the cache metadata is sent for kind a only (#2285)', SA, [[SF, '    ...pageCacheMetadata(), // #2285: both kinds; an upload replaces the script, so the cache config is sent again', "    ...(kind === 'a' ? pageCacheMetadata() : {}),"]]);
 mutant('worker: the mark repair drops the approach A Pages exports', SA, [[SF, "{ tags: [...new Set([...cur, TAG])], exports }", "{ tags: [...new Set([...cur, TAG])] }"]]);
+mutant('worker update: the mark is not read back after upload', SA, [[SF, '  await ensureMark(ctx, io, a.name, metadata.exports); // an upload that drops the tags would orphan the site from remove', '  // mutant skips the read-back']]);
+mutant('worker update: a failed repair PATCH is accepted', SA, [[SF, '    if (!patch.ok) throw new Error(`tagWorker', '    if (!patch.ok) return; if (false) throw new Error(`tagWorker']]);
 mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
 // the admin password never reaches stdout or stderr; it goes to a new 0600 file
 mutant('worker add: the admin password is printed in the JSON on stdout', SA, [[SF, "admin: { user: 'admin', passwordFile: a.adminFile }", "admin: { user: 'admin', password: adminPassword, passwordFile: a.adminFile }"]]);

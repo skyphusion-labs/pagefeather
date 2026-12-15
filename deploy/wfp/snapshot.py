@@ -35,19 +35,22 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+from http_no_redirect import urlopen_no_redirect
 
 ENV = os.environ
 UA = "wp-on-cf-wfp-snapshot"
 
 
-def http(url, method="GET", data=None, headers=None, cf=False):
-    """cf=True: a Cloudflare API call, retried by cf_retry (#2078). Else a call to the site, sent once."""
+def http(url, method="GET", data=None, headers=None, cf=False, *, follow_redirects=False):
+    """Retry Cloudflare API reads via cf_retry. Site requests follow redirects only on explicit opt-in."""
     req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": UA, **(headers or {})})
     try:
         if cf:
             r = cf_retry.urlopen(req, timeout=60)
-        else:
+        elif follow_redirects:
             r = urllib.request.urlopen(req, timeout=60)
+        else:
+            r = urlopen_no_redirect(req, timeout=60)
         return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -329,7 +332,7 @@ def take(out, sites):
         rec["entry"] = b.decode("utf-8", "replace") if stc == 200 else {"error": "HTTP %s" % stc}
         rec["bucket"] = bucket_listing("wp-wfp-%s-media" % s)
         site_url = ENV["WFP_SITE_URL"].format(name=d) if ENV.get("WFP_SITE_URL") else "https://" + host
-        stc, b = http("%s/?nocache=%d" % (site_url, random.randrange(10 ** 9)))
+        stc, b = http("%s/?nocache=%d" % (site_url, random.randrange(10 ** 9)), follow_redirects=True)
         m = re.search(rb"<title>([^<]*)</title>", b)
         rec["title"] = m.group(1).decode("utf-8", "replace") if (stc == 200 and m) else {"error": "HTTP %s, title %s" % (stc, "found" if m else "none")}
         snap["sites"][s] = rec
@@ -580,10 +583,14 @@ if __name__ == "__main__":
         sys.exit(diff(sys.argv[2], sys.argv[3]))
     elif cmd == "seed":
         seed(sys.argv[2:])
-    elif cmd == "dbsnapshot":
-        sys.exit(dbsnapshot(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]))
-    elif cmd == "dbrestore":
-        sys.exit(dbrestore(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]))
+    elif cmd in ("dbsnapshot", "dbrestore"):
+        if len(sys.argv) != 5:
+            sys.exit(f"usage: snapshot.py {cmd} ORIGIN BUCKET KEY (set SPIKE_TOKEN)")
+        token = os.environ.get("SPIKE_TOKEN")
+        if not token:
+            sys.exit("SPIKE_TOKEN is required")
+        action = dbsnapshot if cmd == "dbsnapshot" else dbrestore
+        sys.exit(action(sys.argv[2], token, sys.argv[3], sys.argv[4]))
     elif cmd == "fresh":
         sys.exit(fresh(sys.argv[2:]))
     else:

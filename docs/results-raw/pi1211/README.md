@@ -1,6 +1,6 @@
 # Sprint pi1211 (#2199): the Paid stranger rows of #1861, raw data
 
-These are the raw files behind the pi1211 rows on #1861. A stranger seat (joan, no repo memory) followed README.md and docs/guide only, on a stock Vultr box (vc2-2c-2gb, Ubuntu 24.04.5), against the Paid test account 32ce15b8. A lead broker made each box, gave it a per-box Cloudflare token (and a PlanetScale token for the MySQL rows), took the results back, and deleted every token and resource after each box (read back 401/404).
+These are the raw files behind the pi1211 rows on #1861. A tester with no prior repository context followed README.md and docs/guide only, on a stock Vultr box (vc2-2c-2gb, Ubuntu 24.04.5), against the Paid test account 32ce15b8. A lead broker made each box, gave it a per-box Cloudflare token (and a PlanetScale token for the MySQL rows), took the results back, and deleted every token and resource after each box (read back 401/404).
 
 | Row | Folders | Main | Result | #1861 comment |
 | --- | --- | --- | --- | --- |

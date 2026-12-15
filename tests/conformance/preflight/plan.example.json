@@ -1,0 +1,70 @@
+{
+  "round": "mr1214",
+  "lanes": {
+    "p": {
+      "token_ttl_s": 54000,
+      "retries": 1,
+      "mysql_host": "rc1212-mysql.mysql.database.azure.com"
+    },
+    "w": {
+      "token_ttl_s": 54000,
+      "retries": 1,
+      "mysql_host": "rc1212-mysql.mysql.database.azure.com"
+    }
+  },
+  "broker": {
+    "other_users_hyperdrive": 4
+  },
+  "lead_files": {
+    "lanes_json": "lanes.json",
+    "kinds": {
+      "p": "lane-p/kinds.json",
+      "w": "lane-w/kinds.json"
+    }
+  },
+  "fixtures": {
+    "objects": [
+      "wp-test-fixtures/sample-store/20261112-e84daed3e686.sql.gz"
+    ]
+  },
+  "forbidden_names": [],
+  "jobs": [
+    {
+      "name": "p-approach-a",
+      "lane": "p",
+      "box": "mr1214p-b01",
+      "token_life_reason": "three suite arms at 14400 s, one box for the whole row",
+      "inputs": {
+        "SITE_KIND": "approach-a",
+        "SITE_TAG": "mr1214p",
+        "SITE_WP": "mr1214pb01a",
+        "SITE_WC": "mr1214pb01b",
+        "SITE_WCAPI": "mr1214pb01c",
+        "MYSQL_PROVIDER": "azure",
+        "WP_STORE": "preloaded",
+        "STATE_BUCKET_NAME": "mr1214p-b01-tfstate",
+        "ARMS": "wp wc wc-api",
+        "ARM_SECS": "14400"
+      }
+    },
+    {
+      "name": "w-b-dosql",
+      "lane": "w",
+      "box": "mr1214w-b01",
+      "token_life_reason": "three suite arms at 14400 s, one box for the whole row",
+      "inputs": {
+        "SITE_KIND": "b-dosql",
+        "SITE_TAG": "mr1214w",
+        "SITE_WP": "mr1214wb01a",
+        "SITE_WC": "mr1214wb01b",
+        "SITE_WCAPI": "mr1214wb01c",
+        "NAMESPACE": "mr1214w-b01",
+        "SITEMAP_TITLE": "mr1214w-b01-sites",
+        "OUTBOUND_NAME": "mr1214w-b01-outbound",
+        "STATE_BUCKET_NAME": "mr1214w-b01-tfstate",
+        "ARMS": "wp wc wc-api",
+        "ARM_SECS": "14400"
+      }
+    }
+  ]
+}

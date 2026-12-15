@@ -95,7 +95,7 @@ const TABLE_OPTIONS = new Set(['ENGINE', 'DEFAULT', 'CHARSET', 'CHARACTER', 'SET
 // code with the parenthesis depth at their start, plus the strings. Single
 // and double quoted strings may use backslash escapes (mode is fixed per
 // INSERT by its hint) or doubled quotes. Backticked names are code.
-function scan(sql, { backslash }) {
+function scan(sql, { backslash, mark = false }) {
 	const code = [];
 	const strings = [];
 	let depth = 0;
@@ -129,6 +129,8 @@ function scan(sql, { backslash }) {
 				j++;
 			}
 			strings.push({ quote: c, depth, value: s });
+			// mark: leave a word where the string was, so a reader of the code can find the value that sat there.
+			if (mark) code.push({ text: `\x01${strings.length - 1}`, depth });
 			i = j;
 			bufDepth = depth;
 			continue;
@@ -174,12 +176,15 @@ export function checkStatement(sql, prefix = 'wp_') {
 		return null;
 	}
 	const create = CREATE_RE.test(sql);
+	// A control byte (not tab, LF, CR) has no place in a DDL, and 0x01 is the word this rule leaves where a string was.
+	if (create && /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(sql)) return 'a control byte in CREATE TABLE';
 	const insert = sql.match(INSERT_RE);
 	if (!create && !insert) return 'not DROP TABLE IF EXISTS, CREATE TABLE, INSERT ... VALUES, or the admin password UPDATE';
 	// CREATE: no backslash and no double quote in its strings, so the server
 	// reads them the same way in every sql_mode (NO_BACKSLASH_ESCAPES,
-	// ANSI_QUOTES). INSERT: its mode is set by the hint, and backslashes are
-	// how mysqldump escapes.
+	// ANSI_QUOTES). INSERT: backslashes are how mysqldump escapes; they are read as
+	// escapes only when the session sql_mode has no NO_BACKSLASH_ESCAPES, which
+	// sqlImport reads and checks before any statement runs (the hint does not help).
 	const rest = create ? sql.slice(sql.indexOf('(')) : sql.slice(insert[0].length);
 	const s = scan(rest, { backslash: !!insert });
 	if (s.error) return s.error;
@@ -192,19 +197,36 @@ export function checkStatement(sql, prefix = 'wp_') {
 		const bad = s.code.replace(/`[^`]*`/g, '``').match(/\b(SELECT|LOAD_FILE|INTO|OUTFILE|DUMPFILE|SLEEP|BENCHMARK|LIKE|AS)\b/i);
 		if (bad) return `"${bad[1]}" in CREATE TABLE`;
 		// After the column list: table options only, as NAME[=]VALUE.
+		// A REFERENCES (foreign key) may name only a table of the site: a constraint on another store's table
+		// would let it refuse that table's rows and its DROP. The name is backticked, not qualified, and starts with the prefix.
+		for (const m of s.code.matchAll(/(`[^`]*`)|\bREFERENCES\b(\s*`([^`]*)`(\s*\.)?)?/gi)) {
+			if (m[1]) continue;
+			if (m[3] === undefined || m[4] || !m[3].startsWith(prefix)) return `a REFERENCES (foreign key) outside the prefix ${prefix}`;
+		}
 		const close = matchingParen(rest);
-		const tail = scan(rest.slice(close + 1), { backslash: false });
+		const tail = scan(rest.slice(close + 1), { backslash: false, mark: true });
 		if (tail.error) return tail.error;
 		const words = tail.code.replace(/=/g, ' = ').split(/\s+/).filter(Boolean);
 		let expectValue = false;
+		let opt = '';
 		for (const w of words) {
 			if (w === '=') continue;
 			const up = w.toUpperCase();
 			if (TABLE_OPTIONS.has(up)) {
 				expectValue = !['DEFAULT', 'CHARACTER'].includes(up);
+				opt = up;
+				continue;
+			}
+			// A quoted value: ENGINE='CSV' means ENGINE=CSV to the server, so the InnoDB rule reads the string too.
+			if (/^\x01[0-9]+$/.test(w)) {
+				if (!expectValue) return 'a string after the column list of CREATE TABLE where no option value is expected';
+				if (opt === 'ENGINE' && tail.strings[Number(w.slice(1))].value.toUpperCase() !== 'INNODB') return 'ENGINE (quoted) is not InnoDB';
+				expectValue = false;
 				continue;
 			}
 			if (expectValue && /^[A-Za-z0-9_]+$/.test(w)) {
+				// InnoDB only: the dump path emits no other engine, and CSV, BLACKHOLE, MyISAM, FEDERATED, MEMORY have no place in a site.
+				if (opt === 'ENGINE' && up !== 'INNODB') return `ENGINE ${w.slice(0, 20)} is not InnoDB`;
 				expectValue = false;
 				continue;
 			}
@@ -311,6 +333,25 @@ async function packet(db, env) {
 	return { bytes: null, via: null, error: (a.ok ? 'no row' : a.error) + '; ' + (b.ok ? 'no row' : b.error) };
 }
 
+// character_set_client as the server reports it for this connection, or null when it cannot be read.
+async function clientCharset(db, env) {
+	const a = await db.query(env, { mysql: 'SELECT @@character_set_client' });
+	if (a.ok && a.rows && a.rows.length && cell(a.rows[0][0])) return cell(a.rows[0][0]).toLowerCase();
+	const b = await db.query(env, { mysql: "SHOW VARIABLES LIKE 'character_set_client'" });
+	if (b.ok && b.rows && b.rows.length && cell(b.rows[0][1])) return cell(b.rows[0][1]).toLowerCase();
+	return null;
+}
+
+// The session sql_mode ("" is a valid answer), or null when it cannot be read. SELECT first; through Vitess it can return no row,
+// so SHOW VARIABLES follows.
+async function sessionSqlMode(db, env) {
+	const a = await db.query(env, { mysql: 'SELECT @@SESSION.sql_mode' });
+	if (a.ok && a.rows && a.rows.length && cell(a.rows[0][0]) !== null) return cell(a.rows[0][0]);
+	const b = await db.query(env, { mysql: "SHOW VARIABLES LIKE 'sql_mode'" });
+	if (b.ok && b.rows && b.rows.length && cell(b.rows[0][1]) !== null) return cell(b.rows[0][1]);
+	return null;
+}
+
 export async function sqlImport(req, env, url, db) {
 	if (!db) return new Response('/_sqlimport is for variant a only (MySQL through Hyperdrive)', { status: 404 });
 	if (!(await tokensEqual(req.headers.get('x-spike-token'), env.SPIKE_TOKEN))) return new Response('forbidden', { status: 403 });
@@ -380,6 +421,18 @@ export async function sqlImport(req, env, url, db) {
 			if (why) return json({ ok: false, line: i + 1, error: 'refused: ' + why, ran: 0 }, 400);
 			sqls.push(o.sql);
 		}
+		// The rule above reads the statements as utf8mb4. A server that sets another session character set (an
+		// init_connect of SET NAMES sjis) reads the same bytes differently: a multibyte lead byte swallows a
+		// backslash and a quote can end a string early. Read it on this connection before any statement runs;
+		// unreadable stops the import. (Vitess may return no row for a system variable, so SHOW VARIABLES follows.)
+		const csc = await clientCharset(db, env);
+		if (csc !== 'utf8mb4') return json({ ok: false, error: `refused: the session character_set_client is ${csc === null ? 'unreadable' : csc}, not utf8mb4`, ran: 0 }, 400);
+		// The same for the string rule: it reads a backslash in an INSERT string as an escape. Under NO_BACKSLASH_ESCAPES
+		// (the server's own mode, which the hint of an INSERT does not change for how a string is read) \' ENDS a string,
+		// so a second expression can follow. An empty mode is a valid answer; no answer stops the import.
+		const sqm = await sessionSqlMode(db, env);
+		if (sqm === null) return json({ ok: false, error: 'refused: the session sql_mode is unreadable, so NO_BACKSLASH_ESCAPES cannot be ruled out', ran: 0 }, 400);
+		if (sqm.toUpperCase().split(',').includes('NO_BACKSLASH_ESCAPES')) return json({ ok: false, error: `refused: the session sql_mode holds NO_BACKSLASH_ESCAPES (${sqm}): a backslash does not escape a quote there`, ran: 0 }, 400);
 		// #487: every statement's table, and every scratch name, must be the site's own before anything
 		// runs (the drop of replace included).
 		const db0 = await tablesOf(db, env, prefix);

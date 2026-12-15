@@ -84,11 +84,11 @@ if [ "$DISP_DELETE" = 1 ]; then
   gone "shared dispatcher $SHARED_DISPATCHER" "/workers/scripts/$SHARED_DISPATCHER"
 fi
 
-log "probe wp-probe"
-(cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name wp-probe --force) > /dev/null 2>&1 || true
-gone "dispatcher wp-probe" "/workers/scripts/wp-probe"
-api DELETE "/storage/kv/namespaces/$KV_ID/values/wp-probe.$SUB.workers.dev" > /dev/null || true
-gone "probe entry" "/storage/kv/namespaces/$KV_ID/values/wp-probe.$SUB.workers.dev"
+log "probe $WFP_PROBE"
+(cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name "$WFP_PROBE" --force) > /dev/null 2>&1 || true
+gone "dispatcher $WFP_PROBE" "/workers/scripts/$WFP_PROBE"
+api DELETE "/storage/kv/namespaces/$KV_ID/values/$WFP_PROBE.$SUB.workers.dev" > /dev/null || true
+gone "probe entry" "/storage/kv/namespaces/$KV_ID/values/$WFP_PROBE.$SUB.workers.dev"
 
 log "cache probe (if any)"
 for w in wp-cacheprobe wp-cacheprobe-direct; do

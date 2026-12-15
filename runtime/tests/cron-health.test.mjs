@@ -2,7 +2,7 @@
 // A cron leg that keeps dying backs off, and says which job it was running and PHP's own error.
 // The decisions are cron-health.mjs; the wiring in index.js is read from the source (index.js
 // loads php-wasm and cannot be imported under node).
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cronBackoffMs, cronBackoff, cronRunStart, cronRunDone, cronMarkOf, cronFatalOf, BACKOFF_MAX_MS } from '../cron-health.mjs';
@@ -68,8 +68,7 @@ test('cronMarkOf and cronFatalOf clean and bound what PHP sends', () => {
 const src = engineSrc();
 
 test('index.js: the record is written and synced BEFORE the run, and marked done after', () => {
-	const run = src.indexOf('async alarmRun() {');
-	const body = src.slice(run, src.indexOf('\n\tasync fetch(raw) {', run));
+	const body = engineModuleSrc('alarm-driver');
 	assert.match(body, /const bo = cronBackoff\(prevRun, Date\.now\(\)\);/);
 	assert.match(body, /const cronGo = \(legDue \|\| emailRush\) && !bo\.waitMs && !importHeld/);
 	const put = body.indexOf('await this.ctx.storage.put(CRON_RUN_KEY, runStart.rec);');

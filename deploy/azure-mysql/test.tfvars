@@ -1,5 +1,6 @@
 # The test server: the one the conformance runs and the confirming pair use (sprint az1212, child G).
-# It is throwaway: destroy it when the sprint no longer needs it (README.md, "Destroy").
+# It is a LIVE server: the ggc.sh site and the conformance runs use it. Do not destroy it or reuse its
+# state key for another server (README.md, "A second, separate server").
 environment = "test"
 
 # Burstable B1ms: 1 vCore, 2 GiB. It is what the cf1209 server ran (#2084), so a result on it is

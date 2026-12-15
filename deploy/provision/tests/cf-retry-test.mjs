@@ -63,5 +63,46 @@ for (const via of ['cfRetryFetch', 'cfFetch']) {
     check(`${n}: no line holds the token, the account id or the query`, logs.some((m) => m.includes(TOKEN) || m.includes('0123abcd') || m.includes('x=1')), false);
   }
 }
+for (const when of ['before fetch', 'during fetch', 'during backoff']) {
+  const controller = new AbortController();
+  const reason = new Error('caller cancelled');
+  const sent = [], logs = [];
+  const init = { signal: controller.signal };
+  if (when === 'before fetch') controller.abort(reason);
+  let seen;
+  try {
+    await mod.cfRetryFetch(`${mod.CF_API}${PATH}`, init, {
+      fetchImpl: async (_url, { signal }) => {
+        sent.push(1);
+        if (when === 'during fetch') {
+          controller.abort(reason);
+          throw signal.reason;
+        }
+        return new Response('', { status: 503 });
+      },
+      baseMs: 0,
+      log: (m) => {
+        logs.push(m);
+        if (when === 'during backoff') {
+          queueMicrotask(() => controller.abort(reason));
+        }
+      },
+    });
+  } catch (error) { seen = error; }
+  check(`${when}: cancellation returns the caller's reason`, seen === reason, true);
+  check(`${when}: cancellation prevents any further attempt`, sent.length, when === 'before fetch' ? 0 : 1);
+  check(`${when}: cancellation itself is never logged as a retry`, logs.length, when === 'during backoff' ? 1 : 0);
+}
+
+for (const prefix of ['\n', '\r', '\t', ' ']) {
+  let sent = 0, error;
+  try {
+    await mod.cfFetch(prefix + TOKEN, 'GET', PATH, {
+      fetchImpl: async () => { sent++; return new Response('{}'); },
+    });
+  } catch (e) { error = e.message; }
+  check(`token with leading ${JSON.stringify(prefix)} is refused before fetch`, [error, sent], [mod.BAD_TOKEN_SHAPE, 0]);
+}
+check('the token shape still allows trailing shell whitespace', mod.cfTokenShapeOk(TOKEN + '\n'), true);
 console.log(`cf.mjs retry: ${fails} failure(s)`);
 process.exit(fails ? 1 : 0);

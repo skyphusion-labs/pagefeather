@@ -62,7 +62,7 @@ with the full database refuses it. Example: a SQLite database renamed `report.do
 The test `the known differences are still different` pins the two examples (a SQLite database as
 `.doc`, PostScript as `.pdf`), so a change to this limit is noticed.
 
-**WordPress quirks.** Some types are in WordPress's list but WordPress 7.1.5 itself refuses them on any host with
+**WordPress quirks.** Some types are in WordPress's list but WordPress 7.2 itself refuses them on any host with
 PHP's full libmagic 5.43 database, for a real file. libmagic's name for the format differs from WordPress's, and
 `wp_check_filetype_and_ext()` then refuses it. These are not accepted types in practice. The tests keep them
 apart (`wp-quirk` in `fileinfo/fixtures.py`, each with its reason) and require the trimmed engine to refuse them
@@ -174,6 +174,9 @@ OPcache's shared memory until a function is first called. It is built in slices 
   `hot_read_bytes` (the bytes the hot load really read, counted inside `pf_lb_pread`, equal to the span and
   string bytes of the bodies it kept; the probe case `hot` pins that), `profile_writes`. The load phases are
   `body_open_ns`, `body_read_ns`, `body_check_ns`, `body_unser_ns` and `body_install_ns`.
+  On b-dosql, leave hot profiling off. The hot-profile build returned HTTP 500 during the WordPress
+  seed and WooCommerce setup on Workers Paid with WfP. Hot profiling is off by default since #2089.
+  See the #2068 rows in [the results](../docs/results.md) and the open memory limit in #1570.
 - **Code that reads opcodes without a call** asks for the body first: named arguments that skip a default
   (`zend_handle_undef_args`), Reflection default values, and the text of an inheritance error. The trait
   collision check compares body ids (`zend_pf_body_id`), not opcodes pointers, because every unloaded body

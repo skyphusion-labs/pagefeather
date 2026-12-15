@@ -39,7 +39,7 @@ import { resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret } from './shared.mjs';
-import { activeVersionBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, buildScriptForm } from './ops.mjs';
+import { activeVersionBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BINDING, createR2Bucket, deleteR2Bucket, ensureKVNamespace, enableWorkersDevSubdomain, installWordPress, ensureCacheVersions, buildScriptForm } from './ops.mjs';
 import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
@@ -390,6 +390,15 @@ async function addRun(ctx, a, env, io, adminPassword) {
     let bindings; let placement; let limits;
     if (a.kind === 'wp') {
       bindings = bDosqlBindings({ mediaBucket: bucket, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, location: env.PHP_LOCATION || 'enam' });
+      // pagefeather#2564: the default b-dosql set binds OC_KV (the object-cache L2) with no id, because an id exists only after the namespace is
+      // made. Cloudflare refuses the upload without it (10021). Make the namespace now, as kind a does, and inject its id into the binding by name.
+      const title = ocKvTitleFor(a.name);
+      const kv = await ensureKVNamespace(ctx, title);
+      if (kv.created !== true) refuse(`a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, or pick another <name>.`);
+      made.push(`KV namespace ${title} (${kv.id})`);
+      const ocKv = bindings.find((x) => x.type === 'kv_namespace' && x.name === 'OC_KV');
+      if (!ocKv) throw new Error('worker add: the b-dosql bindings have no OC_KV kv_namespace binding to inject the namespace id into');
+      ocKv.namespace_id = kv.id;
     } else {
       const title = ocKvTitleFor(a.name);
       const kv = await ensureKVNamespace(ctx, title);
@@ -437,12 +446,21 @@ async function addRun(ctx, a, env, io, adminPassword) {
   } catch (e) {
     throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind)}`);
   }
+  // pagefeather#2366: an approach-A site with OBJECT_CACHE_VERSIONS=on gets its versions table here, as provision.mjs does (#734). Before this
+  // the standalone door never made it, and the check below only WARNed on "no table", so the summary said passed on an Azure site with no table.
+  // A failure here is logged, not thrown: the check judges the site next, and with versionsRequired a missing table is red (exit 1).
+  if (a.kind === 'a' && versionsOn) {
+    try {
+      const ocv = await (io.ensureVersions || ensureCacheVersions)({ scriptName: a.name, hostname: `${a.name}.${sub}.workers.dev`, spikeToken: spike, fetchImpl: io.siteFetchImpl || globalThis.fetch });
+      err(ocv.complete ? `worker add: the object cache versions table is complete${ocv.installed ? ' (installed)' : ''}.` : `worker add: the object cache versions table is NOT complete (${ocv.reason || 'the read-back is not complete'}).`);
+    } catch (e) { err(`worker add: the object cache versions table could not be made (${e && e.message}).`); }
+  }
   // O3: the post-install check (#1723), approach A only: judge the new site as the operator and as a visitor before calling it done. The site
   // token is the one generated above (in memory; the check sends it only in the x-spike-token header of a request to this site's own origin).
   let check = null;
   if (a.kind === 'a') {
     check = await checkSite({
-      origin, token: spike, kind: 'a', versionsOn,
+      origin, token: spike, kind: 'a', versionsOn, versionsRequired: true,
       waitMs: io.checkWaitMs ?? 90000, noSiteWaitMs: io.checkWaitMs ?? 75000, // checkWaitMs: tests only
       withholdFirstFailure: Boolean(env.CI || env.GITHUB_ACTIONS), log: err,
       sleep: sleepOf(io),
@@ -582,7 +600,8 @@ async function removeCmd(ctx, a, io) {
   // this code). A 403 with code 10064 means another Worker binds the class: refuse and name it. Force is never sent.
   const del = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/workers/scripts/${name}`);
   if (del.status === 403 && (del.errors || []).some((e) => e.code === 10064)) refuse(`worker remove: Cloudflare refused to delete ${name} (403, code 10064): another Worker binds its Durable Object class (a shared namespace). Deleting it would break that Worker, so this command never forces it. Nothing was deleted. Remove or change the other Worker first.`);
-  if (!del.ok && del.status !== 404) throw opError('worker remove', name, del);
+  if (del.status === 404) throw Object.assign(new Error(`worker remove: DELETE for ${name} answered HTTP 404. Its data was NOT touched. Check the Worker before retrying.`), { exitCode: EXIT_INCOMPLETE });
+  if (!del.ok) throw opError('worker remove', name, del);
   const gone = await poll(io, READBACK_BOUND_MS, async () => (await ownership(ctx, name)).state === 'absent');
   if (!gone) throw Object.assign(new Error(`worker remove: the Worker ${name} did not read back gone after the delete. Its data was NOT touched. Run worker remove again, or delete ${name} by hand.`), { exitCode: EXIT_INCOMPLETE });
   io.out(`deleted the Worker ${name} (read back gone)${kind === 'wp' ? '; its database went with it' : ''}`);

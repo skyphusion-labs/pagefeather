@@ -1,9 +1,9 @@
 #!/bin/bash
 # deploy/doctor --check <origin>   (psi1205, pagefeather#1723)
 # The post-install check of ONE site: the instrument ggc.sh lacked when every page was BYPASS for hours.
-#   SPIKE_TOKEN=<site operator token> [CHECK_KIND=a|b-dosql] [WOO_ACTIVE=0|1] [OBJECT_CACHE_VERSIONS=0|1] \
+#   SPIKE_TOKEN=<site operator token> [CHECK_KIND=a|b-dosql] [WOO_ACTIVE=0|1] [OBJECT_CACHE_VERSIONS=0|1] [VERSIONS_REQUIRED=0|1] \
 #     deploy/doctor --check https://site.example
-# Three checks, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does not parse is red):
+# Each check fails closed (a missing header, a non-200, a timeout or a body that does not parse is red):
 #   1. operator GET of /, the shop (WooCommerce active) and one product page: x-d1-failures must be 0.
 #      The shop and product paths follow the permalink mode the Store API shows (pagefeather#1799): path form
 #      (pretty permalinks) is /shop/ and the product path; query form (plain permalinks, /?product=<slug>) is
@@ -13,8 +13,11 @@
 #      setting, objectCacheVersions in the /_ocversions answer (pagefeather#1840). There is no default in either direction: a
 #      setting that cannot be read (non-200, a timeout, a body that does not parse, no or a bad objectCacheVersions) is red,
 #      "could not check", never a pass. Flag on and the table not complete is red.
-#      table false, with the Worker answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN.
+#      table false, with the Worker answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN, unless
+#      VERSIONS_REQUIRED=1 (pagefeather#2377; deploy/wfp/site post_check sets it, the bash twin of versionsRequired in
+#      site-check.mjs): that door installs the table itself, so no table is a FAIL there. A standalone run keeps the WARN.
 #      table true with a missing trigger is red always.
+#   4. active WooCommerce: the deployed build id must end in -wooprimed (#1830).
 # Hardening: every curl call starts with -q, so the caller's curl config (~/.curlrc, CURL_HOME) cannot add -L, -v or anything else.
 # An http:// origin is refused unless the host is localhost or 127.0.0.1. Reply values are printed as printable ASCII only.
 # The token: one environment variable for this process (SPIKE_TOKEN), never an argument. It reaches curl through
@@ -27,6 +30,7 @@
 set -u
 # No pathname expansion: a path from a reply or a built-in path (/?post_type=product) holds ? and must never be a glob.
 set -f
+export LC_ALL=C
 ORIGIN=${1:-}
 case "$ORIGIN" in
   http://*|https://*) ;;
@@ -53,6 +57,8 @@ esac
 KIND=${CHECK_KIND:-a}
 VERS=${OBJECT_CACHE_VERSIONS:-}
 case "$VERS" in ""|0|1) ;; *) echo "check: OBJECT_CACHE_VERSIONS is 0 or 1 (or unset: the check reads the site's own setting)" >&2; exit 2 ;; esac
+REQ=${VERSIONS_REQUIRED:-}
+case "$REQ" in ""|0|1) ;; *) echo "check: VERSIONS_REQUIRED is 0 or 1" >&2; exit 2 ;; esac
 case "$KIND" in a|b-dosql) ;; *) echo "check: CHECK_KIND is a or b-dosql" >&2; exit 2 ;; esac
 case "${WOO_ACTIVE:-}" in ""|0|1) ;; *) echo "check: WOO_ACTIVE is 0 or 1" >&2; exit 2 ;; esac
 T=${SITE_CHECK_TIMEOUT_S:-60}
@@ -177,7 +183,7 @@ if [ "$woo" != 0 ]; then
     elif pout=$(python3 -I -c 'import json, re, sys
 try:
     d = json.load(sys.stdin)
-    p = d[0]["permalink"] if isinstance(d, list) and d else ""
+    p = d[0].get("permalink") if isinstance(d, list) and d and isinstance(d[0], dict) else ""
 except Exception:
     raise SystemExit(3)
 if not isinstance(p, str):
@@ -187,7 +193,7 @@ if h and "?" in h.group(1):
     # query form (plain permalinks): exactly /?product=<slug>, nothing else
     print("Q" + (h.group(1) if re.fullmatch(r"/\?product=[a-z0-9][a-z0-9-]{0,199}", h.group(1)) else ""))
 else:
-    m = re.match(r"^https?://[^/]+(/[A-Za-z0-9._~%/-]*)?$", p)
+    m = re.match(r"^https?://[^/]+(/[A-Za-z0-9._~%/-]*)?\Z", p)
     print("P" + ((m.group(1) or "") if m else ""))' < "$W/b"); then
       # Only the PATH of the permalink is used: the origin is the one the caller named, never one read from a reply.
       # The first character of the answer is the permalink mode: P path form (pretty permalinks), Q query form (plain permalinks).
@@ -211,6 +217,7 @@ else:
         if [ "$qbad" = 1 ]; then warn "product page: the permalink is a query that is not exactly ?product=<slug> (a-z, 0-9, -); it was not requested"; product=""; fi
       else
         ppbad=0
+        [ "${#product}" -le 200 ] || ppbad=1
         case "$product" in /_*) ppbad=1 ;; esac
         case "$product" in *//*) ppbad=1 ;; esac
         case "$product" in */.|*/./*) ppbad=1 ;; esac
@@ -222,6 +229,29 @@ else:
     else
       fail "product page: the Store API answer did not parse (fail closed)"
       paths="/ /shop/"
+    fi
+    if [ "$code" = 200 ]; then
+      case "$KIND" in
+        a) build_path=/_cron-build; build_field=worker ;;
+        b-dosql) build_path=/_build; build_field=build ;;
+      esac
+      build_status=$(fetch op "$build_path")
+      if [ "$build_status" = 200 ] && build=$(python3 -I -c 'import json, re, sys
+try:
+    build = json.load(sys.stdin).get(sys.argv[1])
+    if isinstance(build, str) and re.fullmatch(r"[a-zA-Z0-9._-]+", build):
+        print(build)
+        sys.exit(0)
+except (ValueError, AttributeError):
+    pass
+sys.exit(1)' "$build_field" < "$W/b"); then
+        case "$build" in
+          *-wooprimed) pass "WooCommerce OPcache: the deployed build is primed" ;;
+          *) fail "WooCommerce OPcache: WooCommerce is active on an unprimed build. Rebuild and deploy with WOO_ACTIVE=1" ;;
+        esac
+      else
+        fail "WooCommerce OPcache: cannot verify the build id from $build_path (HTTP $build_status); check the deployed build and the operator token"
+      fi
     fi
   fi
 fi
@@ -256,6 +286,7 @@ print(("T" if d["table"] else "F") + ("T" if d["complete"] else "F") + ("o" if f
          fi
          if [ -z "$v" ]; then fail "could not check the versions table: /_ocversions has no table, and the answer does not say whether the site has OBJECT_CACHE_VERSIONS on or off (no objectCacheVersions of on or off); set OBJECT_CACHE_VERSIONS=0 or 1 to say which"
          elif [ "$v" = 0 ]; then pass "/_ocversions: no versions table, $vsrc (options stay per request)"
+         elif [ "$NO_TABLE" = 1 ] && [ "$REQ" = 1 ]; then fail "/_ocversions: $vsrc and there is no versions table (the Worker answers x-oc-versions: no-table); this door installs the table itself, so a missing table is a failed or inert install (a provider that cannot make triggers), not a safe state. Set OBJECT_CACHE_VERSIONS=0 and run the update again, or finish with POST /_ocversions?op=install"
          elif [ "$NO_TABLE" = 1 ]; then warn "/_ocversions: $vsrc and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe). Set OBJECT_CACHE_VERSIONS=0 to say so"
          else fail "/_ocversions: $vsrc and the table is incomplete (table false); the Worker does not answer x-oc-versions: no-table, so every request reads a missing table and no page is edge-cached. Set OBJECT_CACHE_VERSIONS=0 or install the table (POST /_ocversions?op=install)"
          fi ;;

@@ -78,5 +78,5 @@ test('#1195 index.js installs it on the one runtime, before the request handler'
 	const src = engineSrc();
 	assert.equal(src.split('installPhpSelf(php);').length - 1, 1, 'one install');
 	assert.ok(src.indexOf('installPhpSelf(php);') < src.indexOf('const handler = new PHPRequestHandler({'), 'before the handler');
-	assert.match(src, /import \{ installPhpSelf \} from '\.\/php-self\.mjs';/);
+	assert.match(src, /import \{ installPhpSelf \} from '\.\.\/php-self\.mjs';/);
 });

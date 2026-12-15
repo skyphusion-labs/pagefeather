@@ -154,5 +154,62 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(d)
     ok("median: a median with no range is not a result (exit 2)", rc == 2)
 
+# rc1212 (#2232): word tags, a tier filter `tag:prefix`, a `serial` non-suite row, a plan `As above`, a backtick
+# around the build sha, and a raw-dir link that falls back to an earlier tag.
+W = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #2 stock wp | stock | 2026-01-01 | n/a | x | **5 of 5 expected, 0 unexpected** |
+| #2 other wp | Paid (other) | 2026-01-01 | 4 | Main 9999999 | **1 of 1 expected, 0 unexpected** |
+| rc-b1 aa serial | Paid (aa, eastus) | 2026-01-02 | 4 | Main `5c54b93d`, 10 rounds | **10 rounds, no suite.** |
+| rc-b1 aa wp | As above | 2026-01-02 | 4 | wp arm | **19 expected, 3 unexpected of 22**, skipped 0. 3 LATENCY. |
+| rc-b1 aa wc | As above | 2026-01-02 | 4 | wc arm | **193 expected, 36 unexpected of 229**. Raw: `docs/results-raw/cf1209/`. |
+| rc-b2 bb wp | Paid (bb) | 2026-01-03 | 4 | wp arm | **22 expected, 0 unexpected of 22** |
+| rc-b2 bb wc | As above | 2026-01-03 | 4 | wc arm | **192 expected, 34 unexpected of 229** |
+"""
+WREADME = "# T\n\n<!-- conformance:begin run=#2:stock,rc-b1,rc-b2 -->\nold\n<!-- conformance:end -->\n"
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(W)
+    open(os.path.join(d, "R.md"), "w").write(WREADME)
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("rc1212: a word tag is accepted (1)", rc == 0 and "| aa | Paid (aa, eastus) |" in got and "| bb | Paid (bb) |" in got)
+    ok("rc1212: a tier filter reads only the matching tier of that tag (2)", "| stock | stock | 5 of 5 |" in got and "other" not in got)
+    ok("rc1212: a serial row is skipped, not fatal (3)", rc == 0 and "serial" not in got)
+    ok("rc1212: As above takes the plan of the row before it, a skipped serial row included (3, 4)", "| aa | Paid (aa, eastus) | 19 of 22 | 193 of 229 | not measured |" in got and "| bb | Paid (bb) | 22 of 22 | 192 of 229 |" in got)
+    ok("rc1212: the raw link falls back to an earlier tag, newest first (6)", "[classification](docs/results-raw/cf1209/README.md)" in got)
+    rc, out = run(d, "--check")
+    ok("rc1212: --check is GREEN after the rewrite", rc == 0)
+
+# The serial row holds the Main sha here, so it is not a suite row: put the sha on a suite row to test the build regex.
+W5 = W.replace("| wp arm | **19 expected", "| Main `5c54b93d`, wp arm | **19 expected")
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(W5)
+    open(os.path.join(d, "R.md"), "w").write(WREADME)
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("rc1212: the build in backticks becomes the build (5)", "Pagefeather: run rc-b1, 2026-01-02, build 5c54b93d" in got)
+
+# The build in a skipped serial row still shows in the footer of its tag.
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(W)
+    open(os.path.join(d, "R.md"), "w").write(WREADME)
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("rc1212: the build of a skipped serial row is in the footer of its tag", rc == 0 and "Pagefeather: run rc-b1, 2026-01-02, build 5c54b93d" in got)
+
+# Bad input still dies.
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "R.md"), "w").write(WREADME)
+    open(os.path.join(d, "res.md"), "w").write(W.replace("| rc-b1 aa serial | Paid (aa, eastus) |", "| rc-b1 aa serial | As above |"))
+    rc, out = run(d)
+    ok("rc1212: As above with no row before it exits 2 (4)", rc == 2 and "As above" in out)
+    open(os.path.join(d, "res.md"), "w").write(W)
+    open(os.path.join(d, "R.md"), "w").write(WREADME.replace("#2:stock", "#2:nosuchtier"))
+    rc, out = run(d)
+    ok("rc1212: a tier filter that matches no row exits 2 (2)", rc == 2 and "tier starting nosuchtier" in out)
+    open(os.path.join(d, "R.md"), "w").write(WREADME.replace("rc-b2", "Rc_B2"))
+    rc, out = run(d)
+    ok("rc1212: a malformed tag is not a marker, exit 2 (1)", rc == 2)
+
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)

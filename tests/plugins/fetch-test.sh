@@ -8,13 +8,20 @@ fails=0
 check() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: got '$2', want '$3'"; fails=$((fails + 1)); fi; }
 export FETCH_CACHE="$T/cache"
 mkdir -p "$FETCH_CACHE/plugins" "$FETCH_CACHE/themes"
-# mkzip <kind> <slug> <ver> [style.css text] [link]: a zip with <slug>/ in the cache; prints its SHA-256.
+# mkzip <kind> <slug> <ver> [style.css text] [link] [extra entry] [Unicode path]: a zip with <slug>/ in the cache; prints its SHA-256.
 mkzip() {
-  python3 -I - "$FETCH_CACHE/$1s/$2-$3.zip" "$2" "${4:-}" "${5:-}" <<'PY'
-import hashlib, sys, zipfile
-out, slug, style, link = sys.argv[1:5]
+  python3 -I - "$FETCH_CACHE/$1s/$2-$3.zip" "$2" "${4:-}" "${5:-}" "${6:-}" "${7:-}" <<'PY'
+import hashlib, struct, sys, zipfile, zlib
+out, slug, style, link, extra, unicode_path = sys.argv[1:7]
 with zipfile.ZipFile(out, "w") as z:
-    z.writestr(slug + "/main.php", "<?php // " + slug + "\n")
+    main = zipfile.ZipInfo(slug + "/main.php")
+    if unicode_path:
+        header = main.filename.encode("ascii")
+        path = struct.pack("<BI", 1, zlib.crc32(header)) + unicode_path.encode("utf-8")
+        main.extra = struct.pack("<HH", 0x7075, len(path)) + path
+    z.writestr(main, "<?php // " + slug + "\n")
+    if extra:
+        z.writestr(extra, "extra file")
     if style:
         z.writestr(slug + "/style.css", style)
     if link:
@@ -94,6 +101,28 @@ check "a persistent mismatch costs three attempts" "$(grep -c '^call$' "$T/bad" 
 check "a persistent mismatch leaves no cache entry or partial" "$(find "$FETCH_CACHE/plugins" -name 'bad-sha-*' | wc -l | tr -d ' ')" 0
 D=$T/p4; check "a symbolic link in the zip is refused" "$(run "$D" "$D" linked-plugin)" 1
 check "  and the linked tree is removed" "$(ls -A "$D" | wc -l | tr -d ' ')" 0
+for extra in foreign/main.php foreign.php; do
+  hash=$(mkzip plugin extra-plugin 1.0 "" "" "$extra")
+  echo "extra-plugin 1.0 $hash" > "$T/extra.txt"
+  D="$T/extra-$extra"
+  mkdir -p "$D/extra-plugin"
+  touch "$D/extra-plugin/keep.php"
+  check "zip with $extra is refused" "$(SUITE=$T/extra.txt run "$D" "$D" extra-plugin)" 1
+  check "zip with $extra leaves only the installed plugin" "$(find "$D" -type f | sed "s|^$D/||")" extra-plugin/keep.php
+done
+# Info-ZIP with Unicode support honors the Unicode Path field during extraction.
+# Other implementations can ignore it. Neither may install files outside the slug.
+hash=$(mkzip plugin unicode-plugin 1.0 "" "" "" fixture-sibling/readme.txt)
+echo "unicode-plugin 1.0 $hash" > "$T/unicode.txt"
+D=$T/unicode-output
+mkdir -p "$D/unicode-plugin"
+touch "$D/unicode-plugin/keep.php"
+rc=$(SUITE=$T/unicode.txt run "$D" "$D" unicode-plugin)
+if unzip -v | grep -q UNICODE_SUPPORT; then
+  check "a Unicode path outside the slug is refused" "$rc" 1
+  check "a refused Unicode path preserves the installed plugin" "$([ -f "$D/unicode-plugin/keep.php" ] && echo yes || echo no)" yes
+fi
+check "a Unicode path cannot add a sibling directory" "$(ls -A "$D")" unicode-plugin
 D=$T/p5; check "no slug: every plugin of the list is tried (the c1 build) and the bad pins stop it" "$(run "$D" "$D")" 1
 D=$T/t1; check "control: a pinned theme installs" "$(run "$D" --themes "$D" base-theme)" 0
 check "  its files are there" "$(ls "$D")" "base-theme"

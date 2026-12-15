@@ -198,9 +198,12 @@ export async function pollUntil200(rd, sleep) {
 	}
 	return s;
 }
-/** R4/S3 (Workers Logs keep URLs): the settings read says observability is off when it is null or absent (what the API answers for a
+/** R4/S3 (Workers Logs keep URLs): the settings read says observability is off when it is null (what the API answers for a
  *  script uploaded with {enabled:false}, measured 2026-12-11) or {enabled:false}. Anything else is not off. */
-export const observabilityOff = (o) => o === null || o === undefined || (typeof o === 'object' && !Array.isArray(o) && o.enabled === false);
+export const observabilityOff = (o) => o === null || (
+  o !== undefined && typeof o === 'object' && !Array.isArray(o) && o.enabled === false &&
+  (o.logs?.enabled === undefined || o.logs.enabled === false)
+);
 
 // ---------- teardown with read-back (R7) ----------
 /** items: [{ label, path, del, definite }]. path is read BEFORE (must answer 200 for a definite item: the instrument must be able to
@@ -222,7 +225,8 @@ export async function teardown(c, items, { sleep, log }) {
 		if (!it.del) continue;
 		let s = 0;
 		try { s = (await call(c, 'DELETE', it.del.path)).status; } catch { s = 0; }
-		say(`delete ${it.label}: HTTP ${s}`);
+		if ((s < 200 || s >= 300) && s !== 404) fail(`${it.label}: DELETE answered HTTP ${s}`);
+		else say(`delete ${it.label}: HTTP ${s}`);
 	}
 	for (const it of items) {
 		let last = 0;
@@ -328,8 +332,8 @@ export async function run(cfg) {
 		const strangers = [['no token', hello, {}], ['a wrong token', hello, { 'x-probe-token': wrong }], ['a wrong token in the URL', `${hello}&token=${wrong}&x-probe-token=${wrong}`, {}]];
 		// workers.dev routing lags a few seconds after the enable (measured 2026-12-11: 404 with body "error code: 1042" at t+0 s, the
 		// Worker's own "Not Found" at t+3 s). So wait until the probe is LIVE: the right token (in the header, never the URL) answers 200
-		// with this run's nonce, to the same bound as the read lag. Only the wait polls. The three stranger checks below run once each,
-		// unchanged: a 1042 is not a plain 404 and is not accepted there.
+		// with this run's nonce, to the same bound as the read lag. The stranger checks below also retry routing refusals to the same bound.
+		// A 1042 is not accepted as a response from the Worker.
 		let ready = false;
 		for (let t = 0; t < READ_LAG_TRIES && !ready; t++) {
 			try {

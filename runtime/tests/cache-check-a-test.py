@@ -29,7 +29,10 @@ class Site:
         self.mode, self.k, self.pin, self.hide_feed, self.pool, self.noiso = mode, k, pin, hide_feed, pool, noiso
         self.udel = udel      # M1: None = a user DELETE works; "500" = it answers 500 and removes nothing; "noop" = it answers 200 and removes nothing
         self.ajax0 = ajax0    # S2: admin-ajax answers "0" (a page, not a nonce) to any session but the admin's
+        self.editor_login = None  # F6 sets an event to park A5 after it has read the new user's id
+        self.release_editor_login = None
         self.secrets = set()  # S1: every secret this site made (session ids, passwords, application passwords), for the output scan
+        self.version_writes = []
         self.nonce_in_path = 0  # S1: requests that carried the nonce in the URL
 
         self.opt = {"description": "orig-desc"}   # the options of the site: only the one the A12 case writes (#2200)
@@ -169,6 +172,10 @@ def make_handler(site):
                 usr = site.users.get(f.get("log", ""))
                 if not usr or usr["pw"] != f.get("pwd"):
                     return self.send(200, b"bad login", **kw)
+                if site.editor_login is not None and usr["role"] == "editor":
+                    site.editor_login.set()
+                    site.release_editor_login.wait()
+                    return
                 sid = "s%x" % random.getrandbits(48)
                 with site.lock:
                     site.sessions[sid] = f["log"]
@@ -184,6 +191,8 @@ def make_handler(site):
                     return self.send(404, b"", **kw)
                 op = qs.get("op", "status")
                 with site.lock:
+                    if op in ("remove", "install"):
+                        site.version_writes.append(op)
                     if op == "remove":
                         site.ver = {"posts": None, "post_meta": None, "options": None}
                     elif op == "install":
@@ -391,7 +400,7 @@ def run_check(mode, extra_env=None, token=True, timeout=300, tests_dir=HERE, **o
     site = Site(mode, **opts)
     srv = Srv(("127.0.0.1", 0), make_handler(site))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    env = {k: v for k, v in os.environ.items() if k not in ("SPIKE_TOKEN", "A11_EXPECT_RED", "STRICT_SKIPS", "CACHE_EXPECT", "CACHE_ARM_L2", "A_ISOLATES")}
+    env = {k: v for k, v in os.environ.items() if k not in ("SPIKE_TOKEN", "A11_EXPECT_RED", "STRICT_SKIPS", "CACHE_EXPECT", "CACHE_ARM_L2", "A_ISOLATES", "A8_ALLOW_REMOVE")}
     env.update({"B": f"http://127.0.0.1:{srv.server_port}", "ADMIN_PASSWORD": "admin-pw", "CACHE_CHECK_ONLY_A": "1",
                 "A_ISOLATES": "3", "A_WRITES": "6", "A_READERS": "4"})
     if token:
@@ -422,10 +431,12 @@ def counts(out):
 
 
 # 1. a correct signal: every A check that can run passes, the rest are named SKIPs
-rc, out, site = run_check("correct")
+rc, out, site = run_check("correct", {"A8_ALLOW_REMOVE": "1"})
 expect("correct: exit 0", rc == 0, out[-1500:])
 for a in ("A1 the cache was live", "A2 at least 3 isolates", "A3 no stale read", "A4 after the write", "A5 a demoted editor", "A6 no lost update", "A8 with the version store removed", "A9 no persistent", "A10 x-oc-off reads bypass", "A10 x-oc-off gives the same answers"):
     expect("correct: PASS " + a, has(out, r"^PASS " + re.escape(a)), out[-1500:])
+expect("A8 opt-in removes then reinstalls the versions table",
+       site.version_writes == ["remove", "install", "install"], str(site.version_writes))
 expect("correct: the checks that cannot run say SKIP and why", has(out, r"^SKIP A7 /_pf/wp-cli  .*allowlist") and has(out, r"^SKIP A11  "), out[-800:])
 c = counts(out)
 expect("correct: the summary count equals the PASS lines (a SKIP adds no pass)", c is not None and c[0] == c[1] == len(re.findall(r"^PASS ", out, re.M)) and c[0] > 10, f"{c} {out[-300:]}")
@@ -502,7 +513,9 @@ expect("no isolate id in any answer: A2 FAIL and says the build does not send it
 rc, out, _ = run_check("correct", token=False, timeout=60)
 c = counts(out)
 expect("no SPIKE_TOKEN: 12 named SKIPs, no PASS, exit 1", rc == 1 and out.count("SKIP A") == 12 and not has(out, r"^PASS") and c == (0, 12, 12), f"{c} {out[-600:]}")
-rc, out, _ = run_check("correct", {"STRICT_SKIPS": "1", "CACHE_ARM_L2": "on"})
+rc, out, site = run_check("correct", {"STRICT_SKIPS": "1", "CACHE_ARM_L2": "on"})
+expect("A8 without opt-in skips without changing the versions table",
+       has(out, r"^SKIP A8 .*A8_ALLOW_REMOVE=1") and not site.version_writes, out[-1500:])
 expect("STRICT_SKIPS=1 with every optional SKIP waived (CACHE_ARM_L2 set): exit 0, only the fixed SKIPs remain", rc == 0, out[-1500:])
 rc, out, _ = run_check("correct", {"STRICT_SKIPS": "1"})
 expect("STRICT_SKIPS=1 with a SKIP outside the fixed list (no CACHE_ARM_L2): exit 1", rc == 1 and has(out, r"^SKIP A10 L2 arm"), out[-800:])
@@ -535,18 +548,30 @@ rc, out, _ = run_check("correct")
 expect("A1 prints get, hit, l2hit, miss, l2miss, set and del for posts and post_meta", has(out, r"^PASS A1 the cache was live.*posts get \d+ hit \d+ l2hit \d+ miss \d+ l2miss \d+ set \d+ del \d+; post_meta get"), out[-1500:])
 # 9. F6: SIGTERM in the middle of A5 still deletes the test user
 site = Site("correct")
+site.editor_login = threading.Event()
+site.release_editor_login = threading.Event()
 srv = Srv(("127.0.0.1", 0), make_handler(site)); threading.Thread(target=srv.serve_forever, daemon=True).start()
 env = {k: v for k, v in os.environ.items() if k not in ("STRICT_SKIPS", "A11_EXPECT_RED", "CACHE_EXPECT", "CACHE_ARM_L2")}
 env.update({"B": f"http://127.0.0.1:{srv.server_port}", "ADMIN_PASSWORD": "admin-pw", "SPIKE_TOKEN": TOKEN, "CACHE_CHECK_ONLY_A": "1", "A_ISOLATES": "3", "A_WRITES": "6", "A_READERS": "4"})
-pr = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "cache_check.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-t0 = time.time(); killed = False
-while time.time() - t0 < 120 and pr.poll() is None:
-    if len(site.users) > 1:
-        pr.terminate(); killed = True; break
-    time.sleep(0.002)
-pr.wait(timeout=60); srv.shutdown()
-expect("F6: SIGTERM while the A5 user exists: the user is deleted and the run exits non-zero", killed and len(site.users) == 1 and pr.returncode != 0, f"killed {killed} users {list(site.users)} rc {pr.returncode}")
-RUNS.append(("", site))   # the SIGTERM run above: its site counts for the nonce-in-path check
+with subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "cache_check.py")], env=env,
+                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as pr:
+    try:
+        parked = site.editor_login.wait(timeout=120)
+        if parked:
+            pr.terminate()
+        else:
+            pr.kill()
+        out, _ = pr.communicate(timeout=60)
+    finally:
+        if pr.poll() is None:
+            pr.kill()
+        site.release_editor_login.set()
+        srv.shutdown()
+        srv.server_close()
+expect("F6: SIGTERM while the A5 user exists: the user is deleted and the run exits 143",
+       parked and list(site.users) == ["admin"] and pr.returncode == 143,
+       f"editor login reached {parked}, users {list(site.users)}, rc {pr.returncode}")
+RUNS.append((out, site))
 # M1: the A5 test user is read back after the delete; a failed delete is RED
 rc, out, usite = run_check("correct")
 expect("M1: a good delete: the A5 delete line PASSes and the user is gone", has(out, r"^PASS A5 the test user is deleted") and len(usite.users) == 1, out[-800:])

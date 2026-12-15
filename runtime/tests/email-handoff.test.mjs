@@ -244,7 +244,7 @@ test('index.js: in a tick the email op hands off before it would collect; a requ
 	// #1135: the recipients are pre-checked first; then a tick hands off (tickMail.op) before a request would collect.
 	assert.ok(op.indexOf('tickMail.op(toSend)') >= 0);
 	assert.ok(op.indexOf('tickMail.op(toSend)') < op.indexOf('pendingEmails.push(toSend)'));
-	assert.ok(src.includes('if (m.email) return JSON.stringify(await emailOp(m.email, ENV, mailState, stats));'), 'PHP waits for the handoff');
+	assert.ok(src.includes('if (m.email) return JSON.stringify(await emailOp(m.email, workerState.ENV, mailState, stats));'), 'PHP waits for the handoff');
 });
 test('index.js: runCron sets the tick mail inside its withPhp turn and always clears it; the alarm and /_runcron pass one', () => {
 	const rc = src.slice(src.indexOf('async function runCron('), src.indexOf('}, { held });', src.indexOf('async function runCron(')) + '}, { held });'.length);
@@ -253,8 +253,8 @@ test('index.js: runCron sets the tick mail inside its withPhp turn and always cl
 	assert.ok(rc.indexOf('x.setTickMail(mail);') > w);
 	assert.ok(/\} finally \{\s*x\.setTickMail\(null\);/.test(rc));
 	// #603 (B): both pass a function, so the runtime is resolved inside runCron's PHP lock; #720: /_runcron holds it
-	assert.ok(src.includes('cr = await runCron(() => (bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);'), 'the alarm');
-	assert.ok(src.includes('const r = await runCron(() => (bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);'), '/_runcron');
+	assert.ok(src.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);'), 'the alarm');
+	assert.ok(src.includes('const r = await runCron(() => (rt.bootPromise ??= boot(origin)), false, mail, { held: true }, cronCtx);'), '/_runcron');
 	assert.ok(src.includes('resetFailTotal += resetFailures([f]);'));
 	assert.equal((src.match(/stats\.failures\.push\(/g) || []).length, 1, 'every failure is counted through noteFailure');
 });
@@ -395,8 +395,8 @@ test('index.js: the tick handoff dedupes on the object storage, the alarm and /_
 	const tm = fnBody('tickMailFor');
 	assert.ok(tm.includes('seen: st ? async (key) => (await st.get(key)) !== undefined : null'));
 	assert.ok(tm.includes('mark: st ? (key) => st.put(key, Date.now()) : null'));
-	assert.ok(src.includes('mail = tickMailFor(this.env, this.ctx.storage, () => resetFailTotal, stats, mailState);'));
-	assert.ok(src.includes('const mail = tickMailFor(env, dbState.sqlStorage, () => resetFailTotal, stats, mailState);'));
+	assert.ok(src.includes('mail = tickMailFor(this.env, this.ctx.storage, () => workerState.resetFailTotal, stats, mailState);'));
+	assert.ok(src.includes('const mail = tickMailFor(env, dbState.sqlStorage, () => workerState.resetFailTotal, stats, mailState);'));
 	assert.ok(src.includes('await pruneDedupe(this.ctx.storage, Date.now(), Number(this.env.DEDUPE_TTL_MS || 14 * 86400000));'));
 });
 test('pruneDedupe (the real function from index.js): deletes expired markers only, at most 128, and never throws', async () => {

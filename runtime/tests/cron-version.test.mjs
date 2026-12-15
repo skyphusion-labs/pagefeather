@@ -53,7 +53,7 @@ test('#1152 index.js: the scheduled tick sends BUILD_ID, the tick records a diff
 	assert.match(body, /await this\.ctx\.storage\.put\(CRON_VERSION_ABORT_KEY, Date\.now\(\)\);/, 'the rate limit is stored before the reset');
 });
 test('#1152 /_cron-build (spike token): the Worker reports its build and the cron object\'s, for a deploy readback', () => {
-	const gate = src.lastIndexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });");
+	const gate = src.lastIndexOf("if (url.pathname.startsWith('/_') && !spikeOk) return new Response('forbidden', { status: 403 });", src.indexOf('export class Pages'));
 	const route = src.indexOf("if (url.pathname === CRON_BUILD_PATH) {");
 	assert.ok(gate > 0 && route > gate, 'after the A Worker spike gate');
 	const body = src.slice(route, route + 900);

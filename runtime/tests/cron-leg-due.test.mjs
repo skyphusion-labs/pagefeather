@@ -2,7 +2,7 @@
 // A purge alarm (every PURGE_GAP_MS, 15 s, under admin writes) must not boot WordPress for the cron
 // leg when the last cron leg started less than CRON_INTERVAL_MS ago. The decision is cron-bound.mjs
 // cronLegDue; its wiring in index.js is read from the source (index.js loads php-wasm).
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cronLegDue, CRON_SLACK_MS } from '../cron-bound.mjs';
@@ -33,9 +33,7 @@ test('cronLegDue: the regular tick is not missed by clock jitter (slack), nor st
 const src = engineSrc();
 
 test('index.js: the cron leg is gated on cronLegDue, and its start is stored before the run', () => {
-	const run = src.indexOf('async alarmRun() {');
-	assert.ok(run >= 0);
-	const body = src.slice(run, src.indexOf('\n\tasync fetch(raw) {', run));
+	const body = engineModuleSrc('alarm-driver');
 	assert.match(body, /const legDue = cronLegDue\(lastCron, Date\.now\(\), Number\(this\.env\.CRON_INTERVAL_MS \|\| 60000\)\) \|\| cronBacklogDue\(/); // #1120: or the backlog mark
 	assert.match(body, /const cronGo = \(legDue \|\| emailRush\) && !bo\.waitMs && !importHeld/); // #471 back-off, #969 email rush
 	const go = body.indexOf('if (cronGo) {');
@@ -47,9 +45,9 @@ test('index.js: the cron leg is gated on cronLegDue, and its start is stored bef
 	const purge = body.indexOf('await this.sendDuePurge()');
 	assert.ok(purge > boots, 'the purge still runs after the cron block');
 	assert.ok(!/legDue/.test(body.slice(purge)), 'the purge does not read legDue');
-	const m = src.indexOf('async sendDuePurge() {');
-	const method = src.slice(m, src.indexOf('\n\t}\n', m));
-	assert.ok(m >= 0 && method.includes('const due = onDue('), 'sendDuePurge is the #699 purge step');
+	assert.match(src, /sendDuePurge\(\) \{\s*return sendObjectPurge\(this\.ctx, this\.env\);/, 'the object delegates the send');
+	const method = engineModuleSrc('object-purge').split('export async function sendDuePurge(ctx, env) {')[1];
+	assert.ok(method && method.includes('const due = onDue('), 'sendDuePurge is the #699 purge step');
 	assert.ok(!/legDue/.test(method), 'and it does not read legDue');
 	assert.match(body, /notDue: !legDue/, 'a not-due skip is visible in /_purgestate cronSkip');
 });

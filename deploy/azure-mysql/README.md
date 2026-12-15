@@ -1,6 +1,6 @@
 # Azure MySQL server (Terraform)
 
-This directory makes ONE Azure Database for MySQL flexible server for ONE environment (`test` or `prod`). It is the shared MySQL host for approach A and `kind a` sites (sprint az1212, epic #2300, issue #2303). Never make this server in the portal.
+This directory makes ONE Azure Database for MySQL flexible server for ONE environment (`test` or `prod`; a sprint server is the third, apart case: see "A second, separate server"). It is the shared MySQL host for approach A and `kind a` sites (sprint az1212, epic #2300, issue #2303). Never make this server in the portal.
 
 **Apply is not part of the PR.** Each environment is applied under its own CR issue (a ledger of names, the teardown command and the read-back). The lead applies.
 
@@ -8,8 +8,8 @@ This directory makes ONE Azure Database for MySQL flexible server for ONE enviro
 
 | Resource | Name | Notes |
 | --- | --- | --- |
-| Resource group | `rg-pf-mysql-<env>` | In `eastus`, next to the Worker placement `aws:us-east-1`. |
-| MySQL flexible server | `pf-mysql-<env><name_suffix>` | MySQL 8.0.21. The name is a public DNS label: it must be unique in Azure. Set `name_suffix` if it is taken. |
+| Resource group | `rg-pf-mysql-<env>`, or `resource_group_name` | In `eastus`, next to the Worker placement `aws:us-east-1`. |
+| MySQL flexible server | `pf-mysql-<env><name_suffix>`, or `server_name` | MySQL 8.0.21. The name is a public DNS label: it must be unique in Azure. Set `name_suffix` if it is taken. |
 | Admin password | none made here | You make it and pass it as `TF_VAR_admin_password` (see "Admin password"). It is a write-only argument: it is not in the state or the plan. |
 | Server parameters | see below | One `azurerm_mysql_flexible_server_configuration` each. |
 | Firewall rules | one for each Cloudflare IPv4 range (15 on 2026-12-12) | From the `cloudflare_ip_ranges` data source. See "Network access". |
@@ -22,9 +22,9 @@ This directory makes ONE Azure Database for MySQL flexible server for ONE enviro
 | `require_secure_transport` | `ON` | Every client must use TLS. This is the Azure default; it is set here so a change shows in a plan. |
 | `tls_version` | `TLSv1.2,TLSv1.3` | No TLS 1.0 or 1.1. |
 | `log_bin_trust_function_creators` | `ON` | The versions cache makes triggers. Azure gives the admin no SUPER privilege. With the binary log on, MySQL refuses `CREATE TRIGGER` for a user without SUPER unless this is ON (MySQL manual, "Stored Program Binary Logging"). Azure lists it as a parameter you can set. |
-| `sql_mode` | `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` | The WordPress value (`WP_SQL_MODE` in `deploy/provision/provider-caps.mjs`). It drops the strict modes so WordPress zero dates work. It is server-wide: every database on this server gets it. Terraform is the only place that sets it; `deploy/onboard/onboard.mjs azure` and `site_db.py` write no server parameter (ernst F7, #2306). |
+| `sql_mode` | `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION` | The WordPress value (`WP_SQL_MODE` in `deploy/provision/provider-caps.mjs`). It drops the strict modes so WordPress zero dates work. It is server-wide: every database on this server gets it. Terraform is the only place that sets it; `deploy/onboard/onboard.mjs azure` and `site_db.py` write no server parameter (#2306). |
 
-### Network access (child B, #2304; ernst threat model, comment on #2300)
+### Network access (child B, #2304)
 
 The server has a public endpoint, with TLS required, a generated admin password and a firewall. A managed database has no shell and no OS for us to patch, so the estate rule for boxes (a tunnel behind Access) does not apply. Port 3306 is the product interface, as it is for PlanetScale.
 
@@ -36,38 +36,85 @@ The server has a public endpoint, with TLS required, a generated admin password 
 
 ### Admin access (no standing rule)
 
-The admin login is for `CREATE DATABASE`, `CREATE USER`, `GRANT` and the drops. It stays on the operator's machine, in a mode 600 file, and is never given to a Hyperdrive config, a Worker, a contract file, CI or a log. The operator's machine is not in the allowlist, so each session adds one named rule, removes it in a trap, and reads back that it is gone. Terraform does not manage these rules (it ignores rules it did not make).
+The admin login is for `CREATE DATABASE`, `CREATE USER`, `GRANT` and the drops. It stays on the operator's machine, in a mode 600 file, and is never given to a Hyperdrive config, a Worker, a contract file, CI or a log. The operator's machine is not in the allowlist, so each session adds one named rule, deletes it by that exact name, and reads back that it is gone. Terraform does not manage these rules (it ignores rules it did not make).
 
-```sh
-RG=rg-pf-mysql-test; SRV=pf-mysql-test            # your names
-RULE=pf-operator-$(date -u +%Y%m%dT%H%M%S)
-# refuse to start if an old rule of ours is still there
-old=$(az mysql flexible-server firewall-rule list -g "$RG" -n "$SRV" --query "[?starts_with(name,'pf-operator-')].name" -o tsv)
-[ -z "$old" ] || { echo "old operator rule(s): $old"; exit 1; }
-MYIP=$(curl -q -s https://checkip.amazonaws.com | tr -d '[:space:]')
-trap 'az mysql flexible-server firewall-rule delete -g "$RG" -n "$SRV" --rule-name "$RULE" --yes' EXIT
-az mysql flexible-server firewall-rule create -g "$RG" -n "$SRV" --rule-name "$RULE" --start-ip-address "$MYIP" --end-ip-address "$MYIP"
-sleep 300    # a new rule can take up to 5 minutes
-# ... run the SQL as the admin here ...
-```
+#### Reach the server from your machine
 
-After the trap runs, read back: the same `firewall-rule list` query prints nothing. A rule left behind is a defect.
+These steps connect to the server from your machine, so each needs the rule below: `onboard azure`, `site_db.py` (create, verify, rotate, drop), `site remove` when it drops the database, and an import into a variant a site (`A_LOAD_VIA=mysql`, [import](../import/README.md#variant-a-and-a2)). Make the rule, run the step, delete the rule. The admin password never goes on a command line: it stays in the mode 600 file and in the environment of the one `site_db.py` or `site` call.
 
-### TLS to Hyperdrive (ernst F1)
+1. **Read your egress IPv4 address.** This is the address the server sees, not always the address of your home or office. With Cloudflare WARP connected it is a Cloudflare egress address, and it changes when WARP connects or disconnects. Read it in the same WARP state you will use for the step, and read it again after any WARP change. Print only the `ip=` line, force IPv4 (an Azure rule is IPv4 only), and refuse anything that is not one dotted quad with each part from 0 to 255, and refuse `0.0.0.0` and `255.255.255.255`. **Keep `RG`, `SRV`, `WHO`, `RULE` and `MYIP` set in this one shell from step 1 to step 6** (a new terminal tab loses them). If the check prints `STOP`, do not go on: `MYIP` is now empty, and step 3 refuses to run with an empty `MYIP`.
 
-The server forces TLS (`require_secure_transport=ON`, TLS 1.2 and 1.3 only). Hyperdrive's MySQL default `sslmode` is `REQUIRED`: it checks the server certificate against WebPKI. Its docs state a hostname check only for `VERIFY_IDENTITY`, which needs an uploaded CA certificate. `buildOrigin` sets no `sslmode` today, so every site runs on `REQUIRED`. **`VERIFY_IDENTITY` with the Azure root CA is to be tried on the test environment. It is not measured.** If it works it becomes the Azure default; if it fails, `REQUIRED` stays and the reason is written down. The cost of `VERIFY_IDENTITY`: when Azure changes its root CA, the sites stop until the new CA is uploaded.
+   ```sh
+   RG=<your-resource-group>; SRV=<your-server>   # your names: `terraform output`
+   WHO=<your-name>                               # lower case letters, digits and hyphens
+   MYIP=$(curl -4 -s https://www.cloudflare.com/cdn-cgi/trace | sed -n 's/^ip=//p' | tr -d '[:space:]')
+   O='([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])'
+   if printf '%s\n' "$MYIP" | grep -Eq "^$O\.$O\.$O\.$O$" \
+      && [ "$MYIP" != 0.0.0.0 ] && [ "$MYIP" != 255.255.255.255 ]; then
+     RULE=pf-operator-$WHO-$(date -u +%Y%m%dT%H%M%S); echo "ok: $MYIP, rule $RULE"
+   else
+     echo "STOP: not a usable IPv4 address: '$MYIP'"; MYIP=; RULE=
+   fi
+   ```
+
+2. **Look for rules that are already there.** The list must print nothing. A rule you did not make is someone's live session until they say otherwise: do not delete it, and wait or ask. A rule of yours from an earlier session is deleted by its exact name (step 5):
+
+   ```sh
+   az mysql flexible-server firewall-rule list -g "$RG" -n "$SRV" --query "[?starts_with(name,'pf-operator-')].name" -o tsv
+   ```
+
+3. **Make the rule.** The start address and the end address are both `$MYIP`: one address. Never a range "to be safe", never `0.0.0.0` to `255.255.255.255`, never `0.0.0.0` to `0.0.0.0` (that one means "all Azure services"):
+
+   ```sh
+   az mysql flexible-server firewall-rule create -g "$RG" -n "$SRV" --rule-name "${RULE:?}" --start-ip-address "${MYIP:?}" --end-ip-address "$MYIP"
+   ```
+
+4. **Wait, then run your step.** A rule can take up to 5 minutes to take effect. A connection that times out with no clear error usually means the rule is not live yet, or the address is wrong. Wait 5 minutes, read the address again in the same WARP state, and only then make a new rule for the new address. The address seen over HTTPS can differ from the one used on port 3306 when WARP and Gateway are on; if the step still times out, do not widen the rule.
+
+5. **Delete the rule by its exact name, right after the step.** Do not use a `trap` in an interactive shell (it runs only when that shell exits, and not at all after a kill, a closed lid or a lost session). Delete by the name in `$RULE`, never by the `pf-operator-` prefix:
+
+   ```sh
+   az mysql flexible-server firewall-rule delete -g "$RG" -n "$SRV" --rule-name "$RULE" --yes
+   ```
+
+6. **Read back that it is gone.** Run the step 2 list again. It must print nothing of yours. A delete can take up to 5 minutes to take effect, like a create, and the command can run for minutes. A rule left behind is a defect.
+
+Two limits to know:
+
+- **A WARP address is shared.** The rule admits every user of that address for as long as it lives, and the address may already be inside the Cloudflare ranges the default firewall admits (not measured). The admin password is then the only gate, so keep the rule for one session only. A test that a laptop is refused is not valid from a WARP address.
+- **The name says who made it.** Two operators in the same second would otherwise share one rule, and one delete would cut both. Keep your name in `WHO`.
+
+### TLS to Hyperdrive (measured pagefeather#2371)
+
+The server forces TLS (`require_secure_transport=ON`, TLS 1.2 and 1.3 only). Hyperdrive's MySQL default mode, `REQUIRED`, checks the server certificate chain against WebPKI but **not the host name**. Measured on 2026-12-12 on `pf-mysql-test`: a config to the server's bare IP address, with the default mode, connected. So any publicly trusted certificate would pass, and a party on the path with one could stand in for the server.
+
+`onboard azure` therefore makes every new config with **`sslmode: VERIFY_IDENTITY`** and **DigiCert Global Root G2** (the root of the Azure chain: leaf, Microsoft TLS G2 RSA CA, Microsoft TLS RSA Root G2, DigiCert Global Root G2) as the CA certificate. Measured with that mode: the host name connects, the bare IP address is refused ("IP address mismatch"), and a wrong CA (ISRG Root X1) is refused.
+
+- **The CA certificate.** The same PEM is also the default client CA of `site_db.py` (the mysql client's `--ssl-ca`, with `VERIFY_IDENTITY`) when `AZ_MYSQL_SSL_CA` is not set; `site_db.py` reads it from that file and checks its SHA-256. The PEM is vendored in `deploy/onboard/azure-ca.mjs` (not downloaded at run time; a test pins its SHA-256 `CB:3C:CB:B7:60:31:E5:E0:13:8F:8D:D3:9A:23:F9:DE:47:FF:C3:5E:43:C1:14:4C:EA:27:D4:6A:5A:B1:CB:5F`). The command looks for an account CA certificate with that fingerprint (the name does not matter) and **reuses** it. Only if none exists does it upload the PEM as `pagefeather-azure-digicert-g2`. Your API token needs **SSL and Certificates**, Write, account scope (it lists and uploads; measured pagefeather#2371: "Access: Mutual TLS Certificates" Read alone gets 403 on the list). With no such permission the command stops before it makes a database.
+- **An existing config is not changed unless you ask.** With `HYPERDRIVE_ID` given, `onboard azure` reads the config and prints one line if it does not use `VERIFY_IDENTITY`. To upgrade it in place, add `--tls-upgrade` (or `AZ_TLS_UPGRADE=1`; for the azure provider with `HYPERDRIVE_ID` only, and not with `--check`: the env form is refused with `--check` too, before any request). `AZ_TLS_UPGRADE` must be unset, empty, `0` or `1`; any other value (`true`, `yes`) is refused, not ignored. A left-over `AZ_TLS_UPGRADE=1` makes `onboard planetscale` fail loudly:
+
+  ```sh
+  HYPERDRIVE_ID=<config id> PLACEMENT=azure:<region> node deploy/onboard/onboard.mjs azure --name <config-name> --tls-upgrade --dry-run   # plan only, no request
+  HYPERDRIVE_ID=<config id> PLACEMENT=azure:<region> node deploy/onboard/onboard.mjs azure --name <config-name> --tls-upgrade
+  ```
+
+  It refuses a config whose host is not exactly `<server>.mysql.database.azure.com` (one lower case label: no port, path, trailing dot or space; a `privatelink` name is refused). It does nothing if the config already has `VERIFY_IDENTITY` with the DigiCert G2 CA (matched by fingerprint). Otherwise it reuses the CA (or uploads it if the account has none), sends a PATCH whose body is `{ "mtls": { "ca_certificate_id": ..., "sslmode": "VERIFY_IDENTITY" } }` and nothing else (never the origin or the password), then reads the config back and fails unless it shows that mode and CA. The PATCH is connection-tested before Cloudflare saves it (measured, pagefeather#2380): a wrong CA, a host name mismatch or a wrong password returns 400, code 2015, and the config stays as it was, so a bad upgrade is refused (the error code and message are shown). A PATCH with only `mtls` keeps the origin and password. A CA sent with `sslmode` REQUIRED is refused (code 2007). Token permissions: **Hyperdrive Write** (the PATCH) and **Account: SSL and Certificates, Write** (list and upload the CA). Check the site still connects after the change.
+- **Rollback.** `PATCH /accounts/{acct}/hyperdrive/configs/{id}` with the body `{"mtls":{}}` returns 200 and reads back `mtls` as `{}`, the same as a new config without the setting (measured, pagefeather#2380). The CA stays on the account either way (next item).
+- **The CA cannot be deleted once a config has used it.** Cloudflare refuses the delete (HTTP 400, code 1476 "Certificate cannot be deleted while in use"), even after every config that used it is gone (measured 2026-12-12). So the CA stays on the account. Teardown never promises to remove it. It is a public root certificate and holds no secret. Because every Azure config shares one, it costs one account entry, not one per site.
+- **The cost.** If Azure moves the server to a certificate chain under a different root, every site on it fails to connect until the CA changes. Recover: read the root of the new chain (`openssl s_client -starttls mysql -connect <server>.mysql.database.azure.com:3306 -showcerts`), upload that root as a CA certificate (`wrangler cert upload certificate-authority`, or the `mtls_certificates` API with `ca: true`), then make a new config with that CA id and `VERIFY_IDENTITY` and point each site at it. Changing the vendored root in `deploy/onboard/azure-ca.mjs` makes `onboard azure` do the same for new sites. Microsoft's published Azure CA changes list the roots to expect.
+- **Configs made before this change** run `REQUIRED` and keep running. They are not changed for you; use `--tls-upgrade` above.
 
 ### Not made here
 
-- **Defender for Cloud** for MySQL is off. It detects, it does not block, and it costs money (not priced here). `prod` is Conrad's choice; state the price in the CR.
-- **A storage alert** (ernst: a full disk makes the server read-only for every site) is not made here. It needs an action group, which is a decision for the CR.
+- **Defender for Cloud** for MySQL is off. It detects, it does not block, and it costs money (not priced here). State the price for `prod` in the CR.
+- **A storage alert** is not made here. A full disk makes the server read-only for every site. It needs an action group, which is a decision for the CR.
 
 ## Per-site database and user (child C, #2305)
 
 One server holds many sites. Each site gets its own database and its own MySQL user. The user can reach its database and nothing else. `site_db.py` makes them, with the admin login, on the operator's machine. See "Admin access" for how to open the firewall for that session.
 
 ```sh
-export AZ_MYSQL_HOST=pf-mysql-test.mysql.database.azure.com   # exact suffix .mysql.database.azure.com
+export AZ_MYSQL_HOST=<your-server>.mysql.database.azure.com   # exact suffix .mysql.database.azure.com
 export AZ_MYSQL_ADMIN_USER=<admin login>                        # from your mode 600 file; never put it in a Worker or a config
 export AZ_MYSQL_ADMIN_PASSWORD=<admin password>
 python3 -I deploy/azure-mysql/site_db.py plan   --database mysite            # prints the SQL, connects to nothing
@@ -125,7 +172,7 @@ Then put the new password in the Hyperdrive config of the site (same config id).
 ### Tests, and what they do not prove
 
 - `deploy/azure-mysql/tests/site-db-test.py` and `deploy/wfp/tests/grants-check-test.py` (offline, with mutants), `deploy/wfp/tests/az-db-remove-test.sh`, `deploy/tests/grants-guard-test.sh`.
-- `deploy/azure-mysql/tests/live-isolation-test.py` runs the door against a REAL MySQL 8 server and connects as a site user. It skips unless `PF_TEST_MYSQL_PORT` is set. CI does not run it. It ran on a local MySQL 8.4, not on Azure.
+- `deploy/azure-mysql/tests/live-isolation-test.py` runs the door against a REAL MySQL 8 server and connects as a site user. The required CI job runs it on a MySQL 8.4 service container (#2324). Set `PF_TEST_MYSQL_PORT` to run it locally. The test covers the MySQL server in that container. Azure checks use a separate test server.
 - Not measured on Azure: that the admin login can read `mysql.user` (the remove uses it), that `log_bin_trust_function_creators=ON` lets the site user make triggers, that `REQUIRE SSL` refuses a plain connection, and that the Hyperdrive config connects with the site user under the firewall allowlist. The lead proves these on the test server (CR ledger).
 
 ## Before you start
@@ -152,7 +199,7 @@ Check that the SKU exists in the region for your subscription before the first a
 az mysql flexible-server list-skus -l eastus -o table
 ```
 
-## Admin password and state (ernst F3)
+## Admin password and state
 
 The admin password is a write-only argument (`administrator_password_wo`, azurerm 4.81). Terraform sends it to Azure and **does not write it to the state or the plan**. The module does not make it: you do, once, into a mode 600 file that only the lead can read.
 
@@ -164,7 +211,7 @@ export TF_VAR_admin_password=$(cat /Users/<you>/credentials/pf-mysql-<env>.pw)
 
 It must be 32 or more characters of `A-Za-z0-9._~-` (it goes into a `mysql://` URL); a plan refuses anything else. The test and prod servers get different passwords. To rotate: make a new value, set it, and raise `admin_password_version`. Azure never returns the password, so the file is the only copy: lose it and you reset it with `az mysql flexible-server update --admin-password`.
 
-The state (R2 bucket, proposed name `pf-azure-mysql-tfstate`, private) still holds the server id, the names and the Cloudflare range list, but no secret. Keep the bucket private anyway. The backend is partial: copy `backend.hcl.example` to `backend.hcl` (git ignores it), put your account id in it, and set one `key` per environment.
+The state (R2 bucket, proposed name `pf-azure-mysql-tfstate`, private) still holds the server id, the names and the Cloudflare range list, but no secret. Keep the bucket private anyway. The backend is partial: copy `backend.hcl.example` to `backend.hcl` (git ignores it), put your account id in it, and set one `key` per server (`azure-mysql/test.tfstate`, `azure-mysql/prod.tfstate`, `azure-mysql/<sprint>.tfstate`).
 
 ## Init, plan, apply
 
@@ -176,16 +223,30 @@ terraform plan  -var-file=test.tfvars -out=test.tfplan   # TF_VAR_admin_password
 terraform apply test.tfplan               # the lead, under the CR issue
 ```
 
-Use `prod.tfvars` and the `prod` key for production. Never use one state key for both: the two servers then replace each other.
+Use `prod.tfvars` and the `prod` key for production. Never use one state key for two servers: the servers then replace each other.
+
+`test` is a LIVE server: the conformance runs and the ggc.sh site use it. `test.tfvars` and the `test` state key belong to it alone.
 
 The outputs are not secret: `terraform output fqdn admin_login firewall_rule_count`.
+
+## A second, separate server
+
+Make a second server (for a sprint, or to try a change) with its own resource group, name, state key and password. Do not reuse anything of `test` or `prod`.
+
+1. Copy `rc1212.tfvars` to `<sprint>.tfvars`. Set `environment = "sprint"`, `resource_group_name`, `server_name`, and a `sprint` tag. A `sprint` server must set both names, and both names must NOT start with `pf-mysql-` or `rg-pf-mysql-` (the plan fails if they do). `server_name` is a public DNS label, so it must be unique across Azure; Azure tells you at apply time if it is taken.
+2. Pick its own state key in `backend.hcl`: `key = "azure-mysql/<sprint>.tfstate"`. Never the `test` or `prod` key: with that key a plan would see the live server and want to replace it.
+3. Make its own admin password (see "Admin password and state"), in its own file. Never reuse the value of another server.
+4. Plan with `-var-file=<sprint>.tfvars`. The plan must show only new resources (every line `+ create`, none `~` or `-/+`). Any other line means you are on the wrong state key: stop.
+5. Tear it down with that state key and `terraform destroy -var-file=<sprint>.tfvars`, then read back with the commands in "Destroy". `az resource list --tag sprint=<sprint>` must print nothing.
+
+With `resource_group_name` and `server_name` unset (the `test` and `prod` files), the names are the derived ones, so those plans do not change. `tests/tf-test.sh` checks that, with mocked providers and no credential.
 
 ## Destroy
 
 Teardown is one command:
 
 ```sh
-terraform destroy -var-file=test.tfvars   # needs TF_VAR_admin_password set (any valid value)
+terraform destroy -var-file=<your>.tfvars   # with the state key of that server; needs TF_VAR_admin_password set (any valid value)
 ```
 
 On `prod` the delete lock makes this fail on purpose: a destroy loses every site's data. Remove the lock first with `az lock delete`, or set `delete_lock = false` and apply.
@@ -193,11 +254,13 @@ On `prod` the delete lock makes this fail on purpose: a destroy loses every site
 Read back that nothing is left (both must fail or be empty):
 
 ```sh
-az group show -n rg-pf-mysql-test                               # want: ResourceGroupNotFound
-az mysql flexible-server list --query "[?starts_with(name,'pf-mysql-test')]" -o tsv   # want: empty
+az group show -n <your-resource-group>                          # want: ResourceGroupNotFound
+az mysql flexible-server list --query "[?name=='<your-server>']" -o tsv   # want: empty
 ```
 
 Then remove the password file, any `pf-operator-*` rule is gone with the server, and the state key if the environment is gone for good.
+
+The Cloudflare CA certificate `pagefeather-azure-digicert-g2` (made by `onboard azure`) is not part of this teardown and cannot be deleted once a Hyperdrive config has used it (code 1476). Leave it; see "TLS to Hyperdrive" above.
 
 ## Cost
 
@@ -234,4 +297,4 @@ What the table does not show:
 
 ## Verification
 
-On 2026-12-12 the module was checked with `terraform fmt -check`, `terraform validate`, and `terraform test` with a mocked `azurerm` provider and the real `cloudflare_ip_ranges` data source (it needs no token): 15 Cloudflare rules for `test` and none named `allow-all`; one `allow-all` rule with `firewall_open_all`; the delete lock on `prod` only; a plan failure above `firewall_rule_limit`; a plan failure for a short admin password. No Azure resource was made and no `terraform plan` against Azure was run (no login on that seat).
+`tests/tf-test.sh` (CI runs it) runs `terraform fmt -check`, `terraform validate` and `terraform test` with both providers mocked, using the real `test.tfvars`, `prod.tfvars` and `rc1212.tfvars`. It checks the derived names of `test` and `prod`, the sprint names and tags, and that a bad name is refused. On 2026-12-12 the module was also checked with `terraform fmt -check`, `terraform validate`, and `terraform test` with a mocked `azurerm` provider and the real `cloudflare_ip_ranges` data source (it needs no token): 15 Cloudflare rules for `test` and none named `allow-all`; one `allow-all` rule with `firewall_open_all`; the delete lock on `prod` only; a plan failure above `firewall_rule_limit`; a plan failure for a short admin password. No Azure resource was made and no `terraform plan` against Azure was run (no login on that seat).

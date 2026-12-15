@@ -2,7 +2,7 @@
 // fault injector. Armed only by the site var AND the spike token AND the request header; it fires after the
 // request's INSERT into wp_posts that changed a row; the kill is a memory exhaustion (the platform's own reset
 // path), and an isolate still alive after the cap is reported, never silent. Plus the index.js wiring.
-import { engineSrc } from './engine-src.mjs';
+import { engineModuleSrc, engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { faultArmed, isFaultTarget, exhaustMemory, FAULT_HEADER, FAULT_AFTER_INSERT, sqlFailNeedle, FAULT_SQL_FAIL, FAULT_SQL_HEADER, SQL_FAIL_MESSAGE, sqlFailMessage, FAULT_SQL_KIND_HEADER, SQL_FAIL_BUSY_MESSAGE, SQL_FAIL_OTHER_MESSAGE, undoFailSet, FAULT_UNDO_HEADER, UNDO_FAIL_MESSAGE } from '../fault-inject.mjs';
@@ -43,8 +43,9 @@ test('the kill allocates and touches memory and holds it; alive after the cap is
 });
 test('index.js wiring: armed per object request, fired after the statement, one shot, logged', () => {
 	const src = engineSrc();
-	assert.match(src, /import \{[^}]*faultArmed[^}]*\} from '\.\/fault-inject\.mjs'/);
-	assert.match(src, /fault\.faultPending = faultArmed\(env, spikeOk, req\.headers\)/, 'armed in the object fetch, from the spike check');
+	const request = engineModuleSrc('object-request');
+	assert.match(request, /import \{[^}]*faultArmed[^}]*\} from '\.\.\/fault-inject\.mjs'/);
+	assert.match(request, /fault\.faultPending = faultArmed\(env, spikeOk, req\.headers\)/, 'armed in the object fetch, from the spike check');
 	const sqlStmt = src.slice(src.indexOf('function sqlStatement('), src.indexOf('function sqlRun('));
 	const iStmt = sqlStmt.indexOf('undoLog.statement(');
 	const iFire = sqlStmt.indexOf('isFaultTarget(m.sql, reply)');
@@ -52,7 +53,7 @@ test('index.js wiring: armed per object request, fired after the statement, one 
 	assert.match(sqlStmt, /fault\.faultPending = false;/, 'one shot');
 	assert.match(sqlStmt, /m: 'fault-inject'/, 'logged before the kill');
 	assert.match(sqlStmt, /m: 'fault-not-killed'/, 'an isolate that survived is logged');
-	assert.match(src, /fault\.faultPending = false;\s*\/\/ #730: never carried to the next request/, 'cleared after the request');
+	assert.match(request, /fault\.faultPending = false;\s*\/\/ #730: never carried to the next request/, 'cleared after the request');
 });
 
 test('#766 sql-fail: armed only with the var, the spike token and the header; the needle is 3 to 120 characters', () => {
@@ -81,7 +82,7 @@ test('#766 index.js wiring: a request with a reset-class failure drops the objec
 	assert.ok(src.includes('fault.sqlFailAt = null; // #766: nor this'), 'never carried to the next request');
 	assert.ok(/if \(fault\.sqlFailAt && String\(m\.sql\)\.includes\(fault\.sqlFailAt\)\) \{\s*fault\.sqlFailAt = null;/.test(src), 'one shot, before the statement runs');
 	assert.ok(src.includes('ocReqBegin(oc); // #766'), 'each request starts its own record of cache writes');
-	assert.ok(src.includes('const ocForgot = ocReqForget(oc, () => ENV);'), 'the write-loss answer forgets them');
+	assert.ok(engineModuleSrc('php-request').includes('const ocForgot = ocReqForget(oc, () => workerState.ENV);'), 'the write-loss answer forgets them');
 	assert.ok(src.includes('if (req0 && req0.poisoned) return;'), 'a held L2 set of a poisoned request never runs');
 });
 

@@ -16,13 +16,25 @@ Control:
   POST /_drop_puts?n=<n>                      the next n PUTs get no answer (the connection closes: curl 000)
   POST /_put_503?n=<n>                        the next n PUTs answer 503 SlowDown
   PUT  /_seed/<bucket>/<key>                  store an object with no auth
-  GET  /_state                                {"mints": [...bodies], "mint_log": [[time, bucket]...], "objects": [...paths], "denied": n}
+  POST /_unseed/<bucket>/<key>                remove an object with no auth
+  POST /_get_500?path=/<bucket>/<key>         GET of that object answers 500 from now on (a failing source)
+  GET  /_state                                {"mints": [...bodies], "mint_log": [[time, bucket]...], "objects": [...paths], "denied": n, "writes": {bucket: n}}
+A credential minted object-read-only answers 403 to PUT and DELETE (counted in "denied" and never stored),
+as R2 does (#1750). "writes" counts the PUT and DELETE requests that were ALLOWED, per bucket.
+A credential minted with `prefixes` reaches only keys under them: a GET, HEAD or PUT of another key, and a
+list whose prefix is outside them, answer 403 (the same Temporary Credentials API field, #1750 M12).
+PUT  /_seed/<bucket>/<key>?ct=<type>        stores the object with that Content-Type (default octet-stream).
+A GET and HEAD answer the stored Content-Type; a PUT stores the one it was sent.
+A list with max-keys, continuation-token and encoding-type=url pages and escapes as S3 does.
 """
 import http.server, json, sys, threading, time, urllib.parse
 
 lock = threading.Lock()
 objects, creds, mints, mint_log = {}, {}, [], []
 state = {"refuse_mint": False, "expire_after": None, "denied": 0, "drop_puts": 0, "put_503": 0}
+writes = {}
+get_500 = set()
+types = {}
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -57,7 +69,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 mint_log.append([round(time.time(), 3), b.get("bucket")])
                 n = len(mints)
                 kid, sec, tok = "tmpkey%d" % n, "tmpsecret%d" % n, "sessiontoken%d" % n
-                creds[kid] = {"bucket": b.get("bucket"), "token": tok, "left": None}
+                creds[kid] = {"bucket": b.get("bucket"), "token": tok, "left": None, "perm": b.get("permission"), "prefixes": b.get("prefixes") or []}
             return self.send(200, json.dumps({"success": True, "result": {"accessKeyId": kid, "secretAccessKey": sec, "sessionToken": tok}}).encode(), "application/json")
         return self.send(404, b"{}", "application/json")
 
@@ -75,20 +87,40 @@ class H(http.server.BaseHTTPRequestHandler):
                 for c in creds.values():
                     c["left"] = int(q["n"][0])
             self.body(); return self.send(200)
+        if u.path.startswith("/_unseed/"):
+            objects.pop(urllib.parse.unquote(u.path[len("/_unseed"):]), None); self.body(); return self.send(200)
+        if u.path == "/_get_500":
+            get_500.add(q["path"][0]); self.body(); return self.send(200)
         if u.path.startswith("/_seed/"):
-            objects[urllib.parse.unquote(u.path[len("/_seed"):])] = self.body(); return self.send(200)
+            pth = urllib.parse.unquote(u.path[len("/_seed"):])
+            objects[pth] = self.body()
+            if "ct" in q:
+                types[pth] = q["ct"][0]
+            else:
+                types.pop(pth, None)
+            return self.send(200)
         if u.path == "/_state":
-            return self.send(200, json.dumps({"mints": mints, "mint_log": mint_log, "objects": sorted(objects), "denied": state["denied"]}).encode(), "application/json")
+            return self.send(200, json.dumps({"mints": mints, "mint_log": mint_log, "objects": sorted(objects), "denied": state["denied"], "writes": writes, "types": types}).encode(), "application/json")
         return self.send(404)
 
-    def allowed(self, bucket):
+    def allowed(self, bucket, method="GET", key="", qprefix=None):
         # The access key id: the text after "Credential=" up to the first "/" (no regex: CodeQL).
         auth = self.headers.get("authorization", "")
         i = auth.find("Credential=")
         kid = auth[i + len("Credential="):].split("/", 1)[0] if i >= 0 else None
+        region = {"regional-source": "eu-west-1", "regional-target": "us-east-2"}.get(bucket)
+        if region and f"/{region}/s3/aws4_request" not in auth:
+            return False
         with lock:
             c = creds.get(kid)
             ok = bool(c) and c["bucket"] == bucket and self.headers.get("x-amz-security-token") == c["token"]
+            if ok and c.get("prefixes"):
+                probe = qprefix if qprefix is not None else key
+                ok = any(probe.startswith(x) for x in c["prefixes"])
+            if ok and c.get("perm") == "object-read-only" and method in ("PUT", "DELETE", "POST"):
+                ok = False
+            if ok and method in ("PUT", "DELETE"):
+                writes[bucket] = writes.get(bucket, 0) + 1
             if ok and c["left"] is not None:
                 if c["left"] <= 0:
                     ok = False
@@ -103,12 +135,24 @@ class H(http.server.BaseHTTPRequestHandler):
         parts = u.path.lstrip("/").split("/", 1)
         bucket, key = parts[0], (parts[1] if len(parts) > 1 else "")
         data = self.body() if method == "PUT" else b""
-        if not self.allowed(bucket):
+        if not self.allowed(bucket, method, urllib.parse.unquote(key), urllib.parse.parse_qs(u.query).get("prefix", [""])[0] if (method == "GET" and not key) else None):
             return self.send(403, b"<Error><Code>AccessDenied</Code></Error>", "application/xml", head=method == "HEAD")
         path = "/%s/%s" % (bucket, urllib.parse.unquote(key))
+        if bucket == "regional-target" and method == "GET" and not key and "list-type=2" in u.query:
+            if "prefix=sites%2Fblog%2F" not in u.query:
+                return self.send(400, b"prefix must be escaped in signed query")
         if method == "GET" and not key and "list-type=2" in u.query:
-            items = "".join("<Contents><Key>%s</Key><Size>%d</Size></Contents>" % (k[len(bucket) + 2:], len(v)) for k, v in sorted(objects.items()) if k.startswith("/%s/" % bucket))
-            return self.send(200, ('<?xml version="1.0"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">%s<IsTruncated>false</IsTruncated></ListBucketResult>' % items).encode(), "application/xml")
+            q = urllib.parse.parse_qs(u.query)
+            pre = "/%s/%s" % (bucket, q.get("prefix", [""])[0])
+            rows = [(k[len(bucket) + 2:], len(v)) for k, v in sorted(objects.items()) if k.startswith(pre)]
+            start = int(q["continuation-token"][0]) if "continuation-token" in q else 0
+            mk = int(q["max-keys"][0]) if "max-keys" in q else len(rows) or 1
+            page = rows[start:start + mk]
+            more = start + mk < len(rows)
+            enc = (lambda x: urllib.parse.quote(x, safe="/")) if q.get("encoding-type") == ["url"] else (lambda x: x.replace("&", "&amp;").replace("<", "&lt;"))
+            items = "".join("<Contents><Key>%s</Key><Size>%d</Size></Contents>" % (enc(k), n) for k, n in page)
+            nxt = "<NextContinuationToken>%d</NextContinuationToken>" % (start + mk) if more else ""
+            return self.send(200, ('<?xml version="1.0"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">%s%s<IsTruncated>%s</IsTruncated></ListBucketResult>' % (items, nxt, "true" if more else "false")).encode(), "application/xml")
         if method == "PUT":
             with lock:
                 drop = state["drop_puts"] > 0
@@ -122,12 +166,14 @@ class H(http.server.BaseHTTPRequestHandler):
                 return
             if busy:
                 return self.send(503, b"<Error><Code>SlowDown</Code></Error>", "application/xml")
-            objects[path] = data; return self.send(200)
+            objects[path] = data; types[path] = self.headers.get("content-type") or "application/octet-stream"; return self.send(200)
         if method == "DELETE":
             objects.pop(path, None); return self.send(204)
+        if method == "GET" and path in get_500:
+            return self.send(500, b"<Error><Code>InternalError</Code></Error>", "application/xml")
         if path not in objects:
             return self.send(404, b"", head=method == "HEAD")
-        return self.send(200, objects[path], head=method == "HEAD")
+        return self.send(200, objects[path], types.get(path, "application/octet-stream"), head=method == "HEAD")
 
     def route(self, method):
         if self.path.startswith("/api/"):

@@ -36,7 +36,7 @@ IN_CI = bool(os.environ.get("CI"))
 BASE_PATH = os.environ.get("PATH", "/usr/bin:/bin")
 BASE_ENV = {"PATH": BASE_PATH, "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
 Z = "0123456789abcdef0123456789abcdef"
-ACC = "acc1"
+ACC = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 FB = "fallback.zone.example"
 CH = "GET /zones/%s/custom_hostnames?per_page=1" % Z
 fails = 0
@@ -98,7 +98,10 @@ class Stub(http.server.BaseHTTPRequestHandler):
         if n:
             self.rfile.read(n)
         reqs.append(self.command + " " + self.path)
-        code, b = answer["ch"] if "/custom_hostnames" in self.path else answer["zone"]
+        if self.path in ("/logpush/jobs", f"/zones/{Z}/logpush/jobs"):
+            code, b = 200, b'{"success":true,"result":[]}'
+        else:
+            code, b = answer["ch"] if "/custom_hostnames" in self.path else answer["zone"]
         self.send_response(code)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(b)))
@@ -151,7 +154,9 @@ def run_up(ch):
 out, rq = probe((200, ON))
 ok("SaaS on: saas_zone_check rc 0, the plan is exported, the zone GET then the SaaS GET and nothing else", "rc=0 plan=free" in out and rq == ["GET /zones/" + Z, CH], (out, rq))
 rc, out, rq, tf = run_up((200, ON))
-ok("SaaS on: up.sh is not refused (the run goes on to its next gate, a build check offline)", "REFUSED" not in out and rq == ["GET /zones/" + Z, CH], (rc, rq, out))
+ok("SaaS on: up.sh checks Logpush after the SaaS checks and before Terraform",
+   rq == [f"GET /zones/{Z}", CH, "GET /logpush/jobs", f"GET /zones/{Z}/logpush/jobs"]
+   and tf == [] and "REFUSED" not in out, (rc, rq, tf, out))
 for label, ch, want in [("SaaS off", (400, OFF), "Custom Hostnames, Enable"), ("auth refused", (403, AUTH), "SSL and Certificates Read"),
                         ("auth refused as code 10000 on a 400", (400, AUTH), "SSL and Certificates Read"), ("malformed", (200, b"<html>"), "could not be confirmed"),
                         ("an empty 200", (200, b""), "could not be confirmed")]:

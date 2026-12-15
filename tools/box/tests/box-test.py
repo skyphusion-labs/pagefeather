@@ -363,6 +363,10 @@ check("R2: a persistent output 403 ends FAILED even when the job passed",
       (rc, lg.count("403 out/summary.txt"), "PUT FAILED" in lg, "PUT done" in lg), (1, 6, True, False))
 
 lg, rc, R = run_ud(late_ud())
+for name, max_time in (("done", 15), ("out/summary.txt", 300), ("box.log", 300)):
+    args = next((line.split() for line in lg if line.startswith("ARGV ") and line.endswith("/put/" + name)), [])
+    limit = args[args.index("--max-time") + 1] if "--max-time" in args else None
+    check("#2133: %s gets its upload deadline" % name, limit, str(max_time))
 check("late happy: ends done", ("PUT done" in lg, "PUT FAILED" in lg, rc), (True, False, 0))
 check("late happy: ZERO creds GETs before the build-done marker", (idx(lg, "PUT build-done") is not None) and all(i > idx(lg, "PUT build-done") for i, l in enumerate(lg) if l.startswith("GET creds")), True)
 check("late happy: pfjob is killed BEFORE root writes build-done", idx(lg, "pkill -KILL -u pfjob") is not None and idx(lg, "pkill -KILL -u pfjob") < idx(lg, "PUT build-done"), True)
@@ -549,6 +553,8 @@ class MV(http.server.BaseHTTPRequestHandler):
     results = set()
     result_ops = []
     result_write_blocked = False
+    result_delete_blocked = False
+    result_final_head_blocked = False
     def log_message(self, *a): pass
     def j(self, code, obj):
         b = json.dumps(obj).encode(); self.send_response(code); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(b)
@@ -575,8 +581,14 @@ class MV(http.server.BaseHTTPRequestHandler):
         MV.results.add(self.path.split("?")[0])
         self.result_op(200)
     def do_HEAD(self):
+        if MV.result_final_head_blocked and MV.result_ops[-1][0] == "DELETE":
+            self.result_op(503)
+            return
         self.result_op(200 if self.path.split("?")[0] in MV.results else 404)
     def do_DELETE(self):
+        if MV.result_delete_blocked:
+            self.result_op(403)
+            return
         MV.results.discard(self.path.split("?")[0])
         self.result_op(204)
 mvs = http.server.HTTPServer(("127.0.0.1", 0), MV); threading.Thread(target=mvs.serve_forever, daemon=True).start()
@@ -597,6 +609,22 @@ check("R2: a 403 on the canary refuses create before allocating a firewall or in
       (rc, "HTTP 403" in err.getvalue(), MV.create_calls, os.path.exists(MD + "/state-r2-denied/ids.json")), (3, True, [], False))
 MV.result_write_blocked = False
 MV.result_ops.clear()
+for mode, detail, remains in (("delete", "DELETE HTTP 403", True), ("final_head", "final HEAD HTTP 503", False)):
+    flag = "result_" + mode + "_blocked"
+    setattr(MV, flag, True)
+    run = "run-r2-" + mode.replace("_", "-")
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        rc = box.main(["box.py", "create", run, MD + "/job.sh"])
+    probe_path = MV.result_ops[0][1]
+    message = err.getvalue()
+    check("#2133: a failed R2 probe %s names the key and allocates no box" % mode,
+          (rc, detail in message, probe_path.removeprefix("/bkt/") in message,
+           "Nothing was created" in message, MV.create_calls, probe_path in MV.results),
+          (3, True, True, False, [], remains))
+    setattr(MV, flag, False)
+    MV.results.clear()
+    MV.result_ops.clear()
 MV.posted = {}
 os.environ["BOX_STATE_DIR"] = MD + "/state"
 with contextlib.redirect_stdout(io.StringIO()):
@@ -1181,6 +1209,11 @@ _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test
 if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
 check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0)
 
+# 12e. the mr1214 latency attribution job (tools/box/jobs/mr1214-latency, #2549): its own test file, the same way.
+_rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "mr1214-test.py")], env=dict(os.environ), limit=3000)
+if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
+check("mr1214 latency job: tools/box/tests/mr1214-test.py passes (exit 0)", _rc, 0)
+
 # 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
@@ -1263,8 +1296,8 @@ MUTANTS = (
     ("C2-names", "need-creds2 does not check key names", 'case " __KEYS__ " in', 'case " $k " in'),
     ("C2-chars", "need-creds2 does not check value characters", '[[ $v =~ ^[A-Za-z0-9_.:@+/=-]*$ ]] || { rm -f /root/creds2.env.part; fail', 'true || { rm -f /root/creds2.env.part; fail'),
     ("C2-part", "creds2 written in place", '-K "$D/get.cfg" -o /root/creds2.env.part', '-K "$D/get.cfg" -o /root/creds2.env'),
-    ("C2-want-marker", "need-creds2 writes no wants-creds2", 'put_request -K "$D/want.cfg" || fail', 'true || fail'),
-    ("C2-read-marker", "need-creds2 writes no creds2-read", 'put_request -K "$D/read.cfg" || {', 'true || {'),
+    ("C2-want-marker", "need-creds2 writes no wants-creds2", 'put_request 15 60 -K "$D/want.cfg" || fail', 'true || fail'),
+    ("C2-read-marker", "need-creds2 writes no creds2-read", 'put_request 15 60 -K "$D/read.cfg" || {', 'true || {'),
     ("C2-job-limit", "the job has no time limit", '("timeout -k 30 %d bash /root/job.sh" % t["job_timeout_s"]) if creds2 else ', ''),
     ("C2-finish-file", "finish keeps creds2.env", ' /root/creds2.env /root/creds2.env.part; rm -rf', '; rm -rf'),
     ("C2-finish-dir", "finish keeps the url files", '; rm -rf /root/creds2.d\',', '\','),
@@ -1278,6 +1311,8 @@ MUTANTS = (
     ("R2-retry-404", "retry a non-403 upload failure", '[ "$code" = 403 ] && [ "$attempt" -lt 6 ]', '[ "$attempt" -lt 6 ]'),
     ("R2-build-marker", "continue without build-done", 'mark build-done || finish 1', 'mark build-done'),
     ("R2-done-marker", "ignore a failed done marker", 'mark done || rc=1', 'mark done'),
+    ("R2-probe-cleanup", "omit the probe key when cleanup is uncertain",
+     'return "%s. Probe object %r may still exist" % (status, probe)', 'return status'),
     ("R2-probe-marker", "write the canary to a real marker", '"%s/.write-check-%s" % (key, _secrets.token_hex(8))', '"%s/started" % key'),
     ("C2-env-tune", "BOX_JOB_TIMEOUT_S is ignored", 'tune["job_timeout_s"] = int(jt)', 'pass'),
     ("C2-deadline-val", "the deadline is not set", 'deadline=int(time.time()) + life - 60)', 'deadline=0)'),
@@ -1301,6 +1336,7 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         root = tempfile.mkdtemp(); TEMPS.append(root)
         shutil.copytree(SRC_BOX, root + "/tools/box", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(os.path.join(HERE, "..", "..", "..", "tests", "conformance"), root + "/tests/conformance", ignore=shutil.ignore_patterns("__pycache__"))  # the real finalize test runs scan.py and redact.py
+        os.makedirs(root + "/tests/load"); shutil.copy(os.path.join(HERE, "..", "..", "..", "tests", "load", "attrib.py"), root + "/tests/load/attrib.py")  # mr1214-test.py (step 12e) loads it
         os.makedirs(root + "/deploy/wfp/tests"); shutil.copy(os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), root + "/deploy/wfp/tests/fake-s3.py")
         bp = root + ("/tools/box/jobs/fr1208-proof/job.sh" if name.startswith("J-") else "/tools/box/box.py"); src = open(bp).read(); loaded = None
         if edit:

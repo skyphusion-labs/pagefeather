@@ -27,6 +27,8 @@ PY
   if [ $? != 0 ]; then echo "PASS $1: red ($(grep -c '^FAIL' "$T/out.$n") case(s))"; else echo "FAIL $1: the suite stayed GREEN on the mutant"; bad=$((bad + 1)); fi
 }
 mutate "token in the URL" 'await fetchImpl(origin + path, {' "await fetchImpl(origin + path + (mode === 'op' ? (path.includes('?') ? '&' : '?') + 't=' + token : ''), {"
+mutate "readiness sends the operator token" "await get('guest', '/')" "await get('op', '/')"
+mutate "readiness failure proceeds to the other probes" 'return { ok: false, results };' 'break;'
 mutate "a request follows redirects" "method: 'GET', redirect: 'manual'" "method: 'GET', redirect: 'follow'"
 mutate "a guest request carries the token" "headers: mode === 'op' ? {" "headers: true ? {"
 mutate "failures other than 0 pass" "if (f !== '0') {" "if (f === 'never') {"
@@ -69,15 +71,17 @@ mutate "a guest request carries a cookie" "{ 'user-agent': 'pagefeather-site-che
       });" "{ 'user-agent': 'pagefeather-site-check/1', cookie: 'a=b' },
       });"
 mutate "an http:// origin is accepted for any host" "if (origin.startsWith('http://') && !HTTP_OK_RE.test(origin))" "if (false)"
+mutate "a product path above 200 characters is requested" "if (p.length > 200) return false;" "if (false) return false;"
 mutate "a product path that starts with /_ is requested" "if (p.startsWith('/_')) return false;" "if (false) return false;"
 mutate "a product path with an empty segment (//) is requested" "if (p.includes('//')) return false;" "if (false) return false;"
 mutate "a product path with a . segment is requested" "if (p.split('/').includes('.')) return false;" "if (false) return false;"
 mutate "a product path with a .. segment is requested" "if (p.split('/').includes('..')) return false;" "if (false) return false;"
 mutate "a product path with a % is requested" "if (p.includes('%')) return false;" "if (false) return false;"
 mutate "the path charset admits a backslash or a control character" "const PRODUCT_PATH_RE = /^\\/[A-Za-z0-9._~%/-]*\$/;" "const PRODUCT_PATH_RE = /^\\/[^?#]*\$/;"
+mutate "reply headers are printed without a length limit" 'const REPLY_DETAIL_LIMIT = 80;' 'const REPLY_DETAIL_LIMIT = Infinity;'
 mutate "the Location host is printed raw" 'const host = san(loc).replace(' 'const host = loc.replace('
-mutate "cache-control is printed raw" "san(r2.h.get('cache-control') || 'absent')" "(r2.h.get('cache-control') || 'absent')"
-mutate "x-d1-failures is printed raw" 'is [${san(f)}], not a number' 'is [${f}], not a number'
+mutate "cache-control is printed raw" "shortHeader(r2.h.get('cache-control') || 'absent')" "(r2.h.get('cache-control') || 'absent')"
+mutate "x-d1-failures is printed raw" 'is [${shortHeader(f)}], not a number' 'is [${f}], not a number'
 mutate "the first failure is printed raw" 'const clean = san(first);' 'const clean = first;'
 # pagefeather#1799: the permalink mode picks the shop and product paths; the query form is exactly /?product=<slug>
 mutate "plain mode keeps the hardcoded /shop/" "paths[1] = '/?post_type=product';" "paths[1] = '/shop/';"

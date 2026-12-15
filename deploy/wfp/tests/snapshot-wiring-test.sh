@@ -81,5 +81,50 @@ ok "cross.sh (the attacker probes) keeps the plain copy: no cron" "$(grep -q 're
 ok "site schedule renders phase B cron-only, and refuses a workspace with no token and a user Worker without SNAPSHOT_TOKEN" "$(sed -n '/^schedule_one()/,/^}/p' "$WFPD/site" > "$T/sched.sh"; grep -q 'REC_CD" = true' "$T/sched.sh" && grep -q 'output -raw snapshot_token' "$T/sched.sh" && grep -q 'grep -qx SNAPSHOT_TOKEN' "$T/sched.sh" && grep -q '"$got" = "$want"' "$T/sched.sh" && echo 1 || echo 0)"
 ok "site update applies the workspace once when it has no snapshot token, before the secrets are read" "$(u=$(sed -n '/^update_one_inner()/,/^}/p' "$WFPD/site"); a=$(printf '%s\n' "$u" | grep -n 'if ! tfr site output -raw snapshot_token' | cut -d: -f1); b=$(printf '%s\n' "$u" | grep -n 'site_secrets_json "$W/sec.json"' | head -1 | cut -d: -f1); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && echo 1 || echo 0)"
 ok "terraform: snapshot_token is a random_password and a sensitive output" "$(m="$WFPD/terraform/site/main.tf"; grep -q 'resource "random_password" "snapshot_token"' "$m" && sed -n '/^output "snapshot_token"/,/^}/p' "$m" | grep -q 'sensitive = true' && echo 1 || echo 0)"
+for failure in http envelope; do
+  got=$(
+    api() {
+      case "$failure" in
+        (http) printf '%s\n403' '{"success":true,"result":[{"name":"SNAPSHOT_TOKEN"}]}' ;;
+        (envelope) printf '%s\n200' '{"success":false,"result":[]}' ;;
+      esac
+    }
+    ns_secret_names site-one 2>/dev/null
+  ); rc=$?
+  ok "ns_secret_names refuses $failure without printing any names" "$([ "$rc" != 0 ] && [ -z "$got" ] && echo 1 || echo 0)"
+done
+for response in ok http envelope; do
+  (
+    set -o pipefail
+    # Run the real schedule command with all operations before the read-back stubbed.
+    . "$T/sched.sh"
+    SUB=fixture KV_ID=fixture GEN="$T/gen"
+    need_ws() { :; }
+    ws_enter() { :; }
+    site_vars() { REC_CD=false; }
+    kind_a_refuse() { :; }
+    tfr() { :; }
+    ns_secret_names() { echo SNAPSHOT_TOKEN; }
+    snapshot_cron() { :; }
+    render_site_dispatcher() { :; }
+    dispatcher_secrets_json() { :; }
+    wrangler_deploy() { :; }
+    obs_redact_site() { :; }
+    api() {
+      case "$response" in
+        (ok) printf '%s\n200' '{"success":true,"result":{"schedules":[]}}' ;;
+        (http) printf '%s\n403' '{"success":true,"result":{"schedules":[]}}' ;;
+        (envelope) printf '%s\n200' '{"success":false,"result":{"schedules":[]}}' ;;
+      esac
+    }
+    schedule_one one
+  ) > "$T/schedule-$response.log" 2>&1
+  rc=$?
+  case "$response" in
+    ok) ok "site schedule reads back an empty schedule on success" "$([ "$rc" = 0 ] && echo 1 || echo 0)" ;;
+    *) ok "site schedule refuses $response rather than confirming an empty schedule" \
+         "$([ "$rc" = 1 ] && grep -q 'schedules of wp-one cannot be read back' "$T/schedule-$response.log" && echo 1 || echo 0)" ;;
+  esac
+done
 echo "$fails failing check(s)"
 exit $fails

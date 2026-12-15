@@ -21,11 +21,11 @@ IMPORT_CONTENT="$PWD/tests/fixtures/write-truth" IMPORT_MU_PLUGINS="pf-wt-test.p
 DEV_LOCAL=1 DEV_LOG_LEVEL=log DEV_VARS="PHP_RECYCLE:off FAULT_INJECT:sql-fail REQUEST_FRAMES:on CRON_INTERVAL_MS:5000 CRON_IDLE_GATE:off PHP_LOCK_STALE_MS:4000 PHP_LOCK_STALL_MS:2000" ./run.sh _ping > /dev/null || { echo "php-lock-release: wrangler dev did not start"; tail -20 dev.log; exit 1; }
 curl -q -sf -H "x-spike-token: $TOK" -X POST -H "x-admin-password: $PW" "$B/_install" > /dev/null || { echo "php-lock-release: /_install failed"; exit 1; }
 export B TOK
-python3 -I - <<'PY'
-import os, sys, threading, time, urllib.request, urllib.error
+python3 -I -u - <<'PY'
+import json, os, sys, threading, time, urllib.request, urllib.error
 B, TOK = os.environ["B"], os.environ["TOK"]
-def get(path, h, timeout=300):
-    r = urllib.request.Request(B + path, headers={"x-spike-token": TOK, **h})
+def get(path, h, timeout=300, method="GET"):
+    r = urllib.request.Request(B + path, headers={"x-spike-token": TOK, **h}, method=method)
     try:
         with urllib.request.urlopen(r, timeout=timeout) as x: return x.status, {k.lower(): v for k, v in x.headers.items()}, x.read().decode("utf8", "replace")
     except urllib.error.HTTPError as e: return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read().decode("utf8", "replace")
@@ -104,15 +104,29 @@ check("6. the oracle: the control and R3's write are kept; the late end did not 
 #    schedule request and consumed by the leg's first REPLACE); a request that queues behind it is shed and the leg is ENDED; then a killed GET
 #    that writes (it also releases the leg) must get the write-loss 500, g1 + 1, never be retried onto its kept part (g1 1 -> 3).
 LEGNEEDLE = "REPLACE INTO `wp_pf_wt`"
-def schedule_stall(resume_ms=None):
-    seam = {"x-pf-fault-stall": LEGNEEDLE}
-    if resume_ms is not None:
-        seam["x-pf-fault-stall-ms"] = str(resume_ms)
-    # Check the schedule in the same request. A later status request could take the shed
-    # response and release the lock before the request that tests the shed.
-    status, _, body = req("cronsched", seam=seam, oc_off=False)
+def schedule_stall():
+    # Check the schedule in the same request. A later PHP request could take the shed response.
+    status, _, body = req("cronsched", seam={"x-pf-fault-stall": LEGNEEDLE}, oc_off=False)
     if status != 200 or body.strip() != "scheduled=1":
         raise RuntimeError("could not schedule the cron stall (HTTP %s)" % status)
+
+def release_stall(needle):
+    status, _, body = get("/_purgestate", {
+        "x-pf-fault": "sql-fail", "x-pf-fault-stall-release": "1",
+        "x-pf-fault-stall-release-needle": needle,
+    }, timeout=15, method="POST")
+    if status != 200 or json.loads(body).get("released") != 1:
+        raise RuntimeError("could not release the stall for %r (HTTP %s)" % (needle, status))
+
+def cron_run():
+    status, _, body = get("/_purgestate", {}, timeout=15)
+    if status != 200:
+        raise RuntimeError("could not read the cron run record (HTTP %s)" % status)
+    return json.loads(body)["cronRun"] or {}
+
+def cron_finished(started_at):
+    marker = json.dumps({"m": "cron", "deferred": "ended", "startedAt": started_at}, separators=(",", ":"))
+    return bool(logs(marker))
 
 st, _, _ = req("getwrites"); g1 = lambda: value("g1")
 before = g1()
@@ -126,34 +140,45 @@ st, h, _ = req("getwrites", seam={"x-pf-fault-kill": "after-handle", "x-pf-fault
 after = value("g1")
 check("7. the killed GET that writes: the write-loss 500, not retried (the ended leg did not close its frame)", st == 500 and bool(h.get("x-write-loss")) and not h.get("x-isolate-retry"), "%s %s %s" % (st, h.get("x-write-loss"), h.get("x-isolate-retry")))
 check("7. the oracle: its kept part ran once (g1 + 1), never twice", after == "v=%d" % (int(before[2:]) + 1), "%s -> %s" % (before, after))
-# 8. (R1584B finding 1, ernst's driver) An ended cron leg that RESUMES while a new request is inside a PHP transaction must not roll it back. The leg
-#    stalls at its write and resumes by itself after 11 s; a queued request is shed and the leg is ended; R then runs START TRANSACTION, writes txna and
-#    stalls at txnb for 9 s, so the ended leg resumes while R is mid-transaction. R must answer 200 with BOTH rows kept (the alarm's own close, a
-#    line outside the lock, used to roll R's transaction back: R answered 200 and txna was gone, 3 of 3).
+# 8. (R1584B finding 1) An ended cron leg that resumes while R holds a PHP transaction must not roll it back.
+# Keep the leg stalled until the lock sheds a waiter. Release the leg when R stalls after writing txna.
+# Keep R suspended until the alarm records that the ended leg has finished, then verify both rows.
 req("put", "txna", "none"); req("put", "txnb", "none")
 s0 = stalls(); e0 = len(logs('"event":"run-ended"'))
-schedule_stall(11000)
-check("8. the cron leg stalled (it resumes by itself after 11 s)", until(lambda: stalls() > s0, 150))
+schedule_stall()
+check("8. the cron leg stalled", until(lambda: stalls() > s0, 150))
 st, _, _ = req("get", "control", timeout=60)
 check("8. a request queued behind it is shed and the leg is ended", st in (429, 503) and until(lambda: len(logs('"event":"run-ended"')) > e0, 8), str(st))
+leg_started = cron_run()["startedAt"]
 rr = {}
-def run_r(): rr["r"] = req("txn2", seam={"x-pf-fault-stall": "'txnb'", "x-pf-fault-stall-ms": "9000"}, timeout=120)
+txnb_needle = "'txnb'"
+def run_r(): rr["r"] = req("txn2", seam={"x-pf-fault-stall": txnb_needle}, timeout=120)
 s1 = stalls(); thr = threading.Thread(target=run_r); thr.start()
-check("8. R is mid-transaction (stalled at txnb)", until(lambda: stalls() > s1, 20))
-thr.join(100); time.sleep(1)
+r_stalled = until(lambda: stalls() > s1, 20)
+check("8. R is mid-transaction (stalled at txnb)", r_stalled)
+if r_stalled:
+    try:
+        release_stall(LEGNEEDLE)
+        check("8. the ended cron leg finished while R held the transaction",
+              until(lambda: cron_finished(leg_started), 15) and thr.is_alive())
+    finally:
+        release_stall(txnb_needle)
+thr.join(100)
 check("8. R answers 200", bool(rr.get("r")) and rr["r"][0] == 200, str(rr.get("r", ("none",))[0]))
 check("8. the oracle: R's transaction was NOT rolled back: txna AND txnb are kept", value("txna") == "v=written" and value("txnb") == "v=written", value("txna") + " " + value("txnb"))
 
 # 9. (R1584B, mutant c1) An ended leg must not judge the NEW run's failures. While the ended leg is suspended, a new request has a PLATFORM failure
 #    recorded; when the leg resumes it must log no write-loss of its own (kind cron) and drop nothing of the new run.
 s0 = stalls(); e0 = len(logs('"event":"run-ended"')); k0 = len(logs('"kind":"cron"'))
-schedule_stall(12000)
+schedule_stall()
 check("9. the cron leg stalled again", until(lambda: stalls() > s0, 150))
 req("get", "control", timeout=60)
 check("9. and was ended", until(lambda: len(logs('"event":"run-ended"')) > e0, 8))
+leg_started = cron_run()["startedAt"]
 st, _, _ = req("put", "cc1", "written", seam={"x-pf-fault-sql": "'cc1'", "x-pf-fault-sql-kind": "storage"})
 check("9. the new request had a platform failure (not a 2xx)", st >= 400, str(st))
-time.sleep(14)  # the ended leg resumes 12 s after its stall
+release_stall(LEGNEEDLE)
+check("9. the ended cron leg finished after the new failure", until(lambda: cron_finished(leg_started), 15))
 check("9. the ended leg logged NO write-loss of kind cron for the new run's failure", len(logs('"kind":"cron"')) == k0, "%d -> %d" % (k0, len(logs('"kind":"cron"'))))
 print("php-lock-release: %d failing" % len(fails))
 sys.exit(1 if fails else 0)

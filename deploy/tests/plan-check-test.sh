@@ -57,15 +57,33 @@ class H(http.server.BaseHTTPRequestHandler):
         else: self.send(404, '{"success":false,"errors":[{"code":10007,"message":"not found"}]}')
 http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
-# Signal driver: runs argv in its OWN process group, sends the signal to the whole group after 1 s (a box job's timeout, Ctrl-C).
+# Signal driver: runs argv in its own process group. For a plan probe, wait until the stub sees the
+# request that should be in flight. The standalone cf_curl cases use a slow curl stub.
 cat > "$T/drv.py" <<'DRV'
-import os, signal, subprocess, sys, time
-sig = getattr(signal, sys.argv[1]); p = subprocess.Popen(sys.argv[2:], start_new_session=True)
-time.sleep(1); os.killpg(p.pid, sig); p.wait()
+import os, pathlib, signal, subprocess, sys, time
+
+sig = getattr(signal, sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+method = os.environ.get("SIGNAL_METHOD")
+if method:
+    log = pathlib.Path(os.environ["SIGNAL_API_LOG"])
+    until = time.monotonic() + 10
+    while not (log.exists() and any(row.startswith(method + " ") for row in log.read_text().splitlines())):
+        if p.poll() is not None or time.monotonic() >= until:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            sys.exit("signal driver did not see " + method)
+        time.sleep(0.05)
+else:
+    time.sleep(1)
+os.killpg(p.pid, sig)
+p.wait()
 DRV
 # deploy.sh VARIANT=a must get past every local check to the plan check: npm engine (no fetch), an external MySQL host.
 run() { # run <scenario> [port override] ; sets rc, $T/out, $T/calls, $T/api.log
-  local scen=$1 port=${2:-}
+  local scen=$1 port=${2:-} signal_method=
+  case "$scen" in slowput) signal_method=PUT ;; slowdel) signal_method=DELETE ;; esac
   rm -f "$T/calls" "$T/api.log" "$T/api.log.put"; : > "$T/out"; rm -rf "$T"/pf-cfapi.* "$T"/pf-plancheck.*
   if [ -z "$port" ]; then
     port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
@@ -73,7 +91,7 @@ run() { # run <scenario> [port override] ; sets rc, $T/out, $T/calls, $T/api.log
     for _ in 1 2 3 4 5 6 7 8 9 10; do python3 -c 'import socket,sys; socket.create_connection(("127.0.0.1",int(sys.argv[1])),1)' "$port" 2>/dev/null && break; sleep 0.3; done
   fi
   rm -f "$T/bin/od"; [ -z "${ODFAIL:-}" ] || { printf '#!/bin/bash\nexit 1\n' > "$T/bin/od"; chmod +x "$T/bin/od"; }
-  ( cd "$ROOT" && ${SIG:+python3 "$T/drv.py" $SIG} env -i HOME="$T" PATH="$T/bin:$PATH" TMPDIR="$T" GONE_WAIT_S=${GW:-2} GONE_POLL_S=0.3 CLOUDFLARE_API_TOKEN=test-token ACCOUNT_ID=acct0000 NAME=plancheck \
+  ( cd "$ROOT" && SIGNAL_METHOD="$signal_method" SIGNAL_API_LOG="$T/api.log" ${SIG:+python3 "$T/drv.py" $SIG} env -i HOME="$T" PATH="$T/bin:$PATH" TMPDIR="$T" GONE_WAIT_S=${GW:-2} GONE_POLL_S=0.3 CLOUDFLARE_API_TOKEN=test-token ACCOUNT_ID=acct0000 NAME=plancheck \
       VARIANT=a MYSQL=external MYSQL_HOST=db.example.com MYSQL_USER=u MYSQL_PASSWORD=p MYSQL_DATABASE=d PLACEMENT=smart PHP_ENGINE=npm \
       PF_CF_API_BASE="http://127.0.0.1:$port" CF_RETRY_BASE_S=0 CF_RETRY_TRIES=2 ${XENV:-} \
       "$BASH" deploy/deploy.sh ) > "$T/out" 2>&1; rc=$?
@@ -171,6 +189,15 @@ for case in "MYSQL_HOST=:MYSQL_HOST" "MYSQL_PASSWORD=:MYSQL_PASSWORD" "MYSQL=vul
   XENV=${case%%:*}; want=${case##*:}; run free; XENV=
   ok "MISSING $want: exit 2, refuses with 'set $want', no API call, nothing ran (rc $rc)" "$([ $rc = 2 ] && grep -q "set $want" "$T/out" && [ -z "$(alog)" ] && [ -z "$(calls)" ] && ! grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
 done
+for config in "aws wp.cluster-abc123.us-east-1.rds.amazonaws.com" "gcp 203.0.113.10"; do
+  provider=${config%% *}; host=${config#* }
+  XENV="HYPERDRIVE_PROVIDER=$provider MYSQL_HOST=$host MYSQL_CA_CERTIFICATE_ID=" run free
+  ok "$provider needs a CA before the Paid plan probe" "$([ "$rc" = 2 ] && grep -q MYSQL_CA_CERTIFICATE_ID "$T/out" && [ -z "$(alog)" ] && echo 1 || echo 0)"
+  XENV="HYPERDRIVE_PROVIDER=$provider MYSQL_HOST=$host MYSQL_CA_CERTIFICATE_ID=01234567-89ab-cdef-0123-456789abcdef" run free
+  ok "$provider with a CA reaches the Paid plan probe" "$(alog | grep -q '^PUT' && grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
+done
+XENV="MYSQL_HOST=wp.abc123.us-east-1.rds.amazonaws.com" run free
+ok "an existing unlabelled RDS origin needs no new input" "$(alog | grep -q '^PUT' && grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
 ok "the check runs only for variant a: b-dosql never calls it" "$(grep -q 'if \[ "\$VARIANT" = a \]; then' "$ROOT/deploy/deploy.sh" && grep -B1 -A3 'plan-check.sh' "$ROOT/deploy/deploy.sh" | grep -q 'plan_check_a' && echo 1 || echo 0)"
 [ "$fails" = 0 ] && echo "plan-check-test: all passed" || echo "plan-check-test: $fails FAILED"
 exit $((fails > 0))

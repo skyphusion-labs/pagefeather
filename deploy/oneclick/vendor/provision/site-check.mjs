@@ -1,5 +1,5 @@
 // The post-install check of one site (psi1205, pagefeather#1723), the node twin of deploy/doctor-lib/site-check.sh.
-// The same three checks, the same rules, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does
+// The same checks, the same rules, each FAIL CLOSED (a missing header, a non-200, a timeout or a body that does
 // not parse is red, never green):
 //   1. operator GET of /, the shop (WooCommerce on) and one product page: x-d1-failures must be 0. The shop and product paths follow
 //      the permalink mode the Store API shows (pagefeather#1799), the same rule as site-check.sh: path form (pretty) is /shop/ and the
@@ -8,6 +8,7 @@
 //   2. guest GET of each, twice: the second must answer cf-cache-status HIT (UPDATING, STALE, REVALIDATED also pass). A MISS or EXPIRED is read again until HIT or hitWaitMs (30 s; 0 = no wait), pagefeather#1960.
 //   3. approach A: /_ocversions. OBJECT_CACHE_VERSIONS on and the table not complete is red. No table, with the Worker
 //      answering x-oc-versions: no-table (the #1720 fail-safe), is a WARN. Table true with a missing trigger is red always.
+//   4. active WooCommerce: the deployed build id must end in -wooprimed (#1830).
 // The token lives in memory and goes only in the x-spike-token header of an operator request. It is never in the result,
 // in a URL or in a log line. No request that carries it follows a redirect (redirect: 'manual'); a 3xx is red and names
 // the Location host. The origin is the caller's, never one read from a reply (the product page is only a PATH).
@@ -32,6 +33,7 @@ const PRODUCT_PATH_RE = /^\/[A-Za-z0-9._~%/-]*$/;
 // segment (//), no . or .. segment, no % and no backslash or control character (PRODUCT_PATH_RE leaves those out), and its first
 // segment does not start with _. One line per rule.
 function plainProductPath(p) {
+  if (p.length > 200) return false;
   if (!PRODUCT_PATH_RE.test(p)) return false;
   if (p.startsWith('/_')) return false;
   if (p.includes('//')) return false;
@@ -44,9 +46,11 @@ function plainProductPath(p) {
 const QUERY_PRODUCT_RE = /^\/\?product=[a-z0-9][a-z0-9-]{0,199}$/;
 const HTTP_OK_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/; // http:// sends the token in clear text: loopback only
 const san = (s) => String(s).replace(/[^\x20-\x7e]/g, ''); // a reply value is printed as printable ASCII only
+const REPLY_DETAIL_LIMIT = 80;
+const shortHeader = (s) => san(s).slice(0, REPLY_DETAIL_LIMIT);
 
 export async function checkSite({
-  origin, token, kind = 'a', woo, versionsOn = true, fetchImpl = fetch,
+  origin, token, kind = 'a', woo, versionsOn = true, versionsRequired = false, fetchImpl = fetch,
   timeoutMs = 60000, settleMs = 2000, hitWaitMs = 30000, hitStepMs = 3000, waitMs = 0, retryMs = 3000, withholdFirstFailure = false,
   noSiteWaitMs = 0, stopOnSameAccountRefusal = false, log = () => {},
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -81,7 +85,7 @@ export async function checkSite({
     if (r.status >= 300 && r.status < 400) {
       const loc = r.h.get('location') || '';
       const host = san(loc).replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '');
-      fail(`${label}: HTTP ${r.status}, a redirect to host [${host || 'none'}]; the check never follows one with the token`);
+      fail(`${label}: HTTP ${r.status}, a redirect to host [${host.slice(0, REPLY_DETAIL_LIMIT) || 'none'}]; the check never follows one with the token`);
     } else if (r.status === 0) fail(`${label}: no answer within ${Math.round(timeoutMs / 1000)}s (a timeout or a connection failure)`);
     else fail(`${label}: HTTP ${r.status}, not 200`);
   };
@@ -112,7 +116,8 @@ export async function checkSite({
           add('PENDING', `GET / still answers 404 x-wfp-error no-site after ${Math.round(elapsed / 1000)}s: the site map entry has not reached this edge yet (KV reads can lag a write by about 60 s). The site was not judged. Re-run the check in a minute`);
           return { ok: false, pending: true, results };
         }
-        break;
+        notOk('guest GET / (readiness check)', r);
+        return { ok: false, results };
       }
       if (ns) waitedNoSite = true;
       log(`site check: GET / after ${Math.round(elapsed / 1000)}s: HTTP ${r.status || 'no answer'}, x-wfp-error ${san(r.h.get('x-wfp-error') || 'none').slice(0, 40)}${ns ? ' (site map still propagating)' : ''}; retrying in ${Math.round(retryMs / 1000)}s`);
@@ -134,6 +139,19 @@ export async function checkSite({
       paths = ['/', '/shop/'];
       if (r.status !== 200) fail(`product page: GET /wp-json/wc/store/v1/products answered [${r.status}] (WooCommerce is on); no product page to check`);
       else {
+        const [path, field] = kind === 'a' ? ['/_cron-build', 'worker'] : ['/_build', 'build'];
+        const reply = await get('op', path);
+        let build;
+        if (reply.status === 200) {
+          try { build = JSON.parse(reply.text)?.[field]; } catch {}
+        }
+        if (typeof build !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(build)) {
+          fail(`WooCommerce OPcache: cannot verify the build id from ${path} (HTTP ${reply.status}); check the deployed build and the operator token`);
+        } else if (build.endsWith('-wooprimed')) {
+          add('PASS', 'WooCommerce OPcache: the deployed build is primed');
+        } else {
+          fail('WooCommerce OPcache: WooCommerce is active on an unprimed build. Rebuild and deploy with WOO_ACTIVE=1');
+        }
         let permalink = '';
         try { const d = JSON.parse(r.text); permalink = Array.isArray(d) && d[0] && typeof d[0].permalink === 'string' ? d[0].permalink : ''; }
         catch { fail('product page: the Store API answer did not parse (fail closed)'); permalink = null; }
@@ -163,9 +181,9 @@ export async function checkSite({
     if (r.status !== 200) { notOk(`operator GET ${p}`, r); continue; }
     const f = r.h.get('x-d1-failures');
     if (f === null) { fail(`operator GET ${p}: no x-d1-failures header (the answer cannot be judged; fail closed)`); continue; }
-    if (!/^[0-9]+$/.test(f)) { fail(`operator GET ${p}: x-d1-failures is [${san(f)}], not a number`); continue; }
+    if (!/^[0-9]+$/.test(f)) { fail(`operator GET ${p}: x-d1-failures is [${shortHeader(f)}], not a number`); continue; }
     if (f !== '0') {
-      fail(`operator GET ${p}: x-d1-failures is ${f}`);
+      fail(`operator GET ${p}: x-d1-failures is ${shortHeader(f)}`);
       const first = r.h.get('x-d1-first-failure');
       if (first !== null) {
         if (withholdFirstFailure) add('NOTE', 'first failure: withheld (CI is set; it can hold site data)');
@@ -205,7 +223,7 @@ export async function checkSite({
     const up = (st || '').toUpperCase();
     // HIT, UPDATING, STALE and REVALIDATED are served from the edge cache (a page past its TTL answers UPDATING while it renews).
     if (up === 'HIT' || up === 'UPDATING' || up === 'STALE' || up === 'REVALIDATED') add('PASS', `guest GET ${p}: second answer cf-cache-status ${up}${up === 'HIT' ? '' : ' (served from the edge cache)'}${waitedMs ? ` after ${Math.round(waitedMs / 1000)} s` : ''}`);
-    else fail(`guest GET ${p}: second answer is not a HIT (cf-cache-status [${san(st || 'absent')}], cache-control [${san(r2.h.get('cache-control') || 'absent')}]); the page is not edge-cached. Read x-d1-failures as the operator for the cause`);
+    else fail(`guest GET ${p}: second answer is not a HIT (cf-cache-status [${shortHeader(st || 'absent')}], cache-control [${shortHeader(r2.h.get('cache-control') || 'absent')}]); the page is not edge-cached. Read x-d1-failures as the operator for the cause`);
   }
 
   if (kind === 'a') {
@@ -218,6 +236,7 @@ export async function checkSite({
       else if (d.table && d.complete) add('PASS', '/_ocversions: the versions table and its triggers are complete');
       else if (d.table) fail('/_ocversions: table true, complete false (a table with a missing trigger): the object cache would treat the site as versioned and keep stale options');
       else if (!versionsOn) add('PASS', '/_ocversions: no versions table, OBJECT_CACHE_VERSIONS is off (options stay per request)');
+      else if (noTable && versionsRequired) fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and there is no versions table (the Worker answers x-oc-versions: no-table); this door installs the table itself, so a missing table is a failed install, not a safe state. Finish with POST /_ocversions?op=install');
       else if (noTable) add('WARN', '/_ocversions: OBJECT_CACHE_VERSIONS is on and there is no versions table; the Worker answers x-oc-versions: no-table, so options stay per request (safe)');
       else fail('/_ocversions: OBJECT_CACHE_VERSIONS is on and the table is incomplete (table false); the Worker does not answer x-oc-versions: no-table, so every request reads a missing table and no page is edge-cached');
     }

@@ -64,6 +64,16 @@ export const WFP_SUBCOMMANDS = {
 
 export const SUBCOMMANDS = {
   wfp: { about: 'Workers for Platforms: setup, teardown and site (pagefeather wfp --help)', subcommands: WFP_SUBCOMMANDS },
+  bunny: {
+    about: 'add or remove an experimental Bunny Edge site with MySQL or SQLite',
+    usage: async () => (await import('../deploy/bunny/cli.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/bunny/cli.mjs')).main(argv, env, io),
+  },
+  'bunny-jobs': {
+    about: 'start, check, and stop schedules for a Bunny site',
+    usage: async () => (await import('../deploy/provision/bunny-jobs.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/provision/bunny-jobs.mjs')).main(argv, env, io),
+  },
   onboard: {
     about: 'make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)',
     usage: async () => ONBOARD_USAGE,

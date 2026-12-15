@@ -160,7 +160,8 @@ test('index.js: every call of the moved functions passes ENV and the purge objec
 	const calls = (name) => [...src.matchAll(new RegExp('(?<!function )\\b' + name + '\\(([^;\\n]*)', 'g'))].map((m) => m[1]);
 	const sp = calls('schedulePurge');
 	assert.equal(sp.length, 3, 'three schedulePurge calls: ' + JSON.stringify(sp));
-	assert.equal(sp.filter((a) => /^ctx, ENV, purge\)/.test(a)).length, 2);
+	assert.equal(sp.filter((a) => /^ctx, ENV, purge\)/.test(a)).length, 1);
+	assert.equal(sp.filter((a) => /^ctx, workerState\.ENV, purge\)/.test(a)).length, 1);
 	assert.equal(sp.filter((a) => /^oc\.ocCtx, ctx\.env, ctx\.purge\)/.test(a)).length, 1);
 	assert.deepEqual(calls('kickPurge').map((a) => a.replace(/\).*$/, '')), ['ctx, ENV, purge']);
 	const vp = calls('versionedPagesRequest');

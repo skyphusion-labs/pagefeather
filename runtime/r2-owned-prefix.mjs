@@ -59,6 +59,7 @@ export function refuseDeployOwned(key) {
 
 // The keys an op would change, in the order it changes them. Reads (get, head, info, list,
 // the source of a plain copy) change nothing. A move deletes its source.
+// An unknown kind has no rule and returns null.
 export function mutatedKeys(op) {
 	switch (op && op.op) {
 		case 'put':
@@ -71,8 +72,13 @@ export function mutatedKeys(op) {
 			return op.dest ? [op.dest] : [];
 		case 'images':
 			return (op.jobs || []).filter((j) => j && j.dest).map((j) => j.dest);
-		default:
+		case 'get':
+		case 'head':
+		case 'info':
+		case 'list':
 			return [];
+		default:
+			return null;
 	}
 }
 
@@ -91,18 +97,25 @@ export function readKeys(op) {
 			return op.src ? [op.src] : [];
 		case 'images':
 			return (op.jobs || []).filter((j) => j && j.src).map((j) => j.src);
-		default:
+		case 'put':
+		case 'delete':
+		case 'reserve':
 			return [];
+		default:
+			return null;
 	}
 }
 
 // The first refusal for an op, or null.
 export function refuseOp(op) {
-	for (const k of mutatedKeys(op)) {
+	const writes = mutatedKeys(op);
+	const reads = readKeys(op);
+	if (writes === null || reads === null) return { ok: false, error: 'unknown r2 op' };
+	for (const k of writes) {
 		const r = refuseDeployOwned(k);
 		if (r) return r;
 	}
-	for (const k of readKeys(op)) {
+	for (const k of reads) {
 		if (isReadGuarded(k)) return { ok: false, error: 'r2 key is deploy-owned' };
 	}
 	return null;

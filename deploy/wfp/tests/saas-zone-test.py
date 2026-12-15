@@ -21,7 +21,9 @@ import http.server
 import json
 import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -185,7 +187,7 @@ def tf_init(d):
 SCHEMA = {}
 
 
-def write_state(d, zone=None, fallback=None, saas=True, account="acc1"):
+def write_state(d, zone=None, fallback=None, saas=True, account="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"):
     """A state like the reference's: the namespace and the site map, and (saas) the five SaaS resources at the
     UN-INDEXED addresses a state made before the count holds. Every schema attribute is present (null unless set)."""
     if not SCHEMA:
@@ -271,8 +273,8 @@ else:
         ok("B3 control: a drifted ruleset name makes the same check see a delete and a create", len(bad2) == 1 and "waf_custom[0]" in bad2[0], bad2 or txt)
 
         # A2 at the Terraform level: the 32-hex gate and the validations (lib.sh keeps blank out before it gets here).
-        write_state(d0, saas=False, account="acc1")
-        base = {"TF_VAR_account_id": "acc1"}
+        write_state(d0, saas=False, account="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        base = {"TF_VAR_account_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 
         def tfplan(extra):
             e = dict(base); e.update(extra)
@@ -313,13 +315,13 @@ else:
 
         def shared_apply(d, env, guard_removed=False):
             open(calls, "w").close()
-            e = {"PATH": bin_dir + ":" + (mut_dir + ":" if guard_removed else "") + BASE_ENV["PATH"], "TF_VAR_account_id": "acc1"}
+            e = {"PATH": bin_dir + ":" + (mut_dir + ":" if guard_removed else "") + BASE_ENV["PATH"], "TF_VAR_account_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
             e.update(TFENV); e.update(env)
             rc, out, err = bash(SA % (LIB, d), e)
             c = open(calls).read().split()
             return int(re.search(r"rc=(\d+)", out).group(1)), c.count("apply"), "apply-plan-file-exists" in c, out + err
 
-        write_state(d0, REF_SAAS, REF_FALLBACK, True, "acc1")
+        write_state(d0, REF_SAAS, REF_FALLBACK, True, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         rc, applies, planfile, txt = shared_apply(d0, {})
         listed = [a for a in OLD if a + "[0]" in txt]
         ok("B1: SaaS resources in the state and the input unset: exit 2, zero applies, all five addresses listed", rc == 2 and applies == 0 and len(listed) == 5 and "never deletes" in txt, (rc, applies, txt))
@@ -335,7 +337,7 @@ else:
             ok("#1911 replace arm control: with the guard removed the same drifted run APPLIES (the zero above can go red)", rc == 0 and applies == 1, (rc, applies, txt))
         rc, applies, planfile, txt = shared_apply(d0, {"TF_VAR_saas_zone_id": REF_SAAS, "TF_VAR_saas_fallback_hostname": REF_FALLBACK, "TF_VAR_saas_zone_plan": "pro"})
         ok("B1: the same state with the inputs set applies, once, THE PLAN FILE", rc == 0 and applies == 1 and planfile, (rc, applies, planfile, txt))
-        write_state(d0, saas=False, account="acc1")
+        write_state(d0, saas=False, account="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         rc, applies, planfile, txt = shared_apply(d0, {})
         ok("B1: a state with no SaaS resources and no input (a stranger) applies", rc == 0 and applies == 1 and planfile, (rc, applies, txt))
 shutil.rmtree(T, ignore_errors=True)
@@ -449,29 +451,47 @@ def run_cmd(cmd, env, kill_on=None, timeout=25):
     open(calls2, "w").close()
     del Stub.log[:]
     e = {"PATH": bin2 + ":" + BASE_ENV["PATH"], "HOME": BASE_ENV["HOME"], "TMPDIR": BASE_ENV["TMPDIR"], "WFP_API": API, "WFP_STATE": "local",
-         "CLOUDFLARE_API_TOKEN": "t", "ACCOUNT_ID": "acc1", "BUILD": "0", "GONE_WAIT_S": "1"}
+         "CLOUDFLARE_API_TOKEN": "t", "ACCOUNT_ID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "BUILD": "0", "GONE_WAIT_S": "1",
+         "PF_TF_PLUGIN_CACHE": "off"}
     e.update(env)
-    p = subprocess.Popen(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=WFP)
-    out = ""
-    t0 = time.time()
-    import select
-    while time.time() - t0 < timeout:
-        r, _, _ = select.select([p.stdout], [], [], 0.2)
-        if r:
-            line = p.stdout.readline()
-            if not line:
-                break
-            out += line
-            if kill_on and kill_on in out:
-                break
-        elif p.poll() is not None:
-            out += p.stdout.read()
-            break
-    if p.poll() is None:
-        p.kill()
-    p.wait()
+    marker = kill_on.encode() if kill_on else None
+    deadline = time.monotonic() + timeout
+    output = bytearray()
+    with subprocess.Popen(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          cwd=WFP, start_new_session=True) as p:
+        try:
+            while (remaining := deadline - time.monotonic()) > 0:
+                ready, _, _ = select.select([p.stdout], [], [], remaining)
+                if not ready:
+                    break
+                # Read the same pipe select watches. readline() can hold later lines
+                # in Python's buffer while select waits for more bytes from the child.
+                chunk = os.read(p.stdout.fileno(), 4096)
+                if not chunk:
+                    p.wait(timeout=max(0, deadline - time.monotonic()))
+                    break
+                output.extend(chunk)
+                if marker and marker in output:
+                    break
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            if p.returncode is None:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    out = output.decode(errors="replace")
     return p.returncode, out, len(Stub.log), len(open(calls2).read().split("\n")) - 1
 
+
+# One write can put the marker in Python's buffer even after the pipe stops
+# being readable. Keep the child alive after the write to exercise that case.
+_, out, _, _ = run_cmd(
+    [sys.executable, "-c", "import os, time; os.write(1, b'sites: none\\n\\nprobe wp-probe\\n'); time.sleep(5)"],
+    {}, kill_on="probe wp-probe", timeout=2,
+)
+ok("#2524: a marker in a burst of child output is read before the deadline", "probe wp-probe" in out, out)
 
 B = {"WFP_CUSTOM_DOMAIN": "1"}
 for name, cmd in CMDS.items():
@@ -485,9 +505,9 @@ rc, out, reqs, tfc = run_cmd(CMDS["site add"], dict(B, WFP_SUBDOMAIN="sites.exam
 ok("D1 control: with valid values site add passes the check and the counter sees a terraform call (%d)" % tfc, "needs WFP_SUB" not in out and tfc >= 1, out)
 # the kind a preflight
 KA = '. "$0"; ADOPT_HD_ID=%s MYSQL_HOST=h.example MYSQL_DATABASE=shop MYSQL_USER=u PLACEMENT=aws:us-east-1 ALLOW_KIND_A_CUSTOM_DOMAIN=1 WFP_CUSTOM_DOMAIN=1 %s a_inputs_check; echo "rc=$?"'
-rc, out, err = bash(KA % ("0" * 32, "WFP_ZONE_ID=" + Z), {"ACCOUNT_ID": "acc1"}, [LIB])
+rc, out, err = bash(KA % ("0" * 32, "WFP_ZONE_ID=" + Z), {"ACCOUNT_ID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, [LIB])
 ok("D1 kind a preflight (kind-a.sh a_inputs_check), phase B with no WFP_SUBDOMAIN: exit 2 naming it", "rc=2" in out and "needs WFP_SUBDOMAIN" in err, out + err)
-rc, out, err = bash(KA % ("0" * 32, "WFP_ZONE_ID=" + Z + " WFP_SUBDOMAIN=sites.example.com"), {"ACCOUNT_ID": "acc1"}, [LIB])
+rc, out, err = bash(KA % ("0" * 32, "WFP_ZONE_ID=" + Z + " WFP_SUBDOMAIN=sites.example.com"), {"ACCOUNT_ID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, [LIB])
 ok("D1 kind a preflight control: with both values the preflight passes", "rc=0" in out, out + err)
 # up.sh also checks the SaaS pair before any request or terraform call (A4)
 rc, out, reqs, tfc = run_cmd(CMDS["up.sh"], {"WFP_SAAS_ZONE_ID": Z})

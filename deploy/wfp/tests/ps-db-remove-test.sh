@@ -146,7 +146,7 @@ adddb() { touch "$T/psd/db/$1__$2"; printf '%s\n' "${@:3}" > "$T/psd/users/$1__$
 python3 -I "$HERE/fake-account.py" "$T/port" "$STATE" & pid=$!
 trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; rm -rf "$T"' EXIT
 for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
-export PATH="$T/bin:$PATH" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=test-account
+export PATH="$T/bin:$PATH" WFP_API="http://127.0.0.1:$(cat "$T/port")" CLOUDFLARE_API_TOKEN=test NAMESPACE=wp-wfp ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export GONE_WAIT_S=1 GONE_POLL_S=1 PS_GONE_TRIES=2 PS_GONE_POLL_S=1
 export PLANETSCALE_SERVICE_TOKEN=svc-token-value PLANETSCALE_SERVICE_TOKEN_ID=svc-id
 unset CLOUDFLARE_ACCOUNT_ID WFP_STATE DELETE_DATABASE WFP_NO_DB_DELETE WFP_CONFIRM_TTY
@@ -232,7 +232,7 @@ mkdir -p "$T/nodebin"
 cat > "$T/nodebin/node" <<'SH'
 #!/bin/sh
 echo "node tokenenv=$(env | grep -c '^PLANETSCALE_SERVICE_TOKEN')" >> "$T/node.log"
-echo test-account
+echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 SH
 chmod +x "$T/nodebin/node"
 addsite psq 29 "$HD" dbq u1; addrec psq org1 dbq; adddb org1 dbq u1

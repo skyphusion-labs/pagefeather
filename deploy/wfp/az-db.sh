@@ -34,6 +34,9 @@ az_run() {
 az_keep_warning() { # az_keep_warning <site> <host or -> <database> <user>
   local host=${2:-}; { [ -n "$host" ] && [ "$host" != - ]; } || host="<server>$AZ_HOST_SUFFIX"
   echo "site $1: the Azure database ${3:-<database>} and user ${4:-<user>} were NOT dropped; they stay on the server. To drop them by hand: AZ_MYSQL_HOST=$host AZ_MYSQL_ADMIN_USER=<admin> AZ_MYSQL_ADMIN_PASSWORD=<admin password> python3 -I deploy/azure-mysql/site_db.py drop --database ${3:-<database>} --user ${4:-<user>}" >&2
+  # #2367: the record lives in the media bucket, which the remove deletes. Once the remove is done, a second `site remove` finds no site
+  # and says "nothing to remove", so this printed command is the only record. Say so.
+  echo "site $1: save the command above. When this remove has finished, a second site remove finds no site and cannot drop the database; the database bills until it is dropped." >&2
 }
 # az_confirm <host> <database>: 0 to drop. A database name typed on the terminal, or DELETE_DATABASE set to the exact name.
 # WFP_CONFIRM_TTY is a test seam for the terminal path (default /dev/tty). stdin is never read.

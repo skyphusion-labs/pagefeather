@@ -427,7 +427,14 @@ def prepare_deploy(argv, cwd="."):
     32ce15b8: every upload with logs on resets redact_query_string to false, and the pinned wrangler has no
     key for it). Needs the API credentials up front: without them the logs could never be turned on."""
     p = deploy_plan(argv, cwd)
-    if p is None or not p["on"] or p["path"] is None:
+    if p is None or p["path"] is None:
+        return list(argv), None
+    cfg = p["cfg"]
+    selected = (cfg.get("env") or {}).get(p["env"], {}) if p["env"] else cfg
+    for field in ("tail_consumers", "streaming_tail_consumers"):
+        if selected.get(field):
+            print(f"deploy/wr: WARNING: {field} can receive unredacted Worker events. Workers Logs query-string redaction does not protect this stream.", file=sys.stderr)
+    if not p["on"]:
         return list(argv), None
     if not p["script"]:
         raise SystemExit("deploy/wr: the config turns Workers Logs on but names no script, so this cannot re-apply the query-string redaction after the upload: nothing was uploaded")

@@ -253,7 +253,11 @@ def main(argv, env):
         print("serial-flow: FAILED: %s" % e, file=sys.stderr)
         return 1
     except Exception as e:
-        print("serial-flow: FAILED: %s" % type(e).__name__, file=sys.stderr)
+        frame = e.__traceback__
+        while frame.tb_next is not None:
+            frame = frame.tb_next
+        filename = os.path.basename(frame.tb_frame.f_code.co_filename)
+        print("serial-flow: FAILED: %s at %s:%d" % (type(e).__name__, filename, frame.tb_lineno), file=sys.stderr)
         return 1
     print("serial-flow: %d rounds, every step as expected" % a.rounds)
     return 0

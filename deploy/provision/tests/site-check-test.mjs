@@ -32,6 +32,11 @@ function world(scn, perma = '', plain = false) {
     // Plain permalinks: /shop/ is a correct 404. Pretty permalinks: the query paths are 404.
     if (plain ? path === '/shop/' : (path === '/?post_type=product' || path.startsWith('/?product='))) return j('<html>nope', 404);
     if (u.pathname === '/wp-json/wc/store/v1/products') return j([{ id: 7, permalink: perma ? 'https://shop.example' + perma : scn === 'opproduct' ? 'https://shop.example/_install' : 'https://evil.example/product/hoodie/' }]);
+    if (u.pathname === '/_cron-build') {
+      if (scn === 'build-missing') return j({ cron: 'abc-wooprimed' });
+      return j({ worker: scn === 'unprimed' ? 'abc' : 'abc-wooprimed', cron: 'old-wooprimed' });
+    }
+    if (u.pathname === '/_build') return j({ build: 'abc-wooprimed', alarmBuild: 'old' });
     if (u.pathname === '/_ocversions') {
       if (scn === 'notable' || scn === 'notable_hdr') return j({ ok: true, table: false, triggers: [], versions: null, complete: false });
       if (scn === 'tableincomplete') return j({ ok: true, table: true, triggers: ['a'], versions: { posts: 1 }, complete: false });
@@ -41,6 +46,8 @@ function world(scn, perma = '', plain = false) {
     if (op) {
       const hdr = { 'x-d1-failures': '0' };
       if (scn === 'failures2' && u.pathname === '/') { hdr['x-d1-failures'] = '2'; hdr['x-d1-first-failure'] = `Table 'ggc.wp_skyph_cache_versions' doesn't exist (errno 1146)\u001b[31m | SELECT v FROM t WHERE s = '${LONG}'`; }
+      if (scn === 'longheaders') hdr['x-d1-failures'] = u.pathname === '/' ? '9'.repeat(512) : 'x'.repeat(512);
+      if (scn === 'longredirect' && u.pathname === '/') return j('', 302, { location: 'https://' + 'a'.repeat(512) + '/private' });
       if (scn === 'nohdr' && u.pathname === '/') delete hdr['x-d1-failures'];
       if (scn === 'ctl' && u.pathname === '/') hdr['x-d1-failures'] = 'x\u001b[31mRED';
       if (scn === 'ctlredirect' && u.pathname === '/') return j('', 301, { location: 'https://oth\u001b[2Jer.example/shop' });
@@ -50,16 +57,19 @@ function world(scn, perma = '', plain = false) {
       return j('<html>', 200, hdr);
     }
     // pagefeather#1960 worlds: the answer by read number n of one guest path (the first read is n 1).
-    const st = scn === 'ctl' ? 'BYPASS\u001b[1;31m' : scn === 'bypass2' ? 'BYPASS' : scn === 'dynamic' ? 'DYNAMIC'
+    const st = scn === 'longheaders' ? 'B'.repeat(512) : scn === 'ctl' ? 'BYPASS\u001b[1;31m' : scn === 'bypass2' ? 'BYPASS' : scn === 'dynamic' ? 'DYNAMIC'
       : scn === 'miss3' ? (n >= 3 ? 'HIT' : 'MISS') : scn === 'expired3' ? (n >= 3 ? 'HIT' : 'expired') : scn === 'missforever' ? 'MISS'
       : scn === 'missupd' ? (n >= 3 ? 'UPDATING' : 'MISS') : /^(UPDATING|STALE|REVALIDATED)$/i.test(scn) ? scn : n >= 2 ? 'HIT' : 'MISS';
-    return j('<html>', 200, { 'cf-cache-status': st, 'cache-control': scn === 'ctl' ? 'private\u001b[2Jx' : 'private, no-store' });
+    return j('<html>', 200, { 'cf-cache-status': st, 'cache-control': scn === 'longheaders' ? 'c'.repeat(512) : scn === 'ctl' ? 'private\u001b[2Jx' : 'private, no-store' });
   };
   return { reqs, fetchImpl };
 }
 const run = async (scn, { perma, plain, ...extra } = {}) => {
   const w = world(scn, perma, plain);
-  const r = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl: w.fetchImpl, settleMs: 0, ...extra });
+  // Keep cache-wait mutants offline and bounded even for worlds that expect no waits.
+  let waits = 0;
+  const sleep = async () => { if (++waits > 100) throw new Error('the re-read loop never ended'); };
+  const r = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl: w.fetchImpl, settleMs: 0, sleep, ...extra });
   const text = formatCheck(r);
   return { r, text, w };
 };
@@ -77,6 +87,15 @@ let x = await run('good'); rules('good', x);
 ok('good: ok', x.r.ok === true);
 ok('good: the product page is a path on the named origin', x.text.includes('guest GET /product/hoodie/: second answer cf-cache-status HIT'));
 ok('good: a guest page is fetched twice', x.w.reqs.filter((q) => !q.op && q.url.endsWith('/shop/')).length === 2);
+
+let build = await run('unprimed');
+ok('unprimed approach A fails even when cron is primed', !build.r.ok && build.text.includes('WOO_ACTIVE=1'));
+build = await run('build-missing');
+ok('missing worker build fails closed', !build.r.ok && build.text.includes('cannot verify the build id'));
+build = await run('good', { kind: 'b-dosql' });
+ok('b-dosql uses the operator build route', build.r.ok && build.w.reqs.some((q) => q.op && q.url.endsWith('/_build')));
+build = await run('unprimed', { woo: false });
+ok('no build request with WooCommerce checks disabled', build.r.ok && !build.w.reqs.some((q) => /\/_(?:cron-)?build$/.test(q.url)));
 
 x = await run('failures2'); rules('failures2', x);
 ok('failures2: red, names x-d1-failures 2', !x.r.ok && x.text.includes('x-d1-failures is 2'));
@@ -143,6 +162,8 @@ for (const pp of ['/a/../_zq', '/./_zq', '/%2e%2e/_zq', '//_zq', '/%5Fzq', '/a//
 }
 x = await run('opperma', { perma: '/product/a.b_zq/' }); rules('opperma', x);
 ok('product path [/product/a.b_zq/]: a plain path is requested', x.r.ok && x.w.reqs.some((q) => q.op && new URL(q.url).pathname === '/product/a.b_zq/'));
+x = await run('good', { perma: '/product/' + 'zq'.repeat(101) });
+ok('a product path over 200 characters is never requested', x.r.ok && x.text.includes('WARN  product page') && !x.w.reqs.some((q) => q.url.includes('zq')));
 // pagefeather#1799: the permalink mode picks the shop and product paths (same rules as site-check.sh)
 x = await run('good', { plain: true, perma: '/?product=edge-mug-1794219179' }); rules('plain', x);
 ok('plain mode: ok (a plain store goes green)', x.r.ok);
@@ -152,7 +173,7 @@ x = await run('good', { perma: '/product/hoodie/' }); rules('pretty', x);
 ok('pretty mode: ok, /shop/ and the product path asked, no query path asked', x.r.ok && x.w.reqs.some((q) => q.op && q.url.endsWith('/shop/')) && x.w.reqs.some((q) => q.op && q.url.endsWith('/product/hoodie/')) && !x.w.reqs.some((q) => q.url.includes('/?post_type') || q.url.includes('/?product')));
 for (const q of ['/?product=x&rest_route=/x', '/?product=../x', '/?product=x/y', '/?product=x%2fy', '/?product=x#z', '/?product=X', '/?product=-x', '/?product=', '/?product=a=b', '/?page_id=1', '/?p=7', '/?product=x&product=y', '/index.php?product=x', '/a/?product=x', '/?post_type=product', '/?product=x\n', '/?product=x\u0001']) {
   x = await run('good', { plain: true, perma: q }); rules('qloose', x);
-  ok(`query permalink [${JSON.stringify(q)}]: ok, a WARN, nothing but / and the archive was requested`, x.r.ok && x.text.includes('WARN  product page') && x.w.reqs.filter((r) => !r.url.includes('/wp-json/') && !r.url.includes('/_ocversions')).every((r) => ['/', '/?post_type=product'].includes(new URL(r.url).pathname + new URL(r.url).search)));
+  ok(`query permalink [${JSON.stringify(q)}]: ok, a WARN, only the home page and archive were checked as pages`, x.r.ok && x.text.includes('WARN  product page') && x.w.reqs.filter((r) => !r.url.includes('/wp-json/') && !r.url.includes('/_ocversions') && !r.url.includes('/_cron-build')).every((r) => ['/', '/?post_type=product'].includes(new URL(r.url).pathname + new URL(r.url).search)));
 }
 const s200 = 'a'.repeat(200);
 x = await run('good', { plain: true, perma: `/?product=${s200}` });
@@ -161,6 +182,12 @@ x = await run('good', { plain: true, perma: `/?product=${s200}a` });
 ok('slug of 201 characters: refused, not requested', x.r.ok && !x.w.reqs.some((q) => q.url.includes('/?product=')));
 x = await run('ctl'); rules('ctl', x);
 ok('ctl: red, no control character in the report, the printable part is named', !x.r.ok && !/[^\x20-\x7e\n]/.test(x.text) && x.text.includes('cf-cache-status [BYPASS[1;31m]') && x.text.includes('is [x[31mRED], not a number') && x.text.includes('cache-control [private[2Jx]'));
+x = await run('longheaders');
+ok('long numeric failure count: red, at most 80 characters shown', !x.r.ok && x.text.includes('x-d1-failures is ' + '9'.repeat(80)) && !x.text.includes('9'.repeat(81)));
+ok('long invalid failure count: red, at most 80 characters shown', !x.r.ok && x.text.includes('is [' + 'x'.repeat(80) + '], not a number'));
+ok('long cache headers: red, at most 80 characters per value', !x.r.ok && x.text.includes('cf-cache-status [' + 'B'.repeat(80) + '], cache-control [' + 'c'.repeat(80) + ']'));
+x = await run('longredirect');
+ok('long redirect host: red, at most 80 characters shown', !x.r.ok && x.text.includes('host [' + 'a'.repeat(80) + ']'));
 x = await run('ctlredirect'); rules('ctlredirect', x);
 ok('ctlredirect: red, no control character in the report, the host is named without it', !x.r.ok && !/[^\x20-\x7e\n]/.test(x.text) && x.text.includes('host [oth[2Jer.example]'));
 x = await run('good', { kind: 'b-dosql' });
@@ -205,6 +232,12 @@ for (const o of ['http://127.0.0.1:8787', 'http://localhost', 'http://localhost:
     const r = await checkSite({ origin: 'https://shop.example', token: TOK, kind: 'a', fetchImpl, settleMs: 0, log: (m) => logs.push(m), ...waitCfg, ...extra });
     return { r, text: formatCheck(r), logs, seen, clock: t };
   };
+  const down = await gatedRun(() => ({ status: 503 }));
+  ok('a site unavailable through the wait produces one failure and only guest root probes',
+    !down.r.ok && down.r.results.length === 1 && down.r.results[0].level === 'FAIL'
+      && /HTTP 503/.test(down.text) && down.seen.length === 11
+      && down.seen.every((q) => !q.op && q.path === '/'));
+
   const NOSITE = { status: 404, headers: { 'x-wfp-error': 'no-site' } };
 
   let g = await gatedRun((now) => (now < 45000 ? NOSITE : null));

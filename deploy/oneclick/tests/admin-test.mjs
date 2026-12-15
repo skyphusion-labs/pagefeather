@@ -186,6 +186,8 @@ function siteWorld(scn = 'good') {
     seen.urls.push(String(url));
     const op = h['x-spike-token'] !== undefined;
     if (op) seen.tokens.add(h['x-spike-token']);
+    if (u.pathname === '/_cron-build') return Response.json({ worker: 'abc-wooprimed' });
+    if (u.pathname === '/_build') return Response.json({ build: 'abc-wooprimed' });
     if (u.pathname === '/wp-json/wc/store/v1/products') return Response.json([{ id: 1, permalink: `https://${u.host}/product/hat/` }]);
     if (u.pathname === '/_ocversions') return Response.json({ ok: true, table: true, complete: true });
     if (op) {
@@ -1174,13 +1176,37 @@ await ok('1767: the Add Site screen script shows the check line, FAILED or passe
   // Run the screen's own expression for each check and read which string each branch shows.
   const m = /line\.textContent = ([^\n]*);\n/.exec(JS);
   assert(m, 'the check line expression is not in the script');
-  const show = (check) => new Function('r', 'bad', `return (${m[1]});`)({ check }, []);
+  assert(!/\bline\s*\.\s*innerHTML\b/.test(JS), 'the check line must render as text');
+  const show = (check) => new Function('r', `return (${m[1]});`)({ check });
   const passedT = show({ passed: true, items: [] }), ncT = show({ passed: false, notChecked: true, items: [] }), pendT = show({ passed: false, pending: true, items: [] }), failT = show({ passed: false, items: [] });
   assert(/^Site check: passed\.$/.test(passedT), `passed shows [${passedT}]`);
   assert(/^Site check: not checked\./.test(ncT) && !/FAILED|not reachable yet|passed/.test(ncT), `notChecked shows [${ncT}]`);
   assert(/^Site check: not reachable yet\./.test(pendT) && !/FAILED|not checked|passed/.test(pendT), `pending shows [${pendT}]`);
   assert(/^Site check: FAILED\./.test(failT) && !/not checked|not reachable|passed/.test(failT), `failed shows [${failT}]`);
   assert(JS.includes('s-check') && JS.includes('Site check: FAILED') && JS.includes('Site check: passed'), 'ui text missing');
+});
+
+await ok('1734: Add Site shows each post-install check as text', async () => {
+  const block = /if \(r\.check\) \{\n([\s\S]+?)\n        \}\n        if \(note\.length\)/.exec(JS);
+  assert(block, 'the screen renders the post-install result');
+  const summary = { hidden: true };
+  const details = { hidden: true, children: [], replaceChildren() { this.children = []; }, append(item) { this.children.push(item); } };
+  const document = {
+    getElementById(id) { return { 's-check': summary, 's-check-items': details }[id]; },
+    createElement(tag) {
+      assert(tag === 'li', 'a check goes in a list item');
+      return { set innerHTML(value) { throw new Error('check detail must be rendered as text'); } };
+    },
+  };
+  const show = new Function('r', 'document', block[1]);
+  show({ check: { passed: false, items: [
+    { status: 'PASS', detail: 'Home page answered' },
+    { status: 'FAIL', detail: '<b>Store was not ready</b>' },
+  ] } }, document);
+  assert(!summary.hidden && /^Site check: FAILED\./.test(summary.textContent), summary.textContent);
+  assert(!details.hidden && details.children.map((li) => li.textContent).join('\n') === 'PASS Home page answered\nFAIL <b>Store was not ready</b>', JSON.stringify(details));
+  show({ check: { passed: true, items: [] } }, document);
+  assert(details.hidden && details.children.length === 0, 'a new result clears old check details');
 });
 
 console.log(`cases_run=${run} failed=${failed}`);

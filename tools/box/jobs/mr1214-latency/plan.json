@@ -1,0 +1,31 @@
+{
+  "round": "mr1214",
+  "lanes": {
+    "L": {
+      "account": "32ce15b8",
+      "prefix": "mr1214l-",
+      "token_ttl_s": 21600,
+      "retries": 0,
+      "mysql_host": "rc1212-mysql.mysql.database.azure.com"
+    }
+  },
+  "broker": {
+    "max_boxes": 2,
+    "counter": "lane",
+    "lanes": { "L": { "max_boxes": 1, "parallel": 1 } },
+    "hyperdrive_free": 25,
+    "other_users_hyperdrive": 4
+  },
+  "fixtures": { "objects": [] },
+  "forbidden_names": [],
+  "jobs": [
+    {
+      "name": "l-latency-attribution",
+      "lane": "L",
+      "box": "mr1214l-b01",
+      "token_life_reason": "one sequential client host runs three configs (a-c20, a-c100, b) so every cell shares one client; cells about 3 h, builds and teardown extra; the job stops starting cells 15 minutes before the token ends",
+      "script": "job.sh",
+      "inputs_note": "the job is a script (job.sh), not a box-job.sh header: its names are fixed in the file (mr1214l-a20, mr1214l-a100, mr1214l-b, mr1214l-hd20, mr1214l-hd100, and the pf-sa- names the standalone path derives)"
+    }
+  ]
+}

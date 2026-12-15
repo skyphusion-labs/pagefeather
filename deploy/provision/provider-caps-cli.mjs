@@ -8,7 +8,7 @@
 //   anything else        exit 2
 // This file is a script and nothing else: it has no "am I the main module" test, so it always runs, from any path (a
 // space, a symlink). A caller must read the positive word above on stdout, not only exit 0: silence is a refusal.
-import { PROVIDER_NAMES, providerCaps, providerFromHost, providerSqlMode, resolveProvider, sqlModeOk, sqlModeRefusal } from './provider-caps.mjs';
+import { PROVIDER_NAMES, managedMysqlOrigin, providerCaps, providerFromHost, providerSqlMode, resolveProvider, sqlModeOk, sqlModeRefusal } from './provider-caps.mjs';
 
 const [cmd, arg = '', arg2 = ''] = process.argv.slice(2);
 const noProvider = () => { console.error(`provider must be one of: ${PROVIDER_NAMES.join(' ')} (got ${JSON.stringify(arg.slice(0, 40))})`); process.exit(2); };
@@ -26,6 +26,11 @@ if (cmd === 'check-provider') {
   process.stdout.write(`host-provider:${providerFromHost(arg) || ''}\n`);
 } else if (cmd === 'resolve-provider') {
   try { process.stdout.write(`resolved:${resolveProvider(arg, arg2) || ''}\n`); } catch (e) { console.error(e.message); process.exit(2); }
+} else if (cmd === 'managed-mysql') {
+  try {
+    const { mtls } = managedMysqlOrigin(arg, arg2, process.argv[5], process.argv[6]);
+    process.stdout.write(`sslmode:${mtls.sslmode}\n`);
+  } catch (e) { console.error(e.message); process.exit(2); }
 } else if (cmd === 'check-mode') {
   if (!sqlModeOk(arg)) { console.error(sqlModeRefusal(arg)); process.exit(2); }
   process.stdout.write('mode-ok\n');

@@ -10,8 +10,8 @@
 // value is printed before anything is created; more than one account or organization is a stop that lists them.
 //
 // provider is required (#2301: no provider is the default; with none, the command prints the list and exits 2). It is one of:
-// azure (a shared Azure MySQL server: one database and one least-privilege user for each site, made here), external (your own
-// MySQL), planetscale (supported: one Cloudflare bill, but slower, about twice the queries a page, #2083), vultr. The step sets up the
+// aws (existing RDS or Aurora MySQL), azure (one site database and user on a shared server), external (your own MySQL),
+// gcp (existing Cloud SQL for MySQL), planetscale or vultr. The step sets up the
 // provider's backing (where needed), creates a Hyperdrive config with caching
 // DISABLED pointing at it, and prints the Phase 2 contract: the config id and
 // whether HYPERDRIVE_SQL_MODE is required. Phase 2 (site add --kind a <name>
@@ -28,14 +28,14 @@ import { constants as fsc } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
-  buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig,
+  buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, upgradeAzureTls, AZURE_SSLMODE, AZ_HOST_RE,
 } from './hyperdrive.mjs';
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
-import { sqlModeOk, providerCaps, providerFromHost, resolveProvider } from '../provision/provider-caps.mjs';
+import { managedMysqlOrigin, managedMysqlTlsMode, sqlModeOk, providerCaps, providerFromHost, resolveProvider, normalizeHost } from '../provision/provider-caps.mjs';
 import { scrubError } from '../provision/scrub.mjs';
 import { isMain } from '../provision/is-main.mjs';
 import { overridesSet } from '../provision/effective.mjs';
-import { preflight, formatReport } from './preflight.mjs';
+import { preflight, formatReport, checkTool, loadTools } from './preflight.mjs';
 import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE, pscaleEnv, azDbEnv, tfInitEnv, terraformEnv } from './derive.mjs';
 
 // Variables that move an onboard write target or a credential (names only are printed).
@@ -43,14 +43,16 @@ const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME'
   'PS_DIRECT_HOST', 'PS_CLUSTER_SIZE', 'PS_PASSWORD_NAME', 'MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_DATABASE', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_ACCESS_CLIENT_ID', 'MYSQL_ACCESS_CLIENT_SECRET', 'MYSQL_PLAN', 'MYSQL_REGION', 'MYSQL_ZONE_ID'];
 
 // Plain (alphabetical) order. No provider is the default (#2301).
-export const PROVIDERS = ['azure', 'external', 'planetscale', 'vultr'];
+export const PROVIDERS = ['aws', 'azure', 'external', 'gcp', 'planetscale', 'vultr'];
 export const PROVIDER_NOTES = {
+  aws: 'an existing RDS MySQL instance or Aurora MySQL writer, with an uploaded CA',
+  gcp: 'an existing Cloud SQL for MySQL instance, with an uploaded CA',
   azure: 'a shared Azure MySQL server (the recommended host): one database and one user for each site; needs AZ_MYSQL_HOST and the admin login',
   external: 'your own MySQL, reached through Hyperdrive',
   planetscale: 'supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)',
   vultr: 'a MySQL host made with Terraform in deploy/mysql',
 };
-export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check] [--host <server>.mysql.database.azure.com (azure only)]\nprovider is required. There is no default. It is one of:\n${PROVIDERS.map((p) => `  ${p}: ${PROVIDER_NOTES[p]}`).join('\n')}`;
+export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check] [--tls-upgrade (azure, with HYPERDRIVE_ID)] [--host <server>.mysql.database.azure.com (azure only)]\nprovider is required. There is no default. It is one of:\n${PROVIDERS.map((p) => `  ${p}: ${PROVIDER_NOTES[p]}`).join('\n')}`;
 
 // A Hyperdrive config name: lower case, digits, hyphens, 1 to 40, no leading or
 // trailing hyphen. It is the only operator-supplied label that reaches the CF
@@ -61,7 +63,7 @@ export const CONFIG_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;
 // Azure (sprint az1212, #2306). There is no default server: the host is the operator's own (AZ_MYSQL_HOST or --host), an exact
 // <server>.mysql.database.azure.com name. The server's sql_mode is set once, in Terraform (deploy/azure-mysql); this door never
 // writes a server setting (ernst F7).
-export const AZ_HOST_RE = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.mysql\.database\.azure\.com$/;
+export { AZ_HOST_RE }; // defined in hyperdrive.mjs (one definition, also used by the TLS upgrade host check, pagefeather#2399)
 // The names of the per-site database and user: the same rule as deploy/azure-mysql/site_db.py (no underscore, ernst F5).
 export const AZ_NAME_RE = /^[a-z][a-z0-9]{2,31}$/;
 const AZ_PW_RE = /^[A-Za-z0-9]{32,64}$/;
@@ -88,10 +90,13 @@ export function parseArgs(argv) {
     else if (a === '--out') opts.out = rest[++i];
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--check') opts.check = true;
+    else if (a === '--tls-upgrade') { if (provider !== 'azure') throw new Error('--tls-upgrade is only for the azure provider'); opts.tlsUpgrade = true; }
     else if (a === '--host') { if (provider !== 'azure') throw new Error('--host is only for the azure provider'); opts.host = rest[++i]; if (!opts.host || opts.host.startsWith('--')) throw new Error('--host needs a value: <server>.mysql.database.azure.com'); }
+    else if (a === '--placement') { if (provider !== 'azure') throw new Error('--placement is only for the azure provider (the others use PLACEMENT in the environment or derive it)'); opts.placement = rest[++i]; if (!opts.placement || opts.placement.startsWith('--')) throw new Error('--placement needs a value: azure:<region>'); }
     else throw new Error(`unknown option: ${a} (secrets and provider params come from the environment, see README)`);
   }
   if (opts.check && provider !== 'planetscale' && provider !== 'azure') throw new Error('--check is only for the planetscale and azure providers');
+  if (opts.check && opts.tlsUpgrade) throw new Error('--tls-upgrade changes a config: do not combine it with --check');
   if (opts.check && (opts.dryRun || opts.out)) throw new Error('--check runs the preflight only: do not combine it with --dry-run or --out');
   return { provider, opts };
 }
@@ -149,6 +154,17 @@ async function requireSiteDb() {
   try { await stat(SITE_DB_PY); } catch { throw new Error('deploy/azure-mysql/site_db.py is not present; a real azure run needs a clone of the repository (the npm package ships no Python file)'); }
 }
 
+// pagefeather#2428: site_db.py runs the mysql client (or PF_MYSQL_BIN). The check is the same tool entry that tools.json lists,
+// run the same way as every other tool, so a box with no client fails --check instead of failing in the middle of a run.
+async function checkMysqlClient(io) {
+  const t = loadTools().find((x) => x.id === 'mysql');
+  const bin = io.env.PF_MYSQL_BIN || t.cmd;
+  const r = await checkTool({ ...t, cmd: bin }, { run: io.run, env: azDbEnv({ PATH: io.env.PATH, HOME: io.env.HOME }) });
+  if (r.level === 'pass') return null;
+  const named = bin === t.cmd ? '' : ` (PF_MYSQL_BIN=${bin})`;
+  return { msg: `the mysql client is missing${named}: ${r.msg}; site_db.py needs it`, fix: r.fix };
+}
+
 // F8 (#2306): the Hyperdrive origin is built from the per-site user that deploy/azure-mysql/site_db.py create made, and from
 // nothing else. The admin login (AZ_MYSQL_ADMIN_USER, AZ_MYSQL_ADMIN_PASSWORD) goes only to site_db.py, as its child
 // environment; it never reaches the origin, the Worker, the contract file or a log. site_db.py reads SHOW GRANTS FOR the new
@@ -201,6 +217,15 @@ async function resolveExternal(io) {
   return { origin, host: env.MYSQL_HOST, database: env.MYSQL_DATABASE, user: env.MYSQL_USER, note };
 }
 
+async function resolveManagedMysql(io, provider) {
+  const { env } = io;
+  requireEnv(env, ['MYSQL_HOST', 'MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_DATABASE'], provider);
+  if (env.MYSQL_ACCESS_CLIENT_ID || env.MYSQL_ACCESS_CLIENT_SECRET) throw new Error(`${provider} expects a public MySQL endpoint`);
+  const { host, port, mtls } = managedMysqlOrigin(provider, env.MYSQL_HOST, envOr(env, 'MYSQL_PORT', '3306'), env.MYSQL_CA_CERTIFICATE_ID);
+  const { MYSQL_DATABASE: database, MYSQL_USER: user, MYSQL_PASSWORD: password } = env;
+  return { origin: buildOrigin({ host, port, database, user, password }), mtls, host, database, user, note: 'the database and user are supplied by the operator' };
+}
+
 // ---- Vultr ------------------------------------------------------------------
 // #2085: `terraform init` is run by deploy/lib/tf-init.sh only: it retries a registry or network failure (and nothing else), sets the plugin cache
 // for the init child, and passes -lockfile=readonly. The same argv on every attempt; no backend flag is added.
@@ -251,6 +276,11 @@ async function resolvePlanetscale(io) {
   const region = envOr(env, 'PS_REGION', PS_DEFAULT_REGION);
   const clusterSize = envOr(env, 'PS_CLUSTER_SIZE', 'PS-10');
   const pwName = envOr(env, 'PS_PASSWORD_NAME', 'hyperdrive');
+  const host = normalizeHost(env.PS_DIRECT_HOST || psDirectHost(region));
+  if (!host) throw new Error('PS_DIRECT_HOST must be a hostname in plain form');
+  if (host === PS_ANYCAST_HOST) {
+    throw new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host`);
+  }
   // 1. CF-billed signature (one Cloudflare bill). Works with the CF API token.
   log('cf: createDatabaseSignature (one Cloudflare bill)');
   const sigRes = await cfFetch(io.token, 'POST',
@@ -277,11 +307,6 @@ async function resolvePlanetscale(io) {
   const user = creds.username || creds.user;
   const password = creds.plain_text || creds.plaintext || creds.password;
   if (!user || !password) throw new Error('pscale password create JSON had no username/password');
-  // 4. DIRECT region host, never the anycast optimized host.
-  const host = env.PS_DIRECT_HOST || psDirectHost(region);
-  if (host === PS_ANYCAST_HOST) {
-    throw new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host`);
-  }
   const origin = buildOrigin({ host, database: db, user, password, port: 3306 });
   return { origin, host, database: db, user, org, note: `PlanetScale Vitess (${clusterSize}, ${region}), CF-billed; direct host. HYPERDRIVE_SQL_MODE required (Vitess strict). Vitess schema-propagation lag: install/activate may need a re-run.` };
 }
@@ -301,9 +326,25 @@ export async function azureCheck(io) {
   if (io.name) { try { add('ok', `database name ${azureDatabaseFor(io.name)}`); } catch (e) { add('fail', e.message); } }
   else add('info', 'no --name given: the database name is not checked');
   try { await stat(SITE_DB_PY); add('ok', 'deploy/azure-mysql/site_db.py is present'); } catch { add('fail', 'deploy/azure-mysql/site_db.py is not present: azure needs a clone of the repository', 'run it from a clone'); }
+  const my = await checkMysqlClient(io);
+  if (my) add('fail', my.msg, my.fix); else add('ok', 'the mysql client is installed (site_db.py runs it)');
   const py = await io.run('python3', ['--version'], { env: azDbEnv({ PATH: env.PATH, HOME: env.HOME }) }).catch(() => ({ code: 1 }));
   add(py.code === 0 ? 'ok' : 'fail', py.code === 0 ? 'python3 is installed' : 'python3 is not installed', 'install python3');
   return { check: true, ok: items.every((i) => i.level !== 'fail'), items };
+}
+
+// #2367: the Azure region cannot be read from the host name, so `onboard azure` takes PLACEMENT (or --placement) and writes it to
+// the out file, where `deploy/wfp/site add` reads it. It is required, checked with the one PLACEMENT_RE, and a miss is a refusal
+// (exit 2) before any request, secret or database. No default.
+export function azurePlacement(env) {
+  const v = env.PLACEMENT;
+  if (v === undefined || v === '') {
+    throw Object.assign(new Error('azure needs --placement azure:<region> (or PLACEMENT=azure:<region>), the region of your Azure MySQL server, for example azure:westus2. The region is not in the host name, so it cannot be derived. Nothing was made.'), { exitCode: 2 });
+  }
+  if (!PLACEMENT_RE.test(String(v))) {
+    throw Object.assign(new Error(`PLACEMENT ${JSON.stringify(String(v).slice(0, 60))} is not host, smart, or <aws|gcp|azure>:<region>; nothing was made`), { exitCode: 2 });
+  }
+  return String(v);
 }
 
 // The pure part of the PlanetScale derivation: the database name (PS_DB_NAME, else the --name) and the placement
@@ -328,15 +369,17 @@ export function psDerive(name, env) {
 
 // A dry-run PLAN: no secrets, no create, no side effects. It states the provider,
 // the non-secret target it would use, and that caching is disabled.
-function planFor(provider, name, env) {
+function planFor(provider, name, env, tlsUpgrade = false) {
   const base = { provider, config_name: name, caching: 'disabled', sql_mode: providerSqlMode(provider) };
   if (provider === 'azure') {
     const reuse = env.HYPERDRIVE_ID ? { reuse_hyperdrive_id: env.HYPERDRIVE_ID } : {};
-    if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, note: 'would read the existing Hyperdrive config and reuse it (nothing is made on the server; no database or user is created)' };
-    return { ...base, host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
+    if (reuse.reuse_hyperdrive_id && tlsUpgrade) return { ...base, ...reuse, placement: azurePlacement(env), tls_upgrade: true, note: `would read the existing Hyperdrive config, refuse it unless its host is exactly <server>.mysql.database.azure.com, and if it is not already ${AZURE_SSLMODE} with the DigiCert Global Root G2 CA, reuse or upload that CA, PATCH only the mtls setting, and read it back (nothing is made on the server; no database or user is created)` };
+    if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, placement: azurePlacement(env), note: 'would read the existing Hyperdrive config and reuse it if its origin host is <server>.mysql.database.azure.com (nothing is made on the server; no database or user is created)' };
+    return { ...base, placement: azurePlacement(env), host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
       admin_login: ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].every((k) => env[k]) ? 'set (used by site_db.py only; never in the config)' : '(AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD are not set)',
-      note: 'would run site_db.py create (database, user with REQUIRE SSL, grants read back through grants_check.py --azure), then create a Hyperdrive config from that user only, and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
+      note: 'a real Azure create run needs a clone of the repository with deploy/azure-mysql/site_db.py. From the clone, would run site_db.py create (database, user with REQUIRE SSL, grants read back through grants_check.py --azure), then create a Hyperdrive config from that user only (TLS mode VERIFY_IDENTITY with the DigiCert Global Root G2 CA certificate, reused by fingerprint or uploaded), and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
   }
+  if (provider === 'aws' || provider === 'gcp') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', tls: provider === 'gcp' && !env.MYSQL_HOST ? '(depends on MYSQL_HOST)' : managedMysqlTlsMode(provider, env.MYSQL_HOST), note: 'requires MYSQL_CA_CERTIFICATE_ID' };
   if (provider === 'external') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', user: env.MYSQL_USER || '(MYSQL_USER)', access: Boolean(env.MYSQL_ACCESS_CLIENT_ID) };
   if (provider === 'vultr') return { ...base, hostname: env.MYSQL_HOST || '(MYSQL_HOST)', region: envOr(env, 'MYSQL_REGION', 'ord'), plan: envOr(env, 'MYSQL_PLAN', 'vc2-2c-4gb'), note: 'would terraform apply deploy/mysql, then create a config to the host' };
   const dbPlan = psDerive(name, env);
@@ -353,9 +396,13 @@ export async function onboard(provider, io) {
     return { check: true, ...(await preflight(io, { provider, scope: 'install' })) };
   }
   const name = io.name;
+  if (io.tlsUpgrade && (provider !== 'azure' || !io.env.HYPERDRIVE_ID)) throw new Error('the TLS upgrade (--tls-upgrade or AZ_TLS_UPGRADE=1) needs the azure provider and HYPERDRIVE_ID: it changes an existing config');
   if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
   const sqlMode = providerSqlMode(provider);
+  // #2367: the Azure placement, before anything else: no request, no secret, no database is made without it.
+  if (provider === 'azure' && !io.env.HYPERDRIVE_ID) azureHost(io.env); // a missing host is reported first (exit 1), as before
+  const azPlacement = provider === 'azure' ? azurePlacement(io.env) : null;
   // #2306: a real azure run needs site_db.py. Say so first, before any secret is asked for and before any request.
   if (provider === 'azure' && !io.dryRun && !io.env.HYPERDRIVE_ID) await requireSiteDb();
 
@@ -365,7 +412,7 @@ export async function onboard(provider, io) {
   if (provider === 'planetscale') derived = psDerive(name, io.env);
 
   if (io.dryRun) {
-    return { dryRun: true, ...planFor(provider, name, io.env) };
+    return { dryRun: true, ...planFor(provider, name, io.env, Boolean(io.tlsUpgrade)) };
   }
 
   // The Cloudflare token shape, once, before any request or provider step, on every provider path (a bad value makes
@@ -418,17 +465,34 @@ export async function onboard(provider, io) {
   // A config that runs as the admin login is refused (F8).
   if (provider === 'azure' && io.env.HYPERDRIVE_ID) {
     const existing = await getHyperdriveConfig(ctx, io.env.HYPERDRIVE_ID);
+    if (!io.tlsUpgrade && (typeof existing.origin?.host !== 'string' || !AZ_HOST_RE.test(existing.origin.host))) {
+      throw new Error('refusing to reuse Azure Hyperdrive config: origin host must be <server>.mysql.database.azure.com');
+    }
     if (io.env.AZ_MYSQL_ADMIN_USER && existing.origin && existing.origin.user === io.env.AZ_MYSQL_ADMIN_USER) {
       throw new Error('refusing: the existing Hyperdrive config runs as the admin login; make a per-site user with site_db.py and a new config');
     }
     io.log(`azure: reusing existing Hyperdrive config ${existing.id} (not recreated; nothing made on the server)`);
-    return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'reused existing Azure config; nothing was made on the server', reused: true });
+    if (io.tlsUpgrade) {
+      const up = await upgradeAzureTls(ctx, existing.id);
+      io.log(up.changed ? `azure: config ${existing.id} upgraded to ${AZURE_SSLMODE} with CA ${up.ca_id} (${up.reused_ca ? 'reused' : 'uploaded'}); read back and confirmed` : `azure: config ${existing.id} already uses ${AZURE_SSLMODE} with the DigiCert Global Root G2 CA ${up.ca_id}; nothing changed`);
+    } else if (!existing.mtls || existing.mtls.sslmode !== AZURE_SSLMODE) io.log(`azure: note: config ${existing.id} does not use ${AZURE_SSLMODE} (the host name is not checked); it was not changed (add --tls-upgrade or AZ_TLS_UPGRADE=1 to upgrade it). See deploy/azure-mysql/README.md, TLS to Hyperdrive`);
+    return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, placement: azPlacement, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'reused existing Azure config; nothing was made on the server', reused: true });
   }
 
+  // pagefeather#2371: the CA first, so a token without Account: SSL and Certificates, Write stops here, before a database or user is made.
+  let azureTls;
+  if (provider === 'azure') {
+    requireEnv(io.env, ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'], 'azure'); // the cheap input checks first, as resolveAzure does
+    const ca = await ensureAzureCa(ctx);
+    azureTls = { ca_certificate_id: ca.id, sslmode: AZURE_SSLMODE };
+    io.log(`azure: ${ca.reused ? 'reusing' : 'uploaded'} the DigiCert Global Root G2 CA certificate ${ca.id}; the config will use ${AZURE_SSLMODE}`);
+  }
   const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : provider === 'azure' ? (x) => resolveAzure(x, name) : RESOLVERS[provider];
-  const { origin, host, database, user, note, org } = await resolver(io);
+  const { origin, host, database, user, note, org, mtls } = provider === 'aws' || provider === 'gcp'
+    ? await resolveManagedMysql(io, provider) : await resolver(io);
+  const tls = azureTls ?? mtls;
   let cfg;
-  try { cfg = await createHyperdriveConfig(ctx, { name, origin }); }
+  try { cfg = await createHyperdriveConfig(ctx, { name, origin, ...(tls ? { mtls: tls } : {}) }); }
   catch (e) {
     // The site password lives only in memory, so the environment scrub cannot know it. Remove it from the message here.
     const pw = origin && origin.password;
@@ -436,7 +500,7 @@ export async function onboard(provider, io) {
     throw e;
   }
   io.log(`hyperdrive: created config ${cfg.id} (caching disabled) for ${provider}`);
-  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), ...(provider === 'planetscale' && org ? { ps_org: org, ps_database: database } : {}), ...(provider === 'azure' ? { az_database: database, az_user: user } : {}), host, database, user, note, reused: false });
+  return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), ...(azPlacement ? { placement: azPlacement } : {}), ...(provider === 'planetscale' && org ? { ps_org: org, ps_database: database } : {}), ...(provider === 'azure' ? { az_database: database, az_user: user } : {}), host, database, user, note, reused: false });
 }
 
 // Emit the contract. Optionally write an env file (HYPERDRIVE_ID, SQL_MODE, PROVIDER, and PLACEMENT for planetscale) for Phase 2 (deploy/wfp
@@ -499,16 +563,30 @@ async function finish(io, result) {
 // multi-line one, is removed from it, so a token cannot reach stderr by any path.
 export const describeError = scrubError;
 
+// AZ_TLS_UPGRADE is the env form of --tls-upgrade (pagefeather#2399). Unset, empty or 0 is off; 1 is on; ANY other value
+// (true, yes, "1 ") is refused, because a silent off on a typo is the same defect as a silent ignore. The env form with --check
+// refuses like the flag form. Called where the merged value is read (main), before the preflight and before any request.
+export function resolveTlsUpgrade(opts, env) {
+  const v = env.AZ_TLS_UPGRADE;
+  if (v !== undefined && v !== '' && v !== '0' && v !== '1') throw new Error('AZ_TLS_UPGRADE must be unset, empty, 0 or 1 (1 upgrades an existing config); refused');
+  const on = Boolean(opts.tlsUpgrade) || v === '1';
+  if (on && opts.check) throw new Error('--tls-upgrade or AZ_TLS_UPGRADE=1 changes a config: do not combine it with --check (unset AZ_TLS_UPGRADE)');
+  return on;
+}
+
 // The entry point. The bin (bin/shell.mjs) calls this directly; it never relies on the isMain guard below (#1733 T2).
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const { provider, opts } = parseArgs(argv);
   const here = dirname(fileURLToPath(import.meta.url));
   // --host is the azure server (a name, not a secret). It is the same input as AZ_MYSQL_HOST; the flag wins.
   if (opts.host !== undefined) env = { ...env, AZ_MYSQL_HOST: opts.host };
+  // --placement is the azure region of the server (a name, not a secret). The same input as PLACEMENT; the flag wins (#2367).
+  if (opts.placement !== undefined) env = { ...env, PLACEMENT: opts.placement };
+  const tlsUpgrade = resolveTlsUpgrade(opts, env);
   const io = {
     env, run: makeRunner(), fetchImpl: fetch, log: (m) => console.error(m),
     acct: env.CLOUDFLARE_ACCOUNT_ID || env.ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
-    name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun), check: Boolean(opts.check),
+    name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun), check: Boolean(opts.check), tlsUpgrade,
     mysqlTfDir: join(here, '..', 'mysql'),
   };
   const result = await onboard(provider, io);

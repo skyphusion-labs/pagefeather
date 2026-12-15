@@ -78,15 +78,13 @@ test('the route flag is on only for the exact value', () => {
 
 test('index.js does not load WP-CLI code unless the flag is on, and /_pf/ stays a 404', () => {
 	const src = engineSrc();
-	assert.equal(src.includes("from './wp-cli-endpoint.mjs'"), false);
-	assert.equal(src.includes("from './wp-cli-allow.mjs'"), false);
-	assert.equal(src.includes("from './wp-cli-run.mjs'"), false);
+	assert.doesNotMatch(src, /from '\.\.?\/wp-cli-(?:endpoint|allow|run)\.mjs'/);
 	const parts = src.split("env.WP_CLI_ENDPOINT === 'on'");
 	assert.equal(parts.length, 3);
 	assert.equal(parts[0].includes('wp-cli-endpoint'), false);
 	assert.equal(parts[0].includes('wp-cli-allow'), false);
 	assert.match(parts[1], /await import\('\.\/wp-cli-endpoint\.mjs'\)/);
-	assert.match(parts[2], /await import\('\.\/wp-cli-endpoint\.mjs'\)/);
+	assert.match(parts[2], /await import\('\.\.\/wp-cli-endpoint\.mjs'\)/);
 	const runFn = src.slice(src.indexOf('async function runSiteWpCli'), src.indexOf('async function runSiteWpCli') + 700);
 	assert.match(runFn, /dropRuntimeIdle\(\)/);
 	assert.match(runFn, /finally \{\s*dropRuntime\(\);/);
