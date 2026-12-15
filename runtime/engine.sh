@@ -88,6 +88,14 @@ engine_variant() { echo "${PF_PROFILE_VARIANT:-${ENGINE:-d1}}"; }
 # that is not a lazy-body engine). An explicit PROFILE_HOT (0 or 1) wins. build-id.sh and opcache.sh both ask this with
 # engine_variant, so the id and the build agree.
 engine_profile_default() { if [ "${1:-}" = lean ] && [ "${2:-}" = a ]; then echo 1; else echo 0; fi; }
+# engine_prime_mib <engine name>: the OPcache shared memory (MiB) a PRIMING run uses by default (#610). Only a lazy-body
+# engine splits a script, and it splits only a script persisted into shared memory: a script that does not fit takes the
+# file-cache fallback and ships WHOLE (measured 2026-12-15, main f3fe842c, dosql-local, admin e2e and woo.py: at the
+# runtime's 48 MiB the priming zip held 1,124 split scripts of 2,348). The pinned lean engine is a lazy-body engine, so
+# it primes at 128, the size the engine workflow already primes at: every script fits (73.5 MiB used, 54.5 free). This
+# is the size of the build's own wrangler dev, never the Worker's: the runtime keeps its size (opcache-size.mjs). Other
+# engines print nothing: the eager zips are unchanged. An explicit PRIME_OPCACHE_MB wins.
+engine_prime_mib() { if [ "${1:-}" = lean ]; then echo 128; fi; }
 # engine_profile_note <engine name> <variant>: the R22 line. PROFILE_HOT=1 on b-dosql is the known-failing config (#1570).
 engine_profile_note() {
   if [ "${PROFILE_HOT:-}" = 1 ] && [ "${2:-}" = d1 ]; then

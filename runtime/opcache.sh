@@ -52,6 +52,11 @@ trap 'rm -rf "$STATE"' EXIT
 # that does not fit takes the file-cache fallback, which a lazy-body engine stores unsplit. 128 held
 # all 2,076 scripts of the admin e2e (69.8 MB used). Unset keeps today's priming, so the eager zips
 # that ship now are unchanged; it becomes the default with the lazy-body default (S5).
+# #610: a lazy-body engine primes at the size that holds every script (engine.sh engine_prime_mib); an explicit
+# PRIME_OPCACHE_MB (even an empty one is "unset") wins, and the other engines keep the runtime size.
+# A PHP_INI in DEV_VARS is the caller's own ini: it keeps the runtime size, as before.
+case " ${DEV_VARS:-} " in *" PHP_INI:"*) ;; *) PRIME_OPCACHE_MB=${PRIME_OPCACHE_MB:-$(engine_prime_mib "$PF_ENGINE_NAME")} ;; esac
+PRIME_OPCACHE_MB=${PRIME_OPCACHE_MB:-}
 prime_vars=""
 if [ -n "${PRIME_OPCACHE_MB:-}" ] || [ "${PF_PROFILE_PASS:-0}" = 1 ]; then
   case "${PRIME_OPCACHE_MB:-}" in *[!0-9]*) echo "PRIME_OPCACHE_MB must be a whole number of MiB, not $PRIME_OPCACHE_MB"; exit 1;; esac
@@ -135,6 +140,15 @@ fi
 [ "$drops" = 0 ] || { echo "/_opcache-dump: $drops runtime drops during priming (a recycle, a crash or a failed request): the OPcache would hold only what compiled after the last one. No OPcache files saved."; exit 1; }
 files=$(python3 -c "import zipfile, sys; print(len(zipfile.ZipFile(sys.argv[1]).namelist()))" build/opcache.zip.new)
 [ "$files" -gt 0 ] || { echo "/_opcache-dump gave an empty zip: no OPcache files saved"; exit 1; }
+# The fit gate (#610): a primed zip is only as split as the shared memory that held it. A script that did not fit in
+# shared memory takes the file-cache fallback, and a lazy-body engine stores that one WHOLE. So after the dump, read the
+# SAME isolate's shared memory, and refuse a zip made while it was full (opcache-shm.py --require-fit exits 3).
+# Only a lazy-body engine is gated: an eager zip loses nothing to an overflow. Before this, the default priming at 48 shipped 807 of 2,007 scripts whole and said nothing.
+if [ -n "$(engine_prime_mib "$PF_ENGINE_NAME")" ]; then
+curl -q -H "x-spike-token: ${SPIKE_TOKEN:-local-spike-token}" -sf -o build/opcache-fit.json "localhost:$P/_mem" || { echo "/_mem failed after the dump: the shared-memory fit could not be read. No OPcache files saved."; exit 1; }
+python3 -I tests/opcache-shm.py build/opcache-fit.json build/opcache.zip.new --require-fit > build/opcache-fit.row || { echo "$(cat build/opcache-fit.row 2>/dev/null) No OPcache files saved (#610)."; exit 1; }
+python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print("opcache fit: mc=%s cached=%s used=%s MiB free=%s MiB fallbacks=%s" % (r["mc"], r["cached"], r["shm_used_mib"], r["shm_free_mib"], r["fallbacks"]))' build/opcache-fit.row
+fi
 # Never ship the compiled eval file of php.run (#294). It changes on every php.run, and with
 # validate_timestamps=0 a shipped copy made EVERY php.run on a deployed site run the priming
 # run's last script (the install answered nothing). index.js blacklists it; this refuses a

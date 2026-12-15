@@ -126,8 +126,11 @@ OPcache's shared memory until a function is first called. It is built in slices 
   memory of the priming run only (opt-in). At the runtime default of 48 MB, 765 of 2,076 admin-e2e scripts
   overflow into the fallback and would ship unsplit (#610). 128 holds all of them. The `lazy-bodies` job
   primes lean-lazy at 128 and reads the split count with `LB_MC=128 tests/lazy-bodies-e2e.sh`. Unset keeps
-  today's priming, so the eager zips that ship now are unchanged. It becomes the default with the
-  lazy-body default (S5).
+  today's priming, so the eager zips that ship now are unchanged. Since #610 it is the default for the pinned lean
+  engine (`engine.sh` `engine_prime_mib`, 128), and `opcache.sh` refuses a zip made while shared memory was full
+  (`tests/opcache-shm.py --require-fit`, exit 3). Measured 2026-12-15 on main f3fe842c (dosql-local, admin e2e and
+  woo.py): the zip primed at 48 held 1,124 lazy scripts and 27.8 MB of bodies of 2,348 files; at 128 it holds 1,896 and
+  43.0 MB (73.5 MiB used, 54.5 free, 0 fallbacks).
 - **M2b, the lazy load (#582 issuecomment-6889399893).** Each lazy body is one span of the tail, with its
   own table of interned strings and an adler32, in a per-script body directory. A script that loads from
   the file cache into shared memory reads only its head. Each named function and method points at a
