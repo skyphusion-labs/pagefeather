@@ -48,6 +48,7 @@ MARKERS = ("started", "build-done", "creds-read", "wants-creds2", "creds2-read",
 CREDS2_MARKERS = ("wants-creds2", "creds2-read")  # presigned only for a --creds2 run
 # creds2 (#1972, TM-FR1208-BOX): the names of the keys of a creds2 file are a FIXED list (never a name pattern). The two creds files share no key name.
 CREDS2_KEYS = ("PS_REMOVE_TOKEN_ID", "PS_REMOVE_TOKEN")
+CONFORMANCE_OUTPUTS = "out.tgz STOP.txt?"
 DEFAULT_TUNE = dict(build_timeout_s=7200, creds_polls=240, creds_poll_s=15, job_timeout_s=10800, creds2_polls=240, creds2_poll_s=15, put_retry_s=5)
 MAX_URL_LIFE_S = 12 * 3600  # a creds2 url never lives longer than this (TM 7); create refuses a derived life past it
 
@@ -669,12 +670,14 @@ def _ids(d):
         raise SystemExit("no readable ids.json in %s: run create first (release and destroy need the late flag and the creds key it records)" % d)
 
 
-def creds_values(path, public=""):
+def creds_values(path, public="", *, endpoint=""):
     """The values of a creds file that the user-data check must refuse, and the public keys it did not find.
     Fail closed: every value is checked, unless its key is named in `public` (BOX_PUBLIC_KEYS: space-separated names of
     known identifiers, such as ACCOUNT_ID or a site name). No name pattern decides it, because a
     secret can sit under any name (a DATABASE_URL with a password in it). Returns (values, listed keys absent from the file)."""
     pub = set(public.split())
+    host = urllib.parse.urlparse(endpoint).hostname or ""
+    account = re.fullmatch(r"([0-9a-f]{32})\.r2\.cloudflarestorage\.com", host)
     vals, seen = [], set()
     for line in open(path):
         line = line.strip()
@@ -683,8 +686,9 @@ def creds_values(path, public=""):
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)
             k = k.strip(); seen.add(k)
-            if k not in pub:
-                vals.append(v.strip().strip("'\""))
+            value = v.strip().strip("'\"")
+            if k not in pub and not (k == "CLOUDFLARE_ACCOUNT_ID" and account and value == account[1]):
+                vals.append(value)
     return vals, sorted(pub - seen)
 
 
@@ -748,10 +752,11 @@ def main(argv):
         if creds2 and life > MAX_URL_LIFE_S:
             print("the creds2 url life is %d s, past the 12 h cap (%d s): lower BOX_BUILD_TIMEOUT_S or BOX_JOB_TIMEOUT_S; refused, nothing created" % (life, MAX_URL_LIFE_S), file=sys.stderr); return 2
         exp = 6 * 86400 - 60
-        why = outputs_error(os.environ.get("BOX_OUTPUTS", ""), job)
+        outputs = os.environ.get("BOX_OUTPUTS", CONFORMANCE_OUTPUTS if "out.tgz" in job else "")
+        why = outputs_error(outputs, job)
         if why:
             print(why, file=sys.stderr); return 2
-        outs, opt_outs = split_outputs(os.environ.get("BOX_OUTPUTS", ""))
+        outs, opt_outs = split_outputs(outputs)
         if "out.tgz" in opt_outs:
             print("out.tgz is the required output of the conformance job and cannot be optional (out.tgz?): refused, nothing created", file=sys.stderr); return 2
         # the creds2 markers get their own short-lived urls, below
@@ -768,14 +773,14 @@ def main(argv):
         if late and not os.environ.get("BOX_CREDS_FILE"):
             print("note: no BOX_CREDS_FILE: the user-data check covers only the R2 secret and the Vultr key, not the creds you will release", file=sys.stderr)
         if os.environ.get("BOX_CREDS_FILE"):
-            creds_vals, absent = creds_values(os.environ["BOX_CREDS_FILE"], os.environ.get("BOX_PUBLIC_KEYS", ""))
+            creds_vals, absent = creds_values(os.environ["BOX_CREDS_FILE"], os.environ.get("BOX_PUBLIC_KEYS", ""), endpoint=os.environ.get("BOX_R2_ENDPOINT", ""))
             if absent:
                 print("note: BOX_PUBLIC_KEYS names %s, not in BOX_CREDS_FILE" % " ".join(absent), file=sys.stderr)
         creds2_vals = []
         if creds2 and not os.environ.get("BOX_CREDS2_FILE"):
             print("note: no BOX_CREDS2_FILE: the user-data check covers only the R2 secret, the Vultr key and creds1, not the creds2 you will release", file=sys.stderr)
         if os.environ.get("BOX_CREDS2_FILE"):  # fail closed: every value is checked, the file is read here and an unreadable file stops the create
-            creds2_vals, absent2 = creds_values(os.environ["BOX_CREDS2_FILE"], os.environ.get("BOX_PUBLIC_KEYS", ""))
+            creds2_vals, absent2 = creds_values(os.environ["BOX_CREDS2_FILE"], os.environ.get("BOX_PUBLIC_KEYS", ""), endpoint=os.environ.get("BOX_R2_ENDPOINT", ""))
             if absent2:
                 print("note: BOX_PUBLIC_KEYS names %s, not in BOX_CREDS2_FILE" % " ".join(absent2), file=sys.stderr)
         secrets = [os.environ["BOX_R2_SECRET"], os.environ["VULTR_API_KEY"]] + creds_vals + creds2_vals
@@ -815,11 +820,12 @@ def main(argv):
         print(progress_line(st, key))
         return 0
     if cmd == "fetch":
-        why = outputs_error(os.environ.get("BOX_OUTPUTS", ""))
+        outputs = os.environ.get("BOX_OUTPUTS", CONFORMANCE_OUTPUTS)
+        why = outputs_error(outputs)
         if why:
             print(why, file=sys.stderr); return 2
         od = argv[3]; os.makedirs(od, exist_ok=True)
-        for n in ["box.log"] + ["out/" + x for x in sum(split_outputs(os.environ.get("BOX_OUTPUTS", "")), [])]:
+        for n in ["box.log"] + ["out/" + x for x in sum(split_outputs(outputs), [])]:
             code, body = st.get("%s/%s" % (key, n))
             if code == 200: open(os.path.join(od, n.replace("/", "_")), "wb").write(body)
             print(n, code)
