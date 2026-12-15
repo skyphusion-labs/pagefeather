@@ -20,6 +20,10 @@ backup_retention_days = 1
 geo_redundant_backup  = false
 ha_mode               = "Disabled"
 
+# Conrad 2026-12-15, CR #2610: the top of B1ms's allowed range (10 to 341; dynamic, no restart). Site users get
+# MAX_USER_CONNECTIONS 70 (#2597), so 171 held only 2 sites at once; 341 holds 4 (4 x 70 + 10 = 290).
+max_connections = 341
+
 # No delete lock: the server goes away at the end of the sprint (README.md, "Destroy").
 delete_lock = false
 

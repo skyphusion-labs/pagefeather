@@ -13,7 +13,7 @@ locals {
   firewall_rules = var.firewall_open_all ? { allow-all = { start = "0.0.0.0", end = "255.255.255.255" } } : local.cf_rules
 
   # Server parameters the runtime needs.
-  parameters = {
+  parameters = merge({
     # TLS is required. This is also the server default; it is set here so a change shows in a plan.
     require_secure_transport = "ON"
     tls_version              = "TLSv1.2,TLSv1.3"
@@ -25,7 +25,10 @@ locals {
     # It is server-wide, so it is set ONCE here (ernst F7): a per-site door must not change it, because that
     # changes every site on the server. The onboard door (deploy/onboard/onboard.mjs) has no `az` step any more (#2306).
     sql_mode = var.sql_mode
-  }
+    },
+    # #2610: set only where a tfvars asks (rc1212 for sprint mr1214). null keeps the server default and makes no resource.
+    { for k, v in { max_connections = var.max_connections } : k => tostring(v) if v != null },
+  )
 }
 
 resource "azurerm_resource_group" "this" {
