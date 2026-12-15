@@ -290,7 +290,7 @@ class CredsRefusals(B4Case):
         with self.assertRaises(b.Refused): b.check_scopes(pol("gt"), GROUPS, ALLOW, False)   # API Tokens stays refused for every kind
 
     def test_kinds_static(self):
-        base = {"cf": dict(pol("g1"), life_s=3600), "doc": "docs/x.md:1"}
+        base = {"cf": dict(pol("g1"), life_s=3600), "doc": "kind-doc:1"}
         b.validate_kinds_static({"a": dict(base, azure=True), "b": dict(base, azure=False), "c": base, "d": dict(base, exclusive=True), "e": {"cf": dict(base["cf"], life_s=86400, life_reason="c1: one box holds a day"), "doc": "d"}})
         for label, k in (("azure not a bool", dict(base, azure="yes")), ("azure with ps", dict(base, azure=True, ps={"access": ["create_databases"]})), ("ps at all", dict(base, ps={"access": ["create_databases"]})),
                          ("a life over 3 h with no reason", {"cf": dict(base["cf"], life_s=86400), "doc": "d"}), ("exclusive not a bool", dict(base, exclusive="yes")),

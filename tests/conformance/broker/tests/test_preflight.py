@@ -11,7 +11,7 @@ class Preflight(B4Case):
         b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr"); open(b.VULTR_KEY_FILE, "w").write("vultr-key-0123456789abcdef\n")
         open(os.path.join(self.tmp, "box.env"), "w").write("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=kid0123456789abcdef\nBOX_R2_SECRET=sec-0123456789abcdef-0123\n" % (b.RESULTS_ACCT, b.RESULTS_BUCKET))   # gitleaks:allow (a fake test value)
         self.lead("perm_allow.json", {"names": ["Workers Scripts Write"]})
-        self.kinds = {"k1": {"cf": {"policies": [{"effect": "allow", "resources": {b.ACCT_KEY: "*"}, "permission_groups": [{"id": "g1"}]}], "life_s": 3600}, "doc": "docs/x.md:1"}}
+        self.kinds = {"k1": {"cf": {"policies": [{"effect": "allow", "resources": {b.ACCT_KEY: "*"}, "permission_groups": [{"id": "g1"}]}], "life_s": 3600}, "doc": "kind-doc:1"}}
         self.lead("kinds.json", self.kinds)
         self.routes = routes_for(api, b.JOB_ACCT, None)
         self.routes[("GET", b.token_path("account", "verify", b.JOB_ACCT))] = ok({"id": H("7"), "status": "active"})
