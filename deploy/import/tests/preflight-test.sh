@@ -192,8 +192,11 @@ with HTTPServer(("127.0.0.1", 0), Info) as server:
     try:
         script, bundle, work = sys.argv[1:]
         env = dict(os.environ, URL=f"http://127.0.0.1:{server.server_port}", SPIKE_TOKEN="test",
-                   VARIANT="a", BUNDLE=bundle, DRY_RUN="1", WORK=work, ALLOW_MISSING="1")
+                   VARIANT="a", BUNDLE=bundle, DRY_RUN="1", WORK=work, ALLOW_MISSING="1",
+                   MYSQL_HOST="example.test", MYSQL_USER="fixture", MYSQL_PASSWORD="fixture password",
+                   MYSQL_DATABASE="site_fixture", MYSQL_SSL_MODE="REQUIRED")
         result = subprocess.run([script], env=env, text=True, capture_output=True, timeout=30)
+        assert "fixture password" not in result.stdout + result.stderr
         assert result.returncode == 0, result.stdout + result.stderr
         assert "DRY_RUN: stopped before the import" in result.stdout, result.stdout
         assert Path(work, "mysql.jsonl").stat().st_size > 0

@@ -138,6 +138,9 @@ class H(http.server.BaseHTTPRequestHandler):
         if not self.allowed(bucket, method, urllib.parse.unquote(key), urllib.parse.parse_qs(u.query).get("prefix", [""])[0] if (method == "GET" and not key) else None):
             return self.send(403, b"<Error><Code>AccessDenied</Code></Error>", "application/xml", head=method == "HEAD")
         path = "/%s/%s" % (bucket, urllib.parse.unquote(key))
+        if bucket == "regional-target" and method == "GET" and not key and "list-type=2" in u.query:
+            if "prefix=sites%2Fblog%2F" not in u.query:
+                return self.send(400, b"prefix must be escaped in signed query")
         if method == "GET" and not key and "list-type=2" in u.query:
             q = urllib.parse.parse_qs(u.query)
             pre = "/%s/%s" % (bucket, q.get("prefix", [""])[0])

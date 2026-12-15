@@ -11,12 +11,17 @@ if [ -e "$OUT" ] || [ -L "$OUT" ]; then
 fi
 OUT=$(python3 -I -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$OUT")
 variant=${VARIANT:-b-dosql}
+if [ "$variant" = bunny-mysql ]; then
+  variant=a
+  export MEDIA_PROTOCOL=${MEDIA_PROTOCOL:-bunny}
+fi
 prefix=${WP_TABLE_PREFIX:-wp_}
 [[ "$prefix" =~ ^[A-Za-z0-9_]{1,40}$ ]] || { echo "export: WP_TABLE_PREFIX is invalid" >&2; exit 2; }
 case "$variant" in
   b-dosql) : "${URL:?set URL to the Durable Object SQLite site}" ;;
   d1) : "${D1_DATABASE:?set D1_DATABASE}" "${D1_CONFIG:?set D1_CONFIG to the Wrangler config}" ;;
   bunny-sqlite)
+    export MEDIA_PROTOCOL=${MEDIA_PROTOCOL:-bunny}
     if [ -z "${BUNNY_SQLITE_SNAPSHOT:-}" ]; then
       : "${BUNNY_SQLITE_SNAPSHOT_KEY:?set BUNNY_SQLITE_SNAPSHOT or the private BUNNY_SQLITE_SNAPSHOT_KEY}"
       : "${MEDIA_BUCKET:?set the Bunny Storage zone name}" "${R2_ENDPOINT:?set the regional Bunny Storage endpoint}"         "${R2_CRED_FILE:?set the private Bunny Storage credential file}"
@@ -25,6 +30,11 @@ case "$variant" in
   a) command -v mysql >/dev/null && command -v mysqldump >/dev/null || { echo "export: install the MySQL mysql and mysqldump clients" >&2; exit 2; } ;;
   *) echo "export: set VARIANT=b-dosql, d1, bunny-sqlite, or a" >&2; exit 2 ;;
 esac
+if [ "$prefix" != wp_ ] && { [ "$variant" = d1 ] || [ "$variant" = bunny-sqlite ] || \
+   { [ "$variant" = b-dosql ] && [ -z "${NATIVE_DDL:-}" ]; }; }; then
+  echo "export: native SQLite archives require WP_TABLE_PREFIX=wp_" >&2
+  exit 2
+fi
 if [ -n "${CONTENT:-}" ]; then
   [ -r "$CONTENT" ] || { echo "export: cannot read CONTENT=$CONTENT" >&2; exit 2; }
 fi
@@ -68,16 +78,21 @@ elif [ "$variant" = b-dosql ] && [ -n "${NATIVE_DDL:-}" ]; then
 else
   database=(--sqlite "$WORK/database.sqlite")
   format=sql
+  input=""
   case "$variant" in
     d1)
       input="$WORK/d1.sql"
       "$HERE/wr" d1 export "$D1_DATABASE" --remote --config "$D1_CONFIG" --output "$input" >&2
       ;;
     bunny-sqlite)
-      input=${BUNNY_SQLITE_SNAPSHOT:-$WORK/bunny.sql.gz}
-      if [ -z "${BUNNY_SQLITE_SNAPSHOT:-}" ]; then
+      input=${BUNNY_SQLITE_SNAPSHOT:-}
+      if [ -z "$input" ] && [ -n "${BUNNY_SQLITE_SNAPSHOT_KEY:-}" ]; then
+        input="$WORK/bunny.sql.gz"
         MEDIA_PROTOCOL=bunny python3 -I "$IMP/media-pull.py" snapshot \
           "$EP" "$MEDIA_BUCKET" "$R2_CRED_FILE" "$BUNNY_SQLITE_SNAPSHOT_KEY" "$input"
+      elif [ -z "$input" ]; then
+        python3 -I "$IMP/sqlite-transfer.py" export-bunny "$WORK/database.sqlite" \
+          --endpoint "$BUNNY_SQL_URL" --token-file "$BUNNY_SQL_TOKEN_FILE"
       fi
       ;;
     b-dosql)
@@ -86,7 +101,9 @@ else
       python3 -I "$HERE/../runtime/dbmove.py" export "$URL" "$input"
       ;;
   esac
-  python3 -I "$IMP/sqlite-transfer.py" materialize "$input" "$WORK/database.sqlite" --format "$format"
+  if [ -n "$input" ]; then
+    python3 -I "$IMP/sqlite-transfer.py" materialize "$input" "$WORK/database.sqlite" --format "$format"
+  fi
 fi
 media_types=()
 if [ -n "${MEDIA_BUCKET:-}" ]; then

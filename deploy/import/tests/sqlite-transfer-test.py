@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Test the portable SQLite file, a D1 command stand-in and Bunny's HTTP pipeline."""
 from contextlib import closing
+import base64
 import gzip
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
@@ -115,10 +116,56 @@ class TransferTest(unittest.TestCase):
                     transfer.load_d1(source, schema, counts, "wrangler.toml", "test-d1")
                 self.assertEqual(len(calls), 4)
 
-    def test_bunny_pipeline_verifies_then_commits_and_refuses_a_populated_database(self):
+    def test_d1_statement_limit_applies_before_any_write(self):
+        with closing(sqlite3.connect(self.source)) as db, db:
+            db.execute("UPDATE wp_posts SET title = ?", ("a'b" * 20_000,))
+        with closing(transfer.readonly(self.source)) as source:
+            schema = transfer.inventory(source)
+            long_row = next(sql for sql in transfer.d1_statements(source, schema)
+                            if sql.startswith('INSERT INTO "wp_posts"'))
+            self.assertGreater(len(long_row), 60_000)
+            self.assertLess(len(long_row), 100_000)
+        with closing(sqlite3.connect(self.source)) as db, db:
+            db.execute("UPDATE wp_posts SET title = ?", ("α" * 51_000,))
+        with closing(transfer.readonly(self.source)) as source:
+            schema = transfer.inventory(source)
+            counts = transfer.rows_per_table(source, [row[1] for row in schema if row[0] == "table"])
+            for check_only in (True, False):
+                with patch.object(transfer, "d1", return_value='[{"success":true,"results":[{"n":0}]}]') as api:
+                    with self.assertRaisesRegex(ValueError, "100,000-byte SQL limit"):
+                        transfer.load_d1(source, schema, counts, "wrangler.toml", "test-d1", check_only)
+                    self.assertEqual(api.call_count, 1)
+                    self.assertIn("--command", api.call_args.args)
+
+    def test_bunny_pipeline_imports_and_exports_and_refuses_a_populated_database(self):
         database = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
         self.addCleanup(database.close)
         commits = []
+        # Only execute the SQL compiled from this local fixture. The loopback
+        # request selects one of these strings and cannot supply arbitrary SQL.
+        with closing(transfer.readonly(self.source)) as fixture:
+            schema = transfer.inventory(fixture)
+            tables = [row[1] for row in schema if row[0] == "table"]
+            expected = ["BEGIN", "BEGIN IMMEDIATE", "COMMIT", "ROLLBACK", transfer.EMPTY_QUERY, transfer.db_query(tables),
+                        "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid",
+                        "SELECT name, seq FROM sqlite_sequence"]
+            expected.extend(transfer.statements(fixture, schema))
+            for table in tables:
+                name = transfer.quoted(table)
+                columns = ",".join(transfer.quoted(col[1]) for col in fixture.execute(f"PRAGMA table_xinfo({name})") if not col[6])
+                expected += [f"SELECT COUNT(*) FROM {name}",
+                             f'SELECT "rowid",{columns} FROM {name}  ORDER BY "rowid" LIMIT 100',
+                             f'SELECT "rowid",{columns} FROM {name} WHERE ("rowid") > (?) ORDER BY "rowid" LIMIT 100']
+        trusted = {statement: statement for statement in expected}
+
+        def encode(item):
+            if item is None:
+                return {"type": "null"}
+            if isinstance(item, int):
+                return {"type": "integer", "value": str(item)}
+            if isinstance(item, bytes):
+                return {"type": "blob", "base64": base64.b64encode(item).decode("ascii")}
+            return {"type": "text", "value": item}
 
         class Pipeline(BaseHTTPRequestHandler):
             def log_message(self, *_args):
@@ -134,12 +181,15 @@ class TransferTest(unittest.TestCase):
                     if call["type"] == "close":
                         replies.append({"type": "ok", "response": {"type": "close"}})
                         continue
-                    sql = call["stmt"]["sql"]
+                    sql = trusted.get(call["stmt"]["sql"])
+                    if sql is None:
+                        replies.append({"type": "error"})
+                        continue
                     try:
-                        cursor = database.execute(sql)
+                        cursor = database.execute(sql, [transfer.bunny_value(arg) for arg in call["stmt"].get("args", [])])
                         if sql == "COMMIT":
                             commits.append(sql)
-                        rows = [[{"value": str(item)} for item in row] for row in cursor]
+                        rows = [[encode(item) for item in row] for row in cursor]
                         replies.append({"type": "ok", "response": {"type": "execute", "result": {"rows": rows}}})
                     except sqlite3.Error:
                         replies.append({"type": "error"})
@@ -160,6 +210,10 @@ class TransferTest(unittest.TestCase):
                 counts = transfer.rows_per_table(source, [row[1] for row in schema if row[0] == "table"])
                 with patch.dict(os.environ, {"BUNNY_SQL_TEST_LOOPBACK_HTTP": "1"}):
                     transfer.load_bunny(source, schema, counts, endpoint, token)
+                    portable = self.root / "exported-bunny.sqlite"
+                    transfer.export_bunny(portable, endpoint, token)
+                    with closing(sqlite3.connect(portable)) as exported:
+                        self.assert_rows(exported)
                     with self.assertRaisesRegex(ValueError, "empty destination"):
                         transfer.load_bunny(source, schema, counts, endpoint, token)
                 self.assertEqual(len(commits), 1)

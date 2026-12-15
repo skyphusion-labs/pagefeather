@@ -69,6 +69,15 @@ IMP="$ROOT/deploy/import"
 . "$ROOT/deploy/lib/site-name.sh"
 [ -z "${NAME:-}" ] || site_name_check || exit 2
 VARIANT=${VARIANT:-b-dosql}
+BUNNY_MYSQL_IMPORT=0
+if [ "$VARIANT" = bunny-mysql ]; then
+  VARIANT=a
+  BUNNY_MYSQL_IMPORT=1
+  export A_LOAD_VIA=mysql
+  export MEDIA_PROTOCOL=${MEDIA_PROTOCOL:-bunny}
+elif [ "$VARIANT" = bunny-sqlite ]; then
+  export MEDIA_PROTOCOL=${MEDIA_PROTOCOL:-bunny}
+fi
 if [ -n "${BUNDLE:-}" ]; then
   [ -z "${DUMP:-}${SQLITE:-}${SSH:-}${CONTENT:-}" ] || { echo "BUNDLE replaces DUMP and CONTENT. Give BUNDLE by itself, or use DUMP, SSH or SQLITE." >&2; exit 2; }
   [ -f "$BUNDLE" ] && [ -r "$BUNDLE" ] || { echo "cannot read BUNDLE=$BUNDLE" >&2; exit 2; }
@@ -84,6 +93,7 @@ else
   : "${DUMP:?set DUMP to the mysqldump file (or SSH and SSH_WP, or SQLITE)}"
   [ -r "$DUMP" ] || { echo "cannot read DUMP=$DUMP" >&2; exit 2; }
 fi
+if [ "$VARIANT" = a ] && [ -n "${BUNDLE:-}" ]; then export A_LOAD_VIA=${A_LOAD_VIA:-mysql}; fi
 case "$VARIANT" in
   d1) : "${D1_DATABASE:?set D1_DATABASE}" "${D1_CONFIG:?set D1_CONFIG to the Wrangler config}" ;;
   bunny-sqlite) : "${BUNNY_SQL_URL:?set BUNNY_SQL_URL}" "${BUNNY_SQL_TOKEN_FILE:?set BUNNY_SQL_TOKEN_FILE}" ;;
@@ -111,8 +121,8 @@ TF_READY=""
 tf_ready() { [ -n "$TF_READY" ] || { site_state "$TF" && TF_READY=1; }; }
 tfi() { (cd "$TF" && terraform workspace select "$NAME" >/dev/null && terraform "$@"); }
 # Direct SQLite providers use their own database credentials, not a Worker operator token.
-case "$VARIANT" in
-  d1|bunny-sqlite) ;;
+case "$VARIANT:$BUNNY_MYSQL_IMPORT" in
+  d1:*|bunny-sqlite:*|a:1) ;;
   *)
     if [ -z "${SPIKE_TOKEN:-}" ] && [ -n "${NAME:-}" ]; then
       tf_ready || exit 1
@@ -296,7 +306,8 @@ fi
 media_step() {
   if [ -n "$MEDIA_CONTENT" ] && [ -d "$MEDIA_CONTENT/uploads" ] && [ -n "${SKIP_MEDIA:-}" ]; then
     echo "media: SKIP_MEDIA is set: the uploads are NOT in R2, so the site's images are missing"
-  elif [ -n "$MEDIA_CONTENT" ] && [ -d "$MEDIA_CONTENT/uploads" ] && [ -n "${MEDIA_BUCKET:-}" ]; then
+  elif [ -n "$MEDIA_CONTENT" ] && [ -d "$MEDIA_CONTENT/uploads" ] && [ -n "${MEDIA_BUCKET:-}" ] &&
+       { [ -n "${R2_CRED_FILE:-}" ] || [ -n "${R2_KEY_ID:-}${R2_SECRET:-}" ]; }; then
     # The caller made the key (deploy/wfp "site import", from the site's own
     # workspace) and deletes it after: this step reads no Terraform state.
     # The key: R2_KEY_ID and R2_SECRET, or R2_CRED_FILE (a temporary credential, deploy/wfp #273,
@@ -313,12 +324,21 @@ media_step() {
     MEDIA_VERIFY_SHA256=1 "$IMP/media.sh" "$R2_ENDPOINT" "$MEDIA_BUCKET" "$MEDIA_CONTENT" | tee "$WORK/media-check.txt"
     grep -q '^media: 0 sent, [0-9]* already there, 0 failed$' "$WORK/media-check.txt" || { echo "media: the check run sent files again" >&2; exit 1; }
   elif [ -n "$MEDIA_CONTENT" ] && [ -d "$MEDIA_CONTENT/uploads" ]; then
-    : "${NAME:?set NAME (the Terraform workspace of deploy.sh) to put the uploads in R2, or SKIP_MEDIA=1}"
-    : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}" "${ACCOUNT_ID:?set ACCOUNT_ID}"
-    export CLOUDFLARE_ACCOUNT_ID=$ACCOUNT_ID
-    tf_ready || exit 1
-    BUCKET=$(tfi output -raw media_bucket)
-    [ -n "$BUCKET" ] || { echo "$NAME has no media bucket: deploy it with MEDIA=1" >&2; exit 1; }
+    [ "${MEDIA_PROTOCOL:-s3}" = s3 ] || { echo "media: supply a private credential file for this storage provider" >&2; exit 2; }
+    : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
+    export CLOUDFLARE_ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-${ACCOUNT_ID:?set ACCOUNT_ID or CLOUDFLARE_ACCOUNT_ID}}
+    if [ -n "${MEDIA_BUCKET:-}" ]; then
+      BUCKET=$MEDIA_BUCKET
+      EP=${R2_ENDPOINT:-https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com}
+      [ "$EP" = "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" ] ||
+        { echo "media: a custom endpoint needs its own credential file" >&2; exit 2; }
+    else
+      : "${NAME:?set NAME or MEDIA_BUCKET to put the uploads in R2, or SKIP_MEDIA=1}"
+      tf_ready || exit 1
+      BUCKET=$(tfi output -raw media_bucket)
+      EP=$(tfi output -raw r2_endpoint)
+      [ -n "$BUCKET" ] || { echo "$NAME has no media bucket: deploy it with MEDIA=1" >&2; exit 1; }
+    fi
     # The key (#1031): a temporary R2 credential for this one bucket, minted from the deploy token
     # (deploy/wfp/r2_temp.py, #273, as deploy/wfp "site import" does). It needs R2 Storage Write,
     # not API Tokens Write (the account token of media-import.tf, removed). It cannot be revoked
@@ -328,7 +348,6 @@ media_step() {
     python3 -I "$ROOT/deploy/wfp/r2_temp.py" mint "$BUCKET" "$ttl" "$cf" || { echo "media: no temporary R2 credential for $BUCKET (the deploy token needs Workers R2 Storage Write); nothing was sent" >&2; exit 1; }
     export R2_CRED_FILE=$cf R2_CRED_REFRESH
     R2_CRED_REFRESH=$(printf 'python3 -I %q mint %q %q %q' "$ROOT/deploy/wfp/r2_temp.py" "$BUCKET" "$ttl" "$cf")
-    EP=$(tfi output -raw r2_endpoint)
     MEDIA_VERIFY_SHA256=1 "$IMP/media.sh" "$EP" "$BUCKET" "$MEDIA_CONTENT"
     # The second run is the check: every file is there with its size.
     MEDIA_VERIFY_SHA256=1 "$IMP/media.sh" "$EP" "$BUCKET" "$MEDIA_CONTENT" | tee "$WORK/media-check.txt"
@@ -449,7 +468,7 @@ fi
 
 # 7. The home page, uncached: status and title.
 home_curl_config=""
-if [ "$VARIANT" = bunny-sqlite ] && [ -n "${BUNNY_SITE_TOKEN:-}" ]; then
+if { [ "$VARIANT" = bunny-sqlite ] || [ "$BUNNY_MYSQL_IMPORT" = 1 ]; } && [ -n "${BUNNY_SITE_TOKEN:-}" ]; then
   home_curl_config=$(python3 -I -c '
 import os, re, sys, urllib.parse
 u = urllib.parse.urlsplit(sys.argv[1]); token = os.environ["BUNNY_SITE_TOKEN"]

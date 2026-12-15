@@ -430,16 +430,26 @@ def main(argv):
         checked_prefix()
         if PROTOCOL not in ("s3", "bunny"):
             raise SystemExit("media: MEDIA_PROTOCOL must be s3 or bunny")
-        if len(argv) == 3 and argv[1] == "curl-config":
-            print(curl_config(read_cred(argv[2])), end="")
+        if len(argv) == 4 and argv[1] == "curl-config":
+            config = curl_config(read_cred(argv[2]))
+            fd = os.open(argv[3], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as private:
+                private.write(config)
+            return 0
+        if len(argv) == 3 and argv[1] == "endpoint-id":
+            url = urllib.parse.urlsplit(argv[2])
+            if url.scheme not in ("https", "http") or not url.hostname or url.username or url.password or url.query or url.fragment:
+                raise ValueError("endpoint must be an HTTP or HTTPS URL without credentials, query, or fragment")
+            port = url.port or (443 if url.scheme == "https" else 80)
+            print(f"{url.scheme}://{url.hostname.rstrip('.')}:{port}{url.path.rstrip('/')}")
             return 0
         if len(argv) == 4 and argv[1] == "validate-storage":
             validate_storage(*argv[2:])
             return 0
         if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", REGION):
             raise SystemExit("media: S3_REGION must contain only letters, digits or hyphens")
-        if argv[1:] == ["encoded-prefix"]:
-            print(urllib.parse.quote(PREFIX, safe="/"))
+        if argv[1:] in (["encoded-prefix"], ["encoded-query-prefix"]):
+            print(urllib.parse.quote(PREFIX, safe="/" if argv[1] == "encoded-prefix" else ""))
             return 0
         if len(argv) == 7 and argv[1] == "snapshot":
             download_snapshot(*argv[2:])

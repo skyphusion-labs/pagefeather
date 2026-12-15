@@ -15,6 +15,8 @@ import tempfile
 from urllib import parse, request
 
 WRANGLER = Path(__file__).resolve().parents[1] / "wr"
+D1_STATEMENT_BYTES = 100_000
+D1_COMPOUND_TERMS = 5
 
 
 def quoted(identifier):
@@ -53,10 +55,12 @@ def authorize(action, first, second, _database, _trigger):
     if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_CREATE_VTABLE,
                   sqlite3.SQLITE_DROP_VTABLE):
         return sqlite3.SQLITE_DENY
-    if action == sqlite3.SQLITE_PRAGMA and (first.lower(), (second or "").lower()) not in {
-        ("foreign_keys", "off"), ("defer_foreign_keys", "on"), ("defer_foreign_keys", "true"),
-    }:
-        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_PRAGMA:
+        name = first.lower()
+        if name not in ("table_xinfo", "table_list") and (name, (second or "").lower()) not in {
+            ("foreign_keys", "off"), ("defer_foreign_keys", "on"), ("defer_foreign_keys", "true"),
+        }:
+            return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
 
 
@@ -148,7 +152,8 @@ def statements(con, schema):
     for name, _ in tables:
         cols = [quoted(col[1]) for col in con.execute(f"PRAGMA table_xinfo({quoted(name)})") if not col[6]]
         expressions = [
-            f"CASE typeof({col}) WHEN 'text' THEN 'CAST(X''' || hex({col}) || ''' AS TEXT)' ELSE quote({col}) END"
+            f"CASE WHEN typeof({col}) = 'text' AND instr({col}, char(0)) > 0 "
+            f"THEN 'CAST(X''' || hex({col}) || ''' AS TEXT)' ELSE quote({col}) END"
             for col in cols
         ]
         insert = f"INSERT INTO {quoted(name)} ({','.join(cols)}) VALUES"
@@ -182,6 +187,14 @@ def d1(config, database, command, *flags):
     return result.stdout
 
 
+def d1_statements(con, schema):
+    for number, statement in enumerate(statements(con, schema), 1):
+        if len(statement.encode("utf-8")) + 1 > D1_STATEMENT_BYTES:
+            raise ValueError(f"D1 import statement {number} exceeds the 100,000-byte SQL limit. "
+                             "The target was left unchanged by this attempt.")
+        yield statement
+
+
 def load_d1(con, schema, counts, config, database, check_only=False):
     def select(sql):
         result = json.loads(d1(config, database, "execute", "--json", "--command", sql))
@@ -192,17 +205,19 @@ def load_d1(con, schema, counts, config, database, check_only=False):
     if select(EMPTY_QUERY) != [{"n": 0}]:
         raise ValueError("D1 import needs an empty destination database")
     if check_only:
+        for _ in d1_statements(con, schema):
+            pass
         return
     with tempfile.TemporaryDirectory() as directory:
         script = Path(directory, "load.sql")
         with script.open("w", encoding="utf-8") as out:
-            for stmt in statements(con, schema):
+            for stmt in d1_statements(con, schema):
                 out.write(stmt + ";\n")
         d1(config, database, "execute", "--yes", "--file", script)
     remote = {}
     names = list(counts)
-    for start in range(0, len(names), 20):
-        remote.update((row["name"], row["n"]) for row in select(db_query(names[start:start + 20])))
+    for start in range(0, len(names), D1_COMPOUND_TERMS):
+        remote.update((row["name"], row["n"]) for row in select(db_query(names[start:start + D1_COMPOUND_TERMS])))
     if remote != counts:
         raise ValueError("D1 per-table row count read-back differs")
 
@@ -212,48 +227,66 @@ class NoRedirect(request.HTTPRedirectHandler):
         return None
 
 
-def load_bunny(con, schema, counts, endpoint, credential, check_only=False):
-    url = parse.urlsplit(endpoint)
-    loopback = (os.environ.get("BUNNY_SQL_TEST_LOOPBACK_HTTP") == "1"
-                and url.hostname == "127.0.0.1" and url.scheme == "http")
-    bunny = (url.scheme in ("https", "libsql") and url.port is None
-             and re.fullmatch(r"[a-z0-9-]+\.lite\.bunnydb\.net", url.hostname or ""))
-    if not ((bunny or loopback) and not (url.username or url.password or url.query or url.fragment)
-            and url.path in ("", "/", "/v2/pipeline")):
-        raise ValueError("expected the Bunny Database endpoint")
-    endpoint = f"{'http' if loopback else 'https'}://{url.netloc}/v2/pipeline"
-    state = credential.stat(follow_symlinks=False)
-    if credential.is_symlink() or not credential.is_file() or state.st_uid != os.getuid() or state.st_mode & 0o077:
-        raise ValueError("Bunny token file must be private and owned by the operator")
-    token = credential.read_text().strip()
-    if not re.fullmatch(r"[!-~]+", token):
-        raise ValueError("Bunny token file is empty or malformed")
-    client = request.build_opener(NoRedirect(), *([request.ProxyHandler({})] if loopback else []))
-    baton = None
+class BunnyPipeline:
+    def __init__(self, endpoint, credential):
+        url = parse.urlsplit(endpoint)
+        loopback = (os.environ.get("BUNNY_SQL_TEST_LOOPBACK_HTTP") == "1"
+                    and url.hostname == "127.0.0.1" and url.scheme == "http")
+        bunny = (url.scheme in ("https", "libsql") and url.port is None
+                 and re.fullmatch(r"[a-z0-9-]+\.lite\.bunnydb\.net", url.hostname or ""))
+        if not ((bunny or loopback) and not (url.username or url.password or url.query or url.fragment)
+                and url.path in ("", "/", "/v2/pipeline")):
+            raise ValueError("expected the Bunny Database endpoint")
+        self.endpoint = f"{'http' if loopback else 'https'}://{url.netloc}/v2/pipeline"
+        state = credential.stat(follow_symlinks=False)
+        if credential.is_symlink() or not credential.is_file() or state.st_uid != os.getuid() or state.st_mode & 0o077:
+            raise ValueError("Bunny token file must be private and owned by the operator")
+        token = credential.read_text().strip()
+        if not re.fullmatch(r"[!-~]+", token):
+            raise ValueError("Bunny token file is empty or malformed")
+        self.client = request.build_opener(NoRedirect(), *([request.ProxyHandler({})] if loopback else []))
+        self.token = token
+        self.baton = None
 
-    def pipeline(sql=(), close=False):
-        nonlocal baton
-        calls = [{"type": "execute", "stmt": {"sql": stmt}} for stmt in sql]
+    def __call__(self, sql=(), close=False):
+        calls = []
+        for statement in sql:
+            if isinstance(statement, str):
+                stmt = {"sql": statement}
+            else:
+                query, args = statement
+                stmt = {"sql": query, "args": args}
+            calls.append({"type": "execute", "stmt": stmt})
         if close:
             calls.append({"type": "close"})
-        payload = json.dumps({"baton": baton, "requests": calls}).encode()
-        with client.open(request.Request(endpoint, data=payload, headers={
-            "Authorization": f"Bearer {token}", "Content-Type": "application/json",
+        payload = json.dumps({"baton": self.baton, "requests": calls}).encode()
+        with self.client.open(request.Request(self.endpoint, data=payload, headers={
+            "Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
         }), timeout=30) as response:
             result = json.load(response)
-        baton = result.get("baton")
+        self.baton = result.get("baton")
         replies = result["results"]
         if len(replies) != len(calls) or any(reply["type"] != "ok" for reply in replies):
-            raise ValueError("Bunny rejected the SQLite import")
+            raise ValueError("Bunny rejected a SQLite transfer statement")
         return [reply["response"]["result"]["rows"] for reply in replies if reply["response"]["type"] == "execute"]
 
+    def rollback(self):
+        if self.baton:
+            try:
+                self(("ROLLBACK",), close=True)
+            except Exception:
+                print("sqlite transfer: Bunny rollback could not be confirmed", file=sys.stderr)
+
+
+def load_bunny(con, schema, counts, endpoint, credential, check_only=False):
+    pipeline = BunnyPipeline(endpoint, credential)
     if check_only:
         if pipeline((EMPTY_QUERY,), close=True)[0][0][0]["value"] != "0":
             raise ValueError("Bunny import needs an empty destination database")
         return
     try:
         results = pipeline(("BEGIN IMMEDIATE", EMPTY_QUERY))
-        if not baton or results[1][0][0]["value"] != "0":
+        if not pipeline.baton or results[1][0][0]["value"] != "0":
             raise ValueError("Bunny import needs an empty destination database")
         group, size = [], 0
         for statement in statements(con, schema):
@@ -273,9 +306,99 @@ def load_bunny(con, schema, counts, endpoint, credential, check_only=False):
         if remote != counts:
             raise ValueError("Bunny per-table row count read-back differs")
         pipeline(("COMMIT",), close=True)
-    finally:
-        if baton:
+    except BaseException:
+        pipeline.rollback()
+        raise
+
+
+def bunny_value(item):
+    match item["type"]:
+        case "null":
+            return None
+        case "integer":
+            return int(item["value"])
+        case "float":
+            return float(item["value"])
+        case "text":
+            return item["value"]
+        case "blob":
+            return base64.b64decode(item["base64"], validate=True)
+    raise ValueError("unknown value type in Bunny export")
+
+
+def copy_bunny_table(pipeline, con, table):
+    name = quoted(table)
+    columns = [col for col in con.execute(f"PRAGMA table_xinfo({name})") if not col[6]]
+    column_sql = ",".join(quoted(col[1]) for col in columns)
+    primary = [col[1] for col in sorted(columns, key=lambda col: col[5]) if col[5]]
+    without_rowid = con.execute("SELECT wr FROM pragma_table_list WHERE type='table' AND name=?",
+                                (table,)).fetchone()[0]
+    if not without_rowid:
+        used = {col[1].lower() for col in columns}
+        primary = [key for key in ("rowid", "_rowid_", "oid") if key not in used][:1]
+    if not primary:
+        raise ValueError(f"{table}: could not find a stable key for exporting Bunny rows")
+    keys = ",".join(map(quoted, primary))
+    insert = f"INSERT INTO {name} ({column_sql}) VALUES ({','.join('?' for _ in columns)})"
+    cursor = []
+    received = 0
+    expected = bunny_value(pipeline((f"SELECT COUNT(*) FROM {name}",))[0][0][0])
+    while True:
+        where = f"WHERE ({keys}) > ({','.join('?' for _ in cursor)})" if cursor else ""
+        page = pipeline(((f"SELECT {keys},{column_sql} FROM {name} {where} ORDER BY {keys} LIMIT 100", cursor),))[0]
+        if not page:
+            break
+        con.executemany(insert, ([bunny_value(field) for field in row[len(primary):]] for row in page))
+        last = page[-1][:len(primary)]
+        if last == cursor:
+            raise ValueError(f"{table}: Bunny export cursor did not advance")
+        cursor = last
+        received += len(page)
+    if received != expected:
+        raise ValueError(f"{table}: Bunny returned {received} of {expected} rows")
+
+
+def export_bunny(destination, endpoint, credential):
+    pipeline = BunnyPipeline(endpoint, credential)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        temporary = Path(directory, "bunny.sqlite")
+        try:
+            pipeline(("BEGIN",))
+            if not pipeline.baton:
+                raise ValueError("Bunny did not open a read transaction")
+            schema = pipeline((
+                "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY rowid",
+            ))[0]
+            objects = [tuple(bunny_value(field) for field in row) for row in schema]
+            objects = [row for row in objects if not any(internal(name) for name in row[1:3])]
+            with closing(sqlite3.connect(temporary)) as con, con:
+                con.execute("PRAGMA trusted_schema=OFF")
+                con.set_authorizer(authorize)
+                for kind, _name, _table, ddl in objects:
+                    if kind == "table":
+                        con.execute(ddl)
+                for kind, name, _table, _ddl in objects:
+                    if kind == "table":
+                        copy_bunny_table(pipeline, con, name)
+                if con.execute("SELECT 1 FROM sqlite_schema WHERE name='sqlite_sequence'").fetchone():
+                    sequence = pipeline(("SELECT name, seq FROM sqlite_sequence",))[0]
+                    tables = {row[1] for row in objects if row[0] == "table"}
+                    for field_name, field_seq in sequence:
+                        name, seq = bunny_value(field_name), bunny_value(field_seq)
+                        if name in tables:
+                            con.execute("DELETE FROM sqlite_sequence WHERE name=?", (name,))
+                            con.execute("INSERT INTO sqlite_sequence VALUES(?,?)", (name, seq))
+                for kind, _name, _table, ddl in objects:
+                    if kind != "table":
+                        con.execute(ddl)
+                con.set_authorizer(None)
+                check(con)
             pipeline(("ROLLBACK",), close=True)
+        except BaseException:
+            pipeline.rollback()
+            raise
+        temporary.chmod(0o600)
+        os.link(temporary, destination)
 
 
 def main():
@@ -295,10 +418,17 @@ def main():
     bunny_load.add_argument("--endpoint", required=True)
     bunny_load.add_argument("--token-file", type=Path, required=True)
     bunny_load.add_argument("--check-only", action="store_true")
+    bunny_export = sub.add_parser("export-bunny")
+    bunny_export.add_argument("destination", type=Path)
+    bunny_export.add_argument("--endpoint", required=True)
+    bunny_export.add_argument("--token-file", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "materialize":
             materialize(args.source, args.destination, args.format)
+            return
+        if args.command == "export-bunny":
+            export_bunny(args.destination, args.endpoint, args.token_file)
             return
         with closing(readonly(args.database)) as con:
             check(con)

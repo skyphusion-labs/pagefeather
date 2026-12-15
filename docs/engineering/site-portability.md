@@ -27,7 +27,7 @@ A full export needs a consistent database snapshot and the uploads from the same
 | Work | Existing code | Exit criteria |
 | --- | --- | --- |
 | MySQL export | Native MySQL dump, the archive packer, and the media pull tool | Export table rows, binary values, and uploads from a provisioned site in one command. Restore that archive to both database types. |
-| SQLite round trips | The [checkout adapters](../../deploy/import/README.md#export-a-pagefeather-site) use the object dump, Wrangler D1 export, or a private Bunny SQLite snapshot. | Restore the same snapshot on all three deployed backends. Verify driver metadata, plugin tables, and numeric and binary values. |
+| SQLite round trips | The [checkout adapters](../../deploy/import/README.md#export-a-pagefeather-site) use the object dump, Wrangler D1 export, or a consistent Bunny Database read transaction. A private Bunny snapshot is also accepted. | Restore the same snapshot on all three deployed backends. Verify driver metadata, plugin tables, and numeric and binary values. |
 | Standalone import and move | [Existing import](../../deploy/import.sh), upload copier, and table count checks | The published CLI works from an empty directory. It identifies the marked Worker, matches the MySQL origin to the direct connection, prepares media and database credentials before loading, and reports how far a failed copy got. |
 | Verification and cutover | Database count checks, media read-back, and the cron hold | Test SQLite to SQLite, SQLite to MySQL, MySQL to SQLite, and MySQL to MySQL. Check posts, users, attachments, plugin rows, serialized URLs, binary fields, and upload content. Exercise credential refusal, interruption, and recovery on disposable sites. |
 

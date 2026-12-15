@@ -90,6 +90,11 @@ check "same-size changed font is rewritten, and the second pass skips it" \
   "$(writes regional-target):$(grep -c '^media: 0 sent, 1 already there, 0 failed$' "$T/regional.out")" "1:1"
 check "the copy excludes keys outside the selected prefix" "$(nobj regional-target)" 1
 
+# Spelling aliases and nested prefixes still identify the same destination.
+SRC_R2_ENDPOINT=https://STORAGE.example.test:443 DST_R2_ENDPOINT=https://storage.example.test \
+  SRC_S3_PREFIX= DST_S3_PREFIX=uploads/ "$MOVE" one-bucket one-bucket > "$T/alias.out" 2>&1
+check "alias endpoints with overlapping prefixes stop before copying" "$?:$(grep -c 'overlapping prefixes' "$T/alias.out")" "2:1"
+
 # A second whole run copies 0: nothing is written to the target.
 w0=$(writes $DSTB)
 "$MOVE" $SRCB $DSTB > "$T/run2.out" 2>&1; rc=$?

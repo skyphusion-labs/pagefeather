@@ -9,8 +9,61 @@
 # stops leaves the site empty or partial, and the script says where it stopped.
 # Uses: ROOT IMP APP WORK URL DUMP OLD_ORIGIN NEW_ORIGIN from import.sh.
 
+# Query only through the staged login. The password never reaches argv.
+a_direct_query() {
+  mysql --defaults-file="$MYSQL_STAGED_CNF" --no-login-paths --protocol=TCP \
+    --batch --skip-column-names --default-character-set=utf8mb4 -e "$1" "$MYSQL_DATABASE"
+}
+
+a_direct_info() {
+  local reply version packet sql_mode prefix=${WP_TABLE_PREFIX:-wp_} home
+  [[ "$prefix" =~ ^[A-Za-z0-9_]{1,40}$ ]] || { echo "a: invalid WP_TABLE_PREFIX" >&2; return 1; }
+  # A target with tables must identify itself by its WordPress home address.
+  reply=$(a_direct_query "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()") || return
+  if [ "$reply" != 0 ]; then
+    home=$(a_direct_query "SELECT option_value FROM \`${prefix}options\` WHERE option_name='home'") || return
+    [ "${home%/}" = "$NEW_ORIGIN" ] || { echo "a: the MySQL destination has data and its WordPress home does not match URL" >&2; return 1; }
+  fi
+  reply=$(a_direct_query 'SELECT VERSION(), @@max_allowed_packet, @@sql_mode') || return
+  IFS=$'\t' read -r version packet sql_mode <<< "$reply"
+  [[ "$packet" =~ ^[0-9]+$ ]] || { echo "a: cannot read the server packet limit" >&2; return 1; }
+  python3 -I -c '
+import json, sys
+version, packet, mode, prefix = sys.argv[1:]
+print(json.dumps(dict(version=version, flavour="mariadb" if "mariadb" in version.lower() else "mysql",
+                      max_allowed_packet=int(packet), sql_mode=mode, prefix=prefix)))
+' "$version" "$packet" "$sql_mode" "$prefix"
+}
+
+a_direct_counts() {
+  local sql
+  sql=$(python3 -I - "$WORK/mysql.jsonl" <<'PYSQL'
+import json, re, sys
+for raw in open(sys.argv[1]):
+    match = re.match(r"CREATE TABLE `([A-Za-z0-9_]{1,64})`", json.loads(raw)["sql"])
+    if match:
+        name = match[1]
+        print(f"SELECT '{name}', COUNT(*) FROM `{name}`;")
+PYSQL
+  ) || return
+  mysql --defaults-file="$MYSQL_STAGED_CNF" --no-login-paths --protocol=TCP \
+    --batch --skip-column-names "$MYSQL_DATABASE" <<< "$sql" > "$WORK/mysql-counts.tsv" || return
+  python3 -I - "$WORK/mysql-counts.tsv" <<'PYJSON'
+import json, sys
+tables = {}
+for line in open(sys.argv[1]):
+    name, rows = line.rstrip("\n").split("\t")
+    tables[name] = {"rows": int(rows)}
+print(json.dumps({"tables": tables}))
+PYJSON
+}
+
 a_prepare() {
-python3 "$IMP/sqlimport.py" info "$URL" > "$WORK/server.json" || { cat "$WORK/server.json" >&2; echo "a: /_sqlimport?info=1 failed (is this a variant a site, deployed with this code?)" >&2; exit 1; }
+if [ "${BUNNY_MYSQL_IMPORT:-0}" = 1 ]; then
+  a_direct_info > "$WORK/server.json" || exit 1
+else
+  python3 "$IMP/sqlimport.py" info "$URL" > "$WORK/server.json" || { cat "$WORK/server.json" >&2; echo "a: /_sqlimport?info=1 failed (is this a variant a site, deployed with this code?)" >&2; exit 1; }
+fi
 FLAVOUR=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["flavour"])' "$WORK/server.json")
 PACKET=$(python3 -c 'import json,sys; v=json.load(open(sys.argv[1])).get("max_allowed_packet"); print(v or "")' "$WORK/server.json")
 [ -n "$PACKET" ] || { echo "a: the server did not report max_allowed_packet ($(cat "$WORK/server.json")): not importing with a guessed size" >&2; exit 1; }
@@ -183,10 +236,14 @@ if [ "${A_LOAD_VIA:-}" = mysql ]; then
   # stops here, before the versions removal and before the load drops anything.
   a_load_probe
   a_load_ddl
-  python3 "$IMP/sqlimport.py" unversion "$URL"
+  if [ "${BUNNY_MYSQL_IMPORT:-0}" != 1 ]; then python3 "$IMP/sqlimport.py" unversion "$URL"; fi
   a_load_client
 else python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace; fi
-python3 "$IMP/sqlimport.py" counts "$URL" > "$WORK/counts.json"
+if [ "${BUNNY_MYSQL_IMPORT:-0}" = 1 ]; then
+  a_direct_counts > "$WORK/counts.json"
+else
+  python3 "$IMP/sqlimport.py" counts "$URL" > "$WORK/counts.json"
+fi
 python3 - "$WORK/mysql.json" "$WORK/counts.json" "$WORK/mysql.jsonl" "$TO_PREFIX" \
   "${SAMPLE_STORE_ALLOW_CRON_ROWS:-}" <<'PY'
 import json, re, sys
@@ -220,5 +277,5 @@ PY
 # Install a fresh versions table and triggers (#1659) and read them back, or the site runs without them and no error
 # shows. Each new group starts at the install time in milliseconds. An isolate that still holds an entry under an old
 # version number cannot read it as valid.
-python3 "$IMP/sqlimport.py" versions "$URL"
+if [ "${BUNNY_MYSQL_IMPORT:-0}" != 1 ]; then python3 "$IMP/sqlimport.py" versions "$URL"; fi
 }

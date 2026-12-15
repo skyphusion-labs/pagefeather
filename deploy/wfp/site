@@ -13,7 +13,8 @@
 #   CLOUDFLARE_API_TOKEN=... deploy/wfp/site restore <name> [snapshot key]   (#515: after a failed data restore)
 #   CLOUDFLARE_API_TOKEN=... deploy/wfp/site schedule <name>   (#533: the daily snapshot cron of an existing site)
 #   CLOUDFLARE_API_TOKEN=... deploy/wfp/site list
-#   CLOUDFLARE_API_TOKEN=... SQLITE=<file>|DUMP=<file> [CONTENT=<wp-content.tar.gz>] deploy/wfp/site import <name>
+#   CLOUDFLARE_API_TOKEN=... BUNDLE=<file> deploy/wfp/site import <name>
+#   CLOUDFLARE_API_TOKEN=... OUT=<file> deploy/wfp/site export <name>
 # The shared pieces must exist (up.sh). add builds nothing: b-dosql must be
 # built (up.sh, or BUILD=1 here). Use the same WFP_STATE as up.sh.
 #
@@ -43,7 +44,7 @@ need_account
 : "${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN}"
 cmd=${1:-}; s=${2:-}
 if [ "$cmd" = list ]; then list_sites; exit 0; fi
-case "$cmd" in add|remove|update|import|restore|schedule) ;; *) echo "usage: site add|remove|update|import|restore|schedule <name> | site update --all | site list" >&2; exit 2 ;; esac
+case "$cmd" in add|remove|update|import|export|restore|schedule) ;; *) echo "usage: site add|remove|update|import|export|restore|schedule <name> | site update --all | site list" >&2; exit 2 ;; esac
 # #1889 D1: an add reaches site.sh up; phase B needs its subdomain and zone before shared init, the build or any write.
 if [ "$cmd" = add ]; then need_phase_b || exit 2; fi
 # #1385: site update needs Python 3.11+ (tomllib in the rollback); refused before anything else.
@@ -554,24 +555,51 @@ print(" ".join(sorted(crons)))') || { echo "site $s: DEPLOYED, but the schedules
 # on a refusal. The import replaces the site's whole database.
 # Kind a (#1319): VARIANT=a, so deploy/import.sh talks to Hyperdrive through
 # /_sqlimport. SQLITE is refused (that input is b-dosql only).
+transfer_mysql_origin() {
+  local hd response code
+  hd=$(tfr site output -raw hyperdrive_id) || return 1
+  [[ "$hd" =~ ^[0-9a-f]{32}$ ]] || { echo "site transfer: no valid site Hyperdrive binding" >&2; return 2; }
+  response=$(api GET "/hyperdrive/configs/$hd") || return 1
+  code=${response##*$'\n'}
+  [ "$code" = 200 ] || { echo "site transfer: cannot read the site's Hyperdrive origin (HTTP $code)" >&2; return 1; }
+  printf '%s' "${response%$'\n'*}" | python3 -I -c '
+import json, os, sys
+try:
+    origin = json.load(sys.stdin)["result"]["origin"]
+    host = os.environ["MYSQL_HOST"].lower().rstrip(".")
+    port = int(os.environ.get("MYSQL_PORT") or 3306)
+    matches = (origin["scheme"] == "mysql" and host == origin["host"].lower().rstrip(".")
+               and os.environ["MYSQL_DATABASE"] == origin["database"] and port == int(origin.get("port") or 3306))
+except (KeyError, TypeError, ValueError, AttributeError):
+    matches = False
+if not matches:
+    sys.exit("site transfer: the direct MySQL host, port, and database must match the site Hyperdrive origin")
+'
+}
+
 import_one() {
   local s=$1
   valid_site "$s" || { echo "bad site name '$s': lower case, digits, hyphens; 1 to 30; not a shared Worker name (probe, dispatch, cacheprobe, cacheprobe-direct, wfp-*), not auto" >&2; return 2; }
-  [ -n "${SQLITE:-}${DUMP:-}" ] || { echo "site import needs SQLITE=<file> or DUMP=<mysqldump file>" >&2; return 2; }
+  [ -n "${BUNDLE:-}${SQLITE:-}${DUMP:-}${SSH:-}" ] || { echo "site import needs BUNDLE, SQLITE, DUMP, or SSH" >&2; return 2; }
   need_ws "$s" "no site $s (run site add first)" || return $?
   ws_enter "$s" || return 1
   # The hostname, Custom Domain and zone the workspace records (lib.sh site_vars):
   # the import's origin is the site's real one.
   site_vars "$s" "$SUB" "$KV_ID" || return 1
-  local IMP_VARIANT=b-dosql
+  local IMP_VARIANT=b-dosql load_via=${A_LOAD_VIA:-}
   if [ "${REC_KIND:-b-dosql}" = a ]; then
     [ -z "${SQLITE:-}" ] || { echo "site $s is kind a (approach A): site import needs DUMP=<mysqldump file>, not SQLITE" >&2; return 2; }
     IMP_VARIANT=a
+    if [ -n "${BUNDLE:-}" ]; then load_via=${load_via:-mysql}; fi
+    if [ "$load_via" = mysql ]; then transfer_mysql_origin || return $?; fi
   fi
   local HOST=$REC_HOST
   local TOK; TOK=$(tfr site output -raw spike_token)
   local need_key=0
-  if [ -n "${CONTENT:-}" ] && [ -z "${DRY_RUN:-}" ] && [ -z "${SKIP_MEDIA:-}" ]; then need_key=1; fi
+  if [ -n "${CONTENT:-}${BUNDLE:-}${SOURCE_MEDIA_BUCKET:-}" ] ||
+     { [ -n "${SSH:-}" ] && [ "${SSH_CONTENT:-1}" != 0 ]; }; then
+    if [ -z "${DRY_RUN:-}${SKIP_MEDIA:-}" ]; then need_key=1; fi
+  fi
   local cf="" ttl=${R2_TEMP_TTL:-21600} B=""
   if [ "$need_key" = 1 ]; then
     B=$(media_bucket "$s"); cf=$(mktemp); chmod 600 "$cf"
@@ -580,8 +608,8 @@ import_one() {
     r2_temp_mint "$B" "$ttl" "$cf" || { rm -f "$cf"; trap - EXIT; echo "site $s: no temporary credential for $B; nothing was imported" >&2; return 1; }
   fi
   local rc=0
-  VARIANT="$IMP_VARIANT" URL="https://$HOST" SPIKE_TOKEN="$TOK" \
-    MEDIA_BUCKET="$B" \
+  VARIANT="$IMP_VARIANT" URL="https://$HOST" SPIKE_TOKEN="$TOK" A_LOAD_VIA="$load_via" \
+    MEDIA_PROTOCOL=s3 S3_REGION=auto S3_PREFIX=uploads/ MEDIA_BUCKET="$B" \
     R2_ENDPOINT="$([ "$need_key" = 1 ] && tfr site output -raw r2_endpoint)" \
     R2_CRED_FILE="$cf" R2_CRED_REFRESH="$([ "$need_key" = 1 ] && r2_temp_refresh_cmd "$B" "$ttl" "$cf")" \
     NAME="" "$ROOT/deploy/import.sh" || rc=$?
@@ -591,6 +619,30 @@ import_one() {
   fi
   [ "$rc" = 0 ] && echo "site import $s: done, https://$HOST"
   return "$rc"
+}
+
+# Read the same site workspace for both import and export. The exporter
+# mints a read-only credential for the site's uploads when no archive is given.
+export_one() {
+  local name=$1 kind=b-dosql token bucket endpoint prefix=wp_
+  valid_site "$name" || { echo "site export: invalid site name" >&2; return 2; }
+  : "${OUT:?set OUT to a new archive path}"
+  need_ws "$name" "no site $name (run site add first)" || return $?
+  ws_enter "$name" || return 1
+  site_vars "$name" "$SUB" "$KV_ID" || return 1
+  token=$(tfr site output -raw spike_token) || return 1
+  if [ "${REC_KIND:-b-dosql}" = a ]; then
+    kind=a
+    transfer_mysql_origin || return $?
+    prefix=$(SPIKE_TOKEN="$token" python3 -I "$ROOT/deploy/import/sqlimport.py" info "https://$REC_HOST" |
+      python3 -I -c 'import json, sys; print(json.load(sys.stdin)["prefix"])') || return 1
+    [[ "$prefix" =~ ^[A-Za-z0-9_]{1,40}$ ]] || { echo "site export: the site did not report a valid table prefix" >&2; return 2; }
+  fi
+  bucket=$(media_bucket "$name") || return 1
+  endpoint=$(tfr site output -raw r2_endpoint) || return 1
+  VARIANT="$kind" URL="https://$REC_HOST" SPIKE_TOKEN="$token" WP_TABLE_PREFIX="$prefix" \
+    MEDIA_PROTOCOL=s3 S3_REGION=auto S3_PREFIX=uploads/ \
+    MEDIA_BUCKET="$bucket" R2_ENDPOINT="$endpoint" R2_CRED_FILE="" "$ROOT/deploy/export.sh"
 }
 
 # #1547: the proof behind a remove of a site with no workspace. Prints owned when the entry parses, has no "kind" field
@@ -670,6 +722,7 @@ az_record_put() { # az_record_put <site>
 }
 
 if [ "$cmd" = import ]; then import_one "$s"; exit $?; fi
+if [ "$cmd" = export ]; then export_one "$s"; exit $?; fi
 if [ "$cmd" = restore ]; then restore_one "$s" "${3:-}"; exit $?; fi
 if [ "$cmd" = schedule ]; then schedule_one "$s"; exit $?; fi
 

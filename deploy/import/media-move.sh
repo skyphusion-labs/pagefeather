@@ -47,7 +47,6 @@ SRC_EP=${SRC_R2_ENDPOINT:-${ACCT:+https://$ACCT.r2.cloudflarestorage.com}}
 DST_EP=${DST_R2_ENDPOINT:-${ACCT:+https://$ACCT.r2.cloudflarestorage.com}}
 [ -n "$SRC_EP" ] && [ -n "$DST_EP" ] || { echo "media move: set CLOUDFLARE_ACCOUNT_ID, or SRC_R2_ENDPOINT and DST_R2_ENDPOINT" >&2; exit 2; }
 SRC_EP=${SRC_EP%/} DST_EP=${DST_EP%/}
-[ "$SRC_EP/$SRC" != "$DST_EP/$DST" ] || { echo "media move: the source and the target are the same bucket" >&2; exit 2; }
 src_prefix=${SRC_S3_PREFIX-uploads/} dst_prefix=${DST_S3_PREFIX-uploads/}
 src_region=${SRC_S3_REGION:-auto} dst_region=${DST_S3_REGION:-auto}
 src_protocol=${SRC_MEDIA_PROTOCOL:-s3} dst_protocol=${DST_MEDIA_PROTOCOL:-s3}
@@ -55,6 +54,14 @@ src_protocol=${SRC_MEDIA_PROTOCOL:-s3} dst_protocol=${DST_MEDIA_PROTOCOL:-s3}
 [ "$dst_protocol" != bunny ] || [ -n "${DST_CRED_FILE:-}" ] || { echo "media move: Bunny needs DST_CRED_FILE" >&2; exit 2; }
 MEDIA_PROTOCOL=$src_protocol S3_PREFIX=$src_prefix S3_REGION=$src_region python3 -I "$HERE/media-pull.py" encoded-prefix >/dev/null
 MEDIA_PROTOCOL=$dst_protocol S3_PREFIX=$dst_prefix S3_REGION=$dst_region python3 -I "$HERE/media-pull.py" encoded-prefix >/dev/null
+source_id=$(python3 -I "$HERE/media-pull.py" endpoint-id "$SRC_EP")
+target_id=$(python3 -I "$HERE/media-pull.py" endpoint-id "$DST_EP")
+if [ "$source_id/$SRC" = "$target_id/$DST" ]; then
+  if [[ "$src_prefix" == "$dst_prefix"* || "$dst_prefix" == "$src_prefix"* ]]; then
+    echo "media move: overlapping prefixes in the same bucket" >&2
+    exit 2
+  fi
+fi
 W=$(mktemp -d "${TMPDIR:-/tmp}/media-move.XXXXXX")
 cleanup() { rm -rf "${W:?}"; }
 trap cleanup EXIT

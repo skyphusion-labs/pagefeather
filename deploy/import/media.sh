@@ -93,10 +93,7 @@ EP=${EP%/}
 # Every request reads the file again, so a refresh reaches every request after it. The session
 # token goes into the curl config on a pipe, as the key does, never into the arguments.
 # shellcheck disable=SC1090 # the file r2_temp.py writes: three shell-quoted assignments
-r2_cfg() { ( if [ "$MEDIA_PROTOCOL" = bunny ]; then
-    python3 -I "$MEDIA_HELPER" curl-config "$R2_CRED_FILE"; return
-  fi
-  if [ -n "${R2_CRED_FILE:-}" ]; then . "$R2_CRED_FILE"; fi
+r2_cfg() { ( if [ -n "${R2_CRED_FILE:-}" ]; then . "$R2_CRED_FILE"; fi
   printf 'user = "%s:%s"\n' "$R2_KEY_ID" "$R2_SECRET"
   if [ -n "${R2_SESSION_TOKEN:-}" ]; then printf 'header = "x-amz-security-token: %s"\n' "$R2_SESSION_TOKEN"; fi ); }
 r2_key_set() { if [ -n "${R2_CRED_FILE:-}" ]; then [ -r "$R2_CRED_FILE" ]; else [ -n "${R2_KEY_ID:-}" ] && [ -n "${R2_SECRET:-}" ]; fi; }
@@ -139,22 +136,24 @@ export S3_REGION=${S3_REGION:-auto}
 export MEDIA_PROTOCOL=${MEDIA_PROTOCOL:-s3}
 export MEDIA_HELPER="$HERE/media-pull.py"
 python3 -I "$MEDIA_HELPER" validate-storage "$EP" "$B"
-if [ "$MEDIA_PROTOCOL" = bunny ]; then
-  : "${R2_CRED_FILE:?Bunny requires a private storage credential file}"
-  python3 -I "$MEDIA_HELPER" curl-config "$R2_CRED_FILE" >/dev/null
-fi
 export S3_WIRE_PREFIX
-S3_WIRE_PREFIX=$(python3 -I "$HERE/media-pull.py" encoded-prefix)
+S3_WIRE_PREFIX=$(python3 -I "$MEDIA_HELPER" encoded-prefix)
+query_prefix=$(python3 -I "$MEDIA_HELPER" encoded-query-prefix)
 r2_key_set || { echo "set R2_KEY_ID and R2_SECRET, or R2_CRED_FILE" >&2; exit 2; }
 export R2_KEY_ID="${R2_KEY_ID:-}" R2_SECRET="${R2_SECRET:-}" R2_SESSION_TOKEN="${R2_SESSION_TOKEN:-}" R2_CRED_FILE="${R2_CRED_FILE:-}" R2_CRED_REFRESH="${R2_CRED_REFRESH:-}" EP B
 export -f r2_cfg r2_refresh
 W=$(mktemp -d "${TMPDIR:-/tmp}/wp-media.XXXXXX"); trap 'rm -rf "${W:?}"' EXIT
+if [ "$MEDIA_PROTOCOL" = bunny ]; then
+  : "${R2_CRED_FILE:?Bunny requires a private storage credential file}"
+  export BUNNY_CURL_CONFIG="$W/bunny-curl.conf"
+  python3 -I "$MEDIA_HELPER" curl-config "$R2_CRED_FILE" "$BUNNY_CURL_CONFIG"
+fi
 list "$SRC" nul > "$W/list" 2> "$W/skipped"
 n=$(( $(tr -cd '\0' < "$W/list" | wc -c) / 4 ))
 echo "media: $n files to check ($(tr -d '#' < "$W/skipped" | xargs))"
 
 s3() {
-  if [ "$MEDIA_PROTOCOL" = bunny ]; then curl -q -sS -K <(r2_cfg) "$@"
+  if [ "$MEDIA_PROTOCOL" = bunny ]; then curl -q -sS -K "$BUNNY_CURL_CONFIG" "$@"
   else curl -q -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:$S3_REGION:s3" "$@"; fi
 }
 object_head() {
@@ -176,7 +175,7 @@ object_head() {
     *) printf '%s' "${info%%$'\n'*}" ;;
   esac
 }
-preflight="$EP/$B?list-type=2&max-keys=1&prefix=$S3_WIRE_PREFIX"
+preflight="$EP/$B?list-type=2&max-keys=1&prefix=$query_prefix"
 if [ "$MEDIA_PROTOCOL" = bunny ]; then
   preflight="$EP/$B/"
 fi

@@ -192,6 +192,7 @@ class LocalSource:
         self.db = sqlite3.connect(uri, uri=True)
         self.db.execute("PRAGMA trusted_schema=OFF")
         self.db.execute("BEGIN")
+        self.scan = None
         self.names = [name for (name,) in self.db.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"
         )]
@@ -211,13 +212,15 @@ class LocalSource:
         if table not in self.names:
             fail("no such table in the SQLite snapshot")
         offset, limit = int(params["after"]), int(params["limit"])
-        name = self.quote(table)
-        # The source is in one read transaction. Primary-key ordering also works on WITHOUT ROWID tables.
-        pk = [(col[5], self.quote(col[1])) for col in self.db.execute(f"PRAGMA table_info({name})") if col[5]]
-        order = ",".join(col for _, col in sorted(pk)) if pk else "rowid"
-        cur = self.db.execute(f"SELECT * FROM {name} ORDER BY {order} LIMIT ? OFFSET ?", (limit, offset))
+        if offset == 0:
+            # Keep the SQLite cursor in one read transaction rather than rescan earlier pages.
+            self.scan = (table, 0, self.db.execute(f"SELECT * FROM {self.quote(table)}"))
+        if self.scan is None or self.scan[:2] != (table, offset):
+            fail("the SQLite export requested a page out of order")
+        cur = self.scan[2]
         rows = [[{"$b": base64.b64encode(value).decode("ascii")} if isinstance(value, bytes) else value
-                 for value in row] for row in cur]
+                 for value in row] for row in cur.fetchmany(limit)]
+        self.scan = (table, offset + len(rows), cur)
         return {"columns": [col[0] for col in cur.description], "rows": rows, "n": len(rows),
                 "last": offset + len(rows), "done": len(rows) < limit}
 
@@ -254,6 +257,24 @@ def selected(stats, prefix, only, exclude):
 
 def run(a, token, work):
     ddl = native_ddl(a.ddl)
+    # The native table definitions may come from a destination with another
+    # prefix. Keep the intermediate dump under the source prefix so the
+    # importer also renames role and usermeta keys in the rows.
+    if a.prefix + "options" not in ddl:
+        candidates = [name[:-len("options")] for name in ddl if name.endswith("options")
+                      and name[:-len("options")] + "posts" in ddl
+                      and name[:-len("options")] + "usermeta" in ddl]
+        if len(candidates) == 1 and candidates[0]:
+            native_prefix = candidates[0]
+            normalized = {}
+            for name, (create, cols) in ddl.items():
+                if not name.startswith(native_prefix):
+                    continue
+                mapped = a.prefix + name[len(native_prefix):]
+                if not IDENT.fullmatch(mapped):
+                    fail("the normalized native table name is too long")
+                normalized[mapped] = (create.replace(f"CREATE TABLE `{name}`", f"CREATE TABLE `{mapped}`", 1), cols)
+            ddl = normalized
     src = LocalSource(a.sqlite) if a.sqlite else Source(a.url, token)
     try:
         return dump(a, work, ddl, src)
