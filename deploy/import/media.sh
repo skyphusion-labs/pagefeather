@@ -88,6 +88,15 @@ if [ "${1:-}" = --list ]; then list "${2:?wp-content dir}"; exit 0; fi
 
 EP=${1:?endpoint} B=${2:?bucket} SRC=${3:?wp-content dir}
 EP=${EP%/}
+# Keep the local uploads/ layout and map only the object key written to S3.
+HERE=$(cd "$(dirname "$0")" && pwd)
+export S3_REGION=${S3_REGION:-auto}
+export MEDIA_PROTOCOL=${MEDIA_PROTOCOL:-s3}
+export MEDIA_HELPER="$HERE/media-pull.py"
+python3 -I "$MEDIA_HELPER" validate-storage "$EP" "$B"
+export S3_WIRE_PREFIX
+S3_WIRE_PREFIX=$(python3 -I "$MEDIA_HELPER" encoded-prefix)
+query_prefix=$(python3 -I "$MEDIA_HELPER" encoded-query-prefix)
 # The key (#273): R2_KEY_ID and R2_SECRET (with R2_SESSION_TOKEN for a temporary credential), or
 # R2_CRED_FILE, a file of those three lines that R2_CRED_REFRESH rewrites with a fresh credential.
 # Every request reads the file again, so a refresh reaches every request after it. The session
@@ -130,15 +139,6 @@ if rc:
     print("r2: the fresh credential was NOT minted", file=sys.stderr)
 sys.exit(0)' "$R2_CRED_FILE" "${R2_REFRESH_MIN_S:-20}" "$R2_CRED_REFRESH" >&2 || echo "r2: the credential refresh did not run" >&2
 }
-# Keep the local uploads/ layout and map only the object key written to S3.
-HERE=$(cd "$(dirname "$0")" && pwd)
-export S3_REGION=${S3_REGION:-auto}
-export MEDIA_PROTOCOL=${MEDIA_PROTOCOL:-s3}
-export MEDIA_HELPER="$HERE/media-pull.py"
-python3 -I "$MEDIA_HELPER" validate-storage "$EP" "$B"
-export S3_WIRE_PREFIX
-S3_WIRE_PREFIX=$(python3 -I "$MEDIA_HELPER" encoded-prefix)
-query_prefix=$(python3 -I "$MEDIA_HELPER" encoded-query-prefix)
 r2_key_set || { echo "set R2_KEY_ID and R2_SECRET, or R2_CRED_FILE" >&2; exit 2; }
 export R2_KEY_ID="${R2_KEY_ID:-}" R2_SECRET="${R2_SECRET:-}" R2_SESSION_TOKEN="${R2_SESSION_TOKEN:-}" R2_CRED_FILE="${R2_CRED_FILE:-}" R2_CRED_REFRESH="${R2_CRED_REFRESH:-}" EP B
 export -f r2_cfg r2_refresh
