@@ -100,9 +100,7 @@ of a job is the receipt's `boxes[job]`; a job of another lane is skipped.
 What the broker does not check from the receipt: `kinds` (the preflight's `SITE_KIND` values are not the lead's `kinds.json` rows; the rows are bound by `kinds_sha256`), `fixtures_sha256`
 (the broker has no fixture inventory; it checks the shape only), and `round`.
 
-Known gap (open, not fixed in #2559): the merged preflight (#2552) still uses its interim `broker_adapter.py`; its plan names lanes `P`/`W` and accounts by 8 hex, while
-`verify_receipt` wants the `lanes.json` letters and full 32-hex accounts and `caps.lanes.<letter>`. A real receipt therefore refuses at the broker start (it fails closed) until the
-adapter calls this module.
+The preflight (#2552) writes this format since #2562: it reads the lead's `lanes.json` with `read_lanes`, takes the lane letters, full account ids, prefixes and caps from it, and runs `verify_receipt` itself before it writes the receipt (`preflight.py`, check `broker-accepts-receipt`).
 
 ## Module API (for the preflight, #2546)
 

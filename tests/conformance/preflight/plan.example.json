@@ -1,42 +1,25 @@
 {
   "round": "mr1214",
   "lanes": {
-    "P": {
-      "account": "32ce15b8",
-      "prefix": "mr1214p-",
+    "p": {
       "token_ttl_s": 54000,
       "retries": 1,
       "mysql_host": "rc1212-mysql.mysql.database.azure.com"
     },
-    "W": {
-      "account": "32ce15b8",
-      "prefix": "mr1214w-",
+    "w": {
       "token_ttl_s": 54000,
       "retries": 1,
       "mysql_host": "rc1212-mysql.mysql.database.azure.com"
     }
   },
   "broker": {
-    "max_boxes": 8,
-    "counter": "lane",
-    "lanes": {
-      "P": {
-        "max_boxes": 6,
-        "parallel": 2
-      },
-      "W": {
-        "max_boxes": 6,
-        "parallel": 2
-      }
-    },
-    "hyperdrive_free": 25,
     "other_users_hyperdrive": 4
   },
   "lead_files": {
     "lanes_json": "lanes.json",
     "kinds": {
-      "P": "lane-p/kinds.json",
-      "W": "lane-w/kinds.json"
+      "p": "lane-p/kinds.json",
+      "w": "lane-w/kinds.json"
     }
   },
   "fixtures": {
@@ -48,7 +31,7 @@
   "jobs": [
     {
       "name": "p-approach-a",
-      "lane": "P",
+      "lane": "p",
       "box": "mr1214p-b01",
       "token_life_reason": "three suite arms at 14400 s, one box for the whole row",
       "inputs": {
@@ -66,7 +49,7 @@
     },
     {
       "name": "w-b-dosql",
-      "lane": "W",
+      "lane": "w",
       "box": "mr1214w-b01",
       "token_life_reason": "three suite arms at 14400 s, one box for the whole row",
       "inputs": {

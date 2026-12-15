@@ -63,6 +63,22 @@ pg_guard_account() {
   )
 }
 
+# pg_fresh_local_root <dir>: 0 only when <dir> is a Terraform root that provably has NO state yet and uses the local backend (#2568).
+# File system only. Any state file, workspace dir or backup, any backend block or override, a .terraform that records a backend, any
+# TF_ variable that moves the state or the data dir, or WFP_STATE other than local: not fresh (returns 1).
+pg_fresh_local_root() {
+  local d=$1 f v
+  [ -d "$d" ] || return 1
+  [ -z "${WFP_STATE:-}" ] || [ "$WFP_STATE" = local ] || return 1
+  for v in TF_DATA_DIR TF_WORKSPACE TF_CLI_ARGS TF_CLI_ARGS_state TF_CLI_ARGS_state_list TF_CLI_ARGS_init; do [ -z "${!v-}" ] || return 1; done
+  for f in terraform.tfstate terraform.tfstate.backup terraform.tfstate.d backend_override.tf .terraform/terraform.tfstate .terraform/environment; do
+    [ ! -e "$d/$f" ] && [ ! -L "$d/$f" ] || return 1
+  done
+  ls "$d"/*.tfstate "$d"/*.tfstate.* > /dev/null 2>&1 && return 1
+  grep -qE '^[[:space:]]*backend[[:space:]]*"|"backend"' "$d"/*.tf "$d"/*.tf.json 2> /dev/null && return 1
+  return 0
+}
+
 # pg_guard_wfp [--creating]: the guard of a harness that uses deploy/wfp: the account (above), then the site map id read from the
 # stack's own state, in the environment of the writes. With --creating (the harness makes the shared stack itself), a shared state
 # that holds NOTHING passes the site map check; a state that cannot be read, or that holds an id which is production's, never does.
@@ -76,7 +92,13 @@ pg_guard_wfp() {
     . "$_pg_root/deploy/wfp/lib.sh" || exit 1
     need_account > /dev/null || exit 1
     tfr_init shared -input=false > /dev/null || { echo "harness guard: the shared state could not be initialised: the site map id cannot be read: REFUSED" >&2; exit 1; }
-    held=$(tfr shared state list 2> /dev/null) || { echo "harness guard: the shared state could not be listed: REFUSED" >&2; exit 1; }
+    if ! held=$(tfr shared state list 2> /dev/null); then
+      # #2568: terraform state list exits 1 on a root that has no state yet. With --creating and LOCAL state only, that is the empty state,
+      # decided from the file system (never from the error text): the root has no state file, no workspace dir, no backend and no
+      # backend override, and nothing in the environment moves the state or the data dir. Anything else is a refusal.
+      if [ "$creating" = 1 ] && pg_fresh_local_root "$WFP/terraform/shared"; then held=""
+      else echo "harness guard: the shared state could not be listed: REFUSED" >&2; exit 1; fi
+    fi
     if [ -z "$held" ] && [ "$creating" = 1 ]; then echo "harness guard: no shared state yet (the harness makes it): the account is not production's, so it may go on"; exit 0; fi
     id=$(tfr shared output -raw kv_namespace_id 2> /dev/null) || id=""
     pg_check_sitemap "$id" || exit 1
