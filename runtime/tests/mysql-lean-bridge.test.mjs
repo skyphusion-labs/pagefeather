@@ -176,7 +176,7 @@ test('DEFAULT PATH: index-a-lean.js registers mysql-lean-bridge.js, which uses c
 	assert.match(bridge, /import \{ createConnector(, [A-Za-z, ]+)? \} from '\.\/connector\.mjs';/); // #1359: plus the query bound's names
 	assert.match(bridge, /const connector = createConnector\(/);
 	assert.match(bridge, /const one = createConnector\(openLean\(env\), \{ log \}\);/, 'oneShot is bounded too');
-	assert.match(bridge, /export async function mysqlEnd\(\) \{\n(\t((inTx|manualCommit|lostInTx) = false|tempTables\.clear\(\));\n)*\tawait connector\.end\(\);\n\}/); // #1178: the run's transaction state is cleared first
+	assert.match(bridge, /export async function mysqlEnd\(\) \{\n(\t((inTx|manualCommit|lostInTx|unknownTempTable) = false|tempTables\.clear\(\));\n)*\tawait connector\.end\(\);\n\}/); // #1178: the run's transaction state is cleared first
 });
 
 // #1101 arm 4 instruments (strummer, the lead): the counts of connect-timeout and db-end-timeout mean something only if a
@@ -343,6 +343,21 @@ live('#1179 review: reads of a TEMPORARY table this run created are never retrie
 	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'CREATE TEMPORARY TABLE IF NOT EXISTS `pf_tmp` (id INT)' })).ok, true);
 	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'SELECT id FROM pf_tmp' })).ok, false);
 	assert.equal(st.connects, 1);
+	await bridge.mysqlEnd();
+});
+
+live('#1938 an unclassified temporary table disables replay for the rest of the run', async () => {
+	const st = scripted([[okw, new Error(MID)], [rows]]);
+	const create = 'CREATE /* fixture */ TEMPORARY TABLE scratch (id INT)';
+	const select = 'SELECT id FROM scratch';
+	assert.equal((await bridge.mysqlQuery(ENV, { mysql: create })).ok, true);
+	assert.equal((await bridge.mysqlQuery(ENV, { mysql: select })).ok, false);
+	assert.deepEqual(st.queries.map(([, sql]) => sql), [create, select]);
+	await bridge.mysqlEnd();
+
+	const next = scripted([[new Error(MID)], [rows]]);
+	assert.equal((await bridge.mysqlQuery(ENV, { mysql: 'SELECT 1' })).ok, true);
+	assert.equal(next.connects, 2);
 	await bridge.mysqlEnd();
 });
 

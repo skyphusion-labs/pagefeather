@@ -12,7 +12,7 @@ import { LeanMysql } from './mysql-lean.js';
 import { Buffer } from 'node:buffer';
 
 import { createConnector, boundedQuery, queryTimeoutMs } from './connector.mjs';
-import { isConnectionFault, retryableRead, retryVerdict, tempTableName } from './mysql-fault.mjs';
+import { isConnectionFault, retryableRead, retryVerdict, tempTableName, isCreateTemporaryTable } from './mysql-fault.mjs';
 
 // #1101: approach A's DEFAULT bridge (index-a-lean.js). One connection per PHP run (#1087), opened on first use. A rejected
 // connect is retried once and never cached; the connect is bounded (3 s) and end() too (2 s, then destroy()), so a dead
@@ -46,6 +46,7 @@ let manualCommit = false;
 let lostInTx = false;
 // #1179 review: the TEMPORARY tables this run created: a new connection does not have them, so their reads are not retried.
 const tempTables = new Set();
+let unknownTempTable = false;
 const LOST_IN_TX = 'mysql: connection lost earlier in this run (in a transaction): not reconnected';
 
 // The reply of one statement, in the shape php/hyperdrive-db.php expects (one function for the run's statements, the one-shot's
@@ -93,6 +94,7 @@ function recordSessionState(sql) {
 	else if (/^\s*(COMMIT|ROLLBACK)\b/i.test(sql) && !/^\s*ROLLBACK\s+TO\b/i.test(sql)) inTx = false;
 	const tmp = tempTableName(sql);
 	if (tmp) tempTables.add(tmp);
+	else if (isCreateTemporaryTable(sql)) unknownTempTable = true;
 }
 
 export async function mysqlQuery(env, m) {
@@ -126,7 +128,10 @@ export async function mysqlQuery(env, m) {
 	}
 	// #1810: fail closed. Sent again only when the client proves the packet never reached the writer (any statement), or
 	// the statement is a pure read by the allow lists (mysql-fault.mjs retryVerdict). The reason is logged either way.
-	const verdict = unsent ? { ok: true, reason: 'unsent' } : retryVerdict(sql, tempTables);
+	let verdict;
+	if (unknownTempTable) verdict = { ok: false, reason: 'unknown-temp-table' };
+	else if (unsent) verdict = { ok: true, reason: 'unsent' };
+	else verdict = retryVerdict(sql, tempTables);
 	if (!verdict.ok) {
 		log({ '@event': 'db-connection-fault', m: 'db-connection-fault', action: 'not-retried', reason: verdict.reason, error: reply.error.slice(0, 120) });
 		return reply;
@@ -206,6 +211,7 @@ export function mysqlReset() {
 	manualCommit = false;
 	lostInTx = false;
 	tempTables.clear();
+	unknownTempTable = false;
 }
 
 // The end of a PHP run: references cleared first, then a bounded close (destroy() past the bound).
@@ -214,5 +220,6 @@ export async function mysqlEnd() {
 	manualCommit = false;
 	lostInTx = false;
 	tempTables.clear();
+	unknownTempTable = false;
 	await connector.end();
 }
