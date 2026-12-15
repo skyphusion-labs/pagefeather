@@ -179,7 +179,7 @@ await ok('#2583 azure create: the config gets origin_connection_limit 60 and sit
   return hdPost(fetchImpl).body.origin_connection_limit === 60 && capArg(run) === '70'
     && io._logs.some((l) => l.includes('origin_connection_limit 60 (read back); the site user has MAX_USER_CONNECTIONS 70'));
 });
-await ok('#2583 AZ_CONNECTION_LIMIT=20 (Workers Free) moves both: limit 20, user cap 30', async () => {
+await ok('#2583 AZ_CONNECTION_LIMIT=20 moves both: limit 20, user cap 30', async () => {
   const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
   await onboard('azure', makeIo({ env: azEnv({ AZ_CONNECTION_LIMIT: '20' }), fetchImpl, run }));
   return hdPost(fetchImpl).body.origin_connection_limit === 20 && capArg(run) === '30';
@@ -195,11 +195,11 @@ await ok('#2583 a bad AZ_CONNECTION_LIMIT stops the run before any request or co
   }
   return azureConnectionLimit({}) === 60 && azureConnectionLimit({ AZ_CONNECTION_LIMIT: '' }) === 60 && azureConnectionLimit({ AZ_CONNECTION_LIMIT: '100' }) === 100 && azureConnectionLimit({ AZ_CONNECTION_LIMIT: '5' }) === 5;
 });
-await ok('#2583 a config that reads back another limit (a Free account clamps) is a logged note, not silence', async () => {
+await ok('#2583 a config that reads back another limit is a logged note, not silence', async () => {
   const clamp = (m, p, b) => { const r = cfHandler(m, p, b); if (m === 'POST' && p.endsWith('/hyperdrive/configs')) r.obj.result.origin_connection_limit = 20; return r; };
   const io = makeIo({ env: azEnv(), fetchImpl: fakeFetch(clamp), run: siteDbRun() });
   await onboard('azure', io);
-  return io._logs.some((l) => l.includes('asked for origin_connection_limit 60, the config reads 20') && l.includes('AZ_CONNECTION_LIMIT=20'));
+  return io._logs.some((l) => l.includes('asked for origin_connection_limit 60, the config reads 20') && l.includes('Approach A needs Workers Paid'));
 });
 await ok('#2583 azure --dry-run names the limit and the user cap', async () => {
   const r = await onboard('azure', makeIo({ env: azEnv(), fetchImpl: fakeFetch(cfHandler), run: siteDbRun(), dryRun: true }));

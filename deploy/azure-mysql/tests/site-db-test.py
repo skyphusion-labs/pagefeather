@@ -373,6 +373,81 @@ finally:
     if os.path.exists(mut_path):
         os.remove(mut_path)
 
+# ---- #2583: cap raises an existing site user (one made with 20) to 70, through verify and the room check
+def mk(st, db, user, cap, extra=None):
+    r = run(st, ["create", "--database", db, "--user", user, "--max-connections", str(cap), "--out", os.path.join(st, db + ".json")], env_extra=extra)
+    assert r.returncode == 0, r.stderr
+def after(st, mark):
+    return sqllog(st)[mark:]
+st = server("cap")
+mk(st, "pfcap1", "ucap1", 20); mk(st, "pfcap2", "ucap2", 20)
+mark = len(sqllog(st))
+r = run(st, ["cap", "--database", "pfcap1", "--user", "ucap1"])
+tail = after(st, mark)
+ok("#2583 cap: a site user made with 20 is raised to 70, read back (exit 0, %s)" % r.stdout.strip()[-60:], r.returncode == 0 and srv(st)["users"]["ucap1"]["max"] == 70 and "20 -> 70 (read back)" in r.stdout)
+ok("#2583 cap: verify ran first (SHOW GRANTS) and the only write is ALTER USER ... WITH MAX_USER_CONNECTIONS 70",
+   "SHOW GRANTS FOR 'ucap1'@'%'" in tail and tail.find("SHOW GRANTS") < tail.find("ALTER USER")
+   and [l for l in tail.splitlines() if not l.startswith(("SELECT", "SHOW"))] == ["ALTER USER 'ucap1'@'%' WITH MAX_USER_CONNECTIONS 70"])
+ok("#2583 cap: the other site is untouched", srv(st)["users"]["ucap2"]["max"] == 20)
+mark = len(sqllog(st))
+r = run(st, ["cap", "--database", "pfcap1", "--user", "ucap1"])
+ok("#2583 cap: a second run changes nothing (exit 0, no ALTER)", r.returncode == 0 and "nothing changed" in r.stdout and "ALTER USER" not in after(st, mark))
+mark = len(sqllog(st))
+r = run(st, ["cap", "--database", "pfcap2", "--user", "ucap1"])
+ok("#2583 cap: a user named with ANOTHER site's database is refused by verify, no ALTER (exit %d)" % r.returncode, r.returncode in (1, 2) and "ALTER USER" not in after(st, mark) and srv(st)["users"]["ucap1"]["max"] == 70)
+for label, args in (("the admin login", ["--database", "pfcap1", "--user", ADMIN]), ("a missing user", ["--database", "pfcap1", "--user", "unone1"]),
+                    ("no --user", ["--database", "pfcap1"]), ("a cap of 0", ["--database", "pfcap2", "--user", "ucap2", "--max-connections", "0"])):
+    mark = len(sqllog(st))
+    r = run(st, ["cap"] + args)
+    ok("#2583 cap refused: %s (exit %d, no ALTER)" % (label, r.returncode), r.returncode in (1, 2) and "ALTER USER" not in after(st, mark))
+st = server("cap-room")
+for i in (1, 2, 3):
+    mk(st, "pfcr%d" % i, "ucr%d" % i, 20, {"FAKE_MAX_CONNECTIONS": "100"})
+r = run(st, ["cap", "--database", "pfcr1", "--user", "ucr1"], env_extra={"FAKE_MAX_CONNECTIONS": "100"})
+ok("#2583 cap: no room (70 + 40 others + 10 > 100) is refused, exit 1, the cap stays 20, the fix is named", r.returncode == 1 and srv(st)["users"]["ucr1"]["max"] == 20
+   and "ALTER USER" not in sqllog(st) and "add up to 40" in r.stderr and "at most 50" in r.stderr)
+r = run(st, ["cap", "--database", "pfcr1", "--user", "ucr1", "--max-connections", "50"], env_extra={"FAKE_MAX_CONNECTIONS": "100"})
+ok("#2583 cap: a cap that fits (50 + 40 + 10 = 100) is set", r.returncode == 0 and srv(st)["users"]["ucr1"]["max"] == 50)
+st = server("cap-own")
+mk(st, "pfco1", "uco1", 20, {"FAKE_MAX_CONNECTIONS": "80"})
+r = run(st, ["cap", "--database", "pfco1", "--user", "uco1"], env_extra={"FAKE_MAX_CONNECTIONS": "80"})
+ok("#2583 cap: the user's own old cap is not counted against it (70 + 0 + 10 = 80 of 80)", r.returncode == 0 and srv(st)["users"]["uco1"]["max"] == 70)
+st = server("cap-stick")
+mk(st, "pfcs1", "ucs1", 20)
+r = run(st, ["cap", "--database", "pfcs1", "--user", "ucs1"], env_extra={"FAKE_CAP_STICKS": "1"})
+ok("#2583 cap: a read-back that does not match is exit 2, never a pass", r.returncode == 2 and "reads 20, not 70" in r.stderr)
+r = run(st, ["cap", "--database", "pfcs1", "--user", "ucs1"], env_extra={"FAKE_COUNT_ODD": "1"})
+ok("#2583 cap: an answer that is not a number is exit 2", r.returncode == 2)
+# mutants: each check is what refuses
+_txt = open(SRC).read()
+_cap = _txt[_txt.index("def set_cap("):_txt.index("def rotate(")]
+for label, old, new, setup, args, want in (
+        ("verify off", "    verify(run, database, user, admin)\n", "", None, ["--database", "pfcap2", "--user", "ucap1"], "ALTER USER"),
+        ("own cap counted", "    used -= replaces\n", "", "own", ["--database", "pfmo1", "--user", "umo1"], "REFUSED"),
+        ("room check off", "    server_room(run, max_connections, replaces=old)\n", "", "room", ["--database", "pfmr1", "--user", "umr1"], "ALTER USER")):
+    if _cap.count(old) == 1:
+        src = _txt.replace(_cap, _cap.replace(old, new))
+    else:
+        src = _txt.replace(old, new) if _txt.count(old) == 1 else _txt
+    ok("#2583 cap mutant %s: its target is in the source once" % label, src != _txt)
+    try:
+        open(mut_path, "w").write(src)
+        st = server("capm-" + label.replace(" ", ""))
+        env = {"FAKE_MAX_CONNECTIONS": "80"} if setup else None
+        if setup is None:
+            mk(st, "pfcap1", "ucap1", 20); mk(st, "pfcap2", "ucap2", 20)
+        elif setup == "own":
+            mk(st, "pfmo1", "umo1", 20, env)
+        else:
+            mk(st, "pfmr1", "umr1", 20, env); env = {"FAKE_MAX_CONNECTIONS": "80", "FAKE_USED_CONNECTIONS": "30"}
+        mark = len(sqllog(st))
+        r = run(st, ["cap"] + args, script=mut_path, env_extra=env)
+        hit = ("ALTER USER" in after(st, mark)) if want == "ALTER USER" else ("REFUSED" in r.stderr)
+        ok("#2583 cap mutant %s: the tests above would go red (%s)" % (label, "an ALTER ran" if want == "ALTER USER" else "refused"), hit)
+    finally:
+        if os.path.exists(mut_path):
+            os.remove(mut_path)
+
 # ---- #2583: the numbers file is read strictly
 _sp3 = importlib.util.spec_from_file_location("site_db_conn", SRC); _m3 = importlib.util.module_from_spec(_sp3); _sp3.loader.exec_module(_m3)
 ok("#2583 site_connection_numbers reads (60, 10) from site-connections.mjs", _m3.site_connection_numbers() == (_LIMIT, _HEAD) == (60, 10))

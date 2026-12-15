@@ -5,7 +5,7 @@ It reads SQL on stdin, keeps the server in $FAKE_MYSQL_STATE (a directory), and 
 and the remove door send. Anything else is an error, so a new statement shows up in a test. It is a STUB: it proves the
 decision path, never the server's own behaviour; deploy/azure-mysql/tests/live-isolation-test.py does that against a real
 MySQL 8. Knobs (environment): FAKE_FAIL_ON=<text> fails any statement containing the text (exit 1); FAKE_DROP_STICKS=1 makes
-DROP DATABASE do nothing; FAKE_COUNT_ODD=1 answers a count that is not a number; FAKE_MAX_CONNECTIONS=<n> is the server's
+DROP DATABASE do nothing; FAKE_CAP_STICKS=1 makes ALTER USER ... WITH MAX_USER_CONNECTIONS do nothing; FAKE_COUNT_ODD=1 answers a count that is not a number; FAKE_MAX_CONNECTIONS=<n> is the server's
 max_connections (default 171, the Azure B1ms default) and FAKE_USED_CONNECTIONS=<n> adds caps of users made elsewhere. Every statement is appended to sql.log and
 every call (argv, whether MYSQL_PWD was set) to calls.log.
 """
@@ -89,6 +89,18 @@ if m:
     if u is None:
         err("no such user")
     print("CREATE USER `%s`@`%%` IDENTIFIED WITH 'caching_sha2_password' AS '$A$005$x' REQUIRE %s PASSWORD EXPIRE DEFAULT" % (m.group(1), "SSL" if u["ssl"] else "NONE"))
+    sys.exit(0)
+m = re.fullmatch(r"SELECT max_user_connections FROM mysql\.user WHERE User = '([A-Za-z0-9]+)' AND Host = '%'", sql)
+if m:
+    u = S["users"].get(m.group(1))
+    print("x" if os.environ.get("FAKE_COUNT_ODD") else ("" if u is None else u.get("max", 0)))
+    sys.exit(0)
+m = re.fullmatch(r"ALTER USER '([A-Za-z0-9]+)'@'%' WITH MAX_USER_CONNECTIONS (\d+)", sql)
+if m:
+    if m.group(1) not in S["users"]:
+        err("no such user")
+    if not os.environ.get("FAKE_CAP_STICKS"):
+        S["users"][m.group(1)]["max"] = int(m.group(2)); save()
     sys.exit(0)
 m = re.fullmatch(r"ALTER USER '([A-Za-z0-9]+)'@'%' IDENTIFIED BY '[A-Za-z0-9]+'", sql)
 if m:

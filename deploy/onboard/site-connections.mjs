@@ -2,8 +2,9 @@
 // (Python cannot import .mjs), and onboard.mjs imports it, so the Hyperdrive limit and the MySQL user cap cannot drift.
 // Keep each number in the form `export const NAME = <digits>;` on one line: site_db.py reads that form and refuses any other.
 //
-// SITE_CONNECTION_LIMIT is the Hyperdrive config's origin_connection_limit. Cloudflare allows 5 to 20 on Workers Free and
-// 5 to 100 on Workers Paid, and uses 60 on Paid when the field is not sent (API reference, configs create, read 2026-12-15).
+// SITE_CONNECTION_LIMIT is the Hyperdrive config's origin_connection_limit. Cloudflare allows 5 to 100 on Workers Paid and
+// uses 60 when the field is not sent (API reference, configs create, read 2026-12-15). Approach A runs on Workers Paid
+// only (deploy/lib/plan-check.sh refuses Free), so the Free range (5 to 20) does not apply.
 // 60 is the Paid default, so a Paid config keeps the pool that #2549 w4 measured: 100 uncached clients, 0 errors, at most
 // 64 connections open on the server.
 //
