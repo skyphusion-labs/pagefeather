@@ -3,12 +3,18 @@ import { parseArgs } from 'node:util';
 
 export const USAGE = 'usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]';
 const regions = new Set(['us-east-1', 'eu-central-1']);
-const validOrigin = /^https:\/\/[a-z0-9-]+\.bunny\.run$/;
+function validOrigin(ledger) {
+	const system = /^https:\/\/[a-z0-9-]+\.bunny\.run$/;
+	if (!system.test(ledger.system_origin ?? ledger.origin ?? '')) return false;
+	if (!ledger.hostname) return (ledger.system_origin ?? ledger.origin) === ledger.origin;
+	const hostname = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+	return hostname.test(ledger.hostname) && ledger.origin === 'https://' + ledger.hostname;
+}
 const ledgerName = /^pf-edge-[a-f0-9]{16}$/;
 
 export async function manageBunnyJobs(action, ledger, options, fetcher = fetch) {
 	const { token, region, cron = '*/2 * * * *', snapshot = false, probeToken } = options;
-	if (!validOrigin.test(ledger.origin ?? '') || !ledgerName.test(ledger.name ?? '') || !regions.has(region) || !token) {
+	if (!validOrigin(ledger) || !ledgerName.test(ledger.name ?? '') || !regions.has(region) || !token) {
 		throw new Error('A Bunny fixture ledger, QSTASH_TOKEN, and supported region are required');
 	}
 	if (snapshot && action === 'start' && ledger.backend !== 'sqlite') throw new Error('Daily Bunny snapshots require the SQLite fixture');
@@ -85,7 +91,7 @@ export async function main(argv, env, { out }) {
 	// Record the intended region before writes, so stop can recover a partial start.
 	if (action === 'start') {
 		if (snapshot && ledger.backend !== 'sqlite') throw new Error('Daily Bunny snapshots require the SQLite fixture');
-		if (!validOrigin.test(ledger.origin ?? '') || !ledgerName.test(ledger.name ?? '') || !regions.has(region) ||
+		if (!validOrigin(ledger) || !ledgerName.test(ledger.name ?? '') || !regions.has(region) ||
 			!env.QSTASH_TOKEN || (ledger.jobs?.region && region !== ledger.jobs.region)) throw new Error('Invalid Bunny job configuration');
 		const temporary = `${values.ledger}.${crypto.randomUUID()}.tmp`;
 		ledger.jobs = { region, snapshot };
@@ -95,15 +101,18 @@ export async function main(argv, env, { out }) {
 	const result = await manageBunnyJobs(action, ledger, {
 		region, snapshot, cron: values.cron, token: env.QSTASH_TOKEN, probeToken: env.BUNNY_PROBE_TOKEN,
 	});
-	out(JSON.stringify(result));
 	if (action === 'check') {
 		const { completedAt, claimStartedAt, deadMail, oldestMailAt, snapshotAt, lastScheduledDeliveryAt } = result.health;
 		const bound = Number(values['max-age-seconds']) * 1000;
 		const now = Date.now();
-		if (!lastScheduledDeliveryAt || now - lastScheduledDeliveryAt > bound ||
-			!completedAt || now - completedAt > bound || (claimStartedAt && now - claimStartedAt > bound) || deadMail ||
-			(oldestMailAt && now - oldestMailAt > bound) ||
-			(ledger.jobs?.snapshot && (!snapshotAt || now - snapshotAt > 26 * 60 * 60 * 1000))) return 1;
+		const expired = (at, maxAge = bound) => !at || now - at > maxAge;
+		result.failures = [];
+		if (expired(lastScheduledDeliveryAt)) result.failures.push('scheduled-delivery');
+		if (expired(completedAt)) result.failures.push('heartbeat');
+		if (claimStartedAt && expired(claimStartedAt)) result.failures.push('claim');
+		if (deadMail || (oldestMailAt && expired(oldestMailAt))) result.failures.push('mail');
+		if (ledger.jobs?.snapshot && expired(snapshotAt, 26 * 60 * 60 * 1000)) result.failures.push('snapshot');
 	}
-	return 0;
+	out(JSON.stringify(result));
+	return result.failures?.length ? 1 : 0;
 }

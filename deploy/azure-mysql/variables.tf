@@ -122,6 +122,23 @@ variable "firewall_open_all" {
   default     = false
 }
 
+variable "bunny_ipv4_addresses" {
+  description = "Exact published Bunny egress IPv4 addresses used by the site and its QStash delivery region. Each address adds one Azure firewall rule."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for ip in var.bunny_ipv4_addresses : can(cidrnetmask("${ip}/32")) && ip != "0.0.0.0"
+    ])
+    error_message = "bunny_ipv4_addresses accepts exact IPv4 addresses and excludes Azure's 0.0.0.0 wildcard."
+  }
+  validation {
+    condition     = !var.firewall_open_all || length(var.bunny_ipv4_addresses) == 0
+    error_message = "Set firewall_open_all to false before configuring Bunny firewall rules."
+  }
+}
+
 variable "firewall_rule_limit" {
   description = "Azure allows 500 IP firewall rules per flexible server. The plan fails above this number, which keeps room for the temporary operator and box rules."
   type        = number

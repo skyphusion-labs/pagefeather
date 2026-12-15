@@ -1,6 +1,7 @@
 """Offline checks for the disposable Bunny/Azure deployment example."""
 import base64
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -9,7 +10,11 @@ import unittest
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+from zipfile import ZipFile
+
+from site_operations import check_archive, firewall_drift, monitor_url
 
 SPEC = importlib.util.spec_from_file_location('deploy_example', Path(__file__).with_name('deploy-example.py'))
 example = importlib.util.module_from_spec(SPEC)
@@ -26,6 +31,107 @@ class ExampleTest(unittest.TestCase):
             'name': self.name, 'subscription': '00000000-0000-0000-0000-000000000001',
         })
 
+    def test_database_probe_reports_an_authenticated_connection_failure(self):
+        self.run.state.update(backend='mysql', origin='https://fixture.bunny.run')
+        example.private_write(self.directory / 'probe-token', 'test-probe')
+        body = b'{"status":"unavailable","phase":"tls","errno":9000,"detail":"private"}'
+        response = HTTPError(self.run.state['origin'], 503, 'unavailable', {}, io.BytesIO(body))
+        with patch.object(example.CLIENT, 'open', side_effect=response) as call:
+            with self.assertRaisesRegex(RuntimeError, r'^mysql database unavailable at tls \(MySQL 9000\)$'):
+                self.run.check_database()
+        self.assertEqual(call.call_args.args[0].get_header('X-pagefeather-probe'), 'test-probe')
+
+    def test_transfer_environment_stays_on_the_site_owned_bunny_zone(self):
+        media = {'endpoint': f'https://ny.storage.bunnycdn.com/{self.name}-media/', 'accessKey': 'test-key'}
+        config = {'BUNNY_SQL_TOKEN': 'test-sql-token', 'BUNNY_SQL_URL': 'https://fixture.lite.bunnydb.net/v2/pipeline'}
+        with patch.dict(os.environ, {'CLOUDFLARE_API_TOKEN': 'unused', 'R2_ENDPOINT': 'https://example.com'}):
+            with example.transfer_env(self.directory, config, media, 'https://fixture.bunny.run', 'sqlite', self.name) as env:
+                self.assertNotIn('CLOUDFLARE_API_TOKEN', env)
+                self.assertEqual(env['MEDIA_PROTOCOL'], 'bunny')
+                self.assertEqual(env['R2_ENDPOINT'], 'https://ny.storage.bunnycdn.com')
+                credential = Path(env['BUNNY_SQL_TOKEN_FILE'])
+                self.assertEqual(credential.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(credential.exists())
+        with self.assertRaisesRegex(ValueError, 'site-owned Bunny media zone'):
+            with example.transfer_env(self.directory, config, {**media, 'endpoint': 'https://example.com/'},
+                                      'https://fixture.bunny.run', 'sqlite', self.name):
+                self.fail('an unrelated endpoint must be rejected')
+
+    def test_resume_from_prepared_inputs_skips_provisioning_and_database_writes(self):
+        self.run.state.update(install_prepared=True, install_database_started=True, install_database_ready=True,
+                              origin='https://fixture.bunny.run', script_id=7)
+        example.private_write(self.directory / 'site.env', 'PROBE_TOKEN=local-test-token\n')
+        with (patch.object(self.run, 'prepare_site') as prepare,
+              patch.object(self.run, 'install_database') as database,
+              patch.object(self.run, 'publish_initial') as publish):
+            self.run.up(SimpleNamespace(resume=True, font=None), [])
+        prepare.assert_not_called()
+        database.assert_not_called()
+        publish.assert_called_once()
+        self.assertTrue(self.run.state['install_complete'])
+
+    def test_remove_keeps_database_and_private_media_configuration(self):
+        self.run.state.update(backend='sqlite', database_owner='bunny')
+        self.run.database_owner = 'bunny'
+        example.private_write(self.directory / 'site.env', 'test')
+        with patch.object(self.run, 'down_bunny') as bunny, patch.object(self.run, 'down_sqlite') as sql:
+            self.run.down(keep_data=True)
+            self.assertTrue((self.directory / 'site.env').is_file())
+            self.assertTrue(self.run.state['retained_data'])
+            sql.assert_not_called()
+            bunny.assert_called_once_with(True)
+            self.run.down()
+            sql.assert_called_once()
+        self.assertFalse((self.directory / 'site.env').exists())
+
+    def test_firewall_detects_removed_broad_and_missing_addresses(self):
+        feed = '192.0.2.1\n192.0.2.3\n'
+        networks = ['192.0.2.0/24']
+        def rule(name, first, last):
+            return dict(name=name, startIpAddress=first, endIpAddress=last)
+        exact = [rule('bunny-one', '192.0.2.1', '192.0.2.1'), rule('bunny-three', '192.0.2.3', '192.0.2.3')]
+        ready = firewall_drift(feed, networks, exact)
+        self.assertFalse(any(value for key, value in ready.items() if key != 'expectedAddresses'))
+        drift = firewall_drift(feed, networks, [rule('bunny-old', '192.0.2.1', '192.0.2.2'),
+                                               rule('unsafe', '0.0.0.0', '255.255.255.255')])
+        self.assertEqual(drift['missingAddresses'], ['192.0.2.3'])
+        self.assertEqual(drift['unexpectedRules'], ['bunny-old'])
+        self.assertEqual(drift['wildcardRules'], ['unsafe'])
+
+    def test_backup_resumes_writes_when_export_fails(self):
+        self.run.state['origin'] = 'https://fixture.bunny.run'
+        example.private_write(self.directory / 'site.env', 'BUNNY_SQL_TOKEN=fixture\n')
+        example.private_write(self.directory / 'storage-access.json', '{}')
+        hook = self.directory / 'freeze'
+        commands = []
+        def command(args, label, **kwargs):
+            commands.append(label)
+            if label == 'Export Bunny site':
+                raise RuntimeError('export stopped')
+        from contextlib import nullcontext
+        with (patch.object(self.run, 'verify_release_site'),
+              patch.object(example, 'transfer_env', return_value=nullcontext({})),
+              patch.object(example, 'command', side_effect=command)):
+            with self.assertRaisesRegex(RuntimeError, 'export stopped'):
+                self.run.backup(self.directory / 'backup.tar.gz', hook)
+        self.assertEqual(commands, ['Pause site writes and drain jobs', 'Export Bunny site', 'Resume site writes and jobs'])
+        self.assertFalse((self.directory / 'backup.json').exists())
+
+    def test_backup_check_reports_age_and_refuses_changed_archive(self):
+        archive = self.directory / 'backup.tar.gz'
+        archive.write_bytes(b'verified archive')
+        record = dict(archive=str(archive), verifiedAt=10, bytes=archive.stat().st_size,
+                      modifiedAtNs=archive.stat().st_mtime_ns)
+        self.assertEqual(check_archive(record, 1, now=30)['ageSeconds'], 20)
+        with self.assertRaisesRegex(RuntimeError, 'outside the allowed age'):
+            check_archive(record, 1, now=4000)
+        archive.write_bytes(b'changed')
+        with self.assertRaisesRegex(RuntimeError, 'changed after verification'):
+            check_archive(record, 1, now=30)
+        self.assertEqual(monitor_url('https://monitor.example/heartbeat', True), 'https://monitor.example/heartbeat/fail')
+        with self.assertRaisesRegex(ValueError, 'Use a private HTTPS'):
+            monitor_url('https://monitor.example/heartbeat?secret=fixture', False)
+
     def test_build_asset_upload_retries_the_same_object(self):
         with patch.object(self.run, 'bunny', side_effect=[RuntimeError('temporary'), None]) as upload, \
                 patch.object(example.time, 'sleep') as sleep:
@@ -33,6 +139,97 @@ class ExampleTest(unittest.TestCase):
         sleep.assert_called_once_with(3)
         self.assertEqual(upload.call_count, 2)
         self.assertEqual(upload.call_args_list[0], upload.call_args_list[1])
+
+    def release_fixture(self):
+        site = self.directory
+        (site / 'wordpress.mjs').write_text('initial script')
+        candidate = site / 'candidate'
+        candidate.mkdir()
+        for directory in (site, candidate):
+            (directory / 'php.wasm').write_bytes(b'fixture')
+            with ZipFile(directory / 'site.zip', 'w') as archive:
+                archive.writestr('wordpress/wp-includes/version.php', "<?php\n$wp_db_version = 123;")
+                archive.writestr('wordpress/wp-content/db.php', '<?php // sqlite-database-integration')
+        self.run.state.update(script_id=7, origin='https://fixture.bunny.run', current_release='initial')
+        self.run.verify_release_site = Mock()
+        self.run.probe_release = Mock()
+        self.run.bunny = Mock()
+        self.run.terraform_zones = Mock(return_value=({'Id': 1}, {}))
+        self.run.upload_build_asset = Mock()
+        self.run.serves_public_assets = Mock(return_value=False)
+
+        def build(directory, metadata):
+            (directory / 'wordpress.mjs').write_text(metadata)
+
+        return candidate, build
+
+    def test_release_update_and_rollback_preserve_the_previous_bundle(self):
+        candidate, build = self.release_fixture()
+        example.SiteReleases(self.run, build).update(candidate, None)
+        version = self.run.state['current_release']
+        prefix = f'/releases/{version}'
+        self.assertEqual([entry.kwargs['prefix'] for entry in self.run.upload_build_asset.call_args_list], [prefix, prefix])
+        target = self.directory / 'releases' / version / 'wordpress.mjs'
+        self.assertEqual(json.loads(target.read_text())['prefix'], prefix)
+        self.run.bunny.assert_called_once_with('scripts', 'deploy', str(target), '7')
+        self.assertEqual(self.run.state['previous_release'], 'initial')
+        self.assertIsNone(self.run.state['pending_release'])
+        self.assertEqual((self.directory / 'wordpress.mjs').read_text(), 'initial script')
+        self.run.probe_release.reset_mock()
+        # A broken active release must still be recoverable.
+        self.run.probe_release.side_effect = lambda release: self.assertEqual(release, 'initial')
+        example.SiteReleases(self.run, build).rollback()
+        self.run.bunny.assert_called_with('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), '7')
+        self.run.probe_release.assert_called_once_with('initial')
+        self.assertEqual(self.run.state['current_release'], 'initial')
+        self.assertEqual(self.run.state['previous_release'], version)
+
+    def test_failed_release_restores_the_last_serving_bundle(self):
+        candidate, build = self.release_fixture()
+
+        def probe(release):
+            if release != 'initial':
+                raise RuntimeError('bad release')
+
+        self.run.probe_release.side_effect = probe
+        with (patch('releases.time.sleep'),
+              self.assertRaisesRegex(RuntimeError, 'Restored initial')):
+            example.SiteReleases(self.run, build).update(candidate, None)
+        self.assertEqual(self.run.bunny.call_count, 2)
+        self.run.bunny.assert_called_with('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), '7')
+        self.assertEqual(self.run.state['current_release'], 'initial')
+        self.assertIsNone(self.run.state['pending_release'])
+
+    def test_rollback_recovers_an_interrupted_release(self):
+        _, build = self.release_fixture()
+        self.run.state['pending_release'] = '1' * 24
+        example.SiteReleases(self.run, build).rollback()
+        self.run.bunny.assert_called_once_with('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), '7')
+        self.run.probe_release.assert_called_once_with('initial')
+        self.assertIsNone(self.run.state['pending_release'])
+
+    def test_runtime_only_update_reuses_browser_assets(self):
+        candidate, build = self.release_fixture()
+        self.run.serves_public_assets.return_value = True
+        (candidate / 'site.zip').write_bytes((self.directory / 'site.zip').read_bytes())
+        self.run.upload_public = Mock()
+        example.SiteReleases(self.run, build).update(candidate, None)
+        release = self.directory / 'releases' / self.run.state['current_release']
+        metadata = json.loads((release / 'wordpress.mjs').read_text())
+        self.assertTrue(metadata['publicAssets'])
+        self.assertEqual(metadata['publicPrefix'], '')
+        self.assertNotEqual(metadata['prefix'], '')
+        self.run.upload_public.assert_not_called()
+
+    def test_update_refuses_a_wordpress_schema_change_before_uploading(self):
+        candidate, build = self.release_fixture()
+        with ZipFile(candidate / 'site.zip', 'w') as archive:
+            archive.writestr('wordpress/wp-includes/version.php', "<?php\n$wp_db_version = 456;")
+            archive.writestr('wordpress/wp-content/db.php', '<?php // sqlite-database-integration')
+        with self.assertRaisesRegex(ValueError, 'database schema version or backend'):
+            example.SiteReleases(self.run, build).update(candidate, None)
+        self.run.upload_build_asset.assert_not_called()
+        self.run.bunny.assert_not_called()
 
     def test_public_asset_inventory_excludes_uploads_and_php(self):
         for key in ('wp-admin/css/common.css', 'wp-includes/js/jquery.js', 'wp-content/uploads/private.png',

@@ -259,5 +259,14 @@ js=$(node "$T/node.mjs" "$T/sql-import.mjs" "$T/corpus.json"); py=$(python3 -I "
 check "the Python rule and checkStatement agree on every statement of the corpus" "$py" "$js"
 check "the corpus holds both answers (some accepted, some refused)" "$(python3 -c 'import json,sys; v=json.loads(sys.argv[1]); print(0 < sum(v) < len(v))' "$js")" True
 
+bunny_mode=$(
+  unset HYPERDRIVE_PROVIDER HYPERDRIVE_SQL_MODE
+  BUNNY_MYSQL_IMPORT=1 MYSQL_HOST=test.mysql.database.azure.com
+  . "$IMP/mysql.sh"
+  a_sql_mode >/dev/null || exit 1
+  printf '%s' "$A_SQL_MODE"
+)
+check "Bunny direct import uses the WordPress runtime mode for zero-date DDL" "$bunny_mode" "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+
 echo "mysql-prepare-statement-test: $fails failing"
 exit $((fails > 0))

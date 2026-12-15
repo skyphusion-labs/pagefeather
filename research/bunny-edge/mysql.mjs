@@ -38,6 +38,7 @@ export async function openMysql(settings, deno = Deno, connectMs = CONNECT_MS) {
 	let socket;
 	let expired = false;
 	let timer;
+	let phase = 'tcp';
 	const close = () => {
 		try { socket?.close(); } catch { /* Already closed or upgraded. */ }
 	};
@@ -45,6 +46,7 @@ export async function openMysql(settings, deno = Deno, connectMs = CONNECT_MS) {
 	async function connect() {
 		socket = await deno.connect({ hostname: host, port });
 		if (expired) throw new Error('MySQL TCP connection exceeded its deadline');
+		phase = 'greeting';
 		const transport = {
 			readable: { getReader: () => ({
 				async read() {
@@ -67,10 +69,13 @@ export async function openMysql(settings, deno = Deno, connectMs = CONNECT_MS) {
 		};
 		const client = new LeanMysql(transport);
 		await client.handshake(user, password, database, async () => {
+			phase = 'tls';
 			socket = await deno.startTls(socket, { hostname: host, caCerts });
 			if (expired) throw new Error('MySQL TLS upgrade exceeded its deadline');
 			await socket.handshake();
+			phase = 'authentication';
 		});
+		phase = 'session';
 		await client.query("SET SESSION sql_mode = 'ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'");
 		return client;
 	}
@@ -84,6 +89,8 @@ export async function openMysql(settings, deno = Deno, connectMs = CONNECT_MS) {
 	});
 	try {
 		return await Promise.race([connect().catch((error) => { close(); throw error; }), deadline]);
+	} catch (error) {
+		throw Object.assign(error, { mysqlPhase: phase });
 	} finally {
 		clearTimeout(timer);
 	}
@@ -127,7 +134,10 @@ export function createMysqlSession(settings, dial = openMysql) {
 			} catch (error) {
 				const failure = JSON.stringify({ ok: false, error: String(error.message), errno: error.errno });
 				// A failed dial can look like missing tables to WordPress during boot.
-				if (!connection) dialFailure = { errno: Number.isInteger(error.errno) ? error.errno : null };
+				if (!connection) dialFailure = {
+					errno: Number.isInteger(error.errno) ? error.errno : null,
+					...(error.mysqlPhase ? { phase: error.mysqlPhase } : {}),
+				};
 				// Server statement errors can be handled by WordPress. A transport loss ends this run's session.
 				if (dialFailure || !error.errno || error.timedOut || error.errno === 2013 || error.errno === 2006) {
 					connection?.destroy();
