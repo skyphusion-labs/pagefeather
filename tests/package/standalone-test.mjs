@@ -899,9 +899,16 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const b5 = await makeB(); const s5 = makeCf(); const r5 = await go(WPADD, s5, { env: envB(b5, { OPCACHE_REMOTE: '0' }), extra: real });
   ok('#394 OPCACHE_REMOTE=0 with a bundle that carries packs: refused (exit 2), no Worker made', r5.code === 2 && /cannot be turned off/.test(r5.err) && !s5.scripts.has('bpacks') && s5.buckets.size === 0, `${r5.code} ${r5.err}`);
 
-  // a bundle with a tampered pack is refused (loadLocalPacks checks size and sha256, as for kind a)
-  const b6 = await makeB(); writeFileSync(join(b6.release, 'oc-1.zip'), 'tampered bytes!!!!!!'); const s6 = makeCf(); const r6 = await go(WPADD, s6, { env: envB(b6), extra: real });
-  ok('#394 a pack that does not match the index: the add fails and no Worker is made', r6.code !== 0 && !s6.scripts.has('bpacks'), `${r6.code} ${r6.err} ${r6.thrown && r6.thrown.message}`);
+  // a bundle with a tampered pack (SAME length, so the size check passes and the sha256 check is the one that runs) is refused before any bucket or KV is made
+  const b6 = await makeB(); writeFileSync(join(b6.release, 'oc-1.zip'), 'opcache pack bytez'); const s6 = makeCf(); const r6 = await go(WPADD, s6, { env: envB(b6), extra: real });
+  ok('#394 a same-size tampered pack: refused by the sha256 check, nothing written, no bucket, no KV, no Worker', r6.thrown && /sha256 does not match/.test(r6.thrown.message) && s6.writes().length === 0 && s6.buckets.size === 0 && s6.kvs.size === 0 && !s6.scripts.has('bpacks'), `${r6.code} ${r6.thrown && r6.thrown.message} ${s6.writes()}`);
+
+  // a release folder holding BOTH engines (build-bundle.sh: a.-prefixed approach A files beside the b-dosql ones): kind wp gets its own packs only
+  const b8 = await makeB(); const ap = Buffer.from('approach A pack');
+  writeFileSync(join(b8.release, 'a.oc-9.zip'), ap);
+  writeFileSync(join(b8.release, 'a.remote-packs-index.json'), JSON.stringify({ schema: 1, buildId: 'ABID', opcache: { id: 'ABID' }, site: null, files: [{ asset: 'oc-9.zip', path: '/_pf/ABID/oc-9.zip', size: ap.length, sha256: sha(ap), hash: await assetContentHash(ap, 'oc-9.zip'), kind: 'opcache' }] }) + '\n');
+  const s8 = makeCf(); const r8 = await go(WPADD, s8, { env: envB(b8), extra: real });
+  ok('#394 a two-engine release folder: the site gets the b-dosql packs, never approach A\'s', r8.code === 0 && s8.sessions && Object.keys(s8.sessions[0].manifest).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip', `${r8.code} ${r8.err} ${JSON.stringify(s8.sessions)}`);
 
   // update: the packs go up again, the live ASSETS binding is not doubled
   const b7 = await makeB(); const su = makeCf(); seed(su, 'bpacks', [sa.TAG], [...WP, { type: 'assets', name: 'ASSETS' }, { type: 'plain_text', name: 'OPCACHE_REMOTE', text: 'on' }]);

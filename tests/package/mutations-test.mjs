@@ -189,5 +189,7 @@ mutant('worker: the secret-on-argv guard is off (T2)', SA, [['bin/shell.mjs', 'r
 mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: {', '  workerx: {']]);
 
 mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kind === 'a' || kind === 'wp' ? remotePackConfig", "kind === 'a' ? remotePackConfig"]]);
+mutant('worker: kind wp reads the a. prefixed packs (pagefeather#394, ernst 1)', SA, [[SF, "loadLocalPacks(packsEnv, [''])", "loadLocalPacks(packsEnv)"]]);
+mutant('worker: the pack sha256 check is off (pagefeather#394, ernst 2)', SA, [['deploy/provision/remote-packs.mjs', 'if (h !== f.sha256)', 'if (false && h !== f.sha256)']]);
 
 done();

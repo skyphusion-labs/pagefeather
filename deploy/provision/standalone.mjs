@@ -256,7 +256,7 @@ export async function defaultLoadBundle(kind, env, io) {
     // site made without them either answers 503 (empty zips, no packs) or, when the zips ride in the Worker, holds about 44 MiB of
     // bundle in the isolate and is reset between requests (#394, #598). So the packs go up with the Worker, as kind a's do (#2280).
     const packsEnv = { A_BUNDLE_DIR: env.BDOSQL_BUNDLE_DIR, ...(env.BDOSQL_PACKS_DIR ? { A_PACKS_DIR: env.BDOSQL_PACKS_DIR } : {}) };
-    const packs = await loadLocalPacks(packsEnv);
+    const packs = await loadLocalPacks(packsEnv, ['']); // no a. prefix: a folder holding both engines must not give approach A's packs to this site
     if (!packs) {
       const empty = await emptyZipModules(env.BDOSQL_BUNDLE_DIR);
       if (empty.length) refuse(`${env.BDOSQL_BUNDLE_DIR} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, but no remote-packs-index.json was found next to it (<bundle>/../release, or BDOSQL_PACKS_DIR). The site would answer 503 no-assets. Point BDOSQL_PACKS_DIR at the release folder of the same build, or rebuild with OPCACHE_REMOTE=0. Nothing was made.`);
