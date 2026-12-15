@@ -91,6 +91,64 @@ plan ok empty fail; guard --creating -- ACCOUNT_ID=$TEST_A
 ok "(d) --creating, a test account, no shared state yet: passes (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
 plan ok held "$TEST_K"; guard --creating -- ACCOUNT_ID=$TEST_A
 ok "(d) --creating with a state that holds a test site map: passes" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
+# (h) #2568: a fresh LOCAL root with --creating. terraform state list exits 1 on a root with no state; with --creating and local state that is the
+# empty state, decided from the FILE SYSTEM (never from the error text). A copy of the tree (WFP is the real path of lib.sh) so a case can add files.
+G=$T/g; mkdir -p "$G/tests"; cp -R "$ROOT/deploy" "$G/deploy"; cp "$ROOT/tests/prod-guard.sh" "$G/tests/prod-guard.sh"
+GR=$G/deploy/wfp/terraform/shared
+gguard() { local args=() ; while [ "$1" != -- ]; do args+=("$1"); shift; done; shift
+  OUT=$(cenv "$@" bash -c '. "$0"; pg_guard_wfp "$@"' "$G/tests/prod-guard.sh" ${args[@]+"${args[@]}"} 2>&1); RC=$?; }
+fresh() { rm -rf "$GR/terraform.tfstate" "$GR/terraform.tfstate.backup" "$GR/terraform.tfstate.d" "$GR/backend_override.tf" "$GR/.terraform" "$GR/extra.tf" "$GR/extra.tf.json"; }
+fresh; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
+ok "(h) --creating, fresh local root, state list fails (no state file): passes (rc $RC)" "$([ "$RC" = 0 ] && [ "$(has 'no shared state yet')" = 1 ] && echo 1 || echo 0)"
+fresh; plan ok fail "$TEST_K"; gguard -- ACCOUNT_ID=$TEST_A
+ok "(h) the same root WITHOUT --creating: refused" "$([ "$RC" != 0 ] && [ "$(has 'could not be listed')" = 1 ] && echo 1 || echo 0)"
+fresh; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A WFP_STATE=r2
+ok "(h) --creating, WFP_STATE=r2, state cannot be listed: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+fresh; printf 'terraform {\n  backend "s3" {}\n}\n' > "$GR/extra.tf"; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
+ok "(h) --creating, a backend block in the root, state cannot be listed: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+fresh; printf '{"terraform":{"backend":{"s3":{}}}}\n' > "$GR/extra.tf.json"; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
+ok "(h) --creating, a backend in a .tf.json, state cannot be listed: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+fresh; mkdir -p "$GR/.terraform"; echo '{"backend":{"type":"s3"}}' > "$GR/.terraform/terraform.tfstate"; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
+ok "(h) --creating, .terraform records a backend, state cannot be listed: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+fresh; echo '{}' > "$GR/terraform.tfstate"; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
+ok "(h) --creating, a state file is present but state list fails: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+fresh; mkdir -p "$GR/terraform.tfstate.d/w"; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
+ok "(h) --creating, a workspace state dir is present but state list fails: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+fresh; echo x > "$GR/terraform.tfstate.backup"; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
+ok "(h) --creating, a state backup is present but state list fails: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+fresh; for v in TF_DATA_DIR TF_WORKSPACE TF_CLI_ARGS TF_CLI_ARGS_state_list; do plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A "$v=x"
+  ok "(h) --creating, $v set, state cannot be listed: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"; done
+# a fresh root is not a blank cheque: a state that lists but holds the production map, or an init that fails, still refuses
+fresh; plan ok held "$PROD_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
+ok "(h) --creating, state listed, holds the production site map: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+fresh; plan fail fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
+ok "(h) --creating, fresh root, init fails: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+fresh; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$PROD_A
+ok "(h) --creating, fresh root, production account: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+# the real Terraform (no stand-in): the root is replaced by one with no providers, so no registry call is needed
+if command -v terraform > /dev/null 2>&1; then
+  RT=$T/real; mkdir -p "$RT/tests"; cp -R "$ROOT/deploy" "$RT/deploy"; cp "$ROOT/tests/prod-guard.sh" "$RT/tests/prod-guard.sh"
+  RS=$RT/deploy/wfp/terraform/shared; rm -rf "$RS"; mkdir -p "$RS"
+  printf 'output "kv_namespace_id" {\n  value = "%s"\n}\n' "$TEST_K" > "$RS/main.tf"
+  RESX='resource "terraform_data" "held" {}'   # built in, no provider download; a state that lists a resource, like the real stack
+  rguard() { OUT=$(env -i PATH="$PATH" HOME="$T/home" TMPDIR="${TMPDIR:-/tmp}" PF_TF_INIT_DELAY_S=0 PF_TF_INIT_TRIES=1 ACCOUNT_ID=$TEST_A "$@" bash -c '. "$0"; pg_guard_wfp "$@"' "$RT/tests/prod-guard.sh" "${RARGS[@]}" 2>&1); RC=$?; }
+  RARGS=(--creating); rguard
+  ok "(h) REAL terraform $(terraform version | head -1 | cut -d' ' -f2): --creating on a fresh local root passes (rc $RC)" "$([ "$RC" = 0 ] && [ "$(has 'no shared state yet')" = 1 ] && echo 1 || echo 0)"
+  RARGS=(); rguard
+  ok "(h) REAL terraform: the same fresh root without --creating is refused (rc $RC)" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+  RARGS=(--creating); rguard WFP_STATE=r2
+  ok "(h) REAL terraform: --creating with WFP_STATE=r2 is refused (rc $RC)" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+  rm -rf "$RS/backend_override.tf" "$RS/.terraform"   # the r2 case wrote an override; the next cases are local again
+  printf '%s\n' "$RESX" >> "$RS/main.tf"; (cd "$RS" && terraform apply -auto-approve -input=false -no-color > /dev/null 2>&1)
+  RARGS=(--creating); rguard
+  ok "(h) REAL terraform: after an apply the state exists, --creating passes on the state's own site map (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
+  printf 'output "kv_namespace_id" {\n  value = "%s"\n}\n%s\n' "$PROD_K" "$RESX" > "$RS/main.tf"; (cd "$RS" && terraform apply -auto-approve -input=false -no-color > /dev/null 2>&1)
+  rguard
+  ok "(h) REAL terraform: a local state that holds the production site map is refused with --creating (rc $RC)" "$([ "$RC" != 0 ] && [ "$(has 'PRODUCTION one')" = 1 ] && echo 1 || echo 0)"
+else
+  echo "SKIP (h) real terraform cases: terraform is not on PATH (the stand-in cases above still ran)"
+fi
+
 # (f) every candidate override variable set: (a) and (b) are still refused. The names are every variable the guard file reads,
 # (every $name it reads), plus the usual switches; each is set to 1, and to the other side's id, so a variable the guard reads would flip the answer.
 names=$(grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*' "$GUARD" | tr -d '${' | sort -u | grep -vE '^(PATH|HOME|BASH_SOURCE)$')
