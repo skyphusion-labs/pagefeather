@@ -390,6 +390,15 @@ async function addRun(ctx, a, env, io, adminPassword) {
     let bindings; let placement; let limits;
     if (a.kind === 'wp') {
       bindings = bDosqlBindings({ mediaBucket: bucket, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, location: env.PHP_LOCATION || 'enam' });
+      // pagefeather#2564: the default b-dosql set binds OC_KV (the object-cache L2) with no id, because an id exists only after the namespace is
+      // made. Cloudflare refuses the upload without it (10021). Make the namespace now, as kind a does, and inject its id into the binding by name.
+      const title = ocKvTitleFor(a.name);
+      const kv = await ensureKVNamespace(ctx, title);
+      if (kv.created !== true) refuse(`a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, or pick another <name>.`);
+      made.push(`KV namespace ${title} (${kv.id})`);
+      const ocKv = bindings.find((x) => x.type === 'kv_namespace' && x.name === 'OC_KV');
+      if (!ocKv) throw new Error('worker add: the b-dosql bindings have no OC_KV kv_namespace binding to inject the namespace id into');
+      ocKv.namespace_id = kv.id;
     } else {
       const title = ocKvTitleFor(a.name);
       const kv = await ensureKVNamespace(ctx, title);
