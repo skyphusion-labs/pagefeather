@@ -18,7 +18,8 @@ def with_extras(files, pfx="32ce"):
         x["policies"] = [{"effect": "allow", "resources": {"k": "*"}, "permission_groups": [{"id": x["id"][:8]}]}]
     for x in f[pfx + "_d1"]:
         x["num_tables"] = 7
-    f[pfx + "_script_detail"] = {}; f[pfx + "_zone_detail"] = {}; f[pfx + "_dispatch_scripts"] = []; f[pfx + "_do_namespaces"] = []; f[pfx + "_audit_newest"] = {}
+    f[pfx + "_script_detail"] = {x["id"]: {"bindings": []} for x in f[pfx + "_scripts"]}; f[pfx + "_zone_detail"] = {x["id"]: {"dns": []} for x in f[pfx + "_zones"]}
+    f[pfx + "_dispatch_scripts"] = []; f[pfx + "_do_namespaces"] = [{"none": True}]; f[pfx + "_audit_newest"] = {"id": "audit-1", "when": "2026-12-14T00:00:00Z"}
     return f
 
 
@@ -67,6 +68,26 @@ class MakeLeadBaselines(B4Case):
         f = copy.deepcopy(files); f["32ce_account_tokens"][0].pop("policies")
         with self.assertRaises(mk.Refused) as cm: mk.build_baseline(PAID, f, pfx="32ce")
         self.assertIn("no policies", str(cm.exception))
+
+    def test_the_side_reads_are_checked_for_content(self):
+        """ernst #2559 finding 11 (MUST 22): an empty side read where the account has the thing refuses; the type check alone took {} and []."""
+        files = with_extras(shape_files())
+        mk.build_baseline(PAID, files, pfx="32ce")   # the control: the full reads build
+        sid = files["32ce_scripts"][0]["id"]
+        cases = {"script_detail with no entry for a script": lambda f: f["32ce_script_detail"].pop(sid),
+                 "script_detail empty": lambda f: f.__setitem__("32ce_script_detail", {}),
+                 "zone_detail empty": lambda f: f.__setitem__("32ce_zone_detail", {}),
+                 "do_namespaces empty with scripts": lambda f: f.__setitem__("32ce_do_namespaces", []),
+                 "audit_newest empty": lambda f: f.__setitem__("32ce_audit_newest", {}),
+                 "audit_newest without when": lambda f: f["32ce_audit_newest"].pop("when"),
+                 "dispatch_scripts empty with a namespace": lambda f: f["32ce_dispatch"].append({"namespace_name": "fx-ns-99"})}
+        for label, mut in cases.items():
+            f = copy.deepcopy(files); mut(f)
+            with self.assertRaises(mk.Refused, msg=label): mk.build_baseline(PAID, f, pfx="32ce")
+        f = copy.deepcopy(files); f["32ce_zone_detail"] = {x["name"]: {} for x in f["32ce_zones"]}
+        mk.build_baseline(PAID, f, pfx="32ce")   # a zone detail keyed by name is read too
+        f = copy.deepcopy(files); f["32ce_scripts"] = []; f["32ce_script_detail"] = {}; f["32ce_do_namespaces"] = []
+        mk.build_baseline(PAID, f, pfx="32ce")   # the control: no scripts, so empty reads are the truth
 
     def test_side_files_supply_policies_and_tables(self):
         f = with_extras(shape_files())

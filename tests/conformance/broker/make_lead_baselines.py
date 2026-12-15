@@ -13,7 +13,7 @@ Inputs per account PFX, each a JSON list unless noted:
   tokens: PFX_account_tokens; each item needs id, name, expires_on and its policies (in the item, or in PFX_token_policies {id: policies})
   PFX_subscriptions (id, rate_plan): the subscriptions of the account; any change is a non-clean diff in the broker, never swept
   MUST 22 reads, kept beside the diff and not judged by the broker: PFX_script_detail (dict), PFX_zone_detail (dict), PFX_dispatch_scripts (list), PFX_do_namespaces (list), PFX_audit_newest (dict).
-  Each must be present: a missing one refuses (an unread list proves nothing).
+  Each must be present: a missing one refuses (an unread list proves nothing). Each is checked for content (check_extras): an empty read where the account has the thing refuses.
 Optional side files: PFX_token_policies ({id: policies}), PFX_d1_tables ({uuid: table count}).
 A token named mr1214-baseline-read* is the lead's own read token: it is dropped (the broker then treats it as a new, unknown token if it still exists).
 Fail closed: a missing file, a missing policies list, a missing table count, a bucket without a current count, a baseline that already holds a name of any mr1214 shape: nothing is written.
@@ -124,11 +124,33 @@ def build_baseline(acct, files, pfx=None):
         if not isinstance(v, typ):
             raise Refused("%s_%s.json is missing or is not a %s" % (pfx, suffix, typ.__name__))
         out[suffix] = v
+    check_extras(out, pfx)
     names_in = [out["scripts"], out["r2"], out["d1"], out["kv"], out["hyperdrive"], out["ca_certs"], out["zones"]]
     allnames = [k for d in names_in for k in d] + [v if isinstance(v, str) else v.get("name", "") for d in names_in for v in d.values() if isinstance(v, (str, dict))]
     allnames += out["vectorize"] + out["queues"] + out["dispatch"] + out["subdomain"]
     par.check_baseline_clean(allnames, [])   # MUST 5: a baseline that holds a name of any mr1214 shape refuses
     return out
+
+
+def check_extras(out, pfx):
+    """MUST 22 (ernst #2559 finding 11): the five side reads are checked for CONTENT, not only for type; an empty read where the account has the thing proves nothing.
+    script_detail: a key for every script; zone_detail: a key (id or name) for every zone; dispatch_scripts: not empty when the account has a dispatch namespace;
+    do_namespaces: not empty when the account has a script (a Worker account with scripts and no Durable Object namespace read is a read that did not happen; the lead writes
+    [{"none": true}] after looking, when there truly are none); audit_newest: an "id" and a "when" (the newest audit log entry, the account always has one)."""
+    sd, zd = out["script_detail"], out["zone_detail"]
+    miss = sorted(s for s in out["scripts"] if s not in sd)
+    if miss:
+        raise Refused("%s_script_detail.json has no detail for %d script(s): %s" % (pfx, len(miss), ", ".join(miss[:5])))
+    zmiss = sorted(n for i, n in out["zones"].items() if i not in zd and n not in zd)
+    if zmiss:
+        raise Refused("%s_zone_detail.json has no detail for zone(s): %s" % (pfx, ", ".join(zmiss)))
+    if out["dispatch"] and not out["dispatch_scripts"]:
+        raise Refused("%s_dispatch_scripts.json is empty but the account has a dispatch namespace" % pfx)
+    if out["scripts"] and not out["do_namespaces"]:
+        raise Refused('%s_do_namespaces.json is empty but the account has scripts (write [{"none": true}] after looking)' % pfx)
+    an = out["audit_newest"]
+    if not (isinstance(an.get("id"), str) and an["id"] and isinstance(an.get("when"), str) and an["when"]):
+        raise Refused("%s_audit_newest.json needs the newest audit entry: an id and a when" % pfx)
 
 
 def load_dir(d):
