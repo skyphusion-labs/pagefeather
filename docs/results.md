@@ -838,3 +838,9 @@ Both comparison Workers returned HTTP 404 after teardown. The temporary Hyperdri
 The disposable Cloudflare Workers and Hyperdrive configuration, Bunny
 fixtures and their storage and database resources, and the separate Azure
 MySQL test resource group were deleted and verified absent.
+
+## WASIX engine smoke on Wasmer Edge
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| WASIX engine HTTP and SQL | Wasmer Free | 2026-12-15 | n/a | Deploy engine `29856dd9` with Wasmer CLI 7.6.0 and run the [HTTP verifier](../tests/wasix-edge/README.md) from macOS. | PHP 8.3.36 served 3 of 3 distinct, uncached HTTP 200 responses. Each request wrote and read a row in SQLite and Wasmer-managed MySQL. The engine exposed the lazy-body OPcache setting. The malformed request returned HTTP 400. After cleanup, the Wasmer API returned no app or database, and the hostname served the provider's Not Found page. |
