@@ -357,6 +357,7 @@ ok "demo-sites/ggc forces DEMO_LOCK; another name does not" "$([ "$demo_rc" = 0 
 
 # 4. Kind a verify. /_build is the b-dosql object. A body that already says the new
 # id must not pass. /_cron-build is the user Worker build. /_evict is not called.
+eval "$(awk '/^wait_build_probe\(\)/,/^}/' "$HERE/../lib.sh")"
 SRV=$(mktemp -d)
 cat > "$SRV/srv.py" << 'PY'
 import http.server, json, sys, urllib.parse

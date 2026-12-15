@@ -144,7 +144,7 @@ WFP_MYSQL_PORT_RUN=${MYSQL_PORT-}
 # site map entry (data_hold = the snapshot key), prints the recovery, and exits 3, not 1, so it
 # cannot be read as an ordinary failed update. While the mark is set, an update refuses (exit 2)
 # before it changes anything, so a partial database is never snapshotted as the new truth.
-# Exit codes: 0 updated or nothing to do, 1 failed (rolled back), 2 refused, 3 DATA RESTORE FAILED.
+# Exit codes: 0 updated or nothing to do, 1 failed (rolled back), 2 refused, 3 DATA RESTORE FAILED, 4 NETWORK VERIFY INCOMPLETE.
 # #1502: a kind a site skips the snapshot and the data restore. It rebuilds approach A and
 # re-uploads the user Worker. MySQL is not read or written. restore and schedule still refuse.
 # The work dir of one update (the recorded inputs, #379), removed however update_one ends.
@@ -350,15 +350,35 @@ update_one_inner() {
   tfr site apply -input=false -auto-approve "${REC_VARS[@]}" -var "build=$new" -var "config_hash=$new_hash" >/dev/null || { echo "site $s: the site map entry did not record build $new" >&2; ok=0; }
   echo "site $s: verify the new build is live"
   # #1502: kind a PHP runs in the user Worker. wait_build polls the b-dosql object.
+  local verify_rc=0 home_code home_rc=0
   if [ "$SITE_KIND" = a ]; then
-    kind_a_wait_build "$ORIGIN" "$TOK" "$new" || ok=0
+    kind_a_wait_build "$ORIGIN" "$TOK" "$new" || verify_rc=$?
   else
-    wait_build "$ORIGIN" "$TOK" "$new" || ok=0
+    wait_build "$ORIGIN" "$TOK" "$new" || verify_rc=$?
   fi
-  [ "$ok" = 1 ] && { [ "$(curl -q -s -o /dev/null -w '%{http_code}' -m 60 "$ORIGIN/?nocache=$RANDOM")" = 200 ] || { echo "site $s: the site did not answer 200 after the update" >&2; ok=0; }; }
-  # A test hook (issue #35 slice 5): force the verify to fail, to exercise the
-  # rollback path against an otherwise-good new build. Off unless FORCE_FAIL=verify.
+  if [ "$ok" = 1 ] && [ "$verify_rc" = 0 ]; then
+    home_code=$(curl -q -s -o /dev/null -w '%{http_code}' -m 60 "$ORIGIN/?nocache=$RANDOM") || home_rc=$?
+    case "$home_rc" in
+      5|6|7)
+        echo "site $s: could not reach $ORIGIN to read the home page (exit status $home_rc from curl)" >&2
+        verify_rc=4
+        ;;
+      *)
+        if [ "$home_rc" != 0 ] || [ "$home_code" != 200 ]; then
+          echo "site $s: the site did not answer 200 after the update" >&2
+          verify_rc=1
+        fi
+        ;;
+    esac
+  fi
+  # A test hook (issue #35 slice 5): exercise rollback on an otherwise-good build.
   [ "${FORCE_FAIL:-}" = verify ] && { echo "site $s: FORCE_FAIL=verify, forcing a verify failure to exercise the rollback" >&2; ok=0; }
+  if [ "$ok" = 1 ] && [ "$verify_rc" = 4 ]; then
+    echo "site $s: build $new was uploaded, but its verification is incomplete. Restore access to $ORIGIN and rerun with FORCE_UPLOAD=1 and the same inputs and settings." >&2
+    [ -z "$SAVED" ] || rm -rf "$SAVED"
+    return 4
+  fi
+  [ "$verify_rc" = 0 ] || ok=0
   if [ "$ok" = 1 ]; then
     [ -n "$SAVED" ] && rm -rf "$SAVED"
     [ "${COUNT_ROWS:-0}" = 1 ] && echo "site $s: rows after (updated): $(row_count "$ORIGIN" "$TOK")"

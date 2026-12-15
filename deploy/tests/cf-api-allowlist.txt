@@ -13,6 +13,7 @@ deploy/wfp/lib.sh | store_api_code() { curl -q -s -o /dev/null | 1 | the site's 
 deploy/wfp/lib.sh | "$1/_dbping?nocache= | 1 | wait_site's probe of the site, not the Cloudflare API
 deploy/wfp/lib.sh | body=$(curl -q -s -m 60 -w '\n%{http_code}' "$1" | 1 | a GET of a site URL, not the Cloudflare API
 deploy/wfp/lib.sh | "$1/_build" | 1 | the site's /_build, not the Cloudflare API
+deploy/wfp/lib.sh | "$1/_cron-build" | 1 | the site's approach A build probe, not the Cloudflare API
 deploy/wfp/lib.sh | "$1/_evict" | 1 | the site's /_evict, not the Cloudflare API
 
 # ---- shell files (seat strummer-rt1209): site calls and printed hints, each with its reason.
