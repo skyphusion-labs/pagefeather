@@ -450,6 +450,7 @@ jobs:
       - name: The query trace, operator only and measure only (#296 step 3)
         run: |
           php runtime/tests/hyperdrive-qtrace-test.php
+          php runtime/tests/reserved-stock-batch-test.php
           node --test runtime/tests/qtrace.test.mjs
       - name: WooCommerce HPOS Data Caching for approach A, default off (#697)
         run: |
@@ -608,8 +609,8 @@ jobs:
           node --test runtime/tests/conformance-reset-gate.test.mjs
           python3 -I tests/wfp/admin-mem-test.py
       - name: Memory trace hooks mode against WordPress's own hook code (#504)
-        # The three wp-includes files of the pinned WordPress (runtime/build.sh
-        # WP_VERSION=7.2; plugin.php and class-wp-hook.php change in 7.2, class-wp-filter-sentinel.php does not), each checked against its sha256 (equal to the copies in the
+        # The four wp-includes files of the pinned WordPress (runtime/build.sh
+        # WP_VERSION=7.2; plugin.php and class-wp-hook.php change in 7.2, class-wp-filter-sentinel.php and class-wpdb.php do not), each checked against its sha256 (equal to the copies in the
         # sha1-verified release zip) before the test reads them.
         run: |
           set -euo pipefail
@@ -617,12 +618,15 @@ jobs:
           mkdir -p "$d"
           for f in plugin.php:3c80d44f6ca0d5d9b0d68274952a645fc174c50d4a563d1b2f05afa757bc04be \
                    class-wp-hook.php:f7982d7f73bbdbbdc4ed753580eccd3c313ff17b3ae8b0590b254631caf2da69 \
-                   class-wp-filter-sentinel.php:68c9c675d3805a343835728d98a0efedf0df9833cb904bebf909c7e0fda5c61c; do
+                   class-wp-filter-sentinel.php:68c9c675d3805a343835728d98a0efedf0df9833cb904bebf909c7e0fda5c61c \
+                   class-wpdb.php:642ddb2b9c85948d7302d9b216f56eb1f8cc18d5487f2ee8b8d7e21f3460c054; do
             name="${f%%:*}"; sum="${f##*:}"
             curl -q -fsSL -o "$d/$name" "https://raw.githubusercontent.com/WordPress/WordPress/7.2/wp-includes/$name"
             echo "$sum  $d/$name" | sha256sum -c - || { echo "::error::$name sha256 mismatch"; exit 1; }
           done
           php runtime/tests/mem-trace-hooks-test.php "$d"
+          # The reserved stock batch on the real class-wpdb.php and hyperdrive-db.php (#2590): no SKIP allowed here.
+          WPDB="$d/class-wpdb.php" REQUIRE_REAL_WPDB=1 php runtime/tests/reserved-stock-wpdb-test.php
       - name: b-dosql rows-only export for a store move, against a real SQLite (#479)
         run: node --test runtime/tests/mysql-export.test.mjs
       - name: b-dosql performance headers need the spike token

@@ -35,6 +35,11 @@ if ( ! function_exists( 'skyphusion_worker_call' ) ) {
 
 /** One statement on the Worker bridge: {ok, columns, rows} or {ok, affected, insert_id} or {ok: false, error, errno}. */
 function skyphusion_hd_call( $sql ) {
+	// Every door to the database ends here (wpdb::query, the userland mysqli, the DDL path): a statement that is not a read
+	// drops what php/reserved-stock-batch.php read earlier in this request (#1825).
+	if ( function_exists( 'skyphusion_reserved_stock_note' ) ) {
+		skyphusion_reserved_stock_note( $sql );
+	}
 	// The bridge carries JSON text: string literals that are not UTF-8 go as hex literals (issue #79).
 	$text = skyphusion_hd_sql_for_bridge( $sql );
 	if ( null === $text ) {
@@ -210,6 +215,10 @@ class Hyperdrive_WPDB extends wpdb {
 		} elseif ( preg_match( '/^SELECT\s+SQL_CALC_FOUND_ROWS\b/i', $q ) ) {
 			$reply = $this->hd_calc_found_rows( $query );
 			$this->hd_prev = empty( $reply['ok'] ) ? null : 'calc';
+		} elseif ( function_exists( 'skyphusion_reserved_stock_reply' ) && preg_match( '/^SELECT\b/i', $q ) && is_array( $reply = skyphusion_reserved_stock_reply( $query ) ) ) {
+			// php/reserved-stock-batch.php answered WooCommerce's reserved stock read without a round trip (#1825). It
+			// has the bridge's shape (ok, columns, rows) and touches no wpdb state: this method sets it below, as for any read.
+			$this->hd_prev = null;
 		} else {
 			$reply = skyphusion_hd_run( $query );
 			if ( ! empty( $reply['ok'] ) && preg_match( '/^(INSERT|REPLACE|UPDATE)\b/i', $q ) ) {
