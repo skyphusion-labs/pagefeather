@@ -180,6 +180,8 @@ VARIANT=a A_LOAD_VIA=mysql URL=https://my-site.<your-workers.dev-name>.workers.d
 
 **The load replaces every `wp_` table of the new site.** It checks the connection first, then runs every `CREATE TABLE` under a scratch name (the server must accept them), removes the new site's versions tables, loads, compares the row counts, installs a fresh versions schema and reads it back, and requests the home page. If a step fails, it says so and exits non-zero ([import README](../../deploy/import/README.md#approach-a-on-wfp)).
 
+The destination hold pauses its cron object. A live request can still queue WooCommerce batch processing while the site has pending batches. Keep traffic off the destination during the load and check the row counts. See [the MySQL import steps](../../deploy/import/README.md#approach-a-on-wfp) (#2598).
+
 `SPIKE_TOKEN="$(cat ...)"` puts the token in the environment of that one command, not in its arguments.
 
 ### 8. Copy the uploads
