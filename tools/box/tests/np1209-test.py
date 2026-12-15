@@ -113,6 +113,9 @@ for ((i=0;i<$#;i++)); do
     -X|--request) method=${a[++i]};;
     -X?*) method=${a[i]#-X};;
     --request=*) method=${a[i]#--request=};;
+    -[A-Za-z]*X) method=${a[++i]};;
+    -[A-Za-z]*X?*) method=${a[i]#*X};;
+    -K) if grep -qiE '^[[:space:]]*request[[:space:]]*=[[:space:]]*"?DELETE' "${a[++i]}" 2> /dev/null; then method=DELETE; fi;;
   esac
 done
 url="${a[$#-1]}"
@@ -385,7 +388,7 @@ def static_rules(job, prep, unt):
             if re.search(r"\bnpx\s+(?!--yes\s+\"\$SPEC\")", l): bad.append("%s: an npx line without the pinned spec: %s" % (n, l.strip()[:60]))
     if not re.search(r"^PKG_VERSION=0\.4\.3$", j, re.M) or not re.search(r"^PKG_VERSION=0\.4\.3$", u, re.M): bad.append("the package version is not the constant 0.4.3 in both files")
     if len(re.findall(r'\. "\$RT/creds2\.env"', j)) != 1 or "\nsite_remove() (" not in j: bad.append("creds2 is not sourced exactly once, inside the site_remove subshell")
-    if re.search(r"""(?:-X\s*|--request(?:\s+|=))["']?DELETE\b|\bcfdel\b|pscale database delete|hyperdrive_delete|\bps_delete\b""", j):
+    if re.search(r"""(?:-[A-Za-z]*X\s*|--request(?:\s+|=))["']?DELETE\b|\brequest\s*=\s*["']?DELETE\b|\bcfdel\b|pscale database delete|hyperdrive_delete|\bps_delete\b""", j):
         bad.append("a job-side delete (the product's own site remove deletes the Hyperdrive config and the database)")
     m = re.search(r"^EXPECT_INTEGRITY=(\S+)", job, re.M)
     if not m or not (m.group(1) == "__INTEGRITY__" or re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", m.group(1))): bad.append("EXPECT_INTEGRITY is neither the placeholder nor a sha512 integrity")
@@ -423,7 +426,7 @@ for what, args in (("a git clone in job", (JOB + "\ngit clone x\n", PREP, UNT)),
                    ("no site prefix check", (JOB.replace("^np1209", "^x1209"), PREP, UNT))):
     check("static: planted violation caught: %s" % what, static_rules(*args) != [], True)
 for n in ("job.sh", "prep.sh", "untrusted.sh"): check("%s parses (bash -n)" % n, subprocess.run([BASH, "-n", os.path.join(JD, n)], capture_output=True).returncode, 0)
-for option in ("--request DELETE", "--request=DELETE", "-XDELETE"):
+for option in ("--request DELETE", "--request=DELETE", "-XDELETE", "-sSX DELETE", "-sSXDELETE", "-K <(printf 'request = \"DELETE\"\\n')"):
     check("static: a curl method override is caught (%s)" % option,
           any("job-side delete" in finding for finding in static_rules(JOB + "\ncurl -q %s x\n" % option, PREP, UNT)), True)
 
@@ -501,7 +504,7 @@ MUT = (
     ("N-jobside-hd", "a job-side Hyperdrive DELETE is back", [('step hyperdrive-gone hd_gone\n', 'curl -q -sS -o /dev/null -X DELETE -K <(printf \'header = "Authorization: Bearer %s"\\n\' "$CLOUDFLARE_API_TOKEN") "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID"\nstep hyperdrive-gone hd_gone\n')]),
     *[("N-delete-" + name, "a job-side DELETE uses " + option,
        [('step hyperdrive-gone hd_gone\n', 'curl -q -sS -o /dev/null ' + option + ' "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/hyperdrive/configs/$HID"\nstep hyperdrive-gone hd_gone\n')])
-      for name, option in (("long", "--request DELETE"), ("equals", "--request=DELETE"), ("short", "-XDELETE"))],
+      for name, option in (("long", "--request DELETE"), ("equals", "--request=DELETE"), ("short", "-XDELETE"), ("cluster", "-sSX DELETE"), ("config", "-K <(printf 'request = \"DELETE\"\\n')"))],
     ("N-jobside-db", "a job-side pscale database delete is back", [('step ps-gone ps_gone\n', 'pscale database delete "$SITE" --org "$PSCALE_ORG" --force\nstep ps-gone ps_gone\n')]),
     ("N-teardown-twice", "the teardown runs twice (a retry)", [('step teardown teardown_zone\n', 'teardown_zone > /dev/null 2>&1 || true\nstep teardown teardown_zone\n')]),
     ("N-rs-readback", "a zone-kind ruleset left after the teardown is accepted", [('{ [ "$c" = 200 ] && [ "$n" = 0 ]; } ||', 'true ||')]),

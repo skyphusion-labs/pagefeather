@@ -332,6 +332,13 @@ def run_bounded(argv, env=None, limit=20, text=True):
         try: p.wait(timeout=10)
         except subprocess.TimeoutExpired: pass
     return rc, out, err
+def sub_fail(o, e):
+    """#2630: a sub-suite that exits non-zero prints EVERY line that starts with FAIL (a long run pushes the failing line out of the last 40
+    lines, which hid the failing check of mr1214-test.py in the #2604 merge group), then its last 40 lines and the end of stderr."""
+    lines = (o or "").splitlines()
+    fl = [l for l in lines if l.startswith("FAIL")]
+    print("%d FAIL line(s) of the sub-suite:" % len(fl)); print("\n".join(fl[:60]))
+    print("last 40 lines:"); print("\n".join(lines[-40:])); print((e or "")[-2000:])
 def run_ud(ud, env=None, limit=20, udtext="user-data stand-in X-Amz-Signature=stub\n"):
     """Run user-data on stubs. Returns (log lines, rc, root dir). Everything the box wrote is under the temp root."""
     R = tempfile.mkdtemp(); TEMPS.append(R)
@@ -1253,14 +1260,20 @@ for what, args in (("DELETE_DATABASE read from state", (_job.replace("DELETE_DAT
 
 # 12c. the np1209 npx job (tools/box/jobs/np1209-npx, #2051): its own test file (the real scripts on stubs, then its own mutation phase, which it skips inside
 # a mutant copy of this file because BOX_NO_MUTANTS is set there). Run in its own session so a stub it leaves behind cannot hold the CI job.
-_rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test.py")], env=dict(os.environ), limit=3000)
-if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
-check("np1209 npx job: tools/box/tests/np1209-test.py passes (exit 0)", _rc, 0)
+if os.environ.get("BOX_SUBSUITE") == "core":
+    print("SKIP np1209 npx job: a core-suite mutant copy does not run it (its mutants run it by itself)")
+else:
+    _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test.py")], env=dict(os.environ), limit=3000)
+    if _rc != 0: sub_fail(_o, _e)
+    check("np1209 npx job: tools/box/tests/np1209-test.py passes (exit 0)", _rc, 0)
 
 # 12d. the cf1209 stock-arms job (tools/box/jobs/cf1209-stock, #2070): its own test file, the same way.
-_rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test.py")], env=dict(os.environ), limit=3000)
-if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
-check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0)
+if os.environ.get("BOX_SUBSUITE") == "core":
+    print("SKIP cf1209 stock job: a core-suite mutant copy does not run it (its mutants run it by itself)")
+else:
+    _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test.py")], env=dict(os.environ), limit=3000)
+    if _rc != 0: sub_fail(_o, _e)
+    check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0)
 
 # 12e. the mr1214 latency attribution job (tools/box/jobs/mr1214-latency, #2549): its own test file, the same way.
 # A mutation copy (BOX_NO_MUTANTS) holds tools/box and a few test inputs only: mr1214-test.py runs the REAL deploy/wfp/lib.sh, which the copy does not carry, and it tests no
@@ -1269,14 +1282,17 @@ if os.environ.get("BOX_NO_MUTANTS"):
     print("SKIP mr1214 latency job: a mutation copy has no deploy/wfp (the main run covers it)")
 else:
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "mr1214-test.py")], env=dict(os.environ), limit=3000)
-    if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
+    if _rc != 0: sub_fail(_o, _e)
     check("mr1214 latency job: tools/box/tests/mr1214-test.py passes (exit 0)", _rc, 0)
 
 # 12f. the fail-fast tools (#2571): the pre-box check (prebox.py), the create gate and the status progress line (box.py), the chain (chain.py). Needs nothing outside tools/box,
 # so it runs in a mutation copy too: the P-, PB- and CH- mutants below are caught by it.
-_rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "prebox-test.py")], env=dict(os.environ), limit=900)
-if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
-check("fail-fast tools: tools/box/tests/prebox-test.py passes (exit 0)", _rc, 0)
+if os.environ.get("BOX_SUBSUITE") == "core":
+    print("SKIP fail-fast tools: a core-suite mutant copy does not run it (its mutants run it by itself)")
+else:
+    _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "prebox-test.py")], env=dict(os.environ), limit=900)
+    if _rc != 0: sub_fail(_o, _e)
+    check("fail-fast tools: tools/box/tests/prebox-test.py passes (exit 0)", _rc, 0)
 
 # 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
@@ -1425,10 +1441,17 @@ MUTANTS = (
     ("PB-limit-create", "prebox creates the Hyperdrive config with no connection limit", '"--ca-id", ca, "--origin-connection-limit", HD_ORIGIN_LIMIT, "--made-file"', '"--ca-id", ca, "--made-file"'),
     ("PB-limit-verify", "prebox verifies the Hyperdrive config with no connection limit", 'db, "--origin-connection-limit", HD_ORIGIN_LIMIT]', 'db]'),
 )
+# Each mutant runs only the sub-suite that targets it (#2633): the P-, PB- and CH- mutants edit prebox.py, chain.py and the create gate of box.py, and
+# prebox-test.py is the test of those; every other mutant edits box.py or the fr1208-proof job, and the core of this file (everything but the job suites
+# 12c, 12d, 12f, and 12e and the s2 suites, which a copy never runs) is the test of those. The control of each sub-suite is an UNMUTATED copy run the same way.
+# A mutant that no sub-suite kills is a red check here, so a wrong map shows up as STAYED GREEN; and a timeout is NOT a kill.
+EXPECTED_MUTANTS = 128  # the number of mutants that run (the entries of MUTANTS with an edit, M-timeout-arg folded into M-timeout). A change here is reviewed: the count is the guard.
+def sub_of(name): return "prebox" if name.startswith(("P-", "PB-", "CH-")) else "core"
 if not os.environ.get("BOX_NO_MUTANTS"):
     import concurrent.futures, hashlib
     SRC_BOX = os.path.join(HERE, "..")
-    def run_copy(name, edit):
+    def run_copy(name, edit, sub=None):
+        sub = sub or sub_of(name)
         root = tempfile.mkdtemp(); TEMPS.append(root)
         shutil.copytree(SRC_BOX, root + "/tools/box", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(os.path.join(HERE, "..", "..", "..", "tests", "conformance"), root + "/tests/conformance", ignore=shutil.ignore_patterns("__pycache__"))  # the real finalize test runs scan.py and redact.py
@@ -1450,21 +1473,32 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         # A killed mutant cannot run cleanup. Its children use scratch owned by this copy.
         scratch = os.path.join(root, "tmp")
         os.mkdir(scratch)
-        rc_, out_, _err = run_bounded([sys.executable, "-I", root + "/tools/box/tests/box-test.py"],
-                                     env=dict(os.environ, BOX_NO_MUTANTS="1", TMPDIR=scratch), limit=900)
-        if rc_ == "timeout": red, fails_ = True, ["timeout"]
-        else: red = rc_ != 0; fails_ = [l for l in out_.splitlines() if l.startswith("FAIL")]
-        return name, ("RED" if red else "GREEN"), (loaded, fails_[:2], int(time.time() - _t0))
+        if sub == "prebox": argv, env_ = [sys.executable, "-I", root + "/tools/box/tests/prebox-test.py"], dict(os.environ, BOX_NO_MUTANTS="1", TMPDIR=scratch)
+        else: argv, env_ = [sys.executable, "-I", root + "/tools/box/tests/box-test.py"], dict(os.environ, BOX_NO_MUTANTS="1", BOX_SUBSUITE="core", TMPDIR=scratch)
+        rc_, out_, _err = run_bounded(argv, env=env_, limit=900)
+        passes = len([l for l in out_.splitlines() if l.startswith("PASS")])
+        fails_ = [l for l in out_.splitlines() if l.startswith("FAIL")]
+        # a timeout is NOT a kill (it proves nothing about the guard); an exit 0 is GREEN; any other exit is RED
+        verdict = "TIMEOUT" if rc_ == "timeout" else "GREEN" if rc_ == 0 else "RED"
+        return name, verdict, (loaded, fails_[:2], int(time.time() - _t0), passes, sub)
     todo = [(n, (a, b)) for n, _d, a, b in MUTANTS if b is not None]
     # M-timeout needs two edits (the wrapper and its argument): done as one edit on the two adjacent lines
     todo = [(n, e) for n, e in todo if n != "M-timeout"] + [("M-timeout", ('"timeout -k 30 %d runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?" % t["build_timeout_s"],', '"runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?",'))]
     with concurrent.futures.ThreadPoolExecutor(max(4, os.cpu_count() or 4)) as ex:
-        ctl = ex.submit(run_copy, "control", None); res = list(ex.map(lambda t: run_copy(*t), todo)); cname, cres, _ = ctl.result()
-    check("mutation: the control (an unmutated copy) is GREEN", cres, "GREEN")
+        ctls = {sub_: ex.submit(run_copy, "control-" + sub_, None, sub_) for sub_ in ("core", "prebox")}
+        res = list(ex.map(lambda t: run_copy(*t), todo)); ctl = {k: v.result() for k, v in ctls.items()}
+    for sub_, (cname, cres, cinfo) in sorted(ctl.items()):
+        check("mutation: the control of the %s sub-suite (an unmutated copy) is GREEN" % sub_, cres, "GREEN")
+        check("mutation: the %s sub-suite selects at least one check (%d PASS lines in the control)" % (sub_, cinfo[3]), cinfo[3] > 0, True)
     for n, verdict, info in res:
         d_ = next(x for x in MUTANTS if x[0] == n)[1]
-        print("MUTANT %-16s %-52s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN", "" if info is None or info[0] is None else "loaded %s->%s; first red: %s (%d s)" % (info[0][0], info[0][1], info[1][:1], info[2])))
+        print("MUTANT %-16s %-52s %s %s" % (n, d_, "RED" if verdict == "RED" else "STAYED GREEN" if verdict == "GREEN" else verdict, "" if info is None or info[0] is None else "[%s] loaded %s->%s; first red: %s (%d s)" % (info[4], info[0][0], info[0][1], info[1][:1], info[2])))
         check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
+    # TM-CT1216-6: the denominator. Every listed mutant ran and has a verdict; the log says how many were killed; a run with fewer than expected FAILS.
+    n_killed = len([1 for _n, v, _i in res if v == "RED"])
+    print("MUTANT DENOMINATOR: %d of %d mutants run, %d killed (%d listed with an edit, %d verdicts)" % (len(res), EXPECTED_MUTANTS, n_killed, len(todo), len(res)), flush=True)
+    check("mutation: the number of mutants that ran is the expected count", (len(todo), len(res), len({n_ for n_, _v, _i in res})), (EXPECTED_MUTANTS, EXPECTED_MUTANTS, EXPECTED_MUTANTS))
+    check("mutation: every mutant that ran was killed", n_killed, EXPECTED_MUTANTS)
 
 for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)
 if not os.environ.get("BOX_NO_MUTANTS"):

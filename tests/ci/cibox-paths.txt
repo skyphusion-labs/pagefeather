@@ -1,0 +1,36 @@
+# The paths that make ci-box run the tools/box suite on a pull_request or merge_group run (#2633).
+# One path per line. A trailing slash is a directory (everything under it); no slash is one exact file.
+# Allowed characters: letters, digits, dot, underscore, hyphen, slash. Any other line fails closed (the suite runs).
+# A PR that edits this file, the decision script or its test runs the suite, because they are listed here.
+#
+# How the list was derived (2026-12-15, at the head of #2642): by reading what the suite opens outside tools/box.
+#   grep of tools/box/tests/*.py for HERE/".."/REPO joins, and of the s2 shell tests it runs for LIBROOT, SPK and PCLIB;
+#   then the `.` (source) lines of deploy/wfp/lib.sh, deploy/a-settings.sh and tests/prod-guard.sh, followed to their files.
+#   lib.sh sources files all over deploy/ and some of them source more, so the whole of deploy/ is listed, not a guess at a subset.
+# The list is a floor from reading, not a trace. schedule and workflow_dispatch run the full suite whatever this file says,
+# so a path missing here shows up in the nightly run, at the latest.
+
+# the suite and its job scripts
+tools/box/
+# read by box-test.py (finalize test, scan.py, redact.py), cf1209-test.py, prebox-test.py
+tests/conformance/
+# tests/load/attrib.py is loaded by mr1214-test.py; the directory is listed whole
+tests/load/
+# the s2 shell tests (tests/plugins/pc1202-s2) and pc_lib.py, which s2-test.sh imports
+tests/plugins/
+# copied into the mr1214 harness
+tests/prod-guard.sh
+# fake-s3.py, lib.sh and everything lib.sh sources
+deploy/
+# the Worker files the s2 tests read, and engine.sh (sourced by lib.sh)
+runtime/http-allow.mjs
+runtime/engine.sh
+runtime/package.json
+runtime/package-lock.json
+# the decision itself: a change to how ci-box decides must run the suite
+tests/ci/cibox-run.sh
+tests/ci/cibox-paths.txt
+tests/ci/cibox_run_test.py
+tests/ci/ci_split.py
+tests/ci/ci-steps-baseline.txt
+.github/workflows/ci.yml
