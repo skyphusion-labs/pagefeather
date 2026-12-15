@@ -132,7 +132,23 @@ python3 -I deploy/azure-mysql/site_db.py create --database mysite --out /Users/<
 | Grants | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, TRIGGER, CREATE TEMPORARY TABLES, LOCK TABLES` on the site database only. |
 | Never | `GRANT OPTION`, any privilege on `*.*` beyond `USAGE`, any other database, a role, a view, a routine or an event right. |
 | TLS | `REQUIRE SSL` on the user. |
-| Connections | `MAX_USER_CONNECTIONS` 20 by default (`--max-connections`). The sum over all sites, plus the admin, must stay under the server's `max_connections`. The SKU limit is in the Terraform plan; it is not read here. |
+| Connections | `MAX_USER_CONNECTIONS` 70 by default (`--max-connections`; it was 20 before #2583). See [Connections per site](#connections-per-site-2583). |
+
+### Connections per site (#2583)
+
+One file holds the numbers: [`deploy/onboard/site-connections.mjs`](../onboard/site-connections.mjs). `onboard azure` imports it, and `site_db.py` reads its text, so the two cannot drift.
+
+- **The Hyperdrive limit is 60.** `onboard azure` sets the new config's `origin_connection_limit` to 60 and reads it back. 60 is Cloudflare's default on Workers Paid, so a Paid config keeps the pool that was measured. Before #2583 the field was not sent. Cloudflare allows 5 to 100 on Paid and 5 to 20 on Workers Free (API reference, configs create, read 2026-12-15). Set `AZ_CONNECTION_LIMIT` (5 to 100) to change it; on Workers Free set 20 or lower.
+- **The site user's cap is the limit plus 10: 70.** `onboard azure` passes it to `site_db.py create --max-connections`. The Hyperdrive limit is soft: Cloudflare says Hyperdrive may open more connections under load, and the w4 run read 64 open with a limit of 60. A user cap equal to the limit would refuse that overshoot, and a refusal is the c20 failure.
+- **The server must have room.** Before it makes anything, `create` reads `@@max_connections` and the sum of `max_user_connections` of every account that has a cap, as admin. It refuses (exit 1, nothing made) when the new cap plus that sum plus 10 for the admin would pass `max_connections`. The message names the numbers and the two fixes: a smaller `--max-connections`, or a bigger server.
+
+**Why these numbers (measured).** Sprint mr1214, box w4, on a B1ms server, 100 clients that skip the page cache (#2549, #2583): a user capped at 20 gave 3 to 10 % errors and up to 2,083 aborted connections in one window; a user capped at 100, with the config at Cloudflare's default limit, gave 0 errors in 16,382 requests, 0 aborted connections and at most 64 connections open.
+
+**What a server holds.** A B1ms server has `max_connections` 171 (default; Azure allows 10 to 341). At 70 per site and 10 for the admin, 2 sites fit (150). A third site is refused until you raise `max_connections` or give it a smaller cap. A local MySQL 8.4 has 151, which also fits 2.
+
+**Not measured.** A limit of 60 with a cap of 70 under load (the clean run had a cap of 100). How far above the limit Hyperdrive goes on Paid. What Cloudflare does with a limit above 20 on a Workers Free account (rejected or clamped; `onboard` logs a note when the config reads back another number). Whether Azure keeps connections for itself out of `max_connections` (the 10 kept for the admin is a margin, not a measured figure).
+
+**Limits of the check.** An account with no cap of its own (`max_user_connections` 0, such as the admin) is not in the sum. Two `create` runs at the same time can each see room for one site. The check reads the server once; it does not lower the caps of existing sites. A config made before #2583 keeps Cloudflare's default limit, and `HYPERDRIVE_ID` reuse does not change it.
 
 ### The grants guard (F6, F8)
 

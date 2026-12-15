@@ -71,6 +71,26 @@ await ok('createHyperdriveConfig POSTs the documented body with caching disabled
     && call.body.origin.password === 'secretpw'
     && String(call.headers.authorization).includes('TOKEN');
 });
+// pagefeather#2583: origin_connection_limit is a top-level field, sent only when asked for, and only in Cloudflare's range.
+await ok('createHyperdriveConfig sends origin_connection_limit (top level) only when given', async () => {
+  const fetchImpl = fakeFetch(() => ({ obj: { success: true, result: { id: 'cfg1' }, errors: [] } }));
+  const origin = buildOrigin({ host: 'h', database: 'd', user: 'u', password: 'secretpw' });
+  await createHyperdriveConfig(ctxWith(fetchImpl), { name: 'wp-x', origin, originConnectionLimit: 60 });
+  await createHyperdriveConfig(ctxWith(fetchImpl), { name: 'wp-y', origin });
+  const [a, b] = fetchImpl.calls;
+  return a.body.origin_connection_limit === 60 && !('origin_connection_limit' in a.body.origin)
+    && !('origin_connection_limit' in b.body);
+});
+await ok('createHyperdriveConfig refuses an origin_connection_limit outside 5 to 100, before any request', async () => {
+  const fetchImpl = fakeFetch(() => ({ obj: { success: true, result: { id: 'cfg1' }, errors: [] } }));
+  const origin = buildOrigin({ host: 'h', database: 'd', user: 'u', password: 'p' });
+  for (const bad of [4, 101, 60.5, '60', 0, -1, null, NaN]) {
+    if (!(await rejects(() => createHyperdriveConfig(ctxWith(fetchImpl), { name: 'wp-x', origin, originConnectionLimit: bad })))) return false;
+  }
+  const edges = [5, 100];
+  for (const n of edges) await createHyperdriveConfig(ctxWith(fetchImpl), { name: 'wp-x', origin, originConnectionLimit: n });
+  return fetchImpl.calls.length === 2 && fetchImpl.calls.map((c) => c.body.origin_connection_limit).join() === '5,100';
+});
 await ok('createHyperdriveConfig throws on a CF error', async () => {
   const fetchImpl = fakeFetch(() => ({ status: 400, obj: { success: false, result: null, errors: [{ code: 1004, message: 'bad origin' }] } }));
   return rejects(() => createHyperdriveConfig(ctxWith(fetchImpl), { name: 'wp-x', origin: buildOrigin({ host: 'h', database: 'd', user: 'u', password: 'p' }) }));

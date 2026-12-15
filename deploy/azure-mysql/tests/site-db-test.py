@@ -77,7 +77,14 @@ log = sqllog(s)
 ok("F5: the database grant is the exact allowlist on `pfsite1`.* with no GRANT OPTION and no *.*",
    "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, TRIGGER, CREATE TEMPORARY TABLES, LOCK TABLES ON `pfsite1`.* TO 'ugood1'@'%'\n" in log
    and "GRANT OPTION" not in log and "*.*" not in log and "ALL PRIVILEGES" not in log)
-ok("create: REQUIRE SSL and MAX_USER_CONNECTIONS are in CREATE USER", "REQUIRE SSL WITH MAX_USER_CONNECTIONS 20" in log)
+import re as _re
+_conn = open(os.path.join(AZ, "..", "onboard", "site-connections.mjs")).read()
+_LIMIT = int(_re.search(r"^export const SITE_CONNECTION_LIMIT = (\d+);$", _conn, _re.M).group(1))
+_HEAD = int(_re.search(r"^export const SITE_CONNECTION_HEADROOM = (\d+);$", _conn, _re.M).group(1))
+ok("#2583 the default cap is the Hyperdrive limit plus headroom from site-connections.mjs (%d + %d = 70)" % (_LIMIT, _HEAD), _LIMIT + _HEAD == 70)
+ok("create: REQUIRE SSL and MAX_USER_CONNECTIONS %d are in CREATE USER" % (_LIMIT + _HEAD), "REQUIRE SSL WITH MAX_USER_CONNECTIONS %d\n" % (_LIMIT + _HEAD) in log)
+ok("#2583 the server's room was read BEFORE CREATE USER", log.find("SELECT @@GLOBAL.max_connections") != -1 and log.find("SUM(max_user_connections)") != -1
+   and log.find("SUM(max_user_connections)") < log.find("CREATE DATABASE") < log.find("CREATE USER"))
 ok("create: no statement has IF NOT EXISTS or IF EXISTS", "IF NOT EXISTS" not in log and "IF EXISTS" not in log)
 ok("F7: no server-wide setting is ever sent (no sql_mode, SET GLOBAL, SET PERSIST, SET @@)", not any(w in log for w in ("sql_mode", "SET GLOBAL", "SET PERSIST", "SET @@", "parameter")))
 ok("F8: the grants were read back as admin BEFORE the credential was written (SHOW GRANTS FOR is in the log)", "SHOW GRANTS FOR 'ugood1'@'%'" in log and "SHOW CREATE USER 'ugood1'@'%'" in log)
@@ -332,6 +339,55 @@ ok("#2428 a missing vendored file is an error naming the way out, not a fallback
 
 r = run(server("noclient"), ["create", "--database", "pfnc1", "--user", "unc1", "--out", os.path.join(T, "nc.json")], env_extra={"PF_MYSQL_BIN": os.path.join(T, "no-such-mysql")})
 ok("#2428 no mysql client: exit 2, the message names mysql-client and brew, nothing written", r.returncode == 2 and "mysql-client" in r.stderr and "brew install" in r.stderr and not os.path.exists(os.path.join(T, "nc.json")))
+
+# ---- #2583: the server total. The caps of the sites plus the admin reserve must not pass @@max_connections
+st = server("room")
+for i, want in ((1, 0), (2, 0), (3, 1)):  # 171 (B1ms): 70 + 10 fits, 140 + 10 fits, 210 + 10 does not
+    o = os.path.join(T, "room%d.json" % i)
+    r = run(st, ["create", "--database", "pfroom%d" % i, "--user", "uroom%d" % i, "--out", o])
+    ok("#2583 site %d on a 171-connection server: exit %d (%s)" % (i, want, r.stderr.strip()[-100:]), r.returncode == want)
+ok("#2583 the refused third site made nothing and wrote no credential (no CREATE for it in the log)",
+   "pfroom3" not in srv(st)["dbs"] and "uroom3" not in srv(st)["users"] and "CREATE DATABASE `pfroom3`" not in sqllog(st) and not os.path.exists(os.path.join(T, "room3.json")))
+ok("#2583 the refusal names the numbers and both fixes", all(w in r.stderr for w in ("max_connections is 171", "add up to 140", "--max-connections", "at most 21", "bigger server")))
+r = run(st, ["create", "--database", "pfroom3", "--user", "uroom3", "--max-connections", "21", "--out", os.path.join(T, "room3b.json")])
+ok("#2583 a smaller --max-connections that fits is made (140 + 21 + 10 = 171)", r.returncode == 0 and "WITH MAX_USER_CONNECTIONS 21\n" in sqllog(st))
+st = server("room-edge")
+r = run(st, ["create", "--database", "pfedge1", "--user", "uedge1", "--out", os.path.join(T, "edge1.json")], env_extra={"FAKE_MAX_CONNECTIONS": "80"})
+ok("#2583 exactly full is allowed (70 + 0 + 10 = 80 of 80)", r.returncode == 0)
+st = server("room-over")
+r = run(st, ["create", "--database", "pfedge2", "--user", "uedge2", "--out", os.path.join(T, "edge2.json")], env_extra={"FAKE_MAX_CONNECTIONS": "80", "FAKE_USED_CONNECTIONS": "1"})
+ok("#2583 one over is refused, exit 1, nothing made (70 + 1 + 10 = 81 of 80)", r.returncode == 1 and "CREATE" not in sqllog(st))
+st = server("room-odd")
+r = run(st, ["create", "--database", "pfedge3", "--user", "uedge3", "--out", os.path.join(T, "edge3.json")], env_extra={"FAKE_COUNT_ODD": "1"})
+ok("#2583 an answer that is not a number is exit 2, nothing made (fail closed)", r.returncode == 2 and "CREATE" not in sqllog(st))
+# the check is what refuses: take it out of make_site and the same over-full create is ACCEPTED (the tests above would go red)
+_txt = open(SRC).read()
+_cut = "    server_room(run, max_connections)\n"
+ok("#2583 mutant: the room check is called once in the source", _txt.count(_cut) == 1)
+try:
+    open(mut_path, "w").write(_txt.replace(_cut, ""))
+    st = server("room-mut")
+    r = run(st, ["create", "--database", "pfedge4", "--user", "uedge4", "--out", os.path.join(T, "edge4.json")], script=mut_path, env_extra={"FAKE_MAX_CONNECTIONS": "80", "FAKE_USED_CONNECTIONS": "1"})
+    ok("#2583 room check OFF: the over-full create is ACCEPTED (so the refusal above is the check's)", r.returncode == 0)
+finally:
+    if os.path.exists(mut_path):
+        os.remove(mut_path)
+
+# ---- #2583: the numbers file is read strictly
+_sp3 = importlib.util.spec_from_file_location("site_db_conn", SRC); _m3 = importlib.util.module_from_spec(_sp3); _sp3.loader.exec_module(_m3)
+ok("#2583 site_connection_numbers reads (60, 10) from site-connections.mjs", _m3.site_connection_numbers() == (_LIMIT, _HEAD) == (60, 10))
+for label, edit in (("a missing limit", ("export const SITE_CONNECTION_LIMIT = 60;", "")),
+                    ("a limit of 500", ("SITE_CONNECTION_LIMIT = 60;", "SITE_CONNECTION_LIMIT = 500;")),
+                    ("a limit of 4", ("SITE_CONNECTION_LIMIT = 60;", "SITE_CONNECTION_LIMIT = 4;")),
+                    ("a second limit line", ("export const SITE_CONNECTION_LIMIT = 60;", "export const SITE_CONNECTION_LIMIT = 60;\nexport const SITE_CONNECTION_LIMIT = 20;")),
+                    ("an expression", ("SITE_CONNECTION_LIMIT = 60;", "SITE_CONNECTION_LIMIT = 60 + 1;"))):
+    bad = os.path.join(T, "bad-conn.mjs")
+    open(bad, "w").write(_conn.replace(edit[0], edit[1], 1))
+    try:
+        _m3.site_connection_numbers(bad); refused = False
+    except _m3.DbError:
+        refused = True
+    ok("#2583 site-connections.mjs with %s is an error, never a guess" % label, refused and _conn.count(edit[0]) == 1)
 
 shutil.rmtree(T)
 print("site-db-test: " + ("all ok" if not fails else "%d failed" % fails))

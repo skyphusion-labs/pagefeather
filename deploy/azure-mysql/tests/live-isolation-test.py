@@ -57,6 +57,18 @@ uA, pA, uB, pB = A["user"], A["password"], B["user"], B["password"]
 try:
     # the door's own grants pass the guard, read back from the server
     ok("the door's real grant lines pass grants_check.py --azure (SHOW GRANTS read from the live server)", site_db.user_problems(admin, dbA, uA) == [])
+    # #2583: the cap the door sets, read back from the server, and the server-total check against the live @@max_connections
+    cap = site_db.default_max_connections()
+    ok("#2583 the site user has MAX_USER_CONNECTIONS %d (SHOW CREATE USER on the live server)" % cap,
+       re.search(r"MAX_USER_CONNECTIONS %d\b" % cap, admin("SHOW CREATE USER %s" % site_db.account(uA))) is not None)
+    total = site_db.scalar(admin, "SELECT @@GLOBAL.max_connections")
+    dbC, uC = "pftc" + tag, "uc" + tag
+    try:
+        site_db.make_site(admin, dbC, uC, ADMIN, max_connections=total, say=quiet); refused = False
+    except site_db.Refused:
+        refused = True
+    ok("#2583 a cap of the whole server (%d) is REFUSED on the live server, and nothing was made" % total,
+       refused and site_db.count_schema(admin, dbC) == 0 and site_db.count_user(admin, uC) == 0)
     try:
         site_db.verify(admin, dbA, uA, ADMIN); v = True
     except Exception:
