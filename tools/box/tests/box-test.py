@@ -1332,6 +1332,7 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         root = tempfile.mkdtemp(); TEMPS.append(root)
         shutil.copytree(SRC_BOX, root + "/tools/box", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(os.path.join(HERE, "..", "..", "..", "tests", "conformance"), root + "/tests/conformance", ignore=shutil.ignore_patterns("__pycache__"))  # the real finalize test runs scan.py and redact.py
+        os.makedirs(root + "/tests/load"); shutil.copy(os.path.join(HERE, "..", "..", "..", "tests", "load", "attrib.py"), root + "/tests/load/attrib.py")  # mr1214-test.py (step 12e) loads it
         os.makedirs(root + "/deploy/wfp/tests"); shutil.copy(os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), root + "/deploy/wfp/tests/fake-s3.py")
         bp = root + ("/tools/box/jobs/fr1208-proof/job.sh" if name.startswith("J-") else "/tools/box/box.py"); src = open(bp).read(); loaded = None
         if edit:
