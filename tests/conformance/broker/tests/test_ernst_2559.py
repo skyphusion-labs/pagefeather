@@ -305,7 +305,8 @@ class RunJobCase(MintCase):
                     raise AssertionError("the box loop ignored the halt")
                 if self.on_status:
                     self.on_status(self.status_n)
-                return 0, "running"
+                    return 0, "running"
+                return 0, "done True"
             return 0, "ok"
         b.box = box
         self.kinds = {"k": {"cf": self.cfg, "doc": "kind-doc:1"}}
@@ -345,6 +346,234 @@ class F1RunJobReadsTheHalt(RunJobCase):
         self.assertNotIn("release", self.calls)
         self.assertIn("destroy", self.calls)
         self.assertEqual(self.w.alive, {})
+
+
+class F5BoxThread(RunJobCase):
+    """Finding 5, the box thread (mutants H7, S3, H13 were green): the status loop stops on a halt; the sweep is this box's only; a box error halts the account."""
+
+    def test_the_status_loop_stops_on_a_halt(self):
+        self.on_status = lambda i: par.write_halt(b.RUN_ROOT, PAID, "lane w halted", "mr1214w-") if i == 2 else None
+        self.run_box()
+        self.assertLessEqual(self.status_n, 3)
+        self.assertEqual(self.w.alive, {})
+
+    def test_the_sweep_after_a_box_is_this_box_only(self):
+        self.run_box()
+        self.assertEqual([kw.get("stem") for kw in self.sweeps], [self.STEM_B])
+
+    def test_a_box_error_halts_the_account(self):
+        def boom(*a):
+            raise RuntimeError("a defect in the box path")
+        saved = b.run_job
+        b.run_job = boom
+        try:
+            b._box_thread("a1", self.STEM_B, "k", self.kinds, False)
+        finally:
+            b.run_job = saved
+        self.assertIn("job error", par.read_halt(b.RUN_ROOT, PAID) or "")
+
+
+class MainCase(MintCase):
+    """b.main() with fakes: the seat queue, the box jobs (a fake run_job in the real box threads), the preflight, Vultr and the end sweep. The lane lock, the caps, the gate, the
+    claim and the halt paths are the real code. WAIT counts the turns of the main loop; a turn hook can halt or signal; STOP ends a run that would otherwise idle."""
+
+    def setUp(self):
+        super().setUp()
+        b.LIVE.unbind()
+        self._m = {k: getattr(b, k) for k in ("selftest", "preflight", "secrets", "needles", "control_ok", "seat", "vultr_leftovers", "diff_and_sweep", "run_job", "WAIT", "box", "load_receipt", "seat_note")}
+        self._handlers = {s: signal.getsignal(s) for s in b.SIGS}
+        self.started, self.events, self.mu = [], [], threading.Lock()
+        self.active = self.max_active = self.turns = 0
+        self.gate, self.stop, self.jobs, self.turn_hook, self.hold_until_deleted = threading.Event(), False, [], None, False
+        b.selftest = lambda quiet=False: (True, [])
+        b.secrets = lambda *a, **k: ([], [])
+        b.needles = lambda *a, **k: []
+        b.control_ok = lambda *a, **k: True
+        b.vultr_leftovers = lambda stem=None: {"instances": [], "firewall_groups": []}
+        b.diff_and_sweep = lambda **kw: (self.events.append(("sweep", kw.get("stem"))), {"clean": True})[1]
+        b.seat_note = lambda *a, **k: None
+
+        def seat(script, *args, stdin=None, timeout=60):
+            if "ls -1" in script:
+                names = [j + s for j in self.jobs for s in (".sh", ".ready")] + (["STOP"] if self.stop else [])
+                return b._R(0, "\n".join(names).encode())
+            return b._R(0)
+        b.seat = seat
+
+        def wait(s):
+            self.turns += 1
+            if self.turn_hook:
+                self.turn_hook(self.turns)
+            if self.turns >= 3:
+                self.gate.set()
+            if self.turns >= 60:
+                self.stop = True
+            time.sleep(0.005)
+        b.WAIT = wait
+
+        def box(run, *args, timeout=900):
+            self.events.append(("box", args[0], run)); return 0, "ok"
+        b.box = box
+
+        def run_job(attempt, stem, kind, kinds):
+            with self.mu:
+                self.started.append((attempt, stem, kind, b.LIVE["run"]))
+                self.events.append(("start", stem))
+                self.active += 1; self.max_active = max(self.max_active, self.active)
+            tid, val = "%032x" % (0xdef000 + len(self.started)), "box-token-value-%s-0123456789abcdef" % stem
+            if self.hold_until_deleted:   # a live box with a live token: only a halt ends it
+                b.new_live_tokens(stem)
+                b.LIVE["tokens"]["cf"] = {"id": tid, "value": val}
+                self.w.alive[tid] = val
+                os.makedirs(os.path.join(b.S, "state", stem), exist_ok=True)
+                open(os.path.join(b.S, "state", stem, "ids.json"), "w").write("{}")
+                end = time.time() + 5
+                while tid in self.w.alive and time.time() < end:
+                    time.sleep(0.005)
+            else:
+                self.gate.wait(5)
+            with self.mu:
+                self.active -= 1
+                self.events.append(("end", stem))
+        b.run_job = run_job
+
+        orig_cf = self.w.__call__
+
+        def cf_logged(tok, method, path, body=None):
+            if method == "DELETE":
+                self.events.append(("DELETE", path.rsplit("/", 1)[1]))
+            return orig_cf(tok, method, path, body)
+        b.cf = cf_logged
+
+    def tearDown(self):
+        for k, v in self._m.items():
+            setattr(b, k, v)
+        for s, h in self._handlers.items():
+            signal.signal(s, h)
+        if b.LOCK["fd"] is not None and b.LOCK["fd"] != self._lock_fd:
+            os.close(b.LOCK["fd"])
+        super().tearDown()
+
+    def run_main(self, parallel=2, max_boxes=6, jobs=None, kinds=None, assign=None, boxes=None, handover=False):
+        self.lanes_obj["lanes"]["p"].update(parallel=parallel, max_boxes=max_boxes)
+        lp = os.path.join(self.tmp, "lanes.json"); json.dump(self.lanes_obj, open(lp, "w"))
+        rp = os.path.join(self.tmp, "receipt.json"); json.dump({"receipt": {}}, open(rp, "w"))
+        self.jobs = list(jobs or ["a1", "a2", "a3", "a4", "a5"])
+        kinds = kinds or {"k": {"cf": self.cfg, "doc": "kind-doc:1"}}
+        boxes = boxes or {j: "mr1214p-b%02d" % (i + 1) for i, j in enumerate(self.jobs)}
+        lead = os.path.join(self.tmp, "lead", "lane-p")
+        json.dump(kinds, open(os.path.join(lead, "kinds.json"), "w"))
+        json.dump(assign or {j: "k" for j in self.jobs}, open(os.path.join(lead, "assign.json"), "w"))
+        if handover:
+            open(os.path.join(lead, "HANDOVER"), "w").close()
+
+        def preflight():
+            b.RECEIPT["inner"] = {"jobs": {j: "0" * 64 for j in self.jobs}, "boxes": boxes}
+            self.events.append(("preflight", b.LOCK["fd"] is not None))
+            return kinds
+        b.preflight = preflight
+        return b.main(["--lanes", lp, "--lane", "p", "--receipt", rp])
+
+    def overlap(self, a, b_):
+        """True when a box of job a and a box of job b_ were live at the same time (from the start and end events)."""
+        live, both = set(), False
+        stem_of = {s[0]: s[1] for s in self.started}
+        for e in self.events:
+            if e[0] == "start":
+                live.add(e[1])
+            elif e[0] == "end":
+                live.discard(e[1])
+            both = both or (stem_of.get(a) in live and stem_of.get(b_) in live)
+        return both
+
+
+class F5Main(MainCase):
+    """Finding 5 (MUST 2, 3, 7, 9): the threaded main had no test; mutants L5, C1, C1b, C2, C7, H8, H10 were green."""
+
+    def test_no_more_than_parallel_boxes_are_live_at_once(self):
+        self.assertEqual(self.run_main(parallel=2, max_boxes=6), 0)
+        self.assertEqual(len(self.started), 5)
+        self.assertEqual(self.max_active, 2)   # the control: 2, not 1, so the cap is the reason, not a serial loop
+
+    def test_no_box_starts_after_max_boxes(self):
+        self.run_main(parallel=2, max_boxes=3)
+        self.assertEqual(len(self.started), 3)
+
+    def test_the_stem_is_the_plans_and_is_claimed(self):
+        self.run_main(jobs=["a1"], boxes={"a1": "mr1214p-b07"})
+        self.assertEqual([(s[0], s[1], s[3]) for s in self.started], [("a1", "mr1214p-b07", "mr1214p-b07")])   # the plan's stem, bound to the box thread
+        self.assertTrue(os.path.exists(os.path.join(b.S, "state", "runs", "mr1214p-b07")))   # claimed by the exclusive create (single-use)
+
+    def test_a_used_stem_is_refused_and_halts(self):
+        os.makedirs(os.path.join(self.tmp, "run", "lane-p", "state", "runs"), exist_ok=True)
+        open(os.path.join(self.tmp, "run", "lane-p", "state", "runs", "mr1214p-b01"), "w").close()
+        self.run_main(jobs=["a1"])
+        self.assertEqual(self.started, [])
+        self.assertIn("run id refused", par.read_halt(b.RUN_ROOT, PAID) or "")
+
+    def test_two_zone_rows_never_run_at_once(self):
+        zcfg = json.loads(json.dumps(self.cfg)); zcfg["policies"][0]["resources"] = {"com.cloudflare.api.account.zone.%s" % self.lanes_obj["accounts"][PAID]["zone_id"]: "*"}
+        kinds = {"k": {"cf": self.cfg, "doc": "kind-doc:1"}, "z": {"cf": zcfg, "doc": "kind-doc:1"}}
+        self.run_main(parallel=3, jobs=["z1", "z2", "k1"], kinds=kinds, assign={"z1": "z", "z2": "z", "k1": "k"}, handover=True)
+        self.assertEqual(sorted(s[0] for s in self.started), ["k1", "z1", "z2"])
+        self.assertFalse(self.overlap("z1", "z2"))
+        self.assertTrue(self.overlap("z1", "k1") or self.overlap("z2", "k1"))   # the control: a normal row runs beside a zone row, so the overlap check can see an overlap
+
+    def test_a_row_beside_an_exclusive_row_is_deferred(self):
+        kinds = {"k": {"cf": self.cfg, "doc": "kind-doc:1"}, "x": {"cf": self.cfg, "doc": "kind-doc:1", "exclusive": True}}
+        self.idle_record()
+        self.run_main(parallel=3, jobs=["k1", "x1", "k2"], kinds=kinds, assign={"k1": "k", "x1": "x", "k2": "k"})
+        self.assertEqual(sorted(s[0] for s in self.started), ["k1", "k2", "x1"])
+        self.assertFalse(self.overlap("x1", "k1")); self.assertFalse(self.overlap("x1", "k2"))
+        self.assertTrue(self.overlap("k1", "k2"))   # the control
+        self.assertEqual(os.listdir(par.exclusive_dir(b.RUN_ROOT, PAID)), [])   # the c1 marker is removed when the row ends
+
+    def idle_record(self):
+        pass   # finding 9 (c) adds the lead's record that #2549 is idle
+
+    def test_main_holds_the_lane_lock_before_the_first_read(self):
+        os.makedirs(self.lanes_obj["run_root"], exist_ok=True)
+        held = par.lane_lock(self.lanes_obj["run_root"], PAID, "mr1214p-")   # another broker holds lane p
+        try:
+            self.assertEqual(self.run_main(), 2)
+        finally:
+            os.close(held)
+        self.assertEqual(self.started, [])
+        self.assertNotIn("preflight", [e[0] for e in self.events])
+        self._lock_ok()
+
+    def _lock_ok(self):
+        self.events.clear(); self.started.clear()
+        self.assertEqual(self.run_main(jobs=["a1"]), 0)   # the control: with the lock free, the same run starts
+        self.assertEqual(self.events[0], ("preflight", True))   # the lock was held before the preflight read anything
+
+    def assert_tokens_before_destroy(self, n):
+        dels = [i for i, e in enumerate(self.events) if e[0] == "DELETE"]
+        destroys = [i for i, e in enumerate(self.events) if e[0] == "box" and e[1] == "destroy"]
+        self.assertEqual(len(dels), n, self.events)
+        self.assertEqual(len(destroys), n, self.events)
+        self.assertLess(max(dels), min(destroys))   # every live box's token is deleted before any box is destroyed
+        self.assertEqual(self.w.alive, {})
+
+    def test_a_halt_file_stops_the_next_start_and_ends_every_live_box_tokens_first(self):
+        self.hold_until_deleted = True
+        self.turn_hook = lambda t: par.write_halt(b.RUN_ROOT, PAID, "lane w saw a leak", "mr1214w-") if len(self.started) >= 2 else None
+        self.run_main(parallel=2, max_boxes=6)
+        self.assertEqual(len(self.started), 2)
+        self.assert_tokens_before_destroy(2)
+
+    def test_a_sigterm_ends_every_live_box_tokens_first(self):
+        self.hold_until_deleted = True
+        sent = []
+
+        def hook(t):
+            if len(self.started) >= 2 and not sent:
+                sent.append(1); os.kill(os.getpid(), signal.SIGTERM)
+        self.turn_hook = hook
+        self.run_main(parallel=2, max_boxes=6)
+        self.assertEqual(len(self.started), 2)
+        self.assert_tokens_before_destroy(2)
+        self.assertIsNone(par.read_halt(b.RUN_ROOT, PAID))   # the signal path writes no account file (account=False)
 
 
 if __name__ == "__main__":
