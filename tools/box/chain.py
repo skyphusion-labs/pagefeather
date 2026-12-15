@@ -17,7 +17,7 @@ Steps, in order (a step that does not apply is skipped, and the line says so):
   old-token     delete the old box's Cloudflare token (PREBOX_DEL_CMD <id>; exit 0 only when it reads back gone)
   prebox        the full pre-box (prebox.py, inventory clean: the account is empty now)
   mint          the new box's 6 hour token (PREBOX_MINT_CMD <name> 6), and the policy read back: exactly the six groups, life at most 6 h 10 min
-  release       box.py release <new> <creds file>: ONLY the keys the job WANTs for its CONFIGS (read out of the job: a base env with C20_* keys never goes to a wa-c100 box),
+  release       box.py release <new> <creds file>: ONLY the keys the job WANTs for its CONFIGS (read out of the job: a base env with C70_* keys never goes to a wa-c100 box),
                 judged by the job's own creds_keys_ok before the put; the file is removed after, the token file too
 The environment is the same as box.py and prebox.py (BOX_R2_*, VULTR_API_KEY, PREBOX_BASE_ENV, PREBOX_MINT_CMD, PREBOX_DEL_CMD, PREBOX_TOKEN_DIR); no credential path
 is in this file. BOX_STATE_DIR is set per run from --state-root (default ~/scratch/box).
@@ -252,7 +252,7 @@ def run_chain(a, d=None):
         try:
             src = prebox.read_env_file(os.environ["PREBOX_BASE_ENV"])
             src["CLOUDFLARE_API_TOKEN"] = open(tfile).read().strip()
-            # ONLY the keys the job WANTs for its CONFIGS (box w5: the whole base env, with the C20_* keys, made creds_keys_ok stop the job at once, rc 19)
+            # ONLY the keys the job WANTs for its CONFIGS (box w5: the whole base env, with the C70_* keys, made creds_keys_ok stop the job at once, rc 19)
             try:
                 text = prebox.creds_text(prebox.job_want(a["job"], a["configs"].split()), src)
             except (prebox.Fail, OSError) as e:

@@ -187,7 +187,7 @@ open(os.path.join(os.environ["STUB_DIR"], "del.calls"), "a").write(sys.argv[1] +
 sys.exit(1 if os.environ.get("STUB_DEL_FAIL") else 0)
 '''
 UUID = "0123abcd-4567-89ab-cdef-0123456789ab"
-BASE = "CLOUDFLARE_ACCOUNT_ID=32ce15b8adb82f5a85b67d6c46b28177\nAZ_MYSQL_HOST=rc1212-mysql.mysql.database.azure.com\nHD_CA_CERT_ID=%s\nC100_USER=u100\nC100_PASSWORD=pw100pw100pw100\nC100_DATABASE=db100\nC20_USER=u20\nC20_PASSWORD=pw20pw20pw20\nC20_DATABASE=db20\n"  # planted fakes, gitleaks:allow
+BASE = "CLOUDFLARE_ACCOUNT_ID=32ce15b8adb82f5a85b67d6c46b28177\nAZ_MYSQL_HOST=rc1212-mysql.mysql.database.azure.com\nHD_CA_CERT_ID=%s\nC100_USER=u100\nC100_PASSWORD=pw100pw100pw100\nC100_DATABASE=db100\nC70_USER=u20\nC70_PASSWORD=pw20pw20pw20\nC70_DATABASE=db20\n"  # planted fakes, gitleaks:allow
 
 def pre(configs="wa-c100", base=None, env_extra=None, args_extra=(), keep=None):
     s = keep or tmp()
@@ -216,8 +216,8 @@ check("prebox control: token-check carries --ca-id <the id> and --wfp", (UUID in
 check("prebox control: the token was minted for 10 min (0.17 h) under the label name, deleted by id, and its file is gone",
       (mint, dele, os.listdir(os.path.join(s, "tok"))), (["mr1214l-pbw5 0.17"], ["a" * 32], []))
 check("prebox control: the password is passed by env NAME (--password-env C100_PASSWORD), never as an argument", ("--password-env C100_PASSWORD" in lat[1], "pw100pw100" in " ".join(lat)), (True, False))
-rc, out, lat, mint, dele, mk, s = pre(configs="a-c20 a-c100")
-check("prebox: a-c20 and a-c100 make two Hyperdrive creates (c20, c100) and no --wfp", ([c.split()[0] for c in lat].count("hyperdrive-create"), any("--wfp" in c for c in lat)), (2, False))
+rc, out, lat, mint, dele, mk, s = pre(configs="a-c70 a-c100")
+check("prebox: a-c70 and a-c100 make two Hyperdrive creates (c70, c100) and no --wfp", ([c.split()[0] for c in lat].count("hyperdrive-create"), any("--wfp" in c for c in lat)), (2, False))
 
 # red: the CA id in w2's 32-hex form fails the pre-box before a token is even minted (the local check), and with a stand-in that accepts anything, so only the local check can fail it
 rc, out, lat, mint, dele, mk, s = pre(base=(BASE % UUID).replace(UUID, UUID.replace("-", "")))
@@ -242,7 +242,7 @@ mk0 = os.path.join(s0, "state", box.PREBOX_MARKER)
 existed = os.path.exists(mk0)
 rc, out, *_ = pre(keep=s0, env_extra={"STUB_FAIL": "token-check"})
 check("prebox: a failed run leaves NO marker, an earlier pass included", (existed, os.path.exists(mk0)), (True, False))
-rc, out, lat, mint, dele, mk, s = pre(configs="a-c20 wa-c100 zz")
+rc, out, lat, mint, dele, mk, s = pre(configs="a-c70 wa-c100 zz")
 check("prebox RED: an unknown config name is refused locally", (rc, "local-check" in out, mint), (3, True, []))
 
 # ---- 5b. the creds file the box gets (box w5): only the keys the job WANTs, judged by the job's OWN creds_keys_ok and the finalize's scan.py gather
@@ -250,15 +250,15 @@ base_text = BASE % UUID
 src_whole = {l.split("=", 1)[0]: l.split("=", 1)[1] for l in base_text.splitlines()}
 src_whole["CLOUDFLARE_API_TOKEN"] = "dummy" + "x" * 30
 want = prebox.job_want(REAL_JOB, ["wa-c100"])
-check("job WANT for wa-c100 is read out of job.sh: the token, the account, the host, the CA id and the C100 keys, and no C20 key", sorted(want),
+check("job WANT for wa-c100 is read out of job.sh: the token, the account, the host, the CA id and the C100 keys, and no C70 key", sorted(want),
       sorted("CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C100_USER C100_PASSWORD C100_DATABASE".split()))
-check("job WANT for a-c20 a-c100: both key sets", sorted(prebox.job_want(REAL_JOB, ["a-c20", "a-c100"])) == sorted("CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C20_USER C20_PASSWORD C20_DATABASE C100_USER C100_PASSWORD C100_DATABASE".split()), True)
+check("job WANT for a-c70 a-c100: both key sets", sorted(prebox.job_want(REAL_JOB, ["a-c70", "a-c100"])) == sorted("CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C70_USER C70_PASSWORD C70_DATABASE C100_USER C100_PASSWORD C100_DATABASE".split()), True)
 good_text = prebox.creds_text(want, src_whole)
-check("creds_text control: the file holds exactly the WANT keys (no C20 key although the base env has them) and the job's creds_keys_ok accepts it",
-      ([l.split("=")[0] for l in good_text.splitlines()] == want, "C20_" in good_text, prebox.creds_keys_message(REAL_JOB, ["wa-c100"], good_text)), (True, False, None))
+check("creds_text control: the file holds exactly the WANT keys (no C70 key although the base env has them) and the job's creds_keys_ok accepts it",
+      ([l.split("=")[0] for l in good_text.splitlines()] == want, "C70_" in good_text, prebox.creds_keys_message(REAL_JOB, ["wa-c100"], good_text)), (True, False, None))
 whole = "".join("%s=%s\n" % kv for kv in src_whole.items())
 msg = prebox.creds_keys_message(REAL_JOB, ["wa-c100"], whole)
-check("creds RED (box w5): the WHOLE base env (it holds C20_* keys) for CONFIGS=wa-c100 is refused by the job's own creds_keys_ok: a key that is not in the fixed list", msg is not None and "not in the fixed list" in msg, True)
+check("creds RED (box w5): the WHOLE base env (it holds C70_* keys) for CONFIGS=wa-c100 is refused by the job's own creds_keys_ok: a key that is not in the fixed list", msg is not None and "not in the fixed list" in msg, True)
 try:
     prebox.creds_text(want, dict(src_whole, C100_DATABASE=""))
     got = None
@@ -272,9 +272,9 @@ try:
 except prebox.Fail as e:
     got = str(e)
 check("gather RED (box w5): without CLOUDFLARE_API_TOKEN in the environment the finalize's gather refuses, and the check says so", got is not None and "scan.py gather refuses" in got, True)
-# through the CLI: the w5 shape (a base env with C20_* AND C100_* keys, CONFIGS=wa-c100) passes the offline creds check, because the file holds only the wanted keys
+# through the CLI: the w5 shape (a base env with C70_* AND C100_* keys, CONFIGS=wa-c100) passes the offline creds check, because the file holds only the wanted keys
 rc, out, *_ = pre()
-check("prebox control (w5 shape): a base env with C20 keys and CONFIGS=wa-c100 passes the creds check", (rc, "creds-check" in out), (0, False))
+check("prebox control (w5 shape): a base env with C70 keys and CONFIGS=wa-c100 passes the creds check", (rc, "creds-check" in out), (0, False))
 # and ONLY the gather can fail: a job whose finalize needs a name that is not in its WANT list
 jd = tmp(); jt = open(REAL_JOB).read().replace("--need CLOUDFLARE_API_TOKEN", "--need NOPE_KEY", 1); open(os.path.join(jd, "job.sh"), "w").write(jt)
 rc, out, lat, mint, dele, mk, s = pre(args_extra=("--job", os.path.join(jd, "job.sh")))
@@ -343,7 +343,7 @@ seen = {}
 def rel(argv): seen["text"] = open(argv[-1]).read(); return 0, "release ok\n"
 d.script["box.py:release"] = rel
 rc = chain.run_chain(chain_args(td), d)
-check("chain release (box w5): the creds file it puts holds ONLY the WANT keys for wa-c100 (no C20 key from the base env) and the token, and passes the job's creds_keys_ok",
+check("chain release (box w5): the creds file it puts holds ONLY the WANT keys for wa-c100 (no C70 key from the base env) and the token, and passes the job's creds_keys_ok",
       (sorted(l.split("=")[0] for l in seen["text"].splitlines()), prebox.creds_keys_message(REAL_JOB, ["wa-c100"], seen["text"])),
       (sorted("CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C100_USER C100_PASSWORD C100_DATABASE".split()), None))
 check("chain control: every step runs once, in order, and ends CHAIN OK", (rc, order(d)[0], [o for o in order(d) if o not in ("status",)], d.says[-1].startswith("CHAIN OK")),

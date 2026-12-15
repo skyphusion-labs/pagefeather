@@ -166,7 +166,7 @@ def run_query(pages, fail_first=0):
     try:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
             try:
-                lat.cmd_logs_query("mr1214l-a20", 1, 10 ** 12, False, 100)
+                lat.cmd_logs_query("mr1214l-a70", 1, 10 ** 12, False, 100)
             except SystemExit as e:
                 rc = e.code
             except Exception as e:
@@ -206,22 +206,22 @@ rep = att.cell_report([dict(total=2.0, ttfb=1.9, code=200, hdr={}, perf={"lockWa
 check("cell_report: cpu_rows counts the rows that had a reading; the shares add to 1", (rep.get("cpu_rows"), round(sum(rep["p50"]["shares"].values()), 3)), (1, 1.0))
 check("job.sh: the logs are read once after the last cell (not per cell), by sweep_join, and the join rate is checked", ("sweep_join \"$cfg\" \"$raw\" \"$logf\" \"$sweep_from\"" in JOB, "fetch_logs \"$NAME\" \"$t0\" \"$t1\"" in JOB, "join_rate" in JOB), (True, False, True))
 check("job.sh: the invocation event is an operator placeholder (INVOCATION_LOGS), passed to obs-on as given", ("--invocation-logs \"$INVOCATION_LOGS\"" in JOB, "INVOCATION_LOGS=__INVOCATION_LOGS__" in JOB, "LOGS_SETTLE_S=__LOGS_SETTLE_S__" in JOB), (True, True, True))
-pos, opts = lat.parse(["obs-on", "mr1214l-a20", "--invocation-logs", "1"])
-check("lat_cf obs-on: the flag parses", (pos, opts.get("invocation-logs")), (["obs-on", "mr1214l-a20"], "1"))
+pos, opts = lat.parse(["obs-on", "mr1214l-a70", "--invocation-logs", "1"])
+check("lat_cf obs-on: the flag parses", (pos, opts.get("invocation-logs")), (["obs-on", "mr1214l-a70"], "1"))
 
 # ---- lat_cf: owned names, the host and the account guards refuse before any call
-check("owned: mr1214l- and pf-sa-mr1214l-", [lat.owned(n) for n in ("mr1214l-a20", "pf-sa-mr1214l-a20-media", "mr1214l-hd100")], [True, True, True])
+check("owned: mr1214l- and pf-sa-mr1214l-", [lat.owned(n) for n in ("mr1214l-a70", "pf-sa-mr1214l-a70-media", "mr1214l-hd100")], [True, True, True])
 check("owned: a resident, another lane, and a bare prefix are not", [lat.owned(n) for n in ("wp-dispatch", "mr1214p-a", "mr1214w-b", "mr1214l-", "pf-sa-other", "xmr1214l-a")], [False] * 6)
 env = dict(os.environ, CLOUDFLARE_API_TOKEN="x" * 30, CLOUDFLARE_ACCOUNT_ID="32ce15b8" + "0" * 24, PWV="p" * 20)
 def lat_run(*args, env_=env):
     return subprocess.run([sys.executable, "-I", os.path.join(JD, "lat_cf.py")] + list(args), env=env_, capture_output=True, text=True, timeout=60)
 good = ["--host", "rc1212-mysql.mysql.database.azure.com", "--port", "3306", "--database", "d", "--user", "u", "--password-env", "PWV", "--ca-id", "a" * 32, "--made-file", "/nonexistent/x"]
 bad_host = list(good); bad_host[1] = "rc1212-mysql.mysql.database.azure.com.evil.example"
-r = lat_run("hyperdrive-create", "mr1214l-hd20", *bad_host)
+r = lat_run("hyperdrive-create", "mr1214l-hd70", *bad_host)
 check("hyperdrive-create: a host that is not the exact sprint host is refused before any call", (r.returncode != 0, "not the sprint host" in r.stderr + r.stdout), (True, True))
 r = lat_run("hyperdrive-create", "wp-resident", *good)
 check("hyperdrive-create: a name that is not owned is refused", (r.returncode != 0, "not an owned name" in r.stderr + r.stdout), (True, True))
-r = lat_run("hyperdrive-create", "mr1214l-hd20", *good, env_=dict(env, CLOUDFLARE_ACCOUNT_ID="b7fc7545" + "0" * 24))
+r = lat_run("hyperdrive-create", "mr1214l-hd70", *good, env_=dict(env, CLOUDFLARE_ACCOUNT_ID="b7fc7545" + "0" * 24))
 check("any command: an account other than 32ce15b8 is refused", (r.returncode != 0, "32ce15b8" in r.stderr + r.stdout), (True, True))
 r = lat_run("r2-delete", "resident-bucket")
 check("r2-delete: a bucket that is not owned is refused", (r.returncode != 0, "not an owned bucket" in r.stderr + r.stdout), (True, True))
@@ -230,10 +230,10 @@ UUID = "f15150c1-86d4-44b1-82f3-b70ad2ce4b77"
 check("ca id: the UUID with dashes is accepted, and so is 32 hex", (lat.ca_id_ok(UUID), lat.ca_id_ok("a" * 32)), (True, True))
 check("ca id: malformed ids are refused", [lat.ca_id_ok(v) for v in ("", "a" * 31, UUID.upper(), UUID[:-1], UUID + "0", UUID.replace("-", "_"), "g" * 32, None)], [False] * 8)
 good_uuid = list(good); good_uuid[-3] = UUID
-r = lat_run("hyperdrive-create", "mr1214l-hd20", *good_uuid, env_=dict(env, CLOUDFLARE_API_TOKEN=""))
+r = lat_run("hyperdrive-create", "mr1214l-hd70", *good_uuid, env_=dict(env, CLOUDFLARE_API_TOKEN=""))
 check("hyperdrive-create control: a UUID CA id passes the id check (it stops later, at the missing token)", ("CA id" in r.stderr, "CLOUDFLARE_API_TOKEN is not set" in r.stderr), (False, True))
 bad_ca = list(good); bad_ca[-3] = "not-a-uuid"
-r = lat_run("hyperdrive-create", "mr1214l-hd20", *bad_ca)
+r = lat_run("hyperdrive-create", "mr1214l-hd70", *bad_ca)
 check("hyperdrive-create: a malformed CA id is refused before any call", (r.returncode != 0, "CA id is not a UUID" in r.stderr), (True, True))
 
 # ---- job.sh: the real file under bash with BOX_ROOT in a temp dir. python3 is a stub that exits 7, so nothing here can reach a network.
@@ -262,35 +262,35 @@ def run_job(configs, creds, run="w1", job=JOB, inv="0", settle="90"):
 ACCT = "32ce15b8" + "0" * 24
 HOST = "rc1212-mysql.mysql.database.azure.com"
 def creds(host=HOST, acct=ACCT, extra=""):
-    return "CLOUDFLARE_API_TOKEN=tok0123456789abcdef\nCLOUDFLARE_ACCOUNT_ID=%s\nAZ_MYSQL_HOST=%s\nHD_CA_CERT_ID=%s\nC20_USER=mr1214lc20\nC20_PASSWORD=pw0123456789abcdef\nC20_DATABASE=mr1214ldb20\n%s" % (acct, host, "a" * 32, extra)  # planted fake, gitleaks:allow
+    return "CLOUDFLARE_API_TOKEN=tok0123456789abcdef\nCLOUDFLARE_ACCOUNT_ID=%s\nAZ_MYSQL_HOST=%s\nHD_CA_CERT_ID=%s\nC70_USER=mr1214lc20\nC70_PASSWORD=pw0123456789abcdef\nC70_DATABASE=mr1214ldb20\n%s" % (acct, host, "a" * 32, extra)  # planted fake, gitleaks:allow
 if BASH:
-    rc, out, root = run_job("a-c20", creds())
+    rc, out, root = run_job("a-c70", creds())
     check("job control: with the exact host and the right account it gets past the guards and stops at the first step (the stub python3 exit 7)", (rc, "STEP 1 token-check FAILED" in out), (22, True))
     shutil.rmtree(root, ignore_errors=True)
-    rc, out, root = run_job("a-c20", creds(host=HOST + ".evil.example"))
+    rc, out, root = run_job("a-c70", creds(host=HOST + ".evil.example"))
     check("job: a database host that is not the exact sprint host stops it before any step (exit 23)", (rc, "STEP 1" in out, "exact sprint host" in out), (23, False, True))
     shutil.rmtree(root, ignore_errors=True)
-    rc, out, root = run_job("a-c20", creds(acct="b7fc7545" + "0" * 24))
+    rc, out, root = run_job("a-c70", creds(acct="b7fc7545" + "0" * 24))
     check("job: an account that is not 32ce15b8 stops it before any step (exit 23)", (rc, "STEP 1" in out), (23, False))
     shutil.rmtree(root, ignore_errors=True)
-    rc, out, root = run_job("a-c20", creds(extra="STRAY_KEY=1\n"))
+    rc, out, root = run_job("a-c70", creds(extra="STRAY_KEY=1\n"))
     check("job: a key outside the fixed list stops it before any step", ("CHECK: creds.env line" in out and "not in the fixed list" in out, "STEP 1" in out), (True, False))
     shutil.rmtree(root, ignore_errors=True)
-    rc, out, root = run_job("a-c20", creds().replace("C20_DATABASE=mr1214ldb20\n", ""))
-    check("job: a missing key stops it before any step", ("creds.env lacks the key C20_DATABASE" in out, "STEP 1" in out), (True, False))
+    rc, out, root = run_job("a-c70", creds().replace("C70_DATABASE=mr1214ldb20\n", ""))
+    check("job: a missing key stops it before any step", ("creds.env lacks the key C70_DATABASE" in out, "STEP 1" in out), (True, False))
     shutil.rmtree(root, ignore_errors=True)
-    rc, out, root = run_job("a-c20 prod", creds())
-    check("job: a CONFIGS name that is not a-c20, a-c100, b or wa-c100 is refused (exit 9)", rc, 9)
+    rc, out, root = run_job("a-c70 prod", creds())
+    check("job: a CONFIGS name that is not a-c70, a-c100, b or wa-c100 is refused (exit 9)", rc, 9)
     shutil.rmtree(root, ignore_errors=True)
     rc, out, root = run_job("b", "CLOUDFLARE_API_TOKEN=tok0123456789abcdef\nCLOUDFLARE_ACCOUNT_ID=%s\n" % ACCT)  # planted fake, gitleaks:allow
     check("job control: the b window needs no database key and gets past the guards", (rc, "STEP 1 token-check FAILED" in out), (22, True))
     shutil.rmtree(root, ignore_errors=True)
     for what, kw in (("INVOCATION_LOGS 2", dict(inv="2")), ("INVOCATION_LOGS empty", dict(inv="")), ("LOGS_SETTLE_S 301", dict(settle="301")), ("LOGS_SETTLE_S abc", dict(settle="abc")), ("LOGS_SETTLE_S -1", dict(settle="-1")), ("LOGS_SETTLE_S unfilled", dict(settle="__LOGS_SETTLE_S__"))):
-        rc, out, root = run_job("a-c20", creds(), **kw)
+        rc, out, root = run_job("a-c70", creds(), **kw)
         check("job: %s is refused before any step (exit 9)" % what, (rc, "STEP 1" in out), (9, False))
         shutil.rmtree(root, ignore_errors=True)
     for what, kw in (("INVOCATION_LOGS 1", dict(inv="1")), ("LOGS_SETTLE_S 0", dict(settle="0")), ("LOGS_SETTLE_S 300", dict(settle="300"))):
-        rc, out, root = run_job("a-c20", creds(), **kw)
+        rc, out, root = run_job("a-c70", creds(), **kw)
         check("job control: %s gets past the guards and stops at the first step" % what, (rc, "STEP 1 token-check FAILED" in out), (22, True))
         shutil.rmtree(root, ignore_errors=True)
     ph_root = tempfile.mkdtemp(prefix="mr1214j.")
@@ -321,11 +321,11 @@ def run_sweep(fetch_ok, deadline_in=1000, join_json='{"rows_with_id":1,"joined":
         os.chmod(stub, 0o755)
         open(os.path.join(RT, "rows.jsonl"), "w").write('{"id": "a1", "total": 1}\n')
         script = "\n".join([
-            "set -u", "O=%s" % O, "RT=%s" % RT, "NAME=mr1214l-a20", "LOGSVC=mr1214l-a20", "ATT=/x/attrib.py", "RAW_ROWS=$RT/rows.jsonl; export RAW_ROWS",
+            "set -u", "O=%s" % O, "RT=%s" % RT, "NAME=mr1214l-a70", "LOGSVC=mr1214l-a70", "ATT=/x/attrib.py", "RAW_ROWS=$RT/rows.jsonl; export RAW_ROWS",
             "LOGS_SETTLE_S=%s" % settle, "epoch() { date -u +%s; }", "DEADLINE=$(( $(epoch) + %d ))" % deadline_in,
             "note() { echo \"$*\" >> \"$O/notes.txt\"; }", ": > \"$O/notes.txt\"",
             "fetch_logs() { echo called >> \"$RT/fetch-called\"; echo \"$5\" >> \"$RT/fetch-budget\"; " + ("echo '{\"headers\": {\"cf-connecting-ip\": \"203.0.113.9\"}}' >> \"$4\"; return 0; }" if fetch_ok else "return 1; }"),
-            fn_text("sweep_join"), "sweep_join a-c20 $RT/rows.jsonl $RT/logs-a-c20.jsonl 1; echo rc=$?"])
+            fn_text("sweep_join"), "sweep_join a-c70 $RT/rows.jsonl $RT/logs-a-c70.jsonl 1; echo rc=$?"])
         r = subprocess.run([BASH, "-c", script], env=dict(os.environ, PATH=os.path.join(root, "bin") + ":" + os.environ["PATH"]), capture_output=True, text=True, timeout=60)
         files = {}
         for d, _, fs in os.walk(O):
@@ -340,14 +340,115 @@ def run_sweep(fetch_ok, deadline_in=1000, join_json='{"rows_with_id":1,"joined":
 if BASH:
     check("sweep_join exists in job.sh", bool(fn_text("sweep_join")), True)
     out, err, files, called, bud = run_sweep(False)
-    check("sweep_join: a failed read still ships the rows (raw-<cfg> and joined-<cfg> hold them), notes NOT RUN, returns 0", ("rc=0" in out, "a1" in files.get("raw-a-c20.jsonl", ""), "a1" in files.get("joined-a-c20.jsonl", ""), "NOT RUN" in files.get("notes.txt", "")), (True, True, True, True))
+    check("sweep_join: a failed read still ships the rows (raw-<cfg> and joined-<cfg> hold them), notes NOT RUN, returns 0", ("rc=0" in out, "a1" in files.get("raw-a-c70.jsonl", ""), "a1" in files.get("joined-a-c70.jsonl", ""), "NOT RUN" in files.get("notes.txt", "")), (True, True, True, True))
     out, err, files, called, bud = run_sweep(True)
-    check("sweep_join control: a good read joins, ships the rows, and notes no NOT RUN and no cpu channel off", ("rc=0" in out, "a1" in files.get("raw-a-c20.jsonl", ""), "NOT RUN" in files.get("notes.txt", ""), "cpu channel off" in files.get("notes.txt", "")), (True, True, False, False))
+    check("sweep_join control: a good read joins, ships the rows, and notes no NOT RUN and no cpu channel off", ("rc=0" in out, "a1" in files.get("raw-a-c70.jsonl", ""), "NOT RUN" in files.get("notes.txt", ""), "cpu channel off" in files.get("notes.txt", "")), (True, True, False, False))
+
+# ---- origin_connection_limit (#2548, cap 70 = 60 + 10): sent at create, read back at verify, red when the read value differs
+def hd_call(fn, name, opts, read_back=None):
+    """Run a lat_cf hyperdrive command in-process on a fake API. Returns (exit code or None, stderr, POST bodies)."""
+    bodies = []
+    class R:
+        status = 200
+        def __init__(s, b): s.b = b
+        def read(s): return s.b
+    def urlopen(rq, timeout=60):
+        if rq.method == "POST":
+            bodies.append(json.loads(rq.data))
+            return R(json.dumps({"success": True, "result": {"id": "hd-id-1"}}).encode())
+        return R(json.dumps({"success": True, "result": read_back}).encode())
+    old = (lat.urllib.request.urlopen, os.environ.get("CLOUDFLARE_API_TOKEN"), os.environ.get("CLOUDFLARE_ACCOUNT_ID"), os.environ.get("PWV"))
+    lat.urllib.request.urlopen = urlopen
+    os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["PWV"] = "x" * 30, ACCT_ID, "p" * 20
+    err, rc = io.StringIO(), None
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            try:
+                fn(name, opts)
+            except SystemExit as e:
+                rc = e.code
+    finally:
+        lat.urllib.request.urlopen = old[0]
+        for k, v in zip(("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "PWV"), old[1:]):
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+    return rc, err.getvalue(), bodies
+_mk = tempfile.mkdtemp(prefix="mr1214h.")
+base_o = {"host": "rc1212-mysql.mysql.database.azure.com", "port": "3306", "database": "d", "user": "u", "password-env": "PWV", "ca-id": "a" * 32, "made-file": os.path.join(_mk, "made")}
+rc, _e, bodies = hd_call(lat.cmd_hyperdrive_create, "mr1214l-hd70", dict(base_o, **{"origin-connection-limit": "60"}))
+check("hyperdrive-create: --origin-connection-limit 60 sends the top-level origin_connection_limit 60", (rc, [b.get("origin_connection_limit") for b in bodies]), (None, [60]))
+rc, _e, bodies = hd_call(lat.cmd_hyperdrive_create, "mr1214l-hd70", dict(base_o))
+check("hyperdrive-create control: without the flag no origin_connection_limit is sent", (rc, ["origin_connection_limit" in b for b in bodies]), (None, [False]))
+for bad in ("0", "101", "-1", "6.5", "abc", ""):
+    rc, e, bodies = hd_call(lat.cmd_hyperdrive_create, "mr1214l-hd70", dict(base_o, **{"origin-connection-limit": bad}))
+    check("hyperdrive-create: --origin-connection-limit %r is refused before any call" % bad, ("whole number from 1 to 100" in str(rc), bodies), (True, []))
+_cfg = lambda lim: {"name": "mr1214l-hd70", "caching": {"disabled": True}, "mtls": {"sslmode": "VERIFY_IDENTITY", "ca_certificate_id": "a" * 32},
+                    "origin": {"host": "rc1212-mysql.mysql.database.azure.com", "user": "u", "database": "d"}, **({} if lim is None else {"origin_connection_limit": lim})}
+vo = {"ca-id": "a" * 32, "user": "u", "database": "d", "origin-connection-limit": "60"}
+rc, e, _b = hd_call(lat.cmd_hyperdrive_verify, "hd-id-1", vo, _cfg(60))
+check("hyperdrive-verify: a read-back of 60 for a limit of 60 passes (exit 0)", rc, 0)
+rc, e, _b = hd_call(lat.cmd_hyperdrive_verify, "hd-id-1", vo, _cfg(25))
+check("hyperdrive-verify RED: a read-back of 25 for a limit of 60 fails (exit 3) with a clear line", (rc, "read back 25, expected 60" in e), (3, True))
+rc, e, _b = hd_call(lat.cmd_hyperdrive_verify, "hd-id-1", vo, _cfg(None))
+check("hyperdrive-verify RED: a config with no origin_connection_limit fails when one is demanded", (rc, "read back None, expected 60" in e), (3, True))
+rc, e, _b = hd_call(lat.cmd_hyperdrive_verify, "hd-id-1", dict(vo, **{"origin-connection-limit": "60"}), _cfg(True))
+check("hyperdrive-verify RED: a boolean is not a limit", rc, 3)
+rc, e, _b = hd_call(lat.cmd_hyperdrive_verify, "hd-id-1", {k: v for k, v in vo.items() if k != "origin-connection-limit"}, _cfg(None))
+check("hyperdrive-verify control: without the flag the limit is not judged (exit 0)", rc, 0)
+shutil.rmtree(_mk, ignore_errors=True)
+check("job.sh: EVERY Hyperdrive create sends 60 and EVERY verify demands it, and each prints its read-back line",
+      (JOB.count("hyperdrive-create") - JOB.count("hyperdrive-create)") , JOB.count('--origin-connection-limit "$HD_ORIGIN_LIMIT" --made-file'), JOB.count('--database "$db" --origin-connection-limit "$HD_ORIGIN_LIMIT" ||'), JOB.count("origin_connection_limit $HD_ORIGIN_LIMIT (read back)"), "HD_ORIGIN_LIMIT=60" in JOB),
+      (JOB.count("hyperdrive-create") - JOB.count("hyperdrive-create)"), 2, 2, 2, True))
+
+# ---- qtrace of the a-c70 site: ONE request with the held spike token, the line picked out of the Workers Logs read
+if BASH:
+    def run_qtrace(token, code, logs):
+        root = tempfile.mkdtemp(prefix="mr1214q.")
+        try:
+            O, RT = os.path.join(root, "O"), os.path.join(root, "RT")
+            os.makedirs(O); os.makedirs(RT); os.makedirs(os.path.join(root, "bin"))
+            hdrs = os.path.join(root, "curl.args")
+            open(os.path.join(root, "bin", "curl"), "w").write('#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -K) cat "$2" > %s;; esac; shift; done\nprintf %s\n' % (hdrs, code))
+            os.chmod(os.path.join(root, "bin", "curl"), 0o755)
+            tokf = os.path.join(root, "tok")
+            if token: open(tokf, "w").write(token + "\n")
+            logf = os.path.join(RT, "logs.jsonl")
+            open(logf, "w").write(logs)
+            script = "\n".join(["set -u", "O=%s" % O, "RT=%s" % RT, "TOKF=%s" % tokf, fn_text("qtrace_request"), fn_text("qtrace_pick"),
+                                "qtrace_request a-c70 https://x.example; qtrace_pick a-c70 %s" % logf])
+            subprocess.run([BASH, "-c", script], env=dict(os.environ, PATH=os.path.join(root, "bin") + ":" + os.environ["PATH"]), capture_output=True, text=True, timeout=60)
+            out = open(os.path.join(O, "qtrace-a-c70.txt")).read() if os.path.exists(os.path.join(O, "qtrace-a-c70.txt")) else None
+            sent = open(hdrs).read() if os.path.exists(hdrs) else ""
+            return out, sent, open(os.path.join(RT, "qtrace-a-c70.id")).read().strip() if os.path.exists(os.path.join(RT, "qtrace-a-c70.id")) else None
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+    check("qtrace functions exist in job.sh", (bool(fn_text("qtrace_request")), bool(fn_text("qtrace_pick")), "qtrace_request \"$cfg\" \"$url\"" in JOB), (True, True, True))
+    out, sent, qid = run_qtrace("spk-token-1", "200", "")
+    check("qtrace: the request carries the held spike token, x-pf-qtrace: 1 and a perf id", ("x-spike-token: spk-token-1" in sent, "x-pf-qtrace: 1" in sent, "x-perf-id: %s" % qid in sent, bool(qid)), (True, True, True, True))
+    out, sent, qid = run_qtrace("spk-token-1", "200", '{"result": {"events": {"events": []}}}\n')
+    check("qtrace: no log line for the id is a NOT RUN line with its reason, not an empty file", (out or "").startswith("NOT RUN: no qtrace line with id"), True)
+    out, sent, qid = run_qtrace("", "200", "")
+    check("qtrace: no spike token held is a NOT RUN line (no path is built)", ((out or "").startswith("NOT RUN: the job holds no spike token"), sent, qid), (True, "", None))
+    out, sent, qid = run_qtrace("spk-token-1", "403", "")
+    check("qtrace: a non-200 answer is a NOT RUN line with the code", ((out or "").startswith("NOT RUN: the qtrace request of a-c70 answered HTTP 403"), qid), (True, None))
+    # pick, with the id fixed by pre-seeding RT: drive qtrace_pick alone
+    root = tempfile.mkdtemp(prefix="mr1214q2.")
+    try:
+        O, RT = os.path.join(root, "O"), os.path.join(root, "RT")
+        os.makedirs(O); os.makedirs(RT)
+        open(os.path.join(RT, "qtrace-a-c70.id"), "w").write("qfixedid0001\n")
+        logf = os.path.join(RT, "logs.jsonl")
+        open(logf, "w").write(json.dumps({"result": {"events": {"events": [{"source": {"m": "qtrace", "id": "other", "n": 1}}, {"source": {"m": "qtrace", "id": "qfixedid0001", "n": 7, "status": 200}}]}}}) + "\n")
+        subprocess.run([BASH, "-c", "set -u; O=%s; RT=%s; %s qtrace_pick a-c70 %s" % (O, RT, fn_text("qtrace_pick"), logf)], capture_output=True, text=True, timeout=60)
+        got = open(os.path.join(O, "qtrace-a-c70.txt")).read()
+        check("qtrace: the line of the request's id (not another id) is written", (json.loads(got).get("n"), json.loads(got).get("id")), (7, "qfixedid0001"))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
     check("sweep_join: no file in the shipped directory holds what the read returned (cf-connecting-ip is in the log file, not under $O)", [n for n, t in files.items() if "cf-connecting-ip" in t or "203.0.113.9" in t], [])
     out, err, files, called, bud = run_sweep(True, join_json='{"rows_with_id":1,"joined":1,"cpu_joined":0,"join_rate":1.0,"truncated_windows":0}')
     check("sweep_join: no row joined a cpuTimeMs -> the job notes cpu channel off", "cpu channel off" in files.get("notes.txt", ""), True)
     out, err, files, called, bud = run_sweep(True, deadline_in=-500)
-    check("sweep_join: no time before teardown -> no read is started, NOT RUN is noted and the rows are kept", (called, "NOT RUN" in files.get("notes.txt", ""), "a1" in files.get("raw-a-c20.jsonl", "")), (False, True, True))
+    check("sweep_join: no time before teardown -> no read is started, NOT RUN is noted and the rows are kept", (called, "NOT RUN" in files.get("notes.txt", ""), "a1" in files.get("raw-a-c70.jsonl", "")), (False, True, True))
     out, err, files, called, bud = run_sweep(True, deadline_in=10000)
     check("sweep_join: the read budget is at most 300 s", (called, bud), (True, "300"))
     out, err, files, called, bud = run_sweep(True, deadline_in=-420 + 100 + 60, settle="90")
@@ -430,8 +531,8 @@ check("no file names the live database server", [n for n, t in ALL.items() if li
 check("no file touches another lane prefix or a zone", [n for n, t in ALL.items() if re.search(r"mr1214[pw]-|ZONE_ID|zone_id", t)], [])
 check("no em or en dash in any file", [n for n, t in ALL.items() if chr(0x2014) in t or chr(0x2013) in t], [])
 check("the job never passes a secret on a command line: no password or token variable in a curl or node argv", [n for n, t in ALL.items() if re.search(r"--password[= ]\\$|-p\\$\\{?[A-Z]", t)], [])
-check("job.sh: every name it builds starts with mr1214l-", sorted(set(re.findall(r"NAME=(\S+?);", JOB))), ["$WA_SITE", "mr1214l-a100", "mr1214l-a20", "mr1214l-b"])
-check("job.sh: the two Hyperdrive names", sorted(set(re.findall(r"hn=(mr1214l-hd\d+);", JOB))), ["mr1214l-hd100", "mr1214l-hd20"])
+check("job.sh: every name it builds starts with mr1214l-", sorted(set(re.findall(r"NAME=(\S+?);", JOB))), ["$WA_SITE", "mr1214l-a100", "mr1214l-a70", "mr1214l-b"])
+check("job.sh: the two Hyperdrive names", sorted(set(re.findall(r"hn=(mr1214l-hd\d+);", JOB))), ["mr1214l-hd100", "mr1214l-hd70"])
 # ================= the WfP kind a cell (wa-c100) =================
 # ---- lat_cf: the one grammar
 GOOD_NAMES = {"ns": "mr1214l-wa-ns", "worker": "mr1214l-wa-out", "nsscript": "site-mr1214l-wa", "bucket": "wp-wfp-mr1214l-wa-media", "kv": "wp-wfp-mr1214l-wa-oc", "hd": "mr1214l-hdwa"}
@@ -439,7 +540,7 @@ check("grammar: every name of the WfP stack is owned", [lat.owned(n) for n in li
 check("grammar: the production names and near misses are not owned", [lat.owned(n) for n in ("wp-wfp", "wp-wfp-sites", "wp-wfp-outbound", "wp-dispatch", "wp-probe", "pf-purge-budget", "wp-cacheprobe", "site-cacheprobe", "wp-wfp-probe-other", "wp-wfp-x", "site-other", "wp-wfp-mr1214l-")], [False] * 12)
 check("grammar by kind: a namespace has no prefix, a plain Worker is never site-, a namespace script is always site-",
       (lat.owned_ns("wp-mr1214l-x"), lat.owned_worker("site-mr1214l-wa"), lat.owned_ns_script("mr1214l-wa"), lat.owned_bucket("mr1214l-wa"), lat.owned_hd("mr1214l-wa"), lat.owned_kv("site-mr1214l-wa")), (False,) * 6)
-check("grammar by kind: the controls (the right kind passes)", (lat.owned_ns("mr1214l-wa-ns"), lat.owned_worker("wp-mr1214l-wa"), lat.owned_ns_script("site-mr1214l-wa"), lat.owned_bucket("pf-sa-mr1214l-a20-media"), lat.owned_hd("mr1214l-hd20"), lat.owned_kv("mr1214l-wa-sites")), (True,) * 6)
+check("grammar by kind: the controls (the right kind passes)", (lat.owned_ns("mr1214l-wa-ns"), lat.owned_worker("wp-mr1214l-wa"), lat.owned_ns_script("site-mr1214l-wa"), lat.owned_bucket("pf-sa-mr1214l-a70-media"), lat.owned_hd("mr1214l-hd70"), lat.owned_kv("mr1214l-wa-sites")), (True,) * 6)
 r = lat_run("names-check", *["%s:%s" % kv for kv in GOOD_NAMES.items()])
 check("names-check control: the stack names of the job pass", (r.returncode, "names ok: 6" in r.stdout), (0, True))
 for k, bad in (("ns", "wp-wfp"), ("worker", "wp-wfp-outbound"), ("nsscript", "site-cacheprobe"), ("bucket", "wp-wfp-sites-media"), ("kv", "wp-wfp-sites"), ("hd", "wp-wfp-x")):
@@ -640,18 +741,18 @@ if BASH:
     check("job wa-c100 control: the real names pass the guards, the one-grammar check is asked, and token-check runs with the CA id and --wfp",
           (rc != 23, any(c.startswith("names-check ns:mr1214l-wa-ns ") and "kv:wp-wfp-mr1214l-wa-oc" in c and "nsscript:site-mr1214l-wa" in c for c in calls), any(c.startswith("token-check --ca-id " + UUID + " --wfp") for c in calls)), (True, True, True))
     shutil.rmtree(root, ignore_errors=True)
-    rc, out, calls, root = run_job2("wa-c100", wacreds(extra="C20_USER=u\n"))
-    check("job wa-c100: a C20 key is not in its fixed list", ("not in the fixed list" in out, "STEP 1" in out), (True, False))
+    rc, out, calls, root = run_job2("wa-c100", wacreds(extra="C70_USER=u\n"))
+    check("job wa-c100: a C70 key is not in its fixed list", ("not in the fixed list" in out, "STEP 1" in out), (True, False))
     stopf = os.path.join(root, "out", "STOP.txt")
     check("job wa-c100 (box w5): the creds key check runs BEFORE the finalize trap: exit 19, the real reason is in out/STOP.txt, and the finalize never ran (it would have hidden it)",
           (rc, os.path.exists(stopf) and "not in the fixed list" in open(stopf).read(), "finalize start" in out), (19, True, False))
-    shutil.rmtree(root, ignore_errors=True)  # the root of the C20 key test above
-    gjob = JOB.replace('python3 -I "$S/scan.py" gather', 'sh -c "echo scan: STOP: a secret-named value C20_PASSWORD is shorter than 8 characters ab! >&2; exit 2" x', 1)
+    shutil.rmtree(root, ignore_errors=True)  # the root of the C70 key test above
+    gjob = JOB.replace('python3 -I "$S/scan.py" gather', 'sh -c "echo scan: STOP: a secret-named value C70_PASSWORD is shorter than 8 characters ab! >&2; exit 2" x', 1)
     assert gjob != JOB
-    rc, out, root = run_job("a-c20", creds(), job=gjob)
+    rc, out, root = run_job("a-c70", creds(), job=gjob)
     stopt = open(os.path.join(root, "out", "STOP.txt")).read() if os.path.exists(os.path.join(root, "out", "STOP.txt")) else ""
     check("job finalize (ernst 8): a gather that refuses wipes the output but the STOP line keeps the reason: the failed finalize step, the job rc and step, and scan.py's own line (the key, no value)",
-          (rc >= 20, "could not gather the secret values" in stopt, "job rc 22 at step" in stopt, "C20_PASSWORD" in stopt and "shorter" in stopt, "!" in stopt), (True, True, True, True, False))
+          (rc >= 20, "could not gather the secret values" in stopt, "job rc 22 at step" in stopt, "C70_PASSWORD" in stopt and "shorter" in stopt, "!" in stopt), (True, True, True, True, False))
     shutil.rmtree(root, ignore_errors=True)
     rc, out, calls, root = run_job2("wa-c100", wacreds(drop="C100_DATABASE=mr1214ldb100\n"))
     check("job wa-c100: the C100 keys are required", ("creds.env lacks the key C100_DATABASE" in out, "STEP 1" in out), (True, False))
@@ -908,8 +1009,8 @@ if BASH:
             shutil.rmtree(hp, ignore_errors=True)
     cw = teardown_calls("wp", "mr1214l-b")
     check("D4 teardown of the b cell (kind wp): the Worker, the media bucket and the object cache KV are each deleted by name", (any(c.startswith("worker-delete mr1214l-b") for c in cw), "r2-delete pf-sa-mr1214l-b-media" in cw, "kv-delete pf-sa-mr1214l-b-oc" in cw), (True, True, True))
-    ca = teardown_calls("a", "mr1214l-a20")
-    check("D4 teardown of an a cell: the same two names, by name", ("r2-delete pf-sa-mr1214l-a20-media" in ca, "kv-delete pf-sa-mr1214l-a20-oc" in ca), (True, True))
+    ca = teardown_calls("a", "mr1214l-a70")
+    check("D4 teardown of an a cell: the same two names, by name", ("r2-delete pf-sa-mr1214l-a70-media" in ca, "kv-delete pf-sa-mr1214l-a70-oc" in ca), (True, True))
     # D3: the NAMESPACE and OUTBOUND equalities have their own red case (a name that is neither the constant nor a default), and removing the clause makes the check pass (so the case can go red)
     hp = tempfile.mkdtemp(prefix="mr1214h.")
     try:
@@ -1120,8 +1221,8 @@ if BASH:
             open(os.path.join(hp, "bin", "python3"), "w").write('#!/bin/sh\ncase "$*" in *lat_cf*) echo "lat $3" >> "$REC.order"; [ "$3" = hyperdrive-create ] && echo 0123456789abcdef0123456789abcdef; exit 0;; esac\nexec %s "$@"\n' % REAL_PY)
             for n_ in ("mysql", "timeout", "node", "python3"): os.chmod(os.path.join(hp, "bin", n_), 0o755)
             open(os.path.join(hp, "ca.pem"), "w").write("x")
-            body = ("SPRINT_HOST=%s; AZ_MYSQL_HOST=%s; CA_PEM=%s/ca.pem; C20_USER=%s; C20_PASSWORD=pwxxxxxxxxxxxx; C20_DATABASE=%s; C100_USER=mr1214lc100; C100_PASSWORD=pwxxxxxxxxxxxx; C100_DATABASE=mr1214ldb100\n"
-                    "LAT=/x/lat_cf.py; ST=%s; HDMADE=%s/hd; SITES_MADE=%s/sites; PFD=/x; RT=%s; PLACEMENT_A=azure:eastus; HD_CA_CERT_ID=c\n%s\n%s\n%s\ndeploy_cfg a-c20; echo \"rc=$?\"\n"
+            body = ("SPRINT_HOST=%s; AZ_MYSQL_HOST=%s; CA_PEM=%s/ca.pem; C70_USER=%s; C70_PASSWORD=pwxxxxxxxxxxxx; C70_DATABASE=%s; C100_USER=mr1214lc100; C100_PASSWORD=pwxxxxxxxxxxxx; C100_DATABASE=mr1214ldb100\n"
+                    "LAT=/x/lat_cf.py; ST=%s; HDMADE=%s/hd; SITES_MADE=%s/sites; PFD=/x; RT=%s; PLACEMENT_A=azure:eastus; HD_CA_CERT_ID=c\n%s\n%s\n%s\ndeploy_cfg a-c70; echo \"rc=$?\"\n"
                     % (HOST, HOST, hp, user, db, hp, hp, hp, hp, fn_one("mysql_sql"), fn_one("reset_schema"), fn_one("deploy_cfg")))  # planted fake, gitleaks:allow
             hf = os.path.join(hp, "h.sh"); open(hf, "w").write(body)
             r = subprocess.run([BASH, hf], capture_output=True, text=True, timeout=60, env=dict(os.environ, PATH=os.path.join(hp, "bin") + ":" + os.environ["PATH"], REC=rec, STICKY=sticky))
@@ -1131,7 +1232,7 @@ if BASH:
     out_, order_ = a_harness("t1\nt2\n")
 
     check("a cell: order is DROP, then hyperdrive-create, then the site add (worker add)", ((order_[:1] or [""])[0].startswith("mysql DROP"), (order_[1:2] or [""])[0], (order_[-1:] or [""])[0].startswith("node ")), (True, "lat hyperdrive-create", True))
-    check("a cell (ernst 1): every DROP for the c20 cell names the C20 database (mr1214ldb20) and never the C100 one (the two differ, the stand-in records --database)", [o for o in order_ if o.startswith("mysql DROP")], ["mysql DROP on mr1214ldb20"])
+    check("a cell (ernst 1): every DROP for the c70 cell names the C70 database (mr1214ldb20) and never the C100 one (the two differ, the stand-in records --database)", [o for o in order_ if o.startswith("mysql DROP")], ["mysql DROP on mr1214ldb20"])
     out_, order_ = a_harness("")
     check("a cell control: an already empty database sends no DROP and goes on to the Hyperdrive create", (any(o.startswith("mysql DROP") for o in order_), "lat hyperdrive-create" in order_), (False, True))
     out_, order_ = a_harness("t1\nt2\n", sticky="1")
