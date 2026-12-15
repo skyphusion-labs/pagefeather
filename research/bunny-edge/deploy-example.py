@@ -37,6 +37,7 @@ MYSQL_API = f'?api-version={MYSQL_API_VERSION}'
 RUN_NAME = re.compile(r'pf-edge-[a-f0-9]{16}')
 SUBSCRIPTION = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 DATABASE_ID = re.compile(r'db_[A-Za-z0-9]+')
+SMTP_RELAY = re.compile(r'(?=.{1,253}:)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?:(?:465|587)', re.IGNORECASE | re.ASCII)
 CLIENT = build_opener(NoRedirect())
 
 
@@ -792,8 +793,11 @@ class Deployment:
                 configuration['BUNNY_JOB_SNAPSHOTS'] = '1'
         if getattr(args, 'resend_token', None):
             configuration.update(BUNNY_RESEND_TOKEN=args.resend_token, MAIL_FROM=args.mail_from)
-            if args.mail_allowed_to:
-                configuration['MAIL_ALLOWED_TO'] = args.mail_allowed_to
+        smtp_relay = getattr(args, 'smtp_plugin_relay', None)
+        if smtp_relay:
+            configuration['SMTP_PLUGIN_RELAY'] = smtp_relay
+        if getattr(args, 'mail_allowed_to', None):
+            configuration['MAIL_ALLOWED_TO'] = args.mail_allowed_to
         if args.public_assets:
             configuration['PROBE_PUBLIC_ASSETS'] = '1'
         for filename, key in (('php.wasm', 'PHP_WASM_SHA256'), ('site.zip', 'SITE_ZIP_SHA256')):
@@ -879,6 +883,7 @@ def main():
             entry.add_argument('--resend-token-file', type=Path)
             entry.add_argument('--mail-from')
             entry.add_argument('--mail-allowed-to')
+            entry.add_argument('--smtp-plugin-relay', help='WordPress SMTP relay DNS name and port 465 or 587')
     args = parser.parse_args()
     os.umask(0o077)
     path = args.directory.resolve()
@@ -905,8 +910,14 @@ def main():
                 raise ValueError('Azure MySQL needs a subscription, CA bundle, workstation IP and Bunny firewall coverage')
             if args.snapshot and not (args.sqlite and args.qstash_token):
                 raise ValueError('Daily snapshots need SQLite and a QStash token')
-            if bool(args.resend_token_file) != bool(args.mail_from) or (args.mail_from and not args.qstash_token) or (args.mail_allowed_to and not args.mail_from):
-                raise ValueError('Mail requires a Resend token file, a verified sender and a QStash token')
+            if args.smtp_plugin_relay and not SMTP_RELAY.fullmatch(args.smtp_plugin_relay):
+                raise ValueError('--smtp-plugin-relay requires a DNS hostname followed by :465 or :587')
+            if args.smtp_plugin_relay and (args.resend_token_file or args.mail_from):
+                raise ValueError('Choose either a WordPress SMTP relay or Resend for this fixture')
+            if bool(args.resend_token_file) != bool(args.mail_from) or (args.mail_from and not args.qstash_token):
+                raise ValueError('Resend requires a token file, a verified sender and a QStash token')
+            if args.mail_allowed_to and not (args.mail_from or args.smtp_plugin_relay):
+                raise ValueError('--mail-allowed-to requires an SMTP relay or a Resend sender')
             args.resend_token = secret_file(args.resend_token_file) if args.resend_token_file else None
             args.optimizer = optimizer_config(args.optimizer_config) if args.optimizer_config else {}
             for asset in ('php.wasm', 'site.zip'):

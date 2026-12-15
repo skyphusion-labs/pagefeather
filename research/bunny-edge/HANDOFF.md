@@ -240,6 +240,7 @@ Put no credentials in the repository or the shell command line.
 | `BUNNY_MYSQL_HOST`, `BUNNY_MYSQL_PORT`, `BUNNY_MYSQL_DATABASE`, `BUNNY_MYSQL_USER`, `BUNNY_MYSQL_PASSWORD` | MySQL DNS hostname, port (default 3306), schema, site user, and site user password as a secret. Use the server's DNS name for certificate verification. |
 | `BUNNY_MYSQL_CA_1` through `BUNNY_MYSQL_CA_4` | Optional consecutive pieces of the base64-encoded public CA bundle. Keep each piece below 2 KB. Deno uses its trust store when these are absent. |
 | `BUNNY_SQL_URL`, `BUNNY_SQL_TOKEN`, `PROBE_OPTIMIZED` | For SQLite, set the pipeline URL, database token as a secret, and `1` for the measured SQL settings. |
+| `SMTP_PLUGIN_RELAY` | Optional relay DNS name and port for a [WordPress SMTP plugin](../../deploy/README.md#smtp-with-a-wordpress-mail-plugin). |
 
 For Azure, use the recommended CA certificates. The following command
 prints only the public certificate pieces so you can append them to the

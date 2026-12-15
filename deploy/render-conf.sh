@@ -101,7 +101,7 @@ render_conf() {
   # From address: MAIL_FROM, else wordpress@<site host> when that host can send
   # (runtime/mail-from.mjs). A workers.dev host sends nothing.
   # #1056: MAIL_ALLOWED_TO, the destination allowlist (allowed_destination_addresses), as c1 has.
-  SITE_ORIGIN="$SITE_ORIGIN" MAIL_FROM="${MAIL_FROM:-}" MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" node "$APP/mail-from.mjs" --binding
+  SITE_ORIGIN="$SITE_ORIGIN" MAIL_FROM="${MAIL_FROM:-}" MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" node "$APP/mail-from.mjs" --binding || return 1
   echo '[assets]'; echo 'directory = "build/public"'; echo 'binding = "ASSETS"'; echo 'not_found_handling = "none"'
   # #563: a remote build serves its packs from the Worker only (a-settings.sh, #412). #598: b-dosql too (on by default,
   # deploy/lib/remote-packs.sh; deploy.sh applies remote_pack_defaults before this render).
@@ -123,7 +123,7 @@ render_conf() {
   echo "SITE_NAME = \"$NAME\""
   if [ -n "${SITE_TITLE:-}" ]; then SITE_TITLE="$SITE_TITLE" node "$APP/install-title.mjs" --toml || return 1; fi
   # #1135: MAIL_ALLOWED_TO too, so the runtime pre-check gets the binding's own allowlist (one list, mail-from.mjs).
-  SITE_ORIGIN="$SITE_ORIGIN" MAIL_FROM="${MAIL_FROM:-}" MAIL_FROM_NAME="${MAIL_FROM_NAME:-}" MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" node "$APP/mail-from.mjs" --vars
+  SITE_ORIGIN="$SITE_ORIGIN" MAIL_FROM="${MAIL_FROM:-}" MAIL_FROM_NAME="${MAIL_FROM_NAME:-}" MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" node "$APP/mail-from.mjs" --vars || return 1
   # Hosts PHP may call. Unset writes the default. Empty denies. See http-allow.mjs.
   HTTP_ALLOW=$(node "$APP/http-allow.mjs")
   echo "HTTP_ALLOW_HOSTS = \"$HTTP_ALLOW\""

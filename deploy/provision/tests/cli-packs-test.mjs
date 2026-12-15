@@ -64,7 +64,7 @@ async function add(b, extra) {
   const api = fakeApi();
   const errs = [];
   const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsed, envFor(b, extra),
-    { out: () => {}, err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
+    { out: () => {}, err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 } });
   const deploy = api.calls.find((c) => c.method === 'PUT' && /\/scripts\/site-atest$/.test(c.url));
   const meta = deploy ? JSON.parse(await deploy.body.get('metadata').text()) : null;
   return { r, api, meta, errText: errs.join('\n') };
@@ -212,7 +212,7 @@ for (const phase of ['headers', 'body']) {
   const f = dohStub(2);
   const errs = [];
   await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: async (u, i) => { if (i && i.method === 'POST' && u.endsWith('/_install')) order.push('install'); return inner(u, i); } },
-    parsed, envFor(b), { out: () => {}, err: (s) => errs.push(s), dnsFetch: async (u, i) => { order.push('doh'); return f(u, i); }, dnsOpts: { sleep: async () => {}, intervalMs: 1 }, provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
+    parsed, envFor(b), { out: () => {}, err: (s) => errs.push(s), dnsFetch: async (u, i) => { order.push('doh'); return f(u, i); }, dnsOpts: { sleep: async () => {}, intervalMs: 1 }, provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 } });
   const firstInstall = order.indexOf('install');
   ok('wait runs before the first install request, and it resolved', firstInstall > 0 && order.slice(0, firstInstall).every((x) => x === 'doh') && errs.some((e) => /resolves on a public resolver/.test(e)));
 }
@@ -222,7 +222,7 @@ for (const phase of ['headers', 'body']) {
   const errs = [];
   const inst = api.fetchImpl;
   const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: async (u, i) => (i && i.method === 'POST' && u.endsWith('/_install') ? { ok: false, status: 503, json: async () => ({}), text: async () => 'no' } : inst(u, i)) },
-    parsed, envFor(b, { DNS_WAIT_S: '1' }), { out: () => {}, err: (s) => errs.push(s), dnsFetch: dohStub(1e9), dnsOpts: { sleep: async () => {}, intervalMs: 1000, now: (() => { let t = 0; return () => (t += 600); })() }, provisionOverrides: { installRetries: 1, installIntervalMs: 0 } });
+    parsed, envFor(b, { DNS_WAIT_S: '1' }), { out: () => {}, err: (s) => errs.push(s), dnsFetch: dohStub(1e9), dnsOpts: { sleep: async () => {}, intervalMs: 1000, now: (() => { let t = 0; return () => (t += 600); })() }, provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 } });
   const text = errs.join('\n');
   ok('DNS timeout: exit 1, finish step and the cache-flush hint are both printed', r.exitCode === 1 && /Finish it by hand|cannot be finished by hand/.test(text) && /flush its resolver cache/.test(text));
 }

@@ -322,7 +322,8 @@ class ExampleTest(unittest.TestCase):
         run_dir.mkdir()
         self.run.directory = run_dir
         args = SimpleNamespace(assets=self.directory, azure_ca=self.directory / 'ca.pem',
-                               workstation_ip='192.0.2.8', font=None, public_assets=None, wordpress_only=False)
+                               workstation_ip='192.0.2.8', font=None, public_assets=None, wordpress_only=False,
+                               smtp_plugin_relay='smtp.example.com:587', mail_allowed_to='tester@example.com')
         credentials = {'host': 'db.mysql.database.azure.com', 'port': 3306, 'user': 'pfwp',
                        'database': 'wordpress', 'password': 'test-only-password'}
         script = {'id': 7, 'hostname': 'https://test.bunny.run'}
@@ -341,6 +342,10 @@ class ExampleTest(unittest.TestCase):
         self.assertNotIn(credentials['password'], repr(steps))
         self.assertNotIn(media['accessKey'], repr(steps))
         self.assertIn(credentials['password'], (run_dir / 'site.env').read_text())
+        env = dict(line.split('=', 1) for line in (run_dir / 'site.env').read_text().splitlines())
+        self.assertEqual(env['SMTP_PLUGIN_RELAY'], 'smtp.example.com:587')
+        self.assertEqual(env['MAIL_ALLOWED_TO'], 'tester@example.com')
+        self.assertNotIn('BUNNY_RESEND_TOKEN', env)
         self.assertEqual((run_dir / 'site.env').stat().st_mode & 0o777, 0o600)
         self.assertTrue(self.run.state['published'])
 
