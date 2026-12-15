@@ -2,7 +2,7 @@
 
 This page moves a blog from Workers Free to a new approach A site on Azure Database for MySQL. The Free blog stays as it is. You make a second site, copy the data into it, check the copy, and then you choose which site to use.
 
-**Not yet proven end to end.** Each piece was tested alone. Nobody has yet run the whole path, from a Free blog to a working Azure site, on a real account. Read [Limits](#limits) before you start.
+**Run once end to end, on Workers Paid.** On 2026-12-15 the whole path ran on a test account: a built-in-database blog to an approach A site on Azure, with posts, pages, a comment, users and uploads equal on both sides ([run record](#the-2026-12-15-run)). The old blog ran on Workers Paid in that run. A move from a blog on Workers Free is not measured. Read [Limits](#limits) before you start.
 
 ## Who this is for
 
@@ -34,11 +34,11 @@ You do not need to move. A Free blog keeps working on Free. The move is optional
 ## What you need
 
 - A Cloudflare account on **Workers Paid** ($5 a month). Approach A is refused on Free. The old blog may stay on Free or Paid.
-- An Azure Database for MySQL, and its Hyperdrive config id. [Onboarding](onboarding.md#step-1-choose-a-mysql-provider) shows how (`onboard azure`). The server bills you apart from Cloudflare, also when nobody visits the site ([cost](cost.md#the-mysql-option-the-database-server)).
+- An Azure Database for MySQL server ([deploy/azure-mysql](../../deploy/azure-mysql/README.md)) and its admin login, in a mode 600 file. Step 1 makes the site's database, its user and its Hyperdrive config. The server bills you apart from Cloudflare, also when nobody visits the site ([cost](cost.md#the-mysql-option-the-database-server)).
 - The old blog's address, its media bucket name and its spike token (see [Before you start](#before-you-start)).
 - A clone of this repository on macOS or Linux (on Windows, use WSL), with these installed: Node.js 22 or later, `python3`, `curl`, `git`, `php` with the `pdo_sqlite` extension, and the `mysql` and `mysqldump` clients. Check PHP with `php -m | grep -x pdo_sqlite`. The tools of [Start here, step 2](start-here.md#step-2-install-the-tools-in-your-terminal) cover most of this; they install no PHP and no MySQL client.
 - The clone must have the build of the pagefeather engine (`runtime/build/`). `deploy/deploy.sh` makes it. If you have not run `deploy.sh` in this clone, run `runtime/build.sh` first. The import compares the old blog's WordPress version with this build.
-- A Cloudflare API token with the permissions that [Start here (Workers Paid)](start-paid.md#what-you-need) lists, and the media step needs **Workers R2 Storage** Write too (it makes short-lived R2 keys). Set an end date on the token and delete it when you are done.
+- A Cloudflare API token on the account of the new site. The 2026-12-15 run used one token with these account permissions, and every step passed with it: **Workers Scripts** Write, **Workers KV Storage** Write, **Workers R2 Storage** Write (the media step makes short-lived R2 keys with it), **Hyperdrive** Write, **Account: SSL and Certificates** Write (`onboard azure`), and **Account Settings** Read. Set an end date on the token and delete it when you are done.
 - Free disk space: about the size of your uploads, for the media step.
 - A way to open and close one Azure firewall rule for your own computer. The Azure server admits only Cloudflare's address ranges, so the copy cannot reach it from your computer until you add a named rule. The pattern, with the trap that removes the rule, is in [Azure MySQL: admin access](../../deploy/azure-mysql/README.md#admin-access-no-standing-rule). A new rule can take up to 5 minutes to work.
 
@@ -67,34 +67,66 @@ Every secret comes from a file or the environment, never from the command line.
 
 Use your own names in place of `my-blog` (old) and `my-site` (new). Run every command from the top folder of your clone, with `umask 077` set in the same shell.
 
-### 1. Make the new site
+### 1. Open the firewall rule and make the database
+
+Open the named rule for your IP ([admin access](../../deploy/azure-mysql/README.md#admin-access-no-standing-rule)), and wait until it works. Every step that talks to the server from your computer needs it: this step, steps 4 and 7.
+
+**Your address can change during the move.** If a step that worked before now times out, read your address again (step 1 of admin access). If it changed, make a second rule for the new address, with its own name. Delete every rule you made in step 9. In the 2026-12-15 run the address changed after 6 minutes, with WARP off.
+
+Then make the site's database, its user and its Hyperdrive config with `onboard azure` ([onboarding](onboarding.md#step-2-set-up-the-hyperdrive-configuration)). It needs the server's admin login in the environment, from your mode 600 file, never typed on the command line:
 
 ```sh
 export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=...
-npx pagefeather@<version> worker add --kind a my-site --hyperdrive <config-id> --placement azure:<region> --token-file ~/pf-move/new.token
+export AZ_MYSQL_HOST=<server>.mysql.database.azure.com AZ_MYSQL_ADMIN_USER=... AZ_MYSQL_ADMIN_PASSWORD=...
+node deploy/onboard/onboard.mjs azure --name my-site --placement azure:<region> --out ~/pf-move/onboard.env
 ```
 
-[Start here (Workers Paid)](start-paid.md#make-the-site) explains this command, the pinned version, the 2 minutes it takes and its exit codes. Do not go on until it exits 0. The new token file `new.token` is the new site's spike token.
+It prints the Hyperdrive config id (`hyperdrive_id`), the database (`my-site` without the hyphens: `mysite`) and the user. It keeps no password of the site user.
 
-### 2. Open the firewall rule and write the database login
-
-Open the named rule for your IP ([admin access](../../deploy/azure-mysql/README.md#admin-access-no-standing-rule)), and wait until it works. Then put the new database's login in the environment of your shell:
+### 2. Make the new site
 
 ```sh
-export MYSQL_HOST=... MYSQL_USER=... MYSQL_PASSWORD=... MYSQL_DATABASE=...
+npx pagefeather@<version> worker add --kind a my-site --hyperdrive <config-id> --placement azure:<region> --token-file ~/pf-move/new.token --admin-file ~/pf-move/new.admin.json
 ```
+
+[Start here (Workers Paid)](start-paid.md#make-the-site) explains this command, the pinned version, the 2 minutes it takes and its exit codes. The new token file `new.token` is the new site's spike token.
+
+Do not go on until the post-install check passes. In the 2026-12-15 run, version 0.5.0 exited 1 with one failed line, `/_ocversions: ... no versions table`, on a site that worked. If that is the only failed line, install the table and check again (from your clone):
+
+```sh
+printf 'header = "x-spike-token: %s"\n' "$(cat ~/pf-move/new.token)" | curl -q -s -K - -X POST 'https://my-site.<your-workers.dev-name>.workers.dev/_ocversions?op=install'
+SPIKE_TOKEN="$(cat ~/pf-move/new.token)" deploy/doctor --check https://my-site.<your-workers.dev-name>.workers.dev
+```
+
+The check must print `site check: passed`.
+
+### 3. Write the database login
+
+The load connects to the new database with the `mysql` client. `onboard azure` kept no password for the site user, so use the server's admin login, limited to the site's database by `MYSQL_DATABASE`. It stays in your shell, as in step 1:
+
+```sh
+export MYSQL_HOST="$AZ_MYSQL_HOST" MYSQL_USER="$AZ_MYSQL_ADMIN_USER" MYSQL_PASSWORD="$AZ_MYSQL_ADMIN_PASSWORD" MYSQL_DATABASE=mysite
+```
+
+The other way is the site user: rotate its password ([rotation](../../deploy/azure-mysql/README.md#rotation-f4)), and put the new password in the site's Hyperdrive config before the load. That way was not run.
 
 Optional: `MYSQL_PORT`, and `MYSQL_SSL_MODE` (default `VERIFY_IDENTITY`; it needs a CA bundle, and the loader finds the system one). The load writes the login to a mode 600 option file, removes your `MYSQL_PASSWORD` from its children and deletes the file when it ends ([import README](../../deploy/import/README.md#approach-a-on-wfp)).
 
-### 3. Get the new site's own table layout
+### 4. Get the new site's own table layout
 
 The new site's tables are made by its own install. The converter needs their `CREATE TABLE` text, because the old blog's layout differs.
 
+The login goes in a client option file (mode 600), not on the command line, and the client checks the server certificate and name. On Linux, use `/etc/ssl/certs/ca-certificates.crt` in place of `/etc/ssl/cert.pem` (macOS):
+
 ```sh
-mysqldump --no-data --skip-comments --no-tablespaces -h "$MYSQL_HOST" -u "$MYSQL_USER" -p "$MYSQL_DATABASE" > ~/pf-move/native.sql
+printf '[client]\nhost=%s\nuser=%s\npassword=%s\nssl-mode=VERIFY_IDENTITY\nssl-ca=%s\n' "$MYSQL_HOST" "$MYSQL_USER" "$MYSQL_PASSWORD" /etc/ssl/cert.pem > ~/pf-move/my.cnf
+mysqldump --defaults-file=$HOME/pf-move/my.cnf --no-data --skip-comments --no-tablespaces "$MYSQL_DATABASE" > ~/pf-move/native.sql
+grep -c '^CREATE TABLE' ~/pf-move/native.sql
 ```
 
-### 4. Hold the old blog's cron
+The count must be 13 or more (the WordPress tables and the versions table). The file can also hold the versions triggers; the converter reads only the `CREATE TABLE` statements.
+
+### 5. Hold the old blog's cron
 
 The hold stops the old blog's scheduled jobs from writing while you copy. It holds for 60 seconds to 2 hours (`ms` is milliseconds). It ends by itself.
 
@@ -106,7 +138,7 @@ The answer must be `"held":true`. A `404` means the old blog was built before th
 
 **The hold does not block visitors or admins.** A comment, or a save in wp-admin, during the copy is a write. The converter notices a write that adds or removes a row, and stops (next step). It does not notice an edit of a row that already exists, such as a changed post. Do not edit the old blog until the copy is done.
 
-### 5. Export the rows and convert them
+### 6. Export the rows and convert them
 
 ```sh
 python3 deploy/import/dosql-to-mysqldump.py --url https://my-blog.<your-workers.dev-name>.workers.dev --ddl ~/pf-move/native.sql --out ~/pf-move/dump.sql --token-file ~/pf-move/old.token
@@ -122,7 +154,7 @@ End the hold when it is done:
 printf 'header = "x-spike-token: %s"\n' "$(cat ~/pf-move/old.token)" | curl -q -s -K - -X POST 'https://my-blog.<your-workers.dev-name>.workers.dev/_hold?off=1'
 ```
 
-### 6. Load the database
+### 7. Load the database
 
 **Run the dry run first.** It reads the dump and the new site, and it stops before it changes anything.
 
@@ -130,7 +162,17 @@ printf 'header = "x-spike-token: %s"\n' "$(cat ~/pf-move/old.token)" | curl -q -
 DRY_RUN=1 VARIANT=a A_LOAD_VIA=mysql URL=https://my-site.<your-workers.dev-name>.workers.dev SPIKE_TOKEN="$(cat ~/pf-move/new.token)" DUMP=~/pf-move/dump.sql ./deploy/import.sh
 ```
 
-Read the output. It prints the server version, the table prefix, the number of statements and rows, and how many values got the new address. It must not say `NOT IN THE BUILD` and it must exit 0. If it does say that, see [Limits](#limits). Then run the same line without `DRY_RUN=1`:
+Read the output. It prints the server version, the table prefix, the number of statements and rows, and how many values got the new address. It must not say `NOT IN THE BUILD` and it must exit 0. If it does say that, see [Limits](#limits).
+
+**Check the new site's WordPress version yourself.** The dry run compares the old blog with the build in your clone (`source db_version 61833, build's 64486 (WordPress 7.2): not newer`), not with the new site's Worker. Read the new site's number:
+
+```sh
+mysql --defaults-file=$HOME/pf-move/my.cnf -N -e "SELECT option_value FROM wp_options WHERE option_name='db_version'" "$MYSQL_DATABASE"
+```
+
+It must be equal to or higher than the `source db_version` of the dry run. If it is lower, the new site runs an older WordPress than the old blog: do not load. Make the new site with a release at least as new as the old blog. In the 2026-12-15 run, the first old blog was built from main (64486) and the new site, made with 0.5.0, had 61833. The dry run passed all the same. The run made the old blog again from the v0.5.0 tag (61833 on both sides). A `worker update` of the new site to a newer bundle was not run.
+
+Then run the same line without `DRY_RUN=1`:
 
 ```sh
 VARIANT=a A_LOAD_VIA=mysql URL=https://my-site.<your-workers.dev-name>.workers.dev SPIKE_TOKEN="$(cat ~/pf-move/new.token)" DUMP=~/pf-move/dump.sql ./deploy/import.sh
@@ -140,7 +182,7 @@ VARIANT=a A_LOAD_VIA=mysql URL=https://my-site.<your-workers.dev-name>.workers.d
 
 `SPIKE_TOKEN="$(cat ...)"` puts the token in the environment of that one command, not in its arguments.
 
-### 7. Copy the uploads
+### 8. Copy the uploads
 
 Skip this step if the old blog has no media bucket.
 
@@ -152,9 +194,9 @@ The second name is the new site's bucket: `worker add` makes `pf-sa-<name>-media
 
 Uploads are copied as they are, HTML and SVG files included.
 
-### 8. Close the firewall rule
+### 9. Close the firewall rule
 
-Remove the named Azure rule, and read back that it is gone ([admin access](../../deploy/azure-mysql/README.md#admin-access-no-standing-rule)). A rule left open is a standing hole.
+Remove every named Azure rule you made (one for each address, step 1), each by its exact name, and read back that none is left ([admin access](../../deploy/azure-mysql/README.md#admin-access-no-standing-rule)). A rule left open is a standing hole.
 
 ## Read it back
 
@@ -172,7 +214,7 @@ The old blog is never written, except by the hold. It stays whole until you dele
 
 | What happened | State left | What to do |
 | --- | --- | --- |
-| The converter exits non-zero (a table is short, or a write happened) | Nothing written anywhere. The hold may still be on. | End the hold (step 4, `?off=1`). Run the hold and the converter again. |
+| The converter exits non-zero (a table is short, or a write happened) | Nothing written anywhere. The hold may still be on. | End the hold (step 5, `?off=1`). Run the hold and the converter again. |
 | You forgot to end the hold, or the shell died | The old blog's scheduled jobs wait. Visitors are not blocked. | It ends by itself at the time you set, at most 2 hours. Or end it now with `?off=1`. |
 | `/_hold` or `/_mysqlexport` answers 404 | Nothing | The old blog was built before these routes. See [Limits](#limits). |
 | The dry run or the load says the server refused a `CREATE TABLE` | Nothing changed | Fix the cause it names. Run again. |
@@ -180,13 +222,15 @@ The old blog is never written, except by the hold. It stays whole until you dele
 | The row counts differ after the load | The new site is loaded and wrong | Do not use it. Hold again, convert again, load again. The old blog is the source of truth. |
 | `media-move.sh` stops part way | The new bucket is partly full | Run it again. |
 
-**Undo.** Nothing replaced the old blog, so there is no cut-over to undo. The old address keeps serving. To throw the new site away, follow [Remove the site](start-paid.md#remove-the-site): `worker remove my-site`, then delete its database and its media bucket by hand (`worker remove` deletes neither). A database that bills, bills until you delete it.
+**Undo.** Nothing replaced the old blog, so there is no cut-over to undo. The old address keeps serving. To throw the new site away, follow [Remove the site](start-paid.md#remove-the-site): `worker remove my-site` deletes the Worker and its KV namespace. Then delete by hand what it keeps: the media bucket (empty it first), the Hyperdrive config, and the database and its user (`python3 -I deploy/azure-mysql/site_db.py drop --database mysite --user <user>`, with the admin login in the environment and the firewall rule open). The 2026-12-15 run removed all of these this way and read each back gone.
 
 **Clean up.** Delete `~/pf-move` (it holds password hashes and e-mail addresses), the token files, and the API token in Cloudflare. Check that the Azure firewall rule is gone.
 
 ## Limits
 
-- **Not yet proven end to end.** The converter was tested offline and its values were loaded into a local MySQL 8.4 (2026-12-12). The media tool has an offline test and no live run. `import.sh` with `A_LOAD_VIA=mysql` has run on other sites, and a copy of a 97,196-row store loaded twice, with all 52 tables equal ([#479, M3](https://github.com/skyphusion-labs/pagefeather/issues/479)). It has not run on a site made by `worker add`. No one has timed a real blog. Do not use this on a blog you cannot rebuild. Keep the old blog.
+- **Run once, on Workers Paid, on a small blog.** One run on 2026-12-15 (below): 188 rows in 12 tables and 3 uploads. A blog on Workers Free, a big blog and the time a real blog takes are not measured. Do not use this on a blog you cannot rebuild. Keep the old blog.
+- **An address followed by a full stop is not changed.** The replace changes the old address only where no letter, digit, `.`, `:` or `-` follows it (`deploy/import/search-replace.py`), so that `https://blog.example` does not match inside `https://blog.example.org`. In the 2026-12-15 run one value kept the old address: the draft Privacy Policy page says `Our website address is: https://<old>.workers.dev.` (the host is followed by a full stop). Search your content for the old address after the load.
+- **A blog made with `worker add --kind wp`.** Version 0.5.0 of the package cannot make one: it needs a local bundle (`BDOSQL_BUNDLE_DIR`), and with one it stops at the upload (`binding OC_KV ... must have a namespace_id`; fixed on main by #2565, after 0.5.0). The 2026-12-15 run made its old blog with the CLI of a clone of main and a bundle built from the v0.5.0 tag.
 - **Your plugins and theme do not move.** A new site made by `worker add` has the release bundle only. The import checks the plugins against the build in your clone, not against the new site's Worker. If your clone's build has a plugin that the Worker does not, the check passes and the plugin is still missing. Compare the active plugins of the old and the new site yourself. `ALLOW_MISSING=1` skips the check and is not advised.
 - **No freeze.** There is no write freeze for a Free blog; the hold stops only the cron. A write that adds or removes a row during the copy makes the converter stop. An edit of an existing row is not detected, and the copy can then hold the old value. Do not edit the old blog during the copy. Counts cannot prove that no row was edited.
 - **An old blog may lack the export route.** A site built before the route `/_mysqlexport` has no export. The fix is a redeploy with the same command that made it. That changes the old blog's code. Whether a redeploy keeps the data on Workers Free is not measured.
@@ -197,3 +241,15 @@ The old blog is never written, except by the hold. It stays whole until you dele
 - **Newer source.** If the old blog's WordPress is newer than the build in your clone, the import stops before it changes anything.
 - **A big dump needs memory.** The import reads the dump through PHP. `IMPORT_PHP_MEM` raises the limit ([import README](../../deploy/import/README.md)).
 - **Azure.** Each query on the MySQL option costs about 15 ms, and a post save makes about 100 of them ([start-paid limits](start-paid.md#at-a-glance)). The other limits of approach A are on the [limits page](limits.md).
+
+## The 2026-12-15 run
+
+One run of every step above, on a test account on Workers Paid, with the Azure server `adopt1215-mysql` (MySQL 8.0.46, East US). Times are UTC. The full record is on [#1750](https://github.com/skyphusion-labs/pagefeather/issues/1750).
+
+- Tools: a clone at main `018d0c8e` (the import, the converter, `media-move.sh`, `onboard.mjs`, `site_db.py`, the CLI for the old blog). New site: `npx pagefeather@0.5.0 worker add --kind a` (the release bundle, verified against its pin). Old blog: `worker add --kind wp` with a b-dosql bundle built from the tag v0.5.0 (`d0b44f8e`).
+- 10:40 firewall rule; `onboard azure` made the database, the user and the Hyperdrive config (`VERIFY_IDENTITY`, the CA reused). 10:40 to 10:44 `worker add --kind a`: exit 1 on `/_ocversions` only; `POST /_ocversions?op=install`, then `deploy/doctor --check` passed. 10:46 the address changed; a second rule.
+- 11:14 to 11:17 the old blog; 3 posts, 1 page, 1 comment and 3 uploads made through REST. 11:17 hold, converter (12 tables, 188 rows, the completeness check held), hold off. Dry run: `source db_version 61833, build's 64486`; new site 61833.
+- 11:17:40 to 11:18:03 the load: `rows: every table matches (188 rows in 12 tables)`, both versions schemas installed and read back, `GET / -> 200, title: mv1215-old`.
+- 11:18:07 to 11:18:13 `media-move.sh`: 3 sent, second run 0 sent, `media read-back: equal (3 objects, 1135 bytes)`.
+- Read back as the admin, through REST (`X-WP-Total`), old and new: posts 4 and 4, pages 3 and 3, media 3 and 3, comments 2 and 2, users 1 and 1. The old blog's admin password logged in to the new site; the new site's own admin password was refused. All 3 uploads read over HTTP from both sites had equal SHA-256. `home` and `siteurl` named the new address.
+- 11:19 to 11:22 removal: both Workers, their KV namespaces, both media buckets, the Hyperdrive config, the database and its user, both firewall rules and the API token, each read back gone.
