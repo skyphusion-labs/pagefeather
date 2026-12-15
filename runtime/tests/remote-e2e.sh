@@ -85,8 +85,12 @@ PY
 }
 run_case() { # run_case <label> <DEV_VARS> <python test on the perf_sum line>
   local label=$1 vars=$2 want=$3
-  ./run.sh --stop >/dev/null 2>&1; [ -n "$STATE" ] && rm -rf "$STATE"
-  STATE=$(mktemp -d "${TMPDIR:-/tmp}/remote-e2e.XXXXXX"); export PERSIST_TO=$STATE
+  if [ -n "$STATE" ] || [ -n "${PORT:-}" ] || [ -f .dev-port ] || [ -f .dev-8797.pid ]; then
+    ./run.sh --stop >/dev/null || { echo "FAIL $label: previous wrangler dev did not stop"; bad=1; return; }
+  fi
+  [ -n "$STATE" ] && rm -rf "$STATE"
+  STATE=$(mktemp -d "${TMPDIR:-/tmp}/remote-e2e.XXXXXX") || { echo "FAIL $label: cannot make a work directory"; bad=1; return; }
+  export PERSIST_TO=$STATE
   [ "$SITE" = 1 ] && [ -n "$SITE_HOLD" ] && vars="${vars:+$vars }SITE_HOLD_KIB:$SITE_HOLD"
   DEV_LOCAL=1 DEV_VARS="$vars" ./run.sh _ping > /dev/null || { echo "FAIL $label: wrangler dev did not start"; bad=1; return; }
   server_port || { echo "FAIL $label: no port"; bad=1; return; }
@@ -146,8 +150,12 @@ done
 if [ "$SITE" = 1 ]; then
   # The lead's ruling on #570: OPcache OFF with SITE_REMOTE is refused at runtime, loudly: a 503 that
   # names it, never a thrash (it cannot fit the fetch budget: every script compiles from source).
-  ./run.sh --stop >/dev/null 2>&1; [ -n "$STATE" ] && rm -rf "$STATE"
-  STATE=$(mktemp -d "${TMPDIR:-/tmp}/remote-e2e.XXXXXX"); export PERSIST_TO=$STATE
+  if [ -n "$STATE" ] || [ -n "${PORT:-}" ] || [ -f .dev-port ] || [ -f .dev-8797.pid ]; then
+    ./run.sh --stop >/dev/null || { echo "FAIL $label: previous wrangler dev did not stop"; bad=1; return; }
+  fi
+  [ -n "$STATE" ] && rm -rf "$STATE"
+  STATE=$(mktemp -d "${TMPDIR:-/tmp}/remote-e2e.XXXXXX") || { echo "FAIL $label: cannot make a work directory"; bad=1; return; }
+  export PERSIST_TO=$STATE
   DEV_LOCAL=1 DEV_VARS="OPCACHE_REMOTE:off" ./run.sh _ping > /dev/null 2>&1 || true
   server_port || true
   if [ -n "${PORT:-}" ]; then
