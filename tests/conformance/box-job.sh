@@ -26,6 +26,14 @@
 # TIERS (#1680, TM-BL1203, BL1203-RULINGS D1). Set at the top of the job script text (never a secret):
 #   SITE_KIND=b-dosql (default; WfP, PF_TIER=WfP) | a (WfP kind a, MySQL through Hyperdrive, PF_TIER=Hyperdrive)
 #            | approach-a (deploy/deploy.sh VARIANT=a, a standalone Worker, PF_TIER=Hyperdrive; BL1681-ANSWER)
+#            | paid-dosql (deploy/deploy.sh VARIANT=b-dosql, a standalone Worker with the built-in Durable Object SQLite on Workers
+#              Paid, PF_TIER="Paid DO", no MySQL; mr1214 lane P b-dosql, a different tier from WfP b-dosql). State in R2 like approach-a;
+#              the wp arm loads the sample store itself (load-sample-store.sh SITE_SOURCE=deploy); WP_STORE=preloaded is refused (no MySQL)
+#   ARMS=import (mr1214, pagefeather#2511; tier a only, and the only arm of its job): the WfP kind a `site import` route of deploy/wfp/README.md
+#   steps 1 to 4 on ONE plain kind a site (SITE_WP, made without IMPORT_*). The source is the sample store dump and the wp-content of
+#   prepare-content.sh (a source of this job's own, not a stock site). Steps: dry run of the import (rc recorded), `site update` with IMPORT_* and
+#   REPLACE_INPUTS=1 (the #2511 step: rc 0 and no "NOT recorded" line), `site import` with A_LOAD_VIA=mysql, the Store API product count and the
+#   home page, then a plain `site update` (accepted only when the inputs were recorded). The verdict lines are in import-result.txt.
 #   ARMS="wp wc wc-api" (default): the arms to run. approach-a refuses wp unless WP_STORE=preloaded (no loader is wired for it here);
 #   kind a loads the sample store itself through the mysql client (#1478 is fixed), unless WP_STORE=preloaded.
 # The MySQL tiers need these creds.env keys (the LEAD makes every PlanetScale database and login before the box; the admin login never
@@ -98,7 +106,7 @@ SITEMAP_TITLE=${SITEMAP_TITLE:-}; OUTBOUND_NAME=${OUTBOUND_NAME:-}   # the stack
 SITE_WP=${SITE_WP:-${SITE_TAG}a}; SITE_WC=${SITE_WC:-${SITE_TAG}b}; SITE_WCAPI=${SITE_WCAPI:-${SITE_TAG}c}
 MYSQL_PROVIDER=${MYSQL_PROVIDER:-planetscale}   # az1212 #2309: planetscale (default) or azure; a job input, never a secret
 SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE:-}; TIER_BAD=""
-OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""   # ab1210 #2154
+OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""; IMPORT_WIN_START=""; IMPORT_WIN_END=""   # ab1210 #2154
 BOOT_SQL_PREFETCH=${BOOT_SQL_PREFETCH:-}   # bq1211 #2201 item 3, #2246
 ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (wp, wc, wc-api), a job input; 1800 to 36000 s, so the token budget below can fit a 24 h token
 DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
@@ -114,9 +122,12 @@ case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lis
   b-dosql)    PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
   a)          PF_TIER_VAL=Hyperdrive; SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
   approach-a) PF_TIER_VAL=Hyperdrive; SITE_SENSITIVE="admin_password spike_token invoice_token wp_salt" ;;
+  paid-dosql) PF_TIER_VAL="Paid DO";  SITE_SENSITIVE="admin_password spike_token invoice_token wp_salt" ;;
   *)          PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt"; TIER_BAD=1 ;;
 esac
 NSENS=$(set -- $SITE_SENSITIVE; echo $#)
+standalone() { case $SITE_KIND in approach-a|paid-dosql) return 0;; esac; return 1; }   # a Worker made by deploy/deploy.sh, state in deploy/terraform (R2); no WfP stack
+mysql_tier() { case $SITE_KIND in a|approach-a) return 0;; esac; return 1; }   # the tiers that have a MySQL database per site
 STACK_SITEMAP=""
 export SITE_KIND STATE_BUCKET_NAME
 SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
@@ -161,7 +172,7 @@ sitemap_guard() {  # reads (a read, not a write) the id of the site map the stac
 }
 tmo() { timeout "$@"; }   # one place for the time limits; the box is Ubuntu (coreutils timeout)
 tf_out() {  # tf_out <site> <output>: approach A keeps its state in deploy/terraform (deploy.sh), the other tiers in deploy/wfp/terraform/site
-  if [ "${SITE_KIND:-b-dosql}" = approach-a ]; then
+  if standalone; then
     ( cd "$PFD" && export NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=${STATE_BUCKET_NAME:-wp-on-cf-tfstate} STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" && . deploy/tf-backend.sh && site_state deploy/terraform >/dev/null && cd deploy/terraform && terraform output -raw "$2" )
   else
     ( cd "$PFD" && . deploy/wfp/lib.sh && tfr site init -input=false >/dev/null && tfr site workspace select "$1" >/dev/null && tfr site output -raw "$2" )
@@ -187,20 +198,21 @@ mysql_env() {  # mysql_env <tag>: exports the site's MySQL settings, the passwor
   export HYPERDRIVE_PROVIDER=${MYSQL_PROVIDER:-planetscale}
   p=$(cred HYPERDRIVE_SQL_MODE); [ -z "$p" ] || export HYPERDRIVE_SQL_MODE=$p
 }
-arm_tags() { local a; for a in $ARMS; do case $a in wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;; esac; done; }
-mysql_need_tags() { [ "$SITE_KIND" = b-dosql ] || arm_tags; }
+arm_tags() { local a; for a in $ARMS; do case $a in import) echo WP;; wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;; esac; done; }
+mysql_need_tags() { if mysql_tier; then arm_tags; fi; }
 mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; echo "$out"; }
 want_arm() { [ -z "$1" ] || case " $ARMS " in *" $1 "*) return 0;; *) return 1;; esac; }
 jobfail() { echo "$*" >> "$ROOT/jobfail.txt"; }
-site_url() { case $SITE_KIND in approach-a) echo "https://$1.$SUB.workers.dev";; *) echo "https://wp-$1.$SUB.workers.dev";; esac; }
+site_url() { case $SITE_KIND in approach-a|paid-dosql) echo "https://$1.$SUB.workers.dev";; *) echo "https://wp-$1.$SUB.workers.dev";; esac; }
 expected_total() {  # expected_total <arm> <kind>: the test total a README cell needs (MUST 11; BL1681-ANSWER: wc-api is 214 on the Hyperdrive tiers and stock, 244 on b-dosql)
-  case $1 in wp) echo 22;; wc) echo 229;; wc-api) if [ "$2" = b-dosql ]; then echo 244; else echo 214; fi;; *) echo 0;; esac
+  case $1 in wp) echo 22;; wc) echo 229;; wc-api) if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 244; else echo 214; fi;; *) echo 0;; esac
 }
 report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' "$1" 2>/dev/null || echo unreadable; }
 total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1" "$SITE_KIND")" ]; }
 job_verdict() {  # the last step of the job: a failed step, a requested arm with no report, or a wrong total makes the job FAIL (MUST 11, pc1202 M6)
   local a
-  for a in $ARMS; do case $a in serial|cache) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done
+  for a in $ARMS; do case $a in serial|cache|import) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done
+  ! want_arm import || [ -s "$O/import-result.txt" ] || jobfail "arm import: no import-result.txt"
   ! want_arm serial || [ -s "$O/serial.csv.txt" ] || jobfail "arm serial: no serial.csv"
   ! want_arm cache || [ -s "$O/cache-check.log.txt" ] || jobfail "arm cache: no cache-check.log"
   ! want_arm cache || [ -s "$O/oc-evidence.json" ] || jobfail "arm cache: no oc-evidence.json"
@@ -214,8 +226,9 @@ resources_add() {  # resources_add <site> <tag>: names only, written BEFORE the 
     case $SITE_KIND in
       a) echo "hyperdrive-config wp-wfp-$s"; echo "kv-namespace wp-wfp-$s-oc" ;;
       approach-a) echo "worker $s"; echo "hyperdrive-config $s"; echo "kv-namespace $s-oc"; echo "r2-bucket $s-media"; echo "terraform-state env:/$s/deploy/$s/terraform.tfstate in $STATE_BUCKET_NAME" ;;
+      paid-dosql) echo "worker $s"; echo "r2-bucket $s-media"; echo "terraform-state env:/$s/deploy/$s/terraform.tfstate in $STATE_BUCKET_NAME" ;;
     esac
-    [ -z "$t" ] || [ "$SITE_KIND" = b-dosql ] || echo "mysql-database $(cred "MYSQL_DATABASE_$t") user $(cred "MYSQL_USER_$t") (a $([ "${MYSQL_PROVIDER:-planetscale}" = azure ] && echo Azure || echo PlanetScale) database made and dropped by the lead, never by this job)"
+    [ -z "$t" ] || ! mysql_tier || echo "mysql-database $(cred "MYSQL_DATABASE_$t") user $(cred "MYSQL_USER_$t") (a $([ "${MYSQL_PROVIDER:-planetscale}" = azure ] && echo Azure || echo PlanetScale) database made and dropped by the lead, never by this job)"
   } >> "$ROOT/resources.txt"
 }
 deploy_site() {  # deploy_site <site> <tag>: the add itself, run INSIDE addsite's subshell; the MySQL password is exported in a nested subshell for this one command (MUST 7)
@@ -223,6 +236,7 @@ deploy_site() {  # deploy_site <site> <tag>: the add itself, run INSIDE addsite'
   case $SITE_KIND in
     a) ( mysql_env "$t"; export KIND=a; deploy/wfp/site add "$s" ) ;;
     approach-a) ( mysql_env "$t"; export NAME=$s VARIANT=a MYSQL=external DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" BENCH=0 MEDIA=1; deploy/deploy.sh ) ;;   # MEDIA=1: the media bucket every other tier makes; destroy.sh empties it
+    paid-dosql) ( export NAME=$s VARIANT=b-dosql DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" BENCH=0 MEDIA=1; deploy/deploy.sh ) ;;   # no MySQL; WOO_ACTIVE=1 and the conformance inputs come from addsite
     *) deploy/wfp/site add "$s" ;;
   esac
 }
@@ -259,7 +273,7 @@ site_remove() {  # site_remove <site>: ONE exact site name, no glob and no prefi
   local s=$1
   case $s in ""|*[!a-z0-9]*) echo "site_remove: refusing a name that is not a plain site name: [$s]"; return 64 ;; esac
   case $SITE_KIND in
-    approach-a)
+    approach-a|paid-dosql)
       ( stack_env && cd "$PFD" && export NAME=$s DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$ACCOUNT_ID.r2.cloudflarestorage.com" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/destroy.sh ) || return $?
       state_gone "$s" ;;
     *) ( stack_env && cd "$PFD" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) ;;
@@ -286,7 +300,7 @@ creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY
     case $k in
       CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|BROWSER_RUN_TOKEN) ;;
       MYSQL_HOST|MYSQL_PORT|PLACEMENT|HYPERDRIVE_SQL_MODE|MYSQL_DATABASE_WP|MYSQL_DATABASE_WC|MYSQL_DATABASE_WCAPI|MYSQL_USER_WP|MYSQL_USER_WC|MYSQL_USER_WCAPI|MYSQL_PASSWORD_WP|MYSQL_PASSWORD_WC|MYSQL_PASSWORD_WCAPI)
-        [ "$SITE_KIND" != b-dosql ] || { echo "creds.env key $k is not allowed on tier b-dosql: refused"; bad=1; } ;;
+        mysql_tier || { echo "creds.env key $k is not allowed on tier $SITE_KIND (no MySQL): refused"; bad=1; } ;;
       *) echo "creds.env key $k is not on the allowlist: refused (the job takes no other key)"; bad=1 ;;
     esac
   done < "$f"
@@ -296,11 +310,11 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   local bad=0 s t a d u p seen="" acct n pl expected
   [[ $SITE_TAG =~ $TAG_RE ]] || { echo "SITE_TAG must be 2 letters, 4 digits and an optional letter (for example cf1209): refused"; return 1; }
   [ "$SITE_TAG" != "$FORBID_TAG" ] || { echo "SITE_TAG is $FORBID_TAG: refused"; return 1; }
-  [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a or approach-a, not $SITE_KIND"; bad=1; }
+  [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a, approach-a or paid-dosql, not $SITE_KIND"; bad=1; }
   creds_keys_check || bad=1
   acct=$(cred CLOUDFLARE_ACCOUNT_ID)   # pagefeather#2069: test accounts only, and never the production one
   acct_check "$acct" || bad=1
-  if [ "$SITE_KIND" != approach-a ]; then   # the WfP tiers read a stack that is named by the run, never by a default
+  if ! standalone; then   # the WfP tiers read a stack that is named by the run, never by a default
     for n in "NAMESPACE:$NAMESPACE" "SITEMAP_TITLE:$SITEMAP_TITLE" "OUTBOUND_NAME:$OUTBOUND_NAME"; do
       [ -n "${n#*:}" ] || { echo "${n%%:*} is not set: the test-account stack names its own namespace, site map and outbound Worker (for example cf1209-wfp, cf1209-wfp-sites, cf1209-wfp-outbound)"; bad=1; continue; }
       [[ ${n#*:} =~ $STACK_RE ]] || { echo "${n%%:*} is not a lower-case name of 3 to 40 characters (a-z, 0-9, hyphen): refused"; bad=1; }
@@ -310,10 +324,14 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   [ "$STATE_BUCKET_NAME" != "$PROD_STATE_BUCKET" ] || { echo "STATE_BUCKET_NAME is the production state bucket $PROD_STATE_BUCKET: refused (name the test stack's own, for example cf1209-tfstate)"; bad=1; }
   [[ $STATE_BUCKET_NAME =~ $STACK_RE ]] || { echo "STATE_BUCKET_NAME is not a lower-case name of 3 to 40 characters: refused"; bad=1; }
   case $WP_STORE in ""|preloaded) ;; *) echo "WP_STORE must be unset or preloaded, not $WP_STORE"; bad=1;; esac
-  [ "$WP_STORE" != preloaded ] || [ "$SITE_KIND" != b-dosql ] || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: b-dosql loads the store itself"; bad=1; }
+  [ "$WP_STORE" != preloaded ] || mysql_tier || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: $SITE_KIND loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
   [[ $ARM_SECS =~ ^[1-9][0-9]{3,4}$ ]] && [ "$ARM_SECS" -ge 1800 ] && [ "$ARM_SECS" -le 36000 ] || { echo "ARM_SECS must be a whole number of seconds from 1800 to 36000: refused (its value is not printed)"; bad=1; }   # rc1212 #2232
-  for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache) ;; *) echo "ARMS may name wp, wc, wc-api, serial and cache, not $a"; bad=1;; esac; done
+  for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache|import) ;; *) echo "ARMS may name wp, wc, wc-api, serial, cache and import, not $a"; bad=1;; esac; done
+  case " $ARMS " in *" import "*)
+    [ "$SITE_KIND" = a ] || { echo "ARMS names import: it is for tier a (WfP kind a) only: refused"; bad=1; }
+    [ "$ARMS" = import ] || { echo "ARMS names import: import is the only arm of its job: refused"; bad=1; }
+    [ -z "$WP_STORE" ] || { echo "ARMS names import: WP_STORE is not used (the dump is loaded by site import): refused"; bad=1; } ;; esac
   case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off: refused"; bad=1;; esac   # pq1210 #2101
   [ -z "$DB_CLOCK_TICK" ] || [ "$SITE_KIND" = approach-a ] || { echo "DB_CLOCK_TICK is for tier approach-a only: refused"; bad=1; }
   case ${OBJECT_CACHE_SEQLOCK:-} in ""|0) ;; *) echo "OBJECT_CACHE_SEQLOCK was removed (skyphusion-labs/pagefeather#2307): unset it: refused"; bad=1;; esac
@@ -335,7 +353,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
     case $s in *"$SITE_TAG"*) ;; *) echo "site name $s does not carry $SITE_TAG: refused"; bad=1;; esac
   done
   { [ "$SITE_WP" != "$SITE_WC" ] && [ "$SITE_WP" != "$SITE_WCAPI" ] && [ "$SITE_WC" != "$SITE_WCAPI" ]; } || { echo "the three site names must differ"; bad=1; }
-  if [ "$SITE_KIND" != b-dosql ]; then
+  if mysql_tier; then
     # kind a loads the store itself (the mysql client, #1478 is fixed); approach-a has no loader wired here, so its wp arm needs the lead's preload
     if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "tier approach-a has no sample-store loader in this job (the loader reads a deploy/wfp site workspace): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
     case $MYSQL_PROVIDER in
@@ -387,7 +405,7 @@ register_site_values() {  # register_site_values <site>: prints a line for final
 cron_default() { grep -aoE 'CRON_INTERVAL_MS\)? \|\| [0-9]+' "$PFD/runtime/index.js" 2>/dev/null | head -1 | grep -o '[0-9]*$' || true; }
 cron_readback() {  # cron_readback <site>: the value the deploy recorded for the site, read from its media bucket
   local s=$1 b j v; j=$ROOT/settings-$s.json
-  [ "$SITE_KIND" != approach-a ] || { echo "not read back here (approach A: deploy.sh reads it; there is no deploy/wfp record)"; return 0; }
+  ! standalone || { echo "not read back here (a deploy.sh site: deploy.sh: deploy.sh reads it; there is no deploy/wfp record)"; return 0; }
   b=$(tf_out "$s" media_bucket 2>/dev/null) && [ -n "$b" ] || { echo "unreadable (no media bucket name from terraform)"; return 0; }
   ( stack_env && cd "$PFD" && tmo 60 python3 -I deploy/wfp/site_settings.py get "$b" "$j" ) >/dev/null 2>&1 || { echo "unreadable (no settings record in the bucket)"; return 0; }
   v=$(jq -r '.settings.CRON_INTERVAL_MS // empty' "$j" 2>/dev/null); rm -f "$j"
@@ -402,9 +420,9 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "job_script_sha256=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)"
     echo "sites: wp=$SITE_WP wc=$SITE_WC wc-api=$SITE_WCAPI; browser=${PF_BROWSER:-unset} workers=${PF_WORKERS:-unset}"
     echo "arm time limit: ARM_SECS=$ARM_SECS s per suite arm (rc1212 #2232)"
-    echo "tier: kind=$SITE_KIND PF_TIER=$PF_TIER_VAL arms=$ARMS (b-dosql: WfP; kind a and approach A: Hyperdrive, BL1681-ANSWER)"
+    echo "tier: kind=$SITE_KIND PF_TIER=$PF_TIER_VAL arms=$ARMS (b-dosql: WfP; paid-dosql: Paid DO; kind a and approach A: Hyperdrive, BL1681-ANSWER)"
     echo "stack: account $(cred CLOUDFLARE_ACCOUNT_ID | cut -c1-8)... (a test account; the production account is refused) tag=$SITE_TAG namespace=${NAMESPACE:-none} outbound=${OUTBOUND_NAME:-none} sitemap_title=${SITEMAP_TITLE:-none} site_map_id=${STACK_SITEMAP:+${STACK_SITEMAP:0:8}...} state_bucket=$STATE_BUCKET_NAME"
-    [ "$SITE_KIND" = b-dosql ] || echo "database: $MYSQL_PROVIDER, one database per site (made by the lead); HYPERDRIVE_PROVIDER=$MYSQL_PROVIDER, object-cache versions cache expected $([ "$MYSQL_PROVIDER" = azure ] && echo ON || echo OFF); the wp store on kind a: $([ "$WP_STORE" = preloaded ] && echo preloaded || echo 'loaded by the job through the mysql client')"
+    ! mysql_tier || echo "database: $MYSQL_PROVIDER, one database per site (made by the lead); HYPERDRIVE_PROVIDER=$MYSQL_PROVIDER, object-cache versions cache expected $([ "$MYSQL_PROVIDER" = azure ] && echo ON || echo OFF); the wp store on kind a: $([ "$WP_STORE" = preloaded ] && echo preloaded || echo 'loaded by the job through the mysql client')"
     echo "db_clock_tick: ${DB_CLOCK_TICK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
     echo "object_cache_l2: ${OBJECT_CACHE_L2:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
     echo "boot_sql_prefetch: ${BOOT_SQL_PREFETCH:-unset} (approach-a only; exported to deploy.sh for every site this job adds; deploy/ reads it once #2246 lands)"
@@ -422,7 +440,9 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     if [ -n "$PRESEED_RAN" ]; then echo "preseed: ran on $PRESEED_RAN, a seed with NO store reset first"; else echo "preseed: none ran"; fi
     echo "sample store (wp arm, site $SITE_WP): $SAMPLE_STATUS"
     [ ! -f "$O/sample-store-c.log" ] || grep -a '^  \(ok\|FAIL\) ' "$O/sample-store-c.log" | sed 's/^/  sample readback:/'
+    if want_arm import; then echo "arm import window: ${IMPORT_WIN_START:-not started} .. ${IMPORT_WIN_END:-not ended} (UTC); $(tr '\n' ' ' < "$O/import-result.txt" 2>/dev/null | grep . || echo 'no import-result.txt')"; else echo "arm import: not requested"; fi
     for arm in wp wc wc-api; do
+      want_arm import && { echo "arm $arm tests: not requested (the import job)"; continue; }
       local rep=$O/report-$arm.json
       if [ -s "$rep" ]; then
         echo "arm $arm tests: $(jq -c '.stats | {expected,unexpected,skipped,flaky,duration}' "$rep" 2>/dev/null || echo unreadable)"
@@ -503,7 +523,9 @@ load_sample() {  # load_sample <site>: the sample store into <site>; returns non
   # $ROOT written after the source pointed at a file that is not there, so the load never ran on the fixture.
   local sample=$ROOT/sample-store.sql.gz
   # kind a (#1478): the loader reads the login from the environment (the password stays in this one subshell, MUST 7); mysql_env runs BEFORE lib.sh, which resets ROOT
-  ( if [ "$SITE_KIND" = a ]; then mysql_env WP; fi; stack_env && cd "$PFD" && . deploy/wfp/lib.sh && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
+  ( if [ "$SITE_KIND" = a ]; then mysql_env WP; fi
+    if [ "$SITE_KIND" = paid-dosql ]; then export SITE_SOURCE=deploy NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"; unset SITE_ORIGIN; fi   # the loader reads a deploy.sh site from its R2 state
+    stack_env && cd "$PFD" && . deploy/wfp/lib.sh && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
   local rc=$?
   log "sample_store_c_exit:$rc"
   if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1$([ "$SITE_KIND" = a ] && echo ' by the job through the mysql client, kind a, #1478') (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; jobfail "sample store not loaded into $1 (exit $rc)"; fi
@@ -545,14 +567,14 @@ ver=$(cfapi tokens/verify) || ver=""
 tid=$(printf %s "$ver" | jq -r .result.id)
 [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 # RV-1629c: the token must outlive the run (the job's own time budget). Refuse to start if its expiry is earlier; say so if it cannot be read.
-NSUITE=0; XTRA=0; for a in $ARMS; do case $a in wp|wc|wc-api) NSUITE=$((NSUITE + 1));; serial) XTRA=$((XTRA + 1800));; cache) XTRA=$((XTRA + 2700));; esac; done   # rc1212 #2232: the serial and cache arm bounds (1800; 2400 plus the 300 evidence read)
+NSUITE=0; XTRA=0; for a in $ARMS; do case $a in wp|wc|wc-api) NSUITE=$((NSUITE + 1));; serial) XTRA=$((XTRA + 1800));; import) XTRA=$((XTRA + 5400));; cache) XTRA=$((XTRA + 2700));; esac; done   # rc1212 #2232: the serial and cache arm bounds (1800; 2400 plus the 300 evidence read)
 BUDGET=$((NSUITE * ARM_SECS + XTRA + 7200))   # each named suite arm at its time limit (ARM_SECS), the serial and cache bounds, plus installs, adds and the finalize
 log "token budget: $BUDGET s (ARM_SECS=$ARM_SECS per suite arm, $NSUITE suite arms)"
 printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
 [ $texp != 4 ] || { log "token expires before the run can end: refused (mint a token that outlives $BUDGET s)"; exit 18; }
 AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1)
 export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY
-if [ "$SITE_KIND" != approach-a ]; then sitemap_guard || exit 23; fi   # BEFORE the first site is added: the production site map is refused by id
+if ! standalone; then sitemap_guard || exit 23; fi   # BEFORE the first site is added: the production site map is refused by id
 TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x00000000000000000000AA TURNSTILE_SECRET=1x0000000000000000000000000000000AA HTTP_ALLOW_HOSTS=.wordpress.org,.woocommerce.com,.gravatar.com,cldup.com"
 SUB=$(cfapi workers/subdomain | jq -r .result.subdomain)
 log "workers subdomain read: ${SUB:+SET}"
@@ -570,17 +592,20 @@ PY
 curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
 
 addsite() {  # addsite <site> <suite>
-  local s=$1 suite=$2 line t="" arm=""
+  local s=$1 suite=$2 line="" t="" arm=""
   case $s in "$SITE_WP") t=WP; arm="wp";; "$SITE_WC") t=WC; arm="wc";; "$SITE_WCAPI") t=WCAPI; arm="wc-api";; esac
-  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache; }; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
+  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import; }; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
   [ ! -e "$ROOT/tier.stop" ] || { log "tier stopped by an earlier refusal: site $s is NOT added"; jobfail "site $s not added: the tier was stopped"; return 1; }
   resources_add "$s" "$t"   # BEFORE the first create of this site (MUST 14): a box that dies leaves the list
   ADDED="$ADDED $s"
-  line=$(set -o pipefail; bash $C/prepare-content.sh "$ROOT/content-$s" $suite | tail -1) || { log "prepare-content FAILED"; return 1; }
-  case $line in IMPORT_CONTENT=*) ;; *) log "prepare-content gave no IMPORT_CONTENT= line: refused"; return 1;; esac
-  case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) log "prepare-content line has a shell metacharacter: refused"; return 1;; esac
+  if [ -z "${ADD_PLAIN:-}" ]; then   # ADD_PLAIN=1 (the import arm): a site made WITHOUT IMPORT_*, so its recorded build inputs are empty (#2511)
+    line=$(set -o pipefail; bash $C/prepare-content.sh "$ROOT/content-$s" $suite | tail -1) || { log "prepare-content FAILED"; return 1; }
+    case $line in IMPORT_CONTENT=*) ;; *) log "prepare-content gave no IMPORT_CONTENT= line: refused"; return 1;; esac
+    case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) log "prepare-content line has a shell metacharacter: refused"; return 1;; esac
+  fi
   log "site add $s start ($suite, tier $SITE_KIND)"
-  ( cd "$PFD" && eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1
+  ( cd "$PFD" && eval "export $line $TS"
+    if [ -n "${ADD_PLAIN:-}" ]; then export THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=0; else export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1; fi
     [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210 #2101: reaches deploy/deploy.sh, whose gate (#2099) refuses it on a live site
     [ -z "${OBJECT_CACHE_L2:-}" ] || export OBJECT_CACHE_L2
     [ -z "${BOOT_SQL_PREFETCH:-}" ] || export BOOT_SQL_PREFETCH   # bq1211 #2201: the flag runtime/boot-prefetch.mjs reads; deploy/ passes it on once #2246 lands
@@ -588,16 +613,16 @@ addsite() {  # addsite <site> <suite>
   local rc=$?; log "site_add_${s}_exit:$rc"
   # RV-1629c B1: a good add means terraform holds the site: read all 5 outputs NOW, while the per-run token is fresh
   if [ $rc = 0 ]; then ADDOK="$ADDOK $s"; register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; fi
-  if [ $rc = 0 ] && [ "$SITE_KIND" != b-dosql ]; then   # MUST 6: the grants guard on EVERY MySQL site, approach A included, before any seed write
+  if [ $rc = 0 ] && mysql_tier; then   # MUST 6: the grants guard on EVERY MySQL site, approach A included, before any seed write
     grants_guard "$(site_url "$s")" "$(tf_out "$s" spike_token)" "$(cred "MYSQL_DATABASE_$t")" || rc=42
   fi
-  if [ $rc = 0 ] && [ "$SITE_KIND" = approach-a ]; then   # the positive control for the state read-back at teardown (MUST 13): the probe must SEE the state now
+  if [ $rc = 0 ] && standalone; then   # the positive control for the state read-back at teardown (MUST 13): the probe must SEE the state now
     [ "$(state_code "$s")" = 200 ] || { log "state probe: the state object of $s does not read 200 after the deploy: a 404 at teardown would prove nothing"; jobfail "state probe has no positive control on $s"; }
   fi
   [ $rc = 0 ] || jobfail "site add $s failed (exit $rc)"
   # RV-1685 m1, m4: on a MySQL tier ANY failed or refused add stops the tier (deploy/wfp/site answers 2 after it removed a refused
   # site, 1 when that remove did not finish, 42 only inside site.sh; the exit code is not the test) and the site comes down NOW
-  if [ $rc != 0 ] && [ "$SITE_KIND" != b-dosql ]; then : > "$ROOT/tier.stop"; failed_site_remove "$s"; fi
+  if [ $rc != 0 ] && mysql_tier; then : > "$ROOT/tier.stop"; failed_site_remove "$s"; fi
   grep -a "build id\|build-id\|^build" $O/add-$s.log | tail -3
   log "local build id: $(cat "$PFD/runtime/build/build-id.js" 2>/dev/null | tr -d '\n' | cut -c1-160)"
   return $rc
@@ -721,6 +746,45 @@ wp_arm_run() {  # the wp arm: the site, then its store (the loader, or a store t
     fi
   fi
 }
+import_arm_run() {  # mr1214, pagefeather#2511: the WfP kind a `site import` route (deploy/wfp/README.md steps 1 to 4) on one plain kind a site; the verdict lines go to import-result.txt, names and codes only
+  local s=$SITE_WP res=$O/import-result.txt line="" p tgz=$ROOT/import-content.tar.gz dump=$ROOT/import-source.sql want n code dry_rc up_rc imp_rc plain_rc origin
+  : > "$res"
+  IMPORT_WIN_START=$(date -u +%FT%TZ); log "arm import window start $IMPORT_WIN_START (site $s, kind a)"
+  ADD_PLAIN=1 addsite "$s" plain || { echo "add: FAILED (the plain kind a site was not made)" >> "$res"; log "arm import: the plain site was not added, STOP"; return 1; }
+  echo "add: ok (made with no IMPORT_*)" >> "$res"
+  line=$(set -o pipefail; bash $C/prepare-content.sh "$ROOT/content-$s" wp wc | tail -1) || { jobfail "arm import: prepare-content failed"; return 1; }
+  case $line in IMPORT_CONTENT=*) ;; *) jobfail "arm import: prepare-content gave no IMPORT_CONTENT= line"; return 1;; esac
+  case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) jobfail "arm import: prepare-content line has a shell metacharacter"; return 1;; esac
+  p=${line#IMPORT_CONTENT=}; p=${p%% *}
+  tar czf "$tgz" -C "$(dirname "$p")" "$(basename "$p")" 2> "$O/import-tar.log" || { jobfail "arm import: the wp-content archive was not made"; return 1; }
+  gzip -dc "$ROOT/sample-store.sql.gz" > "$dump" 2> "$O/import-dump.log" && [ -s "$dump" ] || { jobfail "arm import: the dump was not read from the fixture"; return 1; }
+  # step 1: the dry run; on a first run it exits 1 (the theme and plugins are not in the build yet), so the code is recorded, never a failure
+  ( mysql_env WP; stack_env && cd "$PFD" && DRY_RUN=1 DUMP=$dump CONTENT=$tgz A_LOAD_VIA=mysql WORK=$ROOT/import-dry tmo 1800 deploy/wfp/site import "$s" ) > "$O/import-dry.log" 2>&1
+  dry_rc=$?; echo "dry run: rc $dry_rc (1 is expected on a first run)" >> "$res"; log "arm import dry_rc:$dry_rc"
+  # step 3, the #2511 step: the update with the IMPORT_* of the line and REPLACE_INPUTS=1; rc 0 and no "NOT recorded" line
+  ( mysql_env WP; eval "export $line"; export REPLACE_INPUTS=1; stack_env && cd "$PFD" && tmo 3600 deploy/wfp/site update "$s" ) > "$O/import-update.log" 2>&1
+  up_rc=$?; log "arm import update_rc:$up_rc"
+  echo "update with IMPORT_* and REPLACE_INPUTS=1: rc $up_rc" >> "$res"
+  if grep -aq 'NOT recorded' "$O/import-update.log"; then echo "update: build inputs NOT recorded (the #2511 defect)" >> "$res"; jobfail "arm import: the update did not record its build inputs (#2511)"; else echo "update: no NOT recorded line" >> "$res"; fi
+  [ "$up_rc" = 0 ] || jobfail "arm import: site update exit $up_rc"
+  # step 4: the import
+  ( mysql_env WP; stack_env && cd "$PFD" && DUMP=$dump CONTENT=$tgz A_LOAD_VIA=mysql WORK=$ROOT/import-work tmo 3600 deploy/wfp/site import "$s" ) > "$O/import-run.log" 2>&1
+  imp_rc=$?; log "arm import import_rc:$imp_rc"; echo "site import: rc $imp_rc" >> "$res"
+  [ "$imp_rc" = 0 ] || jobfail "arm import: site import exit $imp_rc"
+  origin=$(site_url "$s")
+  want=$(sed -n 's/^SAMPLE_STORE_PRODUCTS=//p' "$PFD/tests/fixtures/sample-store.env" 2>/dev/null | head -1); [ -n "$want" ] || want=2609
+  n=$(curl -q -s -o /dev/null -D - -m 120 -A pf-box-import/1 "$origin/?rest_route=/wc/store/v1/products&per_page=1&nocache=$RANDOM" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-wp-total"{print $2}') || n=""
+  code=$(curl -q -s -o /dev/null -m 120 -A pf-box-import/1 -w '%{http_code}' "$origin/") || code=000
+  echo "store api products: ${n:-none} of $want; home: HTTP $code" >> "$res"
+  [ "$n" = "$want" ] || jobfail "arm import: Store API products ${n:-none}, want $want"
+  [ "$code" = 200 ] || jobfail "arm import: home answered HTTP $code"
+  # step 5: a plain update (no inputs) is accepted only when the build inputs of the import were recorded
+  ( mysql_env WP; stack_env && cd "$PFD" && tmo 3600 deploy/wfp/site update "$s" ) > "$O/import-plain-update.log" 2>&1
+  plain_rc=$?; log "arm import plain_update_rc:$plain_rc"; echo "plain update after the import: rc $plain_rc" >> "$res"
+  [ "$plain_rc" = 0 ] || jobfail "arm import: the plain update after the import exit $plain_rc"
+  IMPORT_WIN_END=$(date -u +%FT%TZ); log "arm import window end $IMPORT_WIN_END"
+}
+if want_arm import; then import_arm_run; else
 # ---- wp on $SITE_WP (sample store) ----
 bash $C/vps-run.sh install wp "$ROOT/work-wp" > $O/install-wp.log 2>&1; log "install_wp_exit:$?"
 wp_arm_run
@@ -734,6 +798,7 @@ fi
 if addsite "$SITE_WCAPI" wc; then
   preseed "$SITE_WCAPI" twentytwentythree
   runarm wc-api "$SITE_WCAPI" wc-api "SEED_X=1" twentytwentythree
+fi
 fi
 job_verdict
 # the EXIT trap removes the sites, then redacts, scans and tars (finalize above)
