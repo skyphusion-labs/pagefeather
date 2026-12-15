@@ -98,16 +98,14 @@ class Stub(http.server.BaseHTTPRequestHandler):
         if n:
             self.rfile.read(n)
         reqs.append(self.command + " " + self.path)
-        if "/custom_hostnames" in self.path:
+        if self.path in ("/logpush/jobs", f"/zones/{Z}/logpush/jobs"):
+            code, b = 200, b'{"success":true,"result":[]}'
+        elif "/custom_hostnames" in self.path:
+            code = 200
             b = json.dumps({"success": True, "errors": [], "messages": [], "result": [], "result_info": {"count": 0, "page": 1, "per_page": 1, "total_count": 0, "total_pages": 0}}).encode()
-            self.send_response(200)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(b)))
-            self.end_headers()
-            self.wfile.write(b)
-            return
-        b = answer["body"]
-        self.send_response(answer["code"])
+        else:
+            code, b = answer["code"], answer["body"]
+        self.send_response(code)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(b)))
         self.end_headers()
@@ -181,8 +179,10 @@ for label, plan in [("lite", legacy("lite")), ("no plan", MISSING)]:
        rc == 2 and rq == ["GET /zones/" + Z] and tf == [] and "REFUSED" in out and "Nothing was changed" in out, (rc, rq, tf, out))
 rc, out, rq, tf = run_up(legacy("free"))
 # the next gate (the engine build check, BUILD=0 offline) stops the run, as in saas-belongs-test.py: the notice is printed before it
-ok("up.sh on a Free zone prints the tier and the skipped rules, the zone GET and the SaaS read, and is not refused on the plan (control for the two refusals above)",
-   rq == ["GET /zones/" + Z, "GET /zones/" + Z + "/custom_hostnames?per_page=1"] and "WAF plan tier: free" in out and out.count("  skipped:") == 2 and "plan legacy_id" not in out, (rc, rq, tf, out))
+ok("up.sh on a Free zone prints the tier and skipped rules, then checks Logpush before Terraform",
+   rq == [f"GET /zones/{Z}", f"GET /zones/{Z}/custom_hostnames?per_page=1",
+          "GET /logpush/jobs", f"GET /zones/{Z}/logpush/jobs"]
+   and tf == [] and "WAF plan tier: free" in out and out.count("  skipped:") == 2 and "plan legacy_id" not in out, (rc, rq, tf, out))
 
 # ---- 3. real terraform
 print("== 3. terraform plans by tier")

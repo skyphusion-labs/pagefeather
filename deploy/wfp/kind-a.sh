@@ -171,7 +171,7 @@ hd_limit_check() {
 }
 # #2078: the POST is NOT marked --cf-idempotent: a retry after a lost success would make a second config (or answer a name clash), so a 5xx stays the caller's failure.
 # hd_create <site>: make the site's config, query caching off, then read it back. Prints the id.
-# The body (with the password) goes to curl on stdin; the token in its mode-600 config. Neither is in argv.
+# cf_curl sends the token through curl config on stdin and the request body from a private file.
 hd_create() {
   local s=$1 out code id
   out=$(python3 -I -c 'import json, os, sys

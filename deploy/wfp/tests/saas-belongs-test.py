@@ -4,8 +4,8 @@ Offline: a stub API answers GET /zones/<id>, a terraform shim logs every call. N
 
   python3 -I deploy/wfp/tests/saas-belongs-test.py
 
-Refusal rows assert exit 2, both values printed, exactly ONE request (the zone GET) and ZERO terraform calls. The pass row
-asserts the check asked once and said nothing. Non-200 rows serve a MATCHING body with the bad code, so a
+Refusal rows assert exit 2, both values printed, exactly ONE request (the zone GET) and ZERO terraform calls. The pass rows
+check the ordered SaaS and Logpush reads before the offline build gate. Non-200 rows serve a MATCHING body with the bad code, so a
 check that reads the body and ignores the status goes red. Mutants (check removed, account compare off, hostname compare
 off, the dot dropped, a non-200 read as a pass) go red here; see the PR for the run.
 """
@@ -49,16 +49,14 @@ class Stub(http.server.BaseHTTPRequestHandler):
         if n:
             self.rfile.read(n)
         reqs.append(self.command + " " + self.path)
-        if "/custom_hostnames" in self.path:
+        if self.path in ("/logpush/jobs", f"/zones/{Z}/logpush/jobs"):
+            code, b = 200, b'{"success":true,"result":[]}'
+        elif "/custom_hostnames" in self.path:
+            code = 200
             b = json.dumps({"success": True, "errors": [], "messages": [], "result": [], "result_info": {"count": 0, "page": 1, "per_page": 1, "total_count": 0, "total_pages": 0}}).encode()
-            self.send_response(200)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(b)))
-            self.end_headers()
-            self.wfile.write(b)
-            return
-        b = answer["body"]
-        self.send_response(answer["code"])
+        else:
+            code, b = answer["code"], answer["body"]
+        self.send_response(code)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(b)))
         self.end_headers()
@@ -108,11 +106,14 @@ def refused(label, code, body, env=None, show=(), api=API, gets=1):
 
 print("== #1904 saas_zone_check")
 rc, out, rq, tf = run(200, zone_body())
-# up.sh's next gate (a build check, no terraform shim call before it) stops the run offline; what matters is that the zone
-# check asked once and said nothing.
-ok("match: the zone is the account's and the fallback is inside it: the zone check and the SaaS read (#1975) ask once each and pass (requests %s)" % rq, rq == ["GET /zones/" + Z, "GET /zones/" + Z + "/custom_hostnames?per_page=1"] and "REFUSED" not in out and "SaaS zone" not in out, (rc, rq, tf, out))
+# The offline build gate stops the run before Terraform. A valid zone reaches the Logpush reads.
+ok("match: zone and SaaS checks pass before the two Logpush reads",
+   rq == [f"GET /zones/{Z}", f"GET /zones/{Z}/custom_hostnames?per_page=1",
+          "GET /logpush/jobs", f"GET /zones/{Z}/logpush/jobs"]
+   and tf == [] and "REFUSED" not in out and "Logpush jobs could not be listed" not in out, (rc, rq, tf, out))
 rc, out, rq, tf = run(200, zone_body(), saas=False)
-ok("no SaaS zone set: no zone request at all and no refusal", rq == [] and "REFUSED" not in out, (rc, rq, tf, out))
+ok("no SaaS zone set: only the account Logpush read",
+   rq == ["GET /logpush/jobs"] and tf == [] and "REFUSED" not in out, (rc, rq, tf, out))
 refused("account mismatch", 200, zone_body(account="other-account"), show=("other-account", ACC))
 refused("hostname outside the zone", 200, zone_body(name="elsewhere.example"), show=(FB, "elsewhere.example"))
 refused("a fallback that ends with the zone name WITHOUT the dot", 200, zone_body(), env={"WFP_SAAS_FALLBACK": "evilzone.example"}, show=("evilzone.example", ".zone.example"))

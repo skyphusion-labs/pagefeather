@@ -28,7 +28,7 @@ URL = "https://api.cloudflare.com/client/v4/accounts/0123abcd/workers/scripts/wp
 fails = 0
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, stat, sys
 d = os.environ["CF_FAKE_DIR"]
 answers = json.load(open(os.path.join(d, "answers.json")))
 n = len(open(os.path.join(d, "calls")).read().splitlines()) if os.path.exists(os.path.join(d, "calls")) else 0
@@ -47,7 +47,8 @@ while i < len(argv):
         continue
     if x.startswith("-") and not x.startswith("--") and "f" in x[1:]: fail = True
     i += 1
-rec = {"argv": argv, "cfg": sys.stdin.read() if cfg == "-" else open(cfg).read() if cfg else "", "cfg_from_stdin": cfg == "-", "data": data}
+rec = {"argv": argv, "cfg": sys.stdin.read() if cfg == "-" else open(cfg).read() if cfg else "",
+       "cfg_from_pipe": cfg == "-" and stat.S_ISFIFO(os.fstat(0).st_mode), "data": data}
 open(os.path.join(d, "calls"), "a").write(json.dumps(rec) + "\n")
 if "error" in a:
     if wfmt: sys.stdout.write(wfmt.replace("\\n", "\n").replace("%{http_code}", "000"))
@@ -82,7 +83,7 @@ def mktmp():
     return tempfile.mkdtemp(prefix="cfretry.", dir=ROOT_TMP)
 
 
-def run(answers, method, idem, extra="", stdin="", url=None, env_extra=None, raw=None):
+def run(answers, method, idem, extra="", stdin="", url=None, env_extra=None, raw=None, trace=False):
     d = mktmp()
     os.makedirs(os.path.join(d, "bin"))
     p = os.path.join(d, "bin", "curl")
@@ -93,9 +94,12 @@ def run(answers, method, idem, extra="", stdin="", url=None, env_extra=None, raw
     call = raw or ('%s-s -m 5 -X %s %s -w "\\n%%{http_code}" "%s"' % (flag, method, extra, url or URL))
     script = ('set -euo pipefail; . "$1"; cf_retry_sleep() { echo "$1" >> "$CF_FAKE_DIR/sleeps"; }; '
               'rc=0; cf_curl %s > "$CF_FAKE_DIR/stdout" || rc=$?; echo "$rc" > "$CF_FAKE_DIR/rc"' % call)
-    env = dict(os.environ, PATH=os.path.join(d, "bin") + ":" + os.environ["PATH"], CF_FAKE_DIR=d, CLOUDFLARE_API_TOKEN=TOKEN, TMPDIR=d, **(env_extra or {}))
+    env = dict(os.environ, PATH=os.path.join(d, "bin") + ":" + os.environ["PATH"], CF_FAKE_DIR=d, CLOUDFLARE_API_TOKEN=TOKEN, TMPDIR=d)
+    env.pop("CF_CURL_TOKEN", None)
+    env.update(env_extra or {})
     try:
-        pr = subprocess.run([os.environ.get("CF_TEST_BASH", "bash"), "-c", script, "x", HELPER], env=env, input=stdin, capture_output=True, text=True, timeout=30)
+        pr = subprocess.run([os.environ.get("CF_TEST_BASH", "bash"), "-xc" if trace else "-c", script, "x", HELPER],
+                            env=env, input=stdin, capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
         pr = subprocess.CompletedProcess([], 124, "", "TIMEOUT: cf_curl did not return in 30 s")
         open(os.path.join(d, "rc"), "w").write("timeout\n")
@@ -125,9 +129,17 @@ for c in VEC["cases"]:
         ok = m.startswith("cf api: %s /accounts/<acct>/workers/scripts/wp-one answered %s" % (c["method"], label)) and ("try %d of 4" % i) in m
         check(c["name"] + ": retry line %d names method, path, code and try" % i, ok, True)
     check(c["name"] + ": stderr never holds the token, the account id or the query", any(s in pr.stderr for s in (TOKEN, "0123abcd", "x=1")), False)
-    check(c["name"] + ": the token arrives through a pipe on every try", all(TOKEN in k["cfg"] and k["cfg_from_stdin"] for k in calls), True)
+    check(c["name"] + ": the token arrives through a pipe on every try", all(TOKEN in k["cfg"] and k["cfg_from_pipe"] for k in calls), True)
     check(c["name"] + ": the token is never in argv", any(TOKEN in " ".join(k["argv"]) for k in calls), False)
     check(c["name"] + ": the temp dir is removed", left, [])
+
+# #2420: use only fixture credentials, and report booleans so failures do not echo them.
+pr, calls, _, _, rc, _ = run([{"status": 200}], "GET", False, trace=True)
+check("xtrace: the request runs without printing the token", (rc, len(calls), TOKEN in pr.stderr), ("0", 1, False))
+for bad in (TOKEN + "\n", TOKEN + '"', TOKEN + "\\", TOKEN + " "):
+    pr, calls, _, _, rc, _ = run([{"status": 200}], "GET", False, env_extra={"CF_CURL_TOKEN": bad})
+    check("malformed token: fail before curl with a fixed diagnostic",
+          (rc, len(calls), "malformed Cloudflare API token" in pr.stderr, TOKEN in pr.stderr), ("2", 0, True, False))
 
 # A body on stdin is read once and sent on every try.
 pr, calls, sleeps, out, rc, left = run([{"status": 500, "body": ""}, {"status": 200, "body": "{}"}], "PUT", False, "--data-binary @-", "the-body")

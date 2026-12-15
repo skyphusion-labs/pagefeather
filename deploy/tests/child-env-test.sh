@@ -56,9 +56,17 @@ echo called >> "$FIRST_CHILD"
 exec "$REAL_DIRNAME" "$@"
 STUB
 chmod +x "$T/earlybin/dirname"
-for door in deploy destroy import; do
+mkdir -p "$T/wr-root/tools/node_modules/.bin"
+cp "$ROOT/deploy/wr" "$T/wr-root/wr"
+printf '#!/bin/sh\nexit 0\n' > "$T/wr-root/tools/node_modules/.bin/wrangler"
+chmod +x "$T/wr-root/tools/node_modules/.bin/wrangler"
+for door in deploy destroy import install wr; do
+  case "$door" in
+    wr) script="$T/wr-root/wr" ;;
+    *) script="$ROOT/deploy/$door.sh" ;;
+  esac
   env -i PATH="$T/earlybin:$PATH" FIRST_CHILD="$T/first-$door" REAL_DIRNAME="$real_dirname" \
-    PLANETSCALE_SERVICE_TOKEN=fixture PLANETSCALE_SERVICE_TOKEN_ID=fixture bash "$ROOT/deploy/$door.sh" >/dev/null 2>&1
+    PLANETSCALE_SERVICE_TOKEN=fixture PLANETSCALE_SERVICE_TOKEN_ID=fixture bash "$script" >/dev/null 2>&1
   ok "$door starts its first child without PlanetScale credentials" \
     "$([ "$(cat "$T/first-$door")" = called ] && echo 1 || echo 0)"
 done

@@ -20,6 +20,9 @@
 # reach curl through -K and a process substitution, as before, never as -H on the command line.
 # Returns 0 when installed, 1 when not.
 
+# Neither install nor activation uses the PlanetScale service credentials (#2483).
+unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
+
 # #2078: the deployment read goes through cf_curl (the bounded retry rule). The calls to the SITE below stay raw curl.
 # Sourced once; a test that redefines cf_retry_sleep keeps its version.
 # shellcheck source=lib/cf-api.sh

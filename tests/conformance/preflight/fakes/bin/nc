@@ -1,0 +1,4 @@
+#!/bin/bash
+echo "preflight: $(basename "$0") is a network tool; the dry run has no network" >&2
+echo "$(basename "$0")" >> "${PF_PREFLIGHT_NETLOG:-/dev/null}" 2>/dev/null
+exit 7

@@ -96,7 +96,7 @@ ISO0=$(hdr x-isolate build/opcache.headers.start)
 [ -n "$ISO0" ] || { echo "/_opcache-dump gave no x-isolate before the pages: no OPcache files saved"; exit 1; }
 # "already" when installed. #677: install_dev keeps the answer and runs server_alive before activation.
 install_dev || exit 1
-# WOO_ACTIVE=1: activate WooCommerce (its files are in every build, WOO=1).
+# WOO_ACTIVE=1: activate WooCommerce and prime the store paths.
 if [ "${WOO_ACTIVE:-0}" = 1 ]; then
   woo_activate || exit 1
 fi

@@ -1,0 +1,5 @@
+#!/bin/bash
+# preflight fake: runs the command with no time limit (the dry run is short); keeps the exit status.
+while [ $# -gt 0 ]; do case "$1" in -k|-s) shift 2;; -*) shift;; *) break;; esac; done
+shift
+exec "$@"

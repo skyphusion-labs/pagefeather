@@ -44,12 +44,14 @@ DEFAULT_TUNE = dict(build_timeout_s=7200, creds_polls=240, creds_poll_s=15, job_
 MAX_URL_LIFE_S = 12 * 3600  # a creds2 url never lives longer than this (TM 7); create refuses a derived life past it
 
 PUT_REQUEST = r'''put_request() {
-  local code attempt
+  local max_time=$1 retry_time=$2 code attempt
+  shift 2
   for ((attempt=1; attempt<=6; attempt++)); do
-    code=$(curl -q -fsS --retry 3 --retry-max-time 60 --max-time 15 -o /dev/null -w '%{http_code}' "$@" 2>/dev/null) && return 0
+    code=$(curl -q -fsS --retry 3 --retry-max-time "$retry_time" --max-time "$max_time" -o /dev/null -w '%{http_code}' "$@" 2>/dev/null) && return 0
     [ "$code" = 403 ] && [ "$attempt" -lt 6 ] || return 1
     sleep __PUT_RETRY_S__
   done
+  return 1
 }'''
 
 
@@ -207,7 +209,10 @@ def build_userdata(job_script, puts, get, secrets, outputs_note=True, late=False
         "set -m",  # each background job gets its own process group, so a kill reaches its children (ernst N2)
         "declare -A PUT=( %s )" % puts_decl,
         PUT_REQUEST.replace("__PUT_RETRY_S__", _sh(str(t["put_retry_s"]))),
-        'put() { [ -n "${PUT[$2]:-}" ] || { echo "no put url for $2"; return 0; }; put_request -T "$1" "${PUT[$2]}" || { echo "put failed: $2"; return 1; }; }',
+        # Results and logs can take longer than the short marker writes (#2133).
+        'put() { local max_time=15 retry_time=60; [ -n "${PUT[$2]:-}" ] || { echo "no put url for $2"; return 0; }; '
+        'case "$2" in out/*|box.log) max_time=300; retry_time=300 ;; esac; '
+        'put_request "$max_time" "$retry_time" -T "$1" "${PUT[$2]}" || { echo "put failed: $2"; return 1; }; }',
         'mark() { date -u +%FT%TZ > /root/.m; put /root/.m "$1"; }',
         "REQ=( %s )" % req,
         # finish <rc>: ONE exit path. The creds file is removed, every output is shipped, a required output that is absent or empty
@@ -337,7 +342,7 @@ __PUT_REQUEST__
 DL=$(cat "$D/deadline" 2>/dev/null) || DL=0
 [ "$(date +%s)" -lt "$DL" ] || fail "past the deadline of the creds2 url; nothing was asked"
 date -u +%FT%TZ > /root/.m2
-put_request -K "$D/want.cfg" || fail "could not write the wants-creds2 marker"
+put_request 15 60 -K "$D/want.cfg" || fail "could not write the wants-creds2 marker"
 rm -f /root/creds2.env.part
 for i in $(seq 1 __POLLS__); do
   [ "$(date +%s)" -lt "$DL" ] || break
@@ -359,7 +364,7 @@ done < /root/creds2.env.part
 for k in __KEYS__; do case $seen in *" $k "*) ;; *) rm -f /root/creds2.env.part; fail "creds2 lacks the key $k";; esac; done
 chmod 600 /root/creds2.env.part && mv /root/creds2.env.part /root/creds2.env || fail "could not place creds2.env"
 date -u +%FT%TZ > /root/.m2
-put_request -K "$D/read.cfg" || { rm -f /root/creds2.env; fail "could not write the creds2-read marker"; }
+put_request 15 60 -K "$D/read.cfg" || { rm -f /root/creds2.env; fail "could not write the creds2-read marker"; }
 rm -f "$D/get.cfg" "$D/want.cfg" "$D/read.cfg"
 echo "need_creds2: ok"
 '''

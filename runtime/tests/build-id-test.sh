@@ -47,11 +47,40 @@ id PHP_ENGINE= PF_ENGINE_JS="$T/e1.js" > "$T/one.out" 2>&1; rc=$?
 check "only one of the pair: refused (exit 2), never a misnamed build" "$rc:$(grep -c 'both or neither' "$T/one.out")" "2:1"
 id PHP_ENGINE= PF_ENGINE_JS="$T/e1.js" PF_ENGINE_WASM="$T/missing.wasm" > "$T/miss.out" 2>&1; rc=$?
 check "an engine file that is missing: refused (exit 2)" "$rc" 2
-# opcache-a.sh primes and builds with ONE value, $W (WOO_ACTIVE, default 1; #394), so the ENGINE=a
-# build id says -wooprimed exactly when its cache was primed with WooCommerce active.
-check "opcache-a.sh primes with \$W" "$(grep -c 'WOO_ACTIVE=$W ./opcache.sh' "$HERE/opcache-a.sh")" 1
-check "opcache-a.sh builds ENGINE=a with the same \$W" "$(grep -c 'ENGINE=a WOO=1 WOO_ACTIVE=$W ./build.sh' "$HERE/opcache-a.sh")" 1
-check "opcache-a.sh defaults \$W to 1 (its cache is WooCommerce-primed unless told)" "$(grep -c '^W=${WOO_ACTIVE:-1}$' "$HERE/opcache-a.sh")" 1
+# Run the real priming wrapper with offline build and cache stubs. The
+# log records the WooCommerce settings each stage actually received.
+mkdir -p "$T/prime/build"
+cp "$HERE/opcache-a.sh" "$T/prime/"
+cat > "$T/prime/port.sh" <<'STUB'
+opcache_a_port() { echo 9182; }
+STUB
+cat > "$T/prime/build.sh" <<'STUB'
+#!/bin/bash
+printf '%s %s %s\n' "${ENGINE:-d1}" "$WOO" "${WOO_ACTIVE:-unset}" >> build/calls
+STUB
+cat > "$T/prime/opcache.sh" <<'STUB'
+#!/bin/bash
+printf 'prime %s\n' "$WOO_ACTIVE" >> build/calls
+python3 - <<'ZIP'
+from zipfile import ZipFile
+with ZipFile('build/opcache.zip', 'w') as cache:
+    cache.writestr('root/wordpress/wp-content/db.php.bin', 'D1 drop-in')
+    cache.writestr('root/wordpress/index.php.bin', 'shared PHP')
+ZIP
+STUB
+chmod +x "$T/prime/build.sh" "$T/prime/opcache.sh"
+prime() {
+  : > "$T/prime/build/calls"
+  env -u WOO -u WOO_ACTIVE -u ENGINE TRACE=0 "$@" bash "$T/prime/opcache-a.sh" > "$T/prime/out" 2>&1
+}
+prime WOO_ACTIVE=0; rc=$?
+check "a plain approach A site omits WooCommerce in both builds" "$rc:$(paste -sd, "$T/prime/build/calls")" "0:d1 0 0,prime 0,a 0 0"
+prime; rc=$?
+check "the default still builds and primes a WooCommerce store" "$rc:$(paste -sd, "$T/prime/build/calls")" "0:d1 1 1,prime 1,a 1 1"
+prime WOO=1 WOO_ACTIVE=0; rc=$?
+check "an explicit inactive WooCommerce bundle keeps its files" "$rc:$(paste -sd, "$T/prime/build/calls")" "0:d1 1 0,prime 0,a 1 0"
+prime WOO=0 WOO_ACTIVE=1; rc=$?
+check "activation without WooCommerce files is refused before any build" "$rc:$(cat "$T/prime/build/calls")" "2:"
 check "build.sh takes its id from build-id.sh" "$(grep -c 'BUILD_ID=$(./build-id.sh "$wp/wp-content")' "$HERE/build.sh")" 1
 check "build_dosql passes WOO_ACTIVE to build.sh" "$(grep -c 'WOO_ACTIVE=$woo ./build.sh' "$HERE/../deploy/wfp/lib.sh")" 1
 check "build-id.sh hashes the public tree too (a JS-only change, #385 follow-up)" "$(grep -c 'content-id.py "${1:?usage: build-id.sh <wp-content dir>}" build/public/wp-content' "$HERE/build-id.sh")" 1

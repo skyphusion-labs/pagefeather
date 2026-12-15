@@ -21,7 +21,9 @@ import http.server
 import json
 import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -449,29 +451,47 @@ def run_cmd(cmd, env, kill_on=None, timeout=25):
     open(calls2, "w").close()
     del Stub.log[:]
     e = {"PATH": bin2 + ":" + BASE_ENV["PATH"], "HOME": BASE_ENV["HOME"], "TMPDIR": BASE_ENV["TMPDIR"], "WFP_API": API, "WFP_STATE": "local",
-         "CLOUDFLARE_API_TOKEN": "t", "ACCOUNT_ID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "BUILD": "0", "GONE_WAIT_S": "1"}
+         "CLOUDFLARE_API_TOKEN": "t", "ACCOUNT_ID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "BUILD": "0", "GONE_WAIT_S": "1",
+         "PF_TF_PLUGIN_CACHE": "off"}
     e.update(env)
-    p = subprocess.Popen(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=WFP)
-    out = ""
-    t0 = time.time()
-    import select
-    while time.time() - t0 < timeout:
-        r, _, _ = select.select([p.stdout], [], [], 0.2)
-        if r:
-            line = p.stdout.readline()
-            if not line:
-                break
-            out += line
-            if kill_on and kill_on in out:
-                break
-        elif p.poll() is not None:
-            out += p.stdout.read()
-            break
-    if p.poll() is None:
-        p.kill()
-    p.wait()
+    marker = kill_on.encode() if kill_on else None
+    deadline = time.monotonic() + timeout
+    output = bytearray()
+    with subprocess.Popen(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          cwd=WFP, start_new_session=True) as p:
+        try:
+            while (remaining := deadline - time.monotonic()) > 0:
+                ready, _, _ = select.select([p.stdout], [], [], remaining)
+                if not ready:
+                    break
+                # Read the same pipe select watches. readline() can hold later lines
+                # in Python's buffer while select waits for more bytes from the child.
+                chunk = os.read(p.stdout.fileno(), 4096)
+                if not chunk:
+                    p.wait(timeout=max(0, deadline - time.monotonic()))
+                    break
+                output.extend(chunk)
+                if marker and marker in output:
+                    break
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            if p.returncode is None:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    out = output.decode(errors="replace")
     return p.returncode, out, len(Stub.log), len(open(calls2).read().split("\n")) - 1
 
+
+# One write can put the marker in Python's buffer even after the pipe stops
+# being readable. Keep the child alive after the write to exercise that case.
+_, out, _, _ = run_cmd(
+    [sys.executable, "-c", "import os, time; os.write(1, b'sites: none\\n\\nprobe wp-probe\\n'); time.sleep(5)"],
+    {}, kill_on="probe wp-probe", timeout=2,
+)
+ok("#2524: a marker in a burst of child output is read before the deadline", "probe wp-probe" in out, out)
 
 B = {"WFP_CUSTOM_DOMAIN": "1"}
 for name, cmd in CMDS.items():
