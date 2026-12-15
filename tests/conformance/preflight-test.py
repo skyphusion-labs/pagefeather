@@ -76,10 +76,12 @@ def red_on(label, plan, check, name, only="p-approach-a", files=None):
 
 print("green control")
 rc, out, rcpt = run(base(), "green")
+green_out = out
 ok("the example plan passes (exit 0)", rc == 0, out[-1500:])
 ok("every check is named ok", "PREFLIGHT PASSED" in out and "FAIL" not in out)
 ok("no real network call: 0 real calls on every job", out.count("0 real calls") == 2)
 ok("a receipt is written on a pass", os.path.exists(rcpt))
+ok("the green run names broker-accepts-receipt as ok (the self-check ran)", "ok   broker-accepts-receipt" in green_out, green_out[-600:])
 rc1 = json.load(open(rcpt)) if os.path.exists(rcpt) else {}
 for k in ("jobs", "kinds", "lanes", "caps", "broker_path", "boxes", "broker_sha256", "lanes_file_sha256", "kinds_sha256"):
     ok("receipt carries %s" % k, k in rc1.get("receipt", {}))
@@ -253,13 +255,58 @@ plan, probs = pf.load_plan(os.path.join(ROUND, "plan.json"))
 ok("the green plan loads in-process with no problem", not probs, str(probs))
 texts = {j["name"]: pf.build_text(j, ROUND) for j in plan["jobs"]}
 lead = pf.lead_files(plan, ROUND)
-w = pf.make_wrapper(plan, texts, 1, lead)
-ok("broker_accepts is empty for the real receipt (control)", pf.broker_accepts(plan, w, lead) == [], str(pf.broker_accepts(plan, w, lead)))
+fb = pf.file_bytes(plan, lead)
+w = pf.make_wrapper(plan, texts, lead, fb)
+ok("broker_accepts is empty for the real receipt (control)", pf.broker_accepts(plan, w, lead, fb) == [], str(pf.broker_accepts(plan, w, lead, fb)))
 w2 = json.loads(json.dumps(w)); w2["receipt"]["lanes"]["p"]["account"] = "32ce15b8"; w2["digest"] = par.receipt_digest(w2["receipt"])
-bad = pf.broker_accepts(plan, w2, lead)
+bad = pf.broker_accepts(plan, w2, lead, fb)
 ok("broker_accepts names the lane when the receipt carries an 8 hex account", len(bad) >= 1 and "lane p" in bad[0], str(bad))
 w3 = json.loads(json.dumps(w)); w3["receipt"]["receipt_format"] = 1; w3["digest"] = par.receipt_digest(w3["receipt"])
-ok("broker_accepts names a wrong format", any("format" in x for x in pf.broker_accepts(plan, w3, lead)), str(pf.broker_accepts(plan, w3, lead)))
+ok("broker_accepts names a wrong format", any("format" in x for x in pf.broker_accepts(plan, w3, lead, fb)), str(pf.broker_accepts(plan, w3, lead, fb)))
+
+print("ernst review of #2566 (findings 1, 2, 3, 7)")
+# finding 1: a plan that only the self-check refuses. The box mr1214p-b1 passes the plan grammar and every job check, but is not a broker stem (mr1214<letter>-bNN), so
+# parallel.verify_receipt refuses it. The exit 1, the one red check and NO receipt prove main() runs broker-accepts-receipt before it writes.
+plan = base(); jb = plan["jobs"][0]
+jb["box"] = "mr1214p-b1"
+jb["inputs"].update({"SITE_WP": "mr1214pb1a", "SITE_WC": "mr1214pb1b", "SITE_WCAPI": "mr1214pb1c", "STATE_BUCKET_NAME": "mr1214p-b1-tfstate"})
+rc, out, rcpt8 = run(plan, "selfcheck", only=None)
+ok("a box the broker refuses: the self-check alone is red, exit 1, NO receipt (main runs broker-accepts-receipt before the write)",
+   rc == 1 and failed_names(out) == ["broker-accepts-receipt"] and "the broker would refuse the receipt for lane p" in out and not os.path.exists(rcpt8), "%s\n%s" % (failed_names(out), out[-700:]))
+# finding 2: the plan does not pick the sprint host
+plan = base(); plan["lanes"]["p"]["mysql_host"] = "other-server.mysql.database.azure.com"
+rc, out, rcpt9 = run(plan, "host1")
+ok("a lane mysql_host that is not the sprint host is refused (parallel.host_ok), NO receipt", rc == 1 and "plan" in failed_names(out) and "sprint host" in out and not os.path.exists(rcpt9), out[-500:])
+plan = base(); plan["lanes"]["p"]["mysql_host"] = "pf-mysql-test.mysql.database.azure.com"
+rc, out, _ = run(plan, "host2")
+ok("the live server as the lane host is refused", rc == 1 and "plan" in failed_names(out), out[-500:])
+# finding 3: the resident Hyperdrive count is required and shrinks the room
+plan = base(); del plan["broker"]["other_users_hyperdrive"]
+rc, out, _ = run(plan, "hd0")
+ok("broker.other_users_hyperdrive is required (no silent 0)", rc == 1 and "plan" in failed_names(out) and "other_users_hyperdrive" in out, out[-500:])
+plan = base(); plan["broker"]["other_users_hyperdrive"] = -1
+rc, out, _ = run(plan, "hd0b")
+ok("a negative resident count is refused", rc == 1 and "plan" in failed_names(out), out[-500:])
+HD = lambda o: (o["lanes"]["p"].update(max_boxes=12, parallel=11), o["lanes"]["w"].update(max_boxes=12, parallel=10))   # 11 + 10 + the declared user 1 = 22
+red_on("parallel caps (22) above the room left by 4 resident configs (21): check_hyperdrive_room", base(), "broker-caps", "hd1", only=None, files={"lanes.json": lanes_text(HD)})
+# control for the case above, in process: the same lanes are fine when the baseline holds no resident config, so it is the resident count that made it red
+hd = os.path.join(T, "hdctl"); os.makedirs(os.path.join(hd, "lane-p")); os.makedirs(os.path.join(hd, "lane-w"))
+for fn, body in dict(LEAD_FILES, **{"lanes.json": lanes_text(HD)}).items():
+    open(os.path.join(hd, fn), "w").write(body)
+hplan = base(); json.dump(hplan, open(os.path.join(hd, "plan.json"), "w"))
+hp, hprobs = pf.load_plan(os.path.join(hd, "plan.json"))
+LB = {"p": [("p-approach-a", "mr1214p-b01")], "w": [("w-b-dosql", "mr1214w-b01")]}
+red = pf.check_caps(hp, LB)[0]
+hp["broker"]["other_users_hyperdrive"] = 0
+green = pf.check_caps(hp, LB)[0]
+ok("the 22 parallel caps: red with 4 resident configs, green with 0 (the resident count decides)", not hprobs and len(red) >= 1 and "Hyperdrive" in red[0] and green == [], "%s %s %s" % (hprobs, red, green))
+# finding 7: plan shapes that ended in a traceback
+plan = base(); plan["lanes"]["p"] = "x"
+rc, out, _ = run(plan, "shape1")
+ok("a lane that is a string is refused with a message, no traceback", rc == 1 and "plan" in failed_names(out) and "Traceback" not in out, out[-500:])
+plan = base(); plan["broker"] = 5
+rc, out, _ = run(plan, "shape2")
+ok("a broker that is a number is refused with a message, no traceback", rc == 1 and "plan" in failed_names(out) and "Traceback" not in out, out[-500:])
 
 import shutil
 shutil.rmtree(T, ignore_errors=True)

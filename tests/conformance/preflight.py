@@ -110,16 +110,19 @@ def load_plan(path):
     if not isinstance(lanes, dict) or not lanes:
         problems.append("lanes is missing: name each lane of lanes.json the round uses, with its retries, token_ttl_s and mysql_host")
         lanes = {}
+    notobj = sorted(str(ln) for ln, l in lanes.items() if not isinstance(l, dict))
+    if notobj:
+        problems.append("lane %s: each lane is an object with retries, token_ttl_s and mysql_host" % ", ".join(notobj))
+        return plan, problems
     for ln, l in lanes.items():
-        if not isinstance(l, dict):
-            problems.append("lane %s: not an object" % ln)
-            continue
         bad = sorted(set(l) - {"retries", "token_ttl_s", "mysql_host"})
         if bad:
             problems.append("lane %s: %s come from lanes.json, not the plan (MUST 2); the plan holds retries, token_ttl_s and mysql_host only" % (ln, ", ".join(bad)))
         for k in ("retries", "token_ttl_s"):
             if k in l and (not isinstance(l[k], int) or isinstance(l[k], bool)):
                 problems.append("lane %s: %s must be a whole number" % (ln, k))
+        if "mysql_host" in l and not par.host_ok(l["mysql_host"]):   # MUST 17, 21: the broker's own host rule; the plan does not pick the sprint host
+            problems.append("lane %s: mysql_host %r is not the sprint host %s (the broker's parallel.host_ok, MUST 17)" % (ln, l["mysql_host"], par.SPRINT_AZURE_HOST))
         if plan["_lanes"] is not None:
             try:
                 bl = plan["_lanes"].lane(ln)
@@ -127,8 +130,15 @@ def load_plan(path):
                 problems.append("lane %s: %s" % (ln, e))
             else:
                 l["account"], l["prefix"] = bl.account, bl.prefix
-    for k in [k for k in plan.get("broker", {}) if k != "other_users_hyperdrive"]:
+    br = plan.get("broker")
+    if not isinstance(br, dict):
+        problems.append('broker is missing or not an object: {"other_users_hyperdrive": <the count of Hyperdrive configs the baseline holds>} (MUST 9)')
+        plan["broker"] = br = {}
+    for k in [k for k in br if k != "other_users_hyperdrive"]:
         problems.append("broker.%s: the caps come from lanes.json (max_boxes, parallel), not the plan (MUST 21); the plan holds broker.other_users_hyperdrive only" % k)
+    ou = br.get("other_users_hyperdrive")
+    if not isinstance(ou, int) or isinstance(ou, bool) or ou < 0:
+        problems.append("broker.other_users_hyperdrive is required: a whole number, 0 or more, the Hyperdrive configs the account's baseline already holds (MUST 9)")
     seen = set()
     for j in plan.get("jobs", []):
         n = j.get("name")
@@ -358,7 +368,7 @@ def fake_creds(job, lane, inp):
     kind, tag = inp.get("SITE_KIND", "b-dosql"), inp.get("SITE_TAG", "bl1203")
     if kind != "b-dosql":
         azure = inp.get("MYSQL_PROVIDER", "planetscale") == "azure"
-        c["MYSQL_HOST"] = lane.get("mysql_host", "rc1212-mysql.mysql.database.azure.com") if azure else "fakeregion.connect.psdb.cloud"
+        c["MYSQL_HOST"] = lane.get("mysql_host", par.SPRINT_AZURE_HOST) if azure else "fakeregion.connect.psdb.cloud"
         c["PLACEMENT"] = "aws:us-east-1"
         for t, k, x in (("WP", "SITE_WP", "a"), ("WC", "SITE_WC", "b"), ("WCAPI", "SITE_WCAPI", "c")):
             c["MYSQL_DATABASE_" + t] = inp.get(k, tag + x)   # one database per site, named for the site (MUST 17)
@@ -523,7 +533,7 @@ def check_forbidden(job, text, plan, res, forbidden, lane):
     for label, blob in blobs:
         for f in ba.live_server_refs(blob, forbidden):
             probs.append("%s names %s" % (label, f))
-    host = lane.get("mysql_host", "rc1212-mysql.mysql.database.azure.com")   # MUST 17: the exact sprint host
+    host = lane.get("mysql_host", par.SPRINT_AZURE_HOST)   # MUST 17: the exact sprint host
     for m in re.finditer(r"MYSQL_HOST=([^\s'\"]+)", text + json.dumps(job.get("creds", {})).replace('": "', "=")):
         if m.group(1) != host and "$" not in m.group(1):
             probs.append("a MYSQL_HOST that is not the sprint host %s (MUST 17): %s" % (host, m.group(1)[:60]))
@@ -543,7 +553,7 @@ def check_caps(plan, lanes_boxes):
     """lanes_boxes: lane -> list of (job name, box name). The caps are the broker's own: parallel.check_caps and parallel.check_hyperdrive_room read them from lanes.json (MUST 9, 21).
     The cap counts the HIGHEST reserved number (rc1212: b09 to b13 were tools boxes, so b14 was refused although few boxes had run), so a lane plans max(number, count) boxes."""
     probs, notes = [], []
-    resident = plan.get("broker", {}).get("other_users_hyperdrive", 0)
+    resident = plan["broker"]["other_users_hyperdrive"]
     for g, boxes in sorted(lanes_boxes.items()):
         retries = plan["lanes"][g].get("retries", 0)
         need = max(max(box_number(b) for _, b in boxes), len(boxes))
@@ -619,12 +629,11 @@ def file_bytes(plan, lead):
             "broker_files": bf, "lanes_file": lead[0]}
 
 
-def receipt_inputs(plan, texts, plan_path, lead=None):
+def receipt_inputs(plan, texts, lead, fb):
     """What the receipt covers: receipt format 2, exactly parallel.RECEIPT_KEYS (the broker's own list), in the broker's lane and caps model (#2562). `lanes` holds, for each lane the
     plan uses, the lanes.json letter with its full account id and prefix (from lanes.json) and the plan's retries; `caps.lanes.<letter>` holds max_boxes and parallel as lanes.json installs
     them. The hashes cover the same bytes the broker re-reads: broker source files, the lanes.json bytes it parsed, each lane's kinds.json, and three files of this tree."""
-    lanes_b, kinds_b = (lead or (None, {}))[:2]
-    fb = file_bytes(plan, lead)
+    lanes_b, kinds_b = lead[:2]
     L = plan["_lanes"]
     rl = {ln: {"account": l["account"], "prefix": l["prefix"], "retries": l.get("retries", 0)} for ln, l in sorted(plan["lanes"].items())}
     caps = {"lanes": {ln: {"max_boxes": L.lane(ln).max_boxes, "parallel": L.lane(ln).parallel} for ln in sorted(plan["lanes"])}}
@@ -651,15 +660,16 @@ def receipt_inputs(plan, texts, plan_path, lead=None):
     return rcpt
 
 
-def make_wrapper(plan, texts, nchecks, lead, created=""):
-    inp = receipt_inputs(plan, texts, None, lead)
-    return {"receipt": inp, "digest": par.receipt_digest(inp), "checks": nchecks, "failed": 0, "caps": inp["caps"], "created_utc": created, "result": "pass"}
+def make_wrapper(plan, texts, lead, fb):
+    """The ONE receipt object of a run: built from one read of every file (fb), verified by broker_accepts, then written as it is (checks and created_utc are set at the write)."""
+    inp = receipt_inputs(plan, texts, lead, fb)
+    return {"receipt": inp, "digest": par.receipt_digest(inp), "checks": 0, "failed": 0, "caps": inp["caps"], "created_utc": "", "result": "pass"}
 
 
-def broker_accepts(plan, wrapper, lead):
-    """The self-check (MUST 21): the broker's own parallel.verify_receipt, for every lane the plan uses, against the bytes it would read. Returns the problems."""
+def broker_accepts(plan, wrapper, lead, fb):
+    """The self-check (MUST 21): the broker's own parallel.verify_receipt, for every lane the plan uses, against the bytes (fb) the receipt was made from. Returns the problems.
+    It proves the format, keys, digest, box stems, single-use boxes and cap arithmetic. It cannot prove the broker reads the same lanes.json and kinds.json: that is decided at the broker start."""
     probs = []
-    fb = file_bytes(plan, lead)
     for ln in sorted(plan["lanes"]):
         try:
             par.verify_receipt(wrapper, plan["_lanes"], ln, dict(fb, kinds_file=lead[1][ln]))
@@ -668,8 +678,9 @@ def broker_accepts(plan, wrapper, lead):
     return probs
 
 
-def write_receipt(path, plan, texts, rep, lead=None):
-    body = make_wrapper(plan, texts, len(rep.rows), lead, datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+def write_receipt(path, body, nchecks):
+    body["checks"] = nchecks
+    body["created_utc"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     tmp = path + ".tmp"
     open(tmp, "w").write(json.dumps(body, indent=2, sort_keys=True) + "\n")
     os.replace(tmp, path)
@@ -703,6 +714,7 @@ def main(argv=None):
         rep.check("fakes-match-repo", ["the fake of %s has no file in the repo: the job calls a path that moved" % m for m in missing], "every fake replaces a real file")
         forbidden = FORBIDDEN_DEFAULT + list(plan.get("forbidden_names", []))
         lanes_boxes = {}
+        wrapper = None
         for job in plan["jobs"]:
             if a.only and job["name"] != a.only:
                 continue
@@ -744,8 +756,12 @@ def main(argv=None):
             cp = check_caps(plan, lanes_boxes)
             rep.check("broker-caps", cp[0], cp[1])
             if not rep.failed and not lead[2]:
-                rep.check("broker-accepts-receipt", broker_accepts(plan, make_wrapper(plan, texts, len(rep.rows), lead), lead),
+                fb = file_bytes(plan, lead)
+                wrapper = make_wrapper(plan, texts, lead, fb)
+                rep.check("broker-accepts-receipt", broker_accepts(plan, wrapper, lead, fb),
                           "parallel.verify_receipt (the broker's own reader) accepts the receipt for lane(s) %s" % ", ".join(sorted(plan["lanes"])))
+        if not a.only and wrapper is None and not rep.failed:
+            rep.fail("broker-accepts-receipt", "the self-check did not run: no receipt is written")
         if NET_ATTEMPTS:
             rep.fail("no-network", "this process tried to use the network %d time(s)" % len(NET_ATTEMPTS))
         if a.keep:
@@ -753,7 +769,7 @@ def main(argv=None):
         rc = finish(rep)
         if rc == 0 and not a.only:
             rpath = a.receipt or os.path.join(plan_dir, "preflight-receipt.json")
-            print("receipt written: %s (digest %s)" % (rpath, write_receipt(rpath, plan, texts, rep, lead)))
+            print("receipt written: %s (digest %s)" % (rpath, write_receipt(rpath, wrapper, len(rep.rows))))
         return rc
     finally:
         if not a.keep:
