@@ -16,9 +16,10 @@ Cloudflare error codes and messages, never a request body.
                                 channel. It also records the client IP and the URL (query redacted), so the job asks for it only when set.
   worker-delete SCRIPT          fallback after worker remove failed: delete an owned Worker, read back 404
   logs-query SCRIPT FROM TO     the Workers Observability telemetry query for a window (ms epoch), JSON out; --probe prints the call and status.
-                                One answer holds EVERY event of the window: a page that comes back full (LIMIT events) is split in two halves
-                                and each half is asked again, down to MIN_SPAN_MS; events are de-duplicated. A window that still comes back
-                                full at the smallest span, or needs more than MAX_CALLS calls, is counted in truncated_windows (never silent).
+                                One answer holds EVERY event of the window, read by cursor paging: a page of LIMIT events is followed by a
+                                call with offset = the $metadata.id of its last event and offsetDirection next, until a page comes back short.
+                                Events are de-duplicated. A stop on MAX_CALLS, on --budget-s (wall clock seconds for the whole read, default
+                                BUDGET_S), or on a cursor that does not advance, is counted in truncated_windows (never silent).
 Owned names: mr1214l-*, pf-sa-mr1214l-*. Nothing else is touched. The RESIDENT CA certificate is referenced by id and never modified.
 """
 import json, os, re, sys, time, urllib.error, urllib.request
@@ -53,7 +54,7 @@ def acct():
     return a
 
 
-def call(method, path, body=None, retries=3):
+def call(method, path, body=None, retries=3, timeout=60):
     tok = os.environ.get("CLOUDFLARE_API_TOKEN", "")
     if not tok:
         sys.exit("CLOUDFLARE_API_TOKEN is not set")
@@ -62,7 +63,7 @@ def call(method, path, body=None, retries=3):
     for i in range(retries):
         rq = urllib.request.Request(API + path, data=data, method=method, headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json", "User-Agent": "pf-mr1214-lat/1"})
         try:
-            r = urllib.request.urlopen(rq, timeout=60)
+            r = urllib.request.urlopen(rq, timeout=timeout)
             return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             raw = e.read()
@@ -259,9 +260,10 @@ def cmd_worker_delete(script):
     sys.exit("the Worker did not read back 404")
 
 
-LIMIT = 2000          # events per page the query asks for
-MIN_SPAN_MS = 1000    # a window this short is not split again
+LIMIT = 2000          # events per page the query asks for (the API maximum)
 MAX_CALLS = 400       # one logs-query makes at most this many calls
+BUDGET_S = 120        # default wall clock seconds for one logs-query (the job passes --budget-s for the sweep)
+CALL_TIMEOUT_S = 60   # the longest one call may take
 
 
 def events_of(j):
@@ -269,62 +271,66 @@ def events_of(j):
     return ev if isinstance(ev, list) else []
 
 
-def event_key(e):
+def event_id(e):
     md = e.get("$metadata") if isinstance(e, dict) else None
     i = md.get("id") if isinstance(md, dict) else None
-    return i if i else json.dumps(e, sort_keys=True)
+    return i if isinstance(i, str) and i else None
 
 
-def collect(fetch, frm, to, limit=LIMIT, min_span_ms=MIN_SPAN_MS, max_calls=MAX_CALLS):
-    """Every event of [frm, to] (ms), through fetch(frm, to) -> (status, json). A page of `limit` events may have been cut, so the window is
-    split in two and each half asked again; a page under `limit` is whole. Returns (events de-duplicated, calls, truncated_windows, failure).
-    failure is (status, json) of the first call that did not answer 200, and then the events so far are partial."""
-    seen, out, st = set(), [], {"calls": 0, "trunc": 0, "fail": None}
+def event_key(e):
+    return event_id(e) or json.dumps(e, sort_keys=True)
 
-    def go(a, b):
-        if st["fail"]:
-            return
-        if st["calls"] >= max_calls:
-            st["trunc"] += 1
-            return
-        st["calls"] += 1
-        code, j = fetch(a, b)
+
+def collect(fetch, limit=LIMIT, max_calls=MAX_CALLS, budget_s=BUDGET_S, clock=time.monotonic):
+    """Every event of one window, by cursor: fetch(offset, timeout_s) -> (status, json), offset None for the first page and then the
+    $metadata.id of the last event of the page before. A page under `limit` is the last. Returns (events de-duplicated, calls,
+    truncated_windows, failure). truncated_windows counts every stop that left events unread: MAX_CALLS, the wall clock budget, and a
+    cursor that does not advance (the API answered a page with no new event, or an event without an id). failure is (status, json) of
+    the first call that did not answer 200; the events so far are partial then."""
+    seen, out, calls, trunc, offset = set(), [], 0, 0, None
+    end = clock() + budget_s
+    while True:
+        left = end - clock()
+        if calls >= max_calls or left <= 0:
+            return out, calls, trunc + 1, None
+        calls += 1
+        code, j = fetch(offset, max(5.0, min(CALL_TIMEOUT_S, left + 5.0)))
         if code != 200:
-            st["fail"] = (code, j)
-            return
+            return out, calls, trunc, (code, j)
         ev = events_of(j)
-        if len(ev) >= limit and b - a > min_span_ms:
-            mid = (a + b) // 2
-            go(a, mid)
-            go(mid, b)
-            return
-        if len(ev) >= limit:
-            st["trunc"] += 1
+        new = 0
         for e in ev:
             k = event_key(e)
             if k not in seen:
                 seen.add(k)
                 out.append(e)
+                new += 1
+        if len(ev) < limit:
+            return out, calls, trunc, None
+        last = event_id(ev[-1])
+        if not last or not new or last == offset:
+            return out, calls, trunc + 1, None
+        offset = last
 
-    go(int(frm), int(to))
-    return out, st["calls"], st["trunc"], st["fail"]
 
-
-def cmd_logs_query(script, frm, to, probe):
+def cmd_logs_query(script, frm, to, probe, budget_s=BUDGET_S):
     a = acct()
     if not owned(script):
         sys.exit("refused: not an owned script name")
     path = "/accounts/%s/workers/observability/telemetry/query" % a
 
-    def fetch(f, t):
-        body = {"queryId": "mr1214l-%d" % int(time.time()), "view": "events", "limit": LIMIT, "dry": False, "timeframe": {"from": int(f), "to": int(t)},
+    def fetch(offset, timeout):
+        body = {"queryId": "mr1214l-%d" % int(time.time()), "view": "events", "limit": LIMIT, "dry": False, "timeframe": {"from": int(frm), "to": int(to)},
                 "parameters": {"filters": [{"key": "$metadata.service", "operation": "eq", "type": "string", "value": script}], "calculations": []}}
-        return call("POST", path, body, retries=1)
+        if offset:
+            body["offset"] = offset
+            body["offsetDirection"] = "next"
+        return call("POST", path, body, retries=3, timeout=timeout)   # a read: call backs off on 429 and 5xx
 
-    events, calls, trunc, fail_ = collect(fetch, frm, to)
+    events, calls, trunc, fail_ = collect(fetch, budget_s=budget_s)
     if probe or fail_:
         st, j = fail_ or (200, {})
-        print("call: POST %s (view events, one service filter, limit %d, split on a full page); calls %d; status %s; events %d; truncated_windows %d; errors: %s" % (
+        print("call: POST %s (view events, one service filter, limit %d, cursor paging); calls %d; status %s; events %d; truncated_windows %d; errors: %s" % (
             path.replace(a, "<account>"), LIMIT, calls, st, len(events), trunc, errs(j) if isinstance(j, dict) else ""), file=sys.stderr)
     if fail_:
         sys.exit(5)
@@ -358,7 +364,7 @@ def main(argv):
     elif c == "r2-delete": cmd_r2_delete(pos[1])
     elif c == "obs-on": cmd_obs_on(pos[1], o.get("invocation-logs") == "1")
     elif c == "worker-delete": cmd_worker_delete(pos[1])
-    elif c == "logs-query": cmd_logs_query(pos[1], pos[2], pos[3], o.get("probe", False))
+    elif c == "logs-query": cmd_logs_query(pos[1], pos[2], pos[3], o.get("probe", False), float(o.get("budget-s", BUDGET_S)))
     else: sys.exit(__doc__)
 
 
