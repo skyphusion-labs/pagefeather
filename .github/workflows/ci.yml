@@ -7,7 +7,7 @@ on:
   schedule:
     - cron: '17 5 * * *'
   workflow_dispatch:
-# Cancel a superseded pull_request run (#2632): a new push to a PR leaves the old head holding a runner for 37 to 53 min.
+# Cancel a superseded pull_request run (#2632), so a stale head stops holding a runner: a new push to a PR leaves the old head holding a runner for 37 to 53 min.
 # The group is per run for every other event, and cancel-in-progress is false there, so merge_group, schedule and
 # dispatch runs are never cancelled.
 concurrency:
