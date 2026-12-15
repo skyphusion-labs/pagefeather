@@ -28,7 +28,9 @@ Exit codes: 0 done, 1 REFUSED (a rule said no; create rolled back what it made),
 What create does, in order (every statement is one client call; none is IF NOT EXISTS):
   1. names: ^[a-z][a-z0-9]{2,31}$ for the database and the user (no underscore, F5), not a system name, not the admin;
      the schema count and the user count of the name must be 0 (an existing name is a stop, never a reuse);
-  2. CREATE DATABASE; CREATE USER ... REQUIRE SSL WITH MAX_USER_CONNECTIONS n;
+  2. the server has room: n plus the caps of the users already there plus ADMIN_RESERVE must not pass @@max_connections
+     (pagefeather#2583; n defaults to the Hyperdrive limit plus headroom in deploy/onboard/site-connections.mjs, 70);
+     CREATE DATABASE; CREATE USER ... REQUIRE SSL WITH MAX_USER_CONNECTIONS n;
   3. GRANT <the allowlist> ON `db`.* (no WITH GRANT OPTION, no *.*);
   4. SHOW GRANTS FOR the new user, as admin, through grants_check.py --azure (F6, F8), and SHOW CREATE USER must say
      REQUIRE SSL. A refusal DROPs the user and the database it just made, and writes no credential;
@@ -64,7 +66,12 @@ RESERVED_EXACT = frozenset(("mysql", "sys", "information_schema", "performance_s
                             "azure_sys", "flexibleserverdb", "mysql_native_password"))
 PRIVS = ("SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, TRIGGER, "
          "CREATE TEMPORARY TABLES, LOCK TABLES")
-DEFAULT_MAX_CONNECTIONS = 20
+# The connection numbers have ONE copy too, deploy/onboard/site-connections.mjs (pagefeather#2583): the Hyperdrive config's
+# origin_connection_limit and the headroom added to it give the default MAX_USER_CONNECTIONS (60 + 10 = 70). Read below.
+CONN_MJS = os.path.join(HERE, "..", "onboard", "site-connections.mjs")
+# Connections kept free for the admin login and the server's own sessions when the per-site caps are added up (a margin,
+# not a measured Azure figure).
+ADMIN_RESERVE = 10
 # The ONE copy of the Azure MySQL chain root (pagefeather#2371) is the string in deploy/onboard/azure-ca.mjs; onboard uploads
 # it to Hyperdrive and this file reads it, so the two cannot drift. Python cannot import the .mjs, so it reads the text.
 CA_MJS = os.path.join(HERE, "..", "onboard", "azure-ca.mjs")
@@ -76,6 +83,30 @@ class Refused(Exception):
 
 class DbError(Exception):
     pass
+
+
+def site_connection_numbers(path=None):
+    """(limit, headroom) from site-connections.mjs. Anything not in the expected form is an error, never a guess."""
+    try:
+        with open(path or CONN_MJS, encoding="utf-8") as f:
+            src = f.read()
+    except OSError:
+        raise DbError("the connection numbers file site-connections.mjs could not be read; run from a clone of the repository")
+    got = []
+    for name in ("SITE_CONNECTION_LIMIT", "SITE_CONNECTION_HEADROOM"):
+        m = re.findall(r"^export const %s = (\d{1,3});$" % name, src, re.M)
+        if len(m) != 1:
+            raise DbError("site-connections.mjs has no single `export const %s = <number>;` line" % name)
+        got.append(int(m[0]))
+    limit, headroom = got
+    if not (5 <= limit <= 100 and 0 <= headroom <= 100):
+        raise DbError("site-connections.mjs holds numbers out of range (limit 5 to 100, headroom 0 to 100)")
+    return limit, headroom
+
+
+def default_max_connections():
+    limit, headroom = site_connection_numbers()
+    return limit + headroom
 
 
 def check_name(kind, name, admin=""):
@@ -118,13 +149,16 @@ def account(user):
 
 
 def _check_max(max_connections):
+    if max_connections is None:
+        max_connections = default_max_connections()
     if not isinstance(max_connections, int) or isinstance(max_connections, bool) or not 1 <= max_connections <= 500:
         raise Refused("MAX_USER_CONNECTIONS must be a whole number from 1 to 500")
+    return max_connections
 
 
-def plan_statements(database, user, max_connections=DEFAULT_MAX_CONNECTIONS):
+def plan_statements(database, user, max_connections=None):
     """The SQL of create for `plan` and `create --dry-run`. No password value is made or passed here: the text is the fixed '***'."""
-    _check_max(max_connections)
+    max_connections = _check_max(max_connections)
     return [
         "CREATE DATABASE %s CHARACTER SET utf8mb4" % qi(database),
         "CREATE USER %s IDENTIFIED BY '***' REQUIRE SSL WITH MAX_USER_CONNECTIONS %d" % (account(user), max_connections),
@@ -132,9 +166,9 @@ def plan_statements(database, user, max_connections=DEFAULT_MAX_CONNECTIONS):
     ]
 
 
-def create_statements(database, user, password, max_connections=DEFAULT_MAX_CONNECTIONS):
+def create_statements(database, user, password, max_connections=None):
     """The SQL of create, in order. F5: the names hold no _ or %, so the grant needs no pattern escape."""
-    _check_max(max_connections)
+    max_connections = _check_max(max_connections)
     return [
         "CREATE DATABASE %s CHARACTER SET utf8mb4" % qi(database),
         "CREATE USER %s IDENTIFIED BY %s REQUIRE SSL WITH MAX_USER_CONNECTIONS %d" % (account(user), qs(password), max_connections),
@@ -232,6 +266,21 @@ def user_problems(run, database, user, ssl=True):
     return bad
 
 
+def server_room(run, max_connections):
+    """pagefeather#2583: refuse a cap that would let the per-site caps add up past the server's max_connections.
+    Reads, as admin, @@max_connections and the sum of every account's max_user_connections (an account with 0 has no cap
+    of its own and is not counted; ADMIN_RESERVE stands in for the admin and the server's own sessions). Nothing is made."""
+    total = scalar(run, "SELECT @@GLOBAL.max_connections")
+    used = scalar(run, "SELECT COALESCE(SUM(max_user_connections), 0) FROM mysql.user WHERE max_user_connections > 0")
+    if max_connections + used + ADMIN_RESERVE > total:
+        raise Refused("the server's max_connections is %d, the sites on it already have caps that add up to %d, and %d are kept "
+                      "for the admin; a new user with MAX_USER_CONNECTIONS %d would pass the total (%d > %d). Use a smaller "
+                      "--max-connections (at most %d here) or a bigger server (more max_connections)" % (
+                          total, used, ADMIN_RESERVE, max_connections, max_connections + used + ADMIN_RESERVE, total,
+                          max(0, total - used - ADMIN_RESERVE)))
+    return total, used
+
+
 def rollback_site(run, database, user, made):
     """Drop what create made (the user, then the database). Returns what could not be dropped."""
     left = []
@@ -248,7 +297,7 @@ def rollback_site(run, database, user, made):
     return left
 
 
-def make_site(run, database, user, admin="", max_connections=DEFAULT_MAX_CONNECTIONS, say=print):
+def make_site(run, database, user, admin="", max_connections=None, say=print):
     """Create the database and user and prove the grants. Returns the credential dict. Raises Refused or DbError."""
     check_name("database", database, admin)
     check_name("user", user, admin)
@@ -258,6 +307,8 @@ def make_site(run, database, user, admin="", max_connections=DEFAULT_MAX_CONNECT
         raise Refused("the database %s already exists; an existing name is a stop, never a reuse" % database)
     if count_user(run, user) != 0:
         raise Refused("the user %s already exists; an existing name is a stop, never a reuse" % user)
+    max_connections = _check_max(max_connections)
+    server_room(run, max_connections)
     password = new_password()
     made = []
     try:
@@ -358,7 +409,7 @@ def main(argv):
             p.add_argument("--database", required=True)
         p.add_argument("--user", default=None, required=(name == "rotate"))
         if name == "create":
-            p.add_argument("--max-connections", type=int, default=DEFAULT_MAX_CONNECTIONS)
+            p.add_argument("--max-connections", type=int, default=None)
             p.add_argument("--out", default=None)
             p.add_argument("--dry-run", action="store_true")
         if name == "rotate":
@@ -369,7 +420,7 @@ def main(argv):
             user = a.user or new_user_name()
             check_name("database", a.database)
             check_name("user", user)
-            for st in plan_statements(a.database, user, getattr(a, "max_connections", DEFAULT_MAX_CONNECTIONS)):
+            for st in plan_statements(a.database, user, getattr(a, "max_connections", None)):
                 print(st + ";")
             return 0
         if a.cmd in ("check", "verify", "drop") and not a.user:
