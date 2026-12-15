@@ -56,13 +56,13 @@ decide_mg() {
 
 mkrepo() {
     rm -rf "$T/r"
-    mkdir -p "$T/r/runtime" "$T/r/attic" "$T/r/docs"
+    mkdir -p "$T/r/runtime" "$T/r/attic" "$T/r/misc"
     git -C "$T/r" init -q
     git -C "$T/r" config user.email t@example.org
     git -C "$T/r" config user.name t
     git -C "$T/r" config core.hooksPath /dev/null
     printf 'one\ntwo\nthree\nfour\nfive\nsix\n' >"$T/r/runtime/x.js"
-    printf 'one\ntwo\nthree\nfour\nfive\nsix\n' >"$T/r/docs/y.md"
+    printf 'one\ntwo\nthree\nfour\nfive\nsix\n' >"$T/r/misc/y.md"
     git -C "$T/r" add -A && git -C "$T/r" commit -q -m base
     BASE="$(git -C "$T/r" rev-parse HEAD)"
 }
@@ -74,7 +74,7 @@ check "a rename out of runtime/ makes the decision run" "$(decide "$T/r" "$BASE"
 
 # 2. control: a rename that touches no covered path on either side does not run it
 mkrepo
-git -C "$T/r" mv docs/y.md attic/y.md && git -C "$T/r" commit -q -m move
+git -C "$T/r" mv misc/y.md attic/y.md && git -C "$T/r" commit -q -m move
 check "a rename wholly outside the covered paths does not run" "$(decide "$T/r" "$BASE" "$(git -C "$T/r" rev-parse HEAD)")" "run=false"
 
 # 3. control: a plain edit of a covered file still runs it
