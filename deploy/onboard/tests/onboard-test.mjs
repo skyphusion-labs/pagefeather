@@ -14,7 +14,8 @@ import { CF_API } from '../../provision/cf.mjs';
 import { WP_SQL_MODE, pemFingerprints, upgradeAzureTls } from '../hyperdrive.mjs';
 import { AZURE_CA_PEM, AZURE_CA_SHA256, AZURE_CA_NAME } from '../azure-ca.mjs';
 import { X509Certificate } from 'node:crypto';
-import { parseArgs, onboard, main, resolveTlsUpgrade, AZ_HOST_RE, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
+import { SITE_CONNECTION_LIMIT, SITE_CONNECTION_HEADROOM, siteUserCap } from '../site-connections.mjs';
+import { parseArgs, onboard, main, resolveTlsUpgrade, azureConnectionLimit, AZ_HOST_RE, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION } from '../onboard.mjs';
 import { existsSync } from 'node:fs';
 import { derivePlacement, placementFromHost, checkDbName, deriveAccount, deriveOrg, PS_REGION_PLACEMENT } from '../derive.mjs';
 
@@ -67,7 +68,7 @@ function cfHandler(m, p, b) {
   if (p.endsWith('/createDatabaseSignature')) return { obj: { success: true, result: { account_id: 'ACCT', timestamp: 1, signature: 'sig' }, errors: [] } };
   if (m === 'GET' && p.split('?')[0].endsWith('/mtls_certificates')) return { obj: { success: true, result: [], errors: [] } };
   if (m === 'POST' && p.endsWith('/mtls_certificates')) return { obj: { success: true, result: { id: CA_ID, name: b.name, ca: true }, errors: [] } };
-  if (m === 'POST' && p.endsWith('/hyperdrive/configs')) return { obj: { success: true, result: { id: '0123456789abcdef0123456789abcdef', name: b.name, origin: { scheme: 'mysql', host: b.origin.host, database: b.origin.database, user: b.origin.user }, caching: { disabled: true } }, errors: [] } };
+  if (m === 'POST' && p.endsWith('/hyperdrive/configs')) return { obj: { success: true, result: { id: '0123456789abcdef0123456789abcdef', name: b.name, origin: { scheme: 'mysql', host: b.origin.host, database: b.origin.database, user: b.origin.user }, caching: { disabled: true }, ...(b.origin_connection_limit !== undefined ? { origin_connection_limit: b.origin_connection_limit } : {}) }, errors: [] } };
   if (m === 'GET' && p.includes('/hyperdrive/configs/')) return { obj: { success: true, result: { id: p.split('/').pop(), origin: { host: 'srv1.mysql.database.azure.com', database: 'wpsite', user: 'u0123456789abcdef' } }, errors: [] } };
   return { obj: { success: true, result: null, errors: [] } };
 }
@@ -160,6 +161,55 @@ await ok('azure: the Hyperdrive origin is the per-site user and password from si
     && !JSON.stringify(post.body).includes(ADMIN_USER) && !JSON.stringify(post.body).includes(ADMIN_PW)
     && r.user === SITE_USER && r.database === 'wpsite' && noAdmin(io, r, [SITE_PW]);
 });
+// ---- pagefeather#2583: the connection limit and the user cap, from one file
+const hdPost = (f) => f.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+const capArg = (run) => { const a = run.calls.find((x) => x.cmd === 'python3').args; const i = a.indexOf('--max-connections'); return i < 0 ? null : a[i + 1]; };
+await ok('#2583 the numbers: limit 60 (the Paid default), headroom 10, user cap 70', () =>
+  SITE_CONNECTION_LIMIT === 60 && SITE_CONNECTION_HEADROOM === 10 && siteUserCap() === 70 && siteUserCap(20) === 30
+  && [4, 101, 60.5, '60'].every((v) => throws(() => siteUserCap(v))));
+await ok('#2583 one source: site_db.py reads the same default cap from site-connections.mjs as onboard uses', () => {
+  const py = new URL('../../azure-mysql/', import.meta.url).pathname;
+  const r = spawnSync('python3', ['-I', '-c', `import sys; sys.dont_write_bytecode = True; sys.path.insert(0, ${JSON.stringify(py)}); import site_db; print(site_db.default_max_connections())`], { encoding: 'utf8' });
+  return r.status === 0 && Number(r.stdout.trim()) === siteUserCap();
+});
+await ok('#2583 azure create: the config gets origin_connection_limit 60 and site_db.py gets --max-connections 70; the read-back is logged', async () => {
+  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  const io = makeIo({ env: azEnv(), fetchImpl, run });
+  await onboard('azure', io);
+  return hdPost(fetchImpl).body.origin_connection_limit === 60 && capArg(run) === '70'
+    && io._logs.some((l) => l.includes('origin_connection_limit 60 (read back); the site user has MAX_USER_CONNECTIONS 70'));
+});
+await ok('#2583 AZ_CONNECTION_LIMIT=20 (Workers Free) moves both: limit 20, user cap 30', async () => {
+  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+  await onboard('azure', makeIo({ env: azEnv({ AZ_CONNECTION_LIMIT: '20' }), fetchImpl, run }));
+  return hdPost(fetchImpl).body.origin_connection_limit === 20 && capArg(run) === '30';
+});
+await ok('#2583 a bad AZ_CONNECTION_LIMIT stops the run before any request or command, also in a dry run', async () => {
+  for (const v of ['4', '101', 'abc', '60.5', ' 60', '-5', '0x3c', '1e2', '060x']) {
+    for (const dryRun of [false, true]) {
+      const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
+      let m = null;
+      try { await onboard('azure', makeIo({ env: azEnv({ AZ_CONNECTION_LIMIT: v }), fetchImpl, run, dryRun })); } catch (e) { m = e.message; }
+      if (!/AZ_CONNECTION_LIMIT must be a whole number from 5 to 100/.test(m || '') || fetchImpl.calls.length || run.calls.length) return false;
+    }
+  }
+  return azureConnectionLimit({}) === 60 && azureConnectionLimit({ AZ_CONNECTION_LIMIT: '' }) === 60 && azureConnectionLimit({ AZ_CONNECTION_LIMIT: '100' }) === 100 && azureConnectionLimit({ AZ_CONNECTION_LIMIT: '5' }) === 5;
+});
+await ok('#2583 a config that reads back another limit (a Free account clamps) is a logged note, not silence', async () => {
+  const clamp = (m, p, b) => { const r = cfHandler(m, p, b); if (m === 'POST' && p.endsWith('/hyperdrive/configs')) r.obj.result.origin_connection_limit = 20; return r; };
+  const io = makeIo({ env: azEnv(), fetchImpl: fakeFetch(clamp), run: siteDbRun() });
+  await onboard('azure', io);
+  return io._logs.some((l) => l.includes('asked for origin_connection_limit 60, the config reads 20') && l.includes('AZ_CONNECTION_LIMIT=20'));
+});
+await ok('#2583 azure --dry-run names the limit and the user cap', async () => {
+  const r = await onboard('azure', makeIo({ env: azEnv(), fetchImpl: fakeFetch(cfHandler), run: siteDbRun(), dryRun: true }));
+  return r.origin_connection_limit === 60 && r.max_user_connections === 70;
+});
+await ok('#2583 another provider (external) sends no origin_connection_limit', async () => {
+  const fetchImpl = fakeFetch(cfHandler);
+  await onboard('external', makeIo({ env: { MYSQL_HOST: 'db.example.com', MYSQL_DATABASE: 'wp', MYSQL_USER: 'wp', MYSQL_PASSWORD: 'pw-secret-1' }, fetchImpl }));
+  return hdPost(fetchImpl) && !('origin_connection_limit' in hdPost(fetchImpl).body);
+});
 await ok('azure: the admin login reaches only the site_db.py child; it gets no Cloudflare token; the credential directory is removed', async () => {
   const run = siteDbRun(), io = makeIo({ env: azEnv({ AZ_MYSQL_SSL_CA: '/ca.pem' }), fetchImpl: fakeFetch(cfHandler), run });
   await onboard('azure', io);
@@ -238,6 +288,25 @@ await ok('azure --dry-run: no request, no command; the plan names the host, the 
   const t = JSON.stringify(r);
   return r.dryRun === true && r.host === AZ_HOST && r.database === 'wpsite' && /site_db\.py create/.test(r.note) && /grants_check\.py --azure/.test(r.note) && /sets no server parameter/.test(r.note)
     && !t.includes(ADMIN_USER) && !t.includes(ADMIN_PW) && fetchImpl.calls.length === 0 && run.calls.length === 0 && !/az mysql|relax/i.test(t);
+});
+const hdFails = (m, p, b) => (m === 'POST' && p.endsWith('/hyperdrive/configs') ? { status: 400, obj: { success: false, result: null, errors: [{ code: 2008, message: 'origin_connection_limit too high' }] } } : cfHandler(m, p, b));
+await ok('#2583 S1: the Hyperdrive create fails -> site_db.py drop runs on the same database and user, with the admin env only, and the config error is still thrown', async () => {
+  const run = siteDbRun(), io = makeIo({ env: azEnv(), fetchImpl: fakeFetch(hdFails), run });
+  let m = null;
+  try { await onboard('azure', io); } catch (e) { m = e.message; }
+  const d = run.calls.filter((c) => c.cmd === 'python3' && c.args[2] === 'drop');
+  return /origin_connection_limit too high/.test(m || '') && d.length === 1
+    && d[0].args.slice(3).join(' ') === `--database wpsite --user ${SITE_USER}` && d[0].opt.env.AZ_MYSQL_HOST === AZ_HOST && !('CLOUDFLARE_API_TOKEN' in d[0].opt.env)
+    && io._logs.some((l) => l.includes(`database wpsite and user ${SITE_USER} were dropped`));
+});
+await ok('#2583 S1: a drop that fails is logged with the hand command, and the config error is still thrown', async () => {
+  const base = siteDbRun();
+  const run = async (cmd, args, opt) => (args[2] === 'drop' ? (base.calls.push({ cmd, args, opt }), { code: 2, stdout: '', stderr: 'x' }) : base(cmd, args, opt));
+  run.calls = base.calls;
+  const io = makeIo({ env: azEnv(), fetchImpl: fakeFetch(hdFails), run });
+  let m = null;
+  try { await onboard('azure', io); } catch (e) { m = e.message; }
+  return /origin_connection_limit too high/.test(m || '') && io._logs.some((l) => l.includes('failed (code 2); drop them by hand: site_db.py drop --database wpsite --user'));
 });
 await ok('azure: a stopped run (the Hyperdrive create fails) names the hand drop command with both names, writes no out file, leaves no credential file, and the error holds no password', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'az-out-')), f = join(dir, 'o.env');

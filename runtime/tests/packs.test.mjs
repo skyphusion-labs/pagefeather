@@ -41,16 +41,16 @@ const quiet = async (fn) => {
 
 test('the module exports exactly the moved names', () => {
 	assert.deepEqual(Object.keys(packsMod).sort(), [
-		'createPacks', 'dropBootPack', 'endPackRequest', 'fetchRemotePack', 'loadBootPacks', 'remoteCounters', 'remoteFile', 'remoteOpenHook',
-		'remoteReadHook', 'remoteSegFile', 'remoteSiteFile',
+		'createPacks', 'dropBootPack', 'endPackRequest', 'fetchRemotePack', 'loadBootPacks', 'mountRemoteOpcache', 'mountRemoteSite',
+		'remoteCounters', 'remoteFile', 'remoteOpenHook', 'remoteReadHook', 'remoteSegFile', 'remoteSiteFile', 'remoteTree',
 	]);
 });
 
-test('createPacks: the starting values of the nine fields, and a fresh state per call', () => {
+test('createPacks: the starting values of the ten fields, and a fresh state per call', () => {
 	const a = createPacks();
 	const b = createPacks();
-	assert.deepEqual(Object.keys(a).sort(), ['bootPackPaths', 'fetchBudget', 'l1State', 'remotePacks', 'remoteState', 'segFiles', 'siteHooks', 'sitePacks', 'siteState']);
-	for (const k of ['bootPackPaths', 'remotePacks', 'sitePacks', 'siteHooks', 'fetchBudget']) assert.equal(a[k], null, k);
+	assert.deepEqual(Object.keys(a).sort(), ['bootPackPaths', 'fetchBudget', 'l1State', 'materialize', 'remotePacks', 'remoteState', 'segFiles', 'siteHooks', 'sitePacks', 'siteState']);
+	for (const k of ['bootPackPaths', 'remotePacks', 'sitePacks', 'siteHooks', 'fetchBudget', 'materialize']) assert.equal(a[k], null, k);
 	for (const k of ['siteState', 'remoteState', 'l1State']) assert.equal(a[k], 'none', k);
 	assert.ok(a.segFiles instanceof Map);
 	assert.notEqual(a.segFiles, b.segFiles);
@@ -253,8 +253,9 @@ test('index.js: every call into the packs passes the state it needs', () => {
 	assert.equal(count(/^const packs = createPacks\(\);/gm), 1, 'one state, made once');
 	assert.equal(count(/(?<!function )\bremoteCounters\(stats\)/g), 3, 'the boot start, the boot end and a request start');
 	assert.equal(count(/\bremoteCounters\(\)/g), 0);
-	assert.equal(count(/\bremoteSiteFile\(FS, full, name, size, packs, lfs, stats\);/g), 1);
-	assert.equal(count(/\bremoteFile\(FS, full, name, size, packs, lfs, stats\);/g), 1);
+	assert.equal(count(/\bmountRemoteSite\(FS, SITE_REMOTE, packs, lfs, stats\);/g), 1, 'the site nodes are a lazy mount (mr1214, #2151)');
+	assert.equal(count(/\bmountRemoteOpcache\(FS, OPCACHE_DIR, OPCACHE_REMOTE, packs, lfs, stats\)/g), 1);
+	assert.equal(count(/(?<!function )\b(?:remoteSiteFile|remoteFile)\(/g), 0, 'no per-file node loop at boot (mr1214, #2151)');
 	assert.equal(count(/\bawait loadBootPacks\(ctx\.env, OPCACHE_BOOT, packs\)/g), 1);
 	assert.equal(count(/\bdropBootPack\(php\[__private__dont__use\]\.FS, packs, OPCACHE_BOOT\);/g), 1, 'handleInner; runCron is in cron.mjs');
 	assert.equal(count(/\bdropBootPack\(php\[x\.PRIVATE\]\.FS, x\.packs, x\.OPCACHE_BOOT\);/g), 1, 'runCron, with the state from cronCtx');

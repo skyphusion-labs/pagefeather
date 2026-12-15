@@ -236,6 +236,10 @@ if [ "${A_LOAD_VIA:-}" = mysql ]; then
   # stops here, before the versions removal and before the load drops anything.
   a_load_probe
   a_load_ddl
+  # #2594: hold the site's cron (its Action Scheduler wrote rows during a live load, ROWS DIFFER) after the two checks
+  # that change nothing and before the first change. It ends only after the row check passes (below); a load that stops
+  # keeps it until it ends by itself (sqlimport.py HOLD_MS), so the cron never runs on a partial database.
+  python3 "$IMP/sqlimport.py" hold "$URL"
   if [ "${BUNNY_MYSQL_IMPORT:-0}" != 1 ]; then python3 "$IMP/sqlimport.py" unversion "$URL"; fi
   a_load_client
 else python3 "$IMP/sqlimport.py" load "$URL" "$WORK/mysql.jsonl" --replace; fi
@@ -274,6 +278,7 @@ if extra:
 else:
     print(f"rows: every table matches ({sum(want.values())} rows in {len(made)} tables)")
 PY
+[ "${A_LOAD_VIA:-}" != mysql ] || python3 "$IMP/sqlimport.py" unhold "$URL"
 # Install a fresh versions table and triggers (#1659) and read them back, or the site runs without them and no error
 # shows. Each new group starts at the install time in milliseconds. An isolate that still holds an entry under an old
 # version number cannot read it as valid.

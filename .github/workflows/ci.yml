@@ -444,10 +444,13 @@ jobs:
           node --test runtime/tests/dns-public.test.mjs
           php runtime/tests/http-external-dns-test.php
       - name: "Approach A: a cold isolate primes the learned not-autoloaded options in one query (#1090)"
-        run: php runtime/tests/option-prime-test.php
+        run: |
+          php runtime/tests/option-prime-test.php
+          php runtime/tests/option-prime-queries-test.php
       - name: The query trace, operator only and measure only (#296 step 3)
         run: |
           php runtime/tests/hyperdrive-qtrace-test.php
+          php runtime/tests/reserved-stock-batch-test.php
           node --test runtime/tests/qtrace.test.mjs
       - name: WooCommerce HPOS Data Caching for approach A, default off (#697)
         run: |
@@ -606,8 +609,8 @@ jobs:
           node --test runtime/tests/conformance-reset-gate.test.mjs
           python3 -I tests/wfp/admin-mem-test.py
       - name: Memory trace hooks mode against WordPress's own hook code (#504)
-        # The three wp-includes files of the pinned WordPress (runtime/build.sh
-        # WP_VERSION=7.2; plugin.php and class-wp-hook.php change in 7.2, class-wp-filter-sentinel.php does not), each checked against its sha256 (equal to the copies in the
+        # The four wp-includes files of the pinned WordPress (runtime/build.sh
+        # WP_VERSION=7.2; plugin.php and class-wp-hook.php change in 7.2, class-wp-filter-sentinel.php and class-wpdb.php do not), each checked against its sha256 (equal to the copies in the
         # sha1-verified release zip) before the test reads them.
         run: |
           set -euo pipefail
@@ -615,12 +618,15 @@ jobs:
           mkdir -p "$d"
           for f in plugin.php:3c80d44f6ca0d5d9b0d68274952a645fc174c50d4a563d1b2f05afa757bc04be \
                    class-wp-hook.php:f7982d7f73bbdbbdc4ed753580eccd3c313ff17b3ae8b0590b254631caf2da69 \
-                   class-wp-filter-sentinel.php:68c9c675d3805a343835728d98a0efedf0df9833cb904bebf909c7e0fda5c61c; do
+                   class-wp-filter-sentinel.php:68c9c675d3805a343835728d98a0efedf0df9833cb904bebf909c7e0fda5c61c \
+                   class-wpdb.php:642ddb2b9c85948d7302d9b216f56eb1f8cc18d5487f2ee8b8d7e21f3460c054; do
             name="${f%%:*}"; sum="${f##*:}"
             curl -q -fsSL -o "$d/$name" "https://raw.githubusercontent.com/WordPress/WordPress/7.2/wp-includes/$name"
             echo "$sum  $d/$name" | sha256sum -c - || { echo "::error::$name sha256 mismatch"; exit 1; }
           done
           php runtime/tests/mem-trace-hooks-test.php "$d"
+          # The reserved stock batch on the real class-wpdb.php and hyperdrive-db.php (#2590): no SKIP allowed here.
+          WPDB="$d/class-wpdb.php" REQUIRE_REAL_WPDB=1 php runtime/tests/reserved-stock-wpdb-test.php
       - name: b-dosql rows-only export for a store move, against a real SQLite (#479)
         run: node --test runtime/tests/mysql-export.test.mjs
       - name: b-dosql performance headers need the spike token
@@ -922,6 +928,8 @@ jobs:
         run: node --test runtime/tests/import-hold.test.mjs
       - name: b-dosql the store-move cron hold (#479)
         run: node --test runtime/tests/move-hold.test.mjs
+      - name: approach A forwards the move hold to the cron object (#2594)
+        run: node --test runtime/tests/a-move-hold.test.mjs
       - name: b-dosql /_activate reports a plugin that ends the request (issue #289)
         # activate-report.test.mjs runs the real activation script with the php CLI against stubs.
         run: node --test runtime/tests/activate-report.test.mjs
@@ -1468,7 +1476,7 @@ jobs:
         # a short pack, a SHA-256 mismatch and the fetch cap each give a clean compile from source; a
         # loader copy without the import-pattern edit must NOT use the pack; no hook, no wrapped open().
         working-directory: runtime
-        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/remote-segments.test.mjs
+        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/remote-segments.test.mjs tests/boot-node-budget.test.mjs
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
         # The real loader, PHP and attachLazyContents: an open file read half, then other packs, must come
         # back whole with the pin and must NOT without it; a 40,000-call stat storm makes 0 fetches.

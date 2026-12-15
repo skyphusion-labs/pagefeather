@@ -65,8 +65,8 @@ const zip = zipSync({
 
 test('the module exports exactly the moved names', () => {
 	assert.deepEqual(Object.keys(lazyFs).sort(), [
-		'arenaOn', 'attachLazyContents', 'createLfs', 'evictLazy', 'getArena', 'lazyFile', 'lazyOpsFor', 'makeLazyDir', 'mountLazyZip',
-		'noteInflated', 'tracing',
+		'arenaOn', 'attachLazyContents', 'createLfs', 'evictLazy', 'freshTree', 'getArena', 'lazyFile', 'lazyOpsFor', 'makeLazyDir', 'mountLazyTree',
+		'mountLazyZip', 'noteInflated', 'tracing',
 	]);
 });
 

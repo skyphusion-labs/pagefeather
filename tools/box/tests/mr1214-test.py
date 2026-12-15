@@ -76,6 +76,139 @@ try:
 finally:
     shutil.rmtree(d, ignore_errors=True)
 
+# ---- the join rate (the w4 finding): the logs of a busy window were read in ONE query capped at 2000 events, so the oldest requests had no
+# log line. The fake API below holds N events and answers like the real one in the one way that matters here: at most `limit` events a call.
+class FakeLogs:
+    """The telemetry query as far as paging goes: at most `limit` events a call, in order, and a call with offset = an event id continues after
+    that event (offsetDirection next). stuck=True is an API that ignores the offset."""
+    def __init__(self, n, limit=2000, stuck=False):
+        self.events = [{"$metadata": {"id": "e%05d" % i}, "timestamp": 1000 + i, "source": {"m": "perf", "id": "a%05d" % i, "lockWaitMs": 5}} for i in range(n)]
+        self.limit, self.calls, self.stuck, self.offsets = limit, 0, stuck, []
+
+    def fetch(self, offset, timeout=60):
+        self.calls += 1
+        self.offsets.append(offset)
+        start = 0
+        if offset and not self.stuck:
+            start = 1 + next(i for i, e in enumerate(self.events) if e["$metadata"]["id"] == offset)
+        return 200, {"result": {"events": {"events": self.events[start:start + self.limit]}}}
+
+def rows_for(n):
+    return "\n".join(json.dumps({"id": "a%05d" % i, "total": 1, "cls": "guest-uncached"}) for i in range(n)) + "\n"
+
+def join_rate_over(events_obj_list, n, extra=None):
+    d = tempfile.mkdtemp(prefix="mr1214t.")
+    try:
+        raw, logs, out = (os.path.join(d, x) for x in ("raw.jsonl", "logs.jsonl", "joined.jsonl"))
+        open(raw, "w").write(rows_for(n))
+        open(logs, "w").write("\n".join(json.dumps(o) for o in events_obj_list) + "\n")
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            att.run_join(type("A", (), {"raw": raw, "logs": logs, "out": out}))
+        return json.loads(buf.getvalue()), [json.loads(l) for l in open(out)]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+N = 5000
+api = FakeLogs(N)
+capped = {"result": {"events": {"events": api.fetch(None)[1]["result"]["events"]["events"]}}}
+st, _ = join_rate_over([capped], N)
+check("control: ONE capped read of 5000 requests joins only 2000 (the w4 defect, 40 percent)", (st["joined"], st.get("join_rate")), (2000, 0.4))
+def try_collect(fn, *a, **k):
+    try:
+        return fn(*a, **k)
+    except Exception as e:   # old code: no such function or argument: a FAIL line, not a crash
+        return ([], -1, -1, repr(e))
+collect = getattr(lat, "collect", None)
+api = FakeLogs(N)
+got = try_collect(collect, api.fetch)
+check("collect: 5000 events are read whole by cursor, pages of at most 2000, nothing truncated", (len(got[0]), got[1], got[2], got[3]), (N, 3, 0, None))
+check("collect: each call after the first carries the id of the last event of the page before", api.offsets, [None, "e01999", "e03999"])
+st, _ = join_rate_over([{"result": {"events": {"events": got[0]}}, "truncated_windows": got[2]}], N)
+check("join over the collected events: 100 percent, no perf line left over", (st["joined"], st["log_perf_lines"], st.get("join_rate"), st.get("truncated_windows")), (N, N, 1.0, 0))
+stuck = FakeLogs(5000, stuck=True)
+got = try_collect(collect, stuck.fetch)
+check("collect: a cursor the API ignores (a page with no new event) stops and is COUNTED as truncated, never a loop", (got[2], stuck.calls), (1, 2))
+api = FakeLogs(N)
+got = try_collect(collect, api.fetch, max_calls=2)
+check("collect: the call cap stops the read, counts the drop, and keeps the pages already read", (len(got[0]), got[1], got[2]), (4000, 2, 1))
+clock = [0.0]
+api3 = FakeLogs(10000)
+def slow3(offset, timeout=60):
+    clock[0] += 100.0
+    return api3.fetch(offset, timeout)
+got = try_collect(collect, slow3, budget_s=250, clock=lambda: clock[0])
+check("collect: 10000 events at 100 s a call and a 250 s budget: stops at 3 calls, 1 truncated window, 6000 events kept", (got[1], got[2], len(got[0])), (3, 1, 6000))
+got = try_collect(collect, lambda o, t=60: (500, {"errors": [{"code": 1, "message": "x"}]}))
+check("collect: a failing call is returned, not an empty answer", got[3] is not None and got[3][0] == 500, True)
+# the real request: cmd_logs_query through call(), with the HTTP layer stubbed
+import io, contextlib, urllib.error
+def run_query(pages, fail_first=0):
+    seen_bodies, state = [], {"n": 0, "fail": fail_first}
+    class R:
+        def __init__(s, b): s.b, s.status = b, 200
+        def read(s): return s.b
+    def urlopen(rq, timeout=60):
+        if state["fail"] > 0:
+            state["fail"] -= 1
+            raise urllib.error.HTTPError(rq.full_url, 429, "slow down", {}, io.BytesIO(b"{}"))
+        body = json.loads(rq.data)
+        seen_bodies.append(body)
+        off = body.get("offset")
+        ids = [e["$metadata"]["id"] for e in pages]
+        start = 1 + ids.index(off) if off else 0
+        return R(json.dumps({"result": {"events": {"events": pages[start:start + body["limit"]]}}}).encode())
+    old = (lat.urllib.request.urlopen, lat.time.sleep, os.environ.get("CLOUDFLARE_API_TOKEN"), os.environ.get("CLOUDFLARE_ACCOUNT_ID"))
+    lat.urllib.request.urlopen, lat.time.sleep = urlopen, lambda s: None
+    os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"] = "x" * 30, ACCT_ID
+    buf, rc = io.StringIO(), 0
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                lat.cmd_logs_query("mr1214l-a20", 1, 10 ** 12, False, 100)
+            except SystemExit as e:
+                rc = e.code
+            except Exception as e:
+                rc = repr(e)
+    finally:
+        lat.urllib.request.urlopen, lat.time.sleep = old[0], old[1]
+        for k, v in (("CLOUDFLARE_API_TOKEN", old[2]), ("CLOUDFLARE_ACCOUNT_ID", old[3])):
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+    return rc, (json.loads(buf.getvalue()) if buf.getvalue().strip() else None), seen_bodies
+ACCT_ID = "32ce15b8" + "0" * 24
+pages = FakeLogs(4500).events
+rc, ans, bodies = run_query(pages)
+check("logs-query: the request pages by cursor: offset is the last $metadata.id of the page before, offsetDirection next, limit 2000", (rc, len(ans["result"]["events"]["events"]) if ans else None, [b.get("offset") for b in bodies], [b.get("offsetDirection") for b in bodies]), (0, 4500, [None, "e01999", "e03999"], [None, "next", "next"]))
+rc, ans, bodies = run_query(pages[:50], fail_first=1)
+check("logs-query: a read that gets a 429 once is retried and gives all events, exit 0 (a read retries 3 times)", (rc, len(ans["result"]["events"]["events"]) if ans else None), (0, 50))
+st, _ = join_rate_over([{"result": {"events": {"events": []}}, "truncated_windows": 2}], 10)
+check("join reports the truncated windows and a zero rate (an unread log shows as a rate)", (st.get("truncated_windows"), st.get("join_rate")), (2, 0.0))
+
+# ---- the Worker CPU channel: cpuTimeMs of the invocation event, joined to the perf line by the Workers request id
+inv = {"$workers": {"requestId": "r1", "cpuTimeMs": 120, "eventType": "fetch"}, "$metadata": {"id": "i1"}}
+perfev = {"$workers": {"requestId": "r1"}, "$metadata": {"id": "p1"}, "source": {"m": "perf", "id": "a00000", "lockWaitMs": 100, "bootWaitMs": 0, "phpMs": 400, "dbMs": 100}}
+other = {"$workers": {"requestId": "r2", "cpuTimeMs": 999}, "$metadata": {"id": "i2"}}
+perf2 = {"$workers": {"requestId": "r3"}, "$metadata": {"id": "p3"}, "source": {"m": "perf", "id": "a00001", "lockWaitMs": 100, "bootWaitMs": 0, "phpMs": 400, "dbMs": 100}}
+st, jr = join_rate_over([{"result": {"events": {"events": [inv, perfev]}}}, {"result": {"events": {"events": [other, perf2]}}}], 2)
+check("cpu join: the perf line takes the cpuTimeMs of the event with its request id, across two log answers", jr[0].get("perf", {}).get("cpuMs"), 120.0)
+check("cpu join: a perf line whose request has no cpu reading gets none (r2 is another request)", "cpuMs" in jr[1].get("perf", {}), False)
+check("cpu join: cpu_joined counts only the joined rows with a reading", (st["joined"], st.get("cpu_joined")), (2, 1))
+pc = att.parts_of({"total": 2.0, "ttfb": 1.9, "hdr": {}, "perf": {"lockWaitMs": 800, "bootWaitMs": 300, "phpMs": 500, "dbMs": 200, "cpuMs": 150}}, 0.1)
+pn = att.parts_of(row_a, 0.1)
+check("cpu part: unattributed splits into cpu and wait; the parts still sum to the total", (round(pc.get("cpu", -1), 3), round(sum(pc[k] for k in att.PARTS), 6)), (0.15, 2.0))
+check("cpu part: cpu plus wait equals the unattributed of the same row without a reading", round((pc.get("cpu") or 0) + pc["unattributed"], 6), round(pn["unattributed"], 6))
+big = att.parts_of({"total": 2.0, "ttfb": 1.9, "hdr": {}, "perf": {"lockWaitMs": 800, "bootWaitMs": 300, "phpMs": 500, "dbMs": 200, "cpuMs": 5000}}, 0.1)
+check("cpu part: a reading above what the clocks leave is clamped, wait is zero, the sum holds", (round(big["unattributed"], 6), round(sum(big[k] for k in att.PARTS), 6)), (0.0, 2.0))
+check("cpu part: a row without a reading has cpu 0 and has_cpu false", (pn.get("cpu"), pn.get("has_cpu")), (0.0, False))
+rep = att.cell_report([dict(total=2.0, ttfb=1.9, code=200, hdr={}, perf={"lockWaitMs": 800, "bootWaitMs": 300, "phpMs": 500, "dbMs": 200, "cpuMs": 400}), dict(total=2.0, ttfb=1.9, code=200, hdr={}, perf={"lockWaitMs": 800, "bootWaitMs": 300, "phpMs": 500, "dbMs": 200})], 0.1)
+check("cell_report: cpu_rows counts the rows that had a reading; the shares add to 1", (rep.get("cpu_rows"), round(sum(rep["p50"]["shares"].values()), 3)), (1, 1.0))
+check("job.sh: the logs are read once after the last cell (not per cell), by sweep_join, and the join rate is checked", ("sweep_join \"$cfg\" \"$raw\" \"$logf\" \"$sweep_from\"" in JOB, "fetch_logs \"$NAME\" \"$t0\" \"$t1\"" in JOB, "join_rate" in JOB), (True, False, True))
+check("job.sh: the invocation event is an operator placeholder (INVOCATION_LOGS), passed to obs-on as given", ("--invocation-logs \"$INVOCATION_LOGS\"" in JOB, "INVOCATION_LOGS=__INVOCATION_LOGS__" in JOB, "LOGS_SETTLE_S=__LOGS_SETTLE_S__" in JOB), (True, True, True))
+pos, opts = lat.parse(["obs-on", "mr1214l-a20", "--invocation-logs", "1"])
+check("lat_cf obs-on: the flag parses", (pos, opts.get("invocation-logs")), (["obs-on", "mr1214l-a20"], "1"))
+
 # ---- lat_cf: owned names, the host and the account guards refuse before any call
 check("owned: mr1214l- and pf-sa-mr1214l-", [lat.owned(n) for n in ("mr1214l-a20", "pf-sa-mr1214l-a20-media", "mr1214l-hd100")], [True, True, True])
 check("owned: a resident, another lane, and a bare prefix are not", [lat.owned(n) for n in ("wp-dispatch", "mr1214p-a", "mr1214w-b", "mr1214l-", "pf-sa-other", "xmr1214l-a")], [False] * 6)
@@ -112,13 +245,13 @@ def find_bash():
 BASH = find_bash()
 check("a bash 4+ is available", BASH is not None, True)
 
-def run_job(configs, creds, run="w1", job=JOB):
+def run_job(configs, creds, run="w1", job=JOB, inv="0", settle="90"):
     root = tempfile.mkdtemp(prefix="mr1214j.")
     try:
         os.makedirs(os.path.join(root, "pf")); os.makedirs(os.path.join(root, "bin"))
         stub = os.path.join(root, "bin", "python3"); open(stub, "w").write("#!/bin/sh\nexit 7\n"); os.chmod(stub, 0o755)
         open(os.path.join(root, "creds.env"), "w").write(creds)
-        jp = os.path.join(root, "job.sh"); open(jp, "w").write(job.replace("__RUN__", run).replace("__CONFIGS__", configs))
+        jp = os.path.join(root, "job.sh"); open(jp, "w").write(job.replace("__RUN__", run).replace("__CONFIGS__", configs).replace("__INVOCATION_LOGS__", inv).replace("__LOGS_SETTLE_S__", settle))
         e = dict(os.environ, BOX_ROOT=root, BOX_PFJOB_WORK=os.path.join(root, "work"), PATH=os.path.join(root, "bin") + ":" + os.environ["PATH"])
         p = subprocess.run([BASH, jp], env=e, capture_output=True, text=True, timeout=120)
         logf = os.path.join(root, "job.raw")
@@ -152,6 +285,14 @@ if BASH:
     rc, out, root = run_job("b", "CLOUDFLARE_API_TOKEN=tok0123456789abcdef\nCLOUDFLARE_ACCOUNT_ID=%s\n" % ACCT)  # planted fake, gitleaks:allow
     check("job control: the b window needs no database key and gets past the guards", (rc, "STEP 1 token-check FAILED" in out), (22, True))
     shutil.rmtree(root, ignore_errors=True)
+    for what, kw in (("INVOCATION_LOGS 2", dict(inv="2")), ("INVOCATION_LOGS empty", dict(inv="")), ("LOGS_SETTLE_S 301", dict(settle="301")), ("LOGS_SETTLE_S abc", dict(settle="abc")), ("LOGS_SETTLE_S -1", dict(settle="-1")), ("LOGS_SETTLE_S unfilled", dict(settle="__LOGS_SETTLE_S__"))):
+        rc, out, root = run_job("a-c20", creds(), **kw)
+        check("job: %s is refused before any step (exit 9)" % what, (rc, "STEP 1" in out), (9, False))
+        shutil.rmtree(root, ignore_errors=True)
+    for what, kw in (("INVOCATION_LOGS 1", dict(inv="1")), ("LOGS_SETTLE_S 0", dict(settle="0")), ("LOGS_SETTLE_S 300", dict(settle="300"))):
+        rc, out, root = run_job("a-c20", creds(), **kw)
+        check("job control: %s gets past the guards and stops at the first step" % what, (rc, "STEP 1 token-check FAILED" in out), (22, True))
+        shutil.rmtree(root, ignore_errors=True)
     ph_root = tempfile.mkdtemp(prefix="mr1214j.")
     try:
         r = subprocess.run([BASH, os.path.join(JD, "job.sh")], capture_output=True, text=True, timeout=30, env=dict(os.environ, BOX_ROOT=ph_root))
@@ -162,6 +303,57 @@ if BASH:
     check("prep: the unfilled __PF_SHA__ placeholder is refused (exit 9)", r.returncode, 9)
     r = subprocess.run([BASH, os.path.join(JD, "untrusted.sh")], capture_output=True, text=True, timeout=30)
     check("untrusted: the unfilled placeholders are refused (exit 9)", r.returncode, 9)
+
+# ---- sweep_join: the real function of job.sh, run under bash with its callers stubbed. The rows are kept whatever the read does, the read has a
+# time budget, and nothing the read returns reaches the shipped directory.
+def fn_text(name):
+    m = re.search(r"^%s\(\) \{.*?^\}\n" % name, JOB, re.M | re.S)
+    return m.group(0) if m else ""
+
+def run_sweep(fetch_ok, deadline_in=1000, join_json='{"rows_with_id":1,"joined":1,"cpu_joined":1,"join_rate":1.0,"truncated_windows":0}', settle="0"):
+    root = tempfile.mkdtemp(prefix="mr1214s.")
+    try:
+        O, RT = os.path.join(root, "O"), os.path.join(root, "RT")
+        os.makedirs(O); os.makedirs(RT); os.makedirs(os.path.join(root, "bin"))
+        real = sys.executable
+        stub = os.path.join(root, "bin", "python3")
+        open(stub, "w").write('#!/bin/sh\ncase " $* " in *" join "*) out=; while [ $# -gt 0 ]; do [ "$1" = --out ] && out=$2; shift; done; cp "$RAW_ROWS" "$out"; printf \'%s\\n\' \'' + join_json + '\';;\n*) exec ' + real + ' "$@";; esac\n')
+        os.chmod(stub, 0o755)
+        open(os.path.join(RT, "rows.jsonl"), "w").write('{"id": "a1", "total": 1}\n')
+        script = "\n".join([
+            "set -u", "O=%s" % O, "RT=%s" % RT, "NAME=mr1214l-a20", "ATT=/x/attrib.py", "RAW_ROWS=$RT/rows.jsonl; export RAW_ROWS",
+            "LOGS_SETTLE_S=%s" % settle, "epoch() { date -u +%s; }", "DEADLINE=$(( $(epoch) + %d ))" % deadline_in,
+            "note() { echo \"$*\" >> \"$O/notes.txt\"; }", ": > \"$O/notes.txt\"",
+            "fetch_logs() { echo called >> \"$RT/fetch-called\"; echo \"$5\" >> \"$RT/fetch-budget\"; " + ("echo '{\"headers\": {\"cf-connecting-ip\": \"203.0.113.9\"}}' >> \"$4\"; return 0; }" if fetch_ok else "return 1; }"),
+            fn_text("sweep_join"), "sweep_join a-c20 $RT/rows.jsonl $RT/logs-a-c20.jsonl 1; echo rc=$?"])
+        r = subprocess.run([BASH, "-c", script], env=dict(os.environ, PATH=os.path.join(root, "bin") + ":" + os.environ["PATH"]), capture_output=True, text=True, timeout=60)
+        files = {}
+        for d, _, fs in os.walk(O):
+            for f in fs:
+                files[f] = open(os.path.join(d, f)).read()
+        called = os.path.exists(os.path.join(RT, "fetch-called"))
+        bud = open(os.path.join(RT, "fetch-budget")).read().strip() if os.path.exists(os.path.join(RT, "fetch-budget")) else None
+        return r.stdout.strip(), r.stderr, files, called, bud
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+if BASH:
+    check("sweep_join exists in job.sh", bool(fn_text("sweep_join")), True)
+    out, err, files, called, bud = run_sweep(False)
+    check("sweep_join: a failed read still ships the rows (raw-<cfg> and joined-<cfg> hold them), notes NOT RUN, returns 0", ("rc=0" in out, "a1" in files.get("raw-a-c20.jsonl", ""), "a1" in files.get("joined-a-c20.jsonl", ""), "NOT RUN" in files.get("notes.txt", "")), (True, True, True, True))
+    out, err, files, called, bud = run_sweep(True)
+    check("sweep_join control: a good read joins, ships the rows, and notes no NOT RUN and no cpu channel off", ("rc=0" in out, "a1" in files.get("raw-a-c20.jsonl", ""), "NOT RUN" in files.get("notes.txt", ""), "cpu channel off" in files.get("notes.txt", "")), (True, True, False, False))
+    check("sweep_join: no file in the shipped directory holds what the read returned (cf-connecting-ip is in the log file, not under $O)", [n for n, t in files.items() if "cf-connecting-ip" in t or "203.0.113.9" in t], [])
+    out, err, files, called, bud = run_sweep(True, join_json='{"rows_with_id":1,"joined":1,"cpu_joined":0,"join_rate":1.0,"truncated_windows":0}')
+    check("sweep_join: no row joined a cpuTimeMs -> the job notes cpu channel off", "cpu channel off" in files.get("notes.txt", ""), True)
+    out, err, files, called, bud = run_sweep(True, deadline_in=-500)
+    check("sweep_join: no time before teardown -> no read is started, NOT RUN is noted and the rows are kept", (called, "NOT RUN" in files.get("notes.txt", ""), "a1" in files.get("raw-a-c20.jsonl", "")), (False, True, True))
+    out, err, files, called, bud = run_sweep(True, deadline_in=10000)
+    check("sweep_join: the read budget is at most 300 s", (called, bud), (True, "300"))
+    out, err, files, called, bud = run_sweep(True, deadline_in=-420 + 100 + 60, settle="90")
+    check("sweep_join: near the end the budget is the room that is left after the settle wait, under 300 and at least 20 (room 160 s, settle clipped to 53 s)", (called, bud), (True, "107"))
+check("job.sh: no logs-query output goes to $O (the probe answer and the sweep are written under $RT)", [l for l in JOB.splitlines() if "logs-query" in l and re.search(r">\s*\"\$O/", l.split("2>")[0])], [])
+check("job.sh: the probe answer file is under $RT only", sorted(set(re.findall(r"\"(\$[A-Z]+)/logs-probe-\$cfg\.json\"", JOB))), ["$RT"])
 
 # ---- the client against a stub WordPress: the guest paths end in a 200 (no 301 timed), and 100 simultaneous logins of ONE user lose sessions
 # unless the client logs in one at a time. The stub redirects the way WordPress does and keeps a user's sessions in ONE list that a login reads,

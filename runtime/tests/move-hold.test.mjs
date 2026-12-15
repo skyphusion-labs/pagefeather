@@ -2,7 +2,8 @@
 import { engineSrc } from './engine-src.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { moveHoldAsk, moveHoldRequest, MOVE_HOLD_KEY, MOVE_HOLD_MAX_MS } from '../move-hold.mjs';
+import { moveHoldAsk, moveHoldRequest, legRunning, MOVE_HOLD_KEY, MOVE_HOLD_MAX_MS, LEG_STALE_MS } from '../move-hold.mjs';
+import { CRON_RUN_KEY } from '../cron-health.mjs';
 import { cronHeld } from '../import-hold.mjs';
 
 const now = Date.parse('2026-11-14T08:30:00Z');
@@ -15,7 +16,7 @@ function store() {
 test('a hold is set for the asked time, read back, and ends by itself', async () => {
 	const s = store();
 	const r = await (await moveHoldRequest(s, 'POST', u('?ms=600000'), now)).json();
-	assert.deepEqual(r, { ok: true, held: true, until: now + 600000 });
+	assert.deepEqual(r, { ok: true, held: true, until: now + 600000, legRunning: false });
 	assert.equal(cronHeld(s.m.get(MOVE_HOLD_KEY), now + 599999), true);
 	assert.equal(cronHeld(s.m.get(MOVE_HOLD_KEY), now + 600000), false, 'it ends at its time');
 	const g = await (await moveHoldRequest(s, 'GET', u(''), now + 1000)).json();
@@ -26,8 +27,22 @@ test('off=1 ends the hold at once', async () => {
 	const s = store();
 	await moveHoldRequest(s, 'POST', u('?ms=600000'), now);
 	const r = await (await moveHoldRequest(s, 'POST', u('?off=1'), now)).json();
-	assert.deepEqual(r, { ok: true, held: false, until: null });
+	assert.deepEqual(r, { ok: true, held: false, until: null, legRunning: false });
 	assert.equal(s.m.has(MOVE_HOLD_KEY), false);
+});
+
+test('#2594 every answer says whether a cron leg is running (started, not done, younger than 15 min)', async () => {
+	const s = store();
+	s.m.set(CRON_RUN_KEY, { startedAt: now - 5000, done: false });
+	const r = await (await moveHoldRequest(s, 'POST', u('?ms=600000'), now)).json();
+	assert.equal(r.held, true);
+	assert.equal(r.legRunning, true, 'a leg that started before the hold is still running: the hold does not stop it');
+	s.m.set(CRON_RUN_KEY, { startedAt: now - 5000, done: true, doneAt: now - 1000 });
+	assert.equal((await (await moveHoldRequest(s, 'GET', u(''), now)).json()).legRunning, false);
+	assert.equal(legRunning({ startedAt: now - LEG_STALE_MS, done: false }, now), false, 'a record past the alarm limit is a leg that died');
+	assert.equal(legRunning({ startedAt: now - LEG_STALE_MS + 1, done: false }, now), true);
+	assert.equal(legRunning(undefined, now), false);
+	assert.equal(legRunning({ startedAt: 0, done: false }, now), false);
 });
 
 test('refusals change nothing: too short, too long, not a number, another method', async () => {

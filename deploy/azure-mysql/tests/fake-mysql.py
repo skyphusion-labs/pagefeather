@@ -5,7 +5,8 @@ It reads SQL on stdin, keeps the server in $FAKE_MYSQL_STATE (a directory), and 
 and the remove door send. Anything else is an error, so a new statement shows up in a test. It is a STUB: it proves the
 decision path, never the server's own behaviour; deploy/azure-mysql/tests/live-isolation-test.py does that against a real
 MySQL 8. Knobs (environment): FAKE_FAIL_ON=<text> fails any statement containing the text (exit 1); FAKE_DROP_STICKS=1 makes
-DROP DATABASE do nothing; FAKE_COUNT_ODD=1 answers a count that is not a number. Every statement is appended to sql.log and
+DROP DATABASE do nothing; FAKE_COUNT_ODD=1 answers a count that is not a number; FAKE_MAX_CONNECTIONS=<n> is the server's
+max_connections (default 171, the Azure B1ms default) and FAKE_USED_CONNECTIONS=<n> adds caps of users made elsewhere. Every statement is appended to sql.log and
 every call (argv, whether MYSQL_PWD was set) to calls.log.
 """
 import json
@@ -51,16 +52,22 @@ m = re.fullmatch(r"SELECT COUNT\(\*\) FROM mysql\.user WHERE User = '([A-Za-z0-9
 if m:
     print("x" if os.environ.get("FAKE_COUNT_ODD") else (1 if m.group(1) in S["users"] else 0))
     sys.exit(0)
+if sql == "SELECT @@GLOBAL.max_connections":
+    print(os.environ.get("FAKE_MAX_CONNECTIONS", "171"))
+    sys.exit(0)
+if sql == "SELECT COALESCE(SUM(max_user_connections), 0) FROM mysql.user WHERE max_user_connections > 0":
+    print(int(os.environ.get("FAKE_USED_CONNECTIONS", "0")) + sum(u.get("max", 0) for u in S["users"].values()))
+    sys.exit(0)
 m = re.fullmatch(r"CREATE DATABASE `([a-z0-9_]+)` CHARACTER SET utf8mb4", sql)
 if m:
     if m.group(1) in S["dbs"]:
         err("database exists")
     S["dbs"].append(m.group(1)); save(); sys.exit(0)
-m = re.fullmatch(r"CREATE USER '([A-Za-z0-9]+)'@'%' IDENTIFIED BY '[A-Za-z0-9]+'( REQUIRE SSL)?( WITH MAX_USER_CONNECTIONS \d+)?", sql)
+m = re.fullmatch(r"CREATE USER '([A-Za-z0-9]+)'@'%' IDENTIFIED BY '[A-Za-z0-9]+'( REQUIRE SSL)?(?: WITH MAX_USER_CONNECTIONS (\d+))?", sql)
 if m:
     if m.group(1) in S["users"]:
         err("user exists")
-    S["users"][m.group(1)] = {"grants": [], "ssl": bool(m.group(2))}; save(); sys.exit(0)
+    S["users"][m.group(1)] = {"grants": [], "ssl": bool(m.group(2)), "max": int(m.group(3) or 0)}; save(); sys.exit(0)
 m = re.fullmatch(r"GRANT (.+?) ON (\S+) TO '([A-Za-z0-9]+)'@'%'( WITH GRANT OPTION)?", sql)
 if m:
     if m.group(3) not in S["users"]:

@@ -30,6 +30,7 @@ import { dirname, join } from 'node:path';
 import {
   buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, upgradeAzureTls, AZURE_SSLMODE, AZ_HOST_RE,
 } from './hyperdrive.mjs';
+import { SITE_CONNECTION_LIMIT, siteUserCap } from './site-connections.mjs';
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
 import { managedMysqlOrigin, managedMysqlTlsMode, sqlModeOk, providerCaps, providerFromHost, resolveProvider, normalizeHost } from '../provision/provider-caps.mjs';
 import { scrubError } from '../provision/scrub.mjs';
@@ -171,7 +172,18 @@ async function checkMysqlClient(io) {
 // user as admin and passes it through grants_check.py --azure before it writes the credential file: a refusal drops what it
 // made and writes nothing, so a credential that exists here has passed the guard. The credential file is in a private
 // directory and is removed in every case.
-async function resolveAzure(io, name) {
+// pagefeather#2583: the Hyperdrive config's origin_connection_limit for an Azure site, and from it the site user's
+// MAX_USER_CONNECTIONS (the limit plus headroom, deploy/onboard/site-connections.mjs). AZ_CONNECTION_LIMIT overrides the
+// limit: a whole number from 5 to 100 (Cloudflare's Paid range; Workers Free allows at most 20). Anything else is a stop.
+export function azureConnectionLimit(env) {
+  const v = env.AZ_CONNECTION_LIMIT;
+  if (v === undefined || v === '') return SITE_CONNECTION_LIMIT;
+  const n = /^[0-9]{1,3}$/.test(String(v)) ? Number(v) : NaN;
+  if (!(n >= 5 && n <= 100)) throw new Error('AZ_CONNECTION_LIMIT must be a whole number from 5 to 100 (Workers Free allows at most 20); refused');
+  return n;
+}
+
+async function resolveAzure(io, name, limit) {
   const { env, run, log } = io;
   const host = azureHost(env);
   requireEnv(env, ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'], 'azure');
@@ -181,7 +193,7 @@ async function resolveAzure(io, name) {
   const credFile = join(dir, 'site-credential.json');
   try {
     log(`azure: site_db.py create database ${database} on ${host} (a new user, REQUIRE SSL, least privilege; grants read back and judged before the credential is written)`);
-    const r = await run('python3', ['-I', SITE_DB_PY, 'create', '--database', database, '--out', credFile], { env: azDbEnv({ ...env, AZ_MYSQL_HOST: host }) });
+    const r = await run('python3', ['-I', SITE_DB_PY, 'create', '--database', database, '--max-connections', String(siteUserCap(limit)), '--out', credFile], { env: azDbEnv({ ...env, AZ_MYSQL_HOST: host }) });
     if (r.code !== 0) {
       const why = (r.stderr || '').trim().split(/\r?\n/).slice(-1)[0] || '';
       throw new Error(`site_db.py create failed (code ${r.code}${r.code === 1 ? ', refused: nothing was kept' : ''})${why ? `: ${why.slice(0, 300)}` : ''}`);
@@ -375,7 +387,9 @@ function planFor(provider, name, env, tlsUpgrade = false) {
     const reuse = env.HYPERDRIVE_ID ? { reuse_hyperdrive_id: env.HYPERDRIVE_ID } : {};
     if (reuse.reuse_hyperdrive_id && tlsUpgrade) return { ...base, ...reuse, placement: azurePlacement(env), tls_upgrade: true, note: `would read the existing Hyperdrive config, refuse it unless its host is exactly <server>.mysql.database.azure.com, and if it is not already ${AZURE_SSLMODE} with the DigiCert Global Root G2 CA, reuse or upload that CA, PATCH only the mtls setting, and read it back (nothing is made on the server; no database or user is created)` };
     if (reuse.reuse_hyperdrive_id) return { ...base, ...reuse, placement: azurePlacement(env), note: 'would read the existing Hyperdrive config and reuse it if its origin host is <server>.mysql.database.azure.com (nothing is made on the server; no database or user is created)' };
+    const limit = azureConnectionLimit(env);
     return { ...base, placement: azurePlacement(env), host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
+      origin_connection_limit: limit, max_user_connections: siteUserCap(limit),
       admin_login: ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].every((k) => env[k]) ? 'set (used by site_db.py only; never in the config)' : '(AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD are not set)',
       note: 'a real Azure create run needs a clone of the repository with deploy/azure-mysql/site_db.py. From the clone, would run site_db.py create (database, user with REQUIRE SSL, grants read back through grants_check.py --azure), then create a Hyperdrive config from that user only (TLS mode VERIFY_IDENTITY with the DigiCert Global Root G2 CA certificate, reused by fingerprint or uploaded), and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
   }
@@ -403,6 +417,8 @@ export async function onboard(provider, io) {
   // #2367: the Azure placement, before anything else: no request, no secret, no database is made without it.
   if (provider === 'azure' && !io.env.HYPERDRIVE_ID) azureHost(io.env); // a missing host is reported first (exit 1), as before
   const azPlacement = provider === 'azure' ? azurePlacement(io.env) : null;
+  // #2583: the connection limit of a new Azure config, checked before any request (a reused config is not changed).
+  const azLimit = provider === 'azure' && !io.env.HYPERDRIVE_ID ? azureConnectionLimit(io.env) : null;
   // #2306: a real azure run needs site_db.py. Say so first, before any secret is asked for and before any request.
   if (provider === 'azure' && !io.dryRun && !io.env.HYPERDRIVE_ID) await requireSiteDb();
 
@@ -487,19 +503,35 @@ export async function onboard(provider, io) {
     azureTls = { ca_certificate_id: ca.id, sslmode: AZURE_SSLMODE };
     io.log(`azure: ${ca.reused ? 'reusing' : 'uploaded'} the DigiCert Global Root G2 CA certificate ${ca.id}; the config will use ${AZURE_SSLMODE}`);
   }
-  const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : provider === 'azure' ? (x) => resolveAzure(x, name) : RESOLVERS[provider];
+  const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : provider === 'azure' ? (x) => resolveAzure(x, name, azLimit) : RESOLVERS[provider];
   const { origin, host, database, user, note, org, mtls } = provider === 'aws' || provider === 'gcp'
     ? await resolveManagedMysql(io, provider) : await resolver(io);
   const tls = azureTls ?? mtls;
   let cfg;
-  try { cfg = await createHyperdriveConfig(ctx, { name, origin, ...(tls ? { mtls: tls } : {}) }); }
+  try { cfg = await createHyperdriveConfig(ctx, { name, origin, ...(tls ? { mtls: tls } : {}), ...(azLimit ? { originConnectionLimit: azLimit } : {}) }); }
   catch (e) {
     // The site password lives only in memory, so the environment scrub cannot know it. Remove it from the message here.
     const pw = origin && origin.password;
     if (pw && String(pw).length >= 8 && e && typeof e.message === 'string') e.message = e.message.split(String(pw)).join('[removed]');
+    // #2583 (ernst S1 on #2597): no config means the database and user just made are of no use, and their cap would stay
+    // in the server's sum. Drop them through the remove door (site_db.py drop: verify, drop, read back). A failed drop
+    // is logged with the hand command; the config error is thrown in both cases.
+    if (provider === 'azure' && AZ_NAME_RE.test(String(database)) && AZ_NAME_RE.test(String(user))) {
+      const d = await io.run('python3', ['-I', SITE_DB_PY, 'drop', '--database', database, '--user', user], { env: azDbEnv({ ...io.env, AZ_MYSQL_HOST: host }) })
+        .catch(() => ({ code: 2 }));
+      io.log(d.code === 0
+        ? `azure: the Hyperdrive config was not made, so database ${database} and user ${user} were dropped (site_db.py drop, read back)`
+        : `azure: the Hyperdrive config was not made, and the drop of database ${database} and user ${user} failed (code ${d.code}); drop them by hand: site_db.py drop --database ${database} --user ${user}`);
+    }
     throw e;
   }
   io.log(`hyperdrive: created config ${cfg.id} (caching disabled) for ${provider}`);
+  if (azLimit) {
+    const got = cfg.origin_connection_limit;
+    io.log(got === azLimit
+      ? `hyperdrive: origin_connection_limit ${got} (read back); the site user has MAX_USER_CONNECTIONS ${siteUserCap(azLimit)}`
+      : `hyperdrive: note: asked for origin_connection_limit ${azLimit}, the config reads ${got === undefined ? '(no value)' : JSON.stringify(got)}; the site user has MAX_USER_CONNECTIONS ${siteUserCap(azLimit)}. On Workers Free set AZ_CONNECTION_LIMIT=20 or lower`);
+  }
   return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), ...(azPlacement ? { placement: azPlacement } : {}), ...(provider === 'planetscale' && org ? { ps_org: org, ps_database: database } : {}), ...(provider === 'azure' ? { az_database: database, az_user: user } : {}), host, database, user, note, reused: false });
 }
 

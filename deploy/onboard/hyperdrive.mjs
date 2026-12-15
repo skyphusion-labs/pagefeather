@@ -49,10 +49,16 @@ export function buildOrigin({ host, database, user, password, port = 3306, acces
 // provider path can forget it. Returns the CF result ({ id, name, origin without
 // the password, caching, ... }).
 // mtls (optional): { ca_certificate_id, sslmode }. Used by the managed MySQL providers.
-export async function createHyperdriveConfig(ctx, { name, origin, mtls }) {
+// originConnectionLimit (pagefeather#2583) is sent as origin_connection_limit, a top-level field: the soft maximum of
+// connections Hyperdrive opens to the origin (Cloudflare allows 5 to 20 on Workers Free, 5 to 100 on Paid). Not given, the
+// field is not sent and Cloudflare's default applies (60 on Paid).
+export async function createHyperdriveConfig(ctx, { name, origin, mtls, originConnectionLimit }) {
   if (!name) throw new Error('a Hyperdrive config needs a name');
   if (!origin) throw new Error('a Hyperdrive config needs an origin');
-  const body = { name, origin, caching: { disabled: true }, ...(mtls ? { mtls } : {}) };
+  if (originConnectionLimit !== undefined && !(Number.isInteger(originConnectionLimit) && originConnectionLimit >= 5 && originConnectionLimit <= 100)) {
+    throw new Error('origin_connection_limit must be a whole number from 5 to 100');
+  }
+  const body = { name, origin, caching: { disabled: true }, ...(mtls ? { mtls } : {}), ...(originConnectionLimit !== undefined ? { origin_connection_limit: originConnectionLimit } : {}) };
   const r = await cfFetch(ctx.token, 'POST', `/accounts/${ctx.acct}/hyperdrive/configs`, { body, fetchImpl: ctx.fetchImpl });
   if (!r.ok || !r.result) throw opError('createHyperdriveConfig', name, r);
   return r.result;

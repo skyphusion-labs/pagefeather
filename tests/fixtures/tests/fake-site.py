@@ -23,6 +23,7 @@ log = sys.argv[1]
 ROUTES = ("/_ocversions", "/_pcversions")
 TRIG = {"/_ocversions": 15, "/_pcversions": 21}
 states = {r: {"table": True, "triggers": TRIG[r]} for r in ROUTES}  # a site that was versioned before the load
+hold = {"until": None}  # #2594: the cron object's move hold, as a site with the route answers it (no cron leg running)
 
 
 def scenario(route="/_ocversions"):
@@ -72,9 +73,15 @@ class H(http.server.BaseHTTPRequestHandler):
             out["complete"] = False
         return out
 
+    def hold_answer(self):
+        held = hold["until"] is not None
+        self.reply({"ok": True, "held": held, "until": hold["until"], "legRunning": False})
+
     def do_GET(self):
         self.note()
-        if "counts=1" in self.path:
+        if self.path == "/_hold":
+            self.hold_answer()
+        elif "counts=1" in self.path:
             sc = scenario()
             tables = {"wp_a": {"rows": 2 if sc in ("counts-differ", "fixture-other-growth") else 1}}
             if sc in ("fixture-cron-growth", "fixture-short", "fixture-other-growth"):
@@ -90,7 +97,10 @@ class H(http.server.BaseHTTPRequestHandler):
         route = route_of(self.path)
         sc = scenario(route or "/_ocversions")
         state = states.get(route)
-        if route and "op=remove" in self.path:
+        if self.path.startswith("/_hold?"):
+            hold["until"] = None if "off=1" in self.path else 1_700_003_600_000
+            self.hold_answer()
+        elif route and "op=remove" in self.path:
             if sc == "remove-leaves-triggers":
                 state.update(table=False, triggers=3)
             elif sc != "remove-leaves-table":
