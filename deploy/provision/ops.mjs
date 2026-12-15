@@ -610,6 +610,10 @@ function cleanInstallError(v) {
 // (deploy/wfp/dispatcher/worker.js, fail(404, 'no-site', 'No site at this address.')). Anything else is not it.
 // The body is read from a clone, so the install parse still gets the response.
 export const INSTALL_NO_SITE_WAIT_MS = 90_000; // KV caches a missing key for about 60 s; this is longer than that
+// #2572: a fresh workers.dev Worker answers 404, 500 and 503 for a while after the upload. On the HTTP path the install
+// waits out a 404 or 5xx for this long (a time budget, not a try count), backing off from the interval up to the cap.
+export const INSTALL_HTTP_BUDGET_MS = 120_000;
+export const INSTALL_BACKOFF_CAP_MS = 10_000;
 async function isDispatcherNoSite(res) {
   try {
     if (!res || res.status !== 404 || !res.headers || typeof res.headers.get !== 'function' || typeof res.clone !== 'function') return false;
@@ -633,7 +637,7 @@ export async function installWordPress({
   dispatcher, scriptName, hostname, spikeToken, adminPassword,
   title, siteName,
   retries = 6, intervalMs = 2000, fetchImpl = fetch,
-  noSiteWaitMs = INSTALL_NO_SITE_WAIT_MS, log, clock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) },
+  noSiteWaitMs = INSTALL_NO_SITE_WAIT_MS, budgetMs = INSTALL_HTTP_BUDGET_MS, log, clock = { now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) },
 }) {
   if (!spikeToken) throw new Error(`installWordPress(${scriptName || hostname}): no SPIKE_TOKEN to authorize the install`);
   if (!adminPassword || adminPassword.length < 12) throw new Error(`installWordPress(${scriptName || hostname}): admin password must be at least 12 chars`);
@@ -650,7 +654,10 @@ export async function installWordPress({
   let last = 'no attempt';
   // The short budget (retries) counts every answer except the dispatcher's no-site 404; that one is waited out for
   // noSiteWaitMs from its first answer (#1815). 401, 403, another 404 and 5xx never extend the wait.
-  let others = 0, tries = 0, firstNoSite = null;
+  // #2572: on the HTTP path the other answers (404, 5xx, no answer) are waited out for budgetMs from the first try, with the
+  // wait growing from intervalMs to INSTALL_BACKOFF_CAP_MS. 401, 403 and a redirect fail at once. The dispatch path keeps the count.
+  let others = 0, tries = 0, firstNoSite = null, delay = intervalMs;
+  const startedAt = clock.now();
   while (true) {
     tries++;
     let noSite = false, status = 0;
@@ -670,10 +677,18 @@ export async function installWordPress({
       last = parsed.error;
     } catch (e) { last = (e && e.message) || String(e); }
     if (noSite) { if (firstNoSite === null) firstNoSite = clock.now(); } else others++;
-    const more = noSite ? clock.now() - firstNoSite + intervalMs <= noSiteWaitMs && others < retries : others < retries;
-    if (typeof log === 'function') log(`install: try ${tries}: ${status ? `HTTP ${status}` : 'no answer'}, ${installReason(status, noSite)}${more ? `; trying again in ${Math.round(intervalMs / 1000)}s` : ''}`);
+    const fatal = status === 401 || status === 403 || (status >= 300 && status < 400);
+    const wait = noSite ? intervalMs : delay; // the no-site wait keeps its fixed step (#1815)
+    let more;
+    if (viaDispatch) more = others < retries;
+    else if (fatal) more = false;
+    else if (noSite) more = clock.now() - firstNoSite + wait <= noSiteWaitMs;
+    else more = clock.now() - startedAt + wait < budgetMs;
+    if (!viaDispatch && !noSite && !fatal && !more) last = `${last} (still failing after the ${Math.round(budgetMs / 1000)} s install budget)`;
+    if (typeof log === 'function') log(`install: try ${tries}: ${status ? `HTTP ${status}` : 'no answer'}, ${installReason(status, noSite)}${more ? `; trying again in ${Math.round(wait / 1000)}s` : ''}`);
     if (!more) break;
-    await clock.sleep(intervalMs);
+    await clock.sleep(wait);
+    if (!viaDispatch) delay = Math.min(Math.max(delay * 2, intervalMs), Math.max(INSTALL_BACKOFF_CAP_MS, intervalMs));
   }
   throw new Error(`installWordPress(${scriptName || hostname}) failed after ${tries} tries (${viaDispatch ? 'dispatch' : 'http'}): ${last}`);
 }

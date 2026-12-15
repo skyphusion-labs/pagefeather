@@ -271,7 +271,7 @@ async function provisionNamespaceSiteRun(ctx, cfg, made) {
       adminPassword, fetchImpl: ctx.fetchImpl,
       retries: cfg.installRetries, intervalMs: cfg.installIntervalMs,
       // #1815: the CLI logs each try and waits out the dispatcher's no-site 404; tests inject a clock.
-      ...(cfg.installLog ? { log: cfg.installLog } : {}), ...(cfg.installNoSiteWaitMs !== undefined ? { noSiteWaitMs: cfg.installNoSiteWaitMs } : {}), ...(cfg.installClock ? { clock: cfg.installClock } : {}),
+      ...(cfg.installLog ? { log: cfg.installLog } : {}), ...(cfg.installNoSiteWaitMs !== undefined ? { noSiteWaitMs: cfg.installNoSiteWaitMs } : {}), ...(cfg.installBudgetMs !== undefined ? { budgetMs: cfg.installBudgetMs } : {}), ...(cfg.installClock ? { clock: cfg.installClock } : {}),
       siteName: cfg.name, title: cfg.siteTitle,
     });
   } catch (e) { installError = (e && e.message) || String(e); }
