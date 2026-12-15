@@ -123,6 +123,7 @@ npx --yes "$package_spec" bunny remove "$run_dir" --delete-data \
 | Runtime variables and site credentials | The installer writes the generated configuration, administrator password, and probe token in the private run directory. For manual fixtures, use the [environment variable reference](../../research/bunny-edge/HANDOFF.md#configuration-and-fixture-install). |
 | Media and fonts | The installer configures private Bunny Storage. Pass a test WOFF2 file with `--font` to check uploads and fonts, and both checkout paths when WooCommerce is active. |
 | Background jobs, backups, and mail | Use `--qstash-token-file` on both `up` and `down`. See the [background jobs guide](../../research/bunny-edge/BACKGROUND-JOBS.md#deploy-and-monitor) for schedules, SQLite snapshots, and Resend configuration. |
+| WordPress plugin SMTP | Pass `--smtp-plugin-relay smtp.example.com:465` and configure the same relay in the plugin. See [SMTP setup and recipient limits](../README.md#smtp-with-a-wordpress-mail-plugin). |
 | Image transforms | Pass a private `--optimizer-config` JSON file. This needs paid Bunny Optimizer and separate staging storage. The adapter has local test coverage. Live processing still needs verification. [Optimizer setup and limits](../../research/bunny-edge/HANDOFF.md#offload-image-editing-to-bunny-optimizer) |
 
 Keep credentials, build inputs that contain secrets, Terraform plans and
@@ -182,7 +183,10 @@ resources in place. Terraform protects the private media zone from deletion.
   WooCommerce and Gutenberg upstream conformance still need runs.
 - **Plugins.** After focused retries, 29 of 30 plugins on MySQL and 26 of 30
   on SQLite completed install, activation, and deactivation. These checks
-  cover the plugin lifecycle only.
+  cover the plugin lifecycle only. Separate mail tests confirmed WP Mail
+  SMTP Lite delivery on Bunny SQLite on ports 465 and 587. The SMTP2GO
+  API plugin produced no delivery on Bunny SQLite or MySQL. See the
+  [live mail plugin results](../../docs/engineering/plugins.md#live-mail-feature-checks-2026-12-15).
 - **WooCommerce checkout.** On Azure MySQL all seven offline test checkouts
   returned HTTP 200 and saved one order each. SQLite returned one 200,
   two 503 responses, and four 504 responses. All four timed-out requests
