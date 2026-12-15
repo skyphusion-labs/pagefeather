@@ -44,7 +44,7 @@ The Azure column (earlier run) is shown for history and is not counted in the cu
 | 8 | wpforms-lite | works | works | degraded, memory | limited | |
 | 9 | wordfence | breaks, outbound | breaks, outbound | breaks, memory | **not yet** | WAF and rate limiting (needs a zone) |
 | 10 | all-in-one-wp-migration | works | works | works | **works** | |
-| 11 | wp-mail-smtp | degraded, ours-other | degraded, ours-other (statement-failure) | works | limited | none: see [Mail plugins](#mail-plugins-api-mailers-only) |
+| 11 | wp-mail-smtp | degraded, ours-other | degraded, ours-other (statement-failure) | works | limited | none: see [Mail plugins](#mail-plugins) |
 | 12 | seo-by-rank-math | degraded, ours-other | degraded, ours-other (statement-failure) | works | limited | |
 | 13 | updraftplus | works | works | works | **works** | |
 | 14 | duplicate-post | degraded, not classified (feature fail) | degraded, not classified (feature fail) | degraded, not classified (feature fail) | limited | |
@@ -166,17 +166,16 @@ Who sets these rules up:
 | redirection | 19 | Static redirects can be Cloudflare [redirect rules](https://developers.cloudflare.com/rules/url-forwarding/single-redirects/) on the zone. | The 404 log, and redirects that editors manage in wp-admin. |
 | wp-file-manager | 42 | Not an overlap. There is no writable disk, so it cannot do its job. Its row says only that it activates cleanly; file editing was not measured. | |
 
-## Mail plugins: API mailers only
+## Mail plugins
 
-**API mailers only. SMTP is not supported.** See #1754.
+By default, `wp_mail()` goes through the Worker to Cloudflare Email Service
+([default mail transport](../guide/from-lamp.md#what-a-normal-host-does-for-you-and-how-this-does-it)).
+A site can opt into [SMTP through PHPMailer](../../deploy/README.md#smtp-with-a-wordpress-mail-plugin)
+on 465 or 587. Plugins that open their own TCP sockets cannot use this
+transport.
 
-By default, `wp_mail()` goes through the Worker to Cloudflare Email Service ([from-lamp.md](../guide/from-lamp.md#what-a-normal-host-does-for-you-and-how-this-does-it)). A mail plugin such as wp-mail-smtp replaces that transport, so a site can send through its own provider.
-
-- **SMTP does not work.** SMTP (port 587 or 465) needs a TCP socket from PHP. PHP has no socket on this stack: outbound HTTP from PHP goes through the Worker's `fetch()`. We do not build a socket bridge for it. This is a stated limit of the stack.
-- **API mailers are the supported path.** In a mail plugin, choose the provider's API option (for example SendGrid, Mailgun, Postmark, Brevo or Amazon SES), not "Other SMTP". An API mailer sends over HTTP through `wp_remote_*`.
-- **Not measured yet.** pc1202 measured wp-mail-smtp (plugin 11) as limited. Its feature check used the PHP mailer, so the plugin's own mailers were not tested. An API mailer is measured under #1754.
-
-A mail plugin is not an overlap. A site needs one when it must send through its own provider.
+API mailers send through WordPress's HTTP client. The pc1202 plugin check
+used the PHP mailer. The API modes still need verification (#1754).
 
 ## Backups: not covered yet
 

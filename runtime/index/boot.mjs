@@ -9,6 +9,7 @@ import { cfBridgeEnabled } from '../cf-bridge.mjs';
 import { lockDefines } from '../site-lock.mjs';
 import { strictIsFile } from '../php-source-guard.mjs';
 import { opcacheMemoryMib } from '../opcache-size.mjs';
+import { smtpPluginRelay } from '../plugin-smtp.mjs';
 import { asyncEmailDefine } from '../async-email-wiring.mjs';
 import { hposCacheDefine } from '../woo-hpos-cache.mjs';
 import { LEDGER_MIB } from '../mem-ledger.mjs';
@@ -392,6 +393,7 @@ export async function boot(origin, ctx) {
 	// object cache. THEME_JSON_CACHE=off turns it off (to measure).
 	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on' && ctx.env.OBJECT_CACHE !== 'off' && ctx.env.THEME_JSON_CACHE !== 'off') lines.push(`define('JS_THEME_JSON_CACHE', true);`);
 	// Async email mu-plugin (issue #185, #856): wp_mail hands messages to the Worker.
+	if (smtpPluginRelay(ctx.env)) lines.push(`define('PAGEFEATHER_PLUGIN_SMTP', true);`);
 	{ const l = asyncEmailDefine(ctx.env, Boolean(ctx.dbHandler)); if (l) lines.push(l); }
 	// Bootstrap trim mu-plugin (perf): skip pure-background wc-admin features (remote-inbox,
 	// marketing) that re-init every request. The trim is pure-background wc-admin and touches

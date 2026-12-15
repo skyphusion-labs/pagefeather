@@ -810,3 +810,9 @@ The [v0.5.0 baseline](results-raw/rc1212/README.md#rc1212-b11-failure-classes-ap
 Of 19 tests with matching Playwright suite and test titles, 16 passed on the release candidate and 14 passed on current main. Moving a post to Trash and revoking all application passwords passed on main after failing on the release candidate. The logged-out cache header and Empty Trash checks went from pass to fail. The Empty Trash spec moved files between suite versions. All three invalid-timezone cases needed local Docker for setup on the current runner. The different suite and runner limit what this comparison can show about product regressions.
 
 Both comparison Workers returned HTTP 404 after teardown. The temporary Hyperdrive configuration, KV namespaces, R2 buckets, Azure database and user, and firewall rules were gone on read-back. The scoped Cloudflare API token was revoked. The shared Azure server remained Ready.
+
+## WordPress plugin SMTP
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+|---|---|---|---|---|---|
+| Plugin SMTP Worker probe (#2577) | Standalone Workers (`workers.dev`) | 2026-12-15 | 4.107.0 | `wrangler deploy --config wrangler.json --secrets-file worker-secrets.json` with a disposable fixture calling `pluginSmtp` and `createWorkerSmtpDial` from `ac04a08c`. Send one control request and one test request to the fixture over HTTPS from macOS. | Cloudflare ORD. An invalid password returned SMTP 535. The valid send to the SMTP sandbox on port 587 returned success after the relay accepted DATA over STARTTLS. This ran the transport on Workers. The full WordPress send ran separately in local PHP/Wasm. Worker version `c7200120-280e-4f6f-b663-691b4ab50965`. The Worker returned 404 after deletion. |

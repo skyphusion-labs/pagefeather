@@ -137,6 +137,28 @@ The token in `CLOUDFLARE_API_TOKEN` must be able to: deploy Workers (Workers Scr
 
 The binding can send from that one address. A different From on the message becomes the Reply-To, except an address that cannot receive mail (`example.com`, `workers.dev`, and the other reserved names). The domain has to be onboarded for Email Sending or the send fails. The c1 mail section below says how to onboard a domain. `skyphusionwp.dev` is one such domain only when you set `MAIL_FROM` to an address on it.
 
+### SMTP with a WordPress mail plugin
+
+Add WP Mail SMTP to the site build and activate it. Choose **Other SMTP**.
+Use the relay's DNS name, enable authentication, and enter the credentials
+with the plugin. Choose **SSL** for port **465** or **TLS** for port **587**.
+
+For standalone Cloudflare Workers, pass `SMTP_PLUGIN_RELAY=smtp.example.com:587` to `deploy.sh`.
+On Bunny, pass `--smtp-plugin-relay smtp.example.com:587` to the installer or
+set `SMTP_PLUGIN_RELAY` in the Edge Script environment. The WordPress
+settings can submit mail only to this endpoint. The relay setting pins the
+host and port. The plugin chooses the account credentials. To restrict
+recipients, including on test sites, use `MAIL_ALLOWED_TO` on Cloudflare or `--mail-allowed-to` on Bunny.
+
+This setting enables WordPress's PHPMailer hooks and replaces the default
+Pagefeather mail queue for the site. Keep the mail plugin active while the
+setting is present. The send waits for the relay's reply for up to 4.5
+seconds. Pagefeather does not retry plugin SMTP sends. If the relay drops
+the connection before acknowledging the message, check the relay before
+resending. A message can have up to 50 recipients and 256 KiB of encoded
+MIME, including attachments. Port 25 and plugins that open their own
+socket have no SMTP transport here.
+
 ### Mail for c1 (issue #104)
 
 The container has no mail program. `php/c1-mail.php` (a mu-plugin on `pre_wp_mail`) sends each `wp_mail()` to the Worker through the outbound path (`http://worker.internal/`). The Store object then sends it with a [Cloudflare Email Service](https://developers.cloudflare.com/email-service/) `send_email` binding. Without the settings below, the site sends no mail, and every `wp_mail()` returns false with the code `c1_mail_not_configured`. The failure fires `wp_mail_failed` and is counted in `/_store-info` (`mail`) and `/_stats.php?what=mail`. Mail is never lost in silence.
