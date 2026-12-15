@@ -1,5 +1,5 @@
 import { createSegFile } from '../remote-segments.mjs';
-import { attachLazyContents, noteInflated } from './lazy-fs.mjs';
+import { attachLazyContents, noteInflated, mountLazyTree } from './lazy-fs.mjs';
 
 // #394 L1: the boot pack's file nodes, mounted for one request when a runtime boots.
 // #563: the remote OPcache packs of the runtime booted last (null: none), and what its boot did with
@@ -21,6 +21,7 @@ export function createPacks() {
 		remoteState: 'none',
 		l1State: 'none',
 		segFiles: new Map(),
+		materialize: null, // mr1214 (#2151): (path) makes the lazy node of a remote OPcache file now (boot.mjs sets it)
 	};
 }
 // ab1210 (#2151, REVIEW-2158-ERNST F1): the ONE end of a pack request. Every route that boots or reuses the runtime and keeps it calls
@@ -38,7 +39,13 @@ export function remoteOpenHook(path, packs, OPCACHE_DIR) {
 	if (path.length > OPCACHE_DIR.length + 1 && path.startsWith(OPCACHE_DIR + '/')) {
 		if (!packs.remotePacks) return null;
 		const rel = path.slice(OPCACHE_DIR.length + 1);
-		const sf = packs.segFiles.get(rel);
+		let sf = packs.segFiles.get(rel);
+		// mr1214 (#2151): a split file's node appears at its first lookup, which comes AFTER this hook. Make it now, so the
+		// grab below sees it (without it the boot pack's hot entry is never copied out and a body load fails).
+		if (!sf && packs.materialize && packs.remotePacks.seg(rel)) {
+			packs.materialize(path);
+			sf = packs.segFiles.get(rel);
+		}
 		if (!sf) return packs.remotePacks.open(rel);
 		// #582 E2, a split file: once its head was read and its hot entry is copied out, a later open (a body load) needs
 		// no pack. That is what stops the refetch of the boot pack on every body load.
@@ -87,7 +94,10 @@ export async function fetchRemotePack(name, ENV, OPCACHE_REMOTE, SITE_REMOTE) {
 // drops an open file's bytes, so after a successful open() every read succeeds.
 export function remoteSiteFile(FS, path, name, size, packs, lfs, stats) {
 	FS.writeFile(path, new Uint8Array(0));
-	attachLazyContents(FS.lookupPath(path).node, size, (out) => {
+	remoteSiteNode(FS, FS.lookupPath(path).node, path, name, size, packs, lfs, stats);
+}
+function remoteSiteNode(FS, node, path, name, size, packs, lfs, stats) {
+	attachLazyContents(node, size, (out) => {
 		const b = packs.sitePacks && packs.sitePacks.data(name, out);
 		if (!b) throw new FS.ErrnoError(29);
 		return b;
@@ -95,7 +105,9 @@ export function remoteSiteFile(FS, path, name, size, packs, lfs, stats) {
 }
 export function remoteSegFile(FS, path, name, size, seg, packs, lfs, stats) {
 	FS.writeFile(path, new Uint8Array(0));
-	const node = FS.lookupPath(path).node;
+	remoteSegNode(FS, FS.lookupPath(path).node, name, size, seg, packs, lfs, stats);
+}
+function remoteSegNode(FS, node, name, size, seg, packs, lfs, stats) {
 	const sf = createSegFile({ name, size, seg, packs: packs.remotePacks, noteInflated: (drop, bytes) => noteInflated(drop, bytes, lfs, stats), ErrnoError: FS.ErrnoError });
 	packs.segFiles.set(name, sf);
 	node.pfSeg = sf;
@@ -115,7 +127,10 @@ export function remoteFile(FS, path, name, size, packs, lfs, stats) {
 	const seg = packs.remotePacks && packs.remotePacks.seg(name);
 	if (seg) return remoteSegFile(FS, path, name, size, seg, packs, lfs, stats);
 	FS.writeFile(path, new Uint8Array(0));
-	attachLazyContents(FS.lookupPath(path).node, size, (out) => {
+	remoteOpcacheNode(FS, FS.lookupPath(path).node, path, name, size, packs, lfs, stats);
+}
+function remoteOpcacheNode(FS, node, path, name, size, packs, lfs, stats) {
+	attachLazyContents(node, size, (out) => {
 		const b = packs.remotePacks && packs.remotePacks.data(name, out);
 		if (!b) throw new FS.ErrnoError(29);
 		return b;
@@ -174,4 +189,61 @@ export function dropBootPack(FS, packs, OPCACHE_BOOT) {
 		}
 	}
 	packs.bootPackPaths = null;
+}
+
+// mr1214 (#2151): the remote files of a build as a lazy tree (lazy-fs.mjs mountLazyTree). boot() used to make every node at
+// once: FS.writeFile, a lookup and about six property definitions for each of about 8,000 files, 0.45 s a boot in node
+// (tests/boot-node-budget.test.mjs), more on a cold isolate. A node now appears when PHP first looks its path up.
+// The tree of a build never changes, so it is made once per isolate; a boot copies a directory's maps when it first needs them.
+const trees = new WeakMap();
+export function remoteTree(files, dirs = []) {
+	const hit = trees.get(files);
+	if (hit) return hit;
+	const root = { dirs: new Map(), files: new Map() };
+	const dirOf = (path) => {
+		let n = root;
+		for (const seg of path.split('/')) {
+			if (!seg) continue;
+			let sub = n.dirs.get(seg);
+			if (!sub) n.dirs.set(seg, (sub = { dirs: new Map(), files: new Map() }));
+			n = sub;
+		}
+		return n;
+	};
+	for (const d of dirs) dirOf(d);
+	let count = 0;
+	let bytes = 0;
+	let lastPath = null;
+	let last = root;
+	for (const name in files) {
+		const i = name.lastIndexOf('/');
+		const dir = i < 0 ? '' : name.slice(0, i);
+		if (dir !== lastPath) {
+			last = dirOf(dir);
+			lastPath = dir;
+		}
+		last.files.set(name.slice(i + 1), name);
+		count++;
+		bytes += files[name][1];
+	}
+	const t = { root, count, bytes };
+	trees.set(files, t);
+	return t;
+}
+// The site files (site.zip names, no leading slash) under '/'. Returns what boot() reports as fileCount and fileBytes.
+export function mountRemoteSite(FS, SITE_REMOTE, packs, lfs, stats) {
+	const t = remoteTree(SITE_REMOTE.files, SITE_REMOTE.dirs);
+	mountLazyTree(FS, '/', t.root, (node, name) => remoteSiteNode(FS, node, '/' + name, name, SITE_REMOTE.files[name][1], packs, lfs, stats), lfs, stats);
+	return { count: t.count, bytes: t.bytes };
+}
+// The OPcache files under `dir` (which the caller has made). A split file is made as a split file when its node appears.
+export function mountRemoteOpcache(FS, dir, OPCACHE_REMOTE, packs, lfs, stats) {
+	const t = remoteTree(OPCACHE_REMOTE.files);
+	mountLazyTree(FS, dir, t.root, (node, name) => {
+		const size = OPCACHE_REMOTE.files[name][1];
+		const seg = packs.remotePacks && packs.remotePacks.seg(name);
+		if (seg) remoteSegNode(FS, node, name, size, seg, packs, lfs, stats);
+		else remoteOpcacheNode(FS, node, dir + '/' + name, name, size, packs, lfs, stats);
+	}, lfs, stats);
+	return { count: t.count };
 }

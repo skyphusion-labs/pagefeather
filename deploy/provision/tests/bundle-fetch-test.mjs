@@ -105,7 +105,7 @@ async function viaAdd(w, f, extra = {}) {
   let threw = null, r = null;
   try {
     r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, addParsed, addEnv(w),
-      { out: () => {}, err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0 }, bundleOpts: { fetchImpl: f.impl, root: w.root, pinPath: w.pinPath }, ...extra });
+      { out: () => {}, err: (s) => errs.push(s), provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 }, bundleOpts: { fetchImpl: f.impl, root: w.root, pinPath: w.pinPath }, ...extra });
   } catch (e) { threw = e.message; }
   return { api, r, threw, errs };
 }
@@ -337,7 +337,7 @@ for (const [label, to] of [
   for (const n of ['a.index-a-lean.js', 'a.c0ffee-php_8_3.wasm', 'a.oc-1.zip', 'a.manifest.json']) writeFileSync(join(w.cache, n), 'EVIL EVIL EVIL');
   const api = cfApi();
   const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, addParsed, addEnv(w),
-    { out: () => {}, err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0 }, fetched });
+    { out: () => {}, err: () => {}, provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 }, fetched });
   const js = await uploaded(api, 'index-a-lean.js');
   ok('upload: add with a fetched bundle exits 0', r.exitCode === 0);
   ok('upload: the Worker module is byte-for-byte the checked buffer, not the edited cache', js && Buffer.compare(js, files.get('a.index-a-lean.js')) === 0);

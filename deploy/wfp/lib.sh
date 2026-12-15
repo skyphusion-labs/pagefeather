@@ -772,18 +772,31 @@ demo_lock_var() {
     echo 'DEMO_LOCK = "on"'
   fi
 }
+# The outbound Worker is part of the WfP site path. Keep its network policy
+# in place. The plugin bridge requires direct TCP sockets.
+wfp_smtp_check() {
+  [ -n "${SMTP_PLUGIN_RELAY:-}" ] || return 0
+  if [ "${DEMO_LOCK:-}" = on ] || wfp_demo_site "$1"; then
+    echo 'SMTP_PLUGIN_RELAY cannot be used for a demo site' >&2
+  else
+    echo 'SMTP_PLUGIN_RELAY is unavailable on WfP with an Outbound Worker' >&2
+  fi
+  return 2
+}
+
 # render_user_parts <site> <origin> (#328 PR 2): compute every fragment the wranglerToml
 # emitter needs. Prints one JSON object on stdout. Exit codes match the old helpers.
 # mail-from.mjs and http-allow.mjs stay the mail and allow-list sources.
 render_user_parts() {
   local s=$1 origin=$2 mail_binding mail_vars http_allow ts_vars php_env
+  wfp_smtp_check "$s" || return $?
   # WFP_PHP_ENV (#434): a measurement build may set USE_ZEND_ALLOC=1 so memory_get_usage reads
   # Zend's own numbers. JSON only, no single quote (it sits in a TOML literal string).
   php_env=${WFP_PHP_ENV:-'{"USE_ZEND_ALLOC":"0"}'}
   case $php_env in *"'"*|*$'\n'*) echo "WFP_PHP_ENV must not hold a single quote or a newline" >&2; return 1 ;; esac
   # #1056: MAIL_ALLOWED_TO (a recorded setting) becomes the binding's allowed_destination_addresses.
   mail_binding=$(SITE_ORIGIN="$origin" MAIL_FROM="${MAIL_FROM:-}" MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" node "$APP/mail-from.mjs" --binding) || return 1
-  mail_vars=$(SITE_ORIGIN="$origin" MAIL_FROM="${MAIL_FROM:-}" MAIL_FROM_NAME="${MAIL_FROM_NAME:-}" node "$APP/mail-from.mjs" --vars) || return 1
+  mail_vars=$(SITE_ORIGIN="$origin" MAIL_FROM="${MAIL_FROM:-}" MAIL_FROM_NAME="${MAIL_FROM_NAME:-}" MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" node "$APP/mail-from.mjs" --vars) || return 1
   # #564: http_allow_mode=unset means this run and the record left the list unset.
   # site update's local -x turns that into an empty value, and empty denies every host,
   # so the helper must not see the variable. No mode means the caller's own environment
@@ -953,6 +966,7 @@ render_user() { # render_user <site> <origin>
 # hyperdrive_id and oc_kv_id. A subshell, so render-conf.sh and a-settings.sh define nothing in this shell.
 render_user_a() {
   local s=$1 origin=$2 conf rc=0
+  wfp_smtp_check "$s" || return $?
   local setting
   for setting in PHP_INI REMOTE_HOLD_KIB; do
     [ -z "${!setting:-}" ] || { echo "$setting is not rendered for a kind a site: unset it and retry" >&2; return 2; }
@@ -1301,7 +1315,7 @@ use_recorded_inputs() {
 # unset is the default list, and set, including empty, is that exact list. site update
 # remembers which one this run is, in http_allow_mode, before local -x collapses unset
 # into empty. Empty denies every host, so a drop sets the mode to unset.
-SITE_SETTINGS="PHP_INI LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE CRON_INTERVAL_MS TURNSTILE_SITEKEY TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_ALLOWED_TO PHP_LOCATION WP_VECTORIZE_SEARCH OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PAGE_CACHE_PRODUCT_TTL HTTP_ALLOW_HOSTS OBJECT_CALL_DEADLINE_S OBJECT_START_BY_S OBJECT_DISCONNECT_SHED PDF_INVOICE PAGE_CACHE_TTL OBSERVABILITY SITE_TITLE DB_QUERY_TIMEOUT_MS DEMO_LOCK HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER"
+SITE_SETTINGS="PHP_INI LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE CRON_INTERVAL_MS TURNSTILE_SITEKEY TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_ALLOWED_TO SMTP_PLUGIN_RELAY PHP_LOCATION WP_VECTORIZE_SEARCH OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PAGE_CACHE_PRODUCT_TTL HTTP_ALLOW_HOSTS OBJECT_CALL_DEADLINE_S OBJECT_START_BY_S OBJECT_DISCONNECT_SHED PDF_INVOICE PAGE_CACHE_TTL OBSERVABILITY SITE_TITLE DB_QUERY_TIMEOUT_MS DEMO_LOCK HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER"
 # The measurement flags (HEADROOM_PROBE MEM_LEDGER WFP_PHP_ENV, site_settings.py MEASUREMENT) are
 # never recorded: ON only for the run that exports them; the next update without one turns it off.
 # A setting render_user reads that is not in this list is DROPPED by an update that does not export

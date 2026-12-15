@@ -10,6 +10,7 @@ import { MEMORY_RESET } from '../object-error.mjs';
 import { objectCacheOp } from './object-cache.mjs';
 import { countTable, txnOp, sqlStatement } from './db-bridge.mjs';
 import { emailOp, mailDeadForHealth } from './email.mjs';
+import { pluginSmtp } from '../plugin-smtp.mjs';
 import { parseMessage } from '../runtime-guards.mjs';
 import { __private__dont__use } from '@php-wasm/universal';
 import { tablePrefix, RUN_ENDED_REPLY, b64encode, b64decode } from './pure.mjs';
@@ -30,6 +31,11 @@ export async function routePhpMessage(workerState, raw, epoch) {
 		return JSON.stringify({ ok: false, error: parsed.error });
 	}
 	const m = parsed.m;
+	if (m.pluginSmtp) {
+		if (epoch !== workerState.runEpoch) return RUN_ENDED_REPLY;
+		const stopKeep = progressWhileInFlight(() => { if (epoch === workerState.runEpoch) phpLock.progress(); });
+		try { return JSON.stringify(await pluginSmtp(m.pluginSmtp, workerState.ENV, workerState.smtpDial)); } finally { stopKeep(); }
+	}
 	if (m.http) {
 		// bd1201 (#1571, ruling on R1584-ERNST finding 3): an outbound call in flight is PROGRESS until its own timeout (httpOp's AbortSignal.timeout),
 		// so a slow call that works (a download, a gateway, a model) is never ended by the lock; the stall clock starts when it settles.

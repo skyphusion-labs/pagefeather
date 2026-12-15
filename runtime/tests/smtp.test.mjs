@@ -127,3 +127,49 @@ test('platform dialers select implicit TLS and upgrade 587 before reporting read
 		['tcp', { hostname: server.hostname, port: 587 }], ['upgrade', { hostname: server.hostname }], 'handshake',
 	]);
 });
+
+test('plugin SMTP uses only the deployment relay and preserves PHPMailer MIME', async () => {
+	const { pluginSmtp } = await import('../plugin-smtp.mjs');
+	const mime = 'From: Site <site@example.test>\r\nTo: buyer@example.test\r\nSubject: Test\r\n\r\n.\nbody';
+	const request = { ...server, from: message.from, recipients: [message.to, 'bcc@example.test'], mime };
+	for (const port of [465, 587]) {
+		const env = { SMTP_PLUGIN_RELAY: `${server.hostname}:${port}` };
+		const r = relay([hello, ...(port === 587 ? upgrade : []), plain, ...send.slice(0, 3), '250 bcc\r\n', ...send.slice(3)]);
+		assert.deepEqual(await pluginSmtp({ ...request, port }, env, r.dial), { ok: true });
+		assert.ok(r.events.includes('RCPT TO:<bcc@example.test>\r\n'));
+		assert.ok(r.events.includes(mime.replace('\r\n.\n', '\r\n..\r\n') + '\r\n.\r\n'));
+	}
+	const env = { SMTP_PLUGIN_RELAY: `${server.hostname}:587` };
+	let blockedDials = 0;
+	const neverDial = () => { blockedDials++; };
+	for (const [input, settings] of [
+		[{ ...request, hostname: 'other.example.test' }, env],
+		[{ ...request, port: 465 }, env],
+		[request, { ...env, DEMO_LOCK: 'on' }],
+		[request, { ...env, MAIL_ALLOWED_TO: 'other@example.test' }],
+		[{ ...request, hostname: { toLowerCase: 'invalid' } }, env],
+		[request, { ...env, MAIL_ALLOWED_TO: 'not-an-address' }],
+		[{ ...request, recipients: ['buyer@example.test\r\nRCPT TO:<other@example.test>'] }, env],
+		[{ ...request, from: 'site@example.test\r\nRCPT TO:<other@example.test>' }, env],
+		[{ ...request, recipients: [12] }, env],
+		[{ ...request, recipients: Array(51).fill(message.to) }, env],
+		[{ ...request, password: 'fixture\x00password' }, env],
+		[{ ...request, password: 'é'.repeat(76) }, env],
+		[{ ...request, mime: mime + 'é' }, env],
+		[request, {}],
+	]) {
+		assert.equal((await pluginSmtp(input, settings, neverDial)).ok, false);
+	}
+	assert.equal(blockedDials, 0);
+});
+
+test('plugin SMTP reports a lost acceptance as unknown and does not redial', async () => {
+	const { pluginSmtp } = await import('../plugin-smtp.mjs');
+	const r = relay([hello, plain, ...send.slice(0, -1)]);
+	const port = 465;
+	const request = { ...server, port, from: message.from, recipients: [message.to], mime: 'Subject: Test\r\n\r\nTest' };
+	assert.deepEqual(await pluginSmtp(request, { SMTP_PLUGIN_RELAY: `${server.hostname}:465` }, r.dial), {
+		ok: false, error: 'SMTP acceptance unknown', outcome: 'unknown',
+	});
+	assert.equal(r.events.filter((event) => event === port).length, 1);
+});

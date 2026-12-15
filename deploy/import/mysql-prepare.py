@@ -254,6 +254,8 @@ def main():
     ap.add_argument("--max-statement", type=int, required=True)
     ap.add_argument("--old")
     ap.add_argument("--new")
+    ap.add_argument("--media-from-url", action="append", default=[])
+    ap.add_argument("--legacy-fonts", action="store_true")
     ap.add_argument("--emails", help="import.sh's SQLite copy of the dump: cancel its pending order emails (#364)")
     ap.add_argument("--keep-emails", action="store_true", help="with --emails: count them only (IMPORT_KEEP_PENDING_EMAILS=1)")
     a = ap.parse_args()
@@ -265,7 +267,12 @@ def main():
         fail("--to-prefix must be 1 to 40 of A-Z a-z 0-9 _")
     NEW = a.to_prefix
     old = a.prefix.encode()
-    rep = sr.Replacer(a.old, a.new) if a.old and a.new else None
+    if (a.media_from_url or a.legacy_fonts) and not (a.old and a.new):
+        fail("--media-from-url and --legacy-fonts need --old and --new")
+    try:
+        rep = sr.Replacer(a.old, a.new, a.media_from_url, a.legacy_fonts) if a.old and a.new else None
+    except ValueError as error:
+        fail(str(error))
     if os.environ.get("NO_HINT") == "1":
         head = lambda t: b"INSERT INTO `" + t + b"` VALUES "
     elif a.flavour == "mysql":

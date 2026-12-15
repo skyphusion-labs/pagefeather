@@ -202,7 +202,7 @@ export function lazyFile(FS, path, entry, src, lfs, stats) {
 	attachLazyContents(FS.lookupPath(path).node, entry.size, (out) => entry.data(out), src ? { src, path } : null, lfs, stats);
 }
 
-export function lazyOpsFor(base, FS, store, lfs, stats) {
+export function lazyOpsFor(base, FS, store0, lfs, stats) {
 	let ops = lfs.lazyOpsCache.get(base);
 	if (ops) return ops;
 	// Materialise one child node from the index on first lookup. INVARIANT: the
@@ -212,11 +212,13 @@ export function lazyOpsFor(base, FS, store, lfs, stats) {
 	const child = (parent, name) => {
 		const idx = parent.lazyIndex;
 		if (!idx) return null;
+		// mr1214 (#2151): the store rides on the lazy directory, so a zip mount and a remote-file mount can share one `base`.
+		const store = parent.lazyStore || store0;
 		const sub = idx.dirs.get(name);
 		if (sub) {
 			idx.dirs.delete(name);
 			const node = base.mknod(parent, name, 0o40755, 0);
-			makeLazyDir(FS, node, sub, store, lfs, stats);
+			makeLazyDir(FS, node, store.fresh ? store.fresh(sub) : sub, store, lfs, stats);
 			lfs.lazyStats.nodes++;
 			return node;
 		}
@@ -224,7 +226,8 @@ export function lazyOpsFor(base, FS, store, lfs, stats) {
 		if (p === undefined) return null;
 		idx.files.delete(name);
 		const node = base.mknod(parent, name, 0o100644, 0);
-		attachLazyContents(node, lazyEntrySize(store.dv, p), (out) => lazyEntryData(store.zip, store.dv, p, out), undefined, lfs, stats);
+		if (store.fileNode) store.fileNode(node, p, name);
+		else attachLazyContents(node, lazyEntrySize(store.dv, p), (out) => lazyEntryData(store.zip, store.dv, p, out), undefined, lfs, stats);
 		lfs.lazyStats.nodes++;
 		return node;
 	};
@@ -260,6 +263,7 @@ export function lazyOpsFor(base, FS, store, lfs, stats) {
 
 export function makeLazyDir(FS, node, index, store, lfs, stats) {
 	node.lazyIndex = index;
+	node.lazyStore = store;
 	if (!lfs.isLazyOps.has(node.node_ops)) node.node_ops = lazyOpsFor(node.node_ops, FS, store, lfs, stats);
 }
 
@@ -268,4 +272,38 @@ export function makeLazyDir(FS, node, index, store, lfs, stats) {
 export function mountLazyZip(FS, mountPath, zip, lfs, stats) {
 	const store = buildZipIndex(zip);
 	makeLazyDir(FS, FS.lookupPath(mountPath).node, store.root, store, lfs, stats);
+}
+
+// mr1214 (#2151, the boot's file nodes): the remote files of a build (every site file, every OPcache file: about 8,000 on a
+// WooCommerce site) as a lazy tree. Making a MEMFS node and its lazy contents for each of them at boot cost about 0.45 s of
+// synchronous time (tests/boot-node-budget.test.mjs); a request looks up about a quarter of them. Here a node is made when a
+// path is first looked up (or its directory is read), as mountLazyZip does for a zip.
+//   tree:      { dirs: Map<name, tree>, files: Map<name, payload> }. Built once per build and never changed: each boot copies the
+//              maps of a directory when that directory is first made (store.fresh), because a lookup deletes the entry it makes.
+//   fileNode:  (node, payload, name) sets the lazy contents on a node this module made (the caller owns what a file is).
+// A directory that already exists under `dirPath` (made by the boot pack, say) is adopted: it becomes lazy for the names the tree
+// has under it, and an existing file wins over a tree entry of the same name.
+export const freshTree = (t) => ({ dirs: new Map(t.dirs), files: new Map(t.files) });
+export function mountLazyTree(FS, dirPath, tree, fileNode, lfs, stats) {
+	const store = { fresh: freshTree, fileNode };
+	const adopt = (node, idx) => {
+		const c = node.contents;
+		if (!c || typeof c !== 'object' || ArrayBuffer.isView(c)) return;
+		for (const name of Object.keys(c)) {
+			const have = c[name];
+			const sub = idx.dirs.get(name);
+			if (sub !== undefined && ((have.mode || 0) & 0o170000) === 0o040000) {
+				idx.dirs.delete(name);
+				const sidx = freshTree(sub);
+				makeLazyDir(FS, have, sidx, store, lfs, stats);
+				adopt(have, sidx);
+			} else if (idx.files.has(name)) {
+				idx.files.delete(name);
+			}
+		}
+	};
+	const node = FS.lookupPath(dirPath).node;
+	const idx = freshTree(tree);
+	makeLazyDir(FS, node, idx, store, lfs, stats);
+	adopt(node, idx);
 }

@@ -62,6 +62,21 @@ class T(unittest.TestCase):
         self.assertEqual(rep(b"https://old.example.com:8080/"), b"https://old.example.com:8080/")
         self.assertEqual(rep(b"https://notold.example.com"), b"https://notold.example.com")
 
+    def test_offloaded_media_and_legacy_font_urls(self):
+        replace = sr.Replacer(OLD, NEW, ["https://storage.example.test/site/media"], legacy_fonts=True)
+        cases = {
+            b"https://storage.example.test/site/media/p.jpg": b"https://wp.acct.workers.dev/wp-content/uploads/p.jpg",
+            b"https://storage.example.test/site/other/p.jpg": b"https://storage.example.test/site/other/p.jpg",
+            b"https://old.example.com/wp-content/fonts/f.woff2": b"https://wp.acct.workers.dev/wp-content/uploads/fonts/f.woff2",
+        }
+        for source, target in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(replace.value(b's:%d:"%s";' % (len(source), source)),
+                                 b's:%d:"%s";' % (len(target), target))
+        same_host = sr.Replacer(OLD, NEW, ["https://old.example.com/s/"])
+        self.assertEqual(same_host.value(b"https://old.example.com/s/a.pdf"),
+                         b"https://wp.acct.workers.dev/wp-content/uploads/a.pdf")
+
     def test_untouched(self):
         self.assertEqual(rep(b"nothing here"), b"nothing here")
 

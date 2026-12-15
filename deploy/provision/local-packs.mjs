@@ -27,10 +27,12 @@ async function readIfFile(p) {
 
 // Null when the packs dir holds no index and no manifest pin names one (a build with OPCACHE_REMOTE=0). Throws on any
 // mismatch, as the Worker does, so a site is never deployed with half of its packs.
-export async function loadLocalPacks(env) {
+// prefixes: which release-asset prefixes to read, in order (default 'a.' then none). Kind wp passes [''] so a release folder that holds both
+// engines (build-bundle.sh) never hands approach A's packs to a b-dosql site (pagefeather#394).
+export async function loadLocalPacks(env, prefixes = PREFIXES) {
   const dir = packsDirFor(env);
   if (!dir) return null;
-  return packsFromReader((name) => readIfFile(join(dir, name)), dir);
+  return packsFromReader((name) => readIfFile(join(dir, name)), dir, prefixes);
 }
 
 // The same checks over a reader: read(name) returns the bytes of one asset (`a.<name>` or the bare name) or null. The disk

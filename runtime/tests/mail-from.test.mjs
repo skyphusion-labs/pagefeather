@@ -209,3 +209,13 @@ test('parseAddress removes edge quotes and whitespace from a display name', () =
 	assert.deepEqual(parseAddress(`"'  Ada O'Neil "' <ada@example.org>`), { name: "Ada O'Neil", email: 'ada@example.org' });
 	assert.deepEqual(parseAddress(`" ' " <ada@example.org>`), { name: '', email: 'ada@example.org' });
 });
+
+test('the plugin relay renders its own allowlist without a platform email binding', () => {
+	const env = { SITE_ORIGIN: 'https://site.workers.dev', SMTP_PLUGIN_RELAY: 'SMTP.Example.com:465', MAIL_ALLOWED_TO: 'tester@example.com' };
+	assert.equal(sendEmailBinding(env), '');
+	assert.equal(mailVarLines(env), 'SMTP_PLUGIN_RELAY = "smtp.example.com:465"\nMAIL_ALLOWED_TO = "tester@example.com"');
+	assert.throws(() => sendEmailBinding({ ...env, SMTP_PLUGIN_RELAY: 'smtp.example.com:25' }), /SMTP_PLUGIN_RELAY/);
+	assert.throws(() => mailVarLines({ ...env, SMTP_PLUGIN_RELAY: 'smtp.example.com:465\nEXTRA="x"' }), /SMTP_PLUGIN_RELAY/);
+	assert.throws(() => sendEmailBinding({ ...env, DEMO_LOCK: 'on' }), /SMTP_PLUGIN_RELAY.*DEMO_LOCK/);
+	assert.throws(() => mailVarLines({ ...env, DEMO_LOCK: 'on' }), /SMTP_PLUGIN_RELAY.*DEMO_LOCK/);
+});

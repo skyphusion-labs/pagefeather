@@ -26,8 +26,16 @@ Where each part comes from (the limits are printed in the report, and are the sa
 - unattributed covers, for a row WITH a joined log line: time before the Worker runs beyond the floor probe (the probe never starts a Worker),
   and the gap between the lock wait and wallMs. For a row WITHOUT one (source none) it is the WHOLE server time, so a low join rate raises
   the unattributed share by itself: read a cell's `sources` before its unattributed share.
-- unattributed: whatever is left. Date.now() moves only at I/O in a Worker, so CPU time that falls between I/O points is NOT on any
-  part and lands here. It is shown, never folded into a part.
+- cpu (approach A, needs a joined Worker CPU reading): Worker CPU time of the request (cpuTimeMs of the Workers Logs event of the same
+  invocation, joined by request id), limited to what the other parts leave over. Date.now() moves only at I/O in a Worker, so CPU time
+  that falls between I/O points is on no clock part; this part names it. A row with a perf line and no CPU reading has cpu 0, and
+  `cpu_rows` of the cell report says how many rows had one: read a cell's cpu share against that count.
+- unattributed: whatever is left after cpu, that is WAIT: time the clocks and the CPU reading do not cover (edge, queueing in front of
+  the Worker, the network beyond the floor probe). It is shown, never folded into a part.
+The join key is the x-perf-id header the client sets, echoed in the m:perf line. A request that does not join has no perf line in the
+logs that were read: `join` prints rows_with_id, joined, log_perf_lines and the log queries' truncated_windows so that a short read
+of the logs shows up as a join rate, not as a quiet rise of `unattributed` (mr1214 box w4: the logs were read in one query capped at
+2000 events, so a busy window lost its oldest requests; see tools/box/jobs/mr1214-latency/lat_cf.py logs-query).
 php is the wall time of the php.request call at I/O points (php-request.mjs: phpOnlyMs), and the database calls run inside it, so php
 excluding database = phpMs - dbMs.
 """
@@ -137,7 +145,7 @@ def server_timing(v):
     return out
 
 
-PARTS = ("network", "hop", "queue", "boot", "php", "db", "worker", "send", "unattributed")
+PARTS = ("network", "hop", "queue", "boot", "php", "db", "worker", "send", "cpu", "unattributed")
 
 
 def parts_of(row, floor_s):
@@ -176,10 +184,15 @@ def parts_of(row, floor_s):
     else:
         p["unattributed"] = max(ttfb - p["network"], 0.0)
         return dict(p, source="none")
-    known = sum(p[k] for k in PARTS if k != "unattributed")
-    p["unattributed"] = max(total - known, 0.0)
+    known = sum(p[k] for k in PARTS if k not in ("unattributed", "cpu"))
+    rest = max(total - known, 0.0)
+    cpu = perf.get("cpuMs") if perf else None
+    has_cpu = cpu is not None
+    # Worker CPU takes only what the clock parts left over: CPU that overlaps a clock part (php, boot) is already in that part.
+    p["cpu"] = min(max(float(cpu), 0.0) / 1000.0, rest) if has_cpu else 0.0
+    p["unattributed"] = rest - p["cpu"]
     over = known - total
-    return dict(p, source=source, over=max(over, 0.0))
+    return dict(p, source=source, over=max(over, 0.0), has_cpu=has_cpu)
 
 
 def band(rows_parts, lo, hi):
@@ -223,6 +236,7 @@ def cell_report(rows, floor_s):
     out["p95"] = band(parts, 92, 98) if len(parts) >= 20 else None
     out["p95_note"] = "" if len(parts) >= 100 else "n under 100: the p95 band holds few rows"
     out["over_clamped"] = sum(1 for q in parts if q.get("over", 0) > 0.001)
+    out["cpu_rows"] = sum(1 for q in parts if q.get("has_cpu"))
     return out
 
 
@@ -530,46 +544,93 @@ def run_floor(a):
 
 # ---------------------------------------------------------------------------------------------- join and report
 
-def perf_lines(obj):
-    """Every m:perf object found anywhere in a Workers Logs answer: a dict, or a string that is JSON holding one."""
-    found = []
+CPU_KEY = "cpuTimeMs"
 
-    def walk(x):
+
+def _cpu_ms(env):
+    """The Worker CPU time (ms) of an event envelope: $workers.cpuTimeMs. None when the event has none (a custom log line of a Worker
+    with invocation logs off carries none; the invocation event does)."""
+    v = (env.get("$workers") or {}).get(CPU_KEY) if isinstance(env.get("$workers"), dict) else None
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _rid(env):
+    """The Workers request id of an event envelope: the key that ties an invocation event to the custom log lines of the same request."""
+    for k in ("$workers", "$metadata"):
+        d = env.get(k)
+        if isinstance(d, dict) and isinstance(d.get("requestId"), str) and d["requestId"]:
+            return d["requestId"]
+    return None
+
+
+def scan(obj):
+    """(perf lines, cpu by request id) found anywhere in a Workers Logs answer. A perf line is an m:perf object, a dict or a string that
+    is JSON holding one; it carries `rid` (the Workers request id of the event it sits in) when the event has one. cpu is {rid: ms} from
+    every event envelope that has $workers.cpuTimeMs, the perf line's own event included."""
+    found, cpu = [], {}
+
+    def walk(x, rid):
         if isinstance(x, dict):
+            if "$workers" in x or "$metadata" in x:
+                rid = _rid(x) or rid
+                c = _cpu_ms(x)
+                if rid and c is not None:
+                    cpu[rid] = c
             if x.get("m") == "perf" and x.get("id"):
-                found.append(x)
+                found.append(dict(x, rid=rid) if rid else x)
             for v in x.values():
-                walk(v)
+                walk(v, rid)
         elif isinstance(x, list):
             for v in x:
-                walk(v)
+                walk(v, rid)
         elif isinstance(x, str) and x.startswith("{") and '"perf"' in x:
             try:
-                walk(json.loads(x))
+                walk(json.loads(x), rid)
             except ValueError:
                 pass
-    walk(obj)
-    return found
+    walk(obj, None)
+    return found, cpu
+
+
+def perf_lines(obj):
+    """Every m:perf object found anywhere in a Workers Logs answer (see scan)."""
+    return scan(obj)[0]
 
 
 def run_join(a):
-    logs = {}
+    logs, cpu, truncated = {}, {}, 0
     for line in open(a.logs):
         line = line.strip()
         if line:
-            for p in perf_lines(json.loads(line)):
-                logs[p["id"]] = p
-    n = j = 0
+            obj = json.loads(line)
+            lines, c = scan(obj)
+            cpu.update(c)
+            for p in lines:
+                old = logs.get(p["id"])
+                logs[p["id"]] = p if not old or (old.get("rid") is None and p.get("rid")) else old
+            if isinstance(obj, dict):
+                truncated += int(obj.get("truncated_windows") or 0)
+    n = j = jc = 0
     with open(a.raw) as fi, open(a.out, "w") as fo:
         for line in fi:
             r = json.loads(line)
             if r.get("id"):
                 n += 1
                 if r["id"] in logs:
-                    r["perf"] = {k: logs[r["id"]].get(k) for k in ("lockWaitMs", "bootWaitMs", "phpMs", "dbMs", "dbN", "dbConnN", "dbConnMs", "wallMs", "boot")}
+                    p = logs[r["id"]]
+                    r["perf"] = {k: p.get(k) for k in ("lockWaitMs", "bootWaitMs", "phpMs", "dbMs", "dbN", "dbConnN", "dbConnMs", "wallMs", "boot")}
+                    c = cpu.get(p.get("rid")) if p.get("rid") else None
+                    if c is None and isinstance(p.get("cpuMs"), (int, float)):
+                        c = float(p["cpuMs"])
+                    if c is not None:
+                        r["perf"]["cpuMs"] = c
+                        jc += 1
                     j += 1
             fo.write(json.dumps(r) + "\n")
-    print(json.dumps({"rows_with_id": n, "joined": j, "log_perf_lines": len(logs)}))
+    out = {"rows_with_id": n, "joined": j, "log_perf_lines": len(logs), "cpu_joined": jc, "truncated_windows": truncated,
+           "join_rate": round(j / n, 4) if n else None}
+    print(json.dumps(out))
+    return out
 
 
 def run_report(a):

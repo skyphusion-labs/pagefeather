@@ -5,6 +5,8 @@ import { createMemoryDiagnostics, HEAP_PHP_PROBE, MEM_ID_RE, heapOf, memIdOf, op
 import { handleInner } from './index/php-request.mjs';
 import { fetchRuntimeObject } from './index/object-request.mjs';
 import { runRuntimeAlarm } from './index/alarm-driver.mjs';
+import { connect as connectSmtpSocket } from 'cloudflare:sockets';
+import { createWorkerSmtpDial } from './smtp-workers.mjs';
 import { routePhpMessage } from './index/php-message.mjs';
 import { boot as bootRuntime } from './index/boot.mjs';
 import { createRuntimeLife, runSiteWpCli } from './index/runtime-life.mjs';
@@ -983,6 +985,7 @@ const runtimeAlarmContext = {
 };
 
 const phpMessageContext = {
+	smtpDial: createWorkerSmtpDial(connectSmtpSocket),
 	dbState, fault, oc, versionsGuard, stats, rt, MEM_ID_RE, sqlMeter, dbClockOff, heapSnap,
 	ledgerLog, ISOLATE_ID, phpLock, noteFailure, cron, turnstileSlot, r2State, purge, mailState,
 	httpContext, undo,

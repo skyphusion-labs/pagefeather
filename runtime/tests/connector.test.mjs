@@ -89,15 +89,59 @@ test('an in-flight connect that never lands: end() still returns within the boun
 	assert.equal(lines[0]['@event'], 'db-end-timeout');
 	assert.equal(lines[0].after, 'pending-connect');
 });
-test('a connect that never settles is bounded too: the attempt times out (connect-timeout), is retried once, then the error stands', async () => {
+test('a connect that never settles is bounded too: one attempt times out (connect-timeout), is NOT retried (#2583), the error stands', async () => {
 	const lines = [];
 	let calls = 0;
 	const c = createConnector(() => { calls++; return never(); }, { connectMs: 30, log: (o) => lines.push(o) });
 	const t0 = Date.now();
-	await assert.rejects(c.get(), /connect timed out/);
+	await assert.rejects(c.get(), (e) => /connect timed out/.test(e.message) && e.capFull === true);
 	assert.ok(Date.now() - t0 < 1000);
-	assert.equal(calls, 2, 'retried once');
-	assert.deepEqual(lines.map((o) => o['@event']), ['connect-timeout', 'connect-timeout']);
+	assert.equal(calls, 1, 'a full cap is not retried: a second attempt would only wait the bound again');
+	assert.deepEqual(lines.map((o) => o['@event']), ['connect-timeout']);
+});
+
+// #2583: a pool-full stand-in. The cap is 20 (the c20 tier); the 21st open waits until a slot frees, as a Hyperdrive
+// queue does. 100 runs ask at once; every slot is held longer than the connect bound.
+function fullPool({ cap, holdMs, refuse = false }) {
+	let open = 0, attempts = 0;
+	const waiters = [];
+	const factory = () => {
+		attempts++;
+		if (open >= cap) {
+			if (refuse) { const e = new Error("User 'u' has exceeded the 'max_user_connections' resource (current value: " + cap + ')'); e.errno = 1226; return Promise.reject(e); }
+			return new Promise((ok) => waiters.push(ok)); // queued, never served inside the bound
+		}
+		open++;
+		setTimeout(() => { open--; }, holdMs);
+		return Promise.resolve({ end: async () => {} });
+	};
+	return { factory, stats: () => ({ open, attempts }) };
+}
+test('#2583 full cap, queued: 100 runs each fail after ONE bounded wait and add no second queue entry', async () => {
+	const pool = fullPool({ cap: 20, holdMs: 500 });
+	const t0 = Date.now();
+	const res = await Promise.allSettled(Array.from({ length: 100 }, () => createConnector(pool.factory, { connectMs: 40 }).get()));
+	const failed = res.filter((r) => r.status === 'rejected');
+	assert.equal(res.length - failed.length, 20, 'the cap served 20');
+	assert.equal(failed.length, 80);
+	assert.ok(failed.every((r) => r.reason.capFull === true && /connect timed out/.test(r.reason.message)));
+	assert.equal(pool.stats().attempts, 100, 'one attempt per run: 80 refused runs did not re-queue (old code: 180)');
+	assert.ok(Date.now() - t0 < 400, 'bounded: ' + (Date.now() - t0) + ' ms (old code waits the bound twice)');
+});
+test('#2583 full cap, refused (errno 1226): fails at once with a named error, no retry', async () => {
+	const pool = fullPool({ cap: 20, holdMs: 500, refuse: true });
+	const lines = [];
+	const res = await Promise.allSettled(Array.from({ length: 100 }, () => createConnector(pool.factory, { log: (o) => lines.push(o) }).get()));
+	const failed = res.filter((r) => r.status === 'rejected');
+	assert.equal(failed.length, 80);
+	assert.ok(failed.every((r) => r.reason.capFull === true && r.reason.errno === 1226 && /connection cap reached/.test(r.reason.message)));
+	assert.equal(pool.stats().attempts, 100, 'no immediate second attempt (old code: 180)');
+	assert.equal(lines.filter((o) => o['@event'] === 'connect-capped').length, 80);
+});
+test('#2583 a transient network failure is still retried once (only a full cap is not)', async () => {
+	let calls = 0;
+	const c = createConnector(async () => { calls++; if (calls === 1) { const e = new Error('Network connection lost.'); e.errno = 2013; throw e; } return conn(calls); });
+	assert.equal((await c.get()).id, 2);
 });
 test('the defaults are measured-sized bounds (connect 3 s, end 2 s)', async () => {
 	const { CONNECT_MS, END_MS } = await import('../connector.mjs');

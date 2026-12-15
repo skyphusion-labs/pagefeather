@@ -16,13 +16,19 @@ Cloudflare error codes and messages, never a request body.
   r2-delete NAME                     deletes an owned, EMPTY R2 bucket (pf-sa-mr1214l-* or wp-wfp-mr1214l-*), reads back 404
   kv-delete TITLE                    deletes the one KV namespace with that exact owned title (by id, the title read again just before), reads back 404
   obs-on SCRIPT [--namespace NS]     Workers Logs on, events only, query string redacted (deploy/wfp/obs_settings.py), read back (else off, exit 3)
+                                     --invocation-logs 1 also turns the invocation log on: its event carries $workers.cpuTimeMs, the Worker CPU
+                                     channel. It also records the client IP and the URL (query redacted), so the job asks for it only when set.
   worker-delete SCRIPT [--namespace NS]
                                      fallback after the product remove failed: delete an owned Worker (or an owned site-mr1214l-* script inside an
                                      owned namespace), read back 404
   namespace-delete NS                deletes an owned dispatch namespace: each script in it must be an owned site-mr1214l-* name (else refused, nothing
                                      deleted), the scripts go first, then the namespace; read back 404
   names-check KIND:NAME ...          exit 0 only when every name is owned for its kind (ns worker nsscript bucket kv hd); the job asks before it makes a stack
-  logs-query SCRIPT FROM TO          the Workers Observability telemetry query for a window (ms epoch), JSON out; --probe prints the call and status
+  logs-query SCRIPT FROM TO     the Workers Observability telemetry query for a window (ms epoch), JSON out; --probe prints the call and status.
+                                One answer holds EVERY event of the window, read by cursor paging: a page of LIMIT events is followed by a
+                                call with offset = the $metadata.id of its last event and offsetDirection next, until a page comes back short.
+                                Events are de-duplicated. A stop on MAX_CALLS, on --budget-s (wall clock seconds for the whole read, default
+                                BUDGET_S), or on a cursor that does not advance, is counted in truncated_windows (never silent).
 Owned names (one grammar, ONE function): mr1214l-* (Workers, Hyperdrive, KV, namespaces), and with a prefix pf-sa-, site- (only inside an owned
 namespace), wp-, wp-wfp- and wp-wfp-probe-. Nothing else is touched. The RESIDENT CA certificate is referenced by id and never modified.
 """
@@ -79,7 +85,7 @@ def acct():
     return a
 
 
-def call(method, path, body=None, retries=3):
+def call(method, path, body=None, retries=3, timeout=60):
     tok = os.environ.get("CLOUDFLARE_API_TOKEN", "")
     if not tok:
         sys.exit("CLOUDFLARE_API_TOKEN is not set")
@@ -88,7 +94,7 @@ def call(method, path, body=None, retries=3):
     for i in range(retries):
         rq = urllib.request.Request(API + path, data=data, method=method, headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json", "User-Agent": "pf-mr1214-lat/1"})
         try:
-            r = urllib.request.urlopen(rq, timeout=60)
+            r = urllib.request.urlopen(rq, timeout=timeout)
             return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             raw = e.read()
@@ -287,7 +293,7 @@ def cmd_r2_delete(name):
     sys.exit("the bucket did not read back 404")
 
 
-def cmd_obs_on(script, ns=None):
+def cmd_obs_on(script, ns=None, invocation_logs=False):
     """The product's own settings call (deploy/wfp/obs_settings.py redact): one PATCH of logs and redaction that keeps the script's
     exports, read back, and logs OFF if the read back fails. The namespace "-" is an ordinary Worker."""
     acct()
@@ -299,11 +305,13 @@ def cmd_obs_on(script, ns=None):
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, os.path.join(here, "..", "..", "..", "..", "deploy", "wfp"))
     import obs_settings
-    desired = {"enabled": True, "head_sampling_rate": 1, "logs": {"enabled": True, "invocation_logs": False}}
+    desired = {"enabled": True, "head_sampling_rate": 1, "logs": {"enabled": True, "invocation_logs": bool(invocation_logs)}}
     rc = obs_settings.redact_or_off(ns or "-", script, desired)
     got, live = obs_settings.read_obs(ns or "-", script)
     ok = bool(got) and bool(live) and live.get("enabled") is True and (live.get("logs") or {}).get("enabled") is True and live.get("redact_query_string") is True
-    print(json.dumps({"script": script, "logs_on": ok, "redact_or_off_rc": rc}))
+    if ok and invocation_logs:
+        ok = (live.get("logs") or {}).get("invocation_logs") is True
+    print(json.dumps({"script": script, "logs_on": ok, "invocation_logs": bool(invocation_logs), "redact_or_off_rc": rc}))
     if not ok:
         sys.exit(3)
 
@@ -411,59 +419,85 @@ def cmd_kv_delete(title):
     sys.exit("the KV namespace did not read back 404")
 
 
-LOGS_LIMIT = 2000
+LIMIT = 2000          # events per page the query asks for (the API maximum)
+MAX_CALLS = 400       # one logs-query makes at most this many calls
+BUDGET_S = 120        # default wall clock seconds for one logs-query (the job passes --budget-s for the sweep)
+CALL_TIMEOUT_S = 60   # the longest one call may take
 
 
-def _events_of(j):
-    try:
-        ev = j["result"]["events"]["events"]
-        return ev if isinstance(ev, list) else None
-    except (KeyError, TypeError):
-        return None
+def events_of(j):
+    ev = ((j.get("result") or {}).get("events") or {}).get("events") if isinstance(j, dict) else None
+    return ev if isinstance(ev, list) else []
 
 
-def logs_window(path, script, frm, to, probe, a, out):
-    """One telemetry query. An answer that holds LOGS_LIMIT events is CUT (the call keeps only that many), and a cell's window holds several
-    log events per request (mr1214 box run w3: 13937 perf lines for 64837 requests, a cell window asked once with limit 2000), so a full answer
-    is asked again as two halves, down to one second. A one-second window that is still full is a stop, never a silent cut. Each answer is
-    appended to `out` whole."""
-    body = {"queryId": "mr1214l-%d-%d" % (int(time.time()), len(out)), "view": "events", "limit": LOGS_LIMIT, "dry": False, "timeframe": {"from": int(frm), "to": int(to)},
-            "parameters": {"filters": [{"key": "$metadata.service", "operation": "eq", "type": "string", "value": script}], "calculations": []}}
-    st, j = call("POST", path, body, retries=1)
-    if (probe and not out) or st != 200:
-        print("call: POST %s (view events, one service filter); status %s; errors: %s" % (path.replace(a, "<account>"), st, errs(j) if isinstance(j, dict) else ""), file=sys.stderr)
-    if st != 200:
-        sys.exit(5)
-    ev = _events_of(j)
-    if ev is None:
-        print("the answer has no result.events.events list: the count cannot be read, so a cut cannot be ruled out", file=sys.stderr)
-        sys.exit(6)
-    if len(ev) < LOGS_LIMIT:
-        out.append(j)
-        return
-    if to - frm <= 1000:
-        print("a one-second window still holds %d events (the limit): the logs are cut, stopping" % len(ev), file=sys.stderr)
-        sys.exit(6)
-    mid = (int(frm) + int(to)) // 2
-    logs_window(path, script, frm, mid, probe, a, out)
-    logs_window(path, script, mid, to, probe, a, out)
+def event_id(e):
+    md = e.get("$metadata") if isinstance(e, dict) else None
+    i = md.get("id") if isinstance(md, dict) else None
+    return i if isinstance(i, str) and i else None
 
 
-def cmd_logs_query(script, frm, to, probe):
+def event_key(e):
+    return event_id(e) or json.dumps(e, sort_keys=True)
+
+
+def collect(fetch, limit=LIMIT, max_calls=MAX_CALLS, budget_s=BUDGET_S, clock=time.monotonic):
+    """Every event of one window, by cursor: fetch(offset, timeout_s) -> (status, json), offset None for the first page and then the
+    $metadata.id of the last event of the page before. A page under `limit` is the last. Returns (events de-duplicated, calls,
+    truncated_windows, failure). truncated_windows counts every stop that left events unread: MAX_CALLS, the wall clock budget, and a
+    cursor that does not advance (the API answered a page with no new event, or an event without an id). failure is (status, json) of
+    the first call that did not answer 200; the events so far are partial then."""
+    seen, out, calls, trunc, offset = set(), [], 0, 0, None
+    end = clock() + budget_s
+    while True:
+        left = end - clock()
+        if calls >= max_calls or left <= 0:
+            return out, calls, trunc + 1, None
+        calls += 1
+        code, j = fetch(offset, max(5.0, min(CALL_TIMEOUT_S, left + 5.0)))
+        if code != 200:
+            return out, calls, trunc, (code, j)
+        ev = events_of(j)
+        new = 0
+        for e in ev:
+            k = event_key(e)
+            if k not in seen:
+                seen.add(k)
+                out.append(e)
+                new += 1
+        if len(ev) < limit:
+            return out, calls, trunc, None
+        last = event_id(ev[-1])
+        if not last or not new or last == offset:
+            return out, calls, trunc + 1, None
+        offset = last
+
+
+def cmd_logs_query(script, frm, to, probe, budget_s=BUDGET_S):
     a = acct()
     if not (owned_worker(script) or owned_ns_script(script)):
         sys.exit("refused: not an owned script name")
     path = "/accounts/%s/workers/observability/telemetry/query" % a
     try:
-        frm, to = int(frm), int(to)   # D1: main hands over strings; the split does arithmetic on them
+        frm, to = int(frm), int(to)   # D1: main hands over strings; a non-integer is refused before any call
     except (TypeError, ValueError):
         sys.exit("refused: FROM and TO are milliseconds since the epoch (integers)")
-    out = []
-    logs_window(path, script, frm, to, probe, a, out)
-    if len(out) > 1:
-        print("the window was cut into %d queries (a full answer is asked again as halves)" % len(out), file=sys.stderr)
-    for j in out:  # one JSON object per line: the join reads line by line and dedupes by id
-        print(json.dumps(j))
+
+    def fetch(offset, timeout):
+        body = {"queryId": "mr1214l-%d" % int(time.time()), "view": "events", "limit": LIMIT, "dry": False, "timeframe": {"from": int(frm), "to": int(to)},
+                "parameters": {"filters": [{"key": "$metadata.service", "operation": "eq", "type": "string", "value": script}], "calculations": []}}
+        if offset:
+            body["offset"] = offset
+            body["offsetDirection"] = "next"
+        return call("POST", path, body, retries=3, timeout=timeout)   # a read: call backs off on 429 and 5xx
+
+    events, calls, trunc, fail_ = collect(fetch, budget_s=budget_s)
+    if probe or fail_:
+        st, j = fail_ or (200, {})
+        print("call: POST %s (view events, one service filter, limit %d, cursor paging); calls %d; status %s; events %d; truncated_windows %d; errors: %s" % (
+            path.replace(a, "<account>"), LIMIT, calls, st, len(events), trunc, errs(j) if isinstance(j, dict) else ""), file=sys.stderr)
+    if fail_:
+        sys.exit(5)
+    print(json.dumps({"result": {"events": {"events": events}}, "calls": calls, "truncated_windows": trunc}))
 
 
 def cmd_names_check(specs):
@@ -506,12 +540,12 @@ def main(argv):
     elif c == "inventory": cmd_inventory(False)
     elif c == "inventory-clean": cmd_inventory(True)
     elif c == "r2-delete": cmd_r2_delete(pos[1])
-    elif c == "obs-on": cmd_obs_on(pos[1], o.get("namespace"))
+    elif c == "obs-on": cmd_obs_on(pos[1], o.get("namespace"), o.get("invocation-logs") == "1")
     elif c == "worker-delete": cmd_worker_delete(pos[1], o.get("namespace"))
     elif c == "namespace-delete": cmd_namespace_delete(pos[1])
     elif c == "kv-delete": cmd_kv_delete(pos[1])
     elif c == "names-check": cmd_names_check(pos[1:])
-    elif c == "logs-query": cmd_logs_query(pos[1], pos[2], pos[3], o.get("probe", False))
+    elif c == "logs-query": cmd_logs_query(pos[1], pos[2], pos[3], o.get("probe", False), float(o.get("budget-s", BUDGET_S)))
     else: sys.exit(__doc__)
 
 

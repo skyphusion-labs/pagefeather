@@ -44,6 +44,7 @@ const cfg = () => ({
   compatibilityDate: '2026-07-01', mainModule: 'index.js', modules: [{ name: 'index.js', content: 'export default {}' }],
   resourceBindings: bDosqlBindings(opts), resourceCreateOps: bDosqlResourceCreateOps(opts), sqliteClasses: ['PhpRuntime'],
   secrets: { WP_SALT: 's1', SPIKE_TOKEN: 'spk', ...bDosqlSecrets(opts) }, buckets: { media: opts.mediaBucket },
+  installRetries: 1, installIntervalMs: 0, installBudgetMs: 0,
 });
 const IDX = `wp-wfp-${name}-search`;
 const dels = (a) => a.calls.filter((c) => /^DELETE .*\/vectorize\/v2\/indexes\//.test(c));

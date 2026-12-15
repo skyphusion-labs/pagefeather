@@ -13,6 +13,11 @@
  * pluggable.php, so this replaces core's transport.
  */
 
+// An opted-in SMTP plugin needs stock wp_mail() to run PHPMailer and its hooks.
+if ( defined( 'PAGEFEATHER_PLUGIN_SMTP' ) && PAGEFEATHER_PLUGIN_SMTP ) {
+	return;
+}
+
 if ( ! defined( 'SKYPHUSION_ASYNC_EMAIL' ) || ! SKYPHUSION_ASYNC_EMAIL || ! function_exists( 'post_message_to_js' ) ) {
 	return;
 }

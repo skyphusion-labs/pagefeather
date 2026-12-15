@@ -18,6 +18,7 @@ Friendly never means selling. Each capability states its limit next to it. Measu
 
 - [guide/start-here.md](guide/start-here.md). Install one site with the built-in database, log in, and know the limits.
 - [guide/start-here-mysql.md](guide/start-here-mysql.md). The MySQL option for a real WooCommerce store (pre-alpha, #1077).
+- [guide/move-to-azure.md](guide/move-to-azure.md). Move a Free blog to an approach A site on Azure MySQL (not yet proven end to end, #1750).
 - [guide/from-lamp.md](guide/from-lamp.md). A LAMP WordPress host, mapped onto this stack.
 - [guide/plugins-and-themes.md](guide/plugins-and-themes.md). How to add, update, and remove plugins and themes.
 - [guide/operator.md](guide/operator.md). Day one on Workers for Platforms: scripts, updates, and teardown.

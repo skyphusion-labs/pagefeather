@@ -6,6 +6,12 @@
 # (the line above makes `box.py create` refuse this job without a fresh pre-box pass: tools/box/prebox.py, #2571; the name is read by box.py, keep it on its own line)
 # Operator step before create: replace __RUN__ (letters and digits, the window label, for example w1) and __CONFIGS__ (a space list from a-c20 a-c100 b wa-c100; the
 # same text as untrusted.sh) with sed, then read the file back. The job refuses anything else before any call.
+# Also replace __INVOCATION_LOGS__ (0 or 1) and __LOGS_SETTLE_S__ (whole seconds, 0 to 300; 90 is the measured-safe default). 1 turns the invocation
+# log on for the throwaway Workers: it is the only event that carries cpuTimeMs, so with 0 the cpu part of the attribution reads 0 ("cpu channel off"
+# in notes.txt). With 1, Workers Logs of account 32ce15b8 hold the URL (query redacted), selected cf fields and request headers (client IP) of every
+# request to those Workers for up to 7 days, and deleting a Worker does not delete them; the full answers stay in $RT (logs-*.jsonl, logs-probe-*.json),
+# never in the shipped $O. After the last cell the logs are read once (settle wait, then a read of at most 300 s, both clipped so that the read ends 420 s
+# after the last cell could start, leaving 480 s of the 900 s teardown margin); a read that fails is noted as NOT RUN and the rows are kept.
 #   One window: CONFIGS="a-c20 a-c100 b wa-c100", one box, one 6 h token (plan.json states why). wa-c100 is the WfP kind a cell (below); it must be the LAST name
 #   (a stop inside it then loses only that cell) and it needs the C100_ keys because it runs on the a-c100 database after a-c100 tore down. Each window ends with a
 #   teardown read back to zero.
@@ -51,7 +57,11 @@ set -uo pipefail
 export HOME=${BOX_ROOT:-/root}
 RUN=__RUN__
 CONFIGS="__CONFIGS__"
+INVOCATION_LOGS=__INVOCATION_LOGS__
+LOGS_SETTLE_S=__LOGS_SETTLE_S__
 [[ $RUN =~ ^[a-z0-9]{1,8}$ ]] || { echo "RUN is not letters and digits (the operator replaces __RUN__)"; exit 9; }
+[[ $INVOCATION_LOGS =~ ^[01]$ ]] || { echo "INVOCATION_LOGS is not 0 or 1 (the operator replaces __INVOCATION_LOGS__)"; exit 9; }
+[[ $LOGS_SETTLE_S =~ ^[0-9]{1,3}$ ]] && [ "$LOGS_SETTLE_S" -le 300 ] || { echo "LOGS_SETTLE_S is not a whole number of seconds from 0 to 300 (the operator replaces __LOGS_SETTLE_S__)"; exit 9; }
 for c in $CONFIGS; do case $c in a-c20|a-c100|b|wa-c100) ;; *) echo "CONFIGS holds a name that is not a-c20, a-c100, b or wa-c100"; exit 9;; esac; done
 [ -n "${CONFIGS// /}" ] || { echo "CONFIGS is empty"; exit 9; }
 [ "$(printf '%s\n' $CONFIGS | sort | uniq -d | wc -l | tr -d ' ')" = 0 ] || { echo "CONFIGS names a config twice"; exit 9; }
@@ -441,9 +451,31 @@ deploy_cfg() {  # deploy_cfg <cfg>: sets NAME KIND URL TOKF ADMF
 is_a() { [ "$KIND" = a ] || [ "$KIND" = wa ]; }   # the approach A engine: a standalone Worker (a) or a namespace user script (wa)
 in_window() { [ "$(epoch)" -lt "$DEADLINE" ]; }
 
-fetch_logs() {  # fetch_logs <script> <from_s> <to_s> <file>: the Workers Logs of a window, appended. A failure to read is a STOP (no header fallback).
-  local script=$1 from=$2 to=$3 f=$4
-  python3 -I "$LAT" logs-query "$script" $(( (from - 30) * 1000 )) $(( (to + 60) * 1000 )) --probe >> "$f" 2> "$O/logs-call-$script.txt" || { cat "$O/logs-call-$script.txt"; return 1; }
+fetch_logs() {  # fetch_logs <script> <from_s> <to_s> <file> <budget_s>: the Workers Logs of a window, appended, read within budget_s. Returns 1 on a failed read (no header fallback).
+  local script=$1 from=$2 to=$3 f=$4 budget=$5
+  python3 -I "$LAT" logs-query "$script" $(( (from - 30) * 1000 )) $(( (to + 60) * 1000 )) --probe --budget-s "$budget" >> "$f" 2> "$O/logs-call-$script.txt" || { cat "$O/logs-call-$script.txt"; return 1; }
+}
+
+sweep_join() {  # sweep_join <cfg> <raw> <logf> <from_s>: keep the rows, read the logs of the run once, join. A read that cannot be made is NOT RUN, never a lost row.
+  local cfg=$1 raw=$2 logf=$3 from=$4 room settle budget   # LOGSVC (set in run_cfg): the Workers Logs service, the user script for a WfP cell
+  cp "$raw" "$O/raw-$cfg.jsonl"   # the rows are shipped whatever the read does
+  # the token ends at DEADLINE + 900: the read must end by DEADLINE + 420, so teardown keeps 480 s. settle and budget share the room.
+  room=$(( DEADLINE + 420 - $(epoch) ))
+  settle=$LOGS_SETTLE_S; [ "$settle" -gt $(( room / 3 )) ] && settle=$(( room / 3 )); [ "$settle" -lt 0 ] && settle=0
+  budget=$(( room - settle )); [ "$budget" -gt 300 ] && budget=300
+  if [ "$budget" -lt 20 ]; then
+    note "NOT RUN: the join for $cfg (no time left before teardown for a log read: ${budget} s); the rows are in raw-$cfg.jsonl"
+    cp "$raw" "$O/joined-$cfg.jsonl"; return 0
+  fi
+  sleep "$settle"
+  if ! fetch_logs "$LOGSVC" "$from" "$(epoch)" "$logf" "$budget"; then
+    note "NOT RUN: the join for $cfg (the Workers Logs read failed; the call and status are in logs-call-$LOGSVC.txt); the rows are in raw-$cfg.jsonl"
+    cp "$raw" "$O/joined-$cfg.jsonl"; return 0
+  fi
+  python3 -I "$ATT" join --raw "$raw" --logs "$logf" --out "$O/joined-$cfg.jsonl" > "$O/join-$cfg.txt" 2>&1 || { note "NOT RUN: the join failed for $cfg; the rows are in raw-$cfg.jsonl"; cp "$raw" "$O/joined-$cfg.jsonl"; return 0; }
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if (d.get("join_rate") or 0) >= 0.95 and not d.get("truncated_windows") else 1)' "$O/join-$cfg.txt" || note "$cfg: join rate under 95 percent or a truncated log window: $(cat "$O/join-$cfg.txt")"
+  python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("cpu_joined") else 1)' "$O/join-$cfg.txt" || note "$cfg: cpu channel off (no row joined a cpuTimeMs): the cpu part reads 0"
+  return 0
 }
 
 # One cell through the client. Its output joins windows.txt; the exit code is the client's: 0 done, 3 NOT RUN (a reason on stdout), 4 stopped by the error rate
@@ -482,7 +514,7 @@ smoke_cfg() {
     cat "$RT/smoke.out" >> "$O/windows-smoke.txt"
     if [ "$src" != 0 ]; then progress_push; die "smoke cell $cls failed (client exit $src): STOP.txt names why" 26; fi
     if is_a; then
-      fetch_logs "$LOGSVC" "$t0" "$t1" "$slogf" || { printf 'STOPPED: smoke cell %s %s: the Workers Logs query was cut (call and status in notes.txt)\n' "$cfg" "$cls" >> "$O/STOP.txt"; cat "$O/logs-call-$LOGSVC.txt" >> "$O/notes.txt" 2> /dev/null; progress_state "$cfg" "smoke-$cls" stopped "the Workers Logs query was cut"; die "smoke cell $cls: the Workers Logs query was cut; no header fallback" 25; }
+      fetch_logs "$LOGSVC" "$t0" "$t1" "$slogf" 120 || { printf 'STOPPED: smoke cell %s %s: the Workers Logs query was cut (call and status in notes.txt)\n' "$cfg" "$cls" >> "$O/STOP.txt"; cat "$O/logs-call-$LOGSVC.txt" >> "$O/notes.txt" 2> /dev/null; progress_state "$cfg" "smoke-$cls" stopped "the Workers Logs query was cut"; die "smoke cell $cls: the Workers Logs query was cut; no header fallback" 25; }
     fi
   done
   log "smoke ok for $cfg"
@@ -507,17 +539,22 @@ run_cfg() {  # run_cfg <cfg>
   curl -q -s -D "$O/probe-$cfg.hdr" -o /dev/null -K <(printf 'header = "x-spike-token: %s"\nheader = "x-perf-id: %s"\n' "$(tr -d '\n' < "$TOKF")" "$probe_id") "$url/?nocache=probe" || die "probe request failed for $cfg" 22
   if is_a; then
     grep -qi '^x-php-ms:' "$O/probe-$cfg.hdr" || die "the token request carries no x-php-ms: the instrument cannot produce a reading" 24
-    if [ "$KIND" = wa ]; then step "obs-$cfg" python3 -I "$LAT" obs-on "$LOGSVC" --namespace "$WA_NS"; else step "obs-$cfg" python3 -I "$LAT" obs-on "$NAME"; fi
+    # INVOCATION_LOGS=1 also records the invocation event (client IP, URL with the query redacted): its cpuTimeMs is the Worker CPU channel
+    if [ "$KIND" = wa ]; then step "obs-$cfg" python3 -I "$LAT" obs-on "$LOGSVC" --namespace "$WA_NS" --invocation-logs "$INVOCATION_LOGS"; else step "obs-$cfg" python3 -I "$LAT" obs-on "$NAME" --invocation-logs "$INVOCATION_LOGS"; fi
     local t_probe; t_probe=$(epoch)
     local tries=0 found=0
     while [ "$tries" -lt 12 ] && [ "$found" = 0 ]; do
       sleep 15; tries=$((tries + 1))
       curl -q -s -o /dev/null -K <(printf 'header = "x-spike-token: %s"\nheader = "x-perf-id: %s"\n' "$(tr -d '\n' < "$TOKF")" "$probe_id") "$url/?nocache=probe2" || true
-      python3 -I "$LAT" logs-query "$LOGSVC" $(( (t_probe - 60) * 1000 )) $(( ($(epoch) + 30) * 1000 )) --probe > "$O/logs-probe-$cfg.json" 2> "$O/logs-probe-$cfg.err" || { cat "$O/logs-probe-$cfg.err" >> "$O/notes.txt"; die "the Workers Logs query failed (call and status in notes.txt); no header fallback" 25; }
-      grep -q "$probe_id" "$O/logs-probe-$cfg.json" && found=1
+      python3 -I "$LAT" logs-query "$LOGSVC" $(( (t_probe - 60) * 1000 )) $(( ($(epoch) + 30) * 1000 )) --probe > "$RT/logs-probe-$cfg.json" 2> "$O/logs-probe-$cfg.err" || { cat "$O/logs-probe-$cfg.err" >> "$O/notes.txt"; die "the Workers Logs query failed (call and status in notes.txt); no header fallback" 25; }
+      grep -q "$probe_id" "$RT/logs-probe-$cfg.json" && found=1
     done
     [ "$found" = 1 ] || die "the Workers Logs query answers but the perf line of the probe id never appeared in 180 s (the join cannot be made)" 25
     log "logs join probe ok for $cfg"
+    # the probe answer holds request headers and client IPs when the invocation log is on: it stays in $RT, and only these two facts go to $O
+    if grep -q '"cpuTimeMs"' "$RT/logs-probe-$cfg.json"; then log "the Worker CPU channel (cpuTimeMs) is present for $cfg"
+    elif [ "$INVOCATION_LOGS" = 0 ]; then note "$cfg: cpu channel off (INVOCATION_LOGS=0): the cpu part reads 0"
+    else note "$cfg: cpu channel off (INVOCATION_LOGS=1 but no cpuTimeMs in the probe window's events): the cpu part reads 0"; fi
   else
     grep -qi '^server-timing:' "$O/probe-$cfg.hdr" || die "the token request carries no server-timing: the instrument cannot produce a reading" 24
   fi
@@ -529,6 +566,7 @@ run_cfg() {  # run_cfg <cfg>
   # cold: after the idle gap, 20 requests, one client (n is small: its p95 is not stated)
   progress_state "$cfg" cold-idle running
   log "cold idle ${COLD_IDLE_S}s for $cfg"; sleep "$COLD_IDLE_S"
+  local sweep_from; sweep_from=$(epoch)   # the logs of the whole run of this config are read once, from here, after the last cell
   t0=$(epoch)
   cell_run --site "$url" --cfg "$cfg" --cls guest-uncached --users 1 --seconds 60 --max-requests 20 --rep 1 --phase cold --raw "$raw" --errlog "$O/errlog.jsonl" --token-file "$TOKF"; crc=$?
   [ "$crc" = 0 ] || note "$cfg cold cell: $([ "$crc" = 3 ] && echo "NOT RUN ($(cell_reason))" || echo "client exit $crc (see STOP.txt)")"
@@ -544,24 +582,22 @@ run_cfg() {  # run_cfg <cfg>
       is_a && mysql_status "$cfg" "before $cls $users rep $rep" "$STAT_USER" "$STAT_PWVAR" "$STAT_DB"
       t0=$(epoch)
       cell_run --site "$url" --cfg "$cfg" --cls "$cls" --users "$users" --seconds "$secs" --rep "$rep" --phase warm --raw "$raw" --errlog "$O/errlog.jsonl" --token-file "$TOKF" --admin-file "$ADMF"; crc=$?
-      t1=$(epoch)
       # no empty cell: a cell that could not run says why in notes.txt and the job goes on to the next cell (its remaining reps would fail the same way)
       cell_verdict "$crc" "$cfg" "$cls" "$users" "$rep"; verdict=$?
       [ "$verdict" = 10 ] && break
-      if is_a; then
-        mysql_status "$cfg" "after $cls $users rep $rep" "$STAT_USER" "$STAT_PWVAR" "$STAT_DB"
-        fetch_logs "$LOGSVC" "$t0" "$t1" "$logf" || die "the Workers Logs of a cell could not be read (call in notes.txt); no header fallback" 25
-      fi
+      is_a && mysql_status "$cfg" "after $cls $users rep $rep" "$STAT_USER" "$STAT_PWVAR" "$STAT_DB"
       # stopped by the error rate (verdict 11): the rows so far are kept and joined; STOP.txt has the line; the next cell starts now
       [ "$verdict" = 11 ] && break
       sleep 10; rep=$((rep + 1))
     done
   done
   python3 -I "$ATT" floor --site "$url" --cfg "$cfg" --raw "$raw" --rep 0 > /dev/null 2>&1 || true
-  if is_a; then python3 -I "$ATT" join --raw "$raw" --logs "$logf" --out "$O/joined-$cfg.jsonl" > "$O/join-$cfg.txt" 2>&1 || note "join failed for $cfg"
-  else cp "$raw" "$O/joined-$cfg.jsonl"; fi
+  if is_a; then
+    # One read after the last cell: the cold and warm-up requests are in it, and the logs of the last seconds have had time to arrive.
+    # (w4: a read after each cell, capped at 2000 events a query, joined 76 % of the requests; every log line it did return joined.)
+    sweep_join "$cfg" "$raw" "$logf" "$sweep_from"
+  else cp "$raw" "$O/raw-$cfg.jsonl"; cp "$raw" "$O/joined-$cfg.jsonl"; fi
   python3 -I "$ATT" report --joined "$O/joined-$cfg.jsonl" --out "$O/results-$cfg.json" || note "report failed for $cfg"
-  cp "$raw" "$O/raw-$cfg.jsonl"
   # the cell finished: the site is torn down now, so a later failure cannot leave it
   teardown_site "$NAME" "$KIND"; grep -v "^$NAME " "$SITES_MADE" > "$SITES_MADE.new"; mv "$SITES_MADE.new" "$SITES_MADE"
 }

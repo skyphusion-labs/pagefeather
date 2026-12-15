@@ -9,6 +9,7 @@ import { cfBridgeEnabled } from '../cf-bridge.mjs';
 import { lockDefines } from '../site-lock.mjs';
 import { strictIsFile } from '../php-source-guard.mjs';
 import { opcacheMemoryMib } from '../opcache-size.mjs';
+import { smtpPluginRelay } from '../plugin-smtp.mjs';
 import { asyncEmailDefine } from '../async-email-wiring.mjs';
 import { hposCacheDefine } from '../woo-hpos-cache.mjs';
 import { LEDGER_MIB } from '../mem-ledger.mjs';
@@ -16,7 +17,7 @@ import { refuseSocketsDecorator } from '../runtime-guards.mjs';
 import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__dont__use } from '@php-wasm/universal';
 import { RUN_ENDED_REPLY, zipEntries, siteRefusal } from './pure.mjs';
 import { lazyFile, mountLazyZip } from './lazy-fs.mjs';
-import { remoteOpenHook, remoteCounters, remoteReadHook, fetchRemotePack, remoteSiteFile, remoteFile, loadBootPacks } from './packs.mjs';
+import { remoteOpenHook, remoteCounters, remoteReadHook, fetchRemotePack, mountRemoteSite, mountRemoteOpcache, loadBootPacks } from './packs.mjs';
 import { gateSettings, decide, BootRefused } from '../boot-gate.mjs';
 import { bootTestDelayMs, bootTestDelayAt } from '../memory-reuse.mjs';
 import { splitUnitIni, readAheadDefault, planAheadDefault, holdDefault, fetchCapDefault } from '../remote-segments.mjs';
@@ -256,13 +257,10 @@ export async function boot(origin, ctx) {
 			holdBytes: siteHold, ahead: intEnv(ctx.env.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), retries: 1, retryDelayMs: intEnv(ctx.env.SITE_RETRY_MS, 0, 5000, 50), fetchTimeoutMs: intEnv(ctx.env.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), log: (o) => console.error(JSON.stringify(o)),
 		});
 		packs.siteHooks = createSiteHooks(packs.sitePacks);
-		for (const d of SITE_REMOTE.dirs) mkdirp('/' + d);
-		for (const [name, [, size]] of Object.entries(SITE_REMOTE.files)) {
-			const full = '/' + name;
-			remoteSiteFile(FS, full, name, size, packs, lfs, stats);
-			count++;
-			fileBytes += size;
-		}
+		// mr1214 (#2151): the site's nodes appear when PHP first looks a path up (lazy-fs.mjs mountLazyTree), not all at once here.
+		const site = mountRemoteSite(FS, SITE_REMOTE, packs, lfs, stats);
+		count += site.count;
+		fileBytes += site.bytes;
 		packs.siteState = `packs ${SITE_REMOTE.packs.length} hotKiB ${SITE_REMOTE.hot ? Math.round(SITE_REMOTE.hot.bytes / 1024) : 0} files ${count} cap ${hardCap} holdKiB ${Math.round(siteHold / 1024)}`;
 	} else if (ctx.env.LAZY_NODES === 'on') {
 		// Lazy MEMFS nodes (#218): mount the site tree by index; nodes are created
@@ -321,13 +319,9 @@ export async function boot(origin, ctx) {
 		// #569: the shared budget; OPcache opens stop at the soft cap (a compile), site opens go on.
 		packs.segFiles.clear(); // #582 E2: this runtime's split files
 		packs.remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ctx.env, OPCACHE_REMOTE, SITE_REMOTE), parse: zipEntries, stats, budget: packs.fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ctx.env.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ctx.env.REMOTE_AHEAD, 0, 4, planAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
-		let n = 0;
-		for (const [name, [, size]] of Object.entries(OPCACHE_REMOTE.files)) {
-			const full = OPCACHE_DIR + '/' + name;
-			mkdirp(full.slice(0, full.lastIndexOf('/')));
-			remoteFile(FS, full, name, size, packs, lfs, stats);
-			n++;
-		}
+		mkdirp(OPCACHE_DIR);
+		const n = mountRemoteOpcache(FS, OPCACHE_DIR, OPCACHE_REMOTE, packs, lfs, stats).count;
+		packs.materialize = (path) => { try { FS.lookupPath(path); } catch { /* a missing file is the open's to report */ } };
 		packs.remoteState = `packs ${OPCACHE_REMOTE.packs.length} files ${n} cap ${cap} holdKiB ${Math.round(holdBytes / 1024)}`;
 		// ab1210 (#2151): start the head of the boot plan now, so its packs travel while the salts and the self-check run.
 		const kicked = packs.remotePacks.kick();
@@ -392,6 +386,7 @@ export async function boot(origin, ctx) {
 	// object cache. THEME_JSON_CACHE=off turns it off (to measure).
 	if (ctx.env.PHP_IN_DO === 'on' && ctx.env.DB_IN_DO === 'on' && ctx.env.OBJECT_CACHE !== 'off' && ctx.env.THEME_JSON_CACHE !== 'off') lines.push(`define('JS_THEME_JSON_CACHE', true);`);
 	// Async email mu-plugin (issue #185, #856): wp_mail hands messages to the Worker.
+	if (smtpPluginRelay(ctx.env)) lines.push(`define('PAGEFEATHER_PLUGIN_SMTP', true);`);
 	{ const l = asyncEmailDefine(ctx.env, Boolean(ctx.dbHandler)); if (l) lines.push(l); }
 	// Bootstrap trim mu-plugin (perf): skip pure-background wc-admin features (remote-inbox,
 	// marketing) that re-init every request. The trim is pure-background wc-admin and touches

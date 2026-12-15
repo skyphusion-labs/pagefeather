@@ -37,7 +37,7 @@
 set -euo pipefail
 # list <dir> [nul]: key, path, type, size. Tab and newline, or NUL after each field.
 list() { python3 -I - "$1" "${2:-}" "${R2_TYPES_FILE:-}" <<'PY'
-import mimetypes, os, sys, urllib.parse
+import mimetypes, os, re, sys, urllib.parse
 nul = sys.argv[2] == "nul"
 root = os.path.join(sys.argv[1], "uploads")
 skipped = {"php": 0, "dot": 0, "long": 0}
@@ -46,9 +46,10 @@ if sys.argv[3]:
     with open(sys.argv[3]) as tf:
         for line in tf:
             k, _, t = line.rstrip("\n").partition("\t")
-            if k and t:
+            if k and t and re.fullmatch(r"[!-~]+(?: [!-~]+)*", t):
                 types[k] = t
-passive = ("image/", "audio/", "video/")
+passive = ("image/", "audio/", "video/", "font/")
+fonts = {".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf", ".eot": "application/vnd.ms-fontobject"}
 if os.path.isdir(root):
     for d, dirs, files in os.walk(root):
         dirs[:] = sorted(x for x in dirs if not x.startswith("."))
@@ -69,9 +70,15 @@ if os.path.isdir(root):
                 continue
             qkey = urllib.parse.quote(key, safe="/")
             ctype = types.get(qkey)
+            if ctype and os.environ.get("R2_TYPES_FILE_SAFE") == "1":
+                mime = ctype.split(";", 1)[0].lower()
+                if not (mime.startswith(passive) and mime != "image/svg+xml"
+                        or mime in ("application/octet-stream", "application/pdf", "text/plain",
+                                    "text/css", "application/vnd.ms-fontobject")):
+                    ctype = "application/octet-stream"
             if ctype is None:
-                g = mimetypes.guess_type(f)[0] or "application/octet-stream"
-                ctype = g if (g.startswith(passive) and g != "image/svg+xml") or g in ("application/pdf", "text/plain", "text/css") else "application/octet-stream"
+                g = fonts.get(os.path.splitext(f)[1].lower()) or mimetypes.guess_type(f)[0] or "application/octet-stream"
+                ctype = g if (g.startswith(passive) and g != "image/svg+xml") or g in ("application/pdf", "text/plain", "text/css", "application/vnd.ms-fontobject") else "application/octet-stream"
             row = (qkey, p, ctype, str(os.path.getsize(p)))
             sys.stdout.write("".join(x + "\0" for x in row) if nul else "\t".join(row) + "\n")
 print(f"# skipped php={skipped['php']} dot={skipped['dot']} long={skipped['long']}", file=sys.stderr)
@@ -80,6 +87,16 @@ PY
 if [ "${1:-}" = --list ]; then list "${2:?wp-content dir}"; exit 0; fi
 
 EP=${1:?endpoint} B=${2:?bucket} SRC=${3:?wp-content dir}
+EP=${EP%/}
+# Keep the local uploads/ layout and map only the object key written to S3.
+HERE=$(cd "$(dirname "$0")" && pwd)
+export S3_REGION=${S3_REGION:-auto}
+export MEDIA_PROTOCOL=${MEDIA_PROTOCOL:-s3}
+export MEDIA_HELPER="$HERE/media-pull.py"
+python3 -I "$MEDIA_HELPER" validate-storage "$EP" "$B"
+export S3_WIRE_PREFIX
+S3_WIRE_PREFIX=$(python3 -I "$MEDIA_HELPER" encoded-prefix)
+query_prefix=$(python3 -I "$MEDIA_HELPER" encoded-query-prefix)
 # The key (#273): R2_KEY_ID and R2_SECRET (with R2_SESSION_TOKEN for a temporary credential), or
 # R2_CRED_FILE, a file of those three lines that R2_CRED_REFRESH rewrites with a fresh credential.
 # Every request reads the file again, so a refresh reaches every request after it. The session
@@ -126,14 +143,45 @@ r2_key_set || { echo "set R2_KEY_ID and R2_SECRET, or R2_CRED_FILE" >&2; exit 2;
 export R2_KEY_ID="${R2_KEY_ID:-}" R2_SECRET="${R2_SECRET:-}" R2_SESSION_TOKEN="${R2_SESSION_TOKEN:-}" R2_CRED_FILE="${R2_CRED_FILE:-}" R2_CRED_REFRESH="${R2_CRED_REFRESH:-}" EP B
 export -f r2_cfg r2_refresh
 W=$(mktemp -d "${TMPDIR:-/tmp}/wp-media.XXXXXX"); trap 'rm -rf "${W:?}"' EXIT
+if [ "$MEDIA_PROTOCOL" = bunny ]; then
+  : "${R2_CRED_FILE:?Bunny requires a private storage credential file}"
+  export BUNNY_CURL_CONFIG="$W/bunny-curl.conf"
+  python3 -I "$MEDIA_HELPER" curl-config "$R2_CRED_FILE" "$BUNNY_CURL_CONFIG"
+fi
 list "$SRC" nul > "$W/list" 2> "$W/skipped"
 n=$(( $(tr -cd '\0' < "$W/list" | wc -c) / 4 ))
 echo "media: $n files to check ($(tr -d '#' < "$W/skipped" | xargs))"
 
-s3() { curl -q -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:auto:s3" "$@"; }
+s3() {
+  if [ "$MEDIA_PROTOCOL" = bunny ]; then curl -q -sS -K "$BUNNY_CURL_CONFIG" "$@"
+  else curl -q -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:$S3_REGION:s3" "$@"; fi
+}
+object_head() {
+  local url=$1 info range
+  if [ "$MEDIA_PROTOCOL" = s3 ]; then
+    s3 -I -o /dev/null -w '%{http_code} %header{content-length} %header{content-type}' "$url"
+    return
+  fi
+  info=$(s3 -r 0-0 -o /dev/null -w '%{http_code} %header{content-length} %header{content-type}\n%header{content-range}' "$url") || return
+  case "$info" in
+    '206 '*)
+      range=${info#*$'\n'}
+      info=${info%%$'\n'*}
+      info=${info#* }; info=${info#* }
+      [[ "$range" =~ ^bytes[[:space:]]0-0/[0-9]+$ ]] || return 1
+      printf '200 %s %s' "${range##*/}" "$info"
+      ;;
+    '416 '*) s3 -o /dev/null -w '%{http_code} %header{content-length} %header{content-type}' "$url" ;;
+    *) printf '%s' "${info%%$'\n'*}" ;;
+  esac
+}
+preflight="$EP/$B?list-type=2&max-keys=1&prefix=$query_prefix"
+if [ "$MEDIA_PROTOCOL" = bunny ]; then
+  preflight="$EP/$B/"
+fi
 tries=0
 while :; do
-  code=$(s3 -o /dev/null -w '%{http_code}' "$EP/$B?list-type=2&max-keys=1")
+  code=$(s3 -o /dev/null -w '%{http_code}' "$preflight")
   case "$code" in
     200) break ;;
     401|403) tries=$((tries + 1)); [ "$tries" -le 18 ] || { echo "media: $B refused ($code)" >&2; exit 1; }; [ "$tries" = 1 ] && r2_refresh; sleep 5 ;;
@@ -141,26 +189,55 @@ while :; do
   esac
 done
 
-# One file: HEAD, then PUT if it is missing (404) or has another size.
+# For verified transfers, check bytes before skipping an existing object.
+# Hash through a pipe to keep large media out of memory and off disk.
+same_bytes() (
+  set -o pipefail
+  local local_hash remote_hash
+  local_hash=$(shasum -a 256 < "$1") || return 2
+  remote_hash=$(s3 -f "$2" | shasum -a 256) || return 2
+  [ "$local_hash" = "$remote_hash" ]
+)
+
 one() {
-  local key=$1 path=$2 ctype=$3 size=$4 have hc code t0=$SECONDS refreshed=""
-  s3() { curl -q -sS -K <(r2_cfg) --aws-sigv4 "aws:amz:auto:s3" "$@"; }
+  local key=$1 path=$2 ctype=$3 size=$4 have hc code rc match t0=$SECONDS refreshed=""
+  local url="$EP/$B/$S3_WIRE_PREFIX${key#uploads/}"
   while :; do
-    have=$(s3 -I -o /dev/null -w '%{http_code} %header{content-length} %header{content-type}' "$EP/$B/$key" 2>/dev/null) || have="000 -"
+    have=$(object_head "$url" 2>/dev/null) || have="000 -"
     hc=${have%% *}
     case "$hc" in
-      200) if [ -n "${R2_TYPES_FILE:-}" ]; then [ "$have" = "200 $size $ctype" ] && { echo skip; return; }
-           else case "$have" in "200 $size"|"200 $size "*) echo skip; return ;; esac; fi; break ;;
+      200)
+        match=0
+        if [ -n "${R2_TYPES_FILE:-}" ]; then
+          [ "$have" != "200 $size $ctype" ] || match=1
+        else
+          case "$have" in "200 $size"|"200 $size "*) match=1 ;; esac
+        fi
+        [ "$match" = 1 ] || break
+        if [ "${MEDIA_VERIFY_SHA256:-0}" != 1 ]; then echo skip; return; fi
+        rc=0
+        same_bytes "$path" "$url" 2>/dev/null || rc=$?
+        case "$rc" in
+          0) echo skip; return ;;
+          1) break ;;
+          *) hc=checksum ;;
+        esac
+        ;;
       404) break ;;
-      *) [ $((SECONDS - t0)) -lt "${R2_RETRY_S:-90}" ] || { echo "fail head $hc $key"; return; }
-         case "$hc" in 401|403) [ -n "$refreshed" ] || { r2_refresh; refreshed=1; } ;; esac; sleep "${R2_RETRY_STEP:-3}" ;;
     esac
+    [ $((SECONDS - t0)) -lt "${R2_RETRY_S:-90}" ] || { echo "fail head $hc $key"; return; }
+    case "$hc" in 401|403|checksum) [ -n "$refreshed" ] || { r2_refresh; refreshed=1; } ;; esac
+    sleep "${R2_RETRY_STEP:-3}"
   done
   t0=$SECONDS
   while :; do
-    code=$(s3 -o /dev/null -w '%{http_code}' -X PUT -H "content-type: $ctype" -T "$path" "$EP/$B/$key" 2>/dev/null) || code=000
+    code=$(s3 -o /dev/null -w '%{http_code}' -X PUT -H "content-type: $ctype" -T "$path" "$url" 2>/dev/null) || code=000
     case "$code" in
-      200) echo sent; return ;;
+      200|201)
+        if [ "$MEDIA_PROTOCOL:$code" = bunny:201 ] || [ "$MEDIA_PROTOCOL:$code" = s3:200 ]; then echo sent
+        else echo "fail put $code $key"; fi
+        return
+        ;;
       401|403) [ $((SECONDS - t0)) -lt "${R2_RETRY_S:-90}" ] || { echo "fail put $code $key"; return; }
          [ -n "$refreshed" ] || { r2_refresh; refreshed=1; }; sleep "${R2_RETRY_STEP:-3}" ;;
       # #545: no answer (000: curl could not connect or got no reply), 429 and 5xx are transient, as
@@ -172,7 +249,7 @@ one() {
     esac
   done
 }
-export -f one
+export -f one same_bytes s3 object_head
 xargs -0 -n 4 -P "${JOBS:-8}" bash -c 'one "$@"' _ < "$W/list" > "$W/out"
 sent=$(grep -c '^sent' "$W/out" || true); skip=$(grep -c '^skip' "$W/out" || true); failed=$(grep -c '^fail' "$W/out" || true)
 echo "media: $sent sent, $skip already there, $failed failed"
