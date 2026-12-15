@@ -44,7 +44,7 @@ import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
-import { loadLocalPacks } from './local-packs.mjs';
+import { loadLocalPacks, emptyZipModules } from './local-packs.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
@@ -251,7 +251,17 @@ export async function defaultLoadBundle(kind, env, io) {
   if (kind === 'wp') {
     if (!env.BDOSQL_BUNDLE_DIR) refuse('the b-dosql bundle is not pinned in this package yet (pagefeather#2244), so there is nothing verified to upload. Set BDOSQL_BUNDLE_DIR to a built b-dosql bundle folder (a local bundle is NOT checked against a pin). Nothing was made.');
     io.err(LOCAL_BUNDLE_NOTICE.replace('A_BUNDLE_DIR', 'BDOSQL_BUNDLE_DIR'));
-    return { mainModule: env.WP_MAIN || 'index.js', modules: await loadModules(env.BDOSQL_BUNDLE_DIR) };
+    // pagefeather#394: the b-dosql bundle is built with the remote packs ON by default (build-bundle.sh, remote_pack_defaults), so its
+    // site.zip and opcache.zip modules are EMPTY and the packs sit in <bundle>/../release (BDOSQL_PACKS_DIR names another folder). A
+    // site made without them either answers 503 (empty zips, no packs) or, when the zips ride in the Worker, holds about 44 MiB of
+    // bundle in the isolate and is reset between requests (#394, #598). So the packs go up with the Worker, as kind a's do (#2280).
+    const packsEnv = { A_BUNDLE_DIR: env.BDOSQL_BUNDLE_DIR, ...(env.BDOSQL_PACKS_DIR ? { A_PACKS_DIR: env.BDOSQL_PACKS_DIR } : {}) };
+    const packs = await loadLocalPacks(packsEnv, ['']); // no a. prefix: a folder holding both engines must not give approach A's packs to this site
+    if (!packs) {
+      const empty = await emptyZipModules(env.BDOSQL_BUNDLE_DIR);
+      if (empty.length) refuse(`${env.BDOSQL_BUNDLE_DIR} holds empty pack zips (${empty.join(', ')}), so the bundle is a remote-packs build, but no remote-packs-index.json was found next to it (<bundle>/../release, or BDOSQL_PACKS_DIR). The site would answer 503 no-assets. Point BDOSQL_PACKS_DIR at the release folder of the same build, or rebuild with OPCACHE_REMOTE=0. Nothing was made.`);
+    }
+    return { mainModule: env.WP_MAIN || 'index.js', modules: await loadModules(env.BDOSQL_BUNDLE_DIR), packs };
   }
   if (env.A_BUNDLE_DIR) {
     io.err(LOCAL_BUNDLE_NOTICE);
@@ -292,7 +302,7 @@ async function ensureMark(ctx, io, name, exports) {
 
 // #2280: the remote packs of a kind a bundle, as cli.mjs does for the dispatch path: remotePackConfig, then the assets upload session
 // on the account script, then the ASSETS binding and OPCACHE_REMOTE / SITE_REMOTE. A bundle with no packs gets none of it.
-const packConfigOf = (kind, bundle, env) => (kind === 'a' ? remotePackConfig(env, bundle.packs, Refusal) : null);
+const packConfigOf = (kind, bundle, env) => (kind === 'a' || kind === 'wp' ? remotePackConfig(env, bundle.packs, Refusal) : null); // wp too since pagefeather#394
 async function applyPacks(ctx, name, remote, metadata, io, err) {
   if (!remote || !remote.assets) return;
   err(`worker ${name}: uploading ${remote.assets.files.length} remote pack file(s) (/_pf/) as Worker assets.`);
