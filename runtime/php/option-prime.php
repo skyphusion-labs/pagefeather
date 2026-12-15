@@ -10,14 +10,20 @@
  *   with core's wp_prime_option_caches: one IN query on a cold isolate, none on a warm one (core checks the cache first).
  *   A name is learned from core's own single-row miss (get_option's "SELECT option_value ... WHERE option_name = ...
  *   LIMIT 1"); the list is written only when it grows, so it converges: each write bumps the options version once.
- *   Transients are never listed. Approach A only (JS_OBJECT_CACHE_VERSIONED).
+ *   Transients are never listed. Approach A only (JS_OBJECT_CACHE_VERSIONED, or PAGEFEATHER_HYPERDRIVE for a database
+ *   with no triggers: there the prime is a per-request read, one IN query for the whole list, #1825).
  * Bounds (#1090 review): a cold prime loads the VALUES, so a name whose value is over SKYPHUSION_HOT_OPTION_MAX_BYTES
  *   (64 KB) is never learned, and each cold prime reports its count and bytes to the Worker (an option-prime line).
  *   The list never shrinks: a deleted option is primed into notoptions (no value to load), and SKYPHUSION_HOT_OPTIONS_MAX
  *   (400 names) bounds it.
  */
 
-if ( ! defined( 'JS_OBJECT_CACHE_VERSIONED' ) || ! empty( $GLOBALS['skyphusion_option_prime_loaded'] ) ) {
+// Approach A only: either the options are versioned (cross-isolate cache, #1090) or the database is external
+// (PAGEFEATHER_HYPERDRIVE). The second case covers a provider with no triggers (PlanetScale / Vitess), where options
+// are never kept across requests (#491) and each request used to read every not-autoloaded option one query at a time:
+// about 34 single-row wp_options reads per guest page (skyphusion-labs/pagefeather#1825). One IN query per request
+// replaces them; no value is kept past the request, so nothing can go stale.
+if ( ( ! defined( 'JS_OBJECT_CACHE_VERSIONED' ) && ! defined( 'PAGEFEATHER_HYPERDRIVE' ) ) || ! empty( $GLOBALS['skyphusion_option_prime_loaded'] ) ) {
 	return;
 }
 $GLOBALS['skyphusion_option_prime_loaded'] = true;
