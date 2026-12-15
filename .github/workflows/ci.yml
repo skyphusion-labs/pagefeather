@@ -444,7 +444,9 @@ jobs:
           node --test runtime/tests/dns-public.test.mjs
           php runtime/tests/http-external-dns-test.php
       - name: "Approach A: a cold isolate primes the learned not-autoloaded options in one query (#1090)"
-        run: php runtime/tests/option-prime-test.php
+        run: |
+          php runtime/tests/option-prime-test.php
+          php runtime/tests/option-prime-queries-test.php
       - name: The query trace, operator only and measure only (#296 step 3)
         run: |
           php runtime/tests/hyperdrive-qtrace-test.php
