@@ -21,6 +21,10 @@ only after it exits 0. Per job it runs these checks (the name of each is what th
   broker-caps          the broker's box caps (global and per lane) cover the planned boxes plus retries (the b14 defect: the
                        cap counts the HIGHEST reserved box number, not how many boxes ran)
   no-network           the fakes were never asked for something they do not model, and no real credential reached them
+  lead-files           the plan names the lead's lanes.json and one kinds.json per lane (`lead_files`), each a readable
+                       regular file, and the broker directory holds its source files: the receipt hashes all of them
+                       (receipt_format 2, MUST 21), so a lanes.json, kinds.json or broker file changed after the preflight
+                       refuses the broker's start
 
 WHAT IT CANNOT SEE (stated, so a green is read for what it is): the fakes answer what box-job.sh asked for when this was
 written, not what Cloudflare, R2, Azure or the box's Ubuntu would answer; the fixture inventory is a list the lead made from a
@@ -557,11 +561,60 @@ def sha(b):
     return hashlib.sha256(b if isinstance(b, bytes) else b.encode()).hexdigest()
 
 
-def receipt_inputs(plan, texts, plan_path):
+BROKER_DIR = os.path.join(HERE, "broker")
+
+
+def broker_hashes():
+    """{file name: sha256} of every *.py file of the broker directory (receipt broker_sha256; the broker hashes the same set)."""
+    out = {}
+    for fn in sorted(os.listdir(BROKER_DIR)) if os.path.isdir(BROKER_DIR) else []:
+        p = os.path.join(BROKER_DIR, fn)
+        if fn.endswith(".py") and os.path.isfile(p):
+            out[fn] = sha(open(p, "rb").read())
+    return out
+
+
+def lead_files(plan, plan_dir):
+    """(lanes_bytes, {lane: kinds bytes}, problems) from the plan's `lead_files`: {"lanes_json": path, "kinds": {lane: path}}. A path is absolute or relative to the plan.
+    Every lane of the plan needs its kinds.json; a missing, unreadable or empty file, or a link, is a problem (no receipt is written)."""
+    lf = plan.get("lead_files")
+    probs = []
+    if not isinstance(lf, dict) or not isinstance(lf.get("lanes_json"), str) or not isinstance(lf.get("kinds"), dict):
+        return None, {}, ['lead_files is missing: {"lanes_json": path, "kinds": {lane: path}} (the receipt hashes the lead\'s lanes.json and each kinds.json, MUST 21)']
+
+    def rd(p, what):
+        q = p if os.path.isabs(p) else os.path.join(plan_dir, p)
+        if not os.path.isfile(q) or os.path.islink(q) or os.path.getsize(q) == 0:
+            probs.append("%s is not a non-empty regular file: %s" % (what, p))
+            return None
+        return open(q, "rb").read()
+    lanes_b = rd(lf["lanes_json"], "lead_files.lanes_json")
+    kinds = {}
+    for ln in sorted(plan.get("lanes", {})):
+        p = lf["kinds"].get(ln)
+        if not isinstance(p, str):
+            probs.append("lead_files.kinds names no kinds.json for lane %s" % ln)
+            continue
+        kinds[ln] = rd(p, "lead_files.kinds.%s" % ln)
+    extra = sorted(set(lf["kinds"]) - set(plan.get("lanes", {})))
+    if extra:
+        probs.append("lead_files.kinds names lanes that are not in the plan: %s" % ", ".join(extra))
+    if not broker_hashes():
+        probs.append("the broker directory holds no source file: %s" % BROKER_DIR)
+    return lanes_b, kinds, probs
+
+
+def receipt_inputs(plan, texts, plan_path, lead=None):
     """What the receipt covers. The broker recomputes the same object from its own inputs and refuses to start a window when
-    the digest differs: a job text, the lanes, the caps, the fixture inventory or the rule file changed after the preflight."""
+    the digest differs: a job text, the lanes, the caps, the fixture inventory or the rule file changed after the preflight.
+    receipt_format 2 (ernst #2559 finding 7, MUST 21) adds the broker source files, the bytes of the lead's lanes.json and of
+    each lane's kinds.json."""
+    lanes_b, kinds_b = (lead or (None, {}))[:2]
     return {
-        "receipt_format": 1,
+        "receipt_format": 2,
+        "broker_sha256": broker_hashes(),
+        "lanes_file_sha256": sha(lanes_b) if lanes_b else None,
+        "kinds_sha256": {ln: sha(v) for ln, v in sorted(kinds_b.items()) if v},
         "round": plan["round"],
         "jobs": {n: sha(t) for n, t in sorted(texts.items())},
         "boxes": {j["name"]: j["box"] for j in sorted(plan["jobs"], key=lambda j: j["name"])},
@@ -579,8 +632,8 @@ def receipt_inputs(plan, texts, plan_path):
     }
 
 
-def write_receipt(path, plan, texts, rep):
-    inp = receipt_inputs(plan, texts, path)
+def write_receipt(path, plan, texts, rep, lead=None):
+    inp = receipt_inputs(plan, texts, path, lead)
     body = {"receipt": inp, "digest": sha(json.dumps(inp, sort_keys=True, separators=(",", ":"))),
             "checks": len(rep.rows), "failed": 0, "caps": plan.get("broker", {}),
             "created_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "result": "pass"}
@@ -652,6 +705,8 @@ def main(argv=None):
             rep.check("zone-vars %s" % n, check_zone(text, job), "no zone variable")
             if res:
                 rep.check("no-network %s" % n, ["the fakes were asked for something they do not model: " + x for x in res["netlog"]], "0 real calls")
+        lead = lead_files(plan, plan_dir)
+        rep.check("lead-files", lead[2], "lanes.json and %d kinds.json hashed, %d broker file(s)" % (len(lead[1]), len(broker_hashes())))
         if not a.only:
             cp = check_caps(plan, lanes_boxes)
             rep.check("broker-caps", cp[0], cp[1])
@@ -662,7 +717,7 @@ def main(argv=None):
         rc = finish(rep)
         if rc == 0 and not a.only:
             rpath = a.receipt or os.path.join(plan_dir, "preflight-receipt.json")
-            print("receipt written: %s (digest %s)" % (rpath, write_receipt(rpath, plan, texts, rep)))
+            print("receipt written: %s (digest %s)" % (rpath, write_receipt(rpath, plan, texts, rep, lead)))
         return rc
     finally:
         if not a.keep:

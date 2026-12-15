@@ -1,0 +1,14 @@
+[
+  {
+    "id": "b96cbf51821ef4185e3be2200ab65fc3",
+    "name": "zone-host.example",
+    "status": "active",
+    "plan": "Free Website"
+  },
+  {
+    "id": "af42d8442e870cc40e53d8c22cd83d78",
+    "name": "zone-test.example",
+    "status": "active",
+    "plan": "Pro Website"
+  }
+]

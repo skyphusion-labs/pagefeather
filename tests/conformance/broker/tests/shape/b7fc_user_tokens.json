@@ -1,0 +1,30 @@
+[
+  {
+    "id": "cf323171b8196dea6f25da87f95654c6",
+    "name": "fx-tok-63",
+    "status": "active",
+    "expires_on": null,
+    "issued_on": "2026-07-04T20:31:19Z"
+  },
+  {
+    "id": "3ec0eb8b018437f87626a196998bc777",
+    "name": "fx-tok-64",
+    "status": "active",
+    "expires_on": "2026-12-13T08:45:27Z",
+    "issued_on": "2026-12-11T08:45:28Z"
+  },
+  {
+    "id": "379614710b0909b2330d539c2bb2c586",
+    "name": "fx-tok-65",
+    "status": "active",
+    "expires_on": "2027-12-08T04:59:59Z",
+    "issued_on": "2026-12-07T22:25:58Z"
+  },
+  {
+    "id": "d105a93e2d42e34887fac122cd1d1d22",
+    "name": "fx-bkt-56",
+    "status": "active",
+    "expires_on": null,
+    "issued_on": "2026-12-12T06:19:52Z"
+  }
+]

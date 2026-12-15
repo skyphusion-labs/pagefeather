@@ -1,0 +1,26 @@
+[
+  {
+    "id": "9af966b0-bdda-2554-f8df-f620c12e8593",
+    "name": "fx-ca-04",
+    "ca": true,
+    "issuer": "CN=DigiCert Global Root G2,OU=www.digicert.com,O=DigiCert Inc,C=US",
+    "expires_on": "2038-01-15T12:00:00Z",
+    "uploaded_on": "2026-12-12T19:24:44.334867Z"
+  },
+  {
+    "id": "40de47a4-af3e-f277-46f5-e238b4741a89",
+    "name": "fx-ca-05",
+    "ca": true,
+    "issuer": "CN=ISRG Root X1,O=Internet Security Research Group,C=US",
+    "expires_on": "2035-06-04T11:04:38Z",
+    "uploaded_on": "2026-12-12T19:24:44.544928Z"
+  },
+  {
+    "id": "ec18a137-cfc8-2b21-d99d-fa1b472ea0d7",
+    "name": "fx-ca-06",
+    "ca": true,
+    "issuer": "CN=Gateway CA - Cloudflare Managed G1 4bdb6d4cca7a4fcf6a713984091c7d60,OU=www.cloudflare.com,O=Cloudflare\\, Inc.,L=San Francisco,ST=California,C=US",
+    "expires_on": "2031-07-02T00:08:00Z",
+    "uploaded_on": "2026-07-02T00:12:44.783832Z"
+  }
+]
