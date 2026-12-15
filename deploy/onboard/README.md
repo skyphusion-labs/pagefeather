@@ -109,7 +109,7 @@ The admin login stays on your machine. It goes only to the `site_db.py` child pr
     PF_MYSQL_BIN                           optional, the mysql client to run (default: mysql on PATH)
     AZ_CONNECTION_LIMIT                    optional, the new config's origin_connection_limit, 5 to 100 (default 60, from
                                            deploy/onboard/site-connections.mjs). The site user gets this plus 10 as MAX_USER_CONNECTIONS.
-                                           On Workers Free set 20 or lower. Any other value stops the run before any request (#2583)
+                                           Any other value stops the run before any request (#2583)
     HYPERDRIVE_ID                          reuse an existing config, do NOT create; nothing is made on the server
 
 The database name is the config name with only lower case letters and digits (`wp-site` gives `wpsite`; a name that starts with a digit gets `pf`

@@ -11,6 +11,9 @@ login. The admin login is never given to a site, a Worker, a Hyperdrive config o
   site_db.py verify  --database NAME --user NAME          the remove door's proof: 1 schema, 1 user, grants on that schema only
   site_db.py drop    --database NAME --user NAME          verify, DROP USER, DROP DATABASE, read back both gone
   site_db.py plan    --database NAME [--user NAME]        print the SQL of create with the password masked; no connection
+  site_db.py cap     --database NAME --user NAME [--max-connections N]
+                                                          verify, then set an existing site user's MAX_USER_CONNECTIONS (default 70)
+                                                          if the server has room; read back (#2583: raise a site made with 20)
 
 Environment (the admin login; read once, then removed from this process):
   AZ_MYSQL_HOST              <server>.mysql.database.azure.com (exact suffix)
@@ -266,15 +269,19 @@ def user_problems(run, database, user, ssl=True):
     return bad
 
 
-def server_room(run, max_connections):
+def server_room(run, max_connections, replaces=0):
     """pagefeather#2583: refuse a cap that would let the per-site caps add up past the server's max_connections.
     Reads, as admin, @@max_connections and the sum of every account's max_user_connections (an account with 0 has no cap
-    of its own and is not counted; ADMIN_RESERVE stands in for the admin and the server's own sessions). Nothing is made."""
+    of its own and is not counted; ADMIN_RESERVE stands in for the admin and the server's own sessions). Nothing is made.
+    `replaces` is the current cap of a user whose cap is being changed (`cap`): it is in the sum now and is taken out."""
     total = scalar(run, "SELECT @@GLOBAL.max_connections")
     used = scalar(run, "SELECT COALESCE(SUM(max_user_connections), 0) FROM mysql.user WHERE max_user_connections > 0")
+    if not 0 <= replaces <= used:
+        raise DbError("the user's own cap (%d) is not in the sum of caps (%d); not understood" % (replaces, used))
+    used -= replaces
     if max_connections + used + ADMIN_RESERVE > total:
-        raise Refused("the server's max_connections is %d, the sites on it already have caps that add up to %d, and %d are kept "
-                      "for the admin; a new user with MAX_USER_CONNECTIONS %d would pass the total (%d > %d). Use a smaller "
+        raise Refused("the server's max_connections is %d, the other sites on it have caps that add up to %d, and %d are kept "
+                      "for the admin; a user with MAX_USER_CONNECTIONS %d would pass the total (%d > %d). Use a smaller "
                       "--max-connections (at most %d here) or a bigger server (more max_connections)" % (
                           total, used, ADMIN_RESERVE, max_connections, max_connections + used + ADMIN_RESERVE, total,
                           max(0, total - used - ADMIN_RESERVE)))
@@ -326,6 +333,38 @@ def make_site(run, database, user, admin="", max_connections=None, say=print):
         raise
     say("created database %s and user %s (grants read back and judged by grants_check.py --azure)" % (database, user))
     return {"database": database, "user": user, "password": password}
+
+
+def user_cap(run, user):
+    return scalar(run, "SELECT max_user_connections FROM mysql.user WHERE User = %s AND Host = '%%'" % qs(user))
+
+
+def set_cap(run, database, user, max_connections=None, admin="", say=print):
+    """pagefeather#2583: change the MAX_USER_CONNECTIONS of an existing per-site user (default: the cap new sites get, 70).
+    verify() first, so only a per-site user with grants on its own database is ever changed (never the admin or a system
+    account); then the room check without the user's own current cap; then ALTER USER and a read-back. Nothing else
+    changes: no grant, no password, no TLS rule. Returns (old, new)."""
+    explicit = max_connections is not None
+    max_connections = _check_max(max_connections)
+    verify(run, database, user, admin)
+    old = user_cap(run, user)
+    if old == max_connections:
+        say("user %s already has MAX_USER_CONNECTIONS %d; nothing changed" % (user, old))
+        return old, old
+    # ernst S1 on #2609: a lower cap is never a default. A user above the default (a 100 login, docs/guide/limits.md) is
+    # lowered only with an explicit --max-connections; a lower cap only frees room, so it skips the room check.
+    lowering = old != 0 and max_connections < old
+    if lowering and not explicit:
+        raise Refused("user %s has MAX_USER_CONNECTIONS %d, above the default %d; nothing changed. To lower it, pass "
+                      "--max-connections" % (user, old, max_connections))
+    if not lowering:
+        server_room(run, max_connections, replaces=old)
+    run("ALTER USER %s WITH MAX_USER_CONNECTIONS %d" % (account(user), max_connections))
+    got = user_cap(run, user)
+    if got != max_connections:
+        raise DbError("ALTER USER ran but the cap of %s reads %d, not %d" % (user, got, max_connections))
+    say("user %s: MAX_USER_CONNECTIONS %d -> %d (read back)" % (user, old, got))
+    return old, got
 
 
 def rotate(run, user, admin="", say=print):
@@ -403,13 +442,14 @@ def admin_session():
 def main(argv):
     ap = argparse.ArgumentParser(prog="site_db.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("create", "rotate", "check", "verify", "drop", "plan"):
+    for name in ("create", "rotate", "check", "verify", "drop", "plan", "cap"):
         p = sub.add_parser(name)
         if name != "rotate":
             p.add_argument("--database", required=True)
         p.add_argument("--user", default=None, required=(name == "rotate"))
-        if name == "create":
+        if name in ("create", "cap"):
             p.add_argument("--max-connections", type=int, default=None)
+        if name == "create":
             p.add_argument("--out", default=None)
             p.add_argument("--dry-run", action="store_true")
         if name == "rotate":
@@ -423,7 +463,7 @@ def main(argv):
             for st in plan_statements(a.database, user, getattr(a, "max_connections", None)):
                 print(st + ";")
             return 0
-        if a.cmd in ("check", "verify", "drop") and not a.user:
+        if a.cmd in ("check", "verify", "drop", "cap") and not a.user:
             raise Refused("--user is required")
         host, admin, run = admin_session()
         if a.cmd == "create":
@@ -471,6 +511,8 @@ def main(argv):
             print("verified: 1 schema, 1 user, grants on %s only" % a.database)
         elif a.cmd == "drop":
             drop(run, a.database, a.user, admin)
+        elif a.cmd == "cap":
+            set_cap(run, a.database, a.user, a.max_connections, admin)
     except Refused as e:
         print("site_db: REFUSED: %s" % e, file=sys.stderr)
         return 1

@@ -174,12 +174,12 @@ async function checkMysqlClient(io) {
 // directory and is removed in every case.
 // pagefeather#2583: the Hyperdrive config's origin_connection_limit for an Azure site, and from it the site user's
 // MAX_USER_CONNECTIONS (the limit plus headroom, deploy/onboard/site-connections.mjs). AZ_CONNECTION_LIMIT overrides the
-// limit: a whole number from 5 to 100 (Cloudflare's Paid range; Workers Free allows at most 20). Anything else is a stop.
+// limit: a whole number from 5 to 100 (Cloudflare's Paid range; approach A needs Workers Paid, deploy/lib/plan-check.sh). Anything else is a stop.
 export function azureConnectionLimit(env) {
   const v = env.AZ_CONNECTION_LIMIT;
   if (v === undefined || v === '') return SITE_CONNECTION_LIMIT;
   const n = /^[0-9]{1,3}$/.test(String(v)) ? Number(v) : NaN;
-  if (!(n >= 5 && n <= 100)) throw new Error('AZ_CONNECTION_LIMIT must be a whole number from 5 to 100 (Workers Free allows at most 20); refused');
+  if (!(n >= 5 && n <= 100)) throw new Error('AZ_CONNECTION_LIMIT must be a whole number from 5 to 100; refused');
   return n;
 }
 
@@ -530,7 +530,7 @@ export async function onboard(provider, io) {
     const got = cfg.origin_connection_limit;
     io.log(got === azLimit
       ? `hyperdrive: origin_connection_limit ${got} (read back); the site user has MAX_USER_CONNECTIONS ${siteUserCap(azLimit)}`
-      : `hyperdrive: note: asked for origin_connection_limit ${azLimit}, the config reads ${got === undefined ? '(no value)' : JSON.stringify(got)}; the site user has MAX_USER_CONNECTIONS ${siteUserCap(azLimit)}. On Workers Free set AZ_CONNECTION_LIMIT=20 or lower`);
+      : `hyperdrive: note: asked for origin_connection_limit ${azLimit}, the config reads ${got === undefined ? '(no value)' : JSON.stringify(got)}; the site user has MAX_USER_CONNECTIONS ${siteUserCap(azLimit)}. Approach A needs Workers Paid (5 to 100)`);
   }
   return finish(io, { provider, hyperdrive_id: cfg.id, sql_mode: sqlMode, ...(derived ? { placement: derived.placement } : {}), ...(azPlacement ? { placement: azPlacement } : {}), ...(provider === 'planetscale' && org ? { ps_org: org, ps_database: database } : {}), ...(provider === 'azure' ? { az_database: database, az_user: user } : {}), host, database, user, note, reused: false });
 }

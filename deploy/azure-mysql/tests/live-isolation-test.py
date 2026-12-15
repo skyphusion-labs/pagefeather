@@ -71,6 +71,17 @@ try:
         refused, why = True, str(e)
     ok("#2583 a cap one past the room (%d of %d, %d in use) is REFUSED by the room check on the live server, and nothing was made" % (over, total, used),
        1 <= over <= 500 and refused and "max_connections is %d" % total in why and site_db.count_schema(admin, dbC) == 0 and site_db.count_user(admin, uC) == 0)
+    # #2583: cap changes an existing site user's limit on the live server (down to 20, the old default, then back up)
+    down = site_db.set_cap(admin, dbA, uA, 20, ADMIN, say=quiet)
+    shown20 = re.search(r"MAX_USER_CONNECTIONS 20\b", admin("SHOW CREATE USER %s" % site_db.account(uA))) is not None
+    up = site_db.set_cap(admin, dbA, uA, None, ADMIN, say=quiet)
+    shown = re.search(r"MAX_USER_CONNECTIONS %d\b" % cap, admin("SHOW CREATE USER %s" % site_db.account(uA))) is not None
+    ok("#2583 cap on the live server: %d -> 20 -> %d, each read back in SHOW CREATE USER" % (cap, cap), down == (cap, 20) and shown20 and up == (20, cap) and shown)
+    try:
+        site_db.set_cap(admin, dbB, uA, None, ADMIN, say=quiet); wrong = False
+    except (site_db.Refused, site_db.DbError):
+        wrong = True
+    ok("#2583 cap with another site's database is refused by verify on the live server", wrong)
     try:
         site_db.verify(admin, dbA, uA, ADMIN); v = True
     except Exception:
