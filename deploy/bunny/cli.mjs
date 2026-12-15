@@ -11,7 +11,7 @@ export const USAGE = 'usage: pagefeather bunny add --kind mysql|sqlite <run-dir>
   + '       pagefeather bunny remove <run-dir> --bunny-key-file <file> --delete-data [--source <checkout>]\n\n'
   + 'Experimental disposable Bunny Edge sites. Use --source to point npx at a trusted Pagefeather checkout.\n'
   + 'Add installs WordPress by default. Use a fresh private run path and keep it for removal.\n'
-  + 'Remove deletes fixture-owned data, including a fixture SQLite database. Existing MySQL data is retained.';
+  + 'Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.';
 
 const checkout = fileURLToPath(new URL('../../', import.meta.url));
 const shared = {
@@ -79,7 +79,7 @@ export async function main([verb, ...args], env, io) {
     if (values['mail-allowed-to']) installerArgs.push('--mail-allowed-to', values['mail-allowed-to']);
     if (!values.woocommerce) installerArgs.push('--wordpress-only');
   } else if (!values['delete-data']) {
-    refuse('Bunny remove requires --delete-data. It deletes fixture-owned data and retains existing MySQL data.');
+    refuse('Bunny remove requires --delete-data. It deletes fixture-owned data and keeps operator-owned MySQL data.');
   }
 
   const source = values.source ? resolve(values.source) : checkout;
@@ -92,7 +92,7 @@ export async function main([verb, ...args], env, io) {
 
   const childEnv = Object.fromEntries(TOOL_ENV.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
   return new Promise((done, reject) => {
-    const child = spawn('python3', ['-E', '-B', installer, ...installerArgs], {
+    const child = spawn('python3', ['-E', '-B', '-s', installer, ...installerArgs], {
       cwd: source,
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],

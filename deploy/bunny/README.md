@@ -113,6 +113,10 @@ npx --yes "$package_spec" bunny remove "$run_dir" --delete-data \
   --source "$source_dir" --bunny-key-file "$bunny_key_file"
 ```
 
+If the run ledger records scheduled jobs, use the Python installer's `down`
+command with `--qstash-token-file`. The npm command refuses that ledger.
+See [Remove a fixture](#remove-a-fixture).
+
 ## Configuration files and options
 
 | Setting | Where to configure it |
