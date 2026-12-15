@@ -13,11 +13,13 @@ import http.server
 import json
 import os
 import select
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WFP = os.path.normpath(os.path.join(HERE, ".."))
@@ -26,7 +28,7 @@ Z1 = "0123456789abcdef0123456789abcdef"
 Z2 = "fedcba9876543210fedcba9876543210"
 ACC = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 fails = 0
-hits = []
+hits = {}
 
 
 def ok(name, cond, detail=""):
@@ -43,7 +45,10 @@ class Stub(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get("content-length") or 0)
         if n:
             self.rfile.read(n)
-        hits.append(self.command + " " + self.path)
+        _, run_id, path = self.path.split("/", 2)
+        case_hits = hits.get(run_id)
+        if case_hits is not None:
+            case_hits.append(self.command + " /" + path)
         if self.path.endswith("/workers/subdomain"):
             code, body = 200, b'{"success":true,"errors":[],"messages":[],"result":{"subdomain":"sub"}}'
         else:
@@ -100,36 +105,49 @@ def state(resources, child=None):
     return json.dumps({"format_version": "1.0", "values": {"root_module": rm}})
 
 
-def run(raw, env=None, sites="one", show_fail=False, kill_on=None, timeout=25):
+def run(raw, env=None, sites="one", show_fail=False, kill_on=None, timeout=25, command=None):
     """Run down.sh. Returns (rc, output, terraform calls, API hits). With kill_on it stops the run at that line."""
     with open(statef, "w") as f:
         f.write(raw)
     open(calls, "w").close()
-    del hits[:]
-    e = {"PATH": bindir + ":" + BASE_PATH, "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "WFP_API": API,
+    run_id = uuid.uuid4().hex
+    case_hits = hits[run_id] = []
+    e = {"PATH": bindir + ":" + BASE_PATH, "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "WFP_API": f"{API}/{run_id}",
          "WFP_STATE": "local", "CLOUDFLARE_API_TOKEN": "t", "ACCOUNT_ID": ACC, "BUILD": "0", "GONE_WAIT_S": "1", "SITES": sites}
     if show_fail:
         e["SHOW_FAIL"] = "1"
     e.update(env or {})
-    p = subprocess.Popen(["bash", os.path.join(WFP, "down.sh")], env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=WFP)
-    out = ""
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        r, _, _ = select.select([p.stdout], [], [], 0.2)
-        if r:
-            line = p.stdout.readline()
-            if not line:
-                break
-            out += line
-            if kill_on and kill_on in line:
-                p.kill()
-                break
-        elif p.poll() is not None:
-            break
-    if p.poll() is None:
-        p.kill()
-    p.wait()
-    return p.returncode, out, [l for l in open(calls).read().splitlines() if l], list(hits)
+    deadline = time.monotonic() + timeout
+    output = bytearray()
+    marker = kill_on.encode() if kill_on else None
+    try:
+        with subprocess.Popen(command or ["bash", os.path.join(WFP, "down.sh")], env=e,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              cwd=WFP, start_new_session=True) as p:
+            try:
+                while (remaining := deadline - time.monotonic()) > 0:
+                    ready, _, _ = select.select([p.stdout], [], [], remaining)
+                    if not ready:
+                        break
+                    chunk = os.read(p.stdout.fileno(), 4096)
+                    if not chunk:
+                        p.wait(timeout=max(0, deadline - time.monotonic()))
+                        break
+                    output.extend(chunk)
+                    if marker and marker in output:
+                        break
+            except subprocess.TimeoutExpired:
+                pass
+            finally:
+                if p.returncode is None:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+    finally:
+        # A request already in a server thread belongs to this case alone.
+        hits.pop(run_id)
+    return p.returncode, output.decode(errors="replace"), open(calls).read().splitlines(), list(case_hits)
 
 
 def refused(label, raw, env=None, show_fail=False, names=(), want=None):
@@ -145,6 +163,19 @@ def passes(label, raw, env=None):
 
 
 FIVE = [r["address"] for r in SAAS1]
+late = os.path.join(T, "late-child")
+command = [sys.executable, "-c", """
+import os, pathlib, sys, time
+if os.fork() == 0:
+    time.sleep(0.5)
+    pathlib.Path(sys.argv[1]).touch()
+    sys.exit(0)
+os.write(1, b'earlier output\\nprobe wp-probe\\n')
+time.sleep(5)
+""", late]
+_, out, _, _ = run(state(BASE), kill_on="probe wp-probe", timeout=1, command=command)
+time.sleep(0.6)
+ok("#2561 marker in a burst stops the whole process group", "probe wp-probe" in out and not os.path.exists(late), out)
 print("== #1908 saas_down_guard, on crafted states")
 passes("state of only the namespace and the site map, no confirm", state(BASE))
 passes("an empty state document (nothing in it)", json.dumps({"format_version": "1.0"}))
