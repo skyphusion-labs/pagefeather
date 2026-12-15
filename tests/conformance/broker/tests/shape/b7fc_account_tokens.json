@@ -1,35 +1,35 @@
 [
   {
     "id": "bc5619c3bd39ecc562c807fa6b6cb934",
-    "name": "crimson-silence-dca3",
+    "name": "fx-tok-51",
     "status": "active",
     "expires_on": null,
     "issued_on": "2026-07-04T20:33:16Z"
   },
   {
     "id": "64a3ce4beed9659f8fde83e6ee065f96",
-    "name": "postern-demo-deploy",
+    "name": "fx-tok-52",
     "status": "active",
     "expires_on": null,
     "issued_on": "2026-08-04T17:38:18Z"
   },
   {
     "id": "223bf07898d1190337085e5e908041e6",
-    "name": "vivijure-cp-e2e-token-revoker",
+    "name": "fx-tok-53",
     "status": "active",
     "expires_on": null,
     "issued_on": "2026-07-25T01:23:05Z"
   },
   {
     "id": "353cdcae4f66853223e94069428b7423",
-    "name": "vivijure-freefloor-r2-s3",
+    "name": "fx-tok-54",
     "status": "active",
     "expires_on": null,
     "issued_on": "2026-07-04T21:47:08Z"
   },
   {
     "id": "0d5fd0ec0ab33b28ec790d63d377194c",
-    "name": "vivijure-planner-aig-run",
+    "name": "fx-tok-55",
     "status": "active",
     "expires_on": null,
     "issued_on": "2026-07-04T21:49:04Z"
