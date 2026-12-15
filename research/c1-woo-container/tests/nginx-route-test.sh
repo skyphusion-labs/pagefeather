@@ -1,4 +1,5 @@
 #!/bin/bash
+# Operator-run check. The retired container path needs a built c1 image and root inside it.
 # Routing test of container/nginx.conf (issue #99). Runs inside the c1 image,
 # as root, with no database (WordPress then answers an error page, which is
 # enough: the x-c1-pid header proves that PHP-FPM ran the request).
