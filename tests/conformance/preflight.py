@@ -23,7 +23,7 @@ only after it exits 0. Per job it runs these checks (the name of each is what th
   no-network           the fakes were never asked for something they do not model, and no real credential reached them
   lead-files           the plan names the lead's lanes.json and one kinds.json per lane (`lead_files`), each a readable
                        regular file, and the broker directory holds its source files: the receipt hashes all of them
-                       (receipt_format 2, MUST 21), so a lanes.json, kinds.json or broker file changed after the preflight
+                       (receipt_format 3, MUST 21), so a lanes.json, kinds.json or broker file changed after the preflight
                        refuses the broker's start
 
 WHAT IT CANNOT SEE (stated, so a green is read for what it is): the fakes answer what box-job.sh asked for when this was
@@ -94,7 +94,7 @@ def load_plan(path):
     if not isinstance(rnd, str) or not rnd:
         problems.append("round is missing (the sprint tag, for example mr1214)")
     # TM-MR1214 MUST 2 and 21: the lanes, accounts, prefixes and caps come from the lead's lanes.json, read by the broker's own parser (#2562).
-    # The plan adds only what the broker does not hold: per lane retries, token_ttl_s and mysql_host.
+    # The plan adds only what the broker does not hold: per lane retries and token_ttl_s; per JOB the mysql_host (one MySQL server per box that runs at once, CR #2659); shared_hosts.
     plan_dir = os.path.dirname(os.path.abspath(path))
     lf = plan.get("lead_files")
     lp = lf.get("lanes_json") if isinstance(lf, dict) else None
@@ -108,21 +108,19 @@ def load_plan(path):
             problems.append("lanes.json is refused by the broker's own parser: %s" % e)
     lanes = plan.get("lanes")
     if not isinstance(lanes, dict) or not lanes:
-        problems.append("lanes is missing: name each lane of lanes.json the round uses, with its retries, token_ttl_s and mysql_host")
+        problems.append("lanes is missing: name each lane of lanes.json the round uses, with its retries and token_ttl_s")
         lanes = {}
     notobj = sorted(str(ln) for ln, l in lanes.items() if not isinstance(l, dict))
     if notobj:
-        problems.append("lane %s: each lane is an object with retries, token_ttl_s and mysql_host" % ", ".join(notobj))
+        problems.append("lane %s: each lane is an object with retries and token_ttl_s" % ", ".join(notobj))
         return plan, problems
     for ln, l in lanes.items():
-        bad = sorted(set(l) - {"retries", "token_ttl_s", "mysql_host"})
+        bad = sorted(set(l) - {"retries", "token_ttl_s"})
         if bad:
-            problems.append("lane %s: %s come from lanes.json, not the plan (MUST 2); the plan holds retries, token_ttl_s and mysql_host only" % (ln, ", ".join(bad)))
+            problems.append("lane %s: %s come from lanes.json, not the plan (MUST 2) or belong on the job (mysql_host: each box names its own); the lane holds retries and token_ttl_s only" % (ln, ", ".join(bad)))
         for k in ("retries", "token_ttl_s"):
             if k in l and (not isinstance(l[k], int) or isinstance(l[k], bool)):
                 problems.append("lane %s: %s must be a whole number" % (ln, k))
-        if "mysql_host" in l and not par.host_ok(l["mysql_host"]):   # MUST 17, 21: the broker's own host rule; the plan does not pick the sprint host
-            problems.append("lane %s: mysql_host %r is not the sprint host %s (the broker's parallel.host_ok, MUST 17)" % (ln, l["mysql_host"], par.SPRINT_AZURE_HOST))
         if plan["_lanes"] is not None:
             try:
                 bl = plan["_lanes"].lane(ln)
@@ -154,7 +152,37 @@ def load_plan(path):
             problems.append("job %s: box must be the lane prefix and bNN (for example mr1214p-b01)" % n)
     if not plan.get("jobs"):
         problems.append("jobs is empty: nothing is planned")
+    problems += host_problems(plan)
     return plan, problems
+
+
+def plan_hosts(plan):
+    """{job name: mysql_host} for the jobs that name one."""
+    return {j.get("name"): j["mysql_host"] for j in plan.get("jobs", []) if isinstance(j, dict) and "mysql_host" in j}
+
+
+def host_problems(plan):
+    """MUST 17, 21: the host is bound per JOB, and the broker's own rule decides (parallel.check_hosts, imported, not copied: the exact set of six, the deny of pf-mysql* first, one host per box unless
+    the plan marks it in shared_hosts). A job that uses Azure (MYSQL_PROVIDER=azure) names its host; a job that does not use Azure names none."""
+    probs = []
+    shared = plan.get("shared_hosts", [])
+    assign = {}
+    for j in plan.get("jobs", []):
+        if not isinstance(j, dict):
+            continue
+        az = isinstance(j.get("inputs"), dict) and j["inputs"].get("MYSQL_PROVIDER") == "azure"
+        has = "mysql_host" in j
+        if az and not has:
+            probs.append("job %s: MYSQL_PROVIDER is azure and the job names no mysql_host: each box names its own database host (MUST 17)" % j.get("name"))
+        if has and not az and isinstance(j.get("inputs"), dict):
+            probs.append("job %s: mysql_host on a job that does not use MYSQL_PROVIDER=azure" % j.get("name"))
+        if has or az:
+            assign[j.get("box") or j.get("name")] = j.get("mysql_host")
+    try:
+        par.check_hosts(assign, shared)
+    except par.Refused as e:
+        probs.append("hosts: %s (the broker's parallel.check_hosts, MUST 17)" % e)
+    return probs
 
 
 def lane_stem(prefix):
@@ -368,7 +396,7 @@ def fake_creds(job, lane, inp):
     kind, tag = inp.get("SITE_KIND", "b-dosql"), inp.get("SITE_TAG", "bl1203")
     if kind != "b-dosql":
         azure = inp.get("MYSQL_PROVIDER", "planetscale") == "azure"
-        c["MYSQL_HOST"] = lane.get("mysql_host", par.SPRINT_AZURE_HOST) if azure else "fakeregion.connect.psdb.cloud"
+        c["MYSQL_HOST"] = job["mysql_host"] if azure else "fakeregion.connect.psdb.cloud"   # the plan's host of this job (load_plan refused an azure job with none)
         c["PLACEMENT"] = "aws:us-east-1"
         for t, k, x in (("WP", "SITE_WP", "a"), ("WC", "SITE_WC", "b"), ("WCAPI", "SITE_WCAPI", "c")):
             c["MYSQL_DATABASE_" + t] = inp.get(k, tag + x)   # one database per site, named for the site (MUST 17)
@@ -533,10 +561,10 @@ def check_forbidden(job, text, plan, res, forbidden, lane):
     for label, blob in blobs:
         for f in ba.live_server_refs(blob, forbidden):
             probs.append("%s names %s" % (label, f))
-    host = lane.get("mysql_host", par.SPRINT_AZURE_HOST)   # MUST 17: the exact sprint host
+    host = job.get("mysql_host")   # MUST 17: the job's own sprint host (None for a job that uses no Azure: then any MYSQL_HOST is wrong)
     for m in re.finditer(r"MYSQL_HOST=([^\s'\"]+)", text + json.dumps(job.get("creds", {})).replace('": "', "=")):
         if m.group(1) != host and "$" not in m.group(1):
-            probs.append("a MYSQL_HOST that is not the sprint host %s (MUST 17): %s" % (host, m.group(1)[:60]))
+            probs.append("a MYSQL_HOST that is not this job's sprint host %s (MUST 17): %s" % (host, m.group(1)[:60]))
     return probs
 
 
@@ -630,7 +658,7 @@ def file_bytes(plan, lead):
 
 
 def receipt_inputs(plan, texts, lead, fb):
-    """What the receipt covers: receipt format 2, exactly parallel.RECEIPT_KEYS (the broker's own list), in the broker's lane and caps model (#2562). `lanes` holds, for each lane the
+    """What the receipt covers: receipt format 3, exactly parallel.RECEIPT_KEYS (the broker's own list), in the broker's lane and caps model (#2562). `lanes` holds, for each lane the
     plan uses, the lanes.json letter with its full account id and prefix (from lanes.json) and the plan's retries; `caps.lanes.<letter>` holds max_boxes and parallel as lanes.json installs
     them. The hashes cover the same bytes the broker re-reads: broker source files, the lanes.json bytes it parsed, each lane's kinds.json, and three files of this tree."""
     lanes_b, kinds_b = lead[:2]
@@ -645,6 +673,8 @@ def receipt_inputs(plan, texts, lead, fb):
         "round": plan["round"],
         "jobs": {n: sha(t) for n, t in sorted(texts.items())},
         "boxes": {j["name"]: j["box"] for j in sorted(plan["jobs"], key=lambda j: j["name"])},
+        "hosts": dict(sorted(plan_hosts(plan).items())),
+        "shared_hosts": sorted(plan.get("shared_hosts", [])),
         "kinds": {n: job_inputs(t).get("SITE_KIND", "b-dosql") for n, t in sorted(texts.items())},
         "lanes": rl,
         "caps": caps,

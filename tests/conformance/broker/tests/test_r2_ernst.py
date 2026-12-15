@@ -42,7 +42,7 @@ class ScanSources(B4Case):
             open(p, "w").write("v\n")
         self.lead("kinds.json", {"k": {"cf": {}, "azure": azure}})
         if azure:
-            open(b.lead("azure-admin.env"), "w").write("x=y\n")
+            open(b.lead("azure-admin-rc1212-mysql.env"), "w").write("x=y\n")
 
     def scan(self):
         buf = io.StringIO()
@@ -54,27 +54,27 @@ class ScanSources(B4Case):
         self.sources(azure=True)
         rc, out = self.scan()
         self.assertEqual(rc, 0, out)
-        for name in ("vultr api key", "box.env", "mint.tok", "sweep.tok", "azure-admin.env"):
+        for name in ("vultr api key", "box.env", "mint.tok", "sweep.tok", "azure-admin-rc1212-mysql.env"):
             self.assertIn("secret source loaded: " + name, out)
         self.assertNotIn("MISSING", out)
 
     def test_each_missing_source_exits_2_and_is_named(self):
         for name, path in (("vultr api key", lambda: b.VULTR_KEY_FILE), ("box.env", lambda: os.path.join(b.S, "box.env")), ("mint.tok", lambda: b.lead("mint.tok")),
-                           ("sweep.tok", lambda: b.lead("sweep.tok")), ("azure-admin.env", lambda: b.lead("azure-admin.env"))):
+                           ("sweep.tok", lambda: b.lead("sweep.tok")), ("azure-admin-rc1212-mysql.env", lambda: b.lead("azure-admin-rc1212-mysql.env"))):
             self.sources(azure=True)
             os.unlink(path())
             rc, out = self.scan()
-            self.assertEqual(rc, 2, name + out); self.assertIn("secret source MISSING: " + name, out)
+            self.assertEqual(rc, 2, name + out); self.assertIn("secret source MISSING: " + (name[:12] if name.startswith("azure-admin-") else name), out)   # a server file that is gone is named by its pattern
             self.sources(azure=True)
             open(path(), "w").write("")   # an empty file is no source either
             rc, out = self.scan()
-            self.assertEqual(rc, 2, name + " (empty)"); self.assertIn("secret source MISSING: " + name, out)
+            self.assertEqual(rc, 2, name + " (empty)"); self.assertIn("secret source MISSING: " + (name[:12] if name.startswith("azure-admin-") else name), out)   # a server file that is gone is named by its pattern
 
     def test_azure_admin_env_is_expected_only_when_a_kind_is_azure(self):
         self.sources(azure=False)
         rc, out = self.scan()
-        self.assertEqual(rc, 0, out); self.assertNotIn("azure-admin.env", out)   # the control: no azure kind, no file, clean
-        self.sources(azure=True); os.unlink(b.lead("azure-admin.env"))
+        self.assertEqual(rc, 0, out); self.assertNotIn("azure-admin", out)   # the control: no azure kind, no file, clean
+        self.sources(azure=True); os.unlink(b.lead("azure-admin-rc1212-mysql.env"))
         self.assertEqual(self.scan()[0], 2)
         os.unlink(b.lead("kinds.json"))
         rc, out = self.scan()
@@ -190,12 +190,16 @@ class Decision(B4Case):
         p("hand_over", lambda attempt, files, rec: handed.append((attempt, list(files))))
         p("seat_note", lambda *a: handed.append(("note", a)))
         if azure:
-            p("load_azure_admin", lambda: {b.AZ_SECRET_KEY: AZPW})
+            p("load_azure_admin", lambda host: {b.AZ_SECRET_KEY: AZPW})
+            saved_inner = b.RECEIPT["inner"]
+            b.RECEIPT["inner"] = {"boxes": {"a1": "mr1214p-b01"}, "hosts": {"a1": "rc1212-mysql.mysql.database.azure.com"}}
         try:
             b.run_job("a1", "mr1214p-b01", "k", {"k": {"cf": {}, "azure": azure}})
         finally:
             for k, v in patched.items():
                 setattr(b, k, v)
+            if azure:
+                b.RECEIPT["inner"] = saved_inner
         return handed, calls
 
     def test_run_job_releases_a_clean_set_and_holds_every_kind_of_hit(self):

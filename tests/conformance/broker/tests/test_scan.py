@@ -184,7 +184,7 @@ class ScanCli(B4Case):
             open(p, "w").write(v)
         self.lead("kinds.json", {"k": {"cf": {}, "azure": azure}})
         if azure:
-            open(b.lead("azure-admin.env"), "w").write("AZ_MYSQL_ADMIN_PASSWORD=x\n")
+            open(b.lead("azure-admin-rc1212-mysql.env"), "w").write("AZ_MYSQL_ADMIN_PASSWORD=x\n")
 
     def setUp(self):
         super().setUp()
@@ -285,7 +285,7 @@ class SelfTest(B4Case):
             ("url decoding removed from the live server check", "        cands = [urllib.parse.unquote(x), urllib.parse.unquote_plus(x)]", "        cands = []", "parallel.py"),
             ("hex decoding removed from the live server check", '            cands.append(bytes.fromhex(compact).decode("utf-8", "ignore"))', "            pass", "parallel.py"),
             ("the live server check removed", "    return isinstance(s, str) and any(LIVE_SERVER in v.lower() for v in _variants(s))", "    return False", "parallel.py"),
-            ("the live server check of azure-admin.env removed", '        if live_server_ref(k) or live_server_ref(v):\n            raise Refused("azure-admin.env holds', '        if False:\n            raise Refused("azure-admin.env holds'),
+            ("the live server check of azure-admin.env removed", '        if live_server_ref(k) or live_server_ref(v):\n            raise Refused("%s holds', '        if False:\n            raise Refused("%s holds'),
             ("the letters-and-digits rule weakened to a length check", "    if not AZ_PW_RE.fullmatch(kv[AZ_SECRET_KEY]):", "    if len(kv[AZ_SECRET_KEY]) < AZ_PW_MIN:"),
             ("the azure management value refusal removed", "    return any(m in lv for m in AZ_MGMT_VALUE)", "    return False"),
             ("a binary member released", "            if unscannable_reason(d):", "            if False:"),
@@ -307,7 +307,7 @@ class SelfTest(B4Case):
             ("the delete gate ignores the read by id", "        if read_name(kind, oid) != name:", "        if False:", "parallel.py"),
             ("the delete gate allows a results bucket", "    if name in results_buckets:", "    if False:", "parallel.py"),
             ("the delete gate allows the broker's own token", "        if not own_ids or oid in own_ids:", "        if False:", "parallel.py"),
-            ("the host is a pattern, not exact", "    return isinstance(host, str) and host == SPRINT_AZURE_HOST", "    return isinstance(host, str) and host.endswith('.mysql.database.azure.com')", "parallel.py"),
+            ("the host is a pattern, not exact", "    return isinstance(host, str) and not host_denied(host) and host in SPRINT_AZURE_HOSTS", "    return isinstance(host, str) and host.endswith('.mysql.database.azure.com')", "parallel.py"),
             ("the results split never asserted", "    if RESULTS_ACCT is None or RESULTS_ACCT == JOB_ACCT:", "    return True\n    if RESULTS_ACCT is None or RESULTS_ACCT == JOB_ACCT:"),
             ("a lane account allowed as the results account", "    if RESULTS_ACCT in LANES.lane_accounts():", "    if False:"),
             ("the lane's own results bucket not asserted", '    if RESULTS_BUCKET != LANE.results_bucket or RESULTS_BUCKET != "mr1214%s-results" % JOB:', "    if False:"),

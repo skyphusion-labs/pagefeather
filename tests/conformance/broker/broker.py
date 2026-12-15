@@ -15,7 +15,7 @@ Queue contract (seat side, SEAT_DIR):
   queue/STOP             the broker exits after the current jobs
   results/<attempt>/     written AS the seat by the broker: BROKER.txt, box.log, results/ (members of /root/out/results.tgz)
 Lead side, LEAD_DIR/lane-<letter>/ (lead-only; the baselines are per account: LEAD_DIR/baseline_<account8>.json):
-  assign.json  kinds.json  perm_allow.json  mint.tok  sweep.tok  azure-admin.env (azure kinds)  mode.json  HANDOVER  as in rc1212; no instance.json, no PlanetScale (a kind with ps is refused).
+  assign.json  kinds.json  perm_allow.json  mint.tok  sweep.tok  azure-admin-<server>.env (azure kinds; one per sprint server, a box reads the one of its planned host)  mode.json  HANDOVER  as in rc1212; no instance.json, no PlanetScale (a kind with ps is refused).
   kinds.json per kind: {"cf": {"policies": [...], "life_s": N<=10800, "life_reason": "..."(needed above 3 h)}, "public": {"WFP_SAAS_ZONE_ID": ...}, "azure": bool, "doc": "path:line", "exclusive": bool (the c1 row)}
 Fixed here, never by a job: the box stem, plan vc2-2c-2gb, region lax, outputs results.tgz?, --creds, the names of box_env().
 Usage: python3 -I broker.py --lanes PATH --lane P --receipt PATH     run
@@ -286,6 +286,11 @@ def lead(name):
     return os.path.join(LEAD_DIR, "lane-" + JOB, name)
 
 
+def azure_admin_files():
+    """The azure-admin-<server>.env files of this lane that exist: exactly the six names of the host set, never a glob of the directory."""
+    return [p for p in (lead("azure-admin-%s.env" % h[:-len(par.AZURE_DOMAIN)]) for h in sorted(par.SPRINT_AZURE_HOSTS)) if os.path.exists(p)]
+
+
 def lead_acct(name):
     """A lead file of the ACCOUNT, shared by every lane on it (the baseline): LEAD_DIR/<name>."""
     if not LEAD_DIR:
@@ -379,31 +384,40 @@ def azure_mgmt_material(k, v):
     return any(m in lv for m in AZ_MGMT_VALUE)
 
 
-def check_azure_keys(kv):
-    """The three Azure keys, all present, the host a rc1212* server of Azure MySQL, the admin login a plain name, the password 40 or more letters and digits and nothing else
+def check_azure_keys(kv, host=None):
+    """The three Azure keys, all present, the host one of the exact sprint servers (parallel.SPRINT_AZURE_HOSTS; the deny of pf-mysql* wins), and, when host is given, exactly the host the
+    plan bound to this box; the admin login a plain name, the password 40 or more letters and digits and nothing else
     (R2 ernst MUST 2: a quote or any other character would make the box see a different string than the scan needle)."""
     if set(kv) & set(AZ_KEYS) != set(AZ_KEYS):
         raise Refused("an azure kind needs %s" % ", ".join(AZ_KEYS))
     if not par.host_ok(kv["AZ_MYSQL_HOST"]):
-        raise Refused("AZ_MYSQL_HOST is not exactly %s (MUST 17)" % par.SPRINT_AZURE_HOST)
+        raise Refused("AZ_MYSQL_HOST is not one of the exact sprint hosts (MUST 17)")
+    if host is not None and kv["AZ_MYSQL_HOST"] != host:
+        raise Refused("AZ_MYSQL_HOST is not the host the plan bound to this box (MUST 17)")
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{1,31}", kv["AZ_MYSQL_ADMIN_USER"]):
         raise Refused("AZ_MYSQL_ADMIN_USER is not a plain login name")
     if not AZ_PW_RE.fullmatch(kv[AZ_SECRET_KEY]):
         raise Refused("AZ_MYSQL_ADMIN_PASSWORD must be %d or more letters and digits and nothing else (no quote, no other character)" % AZ_PW_MIN)
 
 
-def load_azure_admin():
-    """azure-admin.env: exactly the three Azure keys, checked as the creds are. Read only for a kind that sets azure true."""
+def azure_admin_name(host):
+    """The lead file of one sprint server: azure-admin-<server>.env (each server has its own admin password). The name comes from the exact host set, never from a job."""
+    return "azure-admin-%s.env" % par.host_server(host)
+
+
+def load_azure_admin(host):
+    """azure-admin-<server>.env of this box's host: exactly the three Azure keys, checked as the creds are, and its AZ_MYSQL_HOST is the host asked for. Read only for a kind that sets azure true."""
+    name = azure_admin_name(host)   # Refused for a host outside the exact set, before any file is read
     try:
-        kv = envfile(lead("azure-admin.env"))
+        kv = envfile(lead(name))
     except OSError:
-        raise Refused("azure-admin.env is missing or unreadable")
+        raise Refused("%s is missing or unreadable" % name)
     if set(kv) != set(AZ_KEYS):
-        raise Refused("azure-admin.env must hold exactly %s" % ", ".join(AZ_KEYS))
+        raise Refused("%s must hold exactly %s" % (name, ", ".join(AZ_KEYS)))
     for k, v in kv.items():
         if live_server_ref(k) or live_server_ref(v):
-            raise Refused("azure-admin.env holds the live server name (MUST 3)")
-    check_azure_keys(kv)
+            raise Refused("%s holds the live server name (MUST 3)" % name)
+    check_azure_keys(kv, host)
     return kv
 
 
@@ -1448,7 +1462,7 @@ def validate_creds(kv, known_secrets=(), azure=False, stem=None):
     if ("PLANETSCALE_SERVICE_TOKEN" in kv) != ("PLANETSCALE_SERVICE_TOKEN_ID" in kv):
         raise Refused("PlanetScale token and id come as a pair")
     if azure:
-        check_azure_keys(kv)
+        check_azure_keys(kv, par.host_for_box(RECEIPT["inner"], stem) if stem else None)   # the host is the plan's for this box (MUST 17)
         if "PLANETSCALE_SERVICE_TOKEN" in kv:
             raise Refused("an azure kind gets no PlanetScale token")
     for k, v in kv.items():
@@ -1482,7 +1496,7 @@ def mint_set(run, cfg, known_secrets=()):  # run is the box stem
     az = cfg.get("azure") is True
     if cfg.get("ps"):
         raise Refused("no PlanetScale token this sprint: a kind with ps is refused")
-    azkv = load_azure_admin() if az else {}
+    azkv = load_azure_admin(par.host_for_box(RECEIPT["inner"], run)) if az else {}   # a box with no host in the receipt gets no Azure key, and no token is minted
     if cfg.get("ps") and PS_TTL_FIELD is None:
         raise Refused("PS TTL: lead ruling needed")   # before ANY mint: no Cloudflare token is made for a kind that cannot run
     if cfg.get("ps") and not ps_ttl_int_ok():
@@ -1618,8 +1632,7 @@ def static_secret_values():
     for p in (lead("mint.tok"), lead("sweep.tok"), os.path.join(S, "r2.tok")):
         if os.path.exists(p):
             vals.append(open(p).read().strip())
-    az = lead("azure-admin.env")
-    if os.path.exists(az):   # TM-RC1212-12: the Azure admin password is a value the scan looks for in every form
+    for az in azure_admin_files():   # TM-RC1212-12: every Azure admin password (one file per server) is a value the scan looks for in every form
         try:
             pw = envfile(az).get(AZ_SECRET_KEY)
         except OSError:
@@ -2306,7 +2319,11 @@ def preflight():
     kinds = load_kinds_checked()   # the bytes the preflight hashed (MUST 21)
     validate_kinds_static(kinds)
     if any(c.get("azure") for c in kinds.values()):
-        load_azure_admin()
+        mine = {h for j, h in (RECEIPT["inner"].get("hosts") or {}).items() if str(RECEIPT["inner"]["boxes"].get(j, "")).startswith(PREFIX)}
+        if not mine:
+            raise Refused("an azure kind and no job of this lane has a sprint database host in the receipt (MUST 17)")
+        for h_ in sorted(mine):
+            load_azure_admin(h_)
     load_results_bucket()
     ALLOW = load_allow()
     lb = load_lead_baselines()
@@ -2467,7 +2484,7 @@ def run_job(attempt, stem, kind, kinds):
             HALT["why"] = HALT["why"] or "account (or PlanetScale org) not back to baseline after %s" % run
         # scan every file in memory; on a hit nothing is released. Per-box token values are scanned too (they are still in memory).
         sec, ids = secrets(LIVE["tokvals"], LIVE["tokids"]); nd = needles(sec, ids)
-        req = required_secrets(LIVE["tokvals"], LIVE["tokids"], load_azure_admin()[AZ_SECRET_KEY] if cfg.get("azure") is True else None)
+        req = required_secrets(LIVE["tokvals"], LIVE["tokids"], load_azure_admin(par.host_for_box(RECEIPT["inner"], run))[AZ_SECRET_KEY] if cfg.get("azure") is True else None)
         if not control_ok(sec, nd, ids, required=req):
             halt_all("scan control failed"); rec["scan"] = "control failed: nothing released"
             log(run, "SCAN CONTROL FAILED"); hand_over(attempt, [], {"attempt": attempt, "run": run, "scan": "broker scan control failed: nothing released; ask the lead"})
@@ -2540,7 +2557,10 @@ def scan_sources():
     kinds = load_json("kinds.json")
     if isinstance(kinds, dict) and kinds:
         if any(isinstance(c, dict) and c.get("azure") is True for c in kinds.values()):
-            expected.append(("azure-admin.env", lead("azure-admin.env")))
+            afs = azure_admin_files()
+            expected.extend((os.path.basename(f), f) for f in afs)
+            if not afs:
+                missing.append("azure-admin-<server>.env (kinds.json has an azure kind and no server file is here)")
     else:
         missing.append("kinds.json (it says whether azure-admin.env is expected)")
     for name, p in expected:
@@ -2749,6 +2769,8 @@ def selftest(quiet=False):
         # 6. creds refusals (MUST 3, TM-RC1212-4, -5) and the results-bucket asserts (MUST 10); a good set passes
         configure_lane(_lanes, "p")
         good = {"CLOUDFLARE_API_TOKEN": tok, "CLOUDFLARE_ACCOUNT_ID": JOB_ACCT, "AZ_MYSQL_HOST": "rc1212-mysql.mysql.database.azure.com", "AZ_MYSQL_ADMIN_USER": "rc1212admin", AZ_SECRET_KEY: azpw}
+        for _h in sorted(par.SPRINT_AZURE_HOSTS):
+            red("a good azure creds set passes on %s" % _h, validate_creds(dict(good, AZ_MYSQL_HOST=_h), (), True) is True)
         red("a good azure creds set passes", validate_creds(good, (), True) is True)
         live = "pf-mysql-test.mysql.database.azure.com"
         bads = {
@@ -2767,6 +2789,10 @@ def selftest(quiet=False):
             "password with a hyphen": {AZ_SECRET_KEY: azpw[:20] + "-" + azpw[20:]},
             "password with a newline": {AZ_SECRET_KEY: azpw + "\n"},
             "host not rc1212": {"AZ_MYSQL_HOST": "other-mysql.mysql.database.azure.com"},
+            "a pf-mysql-* host that is not the live one": {"AZ_MYSQL_HOST": "pf-mysql-2.mysql.database.azure.com"},
+            "a sprint host in upper case": {"AZ_MYSQL_HOST": "MR1214P-MYSQL-1.MYSQL.DATABASE.AZURE.COM"},
+            "a sprint host with a trailing dot": {"AZ_MYSQL_HOST": "mr1214p-mysql-1.mysql.database.azure.com."},
+            "a sprint host with a suffix": {"AZ_MYSQL_HOST": "mr1214p-mysql-1.mysql.database.azure.com.evil.com"},
             "host with a suffix": {"AZ_MYSQL_HOST": "rc1212x.mysql.database.azure.com.evil.example"},
             "host with one more character": {"AZ_MYSQL_HOST": "rc1212-mysqlx.mysql.database.azure.com"},
             "the old pattern host": {"AZ_MYSQL_HOST": "rc1212x.mysql.database.azure.com"},
@@ -2978,18 +3004,20 @@ def selftest(quiet=False):
             red("live_server_ref sees the %s name" % label, live_server_ref(enc))
         red("live_server_ref leaves a sprint name alone", not live_server_ref("rc1212-mysql.mysql.database.azure.com"))
         az_ok = "AZ_MYSQL_HOST=rc1212-mysql.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=rc1212admin\n%s=%s\n" % (AZ_SECRET_KEY, azpw)
-        open(os.path.join(lead_tmp, "lane-p", "azure-admin.env"), "w").write(az_ok)
-        red("azure-admin.env: a good file loads", load_azure_admin()[AZ_SECRET_KEY] == azpw)
-        open(os.path.join(lead_tmp, "lane-p", "azure-admin.env"), "w").write(az_ok.replace("rc1212-mysql", "rc1212-pf-mysql-test"))
-        raises("azure-admin.env: the live server name inside an otherwise valid host", load_azure_admin)
+        _h12, _azf = "rc1212-mysql.mysql.database.azure.com", os.path.join(lead_tmp, "lane-p", "azure-admin-rc1212-mysql.env")
+        open(_azf, "w").write(az_ok)
+        red("azure-admin-<server>.env: a good file loads", load_azure_admin(_h12)[AZ_SECRET_KEY] == azpw)
+        raises("azure-admin-<server>.env: a host that is not in the set has no file name", lambda: load_azure_admin("pf-mysql-test.mysql.database.azure.com"))
+        open(_azf, "w").write(az_ok.replace("rc1212-mysql", "rc1212-pf-mysql-test"))
+        raises("azure-admin-<server>.env: the live server name inside an otherwise valid host", lambda: load_azure_admin(_h12))
         _cak = check_azure_keys   # isolate the live-name check: the key rules below it would refuse this file too, which hides a removed check
         try:
-            globals()["check_azure_keys"] = lambda kv: None
-            raises("azure-admin.env: the live server name is refused by its own check", load_azure_admin)
+            globals()["check_azure_keys"] = lambda kv, host=None: None
+            raises("azure-admin-<server>.env: the live server name is refused by its own check", lambda: load_azure_admin(_h12))
         finally:
             globals()["check_azure_keys"] = _cak
-        open(os.path.join(lead_tmp, "lane-p", "azure-admin.env"), "w").write(az_ok.replace(azpw, '"' + azpw + '"'))
-        raises("azure-admin.env: a quoted password", load_azure_admin)
+        open(_azf, "w").write(az_ok.replace(azpw, '"' + azpw + '"'))
+        raises("azure-admin-<server>.env: a quoted password", lambda: load_azure_admin(_h12))
         files, h_, p_ = release(None, {"bin.dat": b"ab\x00cd", "gz.dat": b"\x1f\x8b\x08data", "ok.txt": b"clean\n"})
         red("a binary or compressed member is held back, not released", {f[0] for f in files} == {"results/ok.txt"} and h_ == 0)
         # SHOULD 13: a job text that names the live server

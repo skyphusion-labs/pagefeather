@@ -74,18 +74,18 @@ def make_inv(api, job="p", lb=None):
 
 
 RECEIPT_FILES = {"rules_sha256": b"rules-file", "preflight_sha256": b"preflight-file", "box_job_sha256": b"box-job-file",   # the bytes the tests stand in for the files the receipt hashes
-                 "broker_files": {"broker.py": b"broker-file", "parallel.py": b"parallel-file"}, "lanes_file": b"lanes-file", "kinds_file": b"kinds-file"}   # receipt_format 2
+                 "broker_files": {"broker.py": b"broker-file", "parallel.py": b"parallel-file"}, "lanes_file": b"lanes-file", "kinds_file": b"kinds-file"}   # receipt_format 3
 JOB_BODY = b"echo hi\n"
 
 
-def make_receipt_for(lanes, jobs=None, retries=0, mutate=None, files=None):
+def make_receipt_for(lanes, jobs=None, retries=0, mutate=None, files=None, hosts=None, shared=()):
     """A preflight receipt (the wrapper) in rollins's format for these lanes: jobs = {attempt: (box stem, body bytes)}. mutate(receipt_dict) may break it BEFORE the digest is made."""
     jobs = jobs or {"a1": ("mr1214p-b01", JOB_BODY)}
     sha = par._sha
     rl = {n: {"account": l.account, "prefix": l.prefix, "retries": retries} for n, l in lanes._lanes.items()}
     caps = {"max_boxes": 12, "lanes": {n: {"max_boxes": l.max_boxes, "parallel": l.parallel} for n, l in lanes._lanes.items()}}
     f = files or RECEIPT_FILES
-    r = {"receipt_format": 2, "round": "t", "jobs": {k: sha(v[1]) for k, v in jobs.items()}, "boxes": {k: v[0] for k, v in jobs.items()}, "kinds": {k: "b-dosql" for k in jobs},
+    r = {"receipt_format": par.RECEIPT_FORMAT, "hosts": dict(hosts or {}), "shared_hosts": list(shared), "round": "t", "jobs": {k: sha(v[1]) for k, v in jobs.items()}, "boxes": {k: v[0] for k, v in jobs.items()}, "kinds": {k: "b-dosql" for k in jobs},
          "lanes": rl, "caps": caps, "broker_path": "x", "lanes_sha256": sha(par.canonical(rl).encode()), "caps_sha256": sha(par.canonical(caps).encode()), "fixtures_sha256": sha(b"fx"),
          "rules": "x", "rules_sha256": sha(f["rules_sha256"]), "preflight_sha256": sha(f["preflight_sha256"]), "box_job_sha256": sha(f["box_job_sha256"]),
          "broker_sha256": {n: sha(v) for n, v in f["broker_files"].items()}, "lanes_file_sha256": sha(f["lanes_file"]), "kinds_sha256": {n: sha(f["kinds_file"]) for n in lanes._lanes}}
