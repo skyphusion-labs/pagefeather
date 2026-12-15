@@ -685,21 +685,7 @@ else:
 # update rolls the Worker back (#1502). /_cron-build is the user Worker build
 # (a-cron.mjs). It returns worker. This does not call the object, and it does not evict.
 kind_a_wait_build() {
-  local t0=$SECONDS b text
-  text=$(printf 'header = "x-spike-token: %s"\n' "$2")
-  while :; do
-    b=$(curl_cfg "$text" -s -m 30 "$1/_cron-build" 2>/dev/null | python3 -c 'import json, sys
-try:
-    w = json.load(sys.stdin).get("worker") or ""
-except Exception:
-    w = ""
-if not isinstance(w, str):
-    w = ""
-print(w)')
-    [ "$b" = "$3" ] && { echo "  worker build $b live after $((SECONDS - t0)) s"; return 0; }
-    [ $((SECONDS - t0)) -lt "${BUILD_WAIT:-60}" ] || { echo "the new worker build $3 did not go live in ${BUILD_WAIT:-60} s (last: ${b:-none})" >&2; return 1; }
-    sleep "${BUILD_POLL_S:-3}"
-  done
+  wait_build_probe "$@" _cron-build worker 'worker build'
 }
 # kind_a_demo_lock <site>: a file deploy/wfp/demo-sites/<name> forces DEMO_LOCK=on (#1499).
 # The file is optional. This tree may not have it yet. No file leaves DEMO_LOCK as it is

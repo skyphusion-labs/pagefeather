@@ -2090,28 +2090,55 @@ site_title_ok() { # site_title_ok <url> <want>
   title=$(printf '%s' "$body" | sed -n 's/.*<title>\([^<]*\)<\/title>.*/\1/p' | head -1)
   case "$title" in *"$2"*) return 0 ;; *) return 1 ;; esac
 }
-# Wait for a re-uploaded site to run the new build (issue #35 slice 5). Poll
-# /_build (the OBJECT's running version) until it equals <want>. Measured
-# 2026-11-06: a re-upload flips it in about 1 s. If it has not flipped by
-# BUILD_EVICT_AFTER s, call /_evict once (the fast-path for a busy object;
-# abort() is unproven on our compat date, so this is best-effort), then keep
-# polling to BUILD_WAIT s. Prints the last build seen; 0 when it flips.
-wait_build() { # wait_build <origin> <token> <want>
-  local t0=$SECONDS b evicted=0 text
+# Poll the deployed build. Exit 4 if the final probe could not resolve or connect
+# to the host. Other verification failures keep exit 1.
+wait_build_probe() { # <origin> <token> <want> <path> <field> <label>
+  local t0=$SECONDS b evicted=0 text response curl_rc
   text=$(printf 'header = "x-spike-token: %s"\n' "$2")
   while :; do
-    b=$(curl_cfg "$text" -s -m 30 "$1/_build" 2>/dev/null | python3 -c "import json,sys
-try: print(json.load(sys.stdin).get(\"build\",\"\"))
-except Exception: print(\"\")")
-    [ "$b" = "$3" ] && { echo "  build $b live after $((SECONDS - t0)) s"; return 0; }
-    if [ "$evicted" = 0 ] && [ $((SECONDS - t0)) -ge "${BUILD_EVICT_AFTER:-20}" ]; then
-      echo "  the old build still runs after $((SECONDS - t0)) s; calling /_evict (best-effort)" >&2
-      curl_cfg "$text" -s -o /dev/null -m 30 "$1/_evict" || true
-      evicted=1
+    curl_rc=0
+    case "$4" in
+      _build) response=$(curl_cfg "$text" -s -m 30 "$1/_build" 2>/dev/null) || curl_rc=$? ;;
+      _cron-build) response=$(curl_cfg "$text" -s -m 30 "$1/_cron-build" 2>/dev/null) || curl_rc=$? ;;
+    esac
+    b=""
+    if [ "$curl_rc" = 0 ]; then
+      b=$(printf '%s' "$response" | python3 -I -c 'import json, sys
+try:
+    value = json.load(sys.stdin).get(sys.argv[1])
+except (ValueError, AttributeError):
+    value = None
+if isinstance(value, str):
+    print(value)' "$5")
     fi
-    [ $((SECONDS - t0)) -lt "${BUILD_WAIT:-60}" ] || { echo "the new build $3 did not go live in ${BUILD_WAIT:-60} s (last: ${b:-none})" >&2; return 1; }
+    [ "$b" = "$3" ] && { echo "  $6 $b live after $((SECONDS - t0)) s"; return 0; }
+    case "$curl_rc" in
+      5|6|7)
+        if [ $((SECONDS - t0)) -ge "${BUILD_WAIT:-60}" ]; then
+          echo "could not reach $1 to read $6 (exit status $curl_rc from curl)" >&2
+          return 4
+        fi
+        ;;
+      *)
+        if [ "$4" = "_build" ] && [ "$evicted" = 0 ] && [ $((SECONDS - t0)) -ge "${BUILD_EVICT_AFTER:-20}" ]; then
+          echo "  the old build still runs after $((SECONDS - t0)) s; calling /_evict (best-effort)" >&2
+          curl_cfg "$text" -s -o /dev/null -m 30 "$1/_evict" || true
+          evicted=1
+        fi
+        if [ $((SECONDS - t0)) -ge "${BUILD_WAIT:-60}" ]; then
+          echo "the new $6 $3 did not go live in ${BUILD_WAIT:-60} s (last: ${b:-none})" >&2
+          return 1
+        fi
+        ;;
+    esac
     sleep "${BUILD_POLL_S:-3}"
   done
+}
+
+# Poll the object's running build. If it has not flipped by BUILD_EVICT_AFTER,
+# call /_evict once, then keep polling to BUILD_WAIT (#35).
+wait_build() { # <origin> <token> <want>
+  wait_build_probe "$@" _build build build
 }
 # Run <updater-fn> over the sites in order, STOP at the first failure: the
 # sites after the failed one are NOT reached, so a bad version never rolls

@@ -76,7 +76,7 @@ __stub() {
     *) return 0 ;;
   esac
 }
-curl() { echo 200; }
+curl() { echo "${HOME_HTTP_CODE:-200}"; return "${HOME_CURL_RC:-0}"; }
 H
 for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$LIB" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$SITE" | tr -d '()' | sort -u); do
   case "$n" in update_one_inner|update_one|update_all|ocv_install|post_check) continue ;; esac
@@ -116,6 +116,16 @@ run_cases() {
   ok "the post check was told the table is required (VERSIONS_REQUIRED=1)" "$(printf '%s\n' "$DENV" | grep -qx 'VERSIONS_REQUIRED=1' && echo 1 || echo 0)"
   ok "the token reached the install as ARGUMENT 2 (the fake returns 9 otherwise) and is in no exported variable of it" "$(! printf '%s\n' "$IENV" | grep -qF "$TOKEN" && ! printf '%s\n' "$IENV" | grep -q '^SPIKE_TOKEN=' && has '^a_ocv_install' && ! printf '%s\n' "$OUT" | grep -q 'did not arrive' && echo 1 || echo 0)"
   ok "no line of the update prints the token" "$(printf '%s\n' "$OUT" | grep -qF "$TOKEN" && echo 0 || echo 1)"
+
+  echo "an unreachable host leaves the uploaded Worker in place"
+  for kind in a b; do
+    run_case "$kind" NO_SNAPSHOT=1 VERIFY_RC=4
+    ok "kind $kind: no rollback or settings record when the build probe cannot connect" "$([ "${rc:-}" = 4 ] && ! printf '%s' "$OUT" | grep -q 'ROLLING BACK' && ! has '^record_settings' && echo 1 || echo 0)"
+  done
+  run_case a HOME_CURL_RC=6 HOME_HTTP_CODE=000
+  ok "the home page fails DNS after a good build probe: exit 4 and no rollback" "$([ "${rc:-}" = 4 ] && ! printf '%s' "$OUT" | grep -q 'ROLLING BACK' && echo 1 || echo 0)"
+  run_case a VERIFY_RC=1
+  ok "a reachable host serving the wrong build still enters rollback" "$([ "${rc:-}" = 1 ] && printf '%s' "$OUT" | grep -q 'ROLLING BACK' && echo 1 || echo 0)"
 
   echo "kind a: a failed install (the build is live and recorded)"
   run_case a OCV_RC=1
