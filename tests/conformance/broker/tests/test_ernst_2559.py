@@ -1,6 +1,7 @@
 """The fixes for ernst's review of PR #2559 at bf5de808 (pullrequestreview-6342139890), one class per finding. Offline; every id, name and value here is fake.
 Each test is red on bf5de808 (or, where it closes a test gap, red on ernst's mutant) and green after its fix; the PR body maps finding -> commit -> test."""
 import json, os, signal, threading, time, unittest
+from unittest.mock import patch
 from _h import b, par, B4Case, FakeCF, ok, state, routes_for, make_receipt_for, H, PAID, RECEIPT_FILES
 
 STEM = "mr1214p-b01"
@@ -559,6 +560,47 @@ class F9DeclaredIdleRecord(B4Case):
                 par.check_declared_idle(record, self.lanes, PAID, self.NOW, par.BOX_LIFE_CAP_S)
         with self.assertRaises(b.Refused):
             par.check_declared_idle(self.rec(), self.lanes, PAID, self.NOW, 12 * 3600)
+
+
+class F9MintIdleRecord(MintCase):
+    """Check the idle record through mint_set with the real token builder and a fake token API."""
+
+    NOW = F9DeclaredIdleRecord.NOW
+
+    def record_idle(self, hold):
+        return self.lead("c1-idle.json", {
+            "account": PAID, "idle": ["l"],
+            "recorded_utc": b.iso(self.NOW - 60),
+            "hold_until_utc": b.iso(self.NOW + hold),
+        })
+
+    def test_record_removed_after_admission_stops_the_mint(self):
+        cfg = {"exclusive": True, "cf": self.cfg}
+        path = self.record_idle(self.cfg["life_s"])
+        b.check_exclusive_idle(cfg, self.NOW)
+        os.unlink(path)
+        with patch.object(b.time, "time", return_value=self.NOW), self.assertRaises(b.Refused):
+            b.mint_set(self.STEM_B, cfg)
+        self.assertEqual(self.w.posts(), [])
+
+    def test_hold_for_three_hours_cannot_mint_a_twelve_hour_token(self):
+        self.cfg.update(life_s=12 * 3600, life_reason="exclusive long fixture")
+        self.record_idle(3 * 3600)
+        cfg = {"exclusive": True, "cf": self.cfg}
+        with patch.object(b.time, "time", return_value=self.NOW), self.assertRaises(b.Refused):
+            b.mint_set(self.STEM_B, cfg)
+        self.assertEqual(self.w.posts(), [])
+
+    def test_token_expiry_uses_the_same_clock_as_the_hold_check(self):
+        self.record_idle(self.cfg["life_s"])
+        cfg = {"exclusive": True, "cf": self.cfg}
+        deadline = b.iso(self.NOW + self.cfg["life_s"])
+        # A fresh clock read in mint_cf would extend the token beyond the hold.
+        ticks = iter((self.NOW,))
+        with patch.object(b.time, "time", side_effect=lambda: next(ticks, self.NOW + 7)):
+            b.mint_set(self.STEM_B, cfg)
+        self.assertEqual(len(self.w.posts()), 1)
+        self.assertEqual(next(iter(self.w.made.values()))["expires_on"], deadline)
 
 
 class F10HyperdriveRoom(B4Case):
