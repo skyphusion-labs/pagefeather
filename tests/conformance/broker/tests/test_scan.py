@@ -1,0 +1,323 @@
+import shutil, io, os, re, subprocess, sys, tarfile, tempfile, unittest
+from _h import b, B4Case, OUT
+
+TOK = "cf-box-token-AbCdEf0123456789-ZyXwVu9876543210"
+AZPW = "Az-Admin-Pw-0123456789abcdef-ghijklmnop-QRSTUVW-xyz"
+PID = "psid0123456789"
+
+
+def needle_set():
+    sec, ids = b.prepare([TOK, AZPW], [PID])
+    return sec, ids, b.needles(sec, ids)
+
+
+def make_set(root, boxlog=None, members=None):
+    os.makedirs(root, exist_ok=True)
+    if boxlog is not None:
+        open(os.path.join(root, "box.log"), "wb").write(boxlog)
+    if members is not None:
+        with tarfile.open(os.path.join(root, "out_results.tgz"), "w:gz") as tw:
+            for name, data in members.items():
+                ti = tarfile.TarInfo(name)
+                if data is None:
+                    ti.type = tarfile.DIRTYPE; tw.addfile(ti)
+                else:
+                    ti.size = len(data); tw.addfile(ti, io.BytesIO(data))
+
+
+class Families(B4Case):
+    def test_every_family_control_hits_its_own_regex_and_the_new_ones_exist(self):
+        ok, bad = b.pattern_controls_ok()
+        self.assertTrue(ok, bad)
+        names = [f[0] for f in b.FAMILIES]
+        for n in ("mysql-url-login", "az-admin-password-assign", "json-password-key", "phpass", "pscale-secret", "sqlite-header"):
+            self.assertIn(n, names)
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_a_family_whose_control_does_not_hit_is_reported(self):
+        fams = list(b.FAMILIES); fams[0] = (fams[0][0], rb"never-matches-xyz", 0, fams[0][3])
+        ok, bad = b.pattern_controls_ok(fams)
+        self.assertFalse(ok); self.assertEqual(bad, [fams[0][0]])
+
+    def hits(self, data):
+        return b.scan_patterns(data)
+
+    def test_mysql_url_login(self):
+        for d in (b"mysql://admin:Secret12345@h.mysql.database.azure.com:3306/db", b"mysqli://u:p@host", b"mariadb://root:s3cr3t@127.0.0.1/x", b"MySQL://U:P@h", b"url='mysql://a:b@c'", b"mysql://a:p%40ss@h"):
+            self.assertIn("mysql-url-login", self.hits(d), d)
+        for d in (b"mysql://host.example/db", b"mysql://user@host/db", b"mysql://user:@host", b"mysql://host:3306/db", b"postgres://a:b@c", b"see mysql:// and a@b"):
+            self.assertNotIn("mysql-url-login", self.hits(d), d)
+
+    def test_az_admin_password_assign(self):
+        for d in (b"AZ_MYSQL_ADMIN_PASSWORD=abc", b"AZ_MYSQL_ADMIN_PASSWORD: abc", b"AZ_MYSQL_ADMIN_PASSWORD = 'abc'", b'AZ_MYSQL_ADMIN_PASSWORD="abc"', b'"AZ_MYSQL_ADMIN_PASSWORD": "abc"',
+                  b"export AZ_MYSQL_ADMIN_PASSWORD=$X", b"az_mysql_admin_password=abc", b"AZ_MYSQL_ADMIN_PASSWORD=\tabc"):
+            self.assertIn("az-admin-password-assign", self.hits(d), d)
+        for d in (b"AZ_MYSQL_ADMIN_PASSWORD=", b"AZ_MYSQL_ADMIN_PASSWORD=\nAZ_MYSQL_HOST=h", b'AZ_MYSQL_ADMIN_PASSWORD=""', b"AZ_MYSQL_ADMIN_PASSWORD is required", b"AZ_MYSQL_ADMIN_USER=admin"):
+            self.assertNotIn("az-admin-password-assign", self.hits(d), d)
+
+    def test_json_password_key(self):
+        for d in (b'{"password": "x"}', b'{"Password":"x"}', b'{ "PASSWORD" :   "x y" }', b'{"password":\n "x"}', b'{"a": 1, "password": "a\\"b"}',
+                  b'{"db_password": "x"}', b'{"admin_password":"x"}', b'{"AZ_MYSQL_ADMIN_PASSWORD": "x"}', b'{"Db_PassWord" : "x y"}', b'{"a": {"user_password": "x"}}'):   # R1 lead 4: any key that ends in password
+            self.assertIn("json-password-key", self.hits(d), d)
+        for d in (b'{"password": ""}', b'{"password": null}', b'{"passwordless": "x"}', b'{"password_hint": "x"}', b'{"db_password": ""}', b'{"db_password": 5}', b'password: x', b'{"pass": "x"}'):
+            self.assertNotIn("json-password-key", self.hits(d), d)
+
+
+class ForbiddenNames(B4Case):
+    def test_forbidden_names_table(self):
+        yes = ["a-db.json", "x/y/site-db.json", "u.admin.json", "t.token", "dir/site.token", "onboard.env", "./onboard.env", "A/ONBOARD.ENV", "backend.hcl", "terraform.tfstate", "terraform.tfstate.backup",
+               "x.tfstate", "x.tfstate.1", ".terraform/p", "a/.terraform/b/c", "deep/.TERRAFORM", "source.sql", "site.sqlite", "site.jsonl", "mysql.jsonl", "load.sql", "home.html", "content/x",
+               "a/content/b.php", "any.sqlite", "dump.sql", "dump.sql.gz", "rows.jsonl", "src.tar", "src.tar.gz", "w.tar.xz", "a.sqlite3",
+               "../onboard.env", "./x/../onboard.env", "x/onboard.env/y.txt", "a/../b/backend.hcl", "..\\onboard.env", "ONBOARD.ENV/x", "d/x.tfstate/y.txt", "q.sql/rows.txt",
+               # R2 ernst 9: backups, env files, keys, WordPress config; a control character or a trailing space in any component
+               "onboard.env.bak", "onboard.env~", "onboard.env ", ".env", "creds.env", "azure-admin.env", "a/.env.example", "x.env.bak", "a.tfvars", "k.pem", "id.key", "wp-config.php", "wp-config-sample.php",
+               "x-db.json.bak", "x.admin.json.bak", "t.token.old", "backend.hcl.bak", "onboard.envx.txt", "a\x01b.txt", "d\tx/ok.txt", "ok.txt ", "dir /ok.txt", "x/y\x7f"]   # R1 lead 4: every component, raw and normalised
+        no = [".hidden", "./.hidden", "rows.txt", "summary.json", "results/ok.log", "token", "environment.txt", "keyboard.txt", "a.pem.txt", "my-config.php", "wp-content-types.txt", "content-types.txt", "a/contents/b", "db.json", "admin.json", "x.hcl", "tfstate", "terraform.tf", "report.html", ""]
+        for n in yes:
+            self.assertTrue(b.forbidden_member(n), n)
+        for n in no:
+            self.assertFalse(b.forbidden_member(n), n)
+
+    def test_a_forbidden_member_holds_the_outputs_like_a_scan_hit(self):
+        _, _, nd = needle_set()
+        make_set(os.path.join(self.tmp, "s1"), b"fine\n", {"rows.txt": b"ok\n", "sub/onboard.env": b"nothing secret\n"})
+        rec = {}
+        files, hits, pat = b.collect_and_scan(os.path.join(self.tmp, "s1"), rec, nd)
+        self.assertEqual(pat, {"forbidden-member": 1}); self.assertEqual(hits, 0); self.assertEqual(rec["forbidden_members"], ["sub/onboard.env"])
+        self.assertNotIn("sub/onboard.env", [f[0] for f in files]); self.assertNotIn("results/sub/onboard.env", [f[0] for f in files])   # its bytes are never read into the release set
+
+    def test_unsafe_member_names_are_held_never_skipped(self):
+        _, _, nd = needle_set()
+        for i, name in enumerate(("../ok.txt", "./x/../ok.txt", "/abs/ok.txt", "a/../../ok.txt", "x/../y.txt", "C:/ok.txt", "../onboard.env", "./x/../onboard.env")):
+            make_set(os.path.join(self.tmp, "u%d" % i), b"fine\n", {name: b"clean\n", "sib.txt": b"clean\n"})
+            rec = {}
+            files, hits, pat = b.collect_and_scan(os.path.join(self.tmp, "u%d" % i), rec, nd)
+            self.assertGreater(pat.get("unsafe-member-name", 0), 0, name)   # held, not skipped
+            self.assertEqual(sorted(f[0] for f in files), ["box.log", "results/sib.txt"], name)   # its bytes are never read into the release set
+        make_set(os.path.join(self.tmp, "uf"), None, {"../onboard.env": b"clean\n", "./x/../onboard.env": b"clean\n"})
+        _, _, pat = b.collect_and_scan(os.path.join(self.tmp, "uf"), {}, nd)
+        self.assertEqual(pat, {"forbidden-member": 2, "unsafe-member-name": 2})
+
+    def test_names_are_normalised_and_a_leading_dot_is_kept(self):
+        _, _, nd = needle_set()
+        make_set(os.path.join(self.tmp, "n1"), None, {".hidden": b"clean\n", "./dot.txt": b"clean\n", "a//b/./c.txt": b"clean\n", "d/.e": b"clean\n"})
+        files, hits, pat = b.collect_and_scan(os.path.join(self.tmp, "n1"), {}, nd)
+        self.assertEqual((hits, pat), (0, {}))
+        self.assertEqual(sorted(f[0] for f in files), ["results/.hidden", "results/a/b/c.txt", "results/d/.e", "results/dot.txt"])   # lstrip("./") used to turn .hidden into hidden
+
+    def test_a_results_tgz_that_does_not_parse_is_a_hit_that_holds_everything(self):
+        _, _, nd = needle_set()
+        bio = io.BytesIO()
+        with tarfile.open(fileobj=bio, mode="w:gz") as tw:
+            ti = tarfile.TarInfo("a.txt"); ti.size = 4000; tw.addfile(ti, io.BytesIO(b"z" * 4000))
+        good = bio.getvalue()
+        for i, (label, raw) in enumerate((("not a tar", b"nope, not an archive"), ("empty", b""), ("truncated in the body", good[:len(good) // 2]), ("truncated in the trailer", good[:-6]),
+                                          ("bad gzip", b"\x1f\x8b" + b"\0" * 30))):
+            d = os.path.join(self.tmp, "c%d" % i); os.makedirs(d)
+            open(os.path.join(d, "box.log"), "wb").write(b"all ok\n")
+            open(os.path.join(d, "out_results.tgz"), "wb").write(raw)
+            rec = {}
+            files, hits, pat = b.collect_and_scan(d, rec, nd)
+            self.assertEqual(pat.get("unreadable-archive"), 1, label)   # the hit: the caller refuses to release on `hits or pat`, so box.log is held too
+            self.assertIn("results_tgz_error", rec, label)
+            self.assertNotIn("results/a.txt", [f[0] for f in files], label)
+        d = os.path.join(self.tmp, "cgood"); os.makedirs(d)
+        open(os.path.join(d, "out_results.tgz"), "wb").write(good)
+        self.assertEqual(b.collect_and_scan(d, {}, nd)[1:], (0, {}))   # the control: the intact archive is clean
+
+    def test_work_files_and_terraform_dirs(self):
+        _, _, nd = needle_set()
+        for i, name in enumerate(("source.sql", "x/site.sqlite", "load.sql", "home.html", "content", ".terraform", "a/terraform.tfstate.backup")):
+            make_set(os.path.join(self.tmp, "w%d" % i), None, {name: None if name in ("content", ".terraform") else b"x\n"})
+            _, _, pat = b.collect_and_scan(os.path.join(self.tmp, "w%d" % i), {}, nd)
+            self.assertEqual(pat.get("forbidden-member"), 1, name)
+
+
+class LogAndBoxEnv(B4Case):
+    def test_a_log_write_failure_sets_the_flag_the_end_report_prints(self):
+        b.LOG_FAIL["n"] = 0
+        self.assertIsNone(b.log_fail_note())
+        b.LOG = os.path.join(self.tmp, "no-such-dir", "log")
+        b.log("a line that cannot be written")
+        self.assertEqual(b.LOG_FAIL["n"], 1)
+        self.assertIn("LOG WRITE FAILURES: 1", b.log_fail_note())
+        b.LOG_FAIL["n"] = 0
+
+    def test_boxenv_waits_ten_minutes_for_the_box_to_start(self):
+        open(os.path.join(b.S, "box.env"), "w").write("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\n" % (b.RESULTS_ACCT, b.RESULTS_BUCKET))
+        b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr.key"); open(b.VULTR_KEY_FILE, "w").write("vultr-key-0123456789abcdef\n")
+        e = b.boxenv("rc1212-b01")
+        self.assertEqual(e["BOX_STARTED_WAIT_S"], "600")
+
+
+class ValueScan(B4Case):
+    def test_each_value_form_in_every_place_and_clean_green(self):
+        sec, ids, nd = needle_set()
+        self.assertTrue(b.control_ok(sec, nd, ids, required=[TOK, AZPW, PID]))
+        n = 0
+        for v, floor in ((TOK, 16), (AZPW, 16), (PID, b.ID_B64_FLOOR)):
+            for form in b.value_forms(v, floor):
+                n += 1
+                make_set(os.path.join(self.tmp, "b%d" % n), b"a " + form + b" b\n", {"r.txt": b"clean\n"})
+                self.assertGreater(b.collect_and_scan(os.path.join(self.tmp, "b%d" % n), {}, nd)[1], 0)
+                make_set(os.path.join(self.tmp, "m%d" % n), None, {"r.txt": b"a " + form + b" b\n"})
+                self.assertGreater(b.collect_and_scan(os.path.join(self.tmp, "m%d" % n), {}, nd)[1], 0)
+        make_set(os.path.join(self.tmp, "clean"), b"all ok\n", {"r.txt": b"status 200 wall 12\n"})
+        files, hits, pat = b.collect_and_scan(os.path.join(self.tmp, "clean"), {}, nd)
+        self.assertEqual((hits, pat), (0, {})); self.assertEqual(sorted(f[0] for f in files), ["box.log", "results/r.txt"])
+
+    def test_a_value_too_short_to_scan_fails_the_control(self):
+        sec, ids = b.prepare([TOK], [PID])
+        nd = b.needles(sec, ids)
+        self.assertFalse(b.control_ok(sec, nd, ids, required=[TOK, "short-secret"]))   # not a needle: refused, never skipped
+
+
+class ScanCli(B4Case):
+    def patch_secrets(self):
+        b.static_secret_values = lambda: ([TOK, AZPW], [PID])
+        self.make_sources()
+
+    def make_sources(self, azure=False):
+        """Every value source the scan expects, as files (the VALUES come from the patched static_secret_values)."""
+        b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr.key")
+        for p, v in ((b.VULTR_KEY_FILE, "v\n"), (os.path.join(b.S, "box.env"), "BOX_R2_SECRET=x\n"), (b.lead("mint.tok"), "m\n"), (b.lead("sweep.tok"), "s\n"), (b.lead("pscale-admin.tok"), "p\n")):
+            open(p, "w").write(v)
+        self.lead("kinds.json", {"k": {"cf": {}, "azure": azure}})
+        if azure:
+            open(b.lead("azure-admin.env"), "w").write("AZ_MYSQL_ADMIN_PASSWORD=x\n")
+
+    def setUp(self):
+        super().setUp()
+        self._ssv = b.static_secret_values
+
+    def tearDown(self):
+        b.static_secret_values = self._ssv
+        super().tearDown()
+
+    def test_directory_scan_exit_codes(self):
+        self.patch_secrets()
+        d = os.path.join(self.tmp, "tree")
+        os.makedirs(os.path.join(d, "sub"))
+        open(os.path.join(d, "sub", "a.txt"), "w").write("counts only\n")
+        self.assertEqual(b.scan_main(d), 0)
+        open(os.path.join(d, "sub", "b.txt"), "w").write("x %s y\n" % AZPW)
+        self.assertEqual(b.scan_main(d), 1)
+        os.unlink(os.path.join(d, "sub", "b.txt"))
+        open(os.path.join(d, "backend.hcl"), "w").write("ok\n")
+        self.assertEqual(b.scan_main(d), 1)   # a forbidden name
+        os.unlink(os.path.join(d, "backend.hcl"))
+        open(os.path.join(d, "c.md"), "w").write('{"password": "hunter2"}\n')
+        self.assertEqual(b.scan_main(d), 1)   # a pattern family
+        os.unlink(os.path.join(d, "c.md"))
+        os.symlink("/etc/hosts", os.path.join(d, "link"))
+        self.assertEqual(b.scan_main(d), 1)   # a link is never followed and is a hit
+        os.unlink(os.path.join(d, "link"))
+        make_set(os.path.join(d, "arch"), None, {"x/.terraform/y": b"z\n"})
+        self.assertEqual(b.scan_main(d), 1)   # a tgz inside is scanned member by member
+        self.assertEqual(b.scan_main(os.path.join(d, "sub", "a.txt")), 0)   # a single file still works
+        self.assertEqual(b.scan_main(os.path.join(self.tmp, "nope")), 2)
+
+    def test_empty_directory_and_failed_controls_exit_2(self):
+        self.patch_secrets()
+        e = os.path.join(self.tmp, "empty"); os.makedirs(e)
+        self.assertEqual(b.scan_main(e), 2)   # nothing scanned proves nothing
+        d = os.path.join(self.tmp, "t"); os.makedirs(d); open(os.path.join(d, "a"), "w").write("x\n")
+        saved = b.control_ok
+        b.control_ok = lambda *a, **k: False
+        try:
+            self.assertEqual(b.scan_main(d), 2)
+        finally:
+            b.control_ok = saved
+        saved = b.selftest
+        b.selftest = lambda quiet=False: (False, ["x"])
+        try:
+            self.assertEqual(b.scan_main(d), 2)
+        finally:
+            b.selftest = saved
+
+
+class SelfTest(B4Case):
+    def test_selftest_passes_and_restores_state(self):
+        before = (b.JOB, b.JOB_ACCT, b.RESULTS_ACCT, b.LEAD_DIR)
+        ok, bad = b.selftest(quiet=True)
+        self.assertTrue(ok, bad); self.assertEqual(bad, [])
+        self.assertEqual((b.JOB, b.JOB_ACCT, b.RESULTS_ACCT, b.LEAD_DIR), before)
+
+    def run_cli(self, path, *args):
+        return subprocess.run([sys.executable, "-I", path] + list(args), capture_output=True, text=True, cwd=self.tmp, timeout=300)
+
+    def test_cli_exit_code_and_summary_line(self):
+        r = self.run_cli(os.path.join(OUT, "broker.py"), "--selftest")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout.strip().splitlines()[-1], r"^SELFTEST OK: \d+ controls, 0 did not go red$")
+
+    def mutant(self, old, new, which="broker.py"):
+        """One mutant of broker.py or parallel.py in its own dir (the other file is copied beside it); the selftest of that copy must go red."""
+        d = os.path.join(self.tmp, "mut"); os.makedirs(d, exist_ok=True)
+        for fn in ("broker.py", "parallel.py"):
+            shutil.copy(os.path.join(OUT, fn), os.path.join(d, fn))
+        src = open(os.path.join(OUT, which)).read()
+        self.assertEqual(src.count(old), 1, "the mutation target must occur exactly once: " + old[:60])
+        p = os.path.join(d, which)
+        open(p, "w").write(src.replace(old, new))
+        self.assertNotEqual(open(p).read(), src)   # the edit LOADED
+        return self.run_cli(os.path.join(d, "broker.py"), "--selftest")
+
+    def test_selftest_goes_red_on_each_class_of_defect(self):
+        muts = [
+            ("a family regex that cannot match", 'rb"\\b(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://', 'rb"\\bNEVER(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://'),
+            ("the mysql url scheme widening removed", 'rb"\\b(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://', 'rb"\\b(?:mysql|mysqli|mariadb)://'),
+            ("a forbidden name dropped", '"onboard.env*", "backend.hcl*", ', '"onboard.env*", '),
+            ("a json password key widened back to password only", 'rb"\\"[^\\"\\\\]*password\\"\\s*:', 'rb"\\"password\\"\\s*:'),
+            ("a corrupt tgz no longer a hit", '            rec["results_tgz_error"] = repr(ex)\n            pat["unreadable-archive"] = pat.get("unreadable-archive", 0) + 1', '            rec["results_tgz_error"] = repr(ex)'),
+            ("unsafe member names skipped again", "            unsafe, forbidden = unsafe_member(m.name), forbidden_member(m.name)", "            unsafe, forbidden = None, forbidden_member(m.name)"),
+            ("the gzip trailer never read", "    _drain_gzip(tg)   #", "    pass   #"),
+            ("forbidden names matched on the raw basename only", "    for p in comps(n) + comps(posixpath.normpath(n)):", "    for p in comps(n)[-1:]:"),
+            ("the control character rule removed", '    if re.search(r"[\\x00-\\x1f\\x7f]", raw):', "    if False:"),
+            ("the trailing space rule removed", '    if any(p != p.rstrip(" \\t") for p in raw.split("/")):', "    if False:"),
+            ("the kept name stripped with lstrip again", 'keep.append(("results/" + posixpath.normpath(m.name.replace("\\\\", "/")), d))', 'keep.append(("results/" + m.name.lstrip("./"), d))'),
+            ("a family renamed away", '("json-password-key", rb', '("json-pw", rb'),
+            ("the site password family narrowed", '(?:password|passwd|_pw|_pwd)', '(?:password)'),
+            ("the mysql command line family dropped", '("mysql-cli-password", rb', '("mysql-cli-pw", rb'),
+            ("a forbidden directory dropped", 'FORBIDDEN_DIRS = (".terraform", "content")', 'FORBIDDEN_DIRS = ("content",)'),
+            ("a base64 alignment not scanned", "    for pad in range(3):", "    for pad in range(1):"),
+            ("url-safe base64 not scanned", "        for enc in (base64.b64encode, base64.urlsafe_b64encode):", "        for enc in (base64.b64encode,):"),
+            ("url decoding removed from the live server check", "        cands = [urllib.parse.unquote(x), urllib.parse.unquote_plus(x)]", "        cands = []", "parallel.py"),
+            ("hex decoding removed from the live server check", '            cands.append(bytes.fromhex(compact).decode("utf-8", "ignore"))', "            pass", "parallel.py"),
+            ("the live server check removed", "    return isinstance(s, str) and any(LIVE_SERVER in v.lower() for v in _variants(s))", "    return False", "parallel.py"),
+            ("the live server check of azure-admin.env removed", '        if live_server_ref(k) or live_server_ref(v):\n            raise Refused("azure-admin.env holds', '        if False:\n            raise Refused("azure-admin.env holds'),
+            ("the letters-and-digits rule weakened to a length check", "    if not AZ_PW_RE.fullmatch(kv[AZ_SECRET_KEY]):", "    if len(kv[AZ_SECRET_KEY]) < AZ_PW_MIN:"),
+            ("the azure management value refusal removed", "    return any(m in lv for m in AZ_MGMT_VALUE)", "    return False"),
+            ("a binary member released", "            if unscannable_reason(d):", "            if False:"),
+            ("a plain file that is unscannable passes the directory walk", "        elif unscannable_reason(d):   #", "        elif False:   #"),
+            ("a member past the cap passes the directory walk", '            for k_ in ("held_back_cap", "held_back_binary"):', '            for k_ in ():'),
+            ("the decision ignores pattern hits (if hits:)", '    if pat:\n        return ("hold", "pattern families %s" % sorted(pat))', '    if False:\n        return ("hold", "pattern families %s" % sorted(pat))'),
+            ("the decision ignores value hits", '    if hits > 0:', '    if False:'),
+            ("the azure password dropped from the required list", "([az_password] if az_password else [])", "[]"),
+            ("the job text check removed", "    if live_server_ref(text):", "    if False:"),
+            ("a read-back naming the results account allowed", "    if RESULTS_ACCT and RESULTS_ACCT in json.dumps(pols, sort_keys=True):", "    if False:"),
+            ("the hyperdrive guard blind", "        if not isinstance(h, str) or not h or live_server_ref(h):", "        if False:"),
+            ("the php define password family dropped", '("php-define-password", rb', '("php-define-pw", rb'),
+            ("the space form of the mysql password flag dropped", '(?:-p\\S|--password[ \\t]+\\S)', '(?:-p\\S)'),
+            ("lz4 and 7z not unscannable", 'b"\\x04\\x22\\x4d\\x18", b"7z\\xbc\\xaf\\x27\\x1c", b"\\xff\\xfe"', 'b"\\xff\\xfe"'),
+            ("base64 text of a compressed stream not seen", "    if _B64_STREAM.search(d):", "    if False:"),
+            ("the lane lock never exclusive", "    try:\n        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    except OSError:\n        os.close(fd)", "    try:\n        pass\n    except OSError:\n        os.close(fd)", "parallel.py"),
+            ("a name of another box owned", "    return any(_starts(name, p) for p in _form_prefixes(stem))", "    return any(name.startswith(p) for p in _form_prefixes(stem))", "parallel.py"),
+            ("the delete gate ignores ownership", '    if classify(scope, baseline, kind, name, oid) != "owned":', "    if False:", "parallel.py"),
+            ("the delete gate ignores the read by id", "        if read_name(kind, oid) != name:", "        if False:", "parallel.py"),
+            ("the delete gate allows a results bucket", "    if name in results_buckets:", "    if False:", "parallel.py"),
+            ("the delete gate allows the broker's own token", "        if not own_ids or oid in own_ids:", "        if False:", "parallel.py"),
+            ("the host is a pattern, not exact", "    return isinstance(host, str) and host == SPRINT_AZURE_HOST", "    return isinstance(host, str) and host.endswith('.mysql.database.azure.com')", "parallel.py"),
+            ("the results split never asserted", "    if RESULTS_ACCT is None or RESULTS_ACCT == JOB_ACCT:", "    return True\n    if RESULTS_ACCT is None or RESULTS_ACCT == JOB_ACCT:"),
+            ("a lane account allowed as the results account", "    if RESULTS_ACCT in LANES.lane_accounts():", "    if False:"),
+            ("the lane's own results bucket not asserted", '    if RESULTS_BUCKET != LANE.results_bucket or RESULTS_BUCKET != "mr1214%s-results" % JOB:', "    if False:"),
+            ("a read-back naming the results account allowed", "    if RESULTS_ACCT and RESULTS_ACCT in json.dumps(pols, sort_keys=True):", "    if False:"),
+        ]
+        for label, old, new, *which in muts:
+            r = self.mutant(old, new, *which)
+            self.assertNotEqual(r.returncode, 0, "STAYED GREEN: " + label + "\n" + r.stdout[-400:])
+            self.assertIn("SELFTEST FAILED", r.stdout, label)
+
+
+if __name__ == "__main__":
+    unittest.main()

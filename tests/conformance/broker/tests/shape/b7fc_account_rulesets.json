@@ -1,0 +1,9 @@
+[
+  {
+    "id": "88c721ce7cfc0b461fea6a8e463d400f",
+    "name": "Cloudflare Managed Free Ruleset",
+    "kind": "managed",
+    "phase": "http_request_firewall_managed",
+    "last_updated": "2026-12-11T18:04:32.770432Z"
+  }
+]
