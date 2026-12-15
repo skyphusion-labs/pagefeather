@@ -323,6 +323,30 @@ ok "MUTANT checking the wrong expiry status bypasses exit 18" "$([ "$ec" = 0 ] &
 exp_at "$(($(date +%s) + 86400))" | jq '.result.id = "fixture-id"' > "$T/verify.json"
 token_preflight "$here/box-job.sh" > "$T/token-preflight.out"
 ok "the job preflight permits a token that outlives its budget" $?
+# #1639: execute addsite with a stand-in deployment and recorder.
+early_read() (
+  local script=$1
+  ROOT="$T/early-read"; O="$ROOT/out"; C="$ROOT/content"; PFD=$ROOT
+  mkdir -p "$O" "$C"
+  printf '#!/bin/bash\necho IMPORT_CONTENT=/fixture\n' > "$C/prepare-content.sh"
+  SITE_WP=fixture; SITE_WC=wc; SITE_WCAPI=api; SITE_KIND=b-dosql
+  ADDOK=""; ADDED=""; TS=""
+  want_arm() { [ "$1" = wp ]; }
+  resources_add() { :; }
+  jobfail() { return 1; }
+  log() { :; }
+  deploy_site() { [ "$1" = fixture ] && printf '%s\n' built > "$O/deployed"; }
+  register_site_values() { [ -s "$O/deployed" ] && [ "$ADDOK" = " fixture" ] && printf 'recorded %s\n' "$1"; }
+  sed -n '/^addsite() {/,/^}/p' "$script" > "$ROOT/addsite.sh"
+  . "$ROOT/addsite.sh"
+  : > "$O/finalize-values.txt"
+  addsite fixture wp && grep -qx 'recorded fixture' "$O/finalize-values.txt"
+)
+early_read "$here/box-job.sh"
+ok "#1639: a successful add registers its site values before returning" $?
+mutate "$here/box-job.sh" "$T/m/early-read.sh" 'ADDOK="$ADDOK $s"; register_site_values "$s"' 'ADDOK="$ADDOK $s"; :'
+early_read "$T/m/early-read.sh"
+ok "#1639: removing the early read fails its behaviour check" "$([ "$?" != 0 ] && echo 0 || echo 1)"
 echo "== #1656: the sample store path survives sourcing lib.sh, and a failed load stops the arm"
 samplebody() {  # samplebody <root> <with fixture 1|0>: the job body calls load_sample, then runs a stand-in arm only when it returned 0
   local r=$1
