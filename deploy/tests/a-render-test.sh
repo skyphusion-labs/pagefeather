@@ -174,6 +174,9 @@ render "$T/plugin-smtp.toml" SMTP_PLUGIN_RELAY=smtp.example.com:587 MAIL_ALLOWED
 ok "A renders the plugin SMTP relay and test recipients without a binding" "$([ "$rc" = 0 ] && grep -qx 'SMTP_PLUGIN_RELAY = "smtp.example.com:587"' "$T/plugin-smtp.toml" && grep -qx 'MAIL_ALLOWED_TO = "receiver@example.com"' "$T/plugin-smtp.toml" && ! grep -q '^send_email' "$T/plugin-smtp.toml" && echo 1 || echo 0)"
 render "$T/plugin-smtp-invalid.toml" SMTP_PLUGIN_RELAY=smtp.example.com:25; rc=$?
 ok "A refuses an unsupported SMTP relay port" "$([ "$rc" != 0 ] && grep -q 'SMTP_PLUGIN_RELAY' "$T/render.err" && echo 1 || echo 0)"
+render "$T/plugin-smtp-demo.toml" SMTP_PLUGIN_RELAY=smtp.example.com:465 DEMO_LOCK=on; rc=$?
+ok "A refuses plugin SMTP on a demo" "$([ "$rc" != 0 ] && grep -q 'SMTP_PLUGIN_RELAY.*DEMO_LOCK' "$T/render.err" && echo 1 || echo 0)"
+
 
 echo "13. #1186: a deploy with the cron OFF clears the Cron Trigger: an explicit empty crons list (wrangler keeps old schedules when there is no [triggers] block)"
 render "$T/c0.toml" A_CRON=0; rc=$?

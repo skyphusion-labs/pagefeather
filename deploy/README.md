@@ -143,11 +143,12 @@ Add WP Mail SMTP to the site build and activate it. Choose **Other SMTP**.
 Use the relay's DNS name, enable authentication, and enter the credentials
 with the plugin. Choose **SSL** for port **465** or **TLS** for port **587**.
 
-Pass `SMTP_PLUGIN_RELAY=smtp.example.com:587` to `deploy.sh` or `deploy/wfp/site`.
+For standalone Cloudflare Workers, pass `SMTP_PLUGIN_RELAY=smtp.example.com:587` to `deploy.sh`.
 On Bunny, pass `--smtp-plugin-relay smtp.example.com:587` to the installer or
 set `SMTP_PLUGIN_RELAY` in the Edge Script environment. The WordPress
-settings can submit mail only to this endpoint. For a test site, restrict
-recipients with `MAIL_ALLOWED_TO` on Cloudflare or `--mail-allowed-to` on Bunny.
+settings can submit mail only to this endpoint. The relay setting pins the
+host and port. The plugin chooses the account credentials. To restrict
+recipients, including on test sites, use `MAIL_ALLOWED_TO` on Cloudflare or `--mail-allowed-to` on Bunny.
 
 This setting enables WordPress's PHPMailer hooks and replaces the default
 Pagefeather mail queue for the site. Keep the mail plugin active while the

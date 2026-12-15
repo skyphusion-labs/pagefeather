@@ -772,11 +772,24 @@ demo_lock_var() {
     echo 'DEMO_LOCK = "on"'
   fi
 }
+# The outbound Worker is part of the WfP site path. Keep its network policy
+# in place. The plugin bridge requires direct TCP sockets.
+wfp_smtp_check() {
+  [ -n "${SMTP_PLUGIN_RELAY:-}" ] || return 0
+  if [ "${DEMO_LOCK:-}" = on ] || wfp_demo_site "$1"; then
+    echo 'SMTP_PLUGIN_RELAY cannot be used for a demo site' >&2
+  else
+    echo 'SMTP_PLUGIN_RELAY is unavailable on WfP with an Outbound Worker' >&2
+  fi
+  return 2
+}
+
 # render_user_parts <site> <origin> (#328 PR 2): compute every fragment the wranglerToml
 # emitter needs. Prints one JSON object on stdout. Exit codes match the old helpers.
 # mail-from.mjs and http-allow.mjs stay the mail and allow-list sources.
 render_user_parts() {
   local s=$1 origin=$2 mail_binding mail_vars http_allow ts_vars php_env
+  wfp_smtp_check "$s" || return $?
   # WFP_PHP_ENV (#434): a measurement build may set USE_ZEND_ALLOC=1 so memory_get_usage reads
   # Zend's own numbers. JSON only, no single quote (it sits in a TOML literal string).
   php_env=${WFP_PHP_ENV:-'{"USE_ZEND_ALLOC":"0"}'}
@@ -953,6 +966,7 @@ render_user() { # render_user <site> <origin>
 # hyperdrive_id and oc_kv_id. A subshell, so render-conf.sh and a-settings.sh define nothing in this shell.
 render_user_a() {
   local s=$1 origin=$2 conf rc=0
+  wfp_smtp_check "$s" || return $?
   local setting
   for setting in PHP_INI REMOTE_HOLD_KIB; do
     [ -z "${!setting:-}" ] || { echo "$setting is not rendered for a kind a site: unset it and retry" >&2; return 2; }

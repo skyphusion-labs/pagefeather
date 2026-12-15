@@ -113,6 +113,7 @@ export function allowedTo(env) {
 function relaySetting(env) {
 	const value = env?.SMTP_PLUGIN_RELAY;
 	if (!value) return null;
+	if (env.DEMO_LOCK === 'on') throw new Error('SMTP_PLUGIN_RELAY cannot be used with DEMO_LOCK');
 	const relay = parseSmtpRelay(value);
 	if (!relay) throw new Error('SMTP_PLUGIN_RELAY must be a DNS hostname followed by :465 or :587');
 	return relay;

@@ -60,6 +60,7 @@ if [ "$cmd" = update ] && [ "$s" != "--all" ]; then obs_refuse_full "$s" || exit
 if [ "$cmd" = add ] || { [ "$cmd" = update ] && [ "$s" != "--all" ]; }; then fault_inject_var "$s" >/dev/null || exit 2; fi
 # #764: conformance content (deploy/conformance.sh) is refused here too, before shared init, the build or any upload.
 if [ "$cmd" = add ] || { [ "$cmd" = update ] && [ "$s" != "--all" ]; }; then conformance_var "$s" || exit 2; fi
+if [ "$cmd" = add ] || { [ "$cmd" = update ] && [ "$s" != "--all" ]; }; then wfp_smtp_check "$s" || exit 2; fi
 # #2085 (R5, R6, R9): terraform init goes through tfr_init (deploy/lib/tf-init.sh) and its status is read in the line, never after it.
 # A remove that cannot init says that nothing was removed, lists the parts of the site that exist now (read by name from the API, yes,
 # no or unknown), and says to run it again. The listing never prints Terraform output or an API body.
@@ -204,6 +205,7 @@ update_one_inner() {
   local SETTINGS_RECORDED=0
   echo "site $s: the recorded settings"
   keep_settings "$bucket" "$WDIR" || { echo "site $s: update refused; nothing was changed" >&2; return 2; }
+  wfp_smtp_check "$s" || return 2
   # #1502 / #1499: a demo-sites file forces DEMO_LOCK=on. No file leaves the recorded value.
   # Placement: this run, else a real live region or smart, else the settings record.
   # A live body of {} or mode targeted has no region. Nothing live has changed yet.

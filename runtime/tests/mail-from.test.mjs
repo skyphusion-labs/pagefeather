@@ -216,4 +216,6 @@ test('the plugin relay renders its own allowlist without a platform email bindin
 	assert.equal(mailVarLines(env), 'SMTP_PLUGIN_RELAY = "smtp.example.com:465"\nMAIL_ALLOWED_TO = "tester@example.com"');
 	assert.throws(() => sendEmailBinding({ ...env, SMTP_PLUGIN_RELAY: 'smtp.example.com:25' }), /SMTP_PLUGIN_RELAY/);
 	assert.throws(() => mailVarLines({ ...env, SMTP_PLUGIN_RELAY: 'smtp.example.com:465\nEXTRA="x"' }), /SMTP_PLUGIN_RELAY/);
+	assert.throws(() => sendEmailBinding({ ...env, DEMO_LOCK: 'on' }), /SMTP_PLUGIN_RELAY.*DEMO_LOCK/);
+	assert.throws(() => mailVarLines({ ...env, DEMO_LOCK: 'on' }), /SMTP_PLUGIN_RELAY.*DEMO_LOCK/);
 });

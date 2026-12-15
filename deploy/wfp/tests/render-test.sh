@@ -11,7 +11,7 @@
 # - valid_site: the names it takes and refuses.
 # Exits 0 only when every check holds. Needs bash, python3 (tomllib).
 set -u
-unset MAIL_FROM MAIL_FROM_NAME SITE_TITLE DEMO_LOCK
+unset MAIL_FROM MAIL_FROM_NAME SITE_TITLE DEMO_LOCK SMTP_PLUGIN_RELAY
 unset HTTP_ALLOW_HOSTS
 unset WOO_EXTRAS
 unset OBJECT_START_BY_S OBJECT_CALL_DEADLINE_S OBJECT_DISCONNECT_SHED
@@ -61,6 +61,12 @@ good = (c["name"] == "site-one" and "workers_dev" not in c and c["cache"] == {"e
         and c["migrations"] == [{"tag": "v1", "new_sqlite_classes": ["PhpRuntime"]}] and c["main"] == "index.js"
         and "MAIL_FROM" not in v and c["send_email"] == [{"name": "EMAIL"}])
 print(1 if good else 0)' "$T/user.toml")"
+SMTP_PLUGIN_RELAY=smtp.example.com:587 render_user one https://wp-one.sub.workers.dev > "$T/smtp.toml" 2> "$T/smtp.err"
+rc=$?
+ok "WfP refuses an exported SMTP relay before emitting config" "$([ "$rc" != 0 ] && [ ! -s "$T/smtp.toml" ] && grep -q 'SMTP_PLUGIN_RELAY.*Outbound Worker' "$T/smtp.err" && echo 1 || echo 0)"
+SMTP_PLUGIN_RELAY=smtp.example.com:587 render_user wispress https://wispress.dev > "$T/demo-smtp.toml" 2> "$T/demo-smtp.err"
+rc=$?
+ok "WfP refuses SMTP for a marked demo" "$([ "$rc" != 0 ] && [ ! -s "$T/demo-smtp.toml" ] && grep -q 'SMTP_PLUGIN_RELAY.*demo' "$T/demo-smtp.err" && echo 1 || echo 0)"
 render_user wispress https://wispress.dev > "$T/wispress.toml"
 ok "the wispress public demo marker renders DEMO_LOCK" "$("$PY" -c '
 import sys, tomllib
