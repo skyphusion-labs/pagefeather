@@ -6,24 +6,44 @@
  *   trips of 10 to 15 ms each, one per stock-managed product. A local trace of WooCommerce 11.2.1 on a shop page (24 products,
  *   12 shown, half stock-managed) shows 9 of 94 statements, the largest repeated group left once options are cached. The
  *   statement has no core hook that can skip it (woocommerce_query_for_reserved_stock only rewrites the text), so
- *   Hyperdrive_WPDB offers the `skyphusion_hd_reply` filter and this plugin answers WooCommerce's exact per-product statement
- *   from ONE grouped statement for every product, run on the first one.
+ *   Hyperdrive_WPDB calls skyphusion_reserved_stock_reply() for a SELECT, and this file answers WooCommerce's exact
+ *   per-product statement from ONE grouped statement for every product, run on the first one.
  * Exactness: only WooCommerce's own text (the posts form or the HPOS form, with its exact join and where) is answered; any
  *   other text goes to the database as before. The grouped statement has the same join, status, expiry and order exclusion as
- *   the per-product one, so a product's answer is the same sum (0 when it has no live hold). The memo is dropped at every
- *   statement that is not a read (a write, START TRANSACTION, COMMIT), so a request that reserves or releases stock reads its
- *   own change. A failed grouped statement sends the rest of the request back to one statement per product.
+ *   the per-product one, so a product's answer is the same sum (0 when it has no live hold). The grouped statement goes
+ *   straight to the bridge: it leaves no wpdb state (last_result, last_query) and prints no database error. A failed one
+ *   sends the rest of the request back to one statement per product.
+ * The memo is dropped by skyphusion_reserved_stock_note(), which skyphusion_hd_call() runs for EVERY statement from every door
+ *   (wpdb::query, the userland mysqli, the DDL path): a write, START TRANSACTION, COMMIT, ROLLBACK, CALL, SET read as a drop.
+ * Limits (ernst, #2589): a concurrent request that reserves or releases stock is not seen until THIS request makes a write.
+ *   Before this change the window was one statement; now it is the rest of the request, and `expires > NOW()` is fixed at
+ *   the first read. A hold that expires in that window reads as still held (the safe side); a new hold by another shopper
+ *   reads as free until WooCommerce's atomic INSERT ... SELECT refuses it (it is the guard, and it is never answered here).
+ *   The memo feeds display and pre-checks only.
  */
 
-if ( ! defined( 'PAGEFEATHER_HYPERDRIVE' ) || ! empty( $GLOBALS['skyphusion_reserved_stock_batch_loaded'] ) ) {
+if ( ! defined( 'PAGEFEATHER_HYPERDRIVE' ) || function_exists( 'skyphusion_reserved_stock_reply' ) ) {
 	return;
 }
-$GLOBALS['skyphusion_reserved_stock_batch_loaded'] = true;
+
+/** The request's memo, dead flag and statement-in-flight flag, one array by reference. */
+function &skyphusion_reserved_stock_state() {
+	static $state = array( 'memo' => array(), 'dead' => false, 'busy' => false );
+	return $state;
+}
+
+/** Every statement from every door: anything that is not a read drops the memo. */
+function skyphusion_reserved_stock_note( $sql ) {
+	if ( ! preg_match( '/^\s*\(?\s*(SELECT|SHOW|DESCRIBE|EXPLAIN)\b/i', (string) $sql ) ) {
+		$st         = &skyphusion_reserved_stock_state();
+		$st['memo'] = array();
+	}
+}
 
 /** The parts of WooCommerce's per-product statement, or null when the text is not exactly that. */
 function skyphusion_reserved_stock_parts( $sql ) {
-	$q = trim( preg_replace( '/\s+/', ' ', (string) $sql ) );
-	$re = '/^SELECT COALESCE\( SUM\( stock_table\.`stock_quantity` \), 0 \) FROM ([A-Za-z0-9_]+) stock_table LEFT JOIN ([A-Za-z0-9_]+) (posts|orders) ON stock_table\.`order_id` = (?:posts\.ID|orders\.id) WHERE (?:posts\.post_status|orders\.status) IN \( \'wc-checkout-draft\', \'(wc-pending|pending)\' \) AND stock_table\.`expires` > NOW\(\) AND stock_table\.`product_id` = (\d+) AND stock_table\.`order_id` != (\d+)$/';
+	$q  = trim( preg_replace( '/\s+/', ' ', (string) $sql ) );
+	$re = '/^SELECT COALESCE\( SUM\( stock_table\.`stock_quantity` \), 0 \) FROM ([A-Za-z0-9_]+) stock_table LEFT JOIN ([A-Za-z0-9_]+) (posts|orders) ON stock_table\.`order_id` = (?:posts\.ID|orders\.id) WHERE (?:posts\.post_status|orders\.status) IN \( \'wc-checkout-draft\', \'(wc-pending|pending)\' \) AND stock_table\.`expires` > NOW\(\) AND stock_table\.`product_id` = (\d{1,18}) AND stock_table\.`order_id` != (\d{1,18})$/';
 	if ( ! preg_match( $re, $q, $m ) ) {
 		return null;
 	}
@@ -40,52 +60,42 @@ function skyphusion_reserved_stock_parts( $sql ) {
 	);
 }
 
-add_filter(
-	'skyphusion_hd_reply',
-	static function ( $reply, $sql ) {
-		static $memo = array();
-		static $busy = false;
-		static $dead = false;
-		if ( null !== $reply || $busy ) {
-			return $reply;
+/** A bridge cell as text: a binary-charset column comes as { $b: base64 }. */
+function skyphusion_reserved_stock_cell( $v ) {
+	return ( is_array( $v ) && isset( $v['$b'] ) ) ? (string) base64_decode( $v['$b'] ) : (string) $v;
+}
+
+/** The bridge-shaped reply for WooCommerce's per-product statement, or null (the statement goes to the database). */
+function skyphusion_reserved_stock_reply( $sql ) {
+	$st = &skyphusion_reserved_stock_state();
+	if ( $st['busy'] || $st['dead'] ) {
+		return null;
+	}
+	$p = skyphusion_reserved_stock_parts( $sql );
+	if ( null === $p ) {
+		return null;
+	}
+	$key = $p['table'] . '|' . $p['join'] . '|' . $p['where'] . '|' . $p['exclude'];
+	if ( ! isset( $st['memo'][ $key ] ) ) {
+		$st['busy'] = true;
+		try {
+			$r = skyphusion_hd_run(
+				'SELECT stock_table.`product_id`, COALESCE( SUM( stock_table.`stock_quantity` ), 0 ) FROM ' . $p['table'] . ' stock_table LEFT JOIN ' . $p['join'] .
+				' WHERE ' . $p['where'] . ' AND stock_table.`expires` > NOW() AND stock_table.`order_id` != ' . $p['exclude'] . ' GROUP BY stock_table.`product_id`'
+			);
+		} finally {
+			$st['busy'] = false;
 		}
-		if ( ! preg_match( '/^\s*\(?\s*(SELECT|SHOW|DESCRIBE|EXPLAIN)\b/i', (string) $sql ) ) {
-			$memo = array(); // a write or a transaction edge: what was read may have changed.
-			return $reply;
+		if ( empty( $r['ok'] ) || ! isset( $r['rows'] ) || ! is_array( $r['rows'] ) ) {
+			$st['dead'] = true; // one statement per product, as before, for the rest of the request.
+			return null;
 		}
-		if ( $dead ) {
-			return $reply;
+		$sums = array();
+		foreach ( $r['rows'] as $row ) {
+			$sums[ (int) skyphusion_reserved_stock_cell( $row[0] ) ] = skyphusion_reserved_stock_cell( $row[1] );
 		}
-		$p = skyphusion_reserved_stock_parts( $sql );
-		if ( null === $p ) {
-			return $reply;
-		}
-		global $wpdb;
-		$key = $p['table'] . '|' . $p['join'] . '|' . $p['where'] . '|' . $p['exclude'];
-		if ( ! isset( $memo[ $key ] ) ) {
-			$busy = true;
-			try {
-				$rows = $wpdb->get_results(
-					'SELECT stock_table.`product_id`, COALESCE( SUM( stock_table.`stock_quantity` ), 0 ) FROM ' . $p['table'] . ' stock_table LEFT JOIN ' . $p['join'] .
-					' WHERE ' . $p['where'] . ' AND stock_table.`expires` > NOW() AND stock_table.`order_id` != ' . $p['exclude'] . ' GROUP BY stock_table.`product_id`',
-					ARRAY_N
-				);
-			} finally {
-				$busy = false;
-			}
-			if ( ! is_array( $rows ) || '' !== (string) $wpdb->last_error ) {
-				$dead = true; // one statement per product, as before, for the rest of the request.
-				return $reply;
-			}
-			$sums = array();
-			foreach ( $rows as $r ) {
-				$sums[ (int) $r[0] ] = (string) $r[1];
-			}
-			$memo[ $key ] = $sums;
-		}
-		$sum = isset( $memo[ $key ][ $p['product'] ] ) ? $memo[ $key ][ $p['product'] ] : '0';
-		return array( 'ok' => true, 'columns' => array( 'COALESCE( SUM( stock_table.`stock_quantity` ), 0 )' ), 'rows' => array( array( $sum ) ) );
-	},
-	10,
-	2
-);
+		$st['memo'][ $key ] = $sums;
+	}
+	$sum = isset( $st['memo'][ $key ][ $p['product'] ] ) ? $st['memo'][ $key ][ $p['product'] ] : '0';
+	return array( 'ok' => true, 'columns' => array( 'COALESCE( SUM( stock_table.`stock_quantity` ), 0 )' ), 'rows' => array( array( $sum ) ) );
+}
