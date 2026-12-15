@@ -99,7 +99,7 @@ has a-c20 && WANT="$WANT C20_USER C20_PASSWORD C20_DATABASE"
 has_c100 && WANT="$WANT C100_USER C100_PASSWORD C100_DATABASE"
 
 
-# ---- the WfP kind a cell: the stack names are CONSTANTS of this file (a test may set the BOX_WFPA_* hooks; the same guard judges them), never read from the environment
+# ---- the WfP kind a cell: the stack names are constants of this file. The BOX_WFPA_* hooks (for the tests) override them, and the same guard (wa_names_ok) judges whatever results
 PLACEMENT_A=azure:eastus                      # the placement of every a-* and wa cell (the Azure server is in eastus)
 WA_SITE=${BOX_WFPA_SITE:-mr1214l-wa}; WA_NS=${BOX_WFPA_NAMESPACE:-mr1214l-wa-ns}; WA_OUT=${BOX_WFPA_OUTBOUND:-mr1214l-wa-out}
 WA_SITEMAP=${BOX_WFPA_SITEMAP:-mr1214l-wa-sites}; WA_PROBE=${BOX_WFPA_PROBE:-wp-wfp-probe-mr1214l-wa}; WA_HD=mr1214l-hdwa
@@ -238,6 +238,10 @@ cd "$PFD" || die "no trusted clone" 22
 case $CLOUDFLARE_ACCOUNT_ID in 32ce15b8*) ;; *) die "the account is not the Paid test account 32ce15b8 (a prefix check on the id)" 23 ;; esac
 SPRINT_HOST=rc1212-mysql.mysql.database.azure.com
 if has_a; then [ "$AZ_MYSQL_HOST" = "$SPRINT_HOST" ] || die "the database host is not the exact sprint host" 23; fi
+# TM-MR1214 MUST 17 (F2): the C100 login and database are THIS lane's (mr1214l...), checked before the first SQL: the reset drops every table of C100_DATABASE
+if has_c100; then
+  [[ $C100_USER =~ ^mr1214l[a-z0-9_]*$ ]] && [[ $C100_DATABASE =~ ^mr1214l[a-z0-9_]*$ ]] || die "C100_USER and C100_DATABASE must match mr1214l[a-z0-9_]* (a database of another lane is never reset)" 23
+fi
 if has wa-c100; then
   wamsg=$(wa_names_ok) || { log "CHECK: $wamsg: STOP"; printf 'STOPPED: %s\n' "$wamsg" > "$O/STOP.txt"; exit 23; }
 fi
@@ -303,6 +307,7 @@ mysql_sql() {  # mysql_sql <user> <pwvar> <db>: SQL on stdin, rows on stdout (ta
 wa_reset_schema() {  # the C100 database holds no table before the WfP site is added (a-c100 left WordPress there): drop every table with the site user, read back zero
   local t n tables
   [[ $C100_DATABASE =~ ^[A-Za-z0-9_]{1,64}$ ]] || { echo "the database name is not plain"; return 1; }
+  [[ $C100_DATABASE =~ ^mr1214l[a-z0-9_]*$ ]] && [[ $C100_USER =~ ^mr1214l[a-z0-9_]*$ ]] || { echo "the database or the login is not this lane's (mr1214l...): refused"; return 1; }
   tables=$(printf "SELECT table_name FROM information_schema.tables WHERE table_schema='%s'\n" "$C100_DATABASE" | mysql_sql "$C100_USER" C100_PASSWORD "$C100_DATABASE") || { echo "could not list the tables of the database"; return 1; }
   while IFS= read -r t; do
     [ -n "$t" ] || continue
@@ -396,6 +401,8 @@ fetch_logs() {  # fetch_logs <script> <from_s> <to_s> <file>: the Workers Logs o
 run_cfg() {  # run_cfg <cfg>
   local cfg=$1 cell cls users secs reps rep t0 t1 url
   local raw=$RT/raw-$cfg.jsonl logf=$RT/logs-$cfg.jsonl
+  # F5: the WfP cell needs about 75 minutes (stack, site, cells, teardown): it never starts with less before the deadline, so the stack is never left up past the token
+  if [ "$cfg" = wa-c100 ] && [ $(( DEADLINE - $(epoch) )) -lt 4500 ]; then log "$cfg: NOT RUN (less than 75 min before the deadline; nothing was made)"; note "$cfg: NOT RUN (less than 75 min before the deadline; nothing was made)"; return 0; fi
   : > "$raw"; : > "$logf"
   step "deploy-$cfg" deploy_cfg "$cfg"
   url=$(tail -1 "$O/step-$(printf %02d "$STEPN")-deploy-$cfg.log")

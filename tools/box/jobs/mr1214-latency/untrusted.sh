@@ -5,7 +5,7 @@
 #   bundle-b  the b-dosql bundle, for the config b
 #   bundle-wa the approach A build (runtime/build) the way deploy/wfp/site builds it for KIND=a (a_remote_pack_defaults, build_a, WOO_ACTIVE=1: the same engine and
 #             packs as bundle-a), in its OWN fresh clone, for the config wa-c100 (root deploys it with BUILD=0 through deploy/wfp/site add)
-# The result is ONE tarball of DATA in /home/pfjob/work. Root checks it (regular files, no link, no absolute or .. path, only bundle-a/ and bundle-b/) and
+# The result is ONE tarball of DATA in /home/pfjob/work. Root checks it (regular files, no link, no absolute or .. path, only bundle-a/, bundle-b/ and bundle-wa/) and
 # extracts it into its own directory. Operator step before create: replace __PF_SHA__ and __CONFIGS__ with sed; both must equal job.sh's. Read the file back.
 # CONFIGS is a space list from: a-c20 a-c100 b wa-c100. NOT RUN yet: the first real run is the proof.
 set -euo pipefail

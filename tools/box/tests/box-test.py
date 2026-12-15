@@ -1210,9 +1210,14 @@ if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-
 check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0)
 
 # 12e. the mr1214 latency attribution job (tools/box/jobs/mr1214-latency, #2549): its own test file, the same way.
-_rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "mr1214-test.py")], env=dict(os.environ), limit=3000)
-if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
-check("mr1214 latency job: tools/box/tests/mr1214-test.py passes (exit 0)", _rc, 0)
+# A mutation copy (BOX_NO_MUTANTS) holds tools/box and a few test inputs only: mr1214-test.py runs the REAL deploy/wfp/lib.sh, which the copy does not carry, and it tests no
+# line of box.py, so a mutant of box.py cannot change its result. The main run (no BOX_NO_MUTANTS) runs it; the copy says so and skips it.
+if os.environ.get("BOX_NO_MUTANTS"):
+    print("SKIP mr1214 latency job: a mutation copy has no deploy/wfp (the main run covers it)")
+else:
+    _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "mr1214-test.py")], env=dict(os.environ), limit=3000)
+    if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
+    check("mr1214 latency job: tools/box/tests/mr1214-test.py passes (exit 0)", _rc, 0)
 
 # 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the

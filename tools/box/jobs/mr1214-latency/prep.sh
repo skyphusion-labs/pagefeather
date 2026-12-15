@@ -3,7 +3,7 @@
 #   box.py create <run> job.sh --creds-late --prep prep.sh --untrusted untrusted.sh
 # Installs the tools (apt, Node 22, Terraform for the WfP cell) and makes root's OWN clone at PF_SHA. Root never builds anything from the untrusted phase's tree:
 # job.sh checks and extracts the bundle tarballs as DATA. Third-party code that root runs (npm ci, the engine fetch, terraform init) runs HERE, before any credential,
-# so the job phase fetches no package and no provider (the WfP cell, config wa-c100; harmless for the others). Operator step before create: replace __PF_SHA__ (a 40-hex commit that holds this file) with sed, then read it back.
+# so the job phase fetches no package and no provider: the Wrangler that deploy/wr runs is installed here too (the WfP cell, config wa-c100; harmless for the others). Operator step before create: replace __PF_SHA__ (a 40-hex commit that holds this file) with sed, then read it back.
 # PF_SHA is the head of the PR that adds this job (or its merge commit). The product under test is the SAME sha: the bundles are built from it.
 # NOT RUN yet: the first real run is the proof.
 set -euo pipefail
@@ -34,5 +34,7 @@ for f in deploy/wfp/site deploy/wfp/lib.sh deploy/wfp/terraform/shared/main.tf b
 done
 # the deploy tools of the WfP cell: packages from the lock file, the engine, and the Terraform providers of the two roots (as tools/box/jobs/fr1208-proof/prep.sh)
 ( . deploy/wfp/lib.sh; cd "$APP"; npm ci --silent; engine_ensure; ./prepare.sh )
+# F3: the pinned Wrangler of deploy/wr (it runs npm ci at first use, with the token in the environment): installed now, and proved here
+( cd deploy/tools && npm ci --silent ) && [ -x deploy/tools/node_modules/.bin/wrangler ] || { echo "CHECK: the pinned wrangler is not installed in deploy/tools"; exit 18; }
 ( . deploy/wfp/lib.sh; tfr shared init -input=false > /dev/null; tfr site init -input=false > /dev/null )
 echo "prep ok"

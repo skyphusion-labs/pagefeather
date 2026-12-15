@@ -406,7 +406,7 @@ case "$*" in
     shift; shift
     echo "$*" >> "$BOX_ROOT/lat.calls"
     case "$1" in
-      token-check) echo '{"status":"active","expires_on":"x","seconds_left":20000}' ;;
+      token-check) echo '{"status":"active","expires_on":"x","seconds_left":'"${STUB_SECONDS_LEFT:-20000}"'}' ;;
       hyperdrive-create) echo 0123456789abcdef0123456789abcdef ;;
       inventory) echo '{"mr1214l":{},"listed_and_api_total":{}}' ;;
     esac
@@ -504,6 +504,14 @@ case "${1:-}" in
     ( wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; export TF_VAR_saas_zone_id=z; wa_effective_check ) ;;
   default)
     ( WA_NS=wp-wfp; wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; wa_effective_check ) ;;
+  outbound)
+    ( wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; OUTBOUND=wp-wfp-outbound; wa_effective_check ) ;;
+  sitemap)
+    ( wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; TF_VAR_sitemap_title=wp-wfp-sites; wa_effective_check ) ;;
+  probe)
+    ( wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; WFP_PROBE=wp-probe; wa_effective_check ) ;;
+  custom)
+    ( wa_env; cd "$PFD"; . deploy/wfp/lib.sh; need_account; saas_inputs up; export WFP_CUSTOM_DOMAIN=1; wa_effective_check ) ;;
 esac
 """ % (REPO, ACCT, m.group(0) if m else "")
     hp = tempfile.mkdtemp(prefix="mr1214h.")
@@ -518,8 +526,140 @@ esac
         check("wa_effective_check CAN fail: a state input set after wa_env is refused", (h("state").returncode, "REFUSED" in h("state").stdout), (1, True))
         check("wa_effective_check CAN fail: a SaaS zone input set after wa_env is refused", (h("zone").returncode, "REFUSED" in h("zone").stdout), (1, True))
         check("wa_effective_check CAN fail: a default namespace that lib.sh resolved is refused", (h("default").returncode, "REFUSED" in h("default").stdout), (1, True))
+            # (2) each clause of wa_effective_check has a red case
+        for mode, label in (("outbound", "OUTBOUND is the default outbound"), ("sitemap", "the site map title is the default"), ("probe", "WFP_PROBE is the default probe"), ("custom", "a custom domain is on")):
+            r = h(mode)
+            check("F1 wa_effective_check CAN fail: %s" % label, (r.returncode, "REFUSED" in r.stdout), (1, True))
     finally:
         shutil.rmtree(hp, ignore_errors=True)
+
+# ---- ernst F1 to F6 (#2560 review 6342691673): the controls that were green under mutation now have a red case of their own
+if BASH:
+    def fn_text(name, text=JOB):
+        m = re.search(r"^%s\(\) (\(|\{)[^\n]*\n" % name, text, re.M)
+        if not m: return ""
+        first = m.group(0)
+        if first.rstrip().endswith(")") and m.group(1) == "(" and first.count("(") == first.count(")"): return first   # a one-line subshell body
+        end = re.compile(r"^\)\n" if m.group(1) == "(" else r"^\}\n", re.M).search(text, m.end())
+        return text[m.start():end.end()] if end else ""
+    # (1) site add and site remove run the product with the stack names rebuilt from the constants, whatever the caller's environment holds
+    def site_env(job_text):
+        hp = tempfile.mkdtemp(prefix="mr1214s.")
+        try:
+            os.makedirs(os.path.join(hp, "pf", "deploy", "wfp")); site = os.path.join(hp, "pf", "deploy", "wfp", "site")
+            open(site, "w").write("#!/bin/sh\nenv | grep -E '^(NAMESPACE|WFP_OUTBOUND|WFP_SITEMAP_TITLE|WFP_PROBE|PURGE_BUDGET_BIND|SHARED_DISPATCHER|WFP_STATE)=' | sort > \"$REC.$1\"\n"); os.chmod(site, 0o755)
+            m_ = re.search(r"^wa_env\(\) \{.*?^\}\n", job_text, re.S | re.M)
+            h_ = "set -u\nPFD=%s\nCLOUDFLARE_ACCOUNT_ID=%s\nWA_SITE=mr1214l-wa; WA_NS=mr1214l-wa-ns; WA_OUT=mr1214l-wa-out; WA_SITEMAP=mr1214l-wa-sites; WA_PROBE=wp-wfp-probe-mr1214l-wa\nPLACEMENT_A=azure:eastus; ST=/nonexistent\n%s\n%s\n%s\nexport NAMESPACE=wp-wfp WFP_OUTBOUND=wp-wfp-outbound WFP_SITEMAP_TITLE=wp-wfp-sites WFP_PROBE=wp-probe PURGE_BUDGET_BIND=1 SHARED_DISPATCHER=x WFP_STATE=r2 REC=%s\nwa_site_add; wa_site_remove\n" % (
+                os.path.join(hp, "pf"), ACCT, m_.group(0) if m_ else "", fn_text("wa_site_add", job_text), fn_text("wa_site_remove", job_text), os.path.join(hp, "rec"))
+            hf = os.path.join(hp, "h.sh"); open(hf, "w").write(h_)
+            subprocess.run([BASH, hf], capture_output=True, text=True, timeout=60, env={k: v for k, v in os.environ.items() if not k.startswith(("WFP_", "TF_VAR_"))})
+            return {k: (open(os.path.join(hp, "rec." + k)).read().split() if os.path.exists(os.path.join(hp, "rec." + k)) else None) for k in ("add", "remove")}
+        finally:
+            shutil.rmtree(hp, ignore_errors=True)
+    want_env = ["NAMESPACE=mr1214l-wa-ns", "PURGE_BUDGET_BIND=0", "WFP_OUTBOUND=mr1214l-wa-out", "WFP_PROBE=wp-wfp-probe-mr1214l-wa", "WFP_SITEMAP_TITLE=mr1214l-wa-sites"]
+    good = site_env(JOB)
+    check("F1 site add and site remove: the product runs with the constants (NAMESPACE, outbound, site map, probe) and PURGE_BUDGET_BIND=0, a dirty caller environment gone", (good["add"], good["remove"]), (want_env, want_env))
+    nowenv = JOB.replace("wa_site_remove() ( wa_env; cd", "wa_site_remove() ( cd", 1).replace("wa_site_add() (  # the product's own add: KIND=a, the Hyperdrive config adopted from the onboard file, build from the staged directory (BUILD=0), logs on\n  wa_env; cd", "wa_site_add() (\n  cd", 1)
+    check("F1 mutant edit applies (wa_env removed from both)", nowenv != JOB, True)
+    mut = site_env(nowenv)
+    check("F1 MUTANT: without wa_env the product would run in the default namespace (the test can go red)", (mut["add"] != want_env, mut["remove"] != want_env, "NAMESPACE=wp-wfp" in (mut["add"] or [])), (True, True, True))
+    for nm in ("wa_stack_up", "wa_stack_down"):
+        body = fn_text(nm)
+        i_chk, i_first = body.find("wa_effective_check"), min([body.find(t) for t in ("tfr_init", "shared_apply", "shared_destroy") if body.find(t) >= 0] or [-1])
+        check("F1 %s: wa_effective_check runs before the first Terraform call" % nm, (body != "", 0 <= i_chk < i_first), (True, True))
+        check("F1 %s: wa_env runs first in the subshell" % nm, body.split("\n", 1)[1].lstrip().startswith("wa_env;"), True)
+    # (3) obs-on names its owner: a foreign namespace and a foreign script are refused before the product module is touched
+    import types as _t
+    fake_obs = _t.ModuleType("obs_settings"); fake_obs.redact_or_off = lambda ns, sc, d: 0
+    fake_obs.read_obs = lambda ns, sc: (True, {"enabled": True, "logs": {"enabled": True}, "redact_query_string": True})
+    sys.modules["obs_settings"] = fake_obs
+    def exits(f, *a):
+        try: f(*a); return None
+        except SystemExit as e: return str(e.code)
+    check("F1 obs-on: an owned script in an owned namespace passes the guard (control)", exits(lat.cmd_obs_on, "site-mr1214l-wa", "mr1214l-wa-ns"), None)
+    check("F1 obs-on: a foreign namespace is refused", exits(lat.cmd_obs_on, "site-mr1214l-wa", "wp-wfp"), "refused: not an owned script name in an owned namespace")
+    check("F1 obs-on: a foreign script in an owned namespace is refused", exits(lat.cmd_obs_on, "site-resident", "mr1214l-wa-ns"), "refused: not an owned script name in an owned namespace")
+    check("F1 obs-on: a foreign plain Worker is refused", exits(lat.cmd_obs_on, "wp-dispatch"), "refused: not an owned script name")
+    del sys.modules["obs_settings"]
+    # (4) the database host before a connection, at the start of a wa-only window, and inside mysql_sql alone
+    rc, out, calls, root = run_job2("wa-c100", wacreds().replace(HOST, HOST + "x"))
+    check("F1 a wa-only window with a host one character longer: exit 23 before any step and any call", (rc, "STEP 1" in out, [c for c in calls if c not in ("inventory", "inventory-clean")]), (23, False, []))
+    shutil.rmtree(root, ignore_errors=True)
+    def sql_harness(mode, host=HOST, db="mr1214ldb100", user="mr1214lc100", tables="t1\nt2\n"):
+        hp = tempfile.mkdtemp(prefix="mr1214q.")
+        try:
+            os.makedirs(os.path.join(hp, "bin"))
+            open(os.path.join(hp, "bin", "mysql"), "w").write("#!/bin/sh\necho \"HOST $*\" >> \"$REC.calls\"\nq=$(cat)\ncase \"$q\" in *table_name*) printf '%s' \"$STUB_TABLES\" ;; *COUNT*) echo 0 ;; *) printf '%s\\n' \"$q\" >> \"$REC.sent\" ;; esac\n")
+            open(os.path.join(hp, "bin", "timeout"), "w").write("#!/bin/sh\nshift\nexec \"$@\"\n")
+            for n_ in ("mysql", "timeout"): os.chmod(os.path.join(hp, "bin", n_), 0o755)
+            open(os.path.join(hp, "ca.pem"), "w").write("x")
+            body = "set -u\nSPRINT_HOST=%s\nAZ_MYSQL_HOST=%s\nCA_PEM=%s\nC100_USER=%s\nC100_PASSWORD=pw0123456789ab\nC100_DATABASE=%s\n%s\n%s\n" % (HOST, host, os.path.join(hp, "ca.pem"), user, db, fn_text("mysql_sql"), fn_text("wa_reset_schema"))  # planted fake, gitleaks:allow
+            body += ("echo SELECT 1 | mysql_sql \"$C100_USER\" C100_PASSWORD \"$C100_DATABASE\"\n" if mode == "sql" else "wa_reset_schema\n")
+            hf = os.path.join(hp, "h.sh"); open(hf, "w").write(body)
+            e = dict(os.environ, PATH=os.path.join(hp, "bin") + ":" + os.environ["PATH"], REC=os.path.join(hp, "rec"), STUB_TABLES=tables)
+            r = subprocess.run([BASH, hf], capture_output=True, text=True, timeout=60, env=e)
+            rd = lambda s: open(os.path.join(hp, "rec." + s)).read() if os.path.exists(os.path.join(hp, "rec." + s)) else ""
+            return r.returncode, rd("calls"), rd("sent"), r.stdout + r.stderr
+        finally:
+            shutil.rmtree(hp, ignore_errors=True)
+    rc_, calls_, sent_, _o = sql_harness("sql")
+    check("F1 mysql_sql control: the exact host reaches the client with --host", (rc_, "--host=" + HOST in calls_), (0, True))
+    rc_, calls_, sent_, _o = sql_harness("sql", host=HOST + "x")
+    check("F1 mysql_sql alone: a host one character longer is refused, no client call", (rc_, calls_), (1, ""))
+    rc_, calls_, sent_, _o = sql_harness("reset")
+    check("F1 reset control: plain table names are dropped (DROP sent for each) and the count is read", (rc_, "DROP TABLE IF EXISTS `t1`" in sent_, "DROP TABLE IF EXISTS `t2`" in sent_), (0, True, True))
+    for tname, label in (("bad`x", "a backtick"), ("db.t", "a dot")):
+        rc_, calls_, sent_, _o = sql_harness("reset", tables="t1\n%s\n" % tname)
+        check("F1 reset: a table name with %s is refused and NO DROP is sent" % label, (rc_, sent_), (1, ""))
+    rc_, calls_, sent_, _o = sql_harness("reset", db="mr1214l.x")
+    check("F1 reset: a database name with a dot is refused with no client call", (rc_, calls_), (1, ""))
+    # F2: the lane's own database and login only
+    rc_, calls_, sent_, _o = sql_harness("reset", db="otherlane")
+    check("F2 reset: a database that is not mr1214l... is refused with no client call", (rc_, calls_), (1, ""))
+    rc_, calls_, sent_, _o = sql_harness("reset", user="otheruser")
+    check("F2 reset: a login that is not mr1214l... is refused with no client call", (rc_, calls_), (1, ""))
+    rc, out, calls, root = run_job2("wa-c100", wacreds().replace("C100_DATABASE=mr1214ldb100", "C100_DATABASE=otherlane"))
+    check("F2 a creds file whose C100_DATABASE is another lane's stops the job before any step (exit 23)", (rc, "STEP 1" in out, "mr1214l" in out), (23, False, True))
+    shutil.rmtree(root, ignore_errors=True)
+    rc, out, calls, root = run_job2("a-c100", wacreds().replace("C100_USER=mr1214lc100", "C100_USER=otheruser"))
+    check("F2 the same for a-c100 with another C100_USER (exit 23)", (rc, "STEP 1" in out), (23, False))
+    shutil.rmtree(root, ignore_errors=True)
+    # F5: the wa cell starts only with 75 minutes left
+    rc, out, calls, root = run_job2("wa-c100", wacreds(), {"STUB_SECONDS_LEFT": "3000"}, bundles=True)
+    notes = out
+    check("F5 the wa cell with 3000 s of token left is NOT RUN, and nothing is made (no Hyperdrive create, no deploy step)", ("wa-c100: NOT RUN (less than 75 min" in notes, [c for c in calls if c.startswith("hyperdrive-create")], "deploy-wa-c100" in out and "FAILED" in out), (True, [], False))
+    shutil.rmtree(root, ignore_errors=True)
+    rc, out, calls, root = run_job2("wa-c100", wacreds(), {"STUB_SECONDS_LEFT": "20000"}, bundles=True)
+    notes = out
+    check("F5 control: with 20000 s left the wa cell starts (it stops at the schema reset, as before)", ("wa-c100: NOT RUN" in notes, rc), (False, 22))
+    shutil.rmtree(root, ignore_errors=True)
+    # F6: a trailing newline is not a name
+    check("F6 the grammar uses the whole string: a name with a trailing newline is not owned (control: without it, owned)", (lat.owned_ns("mr1214l-x\n"), lat.owned_ns("mr1214l-x"), lat.owned("mr1214l-x\n"), lat.owned_worker("mr1214l-x\n"), lat.ca_id_ok(UUID + "\n"), lat.ca_id_ok(UUID)), (False, True, False, False, False, True))
+    # F3: prep installs the pinned Wrangler and proves it
+    check("F3 prep.sh installs the pinned Wrangler (npm ci in deploy/tools) and checks the binary", ("cd deploy/tools && npm ci" in PREP, "deploy/tools/node_modules/.bin/wrangler" in PREP), (True, True))
+    # the logs query: a full answer is asked again as halves, and nothing is lost
+    class LogsFake:
+        def __init__(self, n, per_ms=1): self.ts = [1000000 + i * per_ms for i in range(n)]; self.asked = []
+        def __call__(self, method, path, body=None, retries=3):
+            tf = body["timeframe"]; self.asked.append((tf["from"], tf["to"]))
+            ev = [{"timestamp": t, "source": {"m": "perf", "id": "x%d" % t}} for t in self.ts if tf["from"] <= t < tf["to"]][:body["limit"]]
+            return 200, {"success": True, "result": {"events": {"events": ev, "count": len(ev)}}}
+    import contextlib, io as _io
+    def run_logs(fk, frm, to):
+        keep = lat.call; lat.call = fk
+        try:
+            buf = _io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(_io.StringIO()):
+                rc_ = exits(lat.cmd_logs_query, "mr1214l-a100", frm, to, False)
+            ids = set()
+            for line in buf.getvalue().splitlines():
+                for e in json.loads(line)["result"]["events"]["events"]: ids.add(e["source"]["id"])
+            return rc_, len(ids), len(fk.asked)
+        finally:
+            lat.call = keep
+    fk = LogsFake(1500); check("F-logs control: a window under the limit is ONE query and all its events", run_logs(fk, 999000, 2600000), (None, 1500, 1))
+    fk = LogsFake(7000); r_ = run_logs(fk, 999000, 8100000); check("F-logs: a window of 7000 events (limit 2000) is asked again as halves and EVERY event comes back", (r_[0], r_[1], r_[2] > 1), (None, 7000, True))
+    fk = LogsFake(5000, per_ms=0); fk.ts = [1000500] * 5000; check("F-logs: 5000 events inside one second are a STOP (exit 6), never a silent cut", run_logs(fk, 1000000, 1001000)[0], "6")
 
 # ---- text rules of the WfP cell
 check("job.sh: no zone, no custom domain and no shared dispatcher input is ever SET (the words appear only in the clean-up pattern list)", [t for t in ("SHARED_DISPATCHER", "WFP_CUSTOM_DOMAIN=1", "WFP_SUBDOMAIN=") if t in JOB.replace("WFP_SUBDOMAIN)", "")], [])

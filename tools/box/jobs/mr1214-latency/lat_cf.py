@@ -51,15 +51,15 @@ CA_ID = re.compile(r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 
 def ca_id_ok(v):
-    return isinstance(v, str) and CA_ID.match(v) is not None
+    return isinstance(v, str) and CA_ID.fullmatch(v) is not None
 
 
 def owned(name):
-    return isinstance(name, str) and OWNED.match(name) is not None
+    return isinstance(name, str) and OWNED.fullmatch(name) is not None
 
 
 def _m(rx, name):
-    return isinstance(name, str) and rx.match(name) is not None
+    return isinstance(name, str) and rx.fullmatch(name) is not None
 
 
 def owned_worker(n): return _m(OWNED_WORKER, n)
@@ -411,19 +411,55 @@ def cmd_kv_delete(title):
     sys.exit("the KV namespace did not read back 404")
 
 
+LOGS_LIMIT = 2000
+
+
+def _events_of(j):
+    try:
+        ev = j["result"]["events"]["events"]
+        return ev if isinstance(ev, list) else None
+    except (KeyError, TypeError):
+        return None
+
+
+def logs_window(path, script, frm, to, probe, a, out):
+    """One telemetry query. An answer that holds LOGS_LIMIT events is CUT (the call keeps only that many), and a cell's window holds several
+    log events per request (mr1214 box run w3: 13937 perf lines for 64837 requests, a cell window asked once with limit 2000), so a full answer
+    is asked again as two halves, down to one second. A one-second window that is still full is a stop, never a silent cut. Each answer is
+    appended to `out` whole."""
+    body = {"queryId": "mr1214l-%d-%d" % (int(time.time()), len(out)), "view": "events", "limit": LOGS_LIMIT, "dry": False, "timeframe": {"from": int(frm), "to": int(to)},
+            "parameters": {"filters": [{"key": "$metadata.service", "operation": "eq", "type": "string", "value": script}], "calculations": []}}
+    st, j = call("POST", path, body, retries=1)
+    if (probe and not out) or st != 200:
+        print("call: POST %s (view events, one service filter); status %s; errors: %s" % (path.replace(a, "<account>"), st, errs(j) if isinstance(j, dict) else ""), file=sys.stderr)
+    if st != 200:
+        sys.exit(5)
+    ev = _events_of(j)
+    if ev is None:
+        print("the answer has no result.events.events list: the count cannot be read, so a cut cannot be ruled out", file=sys.stderr)
+        sys.exit(6)
+    if len(ev) < LOGS_LIMIT:
+        out.append(j)
+        return
+    if to - frm <= 1000:
+        print("a one-second window still holds %d events (the limit): the logs are cut, stopping" % len(ev), file=sys.stderr)
+        sys.exit(6)
+    mid = (int(frm) + int(to)) // 2
+    logs_window(path, script, frm, mid, probe, a, out)
+    logs_window(path, script, mid, to, probe, a, out)
+
+
 def cmd_logs_query(script, frm, to, probe):
     a = acct()
     if not (owned_worker(script) or owned_ns_script(script)):
         sys.exit("refused: not an owned script name")
     path = "/accounts/%s/workers/observability/telemetry/query" % a
-    body = {"queryId": "mr1214l-%d" % int(time.time()), "view": "events", "limit": 2000, "dry": False, "timeframe": {"from": int(frm), "to": int(to)},
-            "parameters": {"filters": [{"key": "$metadata.service", "operation": "eq", "type": "string", "value": script}], "calculations": []}}
-    st, j = call("POST", path, body, retries=1)
-    if probe or st != 200:
-        print("call: POST %s (view events, one service filter); status %s; errors: %s" % (path.replace(a, "<account>"), st, errs(j) if isinstance(j, dict) else ""), file=sys.stderr)
-    if st != 200:
-        sys.exit(5)
-    print(json.dumps(j))
+    out = []
+    logs_window(path, script, frm, to, probe, a, out)
+    if len(out) > 1:
+        print("the window was cut into %d queries (a full answer is asked again as halves)" % len(out), file=sys.stderr)
+    for j in out:  # one JSON object per line: the join reads line by line and dedupes by id
+        print(json.dumps(j))
 
 
 def cmd_names_check(specs):
