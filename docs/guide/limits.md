@@ -424,7 +424,7 @@ What that table does not tell you:
 **Mail plugins.** A site can opt into [SMTP through PHPMailer](../../deploy/README.md#smtp-with-a-wordpress-mail-plugin) on port 465 or 587. Plugins that open their own PHP sockets cannot use the bridge.
 Workers for Platforms uses an Outbound Worker, which blocks the direct TCP connection this feature needs.
 With the SMTP option set, deactivating the SMTP plugin or switching it to the default PHP mailer causes
-`wp_mail_failed` without falling back to the platform mail queue. The API mailer modes still need verification (#1754).
+`wp_mail_failed` without falling back to the platform mail queue. See the [live mail plugin results](../engineering/plugins.md#live-mail-feature-checks-2026-12-15) for the SMTP2GO API and WP Mail SMTP outcomes (#1754).
 
 **Page cache plugins cannot write their cache.** There is no writable disk, and the Worker cache plus the zone cache already cover guest pages. See [Cloudflare does this](../engineering/plugins.md#cloudflare-does-this).
 
