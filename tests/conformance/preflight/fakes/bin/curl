@@ -1,0 +1,3 @@
+#!/bin/bash
+# preflight fake: curl never leaves the laptop. The Cloudflare API, R2 and the sites are answered by curl.py.
+exec python3 -I "$(dirname "$0")/../curl.py" "$@"

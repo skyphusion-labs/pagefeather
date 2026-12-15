@@ -82,7 +82,7 @@ if [ "$engine" = a ]; then
     # redirect below would fail before opcache-a.sh runs (#1483).
     mkdir -p build
     # TRACE follows the pack flag, so the packs are cut from OPCACHE_A's file trace.
-    TRACE=${OPCACHE_REMOTE:-0} ./opcache-a.sh > build/opcache-a.log 2>&1 || { echo "opcache-a.sh failed:"; tail -25 build/opcache-a.log; exit 1; }
+    WOO=1 TRACE=${OPCACHE_REMOTE:-0} ./opcache-a.sh > build/opcache-a.log 2>&1 || { echo "opcache-a.sh failed:"; tail -25 build/opcache-a.log; exit 1; }
     tail -2 build/opcache-a.log
     python3 -I opcache-check.py build/opcache.zip 1 || { echo "the approach-A OPcache is not primed"; exit 1; }
     remote_pack_scripts || exit 1
