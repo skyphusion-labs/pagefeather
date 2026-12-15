@@ -418,13 +418,21 @@ r = run(st, ["cap", "--database", "pfcs1", "--user", "ucs1"], env_extra={"FAKE_C
 ok("#2583 cap: a read-back that does not match is exit 2, never a pass", r.returncode == 2 and "reads 20, not 70" in r.stderr)
 r = run(st, ["cap", "--database", "pfcs1", "--user", "ucs1"], env_extra={"FAKE_COUNT_ODD": "1"})
 ok("#2583 cap: an answer that is not a number is exit 2", r.returncode == 2)
+st = server("cap-lower")
+mk(st, "pfcl1", "ucl1", 100)
+mark = len(sqllog(st))
+r = run(st, ["cap", "--database", "pfcl1", "--user", "ucl1"])
+ok("#2583 S1: a user above the default (100) is NOT lowered by a bare cap (exit 1, no ALTER USER, stays 100)", r.returncode == 1 and "ALTER USER" not in after(st, mark) and srv(st)["users"]["ucl1"]["max"] == 100 and "--max-connections" in r.stderr)
+r = run(st, ["cap", "--database", "pfcl1", "--user", "ucl1", "--max-connections", "40"], env_extra={"FAKE_MAX_CONNECTIONS": "50"})
+ok("#2583 S1: an explicit lower cap is set on an overbooked server (100 -> 40 on 50: frees room, no room check)", r.returncode == 0 and srv(st)["users"]["ucl1"]["max"] == 40)
 # mutants: each check is what refuses
 _txt = open(SRC).read()
 _cap = _txt[_txt.index("def set_cap("):_txt.index("def rotate(")]
 for label, old, new, setup, args, want in (
         ("verify off", "    verify(run, database, user, admin)\n", "", None, ["--database", "pfcap2", "--user", "ucap1"], "ALTER USER"),
         ("own cap counted", "    used -= replaces\n", "", "own", ["--database", "pfmo1", "--user", "umo1"], "REFUSED"),
-        ("room check off", "    server_room(run, max_connections, replaces=old)\n", "", "room", ["--database", "pfmr1", "--user", "umr1"], "ALTER USER")):
+        ("room check off", "        server_room(run, max_connections, replaces=old)\n", "        pass\n", "room", ["--database", "pfmr1", "--user", "umr1"], "ALTER USER"),
+        ("bare lower allowed", "    if lowering and not explicit:\n", "    if False:\n", "lower", ["--database", "pfml1", "--user", "uml1"], "ALTER USER")):
     if _cap.count(old) == 1:
         src = _txt.replace(_cap, _cap.replace(old, new))
     else:
@@ -438,6 +446,8 @@ for label, old, new, setup, args, want in (
             mk(st, "pfcap1", "ucap1", 20); mk(st, "pfcap2", "ucap2", 20)
         elif setup == "own":
             mk(st, "pfmo1", "umo1", 20, env)
+        elif setup == "lower":
+            mk(st, "pfml1", "uml1", 100); env = None
         else:
             mk(st, "pfmr1", "umr1", 20, env); env = {"FAKE_MAX_CONNECTIONS": "80", "FAKE_USED_CONNECTIONS": "30"}
         mark = len(sqllog(st))

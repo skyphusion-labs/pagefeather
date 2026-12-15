@@ -344,13 +344,21 @@ def set_cap(run, database, user, max_connections=None, admin="", say=print):
     verify() first, so only a per-site user with grants on its own database is ever changed (never the admin or a system
     account); then the room check without the user's own current cap; then ALTER USER and a read-back. Nothing else
     changes: no grant, no password, no TLS rule. Returns (old, new)."""
+    explicit = max_connections is not None
     max_connections = _check_max(max_connections)
     verify(run, database, user, admin)
     old = user_cap(run, user)
     if old == max_connections:
         say("user %s already has MAX_USER_CONNECTIONS %d; nothing changed" % (user, old))
         return old, old
-    server_room(run, max_connections, replaces=old)
+    # ernst S1 on #2609: a lower cap is never a default. A user above the default (a 100 login, docs/guide/limits.md) is
+    # lowered only with an explicit --max-connections; a lower cap only frees room, so it skips the room check.
+    lowering = old != 0 and max_connections < old
+    if lowering and not explicit:
+        raise Refused("user %s has MAX_USER_CONNECTIONS %d, above the default %d; nothing changed. To lower it, pass "
+                      "--max-connections" % (user, old, max_connections))
+    if not lowering:
+        server_room(run, max_connections, replaces=old)
     run("ALTER USER %s WITH MAX_USER_CONNECTIONS %d" % (account(user), max_connections))
     got = user_cap(run, user)
     if got != max_connections:
