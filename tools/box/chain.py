@@ -30,8 +30,7 @@ import box, prebox  # noqa: E402
 
 BOXPY = os.path.join(HERE, "box.py")
 PREBOXPY = os.path.join(HERE, "prebox.py")
-WANT_GROUPS = {"Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write", "Workers Observability Read",
-               "Account: SSL and Certificates Read"}
+WANT_GROUPS = prebox.WANT_GROUPS
 MAX_LIFE_S = 6 * 3600 + 600
 AZ_RG, AZ_SERVER = "rg-rc1212-mysql", "rc1212-mysql"
 
@@ -165,6 +164,13 @@ def run_chain(a, d=None):
         rc, out = box_run(a, d, "destroy", old)
         if rc != 0:
             raise Stop("old-destroy", "box.py destroy exited %d (box.py's own read backs name the rest)" % rc)
+        # the old box's IP goes back to the provider's pool: its Azure firewall rule goes now, and a read back says it is gone
+        rc, out = d.run(["az", "mysql", "flexible-server", "firewall-rule", "delete", "-g", a["az_rg"], "-n", a["az_server"], "--rule-name", old, "--yes"], dict(os.environ))
+        if rc != 0:
+            raise Stop("old-destroy", "az firewall-rule delete of %s exited %d: the rule may still let the old IP in" % (old, rc))
+        rc, out = d.run(["az", "mysql", "flexible-server", "firewall-rule", "show", "-g", a["az_rg"], "-n", a["az_server"], "--rule-name", old, "-o", "none"], dict(os.environ))
+        if rc == 0:
+            raise Stop("old-destroy", "the Azure firewall rule %s still reads back after the delete" % old)
 
     def old_token():
         if not a.get("old_token_id"):
@@ -181,32 +187,64 @@ def run_chain(a, d=None):
 
     token = {}
 
+    def base_account():
+        try:
+            return prebox.read_env_file(os.environ.get("PREBOX_BASE_ENV", ""))["CLOUDFLARE_ACCOUNT_ID"]
+        except (prebox.Fail, KeyError):
+            return None
+
+    def token_path():
+        return os.path.join(os.environ.get("PREBOX_TOKEN_DIR", ""), "%s-cf.cf" % new)
+
+    def rm_token_file():
+        try:
+            os.remove(token_path())
+        except OSError:
+            pass
+
+    def drop_token(tid, why):
+        """Delete the token now; the stop line names its id, and says so when the delete was not confirmed (the token stays alive)."""
+        rc, out = d.run(os.environ.get("PREBOX_DEL_CMD", "false").split() + [tid], dict(os.environ))
+        return "%s; token %s %s" % (why, tid, "deleted" if rc == 0 else "NOT confirmed deleted: it is LIVE, delete it by id")
+
     def mint():
         name = "%s-cf" % new
         rc, out = d.run(os.environ.get("PREBOX_MINT_CMD", "false").split() + [name, "6"], dict(os.environ))
-        try:
-            m = json.loads(out.strip().splitlines()[-1])
-            tid = m["minted"]
-        except (ValueError, KeyError, IndexError, TypeError):
+        m = None
+        for line in reversed(out.strip().splitlines()):   # the merged stderr may add a line after the JSON line: take the JSON line, wherever it sits
+            try:
+                j = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(j, dict) and isinstance(j.get("minted"), str):
+                m = j; break
+        if m is None:
+            rm_token_file()
             raise Stop("mint", "the mint command printed no token id")
+        tid = m["minted"]
         token.update(id=tid, name=name)
         bad = None
-        try:
-            if rc != 0:
-                bad = "the mint command exited %d" % rc
-            elif set(m.get("groups") or []) != WANT_GROUPS or len(m.get("groups") or []) != 6:
-                bad = "the token holds other groups than the six"
-            else:
-                left = calendar_left(m.get("expires"), d.now())
-                if left is None or left > MAX_LIFE_S:
-                    bad = "the token life is not read, or is over 6 h 10 min"
-        finally:
-            if bad:
-                d.run(os.environ.get("PREBOX_DEL_CMD", "false").split() + [tid], dict(os.environ))  # a token that failed the policy is deleted now
+        if rc != 0:
+            bad = "the mint command exited %d" % rc
+        elif set(m.get("groups") or []) != WANT_GROUPS or len(m.get("groups") or []) != 6:
+            bad = "the token holds other groups than the six"
+        elif m.get("account") != base_account():
+            bad = "the token is not on the account of the base env (the mint output has no \"account\", or another one)"
+        else:
+            left = calendar_left(m.get("expires"), d.now())
+            if left is None or left > MAX_LIFE_S:
+                bad = "the token life is not read, or is over 6 h 10 min"
         if bad:
-            raise Stop("mint policy", bad)
+            rm_token_file()
+            raise Stop("mint policy", drop_token(tid, bad))   # a token that failed the policy is deleted now, and the stop line says whether it is gone
 
     def release():
+        try:
+            release_inner()
+        except Stop as e:
+            raise Stop(e.step, drop_token(token["id"], e.why))   # the box did not get the token: it is deleted now, and the stop line names its id
+
+    def release_inner():
         tfile = os.path.join(os.environ.get("PREBOX_TOKEN_DIR", ""), token["name"] + ".cf")
         cf = None
         try:

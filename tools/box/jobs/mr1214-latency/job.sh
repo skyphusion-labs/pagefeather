@@ -244,7 +244,9 @@ finalize() {
   [ -n "$stop" ] || { python3 -I "$S/scan.py" check --values-file "$vf" "$O" >> "$O/finalize.log" 2>&1 || stop="the pre-ship scan failed"; }
   [ -n "$stop" ] || { tar -czf "$RT/out.tgz.tmp" -C "$O" . || stop="tar failed"; }
   if [ -z "$stop" ]; then x=$(mktemp -d "$RT/tarcheck.XXXXXX"); tar -xzf "$RT/out.tgz.tmp" -C "$x" && python3 -I "$S/scan.py" scan --values-file "$vf" "$x" >> "$O/finalize.log" 2>&1 || stop="the scan of the tar contents failed"; fi
-  if [ -n "$stop" ]; then find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$RT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"; printf 'STOPPED: %s\n' "$stop" > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); fi
+  # the wipe keeps the reason: the finalize step that failed, the job rc and step, and scan.py's own last line (key names and counts, never a value; plain characters only)
+  gwhy=; [ ! -s "$RT/gather.out" ] || gwhy="; scan.py said: $(tail -n 1 "$RT/gather.out" | tr -cd 'A-Za-z0-9 _.,:()=/-' | head -c 200)"
+  if [ -n "$stop" ]; then find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$RT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"; printf 'STOPPED: %s (job rc %s at step %s%s)\n' "$stop" "$rc" "${FAILED_STEP:-before the first step}" "$gwhy" > "$OUT/STOP.txt"; exit $(( rc > 20 ? rc : 20 )); fi
   for f in "$x"/*; do
     if [ -f "$f" ] && [ ! -L "$f" ] && ! mv "$f" "$OUT/"; then missed+=("${f##*/}"); fi
   done
@@ -355,7 +357,7 @@ reset_schema() {
     [[ $t =~ ^[A-Za-z0-9_]{1,64}$ ]] || { echo "a table name is not plain: refused"; return 1; }
   done <<< "$tables"
   if [ -n "$tables" ]; then
-    { echo "SET FOREIGN_KEY_CHECKS=0;"; while IFS= read -r t; do [ -z "$t" ] || printf 'DROP TABLE IF EXISTS `%s`;\n' "$t"; done <<< "$tables"; } | mysql_sql "$C100_USER" C100_PASSWORD "$C100_DATABASE" \
+    { echo "SET FOREIGN_KEY_CHECKS=0;"; while IFS= read -r t; do [ -z "$t" ] || printf 'DROP TABLE IF EXISTS `%s`;\n' "$t"; done <<< "$tables"; } | mysql_sql "$user" "$pwvar" "$db" \
       || { echo "the DROP failed: the site user needs the DROP right on its own database (the lead drops the tables by hand, or grants it)"; return 1; }
   fi
   n=$(printf "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='%s'\n" "$db" | mysql_sql "$user" "$pwvar" "$db") || return 1

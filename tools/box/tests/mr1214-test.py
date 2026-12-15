@@ -453,6 +453,14 @@ if BASH:
     stopf = os.path.join(root, "out", "STOP.txt")
     check("job wa-c100 (box w5): the creds key check runs BEFORE the finalize trap: exit 19, the real reason is in out/STOP.txt, and the finalize never ran (it would have hidden it)",
           (rc, os.path.exists(stopf) and "not in the fixed list" in open(stopf).read(), "finalize start" in out), (19, True, False))
+    gjob = JOB.replace('python3 -I "$S/scan.py" gather', 'sh -c "echo scan: STOP: a secret-named value C20_PASSWORD is shorter than 8 characters ab! >&2; exit 2" x', 1)
+    assert gjob != JOB
+    rc, out, root = run_job("a-c20", creds(), job=gjob)
+    stopt = open(os.path.join(root, "out", "STOP.txt")).read() if os.path.exists(os.path.join(root, "out", "STOP.txt")) else ""
+    check("job finalize (ernst 8): a gather that refuses wipes the output but the STOP line keeps the reason: the failed finalize step, the job rc and step, and scan.py's own line (the key, no value)",
+          (rc >= 20, "could not gather the secret values" in stopt, "job rc 22 at step" in stopt, "C20_PASSWORD" in stopt and "shorter" in stopt, "!" in stopt), (True, True, True, True, False))
+
+    shutil.rmtree(root, ignore_errors=True)
     shutil.rmtree(root, ignore_errors=True)
     rc, out, calls, root = run_job2("wa-c100", wacreds(drop="C100_DATABASE=mr1214ldb100\n"))
     check("job wa-c100: the C100 keys are required", ("creds.env lacks the key C100_DATABASE" in out, "STEP 1" in out), (True, False))
@@ -908,16 +916,17 @@ if BASH:
         hp = tempfile.mkdtemp(prefix="mr1214a.")
         try:
             os.makedirs(os.path.join(hp, "bin")); rec = os.path.join(hp, "rec")
-            open(rec + ".tables", "w").write(tables)
-            open(os.path.join(hp, "bin", "mysql"), "w").write('#!/bin/sh\nq=$(cat)\ncase "$q" in\n *table_name*) cat "$REC.tables" ;;\n *COUNT*) wc -l < "$REC.tables" | tr -d " " ;;\n *DROP*) echo "mysql DROP" >> "$REC.order"; [ -n "$STICKY" ] || : > "$REC.tables" ;;\nesac\n')
+            open(rec + ".tables." + db, "w").write(tables)   # the tables live in THIS lane database only; the other (C100) one is empty
+            open(rec + ".tables.mr1214ldb100", "a").close()
+            open(os.path.join(hp, "bin", "mysql"), "w").write('#!/bin/sh\nfor a in "$@"; do case $a in --database=*) db=${a#--database=};; esac; done\nq=$(cat)\ncase "$q" in\n *table_name*) cat "$REC.tables.$db" ;;\n *COUNT*) wc -l < "$REC.tables.$db" | tr -d " " ;;\n *DROP*) echo "mysql DROP on $db" >> "$REC.order"; [ -n "$STICKY" ] || : > "$REC.tables.$db" ;;\nesac\n')
             open(os.path.join(hp, "bin", "timeout"), "w").write("#!/bin/sh\nshift\nexec \"$@\"\n")
             open(os.path.join(hp, "bin", "node"), "w").write('#!/bin/sh\necho "node $*" >> "$REC.order"\nexit 1\n')
             open(os.path.join(hp, "bin", "python3"), "w").write('#!/bin/sh\ncase "$*" in *lat_cf*) echo "lat $3" >> "$REC.order"; [ "$3" = hyperdrive-create ] && echo 0123456789abcdef0123456789abcdef; exit 0;; esac\nexec %s "$@"\n' % REAL_PY)
             for n_ in ("mysql", "timeout", "node", "python3"): os.chmod(os.path.join(hp, "bin", n_), 0o755)
             open(os.path.join(hp, "ca.pem"), "w").write("x")
-            body = ("SPRINT_HOST=%s; AZ_MYSQL_HOST=%s; CA_PEM=%s/ca.pem; C20_USER=%s; C20_PASSWORD=pwxxxxxxxxxxxx; C20_DATABASE=%s; C100_USER=%s; C100_PASSWORD=pwxxxxxxxxxxxx; C100_DATABASE=%s\n"
+            body = ("SPRINT_HOST=%s; AZ_MYSQL_HOST=%s; CA_PEM=%s/ca.pem; C20_USER=%s; C20_PASSWORD=pwxxxxxxxxxxxx; C20_DATABASE=%s; C100_USER=mr1214lc100; C100_PASSWORD=pwxxxxxxxxxxxx; C100_DATABASE=mr1214ldb100\n"
                     "LAT=/x/lat_cf.py; ST=%s; HDMADE=%s/hd; SITES_MADE=%s/sites; PFD=/x; RT=%s; PLACEMENT_A=azure:eastus; HD_CA_CERT_ID=c\n%s\n%s\n%s\ndeploy_cfg a-c20; echo \"rc=$?\"\n"
-                    % (HOST, HOST, hp, user, db, user, db, hp, hp, hp, hp, fn_one("mysql_sql"), fn_one("reset_schema"), fn_one("deploy_cfg")))  # planted fake, gitleaks:allow
+                    % (HOST, HOST, hp, user, db, hp, hp, hp, hp, fn_one("mysql_sql"), fn_one("reset_schema"), fn_one("deploy_cfg")))  # planted fake, gitleaks:allow
             hf = os.path.join(hp, "h.sh"); open(hf, "w").write(body)
             r = subprocess.run([BASH, hf], capture_output=True, text=True, timeout=60, env=dict(os.environ, PATH=os.path.join(hp, "bin") + ":" + os.environ["PATH"], REC=rec, STICKY=sticky))
             return r.stdout + r.stderr, (open(rec + ".order").read().split("\n")[:-1] if os.path.exists(rec + ".order") else [])
@@ -925,9 +934,10 @@ if BASH:
             shutil.rmtree(hp, ignore_errors=True)
     out_, order_ = a_harness("t1\nt2\n")
 
-    check("a cell: order is DROP, then hyperdrive-create, then the site add (worker add)", (order_[0], order_[1], order_[-1].startswith("node ")), ("mysql DROP", "lat hyperdrive-create", True))
+    check("a cell: order is DROP, then hyperdrive-create, then the site add (worker add)", ((order_[:1] or [""])[0].startswith("mysql DROP"), (order_[1:2] or [""])[0], (order_[-1:] or [""])[0].startswith("node ")), (True, "lat hyperdrive-create", True))
+    check("a cell (ernst 1): every DROP for the c20 cell names the C20 database (mr1214ldb20) and never the C100 one (the two differ, the stand-in records --database)", [o for o in order_ if o.startswith("mysql DROP")], ["mysql DROP on mr1214ldb20"])
     out_, order_ = a_harness("")
-    check("a cell control: an already empty database sends no DROP and goes on to the Hyperdrive create", ("mysql DROP" in order_, "lat hyperdrive-create" in order_), (False, True))
+    check("a cell control: an already empty database sends no DROP and goes on to the Hyperdrive create", (any(o.startswith("mysql DROP") for o in order_), "lat hyperdrive-create" in order_), (False, True))
     out_, order_ = a_harness("t1\nt2\n", sticky="1")
     check("a cell RED: a database that still holds tables after the DROP stops the cell BEFORE any Hyperdrive config or site is made (rc=1)", ("rc=1" in out_, "still holds objects" in out_, [o for o in order_ if o.startswith(("lat", "node"))]), (True, True, []))
     out_, order_ = a_harness("t1\n", db="otherlane")

@@ -15,7 +15,10 @@ CA id or database login stops here and not after a 20 to 40 minute box build. St
 The operator's side, by environment (names, not secrets; the files and commands are the operator's, so no credential path lives in the repo):
   PREBOX_BASE_ENV    a KEY=value file: CLOUDFLARE_ACCOUNT_ID, AZ_MYSQL_HOST, HD_CA_CERT_ID and, per config, C20_* or C100_* (USER, PASSWORD, DATABASE)
   PREBOX_MINT_CMD    a command run as `<cmd> <name> <hours>`: mints the box token (the SAME six groups the box gets) for 10 minutes, writes the token to
-                     $PREBOX_TOKEN_DIR/<name>.cf (mode 600) and prints one JSON line {"minted": "<token id>"}
+                     $PREBOX_TOKEN_DIR/<name>.cf (mode 600) and prints one JSON line (stdout only):
+                     {"minted": "<32 hex token id>", "groups": ["<the six group names>"], "expires": "YYYY-MM-DDTHH:MM:SSZ", "account": "<32 hex account id>"}
+                     The pre-box judges "groups" (exactly the six of WANT_GROUPS), "expires" (at most 20 minutes away) and "account" (the account of the base env);
+                     chain.py judges the same fields (6 hours) on the box token, so a mint command that omits one fails HERE, not at chain step 9.
   PREBOX_DEL_CMD     a command run as `<cmd> <token id>`: deletes that token and exits 0 ONLY when the read back says it is gone
   PREBOX_TOKEN_DIR   the directory of the token file
 
@@ -37,6 +40,11 @@ CONFIGS_OK = ("a-c20", "a-c100", "wa-c100", "b")
 # an error on box w2; so the pre-box refuses it before any call (the job and the README state the same).
 CA_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 SPRINT_HOST = "rc1212-mysql.mysql.database.azure.com"
+ACCOUNT_RE = r"32ce15b8[0-9a-f]{24}"
+WANT_GROUPS = {"Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write", "Workers Observability Read",
+               "Account: SSL and Certificates Read"}
+PREBOX_MAX_LIFE_S = 20 * 60
+VALUE_CHARS = re.compile(r"^[A-Za-z0-9_.:@+/=-]*$")  # what the job's creds_keys_ok accepts in a value
 TOKEN_HOURS = "0.17"
 
 
@@ -86,8 +94,8 @@ def local_check(run, label, configs, env):
     missing = [k for k in need if not env.get(k)]
     if missing:
         raise Fail("local-check: PREBOX_BASE_ENV lacks %s" % " ".join(missing))
-    if not re.fullmatch(r"[0-9a-f]{32}", env["CLOUDFLARE_ACCOUNT_ID"]):
-        raise Fail("local-check: CLOUDFLARE_ACCOUNT_ID is not a 32 hex id")
+    if not re.fullmatch(ACCOUNT_RE, env["CLOUDFLARE_ACCOUNT_ID"]):
+        raise Fail("local-check: CLOUDFLARE_ACCOUNT_ID is not this org's account (the 32 hex id that starts 32ce15b8)")
     if dbs_of(configs):
         if not CA_UUID.fullmatch(env["HD_CA_CERT_ID"]):
             raise Fail("local-check: HD_CA_CERT_ID is not a UUID with dashes (36 characters): a 32 hex id fails the Hyperdrive create (box w2)")
@@ -166,19 +174,54 @@ def gather_check(job_path, text, scan_py):
         subprocess.run(["rm", "-rf", d])
 
 
-def creds_dryrun(job_path, configs, base_keys, scan_py):
-    """Offline, seconds, dummy values: the creds file as release() will build it, then the job's creds_keys_ok, then the finalize's gather."""
+def min_value_len(scan_py):
+    """The shortest secret the finalize's gather accepts: redact.MIN_VALUE, read from redact.py beside scan.py."""
+    try:
+        m = re.search(r"^MIN_VALUE\s*=\s*(\d+)", open(os.path.join(os.path.dirname(os.path.abspath(scan_py)), "redact.py")).read(), re.M)
+    except OSError:
+        m = None
+    if not m:
+        raise Fail("creds-check: redact.py has no MIN_VALUE to judge the secrets by")
+    return int(m.group(1))
+
+
+def real_values_check(want, base, scan_py):
+    """The REAL values of the base env (never printed, never their text in a message): a character outside the job's value set, or a secret-named value shorter than
+    redact.MIN_VALUE, is refused here and not at the chain's release or the job's finalize. The token is a dummy at this point (it is minted later)."""
+    short = min_value_len(scan_py)
+    for k in want:
+        if k == "CLOUDFLARE_API_TOKEN":
+            continue
+        v = base.get(k, "")
+        if not VALUE_CHARS.match(v):
+            raise Fail("creds-check: the value of %s has a character outside A-Za-z0-9_.:@+/=-" % k)
+        if re.search(r"PASS|SECRET|TOKEN|KEY|PW", k) and len(v) < short:
+            raise Fail("creds-check: the value of %s is shorter than %d characters" % (k, short))
+
+
+def creds_dryrun(job_path, configs, base, scan_py):
+    """Offline, seconds: the creds file as release() will build it (dummy values), the REAL values of the base env judged, then the job's creds_keys_ok, then the finalize's gather."""
     try:
         want = job_want(job_path, configs)
     except OSError:
         raise Fail("creds-check: the job script cannot be read")
+    real_values_check(want, base, scan_py)
     dummy = "dummy" + "x" * 30
-    src = {k: dummy for k in set(base_keys) | {"CLOUDFLARE_API_TOKEN"}}
+    src = {k: dummy for k in set(base) | {"CLOUDFLARE_API_TOKEN"}}
     text = creds_text(want, src)
     msg = creds_keys_message(job_path, configs, text)
     if msg:
         raise Fail("creds-check: the job's creds_keys_ok refuses the creds file: %s" % msg)
     gather_check(job_path, text, scan_py)
+
+
+def chain_left(expires):
+    """Seconds from now to an ISO UTC time, or None when it does not read."""
+    import calendar
+    try:
+        return calendar.timegm(time.strptime(str(expires), "%Y-%m-%dT%H:%M:%SZ")) - time.time()
+    except ValueError:
+        return None
 
 
 def run_cmd(argv, env, step, capture=False):
@@ -236,7 +279,7 @@ def main(argv):
                 raise Fail("local-check: lat_cf.py is not at %s" % lat)
             base = read_env_file(os.environ["PREBOX_BASE_ENV"])
             local_check(run, label, configs, base)
-            creds_dryrun(opt("--job", JOB_DEFAULT), configs, list(base), opt("--scan", SCAN_DEFAULT))
+            creds_dryrun(opt("--job", JOB_DEFAULT), configs, base, opt("--scan", SCAN_DEFAULT))
             print("pre-box %s: configs %s, sha %s" % (run, " ".join(configs), sha[:12]))
             # mint: a short token by the SAME path the box token comes from (the operator's command)
             name = "mr1214l-pb%s" % label
@@ -252,6 +295,13 @@ def main(argv):
                 token_id = m["minted"]  # set first: a token that was made is deleted on every exit, even when the rest of the mint step failed
             if rc != 0 or token_id is None:
                 raise Fail("mint: the mint command failed or printed no token id")
+            if set(m.get("groups") or []) != WANT_GROUPS or len(m.get("groups") or []) != 6:
+                raise Fail("mint: the token does not hold exactly the six groups (the mint output has no \"groups\" or the wrong ones)")
+            left = chain_left(m.get("expires"))
+            if left is None or left > PREBOX_MAX_LIFE_S:
+                raise Fail("mint: the mint output has no readable \"expires\", or it is more than 20 minutes away")
+            if m.get("account") != base["CLOUDFLARE_ACCOUNT_ID"]:
+                raise Fail("mint: the token is not on the account of the base env (the mint output has no \"account\" or another one)")
             try:
                 tok = open(tfile).read().strip()
             except OSError:

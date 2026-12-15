@@ -170,7 +170,16 @@ d = os.environ["STUB_DIR"]
 open(os.path.join(d, "mint.calls"), "a").write(" ".join(sys.argv[1:]) + "\n")
 name = sys.argv[1]
 fd = os.open(os.path.join(os.environ["PREBOX_TOKEN_DIR"], name + ".cf"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600); os.write(fd, b"tok-" + b"x" * 20); os.close(fd)
-print(json.dumps({"minted": "a" * 32}))
+import time
+j = {"minted": "a" * 32, "groups": sorted(["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write", "Workers Observability Read", "Account: SSL and Certificates Read"]),
+     "expires": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 600)), "account": "32ce15b8adb82f5a85b67d6c46b28177"}
+mode = os.environ.get("STUB_MINT_MODE", "")
+if mode == "nogroups": del j["groups"]
+if mode == "fivegroups": j["groups"] = j["groups"][:5]
+if mode == "noexpires": del j["expires"]
+if mode == "longlife": j["expires"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+if mode == "noaccount": del j["account"]
+print(json.dumps(j))
 '''
 DEL_STUB = r'''#!/usr/bin/env python3
 import os, sys
@@ -288,7 +297,7 @@ def kind(argv):
 class Deps:
     def __init__(self, script=None, groups=None, expires=None):
         self.calls, self.t, self.says, self.script = [], 1000.0, [], script or {}
-        self.groups = groups; self.expires = expires
+        self.groups = groups; self.expires = expires; self.account = "32ce15b8adb82f5a85b67d6c46b28177"
         self.polls = {}
     def now(self): return self.t
     def sleep(self, s): self.t += s
@@ -303,10 +312,12 @@ class Deps:
         if tag in self.script:
             r = self.script[tag]
             return r(argv) if callable(r) else r
-        if tag == "az" and "show" in argv: return 0, self.script.get("ip", "203.0.113.7") + "\n"
+        if tag == "az" and "show" in argv:
+            if "mr1214l-w4" in argv: return (0 if self.script.get("old_rule_stays") else 1), ""   # the old box's rule: gone after the delete
+            return 0, self.script.get("ip", "203.0.113.7") + "\n"
         if tag == "MINT":
-            if self.groups is None: return 0, json.dumps({"minted": "b" * 32, "expires": self.expires, "groups": sorted(chain.WANT_GROUPS)}) + "\n"
-            return 0, json.dumps({"minted": "b" * 32, "expires": self.expires, "groups": self.groups}) + "\n"
+            j = json.dumps({"minted": "b" * 32, "expires": self.expires, "groups": sorted(chain.WANT_GROUPS) if self.groups is None else self.groups, "account": self.account}) + "\n"
+            return 0, j + self.script.get("mint_tail", "")
         return 0, "ok\n"
 
 def chain_args(td, old=True, **kw):
@@ -334,7 +345,7 @@ check("chain release (box w5): the creds file it puts holds ONLY the WANT keys f
       (sorted(l.split("=")[0] for l in seen["text"].splitlines()), prebox.creds_keys_message(REAL_JOB, ["wa-c100"], seen["text"])),
       (sorted("CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID AZ_MYSQL_HOST HD_CA_CERT_ID C100_USER C100_PASSWORD C100_DATABASE".split()), None))
 check("chain control: every step runs once, in order, and ends CHAIN OK", (rc, order(d)[0], [o for o in order(d) if o not in ("status",)], d.says[-1].startswith("CHAIN OK")),
-      (0, "create", ["create", "az", "az", "fetch", "destroy", "DEL", "prebox.py", "MINT", "release"], True))
+      (0, "create", ["create", "az", "az", "fetch", "destroy", "az", "az", "DEL", "prebox.py", "MINT", "release"], True))
 td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = (1, "fetch failed\n")
 try:
     chain.run_chain(chain_args(td), d); got = None
@@ -371,6 +382,56 @@ try:
 except chain.Stop as e:
     got = e.step
 check("chain RED: a token that lives over 6 h 10 min stops at `mint policy`", got, "mint policy")
+
+# ---- ernst review of #2579: the mint, the release stop, the old rule
+def run_stop(d, td):
+    try:
+        chain.run_chain(chain_args(td), d); return None
+    except chain.Stop as e:
+        return e
+tokfile = lambda td: os.path.join(td, "tok", "mr1214l-w5-cf.cf")
+td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = fetch_ok(td); d.script["mint_tail"] = "WARNING: something on stderr after the JSON line\n"
+e = run_stop(d, td)
+check("chain mint (ernst 2a): a stderr warning AFTER the JSON line does not hide the token id: the chain goes on and ends OK", (e, d.says[-1].startswith("CHAIN OK")), (None, True))
+td = tmp(); d = Deps(groups=["Workers Scripts Write"], expires=fresh_expires()); d.script["box.py:fetch"] = fetch_ok(td); d.script["mint_tail"] = "WARNING: after\n"; d.script["DEL"] = lambda argv: (1, "no\n") if argv[-1] == "b" * 32 else (0, "ok\n")
+e = run_stop(d, td)
+check("chain mint RED (ernst 2a,2b): wrong groups + a warning line + a delete that exits 1: the stop line names the token id and says it is NOT confirmed deleted (LIVE)",
+      (e.step, "b" * 32 in e.why, "NOT confirmed deleted" in e.why), ("mint policy", True, True))
+check("chain mint RED (ernst 2c): no token file is left on disk after a mint stop", os.path.exists(tokfile(td)), False)
+td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = fetch_ok(td); d.script["MINT"] = (0, "no json here\n")
+e = run_stop(d, td)
+check("chain mint RED (ernst 2c): a mint that prints no token id stops at mint and leaves no token file", (e.step, os.path.exists(tokfile(td))), ("mint", False))
+td = tmp(); d = Deps(expires=fresh_expires()); d.account = "0" * 32; d.script["box.py:fetch"] = fetch_ok(td)
+e = run_stop(d, td)
+check("chain mint RED (ernst 4): a token on ANOTHER account stops at mint policy and is deleted", (getattr(e, "step", None), "account" in getattr(e, "why", ""), "deleted" in getattr(e, "why", "") and "NOT" not in getattr(e, "why", "")), ("mint policy", True, True))
+td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = fetch_ok(td); d.script["box.py:release"] = (1, "release failed\\n")
+e = run_stop(d, td)
+check("chain release RED (ernst 6): a release that fails deletes the token (DEL ran after release) and the stop line names its id", (e.step, "b" * 32 in e.why, "deleted" in e.why, order(d)[-1]), ("release", True, True, "DEL"))
+check("chain release RED (ernst 6): no token file after a release stop", os.path.exists(tokfile(td)), False)
+td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = fetch_ok(td)
+e = run_stop(d, td)
+rules = [c for c in d.calls if c and c[0] == "az" and ("delete" in c or ("show" in c and "mr1214l-w4" in c))]
+check("chain old rule (ernst 7): after destroy the old box's Azure rule is deleted by its name and read back gone", ([("delete" in c) for c in rules], [c[c.index("--rule-name") + 1] for c in rules], order(d).index("destroy") < order(d).index("az", order(d).index("destroy"))),
+      ([True, False], ["mr1214l-w4", "mr1214l-w4"], True))
+td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = fetch_ok(td); d.script["old_rule_stays"] = True
+e = run_stop(d, td)
+check("chain old rule RED (ernst 7): a rule that still reads back after the delete stops at old-destroy, before the old token delete", (getattr(e, "step", None), [o for o in order(d) if o in ("DEL", "MINT")]), ("old-destroy", []))
+
+# the pre-box on the REAL values and on the mint output (ernst 3, 4, 5)
+for label, kw, want_step in (
+    ("a password shorter than the secret minimum", dict(base=(BASE % UUID).replace("pw100pw100pw100", "abc")), "creds-check"),
+    ("a password with a character outside the set", dict(base=(BASE % UUID).replace("pw100pw100pw100", "ab!cdefghijklmnop")), "creds-check"),
+    ("another account's id", dict(base=(BASE % UUID).replace("32ce15b8adb82f5a85b67d6c46b28177", "0" * 32)), "local-check"),
+    ("a mint output with no groups", dict(env_extra={"STUB_MINT_MODE": "nogroups"}), "mint"),
+    ("a mint output with five groups", dict(env_extra={"STUB_MINT_MODE": "fivegroups"}), "mint"),
+    ("a mint output with no expires", dict(env_extra={"STUB_MINT_MODE": "noexpires"}), "mint"),
+    ("a mint output with an expiry two hours away (the pre-box token is 10 minutes)", dict(env_extra={"STUB_MINT_MODE": "longlife"}), "mint"),
+    ("a mint output with no account", dict(env_extra={"STUB_MINT_MODE": "noaccount"}), "mint")):
+    rc, out, lat, mint, dele, mk, s = pre(**kw)
+    check("prebox RED (ernst 3/4/5): %s fails at %s, with no marker, and no value is printed" % (label, want_step),
+          (rc, "PREBOX FAIL: %s" % want_step in out, "abc" not in out.replace("PREBOX", "") or label != "a password shorter than the secret minimum", "ab!cdef" in out, mk), (3, True, True, False, None))
+    if want_step == "mint":
+        check("prebox RED (ernst 5): %s: the token that was made is deleted" % label, dele, ["a" * 32])
 td = tmp(); d = Deps(expires=fresh_expires()); d.script["box.py:fetch"] = fetch_ok(td); d.script["status:mr1214l-w5"] = lambda n: (0, "build-done False\nFAILED True\nprogress none\n")
 try:
     chain.run_chain(chain_args(td), d); got = None
