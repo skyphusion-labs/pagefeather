@@ -106,6 +106,9 @@ fresh; plan ok fail "$TEST_K"; gguard -- ACCOUNT_ID=$TEST_A
 ok "(h) the same root WITHOUT --creating: refused" "$([ "$RC" != 0 ] && [ "$(has 'could not be listed')" = 1 ] && echo 1 || echo 0)"
 fresh; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A WFP_STATE=r2
 ok "(h) --creating, WFP_STATE=r2, state cannot be listed: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
+fresh
+cenv WFP_STATE=r2 bash -c '. "$0"; pg_fresh_local_root "$1"' "$G/tests/prod-guard.sh" "$GR"
+ok "(h) WFP_STATE=r2 directly disqualifies a fresh root" "$([ "$?" != 0 ] && echo 1 || echo 0)"
 fresh; printf 'terraform {\n  backend "s3" {}\n}\n' > "$GR/extra.tf"; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
 ok "(h) --creating, a backend block in the root, state cannot be listed: refused" "$([ "$RC" != 0 ] && echo 1 || echo 0)"
 fresh; printf '{"terraform":{"backend":{"s3":{}}}}\n' > "$GR/extra.tf.json"; plan ok fail "$TEST_K"; gguard --creating -- ACCOUNT_ID=$TEST_A
