@@ -325,14 +325,17 @@ class R3(B4Case):
     """R3 ernst (2026-12-13), re-check of 3b1ba5f1: SHOULD 14 and the gaps."""
 
     def test_a_2mb_line_of_repeated_mysql_scans_fast(self):   # SHOULD 14: the gap was quadratic (64 kB took 8.3 s)
+        # The limit is on the CPU time of this process (time.process_time), not on wall time: a loaded runner stretches wall time (it failed in all 9 of ernst's #2559 runs at
+        # load above 100) but not the work the scan does. The quadratic defect costs CPU, so it still goes red here (64 kB took 8.3 s of CPU).
         import time
-        t0 = time.time(); b.scan_patterns(b"mysql " * (64 * 1024 // 6)); small = time.time() - t0
-        self.assertLess(small, 2.0, "64 kB took %.2f s: quadratic (fails fast, before the 2 MB case)" % small)
+        clock = time.process_time
+        t0 = clock(); b.scan_patterns(b"mysql " * (64 * 1024 // 6)); small = clock() - t0
+        self.assertLess(small, 2.0, "64 kB took %.2f s of CPU: quadratic (fails fast, before the 2 MB case)" % small)
         for unit in (b"mysql ", b"x mysql ", b"mysqld ", b"mysql a "):
             d = unit * (2 * 1024 * 1024 // len(unit))
-            t0 = time.time(); got = b.scan_patterns(d); dt = time.time() - t0
-            self.assertEqual(got, {}, unit); self.assertLess(dt, 2.0, "%r took %.2f s" % (unit, dt))
-        t0 = time.time(); got = b.scan_patterns(b"mysql " * 100000 + b"-h h -pS3cret"); self.assertLess(time.time() - t0, 2.0)
+            t0 = clock(); got = b.scan_patterns(d); dt = clock() - t0
+            self.assertEqual(got, {}, unit); self.assertLess(dt, 2.0, "%r took %.2f s of CPU" % (unit, dt))
+        t0 = clock(); got = b.scan_patterns(b"mysql " * 100000 + b"-h h -pS3cret"); self.assertLess(clock() - t0, 2.0)
         self.assertIn("mysql-cli-password", got)   # the control: the same instrument still sees a real hit at the end of that line
 
     def test_the_gap_is_bounded_and_the_space_form_is_a_hit(self):
