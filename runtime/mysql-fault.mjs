@@ -220,6 +220,19 @@ export function retryableRead(sql, tempTables = null) {
 	return retryVerdict(sql, tempTables).ok;
 }
 
+// Recognize CREATE TEMPORARY TABLE even when comments separate the keywords.
+export function isCreateTemporaryTable(sql) {
+	const token = /\s+|\/\*[\s\S]*?\*\/|--[ \t][^\n]*|#[^\n]*|([A-Za-z0-9_$]+)/gy;
+	for (const keyword of ['create', 'temporary', 'table']) {
+		let match;
+		do {
+			match = token.exec(sql);
+		} while (match && match[1] === undefined);
+		if (match?.[1].toLowerCase() !== keyword) return false;
+	}
+	return true;
+}
+
 // Return the table name without its schema. Accept both SQL identifier quote styles.
 const TEMP_TABLE_HEAD = /^\s*CREATE\s+TEMPORARY\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?/i;
 const TEMP_TABLE_PART = /^`(?:[^`]|``)+`|^"(?:[^"]|"")+"|^[A-Za-z0-9_$]+/;
