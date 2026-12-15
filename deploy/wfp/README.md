@@ -277,6 +277,15 @@ Each untouched site must be unchanged: its dispatcher's etag and `modified_on`, 
 
 ## Importing an existing site
 
+To move an archive between WfP, standalone Workers, and Bunny, use
+`OUT=site.tar.gz deploy/wfp/site export my-site` and
+`BUNDLE=site.tar.gz deploy/wfp/site import my-site`. The commands read the
+site's workspace and use its media bucket. Approach A also needs its direct
+MySQL login, with a host, port, and database that match its Hyperdrive
+origin. The [transfer matrix](../import/README.md#transfer-between-deployment-paths)
+shows the settings for the other paths.
+
+
 ```sh
 SQLITE=store.sqlite CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>   # a source that is already driver-made SQLite (see the limit below)
 DUMP=site.sql CONTENT=wp-content.tar.gz ./deploy/wfp/site import <name>         # a MySQL dump (--hex-blob)

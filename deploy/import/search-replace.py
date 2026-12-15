@@ -18,10 +18,12 @@ Not changed: the guid column (WordPress uses it as an identifier), the
 _wp_sqlite_* tables of the driver, and BLOB values. The script prints JSON:
 changed rows per table and column, and the skipped values.
 """
+import argparse
 import json
 import re
 import sqlite3
 import sys
+from urllib.parse import urlsplit
 
 ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$")
 
@@ -31,26 +33,47 @@ class NotSerialized(Exception):
 
 
 class Replacer:
-    def __init__(self, old_origin, new_origin):
+    def __init__(self, old_origin, new_origin, media_bases=(), legacy_fonts=False):
         host = old_origin.split("://", 1)[1]
-        new = new_origin.encode()
-        self.pairs = []
-        for scheme in ("https", "http"):
-            old = f"{scheme}://{host}".encode()
-            for o, n in ((old, new), (old.replace(b"/", b"\\/"), new.replace(b"/", b"\\/"))):
-                # Not when the host goes on (old.example.com.other.net).
-                self.pairs.append((re.compile(re.escape(o) + rb"(?![A-Za-z0-9.:-])"), n))
-        self.needle = host.encode()
+        replacements = {}
+        needles = [host.encode()]
+
+        def add(from_host, path, target):
+            new = target.encode()
+            for scheme in ("https", "http"):
+                old = f"{scheme}://{from_host}{path}".encode()
+                for o, n in ((old, new), (old.replace(b"/", b"\\/"), new.replace(b"/", b"\\/"))):
+                    tail = b"" if path else rb"(?![A-Za-z0-9.:-])"
+                    replacements[o] = (re.escape(o) + tail, n)
+
+        add(host, "", new_origin)
+        if legacy_fonts:
+            add(host, "/wp-content/fonts/", new_origin + "/wp-content/uploads/fonts/")
+        for media_base in media_bases:
+            parts = urlsplit(media_base)
+            if (not media_base.startswith(("https://", "http://"))
+                    or not ORIGIN_RE.fullmatch(f"https://{parts.netloc}")
+                    or parts.query or parts.fragment
+                    or not re.fullmatch(r"(?:/[A-Za-z0-9._~%+/-]*)?", parts.path)
+                    or any(p in (".", "..") for p in parts.path.split("/"))):
+                raise ValueError("media URL must be an HTTP or HTTPS base without credentials, query or fragment")
+            path = parts.path.rstrip("/") + "/"
+            add(parts.netloc, path, new_origin + "/wp-content/uploads/")
+            needles.append(parts.netloc.encode())
+
+        # Apply source prefixes once. A media path on the old site wins over the site origin.
+        pairs = [replacements[old] for old in sorted(replacements, key=len, reverse=True)]
+        self.pattern = re.compile(b"|".join(b"(" + pattern + b")" for pattern, _ in pairs))
+        self.targets = [target for _, target in pairs]
+        self.needles = tuple(dict.fromkeys(needles))
         self.skipped = 0
 
     def plain(self, b):
-        for old, new in self.pairs:
-            b = old.sub(lambda m: new, b)
-        return b
+        return self.pattern.sub(lambda m: self.targets[m.lastindex - 1], b)
 
     def value(self, b):
         """The changed bytes of one value, serialized or not."""
-        if self.needle not in b:
+        if not any(needle in b for needle in self.needles):
             return b
         try:
             out, end = self.walk(b, 0)
@@ -111,7 +134,7 @@ class Replacer:
             end = colon2 + 2 + m + 1
             if b[end - 1:end] != b"}":
                 raise NotSerialized
-            if self.needle in b[i:end]:
+            if any(needle in b[i:end] for needle in self.needles):
                 self.skipped += 1
             return b[i:end], end
         raise NotSerialized
@@ -133,11 +156,11 @@ def qid(name):
     return '"' + name.replace('"', '""') + '"'
 
 
-def run(path, old_origin, new_origin, dry_run):
+def run(path, old_origin, new_origin, dry_run, media_bases=(), legacy_fonts=False):
     for o in (old_origin, new_origin):
         if not ORIGIN_RE.match(o):
             sys.exit(f"not an origin (scheme://host[:port], no path): {o!r}")
-    r = Replacer(old_origin, new_origin)
+    r = Replacer(old_origin, new_origin, media_bases, legacy_fonts)
     con = sqlite3.connect(path)
     con.text_factory = bytes
     tables = [bytes(n).decode() for (n,) in con.execute(
@@ -149,9 +172,11 @@ def run(path, old_origin, new_origin, dry_run):
         for c in cols:
             if c.lower() == "guid":
                 continue
+            col = qid(c)
+            has_url = " OR ".join(f"instr({col}, ?) > 0" for _ in r.needles)
             rows = con.execute(
-                f"SELECT rowid, {qid(c)} FROM {qid(t)} WHERE typeof({qid(c)}) = 'text' AND instr({qid(c)}, ?) > 0",
-                (r.needle.decode(),)).fetchall()
+                f"SELECT rowid, {col} FROM {qid(t)} WHERE typeof({col}) = 'text' AND ({has_url})",
+                tuple(needle.decode() for needle in r.needles)).fetchall()
             n = 0
             for rowid, v in rows:
                 new = r.value(bytes(v))
@@ -168,7 +193,15 @@ def run(path, old_origin, new_origin, dry_run):
 
 
 if __name__ == "__main__":
-    a = [x for x in sys.argv[1:] if x != "--dry-run"]
-    if len(a) != 3:
-        sys.exit(__doc__)
-    run(a[0], a[1], a[2], "--dry-run" in sys.argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("database")
+    parser.add_argument("old_origin")
+    parser.add_argument("new_origin")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--media-from-url", action="append", default=[])
+    parser.add_argument("--legacy-fonts", action="store_true")
+    args = parser.parse_args()
+    try:
+        run(args.database, args.old_origin, args.new_origin, args.dry_run, args.media_from_url, args.legacy_fonts)
+    except ValueError as error:
+        sys.exit(f"search-replace: {error}")
