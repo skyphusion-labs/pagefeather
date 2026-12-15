@@ -441,8 +441,9 @@ async function addRun(ctx, a, env, io, adminPassword) {
     e.message = `${e.message}${left}`;
     throw e;
   }
+  let installed = null;
   try {
-    await (io.install || installWordPress)({ hostname: `${a.name}.${sub}.workers.dev`, scriptName: a.name, spikeToken: spike, adminPassword, siteName: a.name, title: env.SITE_TITLE || undefined, fetchImpl: io.siteFetchImpl || globalThis.fetch, log: err });
+    installed = await (io.install || installWordPress)({ hostname: `${a.name}.${sub}.workers.dev`, scriptName: a.name, spikeToken: spike, adminPassword, siteName: a.name, title: env.SITE_TITLE || undefined, fetchImpl: io.siteFetchImpl || globalThis.fetch, log: err });
   } catch (e) {
     throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind)}`);
   }
@@ -457,6 +458,11 @@ async function addRun(ctx, a, env, io, adminPassword) {
   }
   // O3: the post-install check (#1723), approach A only: judge the new site as the operator and as a visitor before calling it done. The site
   // token is the one generated above (in memory; the check sends it only in the x-spike-token header of a request to this site's own origin).
+  // pagefeather#2576: "already installed" means the database held WordPress before this run, so the password generated above was never set.
+  // The file that holds it is removed (a password that is not the site's must not sit there), and the run ends non-zero below.
+  const already = Boolean(installed && installed.already);
+  let fileLeft = false; // the admin file still holds a password that does not work (the removal failed)
+  if (already) { try { (io.removeFile || unlinkSync)(a.adminFile); } catch (e) { if (!e || e.code !== 'ENOENT') fileLeft = true; } }
   let check = null;
   if (a.kind === 'a') {
     check = await checkSite({
@@ -466,15 +472,25 @@ async function addRun(ctx, a, env, io, adminPassword) {
       sleep: sleepOf(io),
       ...(io.checkFetch ? { fetchImpl: io.checkFetch, settleMs: 0, retryMs: 0 } : {}),
     });
+    // pagefeather#2576: "passed" also means the admin file's password logs in. Not run when the site was not judged, or was already installed.
+    if (!already && !check.pending && !check.notChecked) {
+      const login = await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch });
+      if (!login.ok) check = { ...check, ok: false, results: [...check.results, { level: 'FAIL', text: login.reason }] };
+      else check = { ...check, results: [...check.results, { level: 'OK', text: 'admin login: the password in the admin file logs in' }] };
+    }
     err(formatCheck(check));
   }
   const checkState = check === null ? 'not run' : check.ok ? 'passed' : check.pending ? 'pending' : 'failed';
   out(JSON.stringify({
-    name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, tokenFile: a.tokenFile || null,
+    name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, ...(already ? { admin: { user: 'admin', passwordFile: fileLeft ? a.adminFile : null }, alreadyInstalled: true, ...(fileLeft ? { adminFileHoldsWrongPassword: true } : {}) } : {}), tokenFile: a.tokenFile || null,
     ...(check ? { check: checkState } : {}),
     ...(onboarded ? { database: { hyperdriveId: onboarded.hyperdrive_id, provider: 'planetscale', org: onboarded.ps_org || null, name: onboarded.ps_database || null, madeBy: 'worker add' } } : {}),
   }, null, 2));
   // O4: the site URL and the way in, last.
+  if (already) {
+    err(`worker add ${a.name}: ADDED, but the database already held WordPress. The install changed nothing: the old admin login still applies, and no working password was written (${fileLeft ? `${a.adminFile} could NOT be removed and holds a password that does NOT work: delete it by hand` : `${a.adminFile} was removed`}). Log in at ${origin}/wp-login.php with the password the database had before. If it is lost, use "Lost your password?" on that page (needs site mail), or reset it in the database. For a clean site, use an empty database. Exit status 1.`);
+    return 1;
+  }
   err(`Site: ${origin}   Log in at ${origin}/wp-login.php as admin.`);
   err(`The admin password is in ${a.adminFile} (mode 600), not printed. Log in as admin, change it, then delete that file. The site token is in the token file, or was not kept.`);
   if (check && check.pending) {
@@ -486,6 +502,38 @@ async function addRun(ctx, a, env, io, adminPassword) {
     return 1;
   }
   return 0;
+}
+// A Set-Cookie that SETS a wordpress_logged_in_ cookie: a non-empty value, and not already expired (WordPress clears the cookie with an empty
+// value, Max-Age=0 or a past Expires, and a failed login can carry that).
+function setsLoginCookie(line) {
+  const m = /(?:^|[\s,;])wordpress_logged_in_[^=;\s]*=([^;]*)((?:;.*)?)/.exec(String(line));
+  if (!m) return false;
+  let v = m[1];
+  try { v = decodeURIComponent(v); } catch { /* keep the raw value */ }
+  if (v.trim() === '') return false;
+  const attrs = m[2];
+  const age = /;\s*max-age\s*=\s*(-?\d+)/i.exec(attrs);
+  if (age && Number(age[1]) <= 0) return false;
+  const exp = /;\s*expires\s*=\s*([^;]+)/i.exec(attrs);
+  if (exp) { const t = Date.parse(exp[1]); if (Number.isFinite(t) && t <= Date.now()) return false; }
+  return true;
+}
+// pagefeather#2576: log in as admin with the password the admin file holds. Success is a 302 that sets a wordpress_logged_in_ cookie; a wrong
+// password answers 200 with the login form and an error. Anything else, or no answer, fails (fail closed). The password goes only to this origin
+// and no redirect is followed. The reason never holds the password.
+export async function verifyAdminLogin({ origin, password, fetchImpl = globalThis.fetch, timeoutMs = 30000 }) {
+  let res;
+  try {
+    res = await fetchImpl(`${origin}/wp-login.php`, {
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: 'wordpress_test_cookie=WP%20Cookie%20check', 'user-agent': 'pagefeather-site-check/1' },
+      body: new URLSearchParams({ log: 'admin', pwd: password, 'wp-submit': 'Log In', redirect_to: `${origin}/wp-admin/`, testcookie: '1' }).toString(),
+    });
+    await res.text();
+  } catch { return { ok: false, reason: 'admin login: no answer from wp-login.php, so the password in the admin file was not proven' }; }
+  const cookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [res.headers.get('set-cookie') || ''];
+  if (res.status >= 300 && res.status < 400 && cookies.some(setsLoginCookie)) return { ok: true };
+  return { ok: false, reason: `admin login: wp-login.php did not accept the password in the admin file (HTTP ${res.status}, no login cookie). The admin file is not the site's password` };
 }
 const siteFinishCheck = (origin, tokenFile) => `SPIKE_TOKEN="$(cat '${String(tokenFile).replace(/'/g, "'\\''")}')" deploy/doctor --check '${origin}' (from a clone of the repository: the npm package does not ship deploy/doctor)`;
 

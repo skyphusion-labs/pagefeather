@@ -2,6 +2,8 @@
 
 **New here? Pick your plan.** [Workers Free: Start here](start-here.md). [Workers Paid: Start here](start-paid.md). Each page covers how to install a site, how to log in, the limits and how to remove it. Every other way is on [Other ways to install](other-ways-to-install.md).
 
+**On Workers Free and want the MySQL option?** [Move a Free blog to Azure MySQL](move-to-azure.md) (a new site and a copy; not yet proven end to end).
+
 **Plugins and themes:** you add them when you deploy, not in wp-admin. [How to add, update and remove them](plugins-and-themes.md).
 
 This page helps you pick a path. It is for you if you want to run a WordPress site, or a WooCommerce site, on Cloudflare. The research behind the figures lives on the [engineering pages](../engineering/README.md). The full list of pages is the [docs map](../README.md).

@@ -144,6 +144,7 @@ Keep this password safe. The folder `deploy/terraform/terraform.tfstate.d/` hold
 - **A real WooCommerce store from a clone:** the MySQL option, in [its own Start here](start-here-mysql.md).
 - **All other ways:** [Other ways to install](other-ways-to-install.md).
 - **Move an existing site here:** [import from a mysqldump](../../deploy/import/README.md).
+- **Move this Free blog to the MySQL option on Azure:** [Move a Free blog to Azure MySQL](move-to-azure.md). It is optional and not yet proven end to end.
 - **Every setting, for engineers:** the [full reference](../../deploy/README.md).
 
 ## 2. How do I get to my site?

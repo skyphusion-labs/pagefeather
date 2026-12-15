@@ -7,6 +7,7 @@ The [README](../../README.md) gives one start for each plan: [Workers Free](star
 | One MySQL store from a clone, with `deploy/deploy.sh` (Workers Paid, and a MySQL server you pay for) | [Start here: MySQL](start-here-mysql.md) |
 | Many sites on one account, on Workers for Platforms ($30 a month) | [Onboarding](onboarding.md), [operator guide](operator.md) |
 | Many sites, with a Deploy button and no terminal | [the site manager](../../deploy/oneclick/README.md) |
+| To move a Free blog to the MySQL option on Azure | [Move a Free blog to Azure MySQL](move-to-azure.md) |
 | To move an existing site here | [import from a mysqldump](../../deploy/import/README.md) |
 | To come from cPanel or a LAMP host | [From a LAMP host](from-lamp.md) |
 | Every setting, for engineers | [the deploy reference](../../deploy/README.md) |
