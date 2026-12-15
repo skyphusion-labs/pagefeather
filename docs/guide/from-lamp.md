@@ -6,6 +6,8 @@ page is a translation, not a sales pitch. It maps the jobs you do now, one to on
 Platforms, so you can do them without a server to keep alive and patch. Where this way gives
 something up, we say so plainly.
 
+To move a site you already have, read [Adopt an existing site](adopt-existing-site.md).
+
 It leads into the framework quickstart (`docs/guide/framework.md`). If the words "Worker", "Durable
 Object" and "R2" are new to you, read this page first and the quickstart second, for the commands.
 In short: a Worker is code that Cloudflare runs at its edge locations; a Durable Object is one

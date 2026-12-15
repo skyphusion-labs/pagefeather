@@ -107,4 +107,4 @@ npx pagefeather@<version> worker add --kind a my-site --planetscale --token-file
 
 ## Other ways to install
 
-Many sites on one account, a clone with `deploy.sh`, import of an existing site, and the one-click manager: see [Other ways to install](other-ways-to-install.md).
+Many sites on one account, a clone with `deploy.sh`, import of an existing site ([adopt it on Azure MySQL](adopt-existing-site.md)), and the one-click manager: see [Other ways to install](other-ways-to-install.md).

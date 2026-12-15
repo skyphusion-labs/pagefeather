@@ -181,7 +181,7 @@ Keep this password safe. The folder `deploy/terraform/terraform.tfstate.d/` hold
 - **Your site:** `https://my-store.<your-workers.dev-name>.workers.dev`. Step 4 prints it.
 - **wp-admin:** add `/wp-admin/` to that address. The user name is `admin`. The password is the one from step 5.
 - **The shop:** add `/shop/`.
-- **Move an existing WordPress site in:** see [import, variant a and a2](../../deploy/import/README.md#variant-a-and-a2). It loads the database with the `mysql` client (`A_LOAD_VIA=mysql`).
+- **Move an existing WordPress site in:** follow [Adopt an existing site](adopt-existing-site.md). The engineering detail is in [import, variant a and a2](../../deploy/import/README.md#variant-a-and-a2). It loads the database with the `mysql` client (`A_LOAD_VIA=mysql`).
 
 The first settings to check are the same as in [Start here](start-here.md#2-how-do-i-get-to-my-site). To update a release install, fetch the tags with `git fetch origin --tags`, then run the step 3 switch command with the new release tag. On main, use `git pull --ff-only`. In the same clone, run the step 4 command again with the same site name and settings.
 
