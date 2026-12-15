@@ -68,7 +68,9 @@ Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every
 * A halt writes `run_root/halt/<account8>.json`; every lane on the account reads it before every mint; it deletes every live box's tokens first, then destroys the boxes (MUST 7).
 * An `exclusive` kind (the c1 row) runs only while no other lane lock on the account is held, and other lanes refuse to mint while its marker exists (MUST 9). The marker is written first,
   then the other locks and markers are read, and a refusal removes it, so two lanes that begin at once never both pass. #2549 holds no lane lock and the broker cannot see it run, so a c1 row
-  also needs the lead's record `lane-<letter>/c1-idle.json`: `{"account", "idle": [every declared user of the account], "recorded_utc"}`, at most 12 h old. Without it the row is not run.
+  also needs the lead's record `lane-<letter>/c1-idle.json`. Set `account` to the account ID and `idle` to the list of every declared user of the account.
+  Set `recorded_utc` to an observation at most 30 minutes old and `hold_until_utc` to a time that covers the full token lifetime.
+  Use `YYYY-MM-DDTHH:MM:SSZ` for both times. The broker checks the record before it starts the row and again before it mints the token.
 * The parallel caps on an account (the declared users included) fit in the FREE Hyperdrive configs: 25 minus the configs the lead's baseline holds (checked at the preflight, MUST 9).
 * Results sit on the results account, which is in no lane and holds no box token (MUST 8). A presign is limited to `box/<lane prefix>*` of the lane's own bucket.
 * Box tokens are account tokens named `<stem>-cf`, 3 h at most, up to 24 h only for a kind that states `life_reason` (MUST 14); a token is gone only when its own verify reads 401.

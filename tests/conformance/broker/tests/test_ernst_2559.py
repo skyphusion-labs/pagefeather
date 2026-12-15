@@ -530,17 +530,35 @@ class F9DeclaredIdleRecord(B4Case):
     NOW = 1797300000
 
     def rec(self, **kw):
-        r = {"account": PAID, "idle": ["l"], "recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.NOW - 600))}
-        r.update(kw)
-        return r
+        record = {
+            "account": PAID, "idle": ["l"],
+            "recorded_utc": b.iso(self.NOW - 600),
+            "hold_until_utc": b.iso(self.NOW + par.BOX_LIFE_CAP_S),
+        }
+        record.update(kw)
+        return record
 
     def test_a_fresh_full_record_passes_and_every_gap_is_refused(self):
-        par.check_declared_idle(self.rec(), self.lanes, PAID, self.NOW)   # the control
-        bad = {"no record": None, "another account": self.rec(account="5" * 32), "a declared user missing": self.rec(idle=[]), "an extra key": dict(self.rec(), note="x"),
-               "stale (13 h)": self.rec(recorded_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.NOW - 13 * 3600))),
-               "in the future": self.rec(recorded_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.NOW + 3600))), "not a time": self.rec(recorded_utc="today")}
-        for label, r in bad.items():
-            with self.assertRaises(b.Refused, msg=label): par.check_declared_idle(r, self.lanes, PAID, self.NOW)
+        par.check_declared_idle(self.rec(), self.lanes, PAID, self.NOW, par.BOX_LIFE_CAP_S)
+        bad = {
+            "no record": None,
+            "another account": self.rec(account="5" * 32),
+            "a declared user missing": self.rec(idle=[]),
+            "ill-typed idle list": self.rec(idle=[1, "l"]),
+            "an extra key": dict(self.rec(), note="x"),
+            "no hold": {k: v for k, v in self.rec().items() if k != "hold_until_utc"},
+            "hold one second short": self.rec(hold_until_utc=b.iso(self.NOW + par.BOX_LIFE_CAP_S - 1)),
+            "stale (31 min)": self.rec(recorded_utc=b.iso(self.NOW - 31 * 60)),
+            "in the future": self.rec(recorded_utc=b.iso(self.NOW + 1)),
+            "not a time": self.rec(recorded_utc="today"),
+            "invalid date": self.rec(recorded_utc="2026-13-15T00:00:00Z"),
+            "invalid hold": self.rec(hold_until_utc="2026-12-32T00:00:00Z"),
+        }
+        for label, record in bad.items():
+            with self.subTest(label=label), self.assertRaises(b.Refused):
+                par.check_declared_idle(record, self.lanes, PAID, self.NOW, par.BOX_LIFE_CAP_S)
+        with self.assertRaises(b.Refused):
+            par.check_declared_idle(self.rec(), self.lanes, PAID, self.NOW, 12 * 3600)
 
 
 class F10HyperdriveRoom(B4Case):
@@ -714,7 +732,8 @@ class F5Main(MainCase):
 
     def idle_record(self):
         """Finding 9 (c): the lead's record that every declared user of the account (l, #2549) is idle."""
-        rec = {"account": PAID, "idle": ["l"], "recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        now = time.time()
+        rec = {"account": PAID, "idle": ["l"], "recorded_utc": b.iso(now), "hold_until_utc": b.iso(now + par.LIFE_HARD_CAP_S + 60)}
         json.dump(rec, open(os.path.join(self.tmp, "lead", "lane-p", "c1-idle.json"), "w"))
 
     def test_no_row_starts_while_an_exclusive_row_runs(self):
