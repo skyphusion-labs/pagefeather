@@ -71,11 +71,67 @@ red("a job in flow style that hides its body", ci.replace("  coverage:\n", "  ci
 red("a part with permissions", ci.replace("  %s:\n" % parts[1], "  %s:\n    permissions: write-all\n" % parts[1], 1), want="has `permissions:`")
 red("a part with concurrency", ci.replace("  %s:\n" % parts[1], "  %s:\n    concurrency: {group: x, cancel-in-progress: true}\n" % parts[1], 1), want="has `concurrency:`")
 red("a path filter on a trigger", ci.replace("  pull_request:\n", "  pull_request:\n    paths: ['docs/**']\n", 1), want="path filter")
-red("a workflow-level concurrency", ci.replace("permissions:\n  contents: read\n", "concurrency:\n  group: x\n  cancel-in-progress: true\npermissions:\n  contents: read\n", 1), want="workflow-level concurrency")
+conc = re.search(r"^concurrency:\n(?:  [^\n]*\n)+", ci, re.M).group(0)
+check("the real ci.yml carries the one allowed concurrency block", conc.count("\n") == 3 and cs.concurrency_ok(ci))
+def conc_to(block):
+    return ci.replace(conc, block, 1)
+CG = "  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}\n"
+CC = "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
+red("a workflow-level concurrency, cancel-in-progress true", conc_to("concurrency:\n" + CG + "  cancel-in-progress: true\n"), want="workflow-level concurrency")
+red("a workflow-level concurrency, a group with no run_id fallback", conc_to("concurrency:\n  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number }}\n" + CC), want="workflow-level concurrency")
+red("a workflow-level concurrency, a fixed group", conc_to("concurrency:\n  group: x\n" + CC), want="workflow-level concurrency")
+red("a workflow-level concurrency, cancel keyed on merge_group", conc_to("concurrency:\n" + CG + "  cancel-in-progress: ${{ github.event_name == 'merge_group' }}\n"), want="workflow-level concurrency")
+red("a workflow-level concurrency, cancel keyed on push", conc_to("concurrency:\n" + CG + "  cancel-in-progress: ${{ github.event_name == 'push' }}\n"), want="workflow-level concurrency")
+red("a workflow-level concurrency, cancel-in-progress missing", conc_to("concurrency:\n" + CG), want="workflow-level concurrency")
+red("a workflow-level concurrency, an extra key", conc_to("concurrency:\n" + CG + CC + "  extra: 1\n"), want="workflow-level concurrency")
+red("a workflow-level concurrency, cancel-in-progress widened with an or", conc_to("concurrency:\n" + CG + "  cancel-in-progress: ${{ github.event_name == 'pull_request' || true }}\n"), want="workflow-level concurrency")
+red("a job-level concurrency on the aggregator", ci.replace("    if: always()\n", "    if: always()\n    concurrency: {group: x, cancel-in-progress: true}\n", 1), want="aggregator has `concurrency:`")
 red("a part without its setup step", ci.replace("      - run: php -v\n", "", 1), want="setup steps")
 red("the coverage checkout persists credentials", ci.replace("      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: Install pcov", "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - name: Install pcov", 1), want="coverage job checks out")
 # the failure text says the fix
 red("a step added to a part says where the baseline is", ci.replace("      - name: PHP syntax\n", "      - name: PHP syntax\n        run: true\n      - name: A new step\n", 1), want="add it to tests/ci/ci-steps-baseline.txt in the same PR")
 red("a step dropped says the baseline edit is the reviewed act", ci.replace("      - name: PHP syntax\n        run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n", "", 1), want="the baseline edit is the reviewed act")
+# TM-CT1216-9: the whole file is read, not the text before `jobs:`
+red("a second top-level concurrency after the jobs", ci.rstrip("\n") + "\n" + conc, want="twice")
+red("a top-level concurrency after the jobs and none before", ci.replace(conc, "", 1).rstrip("\n") + "\n" + conc.replace("pull_request.number || github.run_id", "pull_request.number", 1), want="workflow-level concurrency")
+red("a top-level key not in the allowlist", ci.rstrip("\n") + "\ndefaults:\n  run:\n    shell: bash\n", want="top-level key 'defaults'")
+red("a paths filter under a trigger", ci.replace("  merge_group:\n", "  merge_group:\n    paths: ['docs/**']\n", 1), want="path filter")
+red("a second on: after the jobs hiding a path filter", ci.rstrip("\n") + "\non:\n  pull_request:\n    paths: ['x']\n", want="twice")
+# the nightly check workflow (#2632): a scheduled job with a write token, so it must stay inert (ernst TM-CI1207, TM-CT1216-26)
+chk = open(os.path.join(cs.ROOT, ".github", "workflows", "ci-nightly-check.yml"), encoding="utf-8").read()
+def chk_errs(t):
+    e = []
+    t = re.sub(r"^[ \t]*#[^\n]*\n", "", t, flags=re.M)  # a comment may say the word checkout
+    if not re.search(r"^on:\n  schedule:\n    - cron: '[0-9]+ [0-9]+ \* \* \*'\n  workflow_dispatch:\n", t, re.M):
+        e.append("trigger")
+    if not re.search(r"^permissions: \{\}\s*$", t, re.M):
+        e.append("top-level permissions")
+    if re.search(r"checkout|download-artifact|^\s+-?\s*uses:", t, re.M):
+        e.append("checkout, artifact or action")
+    if "${{" in t.split("    steps:\n", 1)[-1]:
+        e.append("interpolation in run")
+    perms = re.findall(r"^      ([a-z-]+): (\w+)\s*$", t.split("    env:", 1)[0], re.M)
+    if perms != [("actions", "read"), ("issues", "write")]:
+        e.append("job permissions")
+    if not re.search(r"^  check:\n", t, re.M) or re.search(r"^  ci:\n", t, re.M):
+        e.append("job id")
+    if "max_age=93600 # 26 h" not in t or '"$age" -gt "$max_age"' not in t:
+        e.append("26 h bound")
+    if "event=schedule" not in t or "branch=main" not in t:
+        e.append("scheduled main run")
+    return e
+check("the real ci-nightly-check.yml is inert %s" % chk_errs(chk), chk_errs(chk) == [])
+for label, mut, want in (
+    ("a checkout in the nightly check", chk.replace("    steps:\n", "    steps:\n      - uses: actions/checkout@v4\n", 1), "checkout"),
+    ("no top-level permissions in the nightly check", chk.replace("permissions: {}\n", "", 1), "top-level"),
+    ("a wider job permission in the nightly check", chk.replace("      issues: write\n", "      issues: write\n      contents: write\n", 1), "job permissions"),
+    ("a context interpolated in the nightly run block", chk.replace('title="ci nightly failed on main"', 'title="${{ github.head_ref }}"', 1), "interpolation"),
+    ("the 26 h bound removed", chk.replace("max_age=93600 # 26 h in seconds", "max_age=999999999", 1), "26 h bound"),
+    ("the age test removed", chk.replace('"$age" -gt "$max_age"', "false", 1), "26 h bound"),
+    ("the nightly check reading any event", chk.replace("event=schedule", "event=push", 1), "scheduled main run"),
+    ("the nightly check trigger a push", chk.replace("  schedule:\n    - cron: '23 8 * * *'\n", "  push:\n", 1), "trigger"),
+    ("the nightly check job named ci", chk.replace("  check:\n", "  ci:\n", 1), "job id"),
+):
+    check("%s -> red (%s)" % (label, want), want in " ".join(chk_errs(mut)))
 print("ci_split_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

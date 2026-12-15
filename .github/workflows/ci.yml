@@ -2,8 +2,17 @@ name: ci
 on:
   pull_request:
   merge_group:
-  push:
-    branches: [main]
+  # The full suite runs nightly on main, not on every push to main (#2632). workflow_dispatch runs it by hand; a
+  # schedule and a dispatch only take effect from the default branch.
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+# Cancel a superseded pull_request run (#2632): a new push to a PR leaves the old head holding a runner for 37 to 53 min.
+# The group is per run for every other event, and cancel-in-progress is false there, so merge_group, schedule and
+# dispatch runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 env:

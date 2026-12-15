@@ -1,0 +1,57 @@
+name: ci-nightly-check
+
+# ci runs nightly on main, not on a push to main (#2632). This is a SEPARATE schedule, about 3 h after ci's 05:17 cron, that
+# reads the latest scheduled ci run on main and opens or updates ONE issue when there is none, when it is older than 26 h
+# (a nightly that never ran), or when it did not succeed. It is not a part of ci and ci does not need it.
+# Inert by construction (ernst TM-CI1207): NO checkout, no `uses:`, no run from the repo; only gh with GITHUB_TOKEN, and every
+# value reaches the script through env:, never as a ${{ }} inside run:. The issue body is the run url, conclusion and age only.
+# A schedule and a workflow_dispatch only take effect once this file is on main.
+on:
+  schedule:
+    - cron: '23 8 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Is the latest nightly ci run on main recent and green
+        run: |
+          set -euo pipefail
+          title="ci nightly failed on main"
+          max_age=93600 # 26 h in seconds
+          run=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=schedule&per_page=1" --jq '.workflow_runs[0] // empty')
+          if [ -z "$run" ]; then
+            reason="no scheduled ci run on main"; url="none"; conclusion="none"; age="none"; id="none"
+          else
+            id=$(jq -r '.id' <<<"$run")
+            url=$(jq -r '.html_url' <<<"$run")
+            conclusion=$(jq -r '.conclusion // "in progress"' <<<"$run")
+            created=$(jq -r '.created_at' <<<"$run")
+            age=$(( $(date -u +%s) - $(date -u -d "$created" +%s) ))
+            reason=""
+            if [ "$age" -gt "$max_age" ]; then reason="the latest scheduled ci run is older than 26 h"; fi
+            if [ -z "$reason" ] && [ "$conclusion" != "success" ]; then reason="the latest scheduled ci run did not succeed"; fi
+          fi
+          if [ -z "$reason" ]; then
+            echo "nightly ci ok: run $id, age ${age}s, conclusion $conclusion"
+            exit 0
+          fi
+          printf '%s\n\n- run: %s\n- conclusion: %s\n- age in seconds: %s\n' "$reason" "$url" "$conclusion" "$age" > "$RUNNER_TEMP/body.md"
+          existing=$(gh issue list --state open --search "\"$title\" in:title" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          echo "nightly ci RED: $reason"
+          exit 1

@@ -17,7 +17,7 @@ This checks the file the way no single job can check itself:
   7. The aggregator is one step; each part has an env var from `needs.<part>.result` and a line that
      compares that var to `success` and sets `bad=1`; no step of the aggregator or a part has `if:` or
      `continue-on-error`; a part has no `permissions` or `concurrency`; every part opens with the setup
-     steps; the workflow has no path filter and no `concurrency`; every job line parses (a trailing
+     steps; the workflow has no path filter and no `concurrency` but the one pull_request-only form (#2632); every job line parses (a trailing
      comment on a job id is fine; anything else that hides a job is a failure).
   8. The `coverage` checkout has `persist-credentials: false`.
 
@@ -41,6 +41,39 @@ SETUP = (
 )
 STEP_KEY = re.compile(r"^( {6}- | {8})(if|continue-on-error):", re.M)
 EXTRA = ("The ci split gate, every part behind the one ci check (#1844)",)
+
+
+CONC_GROUP = "github.event.pull_request.number || github.run_id"
+CONC_CANCEL = "${{ github.event_name == 'pull_request' }}"
+
+
+TOP_KEYS = ("name", "on", "permissions", "env", "concurrency", "jobs")
+CONC_LINES = [
+    "concurrency:",
+    "  group: ${{ github.workflow }}-${{ github.event_name }}-" + "${{ " + CONC_GROUP + " }}",
+    "  cancel-in-progress: " + CONC_CANCEL,
+]
+
+
+def top_level_keys(text):
+    """Every column-0 key of the whole file (a block scalar is indented, so it cannot hide one). Returns (keys, lines)."""
+    keys = []
+    for n, line in enumerate(text.split("\n")):
+        m = re.match(r"^([^\s#:-][^:]*):", line)
+        if m or (line and not line[0].isspace() and not line.startswith("#")):
+            keys.append((m.group(1) if m else line, n))
+    return keys
+
+
+def concurrency_ok(text):
+    """The one workflow-level concurrency block ci.yml may have (#2632, ernst TM-CI1207, TM-CT1216-9): read from the WHOLE file,
+    three exact whole lines, so only a pull_request run is cancelled and every other run has its own group (the run id)."""
+    lines = text.split("\n")
+    at = [n for n, l in enumerate(lines) if l.startswith("concurrency:")]
+    if len(at) != 1:
+        return False
+    n = at[0]
+    return lines[n:n + 3] == CONC_LINES and (len(lines) <= n + 3 or not lines[n + 3].startswith(" "))
 
 
 def unquote(v):
@@ -149,10 +182,19 @@ def check(ci_text, others, baseline):
     for b in bad_lines:
         errs.append("a job line does not parse as `  <id>:` and can hide a job: %r; write each job id alone on its line" % b)
     head = ci_text.split("\njobs:", 1)[0]
+    seen = {}
+    for k, n in top_level_keys(ci_text):
+        if k not in TOP_KEYS:
+            errs.append("ci.yml has a top-level key %r (line %d) that is not one of %s; remove it" % (k, n + 1, ", ".join(TOP_KEYS)))
+        elif k in seen:
+            errs.append("ci.yml has the top-level key %r twice (lines %d and %d); a second one can hide a trigger filter or a concurrency group" % (k, seen[k] + 1, n + 1))
+        seen.setdefault(k, n)
     if re.search(r"^\s+(paths|paths-ignore):", head, re.M):
         errs.append("ci.yml has a path filter on a trigger: a skipped workflow leaves the required check missing; remove it")
-    if re.search(r"^concurrency:", head, re.M):
-        errs.append("ci.yml has a workflow-level concurrency: it can cancel the required check; remove it")
+    if re.search(r"^concurrency:", ci_text, re.M):
+        if not concurrency_ok(ci_text):
+            errs.append("ci.yml has a workflow-level concurrency: it can cancel the required check; remove it "
+                        "(the one allowed form: group has `%s`, cancel-in-progress is exactly `%s`)" % (CONC_GROUP, CONC_CANCEL))
     if "ci" not in jobs:
         return ["no job with id ci"]
     agg = jobs["ci"]
@@ -164,7 +206,7 @@ def check(ci_text, others, baseline):
     f = agg["fields"]
     if f.get("if") != "always()":
         errs.append("aggregator `if:` is not always(): %r" % f.get("if"))
-    for bad in ("name", "strategy", "continue-on-error"):
+    for bad in ("name", "strategy", "continue-on-error", "concurrency"):
         if bad in f:
             errs.append("aggregator has `%s:`" % bad)
     if f.get("permissions") != "{}":
