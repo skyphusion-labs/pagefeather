@@ -1209,6 +1209,11 @@ _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test
 if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
 check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0)
 
+# 12e. the mr1214 latency attribution job (tools/box/jobs/mr1214-latency, #2549): its own test file, the same way.
+_rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "mr1214-test.py")], env=dict(os.environ), limit=3000)
+if _rc != 0: print("\n".join((_o or "").splitlines()[-40:])); print((_e or "")[-2000:])
+check("mr1214 latency job: tools/box/tests/mr1214-test.py passes (exit 0)", _rc, 0)
+
 # 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
@@ -1331,6 +1336,7 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         root = tempfile.mkdtemp(); TEMPS.append(root)
         shutil.copytree(SRC_BOX, root + "/tools/box", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(os.path.join(HERE, "..", "..", "..", "tests", "conformance"), root + "/tests/conformance", ignore=shutil.ignore_patterns("__pycache__"))  # the real finalize test runs scan.py and redact.py
+        os.makedirs(root + "/tests/load"); shutil.copy(os.path.join(HERE, "..", "..", "..", "tests", "load", "attrib.py"), root + "/tests/load/attrib.py")  # mr1214-test.py (step 12e) loads it
         os.makedirs(root + "/deploy/wfp/tests"); shutil.copy(os.path.join(HERE, "..", "..", "..", "deploy", "wfp", "tests", "fake-s3.py"), root + "/deploy/wfp/tests/fake-s3.py")
         bp = root + ("/tools/box/jobs/fr1208-proof/job.sh" if name.startswith("J-") else "/tools/box/box.py"); src = open(bp).read(); loaded = None
         if edit:
