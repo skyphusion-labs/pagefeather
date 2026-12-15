@@ -108,6 +108,20 @@ red_on("b05 evidence lost", plan, "dry-run", "b05b", files={"job.sh": mk(lost)})
 rc, out, _ = run(plan, "b05c", "p-approach-a", {"job.sh": mk(text)})
 ok("b05 control: the unmodified job text is green", rc == 0, out[-800:])
 
+print("mr1214 upgrade rows (#2547): ARMS=upgrade is a job the preflight runs, and refuses a bad input")
+def upgrade_plan(**extra):
+    pl = base(); jb = pl["jobs"][0]
+    jb["inputs"] = {"SITE_KIND": "approach-a", "SITE_TAG": "mr1214p", "SITE_WP": "mr1214pb01a", "SITE_WC": "mr1214pb01b", "SITE_WCAPI": "mr1214pb01c",
+                    "STATE_BUCKET_NAME": "mr1214p-b01-tfstate", "MYSQL_PROVIDER": "azure", "ARMS": "upgrade"}
+    jb["inputs"].update(extra); jb["token_ttl_s"] = 14400; jb["token_life_reason"] = "upgrade row: one arm bound 3600 s plus 7200 s, one box"
+    return pl
+rc, out, _ = run(upgrade_plan(), "upg-green", "p-approach-a")
+ok("an ARMS=upgrade job is green and its budget is 3600 + 7200 s", rc == 0 and "10800 s (3.0 h)" in out, out[-700:])
+ok("the dry run shipped the upgrade evidence", "13 evidence file(s) shipped" in out or "evidence file(s) shipped" in out, out[-700:])
+red_on("upgrade from a short sha", upgrade_plan(UPGRADE_FROM_SHA="d0b44f8e"), "dry-run", "upg-sha")
+red_on("upgrade with a preloaded store", upgrade_plan(WP_STORE="preloaded"), "dry-run", "upg-store")
+red_on("upgrade mixed with another arm", upgrade_plan(ARMS="upgrade wc"), "dry-run", "upg-mixed")
+
 print("rc1212 b09: token budget over MUST 7's 24 h cap")
 plan = base()
 del plan["jobs"][0]["inputs"]["ARM_SECS"]            # the old default: three arms at 36000 s plus 7200 s = 32 h

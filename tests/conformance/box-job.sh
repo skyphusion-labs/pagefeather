@@ -45,6 +45,13 @@
 #   sets the site's own admin password through /_admin-password (the install read "already", so the dump's password is still there)
 #   and reads the Store API product count back (SAMPLE_STORE_PRODUCTS); a failure of either is a job failure and the arm does not run.
 #   Unset (the default) refuses the wp arm on approach-a and loads the store on kind a.
+# mr1214 UPGRADE ROW (#2547 for #2548), ARMS="upgrade" alone, any SITE_KIND (b-dosql, a, approach-a): one site ($SITE_WP). A second clone at
+#   UPGRADE_FROM_SHA (default d0b44f8e, the v0.5.0 tag; 40 hex, never PF_SHA) builds the site with the same inputs as any arm (the wc content, so WooCommerce is
+#   in), tests/conformance/upgrade-check.py seed adds content and reads back counts, db_version and the pages, then PF_SHA is deployed OVER the site
+#   (approach-a: the same deploy.sh run on the same state; a, b-dosql: deploy/wfp/site update), then upgrade-check.py check loads wp-admin (the DB upgrade),
+#   reads the same things back and compares them (db_version == UPGRADE_DB_VERSION, default 64486; counts equal; front and product page 200). Needs
+#   no WP_STORE (a fresh store). The arm time bound is 3600 s (seed and check 1800 s each) in the token budget. Evidence: upgrade-before.json, upgrade-after.json,
+#   upgrade-seed.log, upgrade-check.log. It runs no suite and no other arm.
 # pq1210 (#2101 for #2100, #2083), approach-a only, both set at the top of the job script text (never a secret):
 #   DB_CLOCK_TICK (the DB wait timing mode, #2112: per-statement wait, histogram and in-flight counts; unset, on, off; anything else is refused in the preflight, before any API call): exported into the environment of
 #   deploy/deploy.sh for every site this job adds, recorded in conditions.txt. The deploy-side gate that reads it is #2099.
@@ -109,6 +116,7 @@ SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE
 OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""; IMPORT_WIN_START=""; IMPORT_WIN_END=""   # ab1210 #2154
 BOOT_SQL_PREFETCH=${BOOT_SQL_PREFETCH:-}   # bq1211 #2201 item 3, #2246
 ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (wp, wc, wc-api), a job input; 1800 to 36000 s, so the token budget below can fit a 24 h token
+UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-d0b44f8ee04870b84c2a46d5b6c7172eca3eb676}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-64486}; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
 DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
 FORBID_TAG=pc1202; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
@@ -198,7 +206,7 @@ mysql_env() {  # mysql_env <tag>: exports the site's MySQL settings, the passwor
   export HYPERDRIVE_PROVIDER=${MYSQL_PROVIDER:-planetscale}
   p=$(cred HYPERDRIVE_SQL_MODE); [ -z "$p" ] || export HYPERDRIVE_SQL_MODE=$p
 }
-arm_tags() { local a; for a in $ARMS; do case $a in import) echo WP;; wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;; esac; done; }
+arm_tags() { local a; for a in $ARMS; do case $a in import|upgrade) echo WP;; wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;; esac; done; }
 mysql_need_tags() { if mysql_tier; then arm_tags; fi; }
 mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; echo "$out"; }
 want_arm() { [ -z "$1" ] || case " $ARMS " in *" $1 "*) return 0;; *) return 1;; esac; }
@@ -211,11 +219,12 @@ report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' 
 total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1" "$SITE_KIND")" ]; }
 job_verdict() {  # the last step of the job: a failed step, a requested arm with no report, or a wrong total makes the job FAIL (MUST 11, pc1202 M6)
   local a
-  for a in $ARMS; do case $a in serial|cache|import) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done
+  for a in $ARMS; do case $a in serial|cache|import|upgrade) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done
   ! want_arm import || [ -s "$O/import-result.txt" ] || jobfail "arm import: no import-result.txt"
   ! want_arm serial || [ -s "$O/serial.csv.txt" ] || jobfail "arm serial: no serial.csv"
   ! want_arm cache || [ -s "$O/cache-check.log.txt" ] || jobfail "arm cache: no cache-check.log"
   ! want_arm cache || [ -s "$O/oc-evidence.json" ] || jobfail "arm cache: no oc-evidence.json"
+  ! want_arm upgrade || [ -s "$O/upgrade-after.json" ] || jobfail "arm upgrade: no upgrade-after.json"
   if [ -s "$ROOT/jobfail.txt" ]; then log "job FAILED: $(tr '\n' ';' < "$ROOT/jobfail.txt")"; exit 22; fi
   log "job end"
 }
@@ -327,11 +336,17 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   [ "$WP_STORE" != preloaded ] || mysql_tier || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: $SITE_KIND loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
   [[ $ARM_SECS =~ ^[1-9][0-9]{3,4}$ ]] && [ "$ARM_SECS" -ge 1800 ] && [ "$ARM_SECS" -le 36000 ] || { echo "ARM_SECS must be a whole number of seconds from 1800 to 36000: refused (its value is not printed)"; bad=1; }   # rc1212 #2232
-  for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache|import) ;; *) echo "ARMS may name wp, wc, wc-api, serial, cache and import, not $a"; bad=1;; esac; done
+  for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache|import|upgrade) ;; *) echo "ARMS may name wp, wc, wc-api, serial, cache, import and upgrade, not $a"; bad=1;; esac; done
   case " $ARMS " in *" import "*)
     [ "$SITE_KIND" = a ] || { echo "ARMS names import: it is for tier a (WfP kind a) only: refused"; bad=1; }
     [ "$ARMS" = import ] || { echo "ARMS names import: import is the only arm of its job: refused"; bad=1; }
     [ -z "$WP_STORE" ] || { echo "ARMS names import: WP_STORE is not used (the dump is loaded by site import): refused"; bad=1; } ;; esac
+  case " $ARMS " in *" upgrade "*)   # mr1214 #2547: the upgrade row is its own job, one site, a fresh store
+    [ "$ARMS" = upgrade ] || { echo "ARMS names upgrade: it runs alone (ARMS=upgrade): refused"; bad=1; }
+    [ -z "$WP_STORE" ] || { echo "ARMS names upgrade: it builds a fresh store, so WP_STORE must be unset: refused"; bad=1; }
+    [[ $UPGRADE_FROM_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "UPGRADE_FROM_SHA must be a 40-hex commit: refused"; bad=1; }
+    [ "$UPGRADE_FROM_SHA" != "$PF_SHA" ] || { echo "UPGRADE_FROM_SHA is PF_SHA: an upgrade from itself proves nothing: refused"; bad=1; }
+    [[ $UPGRADE_DB_VERSION =~ ^[1-9][0-9]{4,6}$ ]] || { echo "UPGRADE_DB_VERSION must be a whole number (the code's wp_db_version): refused"; bad=1; } ;; esac
   case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off: refused"; bad=1;; esac   # pq1210 #2101
   [ -z "$DB_CLOCK_TICK" ] || [ "$SITE_KIND" = approach-a ] || { echo "DB_CLOCK_TICK is for tier approach-a only: refused"; bad=1; }
   case ${OBJECT_CACHE_SEQLOCK:-} in ""|0) ;; *) echo "OBJECT_CACHE_SEQLOCK was removed (skyphusion-labs/pagefeather#2307): unset it: refused"; bad=1;; esac
@@ -430,6 +445,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     else echo "placement: not recorded (tier $SITE_KIND)"; fi
     if want_arm cache; then echo "arm cache: window ${CACHE_WIN_START:-not started} .. ${CACHE_WIN_END:-not ended} (UTC; cache-check.log.txt and oc-evidence.json; STRICT_SKIPS=1, CACHE_ARM_L2=$([ "${OBJECT_CACHE_L2:-}" = 1 ] && echo on || echo off); the A11 red run was NOT made by this job)"; else echo "arm cache: not requested"; fi
     if want_arm serial; then echo "arm serial: rounds=$SERIAL_ROUNDS window ${SERIAL_WIN_START:-not started} .. ${SERIAL_WIN_END:-not ended} (UTC; serial.csv.txt, one request at a time, 300 ms before each)"; else echo "arm serial: not requested"; fi
+    if want_arm upgrade; then echo "arm upgrade: old release $UPGRADE_FROM_SHA (head read back $(git -C "$PFD_OLD" rev-parse HEAD 2>/dev/null || echo unreadable)) upgraded to $PF_SHA, expected db_version $UPGRADE_DB_VERSION, window ${UPG_WIN_START:-not started} .. ${UPG_WIN_END:-not ended} (UTC; upgrade-before.json, upgrade-after.json)"; else echo "arm upgrade: not requested"; fi
     echo "arm wp window: ${WP_WIN_START:-not started} .. ${WP_WIN_END:-not ended} (UTC, from the first seed request to the end of the run)"
     [ ! -s "$ROOT/arm-tier.txt" ] || sed 's/^/  /' "$ROOT/arm-tier.txt"
     echo "job failures: $( [ -s "$ROOT/jobfail.txt" ] && tr '\n' ';' < "$ROOT/jobfail.txt" || echo none)"
@@ -529,6 +545,38 @@ load_sample() {  # load_sample <site>: the sample store into <site>; returns non
   if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1$([ "$SITE_KIND" = a ] && echo ' by the job through the mysql client, kind a, #1478') (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; jobfail "sample store not loaded into $1 (exit $rc)"; fi
   return $rc
 }
+upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($PFD) over the site the old release built; non-zero = it failed. Runs at the top level of the job (cwd $PFD)
+  local s=$1 t=$2 line
+  line=$(set -o pipefail; bash $C/prepare-content.sh "$ROOT/content-$s-new" wc | tail -1) || { log "prepare-content FAILED (upgrade)"; return 1; }
+  case $line in IMPORT_CONTENT=*) ;; *) log "prepare-content gave no IMPORT_CONTENT= line (upgrade): refused"; return 1;; esac
+  case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) log "prepare-content line has a shell metacharacter (upgrade): refused"; return 1;; esac
+  log "upgrade deploy $s start ($PF_SHA over $UPGRADE_FROM_SHA, tier $SITE_KIND)"
+  ( cd "$PFD" && eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1
+    case $SITE_KIND in
+      approach-a) deploy_site "$s" "$t" ;;   # the same deploy.sh run on the same NAME and R2 state: for approach A that IS the upgrade
+      a) ( mysql_env "$t"; export KIND=a; deploy/wfp/site update "$s" ) ;;
+      *) deploy/wfp/site update "$s" ;;
+    esac ) > "$O/upgrade-deploy.log" 2>&1
+  local rc=$?; log "upgrade_deploy_${s}_exit:$rc"
+  return $rc
+}
+upgrade_arm_run() {  # mr1214 #2547: the old release builds the site, content goes in, the release under test is deployed over it, upgrade-check.py reads it back; non-zero = it failed, and the job fails
+  local APW STOK base rc t=WP
+  base=$(site_url "$SITE_WP")
+  UPG_WIN_START=$(date -u +%FT%TZ); log "arm upgrade window start $UPG_WIN_START (site $SITE_WP, $UPGRADE_FROM_SHA -> $PF_SHA)"
+  git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD_OLD" && ( cd "$PFD_OLD" && git checkout -q "$UPGRADE_FROM_SHA" ) || { log "arm upgrade: clone of the old release FAILED"; jobfail "arm upgrade: old clone failed"; return 1; }
+  [ "$(git -C "$PFD_OLD" rev-parse HEAD)" = "$UPGRADE_FROM_SHA" ] || { log "arm upgrade: the old clone is not at $UPGRADE_FROM_SHA"; jobfail "arm upgrade: old clone is not at UPGRADE_FROM_SHA"; return 1; }
+  DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc || { log "arm upgrade: the old release did not build the site, STOP"; return 1; }
+  site_secrets "$SITE_WP"
+  ( ADMIN_PASSWORD="$APW" B="$base"; export ADMIN_PASSWORD B; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py seed "$O/upgrade-before.json" ) > "$O/upgrade-seed.log" 2>&1
+  rc=$?; log "arm upgrade_seed_exit:$rc"
+  [ $rc = 0 ] || { jobfail "arm upgrade: the seed on the old release failed (exit $rc)"; return 1; }
+  upgrade_redeploy "$SITE_WP" "$t" || { jobfail "arm upgrade: the deploy of $PF_SHA over the site failed"; return 1; }
+  ( ADMIN_PASSWORD="$APW" B="$base" EXPECT_DB_VERSION="$UPGRADE_DB_VERSION"; export ADMIN_PASSWORD B EXPECT_DB_VERSION; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py check "$O/upgrade-before.json" "$O/upgrade-after.json" ) > "$O/upgrade-check.log" 2>&1
+  rc=$?; UPG_WIN_END=$(date -u +%FT%TZ); log "arm upgrade_check_exit:$rc window end $UPG_WIN_END"
+  [ $rc = 0 ] || jobfail "arm upgrade: the check after the upgrade failed (exit $rc)"
+  return $rc
+}
 trap finalize EXIT
 # shellcheck disable=SC1090
 if [ "${BOX_FINALIZE_ONLY:-}" = 1 ]; then [ -z "${BOX_TEST_BODY:-}" ] || . "$BOX_TEST_BODY"; exit 0; fi   # test hook
@@ -565,7 +613,7 @@ ver=$(cfapi tokens/verify) || ver=""
 tid=$(printf %s "$ver" | jq -r .result.id)
 [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 # RV-1629c: the token must outlive the run (the job's own time budget). Refuse to start if its expiry is earlier; say so if it cannot be read.
-NSUITE=0; XTRA=0; for a in $ARMS; do case $a in wp|wc|wc-api) NSUITE=$((NSUITE + 1));; serial) XTRA=$((XTRA + 1800));; import) XTRA=$((XTRA + 5400));; cache) XTRA=$((XTRA + 2700));; esac; done   # rc1212 #2232: the serial and cache arm bounds (1800; 2400 plus the 300 evidence read)
+NSUITE=0; XTRA=0; for a in $ARMS; do case $a in wp|wc|wc-api) NSUITE=$((NSUITE + 1));; serial) XTRA=$((XTRA + 1800));; import) XTRA=$((XTRA + 5400));; upgrade) XTRA=$((XTRA + 3600));; cache) XTRA=$((XTRA + 2700));; esac; done   # rc1212 #2232: the serial and cache arm bounds (1800; 2400 plus the 300 evidence read)
 BUDGET=$((NSUITE * ARM_SECS + XTRA + 7200))   # each named suite arm at its time limit (ARM_SECS), the serial and cache bounds, plus installs, adds and the finalize
 log "token budget: $BUDGET s (ARM_SECS=$ARM_SECS per suite arm, $NSUITE suite arms)"
 printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
@@ -592,7 +640,7 @@ curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$
 addsite() {  # addsite <site> <suite>
   local s=$1 suite=$2 line="" t="" arm=""
   case $s in "$SITE_WP") t=WP; arm="wp";; "$SITE_WC") t=WC; arm="wc";; "$SITE_WCAPI") t=WCAPI; arm="wc-api";; esac
-  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import; }; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
+  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import || want_arm upgrade; }; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
   [ ! -e "$ROOT/tier.stop" ] || { log "tier stopped by an earlier refusal: site $s is NOT added"; jobfail "site $s not added: the tier was stopped"; return 1; }
   resources_add "$s" "$t"   # BEFORE the first create of this site (MUST 14): a box that dies leaves the list
   ADDED="$ADDED $s"
@@ -602,7 +650,7 @@ addsite() {  # addsite <site> <suite>
     case $line in *[\;\$\`\&\|\<\>\(\)\\\"]*) log "prepare-content line has a shell metacharacter: refused"; return 1;; esac
   fi
   log "site add $s start ($suite, tier $SITE_KIND)"
-  ( cd "$PFD" && eval "export $line $TS"
+  ( cd "${DEPLOY_TREE:-$PFD}" && eval "export $line $TS"   # DEPLOY_TREE: the upgrade row builds the site from the OLD release's clone
     if [ -n "${ADD_PLAIN:-}" ]; then export THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=0; else export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1; fi
     [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210 #2101: reaches deploy/deploy.sh, whose gate (#2099) refuses it on a live site
     [ -z "${OBJECT_CACHE_L2:-}" ] || export OBJECT_CACHE_L2
@@ -782,6 +830,7 @@ import_arm_run() {  # mr1214, pagefeather#2511: the WfP kind a `site import` rou
   [ "$plain_rc" = 0 ] || jobfail "arm import: the plain update after the import exit $plain_rc"
   IMPORT_WIN_END=$(date -u +%FT%TZ); log "arm import window end $IMPORT_WIN_END"
 }
+if want_arm upgrade; then upgrade_arm_run; job_verdict; exit 0; fi   # mr1214 #2547: the upgrade row runs no suite
 if want_arm import; then import_arm_run; else
 # ---- wp on $SITE_WP (sample store) ----
 bash $C/vps-run.sh install wp "$ROOT/work-wp" > $O/install-wp.log 2>&1; log "install_wp_exit:$?"
