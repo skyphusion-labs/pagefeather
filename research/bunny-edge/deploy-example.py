@@ -119,6 +119,22 @@ def terraform_storage(directory):
     return data
 
 
+def terraform_upstash(directory):
+    root = ['terraform', f'-chdir={directory.resolve()}', 'output', '-json']
+    name = json.loads(command([*root, 'site_name'], 'Read Upstash Terraform site name'))
+    data = json.loads(command([*root, 'redis_environment'], 'Read Upstash Terraform Redis settings'))
+    fields = {
+        'UPSTASH_REDIS_REST_URL': r'https://[a-z0-9-]+\.upstash\.io/?',
+        'UPSTASH_REDIS_REST_TOKEN': r'[A-Za-z0-9_+=/.-]+',
+    }
+    if (not isinstance(name, str) or not RUN_NAME.fullmatch(name)
+            or not isinstance(data, dict) or set(data) != set(fields) or any(
+                not isinstance(data[field], str) or not re.fullmatch(pattern, data[field])
+                for field, pattern in fields.items())):
+        raise ValueError('Invalid Upstash Terraform outputs for Bunny Redis')
+    return name, data
+
+
 def external_mysql_config(path, ca_path):
     data = private_json(path, 'MySQL credential')
     if not isinstance(data, dict) or set(data) != {'host', 'port', 'database', 'user', 'password'}:
@@ -768,6 +784,7 @@ class Deployment:
             'BUNNY_STORAGE_ENDPOINT': media['endpoint'], 'BUNNY_STORAGE_ACCESS_KEY': media['accessKey'],
         }
         configuration.update(getattr(args, 'optimizer', {}))
+        configuration.update(getattr(args, 'redis', {}))
         net = []
         if sqlite:
             configuration.update(credentials)
@@ -821,7 +838,8 @@ class Deployment:
             command([sys.executable, '-I', str(HERE / 'seed.py'), str(self.directory / 'wordpress.sqlite'),
                      script['hostname'], credentials['BUNNY_SQL_URL'], '--token-file', str(token_file)], 'Import SQLite fixture')
         secrets_names = ('PROBE_TOKEN', 'WORDPRESS_SALT', 'BUNNY_MYSQL_PASSWORD', 'BUNNY_MYSQL_PASSWORD_B64', 'BUNNY_STORAGE_ACCESS_KEY',
-                         'BUNNY_OPTIMIZER_TOKEN', 'BUNNY_OPTIMIZER_STORAGE_KEY', 'BUNNY_SQL_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'QSTASH_WAKE_TOKEN', 'BUNNY_RESEND_TOKEN')
+                         'BUNNY_OPTIMIZER_TOKEN', 'BUNNY_OPTIMIZER_STORAGE_KEY', 'BUNNY_SQL_TOKEN', 'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'QSTASH_WAKE_TOKEN', 'BUNNY_RESEND_TOKEN',
+                         'UPSTASH_REDIS_REST_TOKEN')
         self.bunny('scripts', 'env', 'push', str(envfile), '--id', str(script['id']), '--all',
                    '--secrets', ','.join(name for name in secrets_names if name in configuration))
         self.bunny('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), str(script['id']))
@@ -837,7 +855,7 @@ class Deployment:
         else:
             raise RuntimeError('WordPress did not become reachable on Bunny Edge')
         self.save(published=True)
-        if qstash_token:
+        if qstash_token and not getattr(args, 'qstash_external_schedules', False):
             self.jobs('start', qstash_token, args.qstash_region, cron=args.cron, snapshot=args.snapshot)
         print(f'WordPress is ready at {script["hostname"]}', flush=True)
         if args.font:
@@ -867,6 +885,7 @@ def main():
             entry.add_argument('--mysql-ca', type=Path, help='Public PEM CA bundle for --mysql-config')
             entry.add_argument('--subscription', help='Azure subscription UUID')
             entry.add_argument('--terraform-storage', type=Path, help='Applied Bunny Terraform storage root')
+            entry.add_argument('--terraform-upstash', type=Path, help='Applied Upstash Terraform root with the same site name')
             entry.add_argument('--assets', type=Path, required=True, help='Directory containing php.wasm and the matching site.zip')
             entry.add_argument('--azure-ca', type=Path, help='Public Azure MySQL CA bundle')
             entry.add_argument('--workstation-ip', type=ipaddress.IPv4Address)
@@ -877,6 +896,7 @@ def main():
             entry.add_argument('--public-assets', type=Path, help='The runtime/build/public directory for browser conformance')
             entry.add_argument('--font', type=Path, help='Run the checkout and media smoke tests with this test WOFF2 file')
             entry.add_argument('--qstash-region', choices=('us-east-1', 'eu-central-1'), default='us-east-1')
+            entry.add_argument('--qstash-external-schedules', action='store_true', help='Configure the QStash receiver and wake token while an operator manages schedules')
             entry.add_argument('--cron', default='*/2 * * * *')
             entry.add_argument('--snapshot', action='store_true', help='Schedule a daily private SQLite snapshot')
             entry.add_argument('--optimizer-config', type=Path, help='Private JSON credentials for an operator-owned Optimizer staging zone')
@@ -893,10 +913,10 @@ def main():
         if args.action == 'up':
             external = args.mysql_config is not None
             programs = ('npm', 'deno', 'bash', 'node') + (() if args.sqlite else ('mysql',) if external else ('az', 'mysql'))
-            if args.terraform_storage:
+            if args.terraform_storage or args.terraform_upstash:
                 programs += ('terraform',)
-                if not (external or args.sqlite):
-                    raise ValueError('Terraform-backed storage requires --mysql-config or --sqlite')
+            if args.terraform_storage and not (external or args.sqlite):
+                raise ValueError('Terraform-backed storage requires --mysql-config or --sqlite')
             missing = [name for name in programs if not shutil.which(name)]
             if missing:
                 raise ValueError('Missing required programs: ' + ', '.join(missing))
@@ -910,6 +930,8 @@ def main():
                 raise ValueError('Azure MySQL needs a subscription, CA bundle, workstation IP and Bunny firewall coverage')
             if args.snapshot and not (args.sqlite and args.qstash_token):
                 raise ValueError('Daily snapshots need SQLite and a QStash token')
+            if args.qstash_external_schedules and not args.qstash_token:
+                raise ValueError('External schedules require a QStash token to configure the receiver')
             if args.smtp_plugin_relay and not SMTP_RELAY.fullmatch(args.smtp_plugin_relay):
                 raise ValueError('--smtp-plugin-relay requires a DNS hostname followed by :465 or :587')
             if args.smtp_plugin_relay and (args.resend_token_file or args.mail_from):
@@ -943,6 +965,11 @@ def main():
                 state = terraform_storage(args.terraform_storage)
                 name = state.pop('site_name')
                 state['storage_owner'] = 'terraform'
+            if args.terraform_upstash:
+                upstash_name, args.redis = terraform_upstash(args.terraform_upstash)
+                if args.terraform_storage and upstash_name != name:
+                    raise ValueError('Bunny Storage and Upstash Terraform roots must use the same site name')
+                name = upstash_name
             path.mkdir(mode=0o700)
             deployment = Deployment(path, key, {**state, 'name': name, 'subscription': args.subscription,
                                                'backend': 'sqlite' if args.sqlite else 'mysql',

@@ -1,0 +1,78 @@
+import { OC_SEP } from '../../runtime/index/pure.mjs';
+
+const group = 'theme_json' + OC_SEP;
+const saltedKey = /^theme_json\0[0-9a-f]{32}\0[^\0]{1,512}$/u;
+const maxTtlSeconds = 300;
+const maxValueBytes = 256 * 1024;
+const maxBatch = 64;
+
+export function redisCacheConfig(env) {
+	const endpoint = env.get('UPSTASH_REDIS_REST_URL');
+	const token = env.get('UPSTASH_REDIS_REST_TOKEN');
+	if (endpoint === undefined && token === undefined) return null;
+	const match = /^https:\/\/[a-z0-9-]+\.upstash\.io\/?$/.exec(endpoint ?? '');
+	if (!match || !token || !/^[A-Za-z0-9_+=/.-]+$/.test(token)) {
+		throw new Error('Bunny Redis cache requires an Upstash HTTPS REST URL and token');
+	}
+	return { endpoint: endpoint.replace(/\/$/, ''), token };
+}
+
+export async function createRedisObjectCache({ endpoint, token }, site, request = fetch) {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(site)));
+	const key = 'pagefeather:theme-json:v1:' + new Uint8Array(digest).toHex();
+
+	async function command(op, ...args) {
+		const response = await request(endpoint, {
+			method: 'POST', redirect: 'error', signal: AbortSignal.timeout(500),
+			headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+			body: JSON.stringify([op, key, ...args]),
+		});
+		if (!response.ok) {
+			await response.body?.cancel();
+			throw new Error('Redis HTTP failure');
+		}
+		const reply = await response.json();
+		if (!reply || reply.error || !Object.hasOwn(reply, 'result')) throw new Error('Redis command failed');
+		return reply.result;
+	}
+
+	// Stop fetching and populating after a failure in this PHP invocation.
+	// A flush still attempts invalidation.
+	return function beginRequest() {
+		let failed = false;
+		return async function objectCache(op) {
+			const batch = Array.isArray(op.k) && op.k.length <= maxBatch
+				? op.k.filter((field) => typeof field === 'string' && saltedKey.test(field)) : [];
+			try {
+				if (!failed && op.op === 'get' && batch.length) {
+					const result = await command('HMGET', ...batch);
+					if (!Array.isArray(result) || result.length !== batch.length) throw new Error('Invalid Redis cache response');
+					const values = new Map(batch.map((field, i) => [field, result[i]]));
+					return { v: op.k.map((field) => {
+						const value = values.get(field);
+						return typeof value === 'string' && value.length <= maxValueBytes ? value : null;
+					}) };
+				}
+				if (!failed && op.op === 'set' && typeof op.k === 'string' && saltedKey.test(op.k)) {
+					if (typeof op.v !== 'string' || op.v.length > maxValueBytes) {
+						await command('HDEL', op.k);
+						return { ok: false };
+					}
+					const ttl = Number.isSafeInteger(op.ttl) && op.ttl > 0 ? Math.min(op.ttl, maxTtlSeconds) : maxTtlSeconds;
+					return { ok: await command('HSETEX', 'EX', ttl, 'FIELDS', 1, op.k, op.v) === 1 };
+				}
+				if (op.op === 'del' && batch.length) return { n: await command('HDEL', ...batch) };
+				if (op.op === 'flush' || op.op === 'flush_group') {
+					if (op.op === 'flush' || op.g === group) await command('DEL');
+					return { ok: true };
+				}
+			} catch {
+				failed = true;
+				console.log(JSON.stringify({ event: 'bunny-redis-cache-unavailable' }));
+			}
+			if (op.op === 'get') return { v: [] };
+			if (op.op === 'del') return { n: 0 };
+			return { ok: false };
+		};
+	};
+}
