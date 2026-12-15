@@ -233,7 +233,8 @@ run_cfg() {  # run_cfg <cfg>
   curl -q -s -D "$O/probe-$cfg.hdr" -o /dev/null -K <(printf 'header = "x-spike-token: %s"\nheader = "x-perf-id: %s"\n' "$(tr -d '\n' < "$TOKF")" "$probe_id") "$url/?nocache=probe" || die "probe request failed for $cfg" 22
   if [ "$KIND" = a ]; then
     grep -qi '^x-php-ms:' "$O/probe-$cfg.hdr" || die "the token request carries no x-php-ms: the instrument cannot produce a reading" 24
-    step "obs-$cfg" python3 -I "$LAT" obs-on "$NAME"
+    # INVOCATION_LOGS=1 also records the invocation event (client IP, URL with the query redacted): its cpuTimeMs is the Worker CPU channel
+    step "obs-$cfg" python3 -I "$LAT" obs-on "$NAME" --invocation-logs "${INVOCATION_LOGS:-0}"
     local t_probe; t_probe=$(epoch)
     local tries=0 found=0
     while [ "$tries" -lt 12 ] && [ "$found" = 0 ]; do
@@ -244,6 +245,8 @@ run_cfg() {  # run_cfg <cfg>
     done
     [ "$found" = 1 ] || die "the Workers Logs query answers but the perf line of the probe id never appeared in 180 s (the join cannot be made)" 25
     log "logs join probe ok for $cfg"
+    if grep -q '"cpuTimeMs"' "$O/logs-probe-$cfg.json"; then log "the Worker CPU channel (cpuTimeMs) is present for $cfg"
+    else note "$cfg: no cpuTimeMs in the probe window's events: the cpu part reads 0 (set INVOCATION_LOGS=1 for the invocation event)"; fi
   else
     grep -qi '^server-timing:' "$O/probe-$cfg.hdr" || die "the token request carries no server-timing: the instrument cannot produce a reading" 24
   fi
@@ -252,6 +255,7 @@ run_cfg() {  # run_cfg <cfg>
   [ "$(curl -q -s -o /dev/null -w '%{http_code}' "$url/?rest_route=/wc/store/v1/products")" = 200 ] && woo=1
   # cold: after the idle gap, 20 requests, one client (n is small: its p95 is not stated)
   log "cold idle ${COLD_IDLE_S}s for $cfg"; sleep "$COLD_IDLE_S"
+  local sweep_from; sweep_from=$(epoch)   # the logs of the whole run of this config are read once, from here, after the last cell
   t0=$(epoch)
   python3 -I "$ATT" cell --site "$url" --cfg "$cfg" --cls guest-uncached --users 1 --seconds 60 --max-requests 20 --rep 1 --phase cold --raw "$raw" --errlog "$O/errlog.jsonl" --token-file "$TOKF" >> "$O/windows.txt" 2>&1
   # warm-up (rep 0, not reported)
@@ -265,16 +269,18 @@ run_cfg() {  # run_cfg <cfg>
       [ "$KIND" = a ] && mysql_status "$cfg" "before $cls $users rep $rep" "$STAT_USER" "$STAT_PWVAR" "$STAT_DB"
       t0=$(epoch)
       python3 -I "$ATT" cell --site "$url" --cfg "$cfg" --cls "$cls" --users "$users" --seconds "$secs" --rep "$rep" --phase warm --raw "$raw" --errlog "$O/errlog.jsonl" --token-file "$TOKF" --admin-file "$ADMF" >> "$O/windows.txt" 2>&1
-      t1=$(epoch)
-      if [ "$KIND" = a ]; then
-        mysql_status "$cfg" "after $cls $users rep $rep" "$STAT_USER" "$STAT_PWVAR" "$STAT_DB"
-        fetch_logs "$NAME" "$t0" "$t1" "$logf" || die "the Workers Logs of a cell could not be read (call in notes.txt); no header fallback" 25
-      fi
+      [ "$KIND" = a ] && mysql_status "$cfg" "after $cls $users rep $rep" "$STAT_USER" "$STAT_PWVAR" "$STAT_DB"
       sleep 10; rep=$((rep + 1))
     done
   done
   python3 -I "$ATT" floor --site "$url" --cfg "$cfg" --raw "$raw" --rep 0 > /dev/null 2>&1 || true
-  if [ "$KIND" = a ]; then python3 -I "$ATT" join --raw "$raw" --logs "$logf" --out "$O/joined-$cfg.jsonl" > "$O/join-$cfg.txt" 2>&1 || note "join failed for $cfg"
+  if [ "$KIND" = a ]; then
+    # One read after the last cell: the cold and warm-up requests are in it, and the logs of the last seconds have had time to arrive.
+    # (w4: a read after each cell, capped at 2000 events a query, joined 76 % of the requests; every log line it did return joined.)
+    sleep "${LOGS_SETTLE_S:-90}"
+    fetch_logs "$NAME" "$sweep_from" "$(epoch)" "$logf" || die "the Workers Logs of the run could not be read (call in notes.txt); no header fallback" 25
+    python3 -I "$ATT" join --raw "$raw" --logs "$logf" --out "$O/joined-$cfg.jsonl" > "$O/join-$cfg.txt" 2>&1 || note "join failed for $cfg"
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if (d.get("join_rate") or 0) >= 0.95 and not d.get("truncated_windows") else 1)' "$O/join-$cfg.txt" || note "$cfg: join rate under 95 percent or a truncated log window: $(cat "$O/join-$cfg.txt")"
   else cp "$raw" "$O/joined-$cfg.jsonl"; fi
   python3 -I "$ATT" report --joined "$O/joined-$cfg.jsonl" --out "$O/results-$cfg.json" || note "report failed for $cfg"
   cp "$raw" "$O/raw-$cfg.jsonl"

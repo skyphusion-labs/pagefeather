@@ -76,6 +76,81 @@ try:
 finally:
     shutil.rmtree(d, ignore_errors=True)
 
+# ---- the join rate (the w4 finding): the logs of a busy window were read in ONE query capped at 2000 events, so the oldest requests had no
+# log line. The fake API below holds N events and answers like the real one in the one way that matters here: at most `limit` events a call.
+class FakeLogs:
+    def __init__(self, n, limit=2000):
+        self.events = [{"$metadata": {"id": "e%05d" % i}, "timestamp": 1000 + i, "source": {"m": "perf", "id": "a%05d" % i, "lockWaitMs": 5}} for i in range(n)]
+        self.limit, self.calls = limit, 0
+
+    def fetch(self, frm, to):
+        self.calls += 1
+        hit = [e for e in self.events if frm <= e["timestamp"] <= to]
+        return 200, {"result": {"events": {"events": hit[-self.limit:]}}}   # the newest `limit`, as a capped read does
+
+def rows_for(n):
+    return "\n".join(json.dumps({"id": "a%05d" % i, "total": 1, "cls": "guest-uncached"}) for i in range(n)) + "\n"
+
+def join_rate_over(events_obj_list, n, extra=None):
+    d = tempfile.mkdtemp(prefix="mr1214t.")
+    try:
+        raw, logs, out = (os.path.join(d, x) for x in ("raw.jsonl", "logs.jsonl", "joined.jsonl"))
+        open(raw, "w").write(rows_for(n))
+        open(logs, "w").write("\n".join(json.dumps(o) for o in events_obj_list) + "\n")
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            att.run_join(type("A", (), {"raw": raw, "logs": logs, "out": out}))
+        return json.loads(buf.getvalue()), [json.loads(l) for l in open(out)]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+N = 5000
+api = FakeLogs(N)
+capped = {"result": {"events": {"events": api.fetch(0, 10 ** 9)[1]["result"]["events"]["events"]}}}
+st, _ = join_rate_over([capped], N)
+check("control: ONE capped read of 5000 requests joins only 2000 (the w4 defect, 40 percent)", (st["joined"], st.get("join_rate")), (2000, 0.4))
+api = FakeLogs(N)
+collect = getattr(lat, "collect", None)
+got = collect(api.fetch, 0, 10 ** 9) if collect else ([], 0, 0, None)
+check("collect: a window of 5000 events is read whole through pages of at most 2000", (len(got[0]), got[2], got[3]), (N, 0, None))
+check("collect: it took more than one call (it split the full page)", api.calls > 1, True)
+st, _ = join_rate_over([{"result": {"events": {"events": got[0]}}, "truncated_windows": got[2]}], N)
+check("join over the collected events: 100 percent, no perf line left over", (st["joined"], st["log_perf_lines"], st.get("join_rate"), st.get("truncated_windows")), (N, N, 1.0, 0))
+dup = FakeLogs(300)
+got = collect(dup.fetch, 0, 10 ** 9, limit=100) if collect else ([], 0, 0, None)
+check("collect: events on the split boundary are not counted twice", (len(got[0]), len({e["$metadata"]["id"] for e in got[0]})), (300, 300))
+same = [{"$metadata": {"id": "x%d" % i}, "timestamp": 5} for i in range(10)]
+got = collect(lambda f, t: (200, {"result": {"events": {"events": same}}}), 0, 4000, limit=10, min_span_ms=1000) if collect else ([], 0, 0, None)
+check("collect: a window that is still full at the smallest span is COUNTED as truncated, never quiet", got[2] > 0, True)
+got = collect(lambda f, t: (500, {"errors": [{"code": 1, "message": "x"}]}), 0, 100) if collect else ([], 0, 0, None)
+check("collect: a failing call is returned, not an empty answer", got[3] is not None and got[3][0] == 500, True)
+st, _ = join_rate_over([{"result": {"events": {"events": []}}, "truncated_windows": 2}], 10)
+check("join reports the truncated windows and a zero rate (an unread log shows as a rate)", (st.get("truncated_windows"), st.get("join_rate")), (2, 0.0))
+
+# ---- the Worker CPU channel: cpuTimeMs of the invocation event, joined to the perf line by the Workers request id
+inv = {"$workers": {"requestId": "r1", "cpuTimeMs": 120, "eventType": "fetch"}, "$metadata": {"id": "i1"}}
+perfev = {"$workers": {"requestId": "r1"}, "$metadata": {"id": "p1"}, "source": {"m": "perf", "id": "a00000", "lockWaitMs": 100, "bootWaitMs": 0, "phpMs": 400, "dbMs": 100}}
+other = {"$workers": {"requestId": "r2", "cpuTimeMs": 999}, "$metadata": {"id": "i2"}}
+perf2 = {"$workers": {"requestId": "r3"}, "$metadata": {"id": "p3"}, "source": {"m": "perf", "id": "a00001", "lockWaitMs": 100, "bootWaitMs": 0, "phpMs": 400, "dbMs": 100}}
+st, jr = join_rate_over([{"result": {"events": {"events": [inv, perfev]}}}, {"result": {"events": {"events": [other, perf2]}}}], 2)
+check("cpu join: the perf line takes the cpuTimeMs of the event with its request id, across two log answers", jr[0].get("perf", {}).get("cpuMs"), 120.0)
+check("cpu join: a perf line whose request has no cpu reading gets none (r2 is another request)", "cpuMs" in jr[1].get("perf", {}), False)
+check("cpu join: cpu_joined counts only the joined rows with a reading", (st["joined"], st.get("cpu_joined")), (2, 1))
+pc = att.parts_of({"total": 2.0, "ttfb": 1.9, "hdr": {}, "perf": {"lockWaitMs": 800, "bootWaitMs": 300, "phpMs": 500, "dbMs": 200, "cpuMs": 150}}, 0.1)
+pn = att.parts_of(row_a, 0.1)
+check("cpu part: unattributed splits into cpu and wait; the parts still sum to the total", (round(pc.get("cpu", -1), 3), round(sum(pc[k] for k in att.PARTS), 6)), (0.15, 2.0))
+check("cpu part: cpu plus wait equals the unattributed of the same row without a reading", round((pc.get("cpu") or 0) + pc["unattributed"], 6), round(pn["unattributed"], 6))
+big = att.parts_of({"total": 2.0, "ttfb": 1.9, "hdr": {}, "perf": {"lockWaitMs": 800, "bootWaitMs": 300, "phpMs": 500, "dbMs": 200, "cpuMs": 5000}}, 0.1)
+check("cpu part: a reading above what the clocks leave is clamped, wait is zero, the sum holds", (round(big["unattributed"], 6), round(sum(big[k] for k in att.PARTS), 6)), (0.0, 2.0))
+check("cpu part: a row without a reading has cpu 0 and has_cpu false", (pn.get("cpu"), pn.get("has_cpu")), (0.0, False))
+rep = att.cell_report([dict(total=2.0, ttfb=1.9, code=200, hdr={}, perf={"lockWaitMs": 800, "bootWaitMs": 300, "phpMs": 500, "dbMs": 200, "cpuMs": 400}), dict(total=2.0, ttfb=1.9, code=200, hdr={}, perf={"lockWaitMs": 800, "bootWaitMs": 300, "phpMs": 500, "dbMs": 200})], 0.1)
+check("cell_report: cpu_rows counts the rows that had a reading; the shares add to 1", (rep.get("cpu_rows"), round(sum(rep["p50"]["shares"].values()), 3)), (1, 1.0))
+check("job.sh: the logs are read once after the last cell (not per cell) and the join rate is checked", ("fetch_logs \"$NAME\" \"$sweep_from\"" in JOB, "fetch_logs \"$NAME\" \"$t0\" \"$t1\"" in JOB, "join_rate" in JOB), (True, False, True))
+check("job.sh: the invocation event is opt-in (INVOCATION_LOGS), off by default", ("--invocation-logs \"${INVOCATION_LOGS:-0}\"" in JOB), True)
+pos, opts = lat.parse(["obs-on", "mr1214l-a20", "--invocation-logs", "1"])
+check("lat_cf obs-on: the flag parses", (pos, opts.get("invocation-logs")), (["obs-on", "mr1214l-a20"], "1"))
+
 # ---- lat_cf: owned names, the host and the account guards refuse before any call
 check("owned: mr1214l- and pf-sa-mr1214l-", [lat.owned(n) for n in ("mr1214l-a20", "pf-sa-mr1214l-a20-media", "mr1214l-hd100")], [True, True, True])
 check("owned: a resident, another lane, and a bare prefix are not", [lat.owned(n) for n in ("wp-dispatch", "mr1214p-a", "mr1214w-b", "mr1214l-", "pf-sa-other", "xmr1214l-a")], [False] * 6)

@@ -11,9 +11,14 @@ Cloudflare error codes and messages, never a request body.
   inventory                     prints every name starting with mr1214l- (Workers, KV, R2, Hyperdrive) as JSON, with the counts of each list
   inventory-clean               exit 0 only when that list is empty and every list was read whole
   r2-delete NAME                deletes an owned, EMPTY R2 bucket (pf-sa-mr1214l-*), reads back 404
-  obs-on SCRIPT                 Workers Logs on, events only, query string redacted (deploy/wfp/obs_settings.py), read back (else off, exit 3)
+  obs-on SCRIPT                 Workers Logs on, events only, query string redacted (deploy/wfp/obs_settings.py), read back (else off, exit 3).
+                                --invocation-logs 1 also turns the invocation log on: its event carries $workers.cpuTimeMs, the Worker CPU
+                                channel. It also records the client IP and the URL (query redacted), so the job asks for it only when set.
   worker-delete SCRIPT          fallback after worker remove failed: delete an owned Worker, read back 404
-  logs-query SCRIPT FROM TO     the Workers Observability telemetry query for a window (ms epoch), JSON out; --probe prints the call and status
+  logs-query SCRIPT FROM TO     the Workers Observability telemetry query for a window (ms epoch), JSON out; --probe prints the call and status.
+                                One answer holds EVERY event of the window: a page that comes back full (LIMIT events) is split in two halves
+                                and each half is asked again, down to MIN_SPAN_MS; events are de-duplicated. A window that still comes back
+                                full at the smallest span, or needs more than MAX_CALLS calls, is counted in truncated_windows (never silent).
 Owned names: mr1214l-*, pf-sa-mr1214l-*. Nothing else is touched. The RESIDENT CA certificate is referenced by id and never modified.
 """
 import json, os, re, sys, time, urllib.error, urllib.request
@@ -217,7 +222,7 @@ def cmd_r2_delete(name):
     sys.exit("the bucket did not read back 404")
 
 
-def cmd_obs_on(script):
+def cmd_obs_on(script, invocation_logs=False):
     """The product's own settings call (deploy/wfp/obs_settings.py redact): one PATCH of logs and redaction that keeps the script's
     exports, read back, and logs OFF if the read back fails. The namespace "-" is an ordinary Worker."""
     acct()
@@ -226,11 +231,13 @@ def cmd_obs_on(script):
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, os.path.join(here, "..", "..", "..", "..", "deploy", "wfp"))
     import obs_settings
-    desired = {"enabled": True, "head_sampling_rate": 1, "logs": {"enabled": True, "invocation_logs": False}}
+    desired = {"enabled": True, "head_sampling_rate": 1, "logs": {"enabled": True, "invocation_logs": bool(invocation_logs)}}
     rc = obs_settings.redact_or_off("-", script, desired)
     got, live = obs_settings.read_obs("-", script)
     ok = bool(got) and bool(live) and live.get("enabled") is True and (live.get("logs") or {}).get("enabled") is True and live.get("redact_query_string") is True
-    print(json.dumps({"script": script, "logs_on": ok, "redact_or_off_rc": rc}))
+    if ok and invocation_logs:
+        ok = (live.get("logs") or {}).get("invocation_logs") is True
+    print(json.dumps({"script": script, "logs_on": ok, "invocation_logs": bool(invocation_logs), "redact_or_off_rc": rc}))
     if not ok:
         sys.exit(3)
 
@@ -252,19 +259,76 @@ def cmd_worker_delete(script):
     sys.exit("the Worker did not read back 404")
 
 
+LIMIT = 2000          # events per page the query asks for
+MIN_SPAN_MS = 1000    # a window this short is not split again
+MAX_CALLS = 400       # one logs-query makes at most this many calls
+
+
+def events_of(j):
+    ev = ((j.get("result") or {}).get("events") or {}).get("events") if isinstance(j, dict) else None
+    return ev if isinstance(ev, list) else []
+
+
+def event_key(e):
+    md = e.get("$metadata") if isinstance(e, dict) else None
+    i = md.get("id") if isinstance(md, dict) else None
+    return i if i else json.dumps(e, sort_keys=True)
+
+
+def collect(fetch, frm, to, limit=LIMIT, min_span_ms=MIN_SPAN_MS, max_calls=MAX_CALLS):
+    """Every event of [frm, to] (ms), through fetch(frm, to) -> (status, json). A page of `limit` events may have been cut, so the window is
+    split in two and each half asked again; a page under `limit` is whole. Returns (events de-duplicated, calls, truncated_windows, failure).
+    failure is (status, json) of the first call that did not answer 200, and then the events so far are partial."""
+    seen, out, st = set(), [], {"calls": 0, "trunc": 0, "fail": None}
+
+    def go(a, b):
+        if st["fail"]:
+            return
+        if st["calls"] >= max_calls:
+            st["trunc"] += 1
+            return
+        st["calls"] += 1
+        code, j = fetch(a, b)
+        if code != 200:
+            st["fail"] = (code, j)
+            return
+        ev = events_of(j)
+        if len(ev) >= limit and b - a > min_span_ms:
+            mid = (a + b) // 2
+            go(a, mid)
+            go(mid, b)
+            return
+        if len(ev) >= limit:
+            st["trunc"] += 1
+        for e in ev:
+            k = event_key(e)
+            if k not in seen:
+                seen.add(k)
+                out.append(e)
+
+    go(int(frm), int(to))
+    return out, st["calls"], st["trunc"], st["fail"]
+
+
 def cmd_logs_query(script, frm, to, probe):
     a = acct()
     if not owned(script):
         sys.exit("refused: not an owned script name")
     path = "/accounts/%s/workers/observability/telemetry/query" % a
-    body = {"queryId": "mr1214l-%d" % int(time.time()), "view": "events", "limit": 2000, "dry": False, "timeframe": {"from": int(frm), "to": int(to)},
-            "parameters": {"filters": [{"key": "$metadata.service", "operation": "eq", "type": "string", "value": script}], "calculations": []}}
-    st, j = call("POST", path, body, retries=1)
-    if probe or st != 200:
-        print("call: POST %s (view events, one service filter); status %s; errors: %s" % (path.replace(a, "<account>"), st, errs(j) if isinstance(j, dict) else ""), file=sys.stderr)
-    if st != 200:
+
+    def fetch(f, t):
+        body = {"queryId": "mr1214l-%d" % int(time.time()), "view": "events", "limit": LIMIT, "dry": False, "timeframe": {"from": int(f), "to": int(t)},
+                "parameters": {"filters": [{"key": "$metadata.service", "operation": "eq", "type": "string", "value": script}], "calculations": []}}
+        return call("POST", path, body, retries=1)
+
+    events, calls, trunc, fail_ = collect(fetch, frm, to)
+    if probe or fail_:
+        st, j = fail_ or (200, {})
+        print("call: POST %s (view events, one service filter, limit %d, split on a full page); calls %d; status %s; events %d; truncated_windows %d; errors: %s" % (
+            path.replace(a, "<account>"), LIMIT, calls, st, len(events), trunc, errs(j) if isinstance(j, dict) else ""), file=sys.stderr)
+    if fail_:
         sys.exit(5)
-    print(json.dumps(j))
+    print(json.dumps({"result": {"events": {"events": events}}, "calls": calls, "truncated_windows": trunc}))
 
 
 def parse(argv):
@@ -292,7 +356,7 @@ def main(argv):
     elif c == "inventory": cmd_inventory(False)
     elif c == "inventory-clean": cmd_inventory(True)
     elif c == "r2-delete": cmd_r2_delete(pos[1])
-    elif c == "obs-on": cmd_obs_on(pos[1])
+    elif c == "obs-on": cmd_obs_on(pos[1], o.get("invocation-logs") == "1")
     elif c == "worker-delete": cmd_worker_delete(pos[1])
     elif c == "logs-query": cmd_logs_query(pos[1], pos[2], pos[3], o.get("probe", False))
     else: sys.exit(__doc__)
