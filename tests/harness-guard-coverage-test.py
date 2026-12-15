@@ -55,6 +55,7 @@ EXPECTED_CALLS = {
     "tests/conformance/box-job.sh": 2,
     "tests/plugins/pc1202-s2/pc1202-s2-job.sh": 4,
     "tools/box/jobs/fr1208-proof/job.sh": 5,
+    "tools/box/jobs/mr1214-latency/job.sh": 5,
     "tools/box/jobs/np1209-npx/job.sh": 3,
     "deploy/wfp/cross.sh": 1,
     "deploy/wfp/isolation.sh": 1,

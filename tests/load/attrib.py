@@ -9,6 +9,11 @@ reported at p50 and p95 per cell (tier x request class x clients x phase). Subco
   join    add the Workers Logs perf line (m:perf, joined by x-perf-id) to approach A rows
   report  the share tables (JSON and Markdown) from a joined file
 
+  progress write the small progress line (cell, state, elapsed, requests, 5xx, aborts, client errors) the job puts to R2 every 60 s (#2571)
+
+Fail fast (#2571): a cell prints one JSON line and exits 0 (done), 3 (NOT RUN: the not_run field says why; no row is written), 4 (stopped: its error share passed
+ERROR_RATE_LIMIT in the first ERROR_RATE_WINDOW_S seconds) or 5 (a --smoke cell met an error). Every stop appends a line to --stop-file at once.
+
 Secrets: the spike token and the admin login are read from FILES (--token-file, --admin-file), never argv or the environment.
 A token on a request makes the answer no-store, so the class guest-cached never carries one (its answer is the cache's).
 
@@ -44,6 +49,20 @@ TOKEN_CLASSES = ("guest-uncached", "admin-page", "rest-write", "woo-admin")
 KEEP = ("server-timing", "x-php-ms", "x-boot", "x-d1-ms", "x-d1-calls", "x-perf-queue", "x-object-ms", "cf-ray", "cf-cache-status",
         "x-sql-failure", "x-write-loss", "x-pf-call", "retry-after", "x-wasm-mib", "x-php-overflow", "x-isolate-reset", "content-type")
 SECRET_HEADER = re.compile(r"^(x-spike-token|x-wp-nonce|set-cookie|cookie|authorization|nonce|cart-token)$")
+# Fail fast (#2571). A cell whose share of errors (every row that is not a 200 or 201: 5xx, aborts, client errors) passes ERROR_RATE_LIMIT in its first
+# ERROR_RATE_WINDOW_S seconds, read once ERROR_RATE_MIN_N requests are in, STOPS: its rows so far are kept, a line goes to the stop file, the job goes on to
+# the next cell. The limit is high on purpose: a site that is only slow under load answers some 5xx (errors began at 25 clients in the box runs); a cell
+# where MORE THAN HALF of the requests fail is broken, not saturated, and the rest of its minutes would only repeat it. A smoke cell (--smoke) is stricter:
+# ONE error row stops it, because an idle site must answer every request.
+ERROR_RATE_LIMIT = 0.5
+ERROR_RATE_MIN_N = 20
+ERROR_RATE_WINDOW_S = 180
+# Login retries are bounded: a transient failure (5xx, a connect failure, no nonce) is retried after these waits in seconds (30 s in all); the whole login phase
+# of a cell has LOGIN_BUDGET_S, then the sessions not made are lost sessions. A cell that holds no session is NOT RUN, never an empty cell.
+LOGIN_WAITS_S = (2, 4, 8, 16)
+LOGIN_BUDGET_S = 180
+# Exit codes of `cell`: 0 done; 3 NOT RUN (the reason is the not_run field of the JSON line on stdout); 4 stopped by the error rate; 5 a smoke cell met an error.
+EXIT_NOT_RUN, EXIT_RATE_STOP, EXIT_SMOKE = 3, 4, 5
 
 
 def read_token(path):
@@ -223,16 +242,40 @@ def cell_report(rows, floor_s):
 
 # ---------------------------------------------------------------------------------------------- the load
 
-def login(base, user, pw):
+def _login_once(base, user, pw):
+    """One login: (session or None, reason, transient). A 5xx, a connect failure or a missing nonce is transient (worth a retry); a 200 (the form again) or
+    a 4xx is a wrong user or password, which no retry changes."""
     o = opener()
     req(o, base, "/wp-login.php")
     form = urllib.parse.urlencode({"log": user, "pwd": pw, "wp-submit": "Log In", "redirect_to": "/wp-admin/", "testcookie": "1"})
     r = req(o, base, "/wp-login.php", form, {"Content-Type": "application/x-www-form-urlencoded"})
     if r["code"] != 302:
-        return None
+        return None, "the login answered %s" % r["code"], r["code"] == "EXC" or (isinstance(r["code"], int) and r["code"] >= 500)
     n = req(o, base, "/wp-admin/admin-ajax.php?action=rest-nonce")
     o.nonce = n["body"].decode().strip() if n["code"] == 200 else ""
-    return o if session_ok(o) else None
+    if not session_ok(o):
+        return None, "the login redirected but the session holds no nonce", True
+    return o, "", False
+
+
+def login(base, user, pw):
+    return _login_once(base, user, pw)[0]
+
+
+def login_retry(base, adm, waits=None, sleep=None):
+    """(session or None, reason): the login, retried after each wait in `waits` while the failure is transient. The wait is bounded by sum(waits)."""
+    waits = LOGIN_WAITS_S if waits is None else waits
+    sleep = sleep or time.sleep
+    reason = ""
+    for i in range(len(waits) + 1):
+        o, reason, transient = _login_once(base, *adm)
+        if o is not None:
+            return o, ""
+        if not transient:
+            return None, reason
+        if i < len(waits):
+            sleep(waits[i])
+    return None, "%s (after %d tries)" % (reason, len(waits) + 1)
 
 
 def session_ok(o):
@@ -241,12 +284,20 @@ def session_ok(o):
     return bool(re.fullmatch(r"[0-9A-Za-z]{6,32}", getattr(o, "nonce", "") or "")) and o.nonce != "0"
 
 
-def login_all(base, adm, n, tries=3, log=None):
+def login_all(base, adm, n, tries=3, log=None, why=None, budget_s=LOGIN_BUDGET_S, waits=None, sleep=None):
     """n admin sessions, logged in ONE AT A TIME, then every one checked again after the last login (a session that does not hold is
     logged in again, up to `tries` rounds). WordPress keeps a user's sessions in one usermeta value that each login reads, adds to and
     writes back, so 100 simultaneous logins of one user lose each other's tokens (mr1214 box run w3: rest-write 403 and admin redirects at
-    100 clients, none at 1). Serial logins cannot lose one. A None in the result is a session that never held."""
-    sessions = [login(base, *adm) for _ in range(n)]
+    100 clients, none at 1). Serial logins cannot lose one. A None in the result is a session that never held.
+    The FIRST login is retried with a bounded wait (login_retry): if it never holds, every session is None at once and `why` (a list) gets the reason,
+    so a dead site costs 30 s, not 100 logins. The whole phase has budget_s; a session not made by then is None."""
+    t_end = time.time() + budget_s
+    first, reason = login_retry(base, adm, waits, sleep)
+    if first is None:
+        if why is not None:
+            why.append(reason)
+        return [None] * n
+    sessions = [first] + [login(base, *adm) if time.time() < t_end else None for _ in range(n - 1)]
     for rnd in range(tries):
         bad = [i for i, o in enumerate(sessions) if o is None or not session_ok(o) or not nonce_holds(base, o)]
         if log:
@@ -254,9 +305,13 @@ def login_all(base, adm, n, tries=3, log=None):
         if not bad:
             break
         for i in bad:
+            if time.time() >= t_end:
+                break
             sessions[i] = login(base, *adm)
-    return [o if (o is not None and session_ok(o) and nonce_holds(base, o)) else None for o in sessions]
-
+    out = [o if (o is not None and session_ok(o) and nonce_holds(base, o)) else None for o in sessions]
+    if why is not None and not any(out):
+        why.append("no admin session held after %d rounds" % tries)
+    return out
 
 def nonce_holds(base, o):
     """The session still answers the nonce call with the same nonce it was given at login."""
@@ -316,30 +371,116 @@ def one_request(cls, o, base, tok, tag, paths=None):
     return pid if h else None, r
 
 
+class Tally:
+    """The counts of one cell, for the progress line and the error-rate stop (#2571). Under the caller's lock.
+    e5xx: HTTP 5xx. aborts: a connect failure or a timeout (code EXC). client: the client's own errors (a LOGIN that never held, a 3xx or 4xx: a lost session,
+    a redirect to the login). Every row that is not a 200 or a 201 is in exactly one of the three."""
+    def __init__(self):
+        self.n = self.e5xx = self.aborts = self.client = 0
+
+    def add(self, code):
+        self.n += 1
+        if code in (200, 201):
+            return
+        if code == "EXC":
+            self.aborts += 1
+        elif isinstance(code, int) and 500 <= code <= 599:
+            self.e5xx += 1
+        else:
+            self.client += 1
+
+    @property
+    def errors(self):
+        return self.e5xx + self.aborts + self.client
+
+
+def rate_stop(n, errors, elapsed, limit=ERROR_RATE_LIMIT, min_n=ERROR_RATE_MIN_N, window=ERROR_RATE_WINDOW_S):
+    """The reason a cell must stop for its error rate, or None. Read only inside the first `window` seconds and once `min_n` requests are in."""
+    if elapsed > window or n < min_n or n <= 0:
+        return None
+    if errors / float(n) > limit:
+        return "error rate %.0f%% (%d of %d requests) passed the %.0f%% limit within the first %d s of the cell" % (100.0 * errors / n, errors, n, 100.0 * limit, window)
+    return None
+
+
+def progress_doc(cfg, cell, users, rep, phase, state, elapsed, tally=None, stop=""):
+    t = tally or Tally()
+    return {"cfg": cfg, "cell": cell, "users": users, "rep": rep, "phase": phase, "state": state, "elapsed_s": int(elapsed), "requests": t.n, "e5xx": t.e5xx,
+            "aborts": t.aborts, "client_errors": t.client, "stop": stop, "at": time.strftime("%FT%TZ", time.gmtime())}
+
+
+def write_progress(path, doc):
+    """The progress file, atomically (a reader never sees half a line). Counts and fixed words only: no URL, no token, no user."""
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w") as fh:
+        fh.write(json.dumps(doc, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+def append_stop(path, text):
+    if path:
+        with open(path, "a") as fh:
+            fh.write("STOPPED: %s\n" % text)
+
+
 def run_cell(a):
+    """One cell. Returns the exit code: 0 done, EXIT_NOT_RUN (no rows could be made: the reason is printed as not_run), EXIT_RATE_STOP, EXIT_SMOKE."""
     base = a.site.rstrip("/")
+    smoke = getattr(a, "smoke", False)
+    progress_file, stop_file = getattr(a, "progress_file", ""), getattr(a, "stop_file", "")
     tok = read_token(a.token_file) if a.token_file else None
     need_admin = a.cls in ("admin-page", "rest-write", "woo-admin")
     adm = read_admin(a.admin_file) if need_admin else None
     tag = "mr1214l-%08x" % random.getrandbits(32)
+    label = "smoke " if smoke else ""
+    tally = Tally()
+    t_begin = time.time()
+
+    def prog(state, stop=""):
+        if progress_file:
+            write_progress(progress_file, progress_doc(a.cfg, label + a.cls, a.users, a.rep, a.phase, state, time.time() - t_begin, tally, stop))
+
+    def not_run(reason):
+        # no empty cell: nothing was timed, and the reason says why (the job writes it to notes.txt as NOT RUN)
+        prog("not-run", reason)
+        print(json.dumps({"cell": a.cls, "users": a.users, "rep": a.rep, "phase": a.phase, "not_run": reason}))
+        return EXIT_NOT_RUN
+
+    def smoke_stop(reason):
+        append_stop(stop_file, "smoke cell %s %s: %s" % (a.cfg, a.cls, reason))
+        prog("stopped", reason)
+        print(json.dumps({"cell": a.cls, "users": a.users, "smoke_stop": reason}))
+        return EXIT_SMOKE
+
     paths = None
     if a.cls in ("guest-cached", "guest-uncached"):
         paths = resolve_paths(base, PLAIN_PATHS, log=lambda m: print(m, file=sys.stderr))
         if not paths:
-            sys.exit("no guest path ends in a 200 page: nothing to time")
-    sessions = login_all(base, adm, a.users, log=lambda m: print(m, file=sys.stderr)) if need_admin else None
+            return not_run("no guest path ends in a 200 page: nothing to time")
+    sessions = None
+    if need_admin:
+        why = []
+        sessions = login_all(base, adm, a.users, log=lambda m: print(m, file=sys.stderr), why=why)
+        if not any(sessions):
+            reason = (why[0] if why else "no admin session held")
+            return smoke_stop(reason) if smoke else not_run(reason)
+        if smoke and not all(sessions):
+            return smoke_stop("%d of %d admin sessions did not hold (a lost session)" % (sum(1 for o in sessions if o is None), a.users))
     stop = time.time() + a.seconds
     lock = threading.Lock()
     n = [0]
     rows = []
+    halt = threading.Event()
+    verdict = []   # the first reason a worker found to halt the cell: (kind, reason)
 
     def worker(i):
         o = sessions[i] if need_admin else opener()
         if need_admin and o is None:
             with lock:
                 rows.append(dict(cfg=a.cfg, cls=a.cls, users=a.users, rep=a.rep, phase=a.phase, code="LOGIN", total=0.0, ttfb=None, t0=time.time()))
+                tally.add("LOGIN")
             return
-        while time.time() < stop and (not a.max_requests or n[0] < a.max_requests):
+        while time.time() < stop and not halt.is_set() and (not a.max_requests or n[0] < a.max_requests):
             with lock:
                 n[0] += 1
             pid, r = one_request(a.cls, o if need_admin else opener(), base, tok, tag, paths)
@@ -351,17 +492,46 @@ def run_cell(a):
                                          "h": kept_headers(r["h"], True)}) + "\n")
             with lock:
                 rows.append(row)
+                tally.add(r["code"])
+                if not verdict:
+                    why_stop = None
+                    if smoke and r["code"] not in (200, 201):
+                        verdict.append(("smoke", "a request answered %s" % r["code"]))
+                    else:
+                        why_stop = rate_stop(tally.n, tally.errors, time.time() - t_begin)
+                        if why_stop:
+                            verdict.append(("rate", why_stop))
+                    if verdict:
+                        halt.set()
+                        append_stop(stop_file, "%scell %s %s %s clients rep %s: %s" % (label, a.cfg, a.cls, a.users, a.rep, verdict[0][1]))
+                        prog("stopped" if verdict[0][0] == "smoke" else "cell-stopped", verdict[0][1])
 
+    done = threading.Event()
+
+    def reporter():
+        while not done.wait(5):
+            with lock:
+                prog("running")
+
+    prog("running")
+    threading.Thread(target=reporter, daemon=True).start()
     t_start = time.time()
     with cf.ThreadPoolExecutor(a.users) as ex:
         list(ex.map(worker, range(a.users)))
     t_end = time.time()
+    done.set()
     with open(a.raw, "a") as fh:
         for r in rows:
             fh.write(json.dumps(r) + "\n")
         fh.write(json.dumps({"cfg": a.cfg, "cls": "cell-window", "users": a.users, "rep": a.rep, "phase": a.phase, "cell": a.cls, "start": round(t_start, 3), "end": round(t_end, 3), "n": len(rows)}) + "\n")
-    print(json.dumps({"cell": a.cls, "users": a.users, "rep": a.rep, "phase": a.phase, "n": len(rows), "start_utc": time.strftime("%FT%TZ", time.gmtime(t_start)), "end_utc": time.strftime("%FT%TZ", time.gmtime(t_end))}))
-
+    out = {"cell": a.cls, "users": a.users, "rep": a.rep, "phase": a.phase, "n": len(rows), "start_utc": time.strftime("%FT%TZ", time.gmtime(t_start)), "end_utc": time.strftime("%FT%TZ", time.gmtime(t_end))}
+    if verdict:
+        out["stopped"] = verdict[0][1]
+        print(json.dumps(out))
+        return EXIT_SMOKE if verdict[0][0] == "smoke" else EXIT_RATE_STOP
+    prog("cell-done")
+    print(json.dumps(out))
+    return 0
 
 def run_floor(a):
     base = a.site.rstrip("/")
@@ -501,6 +671,12 @@ def main(argv):
     c.add_argument("--users", type=int, required=True); c.add_argument("--seconds", type=float, required=True); c.add_argument("--rep", type=int, default=1)
     c.add_argument("--phase", default="warm", choices=("warm", "cold")); c.add_argument("--raw", required=True); c.add_argument("--errlog", default="")
     c.add_argument("--token-file", default=""); c.add_argument("--admin-file", default=""); c.add_argument("--max-requests", type=int, default=0)
+    c.add_argument("--smoke", action="store_true", help="a smoke cell: ONE error row stops it (exit 5) and a line goes to --stop-file at once")
+    c.add_argument("--progress-file", default="", help="the cell's counts as one JSON line, rewritten every 5 s (the job puts it to R2 every 60 s)")
+    c.add_argument("--stop-file", default="", help="a line is appended here the moment a smoke cell or the error-rate rule stops a cell")
+    g = sp.add_parser("progress", help="write a progress line outside a cell (a step, a stop), or --refresh the time of the line that is there")
+    g.add_argument("--out", required=True); g.add_argument("--cfg", default=""); g.add_argument("--cell", default=""); g.add_argument("--state", default="")
+    g.add_argument("--stop", default=""); g.add_argument("--refresh", action="store_true")
     f = sp.add_parser("floor")
     f.add_argument("--site", required=True); f.add_argument("--cfg", required=True); f.add_argument("--raw", required=True); f.add_argument("--n", type=int, default=15)
     f.add_argument("--rep", type=int, default=0); f.add_argument("--phase", default="warm")
@@ -509,8 +685,21 @@ def main(argv):
     r = sp.add_parser("report")
     r.add_argument("--joined", required=True); r.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    {"cell": run_cell, "floor": run_floor, "join": run_join, "report": run_report}[a.cmd](a)
-    return 0
+    if a.cmd == "progress":
+        if a.refresh:  # the job's 60 s loop: a step with no client running (deploy, the cold idle) still shows a fresh `at`, so a stale line means a stuck box
+            try:
+                d = json.load(open(a.out))
+            except (OSError, ValueError):
+                return 0
+            d["at"] = time.strftime("%FT%TZ", time.gmtime())
+            write_progress(a.out, d)
+            return 0
+        if not a.cell or not a.state:
+            sys.exit("progress needs --cell and --state (or --refresh)")
+        write_progress(a.out, progress_doc(a.cfg, a.cell, 0, 0, "", a.state, 0, None, a.stop))
+        return 0
+    r = {"cell": run_cell, "floor": run_floor, "join": run_join, "report": run_report}[a.cmd](a)
+    return r if isinstance(r, int) else 0
 
 
 if __name__ == "__main__":
