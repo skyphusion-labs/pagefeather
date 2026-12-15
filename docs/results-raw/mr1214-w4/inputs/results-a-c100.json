@@ -1,0 +1,581 @@
+{
+ "floor_s": {
+  "a-c100": 0.0217
+ },
+ "cells": [
+  {
+   "n": 3,
+   "ok": 0,
+   "errors": 3,
+   "status": {
+    "LOGIN": 3
+   },
+   "cfg": "a-c100",
+   "cls": "admin-page",
+   "users": 1,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 300,
+   "ok": 0,
+   "errors": 300,
+   "status": {
+    "LOGIN": 300
+   },
+   "cfg": "a-c100",
+   "cls": "admin-page",
+   "users": 100,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 2029,
+   "ok": 2029,
+   "errors": 0,
+   "status": {
+    "200": 2029
+   },
+   "sources": {
+    "none": 2029
+   },
+   "total_s": {
+    "p50": 0.061,
+    "p95": 0.12
+   },
+   "p50": {
+    "n": 409,
+    "total_mean_s": 0.0614,
+    "shares": {
+     "network": 0.3541,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.0983,
+     "unattributed": 0.5477
+    },
+    "ms": {
+     "network": 21.8,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 6.0,
+     "unattributed": 33.6
+    }
+   },
+   "p95": {
+    "n": 123,
+    "total_mean_s": 0.1228,
+    "shares": {
+     "network": 0.1771,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.2758,
+     "unattributed": 0.5471
+    },
+    "ms": {
+     "network": 21.7,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 33.9,
+     "unattributed": 67.2
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "a-c100",
+   "cls": "guest-cached",
+   "users": 1,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 4203,
+   "ok": 4203,
+   "errors": 0,
+   "status": {
+    "200": 4203
+   },
+   "sources": {
+    "none": 4203
+   },
+   "total_s": {
+    "p50": 0.505,
+    "p95": 1.395
+   },
+   "p50": {
+    "n": 842,
+    "total_mean_s": 0.5074,
+    "shares": {
+     "network": 0.0429,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.2049,
+     "unattributed": 0.7523
+    },
+    "ms": {
+     "network": 21.7,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 103.9,
+     "unattributed": 381.7
+    }
+   },
+   "p95": {
+    "n": 253,
+    "total_mean_s": 1.4141,
+    "shares": {
+     "network": 0.0154,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.3539,
+     "unattributed": 0.6307
+    },
+    "ms": {
+     "network": 21.8,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 500.5,
+     "unattributed": 891.8
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "a-c100",
+   "cls": "guest-cached",
+   "users": 100,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 20,
+   "ok": 20,
+   "errors": 0,
+   "status": {
+    "200": 20
+   },
+   "sources": {
+    "none": 20
+   },
+   "total_s": {
+    "p50": 0.911,
+    "p95": 2.818
+   },
+   "p50": {
+    "n": 5,
+    "total_mean_s": 1.3055,
+    "shares": {
+     "network": 0.0167,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.0077,
+     "unattributed": 0.9756
+    },
+    "ms": {
+     "network": 21.7,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 10.1,
+     "unattributed": 1273.7
+    }
+   },
+   "p95": {
+    "n": 2,
+    "total_mean_s": 3.1352,
+    "shares": {
+     "network": 0.0069,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 0.0063,
+     "unattributed": 0.9867
+    },
+    "ms": {
+     "network": 21.8,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0,
+     "db": 0.0,
+     "worker": 0.0,
+     "send": 19.9,
+     "unattributed": 3093.6
+    }
+   },
+   "p95_note": "n under 100: the p95 band holds few rows",
+   "over_clamped": 0,
+   "cfg": "a-c100",
+   "cls": "guest-uncached",
+   "users": 1,
+   "phase": "cold",
+   "reps": 1
+  },
+  {
+   "n": 573,
+   "ok": 573,
+   "errors": 0,
+   "status": {
+    "200": 573
+   },
+   "sources": {
+    "a-log": 572,
+    "none": 1
+   },
+   "total_s": {
+    "p50": 0.41,
+    "p95": 0.638
+   },
+   "p50": {
+    "n": 115,
+    "total_mean_s": 0.4089,
+    "shares": {
+     "network": 0.0532,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 0.0144,
+     "db": 0.385,
+     "worker": 0.0,
+     "send": 0.0292,
+     "unattributed": 0.5182
+    },
+    "ms": {
+     "network": 21.7,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0,
+     "php": 5.9,
+     "db": 157.4,
+     "worker": 0.0,
+     "send": 11.9,
+     "unattributed": 211.9
+    }
+   },
+   "p95": {
+    "n": 35,
+    "total_mean_s": 0.8283,
+    "shares": {
+     "network": 0.0263,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 0.0215,
+     "php": 0.0628,
+     "db": 0.2959,
+     "worker": 0.0,
+     "send": 0.0385,
+     "unattributed": 0.5551
+    },
+    "ms": {
+     "network": 21.8,
+     "hop": 0.0,
+     "queue": 0.0,
+     "boot": 17.8,
+     "php": 52.1,
+     "db": 245.1,
+     "worker": 0.0,
+     "send": 31.9,
+     "unattributed": 459.8
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "a-c100",
+   "cls": "guest-uncached",
+   "users": 1,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 3785,
+   "ok": 3785,
+   "errors": 0,
+   "status": {
+    "200": 3785
+   },
+   "sources": {
+    "a-log": 3444,
+    "none": 341
+   },
+   "total_s": {
+    "p50": 0.45,
+    "p95": 2.838
+   },
+   "p50": {
+    "n": 758,
+    "total_mean_s": 0.4532,
+    "shares": {
+     "network": 0.048,
+     "hop": 0.0,
+     "queue": 0.0256,
+     "boot": 0.0,
+     "php": 0.0126,
+     "db": 0.3491,
+     "worker": 0.0,
+     "send": 0.0317,
+     "unattributed": 0.533
+    },
+    "ms": {
+     "network": 21.8,
+     "hop": 0.0,
+     "queue": 11.6,
+     "boot": 0.0,
+     "php": 5.7,
+     "db": 158.2,
+     "worker": 0.0,
+     "send": 14.4,
+     "unattributed": 241.6
+    }
+   },
+   "p95": {
+    "n": 229,
+    "total_mean_s": 2.9733,
+    "shares": {
+     "network": 0.0073,
+     "hop": 0.0,
+     "queue": 0.0153,
+     "boot": 0.0778,
+     "php": 0.1492,
+     "db": 0.2153,
+     "worker": 0.0,
+     "send": 0.0052,
+     "unattributed": 0.5299
+    },
+    "ms": {
+     "network": 21.8,
+     "hop": 0.0,
+     "queue": 45.4,
+     "boot": 231.4,
+     "php": 443.5,
+     "db": 640.0,
+     "worker": 0.0,
+     "send": 15.6,
+     "unattributed": 1575.6
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "a-c100",
+   "cls": "guest-uncached",
+   "users": 25,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 6061,
+   "ok": 6061,
+   "errors": 0,
+   "status": {
+    "200": 6061
+   },
+   "sources": {
+    "a-log": 4943,
+    "none": 1118
+   },
+   "total_s": {
+    "p50": 0.547,
+    "p95": 2.912
+   },
+   "p50": {
+    "n": 1215,
+    "total_mean_s": 0.5489,
+    "shares": {
+     "network": 0.0396,
+     "hop": 0.0,
+     "queue": 0.0499,
+     "boot": 0.0,
+     "php": 0.011,
+     "db": 0.3318,
+     "worker": 0.0,
+     "send": 0.0307,
+     "unattributed": 0.537
+    },
+    "ms": {
+     "network": 21.8,
+     "hop": 0.0,
+     "queue": 27.4,
+     "boot": 0.0,
+     "php": 6.0,
+     "db": 182.1,
+     "worker": 0.0,
+     "send": 16.8,
+     "unattributed": 294.7
+    }
+   },
+   "p95": {
+    "n": 364,
+    "total_mean_s": 3.0259,
+    "shares": {
+     "network": 0.0072,
+     "hop": 0.0,
+     "queue": 0.0096,
+     "boot": 0.0677,
+     "php": 0.1362,
+     "db": 0.2009,
+     "worker": 0.0,
+     "send": 0.0072,
+     "unattributed": 0.5712
+    },
+    "ms": {
+     "network": 21.8,
+     "hop": 0.0,
+     "queue": 29.2,
+     "boot": 204.9,
+     "php": 412.1,
+     "db": 607.8,
+     "worker": 0.0,
+     "send": 21.9,
+     "unattributed": 1728.4
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "a-c100",
+   "cls": "guest-uncached",
+   "users": 50,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 6536,
+   "ok": 6536,
+   "errors": 0,
+   "status": {
+    "200": 6536
+   },
+   "sources": {
+    "a-log": 4255,
+    "none": 2281
+   },
+   "total_s": {
+    "p50": 0.92,
+    "p95": 3.096
+   },
+   "p50": {
+    "n": 1310,
+    "total_mean_s": 0.9309,
+    "shares": {
+     "network": 0.0234,
+     "hop": 0.0,
+     "queue": 0.0791,
+     "boot": 0.0,
+     "php": 0.0056,
+     "db": 0.2288,
+     "worker": 0.0,
+     "send": 0.059,
+     "unattributed": 0.6041
+    },
+    "ms": {
+     "network": 21.8,
+     "hop": 0.0,
+     "queue": 73.7,
+     "boot": 0.0,
+     "php": 5.2,
+     "db": 213.0,
+     "worker": 0.0,
+     "send": 55.0,
+     "unattributed": 562.3
+    }
+   },
+   "p95": {
+    "n": 393,
+    "total_mean_s": 3.1548,
+    "shares": {
+     "network": 0.0069,
+     "hop": 0.0,
+     "queue": 0.0379,
+     "boot": 0.0428,
+     "php": 0.0765,
+     "db": 0.1578,
+     "worker": 0.0,
+     "send": 0.0222,
+     "unattributed": 0.6559
+    },
+    "ms": {
+     "network": 21.7,
+     "hop": 0.0,
+     "queue": 119.5,
+     "boot": 135.0,
+     "php": 241.5,
+     "db": 497.9,
+     "worker": 0.0,
+     "send": 69.9,
+     "unattributed": 2069.4
+    }
+   },
+   "p95_note": "",
+   "over_clamped": 0,
+   "cfg": "a-c100",
+   "cls": "guest-uncached",
+   "users": 100,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 3,
+   "ok": 0,
+   "errors": 3,
+   "status": {
+    "LOGIN": 3
+   },
+   "cfg": "a-c100",
+   "cls": "rest-write",
+   "users": 1,
+   "phase": "warm",
+   "reps": 3
+  },
+  {
+   "n": 300,
+   "ok": 0,
+   "errors": 300,
+   "status": {
+    "LOGIN": 300
+   },
+   "cfg": "a-c100",
+   "cls": "rest-write",
+   "users": 100,
+   "phase": "warm",
+   "reps": 3
+  }
+ ]
+}

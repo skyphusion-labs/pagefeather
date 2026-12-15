@@ -1,0 +1,1 @@
+{"rows_with_id": 15395, "joined": 11759, "log_perf_lines": 11759}

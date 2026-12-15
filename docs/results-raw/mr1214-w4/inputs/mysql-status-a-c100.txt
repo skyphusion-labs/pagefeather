@@ -1,0 +1,480 @@
+== before guest-cached 1 rep 1 2026-12-15T08:50:38Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21914
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	38
+== after guest-cached 1 rep 1 2026-12-15T08:51:40Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21915
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	38
+== before guest-cached 1 rep 2 2026-12-15T08:51:51Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21916
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	38
+== after guest-cached 1 rep 2 2026-12-15T08:52:52Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21917
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	38
+== before guest-cached 1 rep 3 2026-12-15T08:53:02Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21918
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	38
+== after guest-cached 1 rep 3 2026-12-15T08:54:04Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21919
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	38
+== before guest-cached 100 rep 1 2026-12-15T08:54:14Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21920
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	38
+== after guest-cached 100 rep 1 2026-12-15T08:54:47Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21921
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	36
+== before guest-cached 100 rep 2 2026-12-15T08:54:57Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21922
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	36
+== after guest-cached 100 rep 2 2026-12-15T08:55:30Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21923
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	30
+== before guest-cached 100 rep 3 2026-12-15T08:55:40Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21924
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	30
+== after guest-cached 100 rep 3 2026-12-15T08:56:13Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21925
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	28
+== before guest-uncached 1 rep 1 2026-12-15T08:56:24Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21926
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	28
+== after guest-uncached 1 rep 1 2026-12-15T08:57:55Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21927
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	28
+== before guest-uncached 1 rep 2 2026-12-15T08:58:06Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21928
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	28
+== after guest-uncached 1 rep 2 2026-12-15T08:59:38Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21929
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	28
+== before guest-uncached 1 rep 3 2026-12-15T08:59:49Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21930
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	28
+== after guest-uncached 1 rep 3 2026-12-15T09:01:20Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21931
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	28
+== before guest-uncached 25 rep 1 2026-12-15T09:01:31Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21932
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	28
+== after guest-uncached 25 rep 1 2026-12-15T09:02:20Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21942
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	37
+== before guest-uncached 25 rep 2 2026-12-15T09:02:38Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21943
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	37
+== after guest-uncached 25 rep 2 2026-12-15T09:03:27Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21951
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	44
+== before guest-uncached 25 rep 3 2026-12-15T09:03:39Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21952
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	44
+== after guest-uncached 25 rep 3 2026-12-15T09:04:28Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21953
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	44
+== before guest-uncached 50 rep 1 2026-12-15T09:04:44Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21954
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	44
+== after guest-uncached 50 rep 1 2026-12-15T09:05:34Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21961
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	50
+== before guest-uncached 50 rep 2 2026-12-15T09:05:52Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21962
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	50
+== after guest-uncached 50 rep 2 2026-12-15T09:06:42Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21970
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	57
+== before guest-uncached 50 rep 3 2026-12-15T09:06:54Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21971
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	57
+== after guest-uncached 50 rep 3 2026-12-15T09:07:44Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21972
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	57
+== before guest-uncached 100 rep 1 2026-12-15T09:08:06Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21973
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	57
+== after guest-uncached 100 rep 1 2026-12-15T09:09:01Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21982
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== before guest-uncached 100 rep 2 2026-12-15T09:09:12Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21983
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== after guest-uncached 100 rep 2 2026-12-15T09:10:03Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21984
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== before guest-uncached 100 rep 3 2026-12-15T09:10:20Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21985
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== after guest-uncached 100 rep 3 2026-12-15T09:11:11Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21986
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== before admin-page 1 rep 1 2026-12-15T09:11:31Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21987
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== after admin-page 1 rep 1 2026-12-15T09:11:35Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21988
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== before admin-page 1 rep 2 2026-12-15T09:11:46Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21989
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== after admin-page 1 rep 2 2026-12-15T09:11:50Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21990
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== before admin-page 1 rep 3 2026-12-15T09:12:01Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21991
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== after admin-page 1 rep 3 2026-12-15T09:12:09Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21992
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== before admin-page 100 rep 1 2026-12-15T09:12:20Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21993
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== after admin-page 100 rep 1 2026-12-15T09:15:49Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21994
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== before admin-page 100 rep 2 2026-12-15T09:16:00Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	21995
+Max_used_connections	61
+Slow_queries	0
+Threads_connected	65
+== after admin-page 100 rep 2 2026-12-15T09:19:01Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22105
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== before admin-page 100 rep 3 2026-12-15T09:19:13Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22106
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== after admin-page 100 rep 3 2026-12-15T09:22:26Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22107
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== before rest-write 1 rep 1 2026-12-15T09:22:37Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22108
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== after rest-write 1 rep 1 2026-12-15T09:22:40Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22109
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== before rest-write 1 rep 2 2026-12-15T09:22:51Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22110
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== after rest-write 1 rep 2 2026-12-15T09:22:54Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22111
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== before rest-write 1 rep 3 2026-12-15T09:23:05Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22112
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== after rest-write 1 rep 3 2026-12-15T09:23:07Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22113
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== before rest-write 100 rep 1 2026-12-15T09:23:18Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22114
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== after rest-write 100 rep 1 2026-12-15T09:26:25Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22115
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== before rest-write 100 rep 2 2026-12-15T09:26:36Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22116
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	65
+== after rest-write 100 rep 2 2026-12-15T09:29:37Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22117
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	15
+== before rest-write 100 rep 3 2026-12-15T09:29:49Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22118
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	15
+== after rest-write 100 rep 3 2026-12-15T09:32:57Z
+Aborted_clients	0
+Aborted_connects	19306
+Connection_errors_max_connections	0
+Connections	22119
+Max_used_connections	65
+Slow_queries	0
+Threads_connected	15

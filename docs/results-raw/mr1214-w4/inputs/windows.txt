@@ -1,0 +1,136 @@
+{"cell": "guest-uncached", "users": 1, "rep": 1, "phase": "cold", "n": 20, "start_utc": "2026-12-15T07:54:16Z", "end_utc": "2026-12-15T07:54:51Z"}
+{"cell": "guest-uncached", "users": 5, "rep": 0, "phase": "warm", "n": 776, "start_utc": "2026-12-15T07:54:53Z", "end_utc": "2026-12-15T07:56:23Z"}
+{"cell": "guest-cached", "users": 1, "rep": 1, "phase": "warm", "n": 674, "start_utc": "2026-12-15T07:56:25Z", "end_utc": "2026-12-15T07:57:25Z"}
+{"cell": "guest-cached", "users": 1, "rep": 2, "phase": "warm", "n": 684, "start_utc": "2026-12-15T07:57:36Z", "end_utc": "2026-12-15T07:58:36Z"}
+{"cell": "guest-cached", "users": 1, "rep": 3, "phase": "warm", "n": 697, "start_utc": "2026-12-15T07:58:48Z", "end_utc": "2026-12-15T07:59:48Z"}
+{"cell": "guest-cached", "users": 100, "rep": 1, "phase": "warm", "n": 1409, "start_utc": "2026-12-15T08:00:00Z", "end_utc": "2026-12-15T08:00:31Z"}
+{"cell": "guest-cached", "users": 100, "rep": 2, "phase": "warm", "n": 1391, "start_utc": "2026-12-15T08:00:44Z", "end_utc": "2026-12-15T08:01:16Z"}
+{"cell": "guest-cached", "users": 100, "rep": 3, "phase": "warm", "n": 1408, "start_utc": "2026-12-15T08:01:27Z", "end_utc": "2026-12-15T08:01:59Z"}
+{"cell": "guest-uncached", "users": 1, "rep": 1, "phase": "warm", "n": 179, "start_utc": "2026-12-15T08:02:11Z", "end_utc": "2026-12-15T08:03:41Z"}
+{"cell": "guest-uncached", "users": 1, "rep": 2, "phase": "warm", "n": 193, "start_utc": "2026-12-15T08:03:54Z", "end_utc": "2026-12-15T08:05:26Z"}
+{"cell": "guest-uncached", "users": 1, "rep": 3, "phase": "warm", "n": 181, "start_utc": "2026-12-15T08:05:39Z", "end_utc": "2026-12-15T08:07:09Z"}
+{"cell": "guest-uncached", "users": 25, "rep": 1, "phase": "warm", "n": 1263, "start_utc": "2026-12-15T08:07:22Z", "end_utc": "2026-12-15T08:08:09Z"}
+{"cell": "guest-uncached", "users": 25, "rep": 2, "phase": "warm", "n": 1342, "start_utc": "2026-12-15T08:08:24Z", "end_utc": "2026-12-15T08:09:11Z"}
+{"cell": "guest-uncached", "users": 25, "rep": 3, "phase": "warm", "n": 1358, "start_utc": "2026-12-15T08:09:25Z", "end_utc": "2026-12-15T08:10:14Z"}
+{"cell": "guest-uncached", "users": 50, "rep": 1, "phase": "warm", "n": 1737, "start_utc": "2026-12-15T08:10:28Z", "end_utc": "2026-12-15T08:11:16Z"}
+{"cell": "guest-uncached", "users": 50, "rep": 2, "phase": "warm", "n": 1788, "start_utc": "2026-12-15T08:11:30Z", "end_utc": "2026-12-15T08:12:19Z"}
+{"cell": "guest-uncached", "users": 50, "rep": 3, "phase": "warm", "n": 1665, "start_utc": "2026-12-15T08:12:43Z", "end_utc": "2026-12-15T08:13:33Z"}
+{"cell": "guest-uncached", "users": 100, "rep": 1, "phase": "warm", "n": 1578, "start_utc": "2026-12-15T08:13:54Z", "end_utc": "2026-12-15T08:14:46Z"}
+{"cell": "guest-uncached", "users": 100, "rep": 2, "phase": "warm", "n": 1736, "start_utc": "2026-12-15T08:15:06Z", "end_utc": "2026-12-15T08:16:03Z"}
+{"cell": "guest-uncached", "users": 100, "rep": 3, "phase": "warm", "n": 1579, "start_utc": "2026-12-15T08:16:26Z", "end_utc": "2026-12-15T08:17:23Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "admin-page", "users": 1, "rep": 1, "phase": "warm", "n": 1, "start_utc": "2026-12-15T08:17:46Z", "end_utc": "2026-12-15T08:17:46Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "admin-page", "users": 1, "rep": 2, "phase": "warm", "n": 1, "start_utc": "2026-12-15T08:18:02Z", "end_utc": "2026-12-15T08:18:02Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "admin-page", "users": 1, "rep": 3, "phase": "warm", "n": 1, "start_utc": "2026-12-15T08:18:17Z", "end_utc": "2026-12-15T08:18:17Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "admin-page", "users": 100, "rep": 1, "phase": "warm", "n": 100, "start_utc": "2026-12-15T08:21:52Z", "end_utc": "2026-12-15T08:21:52Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "admin-page", "users": 100, "rep": 2, "phase": "warm", "n": 100, "start_utc": "2026-12-15T08:25:12Z", "end_utc": "2026-12-15T08:25:12Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "admin-page", "users": 100, "rep": 3, "phase": "warm", "n": 100, "start_utc": "2026-12-15T08:28:28Z", "end_utc": "2026-12-15T08:28:28Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "rest-write", "users": 1, "rep": 1, "phase": "warm", "n": 1, "start_utc": "2026-12-15T08:28:43Z", "end_utc": "2026-12-15T08:28:43Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "rest-write", "users": 1, "rep": 2, "phase": "warm", "n": 1, "start_utc": "2026-12-15T08:28:57Z", "end_utc": "2026-12-15T08:28:57Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "rest-write", "users": 1, "rep": 3, "phase": "warm", "n": 1, "start_utc": "2026-12-15T08:29:10Z", "end_utc": "2026-12-15T08:29:10Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "rest-write", "users": 100, "rep": 1, "phase": "warm", "n": 100, "start_utc": "2026-12-15T08:32:46Z", "end_utc": "2026-12-15T08:32:46Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "rest-write", "users": 100, "rep": 2, "phase": "warm", "n": 100, "start_utc": "2026-12-15T08:36:02Z", "end_utc": "2026-12-15T08:36:02Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "rest-write", "users": 100, "rep": 3, "phase": "warm", "n": 100, "start_utc": "2026-12-15T08:39:14Z", "end_utc": "2026-12-15T08:39:14Z"}
+{"cell": "guest-uncached", "users": 1, "rep": 1, "phase": "cold", "n": 20, "start_utc": "2026-12-15T08:48:34Z", "end_utc": "2026-12-15T08:49:05Z"}
+{"cell": "guest-uncached", "users": 5, "rep": 0, "phase": "warm", "n": 724, "start_utc": "2026-12-15T08:49:07Z", "end_utc": "2026-12-15T08:50:38Z"}
+{"cell": "guest-cached", "users": 1, "rep": 1, "phase": "warm", "n": 657, "start_utc": "2026-12-15T08:50:39Z", "end_utc": "2026-12-15T08:51:39Z"}
+{"cell": "guest-cached", "users": 1, "rep": 2, "phase": "warm", "n": 685, "start_utc": "2026-12-15T08:51:52Z", "end_utc": "2026-12-15T08:52:52Z"}
+{"cell": "guest-cached", "users": 1, "rep": 3, "phase": "warm", "n": 687, "start_utc": "2026-12-15T08:53:04Z", "end_utc": "2026-12-15T08:54:04Z"}
+{"cell": "guest-cached", "users": 100, "rep": 1, "phase": "warm", "n": 1364, "start_utc": "2026-12-15T08:54:16Z", "end_utc": "2026-12-15T08:54:46Z"}
+{"cell": "guest-cached", "users": 100, "rep": 2, "phase": "warm", "n": 1435, "start_utc": "2026-12-15T08:54:58Z", "end_utc": "2026-12-15T08:55:29Z"}
+{"cell": "guest-cached", "users": 100, "rep": 3, "phase": "warm", "n": 1404, "start_utc": "2026-12-15T08:55:41Z", "end_utc": "2026-12-15T08:56:13Z"}
+{"cell": "guest-uncached", "users": 1, "rep": 1, "phase": "warm", "n": 195, "start_utc": "2026-12-15T08:56:25Z", "end_utc": "2026-12-15T08:57:55Z"}
+{"cell": "guest-uncached", "users": 1, "rep": 2, "phase": "warm", "n": 200, "start_utc": "2026-12-15T08:58:08Z", "end_utc": "2026-12-15T08:59:38Z"}
+{"cell": "guest-uncached", "users": 1, "rep": 3, "phase": "warm", "n": 178, "start_utc": "2026-12-15T08:59:50Z", "end_utc": "2026-12-15T09:01:20Z"}
+{"cell": "guest-uncached", "users": 25, "rep": 1, "phase": "warm", "n": 1198, "start_utc": "2026-12-15T09:01:32Z", "end_utc": "2026-12-15T09:02:20Z"}
+{"cell": "guest-uncached", "users": 25, "rep": 2, "phase": "warm", "n": 1253, "start_utc": "2026-12-15T09:02:40Z", "end_utc": "2026-12-15T09:03:27Z"}
+{"cell": "guest-uncached", "users": 25, "rep": 3, "phase": "warm", "n": 1334, "start_utc": "2026-12-15T09:03:40Z", "end_utc": "2026-12-15T09:04:28Z"}
+{"cell": "guest-uncached", "users": 50, "rep": 1, "phase": "warm", "n": 1946, "start_utc": "2026-12-15T09:04:45Z", "end_utc": "2026-12-15T09:05:33Z"}
+{"cell": "guest-uncached", "users": 50, "rep": 2, "phase": "warm", "n": 2044, "start_utc": "2026-12-15T09:05:53Z", "end_utc": "2026-12-15T09:06:41Z"}
+{"cell": "guest-uncached", "users": 50, "rep": 3, "phase": "warm", "n": 2071, "start_utc": "2026-12-15T09:06:55Z", "end_utc": "2026-12-15T09:07:43Z"}
+{"cell": "guest-uncached", "users": 100, "rep": 1, "phase": "warm", "n": 2159, "start_utc": "2026-12-15T09:08:07Z", "end_utc": "2026-12-15T09:09:00Z"}
+{"cell": "guest-uncached", "users": 100, "rep": 2, "phase": "warm", "n": 2206, "start_utc": "2026-12-15T09:09:13Z", "end_utc": "2026-12-15T09:10:02Z"}
+{"cell": "guest-uncached", "users": 100, "rep": 3, "phase": "warm", "n": 2171, "start_utc": "2026-12-15T09:10:21Z", "end_utc": "2026-12-15T09:11:11Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "admin-page", "users": 1, "rep": 1, "phase": "warm", "n": 1, "start_utc": "2026-12-15T09:11:35Z", "end_utc": "2026-12-15T09:11:35Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "admin-page", "users": 1, "rep": 2, "phase": "warm", "n": 1, "start_utc": "2026-12-15T09:11:50Z", "end_utc": "2026-12-15T09:11:50Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "admin-page", "users": 1, "rep": 3, "phase": "warm", "n": 1, "start_utc": "2026-12-15T09:12:09Z", "end_utc": "2026-12-15T09:12:09Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "admin-page", "users": 100, "rep": 1, "phase": "warm", "n": 100, "start_utc": "2026-12-15T09:15:49Z", "end_utc": "2026-12-15T09:15:49Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "admin-page", "users": 100, "rep": 2, "phase": "warm", "n": 100, "start_utc": "2026-12-15T09:19:01Z", "end_utc": "2026-12-15T09:19:01Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "admin-page", "users": 100, "rep": 3, "phase": "warm", "n": 100, "start_utc": "2026-12-15T09:22:26Z", "end_utc": "2026-12-15T09:22:26Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "rest-write", "users": 1, "rep": 1, "phase": "warm", "n": 1, "start_utc": "2026-12-15T09:22:40Z", "end_utc": "2026-12-15T09:22:40Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "rest-write", "users": 1, "rep": 2, "phase": "warm", "n": 1, "start_utc": "2026-12-15T09:22:54Z", "end_utc": "2026-12-15T09:22:54Z"}
+login_all round 0: 1 of 1 sessions do not hold
+login_all round 1: 1 of 1 sessions do not hold
+login_all round 2: 1 of 1 sessions do not hold
+{"cell": "rest-write", "users": 1, "rep": 3, "phase": "warm", "n": 1, "start_utc": "2026-12-15T09:23:07Z", "end_utc": "2026-12-15T09:23:07Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "rest-write", "users": 100, "rep": 1, "phase": "warm", "n": 100, "start_utc": "2026-12-15T09:26:25Z", "end_utc": "2026-12-15T09:26:25Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "rest-write", "users": 100, "rep": 2, "phase": "warm", "n": 100, "start_utc": "2026-12-15T09:29:37Z", "end_utc": "2026-12-15T09:29:37Z"}
+login_all round 0: 100 of 100 sessions do not hold
+login_all round 1: 100 of 100 sessions do not hold
+login_all round 2: 100 of 100 sessions do not hold
+{"cell": "rest-write", "users": 100, "rep": 3, "phase": "warm", "n": 100, "start_utc": "2026-12-15T09:32:57Z", "end_utc": "2026-12-15T09:32:57Z"}

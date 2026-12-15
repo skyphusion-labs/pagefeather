@@ -777,3 +777,79 @@ for `site.zip`.
 Gutenberg was stopped at the operator's request.
 
 The [results data](results-raw/workers-vpc-2529/summary.json) records the measured stages, upstream revisions and conformance failure locations.
+
+## #2549 where the latency goes, approach A on Azure MySQL, guest pages (sprint mr1214, box w4, DRAFT)
+
+Box w4, PF_SHA `9a25aaec`, approach A, Workers Paid `32ce15b8`, one client host (Vultr ewr), one Azure MySQL server `rc1212-mysql`, two database users: `c20` (20 maximum connections) and `c100` (100). Run on 2026-12-15 (UTC) in that order, c20 first. Only the guest classes are analysed here. Admin and REST write cells all failed login (#2576), WfP kind a needs box w5, and b-dosql did not deploy (#2572). This section is a draft and measurement only: no fix lands under #2549.
+
+Every number comes from `python3 -I tests/load/attrib_tables.py --w4 <w4 outputs> --out docs/results-raw/mr1214-w4` over the files in [inputs](results-raw/mr1214-w4/inputs/). The full per-cell tables (every class, client count, phase, band, run count and part) are in [guest-tables.md](results-raw/mr1214-w4/guest-tables.md); the error comparison is in [errors-c20-vs-c100.md](results-raw/mr1214-w4/errors-c20-vs-c100.md); the ranking input is [ranked-p95.md](results-raw/mr1214-w4/ranked-p95.md). The part shares are the `attrib.py report` bands (rows near p50 and near p95; the shares add to 100 percent).
+
+### What the data can and cannot read
+
+- **Read:** network (the edge probe p50, 24.4 ms on c20 and 21.7 ms on c100), queue (lock wait), boot, PHP without database, database (call time), send (body after first byte). The source is the Workers Logs `perf` line joined to the row by `x-perf-id`.
+- **Not read, and why:**
+  - *Cold start at 5, 25, 50 and 100 clients:* not run. Cold exists only at 1 client, 1 rep, 20 rows, and none of those rows joined a log line, so the cold time cannot be split into parts (the whole server time shows as unattributed).
+  - *5 clients:* only the warm-up rep ran, and the report drops it by design. There is no 5-client row.
+  - *Cached guest page:* the cache answers it, so no Worker log line exists. Only network, send and one lump (server and edge, not split) are known.
+  - *Worker own time outside PHP:* reads 0 by construction (in the sampled lines `wallMs` equals boot plus PHP). It is not measured.
+  - *Unattributed:* time no channel read. For a row with no joined log line the whole server time lands here. Join rate (rows joined, of good rows) was 53 percent on c20 at 25 clients, 85 percent at 50, 100 percent at 100, and 91, 82 and 65 percent on c100 at 25, 50 and 100. Read the unattributed share as an upper bound, most of all on c20 at 25 clients and c100 at 100 clients. Date.now() moves only at I/O in a Worker, so Worker CPU between I/O points also lands here.
+  - *Per request raw rows and error bodies:* not kept in the w4 outputs. Errors are known by status code count only.
+
+### Guest uncached, warm: p50 and p95 and their parts (3 reps per cell)
+
+p50 and p95 are seconds over all rows of the cell. Shares are of the band mean. `unatt.` is unattributed.
+
+| db | clients | rows | errors | p50 s | p95 s | p50 band: db, queue, php, boot, unatt. | p95 band: db, queue, php, boot, unatt. |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| c20 | 1 | 553 | 0 | 0.385 | 0.971 | 36, 0, 2, 0, 53 | 20, 0, 14, 5, 56 |
+| c100 | 1 | 573 | 0 | 0.410 | 0.638 | 38, 0, 1, 0, 52 | 30, 0, 6, 2, 56 |
+| c20 | 25 | 3963 | 120 | 0.434 | 2.612 | 21, 1, 1, 0, 68 | 11, 1, 7, 4, 77 |
+| c100 | 25 | 3785 | 0 | 0.450 | 2.838 | 35, 3, 1, 0, 53 | 22, 2, 15, 8, 53 |
+| c20 | 50 | 5190 | 414 | 0.534 | 3.921 | 33, 5, 1, 0, 53 | 19, 31, 10, 6, 33 |
+| c100 | 50 | 6061 | 0 | 0.547 | 2.912 | 33, 5, 1, 0, 54 | 20, 1, 14, 7, 57 |
+| c20 | 100 | 4893 | 498 | 0.775 | 12.206 | 35, 24, 1, 0, 34 | 8, 90, 0, 0, 2 |
+| c100 | 100 | 6536 | 0 | 0.920 | 3.096 | 23, 8, 1, 0, 60 | 16, 4, 8, 4, 66 |
+
+Network is 0 to 6 percent and send 0 to 6 percent in every row, so the edge and the body are not the problem. Cold, 1 client, c20: p50 1.807 s, p95 3.701 s (20 rows); c100: p50 0.911 s, p95 2.818 s (20 rows); parts not readable. The two cold p50 differ by 0.9 s on 20 rows each, with one rep: do not read a cause into that.
+
+### Guest cached, warm (3 reps per cell)
+
+| db | clients | rows | p50 s | p95 s | p50 band: network, send, unattributed | p95 band: network, send, unattributed |
+| --- | --- | --- | --- | --- | --- | --- |
+| c20 | 1 | 2055 | 0.061 | 0.117 | 40, 10, 50 | 20, 23, 56 |
+| c100 | 1 | 2029 | 0.061 | 0.120 | 35, 10, 55 | 18, 28, 55 |
+| c20 | 100 | 4208 | 0.520 | 1.259 | 5, 24, 71 | 2, 33, 65 |
+| c100 | 100 | 4203 | 0.505 | 1.395 | 4, 20, 75 | 2, 35, 63 |
+
+Cached pages never touch the database (c20 and c100 are equal within noise). At 100 clients the cached p50 rises from 0.061 s to 0.5 s with zero errors, so a cached page waits somewhere before or after the Worker (send share 20 to 35 percent). The data cannot say where; this is the client host and edge, not the database.
+
+### The 100 client errors: the 20 connection cap is the cause (tested)
+
+Test: same box, head, client and cell order; only the database user differs (20 or 100 maximum connections).
+
+| clients | c20 errors | c20 status codes | c100 errors | c20 p95 s | c100 p95 s |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0 of 553 | 200 | 0 of 573 | 0.971 | 0.638 |
+| 25 | 120 of 3963 (3.0%) | 91 x 500, 28 x 404, 1 x 503 | 0 of 3785 | 2.612 | 2.838 |
+| 50 | 414 of 5190 (8.0%) | 323 x 500, 72 x 404, 19 x 503 | 0 of 6061 | 3.921 | 2.912 |
+| 100 | 498 of 4893 (10.2%) | 415 x 500, 53 x 404, 30 x 503 | 0 of 6536 | 12.206 | 3.096 |
+
+- Server side (Azure PT1M, per rep): c20 aborted 73 to 668 connections per rep at 25 clients, 931 to 1688 at 50, 1672 to 2083 at 100. c100 aborted 0 at every load. At 100 clients c100 held up to 64 active connections and made no errors, so demand is about 60 connections, three times the cap.
+- The box's own status read with the c20 user got `ERROR 1226 ... exceeded the 'max_user_connections' resource (current value: 20)` on 47 of 60 reads, even at 1 client. The same read in the c100 run never failed (0 of 60). The pool holds the 20 slots all the time.
+- At the same client count the p95 differs: c20 12.2 s against c100 3.1 s. The c20 p95 band is 90 percent queue (lock wait, 11.3 s), not database time (8 percent). The p50 of c20 is lower (0.775 s against 0.920 s) because failed rows come back fast.
+
+**Verdict: confirmed by every signal the data can give, with one gap.** Errors (500, 503, 404) exist only on c20, only from 25 clients up, and grow with load. Server aborts exist only on c20 and grow with load. The cap error was read directly. The gap: the error body of each failed request was not kept, so a given 500 is not tied to error 1226 one by one. The 404 count (28 to 72) is not explained by the cap in any direct way; it is seen only on c20. One run of each database user was done.
+
+### Ranked causes by share of p95, guest uncached, 100 clients
+
+Ranked from the c100 run (the healthy cap), with the c20 cap case first because it moves p95 the most. Run count 3 reps each; p95 band rows 393 (c100) and 265 (c20). Shares from `ranked-p95.md`.
+
+| Rank | Cause | Share of p95 | Open issue | Rough fix size |
+| --- | --- | --- | --- | --- |
+| 1 | Connection cap below demand: lock wait queue and request errors (c20 only) | queue 90% of a 12.2 s p95 (11.3 s) | new issue needed (a cap below demand should fail fast or back off, and the install doc should set the cap above demand, about 60 for 100 clients); #1150 may share the queue wait | small to medium (guard and docs) |
+| 2 | Unattributed time (c100: 66%, 2.07 s of 3.16 s; at 1 client p50 about 205 ms of 385 ms) | 66% (upper bound, join rate 65%) | new issue needed: add a Worker CPU time channel and read the time before the Worker; no cause is named yet | small (measurement only) |
+| 3 | Database round trips (about 11 ms each, 11 to 30 calls per page in the sampled lines) | 16% (498 ms); 20 to 30% at 1 to 50 clients; 36 to 38% of p50 at 1 client | #1825 (calls per guest page), #2083 (11 to 15 ms per query; the sampled lines show 10.6 and 12.3 ms average) | medium to large |
+| 4 | PHP without database | 8% (242 ms); 14 to 15% at 25 and 50 clients | #610 (OPcache), #1022 | medium |
+| 5 | Isolate boot | 4% (135 ms); 7 to 8% at 25 and 50 clients | #2151, #1169, #394, #1616 | medium |
+
+Queue (4% on c100 at 100 clients, 120 ms) is small when the cap is enough; #1150 gets that number. Network (1%), send (2%) and cache (#296, #699: no purge in these cells) are not material for the guest uncached p95 in this run. Cold boot, the part #1169 and #2151 are about, was not measurable here (see above), so those two issues stay open without a share.
