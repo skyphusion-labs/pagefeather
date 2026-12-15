@@ -188,4 +188,6 @@ mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import
 mutant('worker: the secret-on-argv guard is off (T2)', SA, [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
 mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: {', '  workerx: {']]);
 
+mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kind === 'a' || kind === 'wp' ? remotePackConfig", "kind === 'a' ? remotePackConfig"]]);
+
 done();
