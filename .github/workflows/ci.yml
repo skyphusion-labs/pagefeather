@@ -2,8 +2,19 @@ name: ci
 on:
   pull_request:
   merge_group:
-  push:
-    branches: [main]
+  # The full suite runs nightly on main, not on every push to main (#2632). workflow_dispatch runs it by hand; a
+  # schedule and a dispatch only take effect from the default branch.
+  # RULE: after a merge that bypasses the merge queue (an admin merge), dispatch ci on main by hand: gh workflow run ci.yml --ref main.
+  # Nothing else runs ci on that commit, because there is no push trigger, and the next nightly is up to 24 h away.
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+# Cancel a superseded pull_request run (#2632), so a stale head stops holding a runner: a new push to a PR leaves the old head holding a runner for 37 to 53 min.
+# The group is per run for every other event, and cancel-in-progress is false there, so merge_group, schedule and
+# dispatch runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 env:
@@ -1389,7 +1400,10 @@ jobs:
       - name: Public guides omit internal ruling notes (#1886)
         run: |
           status=0
-          git grep -inE "(^|[^[:alnum:]_])(lead(['’]s)? ruling|(Conrad|Mackaye|Strummer|Rollins|Albini|Ernst|Joan)['’]s (ruling|spec|choice))" -- README.md ':(glob)docs/guide/**/*.md' || status=$?
+          # The pattern is ASCII on purpose (tests/ci/ci_split.py refuses any other byte in this file): rq is U+2019, built from its bytes.
+          # An alternation, not a bracket class, so it matches the same text in any locale.
+          rq=$'\xe2\x80\x99'
+          git grep -inE "(^|[^[:alnum:]_])(lead(('|$rq)s)? ruling|(Conrad|Mackaye|Strummer|Rollins|Albini|Ernst|Joan)('|$rq)s (ruling|spec|choice))" -- README.md ':(glob)docs/guide/**/*.md' || status=$?
           test "$status" -eq 1
       - name: Docs links resolve (#1305, #1377)
         # tests/ci/doc_links.py: a relative Markdown link to a missing file, a stub ("This page
