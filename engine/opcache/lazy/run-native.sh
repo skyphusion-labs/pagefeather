@@ -1,6 +1,6 @@
 #!/bin/bash
-# #582 S4 M2b: the lazy-body contract suite (probe.php) on a NATIVE php-cli built with pf-lazy-bodies.patch.
-#   engine/opcache/lazy/run-native.sh <php-cli> <opcache.so>
+# #582 S4 M2b: the lazy-body contract suite on a PHP CLI with pf-lazy-bodies.patch.
+#   engine/opcache/lazy/run-native.sh <php-cli> <opcache.so|builtin> [no-fibers]
 # Primes a file cache from the fixtures (opcache_compile_file, so nothing runs), then runs each case of probe.php in
 # its own process four ways, each on a fresh copy of that cache: lazy (a body loads at the first call of its function),
 # script (opcache.pagefeather_lazy_unit=script: the first call into a script loads all of its bodies), eager (the same
@@ -9,16 +9,18 @@
 # Prints "@event lazy-case {json}" per case; exit 1 on any failure. The wasm engine runs the same probe through
 # runtime/tests/lazy-bodies.test.mjs.
 set -u
-php=${1:?php-cli}; so=${2:?opcache.so}
+php=${1:?php-cli}; so=${2:?opcache.so or builtin}; fibers=${3:-}
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/pf582-lazy.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp "$here"/*.php "$work/"
-opc=(-n -d "zend_extension=$so" -d opcache.enable_cli=1 -d opcache.validate_timestamps=0 -d opcache.file_update_protection=0
+opc=(-n)
+if [ "$so" != builtin ]; then opc+=(-d "zend_extension=$so"); fi
+opc+=(-d opcache.enable_cli=1 -d opcache.validate_timestamps=0 -d opcache.file_update_protection=0
   -d opcache.memory_consumption=64 -d opcache.interned_strings_buffer=8 -d opcache.max_accelerated_files=4000)
 # Case xstr runs with a FULL 1 MB interned-string buffer, from its own primed cache: f_0fill.php (generated here,
 # compiled first) fills it, so later literals are not interned, as on the Worker (4 MB, full on WordPress).
-"$php" -n -r 'echo "<?php\nfunction pf_lb_fill() { return array("; for ($i = 0; $i < 30000; $i++) { echo "\"pf-lb-fill-", $i, "-", str_repeat("q", 40), "\","; } echo "); }\n";' > "$work/f_0fill.php"
+"$php" -n -r '$source = "<?php\nfunction pf_lb_fill() { return array("; for ($i = 0; $i < 30000; $i++) { $source .= "\"pf-lb-fill-" . $i . "-" . str_repeat("q", 40) . "\","; } echo $source, "); }\n";' > "$work/f_0fill.php"
 prime() { # <dir> [extra -d ...]
 mkdir "$work/$1"; d=$1; shift
 "$php" "${opc[@]}" -d "opcache.file_cache=$work/$d" "$@" -r '
@@ -32,7 +34,7 @@ prime oc1 -d opcache.interned_strings_buffer=1
 # the cases run (and prof_hot.php, which makes only a and b of f_hot.php hot). The probe's own files are dropped.
 cp -R "$work/oc0" "$work/oc2"
 for c in plain methods refl copy fail never missing ic xref; do
-  "$php" "${opc[@]}" -d "opcache.file_cache=$work/oc2" -d opcache.pagefeather_profile=1 "$work/probe.php" "$c" profile > /dev/null 2>&1
+  "$php" "${opc[@]}" -d "opcache.file_cache=$work/oc2" -d opcache.pagefeather_profile=1 "$work/probe.php" "$c" profile "$fibers" > /dev/null 2>&1
 done
 "$php" "${opc[@]}" -d "opcache.file_cache=$work/oc2" -d opcache.pagefeather_profile=1 "$work/prof_hot.php" > /dev/null 2>&1
 find "$work/oc2" \( -name 'probe.php.bin*' -o -name 'prof_hot.php.bin*' \) -exec rm -f {} +
@@ -48,7 +50,7 @@ for case in plain methods refl copy fail never missing ic xref xstr hot tcbad; d
     [ "$mode" = script ] && extra=(-d opcache.pagefeather_lazy_unit=script)
     [ "$mode" = hot ] && extra=(-d opcache.pagefeather_lazy_unit=hot)
     [ "$case" = xstr ] && extra+=(-d opcache.interned_strings_buffer=1)
-    "$php" "${opc[@]}" -d "opcache.file_cache=$work/oc" ${extra[@]+"${extra[@]}"} "$work/probe.php" "$case" "$mode" > "$work/$case.$mode.out" 2>&1
+    "$php" "${opc[@]}" -d "opcache.file_cache=$work/oc" ${extra[@]+"${extra[@]}"} "$work/probe.php" "$case" "$mode" "$fibers" > "$work/$case.$mode.out" 2>&1
   done
   python3 -I - "$work" "$case" <<'PY' || rc=1
 import json, sys

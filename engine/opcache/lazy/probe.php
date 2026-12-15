@@ -7,6 +7,7 @@
 // Prints one JSON line: {"case", "mode", "out", "fail": [messages], "lb": counter deltas}.
 $pf_case = $pf_lb_case ?? ($argv[1] ?? "");
 $pf_mode = $pf_lb_mode ?? ($argv[2] ?? "");
+$pf_lb_nofiber = $pf_lb_nofiber ?? (($argv[3] ?? "") === "no-fibers");
 $pf_dir = __DIR__;
 $pf_fail = array();
 function pf_lb() {
@@ -27,10 +28,14 @@ function pf_bin($file) {
 // so the layout is the one whose sizes add up to the file length, as engine/tools/bin-split.py reads it.
 function pf_hdr($bytes) {
 	$n = strlen($bytes);
-	$m = unpack("Pmem/Pstr", substr($bytes, 40, 16)); $b = unpack("Voff/Vsize/Vbstr", substr($bytes, 76, 12));
-	if (96 + $m["mem"] + $m["str"] + $b["bstr"] === $n) { return array(96, $b["off"], $b["size"]); }
-	$m = unpack("Vmem/Vstr", substr($bytes, 40, 8)); $b = unpack("Voff/Vsize/Vbstr", substr($bytes, 68, 12));
-	if (88 + $m["mem"] + $m["str"] + $b["bstr"] === $n) { return array(88, $b["off"], $b["size"]); }
+	if ($n >= 96 && PHP_INT_SIZE >= 8) {
+		$m = unpack("Pmem/Pstr", substr($bytes, 40, 16)); $b = unpack("Voff/Vsize/Vbstr", substr($bytes, 76, 12));
+		if (96 + $m["mem"] + $m["str"] + $b["bstr"] === $n) { return array(96, $b["off"], $b["size"]); }
+	}
+	if ($n >= 88) {
+		$m = unpack("Vmem/Vstr", substr($bytes, 40, 8)); $b = unpack("Voff/Vsize/Vbstr", substr($bytes, 68, 12));
+		if (88 + $m["mem"] + $m["str"] + $b["bstr"] === $n) { return array(88, $b["off"], $b["size"]); }
+	}
 	return array(0, 0, 0);
 }
 // "lazy": a body loads at the first call of its function; "script" (opcache.pagefeather_lazy_unit=script): the first
