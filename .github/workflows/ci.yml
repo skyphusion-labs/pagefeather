@@ -449,6 +449,8 @@ jobs:
         run: |
           php runtime/tests/option-prime-test.php
           php runtime/tests/option-prime-queries-test.php
+      - name: "Approach A: block template lookups are answered from one statement per request (mr1214 item 4)"
+        run: php runtime/tests/template-prime-test.php
       - name: The query trace, operator only and measure only (#296 step 3)
         run: |
           php runtime/tests/hyperdrive-qtrace-test.php
