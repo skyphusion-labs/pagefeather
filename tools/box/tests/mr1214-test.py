@@ -3,7 +3,7 @@
   python3 -I tools/box/tests/mr1214-test.py          (box-test.py runs it, so CI does)
 They prove the decision paths (the shares add up, the join, the guards refuse), not the live artifact: the first real run is the proof. Each guard test has a
 control that shows the same code PASSES with the right input, so a guard that always refuses would not pass."""
-import importlib.util, json, os, re, shutil, subprocess, sys, tempfile
+import concurrent.futures, importlib.util, json, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JD = os.path.join(HERE, "..", "jobs", "mr1214-latency")
@@ -162,6 +162,74 @@ if BASH:
     check("prep: the unfilled __PF_SHA__ placeholder is refused (exit 9)", r.returncode, 9)
     r = subprocess.run([BASH, os.path.join(JD, "untrusted.sh")], capture_output=True, text=True, timeout=30)
     check("untrusted: the unfilled placeholders are refused (exit 9)", r.returncode, 9)
+
+# ---- the client against a stub WordPress: the guest paths end in a 200 (no 301 timed), and 100 simultaneous logins of ONE user lose sessions
+# unless the client logs in one at a time. The stub redirects the way WordPress does and keeps a user's sessions in ONE list that a login reads,
+# waits on and writes back (the usermeta race), so a concurrent login loses a token.
+import http.server, threading, types
+class WpStub(http.server.BaseHTTPRequestHandler):
+    sessions = []; guard = threading.Lock(); n = [0]
+    REDIR = {"/?p=1": "/hello/", "/?page_id=2": "/about/", "/?cat=1": "/category/x/", "/?feed=rss2": "/feed/"}
+    def log_message(self, *a): pass
+    def send(self, code, body=b"", extra=()):
+        self.send_response(code)
+        for k, v in extra: self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def tok(self):
+        for c in (self.headers.get("Cookie") or "").split(";"):
+            if c.strip().startswith("wpsess="): return c.strip()[7:]
+        return None
+    def do_GET(self):
+        key = re.sub(r"[&?]nocache=[0-9a-f]+", "", self.path)   # WordPress redirects whatever the cache-buster says
+        if key in self.REDIR: return self.send(301, b"", [("Location", self.REDIR[key])])
+        if self.path.startswith("/wp-admin/admin-ajax.php"):
+            ok = self.tok() in WpStub.sessions
+            return self.send(200, b"abc123def4" if ok else b"0")
+        if self.path.startswith("/wp-admin/"):
+            return self.send(200, b"admin") if self.tok() in WpStub.sessions else self.send(302, b"", [("Location", "/wp-login.php")])
+        return self.send(200, b"page")
+    def do_POST(self):
+        ln = int(self.headers.get("Content-Length") or 0); self.rfile.read(ln)
+        if self.path.startswith("/wp-login.php"):
+            with WpStub.guard: WpStub.n[0] += 1; t = "t%d" % WpStub.n[0]
+            cur = list(WpStub.sessions); time.sleep(0.05); WpStub.sessions = cur + [t]   # read, wait, write back: a concurrent login is lost
+            return self.send(302, b"", [("Location", "/wp-admin/"), ("Set-Cookie", "wpsess=%s; Path=/" % t)])
+        return self.send(201, b"{}") if (self.tok() in WpStub.sessions and self.headers.get("X-WP-Nonce") == "abc123def4") else self.send(403, b"{}")
+import time
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), WpStub); threading.Thread(target=srv.serve_forever, daemon=True).start()
+SITE = "http://127.0.0.1:%d" % srv.server_address[1]
+W = tempfile.mkdtemp(); admf = os.path.join(W, "adm.json"); open(admf, "w").write(json.dumps({"user": "admin", "password": "pw"}))
+def cellargs(cls, users, raw, **kw):
+    return types.SimpleNamespace(site=SITE, cfg="stub", cls=cls, users=users, seconds=2.0, rep=1, phase="warm", raw=raw, errlog="", token_file="", admin_file=admf, max_requests=kw.get("max_requests", 0))
+def codes(raw): return sorted(set(str(json.loads(l)["code"]) for l in open(raw) if json.loads(l).get("cls") != "cell-window"))
+check("stub control: the old guest paths DO answer 301 (so a 301 in a cell would show)", sorted(set(att.req(att.opener(), SITE, p)["code"] for p in att.PLAIN_PATHS)), [200, 301])
+check("resolve_paths: every kept path is a 200 page and none is a redirect", sorted(att.resolve_paths(SITE, att.PLAIN_PATHS)), ["/", "/?s=hello", "/about/", "/category/x/", "/feed/", "/hello/"])
+raw = os.path.join(W, "g.jsonl"); att.run_cell(cellargs("guest-cached", 3, raw, max_requests=60))
+check("guest-cached cell: every timed row is a 200 (no 301)", codes(raw), ["200"])
+raw = os.path.join(W, "gu.jsonl"); att.run_cell(cellargs("guest-uncached", 3, raw, max_requests=60))
+check("guest-uncached cell: every timed row is a 200 (no 301)", codes(raw), ["200"])
+check("cell_report: a 301 or a 302 is an error, never a timed row", (att.cell_report([{"code": 301, "total": 0.1, "ttfb": 0.1, "hdr": {}}, {"code": 302, "total": 0.1, "ttfb": 0.1, "hdr": {}}, {"code": 200, "total": 0.1, "ttfb": 0.1, "hdr": {}}], 0.0)["errors"]), 2)
+# the race: the same 12 logins at once lose sessions (control), one at a time lose none
+WpStub.sessions = []
+with concurrent.futures.ThreadPoolExecutor(12) as ex: conc = list(ex.map(lambda _: att.login(SITE, "admin", "pw"), range(12)))
+lost = sum(1 for o in conc if o is None or not att.nonce_holds(SITE, o))
+check("stub control: 12 simultaneous logins of one user lose sessions (the failure the client must avoid)", lost > 0, True)
+WpStub.sessions = []
+ses = att.login_all(SITE, ("admin", "pw"), 12)
+check("login_all: 12 sessions, none lost", (len(ses), sum(1 for o in ses if o is None)), (12, 0))
+WpStub.sessions = []
+raw = os.path.join(W, "rw.jsonl"); att.run_cell(cellargs("rest-write", 12, raw, max_requests=48))
+check("rest-write cell at 12 clients: every row is a 201 (no 403 from a lost session)", codes(raw), ["201"])
+WpStub.sessions = []
+raw = os.path.join(W, "ap.jsonl"); att.run_cell(cellargs("admin-page", 12, raw, max_requests=48))
+check("admin-page cell at 12 clients: every row is a 200 (no redirect to the login)", codes(raw), ["200"])
+check("session_ok: the nonce 0 and an empty nonce are not a session", (att.session_ok(types.SimpleNamespace(nonce="0")), att.session_ok(types.SimpleNamespace(nonce="")), att.session_ok(types.SimpleNamespace(nonce="abc123def4"))), (False, False, True))
+# the worker part closes the Worker's own time outside boot and php; a row without wallMs keeps it at zero
+pw = att.parts_of({"total": 2.0, "ttfb": 1.9, "hdr": {}, "perf": {"lockWaitMs": 100, "bootWaitMs": 200, "phpMs": 800, "dbMs": 300, "wallMs": 1200}}, 0.1)
+check("a row with wallMs: worker is wall minus boot minus php", round(pw["worker"], 3), 0.2)
+check("a row with wallMs: the parts still sum to the total", round(sum(pw[k] for k in att.PARTS), 6), 2.0)
+check("a row without wallMs: worker is zero", att.parts_of(row_a, 0.1)["worker"], 0.0)
+shutil.rmtree(W, ignore_errors=True)
 
 # ---- text rules over the files of the job
 ALL = {"job.sh": JOB, "prep.sh": PREP, "untrusted.sh": UNT, "lat_cf.py": read("lat_cf.py"), "attrib.py": open(os.path.join(HERE, "..", "..", "..", "tests", "load", "attrib.py")).read()}
