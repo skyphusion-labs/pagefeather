@@ -18,9 +18,9 @@ const dec = (b) => new TextDecoder().decode(b);
 
 test('the module exports exactly the moved names', () => {
 	assert.deepEqual(Object.keys(pure).sort(), [
-		'OC_SEP', 'RUN_ENDED_REPLY', 'RunEnded', 'b64decode', 'b64encode', 'buildZipIndex', 'cleanAlt', 'dbTableOf', 'diffCounts',
+		'OC_L2_NEVER_GROUPS', 'OC_SEP', 'RUN_ENDED_REPLY', 'RunEnded', 'b64decode', 'b64encode', 'buildZipIndex', 'cleanAlt', 'dbTableOf', 'diffCounts',
 		'disposeRpc', 'domainOfAddress', 'isMediaUpload', 'lazyEntryData', 'lazyEntrySize', 'lockBoundsFromEnv', 'newStats',
-		'ocGroupOf', 'ocKvKey', 'phpShedResponse', 'quoteId', 'readFailed', 'siteRefusal', 'sqlChanges', 'sqlParams', 'sqlRow',
+		'ocGroupOf', 'ocKvKey', 'ocL2Allowed', 'phpShedResponse', 'quoteId', 'readFailed', 'siteRefusal', 'sqlChanges', 'sqlParams', 'sqlRow',
 		'tablePrefix', 'zipEntries',
 	]);
 });
