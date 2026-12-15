@@ -23,6 +23,7 @@ WFP=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT=$WFP/root; APP=$WFP/app; GEN=$WFP/gen; NAMESPACE=wp-test; OUTBOUND=wp-wfp-outbound; PURGE_BUDGET_SCRIPT=pf-purge-budget; WFP_PROBE=${WFP_PROBE:-wp-probe}; SHARED_DISPATCHER=wp-dispatch
 ev() { echo "$*" >> "$WFP/events"; }
 need_account() { :; }; need_phase_b() { :; }; saas_inputs() { :; }; saas_summary() { :; }; saas_zone_check() { :; }; saas_down_guard() { :; }
+report_logpush_jobs() { :; }
 valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }; list_sites() { :; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }
 build_dosql() { :; }; log() { echo "== $*"; }

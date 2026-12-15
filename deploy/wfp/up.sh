@@ -41,6 +41,7 @@ for s in $SITES; do obs_refuse_full "$s" || exit 2; done
 for s in $SITES; do fault_inject_var "$s" >/dev/null || exit 2; done
 # #764: conformance content is refused before the build and every upload too (deploy/conformance.sh).
 for s in $SITES; do conformance_var "$s" || exit 2; done
+report_logpush_jobs
 umask 077
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 mkdir -p "$GEN"

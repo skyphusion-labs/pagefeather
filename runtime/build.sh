@@ -194,4 +194,6 @@ echo "public/ $(find build/public -type f | wc -l | tr -d ' ') files"
 ) || exit 2
 BUILD_ID=$(./build-id.sh "$wp/wp-content")
 printf 'export default %s;\n' "\"$BUILD_ID\"" > build/build-id.js
+# The input recorder recomputes the content hash from this tree and the exact WOO value.
+printf '%s\n' "${WOO-}" > build/build-woo
 echo "build-id $BUILD_ID"

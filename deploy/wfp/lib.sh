@@ -1368,10 +1368,14 @@ record_settings() {
 # used that same recorded tree (REC_TREE).
 record_build_inputs() {
   local b=$1 id=$2 w=$3 cid key="" woo want
-  # The same two trees build-id.sh hashes, AND the same WOO: build_dosql runs build.sh with
-  # WOO=$(woo_active_for_build), and content-id.py hashes WOO. Without it the record named another
-  # content id than the live build (cf759a, 2026-11-20: c7a1d63b0 live, cceae63d2 recorded, #1003).
-  woo=$(woo_active_for_build) || return 1
+  # Hash the two trees and the WOO value that build.sh used. On kind a, the bundled
+  # plugins can differ from the plugins active during priming (#2511).
+  if [ -f "$APP/build/build-woo" ]; then
+    IFS= read -r woo < "$APP/build/build-woo" || return 1
+  else
+    # Older b-dosql builds set WOO from the priming flag (#1003).
+    woo=$(woo_active_for_build) || return 1
+  fi
   cid=$(cd "$APP" && WOO=$woo python3 -I content-id.py build/wordpress/wp-content build/public/wp-content) || return 1
   # A build id that carries a content id must carry THIS one, or the record would describe other
   # content than the site runs: refused, so the update reports its inputs as not recorded.
@@ -1622,7 +1626,7 @@ curl_cfg() {
     curl -q -K "$cfg" "$@"
   )
 }
-# API calls go through cf_curl (#2078): the token in a mode-600 -K file, never in argv, and the bounded retry rule
+# API calls go through cf_curl (#2078): the token through curl config on stdin, and the bounded retry rule
 # (5xx, Cloudflare 10002, 429, a drop, a timeout) of deploy/lib/cf-api.sh.
 # shellcheck source=../lib/cf-api.sh
 . "$WFP/../lib/cf-api.sh"
@@ -1635,11 +1639,41 @@ api_code() { api "$@" | tail -1; }
 # The API applies the retry rule. Only pass a successful HTTP read to a body parser.
 api_get_200() {
   local reply code
-  reply=$(api GET "$1") || return 1
+  reply=$(api GET "$@") || return 1
   code=${reply##*$'\n'}
   [[ $code =~ ^[0-9]{3}$ ]] || code=000
   [ "$code" = 200 ] || { printf 'Cloudflare GET could not be read (HTTP %s)\n' "$code" >&2; return 1; }
   printf '%s' "${reply%$'\n'*}"
+}
+
+# #1950: account and zone Logpush jobs send their own datasets. A normal
+# deploy token may not be able to list them. Never print the API body.
+report_logpush_scope() {
+  local label=$1 path=$2 body count
+  if ! body=$(CF_RETRY_TRIES=1 api_get_200 "$path" --connect-timeout 3 -m 5 2>/dev/null) ||
+    ! count=$(printf '%s' "$body" | python3 -I -c '
+import json, sys
+reply = json.load(sys.stdin)
+if not isinstance(reply, dict) or reply.get("success") is not True or not isinstance(reply.get("result"), list):
+    sys.exit(1)
+print(len(reply["result"]))
+' 2>/dev/null); then
+    printf 'Logpush jobs could not be listed for %s. Check them separately.\n' "$label" >&2
+  elif [ "$count" -gt 0 ]; then
+    printf 'Logpush for %s lists %s job(s). Workers Logs redaction does not cover these jobs.\n' "$label" "$count" >&2
+  fi
+}
+report_logpush_jobs() {
+  local zbase=${WFP_API:-https://api.cloudflare.com/client/v4} zone="" saas=${TF_VAR_saas_zone_id:-}
+  zbase=${zbase%/accounts/"$ACCOUNT_ID"}
+  report_logpush_scope account /logpush/jobs
+  if [ "${WFP_CUSTOM_DOMAIN:-0}" = 1 ]; then
+    zone=$WFP_ZONE_ID
+    API=$zbase report_logpush_scope "zone $zone" "/zones/$zone/logpush/jobs"
+  fi
+  if [ -n "$saas" ] && [ "$saas" != "$zone" ]; then
+    API=$zbase report_logpush_scope "SaaS zone $saas" "/zones/$saas/logpush/jobs"
+  fi
 }
 # The bounded gone checks (#789, deploy/lib/gone-wait.sh): a just-deleted script can read back as present for 30 s
 # or more, so each check polls up to GONE_WAIT_S (90) and an unreadable read (000, 5xx, unknown) is never gone.

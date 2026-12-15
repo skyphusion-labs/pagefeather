@@ -1,0 +1,8 @@
+#!/bin/bash
+# preflight fake: `terraform version`, and `output -raw <name>` answers a fixed dummy value (never a real secret).
+case "${1:-}" in
+  version) echo "Terraform v1.17.2 (preflight fake)"; exit 0 ;;
+esac
+n=${!#}
+case "$*" in *"output -raw"*) printf 'fake-%s-value-0123456789' "$n"; exit 0 ;; esac
+exit 0

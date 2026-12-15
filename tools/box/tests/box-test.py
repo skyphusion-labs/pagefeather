@@ -363,6 +363,10 @@ check("R2: a persistent output 403 ends FAILED even when the job passed",
       (rc, lg.count("403 out/summary.txt"), "PUT FAILED" in lg, "PUT done" in lg), (1, 6, True, False))
 
 lg, rc, R = run_ud(late_ud())
+for name, max_time in (("done", 15), ("out/summary.txt", 300), ("box.log", 300)):
+    args = next((line.split() for line in lg if line.startswith("ARGV ") and line.endswith("/put/" + name)), [])
+    limit = args[args.index("--max-time") + 1] if "--max-time" in args else None
+    check("#2133: %s gets its upload deadline" % name, limit, str(max_time))
 check("late happy: ends done", ("PUT done" in lg, "PUT FAILED" in lg, rc), (True, False, 0))
 check("late happy: ZERO creds GETs before the build-done marker", (idx(lg, "PUT build-done") is not None) and all(i > idx(lg, "PUT build-done") for i, l in enumerate(lg) if l.startswith("GET creds")), True)
 check("late happy: pfjob is killed BEFORE root writes build-done", idx(lg, "pkill -KILL -u pfjob") is not None and idx(lg, "pkill -KILL -u pfjob") < idx(lg, "PUT build-done"), True)
@@ -1292,8 +1296,8 @@ MUTANTS = (
     ("C2-names", "need-creds2 does not check key names", 'case " __KEYS__ " in', 'case " $k " in'),
     ("C2-chars", "need-creds2 does not check value characters", '[[ $v =~ ^[A-Za-z0-9_.:@+/=-]*$ ]] || { rm -f /root/creds2.env.part; fail', 'true || { rm -f /root/creds2.env.part; fail'),
     ("C2-part", "creds2 written in place", '-K "$D/get.cfg" -o /root/creds2.env.part', '-K "$D/get.cfg" -o /root/creds2.env'),
-    ("C2-want-marker", "need-creds2 writes no wants-creds2", 'put_request -K "$D/want.cfg" || fail', 'true || fail'),
-    ("C2-read-marker", "need-creds2 writes no creds2-read", 'put_request -K "$D/read.cfg" || {', 'true || {'),
+    ("C2-want-marker", "need-creds2 writes no wants-creds2", 'put_request 15 60 -K "$D/want.cfg" || fail', 'true || fail'),
+    ("C2-read-marker", "need-creds2 writes no creds2-read", 'put_request 15 60 -K "$D/read.cfg" || {', 'true || {'),
     ("C2-job-limit", "the job has no time limit", '("timeout -k 30 %d bash /root/job.sh" % t["job_timeout_s"]) if creds2 else ', ''),
     ("C2-finish-file", "finish keeps creds2.env", ' /root/creds2.env /root/creds2.env.part; rm -rf', '; rm -rf'),
     ("C2-finish-dir", "finish keeps the url files", '; rm -rf /root/creds2.d\',', '\','),

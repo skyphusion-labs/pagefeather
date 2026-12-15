@@ -5,6 +5,8 @@
 # globally or fetches the latest, with the Cloudflare token in its environment.
 # To change the version, edit deploy/tools/package.json, run `npm install` there, commit both files.
 set -euo pipefail
+# Wrangler never uses the PlanetScale service credentials from onboarding (#2483).
+unset PLANETSCALE_SERVICE_TOKEN PLANETSCALE_SERVICE_TOKEN_ID
 TOOLS=$(cd "$(dirname "${BASH_SOURCE[0]}")/tools" && pwd)
 BIN="$TOOLS/node_modules/.bin/wrangler"
 [ -x "$BIN" ] || (cd "$TOOLS" && npm ci --silent >&2)

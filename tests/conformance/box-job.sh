@@ -88,7 +88,7 @@
 # Kind a loads the sample store itself with the mysql client (#1478 is fixed): the MYSQL_PASSWORD_WP login needs DDL rights (a PlanetScale
 # admin role password, short lived). WP_STORE=preloaded still skips the loader on kind a; approach-a has no loader here and needs it.
 set -u
-export HOME=/root
+export HOME=${BOX_HOME:-/root}   # BOX_HOME: the offline preflight (#2546) runs this script on a laptop
 ROOT=${BOX_ROOT:-/root}; OUT=${BOX_OUT:-$ROOT/out}; RAW=$ROOT/job.raw; PFD=$ROOT/pf; C=tests/conformance; S=$PFD/$C
 O=$ROOT/stage   # EVERY job file is written here, never to $OUT (RV-1629b B1); finalize moves files to $OUT only after the scans pass
 mkdir -p "$OUT" "$O"; chmod 700 "$OUT" "$O"; : > "$RAW"; chmod 600 "$RAW"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"
@@ -557,15 +557,15 @@ TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x000000000
 SUB=$(cfapi workers/subdomain | jq -r .result.subdomain)
 log "workers subdomain read: ${SUB:+SET}"
 # the sample store fixture: a presigned GET made on the box from the derived R2 key
-python3 -I - <<'PY' || { log "fixture presign FAILED"; exit 15; }
+PFD="$PFD" ROOT="$ROOT" python3 -I - <<'PY' || { log "fixture presign FAILED"; exit 15; }
 import os, sys
-sys.path.insert(0, "/root/pf/tools/box")
+sys.path.insert(0, os.environ["PFD"] + "/tools/box")
 import presign
-env = open("/root/pf/tests/fixtures/sample-store.env").read()
+env = open(os.environ["PFD"] + "/tests/fixtures/sample-store.env").read()
 key = [l.split("=",1)[1].strip() for l in env.splitlines() if l.startswith("SAMPLE_STORE_KEY=")][0]
 bk = [l.split("=",1)[1].strip() for l in env.splitlines() if l.startswith("SAMPLE_STORE_BUCKET=")][0]
 u = presign.presign("GET", "https://%s.r2.cloudflarestorage.com" % os.environ["CLOUDFLARE_ACCOUNT_ID"], bk, key, os.environ["AWS_ACCESS_KEY_ID"], os.environ["AWS_SECRET_ACCESS_KEY"], 600)
-open("/root/fixture.url", "w").write(u)
+open(os.environ["ROOT"] + "/fixture.url", "w").write(u)
 PY
 curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
 

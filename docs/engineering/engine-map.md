@@ -4,6 +4,8 @@ This page is a map. It changes no code. It is step 1 of the plan in #1320 (track
 
 **Measured at main `3b8d3b4a`.** Every line number, count and name below was measured there with the commands in [Reproduce](#reproduce). A line number is exact at that sha only; `index.js` is the hottest file in the repo, so re-measure before a move PR.
 
+**Status (2026-12-14, main `5c4b9260`): every area below has moved.** `runtime/index.js` is 1009 lines (`wc -l runtime/index.js`). All per-area issues are closed. Merged PRs: pure #2028, email #2029, page cache #2030, lazy file system and packs #2037, object cache #2038, database bridge #2039, cron #2041, Cloudflare service ops #2132, outbound HTTP #2140, R2 and uploads #2141, boot state `rt` #2486, boot and runtime life #2487, requests, alarms and PHP messages #2493, object transport, purges and diagnostics #2496. The line numbers, counts and "later" labels in the sections below describe the file at `3b8d3b4a` and are history. What remains in `index.js` is the "What stays in index.js" list: exports, state, run control, `handleMessage`, the `PhpRuntime` shell, `site`, `Pages`, the default export and `handle`.
+
 **It supersedes the 2026-12-06 map** (`index-js-map.md`, deleted in this PR; measured 2026-12-06 at `df2e6586`, 5,945 lines, before #1812, #1841 and #1902). That page has the full import list and a longer method note. This page adds what the move PRs need: the state each function takes as a parameter, the order forced by calls between areas, the tests each move hits (file:line), and the security surface. The older page described `spikes/b2-wordpress` paths and the deleted `WooCheckout` class. Its links now point here.
 
 ## Result in short

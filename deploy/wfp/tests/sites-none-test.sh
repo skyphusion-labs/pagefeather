@@ -20,6 +20,7 @@ valid_site() { [[ "$1" =~ ^[a-z0-9]+$ ]]; }
 obs_refuse_full() { :; }; fault_inject_var() { :; }; conformance_var() { :; }; remote_pack_defaults() { :; }
 build_dosql() { :; }; log() { echo "== $*"; }; tfr() { case "$2" in output) echo kv1 ;; esac; }; tfr_init() { :; }  # #2085: init goes through tfr_init
 saas_zone_check() { echo "ZONE_CHECK" >> "$WFP/calls"; } # #1904: the real one is tested in saas-belongs-test.py
+report_logpush_jobs() { echo "LOGPUSH_CHECK" >> "$WFP/calls"; }
 shared_apply() { echo "SHARED_APPLY" >> "$WFP/calls"; }
 subdomain() { echo sub; }; render_outbound() { :; }; wrangler_deploy() { :; }
 purge_budget_present() { echo yes; }; render_purge_budget() { :; }; api_code() { echo 200; }
@@ -52,6 +53,7 @@ run SITES=
 ok "SITES empty: the old default, one two" "$([ "$(printf '%s\n' "$CALLS" | grep -c '^site up')" = 2 ] && echo 1 || echo 0)"
 run SITES=none
 ok "SITES=none: exit 0 (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
+ok "SITES=none: Logpush is checked before the shared apply" "$([ "$(printf '%s\n' "$CALLS" | grep -E '^(LOGPUSH_CHECK|SHARED_APPLY)$')" = "$(printf 'LOGPUSH_CHECK\nSHARED_APPLY')" ] && echo 1 || echo 0)"
 ok "SITES=none: the shared pieces are made" "$(printf '%s\n' "$CALLS" | grep -q SHARED_APPLY && echo 1 || echo 0)"
 ok "SITES=none: the SaaS zone check still runs, and before the shared pieces are made (#1904)" "$([ "$(printf '%s\n' "$CALLS" | grep -nE '^(ZONE_CHECK|SHARED_APPLY)$' | tr '\n' ' ' | sed 's/[0-9]*://g')" = 'ZONE_CHECK SHARED_APPLY ' ] && echo 1 || echo 0)"
 ok "SITES=none, terraform/site never initialized: no terraform workspace select runs (#1959)" "$(printf '%s\n' "$CALLS" | grep -q 'terraform workspace select' && echo 0 || echo 1)"
@@ -62,5 +64,25 @@ run SITES=pf9x
 ok "SITES=pf9x: that one site only" "$([ "$(printf '%s\n' "$CALLS" | grep '^site ')" = "site up pf9x" ] && echo 1 || echo 0)"
 run SITES=none CHECK=1
 ok "SITES=none CHECK=1: check.py is skipped with a line saying so (no site to check)" "$([ "$RC" = 0 ] && printf '%s\n' "$OUT" | grep -q 'check.py: skipped' && echo 1 || echo 0)"
+# #1950: exercise the production report with accounts and zones on a fake API.
+z=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+out=$(env -i PATH="$PATH" HOME="${HOME:-/tmp}" ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa WFP_ZONE_ID="$z" TF_VAR_saas_zone_id="$z" WFP_CUSTOM_DOMAIN=1 bash -ec '
+  . "$1"
+  api() {
+    [ "${CF_RETRY_TRIES:-}" = 1 ] || return 9
+    case "$API $*" in
+      */accounts/*" GET /logpush/jobs --connect-timeout 3 -m 5")
+        printf "HTTP call: account\n" >&3
+        printf "%s\n200" "{\"success\":true,\"result\":[{\"destination_conf\":\"fixture-private-destination\"}]}" ;;
+      */client/v4" GET /zones/$WFP_ZONE_ID/logpush/jobs --connect-timeout 3 -m 5")
+        printf "HTTP call: zone\n" >&3
+        printf "%s\n403" "{\"success\":false,\"errors\":[]}" ;;
+      *) return 9 ;;
+    esac
+  }
+  report_logpush_jobs
+' _ "$HERE/../lib.sh" 3>"$T/logpush-calls" 2>&1); rc=$?
+ok "Logpush reports existing jobs and an unreadable zone without blocking deploy" "$([ "$rc" = 0 ] && grep -q 'account lists 1 job' <<<"$out" && grep -q "could not be listed for zone $z" <<<"$out" && echo 1 || echo 0)"
+ok "Logpush checks the shared zone only once and omits the job destination" "$([ "$(cat "$T/logpush-calls")" = "$(printf 'HTTP call: account\nHTTP call: zone')" ] && ! grep -q 'fixture-private-destination' <<<"$out" && echo 1 || echo 0)"
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]

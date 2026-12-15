@@ -79,6 +79,15 @@ node deploy/onboard/onboard.mjs <provider> --name wpref-db --out onboard.env
 node deploy/onboard/onboard.mjs azure --name wpref-db --host <server>.mysql.database.azure.com --placement azure:westus2 --out onboard.env
 ```
 
+Set `RG` to the resource group and `SRV` to the server name. Read the server's region display name, then look up the region code for the current subscription. See [Azure CLI server details](https://learn.microsoft.com/en-us/cli/azure/mysql/flexible-server#az-mysql-flexible-server-show) and [Azure CLI region lookup](https://learn.microsoft.com/en-us/cli/azure/account#az-account-list-locations).
+
+```sh
+loc=$(az mysql flexible-server show --resource-group "$RG" --name "$SRV" --query location --output tsv)
+az account list-locations --query "[?displayName=='$loc'].name" --output tsv
+```
+
+Use the printed value after `azure:`. For example, use `--placement azure:eastus` if the command prints `eastus`.
+
 The onboarding step reads `CLOUDFLARE_ACCOUNT_ID` (or `ACCOUNT_ID`). `deploy/deploy.sh`, on the [MySQL Start here](start-here-mysql.md#step-4-make-your-store) path, needs `ACCOUNT_ID`. Both hold the same account id.
 
 It prints a JSON summary and writes `onboard.env` (mode 0600), which holds `HYPERDRIVE_ID`, `SQL_MODE` and `PLACEMENT` (the file carries no secret, only the config id, the mode string and the region; PlanetScale derives `PLACEMENT` from its region, Azure takes it from `--placement`). `SQL_MODE` is set for PlanetScale only, whose Vitess engine is strict. Azure is relaxed at the server, so its `SQL_MODE` stays empty, as it does for the other providers. Add `--dry-run` to print the plan without creating anything. See [deploy/onboard/onboard.mjs](../../deploy/onboard/onboard.mjs) (PR #242).
