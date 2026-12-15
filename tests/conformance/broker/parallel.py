@@ -377,7 +377,7 @@ def parse_lanes(obj):
     lanes_raw, decl_raw = obj["lanes"], obj["declared"]
     if not isinstance(lanes_raw, dict) or not lanes_raw or not isinstance(decl_raw, dict):
         raise Refused("lanes must be a non-empty object and declared an object")
-    lanes, declared, prefixes = {}, {}, []
+    lanes, declared, prefixes, zone_lane = {}, {}, [], {}
     for name, spec in lanes_raw.items():
         if not isinstance(name, str) or not re.fullmatch(r"[a-z]", name):
             raise Refused("lane name %r is not one letter" % (name,))
@@ -387,6 +387,11 @@ def parse_lanes(obj):
             raise Refused("lane %s zone must be true or false" % name)
         if spec["zone"] and not accts.get(spec["account"], {}).get("zone_id"):
             raise Refused("lane %s is a zone lane but its account names no zone_id" % name)
+        if spec["zone"]:
+            zid = accts[spec["account"]]["zone_id"]
+            if zid in zone_lane:   # MUST 9: zone rows are serial on the one test zone; each broker keeps them serial only inside its own lane, so one zone lane per zone
+                raise Refused("lanes %s and %s are both zone lanes on zone %s: at most one zone lane per zone (MUST 9)" % (zone_lane[zid], name, zid[:8]))
+            zone_lane[zid] = name
         if spec["account"] not in accts:
             raise Refused("lane %s is on an account that is not in lanes.json (MUST 10)" % name)
         if spec["account"] == res["account"]:

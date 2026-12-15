@@ -105,5 +105,26 @@ class F4DeleteGateFailsClosed(B4Case):
             par.check_delete(None, BV, "scripts", STEM + "-x")
 
 
+class F6OneZoneLanePerZone(B4Case):
+    """Finding 6 (MUST 9): two zone lanes on one zone parsed at bf5de808, so two zone boxes could run on the one test zone at once."""
+
+    def test_two_zone_lanes_on_one_account_are_refused(self):
+        o = b.synthetic_lanes_obj("/tmp/mr1214-f6")
+        par.parse_lanes(o)   # the control: lane p alone is the zone lane
+        o["lanes"]["w"]["zone"] = True
+        with self.assertRaises(b.Refused):
+            par.parse_lanes(o)
+
+    def test_two_accounts_that_name_the_same_zone_are_refused_too(self):
+        o = b.synthetic_lanes_obj("/tmp/mr1214-f6")
+        other = "4" * 32
+        o["accounts"][other] = {"token_shape": "account", "zone_id": o["accounts"][PAID]["zone_id"]}
+        o["lanes"]["w"].update(account=other, zone=True)
+        with self.assertRaises(b.Refused):
+            par.parse_lanes(o)
+        o["accounts"][other]["zone_id"] = "5" * 32   # the control: a zone lane on another zone parses
+        par.parse_lanes(o)
+
+
 if __name__ == "__main__":
     unittest.main()
