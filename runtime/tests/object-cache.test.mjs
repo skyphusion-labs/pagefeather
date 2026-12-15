@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { engineSrc } from './engine-src.mjs';
 import { OBJECT_CACHE_BYTES, objectCacheClear, ocReqBegin, ocReqForget, objectCacheDrop, ocCount, ocL2Writer, ocL2On, ocTtlMs, ocStore, objectCacheOp } from '../index/object-cache.mjs';
 import { httpHop } from '../index/http-op.mjs';
+import { OC_L2_NEVER_GROUPS, ocKvKey } from '../index/pure.mjs';
 
 const newOc = () => ({ objectCache: new Map(), objectCacheBytes: 0, objectCacheCap: OBJECT_CACHE_BYTES, ocReq: null, ocCtx: null, ocL2W: null, ocvMissLogged: false });
 const newStats = () => ({ ocCalls: 0, ocHits: 0, ocGroups: {}, l2N: 0, l2Ms: 0, l2Hits: 0 });
@@ -233,4 +234,35 @@ test('a set and a del with a fresh request state (ocReqBegin) work, and a del ca
 	assert.equal(oc.objectCache.size, 0);
 	assert.deepEqual(cancelled, [true], 'the matcher the del passed matches its own key');
 	assert.ok(oc.ocReq.writes.has('options\0v1\0wp_:x'));
+});
+
+// pagefeather#2646: KV is not read-your-writes across isolates, so identity and auth groups never touch L2. On b, user_meta
+// (session_tokens) went to KV; a login deletes it, the next request read the OLD value back from KV, and the fresh session did not hold.
+const staleKv = () => { const m = new Map(); const calls = []; return { m, calls, get: async (k) => { calls.push(['get', k]); return m.get(k) ?? null; }, put: async (k, v) => { calls.push(['put', k]); m.set(k, v); }, delete: async (k) => { calls.push(['del', k]); /* the delete has not reached this location: the old value stays served */ } }; };
+
+test('#2646: identity groups never reach L2: no KV put, and a get never reads a stale KV copy', async () => {
+	for (const group of ['users', 'user_meta', 'userlogins', 'useremail', 'usernicename', 'userslugs']) {
+		const key = group + '\0' + 'wp_' + '7';
+		const oc = newOc(), store = staleKv(), waits = [];
+		oc.ocCtx = { waitUntil: (p) => waits.push(p) };
+		const options = { oc, getEnv: () => ({ OC_KV: store, OBJECT_CACHE_L2: 'on' }) };
+		store.m.set(ocKvKey(key), 'STALE'); // an old copy in KV, as after a login whose delete has not landed
+		await run({ op: 'set', k: key, v: 'FRESH', ttl: 0 }, options);
+		await Promise.all(waits.splice(0));
+		assert.equal(store.calls.filter((c) => c[0] === 'put').length, 0, group + ': no KV put');
+		await run({ op: 'del', k: [key] }, options);
+		assert.equal(oc.objectCache.size, 0);
+		assert.deepEqual(await run({ op: 'get', k: [key] }, options), { v: [null] }, group + ': a miss, not the stale KV value');
+		assert.equal(store.calls.filter((c) => c[0] === 'get').length, 0, group + ': KV never read');
+	}
+});
+
+test('#2646: the list holds the groups that carry sessions, logins and capabilities; other groups still use L2', async () => {
+	for (const g of ['users', 'user_meta', 'userlogins', 'useremail', 'usernicename', 'userslugs']) assert.ok(OC_L2_NEVER_GROUPS.includes(g), g);
+	const oc = newOc(), store = staleKv(), waits = [];
+	oc.ocCtx = { waitUntil: (p) => waits.push(p) };
+	const options = { oc, getEnv: () => ({ OC_KV: store, OBJECT_CACHE_L2: 'on' }) };
+	await run({ op: 'set', k: 'posts\0wp_1', v: 'P', ttl: 0 }, options);
+	await Promise.all(waits.splice(0));
+	assert.equal(store.calls.filter((c) => c[0] === 'put').length, 1);
 });
