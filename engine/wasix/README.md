@@ -39,5 +39,5 @@ The build puts its logs under the output directory. It writes
 PHP version, required extensions, the fileinfo database, and a SQLite query. It also runs
 the shared lazy-body file-cache suite in Wasmer.
 
-A Wasmer Edge adapter, WordPress provisioning, and live Azure MySQL
-connectivity are separate work.
+The [experimental Wasmer deployment](../../research/wasmer-edge/README.md)
+uses this artifact for WordPress and WooCommerce on Azure MySQL.

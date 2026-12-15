@@ -1,0 +1,94 @@
+# Experimental Wasmer Edge deployment
+
+This research path packages WordPress and optional WooCommerce with the
+[Pagefeather WASIX engine](../../engine/wasix/README.md). It uses native
+PHP MySQL with certificate and hostname verification against Azure
+Database for MySQL. The generated Wasmer hostname serves the site.
+
+The [live engine and Azure results](../../docs/results.md#wasix-wordpress-and-woocommerce-on-azure-mysql)
+cover a WordPress install and a WooCommerce Store API checkout. This
+deployment path is experimental and under development.
+
+## Prepare an Azure database
+
+Use an Azure MySQL Flexible Server you manage. The
+[Azure per-site database tool](../../deploy/azure-mysql/README.md)
+creates a schema and a TLS-only user scoped to that schema. Configure the
+tool's administrator environment as documented there, then run:
+
+```sh
+scratch=$(mktemp -d)
+python3 deploy/azure-mysql/site_db.py create --database wasixexample \
+  --out "$scratch/azure.json"
+```
+
+The site receives only the credentials from that private file. The
+scripts consume the existing Azure infrastructure and leave the schema,
+user, server, and firewall under your control. The default CA is the
+repo's pinned Azure root. Supply your Azure CA bundle with `--ca-file`
+if the server uses a different documented chain.
+
+## Prepare and deploy
+
+Install Wasmer CLI 7.6 or later, Python 3, and curl. Build the WASIX
+engine using the linked instructions above. Use its `php.wasm` file
+with the adjacent `SHA256SUMS` file. Set `WASMER_TOKEN` from your secret
+store, or pass `--token-file` before the subcommand.
+
+Choose a fresh app name under your Wasmer account. WordPress and
+WooCommerce downloads use the versions and digests from the repository
+build. `--archives` accepts a directory with those same pinned ZIPs.
+
+```sh
+python3 research/wasmer-edge/deploy-example.py prepare "$scratch/site" \
+  --engine /path/to/wasix/php.wasm \
+  --owner your-account --name your-app \
+  --admin-email you@example.com --azure-credentials "$scratch/azure.json" \
+  --woocommerce
+
+python3 research/wasmer-edge/deploy-example.py deploy "$scratch/site" --stage-only
+python3 research/wasmer-edge/deploy-example.py egress "$scratch/site"
+```
+
+Stage-only deploys the runtime and saves the app secrets. It leaves
+WordPress uninstalled so you can configure the Azure firewall first.
+Allow the observed Wasmer source addresses as individual rules. The
+egress command samples one outbound HTTPS request. The live test saw
+two addresses across deployments. Check the MySQL connection before
+relying on an observed address.
+
+```sh
+python3 research/wasmer-edge/deploy-example.py deploy "$scratch/site"
+python3 research/wasmer-edge/deploy-example.py check "$scratch/site"
+```
+
+The second deploy resumes the same app, verifies MySQL TLS, installs
+WordPress, and checks the requested plugin state. When the database is
+already installed, the script reads it and activates WooCommerce only
+if requested and still inactive. The stored WordPress origin must match
+the generated hostname. Keep the run directory to resume a
+failed deployment. Its private `credentials.json` holds the WordPress
+administrator password and the test access token.
+
+The default site requires the `X-Pagefeather-Probe` header from the
+run credentials. Add `--public` during preparation to allow browser
+traffic after WordPress installation passes its health check. The operator routes still require the token, and the stock
+web installer entry points stay closed. Guest page caching, cron
+delivery and email delivery are disabled in this research profile.
+
+## Media and removal
+
+Prepare with `--persistent-uploads --region fr-roub1` to configure a
+Wasmer volume at the WordPress uploads path. Wasmer currently limits
+volumes to that region. Without a volume, WordPress returns an error for
+media uploads. The Ashburn and Azure smoke used the profile without a
+volume. Export a volume before removing its app.
+
+```sh
+python3 research/wasmer-edge/deploy-example.py remove "$scratch/site" \
+  --confirm your-account/your-app
+```
+
+For a run with a volume, removal also requires `--discard-uploads`.
+Removal checks the recorded app ID and confirms that the app disappeared
+from Wasmer. The Azure resources remain available for a later deployment.

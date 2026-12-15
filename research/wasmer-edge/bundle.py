@@ -1,0 +1,195 @@
+"""Prepare a private Wasmer deployment package from pinned WordPress and WASIX inputs."""
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / 'deploy' / 'azure-mysql'))
+sys.dont_write_bytecode = True
+from site_db import DbError, HOST_RE, vendored_ca_pem  # noqa: E402
+
+NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+MYSQL_NAME = re.compile(r'[A-Za-z0-9_]{1,64}')
+REGIONS = ('us-ashburn', 'us-losa1', 'us-hillsboro', 'fr-roub1', 'de-falkenstein')
+OPCACHE_ARGS = ['-n', '-d', 'opcache.enable_cli=1', '-d', 'display_errors=0', '-d', 'log_errors=1']
+
+
+def private_json(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError(f'Use a private file owned by the current user: {path}')
+        return json.load(source)
+
+
+def save_private(path, data):
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(data, handle, indent=2)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def load_database(path):
+    row = private_json(path)
+    if not isinstance(row, dict) or set(row) != {'host', 'port', 'user', 'password', 'database'}:
+        raise ValueError('Use the site credential JSON from deploy/azure-mysql/site_db.py')
+    if not all(isinstance(row[key], str) for key in ('host', 'database', 'user', 'password')):
+        raise ValueError('Invalid Azure MySQL credentials')
+    if not (HOST_RE.fullmatch(row['host']) and MYSQL_NAME.fullmatch(row['database'])
+            and MYSQL_NAME.fullmatch(row['user']) and row['port'] == 3306 and row['password']
+            and '\x00' not in row['password']):
+        raise ValueError('Invalid Azure MySQL site connection')
+    return row
+
+
+def digest(path, algorithm='sha256'):
+    hash_value = hashlib.new(algorithm)
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            hash_value.update(chunk)
+    return hash_value.hexdigest()
+
+
+def copy_engine(engine, target):
+    matches = [
+        line.split()[0] for line in (engine.parent / 'SHA256SUMS').read_text().splitlines()
+        if re.fullmatch(r'[a-f0-9]{64} +\*?(?:\./)?' + re.escape(engine.name), line)
+    ]
+    shutil.copyfile(engine, target)
+    sha = digest(target)
+    if matches != [sha]:
+        raise ValueError('The WASIX build does not match its adjacent SHA256SUMS')
+    return sha
+
+
+def download(url, target, algorithm, expected, source=None):
+    if source:
+        shutil.copyfile(source, target)
+    else:
+        subprocess.run(['curl', '-qfsSL', '--retry', '2', '--max-time', '120', url, '-o', str(target)], check=True)
+    if digest(target, algorithm) != expected:
+        raise ValueError(f'Checksum mismatch for {target.name}')
+
+
+def assemble_wordpress(stage, package, woo, archives):
+    pins = dict(re.findall(r'^(WP_VERSION|WP_SHA1|WOO_VERSION|WOO_SHA256)=([a-z0-9.]+)$',
+                           (ROOT / 'runtime/build.sh').read_text(), re.MULTILINE))
+    wp_file = f"wordpress-{pins['WP_VERSION']}.zip"
+    wp = stage / wp_file
+    download(f'https://wordpress.org/{wp_file}', wp, 'sha1', pins['WP_SHA1'],
+             archives / wp_file if archives else None)
+    with zipfile.ZipFile(wp) as archive:
+        archive.extractall(package)
+    if woo:
+        woo_file = f"woocommerce-{pins['WOO_VERSION']}.zip"
+        plugin = stage / woo_file
+        download(f"https://downloads.wordpress.org/plugin/woocommerce.{pins['WOO_VERSION']}.zip",
+                 plugin, 'sha256', pins['WOO_SHA256'], archives / woo_file if archives else None)
+        with zipfile.ZipFile(plugin) as archive:
+            archive.extractall(package / 'wordpress/wp-content/plugins')
+    wordpress = package / 'wordpress'
+    wpdb = wordpress / 'wp-includes/class-wpdb.php'
+    text = wpdb.read_text()
+    anchor = '\t\t$this->dbh = mysqli_init();\n'
+    if text.count(anchor) != 1:
+        raise ValueError('The pinned wpdb connection no longer has one expected MySQL initialization')
+    tls = (
+        '\t\tmysqli_options( $this->dbh, MYSQLI_OPT_CONNECT_TIMEOUT, 6 );\n'
+        '\t\tmysqli_options( $this->dbh, MYSQLI_OPT_SSL_VERIFY_SERVER_CERT, true );\n'
+        '\t\tmysqli_ssl_set( $this->dbh, null, null, "/certs/mysql.pem", null, null );\n'
+    )
+    wpdb.write_text(text.replace(anchor, anchor + tls))
+    (wordpress / 'wp-content/mu-plugins').mkdir()
+    (wordpress / 'wp-content/uploads').mkdir(exist_ok=True)
+    shutil.copyfile(HERE / 'wordpress/wp-config.php', wordpress / 'wp-config.php')
+    shutil.copyfile(HERE / 'wordpress/wasmer-policy.php', wordpress / 'wp-content/mu-plugins/wasmer-policy.php')
+    shutil.copyfile(HERE / 'wordpress/router.php', package / 'control/router.php')
+    return {'wordpress': pins['WP_VERSION'], 'woocommerce': pins['WOO_VERSION'] if woo else None}
+
+
+def configuration(config):
+    args = [*OPCACHE_ARGS, '-S', '0.0.0.0:8080', '-t', '/app', '/pf/router.php']
+    lines = [
+        'kind: wasmer.io/App.v0',
+        f"owner: {json.dumps(config['owner'])}",
+        f"name: {json.dumps(config['name'])}",
+        'description: Pagefeather WASIX research deployment',
+        'package: .',
+        'cli_args: ' + json.dumps(args),
+        'locality:',
+        '  regions:',
+        f"    - {config['region']}",
+        'capabilities:',
+        '  cdn_cache:',
+        '    enabled: false',
+    ]
+    if config['persistent_uploads']:
+        lines += ['volumes:', '  - name: uploads', '    mount: /app/wp-content/uploads']
+    return '\n'.join(lines) + '\n'
+
+
+def prepare(args):
+    if not NAME.fullmatch(args.owner) or not NAME.fullmatch(args.name):
+        raise ValueError('Use Wasmer-compatible lowercase owner and app names')
+    if args.persistent_uploads and args.region != 'fr-roub1':
+        raise ValueError('Persistent Wasmer volumes currently require the fr-roub1 region')
+    if not re.fullmatch(r'[A-Za-z0-9.!#$%&\'*+/=?^_{}|~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+', args.admin_email):
+        raise ValueError('Supply a valid WordPress administrator email')
+    if not args.title.strip() or len(args.title) > 120 or '\x00' in args.title:
+        raise ValueError('Supply a WordPress title from 1 to 120 characters')
+    database = load_database(args.azure_credentials)
+    ca = args.ca_file.read_text() if args.ca_file else vendored_ca_pem()
+    if not re.fullmatch(r'\s*(?:-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+', ca):
+        raise ValueError('Use a public PEM certificate bundle as the Azure MySQL CA file')
+    ssl.create_default_context(cadata=ca)
+
+    run = args.run.resolve()
+    if run.exists():
+        raise ValueError('Use a new directory for a new deployment')
+    config = {'owner': args.owner, 'name': args.name, 'region': args.region, 'public': args.public,
+              'persistent_uploads': args.persistent_uploads, 'title': args.title}
+    private = {
+        'PF_AZ_HOST': database['host'], 'PF_AZ_PORT': str(database['port']),
+        'PF_AZ_DATABASE': database['database'], 'PF_AZ_USER': database['user'],
+        'PF_AZ_PASSWORD': database['password'], 'PF_SITE_TITLE': args.title,
+        'PF_ADMIN_USER': 'pagefeather', 'PF_ADMIN_EMAIL': args.admin_email,
+        'PF_ADMIN_PASSWORD': secrets.token_urlsafe(32), 'PF_WP_SALT': secrets.token_urlsafe(48),
+        'PF_PROBE_TOKEN': secrets.token_hex(32), 'PF_PUBLIC_SITE': str(int(args.public)),
+        'PF_WOOCOMMERCE': str(int(args.woocommerce)), 'PF_PERSIST_UPLOADS': str(int(args.persistent_uploads)),
+    }
+    with tempfile.TemporaryDirectory(prefix='.prepare-', dir=run.parent) as scratch:
+        stage = Path(scratch)
+        ready = stage / 'prepared'
+        package = ready / 'package'
+        (package / 'control').mkdir(parents=True, mode=0o700)
+        ready.chmod(0o700)
+        (package / 'certs').mkdir()
+        (package / 'certs/mysql.pem').write_text(ca)
+        config['wasm_sha256'] = copy_engine(args.engine, package / 'php.wasm')
+        config.update(assemble_wordpress(stage, package, args.woocommerce, args.archives))
+        shutil.copyfile(HERE / 'wasmer.toml', package / 'wasmer.toml')
+        (package / 'app.yaml').write_text(configuration(config))
+        save_private(ready / 'deployment.json', config)
+        save_private(ready / 'credentials.json', private)
+        # mkdir reserves the requested name, so a concurrent prepare cannot replace its contents.
+        run.mkdir(mode=0o700)
+        ready.rename(run)
+    print(f'Prepared {config["owner"]}/{config["name"]} in {run}')

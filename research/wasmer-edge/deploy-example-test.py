@@ -1,0 +1,142 @@
+"""Local tests for preparing and operating a Wasmer deployment."""
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import bundle
+
+spec = importlib.util.spec_from_file_location('deploy_example', Path(__file__).with_name('deploy-example.py'))
+example = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(example)
+
+
+class DeploymentTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.run = Path(temporary.name).resolve()
+        self.package = self.run / 'package'
+        self.package.mkdir()
+        self.engine = self.package / 'php.wasm'
+        self.engine.write_bytes(b'\x00asm\x01\x00\x00\x00')
+        self.sha = hashlib.sha256(self.engine.read_bytes()).hexdigest()
+        self.config = {'owner': 'operator', 'name': 'site', 'region': 'us-ashburn',
+                       'wordpress': '7.2', 'woocommerce': '11.2.1', 'persistent_uploads': False, 'public': False,
+                       'wasm_sha256': self.sha}
+        bundle.save_private(self.run / 'deployment.json', self.config)
+        bundle.save_private(self.run / 'credentials.json', {'PF_PROBE_TOKEN': 'fixture-value'})
+        self.yaml = self.package / 'app.yaml'
+        self.yaml.write_text(bundle.configuration(self.config))
+        self.origin = 'https://site.wasmer.app'
+        self.app = 'da_fixture'
+
+    def args(self, command='deploy', **overrides):
+        options = {'run': self.run, 'command': command, 'token_file': None,
+                   'stage_only': False, 'confirm': '', 'discard_uploads': False}
+        return argparse.Namespace(**(options | overrides))
+
+    def record_app(self):
+        with self.yaml.open('a') as app_yaml:
+            app_yaml.write(f'app_id: {self.app}\n')
+
+    def test_stage_and_resume_reuse_package_and_secrets(self):
+        provider = Mock()
+        provider.exists.return_value = False
+        provider.origin.return_value = self.origin
+        provider.cli.side_effect = lambda *args, **kwargs: self.record_app()
+        ping = (200, {'php': '8.3.36', 'public': False})
+        ready = (200, {'installed': True, 'wordpress': '7.2', 'woocommerce': '11.2.1',
+                       'persistent_uploads': False, 'public': False, 'database': {'cipher': 'TLS_AES_256_GCM_SHA384'}})
+        with patch.object(example, 'token', return_value='wasmer-test-token'), patch.object(example, 'Wasmer', return_value=provider), patch.object(example, 'app_request', side_effect=[ping, ping, (200, {}), ready, ready]) as http:
+            example.operation(self.args(stage_only=True))
+            self.assertEqual([call.args[2] for call in http.call_args_list], ['ping'])
+            example.operation(self.args())
+        provider.cli.assert_called_once_with('deploy', '--non-interactive', '--publish-package', '--no-wait', cwd=self.package)
+        provider.set_secrets.assert_called_once_with(self.app, {'PF_PROBE_TOKEN': 'fixture-value', 'PF_ORIGIN': self.origin, 'PF_PUBLIC_SITE': '0'})
+        self.assertEqual([call.args[2] for call in http.call_args_list], ['ping', 'ping', 'database', 'install', 'status'])
+        self.assertTrue(http.call_args_list[3].kwargs['post'])
+        self.assertNotIn('fixture-value', self.yaml.read_text())
+
+    def test_public_access_is_enabled_after_private_install(self):
+        self.config['public'] = True
+        bundle.save_private(self.run / 'deployment.json', self.config)
+        provider = Mock()
+        provider.exists.return_value = False
+        provider.origin.return_value = self.origin
+        provider.cli.side_effect = lambda *args, **kwargs: self.record_app()
+        events = []
+
+        def set_secrets(app, settings):
+            events.append(('public-secret', settings['PF_PUBLIC_SITE']))
+
+        def http(origin, token, endpoint, **kwargs):
+            events.append(('request', endpoint))
+            public = ('public-secret', '1') in events
+            return 200, {
+                'php': '8.3.36', 'installed': True, 'public': public,
+                'wordpress': '7.2', 'woocommerce': '11.2.1',
+                'persistent_uploads': False, 'database': {'cipher': 'TLS_AES_256_GCM_SHA384'},
+            }
+
+        provider.set_secrets.side_effect = set_secrets
+        with patch.object(example, 'token', return_value='wasmer-test-token'), patch.object(example, 'Wasmer', return_value=provider), patch.object(example, 'app_request', side_effect=http):
+            example.operation(self.args())
+        self.assertEqual(events, [
+            ('public-secret', '0'), ('request', 'ping'), ('request', 'database'),
+            ('request', 'install'), ('request', 'status'), ('public-secret', '1'),
+            ('request', 'ping'), ('request', 'status'),
+        ])
+
+    def test_existing_unrelated_app_is_refused(self):
+        provider = Mock()
+        provider.exists.return_value = True
+        with patch.object(example, 'token', return_value='wasmer-test-token'), patch.object(example, 'Wasmer', return_value=provider):
+            with self.assertRaisesRegex(RuntimeError, 'already exists outside this run'):
+                example.operation(self.args())
+        provider.cli.assert_not_called()
+
+    def test_remove_requires_confirmation_and_verifies_absence(self):
+        self.record_app()
+        provider = Mock()
+        provider.exists.side_effect = [True, True, False]
+        with patch.object(example, 'token', return_value='wasmer-test-token'), patch.object(example, 'Wasmer', return_value=provider):
+            with self.assertRaisesRegex(ValueError, '--confirm'):
+                example.operation(self.args('remove'))
+            provider.cli.assert_not_called()
+            example.operation(self.args('remove', confirm='operator/site'))
+        provider.cli.assert_called_once_with('app', 'delete', '--non-interactive', self.app, cwd=self.package)
+
+    def test_persistent_upload_mount_is_opt_in(self):
+        self.assertNotIn('volumes:', self.yaml.read_text())
+        result = bundle.configuration(self.config | {'persistent_uploads': True, 'region': 'fr-roub1'})
+        self.assertIn('mount: /app/wp-content/uploads', result)
+        self.assertIn('- fr-roub1', result)
+
+    def test_engine_bundle_requires_the_published_checksum(self):
+        checksums = self.engine.with_name('SHA256SUMS')
+        checksums.write_text(f'{self.sha}  php.wasm\n')
+        target = self.run / 'copy.wasm'
+        self.assertEqual(bundle.copy_engine(self.engine, target), self.sha)
+        self.engine.write_bytes(b'wrong')
+        with self.assertRaisesRegex(ValueError, 'SHA256SUMS'):
+            bundle.copy_engine(self.engine, target)
+
+    def test_database_file_must_be_private(self):
+        path = self.run / 'database.json'
+        data = {'host': 'fixture.mysql.database.azure.com', 'port': 3306,
+                'user': 'fixture', 'database': 'fixture', 'password': 'test-value'}
+        bundle.save_private(path, data)
+        self.assertEqual(bundle.load_database(path), data)
+        path.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, 'private file'):
+            bundle.load_database(path)
+
+
+if __name__ == '__main__':
+    unittest.main()

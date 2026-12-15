@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Prepare, deploy, and verify an experimental Pagefeather site on Wasmer."""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from urllib.error import URLError
+
+sys.dont_write_bytecode = True
+from bundle import DbError, REGIONS, digest, prepare, private_json, save_private  # noqa: E402
+from wasmer import APP_ID, Wasmer, app_request  # noqa: E402
+
+
+def token(args):
+    value = args.token_file.read_text().strip() if args.token_file else os.environ.get('WASMER_TOKEN', '').strip()
+    if not value or any(c.isspace() for c in value):
+        raise ValueError('Set WASMER_TOKEN or pass --token-file before the subcommand')
+    return value
+
+
+def saved_app(package):
+    text = (package / 'app.yaml').read_text()
+    matches = re.findall(r'^app_id:\s*(\S+)\s*$', text, re.MULTILINE)
+    if not matches:
+        return None
+    if len(matches) != 1 or not APP_ID.fullmatch(matches[0]):
+        raise ValueError('The Wasmer app identifier in app.yaml is invalid')
+    return matches[0]
+
+
+def operation(args):
+    run = args.run.resolve()
+    package = run / 'package'
+    config = private_json(run / 'deployment.json')
+    credentials = private_json(run / 'credentials.json')
+    progress = run / 'progress.json'
+    state = private_json(progress) if progress.exists() else {}
+    app = saved_app(package)
+    identity = f"{config['owner']}/{config['name']}"
+    provider = Wasmer(token(args))
+
+    if app is None:
+        if args.command != 'deploy':
+            raise ValueError('Deploy this run before using this command')
+        if provider.exists(identity):
+            raise RuntimeError(f'App {identity} already exists outside this run')
+        if config['wasm_sha256'] != digest(package / 'php.wasm'):
+            raise ValueError('The prepared WASIX artifact changed')
+        provider.cli('deploy', '--non-interactive', '--publish-package', '--no-wait', cwd=package)
+        app = saved_app(package)
+        if not app:
+            raise RuntimeError('Wasmer deployed the app without recording its ID in app.yaml')
+    if args.command == 'remove' and not provider.exists(app):
+        print(f'App {identity} is already absent')
+        return
+    origin = provider.origin(app, config, package)
+
+    if args.command == 'remove':
+        if args.confirm != identity:
+            raise ValueError(f'Use --confirm {identity} to remove this app')
+        if config['persistent_uploads'] and not args.discard_uploads:
+            raise ValueError('Export the upload volume before using --discard-uploads')
+        provider.cli('app', 'delete', '--non-interactive', app, cwd=package)
+        for _ in range(10):
+            if not provider.exists(app):
+                print(f'Removed {identity}. The Azure database and user remain in place.')
+                return
+            time.sleep(2)
+        raise RuntimeError(f'Wasmer still lists {identity} after deletion')
+
+    if args.command == 'deploy':
+        if state.get('app') != app or state.get('origin') != origin:
+            provider.set_secrets(app, {**credentials, 'PF_ORIGIN': origin, 'PF_PUBLIC_SITE': '0'})
+            state = {'app': app, 'origin': origin, 'public': False}
+            save_private(progress, state)
+        wait_runtime(origin, credentials, state['public'])
+        if args.stage_only:
+            print(f'Staged {identity} at {origin}')
+            return
+        validate(origin, credentials, 'database')
+        validate(origin, credentials, 'install', post=True)
+        status = verify(origin, config, credentials, state['public'])
+        if config['public'] and not state['public']:
+            provider.set_secrets(app, {'PF_PUBLIC_SITE': '1'})
+            state['public'] = True
+            save_private(progress, state)
+            wait_runtime(origin, credentials, True)
+            status = verify(origin, config, credentials, True)
+        print(json.dumps(status, indent=2))
+        print(f'WordPress administrator credentials are in {run / "credentials.json"}')
+    elif args.command == 'check':
+        print(json.dumps(verify(origin, config, credentials, state.get('public', False)), indent=2))
+    else:
+        body = validate(origin, credentials, 'egress')
+        print(f'Observed Wasmer HTTPS egress IPv4: {body["ip"]}')
+
+
+def wait_runtime(origin, credentials, public):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        try:
+            status, body = app_request(origin, credentials['PF_PROBE_TOKEN'], 'ping', timeout=8)
+            if status == 200 and body.get('php') and body.get('public') is public:
+                return
+        except (URLError, TimeoutError, ValueError):
+            pass
+        time.sleep(2)
+    raise RuntimeError('The authenticated Wasmer runtime did not become ready. Run deploy again to resume.')
+
+
+def validate(origin, credentials, path, *, post=False):
+    status, body = app_request(origin, credentials['PF_PROBE_TOKEN'], path, post=post)
+    if status != 200:
+        context = {key: body[key] for key in ('error', 'code', 'client_ip') if body.get(key) is not None}
+        message = f'{path} returned HTTP {status} {json.dumps(context)}'
+        if path == 'database':
+            message += '. Check Azure firewall allowlists, the TLS CA, and the site credentials, then resume deploy.'
+        raise RuntimeError(message)
+    return body
+
+
+def verify(origin, config, credentials, public):
+    status = validate(origin, credentials, 'status')
+    if not (status.get('installed') is True and status.get('wordpress') == config['wordpress']
+            and status.get('woocommerce') == config['woocommerce']
+            and status.get('persistent_uploads') is config['persistent_uploads']
+            and status.get('public') is public and status.get('database', {}).get('cipher')):
+        raise RuntimeError('The live WordPress version, plugin state, access, storage, or MySQL TLS does not match')
+    return {'origin': origin, **status}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--token-file', type=Path, help='Wasmer access token file')
+    actions = parser.add_subparsers(dest='command', required=True)
+    build = actions.add_parser('prepare', help='Assemble the package without creating live resources')
+    build.add_argument('run', type=Path)
+    build.add_argument('--engine', type=Path, required=True)
+    build.add_argument('--owner', required=True)
+    build.add_argument('--name', required=True)
+    build.add_argument('--azure-credentials', type=Path, required=True)
+    build.add_argument('--ca-file', type=Path)
+    build.add_argument('--archives', type=Path, help='Local copies of the pinned WordPress and WooCommerce ZIPs')
+    build.add_argument('--title', default='Pagefeather on Wasmer')
+    build.add_argument('--admin-email', required=True)
+    build.add_argument('--region', choices=REGIONS, default='us-ashburn')
+    build.add_argument('--woocommerce', action='store_true')
+    build.add_argument('--public', action='store_true', help='Allow public requests outside operator routes')
+    build.add_argument('--persistent-uploads', action='store_true')
+
+    deploy = actions.add_parser('deploy', help='Deploy or resume a prepared run')
+    deploy.add_argument('run', type=Path)
+    deploy.add_argument('--stage-only', action='store_true', help='Stop before connecting to Azure or installing WordPress')
+    for name in ('check', 'egress'):
+        actions.add_parser(name).add_argument('run', type=Path)
+    remove = actions.add_parser('remove', help='Remove the Wasmer app while keeping Azure data')
+    remove.add_argument('run', type=Path)
+    remove.add_argument('--confirm', required=True, metavar='OWNER/APP')
+    remove.add_argument('--discard-uploads', action='store_true')
+    args = parser.parse_args()
+    try:
+        if args.command == 'prepare':
+            prepare(args)
+        else:
+            with (args.run / '.operation.lock').open('a') as lock:
+                try:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise RuntimeError('Another operation is using this Wasmer run') from error
+                operation(args)
+    except (DbError, OSError, RuntimeError, ValueError) as error:
+        parser.exit(1, f'{error}\n')
+
+
+if __name__ == '__main__':
+    main()
