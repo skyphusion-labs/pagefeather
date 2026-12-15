@@ -73,6 +73,7 @@ MU_PLUGINS=(
 	php/woo-bootstrap-trim.php
 	php/media-write-trim.php
 	php/wp-mail-queue.php
+	php/plugin-smtp.php
 	php/mail-retry-health.php
 	php/ai-alt-text.php
 	php/zone-cache-purge.php

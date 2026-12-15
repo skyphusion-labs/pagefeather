@@ -169,7 +169,12 @@ ok "#1135 the MAIL_ALLOWED_TO var equals the binding's allowed_destination_addre
 ok "#1135 no MAIL_ALLOWED_TO renders no var" "$(grep -qE '^MAIL_ALLOWED_TO = ' "$T/m1.toml.none" 2>/dev/null && echo 0 || { render "$T/m4.toml" PLACEMENT=azure:westus2 MAIL_FROM=wp-test@skyphusion.org; grep -qE '^MAIL_ALLOWED_TO = ' "$T/m4.toml" && echo 0 || echo 1; })"
 render "$T/m2.toml" PLACEMENT=azure:westus2 MAIL_ALLOWED_TO=mackaye@skyphusion.org; rc=$?
 ok "#1056 MAIL_ALLOWED_TO with no sender is refused (rc $rc)" "$([ "$rc" != 0 ] && grep -q 'MAIL_ALLOWED_TO needs MAIL_FROM' "$T/render.err" && echo 1 || echo 0)"
-ok "#1056 deploy.sh checks MAIL_ALLOWED_TO before any step" "$(grep -q 'MAIL_ALLOWED_TO="$MAIL_ALLOWED_TO" node "$APP/mail-from.mjs" --binding > /dev/null || exit 2' "$ROOT/deploy/deploy.sh" && echo 1 || echo 0)"
+ok "#1056 deploy.sh checks MAIL_ALLOWED_TO before any step" "$(grep -q 'MAIL_ALLOWED_TO="${MAIL_ALLOWED_TO:-}" node "$APP/mail-from.mjs" --binding > /dev/null || exit 2' "$ROOT/deploy/deploy.sh" && echo 1 || echo 0)"
+render "$T/plugin-smtp.toml" SMTP_PLUGIN_RELAY=smtp.example.com:587 MAIL_ALLOWED_TO=receiver@example.com; rc=$?
+ok "A renders the plugin SMTP relay and test recipients without a binding" "$([ "$rc" = 0 ] && grep -qx 'SMTP_PLUGIN_RELAY = "smtp.example.com:587"' "$T/plugin-smtp.toml" && grep -qx 'MAIL_ALLOWED_TO = "receiver@example.com"' "$T/plugin-smtp.toml" && ! grep -q '^send_email' "$T/plugin-smtp.toml" && echo 1 || echo 0)"
+render "$T/plugin-smtp-invalid.toml" SMTP_PLUGIN_RELAY=smtp.example.com:25; rc=$?
+ok "A refuses an unsupported SMTP relay port" "$([ "$rc" != 0 ] && grep -q 'SMTP_PLUGIN_RELAY' "$T/render.err" && echo 1 || echo 0)"
+
 echo "13. #1186: a deploy with the cron OFF clears the Cron Trigger: an explicit empty crons list (wrangler keeps old schedules when there is no [triggers] block)"
 render "$T/c0.toml" A_CRON=0; rc=$?
 ok "A_CRON=0 renders [triggers] crons = [] (rc $rc)" "$([ $rc = 0 ] && grep -qx 'crons = \[\]' "$T/c0.toml" && grep -qx '\[triggers\]' "$T/c0.toml" && ! grep -q '\* \* \* \* \*' "$T/c0.toml" && echo 1 || echo 0)"

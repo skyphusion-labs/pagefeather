@@ -411,7 +411,7 @@ What that table does not tell you:
 - **One run per plugin per tier,** with no repeat, and **one plugin at a time** (see [How many plugins fit](#how-many-plugins-fit)).
 - **Not yet (a break on at least one tier):** elementor, wordpress-seo, wordfence, all-in-one-seo-pack, complianz-gdpr, duplicator, google-listings-and-ads. Tracked in #1714, #1715, #1719 and #1790.
 
-**Mail plugins: SMTP is not supported.** PHP has no socket on this stack, so a plugin's SMTP mailer (port 587 or 465) cannot connect. Choose the plugin's API mailer (SendGrid, Mailgun, Postmark, Brevo, Amazon SES and others), which sends over HTTP. API mailers are not measured yet (#1754).
+**Mail plugins.** A site can opt into [SMTP through PHPMailer](../../deploy/README.md#smtp-with-a-wordpress-mail-plugin) on port 465 or 587. Plugins that open their own PHP sockets cannot use the bridge. The API mailer modes still need verification (#1754).
 
 **Page cache plugins cannot write their cache.** There is no writable disk, and the Worker cache plus the zone cache already cover guest pages. See [Cloudflare does this](../engineering/plugins.md#cloudflare-does-this).
 
