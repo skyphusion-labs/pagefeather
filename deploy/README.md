@@ -148,7 +148,10 @@ On Bunny, pass `--smtp-plugin-relay smtp.example.com:587` to the installer or
 set `SMTP_PLUGIN_RELAY` in the Edge Script environment. The WordPress
 settings can submit mail only to this endpoint. The relay setting pins the
 host and port. The plugin chooses the account credentials. To restrict
-recipients, including on test sites, use `MAIL_ALLOWED_TO` on Cloudflare or `--mail-allowed-to` on Bunny.
+recipients on Cloudflare, use `MAIL_ALLOWED_TO`. The Bunny installer
+currently refuses an SMTP-only site with `--mail-allowed-to` because the
+runtime expects Resend credentials when it sees the allowlist. See the
+[live mail plugin results](../docs/engineering/plugins.md#live-mail-feature-checks-2026-12-15).
 
 This setting enables WordPress's PHPMailer hooks and replaces the default
 Pagefeather mail queue for the site. Keep the mail plugin active while the

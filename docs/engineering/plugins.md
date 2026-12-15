@@ -174,8 +174,30 @@ A site can opt into [SMTP through PHPMailer](../../deploy/README.md#smtp-with-a-
 on 465 or 587. Plugins that open their own TCP sockets cannot use this
 transport.
 
-API mailers send through WordPress's HTTP client. The pc1202 plugin check
-used the PHP mailer. The API modes still need verification (#1754).
+Some API mailers use WordPress's HTTP client. SMTP2GO 1.18.0 uses a
+bundled Guzzle client. The pc1202 check exercised the PHP mailer.
+
+### Live mail feature checks, 2026-12-15
+
+The sites ran WordPress 7.2 at Pagefeather `0f5a1c02`, with one plugin
+active at a time. A test passed when SMTP2GO recorded the test message.
+A direct API control from the workstation produced a delivery event.
+The [SMTP transport and plugin runs](../results.md#wordpress-plugin-smtp)
+record the deployment and relay checks. API mailer compatibility is
+tracked in #1754.
+
+| Plugin and mode | Path | Activate and deactivate | Send result |
+| --- | --- | --- | --- |
+| SMTP2GO 1.18.0, API | Standalone Cloudflare Approach A, Azure MySQL, `ASYNC_EMAIL=off` | Activation passed. Deactivation returned HTTP 503. | Send returned HTTP 503. SMTP2GO recorded no message. |
+| SMTP2GO 1.18.0, API | Cloudflare b-dosql, default mail queue | Passed | No delivery. `wp_mail()` returned true through Pagefeather's queue. The plugin API client did not run and SMTP2GO recorded no message. |
+| SMTP2GO 1.18.0, API | Cloudflare b-dosql, `ASYNC_EMAIL=off` | Activation passed. Deactivation returned HTTP 503. | Both send attempts returned HTTP 503. The second run reported `x-overloaded: 1`. SMTP2GO recorded no message. Turning off the default queue did not establish API delivery. |
+| SMTP2GO 1.18.0, API | Bunny SQLite | Passed | No delivery. The send returned HTTP 502 at SQL cleanup (`sql-http-400`). SMTP2GO recorded no message. |
+| SMTP2GO 1.18.0, API | Bunny, Azure MySQL | Passed | Core `wp_mail()` returned false after a PHP `Error`. A local PHP/Wasm replay stopped at the client's `CURLOPT_RESOLVE` reference. The pinned engine lacks cURL. SMTP2GO recorded no message. |
+| WP Mail SMTP Lite 4.10.3, Other SMTP | Standalone Cloudflare Approach A and b-dosql, port 465 | Incomplete | The Approach A send returned HTTP 503. The b-dosql run retained the default queue after the configuration change and then returned HTTP 503 while trying to retest. Neither produced an SMTP2GO event. |
+| WP Mail SMTP Lite 4.10.3, Other SMTP | Cloudflare b-dosql, fresh site, port 465 | Passed | Lite was the sole active plugin. The SMTP bridge sent the message and SMTP2GO reported delivery. |
+| WP Mail SMTP Lite 4.10.3, Other SMTP | Cloudflare b-dosql, fresh site, port 587 | Activation and deactivation passed on the first site | Send failed with `SMTP recipient retry`. The retry fixture returned HTTP 500 during WordPress installation. No SMTP2GO event. |
+| WP Mail SMTP Lite 4.10.3, Other SMTP | Bunny SQLite, port 465 | Passed | Lite was the sole active plugin. The bridge sent the message and SMTP2GO reported delivery. |
+| WP Mail SMTP Lite 4.10.3, Other SMTP | Bunny SQLite, port 587 | Passed | The plugin sent through Pagefeather's SMTP bridge. SMTP2GO reported delivery. |
 
 ## Backups: not covered yet
 
