@@ -8,7 +8,7 @@ reported at p50 and p95 per cell (tier x request class x clients x phase). Subco
   floor   the edge floor: fresh-connection requests to /cdn-cgi/trace (no Worker), the network part of every other row
   join    add the Workers Logs perf line (m:perf, joined by x-perf-id) to approach A rows
   report  the share tables (JSON and Markdown) from a joined file
-  rows    the per-request rows of a joined file, a few fields each, gzipped JSONL (rows-<cfg>.jsonl.gz), bounded in size (#2548, sprint mr1214 item 4)
+  rows    the per-request rows of a joined file, a few fields each, plain JSONL (rows-<cfg>.jsonl, the name redact.py allows), bounded in size (#2548, sprint mr1214 item 4)
 
   progress write the small progress line (cell, state, elapsed, requests, 5xx, aborts, client errors) the job puts to R2 every 60 s (#2571)
 
@@ -389,9 +389,11 @@ def woo_ready(base, adm, log=None):
 def path_label(path):
     """The request path as a page label, safe to keep: no query VALUES, no cookie, no nonce, no nocache token. The query KEYS stay (sorted, joined with
     +) because they name the page type: `/?s=hello` is `/?s`, a `/?cat=1` is `/?cat`. A REST call `/?rest_route=/wp/v2/pages` is its route, `/wp/v2/pages`."""
-    base, _, q = str(path).partition("?")
+    base, _, q = str(path).split("#")[0].partition("?")
     keys = []
     for part in q.split("&") if q else []:
+        if "=" not in part:
+            continue  # a bare key can be a secret; only key=value items name a page type
         k, _, v = part.partition("=")
         if k == "rest_route":
             return urllib.parse.unquote(v).split("?")[0][:120] or base
@@ -742,7 +744,6 @@ def row_of(r):
 
 
 def run_rows(a):
-    import gzip
     rows = []
     for line in open(a.joined):
         if not line.strip():
@@ -753,7 +754,7 @@ def run_rows(a):
         rows.append(row_of(r))
     stride = max(1, -(-len(rows) // a.max_rows))
     kept = rows[::stride]
-    with gzip.open(a.out, "wt") as fo:
+    with open(a.out, "w") as fo:
         for r in kept:
             fo.write(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n")
     out = {"rows_in": len(rows), "rows_out": len(kept), "stride": stride, "bytes": os.path.getsize(a.out)}

@@ -47,7 +47,7 @@
 # Logs: the user script is site-mr1214l-wa (the service name the product doctor reads for a namespace script); the dispatcher hop is part of what is measured.
 #
 # Outputs (BOX_OUTPUTS="out.tgz STOP.txt?"): /root/out stays EMPTY until finalize ships the redacted, scanned copy. Inside out.tgz: raw.jsonl, joined-*.jsonl,
-# results-*.json and .md, rows-*.jsonl.gz (one kept row per request), windows.txt (UTC start and end of every cell, for the Azure metrics read), mysql-status-*.txt, errlog.jsonl, inventory-*.json,
+# results-*.json and .md, rows-*.jsonl (one kept row per request, plain text so redact.py can scan it), windows.txt (UTC start and end of every cell, for the Azure metrics read), mysql-status-*.txt, errlog.jsonl, inventory-*.json,
 # notes.txt (every cell not run and why), steps.txt, job.log, the step logs.
 # FAIL FAST (#2571): a smoke cell of each class runs first and any client error stops the job at once (exit 26, STOP.txt, progress line "stopped"); a cell whose
 # error share passes attrib.py ERROR_RATE_LIMIT in its first 3 minutes stops and the job goes on to the next cell; a cell that cannot run is NOT RUN with its
@@ -648,8 +648,8 @@ run_cfg() {  # run_cfg <cfg>
     [ "$cfg" = a-c70 ] && qtrace_pick "$cfg" "$logf"
   else cp "$raw" "$O/raw-$cfg.jsonl"; cp "$raw" "$O/joined-$cfg.jsonl"; fi
   python3 -I "$ATT" report --joined "$O/joined-$cfg.jsonl" --out "$O/results-$cfg.json" || note "report failed for $cfg"
-  # one kept row per request (a few fields, gzipped, bounded) beside the summary: the tail is read from these (#2548 item 4)
-  python3 -I "$ATT" rows --joined "$O/joined-$cfg.jsonl" --out "$O/rows-$cfg.jsonl.gz" > "$O/rows-$cfg.txt" 2>&1 || note "rows failed for $cfg"
+  # one kept row per request (a few fields, plain JSONL, bounded; out.tgz compresses it, and redact.py --enforce only ships a plain rows-<name>.jsonl) beside the summary: the tail is read from these (#2548 item 4)
+  python3 -I "$ATT" rows --joined "$O/joined-$cfg.jsonl" --out "$O/rows-$cfg.jsonl" > "$O/rows-$cfg.txt" 2>&1 || note "rows failed for $cfg"
   # the cell finished: the site is torn down now, so a later failure cannot leave it
   teardown_site "$NAME" "$KIND"; grep -v "^$NAME " "$SITES_MADE" > "$SITES_MADE.new"; mv "$SITES_MADE.new" "$SITES_MADE"
 }
