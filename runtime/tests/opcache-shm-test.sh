@@ -76,5 +76,24 @@ check "opcache-shm.sh turns PHP_RECYCLE off" "$(grep -c 'PHP_RECYCLE:off' "$SH")
 check "engine boot takes memory_consumption from opcacheMemoryMib" "$(grep -Fc "opcache.memory_consumption': opcacheMemoryMib(ctx.env, remoteOn() ? OPCACHE_REMOTE : null)" "$IDX")" 1
 check "a non-store site's default memory_consumption stays 48" "$(node --input-type=module -e "import { opcacheMemoryMib } from '$HERE/../opcache-size.mjs'; console.log(opcacheMemoryMib({}) === '48' ? 1 : 0)")" 1
 
+# #610, the priming gate: --require-fit exits 3 when the primed set no longer fits shared memory (its red case), 0 when it fits.
+check "--require-fit, 48 MB full against a 2,078-file dump: exit 3 (the set does not fit)" "$(run "$T/mem48.json" "$T/dump2078.zip" --require-fit)" 3
+check "  the row is still printed (fallbacks 765)" "$(j fallbacks)" 765
+check "  and the refusal names the cause" "$(grep -c 'ships the overflow whole' "$T/err")" 1
+check "--require-fit, full and no dump: exit 3 (fullness alone refuses)" "$(run "$T/mem48.json" --require-fit)" 3
+check "--require-fit, 128 MB with 61 MiB free: exit 0 (the set fits)" "$(run "$T/mem128.json" "$T/dump2078.zip" --require-fit)" 0
+check "no --require-fit, 48 MB full: exit 0 (the reading stays a report)" "$(run "$T/mem48.json" "$T/dump2078.zip")" 0
+# The priming default (engine.sh engine_prime_mib): only a lazy-body engine (lean) primes big; npm and custom engines print nothing.
+ES="$HERE/../engine.sh"
+check "engine_prime_mib lean is 128" "$(bash -c '. "$1"; engine_prime_mib lean' _ "$ES")" 128
+check "engine_prime_mib npm is empty (the eager zips are unchanged)" "$(bash -c '. "$1"; engine_prime_mib npm' _ "$ES")" ""
+check "engine_prime_mib of no engine is empty" "$(bash -c '. "$1"; engine_prime_mib' _ "$ES")" ""
+# Wiring of opcache.sh: the default, an explicit size wins, the gate runs before the dump is kept.
+OS="$HERE/../opcache.sh"
+check "opcache.sh defaults PRIME_OPCACHE_MB from engine_prime_mib" "$(grep -Fc 'PRIME_OPCACHE_MB=${PRIME_OPCACHE_MB:-$(engine_prime_mib "$PF_ENGINE_NAME")}' "$OS")" 1
+check "opcache.sh gates the fit with --require-fit" "$(grep -c 'tests/opcache-shm.py build/opcache-fit.json build/opcache.zip.new --require-fit' "$OS")" 1
+check "opcache.sh runs the gate before it keeps the dump" "$(awk '/--require-fit/ {g=NR} /^mv build\/opcache.zip.new build\/opcache.zip/ {m=NR} END {print (g && m && g < m) ? 1 : 0}' "$OS")" 1
+check "opcache.sh gates only a lazy-body engine" "$(grep -c 'if \[ -n "$(engine_prime_mib "$PF_ENGINE_NAME")" \]; then' "$OS")" 1
+
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]
