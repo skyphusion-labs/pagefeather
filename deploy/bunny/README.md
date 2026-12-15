@@ -1,11 +1,13 @@
 # Experimental Bunny deployment
 
 Pagefeather on Bunny is **experimental and under development**. These scripts
-install a disposable, single-site WordPress or WooCommerce fixture at a
-`bunny.run` system URL. Send the generated probe token in the
-`X-Pagefeather-Probe` header on site requests. Use
-synthetic data and offline payments. Public sites, custom domains, updates,
-and rollback still need installation work.
+install a single-site WordPress or WooCommerce site at a `bunny.run`
+system URL. The default install requires the generated
+`X-Pagefeather-Probe` header. Use `--public` with `--public-assets` to
+serve ordinary WordPress requests at the system URL. WordPress login
+and the installed Shield rules protect admin access. The status route
+and release diagnostics require the probe token. Custom domains still
+need installer support.
 
 ## Choose a deployment path
 
@@ -107,6 +109,42 @@ Both commands install WordPress. To test WooCommerce, build with `WOO=1`
 and add `--woocommerce`. Keep the run directory to remove the fixture.
 The removal flag authorizes deletion of fixture-owned data, including the
 SQLite database. The installer leaves an existing MySQL schema in place.
+
+## Check, update, and roll back
+
+Use the original private run directory and the same Bunny account. Run
+`check` from outside Bunny to verify the release served by WordPress,
+its browser assets, and the public home page on a public site. For sites
+with QStash configured, the command also checks the job heartbeat and
+any configured snapshot. Pass `--qstash-token-file` on installer-managed
+schedules to check provider delivery as well. Allow the first tick and
+snapshot to finish before checking a newly configured site.
+
+```sh
+npx --yes "$package_spec" bunny check "$run_dir" \
+  --source "$source_dir" --bunny-key-file "$bunny_key_file"
+
+npx --yes "$package_spec" bunny update "$run_dir" \
+  --source "$source_dir" --bunny-key-file "$bunny_key_file" \
+  --assets "$new_assets_dir" --public-assets "$new_public_dir"
+
+npx --yes "$package_spec" bunny rollback "$run_dir" \
+  --source "$source_dir" --bunny-key-file "$bunny_key_file"
+```
+
+Build the PHP/Wasm, WordPress archive, and browser assets from the same
+checkout. For a runtime-only update that reuses the exact WordPress
+archive, you can omit `--public-assets` and keep the existing browser
+assets. An update stages artifacts under a release-specific path, deploys
+the script, and checks the served release before it changes the ledger.
+If verification fails, the installer tries to restore the last release.
+Run `rollback` to recover an interrupted switch.
+
+Rollback restores the previous script and its assets. Database and
+uploads remain live throughout the switch. Updates that change the
+WordPress database schema version or backend require a separate migration.
+Keep the private run directory and release artifacts for rollback.
+Back up the database and media before releases that may change data.
 
 ```sh
 npx --yes "$package_spec" bunny remove "$run_dir" --delete-data \
@@ -232,9 +270,8 @@ for commands and test scope.
 
 ## Single-site release checks
 
-1. Install on a custom HTTPS hostname. Verify the admin access policy, recover
-   an interrupted install, and update and roll back to a known release. Verify
-   that removing the deployment leaves database and media data available by default.
+1. Install on a custom HTTPS hostname. Verify the admin access policy and recover
+   an interrupted install. Add a removal mode that preserves database and media data.
 2. Keep Azure MySQL reachable with verified TLS from the supported Bunny
    locations. Run scheduled jobs, WooCommerce checkout, and order email on
    that path.

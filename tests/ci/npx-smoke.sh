@@ -85,6 +85,18 @@ check "npx bunny passes the Upstash root and QStash credential path to the insta
 out=$(npx --yes "$spec" bunny add --kind mysql run --source "$source_dir" --bunny-key-file keyfile --assets 'build assets' --mysql-config mysql.json --mysql-ca ca.pem --public-assets public --woocommerce); rc=$?
 check "npx bunny MySQL add exits 0" 0 "$rc"
 check "npx bunny MySQL add maps to the existing installer" "up|$empty/run|--bunny-key-file|$empty/keyfile|--assets|$empty/build assets|--mysql-config|$empty/mysql.json|--mysql-ca|$empty/ca.pem|--public-assets|$empty/public" "$out"
+out=$(npx --yes "$spec" bunny add --kind sqlite run --source "$source_dir" --bunny-key-file keyfile --assets assets --public --public-assets public); rc=$?
+check "npx bunny public add exits 0" 0 "$rc"
+check "npx bunny public add forwards the public opt-in" "up|$empty/run|--bunny-key-file|$empty/keyfile|--assets|$empty/assets|--sqlite|--public-assets|$empty/public|--public|--wordpress-only" "$out"
+out=$(npx --yes "$spec" bunny check run --source "$source_dir" --bunny-key-file keyfile --qstash-token-file qstash-token); rc=$?
+check "npx bunny check exits 0" 0 "$rc"
+check "npx bunny check reads the existing run" "check|$empty/run|--bunny-key-file|$empty/keyfile|--qstash-token-file|$empty/qstash-token" "$out"
+out=$(npx --yes "$spec" bunny update run --source "$source_dir" --bunny-key-file keyfile --assets 'new assets' --public-assets public); rc=$?
+check "npx bunny update exits 0" 0 "$rc"
+check "npx bunny update forwards the new artifacts" "update|$empty/run|--bunny-key-file|$empty/keyfile|--assets|$empty/new assets|--public-assets|$empty/public" "$out"
+out=$(npx --yes "$spec" bunny rollback run --source "$source_dir" --bunny-key-file keyfile); rc=$?
+check "npx bunny rollback exits 0" 0 "$rc"
+check "npx bunny rollback reads the existing run" "rollback|$empty/run|--bunny-key-file|$empty/keyfile" "$out"
 out=$(npx --yes "$spec" bunny add --kind mysql run --source "$source_dir" --bunny-key-file keyfile --assets assets --mysql-config mysql.json 2>&1); rc=$?
 check "npx bunny refuses MySQL without a CA" 2 "$rc"
 case "$out" in *'requires both --mysql-config and --mysql-ca'*) echo "PASS missing MySQL CA stops before the installer";; *) echo "FAIL missing MySQL CA: $out"; fail=1;; esac

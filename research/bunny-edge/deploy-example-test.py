@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 SPEC = importlib.util.spec_from_file_location('deploy_example', Path(__file__).with_name('deploy-example.py'))
 example = importlib.util.module_from_spec(SPEC)
@@ -33,6 +34,97 @@ class ExampleTest(unittest.TestCase):
         sleep.assert_called_once_with(3)
         self.assertEqual(upload.call_count, 2)
         self.assertEqual(upload.call_args_list[0], upload.call_args_list[1])
+
+    def release_fixture(self):
+        site = self.directory
+        (site / 'wordpress.mjs').write_text('initial script')
+        candidate = site / 'candidate'
+        candidate.mkdir()
+        for directory in (site, candidate):
+            (directory / 'php.wasm').write_bytes(b'fixture')
+            with ZipFile(directory / 'site.zip', 'w') as archive:
+                archive.writestr('wordpress/wp-includes/version.php', "<?php\n$wp_db_version = 123;")
+                archive.writestr('wordpress/wp-content/db.php', '<?php // sqlite-database-integration')
+        self.run.state.update(script_id=7, origin='https://fixture.bunny.run', current_release='initial')
+        self.run.verify_release_site = Mock()
+        self.run.probe_release = Mock()
+        self.run.bunny = Mock()
+        self.run.terraform_zones = Mock(return_value=({'Id': 1}, {}))
+        self.run.upload_build_asset = Mock()
+        self.run.serves_public_assets = Mock(return_value=False)
+
+        def build(directory, metadata):
+            (directory / 'wordpress.mjs').write_text(metadata)
+
+        return candidate, build
+
+    def test_release_update_and_rollback_preserve_the_previous_bundle(self):
+        candidate, build = self.release_fixture()
+        example.SiteReleases(self.run, build).update(candidate, None)
+        version = self.run.state['current_release']
+        prefix = f'/releases/{version}'
+        self.assertEqual([entry.kwargs['prefix'] for entry in self.run.upload_build_asset.call_args_list], [prefix, prefix])
+        target = self.directory / 'releases' / version / 'wordpress.mjs'
+        self.assertEqual(json.loads(target.read_text())['prefix'], prefix)
+        self.run.bunny.assert_called_once_with('scripts', 'deploy', str(target), '7')
+        self.assertEqual(self.run.state['previous_release'], 'initial')
+        self.assertIsNone(self.run.state['pending_release'])
+        self.assertEqual((self.directory / 'wordpress.mjs').read_text(), 'initial script')
+        self.run.probe_release.reset_mock()
+        # A broken active release must still be recoverable.
+        self.run.probe_release.side_effect = lambda release: self.assertEqual(release, 'initial')
+        example.SiteReleases(self.run, build).rollback()
+        self.run.bunny.assert_called_with('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), '7')
+        self.run.probe_release.assert_called_once_with('initial')
+        self.assertEqual(self.run.state['current_release'], 'initial')
+        self.assertEqual(self.run.state['previous_release'], version)
+
+    def test_failed_release_restores_the_last_serving_bundle(self):
+        candidate, build = self.release_fixture()
+
+        def probe(release):
+            if release != 'initial':
+                raise RuntimeError('bad release')
+
+        self.run.probe_release.side_effect = probe
+        with (patch('releases.time.sleep'),
+              self.assertRaisesRegex(RuntimeError, 'Restored initial')):
+            example.SiteReleases(self.run, build).update(candidate, None)
+        self.assertEqual(self.run.bunny.call_count, 2)
+        self.run.bunny.assert_called_with('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), '7')
+        self.assertEqual(self.run.state['current_release'], 'initial')
+        self.assertIsNone(self.run.state['pending_release'])
+
+    def test_rollback_recovers_an_interrupted_release(self):
+        _, build = self.release_fixture()
+        self.run.state['pending_release'] = '1' * 24
+        example.SiteReleases(self.run, build).rollback()
+        self.run.bunny.assert_called_once_with('scripts', 'deploy', str(self.directory / 'wordpress.mjs'), '7')
+        self.run.probe_release.assert_called_once_with('initial')
+        self.assertIsNone(self.run.state['pending_release'])
+
+    def test_runtime_only_update_reuses_browser_assets(self):
+        candidate, build = self.release_fixture()
+        self.run.serves_public_assets.return_value = True
+        (candidate / 'site.zip').write_bytes((self.directory / 'site.zip').read_bytes())
+        self.run.upload_public = Mock()
+        example.SiteReleases(self.run, build).update(candidate, None)
+        release = self.directory / 'releases' / self.run.state['current_release']
+        metadata = json.loads((release / 'wordpress.mjs').read_text())
+        self.assertTrue(metadata['publicAssets'])
+        self.assertEqual(metadata['publicPrefix'], '')
+        self.assertNotEqual(metadata['prefix'], '')
+        self.run.upload_public.assert_not_called()
+
+    def test_update_refuses_a_wordpress_schema_change_before_uploading(self):
+        candidate, build = self.release_fixture()
+        with ZipFile(candidate / 'site.zip', 'w') as archive:
+            archive.writestr('wordpress/wp-includes/version.php', "<?php\n$wp_db_version = 456;")
+            archive.writestr('wordpress/wp-content/db.php', '<?php // sqlite-database-integration')
+        with self.assertRaisesRegex(ValueError, 'database schema version or backend'):
+            example.SiteReleases(self.run, build).update(candidate, None)
+        self.run.upload_build_asset.assert_not_called()
+        self.run.bunny.assert_not_called()
 
     def test_public_asset_inventory_excludes_uploads_and_php(self):
         for key in ('wp-admin/css/common.css', 'wp-includes/js/jquery.js', 'wp-content/uploads/private.png',

@@ -32,6 +32,7 @@ import { qstashConfig, qstashJob, wakeCron } from './qstash.mjs';
 import { createRedisObjectCache, redisCacheConfig } from './redis-cache.mjs';
 
 const docroot = '/wordpress';
+const release = typeof BUNNY_RELEASE === 'undefined' ? null : BUNNY_RELEASE;
 const queue = createPhpLock({ staleAction: 'shed' });
 let runtime;
 let phase = 'configuration';
@@ -82,10 +83,11 @@ export function config() {
 		throw new Error('Bunny snapshots require signed jobs, SQLite and private Storage');
 	}
 	return {
-		origin: origin.origin, assets: assets.origin, salt, media, backend,
+		origin: origin.origin, assets: assets.origin + (release?.prefix ?? ''), salt, media, backend,
+		publicAssetOrigin: assets.origin + (release?.publicPrefix ?? release?.prefix ?? ''),
 		images: bunnyImageConfig(Deno.env, media),
 		mysql: backend === 'mysql' ? mysqlConfig(Deno.env) : null,
-		publicAssets: Deno.env.get('PROBE_PUBLIC_ASSETS') === '1',
+		publicAssets: release?.publicAssets ?? Deno.env.get('PROBE_PUBLIC_ASSETS') === '1',
 		engineOnly, optimized: Deno.env.get('PROBE_OPTIMIZED') === '1',
 		cron, wake, redis, mail, smtpEnv,
 		backup: snapshots ? createBunnyStorage(endpoint, accessKey, fetch, '_snapshots') : null,
@@ -116,9 +118,9 @@ function siteSql({ backend, mysql, optimized }) {
 export async function boot({ origin, assets, salt, media, backend, mysql, publicAssets, engineOnly, optimized, cron, redis, mail, smtpEnv, images }, requests, { sqlOverride = null, readAsset = fetchAsset } = {}) {
 	const start = performance.now();
 	phase = 'assets';
-	const siteHash = Deno.env.get('SITE_ZIP_SHA256');
+	const siteHash = release?.site ?? Deno.env.get('SITE_ZIP_SHA256');
 	const [module, site] = await Promise.all([
-		readAsset(assets, '/php.wasm', Deno.env.get('PHP_WASM_SHA256'), requests).then((wasm) => WebAssembly.compile(wasm)),
+		readAsset(assets, '/php.wasm', release?.wasm ?? Deno.env.get('PHP_WASM_SHA256'), requests).then((wasm) => WebAssembly.compile(wasm)),
 		engineOnly ? null : readAsset(assets, '/site.zip', siteHash, requests),
 	]);
 	phase = 'instantiate';
@@ -352,12 +354,17 @@ export async function handle(request, waitUntil) {
 	if (url.pathname === '/_jobs/tick' || url.pathname === '/_jobs/snapshot') return handleCron(request, url, config());
 	const token = Deno.env.get('PROBE_TOKEN');
 	const provided = request.headers.get('x-pagefeather-probe');
-	if (!token || !provided || !(await timingSafeEqualString(provided, token))) {
+	const operator = !!(token && provided && await timingSafeEqualString(provided, token));
+	const publicSite = token && Deno.env.get('BUNNY_PUBLIC_SITE') === '1' && Deno.env.get('PROBE_ENGINE_ONLY') !== '1';
+	if (!operator && !publicSite) {
 		return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } });
 	}
 	const settings = config();
 	if (url.origin !== settings.origin) return responseJson({ error: 'unknown-origin' }, 404);
-	if (url.pathname === '/_jobs/status' && settings.cron && request.method === 'GET') return cronStatus(settings);
+	if (url.pathname.startsWith('/_jobs/')) {
+		if (operator && url.pathname === '/_jobs/status' && settings.cron && request.method === 'GET') return cronStatus(settings);
+		return responseJson({ error: 'not-found' }, 404);
+	}
 	if (settings.cron && url.pathname === '/wp-cron.php') return responseJson({ error: 'not-found' }, 404);
 	const refused = adminPathRefusal(url.href);
 	if (refused) return refused;
@@ -369,7 +376,7 @@ export async function handle(request, waitUntil) {
 	}
 	if (settings.publicAssets && ['GET', 'HEAD'].includes(request.method)) {
 		const key = assetKey(url.pathname);
-		if (key) return servePublicAsset(request, settings.assets, key).catch(() => responseJson({ error: 'asset-unavailable' }, 502));
+		if (key) return servePublicAsset(request, settings.publicAssetOrigin, key).catch(() => responseJson({ error: 'asset-unavailable' }, 502));
 	}
 	const body = await boundedRequestBody(request, url);
 	if (body === null) return new Response('Request too large', { status: 413 });
@@ -418,11 +425,14 @@ export async function handle(request, waitUntil) {
 				for (const value of values) headers.append(name, value);
 			}
 			applyBrowserCachePolicy(request, page.httpStatusCode, headers);
-			headers.set('x-pagefeather-probe-cold', cold ? '1' : '0');
-			headers.set('x-pagefeather-boot-ms', String(cold ? bootMs : 0));
-			headers.set('x-pagefeather-wasm-bytes', String(php[__private__dont__use].HEAPU8.length));
-			headers.set('x-pagefeather-sql-requests', String(calls));
-			headers.set('x-pagefeather-asset-requests', String(requests.assets));
+			if (operator) {
+				headers.set('x-pagefeather-probe-cold', cold ? '1' : '0');
+				if (release) headers.set('x-pagefeather-release', release.id);
+				headers.set('x-pagefeather-boot-ms', String(cold ? bootMs : 0));
+				headers.set('x-pagefeather-wasm-bytes', String(php[__private__dont__use].HEAPU8.length));
+				headers.set('x-pagefeather-sql-requests', String(calls));
+				headers.set('x-pagefeather-asset-requests', String(requests.assets));
+			}
 			const empty = request.method === 'HEAD' || [204, 205, 304].includes(page.httpStatusCode);
 			return new Response(empty ? null : page.bytes, { status: page.httpStatusCode, headers });
 		} catch (error) {

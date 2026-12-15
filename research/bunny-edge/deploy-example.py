@@ -3,6 +3,8 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -23,6 +25,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, build_opener
 
 from smoke import NoRedirect
+from releases import PUBLIC_CHECK, SiteReleases, definition
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -57,6 +60,19 @@ def secret_file(path):
     if not value or any(c.isspace() for c in value):
         raise ValueError('A credential file must contain one token')
     return value
+
+
+@contextmanager
+def lock_run(path):
+    info = path.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('Use the private Bunny run directory owned by the current user')
+    with (path / '.operation.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError('Another command is operating on this Bunny site') from error
+        yield
 
 
 def command(args, label, *, env=None, timeout=300, quiet=True):
@@ -280,8 +296,13 @@ class Deployment:
             args.extend(['--cron', cron])
         if snapshot:
             args.append('--snapshot')
-        command(args, f'Bunny jobs {action}', env={**os.environ, 'QSTASH_TOKEN': token})
+        env = {**os.environ, 'QSTASH_TOKEN': token}
+        if action == 'check':
+            env['BUNNY_PROBE_TOKEN'] = secret_file(self.directory / 'probe-token')
+        result = command(args, f'Bunny jobs {action}', env=env)
         self.state.update(json.loads((self.directory / 'run.json').read_text()))
+        if action == 'check':
+            return json.loads(result)['health']
 
     def sqlite_name(self):
         return 'pf-site-' + self.name[-8:]
@@ -584,11 +605,11 @@ class Deployment:
                      'accessKey': media_info['Password']}
         return script, asset, media_cfg
 
-    def upload_build_asset(self, filename, asset):
+    def upload_build_asset(self, filename, asset, *, directory=None, prefix=''):
         for delay in (3, 8, None):
             try:
-                self.bunny('storage', 'files', 'upload', str(self.directory / filename), '-z', str(asset['Id']),
-                           '--to', '/' + filename, '--checksum')
+                self.bunny('storage', 'files', 'upload', str((directory or self.directory) / filename), '-z', str(asset['Id']),
+                           '--to', prefix + '/' + filename, '--checksum')
                 return
             except (RuntimeError, subprocess.TimeoutExpired):
                 if delay is None:
@@ -596,14 +617,14 @@ class Deployment:
                 print(f'Retrying Bunny asset upload for {filename}', flush=True)
                 time.sleep(delay)
 
-    def upload_public(self, directory, asset):
+    def upload_public(self, directory, asset, *, prefix=''):
         _, details = self.bunny_api('GET', f"/storagezone/{asset['Id']}")
         if details['Name'] != self.name + '-assets':
             raise RuntimeError('The public assets zone has an unexpected name')
         host = asset['StorageHostname']
         if not re.fullmatch(r"(?:[a-z]+\.)?storage\.bunnycdn\.com", host):
             raise RuntimeError('The public assets zone has an unexpected API host')
-        endpoint = f"https://{host}/{details['Name']}/public/"
+        endpoint = f"https://{host}/{details['Name']}{prefix}/public/"
         candidates = public_files(directory)
         print(f'Uploading {len(candidates)} public assets to Bunny', flush=True)
 
@@ -644,6 +665,62 @@ class Deployment:
         if current['Name'] != name:
             raise RuntimeError(f'Refusing to delete a {kind} with an unexpected name')
         return current
+
+    def verify_release_site(self):
+        if not self.state.get('published') or self.state.get('removed'):
+            raise RuntimeError('The Bunny ledger does not identify a published site')
+        if not re.fullmatch(r'https://[a-z0-9-]+\.bunny\.run', self.state.get('origin', '')):
+            raise ValueError('Invalid Bunny site origin in the ledger')
+        script_id = self.state['script_id']
+        script = self.owned_bunny('compute/script', script_id, self.name)
+        zone = self.owned_bunny('pullzone', self.state['script_zone_id'], self.state['script_zone_name'])
+        origin = self.state['origin']
+        if (not script or not zone or zone.get('EdgeScriptId') != int(script_id)
+                or script.get('DefaultHostname') != origin
+                or not any(item.get('Value') == urlsplit(origin).hostname for item in zone.get('Hostnames', []))):
+            raise RuntimeError('Bunny no longer links the recorded Pull Zone and Edge Script')
+
+    def serves_public_assets(self, current=None):
+        current = current or self.state.get('current_release', 'legacy')
+        if current in ('initial', 'legacy'):
+            return 'PROBE_PUBLIC_ASSETS=1' in (self.directory / 'site.env').read_text().splitlines()
+        return (self.directory / 'releases' / current / 'public-assets').is_file()
+
+    def probe_release(self, release):
+        headers = {'X-Pagefeather-Probe': secret_file(self.directory / 'probe-token'), 'Cache-Control': 'no-cache'}
+        origin = self.state['origin']
+        request = Request(origin + '/?pf-release-check=' + secrets.token_hex(8), headers=headers)
+        with CLIENT.open(request, timeout=20) as response:
+            active = response.headers.get('x-pagefeather-release')
+            expected = None if release == 'legacy' else release
+            if (response.status != 200 or active != expected or
+                    response.headers.get('x-pagefeather-probe-cold') not in ('0', '1')):
+                raise RuntimeError(f'WordPress did not serve the expected release {release}')
+        if self.serves_public_assets(release):
+            http('GET', origin + '/' + PUBLIC_CHECK, headers=headers)
+        if 'BUNNY_PUBLIC_SITE=1' in (self.directory / 'site.env').read_text().splitlines():
+            with CLIENT.open(origin + '/?pf-public-check=' + secrets.token_hex(8), timeout=20) as response:
+                if response.status != 200 or response.headers.get('x-pagefeather-release') is not None:
+                    raise RuntimeError('The public WordPress home page did not pass its unauthenticated check')
+
+    def check_release_jobs(self, qstash_token):
+        env = (self.directory / 'site.env').read_text().splitlines()
+        if not any(line.startswith('QSTASH_CURRENT_SIGNING_KEY=') for line in env):
+            return None
+        if qstash_token and self.state.get('jobs'):
+            return self.jobs('check', qstash_token, self.state['jobs']['region'])
+        headers = {'X-Pagefeather-Probe': secret_file(self.directory / 'probe-token')}
+        _, raw = http('GET', self.state['origin'] + '/_jobs/status', headers=headers)
+        status = json.loads(raw)
+        now = int(time.time() * 1000)
+        cutoff = now - 900_000
+        if (not status.get('completedAt') or status['completedAt'] < cutoff
+                or (status.get('claimStartedAt') and status['claimStartedAt'] < cutoff)
+                or status.get('deadMail')
+                or (status.get('oldestMailAt') and status['oldestMailAt'] < cutoff)
+                or ('BUNNY_JOB_SNAPSHOTS=1' in env and (not status.get('snapshotAt') or status['snapshotAt'] < now - 93_600_000))):
+            raise RuntimeError('The Bunny job heartbeat, claim, mail outbox, or snapshot check failed')
+        return status
 
     def remove_bunny(self, kind, identifier, name, *, edge_script_id=None):
         current = self.owned_bunny(kind, identifier, name)
@@ -760,7 +837,7 @@ class Deployment:
     def up(self, args, ranges):
         for name in ('php.wasm', 'site.zip'):
             shutil.copyfile(args.assets / name, self.directory / name)
-        command(['bash', str(HERE / 'bundle.sh'), str(self.directory)], 'Build the Edge and fixture bundles')
+        build_release(self.directory, definition(self.directory, 'initial', args.public_assets))
         with ThreadPoolExecutor(max_workers=1) as pool:
             sqlite = self.backend == 'sqlite'
             external = self.database_owner == 'external'
@@ -817,6 +894,9 @@ class Deployment:
             configuration['MAIL_ALLOWED_TO'] = args.mail_allowed_to
         if args.public_assets:
             configuration['PROBE_PUBLIC_ASSETS'] = '1'
+            (self.directory / 'public-assets').touch()
+        if getattr(args, 'public', False):
+            configuration['BUNNY_PUBLIC_SITE'] = '1'
         for filename, key in (('php.wasm', 'PHP_WASM_SHA256'), ('site.zip', 'SITE_ZIP_SHA256')):
             configuration[key] = hashlib.sha256((self.directory / filename).read_bytes()).hexdigest()
         envfile = self.directory / 'site.env'
@@ -854,7 +934,7 @@ class Deployment:
             time.sleep(8)
         else:
             raise RuntimeError('WordPress did not become reachable on Bunny Edge')
-        self.save(published=True)
+        self.save(published=True, current_release='initial')
         if qstash_token and not getattr(args, 'qstash_external_schedules', False):
             self.jobs('start', qstash_token, args.qstash_region, cron=args.cron, snapshot=args.snapshot)
         print(f'WordPress is ready at {script["hostname"]}', flush=True)
@@ -870,14 +950,21 @@ class Deployment:
                     'WordPress media and fonts smoke', timeout=600, quiet=False)
 
 
+def build_release(directory, release):
+    command(['bash', str(HERE / 'bundle.sh'), str(directory), release], 'Build the Edge and fixture bundles')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest='action', required=True)
-    for action in ('up', 'down'):
+    for action in ('up', 'down', 'check', 'update', 'rollback'):
         entry = actions.add_parser(action)
         entry.add_argument('directory', type=Path, help='Private run directory created by up')
         entry.add_argument('--bunny-key-file', type=Path, required=True)
         entry.add_argument('--qstash-token-file', type=Path)
+        if action == 'update':
+            entry.add_argument('--assets', type=Path, required=True)
+            entry.add_argument('--public-assets', type=Path)
         if action == 'up':
             backend = entry.add_mutually_exclusive_group()
             backend.add_argument('--sqlite', action='store_true', help='Use a fresh Bunny Database with the SQLite build')
@@ -894,6 +981,7 @@ def main():
             coverage.add_argument('--all-bunny-networks', action='store_true', help='Apply every IPv4 address in the Bunny feed')
             entry.add_argument('--wordpress-only', action='store_true', help='Install the WordPress fixture without WooCommerce')
             entry.add_argument('--public-assets', type=Path, help='The runtime/build/public directory for browser conformance')
+            entry.add_argument('--public', action='store_true', help='Serve ordinary WordPress requests at the Bunny system hostname')
             entry.add_argument('--font', type=Path, help='Run the checkout and media smoke tests with this test WOFF2 file')
             entry.add_argument('--qstash-region', choices=('us-east-1', 'eu-central-1'), default='us-east-1')
             entry.add_argument('--qstash-external-schedules', action='store_true', help='Configure the QStash receiver and wake token while an operator manages schedules')
@@ -950,6 +1038,8 @@ def main():
             if args.public_assets:
                 if not (args.public_assets / 'wp-includes/js/jquery/jquery.min.js').is_file():
                     raise ValueError('Use a generated WordPress public asset directory')
+            if args.public and not args.public_assets:
+                raise ValueError('A public Bunny site requires --public-assets from its WordPress build')
             if args.font and not args.font.read_bytes().startswith(b'wOF2'):
                 raise ValueError('Use a WOFF2 test font')
             ranges = []
@@ -974,14 +1064,25 @@ def main():
             deployment = Deployment(path, key, {**state, 'name': name, 'subscription': args.subscription,
                                                'backend': 'sqlite' if args.sqlite else 'mysql',
                                                'database_owner': 'bunny' if args.sqlite else 'external' if external else 'azure'})
-            deployment.save()
-            deployment.up(args, ranges)
+            with lock_run(path):
+                deployment.save()
+                deployment.up(args, ranges)
         else:
-            deployment = Deployment(path, key, json.loads((path / 'run.json').read_text()))
-            deployment.down(args.qstash_token)
+            with lock_run(path):
+                deployment = Deployment(path, key, private_json(path / 'run.json', 'Bunny ledger'))
+                if args.action == 'down':
+                    deployment.down(args.qstash_token)
+                else:
+                    releases = SiteReleases(deployment, build_release)
+                    if args.action == 'check':
+                        releases.check(args.qstash_token)
+                    elif args.action == 'update':
+                        releases.update(args.assets, args.public_assets)
+                    else:
+                        releases.rollback()
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
         print(f'{args.action} stopped: {error}', file=sys.stderr)
-        if (path / 'run.json').is_file():
+        if args.action in ('up', 'down') and (path / 'run.json').is_file():
             print(f'Keep the ledger and use down on {path} to remove these resources.', file=sys.stderr)
         return 1
     return 0
