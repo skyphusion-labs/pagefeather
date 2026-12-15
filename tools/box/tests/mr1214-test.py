@@ -152,7 +152,11 @@ if BASH:
     rc, out, root = run_job("b", "CLOUDFLARE_API_TOKEN=tok0123456789abcdef\nCLOUDFLARE_ACCOUNT_ID=%s\n" % ACCT)  # planted fake, gitleaks:allow
     check("job control: the b window needs no database key and gets past the guards", (rc, "STEP 1 token-check FAILED" in out), (22, True))
     shutil.rmtree(root, ignore_errors=True)
-    r = subprocess.run([BASH, os.path.join(JD, "job.sh")], capture_output=True, text=True, timeout=30, env=dict(os.environ, BOX_ROOT=tempfile.mkdtemp(prefix="mr1214j.")))
+    ph_root = tempfile.mkdtemp(prefix="mr1214j.")
+    try:
+        r = subprocess.run([BASH, os.path.join(JD, "job.sh")], capture_output=True, text=True, timeout=30, env=dict(os.environ, BOX_ROOT=ph_root))
+    finally:
+        shutil.rmtree(ph_root, ignore_errors=True)
     check("job: the unfilled __RUN__ placeholder is refused (exit 9)", r.returncode, 9)
     r = subprocess.run([BASH, os.path.join(JD, "prep.sh")], capture_output=True, text=True, timeout=30)
     check("prep: the unfilled __PF_SHA__ placeholder is refused (exit 9)", r.returncode, 9)
