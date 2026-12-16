@@ -81,6 +81,35 @@ def ratchet_errs(head_text, base_text):
     return errs
 
 
+def lowered_notices(head_text, base_text):
+    """One `::warning title=FLOOR LOWERED::KIND OLD -> NEW (the lowered line)` per floor that is lower at head than at the base and
+    that the ratchet let pass (a new matching `lowered` line). A drop with no such line is a failure in ratchet_errs, not a notice."""
+    if base_text is None:
+        return []
+    hf, hl, _ = parse_floors(head_text)
+    bf, bl, _ = parse_floors(base_text)
+    base_lines = set(base_text.split("\n"))
+    out = []
+    for k in KEYS:
+        if k in hf and k in bf and hf[k] < bf[k]:
+            for line in head_text.split("\n"):
+                m = LOWER_LINE.match(line)
+                if m and line not in base_lines and m.group(2) == k and float(m.group(3)) == bf[k] and float(m.group(4)) == hf[k]:
+                    out.append("::warning title=FLOOR LOWERED::%s %s -> %s (%s)" % (k, m.group(3), m.group(4), line))
+                    break
+    return out
+
+
+def announce(notices, summary_path=None):
+    """Print each notice (a GitHub warning annotation on the check) and append it to the job summary file when there is one."""
+    for n in notices:
+        print(n)
+    if summary_path and notices:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            for n in notices:
+                fh.write(n + "\n")
+
+
 def parse_php(text):
     """The PHP line percent from coverage.php output, or None when the line is missing or not exactly the known shape."""
     ms = PHP_LINE.findall(text)
@@ -269,7 +298,10 @@ def main(argv):
         if berr:
             errs.append(berr)
         else:
-            errs.extend(ratchet_errs(head, base))
+            r = ratchet_errs(head, base)
+            errs.extend(r)
+            if not r:
+                announce(lowered_notices(head, base), os.environ.get("GITHUB_STEP_SUMMARY"))
     measured = {}
     measured["php"] = measure_php(floors.get("php", 0.0))
     modules, merrs = parse_modules(read(MODULES_FILE))

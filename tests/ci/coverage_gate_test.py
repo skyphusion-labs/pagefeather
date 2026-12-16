@@ -44,6 +44,27 @@ check("the same key twice -> red", cg.parse_floors(BASE + "php 1\n")[2] != [])
 check("the base has no floor file (first change) -> only the head is checked", cg.ratchet_errs(BASE, None) == [])
 check("the base floor file is unreadable -> red", cg.ratchet_errs(BASE, "garbage\n") != [])
 
+# Conrad 2026-12-16: a lowered floor that passes the ratchet is announced, one line per kind, as a warning and in the job summary
+check("lowered with its line -> exactly one warning", cg.lowered_notices(LOGGED, BASE) == [
+    "::warning title=FLOOR LOWERED::php 60.5 -> 55 (lowered 2026-12-16 php 60.5 55 pagefeather#2636)"])
+TWO = HDR + "php 55\njs 50\nlowered 2026-12-16 php 60.5 55 pagefeather#2636\nlowered 2026-12-16 js 70 50 pagefeather#2636\n"
+check("two kinds lowered -> two warnings, one per kind", len(cg.lowered_notices(TWO, BASE)) == 2)
+check("an unchanged floor -> none", cg.lowered_notices(BASE, BASE) == [])
+check("a raised floor -> none", cg.lowered_notices(HDR + "php 61\njs 70\n", BASE) == [])
+check("a drop with no line -> none here (the ratchet fails it)", cg.lowered_notices(LOW, BASE) == [])
+check("a log line the base already had -> none", cg.lowered_notices(BASE_LOGGED, BASE_LOGGED) == [])
+check("no base floor file -> none", cg.lowered_notices(BASE, None) == [])
+import tempfile  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    sp = os.path.join(d, "summary.md")
+    cg.announce(cg.lowered_notices(LOGGED, BASE), sp)
+    check("the summary file gets the same line", open(sp, encoding="utf-8").read() == "::warning title=FLOOR LOWERED::php 60.5 -> 55 (lowered 2026-12-16 php 60.5 55 pagefeather#2636)\n")
+    sp2 = os.path.join(d, "none.md")
+    cg.announce([], sp2)
+    check("no notice, no summary write", not os.path.exists(sp2))
+    cg.announce(cg.lowered_notices(LOGGED, BASE), None)  # no GITHUB_STEP_SUMMARY: stdout only, no error
+    check("no summary variable is fine", True)
+
 # 3. a deleted test that removes a JS module from the report goes red: the denominator is every pinned file, in lines
 files = ["runtime/index/a.mjs", "runtime/index/b.mjs", "runtime/index/c.mjs"]
 full = {"runtime/index/a.mjs": (100, 90), "runtime/index/b.mjs": (100, 80), "runtime/index/c.mjs": (100, 10)}
