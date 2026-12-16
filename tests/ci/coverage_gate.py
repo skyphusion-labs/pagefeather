@@ -104,7 +104,7 @@ def parse_lcov(text):
                 return None
             out[cur] = (lf, lh)
             cur = None
-    return out
+    return out or None  # no record at all is not a report
 
 
 def js_percent(report, files):

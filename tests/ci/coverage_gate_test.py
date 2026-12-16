@@ -67,6 +67,7 @@ check("no number -> red", any("no number" in e for e in cg.measure_errs({"php": 
 check("no js number -> red", any("js coverage: no number" in e for e in cg.measure_errs({"php": 70.0, "js": None}, floors)))
 check("a malformed lcov record -> None", cg.parse_lcov("SF:a.mjs\nLF:3\nend_of_record\n") is None)
 check("a lcov hit count over the found count -> None", cg.parse_lcov("SF:a.mjs\nLF:3\nLH:9\nend_of_record\n") is None)
+check("output with no lcov record (another reporter, a changed format) -> None", cg.parse_lcov("TAP version 13\nok 1 - x\n") is None)
 check("a good lcov parses", cg.parse_lcov("SF:./a.mjs\nLF:4\nLH:3\nend_of_record\n") == {"a.mjs": (4, 3)})
 check("an empty file list has no percent", cg.js_percent({}, []) is None)
 
