@@ -34,6 +34,11 @@ run "defaults_keep_the_derived_names" {
     condition     = azurerm_resource_group.this.tags == tomap({ project = "pagefeather", environment = var.environment, managed-by = "terraform" })
     error_message = "With no override, the tags are the three module tags and nothing else."
   }
+
+  assert {
+    condition     = azurerm_mysql_flexible_server.this.storage[0].io_scaling_enabled == false
+    error_message = "The test and prod servers keep provisioned IOPS: autoscale is a sprint setting."
+  }
 }
 
 run "bad_server_name_is_refused" {
@@ -79,6 +84,34 @@ run "max_connections_341_on_test_none_on_prod" {
     : !contains(keys(azurerm_mysql_flexible_server_configuration.this), "max_connections"))
     error_message = "test.tfvars sets max_connections 341 (CR #2612); prod.tfvars sets none."
   }
+}
+
+run "published_bunny_addresses_add_exact_rules" {
+  command = plan
+
+  variables {
+    bunny_ipv4_addresses = ["192.0.2.34", "192.0.2.36"]
+  }
+
+  assert {
+    condition     = toset(keys(azurerm_mysql_flexible_server_firewall_rule.this)) == toset(["cf-103_21_244_0-22", "cf-173_245_48_0-20", "bunny-192_0_2_34", "bunny-192_0_2_36"])
+    error_message = "Keep the Cloudflare rules and add only the two specified Bunny addresses."
+  }
+
+  assert {
+    condition     = azurerm_mysql_flexible_server_firewall_rule.this["bunny-192_0_2_34"].start_ip_address == "192.0.2.34" && azurerm_mysql_flexible_server_firewall_rule.this["bunny-192_0_2_34"].end_ip_address == "192.0.2.34"
+    error_message = "An exact address must never admit an entire network."
+  }
+}
+
+run "bunny_ipv4_addresses_refuse_unbounded_or_invalid_entries" {
+  command = plan
+
+  variables {
+    bunny_ipv4_addresses = ["0.0.0.0", "192.0.2.0/24"]
+  }
+
+  expect_failures = [var.bunny_ipv4_addresses]
 }
 
 run "additional_addresses_keep_cloudflare_rules" {

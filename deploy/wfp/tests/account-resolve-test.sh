@@ -23,7 +23,9 @@ exec "$REAL_NODE" "\$@"
 SH
 chmod +x "$T/bin/node"
 # A clean environment for every probe: only what the case names.
-base() { env -i PATH="$T/bin:$PATH" HOME="$HOME" DERIVE_CF_API="http://127.0.0.1:$(cat "$T/aport")" "$@"; }
+# #2634: HOME is this test's own, so the terraform plugin cache the shared stack init fills is not one other scripts fill too.
+mkdir -p "$T/home"
+base() { env -i PATH="$T/bin:$PATH" HOME="$T/home" DERIVE_CF_API="http://127.0.0.1:$(cat "$T/aport")" "$@"; }
 # probe <root> <VAR=value...>: lib.sh sourced, need_account called, the result printed as one line. Sets OUT and RC.
 probe() {
   local r=$1; shift

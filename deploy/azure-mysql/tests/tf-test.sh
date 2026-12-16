@@ -9,6 +9,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE/.." || exit 1
 # #2085: the one place that runs terraform init under deploy/ (retry, plugin cache).
 . "$HERE/../../lib/tf-init.sh"
+# #2634: HOME is this script's own, so the plugin cache tf_init fills ($HOME/.pagefeather) is not shared with a script that runs beside it.
+H=$(mktemp -d "${TMPDIR:-/tmp}/azure-mysql-tf-test.XXXXXX") && export HOME="$H" && trap 'rm -rf "$H"' EXIT
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 tf_init "$PWD" -input=false -backend=false >/dev/null 2>&1; ok "terraform init -backend=false" "$([ $? = 0 ] && echo 1 || echo 0)"
@@ -24,4 +26,5 @@ run_tests() { # <test file> <tfvars>
 run_tests names.tftest.hcl test.tfvars
 run_tests names.tftest.hcl prod.tfvars
 run_tests sprint.tftest.hcl rc1212.tfvars
+for f in mr1214p-mysql-1 mr1214p-mysql-2 mr1214w-mysql-1 mr1214w-mysql-2 mr1214w-mysql-3; do run_tests mr1214.tftest.hcl $f.tfvars; done
 [ "$fails" = 0 ] && echo "azure-mysql terraform checks: all passed" || { echo "azure-mysql terraform checks: $fails failed"; exit 1; }

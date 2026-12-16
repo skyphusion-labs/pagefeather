@@ -77,6 +77,12 @@ variable "storage_gb" {
   }
 }
 
+variable "io_scaling_enabled" {
+  description = "Autoscale IOPS (billed per IO). Off by default, so the test and prod servers keep provisioned IOPS. The mr1214 sprint servers turn it on so a 100-user suite is not held to the IOPS of the storage size (Conrad 2026-12-15: size the servers properly)."
+  type        = bool
+  default     = false
+}
+
 variable "mysql_version" {
   description = "MySQL version. 8.0.21 is what the cf1209 conformance server ran (#2084) and what the v0.3.0 baseline ran."
   type        = string
@@ -120,6 +126,23 @@ variable "firewall_open_all" {
   description = "true: one rule admits 0.0.0.0 to 255.255.255.255 (the cf1209 shape) instead of the Cloudflare ranges. Use it only if Hyperdrive fails under the allowlist on the test environment, and record the result."
   type        = bool
   default     = false
+}
+
+variable "bunny_ipv4_addresses" {
+  description = "Exact published Bunny egress IPv4 addresses used by the site and its QStash delivery region. Each address adds one Azure firewall rule."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for ip in var.bunny_ipv4_addresses : can(cidrnetmask("${ip}/32")) && ip != "0.0.0.0"
+    ])
+    error_message = "bunny_ipv4_addresses accepts exact IPv4 addresses and excludes Azure's 0.0.0.0 wildcard."
+  }
+  validation {
+    condition     = !var.firewall_open_all || length(var.bunny_ipv4_addresses) == 0
+    error_message = "Set firewall_open_all to false before configuring Bunny firewall rules."
+  }
 }
 
 variable "additional_firewall_ipv4" {

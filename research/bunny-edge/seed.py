@@ -19,6 +19,7 @@ def main():
     parser.add_argument("site_origin")
     parser.add_argument("database_url")
     parser.add_argument("--token-file", type=Path, required=True)
+    parser.add_argument("--hostname")
     args = parser.parse_args()
     database = parse.urlsplit(args.database_url)
     site = parse.urlsplit(args.site_origin)
@@ -27,7 +28,8 @@ def main():
             or database.username or database.password or database.query or database.fragment
             or database.path not in ("", "/", "/v2/pipeline")):
         parser.error("Use the disposable Bunny Database URL")
-    if (site.scheme != "https" or not site.hostname or not re.fullmatch(r"[a-z0-9-]+\.bunny\.run", site.hostname)
+    if (site.scheme != "https" or not site.hostname or not (site.hostname == args.hostname and re.fullmatch(r"[a-z0-9.-]+", site.hostname)
+                    or not args.hostname and re.fullmatch(r"[a-z0-9-]+\.bunny\.run", site.hostname))
             or site.username or site.password or site.port or site.query or site.fragment or site.path not in ("", "/")):
         parser.error("Use the disposable script's HTTPS bunny.run origin")
     endpoint = f"https://{database.hostname}/v2/pipeline"
