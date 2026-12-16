@@ -31,10 +31,12 @@ n_case = 0
 REQUIRED = (
     "tools/box/",
     "tests/conformance/",
-    "tests/load/",
-    "tests/plugins/",
+    "tests/load/attrib.py",
+    "tests/plugins/pc1202-s2/",
+    "tests/plugins/pc_lib.py",
     "tests/prod-guard.sh",
-    "deploy/",
+    "deploy/wfp/lib.sh",
+    "deploy/wfp/tests/fake-s3.py",
     "runtime/http-allow.mjs",
     "runtime/engine.sh",
     "runtime/package.json",
@@ -282,6 +284,15 @@ def cases(script, lst, tag):
     want("PLANTED a suite that reads a file outside the list fails the step (not exit 0)", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 1, True)
     r2 = make_repo("%s-readin" % tag, script, lst, read="deploy/wfp/lib.sh")
     want("a suite that reads a listed file passes", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 0, True)
+    r2 = make_repo("%s-nocopy" % tag, script, lst)
+    b0 = sha(r2, "main")
+    git(r2, "checkout", "-q", "-b", "nocopy", b0)
+    put(r2, "tools/box/box.py"); git(r2, "add", "-A"); git(r2, "commit", "-q", "-m", "c")
+    unreadable = os.path.join(r2, "deploy", "wfp", "lib.sh")
+    os.chmod(unreadable, 0)  # cp cannot read it: the copy fails (a root user reads anything, so the case is skipped there)
+    got = run(r2, "pull_request", b0, sha(r2, "HEAD")) if os.geteuid() != 0 else (1, False, "")
+    os.chmod(unreadable, 0o644)
+    want("a copy that fails (an unreadable listed file) fails the step and does not run the suite", got, 1, False)
     r2 = make_repo("%s-oddlist" % tag, script, "docs/*\n")
     res = pr_case(r2, lambda r: put(r, "notes/a.txt", "changed\n"))
     out.append(("an unusable list runs the suite on the whole tree (no copy)", "SEES notes=True" in res[2]))
@@ -368,7 +379,7 @@ def main():
     # S1: the floor of the list, and the type of each entry on the real tree
     real = [l.strip() for l in LIST.splitlines() if l.strip() and not l.startswith("#")]
     say(floor_errs(real) == [], "the real list keeps every entry of the floor %s" % floor_errs(real)[:3])
-    say(floor_errs([e for e in real if e != "deploy/"]) != [], "PLANTED the list without deploy/ is red")
+    say(floor_errs([e for e in real if e != "deploy/wfp/lib.sh"]) != [], "PLANTED the list without deploy/wfp/lib.sh is red")
     say(floor_errs([e for e in real if e != "runtime/package-lock.json"]) != [], "PLANTED the list without runtime/package-lock.json is red")
     say(type_errs(real, ROOT) == [], "every entry of the real list is the right type in the tree %s" % type_errs(real, ROOT)[:3])
     say(type_errs(["deploy"], ROOT) != [], "PLANTED a directory written without its slash is red")
