@@ -30,7 +30,7 @@ class Names(B4Case):
                 self.assertNotIn(needle, text, "%s holds %s" % (fn, needle))
 
     def test_sprint_names(self):
-        self.assertEqual(b.SPRINT, "mr1214"); self.assertEqual(b.UA, "mr1214-broker/5")
+        self.assertEqual(b.SPRINT, "mr1214"); self.assertEqual(b.UA, "conformance-broker/6")
         self.assertTrue(par.STEM_RE.fullmatch("mr1214p-b07")); self.assertFalse(par.STEM_RE.fullmatch("rc1212-b07")); self.assertFalse(par.STEM_RE.fullmatch("mr1214-b07"))
         self.assertTrue(b.LOG.endswith("/log")); self.assertEqual(b.PREFIX, "mr1214p-"); self.assertEqual(b.RESULTS_BUCKET, "mr1214p-results")
         body = {"name": "mr1214p-b01-cf", "expires_on": b.iso(1.8e9 + 3600)}
@@ -71,7 +71,10 @@ class ResultsAccount(B4Case):
         obj["declared"]["l"]["account"] = FREE
         with self.assertRaises(b.Refused): par.parse_lanes(obj)
         obj = b.synthetic_lanes_obj(os.path.join(self.tmp, "run"))
-        obj["results"]["buckets"]["p"] = "mr1214w-results"
+        obj["results"]["buckets"]["p"] = "Bad_Bucket"   # the bucket name is a plain bucket name
+        with self.assertRaises(b.Refused): par.parse_lanes(obj)
+        obj = b.synthetic_lanes_obj(os.path.join(self.tmp, "run"))
+        obj["results"]["buckets"].pop("w")   # one bucket per lane
         with self.assertRaises(b.Refused): par.parse_lanes(obj)
 
     def test_every_presign_asserts_the_split_and_the_lane_prefix(self):
@@ -329,7 +332,7 @@ class AzureMint(B4Case):
             self.assertEqual(minted, [])   # no token is made for an azure kind with a bad azure-admin.env
             self.setup_azure(ARM_CLIENT_SECRET="x")
             with self.assertRaises(b.Refused): b.load_azure_admin(RCH)
-            os.unlink(b.lead(AZF))
+            b.INPUTS.pop(AZF, None)
             with self.assertRaises(b.Refused): b.load_azure_admin(RCH)
             self.setup_azure()
             b.new_live_tokens("mr1214p-b03")
@@ -344,20 +347,20 @@ class AzureMint(B4Case):
         b.mint_cf = lambda run, cfg, now=None, azure=False: (H("9"), TOK, "2026-12-14T00:00:00Z")
         try:
             path, meta = b.mint_set("mr1214p-b01", {"cf": pol("g1"), "azure": True}, known_secrets=("some-other-broker-secret-0123456789", AZPW))
-            kv = b.envfile(path)
+            kv = b.envtext(open(path).read())
             self.assertEqual(set(kv), {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"} | set(b.AZ_KEYS) | set(b.BOX_NAME_KEYS)); self.assertEqual(kv["AZ_MYSQL_ADMIN_PASSWORD"], AZPW)
             self.assertEqual({k: kv[k] for k in b.BOX_NAME_KEYS}, par.box_env("mr1214p-b01"))   # MUST 4: the names are the broker's
             self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
             path2, _ = b.mint_set("mr1214p-b02", {"cf": pol("g1")}, known_secrets=("some-other-broker-secret-0123456789", AZPW))
-            self.assertEqual(set(b.envfile(path2)), {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"} | set(b.BOX_NAME_KEYS))   # a kind that is not azure never gets the Azure keys
+            self.assertEqual(set(b.envtext(open(path2).read())), {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"} | set(b.BOX_NAME_KEYS))   # a kind that is not azure never gets the Azure keys
             with self.assertRaises(b.Refused): b.mint_set("mr1214p-b03", {"cf": pol("g1"), "azure": True, "ps": {"access": ["create_databases"]}})
         finally:
             b.mint_cf = saved
 
     def test_azure_password_is_a_scan_value_in_every_form(self):
         self.setup_azure()
-        b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr"); open(b.VULTR_KEY_FILE, "w").write("vultr-key-0123456789abcdef-xxxxxxxx\n")
-        open(os.path.join(self.tmp, "box.env"), "w").write("BOX_R2_SECRET=r2secret-0123456789abcdef\n")   # gitleaks:allow (a fake test value)
+        b.INPUTS["vultr.key"] = ("vultr-key-0123456789abcdef-xxxxxxxx\n")
+        b.INPUTS["box.env"] = ("BOX_R2_SECRET=r2secret-0123456789abcdef\n")   # gitleaks:allow (a fake test value)
         self.lead("mint.tok", "m-0123456789abcdef-tok\n"); self.lead("sweep.tok", "s-0123456789abcdef-tok\n")
         vals, ids = b.static_secret_values()
         self.assertIn(AZPW, vals)
@@ -367,7 +370,7 @@ class AzureMint(B4Case):
         for form in b.value_forms(AZPW):
             self.assertGreater(b.scan(b"x " + form + b" y", nd), 0, form[:12])
         self.assertGreater(b.scan(hashlib_hex(AZPW).encode(), nd), 0)   # an R2 secret is the sha256 of a token: the same holds for this value
-        os.unlink(b.lead(AZF))
+        b.INPUTS.pop(AZF, None)
         vals2, _ = b.static_secret_values()
         self.assertNotIn(AZPW, vals2)
 

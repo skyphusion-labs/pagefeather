@@ -6,13 +6,33 @@ also holds the live stack. Its controls are ernst's threat model TM-MR1214 (#254
 Base: the rc1212 broker v4 as ernst passed it in R6 (`broker4.py`, sha256 `f20e3a2e6f8efef5acb912eb0ee8b52057babc0d339ab55834e19f6be2867f30`). This directory is a rewrite of that file
 for parallel boxes. What changed is listed under "Diff from the R6 base".
 
+## The library on ubuntu-latest (#2760, epic #2758, TM-CA1216 MUST 4, 17, 25)
+
+Since #2760 the broker is a LIBRARY, not a laptop process. The seat hand-over (`seat`, `take_job`, `hand_over`, `seat_note`), the `fcntl` lane lock, the long-lived run loop, `--lanes`, the
+lead directory and `lanes.json` are gone. No `sudo`, no `stat -f`, no laptop path (a test greps for each). Two GitHub Actions workflows import it: START (#2761) and COLLECT (#2762).
+
+* Config is fixed: `config.py` holds the plan, region, lane letters (`p`, `w`), caps and the account prefix (the test account only). The account ids, the results bucket, the zone, the Azure hosts and the region are repo constants too (MUST 31.4):
+  no decision value comes from the environment, and a constant not yet set (None) refuses by name. The round tag (`cq` plus 4 of `[a-z0-9]`, made by START) is an argument, never read from a run record. Owned stem grammar: `^cq[a-z0-9]{4}[pw]-b[0-9]{2}$`.
+* Secrets and plan data are passed in as the `inputs` dict of `configure_round(lane, tag, inputs, run_root, env)`: `mint.tok sweep.tok vultr.key box.env kinds.json perm_allow.json baseline.json
+  assign.json mode.json receipt`, plus `azure-admin-<server>.env` per host. The workflow maps its secrets to these keys; the library reads no file of a lead.
+* Steps (each pure, each with its refusals): `verify_job`, `mint_box_token`, `create_box`, `release_creds`, `revoke_box_token` (by id, GET must read 404), `fetch_outputs` (refused until the revoke
+  read 404 in this process), `scan_outputs`, `sweep_by_grammar`, `owned_delete`, `owned_vultr_delete` (label must be `pfbox-<stem>`), `owned_azure_rule_delete` (rule name must equal the stem),
+  `destroy_box`. `run_job` composes them in one process.
+* Secrets are checked against pinned hashes (MUST 31): `pins.load_secret(NAME)` is the one entry point that reads a secret from the environment. The pin is
+  `sha256("pf-conformance-pin-v1" NUL NAME NUL value)` in `tests/conformance/round/secret_pins.json` ({NAME: [pin, ...]}, at most 2 per name). A missing, empty or unpinned value is refused with a
+  fixed code and the NAME. `python3 -I pins.py NAME < value` prints a pin.
+* Logs cut every id to 8 characters (`clip_ids`) and never print an API response.
+
+The sections below describe the rc1212/mr1214 design the library grew from. Where they name `lanes.json`, `--lanes`, the seat or the lead directory, the library section above governs.
+
 ## Files
 
 | File | What |
 |---|---|
-| `broker.py` | The broker. `python3 -I broker.py --lanes PATH --lane LETTER --receipt PATH`, `--scan P`, `--selftest`. |
+| `broker.py` | The broker library. CLI: `--selftest`, `--scan P --tag cqXXXX --lane LETTER --receipt PATH`. |
+| `config.py` | The fixed config: plan, region, lanes, caps, the account prefix, the tag grammar. |
 | `parallel.py` | The pure control library: the lane file schema, the owned-name function, the delete gate, the locks, the halt file, the caps, the receipt check. Importable, no network. |
-| `make_lead_baselines.py` | Builds the account baselines from the lead's read files. `python3 -I make_lead_baselines.py LANES_JSON IN_DIR OUT_DIR`. |
+| `make_lead_baselines.py` | Builds the account baselines from the lead's read files. `python3 -I make_lead_baselines.py TAG IN_DIR OUT_DIR` (lanes from `config.py`). |
 | `run_tests.py` | Runs every unit test; prints the count; exits 1 on a failure, a skip or a count below the floor. |
 | `tests/` | The unit tests (offline; every id is fake) and `tests/shape/`, synthetic API shapes. |
 
