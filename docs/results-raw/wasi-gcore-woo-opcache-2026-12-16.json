@@ -1,0 +1,924 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2745,
+  "plan": "FastEdge PAYG EUR",
+  "local_runner": "Wasmtime 48.0.11 / FastEdge run 0.23.0",
+  "fastedge_local_memory_bytes": {
+    "packed": 134217728,
+    "decimal": 128000000
+  },
+  "fixture": "WordPress 7.2, WooCommerce 11.2.1, HPOS, signed SQLite pages and synthetic BACS order",
+  "standalone_source_compile_control": {
+    "prime": {
+      "result": {
+        "primed": true,
+        "status": {
+          "opcache_enabled": false,
+          "file_cache": "/pf-cache",
+          "file_cache_only": true
+        }
+      },
+      "source_compiles": 1,
+      "cache_bytes": 1144
+    },
+    "empty": {
+      "result": {
+        "value": 323,
+        "status": {
+          "opcache_enabled": false,
+          "file_cache": "/pf-cache",
+          "file_cache_only": true
+        }
+      },
+      "source_compiles": 1
+    },
+    "cached": {
+      "result": {
+        "value": 323,
+        "status": {
+          "opcache_enabled": false,
+          "file_cache": "/pf-cache",
+          "file_cache_only": true
+        }
+      },
+      "source_compiles": 0
+    }
+  },
+  "local": {
+    "woo-cold": {
+      "component": "pagefeather-wordpress.wasm",
+      "requests": {
+        "order": {
+          "status": 200
+        }
+      },
+      "bytecode_files": 0,
+      "bytecode_bytes": 0,
+      "run_ms": 4672
+    },
+    "woo-warm": {
+      "component": "pagefeather-wordpress.wasm",
+      "requests": {
+        "order": {
+          "status": 200
+        }
+      },
+      "bytecode_files": 1642,
+      "bytecode_bytes": 57523232,
+      "run_ms": 1883
+    },
+    "woo-packed": {
+      "component": "warm-local.wasm",
+      "requests": {
+        "order": {
+          "status": 200
+        }
+      },
+      "bytecode_files": 1642,
+      "bytecode_bytes": 57523232,
+      "run_ms": 5827
+    },
+    "fastedge-packed-pages": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 2019.1,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 2256.1,
+        "internal_status": null,
+        "wasm_pages": 1901,
+        "status": 200,
+        "boot_ms": 235.15,
+        "dispatch_ms": 38.49,
+        "source_compiles": 0
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 2358.4,
+        "internal_status": null,
+        "wasm_pages": 1920,
+        "status": 201,
+        "boot_ms": 268.23,
+        "dispatch_ms": 50.02,
+        "source_compiles": 0
+      },
+      "tampered": {
+        "http_status": 200,
+        "ms": 2076.8,
+        "internal_status": null,
+        "wasm_pages": 770,
+        "status": 422,
+        "error": "invalid_snapshot_signature",
+        "source_compiles": 0
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 2373.2,
+        "internal_status": null,
+        "wasm_pages": 1917,
+        "status": 200,
+        "boot_ms": 252.82,
+        "dispatch_ms": 40.94,
+        "source_compiles": 0
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 2557.9,
+        "internal_status": null,
+        "wasm_pages": 1943,
+        "status": 200,
+        "order": {
+          "order_id": 11
+        },
+        "boot_ms": 258.02,
+        "dispatch_ms": 175.9,
+        "source_compiles": 0
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 2541.6,
+        "internal_status": null,
+        "wasm_pages": 1898,
+        "status": 200,
+        "order": {
+          "order_id": 11
+        },
+        "boot_ms": 294.8,
+        "source_compiles": 0
+      },
+      "mail_queue": {
+        "http_status": 200,
+        "ms": 2658.7,
+        "internal_status": null,
+        "wasm_pages": 1991,
+        "status": 200,
+        "order": {
+          "order_id": 11
+        },
+        "boot_ms": 305.01,
+        "source_compiles": 0
+      }
+    },
+    "fastedge-decimal-pages": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 1909.2,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 2274.2,
+        "internal_status": null,
+        "wasm_pages": 1901,
+        "source_compiles": 0,
+        "status": 200,
+        "boot_ms": 235.01,
+        "dispatch_ms": 38.02
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 2368.3,
+        "internal_status": null,
+        "wasm_pages": 1920,
+        "source_compiles": 0,
+        "status": 201,
+        "boot_ms": 244.76,
+        "dispatch_ms": 49.94
+      },
+      "tampered": {
+        "http_status": 200,
+        "ms": 2120.7,
+        "internal_status": null,
+        "wasm_pages": 770,
+        "source_compiles": 0,
+        "status": 422,
+        "error": "invalid_snapshot_signature"
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 2431.7,
+        "internal_status": null,
+        "wasm_pages": 1917,
+        "source_compiles": 0,
+        "status": 200,
+        "boot_ms": 251.7,
+        "dispatch_ms": 40.96
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 2594.4,
+        "internal_status": null,
+        "wasm_pages": 1943,
+        "source_compiles": 0,
+        "status": 200,
+        "order": {
+          "order_id": 11
+        },
+        "boot_ms": 257.6,
+        "dispatch_ms": 188.08
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 2535.1,
+        "internal_status": null,
+        "wasm_pages": 1898,
+        "source_compiles": 0,
+        "status": 200,
+        "order": {
+          "order_id": 11
+        },
+        "boot_ms": 290.42
+      },
+      "mail_queue": {
+        "http_status": 531,
+        "ms": 2830.7,
+        "internal_status": "3020"
+      }
+    }
+  },
+  "hosted": {
+    "cold": {
+      "sha256": "6d86b44717e2a842114ae89ab781410c87be7019b96c48ac9081d0493d7ce3eb",
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 96.6,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 532,
+          "ms": 1092.3,
+          "internal_status": "3010"
+        }
+      },
+      "verified_absence": {
+        "app": true,
+        "binary": true,
+        "secret_id": true,
+        "signing_secret_id": true
+      }
+    },
+    "warm": {
+      "sha256": "7508f8e64e331c5c276d5c971f7505b61b84695a3552453bc97bfeb12d966494",
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 95.1,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 585.9,
+          "internal_status": null,
+          "wasm_pages": 1901,
+          "status": 200,
+          "boot_ms": 404.77,
+          "dispatch_ms": 70.37,
+          "source_compiles": 0
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 667.8,
+          "internal_status": null,
+          "wasm_pages": 1920,
+          "status": 201,
+          "boot_ms": 436.33,
+          "dispatch_ms": 92.85,
+          "source_compiles": 0
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 104.2,
+          "internal_status": null,
+          "wasm_pages": 770,
+          "status": 422,
+          "error": "invalid_snapshot_signature",
+          "source_compiles": 0
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 612.9,
+          "internal_status": null,
+          "wasm_pages": 1917,
+          "status": 200,
+          "boot_ms": 422.88,
+          "dispatch_ms": 75.46,
+          "source_compiles": 0
+        },
+        "checkout": {
+          "http_status": 200,
+          "ms": 826.7,
+          "internal_status": null,
+          "wasm_pages": 1943,
+          "status": 200,
+          "boot_ms": 399.67,
+          "dispatch_ms": 281.89,
+          "source_compiles": 0
+        },
+        "order": {
+          "http_status": 200,
+          "ms": 633.9,
+          "internal_status": null,
+          "wasm_pages": 1898,
+          "status": 200,
+          "boot_ms": 457.15,
+          "source_compiles": 0
+        },
+        "mail_queue": {
+          "http_status": 531,
+          "ms": 665.3,
+          "internal_status": "3020"
+        }
+      },
+      "verified_absence": {
+        "app": true,
+        "binary": true,
+        "secret_id": true,
+        "signing_secret_id": true
+      }
+    },
+    "warm-repeat": {
+      "sha256": "7508f8e64e331c5c276d5c971f7505b61b84695a3552453bc97bfeb12d966494",
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 98.6,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 652.8,
+          "internal_status": null,
+          "wasm_pages": 1901,
+          "source_compiles": 0,
+          "status": 200,
+          "boot_ms": 449.39,
+          "dispatch_ms": 80.66
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 671.3,
+          "internal_status": null,
+          "wasm_pages": 1920,
+          "source_compiles": 0,
+          "status": 201,
+          "boot_ms": 447.9,
+          "dispatch_ms": 99.97
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 104.4,
+          "internal_status": null,
+          "wasm_pages": 770,
+          "source_compiles": 0,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 620.6,
+          "internal_status": null,
+          "wasm_pages": 1917,
+          "source_compiles": 0,
+          "status": 200,
+          "boot_ms": 424.25,
+          "dispatch_ms": 75.47
+        },
+        "checkout": {
+          "http_status": 200,
+          "ms": 840.1,
+          "internal_status": null,
+          "wasm_pages": 1943,
+          "source_compiles": 0,
+          "status": 200,
+          "boot_ms": 418.15,
+          "dispatch_ms": 283.52
+        },
+        "order": {
+          "http_status": 200,
+          "ms": 638.3,
+          "internal_status": null,
+          "wasm_pages": 1898,
+          "source_compiles": 0,
+          "status": 200,
+          "boot_ms": 470.55
+        },
+        "mail_queue": {
+          "http_status": 531,
+          "ms": 693.6,
+          "internal_status": "3020"
+        }
+      },
+      "verified_absence": {
+        "app": true,
+        "binary": true,
+        "secret_id": true,
+        "signing_secret_id": true
+      }
+    },
+    "budget": {
+      "sha256": "19cd55e419b609c70ac8619249af7607533d8682dcad15a005433522901f71d6",
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 81.6,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 404,
+          "ms": 88.6,
+          "internal_status": null
+        }
+      },
+      "verified_absence": {
+        "app": true,
+        "binary": true,
+        "secret_id": true,
+        "signing_secret_id": true
+      }
+    },
+    "budget-ready": {
+      "sha256": "19cd55e419b609c70ac8619249af7607533d8682dcad15a005433522901f71d6",
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 97.9,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 919.3,
+          "internal_status": null,
+          "wasm_pages": 1893,
+          "source_compiles": 41,
+          "status": 200,
+          "boot_ms": 723.3,
+          "dispatch_ms": 78.21
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 885.2,
+          "internal_status": null,
+          "wasm_pages": 1938,
+          "source_compiles": 42,
+          "status": 201,
+          "boot_ms": 663.06,
+          "dispatch_ms": 93.68
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 110.5,
+          "internal_status": null,
+          "wasm_pages": 687,
+          "source_compiles": 0,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 878.5,
+          "internal_status": null,
+          "wasm_pages": 1937,
+          "source_compiles": 42,
+          "status": 200,
+          "boot_ms": 678.73,
+          "dispatch_ms": 79.64
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1113.3,
+          "internal_status": "3010"
+        }
+      },
+      "verified_absence": {
+        "app": true,
+        "binary": true,
+        "secret_id": true,
+        "signing_secret_id": true
+      }
+    },
+    "repo-warm": {
+      "sha256": "aa883914b85995722f4f86722a6340482ff7a7c60e5e9da316386a0e6d0dcfa7",
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 102.1,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 572.3,
+          "internal_status": null,
+          "wasm_pages": 1901,
+          "source_compiles": 0,
+          "status": 200,
+          "boot_ms": 399.85,
+          "dispatch_ms": 64.86
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 669.7,
+          "internal_status": null,
+          "wasm_pages": 1920,
+          "source_compiles": 0,
+          "status": 201,
+          "boot_ms": 445.9,
+          "dispatch_ms": 96.23
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 103.5,
+          "internal_status": null,
+          "wasm_pages": 769,
+          "source_compiles": 0,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 607.5,
+          "internal_status": null,
+          "wasm_pages": 1917,
+          "source_compiles": 0,
+          "status": 200,
+          "boot_ms": 420.02,
+          "dispatch_ms": 70.79
+        },
+        "checkout": {
+          "http_status": 200,
+          "ms": 873.5,
+          "internal_status": null,
+          "wasm_pages": 1943,
+          "source_compiles": 0,
+          "status": 200,
+          "boot_ms": 430.21,
+          "dispatch_ms": 306.67
+        },
+        "order": {
+          "http_status": 200,
+          "ms": 630.6,
+          "internal_status": null,
+          "wasm_pages": 1897,
+          "source_compiles": 0,
+          "status": 200,
+          "boot_ms": 470.84
+        },
+        "mail_queue": {
+          "http_status": 531,
+          "ms": 698.7,
+          "internal_status": "3020"
+        }
+      },
+      "verified_absence": {
+        "app": true,
+        "binary": true,
+        "secret_id": true,
+        "signing_secret_id": true
+      }
+    }
+  },
+  "exact_output_buffer": {
+    "component_bytes": 56224166,
+    "local_memory_limit_bytes": 128000000,
+    "checks": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 8037.8,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 7324.4,
+        "internal_status": null,
+        "wasm_pages": 1901,
+        "source_compiles": 0,
+        "status": 200,
+        "boot_ms": 560.23,
+        "dispatch_ms": 89.98
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 8219.9,
+        "internal_status": null,
+        "wasm_pages": 1907,
+        "source_compiles": 0,
+        "status": 201,
+        "boot_ms": 503.88,
+        "dispatch_ms": 111.48
+      },
+      "tampered": {
+        "http_status": 200,
+        "ms": 7234.8,
+        "internal_status": null,
+        "wasm_pages": 769,
+        "source_compiles": 0,
+        "status": 422,
+        "error": "invalid_snapshot_signature"
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 7947.8,
+        "internal_status": null,
+        "wasm_pages": 1903,
+        "source_compiles": 0,
+        "status": 200,
+        "boot_ms": 583.4,
+        "dispatch_ms": 95.55
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 8775.1,
+        "internal_status": null,
+        "wasm_pages": 1943,
+        "source_compiles": 0,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "boot_ms": 563.71,
+        "dispatch_ms": 379.56
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 9984.0,
+        "internal_status": null,
+        "wasm_pages": 1898,
+        "source_compiles": 0,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "boot_ms": 1037.88,
+        "queued_mail_jobs": 1
+      },
+      "mail_queue": {
+        "http_status": 200,
+        "ms": 9918.3,
+        "internal_status": null,
+        "wasm_pages": 1953,
+        "source_compiles": 1,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "boot_ms": 899.33,
+        "queued_mail_jobs": 1,
+        "completed_mail_jobs": 0,
+        "captured_mail_calls": 0
+      }
+    }
+  },
+  "exact_output_buffer_and_deflate_level_6": {
+    "component_bytes": 47564518,
+    "previous_component_bytes": 56237994,
+    "local_memory_limit_bytes": 128000000,
+    "local": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 12975.3,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 10863.1,
+        "internal_status": null,
+        "wasm_pages": 1772,
+        "source_compiles": 0,
+        "status": 200,
+        "boot_ms": 671.4,
+        "dispatch_ms": 105.87
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 12750.0,
+        "internal_status": null,
+        "wasm_pages": 1778,
+        "source_compiles": 0,
+        "status": 201,
+        "boot_ms": 1008.52,
+        "dispatch_ms": 140.54
+      },
+      "tampered": {
+        "http_status": 200,
+        "ms": 10092.9,
+        "internal_status": null,
+        "wasm_pages": 639,
+        "source_compiles": 0,
+        "status": 422,
+        "error": "invalid_snapshot_signature"
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 10432.5,
+        "internal_status": null,
+        "wasm_pages": 1773,
+        "source_compiles": 0,
+        "status": 200,
+        "boot_ms": 474.9,
+        "dispatch_ms": 93.93
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 8082.8,
+        "internal_status": null,
+        "wasm_pages": 1813,
+        "source_compiles": 0,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "boot_ms": 501.57,
+        "dispatch_ms": 446.15
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 7351.5,
+        "internal_status": null,
+        "wasm_pages": 1768,
+        "source_compiles": 0,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "boot_ms": 559.45,
+        "queued_mail_jobs": 1
+      },
+      "mail_queue": {
+        "http_status": 200,
+        "ms": 7914.9,
+        "internal_status": null,
+        "wasm_pages": 1861,
+        "source_compiles": 0,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "boot_ms": 540.26,
+        "queued_mail_jobs": 1,
+        "completed_mail_jobs": 1,
+        "captured_mail_calls": 2
+      }
+    },
+    "hosted": {
+      "sha256": "baa76a2239409eec24436798f5c05bc8b643e4f7bc2bff06b2d406fb9c47e663",
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 102.3,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 571.7,
+          "internal_status": null,
+          "wasm_pages": 1772,
+          "source_compiles": 0,
+          "status": 200,
+          "boot_ms": 393.3,
+          "dispatch_ms": 69.03
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 575.3,
+          "internal_status": null,
+          "wasm_pages": 1778,
+          "source_compiles": 0,
+          "status": 201,
+          "boot_ms": 361.97,
+          "dispatch_ms": 89.87
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 106.6,
+          "internal_status": null,
+          "wasm_pages": 639,
+          "source_compiles": 0,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 572.8,
+          "internal_status": null,
+          "wasm_pages": 1773,
+          "source_compiles": 0,
+          "status": 200,
+          "boot_ms": 382.26,
+          "dispatch_ms": 72.09
+        },
+        "checkout": {
+          "http_status": 200,
+          "ms": 805.9,
+          "internal_status": null,
+          "wasm_pages": 1813,
+          "source_compiles": 0,
+          "status": 200,
+          "order": {
+            "order_id": 11,
+            "order_total": "12.00",
+            "order_status": "on-hold",
+            "payment_method": "bacs",
+            "item_count": 1,
+            "product_ids": [
+              10
+            ]
+          },
+          "boot_ms": 376.49,
+          "dispatch_ms": 285.26
+        },
+        "order": {
+          "http_status": 200,
+          "ms": 607.0,
+          "internal_status": null,
+          "wasm_pages": 1768,
+          "source_compiles": 0,
+          "status": 200,
+          "order": {
+            "order_id": 11,
+            "order_total": "12.00",
+            "order_status": "on-hold",
+            "payment_method": "bacs",
+            "item_count": 1,
+            "product_ids": [
+              10
+            ]
+          },
+          "boot_ms": 442.67,
+          "queued_mail_jobs": 1
+        },
+        "mail_queue": {
+          "http_status": 200,
+          "ms": 747.5,
+          "internal_status": null,
+          "wasm_pages": 1861,
+          "source_compiles": 0,
+          "status": 200,
+          "order": {
+            "order_id": 11,
+            "order_total": "12.00",
+            "order_status": "on-hold",
+            "payment_method": "bacs",
+            "item_count": 1,
+            "product_ids": [
+              10
+            ]
+          },
+          "boot_ms": 401.91,
+          "queued_mail_jobs": 1,
+          "completed_mail_jobs": 1,
+          "captured_mail_calls": 2
+        }
+      },
+      "verified_absence": {
+        "app": true,
+        "binary": true,
+        "secret_id": true,
+        "signing_secret_id": true
+      }
+    }
+  }
+}

@@ -1,0 +1,212 @@
+{
+  "date_utc": "2026-12-16",
+  "provider": "Gcore FastEdge PAYG EUR",
+  "vantage": "operator workstation via generated HTTPS hostname",
+  "artifact_bytes": 49562373,
+  "homepage_concurrent_clients": 4,
+  "live_run": {
+    "artifact_sha256": "b4d27e3a2c37b4a98db5a277ecd39e3ee792f330531ffaf5d9a6e9335ab54150",
+    "binary": 11532,
+    "secret_id": 1351,
+    "app": 4821,
+    "durable": {
+      "anonymous_read": {
+        "status": 404,
+        "ms": 87.9
+      },
+      "anonymous_write": {
+        "status": 404,
+        "ms": 89.1
+      },
+      "wrong_key": {
+        "status": 404,
+        "ms": 95.9
+      },
+      "missing_revision": {
+        "status": 428,
+        "ms": 109.5
+      },
+      "weak_revision": {
+        "status": 428,
+        "ms": 83.4
+      },
+      "initial_read": {
+        "status": 200,
+        "ms": 183.4,
+        "data": {
+          "posts": []
+        },
+        "etag": "\"0\"",
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "first_write": {
+        "status": 200,
+        "ms": 586.9,
+        "data": {
+          "saved": true
+        },
+        "etag": null,
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "first_read": {
+        "status": 200,
+        "ms": 455.9,
+        "data": {
+          "posts": [
+            {
+              "id": 4,
+              "title": "Pagefeather durable post",
+              "marker": "b12c39dc6306176d53a4942b"
+            }
+          ],
+          "rest_status": 200
+        },
+        "etag": "\"1\"",
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "stale_retry": {
+        "status": 412,
+        "ms": 180.7
+      },
+      "second_write": {
+        "status": 200,
+        "ms": 679.3,
+        "data": {
+          "saved": true
+        },
+        "etag": null,
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "second_read": {
+        "status": 200,
+        "ms": 466.3,
+        "data": {
+          "posts": [
+            {
+              "id": 4,
+              "title": "Pagefeather durable post",
+              "marker": "b12c39dc6306176d53a4942b"
+            },
+            {
+              "id": 5,
+              "title": "Pagefeather durable post",
+              "marker": "c471a8c567b5f34abbf08779"
+            }
+          ],
+          "rest_status": 200
+        },
+        "etag": "\"2\"",
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "concurrent_write_1": {
+        "status": 412,
+        "ms": 556.5
+      },
+      "concurrent_write_2": {
+        "status": 200,
+        "ms": 556.8,
+        "data": {
+          "saved": true
+        },
+        "etag": null,
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "final_read": {
+        "status": 200,
+        "ms": 467.6,
+        "data": {
+          "posts": [
+            {
+              "id": 4,
+              "title": "Pagefeather durable post",
+              "marker": "b12c39dc6306176d53a4942b"
+            },
+            {
+              "id": 5,
+              "title": "Pagefeather durable post",
+              "marker": "c471a8c567b5f34abbf08779"
+            },
+            {
+              "id": 6,
+              "title": "Pagefeather durable post",
+              "marker": "2263d01f50abdabca1f40dc1"
+            }
+          ],
+          "rest_status": 200
+        },
+        "etag": "\"3\"",
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "anonymous_final_read": {
+        "status": 404,
+        "ms": 105.1
+      }
+    },
+    "wordpress": {
+      "wordpress": "7.2",
+      "title": "Pagefeather WASI fixture",
+      "post_count": 1,
+      "first_post": "Hello world!",
+      "init_count": 1,
+      "database": ":memory:",
+      "rest_status": 200,
+      "rest_post_title": "Hello world!",
+      "homepage_bytes": 20838
+    },
+    "homepage_request_ms": [
+      449.3,
+      428.4,
+      424.9,
+      437.1,
+      484.5,
+      487.3,
+      467.6,
+      478.4,
+      427.0,
+      428.4,
+      422.3,
+      428.4
+    ],
+    "outbound": {
+      "https_stream": true,
+      "origin_content_verified": true,
+      "pdo_drivers": [
+        "sqlite"
+      ],
+      "gd": false
+    },
+    "checks": "passed",
+    "app_removed": true,
+    "binary_removed": true,
+    "secret_removed": true,
+    "worker_removed": true,
+    "d1_database_removed": true,
+    "homepage_median_ms": 432.75,
+    "homepage_max_ms": 487.3
+  },
+  "independent_snapshot_verification": {
+    "native_php_rest_restore": true,
+    "posts": 3,
+    "snapshot_bytes": 21812,
+    "worker_concurrent_compare_and_swap": [
+      204,
+      412
+    ],
+    "worker_revision_after_race": 4,
+    "snapshot_unchanged_after_worker_race": true
+  }
+}

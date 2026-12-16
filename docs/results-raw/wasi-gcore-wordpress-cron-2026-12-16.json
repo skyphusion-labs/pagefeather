@@ -1,0 +1,339 @@
+{
+  "date_utc": "2026-12-16",
+  "provider": "Gcore FastEdge PAYG EUR",
+  "scheduler": "Cloudflare Workers Cron Trigger",
+  "schedule_expression": "* * * * *",
+  "vantage": "operator workstation via generated HTTPS hostname and external Worker Cron Trigger",
+  "artifact_bytes": 49565112,
+  "final_scheduler_source_sha256": "c008c666786f21f16c1b95c433373a1862d2e009e6562c7a2299c72504e3eef9",
+  "observed_scheduler_responses": [
+    0,
+    0,
+    532,
+    204,
+    204,
+    204
+  ],
+  "due_before_delivery": {
+    "status": 200,
+    "etag": "\"4\"",
+    "checked_at": 1797416313,
+    "job": {
+      "post_id": 7,
+      "post_status": "pending",
+      "next_run": 1797416144,
+      "runs": 0,
+      "rest_status": null
+    }
+  },
+  "native_pending_restore": {
+    "snapshot_bytes": 22282,
+    "etag": "\"4\"",
+    "state": {
+      "post_id": 7,
+      "post_status": "pending",
+      "next_run": 1797416144,
+      "runs": 0,
+      "rest_status": null
+    }
+  },
+  "publication_before_acknowledgment": {
+    "worker": {
+      "etag": null,
+      "state": {
+        "attempts": 4,
+        "last_status": 204,
+        "scheduled_at": 1797416605000,
+        "published_at": null
+      }
+    },
+    "wordpress": {
+      "etag": "\"5\"",
+      "state": {
+        "post_id": 7,
+        "post_status": "publish",
+        "next_run": null,
+        "runs": 1,
+        "rest_status": 200
+      }
+    }
+  },
+  "independent_published_restore": {
+    "wordpress_rest_restore": {
+      "post_id": 7,
+      "post_status": "publish",
+      "next_run": null,
+      "runs": 1,
+      "rest_status": 200
+    },
+    "scheduled_worker": {
+      "attempts": 6,
+      "last_status": 204,
+      "scheduled_at": 1797416725000,
+      "published_at": 1797416726603
+    },
+    "snapshot_bytes": 22471
+  },
+  "cron_trigger_removed": true,
+  "worker_removed": true,
+  "d1_database_removed": true,
+  "live_run": {
+    "artifact_sha256": "a15232189fe3c32c9903da6a6aa3687fbf5b5ceac794ed01dacdfe3b08657dcb",
+    "binary": 11533,
+    "secret_id": 1353,
+    "app": 4822,
+    "durable": {
+      "anonymous_read": {
+        "status": 404,
+        "ms": 90.0
+      },
+      "anonymous_write": {
+        "status": 404,
+        "ms": 100.0
+      },
+      "wrong_key": {
+        "status": 404,
+        "ms": 87.0
+      },
+      "missing_revision": {
+        "status": 428,
+        "ms": 86.5
+      },
+      "weak_revision": {
+        "status": 428,
+        "ms": 95.6
+      },
+      "initial_read": {
+        "status": 200,
+        "ms": 197.8,
+        "data": {
+          "posts": []
+        },
+        "etag": "\"0\"",
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "first_write": {
+        "status": 200,
+        "ms": 574.2,
+        "data": {
+          "saved": true
+        },
+        "etag": null,
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "first_read": {
+        "status": 200,
+        "ms": 461.2,
+        "data": {
+          "posts": [
+            {
+              "id": 4,
+              "title": "Pagefeather durable post",
+              "marker": "583d6a417eb7a4e56fd128b3"
+            }
+          ],
+          "rest_status": 200
+        },
+        "etag": "\"1\"",
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "stale_retry": {
+        "status": 412,
+        "ms": 195.7
+      },
+      "second_write": {
+        "status": 200,
+        "ms": 507.2,
+        "data": {
+          "saved": true
+        },
+        "etag": null,
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "second_read": {
+        "status": 200,
+        "ms": 458.5,
+        "data": {
+          "posts": [
+            {
+              "id": 4,
+              "title": "Pagefeather durable post",
+              "marker": "583d6a417eb7a4e56fd128b3"
+            },
+            {
+              "id": 5,
+              "title": "Pagefeather durable post",
+              "marker": "0b70fb1b3c356e0c12932120"
+            }
+          ],
+          "rest_status": 200
+        },
+        "etag": "\"2\"",
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "concurrent_write_1": {
+        "status": 412,
+        "ms": 545.2
+      },
+      "concurrent_write_2": {
+        "status": 200,
+        "ms": 550.2,
+        "data": {
+          "saved": true
+        },
+        "etag": null,
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "final_read": {
+        "status": 200,
+        "ms": 471.7,
+        "data": {
+          "posts": [
+            {
+              "id": 4,
+              "title": "Pagefeather durable post",
+              "marker": "583d6a417eb7a4e56fd128b3"
+            },
+            {
+              "id": 5,
+              "title": "Pagefeather durable post",
+              "marker": "0b70fb1b3c356e0c12932120"
+            },
+            {
+              "id": 6,
+              "title": "Pagefeather durable post",
+              "marker": "f094da90810a9dcca43f6e11"
+            }
+          ],
+          "rest_status": 200
+        },
+        "etag": "\"3\"",
+        "cache_control": [
+          "no-store"
+        ]
+      },
+      "anonymous_final_read": {
+        "status": 404,
+        "ms": 90.7
+      }
+    },
+    "cron": {
+      "anonymous_tick": {
+        "status": 404,
+        "ms": 93.7
+      },
+      "schedule": {
+        "status": 200,
+        "ms": 514.4
+      },
+      "pending": {
+        "status": 200,
+        "ms": 412.9,
+        "etag": "\"4\"",
+        "data": {
+          "post_id": 7,
+          "post_status": "pending",
+          "next_run": 1797416144,
+          "runs": 0,
+          "rest_status": null
+        }
+      },
+      "early_tick": {
+        "status": 204,
+        "ms": 430.7
+      },
+      "enable_scheduled_delivery": {
+        "status": 201,
+        "ms": 178.9
+      },
+      "worker_delivery": {
+        "status": 200,
+        "ms": 96.3,
+        "etag": null,
+        "data": {
+          "attempts": 6,
+          "last_status": 204,
+          "scheduled_at": 1797416725000,
+          "published_at": 1797416726603
+        }
+      },
+      "published": {
+        "status": 200,
+        "ms": 490.4,
+        "etag": "\"5\"",
+        "data": {
+          "post_id": 7,
+          "post_status": "publish",
+          "next_run": null,
+          "runs": 1,
+          "rest_status": 200
+        }
+      },
+      "replayed_tick": {
+        "status": 204,
+        "ms": 416.9
+      },
+      "read_after_replay": {
+        "status": 200,
+        "ms": 474.7,
+        "etag": "\"5\"",
+        "data": {
+          "post_id": 7,
+          "post_status": "publish",
+          "next_run": null,
+          "runs": 1,
+          "rest_status": 200
+        }
+      }
+    },
+    "wordpress": {
+      "wordpress": "7.2",
+      "title": "Pagefeather WASI fixture",
+      "post_count": 1,
+      "first_post": "Hello world!",
+      "init_count": 1,
+      "database": ":memory:",
+      "rest_status": 200,
+      "rest_post_title": "Hello world!",
+      "homepage_bytes": 20838
+    },
+    "homepage_request_ms": [
+      434.0,
+      450.3,
+      433.4,
+      450.3,
+      466.8,
+      485.0,
+      440.1,
+      460.7,
+      426.6,
+      427.3,
+      420.9,
+      423.9
+    ],
+    "outbound": {
+      "https_stream": true,
+      "origin_content_verified": true,
+      "pdo_drivers": [
+        "sqlite"
+      ],
+      "gd": false
+    },
+    "checks": "passed",
+    "app_removed": true,
+    "binary_removed": true,
+    "secret_removed": true
+  }
+}

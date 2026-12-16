@@ -1,0 +1,282 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2704,
+  "hosted_plan": "FastEdge PAYG EUR",
+  "vantage": "HTTPS from the workstation to each generated FastEdge hostname",
+  "local_runner": "FastEdge Run 0.23.0, memory 128 MiB, configured execution limit 1,000 ms",
+  "command": "python3 research/wasi-edge/fastedge-live.py <wasm> <results> --woocommerce --system-allocator --woo-stages",
+  "artifacts": {
+    "packed": {
+      "bytes": 41234723,
+      "sha256": "425a1aa03f4d3c9dacf6a418bdc64c716ffae0b998831a4dbd8f6e76a89e955a"
+    },
+    "packed-fixed": {
+      "bytes": 41238162,
+      "sha256": "e5d3ed9b00b1aa90cd16bf66a240bcd7948c88cc77dbd0f72438388bacc38a53"
+    }
+  },
+  "hosted": [
+    {
+      "artifact_sha256": "425a1aa03f4d3c9dacf6a418bdc64c716ffae0b998831a4dbd8f6e76a89e955a",
+      "binary": 11562,
+      "allocator": "system",
+      "app": 4848,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 92.7,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 532,
+          "ms": 1098.3,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce catalog returned HTTP 532, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "test": "Connected workflow before the header fix"
+    },
+    {
+      "artifact_sha256": "425a1aa03f4d3c9dacf6a418bdc64c716ffae0b998831a4dbd8f6e76a89e955a",
+      "binary": 11563,
+      "allocator": "system",
+      "app": 4849,
+      "woo_stages": {
+        "catalog": {
+          "http_status": 200,
+          "ms": 1078.7,
+          "internal_status": null,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10
+        },
+        "add": {
+          "http_status": 532,
+          "ms": 1111.0,
+          "internal_status": "3010"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 1038.3,
+          "internal_status": null,
+          "status": 200,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1128.5,
+          "internal_status": "3010"
+        },
+        "order": {
+          "http_status": 200,
+          "ms": 984.1,
+          "internal_status": null,
+          "status": 200,
+          "order": {
+            "order_id": 11,
+            "order_total": "12.00",
+            "order_status": "on-hold",
+            "payment_method": "bacs",
+            "item_count": 1,
+            "product_ids": [
+              10
+            ]
+          }
+        }
+      },
+      "failure": "One or more independent WooCommerce controls did not pass",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "test": "Independent hosted requests with native control snapshots"
+    },
+    {
+      "artifact_sha256": "e5d3ed9b00b1aa90cd16bf66a240bcd7948c88cc77dbd0f72438388bacc38a53",
+      "binary": 11564,
+      "allocator": "system",
+      "app": 4850,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 102.1,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 1041.4,
+          "internal_status": null,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10
+        },
+        "add": {
+          "http_status": 532,
+          "ms": 1113.0,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce add returned HTTP 532, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "test": "Connected workflow after the header fix"
+    },
+    {
+      "artifact_sha256": "e5d3ed9b00b1aa90cd16bf66a240bcd7948c88cc77dbd0f72438388bacc38a53",
+      "binary": 11565,
+      "allocator": "system",
+      "app": 4851,
+      "woo_stages": {
+        "catalog": {
+          "http_status": 532,
+          "ms": 1100.2,
+          "internal_status": "3010"
+        },
+        "add": {
+          "http_status": 532,
+          "ms": 1102.5,
+          "internal_status": "3010"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 1053.8,
+          "internal_status": null,
+          "status": 200,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1126.9,
+          "internal_status": "3010"
+        },
+        "order": {
+          "http_status": 200,
+          "ms": 947.3,
+          "internal_status": null,
+          "status": 200,
+          "order": {
+            "order_id": 11,
+            "order_total": "12.00",
+            "order_status": "on-hold",
+            "payment_method": "bacs",
+            "item_count": 1,
+            "product_ids": [
+              10
+            ]
+          }
+        }
+      },
+      "failure": "One or more independent WooCommerce controls did not pass",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "test": "Independent hosted requests after the header fix"
+    }
+  ],
+  "local": [
+    {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 2530.4
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 3824.5,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 3684.9,
+        "snapshot_bytes": 23412,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ]
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 3585.6,
+        "status": 200,
+        "item_count": 0,
+        "product_ids": []
+      },
+      "saved_sessions_after_add": 0
+    },
+    {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 3126.3
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 3763.7,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 4029.5,
+        "snapshot_bytes": 23972,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ]
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 3933.5,
+        "status": 200,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ]
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 4397.4,
+        "snapshot_bytes": 26368,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 3851.4,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      },
+      "saved_sessions_after_add": 1
+    }
+  ]
+}

@@ -1,0 +1,283 @@
+{
+  "change_request": 2722,
+  "deployments": {
+    "build_on_root": {
+      "artifact_sha256": "422e4076972c3b9258b077d8682fcc2d629e62d2842fa97722e932618474f748",
+      "binary": 11623,
+      "public_site": true,
+      "app": 4908,
+      "site": {
+        "setup_gate": {
+          "status": 404,
+          "ms": 100.7
+        },
+        "initial_homepage": {
+          "status": 200,
+          "ms": 671.1
+        },
+        "wordpress_denies_unauthenticated_write": {
+          "status": 401,
+          "ms": 677.5,
+          "code": "rest_cannot_create"
+        },
+        "setup_denies_invalid_hash": {
+          "status": 400,
+          "ms": 589.6
+        },
+        "setup": {
+          "status": 201,
+          "ms": 659.7
+        },
+        "setup_replay": {
+          "status": 409,
+          "ms": 608.9
+        },
+        "create_post": {
+          "status": 201,
+          "ms": 839.5,
+          "post_id": 4
+        },
+        "read_post": {
+          "status": 200,
+          "ms": 509.1
+        },
+        "update_post": {
+          "status": 200,
+          "ms": 884.6
+        },
+        "read_updated_post": {
+          "status": 200,
+          "ms": 533.6
+        },
+        "updated_homepage": {
+          "status": 200,
+          "ms": 593.6,
+          "bytes": 21142
+        }
+      },
+      "replacement_binary": 11624,
+      "replacement_sha256": "95ddc6e3bdd9def5b678e2df2f6cbda29f27a9aa48d169b0783fc523af2f8ff1",
+      "lifecycle": {
+        "initial": {
+          "binary": 11623,
+          "expected_build": "a10000000001",
+          "served_build_checks": [
+            {
+              "status": 200,
+              "build": "a10000000001"
+            }
+          ]
+        },
+        "update": {
+          "binary": 11624,
+          "expected_build": "a20000000002",
+          "served_build_checks": [
+            {
+              "status": 200,
+              "build": "a10000000001"
+            },
+            {
+              "status": 200,
+              "build": "a10000000001"
+            },
+            {
+              "status": 200,
+              "build": "a20000000002"
+            }
+          ],
+          "previous_post_retained": true,
+          "write_succeeded": true
+        },
+        "rollback": {
+          "binary": 11623,
+          "expected_build": "a10000000001",
+          "served_build_checks": [
+            {
+              "status": 200,
+              "build": "a10000000001"
+            }
+          ],
+          "updated_post_retained": true
+        }
+      },
+      "homepage_request_ms": [
+        518.7,
+        549.1,
+        540.7,
+        520.9,
+        527.7,
+        506.4,
+        499.3,
+        506.4,
+        506.7,
+        518.0,
+        504.7,
+        490.7
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "replacement_binary_removed": true,
+      "secret_removed": true
+    },
+    "build_on_wordpress_response": {
+      "artifact_sha256": "aa9f12ba449cecb1604e7d81b0a696b73537715a8647a88abc2200f892eaaa33",
+      "binary": 11625,
+      "public_site": true,
+      "app": 4909,
+      "site": {
+        "setup_gate": {
+          "status": 404,
+          "ms": 97.7
+        },
+        "initial_homepage": {
+          "status": 200,
+          "ms": 687.5
+        },
+        "wordpress_denies_unauthenticated_write": {
+          "status": 401,
+          "ms": 662.1,
+          "code": "rest_cannot_create"
+        },
+        "setup_denies_invalid_hash": {
+          "status": 400,
+          "ms": 736.6
+        },
+        "setup": {
+          "status": 201,
+          "ms": 855.2
+        },
+        "setup_replay": {
+          "status": 409,
+          "ms": 653.3
+        },
+        "create_post": {
+          "status": 201,
+          "ms": 784.1,
+          "post_id": 4
+        },
+        "read_post": {
+          "status": 200,
+          "ms": 530.0
+        },
+        "update_post": {
+          "status": 200,
+          "ms": 713.6
+        },
+        "read_updated_post": {
+          "status": 200,
+          "ms": 679.1
+        },
+        "updated_homepage": {
+          "status": 200,
+          "ms": 722.2,
+          "bytes": 21142
+        }
+      },
+      "replacement_binary": 11626,
+      "replacement_sha256": "3be33671087347d1fdf0fa442b309d29b60772332b377d94d85ec58764916dca",
+      "lifecycle": {
+        "initial": {
+          "binary": 11625,
+          "expected_build": "a10000000001",
+          "served_build_checks": [
+            {
+              "status": 200,
+              "build": "a10000000001"
+            }
+          ],
+          "post_read": {
+            "status": 200,
+            "served_build": "a10000000001"
+          }
+        },
+        "update": {
+          "binary": 11626,
+          "expected_build": "a20000000002",
+          "served_build_checks": [
+            {
+              "status": 200,
+              "build": "a10000000001"
+            },
+            {
+              "status": 200,
+              "build": "a10000000001"
+            },
+            {
+              "status": 200,
+              "build": "a20000000002"
+            }
+          ],
+          "previous_post_read": {
+            "status": 200,
+            "served_build": "a20000000002"
+          },
+          "post_write": {
+            "status": 200,
+            "served_build": "a20000000002"
+          }
+        },
+        "rollback": {
+          "binary": 11625,
+          "expected_build": "a10000000001",
+          "served_build_checks": [
+            {
+              "status": 200,
+              "build": "a10000000001"
+            }
+          ],
+          "updated_post_read": {
+            "status": 200,
+            "served_build": "a10000000001"
+          }
+        }
+      },
+      "homepage_request_ms": [
+        550.0,
+        553.7,
+        539.3,
+        549.2,
+        508.7,
+        515.5,
+        485.9,
+        543.2,
+        513.8,
+        509.7,
+        509.0,
+        514.3
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "replacement_binary_removed": true,
+      "secret_removed": true
+    }
+  },
+  "first_database_read": {
+    "revision": 4,
+    "post_id": "4",
+    "title": "Pagefeather durable REST entry updated during update"
+  },
+  "second_database_read": {
+    "revision": 4,
+    "post_id": "4",
+    "title": "Pagefeather durable REST entry updated during update"
+  },
+  "isolated_worker_and_d1_database_removed": true
+}

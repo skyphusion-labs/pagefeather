@@ -1,0 +1,801 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2742,
+  "source_base": "55074b27",
+  "hosted_plan": "FastEdge PAYG EUR",
+  "vantage": "Operator laptop over HTTPS to generated FastEdge hostnames",
+  "local_runner": "FastEdge Run 0.23.0 arm64, 128 MiB",
+  "fixtures": {
+    "wordpress": "7.2",
+    "woocommerce": "11.2.1",
+    "orders": "HPOS",
+    "snapshots": "signed SQLite pages",
+    "email": "deferred with local interception"
+  },
+  "initial_profile": {
+    "method": "Time callbacks in WP_Hook::apply_filters on the local diagnostic artifact. Subtract the time in nested callbacks.",
+    "requests": {
+      "catalog": {
+        "http_status": 200,
+        "ms": 6039.0,
+        "internal_status": null,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10,
+        "seed_mode": "binary",
+        "seed_ms": 3.78,
+        "boot_ms": 1187.07,
+        "state_mode": "pages",
+        "database_ms": 3.78,
+        "state_decode_ms": null,
+        "hooks_ms": {
+          "widgets_init:WP_Widget_Factory::_register_widgets": 94.14,
+          "plugins_loaded:Automattic\\WooCommerce\\Packages::on_init": 69.99,
+          "rest_api_init:WooCommerce::register_wp_admin_settings": 35.47,
+          "init:Automattic\\WooCommerce\\Internal\\VariationGallery\\Package::maybe_schedule_migration": 31.99,
+          "rest_api_init:closure": 28.25,
+          "wp_loaded:Action_Scheduler\\Migration\\Controller::schedule_migration": 24.87,
+          "init:WooCommerce::init": 16.08,
+          "rest_api_init:create_initial_rest_routes": 14.99,
+          "plugins_loaded:ActionScheduler_Versions::initialize_latest_version": 14.27,
+          "plugins_loaded:Automattic\\Jetpack\\Config::on_plugins_loaded": 10.7,
+          "init:register_block_core_legacy_widget": 9.05,
+          "wp_default_scripts:wp_default_scripts": 8.9,
+          "get_terms:wc_change_term_counts": 8.73,
+          "plugins_loaded:wp_maybe_load_widgets": 7.35,
+          "action_scheduler_migration_dependencies_met:ActionScheduler_wpPostStore::migration_dependencies_met": 7.12,
+          "init:_register_theme_block_patterns": 7.05,
+          "after_setup_theme:WooCommerce::include_template_functions": 6.89,
+          "init:wp_schedule_update_checks": 5.36,
+          "init:register_core_block_types_from_metadata": 5.21,
+          "init:WC_Post_Types::register_taxonomies": 4.65,
+          "init:WooCommerce::load_rest_api": 4.53,
+          "init:_wp_register_default_icons": 4.24
+        }
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 7625.3,
+        "internal_status": null,
+        "snapshot_bytes": 25128,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 3.93,
+        "boot_ms": 1192.14,
+        "state_mode": "pages",
+        "state_export_ms": 8.83,
+        "database_ms": 3.94,
+        "state_decode_ms": null,
+        "hooks_ms": {
+          "widgets_init:WP_Widget_Factory::_register_widgets": 91.4,
+          "plugins_loaded:Automattic\\WooCommerce\\Packages::on_init": 74.28,
+          "rest_api_init:WooCommerce::register_wp_admin_settings": 31.71,
+          "rest_api_init:closure": 31.06,
+          "init:Automattic\\WooCommerce\\Internal\\VariationGallery\\Package::maybe_schedule_migration": 27.89,
+          "wp_loaded:Action_Scheduler\\Migration\\Controller::schedule_migration": 25.99,
+          "woocommerce_add_to_cart:WC_Cart::calculate_totals": 18.57,
+          "plugins_loaded:ActionScheduler_Versions::initialize_latest_version": 14.63,
+          "rest_api_init:create_initial_rest_routes": 13.8,
+          "init:WooCommerce::init": 12.03,
+          "plugins_loaded:Automattic\\Jetpack\\Config::on_plugins_loaded": 9.43,
+          "init:_register_theme_block_patterns": 8.05,
+          "wp_default_scripts:wp_default_scripts": 8.05,
+          "after_setup_theme:WooCommerce::include_template_functions": 7.57,
+          "plugins_loaded:wp_maybe_load_widgets": 7.5,
+          "init:register_block_core_legacy_widget": 6.89,
+          "get_terms:wc_change_term_counts": 6.4,
+          "action_scheduler_migration_dependencies_met:ActionScheduler_wpPostStore::migration_dependencies_met": 5.63,
+          "init:wp_schedule_update_checks": 5.38,
+          "rest_api_init:Automattic\\Jetpack\\Connection\\Manager::initialize_rest_api_registration_connector": 5.01,
+          "init:register_core_block_types_from_metadata": 4.87,
+          "init:_wp_register_default_icons": 4.35
+        }
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 6960.9,
+        "internal_status": null,
+        "snapshot_bytes": 36528,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 3.56,
+        "boot_ms": 1051.53,
+        "state_mode": "pages",
+        "state_export_ms": 10.7,
+        "database_ms": 3.57,
+        "state_decode_ms": 0.76,
+        "hooks_ms": {
+          "plugins_loaded:Automattic\\WooCommerce\\Packages::on_init": 69.83,
+          "woocommerce_rest_checkout_process_payment_with_context:Automattic\\WooCommerce\\StoreApi\\Legacy::process_legacy_payment": 47.86,
+          "woocommerce_order_status_on-hold:wc_update_total_sales_counts": 39.57,
+          "woocommerce_order_status_on-hold:wc_maybe_reduce_stock_levels": 37.6,
+          "rest_api_init:WooCommerce::register_wp_admin_settings": 36.1,
+          "woocommerce_order_status_pending:wc_update_coupon_usage_counts": 34.81,
+          "rest_api_init:closure": 30.68,
+          "woocommerce_update_order:Automattic\\WooCommerce\\Internal\\Admin\\Schedulers\\OrdersScheduler::possibly_schedule_import": 29.43,
+          "init:Automattic\\WooCommerce\\Internal\\VariationGallery\\Package::maybe_schedule_migration": 25.72,
+          "rest_api_init:create_initial_rest_routes": 17.79,
+          "plugins_loaded:ActionScheduler_Versions::initialize_latest_version": 13.46,
+          "wp_loaded:Action_Scheduler\\Migration\\Controller::schedule_migration": 12.71,
+          "woocommerce_delete_shop_order_transients:WC_Admin_Reports::delete_legacy_reports_transients": 12.7,
+          "plugins_loaded:Automattic\\Jetpack\\Config::on_plugins_loaded": 12.43,
+          "plugins_loaded:wp_maybe_load_widgets": 8.61,
+          "init:register_block_core_legacy_widget": 7.63,
+          "after_setup_theme:WooCommerce::include_template_functions": 7.21,
+          "action_scheduler_stored_action:ActionScheduler_DBLogger::log_stored_action": 6.03,
+          "init:register_core_block_types_from_metadata": 4.91,
+          "init:WooCommerce::init": 4.88,
+          "init:WooCommerce::load_rest_api": 4.23,
+          "rest_api_init:WC_Brands::rest_api_register_routes": 4.05
+        }
+      }
+    }
+  },
+  "seed_checks": {
+    "pre_fix_image_had_wal_header": true,
+    "pre_fix_local_catalog_http_status": 502,
+    "rollback_journal_image_passed_sqlite_quick_check": true,
+    "logical_seed_with_legacy_orders_loaded_and_retained_completed_jobs": true,
+    "staging_rejected_helper_success_without_persisted_migrations": true
+  },
+  "paired_local": {
+    "control": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 4775.3,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 10555.4,
+        "internal_status": null,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10,
+        "seed_mode": "binary",
+        "seed_ms": 3.57,
+        "boot_ms": 1179.01,
+        "state_mode": "pages",
+        "database_ms": 3.58,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": false,
+          "variation_gallery": false
+        },
+        "dispatch_ms": 127.52
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 9848.7,
+        "internal_status": null,
+        "snapshot_bytes": 25136,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 6.7,
+        "boot_ms": 1265.54,
+        "state_mode": "pages",
+        "state_export_ms": 7.32,
+        "database_ms": 6.7,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": false,
+          "variation_gallery": false
+        },
+        "dispatch_ms": 193.82
+      },
+      "tampered": {
+        "http_status": 200,
+        "ms": 5015.0,
+        "internal_status": null,
+        "status": 422,
+        "error": "invalid_snapshot_signature"
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 6476.1,
+        "internal_status": null,
+        "status": 200,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 6.86,
+        "boot_ms": 1025.12,
+        "state_mode": "pages",
+        "database_ms": 6.87,
+        "state_decode_ms": 1.03,
+        "setup_migrations": {
+          "action_scheduler": false,
+          "variation_gallery": false
+        },
+        "dispatch_ms": 139.57
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 7002.1,
+        "internal_status": null,
+        "snapshot_bytes": 36504,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 2.94,
+        "boot_ms": 1002.19,
+        "state_mode": "pages",
+        "state_export_ms": 13.8,
+        "database_ms": 2.94,
+        "state_decode_ms": 0.64,
+        "setup_migrations": {
+          "action_scheduler": false,
+          "variation_gallery": false
+        },
+        "dispatch_ms": 567.59
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 8045.7,
+        "internal_status": null,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 4.08,
+        "boot_ms": 1132.52,
+        "state_mode": "pages",
+        "database_ms": 4.09,
+        "state_decode_ms": 1.23,
+        "setup_migrations": {
+          "action_scheduler": false,
+          "variation_gallery": false
+        },
+        "queued_mail_jobs": 1
+      },
+      "mail_queue": {
+        "http_status": 200,
+        "ms": 7658.7,
+        "internal_status": null,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 5.29,
+        "boot_ms": 1117.15,
+        "state_mode": "pages",
+        "database_ms": 5.3,
+        "state_decode_ms": 2.1,
+        "setup_migrations": {
+          "action_scheduler": false,
+          "variation_gallery": false
+        },
+        "queued_mail_jobs": 1,
+        "completed_mail_jobs": 1,
+        "captured_mail_calls": 2
+      }
+    },
+    "migrations_complete": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 4550.5,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 6104.1,
+        "internal_status": null,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10,
+        "seed_mode": "binary",
+        "seed_ms": 4.07,
+        "boot_ms": 966.77,
+        "state_mode": "pages",
+        "database_ms": 4.07,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 126.45
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 6194.5,
+        "internal_status": null,
+        "snapshot_bytes": 10432,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 3.96,
+        "boot_ms": 987.92,
+        "state_mode": "pages",
+        "state_export_ms": 9.93,
+        "database_ms": 3.96,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 168.96
+      },
+      "tampered": {
+        "http_status": 200,
+        "ms": 4774.8,
+        "internal_status": null,
+        "status": 422,
+        "error": "invalid_snapshot_signature"
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 7457.7,
+        "internal_status": null,
+        "status": 200,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 4.66,
+        "boot_ms": 1092.87,
+        "state_mode": "pages",
+        "database_ms": 4.67,
+        "state_decode_ms": 1.39,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 147.36
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 10698.5,
+        "internal_status": null,
+        "snapshot_bytes": 25472,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 5.98,
+        "boot_ms": 1066.02,
+        "state_mode": "pages",
+        "state_export_ms": 13.93,
+        "database_ms": 5.99,
+        "state_decode_ms": 0.44,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 550.61
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 7726.9,
+        "internal_status": null,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 3.28,
+        "boot_ms": 1080.55,
+        "state_mode": "pages",
+        "database_ms": 3.28,
+        "state_decode_ms": 1.3,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "queued_mail_jobs": 1
+      },
+      "mail_queue": {
+        "http_status": 200,
+        "ms": 6420.5,
+        "internal_status": null,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 4.3,
+        "boot_ms": 1089.59,
+        "state_mode": "pages",
+        "database_ms": 4.3,
+        "state_decode_ms": 1.43,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "queued_mail_jobs": 1,
+        "completed_mail_jobs": 1,
+        "captured_mail_calls": 2
+      }
+    }
+  },
+  "hosted": {
+    "control": {
+      "app": 4967,
+      "binary": 11693,
+      "artifact_sha256": "35a67664f9031da2ae79744703b961f9a3c393b67b2013a791e6d2fb784e02fb",
+      "allocator": "system",
+      "woo_step_logging": false,
+      "woo_deferred_mail": true,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 87.8,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 1031.3,
+          "internal_status": null,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10,
+          "seed_mode": "binary",
+          "seed_ms": 3.04,
+          "boot_ms": 787.51,
+          "state_mode": "pages",
+          "database_ms": 3.04,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": false,
+            "variation_gallery": false
+          },
+          "dispatch_ms": 86.66
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 1074.4,
+          "internal_status": null,
+          "snapshot_bytes": 25132,
+          "status": 201,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 3.74,
+          "boot_ms": 791.85,
+          "state_mode": "pages",
+          "state_export_ms": 6.48,
+          "database_ms": 3.74,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": false,
+            "variation_gallery": false
+          },
+          "dispatch_ms": 112.13
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 126.3,
+          "internal_status": null,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 1025.2,
+          "internal_status": null,
+          "status": 200,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 5.43,
+          "boot_ms": 758.54,
+          "state_mode": "pages",
+          "database_ms": 5.44,
+          "state_decode_ms": 0.82,
+          "setup_migrations": {
+            "action_scheduler": false,
+            "variation_gallery": false
+          },
+          "dispatch_ms": 88.82
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1125.1,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce checkout returned HTTP 532, expected 200",
+      "provider_absence": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    },
+    "migrations_complete": {
+      "app": 4966,
+      "binary": 11692,
+      "artifact_sha256": "3342df4e035d079fcceec95b829544053bca94cb5fb6d5b4f13309d99c76f9f2",
+      "allocator": "system",
+      "woo_step_logging": false,
+      "woo_deferred_mail": true,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 97.1,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 894.7,
+          "internal_status": null,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10,
+          "seed_mode": "binary",
+          "seed_ms": 4.16,
+          "boot_ms": 664.32,
+          "state_mode": "pages",
+          "database_ms": 4.16,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 82.22
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 1039.7,
+          "internal_status": null,
+          "snapshot_bytes": 10440,
+          "status": 201,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 5.12,
+          "boot_ms": 742.97,
+          "state_mode": "pages",
+          "state_export_ms": 6.14,
+          "database_ms": 5.13,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 118.4
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 415.1,
+          "internal_status": null,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 1012.6,
+          "internal_status": null,
+          "status": 200,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 4.05,
+          "boot_ms": 675.44,
+          "state_mode": "pages",
+          "database_ms": 4.06,
+          "state_decode_ms": 0.42,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 90.21
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1104.9,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce checkout returned HTTP 532, expected 200",
+      "provider_absence": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    },
+    "control-repeat": {
+      "app": 4968,
+      "binary": 11694,
+      "artifact_sha256": "35a67664f9031da2ae79744703b961f9a3c393b67b2013a791e6d2fb784e02fb",
+      "allocator": "system",
+      "woo_step_logging": false,
+      "woo_deferred_mail": true,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 97.6,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 532,
+          "ms": 1098.7,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce catalog returned HTTP 532, expected 200",
+      "provider_absence": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    },
+    "migrations_complete-repeat": {
+      "app": 4969,
+      "binary": 11695,
+      "artifact_sha256": "3342df4e035d079fcceec95b829544053bca94cb5fb6d5b4f13309d99c76f9f2",
+      "allocator": "system",
+      "woo_step_logging": false,
+      "woo_deferred_mail": true,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 96.1,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 945.5,
+          "internal_status": null,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10,
+          "seed_mode": "binary",
+          "seed_ms": 4.47,
+          "boot_ms": 707.58,
+          "state_mode": "pages",
+          "database_ms": 4.47,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 92.09
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 992.4,
+          "internal_status": null,
+          "snapshot_bytes": 10436,
+          "status": 201,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 3.88,
+          "boot_ms": 716.18,
+          "state_mode": "pages",
+          "state_export_ms": 7.74,
+          "database_ms": 3.89,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 119.13
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 100.7,
+          "internal_status": null,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 878.7,
+          "internal_status": null,
+          "status": 200,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 3.46,
+          "boot_ms": 657.14,
+          "state_mode": "pages",
+          "database_ms": 3.46,
+          "state_decode_ms": 0.33,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 85.07
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1099.7,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce checkout returned HTTP 532, expected 200",
+      "provider_absence": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    }
+  }
+}

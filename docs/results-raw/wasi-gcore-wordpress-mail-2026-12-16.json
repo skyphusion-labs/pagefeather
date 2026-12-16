@@ -1,0 +1,287 @@
+{
+  "date_utc": "2026-12-16",
+  "provider": "Gcore FastEdge PAYG EUR",
+  "vantage": "operator workstation via generated HTTPS hostname",
+  "final_wasm_bytes": 49567466,
+  "final_mail_worker_sha256": "06c8bc27aad9fefdc5bb47985d108bd28d804341871e4f2412528a7ce08ad361",
+  "live_runs": [
+    {
+      "artifact_sha256": "7a9ae428817fa5e707fa6184414d478ad211c6a22507983f655cd6c5684c5bab",
+      "binary": 11534,
+      "secret_id": 1355,
+      "app": 4823,
+      "mail": {
+        "anonymous_send": {
+          "status": 404,
+          "ms": 92.1
+        },
+        "anonymous_smtp_probe": {
+          "status": 404,
+          "ms": 99.6
+        },
+        "smtp_tcp": {
+          "status": 200,
+          "ms": 96.4,
+          "data": {
+            "tcp_transport": false,
+            "ports": {
+              "465": {
+                "connected": false,
+                "errno": 0
+              },
+              "587": {
+                "connected": false,
+                "errno": 0
+              }
+            }
+          }
+        },
+        "empty_receipt": {
+          "status": 200,
+          "ms": 94.1,
+          "data": null
+        },
+        "send": {
+          "status": 532,
+          "ms": 1098.2
+        },
+        "receipt": {
+          "status": 200,
+          "ms": 92.9,
+          "data": {
+            "state": "reserved",
+            "provider_status": null,
+            "email_id_sha256": null
+          }
+        }
+      },
+      "failure": "The mail provider did not confirm submission",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true
+    },
+    {
+      "artifact_sha256": "e0a079c4649fa59183a19bbb98f3d750c3a0ff4923d4ebb75cef7373a96c64d1",
+      "binary": 11539,
+      "secret_id": 1356,
+      "app": 4824,
+      "mail": {
+        "anonymous_send": {
+          "status": 404,
+          "ms": 89.0
+        },
+        "anonymous_smtp_probe": {
+          "status": 404,
+          "ms": 91.4
+        },
+        "smtp_tcp": {
+          "status": 200,
+          "ms": 96.1,
+          "data": {
+            "tcp_transport": false,
+            "ports": {
+              "465": {
+                "connected": false,
+                "errno": 0
+              },
+              "587": {
+                "connected": false,
+                "errno": 0
+              }
+            }
+          }
+        },
+        "receipt": {
+          "status": 200,
+          "ms": 143.1,
+          "data": {
+            "state": "submitted",
+            "provider_status": 200,
+            "email_id_sha256": "e45ff96d05a3ce2787a5e9f3bc79ca98513a515013221c3fa3f13d8cabf719cf"
+          }
+        },
+        "repeat": {
+          "status": 409,
+          "ms": 455.0,
+          "data": {
+            "sent": false
+          }
+        },
+        "receipt_after_repeat": {
+          "status": 200,
+          "ms": 105.8,
+          "data": {
+            "state": "submitted",
+            "provider_status": 200,
+            "email_id_sha256": "e45ff96d05a3ce2787a5e9f3bc79ca98513a515013221c3fa3f13d8cabf719cf"
+          }
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        413.0,
+        421.3,
+        437.6,
+        453.3,
+        462.1,
+        458.9,
+        442.3,
+        420.8,
+        430.7,
+        425.2,
+        461.0,
+        460.9
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true
+    },
+    {
+      "artifact_sha256": "e0a079c4649fa59183a19bbb98f3d750c3a0ff4923d4ebb75cef7373a96c64d1",
+      "binary": 11540,
+      "secret_id": 1357,
+      "app": 4825,
+      "mail": {
+        "anonymous_send": {
+          "status": 404,
+          "ms": 94.6
+        },
+        "anonymous_smtp_probe": {
+          "status": 404,
+          "ms": 104.3
+        },
+        "smtp_tcp": {
+          "status": 200,
+          "ms": 93.7,
+          "data": {
+            "tcp_transport": false,
+            "ports": {
+              "465": {
+                "connected": false,
+                "errno": 0
+              },
+              "587": {
+                "connected": false,
+                "errno": 0
+              }
+            }
+          }
+        },
+        "empty_receipt": {
+          "status": 200,
+          "ms": 166.7,
+          "data": null
+        },
+        "send": {
+          "status": 202,
+          "ms": 521.7,
+          "data": {
+            "sent": true
+          }
+        },
+        "receipt": {
+          "status": 200,
+          "ms": 109.0,
+          "data": {
+            "state": "submitted",
+            "provider_status": 200,
+            "email_id_sha256": "f451227ae966bb5bf615015940adc9071bb37cbf4cff45a3a3f57fd9ddc4caab"
+          }
+        },
+        "repeat": {
+          "status": 409,
+          "ms": 473.4,
+          "data": {
+            "sent": false
+          }
+        },
+        "receipt_after_repeat": {
+          "status": 200,
+          "ms": 95.7,
+          "data": {
+            "state": "submitted",
+            "provider_status": 200,
+            "email_id_sha256": "f451227ae966bb5bf615015940adc9071bb37cbf4cff45a3a3f57fd9ddc4caab"
+          }
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        435.9,
+        444.0,
+        433.4,
+        446.2,
+        424.2,
+        422.8,
+        443.9,
+        428.4,
+        518.0,
+        463.5,
+        450.8,
+        448.0
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true
+    }
+  ],
+  "smtp2go_delivery": {
+    "event_types": [
+      "delivered",
+      "processed"
+    ],
+    "unique_messages": 1,
+    "smtp2go_sandbox": false,
+    "email_id_sha256": "e45ff96d05a3ce2787a5e9f3bc79ca98513a515013221c3fa3f13d8cabf719cf"
+  },
+  "smtp2go_sandbox_activity": {
+    "event_types": [
+      "processed",
+      "rejected"
+    ],
+    "unique_messages": 1,
+    "smtp2go_sandbox": true,
+    "email_id_sha256": "f451227ae966bb5bf615015940adc9071bb37cbf4cff45a3a3f57fd9ddc4caab"
+  },
+  "workers_removed": true,
+  "d1_databases_removed": true,
+  "smtp2go_keys_removed": true
+}

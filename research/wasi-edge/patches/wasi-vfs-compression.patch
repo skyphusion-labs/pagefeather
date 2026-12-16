@@ -1,0 +1,126 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 9291e98..c1d9d45 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -13,0 +14,6 @@ dependencies = [
++[[package]]
++name = "adler2"
++version = "2.0.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
++
+@@ -1088,0 +1095,9 @@ checksum = "8452105ba047068f40ff7093dd1d9da90898e63dd61736462e9cdda6a90ad3c3"
++[[package]]
++name = "miniz_oxide"
++version = "0.8.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
++dependencies = [
++ "adler2",
++]
++
+@@ -1881,0 +1897 @@ dependencies = [
++ "miniz_oxide",
+diff --git a/Cargo.toml b/Cargo.toml
+index 8b66257..9494bc8 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13 +13 @@ keywords = ["webassembly", "wasm", "wasi"]
+-crate-type = ["staticlib", "cdylib"]
++crate-type = ["staticlib"]
+@@ -16,0 +17 @@ wasi = "0.11.0"
++miniz_oxide = "=0.8.9"
+diff --git a/src/embed/linked_storage.rs b/src/embed/linked_storage.rs
+index 396a004..7ec5c97 100644
+--- a/src/embed/linked_storage.rs
++++ b/src/embed/linked_storage.rs
+@@ -5,0 +6 @@ use std::{
++    borrow::Cow,
+@@ -36,0 +38,7 @@ struct NodeLink {
++impl InnerNode {
++    fn stored_content(&self) -> &[u8] {
++        // The linked storage owns the byte vector for the lifetime of this inode.
++        unsafe { std::slice::from_raw_parts(self.dir_or_file.cast(), self.count) }
++    }
++}
++
+@@ -38,2 +46,23 @@ impl NodeFileBody for InnerNode {
+-    fn content(&self) -> &[u8] {
+-        unsafe { std::slice::from_raw_parts(std::mem::transmute(self.dir_or_file), self.count) }
++    fn len(&self) -> usize {
++        let content = self.stored_content();
++        u32::from_le_bytes(content[..4].try_into().unwrap()) as usize
++    }
++
++    fn content(&self) -> Result<Cow<'_, [u8]>, wasi::Errno> {
++        let stored = &self.stored_content()[4..];
++        let length = self.len();
++        if stored.len() == length {
++            return Ok(Cow::Borrowed(stored));
++        }
++        // The packed inode already tells us its decoded size. Reserve once
++        // to avoid retaining both the old and new buffer during growth.
++        let mut data = Vec::new();
++        data.try_reserve_exact(length).map_err(|_| wasi::ERRNO_NOMEM)?;
++        data.resize(length, 0);
++        let size = miniz_oxide::inflate::decompress_slice_iter_to_slice(
++            &mut data, std::iter::once(stored), false, false,
++        ).map_err(|_| wasi::ERRNO_IO)?;
++        if size != length {
++            return Err(wasi::ERRNO_IO);
++        }
++        Ok(Cow::Owned(data))
+@@ -160,2 +189,8 @@ impl Storage for LinkedStorage {
+-            let content_len = content.len();
+-            let content = Box::new(content);
++            let length: u32 = content.len().try_into().expect("file exceeds 4 GiB");
++            let packed = miniz_oxide::deflate::compress_to_vec(&content, 6);
++            let payload = if packed.len() < content.len() { packed } else { content };
++            let mut stored = Vec::with_capacity(4 + payload.len());
++            stored.extend_from_slice(&length.to_le_bytes());
++            stored.extend_from_slice(&payload);
++            let content_len = stored.len();
++            let content = Box::new(stored);
+diff --git a/src/embed/mod.rs b/src/embed/mod.rs
+index 18b52f4..443759e 100644
+--- a/src/embed/mod.rs
++++ b/src/embed/mod.rs
+@@ -7 +7 @@ use crate::Vfd;
+-use std::{collections::HashMap, path::Path};
++use std::{borrow::Cow, collections::HashMap, path::Path};
+@@ -14 +14,2 @@ pub(crate) trait NodeFileBody {
+-    fn content(&self) -> &[u8];
++    fn len(&self) -> usize;
++    fn content(&self) -> Result<Cow<'_, [u8]>, wasi::Errno>;
+@@ -99,0 +101 @@ pub(crate) struct FdEntry<S: Storage + ?Sized> {
++    pub(crate) decoded: Option<Vec<u8>>,
+@@ -163,0 +166 @@ impl<S: Storage> EmbeddedFs<S> {
++                decoded: None,
+@@ -299 +302 @@ impl<S: Storage> EmbeddedFs<S> {
+-                stat.size = body.content().len() as u64;
++                stat.size = body.len() as u64;
+@@ -344,0 +348 @@ impl<S: Storage> EmbeddedFs<S> {
++                decoded: None,
+diff --git a/src/wasi_snapshot_preview1.rs b/src/wasi_snapshot_preview1.rs
+index d80a42e..3bed7b0 100644
+--- a/src/wasi_snapshot_preview1.rs
++++ b/src/wasi_snapshot_preview1.rs
+@@ -363 +363,5 @@ pub(crate) unsafe fn fd_read<S: Storage>(
+-                    let mut cursor = std::io::Cursor::new(body.content());
++                    let content = match &open.decoded {
++                        Some(data) => std::borrow::Cow::Borrowed(data.as_slice()),
++                        None => body.content()?,
++                    };
++                    let mut cursor = std::io::Cursor::new(content.as_ref());
+@@ -365,0 +370,4 @@ pub(crate) unsafe fn fd_read<S: Storage>(
++                    let decoded = match content {
++                        std::borrow::Cow::Owned(data) => Some(data),
++                        std::borrow::Cow::Borrowed(_) => None,
++                    };
+@@ -366,0 +375,3 @@ pub(crate) unsafe fn fd_read<S: Storage>(
++                    if let Some(data) = decoded {
++                        open.decoded = Some(data);
++                    }
+@@ -523 +534 @@ pub(crate) unsafe fn fd_seek<S: Storage>(
+-                            let content_len = body.content().len();
++                            let content_len = body.len();

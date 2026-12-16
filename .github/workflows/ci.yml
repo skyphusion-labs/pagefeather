@@ -1526,6 +1526,14 @@ jobs:
             research/bunny-edge/upstash.test.mjs \
             research/bunny-edge/conformance-auth.test.cjs
           python3 research/bunny-edge/deploy-example-test.py
+      - name: research/wasi-edge tests
+        run: |
+          node --import ./runtime/tests/fixtures/lean/register.mjs --test \
+            research/wasi-edge/durable-worker.test.mjs \
+            research/wasi-edge/mysql-transaction.test.mjs \
+            research/wasi-edge/mysql-worker.test.mjs \
+            research/wasi-edge/site-jobs-worker.test.mjs
+          python3 research/wasi-edge/site-backup.test.py
   ci-rest-b:
     # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
     # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.
