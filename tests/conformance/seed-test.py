@@ -241,7 +241,12 @@ class Site(BaseHTTPRequestHandler):
             return self.reply(200, b"<p>Database update complete</p>", "text/html")
         if path == "/wp-admin/options-permalink.php" and method == "GET" and st.get("stale_db") and not st.get("db_upgraded"):
             # wp-admin/admin.php: db_version differs from the code's, so the page is the upgrade prompt, with no form
-            return self.reply(200, b'<a href="upgrade.php?step=1&amp;backto=%2Fwp-admin%2F">Update WordPress Database</a>', "text/html")
+            # the real answer: a 302 to upgrade.php with an empty body (the seed does not follow redirects)
+            self.send_response(302)
+            self.send_header("Location", "/wp-admin/upgrade.php?_wp_http_referer=%2Fwp-admin%2Foptions-permalink.php")
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
         if path == "/wp-admin/options-permalink.php" and method == "GET":
             return self.reply(200, b'<input name="_wpnonce" value="0123456789">', "text/html")
         if path == "/wp-admin/options-permalink.php" and method == "POST":
@@ -840,6 +845,13 @@ check("db_version stale: the seed runs upgrade.php step 1 and then POSTs the per
 p, state, report = run_email_editor_seed()
 check("db_version current: no upgrade request, the permalink form is POSTed",
       not state.get("db_upgraded") and state.get("permalink_posted") is True, (state.get("db_upgraded"), state.get("permalink_posted")))
-check("db_upgrade_pending: the prompt page is, the form page is not", _seed.db_upgrade_pending(b'<a href="upgrade.php?step=1&amp;x">') and not _seed.db_upgrade_pending(b'<input name="_wpnonce" value="01">') and not _seed.db_upgrade_pending(b""))
+H = {"Location": "http://h:1/wp-admin/upgrade.php?_wp_http_referer=%2Fx"}
+check("db_upgrade_pending: a 302 to upgrade.php on this host is, a 302 elsewhere or a 200 form is not",
+      _seed.db_upgrade_pending(302, H, b"", "h:1") and _seed.db_upgrade_pending(302, {"location": "/wp-admin/upgrade.php?x=1"}, b"", "h:1")
+      and not _seed.db_upgrade_pending(302, {"Location": "http://evil/wp-admin/upgrade.php"}, b"", "h:1")
+      and not _seed.db_upgrade_pending(302, {"Location": "/wp-login.php"}, b"", "h:1")
+      and not _seed.db_upgrade_pending(200, {}, b'<input name="_wpnonce" value="01">', "h:1")
+      and _seed.db_upgrade_pending(200, {}, b'<a href="upgrade.php?step=1&amp;x">', "h:1"))
+check("location_path: path only, 160 cap", _seed.location_path({"Location": "http://h/a/b?q=1"}) == "/a/b" and len(_seed.location_path({"Location": "/" + "x" * 300})) == 160)
 print("%d failing" % len(fails))
 sys.exit(1 if fails else 0)

@@ -457,9 +457,23 @@ def first_published_link(posts):
 
 
 
-def db_upgrade_pending(body):
-    """True when a wp-admin page is the "Database Update Required" page: WordPress sends every admin GET there while the
-    stored db_version differs from the code's. It links upgrade.php?step=1 and carries no permalink form."""
+def location_path(headers):
+    """The path of a Location header (query and host dropped), capped at 160, or ''."""
+    h = headers or {}
+    loc = h.get("Location") or h.get("location") or ""
+    return urllib.parse.urlparse(loc).path[:160]
+
+
+def db_upgrade_pending(status, headers, body, host=""):
+    """True when a wp-admin GET was sent to the database upgrade: WordPress (wp-admin/admin.php) answers every admin GET with a
+    302 to /wp-admin/upgrade.php while the stored db_version differs from the code's, and the seed's opener does not follow
+    redirects, so the signal is the Location header (a path on this host or a relative one). The prompt page in the body
+    (a followed redirect) counts too."""
+    if status in (301, 302, 303, 307, 308):
+        h = headers or {}
+        loc = urllib.parse.urlparse(h.get("Location") or h.get("location") or "")
+        if loc.path.rstrip("/").endswith("/wp-admin/upgrade.php") and (not loc.netloc or not host or loc.netloc == host):
+            return True
     return b"upgrade.php?step=1" in (body or b"")
 
 
@@ -604,16 +618,17 @@ def main():
         report["global_styles_reset"] = dict(status=cg, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **gs)
 
     # 1. permalinks /%postname%/
-    c, b, _ = req(a, "/wp-admin/options-permalink.php")
+    c, b, h0 = req(a, "/wp-admin/options-permalink.php")
     wn = re.search(rb'name="_wpnonce" value="([0-9a-f]+)"', b or b"")
-    if not wn and db_upgrade_pending(b):
+    get_location = location_path(h0)
+    if not wn and db_upgrade_pending(c, h0, b, urllib.parse.urlparse(B).netloc):
         # A loaded sample store keeps the db_version of the WordPress that dumped it, so every wp-admin GET answers the
         # "Database Update Required" page (wp-admin/admin.php sends it to upgrade.php) with no permalink form: no nonce,
         # no POST, plain permalinks, and the WooCommerce page links never end in the slug. An administrator's first load
         # runs step 1 (as tests/conformance/upgrade-check.py does); so does the seed, then it asks for the form again.
         uc, _ub, _uh = req(a, "/wp-admin/upgrade.php?step=1&backto=%2Fwp-admin%2F", timeout=600)
-        event("db-upgrade", status=uc)
-        c, b, _ = req(a, "/wp-admin/options-permalink.php")
+        event("db-upgrade", get_status=c, get_location=get_location, status=uc)
+        c, b, h0 = req(a, "/wp-admin/options-permalink.php")
         wn = re.search(rb'name="_wpnonce" value="([0-9a-f]+)"', b or b"")
     if wn:
         form = {"_wpnonce": wn.group(1).decode(), "_wp_http_referer": "/wp-admin/options-permalink.php", "selection": "/%postname%/",
