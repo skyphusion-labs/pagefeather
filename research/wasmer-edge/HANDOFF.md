@@ -19,10 +19,11 @@ from the app after every firewall update. Record any new source address
 before changing the firewall. Keep Azure access limited to exact
 source addresses.
 
-Wasmer-managed MySQL is a separate research path. Its TLS trust setup
-differs from the Azure certificate-verified configuration. The
-[Wasmer database guide](https://docs.wasmer.io/edge/learn/databases/#connect-to-your-database)
-describes its private CA.
+Use `--managed-mysql --region fr-roub1` to repeat the drill with the
+app's own managed database. Its TLS trust setup differs from the
+Azure certificate-verified configuration. The Wasmer-managed path
+requires encryption and follows the provider's private-CA connection
+setup. [Wasmer database guide](https://docs.wasmer.io/edge/learn/databases/#connect-to-your-database)
 
 ## Run the recovery drill
 
@@ -53,9 +54,29 @@ python3 tests/wasix-edge/wordpress-check.py verify "$destination_run" "$scratch/
   --admin-from "$source_run/credentials.json"
 ```
 
-Remove the disposable apps and delete only the Azure group created
-for this drill. Verify resource absence. Keep the run records if any
-cleanup fails.
+On Wasmer-managed MySQL, export the database before removing the
+source app. A Free account can reuse its app slot for the destination
+after the source app is gone. Remove the disposable apps and delete
+only the Azure group created for this drill. Verify resource absence.
+Keep the run records if any cleanup fails.
+
+## Run the plugin lifecycle smoke
+
+Prepare a separate private disposable app named `pf-wasmer-plugins-*`
+with persistent uploads and no WooCommerce. Run the fixture prepare
+step before deployment. It adds a protected test router to this
+package only. The remote fixture downloads and verifies the pinned
+ZIPs, then checks install, activation, and deactivation across
+separate requests.
+
+```sh
+python3 tests/wasix-edge/plugin-lifecycle-check.py prepare "$plugin_run"
+python3 research/wasmer-edge/deploy-example.py deploy "$plugin_run"
+python3 tests/wasix-edge/plugin-lifecycle-check.py check "$plugin_run"
+```
+
+Remove the fixture app and uploads after the check. If the app uses
+managed MySQL, remove its database too.
 
 ## Remaining qualification
 
