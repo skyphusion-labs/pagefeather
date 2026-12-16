@@ -167,6 +167,19 @@ jobs:
           if ! tests/woo-blocks-scope-e2e.sh; then
             echo "::error::woo-blocks-scope-e2e.sh failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
           fi
+      - name: The code lock, the runtime guards and the WooCommerce extras switch, end to end on workerd (#1867)
+        if: matrix.suite == 'packs'
+        # Three e2e scripts that no workflow ran before #1867. On the primed bundled build, like the two steps above:
+        # code-lock-e2e.sh (#458): the code lock refuses a plugin install, the editors and Add New, and its CODE_LOCK=off
+        # control installs; runtime-guards-e2e.sh (#452): fsockopen() fails fast and post_message_to_js() answers an error;
+        # woo-extras-e2e.sh (#667): WOO_EXTRAS unset keeps WooCommerce's own extras, off removes them.
+        working-directory: runtime
+        run: |
+          for t in tests/code-lock-e2e.sh tests/runtime-guards-e2e.sh tests/woo-extras-e2e.sh; do
+            if ! "$t"; then
+              echo "::error::$t failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
+            fi
+          done
       - name: The #598 reproducer flipped by #603, the recycle loop, the boot race, the bounded gate (issue #603)
         id: runtime-e2e
         if: matrix.suite == 'runtime'
@@ -335,6 +348,17 @@ jobs:
           if ! tests/wc-install-lock-e2e.sh; then
             echo "::error::wc-install-lock-e2e.sh failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
           fi
+      - name: A LIKE pattern over the cap and a refused read, end to end on workerd (#1867)
+        if: matrix.suite == 'packs'
+        # like-cap-e2e.sh (#805) and sql-refused-e2e.sh (#836) each build WITH a test-only mu-plugin fixture and rebuild without
+        # it on exit, as the step above does, so they run after it and last; no workflow ran them before #1867.
+        working-directory: runtime
+        run: |
+          for t in tests/like-cap-e2e.sh tests/sql-refused-e2e.sh; do
+            if ! "$t"; then
+              echo "::error::$t failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
+            fi
+          done
 
   # THE REQUIRED CONTEXT: `opcache-build`. It always runs (pull_request and merge_group). Green means: no path
   # matched (explicit skip line), or both build and e2e suites passed. Red on a failed or cancelled run, and
