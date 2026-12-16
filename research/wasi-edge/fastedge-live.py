@@ -49,8 +49,8 @@ class FastEdge:
                     return None
                 raise RuntimeError(f'FastEdge {method} {path} returned HTTP {error.code}') from None
 
-    def delete_verified(self, path):
-        self.call(path, 'DELETE', absent=True)
+    def delete_verified(self, path, *, force=False):
+        self.call(path + ('?force=true' if force else ''), 'DELETE', absent=True)
         for _ in range(10):
             if self.call(path, absent=True) is None:
                 return
@@ -110,7 +110,42 @@ def measure_home(origin):
     with ThreadPoolExecutor(max_workers=4) as pool:
         return list(pool.map(sample, range(12)))
 
-def run(client, artifact, runfile, woocommerce):
+def verify_durable(origin, key, results):
+    marker = 'Pagefeather edge write'
+    checks = [
+        ('anonymous_read', 'GET', None, 404, None),
+        ('anonymous_write', 'POST', None, 404, None),
+        ('wrong_key', 'GET', key[:-1] + ('0' if key[-1] != '0' else '1'), 404, None),
+        ('initial_read', 'GET', key, 200, None),
+        ('write', 'POST', key, 200, marker),
+        ('independent_read', 'GET', key, 200, marker),
+        ('anonymous_after_write', 'GET', None, 404, None),
+    ]
+    for name, method, secret, expected_status, title in checks:
+        headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+        if secret:
+            headers['X-Pagefeather-Probe'] = secret
+        request = Request(origin + '/wordpress/durable', headers=headers, method=method)
+        start = time.monotonic()
+        try:
+            response = HTTP.open(request, timeout=8)
+        except HTTPError as error:
+            response = error
+        with response:
+            results[name] = {'status': response.code, 'ms': round(1000 * (time.monotonic() - start), 1)}
+            if response.code != expected_status:
+                raise RuntimeError(f'Durable fixture {name} returned HTTP {response.code}')
+            if expected_status == 200:
+                if json.load(response) != {'title': title}:
+                    raise RuntimeError(f'Durable fixture {name} returned unexpected data')
+                cache_control = response.headers.get_all('Cache-Control', [])
+                results[name]['cache_control'] = cache_control
+                directives = {value.strip().lower() for field in cache_control for value in field.split(',')}
+                if 'no-store' not in directives:
+                    raise RuntimeError(f'Durable fixture {name} allowed caching')
+
+
+def run(client, artifact, runfile, woocommerce, durable=None):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -132,6 +167,7 @@ def run(client, artifact, runfile, woocommerce):
         json.dump(state, stream)
     binary_path = None
     app_path = None
+    secret_path = None
     try:
         binary = resource_id(client.call('/binaries/raw', 'POST', binary_data))
         if binary in initial:
@@ -145,7 +181,18 @@ def run(client, artifact, runfile, woocommerce):
             raise RuntimeError('The uploaded binary checksum could not be verified')
         print(f'Binary {binary} compiled and matched the uploaded artifact.', flush=True)
 
-        app = client.call('/apps', 'POST', {'binary': binary, 'name': name, 'status': 1})
+        app_params = {'binary': binary, 'name': name, 'status': 1}
+        if durable:
+            slot = {'slot': int(time.time()) - 60, 'value': durable['secret']}
+            secret = client.call('/secrets', 'POST', {'name': name, 'secret_slots': [slot]})
+            secret_id = resource_id(secret)
+            secret_path = f'/secrets/{secret_id}'
+            state['secret_id'] = secret_id
+            write_state()
+            app_params['env'] = {'PF_DURABLE_ORIGIN': durable['origin']}
+            app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
+            app_params['secrets'] = {'PF_DURABLE_SECRET': {'id': secret_id}}
+        app = client.call('/apps', 'POST', app_params)
         app_path = f'/apps/{resource_id(app)}'
         origin = app['url'].rstrip('/')
         state.update(app=app['id'], origin=origin)
@@ -156,6 +203,9 @@ def run(client, artifact, runfile, woocommerce):
             raise RuntimeError('The deployed app does not match the requested generated origin and binary')
         print(f'App {state["app"]} active at its generated hostname.', flush=True)
         public_ready(origin)
+        if durable:
+            state['durable'] = {}
+            verify_durable(origin, durable['secret'], state['durable'])
         state['wordpress'] = verify(origin, True, woocommerce)
         write_state()
         state['homepage_request_ms'] = measure_home(origin)
@@ -171,16 +221,20 @@ def run(client, artifact, runfile, woocommerce):
         write_state()
         raise
     finally:
-        if app_path is not None:
-            client.delete_verified(app_path)
-            state['app_removed'] = True
+        cleanup_errors = []
+        for resource, path in (('app', app_path), ('binary', binary_path), ('secret', secret_path)):
+            if path is None:
+                continue
+            try:
+                client.delete_verified(path, force=resource == 'secret')
+                state[resource + '_removed'] = True
+            except (OSError, ValueError, RuntimeError) as error:
+                cleanup_errors.append(str(error))
             write_state()
-        if binary_path is not None:
-            client.delete_verified(binary_path)
-            state['binary_removed'] = True
-            write_state()
+        if cleanup_errors:
+            raise RuntimeError('FastEdge cleanup failed: ' + ', '.join(cleanup_errors))
         if state.get('app_removed') and state.get('binary_removed'):
-            print('Verified removal of the app and uploaded binary.', flush=True)
+            print('Verified removal of the app and its temporary resources.', flush=True)
 
 
 def main():
@@ -189,9 +243,14 @@ def main():
     parser.add_argument('runfile', type=Path)
     parser.add_argument('--token-file', type=Path, required=True)
     parser.add_argument('--woocommerce', action='store_true', help='Verify the seeded WooCommerce fixture')
+    parser.add_argument('--durable-config', type=Path, help='Private file with the bridge origin and secret')
     args = parser.parse_args()
     try:
-        run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce)
+        durable = json.loads(args.durable_config.read_text()) if args.durable_config else None
+        if durable and (not re.fullmatch(r'https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev', durable.get('origin', ''))
+                        or not re.fullmatch(r'[a-f0-9]{64}', durable.get('secret', ''))):
+            raise ValueError('Invalid durable fixture config')
+        run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce, durable)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

@@ -108,6 +108,45 @@ python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
   "$run/evidence.json" --token-file "$gcore_token"
 ```
 
+## Probe durable SQLite over HTTPS
+
+The fixture has a protected `/wordpress/durable` route. This route uses
+standard WASI HTTP directly because the PHP SDK's stream wrapper only
+makes GET requests and does not forward custom headers. The test sends
+one fixed write and reads it in a separate request. The WordPress
+homepage and REST route still use their request-local database.
+
+To reproduce the test, deploy [durable-worker.mjs](durable-worker.mjs)
+on a disposable Worker. Use a generated `pf-wasi-db-<12 hex digits>`
+name on workers.dev. Bind an empty D1 database as `FIXTURE_DB` and
+create its fixture table.
+
+```sql
+CREATE TABLE fixture (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+```
+
+Create a random 64-character lowercase hex value in the Worker's
+secret store as `PF_DURABLE_SECRET`. Make a private JSON file with
+`origin` set to the generated HTTPS origin and `secret` set to the same
+temporary value. The live harness copies that value into FastEdge
+Secrets Manager for the app and removes it with the app and binary.
+
+Repeat the embedded build with `FASTEDGE_SECRET_WIT` set to the path of
+[FastEdge's secret.wit](https://github.com/G-Core/FastEdge-lib/blob/64eec56597565f1de1db6f826443b4e1b2c294ba/crates/reactor/wit/secret.wit).
+This adds a FastEdge-specific secret store import. Run the live harness
+with the private config file.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/evidence.json" --token-file "$gcore_token" --durable-config "$run/bridge.json"
+```
+
+The probe checks anonymous GET and POST, a wrong key, an empty row,
+a write, and a second read. It requires `Cache-Control: no-store` on
+successful responses and checks that an anonymous read fails again
+after the write. Delete the
+disposable Worker and D1 database after the run.
+
 ## Exercise the WooCommerce Store API
 
 Pass `--woocommerce "$woocommerce_zip"` when staging the fixture. The
@@ -158,6 +197,16 @@ at 128 MiB while loading WooCommerce. The smaller browser-asset-free
 fixture hit the same limit, so WooCommerce was kept out of the hosted
 run. Its SQLite data stays within one request.
 
-Azure MySQL, durable SQLite, upload and font writes, cron, SMTP, guest
-caching, and a shared object cache still need integration and
-verification. The fixture has no zone, media backend, or mail delivery.
+On December 16, 2026, FastEdge wrote a synthetic row to a disposable
+D1 database through a Worker. A separate FastEdge request and a direct
+request to the Worker retrieved it. The public write and read took
+181.5 ms and 168.0 ms from one workstation. Anonymous calls and a
+wrong key returned 404. The public responses carried
+`Cache-Control: no-store`. Bunny returned HTTP 403 when the test tried
+to create its database. [Change request #2682](https://github.com/skyphusion-labs/pagefeather/issues/2682)
+
+WordPress database persistence, Azure MySQL, upload and font writes,
+cron, SMTP, guest page caching, and a shared object cache still need
+integration and verification. The FastEdge account listed zero Edge
+Storage stores. The account key got HTTP 403 when listing object
+storage.

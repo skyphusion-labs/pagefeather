@@ -24,6 +24,19 @@ fi
 : "${WORDPRESS_ARCHIVE:?set WORDPRESS_ARCHIVE to the ZIP pinned by runtime/build.sh}"
 
 mkdir -p "$out"
+http_wit=$WASI_HTTP_WIT
+host_options=()
+if [ -n "${FASTEDGE_SECRET_WIT:-}" ]; then
+    http_wit="$out/fastedge-wit"
+    mkdir -p "$http_wit/deps/fastedge"
+    cp -R "$WASI_HTTP_WIT/." "$http_wit/"
+    cp "$FASTEDGE_SECRET_WIT" "$http_wit/deps/fastedge/secret.wit"
+    printf 'package gcore:fastedge;\n' > "$http_wit/deps/fastedge/package.wit"
+    sed '/^world proxy {/a\
+    import gcore:fastedge/secret;\
+' "$WASI_HTTP_WIT/proxy.wit" > "$http_wit/proxy.wit"
+    host_options=(-DPF_FASTEDGE_SECRET)
+fi
 python3 "$here/wordpress.py" pack "$WORDPRESS_ARCHIVE" "$out/php-probe.h"
 # PHP's outbound HTTP wrapper ships bindings for the same WASI interfaces.
 "$WIT_BINDGEN" c --world proxy --type-section-suffix pagefeather \
@@ -33,7 +46,7 @@ python3 "$here/wordpress.py" pack "$WORDPRESS_ARCHIVE" "$out/php-probe.h"
     --rename 'wasi:io/streams@0.2.8=pf_io_streams' \
     --rename 'wasi:http/types@0.2.8=pf_http_types' \
     --rename 'wasi:http/outgoing-handler@0.2.8=pf_http_outgoing' \
-    --out-dir "$out" "$WASI_HTTP_WIT"
+    --out-dir "$out" "$http_wit"
 
 headers="$PHP_WASI_SDK/include/php"
 target=wasm32-wasip2
@@ -49,7 +62,7 @@ if [ -n "$fixture" ]; then
 fi
 
 "$WASI_SDK/bin/clang" --target="$target" --no-wasm-opt -mexec-model=reactor -O2 \
-    -D_GNU_SOURCE -fwasm-exceptions -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
+    "${host_options[@]}" -D_GNU_SOURCE -fwasm-exceptions -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
     -I"$out" -I"$headers" -I"$headers/main" -I"$headers/Zend" -I"$headers/TSRM" \
     "$here/http.c" "$out/proxy.c" "$out/proxy_component_type.o" \
     "$PHP_WASI_SDK/lib/libphp.a" -lwasi-emulated-signal -lsetjmp -lunwind -ldl -lm \
