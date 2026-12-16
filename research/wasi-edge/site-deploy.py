@@ -53,10 +53,11 @@ def workspace(path, create):
 
 
 def bridge_settings(path, kind):
-    info = path.stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("Use a private bridge config file owned by your account")
-    config = json.loads(path.read_text())
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Use a private bridge config file owned by your account")
+        config = json.load(stream)
     if (not isinstance(config, dict)
             or not isinstance(config.get("origin"), str) or not isinstance(config.get("secret"), str)
             or not re.fullmatch(r"https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev", config.get("origin", ""))
@@ -109,7 +110,11 @@ def terraform_apply(run, token, version=None, *, expected=None):
                 receipt = scope / "fastedge-binary-ownership.json"
                 actual = lifecycle.destroy_identity(lifecycle.read_plan(scope, plan), receipt)
                 if expected != actual:
-                    raise ValueError("The destroy plan does not match the app and binary recorded in site.json")
+                    message = "The destroy plan does not match the app and binary recorded in site.json"
+                    if expected and expected["app_id"] == actual["app_id"]:
+                        message += (". After an interrupted rollout, run fastedge check with this run directory "
+                                    "to verify and refresh the deployment, then retry remove")
+                    raise ValueError(message)
             if subprocess.run([*args, action], stdout=stream, stderr=stream).returncode:
                 raise RuntimeError("Terraform could not finish the FastEdge operation. See the private terraform.log.")
     plan.unlink()

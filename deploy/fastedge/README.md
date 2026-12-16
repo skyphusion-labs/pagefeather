@@ -63,8 +63,11 @@ npx pagefeather fastedge remove "$run" --source "$checkout" --gcore-token-file "
 
 Remove deletes the app, its verified binary, and the CLI-created
 FastEdge secrets with no application bindings. The operator owns the
-relay and database. Keep
-the Terraform state, ownership receipt, and operation log private.
+relay and database. After a rollout is interrupted, `fastedge remove`
+can report a binary mismatch. Run `fastedge check` with the same run
+directory to verify the live deployment and refresh its recorded IDs.
+Then retry `fastedge remove`. Keep the Terraform state, ownership
+receipt, and operation log private.
 The CLI covers the tested fixture site. General MySQL administration,
 public checkout, external mail, and custom hostnames remain outside
 this workflow.

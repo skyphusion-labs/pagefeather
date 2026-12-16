@@ -283,6 +283,7 @@ ok( 'FastEdge: the protected setup route still reaches the site handler', 0 === 
 foreach ( array(
 	array( 'GET', '/site/', 'Basic Zml4dHVyZTpwdw==', 4 ),
 	array( 'GET', '/site/wp-json/wp/v2/posts', 'x', 4 ),
+	array( 'GET', '/site/wp-json/wp/v2/posts', 'Bearer Zml4dHVyZTpwdw==', 4 ),
 	array( 'GET', '/site/wp-json/wp/v2/posts', 'Basic not-a-credential', 4 ),
 	array( 'GET', '/site/wp-json/wp/v2/posts', 'Basic Zml4dHVy ZTpwdw==', 0 ),
 	array( 'GET', '/site/wp-json/wp/v2/posts', 'Basic Zml4dHVyZTpwdw==', 0 ),
