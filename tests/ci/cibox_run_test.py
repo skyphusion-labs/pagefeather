@@ -69,7 +69,9 @@ def list_errs(raw):
     return errs
 
 
-SRC = re.compile(r"""^\s*(?:\.|source)\s+(?P<arg>"[^"]*(?:"[^"]*"[^"]*)*"|\S+)""")
+# A source statement can start anywhere on a line: after `(`, `{`, `;`, `&&`, `||`, `!`, `then`, `do`, `else`, `if` and the like.
+START = re.compile(r"(?:^|[;&|({!]|\b(?:then|do|else|if|while|until|elif)\b)\s*(?:\.|source)(?=\s)")
+BASH_SRC = re.compile(r'^"\$\(.*?BASH_SOURCE\[0\]\}"\)"?(?: && pwd -P\))?/([^"\s]+)"')
 
 
 def held_files(entries, root):
@@ -86,25 +88,46 @@ def held_files(entries, root):
     return out
 
 
-def source_targets(rel, root):
-    """The sourced paths of one shell file that reading it can resolve: $WFP/x, the file's own directory by BASH_SOURCE, $_pg_root/x, a literal repo path."""
+def targets_of_text(rel, text):
+    """The sourced paths of one shell file's text that reading it can resolve: $WFP/x ($WFP is deploy/wfp), $APP/x (runtime), $PFD/x and $_pg_root/x
+    (the checkout), the file's own directory by BASH_SOURCE, and a literal repo path. Yields (line number, normalized repo path)."""
     d = os.path.dirname(rel)
-    for n, line in enumerate(open(os.path.join(root, rel), encoding="utf-8", errors="replace"), 1):
-        m = SRC.match(line)
-        if not m:
+    for n, line in enumerate(text.split("\n"), 1):
+        if line.lstrip().startswith("#"):
             continue
-        a = m.group("arg").strip('"')
-        t = None
-        if a.startswith("$WFP/"):
-            t = os.path.join("deploy/wfp", a[5:])
-        elif "BASH_SOURCE" in a and ")/" in a:
-            t = os.path.join(d, a.rsplit(")/", 1)[1])
-        elif a.startswith("$_pg_root/"):
-            t = a[len("$_pg_root/"):]
-        elif re.match(r"^(deploy|tests|runtime)/[A-Za-z0-9_./-]+$", a):
-            t = a
-        if t:
-            yield n, os.path.normpath(t)
+        for m in START.finditer(line):
+            rest = line[m.end():].lstrip()
+            t = None
+            for pre, base in (('"$WFP/', "deploy/wfp"), ('"$APP/', "runtime"), ('"$PFD/', ""), ('"$_pg_root/', "")):
+                if rest.startswith(pre):
+                    g = re.match(r'[^"\s]+', rest[len(pre):])
+                    if g:
+                        t = os.path.join(base, g.group(0))
+                    break
+            else:
+                b = BASH_SRC.match(rest)
+                lit = re.match(r"^((?:deploy|tests|runtime)/[A-Za-z0-9_./-]+)", rest)
+                if b:
+                    t = os.path.join(d, b.group(1))
+                elif lit:
+                    t = lit.group(1)
+            if t:
+                yield n, os.path.normpath(t)
+
+
+def source_targets(rel, root):
+    return targets_of_text(rel, open(os.path.join(root, rel), encoding="utf-8", errors="replace").read())
+
+
+def symlink_errs(ls_files_s, entries):
+    """Tracked symlinks (mode 120000) under a listed path: the copy would hold a link."""
+    errs = []
+    for line in ls_files_s.split("\n"):
+        if line.startswith("120000 "):
+            path = line.split("\t", 1)[1]
+            if any((path.startswith(e) if e.endswith("/") else path == e) for e in entries):
+                errs.append("%s is a tracked symlink under a listed path" % path)
+    return errs
 
 
 def source_errs(entries, root):
@@ -167,7 +190,7 @@ def put(repo, rel, body="x\n"):
         f.write(body if isinstance(body, bytes) else body.encode())
 
 
-def make_repo(name, script=SCRIPT, lst=LIST, suite_rc=0, read=None, readenv=None):
+def make_repo(name, script=SCRIPT, lst=LIST, suite_rc=0, read=None, readenv=None, stubs=True):
     """A repo with one base commit on main: the script, the list, a stub suite, a docs file, a box file."""
     repo = os.path.join(SCRATCH, name)
     os.makedirs(repo)
@@ -181,9 +204,31 @@ def make_repo(name, script=SCRIPT, lst=LIST, suite_rc=0, read=None, readenv=None
     put(repo, "tools/box/tests/old.py", "a rename needs content that is identical, so git sees the move\n" * 5)
     put(repo, "notes/a.txt", "docs\n")
     put(repo, "README.md", "readme\n")
+    if stubs and lst:
+        # every entry of the list must exist in the tree (a listed path that is missing fails the step), so each one gets a stub
+        for e in [l for l in lst.split("\n") if l and not l.startswith("#")]:
+            if not ENTRY_OK.match(e) or e.startswith(("/", "./")) or ".." in e or "//" in e or "/./" in e or e.endswith("/."):
+                continue
+            full = os.path.join(repo, e.rstrip("/"))
+            if not os.path.exists(full):
+                put(repo, e + ".keep" if e.endswith("/") else e, "stub\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "base")
     return repo
+
+
+REAL_GIT = shutil.which("git") or "/usr/bin/git"
+
+
+def shim(tag, name, body):
+    """A directory with one executable `name` that holds `body`; returns the PATH that puts it first."""
+    d = os.path.join(SCRATCH, "shim-%s-%s" % (tag, name))
+    os.makedirs(d, exist_ok=True)
+    f = os.path.join(d, name)
+    with open(f, "w") as fh:
+        fh.write("#!/bin/sh\n" + body)
+    os.chmod(f, 0o755)
+    return d + ":" + GITENV["PATH"]
 
 
 def sha(repo, ref):
@@ -364,15 +409,42 @@ def cases(script, lst, tag):
     want("PLANTED a suite that reads a file outside the list fails the step (not exit 0)", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 1, True)
     r2 = make_repo("%s-readin" % tag, script, lst, read="deploy/wfp/lib.sh")
     want("a suite that reads a listed file passes", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 0, True)
+    # a copy that fails on one known entry (cp is shimmed to fail on deploy/wfp/lib.sh): the step fails, nothing runs, nothing is left behind
     r2 = make_repo("%s-nocopy" % tag, script, lst)
-    b0 = sha(r2, "main")
-    git(r2, "checkout", "-q", "-b", "nocopy", b0)
-    put(r2, "tools/box/box.py"); git(r2, "add", "-A"); git(r2, "commit", "-q", "-m", "c")
-    unreadable = os.path.join(r2, "deploy", "wfp", "lib.sh")
-    os.chmod(unreadable, 0)  # cp cannot read it: the copy fails (a root user reads anything, so the case is skipped there)
-    got = run(r2, "pull_request", b0, sha(r2, "HEAD")) if os.geteuid() != 0 else (1, False, "")
-    os.chmod(unreadable, 0o644)
-    want("a copy that fails (an unreadable listed file) fails the step and does not run the suite", got, 1, False)
+    tmpd = os.path.join(SCRATCH, "tmp-%s-nocopy" % tag); os.makedirs(tmpd, exist_ok=True)
+    cpp = shim(tag, "cp", 'for a in "$@"; do case "$a" in *deploy/wfp/lib.sh) exit 1;; esac; done\nexec /bin/cp "$@"\n')
+    got = pr_case(r2, lambda r: put(r, "tools/box/box.py"), extra={"PATH": cpp, "RUNNER_TEMP": tmpd})
+    out.append(("a cp that fails on one entry fails the step, runs no suite and leaves no copy behind", got[0] == 1 and not got[1] and not [d for d in os.listdir(tmpd) if d.startswith("cibox-copy")]))
+    # a copy that cannot be removed fails a passing run, and keeps a failing run's status
+    r2 = make_repo("%s-norm" % tag, script, lst)
+    rmp = shim(tag, "rm", 'for a in "$@"; do case "$a" in *cibox-copy*) exit 1;; esac; done\nexec /bin/rm "$@"\n')
+    tmpd = os.path.join(SCRATCH, "tmp-%s-norm" % tag); os.makedirs(tmpd, exist_ok=True)
+    got = pr_case(r2, lambda r: put(r, "tools/box/box.py"), extra={"PATH": rmp, "RUNNER_TEMP": tmpd})
+    out.append(("a copy that cannot be removed fails a passing suite run (and says so)", got[0] == 1 and got[1] and "could not remove the copy" in got[2]))
+    r2 = make_repo("%s-norm7" % tag, script, lst, suite_rc=7)
+    tmpd = os.path.join(SCRATCH, "tmp-%s-norm7" % tag); os.makedirs(tmpd, exist_ok=True)
+    got = pr_case(r2, lambda r: put(r, "tools/box/box.py"), extra={"PATH": rmp, "RUNNER_TEMP": tmpd})
+    out.append(("a copy that cannot be removed keeps the failing suite's status (7)", got[0] == 7 and got[1]))
+    # a failing scan for symlinks must not pass
+    r2 = make_repo("%s-nofind" % tag, script, lst)
+    fp = shim(tag, "find", "exit 1\n")
+    want("PLANTED a symlink scan that fails fails the step and does not run the suite", pr_case(r2, lambda r: put(r, "tools/box/box.py"), extra={"PATH": fp}), 1, False)
+    # a cut-off or unreadable list of changed files must run the suite, on either diff
+    for what, pat in (("the PR range", '*...*'), ("the merge checkout", '*HEAD^1*')):
+        r2 = make_repo("%s-cut%s" % (tag, what[4:7]), script, lst)
+        gp = shim(tag + what[:3], "git", 'case "$*" in %s) case "$*" in *diff*) printf "notes/a.txt"; exit 0;; esac;; esac\nexec %s "$@"\n' % (pat, REAL_GIT))
+        want("PLANTED a cut-off read of the changed files of %s runs the suite (never skips)" % what, pr_case(r2, lambda r: put(r, "notes/a.txt", "changed\n"), extra={"PATH": gp}), 0, True)
+    # symlinks: any symlink in the copy fails, a symlink component of an entry fails, a listed path that is missing fails, a leading hyphen is no option
+    r2 = make_repo("%s-rellink" % tag, script, lst)
+    os.symlink("../../notes/a.txt", os.path.join(r2, "tests", "conformance", "rel-link"))
+    want("PLANTED a relative symlink that climbs out of the copy fails the step", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 1, False)
+    r2 = make_repo("%s-complink" % tag, script, "tools/box/\nlnk/lib.sh\n", stubs=False)
+    os.symlink("deploy/wfp", os.path.join(r2, "lnk"))
+    want("PLANTED a list entry with a symlink component (lnk -> deploy/wfp, entry lnk/lib.sh) fails the step", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 1, False)
+    r2 = make_repo("%s-missing" % tag, script, "tools/box/\nnotes/zz-missing.txt\n", stubs=False)
+    want("PLANTED a listed path that is not in the tree fails the step", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 1, False)
+    r2 = make_repo("%s-hyphen" % tag, script, "tools/box/\n-hy.sh\n")
+    want("a listed file whose name starts with a hyphen is copied (no option)", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 0, True)
     # non-canonical spellings of a listed entry: the filesystem resolves each, the string match never hits, so a PR that changes only that file must RUN
     for spell, target in (("./deploy/wfp/lib.sh", "deploy/wfp/lib.sh"), ("deploy//wfp/lib.sh", "deploy/wfp/lib.sh"), ("deploy/./wfp/lib.sh", "deploy/wfp/lib.sh"),
                           ("./deploy/wfp/", "deploy/wfp/lib.sh"), ("deploy/./wfp/", "deploy/wfp/lib.sh"), ("deploy/wfp//", "deploy/wfp/lib.sh"), ("deploy/wfp/.", "deploy/wfp/lib.sh")):
@@ -388,7 +460,7 @@ def cases(script, lst, tag):
     want("PLANTED a symlink with an absolute target inside a listed directory fails the step and does not run the suite", got, 1, False)
     # the copy is removed after the suite, and the suite's exit code is kept
     r2 = make_repo("%s-cleanup" % tag, script, lst, suite_rc=7)
-    scratch = os.path.join(SCRATCH, "tmp-%s" % tag); os.makedirs(scratch, exist_ok=True)
+    scratch = os.path.join(SCRATCH, "tmp-%s" % tag); shutil.rmtree(scratch, ignore_errors=True); os.makedirs(scratch, exist_ok=True)
     base_ = sha(r2, "main"); git(r2, "checkout", "-q", "-b", "cl", base_); put(r2, "tools/box/box.py"); git(r2, "add", "-A"); git(r2, "commit", "-q", "-m", "c")
     got = run(r2, "pull_request", base_, sha(r2, "HEAD"), extra={"RUNNER_TEMP": scratch})
     out.append(("the copy dir is removed after the suite and the exit code (7) is kept", got[0] == 7 and not [d for d in os.listdir(scratch) if d.startswith("cibox-copy")]))
@@ -473,7 +545,7 @@ def main():
         ("a directory entry matches nothing", [('if [[ $path == "$e"* ]]; then mhit="$path"; break; fi', "if false; then mhit=; fi")]),
         ("two dots, not three", [('"$base...$head"', '"$base..$head"')]),
         ("the merge_group variables are not read", [("merge_group) base=${CIBOX_MG_BASE:-}; head=${CIBOX_MG_HEAD:-} ;;", "merge_group) base=${CIBOX_PR_BASE:-}; head=${CIBOX_PR_HEAD:-} ;;")]),
-        ("the step hides a red suite (exit 0 after the suite)", [("python3 -I tools/box/tests/box-test.py\nrc=$?", "python3 -I tools/box/tests/box-test.py; exit 0")]),
+        ("the step hides a red suite (exit 0 after the suite)", [("python3 -I tools/box/tests/box-test.py\nexit $?", "python3 -I tools/box/tests/box-test.py; exit 0")]),
         ("the BOX_* knobs are not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "")]),
         ("a BOX_PART of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE NP_SHARD\n")]),
         ("an NP_SHARD of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART\n")]),
@@ -486,16 +558,22 @@ def main():
         ("a directory without its slash is accepted", [('if [[ $line != */ && -d $line ]]; then', "if false; then")]),
         ("non-canonical entries are accepted", [("reason=\"path list refuses non-canonical entries\"; entries=(); return 1", "true")]),
         ("a trailing-slash entry that is a file is accepted", [("if [[ $line == */ && -e ${line%/} && ! -d ${line%/} ]]; then", "if false; then")]),
-        ("an absolute symlink in the copy is not refused", [('if [ "${nabs:-0}" -ne 0 ]; then', "if false; then")]),
+        ("a symlink in the copy is not refused", [('if [ -n "$links" ]; then', "if false; then")]),
+        ("a failed symlink scan passes", [('if ! links=$(find "$copy" -type l -print); then', "if false; then")]),
+        ("a symlink component of an entry is not refused", [('if [ -L "./$walk" ]; then', "if false; then")]),
+        ("a listed path that is missing is dropped silently", [('if [ ! -e "./$src" ] && [ ! -L "./$src" ]; then echo "cibox: FAILED: the list names $e, which is not in the tree"; exit 1; fi', '[ -e "./$src" ] || continue')]),
+        ("an entry is copied without the ./ prefix and the option guard", [('cp -RP -- "./$src"', 'cp -RP "$src"')]),
+        ("a cut-off read of the changed files is not checked", [('if [ "$r" -ne 1 ] || [ -n "$path" ]; then return 1; fi', "")]),
+        ("a copy that cannot be removed is not reported", [('if ! rm -rf "$copy" || [ -e "$copy" ]; then', "if false; then")]),
+        ("a removal failure replaces a suite failure", [('[ "$crc" -ne 0 ] || crc=1', "crc=1")]),
         ("the copy follows symlinks", [("cp -RP ", "cp -RL ")]),
-        ("the copy dir is left behind", [('if [ -n "$copy" ]; then cd "$root" && rm -rf "$copy"; fi', ":")]),
-        ("an unusable list does not fail the step", [('    exit 1\n  fi\nfi\ncopy=""', '  fi\nfi\ncopy=""')]),
+        ("an unusable list does not fail the step", [('    exit 1\n  fi\nfi\nif [ "${#entries[@]}" -gt 0 ]; then', '  fi\nfi\nif [ "${#entries[@]}" -gt 0 ]; then')]),
         (".gitattributes does not force a run", [('if [[ $path == .gitattributes || $path == */.gitattributes ]]; then mhit="$path"; continue; fi', "")]),
         ("the merge checkout is not compared", [('if [ "$event" = pull_request ]; then\n    local parents', 'if false; then\n    local parents')]),
         ("a HEAD that is not a merge skips", [('if [ "$#" -ne 3 ]; then reason="HEAD is not a two-parent merge checkout"; return; fi', "")]),
         ("GITHUB_WORKSPACE is not rebound", [('    case "$v" in "$root"|"$root"/*) export', '    case "$v" in "$root"|"$root"/*) true')]),
         ("no copy: the suite runs on the whole tree", [('  cd "$copy" || exit 1\n', "")]),
-        ("the copy holds nothing of a directory entry", [('cp -RP "$src" "$copy/$(dirname "$src")/" ||', 'true ||')]),
+        ("the copy holds nothing of a directory entry", [('cp -RP -- "./$src" "$copy/$(dirname "$src")/" ||', 'true ||')]),
         ("a failed copy is not a failure", [('{ echo "cibox: FAILED: could not copy $e"; exit 1; }', "true")]),
         ("the copy is skipped when the event is not a pull request", [("  if ! load_list; then\n", "  if true; then\n")]),
         ("the verdict starts at skip", [('verdict=run\nreason="decision not reached"', 'verdict=skip\nreason="decision not reached"')]),
@@ -512,7 +590,7 @@ def main():
         red = [l for l, ok in res if not ok]
         say(bool(red), "mutant %r goes RED (%d case(s) fail, first: %s)" % (name, len(red), red[0] if red else "none"))
         for d in os.listdir(SCRATCH):
-            if d.startswith("mut-"):
+            if d.startswith(("mut-", "tmp-mut", "shim-mut")):
                 shutil.rmtree(os.path.join(SCRATCH, d), ignore_errors=True)
 
     # S1: the floor of the list, and the type of each entry on the real tree
@@ -529,6 +607,14 @@ def main():
     # a missing sourced file is only a message to bash: every source target of a held shell file that exists in the tree must be held
     inst = subprocess.run(["bash", "-c", ". /nonexistent-zq7.sh 2>/dev/null; echo still-running"], capture_output=True)
     say(inst.stdout.strip() == b"still-running", "instrument: bash goes on after `. missing.sh` (so the copy run alone cannot see a missing sourced file)")
+    lsf = subprocess.run(["git", "-C", ROOT, "ls-files", "-s"], capture_output=True)
+    say(lsf.returncode == 0 and len(lsf.stdout) > 0, "instrument: git ls-files -s read the tree (a failed or empty read would pass the symlink check below)")
+    say(symlink_errs(lsf.stdout.decode("utf-8", "replace"), real) == [], "no tracked symlink (mode 120000) lies under a listed path %s" % symlink_errs(lsf.stdout.decode("utf-8", "replace"), real)[:2])
+    say(symlink_errs("120000 abc 0\ttests/conformance/lnk\n", real) != [], "PLANTED a tracked symlink under tests/conformance/ is red")
+    say(symlink_errs("120000 abc 0\ttests/conformance/lnk\n", ["tools/box/"]) == [], "a tracked symlink outside the list is not an error (the plant above is red for the right reason)")
+    mid = 'f() {\n  ( . "$WFP/../zz-new.sh" && g ) || return 2\n  set -a; . "$WFP/../zz-b.sh"\n  cond || . "$APP/zz-c.sh"\n  if ! ( . "$PFD/zz-d.sh"; f ); then :; fi\n}\n'
+    say(sorted(t for _, t in targets_of_text("deploy/wfp/x.sh", mid)) == ["deploy/zz-b.sh", "deploy/zz-new.sh", "runtime/zz-c.sh", "zz-d.sh"], "PLANTED source statements in the middle of a line (after ( ; || and ! () are all seen %s" % sorted(t for _, t in targets_of_text("deploy/wfp/x.sh", mid)))
+    say(list(targets_of_text("deploy/x.sh", "# . deploy/zz.sh\n")) == [], "a comment is not a source statement")
     say(source_errs(real, ROOT) == [], "every sourced file of a held shell file is held %s" % source_errs(real, ROOT)[:2])
     say(source_errs([e for e in real if e != "deploy/lib/wp-cli-endpoint.sh"], ROOT) != [], "PLANTED the list without deploy/lib/wp-cli-endpoint.sh (sourced by deploy/wfp/lib.sh) is red")
     say(source_errs([e for e in real if e != "deploy/lib/live-site.sh"], ROOT) != [], "PLANTED the list without deploy/lib/live-site.sh (sourced by a file that is itself sourced) is red")

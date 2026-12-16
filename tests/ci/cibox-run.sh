@@ -41,7 +41,22 @@ head=""
 count="?"
 entries=()
 tmp=""
-trap '[ -z "$tmp" ] || rm -f "$tmp" "$tmp.err"' EXIT
+copy=""
+# Runs on every exit. It removes the temp files and the copy of the tree (registered as soon as the copy is created, so a failed copy or cd leaves nothing
+# behind), keeps the exit status of whatever ended the script (a suite failure stays a failure), and turns a passing run into a failure if the copy cannot be removed.
+cleanup() {
+  local crc=$?
+  [ -z "$tmp" ] || rm -f "$tmp" "$tmp.err"
+  if [ -n "$copy" ] && [ -e "$copy" ]; then
+    cd "$root" 2> /dev/null || cd /
+    if ! rm -rf "$copy" || [ -e "$copy" ]; then
+      echo "cibox: FAILED: could not remove the copy $copy"
+      [ "$crc" -ne 0 ] || crc=1
+    fi
+  fi
+  exit "$crc"
+}
+trap cleanup EXIT
 
 # Reads the list into entries. Sets reason and returns 1 on a list this script does not accept (entries is then empty).
 load_list() {
@@ -68,9 +83,14 @@ load_list() {
 # Reads a NUL-separated path list. Sets mcount (files) and mhit (the first path that is under a listed path, or is a .gitattributes file at any level:
 # an attributes rule (eol, filter) can change the bytes of a listed file that the diff does not name).
 match_files() {
-  local path e
+  local path e r
   mhit=""; mcount=0
-  while IFS= read -r -d '' path; do
+  exec 3< "$1" || return 1
+  while :; do
+    path=""
+    IFS= read -r -d '' path <&3
+    r=$?
+    [ "$r" -eq 0 ] || break
     mcount=$((mcount + 1))
     [ -z "$mhit" ] || continue
     if [[ $path == .gitattributes || $path == */.gitattributes ]]; then mhit="$path"; continue; fi
@@ -80,7 +100,11 @@ match_files() {
       elif [[ $path == "$e" ]]; then mhit="$path"; break
       fi
     done
-  done < "$1"
+  done
+  exec 3<&-
+  # git -z ends every path with a NUL: the read ends at end of file (status 1) with nothing left over. Anything else is a failed or cut-off read.
+  if [ "$r" -ne 1 ] || [ -n "$path" ]; then return 1; fi
+  return 0
 }
 
 # Sets verdict and reason. It starts at run and changes to skip only at the very end, on positive evidence.
@@ -102,7 +126,7 @@ decide() {
   fi
   rm -f "$tmp.err"
   local hit=""
-  match_files "$tmp"
+  if ! match_files "$tmp"; then count=$mcount; reason="the list of changed files could not be read completely"; return; fi
   hit=$mhit; count=$mcount
   if [ "$count" -eq 0 ]; then reason="the diff lists no file"; return; fi
   if [ -n "$hit" ]; then reason="a box path changed: $(printf '%s' "$hit" | LC_ALL=C tr -c '[:print:]' '?')"; return; fi
@@ -117,7 +141,7 @@ decide() {
     rc=$?
     if [ "$rc" -ne 0 ]; then reason="git diff of the merge checkout exited $rc: $(head -c 300 "$tmp.err" | tr '\n' ' ')"; rm -f "$tmp.err"; return; fi
     rm -f "$tmp.err"
-    match_files "$tmp"
+    if ! match_files "$tmp"; then reason="the list of changed files of the merge checkout could not be read completely"; return; fi
     if [ -n "$mhit" ]; then reason="a box path changed in the merge checkout: $(printf '%s' "$mhit" | LC_ALL=C tr -c '[:print:]' '?')"; return; fi
   fi
   verdict=skip
@@ -152,17 +176,23 @@ if [ "${#entries[@]}" -eq 0 ]; then
     exit 1
   fi
 fi
-copy=""
 if [ "${#entries[@]}" -gt 0 ]; then
-  copy=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cibox-copy.XXXXXX") || { echo "cibox: FAILED: no temp dir for the copy"; exit 1; }
+  copy=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cibox-copy.XXXXXX") || { copy=""; echo "cibox: FAILED: no temp dir for the copy"; exit 1; }
   for e in "${entries[@]}"; do
     src=${e%/}
-    [ -e "$src" ] || continue
-    mkdir -p "$copy/$(dirname "$src")" && cp -RP "$src" "$copy/$(dirname "$src")/" || { echo "cibox: FAILED: could not copy $e"; exit 1; }
+    # a listed path that is not in the tree is a failure (the list names something the suite would then lack), and so is a symlink anywhere on the path
+    if [ ! -e "./$src" ] && [ ! -L "./$src" ]; then echo "cibox: FAILED: the list names $e, which is not in the tree"; exit 1; fi
+    walk=""
+    IFS=/ read -r -a parts <<< "$src"
+    for comp in "${parts[@]}"; do
+      walk="${walk:+$walk/}$comp"
+      if [ -L "./$walk" ]; then echo "cibox: FAILED: the list entry $e has a symlink component: $walk"; exit 1; fi
+    done
+    mkdir -p "$copy/$(dirname "$src")" && cp -RP -- "./$src" "$copy/$(dirname "$src")/" || { echo "cibox: FAILED: could not copy $e"; exit 1; }
   done
-  # a symlink with an absolute target would let the suite read outside the copy
-  nabs=$(find "$copy" -type l -exec readlink {} + | grep -c '^/' || true)
-  if [ "${nabs:-0}" -ne 0 ]; then echo "cibox: FAILED: the copy holds $nabs symlink(s) with an absolute target"; rm -rf "$copy"; exit 1; fi
+  # the copy holds no symlink at all: one could point out of it (an absolute target, or a relative one that climbs out)
+  if ! links=$(find "$copy" -type l -print); then echo "cibox: FAILED: the scan of the copy for symlinks failed"; exit 1; fi
+  if [ -n "$links" ]; then echo "cibox: FAILED: the copy holds a symlink: ${links#"$copy"/}"; exit 1; fi
   echo "cibox: running the suite from a copy that holds only the ${#entries[@]} paths of $list: $copy"
   cd "$copy" || exit 1
   # any exported variable that points into the real checkout (GITHUB_WORKSPACE, a path of the runner) is moved onto the copy, or the suite could read the real tree through it
@@ -174,6 +204,4 @@ if [ "${#entries[@]}" -gt 0 ]; then
   unset OLDPWD
 fi
 python3 -I tools/box/tests/box-test.py
-rc=$?
-if [ -n "$copy" ]; then cd "$root" && rm -rf "$copy"; fi   # no exec here, so the copy is removed; the suite's exit code is kept
-exit "$rc"
+exit $?   # no exec here: the EXIT trap removes the copy and keeps this status

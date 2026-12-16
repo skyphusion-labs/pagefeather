@@ -10,6 +10,8 @@
 # A sourced file that is missing from the copy is NOT an error to bash (`. x.sh` prints a message and the checks go on), so the copy run
 #   cannot see it. tests/ci/cibox_run_test.py reads every held shell file and fails when a source target it can resolve (`$WFP/x`, the
 #   file's own directory, `$_pg_root/x`, a literal repo path) exists in the tree and is not on this list; list those files too.
+# The copy may hold no symlink and no entry may have a symlink in its path (the step fails), and a listed path that is missing fails the step.
+# The source check follows `.` and `source` after `(`, `;`, `&&`, `||`, `!`, `then` and the like, and resolves $WFP, $APP, $PFD, $_pg_root and BASH_SOURCE forms.
 # A .gitattributes change at any level forces a run, and so does a change that reaches a listed file only through the merge checkout.
 # LIMITS of the self-check: a read by an ABSOLUTE path into the checkout (not through the suite's own location) still finds the file
 # and passes; a symlink with an absolute target is refused by the script, but any other way out of the copy is not seen. A read that is
@@ -39,6 +41,12 @@ tests/prod-guard.sh
 # fake-s3.py, deploy/wfp/lib.sh and the files lib.sh, a-settings.sh and prod-guard.sh source
 deploy/a-settings.sh
 deploy/object-time.sh
+deploy/boot-sql-prefetch.sh
+deploy/db-clock-tick.sh
+deploy/observability.sh
+deploy/pdf-invoice.sh
+deploy/render-conf.sh
+deploy/tf-backend.sh
 deploy/db-query-timeout.sh
 deploy/fault-inject.sh
 deploy/conformance.sh
