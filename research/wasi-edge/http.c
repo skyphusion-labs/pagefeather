@@ -1,5 +1,7 @@
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 
 #include <sapi/embed/php_embed.h>
@@ -8,7 +10,7 @@
 #include "php-probe.h"
 
 struct response_body {
-    uint8_t bytes[4096];
+    uint8_t bytes[256 * 1024];
     size_t length;
     bool overflow;
 };
@@ -28,7 +30,7 @@ static size_t append_php_output(const char *bytes, size_t length)
     return length;
 }
 
-static bool run_php(struct response_body *body)
+static bool run_php(struct response_body *body, const char *program, size_t length)
 {
     char name[] = "pagefeather-wasi";
     char *argv[] = { name, NULL };
@@ -41,7 +43,7 @@ static bool run_php(struct response_body *body)
 
     volatile bool success = false;
     zend_first_try {
-        success = zend_eval_stringl(php_probe, sizeof(php_probe) - 1, NULL, "Pagefeather WASI smoke") == SUCCESS
+        success = zend_eval_stringl(program, length, NULL, "Pagefeather WASI") == SUCCESS
             && EG(exception) == NULL;
     } zend_catch {
         success = false;
@@ -76,11 +78,18 @@ static void send_response(pf_http_types_own_response_outparam_t out, uint16_t st
 
     pf_http_types_own_output_stream_t stream;
     if (pf_http_types_method_outgoing_body_write(pf_http_types_borrow_outgoing_body(body), &stream)) {
-        proxy_list_u8_t data = { bytes, length };
-        pf_io_streams_stream_error_t error;
-        if (!pf_io_streams_method_output_stream_blocking_write_and_flush(
-                pf_io_streams_borrow_output_stream(stream), &data, &error)) {
-            pf_io_streams_stream_error_free(&error);
+        // WASI limits each blocking write to at most 4096 bytes.
+        pf_io_streams_borrow_output_stream_t output = pf_io_streams_borrow_output_stream(stream);
+        for (size_t offset = 0; offset < length;) {
+            size_t remaining = length - offset;
+            size_t count = remaining > 4096 ? 4096 : remaining;
+            proxy_list_u8_t data = { bytes + offset, count };
+            pf_io_streams_stream_error_t error;
+            if (!pf_io_streams_method_output_stream_blocking_write_and_flush(output, &data, &error)) {
+                pf_io_streams_stream_error_free(&error);
+                break;
+            }
+            offset += count;
         }
         pf_io_streams_output_stream_drop_own(stream);
     }
@@ -100,6 +109,12 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool have_path = pf_http_types_method_incoming_request_path_with_query(request_ref, &path);
     bool is_get = method.tag == PF_HTTP_TYPES_METHOD_GET;
     bool is_root = have_path && path.len == 1 && path.ptr[0] == '/';
+    const char wordpress_route[] = "/wordpress";
+    const char proof_route[] = "/wordpress/proof";
+    bool is_wordpress = have_path && path.len == sizeof(wordpress_route) - 1
+        && memcmp(path.ptr, wordpress_route, sizeof(wordpress_route) - 1) == 0;
+    bool is_proof = have_path && path.len == sizeof(proof_route) - 1
+        && memcmp(path.ptr, proof_route, sizeof(proof_route) - 1) == 0;
     pf_http_types_method_free(&method);
     if (have_path) {
         proxy_string_free(&path);
@@ -107,16 +122,29 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     pf_http_types_incoming_request_drop_own(request);
 
     uint8_t unavailable[] = "Not found\n";
-    if (!is_get || !is_root) {
+    if (!is_get || (!is_root && !is_wordpress && !is_proof)) {
         send_response(out, 404, "text/plain", unavailable, sizeof(unavailable) - 1);
         return;
     }
 
-    struct response_body body = { 0 };
-    if (!run_php(&body)) {
-        uint8_t failure[] = "PHP smoke failed\n";
+    if ((is_wordpress || is_proof) && access("/pf-site/boot.php", R_OK) != 0) {
+        uint8_t no_mount[] = "WordPress fixture volume unavailable\n";
+        send_response(out, 503, "text/plain", no_mount, sizeof(no_mount) - 1);
+        return;
+    }
+
+    struct response_body *body = calloc(1, sizeof(*body));
+    const char wordpress_page[] = "$pf_wasi_render_page = true; require '/pf-site/boot.php';";
+    const char wordpress_proof[] = "$pf_wasi_render_page = false; require '/pf-site/boot.php';";
+    const char *program = is_root ? php_probe : (is_wordpress ? wordpress_page : wordpress_proof);
+    if (!body || !run_php(body, program, strlen(program))) {
+        free(body);
+        uint8_t failure[] = "PHP execution failed\n";
         send_response(out, 500, "text/plain", failure, sizeof(failure) - 1);
         return;
     }
-    send_response(out, 200, "application/json", body.bytes, body.length);
+
+    send_response(out, 200, is_wordpress ? "text/html; charset=utf-8" : "application/json",
+                  body->bytes, body->length);
+    free(body);
 }

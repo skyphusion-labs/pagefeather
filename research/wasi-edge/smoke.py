@@ -3,17 +3,20 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+sys.dont_write_bytecode = True
+from wordpress import runtime_pin
 
-def verify(origin):
+
+def verify(origin, have_wordpress):
     for _ in range(80):
         try:
             reply = urlopen(origin + '/', timeout=30)
@@ -25,8 +28,7 @@ def verify(origin):
     else:
         raise RuntimeError('The local WASI host did not start')
 
-    build = (Path(__file__).resolve().parents[2] / 'runtime/build.sh').read_text()
-    wp = re.search(r'^WP_VERSION=([0-9.]+)$', build, re.MULTILINE)[1]
+    wp = runtime_pin('WP_VERSION')
     expected = {'php': '8.5.9', 'wordpress': wp, 'sqlite_result': 323, 'wordpress_filter_result': 324}
 
     def check(response):
@@ -51,13 +53,45 @@ def verify(origin):
                     raise
     print(json.dumps(expected))
 
+    if not have_wordpress:
+        try:
+            with urlopen(origin + '/wordpress', timeout=5) as response:
+                raise RuntimeError(f'An unmounted WordPress request returned HTTP {response.status}')
+        except HTTPError as error:
+            with error:
+                if error.code != 503 or error.read() != b'WordPress fixture volume unavailable\n':
+                    raise
+        return
+
+    with urlopen(origin + '/wordpress/proof', timeout=10) as response:
+        proof = json.load(response)
+        if response.status != 200 or proof != {
+            'wordpress': wp, 'title': 'Pagefeather WASI fixture', 'post_count': 1,
+            'first_post': 'Hello world!', 'init_count': 1, 'database': ':memory:',
+            'rest_status': 200, 'rest_post_title': 'Hello world!',
+        }:
+            raise RuntimeError(f'Unexpected WordPress installation or REST result: {proof}')
+    with urlopen(origin + '/wordpress', timeout=10) as response:
+        html = response.read()
+        if (response.status != 200 or response.headers.get_content_type() != 'text/html'
+                or len(html) <= 4096 or not html.startswith(b'<!doctype html>')
+                or b'<title>Pagefeather WASI fixture</title>' not in html
+                or b'<h1>Hello world!</h1>' not in html or not html.rstrip().endswith(b'</html>')):
+            raise RuntimeError(f'Unexpected WordPress page ({len(html)} bytes): {html[:512]!r}')
+    print(json.dumps({**proof, 'homepage_bytes': len(html)}))
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('host', choices=('fastedge', 'spin'))
     parser.add_argument('artifact', type=Path)
     parser.add_argument('--runner', type=Path, required=True)
+    filesystem = parser.add_mutually_exclusive_group()
+    filesystem.add_argument('--site', type=Path, help='Private WordPress fixture directory mounted in Spin')
+    filesystem.add_argument('--embedded-site', action='store_true', help='The component contains the fixture filesystem')
     args = parser.parse_args()
+    if args.site and args.host != 'spin':
+        parser.error('--site requires the Spin local host')
     artifact = args.artifact.resolve(strict=True)
     runner = args.runner.resolve(strict=True)
     with socket.socket() as listener:
@@ -72,7 +106,7 @@ def main():
                        '--wasi-http', 'true', '--max-duration', '1000', '-m', str(128 * 1024 * 1024)]
         else:
             shutil.copyfile(artifact, work / 'site.wasm')
-            (work / 'spin.toml').write_text('''spin_manifest_version = 2
+            manifest = '''spin_manifest_version = 2
 [application]
 name = "pagefeather-wasi"
 version = "0.1.0"
@@ -81,13 +115,17 @@ route = "/..."
 component = "site"
 [component.site]
 source = "site.wasm"
-''')
+'''
+            if args.site:
+                shutil.copytree(args.site.resolve(strict=True), work / 'wordpress-site')
+                manifest += 'files = [{ source = "wordpress-site", destination = "/pf-site" }]\n'
+            (work / 'spin.toml').write_text(manifest)
             command = [str(runner), 'up', '--listen', address]
 
         with (work / 'host.log').open('w+') as log, subprocess.Popen(
                 command, cwd=work, stdout=log, stderr=log) as server:
             try:
-                verify('http://' + address)
+                verify('http://' + address, bool(args.site or args.embedded_site))
             except (OSError, RuntimeError, ValueError):
                 log.seek(0)
                 print(log.read()[-4000:])

@@ -7,10 +7,13 @@ the WordPress archive pinned in `runtime/build.sh`. The PHP probe writes
 to an in-memory SQLite database, reads the result, and runs that result
 through a WordPress filter.
 
-The probe uses a PHP 8.5.9 SDK to test the host interface. Pagefeather's
-pinned PHP build, WordPress bootstrap and routing, durable databases,
-and writable media remain outside this probe. No provider
-credentials, deployment, or conformance bucket are needed.
+The component uses a PHP 8.5.9 SDK to test the host interface. Spin
+can mount a staged WordPress fixture at `/pf-site`. Each request
+installs a fresh WordPress 7.2 site in SQLite, runs the main query,
+and serves either the theme-rendered homepage or a proof that queries
+the WordPress posts REST route. Pagefeather's pinned PHP build, durable
+databases, and writable media remain open. These tests require no
+provider credentials or conformance bucket.
 
 ## Build and verify
 
@@ -39,11 +42,58 @@ The smoke checks two successful requests and two refused requests
 on each host. The FastEdge smoke sets a 1 second execution limit
 and a 128 MiB memory limit. The test does not measure peak memory.
 
-## Local result
+## Boot and render the WordPress fixture
 
-On December 16, 2026, the same 23,837,295-byte component passed on macOS
-arm64 in FastEdge Run 0.23.0 and Spin 4.3.1. PHP reported 8.5.9,
-WordPress core reported 7.2, the SQLite query returned 323, and the
-WordPress filter returned 324. The component was validated with
-wasm-tools 1.264.0. Its SHA-256 was
-`d999c14fbf18febb061d5ba6e1fafd689dd789aaa80f6a5017d51b57c7c02e1c`.
+Use a clean checkout of the SQLite Integration pinned by
+`runtime/build.sh`. The stage command builds a separate fixture
+directory. It includes the same SQLite driver as the Pagefeather
+build and a small classic theme. The schema installer uses WordPress's
+existing connection so SQLite keeps the schema and data together in
+the same in-memory database.
+
+```sh
+python3 research/wasi-edge/wordpress.py stage "$wordpress_zip" "$site" \
+  --sqlite-checkout "$sqlite_checkout"
+python3 research/wasi-edge/smoke.py spin "$out/pagefeather-wasi.wasm" \
+  --runner "$spin" --site "$site"
+```
+
+The mounted smoke checks the title and first post in the rendered
+homepage and in the REST response. The WASI HTTP adapter writes the
+page in chunks of at most 4096 bytes, the standard's limit for one
+blocking stream write. The mount holds the code and theme. The
+database starts empty on each request.
+
+## Try an embedded filesystem
+
+The FastEdge local runner has no filesystem mount option. The ordinary
+component returns HTTP 503 on the WordPress route when the fixture is
+missing. To reproduce the embedded filesystem experiment, build
+[WASI Virt at `5b0c24a4`](https://github.com/bytecodealliance/WASI-Virt/tree/5b0c24a48302e45babbb7cf0c4bbaf01c9d1de49)
+with `cargo build --release --locked`. Then compose the same staged
+fixture into the component as a read-only directory.
+
+```sh
+wasi-virt "$out/pagefeather-wasi.wasm" --mount "/pf-site=$site" \
+  --allow-all --allow-fs=false --wasi-version 0.2.6 \
+  -o "$out/pagefeather-wordpress.wasm"
+wasm-tools validate "$out/pagefeather-wordpress.wasm"
+python3 research/wasi-edge/smoke.py fastedge "$out/pagefeather-wordpress.wasm" \
+  --runner "$fastedge_run" --embedded-site
+```
+
+## Local results
+
+On macOS arm64 on December 16, 2026, the ordinary 23,838,193-byte
+component passed the PHP, SQLite and WordPress filter checks in
+FastEdge Run 0.23.0 and Spin 4.3.1. With the mounted fixture, Spin
+also passed the installation, REST and homepage checks. The
+homepage was 20,822 bytes. The component's SHA-256 was
+`7b09ebc6336b5786eb98e567d713da7b36d4a542972bc3e7a44a0ca8ecf27fa8`.
+
+The 51,440,243-byte embedded component passed wasm-tools 1.264.0
+validation and had no external filesystem imports. FastEdge Run
+returned HTTP 530 because a core module defined two function tables
+and the pooling allocator permits one per module. Spin returned
+HTTP 500 because the composed HTTP handler had a resource type
+mismatch. Both failures happened before PHP ran.

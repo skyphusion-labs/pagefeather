@@ -1,0 +1,102 @@
+"""Prepare the probe source or the full local WordPress fixture."""
+
+import argparse
+import base64
+import hashlib
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from zipfile import ZipFile
+
+
+HERE = Path(__file__).resolve().parent
+RUNTIME = HERE.parents[1] / 'runtime'
+
+
+def runtime_pin(name):
+    build = (RUNTIME / 'build.sh').read_text()
+    match = re.search(rf'^{name}=([a-zA-Z0-9.]+)$', build, re.MULTILINE)
+    if not match:
+        raise ValueError(f'Missing {name} in the runtime build')
+    return match[1]
+
+
+def verify_archive(archive):
+    if hashlib.sha1(archive.read_bytes()).hexdigest() != runtime_pin('WP_SHA1'):
+        raise ValueError('WordPress archive does not match the runtime pin')
+
+
+def pack(archive, output):
+    entries = ('version.php', 'plugin.php', 'class-wp-hook.php', 'class-wp-filter-sentinel.php')
+    with ZipFile(archive) as files:
+        outer = '$pf_core = [\n'
+        for name in entries:
+            source = files.read('wordpress/wp-includes/' + name)
+            outer += f"    '{name}' => base64_decode('{base64.b64encode(source).decode()}'),\n"
+    source = (outer + '];\n' + (HERE / 'probe.php').read_text().removeprefix('<?php\n')).encode()
+    with output.open('w') as header:
+        header.write('static const char php_probe[] = {\n')
+        for offset in range(0, len(source), 16):
+            header.write('    ' + ', '.join(f'0x{byte:02x}' for byte in source[offset:offset + 16]) + ',\n')
+        header.write('    0,\n};\n')
+
+
+def stage(archive, sqlite_checkout, output):
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(sqlite_checkout), *args], text=True).strip()
+
+    if git('rev-parse', 'HEAD') != git('rev-parse', runtime_pin('SQLITE_DI_REF') + '^{commit}') or git('status', '--porcelain'):
+        raise ValueError('Use a clean SQLite Integration checkout at the runtime pin')
+    output.mkdir()
+    with ZipFile(archive) as files:
+        files.extractall(output)
+    site = output / 'wordpress'
+    plugin = site / 'wp-content/plugins/sqlite-database-integration'
+    shutil.copytree(sqlite_checkout / 'packages/plugin-sqlite-database-integration', plugin)
+    shutil.copyfile(plugin / 'db.copy', site / 'wp-content/db.php')
+
+    # Use the same existing connection for the schema and data on the in-memory database.
+    installer = plugin / 'wp-includes/sqlite/install-functions.php'
+    text, count = re.subn(r'\$translator = new WP_MySQL_On_SQLite\(.*?\);\s*\$translator->setAttribute\([^;]*;[^\n]*',
+                          '$translator = $wpdb->dbh;', installer.read_text(), count=1, flags=re.S)
+    if count != 1:
+        raise ValueError('The SQLite install connection patch did not apply')
+    installer.write_text(text)
+
+    fixture = HERE / 'wordpress'
+    themes = site / 'wp-content/themes'
+    for theme in themes.iterdir():
+        if theme.is_dir():
+            shutil.rmtree(theme)
+    theme = themes / 'pagefeather-wasi-fixture'
+    theme.mkdir()
+    for name in ('index.php', 'style.css'):
+        shutil.copyfile(fixture / name, theme / name)
+    shutil.copyfile(fixture / 'wp-config.php', site / 'wp-config.php')
+    shutil.copyfile(fixture / 'boot.php', output / 'boot.php')
+    subprocess.run(['bash', str(RUNTIME / 'prune-php-tree.sh'), str(site)], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest='command', required=True)
+    pack_probe = actions.add_parser('pack')
+    stage_site = actions.add_parser('stage')
+    for command in (pack_probe, stage_site):
+        command.add_argument('archive', type=Path)
+        command.add_argument('output', type=Path)
+    stage_site.add_argument('--sqlite-checkout', type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        verify_archive(args.archive)
+        if args.command == 'pack':
+            pack(args.archive, args.output)
+        else:
+            stage(args.archive, args.sqlite_checkout, args.output)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f'{error}\n')
+
+
+if __name__ == '__main__':
+    main()

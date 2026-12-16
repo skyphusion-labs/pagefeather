@@ -11,7 +11,7 @@ out=${1:?usage: build.sh OUTPUT_DIRECTORY}
 : "${WORDPRESS_ARCHIVE:?set WORDPRESS_ARCHIVE to the ZIP pinned by runtime/build.sh}"
 
 mkdir -p "$out"
-python3 "$here/pack-probe.py" "$WORDPRESS_ARCHIVE" "$out/php-probe.h"
+python3 "$here/wordpress.py" pack "$WORDPRESS_ARCHIVE" "$out/php-probe.h"
 # PHP's outbound HTTP wrapper ships bindings for the same WASI interfaces.
 "$WIT_BINDGEN" c --world proxy --type-section-suffix pagefeather \
     --rename 'wasi:clocks/monotonic-clock@0.2.8=pf_monotonic_clock' \
