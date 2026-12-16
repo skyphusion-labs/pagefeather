@@ -19,7 +19,7 @@ Lead side, LEAD_DIR/lane-<letter>/ (lead-only; the baselines are per account: LE
   kinds.json per kind: {"cf": {"policies": [...], "life_s": N<=10800, "life_reason": "..."(needed above 3 h)}, "public": {"WFP_SAAS_ZONE_ID": ...}, "azure": bool, "doc": "path:line", "exclusive": bool (the c1 row)}
 Fixed here, never by a job: the box stem, plan vc2-2c-2gb, region lax, outputs results.tgz?, --creds, the names of box_env().
 Usage: python3 -I broker.py --lanes PATH --lane P --receipt PATH     run
-       python3 -I broker.py --scan P   scan a file or a directory (recursive): exit 0 clean, 1 hit, 2 control failed (or nothing to scan)
+       python3 -I broker.py --scan P --lanes PATH --lane LETTER --receipt PATH   scan a file or a directory (recursive): exit 0 clean, 1 hit, 2 control failed (or nothing to scan)
        python3 -I broker.py --selftest planted controls go red, a clean set goes green; no network, no lead files
 """
 import base64, datetime, fcntl, fnmatch, hashlib, hmac, io, json, os, posixpath, re, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, urllib.parse, urllib.request, urllib.error
@@ -62,7 +62,7 @@ AZ_KEYS = AZ_PUBLIC_KEYS + (AZ_SECRET_KEY,)
 BOX_NAME_KEYS = ("NAMESPACE", "WFP_OUTBOUND", "WFP_SITEMAP_TITLE", "WFP_PROBE", "WFP_STATE_BUCKET")   # the broker writes these (MUST 4); a kind or a job cannot
 PUBLIC_KEYS = ("CLOUDFLARE_ACCOUNT_ID", "WFP_SAAS_ZONE_ID", "PSCALE_ORG") + AZ_PUBLIC_KEYS + BOX_NAME_KEYS   # TM-v3-12, TM-RC1212-5, TM-MR1214-4
 SECRET_KEYS = ("CLOUDFLARE_API_TOKEN", "PLANETSCALE_SERVICE_TOKEN_ID", "PLANETSCALE_SERVICE_TOKEN", AZ_SECRET_KEY)
-KIND_PUBLIC_KEYS = ("WFP_SAAS_ZONE_ID",)           # what kinds.json "public" may name; the Azure keys come only from azure-admin.env, the names from box_env
+KIND_PUBLIC_KEYS = ("WFP_SAAS_ZONE_ID",)           # what kinds.json "public" may name; the Azure keys come only from azure-admin-<server>.env, the names from box_env
 PS_ALLOWED_ACCESS = ("create_databases",)          # never delete_databases (TM-v3-5)
 SLEEP = time.sleep
 RUN_RE = par.STEM_RE                                                # the PlanetScale helpers (unused this sprint) read these two names
@@ -284,6 +284,18 @@ def lead(name):
     if not LEAD_DIR or not JOB:
         raise Refused("the lane is not configured")
     return os.path.join(LEAD_DIR, "lane-" + JOB, name)
+
+
+OLD_AZURE_FILE = "azure-admin.env"   # the rc1212 single-server file: no longer read, so one left in a lane dir is refused at the start and read as a needle
+
+
+def lane_azure_hosts():
+    """The sprint hosts the receipt binds to a box of THIS lane (sorted); [] without a receipt. The one place that answers "which servers did this lane use"."""
+    r = RECEIPT["inner"]
+    if not isinstance(r, dict):
+        return []
+    boxes = r.get("boxes") or {}
+    return sorted({h for j, h in (r.get("hosts") or {}).items() if str(boxes.get(j, "")).startswith(PREFIX)})
 
 
 def azure_admin_files():
@@ -1434,7 +1446,7 @@ def mint_ps(run, cfg, now=None):
 def validate_creds(kv, known_secrets=(), azure=False, stem=None):
     """The creds file holds exactly: the job-account id and the per-box token(s), plus the named public keys; the Azure keys only for a kind the lead marks azure. Never a broker key
     (TM-v3-12). Refused: any ARM_*, AZURE_* or az login material (TM-RC1212-4); any key or value that holds pf-mysql-test or rg-pf-mysql-test, in any case, also after
-    URL-decoding and base64-decoding (MUST 3); an Azure host that is not rc1212*.mysql.database.azure.com; an Azure admin password under 40 characters."""
+    URL-decoding and base64-decoding (MUST 3); an Azure host that is not one of the exact sprint hosts (parallel.SPRINT_AZURE_HOSTS); an Azure admin password under 40 characters."""
     for k, v in kv.items():
         if azure_mgmt_material(k, v):
             raise Refused("creds key %s is Azure management material (TM-RC1212-4)" % k)
@@ -1491,7 +1503,7 @@ def check_exclusive_idle(cfg, now):
 
 def mint_set(run, cfg, known_secrets=()):  # run is the box stem
     """Mint this box's token set (scopes from the lead's kinds.json, never the job file) and write its creds file. An azure kind also gets the three Azure keys of
-    azure-admin.env (checked before any mint)."""
+    azure-admin-<server>.env, the server the receipt binds to this box (checked before any mint)."""
     new_live_tokens(run)
     az = cfg.get("azure") is True
     if cfg.get("ps"):
@@ -1632,7 +1644,7 @@ def static_secret_values():
     for p in (lead("mint.tok"), lead("sweep.tok"), os.path.join(S, "r2.tok")):
         if os.path.exists(p):
             vals.append(open(p).read().strip())
-    for az in azure_admin_files():   # TM-RC1212-12: every Azure admin password (one file per server) is a value the scan looks for in every form
+    for az in azure_admin_files() + [p for p in (lead(OLD_AZURE_FILE),) if os.path.exists(p)]:   # TM-RC1212-12: every Azure admin password (one file per server) is a value the scan looks for in every form
         try:
             pw = envfile(az).get(AZ_SECRET_KEY)
         except OSError:
@@ -2233,7 +2245,7 @@ def validate_kinds_static(kinds):
             raise Refused("kind %r: %s" % (k, ex))
         pub = c.get("public") or {}
         if any(x not in KIND_PUBLIC_KEYS for x in pub):
-            raise Refused("kind %r public keys must be within %s (the account id and the box names are the broker's, the Azure keys come from azure-admin.env)" % (k, list(KIND_PUBLIC_KEYS)))
+            raise Refused("kind %r public keys must be within %s (the account id and the box names are the broker's, the Azure keys come from azure-admin-<server>.env)" % (k, list(KIND_PUBLIC_KEYS)))
         if "WFP_SAAS_ZONE_ID" in pub and (not ZONE_ID or pub["WFP_SAAS_ZONE_ID"] != ZONE_ID):
             raise Refused("kind %r WFP_SAAS_ZONE_ID is not the zone of this lane's account (or the lane has no zone)" % k)
         for pol in c["cf"].get("policies") or []:  # structure only; permission names are checked against the account at mint time
@@ -2246,7 +2258,7 @@ def validate_kinds_static(kinds):
 
 
 
-LEAD_FILES = ("mint.tok", "sweep.tok", "kinds.json", "perm_allow.json")   # per lane; plus the account's baseline_<account8>.json and, for an azure kind, azure-admin.env
+LEAD_FILES = ("mint.tok", "sweep.tok", "kinds.json", "perm_allow.json")   # per lane; plus the account's baseline_<account8>.json and, for an azure kind, azure-admin-<server>.env
 
 
 RECEIPT_FILE_PATHS = (("rules_sha256", os.path.join("preflight", "broker_adapter.py")), ("preflight_sha256", "preflight.py"), ("box_job_sha256", "box-job.sh"))   # relative to the broker dir's parent
@@ -2261,7 +2273,7 @@ def _rb(p):
 
 
 def broker_source_files():
-    """{file name: bytes} of EVERY *.py file of this broker directory (receipt_format 2, broker_sha256): the code that runs is the code the preflight hashed."""
+    """{file name: bytes} of EVERY *.py file of this broker directory (receipt_format 3, broker_sha256): the code that runs is the code the preflight hashed."""
     return {fn: _rb(os.path.join(HERE, fn)) for fn in sorted(os.listdir(HERE)) if fn.endswith(".py") and os.path.isfile(os.path.join(HERE, fn))}
 
 
@@ -2318,11 +2330,22 @@ def preflight():
     check_receipt(RECEIPT["data"])
     kinds = load_kinds_checked()   # the bytes the preflight hashed (MUST 21)
     validate_kinds_static(kinds)
+    if os.path.exists(lead(OLD_AZURE_FILE)):
+        raise Refused("%s is in the lane dir: it is no longer read (one file per server now). Remove it, or rename it to its server's azure-admin-<server>.env" % OLD_AZURE_FILE)
+    rin = RECEIPT["inner"]
+    for j_, stem_ in sorted(rin["boxes"].items()):   # ernst #2665 SHOULD 4: a job's host is checked here, not at the mint (a mint refusal halts every lane on the account)
+        if not str(stem_).startswith(PREFIX):
+            continue
+        cfg_ = kinds.get(rin["kinds"].get(j_))
+        if isinstance(cfg_, dict) and cfg_.get("azure") is True:
+            par.host_for_box(rin, stem_)   # Refused: an azure job with no sprint host
+        elif j_ in (rin.get("hosts") or {}):
+            raise Refused("job %s (box %s) has a database host and its kind %r is not azure" % (j_, stem_, rin["kinds"].get(j_)))
     if any(c.get("azure") for c in kinds.values()):
-        mine = {h for j, h in (RECEIPT["inner"].get("hosts") or {}).items() if str(RECEIPT["inner"]["boxes"].get(j, "")).startswith(PREFIX)}
+        mine = lane_azure_hosts()
         if not mine:
             raise Refused("an azure kind and no job of this lane has a sprint database host in the receipt (MUST 17)")
-        for h_ in sorted(mine):
+        for h_ in mine:
             load_azure_admin(h_)
     load_results_bucket()
     ALLOW = load_allow()
@@ -2544,8 +2567,9 @@ def guard_halt(full_diff, run):
 
 def scan_sources():
     """R2 ernst MUST 3: (loaded, missing): the names of the value sources --scan reads. Expected: the Vultr key, box.env, mint.tok, sweep.tok, pscale-admin.tok, and
-    azure-admin.env when kinds.json has an azure kind (kinds.json itself must read). An expected source that is absent or empty is `missing`; optional ones (r2.tok, the Free mint
-    env) are listed when present. A source that is not there makes a clean answer meaningless, so --scan exits 2."""
+    the azure-admin-<server>.env of EVERY host the receipt binds to a box of this lane, when kinds.json has an azure kind (kinds.json itself must read). A file of a server that was
+    destroyed and removed is therefore missing, not forgotten. An expected source that is absent or empty is `missing`; optional ones (r2.tok, the Free mint env) are listed when
+    present. A source that is not there makes a clean answer meaningless, so --scan exits 2."""
     def have(p):
         try:
             return os.path.getsize(p) > 0
@@ -2557,12 +2581,17 @@ def scan_sources():
     kinds = load_json("kinds.json")
     if isinstance(kinds, dict) and kinds:
         if any(isinstance(c, dict) and c.get("azure") is True for c in kinds.values()):
-            afs = azure_admin_files()
-            expected.extend((os.path.basename(f), f) for f in afs)
-            if not afs:
-                missing.append("azure-admin-<server>.env (kinds.json has an azure kind and no server file is here)")
+            hosts = lane_azure_hosts()
+            if RECEIPT["inner"] is None:
+                missing.append("the preflight receipt (--receipt R: it names the servers this lane used)")
+            elif not hosts:
+                missing.append("a sprint database host in the receipt for this lane (kinds.json has an azure kind)")
+            for h_ in hosts:
+                expected.append((azure_admin_name(h_), lead(azure_admin_name(h_))))
+            if os.path.exists(lead(OLD_AZURE_FILE)):
+                loaded.append(OLD_AZURE_FILE + " (an old file: read as a needle; remove it)")
     else:
-        missing.append("kinds.json (it says whether azure-admin.env is expected)")
+        missing.append("kinds.json (it says whether azure-admin-<server>.env is expected)")
     for name, p in expected:
         (loaded if have(p) else missing).append(name)
     for name, p in optional:
@@ -2573,7 +2602,8 @@ def scan_sources():
 
 def scan_main(path):
     """--scan P: exit 0 clean, 1 hit, 2 control failed, a value source missing (printed), or nothing was scanned: an empty tree proves nothing. P is a file or a directory (recursive).
-    Every value source it loaded is printed first. Run it BEFORE azure-admin.env is removed at teardown: after that the password is no longer a needle."""
+    Every value source it loaded is printed first. Run it BEFORE azure-admin-<server>.env is removed at teardown: a file that is gone for a server the receipt names is MISSING (exit 2).
+    The lane and the receipt come from the command line (scan_cli)."""
     if not os.path.exists(path) and not os.path.islink(path):
         print("scan target does not exist: could not measure"); return 2
     loaded, missing = scan_sources()
@@ -2788,7 +2818,7 @@ def selftest(quiet=False):
             "quoted password": {AZ_SECRET_KEY: '"' + azpw + '"'},
             "password with a hyphen": {AZ_SECRET_KEY: azpw[:20] + "-" + azpw[20:]},
             "password with a newline": {AZ_SECRET_KEY: azpw + "\n"},
-            "host not rc1212": {"AZ_MYSQL_HOST": "other-mysql.mysql.database.azure.com"},
+            "host not a sprint host": {"AZ_MYSQL_HOST": "other-mysql.mysql.database.azure.com"},
             "a pf-mysql-* host that is not the live one": {"AZ_MYSQL_HOST": "pf-mysql-2.mysql.database.azure.com"},
             "a sprint host in upper case": {"AZ_MYSQL_HOST": "MR1214P-MYSQL-1.MYSQL.DATABASE.AZURE.COM"},
             "a sprint host with a trailing dot": {"AZ_MYSQL_HOST": "mr1214p-mysql-1.mysql.database.azure.com."},
@@ -3192,10 +3222,33 @@ def main(argv=None):
 
 
 
+def scan_cli(argv):
+    """--scan P --lanes PATH --lane LETTER --receipt PATH: the lane and the receipt are needed to know which server files the scan must find (ernst #2665 MUST 1). Exit 2 on a refusal."""
+    opts, a = {}, list(argv)
+    while a:
+        k = a.pop(0)
+        if k not in ("--scan", "--lanes", "--lane", "--receipt") or not a or k in opts:
+            print(SCAN_USAGE); return 2
+        opts[k] = a.pop(0)
+    if set(opts) != {"--scan", "--lanes", "--lane", "--receipt"}:
+        print(SCAN_USAGE); return 2
+    try:
+        lanes, RECEIPT["lanes_bytes"] = par.read_lanes(opts["--lanes"])
+        configure_lane(lanes, opts["--lane"])
+        RECEIPT["data"] = load_receipt(opts["--receipt"])
+        check_receipt(RECEIPT["data"])
+        return scan_main(opts["--scan"])
+    except Refused as ex:
+        print("scan refused:", ex, ": could not measure"); return 2
+
+
+SCAN_USAGE = "usage: broker.py --scan P --lanes PATH --lane LETTER --receipt PATH"
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 2 and sys.argv[1] == "--selftest":
         ok_, bad_ = selftest()
         sys.exit(0 if ok_ else 1)
-    if len(sys.argv) == 3 and sys.argv[1] == "--scan":
-        sys.exit(scan_main(sys.argv[2]))
+    if "--scan" in sys.argv[1:]:
+        sys.exit(scan_cli(sys.argv[1:]))
     sys.exit(main())

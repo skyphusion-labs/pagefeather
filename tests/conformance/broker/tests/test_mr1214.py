@@ -535,11 +535,24 @@ class Must17and20cHost(B4Case):
     def test_two_boxes_on_one_host_are_red_unless_the_plan_marks_it_shareable(self):
         h, h2 = "mr1214w-mysql-1" + self.AZ, "mr1214w-mysql-2" + self.AZ
         with self.assertRaises(b.Refused): par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h})
-        with self.assertRaises(b.Refused): par.check_hosts({"mr1214w-b01": h, "mr1214p-b01": h}, [h2])   # sharing another host does not share this one, also across lanes
+        with self.assertRaises(b.Refused): par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h}, [h2])   # sharing another host does not share this one
         self.assertTrue(par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h}, [h]))
         self.assertTrue(par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h2}))
         for bad in (["pf-mysql-test" + self.AZ], ["other" + self.AZ], "mr1214w-mysql-1", [None]):
             with self.assertRaises(b.Refused, msg=repr(bad)): par.check_hosts({"mr1214w-b01": h}, bad)
+
+    def test_a_lane_may_use_only_its_own_servers(self):
+        """ernst #2665 SHOULD 5: lane p only mr1214p-*, lane w only mr1214w-*, rc1212-mysql the latency lane l only. An explicit map, no pattern."""
+        want = {"rc1212-mysql": "l", "mr1214p-mysql-1": "p", "mr1214p-mysql-2": "p", "mr1214w-mysql-1": "w", "mr1214w-mysql-2": "w", "mr1214w-mysql-3": "w"}
+        for n, lane in want.items():
+            self.assertTrue(par.check_hosts({"mr1214%s-b01" % lane: n + self.AZ}), n)   # the control: its own lane is green
+            for other in "plw":
+                if other != lane:
+                    with self.assertRaises(b.Refused, msg="%s on lane %s" % (n, other)): par.check_hosts({"mr1214%s-b01" % other: n + self.AZ})
+        # the same through the receipt the broker verifies: a lane p box bound to a lane w server
+        jobs = {"a1": ("mr1214p-b01", JOB_BODY)}
+        with self.assertRaises(b.Refused): par.verify_receipt(make_receipt_for(self.lanes, jobs=jobs, hosts={"a1": "mr1214w-mysql-1" + self.AZ}), self.lanes, "p", RECEIPT_FILES)
+        self.assertTrue(par.verify_receipt(make_receipt_for(self.lanes, jobs=jobs, hosts={"a1": "mr1214p-mysql-1" + self.AZ}), self.lanes, "p", RECEIPT_FILES))
 
     def test_a_box_with_no_host_is_red(self):
         for none in (None, ""):

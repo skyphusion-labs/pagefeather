@@ -1,6 +1,6 @@
 """R2 ernst (2026-12-13) controls carried into mr1214: one test class per MUST and SHOULD of ernst's review of the rc1212 broker (#2232 comment 7667374387). Offline; nothing touches the network."""
 import contextlib, gzip, io, json, os, subprocess, sys, tarfile, unittest
-from _h import b, par, B4Case, FakeCF, ok, H, OUT, PAID
+from _h import b, par, B4Case, FakeCF, ok, H, OUT, PAID, JOB_BODY
 from test_scan import make_set, needle_set, TOK, AZPW, PID
 
 
@@ -22,6 +22,9 @@ class Lock(B4Case):
 
 
 
+OLDPW = "Qq7" * 14 + "zz"   # the password in an old azure-admin.env
+
+
 class ScanSources(B4Case):
     """MUST 3: --scan names each value source it loaded and exits 2 when an expected one is missing."""
 
@@ -40,9 +43,12 @@ class ScanSources(B4Case):
         b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr.key")
         for p in (b.VULTR_KEY_FILE, os.path.join(b.S, "box.env"), b.lead("mint.tok"), b.lead("sweep.tok")):
             open(p, "w").write("v\n")
-        self.lead("kinds.json", {"k": {"cf": {}, "azure": azure}})
+        AZ = ".mysql.database.azure.com"
+        self.arm_kinds({"k": {"cf": {}, "azure": azure}}, jobs={"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)},
+                       hosts={"a1": "mr1214p-mysql-1" + AZ, "a2": "mr1214p-mysql-2" + AZ} if azure else None)   # two servers bound to boxes of lane p
         if azure:
-            open(b.lead("azure-admin-rc1212-mysql.env"), "w").write("x=y\n")
+            for n in ("mr1214p-mysql-1", "mr1214p-mysql-2"):
+                open(b.lead("azure-admin-%s.env" % n), "w").write("x=y\n")
 
     def scan(self):
         buf = io.StringIO()
@@ -54,31 +60,81 @@ class ScanSources(B4Case):
         self.sources(azure=True)
         rc, out = self.scan()
         self.assertEqual(rc, 0, out)
-        for name in ("vultr api key", "box.env", "mint.tok", "sweep.tok", "azure-admin-rc1212-mysql.env"):
+        for name in ("vultr api key", "box.env", "mint.tok", "sweep.tok", "azure-admin-mr1214p-mysql-1.env", "azure-admin-mr1214p-mysql-2.env"):
             self.assertIn("secret source loaded: " + name, out)
         self.assertNotIn("MISSING", out)
 
     def test_each_missing_source_exits_2_and_is_named(self):
         for name, path in (("vultr api key", lambda: b.VULTR_KEY_FILE), ("box.env", lambda: os.path.join(b.S, "box.env")), ("mint.tok", lambda: b.lead("mint.tok")),
-                           ("sweep.tok", lambda: b.lead("sweep.tok")), ("azure-admin-rc1212-mysql.env", lambda: b.lead("azure-admin-rc1212-mysql.env"))):
+                           ("sweep.tok", lambda: b.lead("sweep.tok")), ("azure-admin-mr1214p-mysql-1.env", lambda: b.lead("azure-admin-mr1214p-mysql-1.env")),
+                           ("azure-admin-mr1214p-mysql-2.env", lambda: b.lead("azure-admin-mr1214p-mysql-2.env"))):
             self.sources(azure=True)
             os.unlink(path())
             rc, out = self.scan()
-            self.assertEqual(rc, 2, name + out); self.assertIn("secret source MISSING: " + (name[:12] if name.startswith("azure-admin-") else name), out)   # a server file that is gone is named by its pattern
+            self.assertEqual(rc, 2, name + out); self.assertIn("secret source MISSING: " + name, out)   # a server file that is gone is named exactly
             self.sources(azure=True)
             open(path(), "w").write("")   # an empty file is no source either
             rc, out = self.scan()
-            self.assertEqual(rc, 2, name + " (empty)"); self.assertIn("secret source MISSING: " + (name[:12] if name.startswith("azure-admin-") else name), out)   # a server file that is gone is named by its pattern
+            self.assertEqual(rc, 2, name + " (empty)"); self.assertIn("secret source MISSING: " + name, out)
 
     def test_azure_admin_env_is_expected_only_when_a_kind_is_azure(self):
         self.sources(azure=False)
         rc, out = self.scan()
         self.assertEqual(rc, 0, out); self.assertNotIn("azure-admin", out)   # the control: no azure kind, no file, clean
-        self.sources(azure=True); os.unlink(b.lead("azure-admin-rc1212-mysql.env"))
+        self.sources(azure=True); os.unlink(b.lead("azure-admin-mr1214p-mysql-1.env"))
         self.assertEqual(self.scan()[0], 2)
         os.unlink(b.lead("kinds.json"))
         rc, out = self.scan()
         self.assertEqual(rc, 2); self.assertIn("kinds.json", out)   # kinds.json says whether it is expected: unreadable is missing
+
+    def test_a_removed_server_file_of_a_bound_host_is_missing_not_forgotten(self):
+        """ernst #2665 MUST 1: the expected files come from the receipt (the hosts bound to boxes of this lane), not from the files that exist. Red when one bound server file is removed."""
+        self.sources(azure=True)
+        rc, out = self.scan(); self.assertEqual(rc, 0, out)   # the control: both bound servers have a file, clean
+        os.unlink(b.lead("azure-admin-mr1214p-mysql-2.env"))
+        rc, out = self.scan()
+        self.assertEqual(rc, 2, out); self.assertIn("secret source MISSING: azure-admin-mr1214p-mysql-2.env", out)
+        self.assertIn("secret source loaded: azure-admin-mr1214p-mysql-1.env", out)
+        self.sources(azure=True); b.RECEIPT["inner"] = None   # no receipt: the scan cannot know the servers, so it does not answer
+        rc, out = self.scan(); self.assertEqual(rc, 2, out); self.assertIn("preflight receipt", out)
+
+    def test_a_server_file_the_receipt_does_not_bind_to_this_lane_is_not_expected(self):
+        self.sources(azure=True)
+        open(b.lead("azure-admin-mr1214p-mysql-2.env"), "w").write("x=y\n")
+        b.RECEIPT["inner"]["hosts"].pop("a2")   # box b02 has no host in this receipt: its server is not this lane's to expect
+        rc, out = self.scan(); self.assertEqual(rc, 0, out); self.assertNotIn("mysql-2", out)
+
+    def test_an_old_azure_admin_env_is_named_and_read_as_a_needle(self):
+        """ernst #2665 SHOULD 6."""
+        self.sources(azure=True)
+        open(b.lead("azure-admin.env"), "w").write("x=y\n")
+        rc, out = self.scan(); self.assertIn("secret source loaded: azure-admin.env (an old file", out)
+        b.static_secret_values = self._ssv
+        open(b.lead("azure-admin.env"), "w").write("AZ_MYSQL_ADMIN_PASSWORD=%s\n" % OLDPW)
+        self.assertIn(OLDPW, b.static_secret_values()[0])
+
+    def test_every_server_file_of_the_lane_is_a_needle(self):
+        """ernst #2665 MUST 2 (mutant M5, read only the first file): two server files with two passwords; the scan values hold both and a tree with only the second one is a hit."""
+        self.sources(azure=True)
+        b.static_secret_values = self._ssv   # the real one
+        pw1, pw2 = "Aa1" * 14 + "xx", "Zz9" * 14 + "yy"
+        for n, pw in (("mr1214p-mysql-1", pw1), ("mr1214p-mysql-2", pw2)):
+            open(b.lead("azure-admin-%s.env" % n), "w").write("AZ_MYSQL_HOST=%s.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=u\n%s=%s\n" % (n, b.AZ_SECRET_KEY, pw))
+        vals = b.static_secret_values()[0]
+        self.assertIn(pw1, vals); self.assertIn(pw2, vals)
+        self.assertEqual(self.scan()[0], 0)   # the control: a clean tree
+        open(os.path.join(self.tree, "b.txt"), "w").write("x %s y\n" % pw2)
+        self.assertEqual(self.scan()[0], 1)   # the SECOND server's password alone is a hit
+        os.unlink(os.path.join(self.tree, "b.txt")); open(os.path.join(self.tree, "c.txt"), "w").write("x %s y\n" % pw1)
+        self.assertEqual(self.scan()[0], 1)
+
+    def test_the_scan_command_needs_the_lane_and_the_receipt(self):
+        """The scan names the servers from the receipt, so the command line carries --lanes, --lane and --receipt; without them, or with a lanes file that is not there, exit 2 and nothing is scanned."""
+        buf = io.StringIO()
+        for argv in (["--scan", self.tree], ["--scan", self.tree, "--lane", "p"], ["--scan", self.tree, "--lanes", "x", "--lane", "p", "--receipt", "x", "--lane", "w"],
+                     ["--scan", self.tree, "--lanes", os.path.join(self.tmp, "none.json"), "--lane", "p", "--receipt", os.path.join(self.tmp, "none-r.json")]):
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(b.scan_cli(argv), 2, argv)
 
     def test_a_hit_still_exits_1_with_every_source_present(self):
         self.sources(azure=True)

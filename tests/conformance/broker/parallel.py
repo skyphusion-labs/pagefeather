@@ -34,7 +34,9 @@ STEM_RE = re.compile(r"^(mr1214[a-z]-)b(\d\d)$")      # a box stem: lane prefix 
 ACCOUNT_RE = re.compile(r"^[0-9a-f]{32}$")
 LIVE_SERVER = "pf-mysql-test"
 AZURE_DOMAIN = ".mysql.database.azure.com"
-SPRINT_AZURE_HOSTS = frozenset(n + AZURE_DOMAIN for n in ("rc1212-mysql", "mr1214p-mysql-1", "mr1214p-mysql-2", "mr1214w-mysql-1", "mr1214w-mysql-2", "mr1214w-mysql-3"))   # the EXACT set (MUST 17): no suffix, no pattern; a host with one more character is refused. CR #2659
+SPRINT_HOST_PREFIX = {n + AZURE_DOMAIN: p for n, p in (("rc1212-mysql", "mr1214l-"), ("mr1214p-mysql-1", "mr1214p-"), ("mr1214p-mysql-2", "mr1214p-"),
+                                                       ("mr1214w-mysql-1", "mr1214w-"), ("mr1214w-mysql-2", "mr1214w-"), ("mr1214w-mysql-3", "mr1214w-"))}   # host -> the one lane prefix that may use it (an explicit map, no pattern; rc1212-mysql is the latency lane l's)
+SPRINT_AZURE_HOSTS = frozenset(SPRINT_HOST_PREFIX)   # the EXACT set (MUST 17): no suffix, no pattern; a host with one more character is refused. CR #2659
 DENY_HOST_MARK = "pf-mysql"                            # an explicit deny that WINS over the set: pf-mysql-test and any pf-mysql-* name (MUST 17, 18, 20)
 FORBIDDEN_ACCOUNT_PREFIXES = ("fabcb25d",)             # production: no lane there without Conrad's written decision on #2548 (MUST 10); that decision is a code change
 BOX_LIFE_CAP_S = 3 * 3600                              # MUST 14: a normal box token lives 3 h or less
@@ -285,7 +287,8 @@ def host_server(host):
 
 def check_hosts(assign, shared=()):
     """The host of each box, bound per JOB. assign: {job or box: host}. Raises Refused for a box with no host, a host that is not host_ok (the deny of pf-mysql* first), and two boxes on one
-    host unless that host is in shared (the plan marks it shareable; a shared host must itself be host_ok). One MySQL server per box that runs at once (Conrad, 2026-12-15)."""
+    host unless that host is in shared (the plan marks it shareable; a shared host must itself be host_ok). One MySQL server per box that runs at once (Conrad, 2026-12-15).
+    The lane is bound to the server too (SPRINT_HOST_PREFIX): a box of lane p may use only mr1214p-mysql-N, w only mr1214w-mysql-N, and rc1212-mysql is for the latency lane l only."""
     if not isinstance(assign, dict):
         raise Refused("the box hosts are not an object")
     if not isinstance(shared, (list, tuple, set, frozenset)) or not all(host_ok(h) for h in shared):
@@ -298,6 +301,9 @@ def check_hosts(assign, shared=()):
             raise Refused("box %s: database host %r is denied (pf-mysql* is never a sprint host; MUST 17, 18, 20)" % (box, host))
         if not host_ok(host):
             raise Refused("box %s: database host %r is not one of the %d exact sprint hosts (MUST 17)" % (box, host, len(SPRINT_AZURE_HOSTS)))
+        m = STEM_RE.fullmatch(box) if isinstance(box, str) else None   # a box that is no stem is refused where the stems are checked (verify_receipt, the plan grammar), not here
+        if m is not None and SPRINT_HOST_PREFIX.get(host) != m.group(1):
+            raise Refused("box %s: database host %r belongs to lane prefix %s, not to this box (the lane is bound to its servers, MUST 17)" % (box, host, SPRINT_HOST_PREFIX.get(host)))
         if host in seen and host not in shared:
             raise Refused("boxes %s and %s are on one database host %s and the plan does not mark it shareable" % (seen[host], box, host))
         seen.setdefault(host, box)
@@ -772,7 +778,7 @@ def _box_number(stem):
 def verify_receipt(wrapper, lanes, lane_name, file_bytes):
     """The broker's start check (MUST 21). Raises Refused unless ALL hold:
       * the wrapper says pass with zero failures, and its digest is the digest of its receipt (canonical JSON, as the preflight made it);
-      * the receipt has exactly RECEIPT_KEYS and receipt_format 2 (RECEIPT_FORMAT);
+      * the receipt has exactly RECEIPT_KEYS and the receipt_format of RECEIPT_FORMAT;
       * every job has a sha256, a box and a kind, and no two jobs have one box (a run id is single-use); every box is a stem of some lane in lanes.json;
       * every lane the receipt names is in lanes.json with the SAME account and prefix, and this broker's lane is one of them;
       * lanes_sha256 and caps_sha256 are the hashes of the receipt's own lanes and caps;

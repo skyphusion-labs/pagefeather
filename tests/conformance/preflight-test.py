@@ -288,10 +288,12 @@ def az_job(i, host, lane="p"):
     if host is not None:
         j["mysql_host"] = host
     return j
-plan = base(); plan["jobs"] = [az_job(i, n + AZ, "p" if i < 3 else "w") for i, n in enumerate(SIX, 1)]
-ok("GREEN: all six real hosts, one per box, load with no problem", host_probs(plan) == [], str(host_probs(plan)))
+plan = base(); plan["jobs"] = [az_job(i, n + AZ, n[6]) for i, n in enumerate(SIX[1:], 1)]   # each of the five plan servers on its own lane's box
+ok("GREEN: the five plan hosts, one per box, each on its own lane, load with no problem", host_probs(plan) == [], str(host_probs(plan)))
+plan = base(); plan["jobs"] = [az_job(1, "mr1214w-mysql-1" + AZ, "p")]
+ok("RED: a lane p box on a lane w server is refused in the plan (the lane is bound to its servers)", any("hosts:" in x for x in host_probs(plan)), str(host_probs(plan)))
 plan = base(); plan["jobs"][0]["mysql_host"] = "rc1212-mysql" + AZ
-ok("GREEN: rc1212-mysql for the latency rerun host loads", host_probs(plan) == [], str(host_probs(plan)))
+ok("RED: rc1212-mysql on a plan lane box is refused (it is the latency lane l's, which no plan job runs)", any("hosts:" in x for x in host_probs(plan)), str(host_probs(plan)))
 for label, h in (("a pattern lookalike (a suffix)", "mr1214p-mysql-1" + AZ + ".evil.com"), ("pf-mysql-test", "pf-mysql-test" + AZ), ("pf-mysql-test in upper case", "PF-MYSQL-TEST" + AZ),
                  ("a pf-mysql-* name that is not the live one", "pf-mysql-2" + AZ), ("a sprint host in upper case", "MR1214P-MYSQL-1" + AZ), ("a sprint host with a trailing dot", "mr1214p-mysql-1" + AZ + "."),
                  ("a sprint host with a trailing space", "mr1214p-mysql-1" + AZ + " "), ("a server the set does not hold", "mr1214p-mysql-3" + AZ), ("an empty host", "")):
