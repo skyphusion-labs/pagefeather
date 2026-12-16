@@ -24,7 +24,7 @@ LAST = ["(start)", time.time()]
 # mutant in no part, or in two, is a red check in EVERY part. Only the main run reads BOX_PART: a mutation copy (BOX_NO_MUTANTS) ignores it, and
 # tests/ci/cibox-run.sh drops a caller's value before it sets its own from its validated argument.
 PHASES = ("s2", "np1209:A", "np1209:B", "cf1209", "mr1214", "prebox")
-PART_PLAN = {"1": ("s2", "np1209:A", "mr1214", "prebox"), "2": ("np1209:B", "cf1209"), "3": ()}
+PART_PLAN = {"1": ("s2", "np1209:A", "prebox"), "2": ("np1209:B", "cf1209", "mr1214"), "3": ()}
 PART = None if os.environ.get("BOX_NO_MUTANTS") else os.environ.get("BOX_PART")
 if PART is not None and PART not in PART_PLAN:
     print("FAIL BOX_PART %r is not one of %s" % (PART, sorted(PART_PLAN))); sys.exit(1)
@@ -1297,6 +1297,7 @@ else:
         if _sh: _env["NP_SHARD"] = _sh
         _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test.py")], env=_env, limit=3000)
         if _rc != 0: sub_fail(_o, _e)
+        print("".join(l + "\n" for l in _o.splitlines() if l.startswith("NP DENOMINATOR")), end="", flush=True)  # the log says how many np1209 mutants this run killed-or-checked
         check("np1209 npx job%s: tools/box/tests/np1209-test.py passes (exit 0)" % (" (mutant shard %s)" % _sh if _sh else ""), _rc, 0)
 
 # 12d. the cf1209 stock-arms job (tools/box/jobs/cf1209-stock, #2070): its own test file, the same way.
@@ -1515,7 +1516,7 @@ ROUTES = {
 # NIGHTLY_SHA256 in tests/ci/ci_split.py). The expected count is also derived from the table itself (len of todo), never typed twice.
 MUTANT_PIN = (132, "d47a3c59085d5a20565de59bf68d0659a69d4fd3149d583b060424b69e31a364")
 # The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, so a part is a plain read of this table and never a computed split. Part 1 runs no mutant
-# (it carries the s2 suites, half of the np1209 mutants and mr1214), part 2 the 30 prebox-routed mutants (with the other half of np1209 and cf1209), part 3 the 102 core-routed
+# (it carries the s2 suites and half of the np1209 mutants), part 2 the 30 prebox-routed mutants (with the other half of np1209, cf1209 and mr1214), part 3 the 102 core-routed
 # ones (2678 of the 2774 mutant seconds, median of 5 runs 2026-12-16). The gate below proves the lists are
 # a partition of the table: a mutant in no shard, in two, or a name that is not in the table is a red check in every part, and a part run asserts it ran exactly its list.
 SHARDS = {
