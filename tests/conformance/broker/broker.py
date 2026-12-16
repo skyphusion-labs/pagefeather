@@ -52,6 +52,7 @@ JOB_CAP_S = 3 * 3600
 BOX_OUTPUTS = "out.tgz STOP.txt?"                  # box-job.sh ships /root/out/out.tgz (required) and STOP.txt when it stops; box.py create refuses an optional or absent out.tgz (#2548 RC1)
 RESULTS_TGZ = "out_out.tgz"                         # box.py fetch saves out/<name> as out_<name>
 STOP_FILE = "out_STOP.txt"
+SIDE_FILE_CAP = 50 * 1024 * 1024                    # box.log and STOP.txt: the same 50 MB as one tgz member (scan_tar); over it is a hold (#2688 ernst N2)
 MAX_JOB_BYTES = 262144                             # 256 KiB. box-job.sh is ~96 KB (69 KB when this broker merged), so the old 65536 refused every real job (#2548). Vultr took 140,000 bytes of user-data on 2026-12-16 (base64 of a 96 KB job is ~128 KB)
 TOKEN_MAX_LIFE_S = par.LIFE_HARD_CAP_S             # the hard ceiling of a token end date; check_scopes holds a normal box to 3 h (MUST 14)
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
@@ -1911,10 +1912,20 @@ def collect_and_scan(fd, rec, nd):
         for k, c in scan_patterns(d, fams).items():
             pat[k] = pat.get(k, 0) + c
 
-    if os.path.exists(os.path.join(fd, "box.log")):
-        d = open(os.path.join(fd, "box.log"), "rb").read(); hits += scan(d, nd); add_pat(d); files.append(("box.log", d))
-    if os.path.exists(os.path.join(fd, STOP_FILE)):   # the job's stop reason: scanned like box.log, released as STOP.txt
-        d = open(os.path.join(fd, STOP_FILE), "rb").read(); hits += scan(d, nd); add_pat(d); files.append(("STOP.txt", d))
+    for src, name in (("box.log", "box.log"), (STOP_FILE, "STOP.txt")):   # the box log and the job's stop reason: free text the box wrote, so the same checks as a member (#2688 ernst F1)
+        p = os.path.join(fd, src)
+        if not os.path.exists(p):
+            continue
+        with open(p, "rb") as f:
+            d = f.read(SIDE_FILE_CAP + 1)   # N2: read at most the cap (+1 to see that it is over)
+        if len(d) > SIDE_FILE_CAP:   # never scanned whole, so never released: a hold, like a member past the cap
+            rec.setdefault("held_back_cap", []).append(name); continue
+        hits += scan(d, nd); add_pat(d)
+        if unscannable_reason(d):   # gzip, base64 of gzip, UTF-16/32, any NUL: not scannable as handed, so never released (as held_back_binary for a member)
+            rec.setdefault("held_back_binary", []).append(name)
+            pat["unscannable"] = pat.get("unscannable", 0) + 1
+            continue
+        files.append((name, d))
     tg = os.path.join(fd, RESULTS_TGZ)
     if os.path.exists(tg):
         try:
@@ -2777,6 +2788,24 @@ def selftest(quiet=False):
             red("corrupt results tgz (%s) is a hit, so every output is held" % label, bool(h or p) and p.get("unreadable-archive", 0) > 0)
         files, h, p = release_raw(b"log is clean\n", good_tgz)
         red("an intact results tgz is not a hit (the control for the corrupt ones)", h == 0 and not p)
+        # 3c2. #2688 ernst F1: STOP.txt and box.log are free text the box wrote, so they get the member checks: the token as gzip, base64 of gzip (alone and after a
+        # text prefix on the same line) and UTF-16 is NOT released; the plain clean text (the control) IS. The encodings are built here, not taken from _MAGICS
+        def release_side(src, data):
+            cnt[0] += 1
+            fd = os.path.join(tmp, "set%d" % cnt[0]); os.makedirs(fd)
+            with tarfile.open(os.path.join(fd, RESULTS_TGZ), "w:gz") as tw:
+                ti = tarfile.TarInfo("a.txt"); ti.size = 6; tw.addfile(ti, io.BytesIO(b"clean\n"))
+            open(os.path.join(fd, src), "wb").write(data)
+            return collect_and_scan(fd, {"attempt": "selftest"}, nd)
+        import gzip
+        gz = gzip.compress(tok.encode())
+        for src, name in (("box.log", "box.log"), (STOP_FILE, "STOP.txt")):
+            for label, data in (("gzip", gz), ("base64 of gzip", base64.b64encode(gz)), ("base64 of gzip after a prefix", b"STOPPED: " + base64.b64encode(gz) + b"\n"),
+                                ("UTF-16", ("STOPPED: " + tok + "\n").encode("utf-16"))):
+                files, h, p = release_side(src, data)
+                red("%s with the token as %s is not released and holds" % (name, label), name not in [f[0] for f in files] and bool(h or p))
+            files, h, p = release_side(src, b"STOPPED: the tier preflight refused the run\n")
+            red("%s with clean text is released (the control)" % name, name in [f[0] for f in files] and h == 0 and not p)
         # 3d. R1 lead 4: a JSON key that ends in password, any case, with a non-empty string value (literal samples)
         for lit in (b'{"password": "abcd1234"}', b'{"db_password": "x"}', b'{"admin_password":"x"}', b'{"AZ_MYSQL_ADMIN_PASSWORD": "x"}', b'{"Db_PassWord" : "x y"}'):
             _, h, p = release(None, {"a.txt": b"x " + lit + b" y\n"})

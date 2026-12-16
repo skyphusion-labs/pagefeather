@@ -265,6 +265,47 @@ class BoxContract(B4Case):
         self.assertGreater(b.collect_and_scan(d2, {}, nd)[1], 0)   # a secret in STOP.txt is a hit
 
 
+class SideFilesF1(B4Case):
+    """#2688 ernst F1, N2: STOP.txt and box.log get the member checks (unscannable_reason) and the member size cap."""
+    def _set(self, tag, src, data):
+        d = os.path.join(self.tmp, tag); make_set(d, None, {"a.txt": b"clean\n"})
+        open(os.path.join(d, src), "wb").write(data)
+        rec = {}
+        files, hits, pat = b.collect_and_scan(d, rec, needle_set()[2])
+        return [f[0] for f in files], hits, pat, rec
+
+    def test_encoded_token_is_held_back(self):
+        import gzip, base64
+        gz = gzip.compress(TOK.encode())
+        for src, name in (("box.log", "box.log"), (b.STOP_FILE, "STOP.txt")):
+            for i, (label, data) in enumerate((("gzip", gz), ("b64 gzip", base64.b64encode(gz)), ("prefix b64 gzip", b"STOPPED: " + base64.b64encode(gz) + b"\n"),
+                                               ("utf-16", ("STOPPED: " + TOK + "\n").encode("utf-16")))):
+                names, hits, pat, rec = self._set("%s%d" % (name, i), src, data)
+                self.assertNotIn(name, names, (name, label))
+                self.assertIn(name, rec.get("held_back_binary", []), (name, label))
+                self.assertGreater(pat.get("unscannable", 0), 0, (name, label))   # a hold: the caller refuses the release on pat
+
+    def test_clean_text_is_released(self):
+        for src, name in (("box.log", "box.log"), (b.STOP_FILE, "STOP.txt")):
+            names, hits, pat, _ = self._set("c" + name, src, b"STOPPED: the tier preflight refused the run\n")
+            self.assertIn(name, names)
+            self.assertEqual((hits, pat), (0, {}))
+
+    def test_over_the_cap_is_held_and_not_read_whole(self):
+        saved = b.SIDE_FILE_CAP
+        b.SIDE_FILE_CAP = 64
+        try:
+            for src, name in (("box.log", "box.log"), (b.STOP_FILE, "STOP.txt")):
+                names, hits, pat, rec = self._set("big" + name, src, b"x" * 65)
+                self.assertNotIn(name, names)
+                self.assertIn(name, rec.get("held_back_cap", []))
+                self.assertGreater(pat.get("unscannable", 0), 0)
+                names, hits, pat, rec = self._set("cap" + name, src, b"x" * 63 + b"\n")   # at the cap: released
+                self.assertIn(name, names)
+        finally:
+            b.SIDE_FILE_CAP = saved
+
+
 class SelfTest(B4Case):
     def test_selftest_passes_and_restores_state(self):
         before = (b.JOB, b.JOB_ACCT, b.RESULTS_ACCT, b.LEAD_DIR)

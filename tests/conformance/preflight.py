@@ -13,6 +13,9 @@ only after it exits 0. Per job it runs these checks (the name of each is what th
                        queue, after the window opened: the mr1214 RC1 defect, every job 96 KB against a 65536-byte cap)
   box-outputs          tools/box/box.py's own outputs_error passes the broker's BOX_OUTPUTS for the job text (the mr1214 RC1 defect: the
                        broker asked for results.tgz?, box-job.sh ships out.tgz, every create refused)
+  creds-contract       the dry-run creds.env is built from the broker's own contract (broker.py PUBLIC_KEYS + SECRET_KEYS, parallel.box_env of
+                       the box stem): no key the broker never hands out (the mr1214 RC1 defect: a fake BROWSER_RUN_TOKEN and no box names hid a job
+                       that refused every real creds file, exit 19, and died under set -u without BROWSER_RUN_TOKEN)
   locals-clobber       no function's local is assigned by a function it calls (bash scopes locals dynamically: the b05 defect,
                        a step() helper whose locals a callee overwrote, so the evidence was lost)
   dry-run              the job runs to the end of finalize against fakes (Cloudflare API, R2, the sites, Azure MySQL and the
@@ -393,32 +396,75 @@ def read_env_file(p):
     return out
 
 
+def broker_creds_keys():
+    """(public keys, secret keys) of the broker's creds contract, read from broker.py's source (PUBLIC_KEYS, SECRET_KEYS and the tuples they are built
+    from). The broker's validate_creds refuses any other key, so this IS what a box can get (mr1214 #2548, ernst sweep 4). Raises ValueError when unreadable."""
+    import ast
+    tree = ast.parse(open(os.path.join(BROKER_DIR, "broker.py")).read())
+    env = {}
+
+    def ev(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            return n.value
+        if isinstance(n, ast.Tuple):
+            return tuple(ev(e) for e in n.elts)
+        if isinstance(n, ast.Name) and n.id in env:
+            return env[n.id]
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+            return ev(n.left) + ev(n.right)
+        raise ValueError("not a literal")
+    for st in tree.body:
+        if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+            try:
+                env[st.targets[0].id] = ev(st.value)
+            except ValueError:
+                pass
+    pub, sec = env.get("PUBLIC_KEYS"), env.get("SECRET_KEYS")
+    if not isinstance(pub, tuple) or not isinstance(sec, tuple) or not pub or not sec:
+        raise ValueError("PUBLIC_KEYS or SECRET_KEYS not found in broker.py")
+    return pub, sec
+
+
 def fake_creds(job, lane, inp):
-    """What the broker would hand the box, as fakes: shaped like the real keys, valued so no real service accepts them."""
+    """What the broker would hand the box, as fakes: shaped like the real keys, valued so no real service accepts them. Built from the broker's OWN
+    contract (mr1214 #2548, ernst sweep 4): the job-account token and id, the box names of parallel.box_env(box stem), and for an azure MySQL job the
+    Azure triple. Never a key the broker does not hand out (a fake BROWSER_RUN_TOKEN hid a job that died under set -u on every real box);
+    check_creds_contract holds the result to broker.py's PUBLIC_KEYS + SECRET_KEYS."""
     acct = (lane["account"] + "0123456789abcdef0123456789abcdef")[:32]
-    c = {"CLOUDFLARE_API_TOKEN": "pfpreflight-token-" + "a" * 20, "CLOUDFLARE_ACCOUNT_ID": acct, "BROWSER_RUN_TOKEN": "pfpreflight-browser-" + "b" * 20}
-    kind, tag = inp.get("SITE_KIND", "b-dosql"), inp.get("SITE_TAG", "bl1203")
-    if kind not in ("b-dosql", "paid-dosql"):   # the two tiers with no MySQL
-        azure = inp.get("MYSQL_PROVIDER", "planetscale") == "azure"
-        if azure:
-            # the REAL key set (broker.validate_creds, PUBLIC_KEYS + SECRET_KEYS): the Azure triple and nothing else. The box makes its own databases and users
-            # from it (box-job.sh az_provision) and derives MYSQL_HOST, PLACEMENT and the per-arm MYSQL_* keys; a fake that handed those out hid a box that would refuse
-            c["AZ_MYSQL_HOST"] = job["mysql_host"]
-            c["AZ_MYSQL_ADMIN_USER"] = "pfpreflightadm"
-            c["AZ_MYSQL_ADMIN_PASSWORD"] = "pfpreflightAdminPw" + "0123456789" * 3
-        else:
-            c["MYSQL_HOST"] = "fakeregion.connect.psdb.cloud"
-            c["PLACEMENT"] = "aws:us-east-1"
-            for t, k, x in (("WP", "SITE_WP", "a"), ("WC", "SITE_WC", "b"), ("WCAPI", "SITE_WCAPI", "c")):
-                c["MYSQL_DATABASE_" + t] = inp.get(k, tag + x)   # one database per site, named for the site (MUST 17)
-                c["MYSQL_USER_" + t] = inp.get(k, tag + x) + "usr1234"
-                c["MYSQL_PASSWORD_" + t] = "pfpreflightPw%s0123456789" % x
+    c = {"CLOUDFLARE_API_TOKEN": "pfpreflight-token-" + "a" * 20, "CLOUDFLARE_ACCOUNT_ID": acct}
+    try:
+        c.update(par.box_env(job.get("box")))
+    except Exception:
+        pass   # a box that is no stem is refused by the plan grammar; the creds-contract check names it too
+    kind = inp.get("SITE_KIND", "b-dosql")
+    if kind not in ("b-dosql", "paid-dosql") and inp.get("MYSQL_PROVIDER", "planetscale") == "azure":   # the two tiers with no MySQL; the broker hands no PlanetScale key this sprint
+        # the box makes its own databases and users from the triple (box-job.sh az_provision) and derives MYSQL_HOST, PLACEMENT and the per-arm MYSQL_* keys
+        c["AZ_MYSQL_HOST"] = job["mysql_host"]
+        c["AZ_MYSQL_ADMIN_USER"] = "pfpreflightadm"
+        c["AZ_MYSQL_ADMIN_PASSWORD"] = "pfpreflightAdminPw" + "0123456789" * 3
     for k, v in job.get("creds", {}).items():
         if v is None:
             c.pop(k, None)   # a plan job may take a key AWAY (a box that the broker did not give it)
         else:
             c[k] = v
     return c
+
+
+def check_creds_contract(job, lane, inp):
+    """A list of problems: a key of the fake creds that the broker never hands a box (not in broker.py PUBLIC_KEYS + SECRET_KEYS), a box with no
+    box_env names, or could not measure. The dry run then runs on exactly what a real box gets."""
+    try:
+        pub, sec = broker_creds_keys()
+    except Exception as e:
+        return ["the broker's PUBLIC_KEYS and SECRET_KEYS could not be read from %s (%s): could not measure" % (os.path.join(BROKER_DIR, "broker.py"), e)]
+    c = fake_creds(job, lane, inp)
+    probs = ["creds key %s is not one the broker hands a box (broker.py PUBLIC_KEYS + SECRET_KEYS)" % k for k in sorted(c) if k not in set(pub) | set(sec)]
+    try:
+        want = par.box_env(job.get("box"))
+    except Exception:
+        return probs   # a box that is not a broker stem: the broker-accepts-receipt self-check refuses it (verify_receipt), by name
+    probs += ["creds key %s is not the broker's value for box %s" % (k, job.get("box")) for k in sorted(want) if c.get(k) != want[k]]
+    return probs
 
 
 def run_dry(job, lane, plan, text, inp, scratch, tree, fixtures_file):
@@ -555,6 +601,10 @@ def created_names(inp, res, job):
         if inp.get(k):
             names.append((k, inp[k]))
     names.append(("box", job["box"]))
+    try:
+        names += sorted(par.box_env(job["box"]).items())   # the broker's names are the job's names (box-job.sh broker_names)
+    except Exception:
+        pass
     rs = (res or {}).get("out", {}).get("resources.txt", "")
     for line in rs.splitlines():
         m = re.match(r"^(site|hyperdrive-config|kv-namespace|r2-bucket|worker)\s+(\S+)", line)
@@ -838,6 +888,7 @@ def main(argv=None):
             rep.check("box-outputs %s" % n, check_box_outputs(text), "box.py accepts the broker's BOX_OUTPUTS %r" % broker_box_outputs())
             rep.check("locals-clobber %s" % n, check_locals_clobber(text), "no local is assigned by a callee")
             rep.check("job-size %s" % n, check_job_size(text, broker_job_cap()), "%d bytes, within the broker's %s" % (len(text.encode()), broker_job_cap()))
+            rep.check("creds-contract %s" % n, check_creds_contract(job, lane, inp), "the dry-run creds are the broker's key set, box names of %s" % job.get("box"))
             res = None
             if os.path.isfile("/bin/bash"):
                 res = run_dry(job, lane, plan, text, inp, scratch, tree, fixtures_file)

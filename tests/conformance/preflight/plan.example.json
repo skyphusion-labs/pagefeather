@@ -42,7 +42,6 @@
         "SITE_WCAPI": "mr1214pb01c",
         "MYSQL_PROVIDER": "azure",
         "WP_STORE": "preloaded",
-        "STATE_BUCKET_NAME": "mr1214p-b01-tfstate",
         "ARMS": "wp wc wc-api",
         "ARM_SECS": "14400"
       }
@@ -58,10 +57,6 @@
         "SITE_WP": "mr1214wb01a",
         "SITE_WC": "mr1214wb01b",
         "SITE_WCAPI": "mr1214wb01c",
-        "NAMESPACE": "mr1214w-b01",
-        "SITEMAP_TITLE": "mr1214w-b01-sites",
-        "OUTBOUND_NAME": "mr1214w-b01-outbound",
-        "STATE_BUCKET_NAME": "mr1214w-b01-tfstate",
         "ARMS": "wp wc wc-api",
         "ARM_SECS": "14400"
       }
