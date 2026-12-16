@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import sys
+from threading import Barrier
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -111,54 +112,83 @@ def measure_home(origin):
         return list(pool.map(sample, range(12)))
 
 def verify_durable(origin, key, results):
-    checks = [
-        ('anonymous_read', 'GET', None, 404),
-        ('anonymous_write', 'POST', None, 404),
-        ('wrong_key', 'GET', key[:-1] + ('0' if key[-1] != '0' else '1'), 404),
-        ('initial_read', 'GET', key, 200),
-        ('write', 'POST', key, 200),
-        ('independent_read', 'GET', key, 200),
-        ('repeat_write', 'POST', key, 409),
-        ('read_after_conflict', 'GET', key, 200),
-        ('anonymous_after_write', 'GET', None, 404),
-    ]
-    saved = None
-    for name, method, secret, expected_status in checks:
+    def request(name, method, expected, *, credential=key, revision=None):
         headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
-        if secret:
-            headers['X-Pagefeather-Probe'] = secret
-        request = Request(origin + '/wordpress/durable', headers=headers, method=method)
+        if credential is not None:
+            headers['X-Pagefeather-Probe'] = credential
+        if revision is not None:
+            headers['If-Match'] = revision
+        probe = Request(origin + '/wordpress/durable', headers=headers, method=method)
         start = time.monotonic()
         try:
-            response = HTTP.open(request, timeout=8)
+            response = HTTP.open(probe, timeout=8)
         except HTTPError as error:
             response = error
         with response:
-            results[name] = {'status': response.code, 'ms': round(1000 * (time.monotonic() - start), 1)}
-            if response.code != expected_status:
+            cache_control = response.headers.get_all('Cache-Control', [])
+            record = {'status': response.code, 'ms': round(1000 * (time.monotonic() - start), 1)}
+            results[name] = record
+            if response.code not in expected:
                 raise RuntimeError(f'Durable fixture {name} returned HTTP {response.code}')
-            if expected_status == 200:
-                data = json.load(response)
-                if name == 'initial_read' and data != {'post': None}:
-                    raise RuntimeError('Durable WordPress fixture was not empty')
-                if name == 'write' and data != {'saved': True}:
-                    raise RuntimeError('Durable WordPress write did not acknowledge the snapshot')
-                if name in ('independent_read', 'read_after_conflict'):
-                    post = data.get('post') or {}
-                    if (post.get('title') != 'Pagefeather durable post'
-                            or type(post.get('id')) is not int or post['id'] <= 0
-                            or not re.fullmatch(r'[a-f0-9]{24}', post.get('marker', ''))
-                            or data.get('rest_status') != 200):
-                        raise RuntimeError('The restored WordPress post did not pass the REST check')
-                    if saved is not None and post != saved:
-                        raise RuntimeError('The repeated write changed the committed WordPress post')
-                    saved = post
-                    results[name]['post'] = post
-                cache_control = response.headers.get_all('Cache-Control', [])
-                results[name]['cache_control'] = cache_control
+            if response.code == 200:
+                record['data'] = json.load(response)
+                record['etag'] = response.headers.get('ETag')
+                record['cache_control'] = cache_control
                 directives = {value.strip().lower() for field in cache_control for value in field.split(',')}
                 if 'no-store' not in directives:
                     raise RuntimeError(f'Durable fixture {name} allowed caching')
+        return record
+
+    def read(name, revision, previous):
+        record = request(name, 'GET', (200,))
+        data = record['data']
+        posts = data.get('posts') if isinstance(data, dict) else None
+        if (record['etag'] != f'"{revision}"' or not isinstance(posts, list)
+                or len(posts) != revision or posts[:len(previous)] != previous):
+            raise RuntimeError(f'Durable fixture {name} returned an unexpected revision or changed a saved post')
+        if revision and data.get('rest_status') != 200:
+            raise RuntimeError(f'Durable fixture {name} did not verify the WordPress REST response')
+        for post in posts:
+            if (post.get('title') != 'Pagefeather durable post'
+                    or type(post.get('id')) is not int or post['id'] <= 0
+                    or not re.fullmatch(r'[a-f0-9]{24}', post.get('marker', ''))):
+                raise RuntimeError(f'Durable fixture {name} returned an invalid WordPress post')
+        if len({post['id'] for post in posts}) != revision or len({post['marker'] for post in posts}) != revision:
+            raise RuntimeError(f'Durable fixture {name} returned a duplicate post')
+        return posts
+
+    request('anonymous_read', 'GET', (404,), credential=None)
+    request('anonymous_write', 'POST', (404,), credential=None, revision='"0"')
+    wrong_key = key[:-1] + ('0' if key[-1] != '0' else '1')
+    request('wrong_key', 'GET', (404,), credential=wrong_key)
+    request('missing_revision', 'POST', (428,))
+    request('weak_revision', 'POST', (428,), revision='W/"0"')
+    read('initial_read', 0, [])
+    write = request('first_write', 'POST', (200,), revision='"0"')
+    if write['data'] != {'saved': True}:
+        raise RuntimeError('The first WordPress write was not acknowledged')
+    first = read('first_read', 1, [])
+    request('stale_retry', 'POST', (412,), revision='"0"')
+    write = request('second_write', 'POST', (200,), revision='"1"')
+    if write['data'] != {'saved': True}:
+        raise RuntimeError('The second WordPress write was not acknowledged')
+    second = read('second_read', 2, first)
+
+    start = Barrier(2, timeout=5)
+
+    def compete(index):
+        start.wait()
+        return request(f'concurrent_write_{index}', 'POST', (200, 412), revision='"2"')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writes = list(pool.map(compete, range(1, 3)))
+    if sorted(write['status'] for write in writes) != [200, 412]:
+        raise RuntimeError('Concurrent WordPress writes did not produce one commit and one rejected precondition')
+    winner = next(write for write in writes if write['status'] == 200)
+    if winner['data'] != {'saved': True}:
+        raise RuntimeError('The winning WordPress write was not acknowledged')
+    read('final_read', 3, second)
+    request('anonymous_final_read', 'GET', (404,), credential=None)
 
 
 def run(client, artifact, runfile, woocommerce, durable=None):

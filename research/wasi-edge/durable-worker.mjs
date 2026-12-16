@@ -14,11 +14,16 @@ export default {
       return new Response(null, { status: 404, headers });
     }
     if (method === 'GET') {
-      const row = await env.FIXTURE_DB.prepare('SELECT snapshot FROM fixture WHERE id = 1').first();
+      const row = await env.FIXTURE_DB.prepare('SELECT snapshot, revision FROM fixture WHERE id = 1').first();
       return row
-        ? new Response(row.snapshot, { headers: { ...headers, 'Content-Type': 'application/json' } })
-        : new Response(null, { status: 204, headers });
+        ? new Response(row.snapshot, { headers: { ...headers, 'Content-Type': 'application/json', ETag: `"${row.revision}"` } })
+        : new Response(null, { status: 204, headers: { ...headers, ETag: '"0"' } });
     }
+    const match = /^"(0|[1-9][0-9]{0,8})"$/.exec(request.headers.get('If-Match') ?? '');
+    if (!match) {
+      return new Response(null, { status: 428, headers });
+    }
+    const revision = Number(match[1]);
     const chunks = new Uint8Array(snapshotLimit);
     const reader = request.body?.getReader();
     if (!reader) return new Response(null, { status: 400, headers });
@@ -35,9 +40,12 @@ export default {
     }
     const snapshot = new TextDecoder().decode(chunks.subarray(0, length));
     if (snapshot.length === 0) return new Response(null, { status: 400, headers });
-    const row = await env.FIXTURE_DB
-      .prepare('INSERT INTO fixture (id, snapshot) VALUES (1, ?) ON CONFLICT(id) DO NOTHING RETURNING id')
-      .bind(snapshot).first();
-    return new Response(null, { status: row ? 201 : 409, headers });
+    const database = env.FIXTURE_DB;
+    const row = revision === 0
+      ? await database.prepare('INSERT INTO fixture (id, snapshot, revision) VALUES (1, ?, 1) ON CONFLICT(id) DO NOTHING RETURNING revision')
+        .bind(snapshot).first()
+      : await database.prepare('UPDATE fixture SET snapshot = ?, revision = revision + 1 WHERE id = 1 AND revision = ? RETURNING revision')
+        .bind(snapshot, revision).first();
+    return new Response(null, { status: row ? (revision === 0 ? 201 : 204) : 412, headers });
   },
 };

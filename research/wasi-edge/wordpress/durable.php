@@ -5,12 +5,11 @@ require __DIR__ . '/request.php';
 require __DIR__ . '/snapshot.php';
 require __DIR__ . '/wordpress/wp-load.php';
 
-$slug = 'pagefeather-durable-post';
 if ($pf_durable_write) {
     $marker = bin2hex(random_bytes(12));
     $id = wp_insert_post([
         'post_title' => 'Pagefeather durable post',
-        'post_name' => $slug,
+        'post_name' => 'pagefeather-durable-post-' . $marker,
         'post_content' => 'Created by WordPress on FastEdge.',
         'post_status' => 'publish',
         'post_author' => 1,
@@ -23,17 +22,28 @@ if ($pf_durable_write) {
     return;
 }
 
-$post = get_page_by_path($slug, OBJECT, 'post');
-if (!$post instanceof WP_Post) {
-    throw new RuntimeException('WordPress could not load the restored post');
+$ids = get_posts([
+    'fields' => 'ids',
+    'meta_key' => 'pf_wasi_marker',
+    'orderby' => 'ID',
+    'order' => 'ASC',
+    'numberposts' => 100,
+]);
+if (!$ids) {
+    throw new RuntimeException('WordPress could not load the restored posts');
 }
-$response = rest_do_request(new WP_REST_Request('GET', '/wp/v2/posts/' . $post->ID));
+$request = new WP_REST_Request('GET', '/wp/v2/posts');
+$request->set_query_params(['include' => $ids, 'orderby' => 'include', 'per_page' => count($ids)]);
+$response = rest_do_request($request);
 $data = $response->get_data();
-echo wp_json_encode([
-    'post' => [
-        'id' => $data['id'] ?? null,
-        'title' => $data['title']['rendered'] ?? null,
-        'marker' => get_post_meta($post->ID, 'pf_wasi_marker', true),
-    ],
-    'rest_status' => $response->get_status(),
-], JSON_THROW_ON_ERROR);
+if ($response->get_status() !== 200 || array_column($data, 'id') !== $ids) {
+    throw new RuntimeException('WordPress REST did not return the restored posts');
+}
+$posts = array_map(static function (array $post): array {
+    return [
+        'id' => $post['id'],
+        'title' => $post['title']['rendered'],
+        'marker' => get_post_meta($post['id'], 'pf_wasi_marker', true),
+    ];
+}, $data);
+echo wp_json_encode(['posts' => $posts, 'rest_status' => $response->get_status()], JSON_THROW_ON_ERROR);

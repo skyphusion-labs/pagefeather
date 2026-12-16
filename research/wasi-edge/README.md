@@ -119,11 +119,14 @@ tables as JSON and stores them in D1. A separate request restores those
 rows before WordPress loads and reads the post through the WordPress
 REST API.
 
-This fixture accepts one snapshot smaller than 256 KiB. It requires
-the same seeded schema on both requests, and the snapshot contains the
-synthetic site's existing rows as well as the new post. A repeated
-write receives HTTP 409 and leaves the first snapshot in place.
-The normal homepage and REST probe still use request-local SQLite.
+Each snapshot must be smaller than 256 KiB and use the seeded schema.
+It contains the synthetic site's existing rows and new posts. A read
+returns a strong ETag for the saved revision. An empty database has
+revision `"0"`. A write must send that revision in `If-Match`. D1
+checks it in the same SQL statement that commits the snapshot. A stale
+write returns HTTP 412. A write without a strong revision returns
+HTTP 428. The durable REST proof checks up to 100 fixture posts. The
+normal homepage and REST probe still use request-local SQLite.
 
 To reproduce the test, deploy [durable-worker.mjs](durable-worker.mjs)
 on a disposable Worker. Use a generated `pf-wasi-db-<12 hex digits>`
@@ -131,8 +134,13 @@ name on workers.dev. Bind an empty D1 database as `FIXTURE_DB` and
 create its fixture table.
 
 ```sql
-CREATE TABLE fixture (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL);
+CREATE TABLE fixture (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1);
 ```
+
+A database from the single-write experiment can keep its snapshot.
+Add the `revision` column with default `1` before using that database
+with this bridge. The live harness starts its concurrency test with
+an empty database.
 
 Create a random 64-character lowercase hex value in the Worker's
 secret store as `PF_DURABLE_SECRET`. Make a private JSON file with
@@ -150,11 +158,12 @@ python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
   "$run/evidence.json" --token-file "$gcore_token" --durable-config "$run/bridge.json"
 ```
 
-The probe checks anonymous GET and POST, a wrong key, the empty
-fixture, the write, the REST response after restore, and an unchanged
-post after a rejected repeat write. It requires
-`Cache-Control: no-store` on successful responses. Delete the
-disposable Worker and D1 database after the run.
+The probe checks anonymous GET and POST, a wrong key, missing and
+weak revisions, two sequential writes, and a stale retry. It then
+submits two writes from the same revision and checks that exactly one
+commits. A separate REST read verifies all three committed posts and
+their metadata. It requires `Cache-Control: no-store` on successful
+responses. Delete the disposable Worker and D1 database after the run.
 
 ## Exercise the WooCommerce Store API
 
@@ -219,6 +228,13 @@ SQLite rows in D1. A separate request restored those rows and read the
 post through the WordPress REST API. On the second run, a direct
 restore returned that run's saved post ID and metadata. The snapshot
 covers the seeded schema and accepts one write per disposable database. [Change request #2684](https://github.com/skyphusion-labs/pagefeather/issues/2684)
+
+A follow-up stored two sequential writes and raced two writes against
+the same revision. One of the competing writes committed. A separate
+REST read found all three committed posts. A race against the D1 bridge
+also yielded one successful update and one rejected stale revision.
+The fixture covers post creation, revision checks, and readback for a
+small seeded site. [Change request #2685](https://github.com/skyphusion-labs/pagefeather/issues/2685)
 
 General WordPress database persistence, Azure MySQL, upload and font
 writes, cron, SMTP, guest page caching, and a shared object cache still

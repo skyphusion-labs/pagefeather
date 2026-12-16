@@ -9,6 +9,8 @@
 #include "proxy.h"
 #include "php-probe.h"
 
+#define REVISION_SIZE 12
+
 struct response_body {
     uint8_t bytes[256 * 1024];
     size_t length;
@@ -98,12 +100,16 @@ static bool write_http_body(pf_http_types_own_outgoing_body_t body, uint8_t *byt
     return written && finished;
 }
 
-static void send_response(pf_http_types_own_response_outparam_t out, uint16_t status,
-                          const char *content_type, uint8_t *bytes, size_t length)
+static void send_response_with_etag(pf_http_types_own_response_outparam_t out, uint16_t status,
+                                    const char *content_type, uint8_t *bytes, size_t length,
+                                    const char *etag)
 {
     pf_http_types_own_fields_t headers = pf_http_types_constructor_fields();
     append_header(headers, "content-type", content_type);
     append_header(headers, "cache-control", "private, no-store");
+    if (etag) {
+        append_header(headers, "etag", etag);
+    }
     pf_http_types_own_outgoing_response_t response = pf_http_types_constructor_outgoing_response(headers);
     pf_http_types_borrow_outgoing_response_t response_ref = pf_http_types_borrow_outgoing_response(response);
     pf_http_types_method_outgoing_response_set_status_code(response_ref, status);
@@ -117,6 +123,35 @@ static void send_response(pf_http_types_own_response_outparam_t out, uint16_t st
     }
 
     write_http_body(body, bytes, length);
+}
+
+static void send_response(pf_http_types_own_response_outparam_t out, uint16_t status,
+                          const char *content_type, uint8_t *bytes, size_t length)
+{
+    send_response_with_etag(out, status, content_type, bytes, length, NULL);
+}
+
+static bool read_revision_header(pf_http_types_own_fields_t headers, const char *key, char revision[REVISION_SIZE])
+{
+    proxy_string_t name = { (uint8_t *) key, strlen(key) };
+    pf_http_types_list_field_value_t values;
+    pf_http_types_method_fields_get(pf_http_types_borrow_fields(headers), &name, &values);
+    bool valid = false;
+    if (values.len == 1 && values.ptr[0].len >= 3 && values.ptr[0].len < REVISION_SIZE) {
+        const uint8_t *text = values.ptr[0].ptr;
+        size_t length = values.ptr[0].len;
+        valid = text[0] == '"' && text[length - 1] == '"' && (length == 3 || text[1] != '0');
+        for (size_t i = 1; i < length - 1; i++) {
+            valid = valid && text[i] >= '0' && text[i] <= '9';
+        }
+        if (valid) {
+            memcpy(revision, text, length);
+            revision[length] = '\0';
+        }
+    }
+    pf_http_types_list_field_value_free(&values);
+    pf_http_types_fields_drop_own(headers);
+    return valid;
 }
 
 static const char *durable_authority(void)
@@ -172,7 +207,8 @@ static bool read_durable_body(pf_http_types_borrow_incoming_response_t response,
 }
 
 static uint16_t fetch_durable_fixture(const char *authority, const char key[65],
-                                      struct response_body *upload, struct response_body *download)
+                                      struct response_body *upload, struct response_body *download,
+                                      char revision[REVISION_SIZE])
 {
     char authorization[sizeof("Bearer ") + 64];
     memcpy(authorization, "Bearer ", sizeof("Bearer ") - 1);
@@ -183,6 +219,7 @@ static uint16_t fetch_durable_fixture(const char *authority, const char key[65],
     append_header(headers, "user-agent", "Pagefeather-WASI-fixture/1.0");
     if (upload) {
         append_header(headers, "content-type", "application/json");
+        append_header(headers, "if-match", revision);
     }
     pf_http_types_own_outgoing_request_t request = pf_http_types_constructor_outgoing_request(headers);
     pf_http_types_borrow_outgoing_request_t ref = pf_http_types_borrow_outgoing_request(request);
@@ -237,22 +274,27 @@ static uint16_t fetch_durable_fixture(const char *authority, const char key[65],
     pf_http_types_own_incoming_response_t response = result.val.ok.val.ok;
     pf_http_types_borrow_incoming_response_t response_ref = pf_http_types_borrow_incoming_response(response);
     uint16_t status = pf_http_types_method_incoming_response_status(response_ref);
-    if (status == 200 && download && !read_durable_body(response_ref, download)) {
-        status = 0;
+    if (!upload && (status == 200 || status == 204)) {
+        if (!read_revision_header(pf_http_types_method_incoming_response_headers(response_ref), "etag", revision)
+            || (status == 200 && !read_durable_body(response_ref, download))) {
+            status = 0;
+        }
     }
     pf_http_types_incoming_response_drop_own(response);
     return status;
 }
 
-static void send_durable_response(pf_http_types_own_response_outparam_t out, bool write, const char key[65])
+static void send_durable_response(pf_http_types_own_response_outparam_t out, bool write, const char key[65],
+                                  char expected[REVISION_SIZE])
 {
     const char *authority = durable_authority();
     struct response_body *snapshot = calloc(1, sizeof(*snapshot));
     struct response_body *result = calloc(1, sizeof(*result));
+    char revision[REVISION_SIZE];
     uint16_t status = 502;
     uint8_t failure[] = "Durable fixture unavailable\n";
-    uint8_t conflict[] = "Durable fixture already exists\n";
-    uint8_t empty[] = "{\"post\":null}";
+    uint8_t conflict[] = "WordPress snapshot has a newer revision\n";
+    uint8_t empty[] = "{\"posts\":[]}";
     uint8_t saved[] = "{\"saved\":true}";
     uint8_t *bytes = failure;
     size_t length = sizeof(failure) - 1;
@@ -260,31 +302,38 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, boo
     const char create[] = "$pf_durable_write = true; require '/pf-site/durable.php';";
     const char read[] = "$pf_durable_write = false; require '/pf-site/durable.php';";
     if (authority && snapshot && result) {
-        if (write && run_php(snapshot, create, sizeof(create) - 1, NULL)) {
-            uint16_t reply = fetch_durable_fixture(authority, key, snapshot, NULL);
-            if (reply == 201) {
-                status = 200;
-                bytes = saved;
-                length = sizeof(saved) - 1;
-            } else if (reply == 409) {
-                status = 409;
-                bytes = conflict;
-                length = sizeof(conflict) - 1;
-            }
-        } else if (!write) {
-            uint16_t reply = fetch_durable_fixture(authority, key, NULL, snapshot);
-            if (reply == 204) {
+        uint16_t current = fetch_durable_fixture(authority, key, NULL, snapshot, revision);
+        if (current == 200 || current == 204) {
+            if (write) {
+                if (strcmp(expected, revision) != 0) {
+                    status = 412;
+                } else if (run_php(result, create, sizeof(create) - 1, current == 200 ? snapshot : NULL)) {
+                    uint16_t reply = fetch_durable_fixture(authority, key, result, NULL, expected);
+                    if (reply == 201 || reply == 204) {
+                        status = 200;
+                        bytes = saved;
+                        length = sizeof(saved) - 1;
+                    } else if (reply == 412) {
+                        status = 412;
+                    }
+                }
+            } else if (current == 204) {
                 status = 200;
                 bytes = empty;
                 length = sizeof(empty) - 1;
-            } else if (reply == 200 && run_php(result, read, sizeof(read) - 1, snapshot)) {
+            } else if (run_php(result, read, sizeof(read) - 1, snapshot)) {
                 status = 200;
                 bytes = result->bytes;
                 length = result->length;
             }
         }
     }
-    send_response(out, status, status == 200 ? "application/json" : "text/plain", bytes, length);
+    if (status == 412) {
+        bytes = conflict;
+        length = sizeof(conflict) - 1;
+    }
+    send_response_with_etag(out, status, status == 200 ? "application/json" : "text/plain",
+                            bytes, length, !write && status == 200 ? revision : NULL);
     free(result);
     free(snapshot);
 }
@@ -366,6 +415,9 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     char durable_key[65];
     bool durable_access = is_durable && (is_get || is_post) && read_durable_key(durable_key)
         && authorized_durable_request(request_ref, durable_key);
+    char revision[REVISION_SIZE];
+    bool has_precondition = !durable_access || !is_post
+        || read_revision_header(pf_http_types_method_incoming_request_headers(request_ref), "if-match", revision);
     pf_http_types_method_free(&method);
     if (have_path) {
         proxy_string_free(&path);
@@ -379,7 +431,12 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     }
 
     if (durable_access) {
-        send_durable_response(out, is_post, durable_key);
+        if (!has_precondition) {
+            uint8_t required[] = "A strong If-Match revision is required\n";
+            send_response(out, 428, "text/plain", required, sizeof(required) - 1);
+        } else {
+            send_durable_response(out, is_post, durable_key, revision);
+        }
         return;
     }
 
