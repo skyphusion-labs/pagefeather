@@ -9,9 +9,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 
-RESOURCES = {"terraform_data.artifact", "gcore_fastedge_app.site", "gcore_fastedge_binary.runtime"}
+IDENTITIES = {"gcore_fastedge_app.site": "app_id", "gcore_fastedge_binary.runtime": "binary_id"}
+RESOURCES = {"terraform_data.artifact", *IDENTITIES}
 
 
 def terraform(directory, *arguments, capture=False):
@@ -107,6 +109,34 @@ def verify_binary_ownership(api, receipt, previous, actions, artifact):
     return initial
 
 
+def write_ownership(receipt, deployment):
+    with tempfile.NamedTemporaryFile(mode="w", dir=receipt.parent, prefix=".fastedge-ownership-",
+                                     delete=False) as stream:
+        staged = Path(stream.name)
+        try:
+            json.dump({key: int(deployment[key]) for key in IDENTITIES.values()}, stream)
+            stream.close()
+            staged.replace(receipt)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def destroy_identity(document, receipt):
+    if not receipt.is_file():
+        raise ValueError("A FastEdge ownership receipt is required to destroy this deployment")
+    previous = json.loads(receipt.read_text())
+    changed = set()
+    for resource in document.get("resource_changes", []):
+        key = IDENTITIES.get(resource["address"])
+        if key is None or resource["change"]["actions"] == ["no-op"]:
+            continue
+        before = resource["change"]["before"]
+        if key in changed or not before or int(before["id"]) != int(previous[key]):
+            raise ValueError("The destroy plan includes a FastEdge resource outside its ownership receipt")
+        changed.add(key)
+    return {key: int(previous[key]) for key in IDENTITIES.values()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "plan-destroy", "apply", "destroy"))
@@ -116,7 +146,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     api = import_module("fastedge-live").FastEdge(args.token_file)
-    os.environ["GCORE_PERMANENT_TOKEN"] = args.token_file.read_text().strip()
+    os.environ["GCORE_PERMANENT_TOKEN"] = api.token
     directory, plan = args.tf_dir.resolve(), args.plan.resolve()
     destroy = args.action in ("plan-destroy", "destroy")
     operation = "destroy" if destroy else "rollout"
@@ -133,10 +163,19 @@ def main():
     artifact = None
     if not destroy:
         artifact = verify_artifact(directory, document)
-    previous = active(directory, api, name)
-    if destroy and not previous:
-        raise ValueError("No disposable deployment is present in Terraform state")
     receipt = directory / "fastedge-binary-ownership.json"
+    if destroy:
+        previous = destroy_identity(document, receipt)
+        app = api.call(f'/apps/{previous["app_id"]}', absent=True)
+        if app and (not re.fullmatch(fr"{name}(?:-[0-9]+)?", app["name"])
+                    or int(app["binary"]) != previous["binary_id"]):
+            raise ValueError("The live app differs from the deployment recorded for removal")
+        binary = api.call(f'/binaries/{previous["binary_id"]}', absent=True)
+        if ((app and actions.get("gcore_fastedge_app.site") != ["delete"])
+                or (binary and actions.get("gcore_fastedge_binary.runtime") != ["delete"])):
+            raise ValueError("The destroy plan omits a live resource owned by this deployment")
+    else:
+        previous = active(directory, api, name)
     initial = verify_binary_ownership(api, receipt, previous, actions, artifact)
     terraform(directory, "apply", "-input=false", str(plan))
     if destroy:
@@ -156,10 +195,7 @@ def main():
         raise ValueError("The deployment did not preserve the FastEdge app identity")
     if initial is not None and deployment["binary_id"] in initial:
         raise ValueError("FastEdge reused an existing binary. Terraform cleanup remains disabled for this state.")
-    temporary = receipt.with_suffix(".tmp")
-    with temporary.open("x") as stream:
-        json.dump({key: deployment[key] for key in ("app_id", "binary_id")}, stream)
-    temporary.replace(receipt)
+    write_ownership(receipt, deployment)
     print(json.dumps(deployment))
 
 

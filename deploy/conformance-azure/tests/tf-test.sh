@@ -16,7 +16,7 @@ guard() {
 	if grep -hE '^[[:space:]]*resource[[:space:]]+"azuread_(application_password|application_certificate|service_principal_password|service_principal_certificate|application_pre_authorized|application_federated_identity_credential)"' "$1"/*.tf >/dev/null 2>&1; then
 		n=$(grep -hEc '^[[:space:]]*resource[[:space:]]+"azuread_application_federated_identity_credential"' "$1"/*.tf | awk '{s+=$1} END {print s}')
 		[ "$n" = 1 ] || return 1
-		! grep -hE '^[[:space:]]*resource[[:space:]]+"azuread_(application_password|application_certificate|service_principal_password|service_principal_certificate)"' "$1"/*.tf >/dev/null 2>&1 || return 1
+		! grep -hE '^[[:space:]]*resource[[:space:]]+"azuread_(application_password|application_certificate|service_principal_password|service_principal_certificate|application_flexible_federated_identity_credential)"' "$1"/*.tf >/dev/null 2>&1 || return 1
 		! grep -hE '^[[:space:]]*(password|key_credential|certificate)[[:space:]]*[={]' "$1"/*.tf >/dev/null 2>&1 || return 1
 		return 0
 	fi
@@ -31,6 +31,10 @@ guard "$G"; ok "guard RED: a planted application_password is refused" "$([ $? !=
 cp ./*.tf "$G/"
 printf '\nresource "azuread_application_federated_identity_credential" "second" {\n  subject = "x"\n}\n' >> "$G/main.tf"
 guard "$G"; ok "guard RED: a second federated credential is refused" "$([ $? != 0 ] && echo 1 || echo 0)"
+cp ./*.tf "$G/"
+printf '\nresource "azuread_application_flexible_federated_identity_credential" "f" {
+}\n' >> "$G/main.tf"
+guard "$G"; ok "guard RED: a flexible federated credential is refused" "$([ $? != 0 ] && echo 1 || echo 0)"
 cp ./*.tf "$G/"
 printf '\nresource "azuread_service_principal_certificate" "c" {\n}\n' >> "$G/main.tf"
 guard "$G"; ok "guard RED: a planted certificate is refused" "$([ $? != 0 ] && echo 1 || echo 0)"

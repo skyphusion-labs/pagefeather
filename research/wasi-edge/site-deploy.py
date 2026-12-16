@@ -2,6 +2,8 @@
 """Operate an experimental FastEdge app against its own WordPress relay."""
 
 import argparse
+import base64
+import string
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -17,6 +19,7 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request
 
 check = import_module("terraform-check")
@@ -83,7 +86,14 @@ def store_artifact(run, artifact, build):
     return {"path": destination.name, "build": build}
 
 
-def terraform_apply(run, token, version=None):
+def recorded_version(versions, candidate):
+    matches = [version for version in versions if version["path"] == candidate["path"]]
+    if any(version != candidate for version in matches):
+        raise ValueError("This artifact digest is already recorded with a different build ID")
+    return matches[0] if matches else candidate
+
+
+def terraform_apply(run, token, version=None, *, expected=None):
     scope = run / "terraform"
     if version:
         settings_path = scope / "deployment.auto.tfvars.json"
@@ -95,6 +105,11 @@ def terraform_apply(run, token, version=None):
             "--token-file", str(token), "--plan", str(plan)]
     with (run / "terraform.log").open("a") as stream:
         for action in (("plan", "apply") if version else ("plan-destroy", "destroy")):
+            if action == "destroy":
+                receipt = scope / "fastedge-binary-ownership.json"
+                actual = lifecycle.destroy_identity(lifecycle.read_plan(scope, plan), receipt)
+                if expected != actual:
+                    raise ValueError("The destroy plan does not match the app and binary recorded in site.json")
             if subprocess.run([*args, action], stdout=stream, stderr=stream).returncode:
                 raise RuntimeError("Terraform could not finish the FastEdge operation. See the private terraform.log.")
     plan.unlink()
@@ -104,9 +119,10 @@ def deployed(run, api, state):
     scope = run / "terraform"
     actual = json.loads(lifecycle.terraform(scope, "output", "-json", capture=True))
     sha = actual.get("artifact_sha256", {}).get("value")
-    version = next((v for v in state["versions"] if v["path"] == f"{sha}.wasm"), None)
-    if version is None:
+    matches = [v for v in state["versions"] if v["path"] == f"{sha}.wasm"]
+    if not matches:
         raise ValueError("Terraform reports an artifact outside this run's version history")
+    version = recorded_version(matches, matches[0])
     lifecycle.active(scope, api, state["name"])
     origin, deployment = check.read_live_deployment(scope, run / version["path"], api)
     if not re.fullmatch(fr'https://{state["name"]}(?:-[0-9]+)?\.fastedge\.app', origin):
@@ -116,6 +132,8 @@ def deployed(run, api, state):
 
 def health(run, api, state, *, wait=False):
     origin, deployment, version = deployed(run, api, state)
+    state["deployment"] = {key: deployment[key] for key in lifecycle.IDENTITIES.values()}
+    write_json(run / "site.json", state)
     if wait:
         live.wait_for_served_build(origin, version["build"])
     key = (run / "probe").read_text().strip()
@@ -152,16 +170,57 @@ def setup_sqlite(run, origin, logins):
     if current.get("username"):
         return
     password = current.get("login_password") or secrets.token_urlsafe(24)
-    setup_data = {"login_hash": live.site_login_hash(logins, password)}
-    write_json(owner, {"login_password": password})
+    pending = current.get("pending_password")
+    application = pending or "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(24))
+    setup_data = {"login_hash": live.site_login_hash(logins, password), "application_password": application}
+    write_json(owner, {"login_password": password, "pending_password": application})
     request = Request(origin + "/site/setup", json.dumps(setup_data).encode(),
                       {"Content-Type": "application/json", "X-Pagefeather-Probe": key}, method="POST")
-    with live.HTTP.open(request, timeout=15) as reply:
-        credentials = json.load(reply)
-        if reply.status != 201 or not all(isinstance(credentials.get(field), str) and credentials[field]
-                                          for field in ("username", "password")):
-            raise RuntimeError("WordPress did not complete the one-time setup")
-    write_json(owner, {**credentials, "login_password": password})
+    try:
+        with live.HTTP.open(request, timeout=15) as reply:
+            credentials = json.load(reply)
+            if (reply.status != 201 or credentials.get("username") != "fixture"
+                    or credentials.get("password") != application):
+                raise RuntimeError("WordPress did not return the expected application password")
+    except HTTPError as error:
+        with error:
+            if error.code != 409 or not pending:
+                raise
+        authorization = base64.b64encode(f"fixture:{application}".encode()).decode()
+        verify = Request(origin + "/site/wp-json/wp/v2/posts?context=edit&per_page=1",
+                         headers={"X-Pagefeather-Probe": key, "Authorization": f"Basic {authorization}"})
+        with live.HTTP.open(verify, timeout=15) as reply:
+            if reply.status != 200 or not isinstance(json.load(reply), list):
+                raise RuntimeError("Could not verify the application password saved by the previous setup")
+    write_json(owner, {"username": "fixture", "password": application, "login_password": password})
+
+
+def secret_name(state, key):
+    if not re.fullmatch(r"pagefeather-wasi-[a-f0-9]{12}", state["name"]):
+        raise ValueError("Unrecognized FastEdge run name")
+    if key not in ("PF_DURABLE_SECRET", "PF_PROBE_SECRET"):
+        raise ValueError("Unrecognized FastEdge secret role")
+    return f'{state["name"]}-{key.lower()}'
+
+
+def find_pending_secret(api, name):
+    match = None
+    offset = 0
+    while offset < 10000:
+        query = urlencode({"secret_name": name, "limit": 100, "offset": offset})
+        page = api.call("/secrets?" + query)
+        rows = page["secrets"]
+        for row in rows:
+            if row["name"] == name:
+                if match is not None:
+                    raise ValueError("Multiple FastEdge secrets match the pending name")
+                match = live.resource_id(row)
+        offset += len(rows)
+        if offset == int(page["count"]):
+            return match
+        if not rows:
+            break
+    raise ValueError("Cannot verify the complete FastEdge secret search")
 
 
 def add(run, api, token, args):
@@ -187,7 +246,9 @@ def add(run, api, token, args):
         state["mysql"] = {field: config[field] for field in ("database", "marker", "title")}
     write_json(run / "site.json", state)
     for key, value in (("PF_DURABLE_SECRET", config["secret"]), ("PF_PROBE_SECRET", (run / "probe").read_text().strip())):
-        secret = api.call("/secrets", "POST", {"name": f'{state["name"]}-{key.lower()}',
+        state["secret_ids"][key] = None
+        write_json(run / "site.json", state)
+        secret = api.call("/secrets", "POST", {"name": secret_name(state, key),
                                                "secret_slots": [{"slot": int(time.time()) - 60, "value": value}]})
         state["secret_ids"][key] = live.resource_id(secret)
         write_json(run / "site.json", state)
@@ -204,21 +265,35 @@ def add(run, api, token, args):
 
 def remove(run, api, token, state):
     scope = run / "terraform"
-    if lifecycle.terraform(scope, "output", "-json", capture=True).strip() != "{}":
-        terraform_apply(run, token)
-    else:
-        result = subprocess.run(["terraform", "state", "list"], cwd=scope, capture_output=True, text=True)
-        if result.returncode == 0 and result.stdout.strip():
-            raise RuntimeError("Terraform holds partial resources. Review the run state before removing its secrets.")
-        if result.returncode and "No state file was found" not in result.stderr:
-            raise RuntimeError("Could not verify whether Terraform still holds resources")
+    result = subprocess.run(["terraform", "state", "list"], cwd=scope, capture_output=True, text=True)
+    if result.returncode and "No state file was found" not in result.stderr:
+        raise RuntimeError("Could not verify whether Terraform still holds resources")
+    if not result.returncode and result.stdout.strip():
+        if "deployment" not in state:
+            # Earlier CLI runs recorded the artifact and receipt separately.
+            # Require their live deployment to match before recording IDs.
+            _, deployment, _ = deployed(run, api, state)
+            state["deployment"] = {key: deployment[key] for key in lifecycle.IDENTITIES.values()}
+            write_json(run / "site.json", state)
+        terraform_apply(run, token, expected=state["deployment"])
+    deployment = state.get("deployment")
+    if deployment:
+        for collection, field in (("apps", "app_id"), ("binaries", "binary_id")):
+            if api.call(f"/{collection}/{int(deployment[field])}", absent=True) is not None:
+                raise ValueError("A resource recorded in site.json still exists after removal")
     for key, secret in tuple(state["secret_ids"].items()):
-        path = f"/secrets/{int(secret)}"
-        record = api.call(path, absent=True)
-        if record:
-            if record["name"] != f'{state["name"]}-{key.lower()}':
-                raise ValueError("FastEdge returned a secret outside this run's scope")
-            api.delete_verified(path, force=True)
+        name = secret_name(state, key)
+        secret = find_pending_secret(api, name) if secret is None else secret
+        if secret is not None:
+            path = f"/secrets/{int(secret)}"
+            record = api.call(path, absent=True)
+            if record:
+                if record["name"] != name:
+                    raise ValueError("FastEdge returned a secret outside this run's scope")
+                if type(record.get("app_count")) is not int or record["app_count"] != 0:
+                    raise ValueError("The FastEdge secret is still in use or its application count is unknown")
+                # FastEdge requires force to delete an encrypted slot.
+                api.delete_verified(path, force=bool(record["secret_slots"]))
         del state["secret_ids"][key]
         write_json(run / "site.json", state)
     print(json.dumps({"app_removed": True, "database_retained": True}))
@@ -260,7 +335,9 @@ def main():
             previous = pending["prior"] if pending and current == pending["candidate"] else state["previous"]
             version = (store_artifact(run, args.artifact, args.build) if args.command == "update"
                        else previous)
-            if version is None or version == current or version["build"] == current["build"]:
+            if version is not None:
+                version = recorded_version(state["versions"], version)
+            if version is None or version["path"] == current["path"] or version["build"] == current["build"]:
                 raise ValueError("Choose a different deployment build")
             if version not in state["versions"]:
                 state["versions"].append(version)

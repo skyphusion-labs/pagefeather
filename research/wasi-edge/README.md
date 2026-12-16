@@ -170,8 +170,12 @@ CREATE TABLE site_asset (digest TEXT PRIMARY KEY, content BLOB NOT NULL) STRICT;
 ```
 
 Apply [site-login-budget.sql](site-login-budget.sql) to the dedicated D1
-binding. It allows 30 login or Authorization requests per minute for
-the fixture. This shared budget can delay legitimate login attempts.
+binding. The fixture shares a 30-request minute budget across login POSTs and
+REST requests with a Basic authorization header. Ordinary homepage
+requests never charge this budget. A public client can still exhaust
+it and cause a site-wide login and application-password lockout until
+the next minute. The generated FastEdge hostname currently has no
+verified client-address signal for a per-client budget.
 
 Add `--site-media "$run/fixture.png"` to the browser smoke command.
 The test sends the raw PNG body to WordPress's media REST endpoint

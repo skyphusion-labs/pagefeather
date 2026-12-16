@@ -75,17 +75,37 @@ if ($pf_site_setup) {
     if (!defined('PF_WASI_SNAPSHOT')) {
         $input = json_decode(PF_WASI_UPLOAD, true);
         $login_hash = $input['login_hash'] ?? null;
+        $application_password = $input['application_password'] ?? null;
+        if ($application_password !== null && (!is_string($application_password)
+            || !preg_match('/^[a-zA-Z0-9]{24}$/D', $application_password))) {
+            http_response_code(400);
+            header('Content-Type: application/json; charset=utf-8');
+            echo wp_json_encode(['code' => 'invalid_application_password'], JSON_THROW_ON_ERROR);
+            return;
+        }
         if ($login_hash !== null && (!is_string($login_hash) || !preg_match('~^\$wp\$2y\$1[2-4]\$[./A-Za-z0-9]{53}$~D', $login_hash))) {
             http_response_code(400);
             header('Content-Type: application/json; charset=utf-8');
             echo wp_json_encode(['code' => 'invalid_login_hash'], JSON_THROW_ON_ERROR);
             return;
         }
-        $created = WP_Application_Passwords::create_new_application_password(1, ['name' => 'FastEdge operator']);
+        // The CLI journals a random password before POST so it can verify a lost setup response.
+        $supply_password = static fn () => $application_password;
+        if ($application_password !== null) {
+            add_filter('random_password', $supply_password);
+        }
+        try {
+            $created = WP_Application_Passwords::create_new_application_password(1, ['name' => 'FastEdge operator']);
+        } finally {
+            remove_filter('random_password', $supply_password);
+        }
         if (is_wp_error($created)) {
             throw new RuntimeException('WordPress could not provision an application password');
         }
         [$password] = $created;
+        if ($application_password !== null && !hash_equals($application_password, $password)) {
+            throw new RuntimeException('WordPress generated a different application password');
+        }
         $user = get_userdata(1);
         $credentials = ['username' => $user->user_login, 'password' => $password];
         if ($login_hash === null) {
