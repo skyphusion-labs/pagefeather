@@ -698,5 +698,19 @@ class Must21Receipt(B4Case):
         with self.assertRaises(b.Refused): par.stem_for(r, "unknown", "mr1214p-")
 
 
+class BoxPlan(unittest.TestCase):
+    """Canary c11 (2026-12-16): the local dev server did not answer in 180 s on vc2-2c-2gb. The broker's one box plan is vhf-3c-8gb, in region lax, and boxenv and the attempt record both take it from the one constant."""
+
+    def test_the_plan_is_the_3c_8gb_in_lax(self):
+        self.assertEqual(b.BOX_PLAN, "vhf-3c-8gb")
+
+    def test_no_other_plan_is_pinned_and_both_uses_name_the_constant(self):
+        src = open(b.__file__).read()
+        self.assertNotIn('"vc2-2c-2gb"', src)
+        self.assertIn("BOX_PLAN=BOX_PLAN", src)       # boxenv: what box.py create reads
+        self.assertIn('"plan": BOX_PLAN', src)        # the attempt record
+        self.assertIn('BOX_REGION="lax"', src)        # the region is unchanged
+
+
 if __name__ == "__main__":
     unittest.main()

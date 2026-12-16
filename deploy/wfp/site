@@ -818,11 +818,12 @@ if [ "$cmd" = add ]; then
     export SITE_HD_ID
   fi
   "$WFP/site.sh" up "$s" || { rc=$?
-    if [ "$SITE_KIND" = a ] && [ "$rc" = 42 ]; then
+    if [ "$SITE_KIND" = a ] && { [ "$rc" = 42 ] || [ "$rc" = 43 ]; }; then
       # #1545: the grants guard refused the MySQL user. Take every part made so far, read each back gone.
       echo "site $s: removing every part made so far" >&2
       WFP_NO_DB_DELETE=1 "$WFP/site" remove "$s" || { echo "site $s: REFUSED, and the remove did not finish: run deploy/wfp/site remove $s" >&2; exit 1; }
-      echo "site add $s: REFUSED (the MySQL user reaches beyond $MYSQL_DATABASE); every part was removed" >&2
+      if [ "$rc" = 43 ]; then echo "site add $s: REFUSED (the grants guard could not read the grants; see its HTTP status above); every part was removed" >&2
+      else echo "site add $s: REFUSED (the MySQL user reaches beyond $MYSQL_DATABASE); every part was removed" >&2; fi
       exit 2
     fi
     [ "$SITE_KIND" != a ] || { ps_record_put "$s" || true; az_record_put "$s" || true; echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; }; exit "$rc"; }
@@ -865,6 +866,12 @@ else
     site_vars "$s" "$SUB" "$KV_ID" || exit 1
     ! site_b_known || export SITE_B_KNOWN=1
     tfr site workspace select default >/dev/null
+  else
+    # mr1214 #2548 (canary c11): a site whose add failed before its workspace has no record to say b-dosql. The CALLER knows its
+    # tier and may say so with KIND=b-dosql (the box job does). That is a declaration, not a guess: hd_skip_b still skips the
+    # Hyperdrive list only on an HTTP 403 (no Hyperdrive Read); a readable list, a 5xx or any other answer still reads and
+    # fails closed, and with no KIND a no-workspace remove still reads the list (a failed kind a add leaves a config).
+    [ "${KIND:-}" != b-dosql ] || export SITE_B_KNOWN=1
   fi
   fp=$(search_downgrade "$s" "$(site_footprint "$s")")
   # #1749: no workspace (a failed first add): never a delete, but say whether a PlanetScale database may still bill.

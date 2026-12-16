@@ -98,6 +98,10 @@
 # take the stack from job inputs, set at the top of the job script text: NAMESPACE (no default; wp-wfp is refused) and the names below
 # (SITEMAP_TITLE, OUTBOUND_NAME, STATE_BUCKET_NAME, each with its production name refused; deploy/wfp reads them as WFP_SITEMAP_TITLE, WFP_OUTBOUND, WFP_STATE_BUCKET). Before any site is added the job reads
 # the id of the site map the stack resolves to (terraform shared output) and refuses the production site map by id (PROD_SITEMAP_PREFIX),
+# mr1214 #2548: a box the broker named (creds.env carries WFP_STATE_BUCKET) MAKES its own stack before the site map guard: the R2 state bucket <stem>-state
+# (refused when it is the production bucket or not the name of this box; hardened by deploy/wfp/state-bucket.sh, check exit 0), and for a WfP tier the shared
+# pieces by deploy/wfp/up.sh (SITES=none, no purge budget: pf-purge-budget is the lead's resident and must read present, or the job stops before any create). Exit 25
+# when that fails. Finalize removes them AFTER the sites (down.sh scoped to the box, then the bucket emptied and deleted), each read back gone, or exit 21.
 # exit 23. No SaaS zone is used: WFP_ZONE_ID, WFP_SUBDOMAIN, WFP_SAAS_* and WFP_CUSTOM_DOMAIN are unset (phase A, workers.dev).
 # SITE_TAG (default bl1203; ^[a-z]{2}[0-9]{4}[a-z]?$, never pc1202) is the sprint tag: every site name and every MySQL database name carries it.
 # MYSQL tiers (one database per site, made by the lead before the box). MYSQL_PROVIDER (az1212 #2309, a job input set at the top of the job
@@ -154,7 +158,7 @@ standalone() { case $SITE_KIND in approach-a|paid-dosql) return 0;; esac; return
 mysql_tier() { case $SITE_KIND in b-dosql|paid-dosql) return 1;; esac; return 0; }   # every tier but the two b-dosql ones has a MySQL database per site (an unknown tier is refused by TIER_BAD, after the MySQL rules)
 STACK_SITEMAP=""
 export SITE_KIND STATE_BUCKET_NAME
-SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
+SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""; CREDS_LOADED=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
 log() { echo "$(date -u +%FT%TZ) $*"; }
 addval() { printf '%s\n' "$1" >> "$ROOT/vals.extra"; }   # a secret value learned mid-run, masked by value at the end
 regname() { grep -qx "$2" "$ROOT/reg.$1" 2>/dev/null || echo "$2" >> "$ROOT/reg.$1"; }   # regname <site> <output name>: a name only, never a value
@@ -205,6 +209,7 @@ tf_out() {  # tf_out <site> <output>: approach A keeps its state in deploy/terra
 cred() { grep -E "^(export )?$1=" "$ROOT/creds.env" 2>/dev/null | head -1 | cut -d= -f2- | sed "s/^['\"]//; s/['\"]\$//"; }
 mysql_pw() { cred "MYSQL_PASSWORD_$1"; }
 load_creds() {  # MUST 7: every creds.env line EXCEPT MYSQL_PASSWORD_* is loaded for the whole job; a password is read by mysql_pw into one deploy subshell only
+  CREDS_LOADED=1   # set BEFORE the first read: finalize ships no log tail once this is set (the no-clone STOP, below)
   local f=$ROOT/creds.nopw; grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)' "$ROOT/creds.env" > "$f"; chmod 600 "$f"
   set -a
   # shellcheck disable=SC1090
@@ -324,6 +329,125 @@ az_drop_all() {  # finalize: site_db.py drop (DROP USER, DROP DATABASE, read bac
   done < "$ROOT/az-made.txt"
   [ $bad = 0 ]
 }
+BOX_STEM_RE='^[a-z]{2}[0-9]{4}[a-z]-b[0-9]{2}$'   # the shape of a broker box stem (parallel.STEM_RE): the NAMESPACE of a broker-named box
+cfx() {  # cfx <METHOD> <path under the account> [json body]: ONE Cloudflare API call (mr1214 #2548); prints the body, then the HTTP status alone on the last line (000 = no answer). The token goes to curl by a config pipe, never argv
+  local m=$1 p=$2 d=${3:-}
+  if [ -n "$d" ]; then curl -q -sS -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") -H 'content-type: application/json' -d "$d" -w '\n%{http_code}' "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$p"
+  else curl -q -sS -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") -w '\n%{http_code}' "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$p"; fi
+}
+cfx_code() { cfx "$@" | tail -1; }
+box_named() { [ -n "$(cred WFP_STATE_BUCKET)" ]; }   # the broker named this box's stack (parallel.box_env): the job makes it, and finalize removes it
+box_owned_ok() {  # prints the refusal and returns 1 unless every name of this box is the one it owns (parallel.box_env of the stem), never the production bucket (#2548 MUST 4). S1 (ernst): all five names are required, none has a default
+  local ns pr k want; ns=$(cred NAMESPACE)
+  [ "$STATE_BUCKET_NAME" = "$PROD_STATE_BUCKET" ] && { echo "the state bucket is the production one ($PROD_STATE_BUCKET): refused"; return 1; }
+  [[ $ns =~ $BOX_STEM_RE ]] || { echo "NAMESPACE in creds.env is not a box stem: refused (the job makes only a bucket named for its own box)"; return 1; }
+  [ "$STATE_BUCKET_NAME" = "$ns-state" ] || { echo "the state bucket $STATE_BUCKET_NAME is not $ns-state, the name this box owns: refused"; return 1; }
+  for pr in WFP_OUTBOUND:wp-wfp-$ns WFP_SITEMAP_TITLE:$ns WFP_PROBE:wp-wfp-probe-$ns WFP_STATE_BUCKET:$ns-state; do
+    k=${pr%%:*}; want=${pr#*:}
+    [ "$(cred "$k")" = "$want" ] || { echo "$k in creds.env is absent or is not $want, the name this box owns: refused (the broker gives all five names and none has a default)"; return 1; }
+  done
+}
+box_budget_present() { ( stack_env && cd "$PFD" && . deploy/wfp/lib.sh && purge_budget_present ) 2>/dev/null; }   # yes, no or unknown (the product's own read)
+box_bucket_make() {  # the R2 state bucket of this box: read first (404 expected: a bucket this job did not make is never touched), recorded BEFORE the create (MUST 14), created, hardened, and checked
+  local b=$STATE_BUCKET_NAME c why rc
+  why=$(box_owned_ok) || { log "state bucket: $why"; return 1; }
+  c=$(cfx_code GET "r2/buckets/$b")
+  [ "$c" = 404 ] || { log "state bucket $b: the read before the create answered HTTP $c, not 404 (it is there already, or could not be read): REFUSED; this job removes only what it made"; return 1; }
+  echo "bucket $b" >> "$ROOT/box-stack.txt"; echo "r2-bucket $b (the state bucket of this box: made and removed by this job)" >> "$ROOT/resources.txt"
+  c=$(cfx_code POST r2/buckets "{\"name\":\"$b\"}")
+  [ "$c" = 200 ] || { log "state bucket $b: the create answered HTTP $c"; return 1; }
+  ( stack_env && cd "$PFD" && deploy/wfp/state-bucket.sh harden ) > "$O/box-state-bucket.log" 2>&1
+  ( stack_env && cd "$PFD" && deploy/wfp/state-bucket.sh check ) >> "$O/box-state-bucket.log" 2>&1; rc=$?
+  [ $rc = 0 ] || { log "state bucket $b: state-bucket.sh check exit $rc (0 required)"; return 1; }
+  log "state bucket $b made, hardened, check exit 0"
+}
+box_shared_make() {  # the WfP tiers: the shared pieces by the product's own up.sh, with no site and no purge budget (pf-purge-budget is the lead's resident, MUST 12)
+  local rc
+  printf 'shared %s\n' "$NAMESPACE" >> "$ROOT/box-stack.txt"
+  { echo "dispatch-namespace $NAMESPACE"; echo "kv-namespace $SITEMAP_TITLE (the site map)"; echo "worker $OUTBOUND_NAME"; echo "worker $(cred WFP_PROBE)"; } >> "$ROOT/resources.txt"
+  ( stack_env && cd "$PFD" && export SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1 && tmo "${BOX_SHARED_TIMEOUT:-2400}" deploy/wfp/up.sh ) > "$O/box-shared-up.log" 2>&1; rc=$?
+  [ $rc = 0 ] || { log "shared pieces: up.sh exit $rc"; return 1; }
+  log "shared pieces made by up.sh (SITES=none, no purge budget)"
+}
+box_stack_make() {  # mr1214 #2548: BEFORE the site map guard and every site. A job the broker did not name makes nothing. Order: the resident check (before ANY create), the bucket, then the shared pieces
+  box_named || return 0
+  if ! standalone; then
+    local p; p=$(box_budget_present) || p=""
+    [ "$p" = yes ] || { log "pf-purge-budget does not read as present on this account (answer: ${p:-none}): REFUSED before any create. It is the lead's resident (deploy it before the baseline, #2548 MUST 12); a box never creates it"; return 1; }
+  fi
+  box_bucket_make || return 1
+  ! standalone || return 0
+  box_shared_make
+}
+box_gone() {  # box_gone <what> <path under the account>: 0 only when the API reads 404; anything else is NOT shown gone
+  local c; c=$(cfx_code GET "$2")
+  [ "$c" = 404 ] && { log "read-back: $1 is gone (HTTP 404)"; return 0; }
+  log "read-back: $1 is NOT shown gone (HTTP $c): STILL THERE or could not be read"; return 1
+}
+box_kv_title_gone() {  # box_kv_title_gone <title>: 0 only when EVERY page of the KV namespace list reads 200 and none has this title; a list that cannot be read, or a title that is there, is NOT gone (B1)
+  local t=$1 p=1 tp=1 out code res
+  [ -n "$t" ] || { log "read-back: the site map title is empty: NOT shown gone"; return 1; }
+  while [ "$p" -le "$tp" ]; do
+    out=$(cfx GET "storage/kv/namespaces?per_page=100&page=$p"); code=${out##*$'\n'}
+    [ "$code" = 200 ] || { log "read-back: KV namespace list page $p answered HTTP $code: the site map $t is NOT shown gone"; return 1; }
+    res=$(B=${out%$'\n'*} python3 -I -c 'import json, os, sys
+try: d = json.loads(os.environ["B"])
+except ValueError: print("BAD"); sys.exit()
+r = d.get("result") if isinstance(d, dict) else None
+if not isinstance(r, list): print("BAD"); sys.exit()
+if any(isinstance(e, dict) and e.get("title") == sys.argv[1] for e in r): print("FOUND"); sys.exit()
+ri = d.get("result_info") or {}
+print("NONE %d" % (ri.get("total_pages") or 1) if isinstance(ri.get("total_pages") or 1, int) else "BAD")' "$t") || res=BAD
+    case $res in
+      FOUND) log "read-back: the site map KV namespace $t is STILL THERE (found by title)"; return 1 ;;
+      NONE\ *) tp=${res#NONE }; [ "$tp" -le 50 ] || { log "read-back: the KV list has $tp pages: NOT shown gone (could not measure)"; return 1; } ;;
+      *) log "read-back: KV namespace list page $p is not readable JSON: the site map $t is NOT shown gone"; return 1 ;;
+    esac
+    p=$((p + 1))
+  done
+  log "read-back: no KV namespace titled $t (the list read 200 on all $tp page(s)): the site map is gone"
+}
+box_shared_down() {  # finalize, after the sites: the product's down.sh scoped to this box (no site, no cache probe, the purge budget KEPT), then each name read back gone
+  local rc p bad=0 why pn; pn=$(cred WFP_PROBE)
+  why=$(box_owned_ok) || { log "shared pieces of $NAMESPACE: not removed, $why"; return 1; }   # S1: no name is taken on trust, no default probe
+  ( stack_env && cd "$PFD" && export SITES='' CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1 && tmo "${BOX_SHARED_TIMEOUT:-2400}" deploy/wfp/down.sh ) > "$O/box-shared-down.log" 2>&1; rc=$?
+  log "box_shared_down_exit:$rc"
+  box_gone "namespace $NAMESPACE" "workers/dispatch/namespaces/$NAMESPACE" || bad=1
+  box_gone "outbound Worker $OUTBOUND_NAME" "workers/scripts/$OUTBOUND_NAME" || bad=1
+  box_gone "probe Worker $pn" "workers/scripts/$pn" || bad=1
+  if [ -n "${STACK_SITEMAP:-}" ]; then box_gone "site map ${STACK_SITEMAP:0:8}..." "storage/kv/namespaces/$STACK_SITEMAP" || bad=1
+  else box_kv_title_gone "$SITEMAP_TITLE" || bad=1; fi   # B1: no id (up.sh failed before the guard read it): the list must read 200 and hold no namespace of that title
+  p=$(box_budget_present) || p=""
+  [ "$p" = yes ] || { log "pf-purge-budget no longer reads as present (answer: ${p:-none}): the lead's resident is GONE or unreadable after this box's remove"; bad=1; }
+  [ $bad = 0 ] || log "SHARED PIECES OF $NAMESPACE NOT SHOWN GONE (see box-shared-down.log); remove them by hand with deploy/wfp/down.sh"
+  [ $bad = 0 ]
+}
+box_bucket_drop() {  # empty the state bucket with a temporary credential for that bucket only (the product's r2_temp.py and r2-empty.sh), delete it, read it back gone
+  local b=$1 cf rc=0 c why
+  why=$(box_owned_ok) || { log "state bucket $b: not removed, $why"; return 1; }
+  c=$(cfx_code GET "r2/buckets/$b")
+  [ "$c" != 404 ] || { log "state bucket $b: not there, nothing to remove"; return 0; }
+  cf=$(mktemp "$ROOT/r2cred.XXXXXX"); chmod 600 "$cf"
+  ( stack_env && cd "$PFD" && python3 -I deploy/wfp/r2_temp.py mint "$b" 3600 "$cf" ) > "$O/box-bucket-empty.log" 2>&1 || { log "state bucket $b: no temporary credential, so it was not emptied"; rm -f "$cf"; return 1; }
+  ( stack_env && cd "$PFD" && R2_CRED_FILE=$cf R2_CRED_REFRESH=$(printf 'python3 -I %q mint %q 3600 %q' "$PFD/deploy/wfp/r2_temp.py" "$b" "$cf") tmo 900 deploy/variants/r2-empty.sh "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" "$b" ) >> "$O/box-bucket-empty.log" 2>&1 || rc=$?
+  rm -f "$cf" "$cf.flock" "$cf.minted"
+  [ $rc = 0 ] || { log "state bucket $b: emptying failed (exit $rc)"; return 1; }
+  c=$(cfx_code DELETE "r2/buckets/$b"); log "box_bucket_delete_${b}_http:$c"
+  for _ in 1 2 3 4 5; do box_gone "state bucket $b" "r2/buckets/$b" && return 0; sleep "${BOX_GONE_WAIT_S:-3}"; done
+  log "STATE BUCKET $b STILL THERE: the delete did not read back gone; delete it by hand"; return 1
+}
+box_stack_drop() {  # finalize: what box_stack_make recorded, removed in the reverse order, each read back gone; non-zero = something is LEFT BEHIND (the caller exits 21). A box that made nothing removes nothing
+  local live=$1 bad=0 b ns
+  [ -s "$ROOT/box-stack.txt" ] || return 0
+  b=$(awk '$1=="bucket"{print $2}' "$ROOT/box-stack.txt"); ns=$(awk '$1=="shared"{print $2}' "$ROOT/box-stack.txt")
+  [ -z "$live" ] || { log "BOX STACK KEPT: site(s)$live are still up and use it; nothing of the state bucket or the shared pieces was removed"; return 1; }
+  if [ -n "$ns" ]; then box_shared_down || bad=1; fi
+  if [ -n "$b" ]; then
+    if [ $bad = 1 ]; then log "state bucket $b KEPT: the shared pieces are not gone and their state is in it"
+    else box_bucket_drop "$b" || bad=1; fi
+  fi
+  [ $bad = 0 ]
+}
 arm_tags() { local a; for a in $ARMS; do case $a in import|upgrade) echo WP;; wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;; esac; done; }
 mysql_need_tags() { local t; mysql_tier || return 0; for t in $(arm_tags); do { ! az_box || [ -n "$(mysql_pw "$t")" ]; } && echo "$t"; done; }   # azure: a password exists once az_make_db derived it
 mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; ! az_box || out="$out${out:+,}AZ_MYSQL_ADMIN_PASSWORD"; echo "$out"; }
@@ -403,8 +527,34 @@ site_remove() {  # site_remove <site>: ONE exact site name, no glob and no prefi
     approach-a|paid-dosql)
       ( stack_env && cd "$PFD" && export NAME=$s DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$ACCOUNT_ID.r2.cloudflarestorage.com" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/destroy.sh ) || return $?
       state_gone "$s" ;;
-    *) ( stack_env && cd "$PFD" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) ;;
+    # mr1214 D5 (canary c11): the job KNOWS its tier. A b-dosql site whose add failed before its workspace has no record to say so, and the b-dosql lane token has no Hyperdrive Read, so say KIND=b-dosql (deploy/wfp/site: a declaration; the 403 skip still needs the list to answer 403). Any other tier says nothing
+    *) ( stack_env && cd "$PFD" && { [ "$SITE_KIND" != b-dosql ] || export KIND=b-dosql; } && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) ;;
   esac
+}
+ns_script_state_box() {  # ns_script_state_box <script>: present | gone | unknown. The SAME rule as deploy/wfp/lib.sh ns_script_state: the namespace list must read 200; present when the list has the script; else gone when the single GET is 404 or answers 200 with an EMPTY record (the API does that for a script that is not there); anything else is unknown
+  local l o
+  l=$(cfx GET "workers/dispatch/namespaces/$NAMESPACE/scripts?per_page=1000"); o=$(cfx GET "workers/dispatch/namespaces/$NAMESPACE/scripts/$1")
+  L=$l O=$o python3 -I -c 'import json, os, sys
+name = sys.argv[1]
+def rd(s):
+    b, _, c = s.rpartition("\n")
+    try: return c.strip(), json.loads(b)
+    except ValueError: return c.strip(), None
+def ids(e): return {e.get("id"), (e.get("script") or {}).get("id")} if isinstance(e, dict) else set()
+lc, l = rd(os.environ["L"]); oc, o = rd(os.environ["O"])
+if lc != "200" or not isinstance(l, dict) or not isinstance(l.get("result"), list): print("unknown")
+elif any(name in ids(e) for e in l["result"]): print("present")
+elif oc == "404": print("gone")
+elif oc == "200" and isinstance(o, dict) and isinstance(o.get("result"), dict): print("present" if name in ids(o["result"]) else "gone")
+else: print("unknown")' "$1" 2>/dev/null || echo unknown
+}
+site_still_up() {  # site_still_up <site>: 0 = live or not shown gone; 1 only when the dispatcher reads 404 AND the user Worker reads gone by the product's rule (ns_script_state_box: a 200 with an empty record is gone). The approach A tiers keep their own state read-back (state_gone), so they are always live here
+  local s=$1 d u
+  case $SITE_KIND in approach-a|paid-dosql) return 0;; esac
+  [ -n "${NAMESPACE:-}" ] || return 0
+  d=$(cfx_code GET "workers/scripts/wp-$s"); u=$(ns_script_state_box "site-$s")
+  if [ "$d" = 404 ] && [ "$u" = gone ]; then log "site $s: the remove exited non-zero, but the dispatcher wp-$s reads 404 and the user Worker site-$s reads gone: not live"; return 1; fi
+  log "site $s: read-back of the dispatcher (HTTP $d) and the user Worker ($u): not shown gone"; return 0
 }
 failed_site_remove() {  # failed_site_remove <site>: a MySQL site whose add failed or was refused is taken down NOW, not at finalize (RV-1685 m4); the tier is already stopped
   local s=$1 n keep=""
@@ -449,6 +599,7 @@ broker_names() {  # mr1214 #2548 (ernst sweep 3): ONE source for the stack names
     printf -v "$var" %s "$v"
   done
   [ -z "$STATE_BUCKET_IN" ] || STATE_BUCKET_NAME=$STATE_BUCKET_IN
+  if box_named; then for k in NAMESPACE WFP_OUTBOUND WFP_SITEMAP_TITLE WFP_PROBE; do [ -n "$(cred "$k")" ] || { echo "creds.env $k is missing while WFP_STATE_BUCKET is set: refused (the broker gives all five names and none has a default)"; bad=1; }; done; fi   # S1
   v=$(cred WFP_PROBE); [ -z "$v" ] || [[ $v =~ $STACK_RE ]] || { echo "creds.env WFP_PROBE is not a lower-case name of 3 to 40 characters: refused"; bad=1; }
   [ "$bad" = 0 ]
 }
@@ -552,7 +703,10 @@ site_secrets() {  # site_secrets <site>: sets APW and STOK for the arm and regis
 register_site_values() {  # register_site_values <site>: prints a line for finalize.log; never prints a value
   local s=$1 n v got=0 miss=""
   for n in $SITE_SENSITIVE; do
-    v=$(tmo 120 bash -c "$(declare -f tf_out); PFD=$PFD; tf_out $s $n" 2>/dev/null) || v=""
+    # tf_out calls standalone: a bash -c that gets only tf_out cannot find it ("command not found"), so approach-a and paid-dosql read the
+    # WfP state branch and every output reads empty (canary c9 and c10, 2026-12-16: "only 2 of 4 sensitive outputs", nothing shipped).
+    # SITE_KIND and STATE_BUCKET_NAME are exported (line 160), so the two functions are enough.
+    v=$(tmo 120 bash -c "$(declare -f tf_out standalone); PFD=$PFD; tf_out $s $n" 2>/dev/null) || v=""
     if [ -n "$v" ]; then addval "$v"; regname "$s" "$n"; got=$((got+1)); else miss="$miss $n"; fi
   done
   echo "site $s: $got sensitive output(s) registered for masking; none read for:${miss:- (none missing)}"
@@ -616,8 +770,9 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
 }
 
 finalize() {
-  local rc=$? s stop="" vf=$ROOT/vals.txt msg x="" live="" azl="" n
+  local rc=$? s stop="" vf=$ROOT/vals.txt msg x="" live="" azl="" bsl="" n
   trap - EXIT
+  local rc0=$rc   # the job's own exit code, before the loop below may raise rc to 21
   log "finalize start (job rc $rc)"
   for s in $ADDED; do register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; done   # B2: before the removal, whatever step failed
   for s in $(printf '%s\n' $ADDOK | sort -u); do   # RV-1629c B1: a site that was added must give all 5 values (early or now); fewer is a STOP
@@ -628,10 +783,30 @@ finalize() {
   for s in $ADDED; do   # a site left up keeps its admin password live
     site_remove "$s" > "$O/remove-$s.log" 2>&1
     local rx=$?; log "site_remove_${s}_exit:$rx"
-    [ $rx = 0 ] || { log "SITE $s STILL UP: remove failed; its credential is live"; live="$live $s"; rc=21; }
+    # mr1214 #2548 (canary c8, 2026-12-16): a remove that exits non-zero is NOT proof the site is up. A failed add had already removed every
+    # part itself, so the second remove exited 2 ("no site ...: nothing to remove") and the box stack was KEPT. A site is live only when a
+    # read-back shows it (site_still_up), and a read that fails counts as live.
+    # mr1214 #2548 (ernst B2): a failed remove counts clean ONLY when the read-back says gone AND the remove itself said, in its own log, that nothing was left
+    # (deploy/wfp/site: "no site <s>: nothing to remove"). Any other non-zero exit ("not every part is gone", exit 2 refusals) may leave the media bucket, the map entry,
+    # the search index or the Hyperdrive config, and the state bucket holds the workspace a retry needs: rc=21, named, the stack KEPT.
+    if [ $rx != 0 ]; then
+      if site_still_up "$s" || ! grep -qxF "no site $s: nothing to remove" "$O/remove-$s.log" 2>/dev/null; then
+        log "SITE $s STILL UP: remove exit $rx and not shown gone with 'no site $s: nothing to remove' in its log (a part may be left); its credential may be live and the stack is KEPT"; live="$live $s"; rc=21
+      fi
+    fi
   done
   az_drop_all || { azl=1; rc=21; }   # the made databases and users go AFTER the sites that used them; a drop that does not read back gone is exit 21
-  if [ -z "$stop" ] && { [ ! -f "$S/scan.py" ] || [ ! -f "$S/redact.py" ]; }; then stop="no scan.py/redact.py at $PFD (PF_SHA must contain them): nothing can be redacted"; fi
+  box_stack_drop "$live" || { bsl=1; rc=21; }   # mr1214 #2548: the shared pieces, then the state bucket, AFTER the sites that used them; each read back gone, or exit 21 and named
+  if [ -z "$stop" ] && { [ ! -f "$S/scan.py" ] || [ ! -f "$S/redact.py" ]; }; then
+    stop="no scan.py/redact.py at $PFD (PF_SHA must contain them): nothing can be redacted"
+    # The job died BEFORE the clone (apt, node, terraform or the clone itself): its own exit code and the last log lines are the
+    # real reason, and they must reach STOP.txt (a canary, 2026-12-16, shipped only the line above and no cause). Safe ONLY because
+    # no credential is loaded before the clone: load_creds runs after the clone (CREDS_LOADED is set as its first act), so $RAW then
+    # holds only log lines, apt and curl stderr, and preflight names. If load_creds ran, ship nothing (the old behaviour).
+    if [ ! -f "$S/scan.py" ] && [ -z "$CREDS_LOADED" ]; then
+      stop="$stop; job exit code $rc0; last log lines: $(tail -n 8 "$RAW" 2>/dev/null | tr '\n' ';' | LC_ALL=C tr -cd '[:print:]' | cut -c1-1500)"
+    fi
+  fi
   if [ -z "$stop" ]; then
     cp "$RAW" "$O/job.log"; [ ! -f "$ROOT/resources.txt" ] || cp "$ROOT/resources.txt" "$O/resources.txt"
     [ -z "${BOX_TEST_PAUSE:-}" ] || { : > "$ROOT/finalize.paused"; sleep 30; }   # test hook: a kill lands here, raw files are in the stage
@@ -662,6 +837,7 @@ finalize() {
   if [ -n "$stop" ]; then
     local detail="" lv=""; [ ! -f "$O/finalize.log" ] || detail=$(grep -a '^scan: FINDING\|CONTROL FAILED' "$O/finalize.log" | head -20)
     [ -z "$azl" ] || lv="AZURE DATABASE LEFT BEHIND (the drop did not read back gone; see az-drop log lines in job.log; drop it by hand). "
+    [ -z "$bsl" ] || lv="$lv""BOX STACK LEFT BEHIND (the state bucket or the shared pieces did not read back gone; see box_* lines in job.log; remove them by hand). "
     [ -z "$live" ] || lv="$lv""LIVE SITE LEFT UP:$live (site remove failed; its admin password and tokens are live; remove it by hand)"
     find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$ROOT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"
     printf 'STOPPED: %s\n%s\n%s\n' "$stop" "$lv" "$detail" > "$OUT/STOP.txt"
@@ -739,8 +915,24 @@ tier_preflight > "$ROOT/preflight.out" 2>&1 || {
   printf 'STOPPED: the tier preflight refused the run (exit 19, no API call was made): %s\n' "$why" > "$OUT/STOP.txt"; exit 19; }
 log "tier $SITE_KIND, PF_TIER=$PF_TIER_VAL, arms: $ARMS"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -q && apt-get install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null || { log "apt FAILED"; exit 10; }
-curl -q -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null || { log "node FAILED"; exit 11; }
+# First boot: cloud-init and unattended-upgrades hold the dpkg and apt locks, and a bare apt-get exits 100 on them (canary 2026-12-16,
+# apt FAILED, exit 10). Wait for cloud-init (bounded 600 s), then make EVERY apt-get in this job wait up to 600 s for the lock,
+# including the one the nodesource setup script runs itself, through an apt.conf.d drop-in. Bounded: a lock held longer still fails.
+if command -v cloud-init >/dev/null 2>&1; then timeout 600 cloud-init status --wait >/dev/null 2>&1 || log "cloud-init status --wait did not finish: continuing, apt waits for the lock itself"; fi
+printf 'DPkg::Lock::Timeout "600";\n' > /etc/apt/apt.conf.d/99box-lock-timeout 2>/dev/null || log "could not write the apt lock-timeout drop-in: the -o option on each apt command still applies"
+apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=600 install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null || { log "apt FAILED"; exit 10; }
+node_install() {  # D7 (canary c13, 2026-12-16): the old piped fetch-and-run form let a failed fetch feed bash nothing (exit 0), the nodesource repo was never added, Ubuntu's own nodejs (no npm) installed and npm was missing. Fetch to a file, run it only if the fetch exited 0, then require node v24 and npm
+  local s v; s=$(mktemp)
+  curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$s" https://deb.nodesource.com/setup_24.x || { log "node FAILED: the nodesource setup script could not be fetched (curl)"; rm -f "$s"; return 11; }
+  bash "$s" >/dev/null || { log "node FAILED: the nodesource setup script exited non-zero"; rm -f "$s"; return 11; }
+  rm -f "$s"
+  apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs >/dev/null || { log "node FAILED: the nodejs package install"; return 11; }
+  v=$(node --version 2>/dev/null) || v=""
+  case $v in v24.*) ;; *) log "node FAILED: node --version reads [${v:-none}], not v24.x"; return 11 ;; esac
+  command -v npm >/dev/null 2>&1 || { log "node FAILED: npm is not installed after nodejs"; return 11; }
+  npm install -g npm@11 >/dev/null || { log "node FAILED: npm install -g npm@11"; return 11; }
+}
+node_install || exit 11
 curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
 echo "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b  /tmp/tf.zip" | sha256sum -c - || { log "terraform checksum FAILED"; exit 12; }
 unzip -oq /tmp/tf.zip -d /usr/local/bin terraform
@@ -769,6 +961,7 @@ printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
 [ $texp != 4 ] || { log "token expires before the run can end: refused (mint a token that outlives $BUDGET s)"; exit 18; }
 AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1)
 export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY
+box_stack_make || { log "the box stack (the state bucket, and for a WfP tier the shared pieces) could not be made: job FAILED (what was made is removed by finalize)"; exit 25; }   # mr1214 #2548: a broker-named box makes the names the broker gave it; BEFORE the guard below reads the site map
 if ! standalone; then sitemap_guard || exit 23; fi   # BEFORE the first site is added: the production site map is refused by id
 TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x00000000000000000000AA TURNSTILE_SECRET=1x0000000000000000000000000000000AA HTTP_ALLOW_HOSTS=.wordpress.org,.woocommerce.com,.gravatar.com,cldup.com"
 SUB=$(cfapi workers/subdomain | jq -r .result.subdomain)
