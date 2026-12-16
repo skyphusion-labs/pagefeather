@@ -33,6 +33,8 @@ import { analyticsEnabled } from './analytics.mjs';
 import { aiAltOp, purgeZoneOp, browserRenderOp, turnstileOp, analyticsOp } from './index/service-ops.mjs';
 import { cfBridgeEnabled, aiEmbedOp, vectorizeOp } from './cf-bridge.mjs';
 import { lockDefines } from './site-lock.mjs';
+import { mountProbePlugins, pluginProbeChange, pluginProbeOn } from './index/plugin-persistence-probe.mjs';
+const pluginProbeRecycle = new WeakSet();
 import { phpSourcePath, strictIsFile } from './php-source-guard.mjs';
 import { adminGate, adminPathRefusal, handoffUrl, xmlrpcOff } from './access-gate.mjs';
 import { exportRequest } from './mysql-export.mjs';
@@ -601,6 +603,18 @@ async function handleMessage(raw, epoch = runEpoch) {
 	if (m.optionPrime) { const o = m.optionPrime; const n = (v) => (Number.isFinite(Number(v)) ? Number(v) : null); console.log(JSON.stringify({ m: 'option-prime', iso: ISOLATE_ID, n: n(o.n), bytes: n(o.bytes), listed: n(o.listed) })); return '1'; }
 	if (m.qtraceOn) return qtrace ? '1' : '0'; // #296 step 3: PHP asks once per request whether to send callers
 	if (m.memMark) { console.log(JSON.stringify({ m: 'mem-mark', ...(typeof m.id === 'string' && MEM_ID_RE.test(m.id) ? { id: m.id } : {}), k: m.memMark })); return '1'; }
+	if (m.pluginProbe && pluginProbeOn(ENV) && dbState.sqlDb && dbState.sqlStorage && lastBootedPhp) {
+		const { FS, HEAPU8 } = lastBootedPhp[__private__dont__use];
+		const { action } = m.pluginProbe;
+		if (action === 'save' || action === 'delete') pluginProbeRecycle.add(lastBootedPhp);
+		try {
+			pluginProbeChange(FS, dbState.sqlDb, dbState.sqlStorage, m.pluginProbe, ENV.PLUGIN_SQLITE_PROBE_FAIL_SAVE === 'on');
+			console.log(JSON.stringify({ m: 'plugin-persistence-probe', action, wasmMiB: HEAPU8.byteLength / 1048576, ok: true }));
+			return JSON.stringify({ ok: true });
+		} catch (error) {
+			return JSON.stringify({ ok: false, error: error.message });
+		}
+	}
 	if (m.r2) return JSON.stringify(await r2op(m.r2, r2State));
 	if (m.email) return JSON.stringify(await emailOp(m.email, ENV, mailState, stats));
 	if (m.emailDue) { mailState.emailDueRequest = true; return '1'; }
@@ -955,6 +969,7 @@ async function boot(origin) {
 			fileBytes += e.size;
 		}
 	}
+	if (pluginProbeOn(ENV) && dbState.sqlDb) mountProbePlugins(FS, dbState.sqlDb, lfs, stats);
 	const tSite = Date.now() - t0 - tWasm;
 	let opcacheFiles = 0;
 	// #394 L1: the BOOT files of a split build, for this boot request only (dropped after it).
@@ -1029,6 +1044,7 @@ async function boot(origin) {
 	if (ENV.WP_SALT) lines.push(`define('WP_DEBUG', false);`);
 	// A demo site or a one-click site cannot install, update or edit plugin or theme code (site-lock.mjs).
 	lines.push(...lockDefines(ENV));
+	if (pluginProbeOn(ENV)) lines.push("define('PF_PLUGIN_SQLITE_PROBE', true);", "define('FS_METHOD', 'direct');");
 	// Outbound HTTP through fetch() (php/http-bridge.php, #26). HTTP_BRIDGE=off: no
 	// bridge, and WordPress blocks external requests, as before the bridge.
 	if (ENV.HTTP_BRIDGE === 'off') lines.push(`define('SKYPHUSION_HTTP_BRIDGE_OFF', true);`, `define('WP_HTTP_BLOCK_EXTERNAL', true);`);
@@ -2089,6 +2105,10 @@ export class PhpRuntime extends DurableObject {
 				} catch {}
 				return res;
 			} finally {
+				if (myEpoch === runEpoch && pluginProbeRecycle.has(lastBootedPhp)) {
+					pluginProbeRecycle.delete(lastBootedPhp);
+					dropRuntime();
+				}
 				turnstileSlot.clear();
 				if (ctx.mailGate.deferred) ctx.mailGate.hold('threw', { method: req.method, path: url.pathname }, { owns: myEpoch === runEpoch }); // #1633: a throw after handle (the kill seam)
 				fault.faultPending = false; // #730: never carried to the next request

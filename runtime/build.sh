@@ -95,6 +95,7 @@ MU_PLUGINS=(
 	php/navigation-rest-headroom.php
 	php/woo-blocks-scope.php
 )
+if [ "${PLUGIN_SQLITE_PROBE:-}" = on ]; then MU_PLUGINS+=(php/plugin-persistence-probe.php); fi
 cp "${MU_PLUGINS[@]}" "$wp/wp-content/mu-plugins/"
 # The block checkout Turnstile script (issue #308). It reaches public/ as a static file and
 # turnstile-forms.php prints a script tag for it. A subdirectory, because WordPress loads every
