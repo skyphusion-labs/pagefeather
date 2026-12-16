@@ -30,7 +30,7 @@ PF_PLUGIN_SLUG=wordpress-seo PF_PLUGIN_ENTRY=wordpress-seo/wp-seo \
   bash research/bdosql-plugin-store/run.sh directory 'CODE_LOCK:off PLUGIN_SQLITE_PROBE:on'
 ```
 
-The second command that starts a site is the red control. The final command reproduces the Yoast activation failure in #1714. The plugin installs and activates, then vanishes on restart. The ZIP test exercises WordPress's own upload and replacement forms and verifies both executed PHP and served CSS. It injects a save error inside the SQLite transaction after removal of the old chunks and verifies recovery of the previous version. It also checks deletion after another process restart. The directory checks use current WordPress.org packages. Record their reported versions when comparing runs.
+The second command that starts a site is the red control. Its plugin installs and activates, then vanishes on restart. The final command reproduces the Yoast activation failure in #1714. The ZIP test exercises WordPress's own upload and replacement forms and verifies both executed PHP and served CSS. It injects a save error inside the SQLite transaction after removal of the old chunks and verifies recovery of the previous version. It also checks deletion after another process restart. The directory checks use current WordPress.org packages. Record their reported versions when comparing runs.
 
 ## Scope of the prototype
 
