@@ -51,6 +51,7 @@ if ($pf_site_rest) {
 require __DIR__ . '/wordpress/wp-load.php';
 add_filter('pre_wp_mail', '__return_true');
 require __DIR__ . '/site-media.php';
+require __DIR__ . '/media-types.php';
 if ($pf_site_upload) {
     pf_wasi_site_media_download($pf_site_path);
     return;
@@ -129,7 +130,7 @@ if ($pf_site_admin) {
 if ($pf_site_rest) {
     pf_wasi_register_site_media();
     $request = new WP_REST_Request(PF_WASI_SITE_METHOD, substr($pf_site_path, strlen('/site/wp-json')));
-    $request->set_query_params($_GET);
+    $request->set_query_params(wp_unslash($_GET));
     if (defined('PF_WASI_UPLOAD')) {
         $request->set_header('Content-Type', PF_WASI_SITE_CONTENT_TYPE ?: 'application/json');
         if (PF_WASI_SITE_CONTENT_DISPOSITION !== '') {
@@ -137,6 +138,7 @@ if ($pf_site_rest) {
         }
         $request->set_body(PF_WASI_UPLOAD);
     }
+    pf_wasi_prepare_site_font($request);
     $server = rest_get_server();
     $authentication = $server->check_authentication();
     $response = is_wp_error($authentication) ? rest_convert_error_to_response($authentication) : $server->dispatch($request);

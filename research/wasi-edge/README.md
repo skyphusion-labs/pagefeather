@@ -157,7 +157,7 @@ component exceeded the hosted plan's memory limit on the first page.
 [Site change request #2711](https://github.com/skyphusion-labs/pagefeather/issues/2711)
 [Browser change request #2712](https://github.com/skyphusion-labs/pagefeather/issues/2712)
 
-## Exercise a durable PNG upload
+## Exercise durable PNG and WOFF2 uploads
 
 Add this table to the disposable D1 database used by the site bridge.
 
@@ -172,8 +172,15 @@ stores its metadata in the site snapshot. The bridge stores the file
 bytes separately, keyed by SHA-256. Another request reads the file
 through its WordPress upload URL with the saved browser cookie.
 
-The test transport caps uploads at 64 KiB and supports PNG originals.
-It keeps the upload URL private and rejects unauthenticated writes and
+Pass `--site-font "$run/fixture.woff2"` to add a font family and
+face through the WordPress Font Library REST routes. The harness sends
+one raw WOFF2 with its face settings and a separate browser-authenticated
+request reads the stored file. WordPress records the source URL and
+font filename in the site snapshot.
+
+The test transport caps uploads at 64 KiB and supports PNG originals
+and WOFF2 fonts.
+It keeps upload URLs private and rejects unauthenticated writes and
 downloads. Media processing, the Media Library's multipart upload,
 and integration with a production file store are separate stack gates.
 

@@ -43,6 +43,13 @@ original file. Two earlier deployments failed before setup. The
 deployment gate still needs repeatable results.
 [Live setup results](../../docs/results-raw/wasi-gcore-site-setup-2026-12-16.json)
 
+A single FastEdge run passed setup, browser assets, login, dashboard,
+durable post editing, and PNG and WOFF2 upload and download. Independent
+D1 read-back found both asset references and verified their SHA-256
+checksums. Uploads still use raw REST bodies and the disposable file
+store. The transport permits up to 64 KiB per file.
+[Live media and font results](../../docs/results-raw/wasi-gcore-site-fonts-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

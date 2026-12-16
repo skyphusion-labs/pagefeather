@@ -3,6 +3,7 @@ ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 require __DIR__ . '/request.php';
 require __DIR__ . '/snapshot.php';
+require __DIR__ . '/media-types.php';
 define('WP_HOME', PF_WASI_ORIGIN);
 require __DIR__ . '/wordpress/wp-load.php';
 require_once ABSPATH . 'wp-admin/includes/file.php';
@@ -95,14 +96,7 @@ if ($pf_upload_action === 'write') {
     try {
         if ($font) {
             $mime = WP_Font_Utils::get_allowed_font_mime_types()['woff2'];
-            $length = strlen(PF_WASI_UPLOAD);
-            $header = $length >= 48
-                ? unpack('a4signature/Nflavor/Nlength/ntables/nreserved/Nsfnt/Ncompressed', PF_WASI_UPLOAD)
-                : null;
-            if (!$header || $header['signature'] !== 'wOF2' || $header['length'] !== $length
-                || $header['tables'] === 0 || $header['reserved'] !== 0
-                || $header['sfnt'] === 0 || $header['compressed'] === 0
-                || $header['compressed'] > $length - 48) {
+            if (!pf_wasi_valid_woff2(PF_WASI_UPLOAD)) {
                 throw new RuntimeException('Invalid fixture WOFF2 file');
             }
             $directory = wp_get_font_dir();

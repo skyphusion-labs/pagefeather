@@ -664,7 +664,7 @@ def site_login_hash(wordpress, password):
     return result.stdout
 
 
-def verify_site(origin, key, results, browser=False, media=None, wordpress=None):
+def verify_site(origin, key, results, browser=False, media=None, wordpress=None, font=None):
     route = '/site/wp-json/wp/v2/posts'
     title = 'Pagefeather durable REST entry'
     revised = title + ' updated'
@@ -752,7 +752,7 @@ def verify_site(origin, key, results, browser=False, media=None, wordpress=None)
     if browser:
         cookie = verify_browser_site(origin, key, credentials['username'], login_password or credentials['login_password'], results)
         if media:
-            verify_site_media(origin, key, auth, cookie, media, results)
+            verify_site_media(origin, key, auth, cookie, media, results, font)
 
 
 def verify_browser_site(origin, key, username, password, results):
@@ -809,7 +809,7 @@ def verify_browser_site(origin, key, username, password, results):
     return cookie
 
 
-def verify_site_media(origin, key, auth, cookie, fixture, results):
+def verify_site_media(origin, key, auth, cookie, fixture, results, font=None):
     source = fixture.read_bytes()
     route = '/site/wp-json/wp/v2/media'
 
@@ -854,10 +854,43 @@ def verify_site_media(origin, key, auth, cookie, fixture, results):
         raise RuntimeError('WordPress did not return the original PNG')
     results['media_download']['sha256'] = digest
     results['media_download']['bytes'] = len(downloaded)
+    if not font:
+        return
+
+    family_route = '/site/wp-json/wp/v2/font-families'
+    family_settings = {'name': 'Pagefeather Fixture', 'slug': 'pagefeather-fixture', 'fontFamily': 'Pagefeather Fixture'}
+    body, _ = request('font_family_create', family_route, 201,
+                      data=json.dumps({'font_family_settings': json.dumps(family_settings)}).encode(),
+                      extra={'Authorization': auth, 'Content-Type': 'application/json'})
+    family = json.loads(body)
+    face_settings = {'fontFamily': 'Pagefeather Fixture', 'fontStyle': 'normal',
+                     'fontWeight': '400', 'src': ['file-0']}
+    face_route = f"{family_route}/{family['id']}/font-faces"
+    upload_route = face_route + '?' + urlencode({'font_face_settings': json.dumps(face_settings)})
+    font_bytes = font.read_bytes()
+    headers = {'Content-Type': 'font/woff2'}
+    request('font_denies_unauthenticated_write', upload_route, 401, data=font_bytes, extra=headers)
+    headers['Authorization'] = auth
+    request('font_denies_invalid_woff2', upload_route, 400, data=b'not a font', extra=headers)
+    body, _ = request('font_face_create', upload_route, 201, data=font_bytes, extra=headers)
+    face = json.loads(body)
+    body, _ = request('font_face_read', f"{face_route}/{face['id']}", 200, extra={'Authorization': auth})
+    restored = json.loads(body)
+    digest = hashlib.sha256(font_bytes).hexdigest()
+    path = f'/site/wp-content/uploads/fonts/{digest}.woff2'
+    sources = restored['font_face_settings']['src']
+    if restored['id'] != face['id'] or sources not in (origin + path, [origin + path]):
+        raise RuntimeError('WordPress did not restore the font face or its source URL')
+    request('font_denies_anonymous_download', path, 404)
+    downloaded, headers = request('font_download', path, 200, extra={'Cookie': cookie})
+    if headers.get_content_type() != 'font/woff2' or downloaded != font_bytes:
+        raise RuntimeError('WordPress did not return the original WOFF2')
+    results['font_download'].update(sha256=digest, bytes=len(downloaded))
 
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None):
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -1011,7 +1044,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             verify_object_cache(origin, peer_origin, app_key, state['object_cache'])
         if site:
             state['site'] = {}
-            verify_site(origin, app_key, state['site'], browser=browser_site, media=site_media, wordpress=site_wordpress)
+            verify_site(origin, app_key, state['site'], browser=browser_site, media=site_media, wordpress=site_wordpress, font=site_font)
         elif woo_stages:
             state['woo_stages'] = {}
             verify_woo_stages(origin, app_key, state['woo_stages'], binary_state)
@@ -1079,6 +1112,7 @@ def main():
     parser.add_argument('--assets-artifact', type=Path, help='Serve browser assets from a separate FastEdge component')
     parser.add_argument('--browser-site', action='store_true', help='Verify the normal login, administration page and browser assets')
     parser.add_argument('--site-wordpress', type=Path, metavar='WORDPRESS', help='Use the staged WordPress source to hash the login password locally')
+    parser.add_argument('--site-font', type=Path, metavar='WOFF2', help='Upload a WOFF2 font to the browser site')
     parser.add_argument('--site-media', type=Path, metavar='PNG', help='Upload a PNG to the browser site and verify its download')
     parser.add_argument('--site', action='store_true', help='Exercise WordPress site requests and durable REST writes')
     parser.add_argument('--binary-state', action='store_true', help='Carry signed SQLite page snapshots between requests')
@@ -1089,6 +1123,8 @@ def main():
         parser.error('--assets-artifact requires --browser-site')
     if args.site_wordpress and not args.browser_site:
         parser.error('--site-wordpress requires --browser-site')
+    if args.site_font and not args.site_media:
+        parser.error('--site-font requires --site-media')
     if args.site_media and not args.browser_site:
         parser.error('--site-media requires --browser-site')
     if args.browser_site and not args.site:
@@ -1125,7 +1161,9 @@ def main():
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
-            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state, args.site, args.browser_site, args.assets_artifact, args.site_media, args.site_wordpress)
+            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state,
+            site=args.site, browser_site=args.browser_site, assets_artifact=args.assets_artifact,
+            site_media=args.site_media, site_wordpress=args.site_wordpress, site_font=args.site_font)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 
