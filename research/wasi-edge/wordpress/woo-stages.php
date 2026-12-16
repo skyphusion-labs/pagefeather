@@ -39,12 +39,19 @@ if (in_array($pf_woo_stage, ['cart', 'checkout'], true)) {
     $_SERVER['HTTP_CART_TOKEN'] = $pf_woo_token;
 }
 
+define('PF_WASI_MEASURE_SEED', true);
+$pf_woo_boot_started = hrtime(true);
 require __DIR__ . '/wordpress/wp-load.php';
+$pf_woo_boot = [
+    'seed_mode' => function_exists('pf_wasi_load_sqlite_seed') ? 'binary' : 'sql',
+    'seed_ms' => round(PF_WASI_SEED_NS / 1e6, 2),
+    'boot_ms' => round((hrtime(true) - $pf_woo_boot_started) / 1e6, 2),
+];
 add_filter('pre_wp_mail', '__return_true');
 
 if ($pf_woo_stage === 'order') {
     $order = wc_get_order((int) ($pf_woo_input['order_id'] ?? 0));
-    echo wp_json_encode(['status' => $order ? 200 : 404, 'order' => $order ? pf_wasi_woo_order_details($order) : null], JSON_THROW_ON_ERROR);
+    echo wp_json_encode(['status' => $order ? 200 : 404, 'order' => $order ? pf_wasi_woo_order_details($order) : null, ...$pf_woo_boot], JSON_THROW_ON_ERROR);
     return;
 }
 
@@ -61,7 +68,7 @@ if ($pf_woo_stage === 'add') {
 
 $response = rest_do_request($request);
 $data = $response->get_data();
-$proof = ['status' => $response->get_status()];
+$proof = ['status' => $response->get_status(), ...$pf_woo_boot];
 if ($proof['status'] >= 400) {
     $proof['error'] = $data['code'] ?? 'unknown';
 } elseif ($pf_woo_stage === 'catalog') {

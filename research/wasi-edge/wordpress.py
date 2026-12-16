@@ -44,7 +44,7 @@ def pack(archive, output):
         header.write('    0,\n};\n')
 
 
-def stage(archive, sqlite_checkout, output, woo_archive):
+def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(sqlite_checkout), *args], text=True).strip()
 
@@ -97,6 +97,8 @@ def stage(archive, sqlite_checkout, output, woo_archive):
                        check=True, stdout=subprocess.DEVNULL)
         with sqlite3.connect(seed) as database:
             statements = '\n'.join(database.iterdump()) + '\n'
+        if binary_seed:
+            shutil.copyfile(seed, output / 'fixture.sqlite')
     (output / 'fixture.sql').write_text(statements)
     driver = plugin / 'wp-includes/sqlite/class-wp-sqlite-db.php'
     text = driver.read_text()
@@ -125,6 +127,7 @@ def main():
         command.add_argument('archive', type=Path)
         command.add_argument('output', type=Path)
     stage_site.add_argument('--woocommerce', type=Path, help='The WooCommerce ZIP pinned by the runtime')
+    stage_site.add_argument('--binary-seed', action='store_true', help='Also stage the binary SQLite seed for the WASI fixture')
     stage_site.add_argument('--sqlite-checkout', type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -132,7 +135,7 @@ def main():
         if args.command == 'pack':
             pack(args.archive, args.output)
         else:
-            stage(args.archive, args.sqlite_checkout, args.output, args.woocommerce)
+            stage(args.archive, args.sqlite_checkout, args.output, args.woocommerce, args.binary_seed)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

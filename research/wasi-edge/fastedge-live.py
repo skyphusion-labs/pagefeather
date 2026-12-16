@@ -600,7 +600,7 @@ def woo_stage_request(origin, key, results, name, payload=None, *, authenticated
         if 'snapshot' in proof:
             record['snapshot_bytes'] = len(proof['snapshot'])
         record.update({field: proof[field] for field in ('status', 'error', 'product', 'product_id',
-                       'item_count', 'product_ids', 'order') if field in proof})
+                       'item_count', 'product_ids', 'order', 'seed_mode', 'seed_ms', 'boot_ms') if field in proof})
         return proof
 
 def verify_woo_stages(origin, key, results):
@@ -634,7 +634,7 @@ def verify_woo_stages(origin, key, results):
         raise RuntimeError('The saved WooCommerce order was not restored by a separate request')
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False):
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -692,6 +692,8 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         if system_allocator:
             app_params.setdefault('env', {})['USE_ZEND_ALLOC'] = '0'
             state['allocator'] = 'system'
+        if binary_seed:
+            app_params.setdefault('env', {})['PF_WASI_BINARY_SEED'] = '1'
         if woo_stages:
             app_params.setdefault('env', {})['PF_WASI_WOO_STAGES'] = '1'
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
@@ -744,6 +746,10 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         if woo_stages:
             state['woo_stages'] = {}
             verify_woo_stages(origin, app_key, state['woo_stages'])
+            seed_mode = 'binary' if binary_seed else 'sql'
+            if any(row.get('seed_mode', 'sql') != seed_mode
+                   for name, row in state['woo_stages'].items() if name != 'anonymous'):
+                raise RuntimeError(f'The WooCommerce fixture did not load the {seed_mode} seed')
         else:
             state['wordpress'] = verify(origin, True, woocommerce)
         write_state()
@@ -795,7 +801,10 @@ def main():
     parser.add_argument('--cache-revisions', action='store_true', help='Verify cache invalidation after WordPress writes')
     parser.add_argument('--woo-stages', action='store_true', help='Exercise the Store API over separate requests')
     parser.add_argument('--system-allocator', action='store_true', help='Use the system allocator for the WooCommerce fixture')
+    parser.add_argument('--binary-seed', action='store_true', help='Load the staged SQLite image instead of replaying SQL')
     args = parser.parse_args()
+    if args.binary_seed and not args.woo_stages:
+        parser.error('--binary-seed requires --woo-stages')
     if args.woo_stages and (not args.woocommerce or args.durable_config or args.object_cache_config or args.mail_config or args.guest_cache):
         parser.error('--woo-stages requires --woocommerce and its own run')
     if args.system_allocator and not args.woocommerce:
@@ -823,7 +832,7 @@ def main():
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
-            config if args.object_cache_config else None, args.system_allocator, args.woo_stages)
+            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

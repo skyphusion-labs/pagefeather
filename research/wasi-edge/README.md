@@ -414,6 +414,32 @@ These routes require a disposable probe secret. They simulate a
 persisted cart and order by passing snapshot bytes through the test
 client. Each invocation opens a fresh in-memory database.
 
+### Compare binary SQLite seed loading with SQL replay
+
+Pass `--binary-seed` to `wordpress.py stage` when building the
+WooCommerce fixture. It adds the original SQLite image alongside the
+SQL dump. Keep both formats in the same packed artifact to compare
+their request paths without changing the WordPress files or package.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/woo-binary-seed.json" --token-file "$gcore_token" \
+  --woocommerce --system-allocator --woo-stages --binary-seed
+```
+
+Run the same command with a fresh output path and omit
+`--binary-seed` to measure SQL replay. The fixture records the time
+to seed SQLite and the time through WordPress startup on completed
+requests. The seed measurement ends before restoring any saved cart
+or order. Mode selection fails the request if the selected image
+cannot load.
+
+The binary loader opens only the embedded `fixture.sqlite` image.
+It uses the PDO SQLite handle layout from the pinned PHP 8.5 SDK.
+Each request owns a writable SQLite memory buffer and releases it
+when the connection closes. The staged Store API still carries and
+restores the existing logical snapshots between requests.
+
 ### Build a compressed WooCommerce fixture
 
 The optional [compression patch](patches/wasi-vfs-compression.patch)
@@ -594,6 +620,15 @@ full workflow locally. Its hosted catalog returned in 979 ms and its
 add-to-cart request exited. The zlib and mixed-codec variants did not
 complete the hosted workflow. The VFS keeps DEFLATE as the default.
 [Change request #2706](https://github.com/skyphusion-labs/pagefeather/issues/2706)
+
+SQLite image loading reduced the median seed time on completed
+hosted control requests from 17.47 ms to 3.43 ms. The image and SQL
+dump contained the same 58 tables and data. Both modes completed
+checkout and order read-back in the local FastEdge runner. Each mode
+also returned one successful hosted add-to-cart control. Hosted
+checkout still timed out in both modes and with WooCommerce's
+order-step debug logging disabled.
+[Change request #2707](https://github.com/skyphusion-labs/pagefeather/issues/2707)
 
 General WordPress database persistence, Azure MySQL, production
 media storage, image editing, general cron and plugin jobs, SMTP

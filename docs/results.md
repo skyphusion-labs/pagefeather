@@ -1013,6 +1013,13 @@ provider still need verification.
 | Gcore WASI WooCommerce DEFLATE packed, PHP SDK zlib decode | FastEdge PAYG EUR | 2026-12-16 | n/a | Use the PHP SDK zlib decoder for the DEFLATE-compressed fixture. | Initial Wasm memory 34.375 MiB. HTTP catalog 532. The app, binary, and secret were removed. |
 | Gcore WASI WooCommerce PHP SDK zlib, independent controls | FastEdge PAYG EUR | 2026-12-16 | n/a | Send each stage independently with native cart and order control snapshots. | Initial Wasm memory 34.375 MiB. HTTP catalog 200, add 532, cart 200, checkout 532, order 200. The app, binary, and secret were removed. |
 | Gcore WASI WooCommerce DEFLATE and LZ4 mixed | FastEdge PAYG EUR | 2026-12-16 | n/a | Use LZ4 for PHP files if it adds at most 256 bytes over DEFLATE. | Initial Wasm memory 34.875 MiB. HTTP catalog 532. The app, binary, and secret were removed. |
+| Gcore WASI WooCommerce binary seed workflow | FastEdge PAYG EUR | 2026-12-16 | n/a | Send the connected Store API workflow on a fresh FastEdge app. | HTTP catalog 532. The app, binary, and secret were removed. |
+| Gcore WASI WooCommerce sql seed workflow | FastEdge PAYG EUR | 2026-12-16 | n/a | Send the connected Store API workflow on a fresh FastEdge app. | HTTP catalog 200, add 532. The app, binary, and secret were removed. |
+| Gcore WASI WooCommerce binary seed controls | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat each stage with fixture cart and order snapshots supplied by native PHP. | HTTP catalog 200/532/200, add 200/532, cart 200/200, checkout 532/532, order 200/200. Seed median 3.43 ms across 7 completed control responses. The app, binary, and secret were removed. |
+| Gcore WASI WooCommerce sql seed controls | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat each stage with fixture cart and order snapshots supplied by native PHP. | HTTP catalog 532/532/200, add 200/532, cart 200/200, checkout 532/532, order 200/200. Seed median 17.47 ms across 6 completed control responses. The app, binary, and secret were removed. |
+| Gcore WASI WooCommerce binary seed without checkout debug logging | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat independent controls with WooCommerce order step debug logging disabled during checkout. | HTTP catalog 200/200/200, add 532/200, cart 200/200, checkout 532/532, order 200/200. The app, binary, and secret were removed. |
+
+[WooCommerce SQLite seed comparison raw results](results-raw/wasi-gcore-woo-binary-seed-2026-12-16.json)
 
 [WooCommerce filesystem profile raw results](results-raw/wasi-gcore-woo-profile-2026-12-16.json)
 

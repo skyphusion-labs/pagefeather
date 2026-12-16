@@ -1,11 +1,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <unistd.h>
 #include <string.h>
 #include <strings.h>
 
 #include <sapi/embed/php_embed.h>
+#include <ext/pdo/php_pdo_driver.h>
+#include <sqlite3.h>
 
 #include "proxy.h"
 #include "php-probe.h"
@@ -99,6 +102,60 @@ static const zend_function_entry mail_functions[] = {
     PHP_FE_END
 };
 
+extern const pdo_driver_t pdo_sqlite_driver;
+
+PHP_FUNCTION(pf_wasi_load_sqlite_seed)
+{
+    zval *connection;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_OBJECT_OF_CLASS(connection, php_pdo_get_dbh_ce())
+    ZEND_PARSE_PARAMETERS_END();
+
+    pdo_dbh_t *handle = Z_PDO_DBH_P(connection);
+    if (!handle || handle->driver != &pdo_sqlite_driver || !handle->driver_data
+        || handle->is_persistent || !handle->data_source || strcmp(handle->data_source, ":memory:") != 0) {
+        RETURN_FALSE;
+    }
+    // PHP 8.5 PDO SQLite puts the sqlite3 handle first in pdo_sqlite_db_handle.
+    sqlite3 *db;
+    memcpy(&db, handle->driver_data, sizeof(db));
+    if (!db || !sqlite3_get_autocommit(db) || sqlite3_next_stmt(db, NULL)) {
+        RETURN_FALSE;
+    }
+
+    FILE *seed = fopen("/pf-site/fixture.sqlite", "rb");
+    if (!seed) {
+        RETURN_FALSE;
+    }
+    long length = fseek(seed, 0, SEEK_END) == 0 ? ftell(seed) : -1;
+    if (length < 100 || length > 8 * 1024 * 1024 || fseek(seed, 0, SEEK_SET) != 0) {
+        fclose(seed);
+        RETURN_FALSE;
+    }
+
+    unsigned char *bytes = sqlite3_malloc64((sqlite3_uint64) length);
+    bool loaded = bytes && fread(bytes, 1, (size_t) length, seed) == (size_t) length;
+    fclose(seed);
+    if (!loaded || memcmp(bytes, "SQLite format 3", sizeof("SQLite format 3")) != 0
+        || bytes[18] != 1 || bytes[19] != 1) {
+        sqlite3_free(bytes);
+        RETURN_FALSE;
+    }
+
+    // SQLite takes ownership of the buffer on success and on error with FREEONCLOSE.
+    int result = sqlite3_deserialize(db, "main", bytes, length, length,
+                                    SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_RESIZEABLE);
+    RETURN_BOOL(result == SQLITE_OK);
+}
+
+ZEND_BEGIN_ARG_INFO_EX(sqlite_seed_args, 0, 0, 1)
+    ZEND_ARG_OBJ_INFO(0, connection, PDO, 0)
+ZEND_END_ARG_INFO()
+static const zend_function_entry sqlite_seed_functions[] = {
+    PHP_FE(pf_wasi_load_sqlite_seed, sqlite_seed_args)
+    PHP_FE_END
+};
+
 static size_t append_php_output(const char *bytes, size_t length)
 {
     struct response_body *body = active_body;
@@ -146,7 +203,10 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
             || zend_register_functions(NULL, mail_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
         bool object_cache_ready = !active_object_cache_key
             || zend_register_functions(NULL, object_cache_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
-        if (mail_ready && object_cache_ready) {
+        const char *seed = getenv("PF_WASI_BINARY_SEED");
+        bool seed_ready = !seed || strcmp(seed, "1") != 0
+            || zend_register_functions(NULL, sqlite_seed_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
+        if (mail_ready && object_cache_ready && seed_ready) {
             success = zend_eval_stringl(program, length, NULL, "Pagefeather WASI") == SUCCESS
                 && EG(exception) == NULL;
         }
