@@ -881,13 +881,27 @@ upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($
   local rc=$?; log "upgrade_deploy_${s}_exit:$rc"
   return $rc
 }
+upgrade_old_add() {  # c15 (p-upgrade-a, 2026-12-16 18:11Z): the old release's grants guard answered HTTP 404 right after the deploy (a workers.dev propagation race; the old release cannot change). Only that exact refusal in the add log earns one more add after 30 s (deploy.sh: run the deploy again to carry on); any other failure, or a second failure, is today's STOP
+  local rc la=$O/add-$SITE_WP.log
+  DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc; rc=$?
+  [ "$rc" != 0 ] || return 0
+  if grep -qF 'grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after' "$la" 2>/dev/null; then
+    cp "$la" "$la.attempt1" 2>/dev/null
+    log "arm upgrade: the old-release add (attempt 1) exited $rc on the grants guard 404 (propagation race); waiting 30 s, then the same add once more (first log kept as add-$SITE_WP.log.attempt1)"
+    sleep 30
+    ADDED=${ADDED% "$SITE_WP"}
+    DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc; rc=$?
+    log "arm upgrade: the old-release add (attempt 2) exited $rc"
+  fi
+  return "$rc"
+}
 upgrade_arm_run() {  # mr1214 #2547: the old release builds the site, content goes in, the release under test is deployed over it, upgrade-check.py reads it back; non-zero = it failed, and the job fails
   local APW STOK base rc t=WP
   base=$(site_url "$SITE_WP")
   UPG_WIN_START=$(date -u +%FT%TZ); log "arm upgrade window start $UPG_WIN_START (site $SITE_WP, $UPGRADE_FROM_SHA -> $PF_SHA)"
   git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD_OLD" && ( cd "$PFD_OLD" && git checkout -q "$UPGRADE_FROM_SHA" ) || { log "arm upgrade: clone of the old release FAILED"; jobfail "arm upgrade: old clone failed"; return 1; }
   [ "$(git -C "$PFD_OLD" rev-parse HEAD)" = "$UPGRADE_FROM_SHA" ] || { log "arm upgrade: the old clone is not at $UPGRADE_FROM_SHA"; jobfail "arm upgrade: old clone is not at UPGRADE_FROM_SHA"; return 1; }
-  DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc || { log "arm upgrade: the old release did not build the site, STOP"; return 1; }
+  upgrade_old_add || { log "arm upgrade: the old release did not build the site, STOP"; return 1; }
   site_secrets "$SITE_WP"
   ( ADMIN_PASSWORD="$APW" B="$base"; export ADMIN_PASSWORD B; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py seed "$O/upgrade-before.json" ) > "$O/upgrade-seed.log" 2>&1
   rc=$?; log "arm upgrade_seed_exit:$rc"
@@ -921,11 +935,34 @@ export DEBIAN_FRONTEND=noninteractive
 if command -v cloud-init >/dev/null 2>&1; then timeout 600 cloud-init status --wait >/dev/null 2>&1 || log "cloud-init status --wait did not finish: continuing, apt waits for the lock itself"; fi
 printf 'DPkg::Lock::Timeout "600";\n' > /etc/apt/apt.conf.d/99box-lock-timeout 2>/dev/null || log "could not write the apt lock-timeout drop-in: the -o option on each apt command still applies"
 apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=600 install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null || { log "apt FAILED"; exit 10; }
-node_install() {  # D7 (canary c13, 2026-12-16): the old piped fetch-and-run form let a failed fetch feed bash nothing (exit 0), the nodesource repo was never added, Ubuntu's own nodejs (no npm) installed and npm was missing. Fetch to a file, run it only if the fetch exited 0, then require node v24 and npm
-  local s v; s=$(mktemp)
+node_install() {  # D7 (canary c13, 2026-12-16): the old piped fetch-and-run form let a failed fetch feed bash nothing (exit 0), the nodesource repo was never added, Ubuntu's own nodejs (no npm) installed and npm was missing. Fetch to a file, run it only if the fetch exited 0, then require node v24 and npm. Candidate gate (canary c15, 2026-12-16 18:07Z, box mr1214w-b05): the setup script exited 0 although its own index update could not reach the nodesource repo, apt kept Ubuntu's 18.19.1 as the candidate and the install read v18. Before the install, require the apt candidate of nodejs to be 24.x from deb.nodesource.com; if not, re-run the apt index update (4 tries, 15 s apart), then the setup script once more, then stop with the candidate and the update result named
+  local s v nc_cand nc_pol nc_try nc_rc nc_ok nc_src; s=$(mktemp); nc_rc=none; nc_ok=0
   curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$s" https://deb.nodesource.com/setup_24.x || { log "node FAILED: the nodesource setup script could not be fetched (curl)"; rm -f "$s"; return 11; }
-  bash "$s" >/dev/null || { log "node FAILED: the nodesource setup script exited non-zero"; rm -f "$s"; return 11; }
+  bash "$s" >/dev/null; nc_src=$?
+  [ "$nc_src" = 0 ] || { log "node FAILED: the nodesource setup script exited non-zero ($nc_src)"; rm -f "$s"; return 11; }
+  nc_try=0
+  while :; do
+    nc_pol=$(apt-cache policy nodejs 2>/dev/null) || nc_pol=""
+    nc_cand=$(printf '%s\n' "$nc_pol" | awk '/Candidate:/ { print $2; exit }')
+    case $nc_cand in 24.*) grep -q 'deb\.nodesource\.com' <<<"$nc_pol" && { nc_ok=1; break; } ;; esac
+    if [ "$nc_try" -ge 4 ]; then break; fi
+    if [ "$nc_try" = 0 ]; then
+      log "node: evidence: setup script exit $nc_src; nodesource source files [$(ls /etc/apt/sources.list.d/nodesource.* 2>&1 | tr '\n' ' ')]; policy lines [$(printf '%s\n' "$nc_pol" | grep -E 'Candidate|Installed|Packages' | tr '\n' ';')]"
+    fi
+    nc_try=$((nc_try + 1))
+    log "node: the apt candidate for nodejs is [${nc_cand:-none}], not 24.x from deb.nodesource.com: index update try $nc_try of 4"
+    sleep 15
+    apt-get -o DPkg::Lock::Timeout=600 update -q >/dev/null 2>&1; nc_rc=$?
+  done
+  if [ "$nc_ok" != 1 ]; then
+    log "node: the candidate is still [${nc_cand:-none}] after 4 index update tries (last rc $nc_rc): running the setup script once more"
+    bash "$s" >/dev/null 2>&1 || log "node: the second setup run exited non-zero"
+    nc_pol=$(apt-cache policy nodejs 2>/dev/null) || nc_pol=""
+    nc_cand=$(printf '%s\n' "$nc_pol" | awk '/Candidate:/ { print $2; exit }')
+    case $nc_cand in 24.*) grep -q 'deb\.nodesource\.com' <<<"$nc_pol" && nc_ok=1 ;; esac
+  fi
   rm -f "$s"
+  [ "$nc_ok" = 1 ] || { log "node FAILED: the apt candidate for nodejs is [${nc_cand:-none}], not 24.x from deb.nodesource.com, after 4 index update tries (last rc $nc_rc) and a second setup run; nodejs was not installed"; return 11; }
   apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs >/dev/null || { log "node FAILED: the nodejs package install"; return 11; }
   v=$(node --version 2>/dev/null) || v=""
   case $v in v24.*) ;; *) log "node FAILED: node --version reads [${v:-none}], not v24.x"; return 11 ;; esac

@@ -2194,10 +2194,12 @@ import sys
 s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
 open(sys.argv[2], "w").write(s[i:j])
 PY
-nodecase() {  # nodecase <name> <curl rc> <node version or none> <npm: yes|no> [fn file]: the D7 function with stand-ins for curl, bash, apt-get, node, npm; prints rc and the calls
-  local d=$T/node-$1 fn=${5:-$node_fn}; mkdir -p "$d/bin"; : > "$d/calls"
-  printf '#!/bin/bash\necho curl >> %s/calls\nfor a; do [ "$a" = -o ] && o=$2; shift; done\n[ %s = 0 ] && echo "echo setup" > "$o"\nexit %s\n' "$d" "$2" "$2" > "$d/bin/curl"
-  printf '#!/bin/bash\necho apt-get >> %s/calls\n' "$d" > "$d/bin/apt-get"
+nodecase() {  # nodecase <name> <curl rc> <node version or none> <npm: yes|no> [fn file] [updates before the candidate turns 24.x: 0 default, never]: the D7 function with stand-ins for curl, bash, apt-get, apt-cache, sleep, node, npm; prints rc and the calls
+  local d=$T/node-$1 fn=${5:-$node_fn} need=${6:-0}; mkdir -p "$d/bin"; : > "$d/calls"
+  printf '#!/bin/bash\necho curl >> %s/calls\nfor a; do [ "$a" = -o ] && o=$2; shift; done\n[ %s = 0 ] && echo "echo setup >> %s/calls" > "$o"\nexit %s\n' "$d" "$2" "$d" "$2" > "$d/bin/curl"
+  printf '#!/bin/bash\necho "apt-get $*" >> %s/calls\n' "$d" > "$d/bin/apt-get"
+  printf '#!/bin/bash\nexit 0\n' > "$d/bin/sleep"
+  printf '#!/bin/bash\nn=$(grep -c "apt-get .*update" %s/calls)\nif [ %s != never ] && [ "$n" -ge %s ]; then c=24.1.0-1nodesource1; h=deb.nodesource.com/node_24.x; else c=18.19.1+dfsg-6ubuntu5; h=archive.ubuntu.com/ubuntu; fi\nprintf "nodejs:\\n  Installed: (none)\\n  Candidate: %%s\\n  Version table:\\n *** %%s 500\\n        500 https://%%s noble/main amd64 Packages\\n" "$c" "$c" "$h"\n' "$d" "$need" "$need" > "$d/bin/apt-cache"
   if [ "$3" = none ]; then printf '#!/bin/bash\nexit 127\n' > "$d/bin/node"; else printf '#!/bin/bash\necho %s\n' "$3" > "$d/bin/node"; fi
   [ "$4" = no ] || printf '#!/bin/bash\necho npm >> %s/calls\n' "$d" > "$d/bin/npm"
   chmod +x "$d"/bin/*
@@ -2211,6 +2213,10 @@ nodecase old 0 v18.19.1 yes
 ok "D7: node reads v18 after the install: returns 11 and names the version" "$([ "$(cat "$T/node-old/rc")" = 11 ] && grep -q 'reads \[v18.19.1\], not v24.x' "$T/node-old/log" && echo 0 || echo 1)"
 nodecase nonpm 0 v24.1.0 no
 ok "D7: node v24 but no npm: returns 11 and names npm" "$([ "$(cat "$T/node-nonpm/rc")" = 11 ] && grep -q 'npm is not installed' "$T/node-nonpm/log" && echo 0 || echo 1)"
+nodecase upd1 0 v24.1.0 yes "$node_fn" 1
+ok "D7 (c15): the candidate is 18.x on the first read and 24.x after one apt-get update: node_install returns 0, updates once and installs nodejs once" "$([ "$(cat "$T/node-upd1/rc")" = 0 ] && [ "$(grep -c 'apt-get .*update' "$T/node-upd1/calls")" = 1 ] && [ "$(grep -c 'apt-get .*install' "$T/node-upd1/calls")" = 1 ] && echo 0 || echo 1)"
+nodecase stuck 0 v24.1.0 yes "$node_fn" never
+ok "D7 (c15): the candidate stays 18.x through every try: returns 11, names the candidate and the update result, runs the setup script a second time, and never installs nodejs" "$([ "$(cat "$T/node-stuck/rc")" = 11 ] && grep -q 'candidate for nodejs is \[18.19.1+dfsg-6ubuntu5\]' "$T/node-stuck/log" && grep -q 'last rc 0' "$T/node-stuck/log" && grep -q 'evidence: setup script exit 0; nodesource source files' "$T/node-stuck/log" && [ "$(grep -c 'apt-get .*update' "$T/node-stuck/calls")" = 4 ] && [ "$(grep -c '^setup$' "$T/node-stuck/calls")" = 2 ] && ! grep -q 'apt-get .*install' "$T/node-stuck/calls" && echo 0 || echo 1)"
 ok "D7: the job calls node_install and exits 11 on its failure" "$(grep -q '^node_install || exit 11$' "$here/box-job.sh" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/d7.sh" '-o "$s" https://deb.nodesource.com/setup_24.x ||' 'https://deb.nodesource.com/setup_24.x | bash - >/dev/null ||'
 python3 -I - "$BM/d7.sh" "$T/node_install.mut" <<'PY'
@@ -2220,6 +2226,45 @@ open(sys.argv[2], "w").write(s[i:j])
 PY
 nodecase mut 22 v24.1.0 yes "$T/node_install.mut"
 ok "MUTANT the pipe form is back: the D7 curl-failure case goes red (apt-get runs after a failed fetch)" "$(grep -q apt-get "$T/node-mut/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d7a.sh" '    apt-get -o DPkg::Lock::Timeout=600 update -q >/dev/null 2>&1; nc_rc=$?' '    nc_rc=0'
+python3 -I - "$BM/d7a.sh" "$T/node_install.muta" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase muta 0 v24.1.0 yes "$T/node_install.muta" 1
+ok "MUTANT the apt index update is never re-run: the D7 c15 recover case goes red (the candidate never turns 24.x, rc 11)" "$([ "$(cat "$T/node-muta/rc")" = 11 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d7b.sh" '[ "$nc_ok" = 1 ] || { log "node FAILED: the apt candidate' 'true || { log "node FAILED: the apt candidate'
+python3 -I - "$BM/d7b.sh" "$T/node_install.mutb" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase mutb 0 v24.1.0 yes "$T/node_install.mutb" never
+ok "MUTANT the candidate gate does not stop the run: the D7 c15 stuck case goes red (nodejs is installed from Ubuntu's 18.x candidate)" "$(grep -q 'apt-get .*install' "$T/node-mutb/calls" && echo 0 || echo 1)"
+echo "-- c15 (p-upgrade-a): the old-release add is retried once, and only on the grants guard 404"
+uoa() {  # uoa <name> <script> <attempt1 log line> <attempt2 rc>: the real upgrade_old_add with addsite, sleep and log stubbed; <dir>/calls records each add and sleep
+  local d=$T/uoa-$1 sc=$2; mkdir -p "$d/o"; : > "$d/calls"
+  ( O=$d/o; SITE_WP=s1; PFD_OLD=/old; ADDED=" s1"; L1=$3; R2=$4
+    eval "$(fn "$sc" upgrade_old_add)"
+    log() { echo "LOG $*" >> "$d/log"; }; sleep() { echo "sleep $1" >> "$d/calls"; }
+    addsite() { local n; n=$(grep -c '^add' "$d/calls"); echo "add $n" >> "$d/calls"
+      if [ "$n" = 0 ]; then printf '%s\n' "$L1" > "$O/add-s1.log"; return 1; fi; return "$R2"; }
+    upgrade_old_add; echo $? > "$d/rc" )
+}
+G404='grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after 1 tries ... REFUSED (fail closed)'
+uoa pass "$here/box-job.sh" "$G404" 0
+ok "UOA1: the add fails on the grants guard 404, the second add passes: rc 0, one 30 s wait, two adds, both attempts logged and the first log kept" "$([ "$(cat "$T/uoa-pass/rc")" = 0 ] && [ "$(grep -c '^add' "$T/uoa-pass/calls")" = 2 ] && grep -q '^sleep 30$' "$T/uoa-pass/calls" && grep -q 'attempt 1) exited 1' "$T/uoa-pass/log" && grep -q 'attempt 2) exited 0' "$T/uoa-pass/log" && [ -s "$T/uoa-pass/o/add-s1.log.attempt1" ] && echo 0 || echo 1)"
+uoa stop "$here/box-job.sh" "$G404" 7
+ok "UOA2: the second add fails too: rc 7 (the STOP stands), exactly two adds" "$([ "$(cat "$T/uoa-stop/rc")" = 7 ] && [ "$(grep -c '^add' "$T/uoa-stop/calls")" = 2 ] && grep -q 'attempt 2) exited 7' "$T/uoa-stop/log" && echo 0 || echo 1)"
+uoa other "$here/box-job.sh" 'terraform apply FAILED' 0
+ok "UOA3: any other add failure is not retried: rc 1, one add, no wait" "$([ "$(cat "$T/uoa-other/rc")" = 1 ] && [ "$(grep -c '^add' "$T/uoa-other/calls")" = 1 ] && ! grep -q '^sleep' "$T/uoa-other/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/uoa2.sh" "if grep -qF 'grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after' \"\$la\" 2>/dev/null; then" "if true; then"
+uoa mutany "$BM/uoa2.sh" 'terraform apply FAILED' 0
+ok "MUTANT the retry fires on any failure: UOA3 goes red (a second add runs after a non-404 failure)" "$([ "$(grep -c '^add' "$T/uoa-mutany/calls")" = 2 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/uoa3.sh" "  if grep -qF 'grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after' \"\$la\" 2>/dev/null; then" "  if false; then"
+uoa mutnone "$BM/uoa3.sh" "$G404" 0
+ok "MUTANT the retry is removed: UOA1 goes red (the 404 failure ends rc 1 with one add)" "$([ "$(cat "$T/uoa-mutnone/rc")" = 1 ] && [ "$(grep -c '^add' "$T/uoa-mutnone/calls")" = 1 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/d1.sh" 'if site_still_up "$s" || ! grep -qxF "no site $s: nothing to remove" "$O/remove-$s.log" 2>/dev/null; then' 'if true; then'
 R=$T/d1-mut; d1 "$R" "$BM/d1.sh"
 ok "MUTANT a non-zero remove is live without a read-back: the D1 case goes red (the stack is KEPT, rc 21, shared pieces left)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && echo 0 || echo 1)"

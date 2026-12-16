@@ -1,0 +1,5 @@
+#!/bin/bash
+# preflight fake: nothing is installed on the laptop. Answers `apt-cache policy nodejs` the way a box does after the nodesource setup
+# script ran (box-job.sh node_install requires a 24.x candidate from deb.nodesource.com before it installs nodejs).
+printf 'nodejs:\n  Installed: (none)\n  Candidate: 24.18.0-1nodesource1\n  Version table:\n     24.18.0-1nodesource1 500\n        500 https://deb.nodesource.com/node_24.x nodistro/main amd64 Packages\n'
+exit 0
