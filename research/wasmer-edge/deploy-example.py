@@ -49,7 +49,7 @@ def operation(args):
         transfer_volume(args, run, package, config, credentials)
         return
     if args.command in ('backup', 'restore'):
-        env = site_transfer.mysql_environment(run, credentials)
+        env = transfer_environment(args, run, config, credentials)
         if args.command == 'backup':
             site_transfer.backup(args, config, env)
         else:
@@ -90,6 +90,8 @@ def operation(args):
         return
     origin = provider.origin(app, config, package)
     if args.command == 'firewall-plan':
+        if config.get('managed_mysql'):
+            raise ValueError('The Azure firewall plan applies to the Azure database path')
         print(json.dumps(firewall_plan(provider, app, origin, credentials, args), indent=2))
         return
     if recovery and recovery['phase'] == 'ready' and config['persistent_uploads']:
@@ -102,10 +104,13 @@ def operation(args):
             raise ValueError(f'Use --confirm {identity} to remove this app')
         if config['persistent_uploads'] and not args.discard_uploads:
             raise ValueError('Export the upload volume before using --discard-uploads')
+        if config.get('managed_mysql') and not args.discard_database:
+            raise ValueError('Export the managed database before using --discard-database')
         provider.cli('app', 'delete', '--non-interactive', app, cwd=package)
         for _ in range(10):
             if not provider.exists(app):
-                print(f'Removed {identity}. The Azure database and user remain in place.')
+                print(f'Removed {identity}.' if config.get('managed_mysql') else
+                      f'Removed {identity}. The Azure database and user remain in place.')
                 return
             time.sleep(2)
         raise RuntimeError(f'Wasmer still lists {identity} after deletion')
@@ -169,6 +174,18 @@ def operation(args):
         print(f'Observed Wasmer HTTPS egress IPv4: {body["ip"]}')
 
 
+def transfer_environment(args, run, config, credentials):
+    if not config.get('managed_mysql'):
+        return site_transfer.mysql_environment(run, credentials)
+    package = run / 'package'
+    app = saved_app(package)
+    if not app:
+        raise ValueError('Stage the managed database app before running a transfer')
+    provider = Wasmer(token(args))
+    provider.origin(app, config, package)
+    return site_transfer.managed_environment(provider, app, package)
+
+
 def transfer_volume(args, run, package, config, credentials):
     app = saved_app(package)
     if not app or not config['persistent_uploads']:
@@ -180,7 +197,7 @@ def transfer_volume(args, run, package, config, credentials):
         with tempfile.TemporaryDirectory(prefix='pf-wasmer-volume-') as scratch:
             args.uploads_dir = Path(scratch) / 'uploads'
             volume.download(args.uploads_dir)
-            site_transfer.backup(args, config, site_transfer.mysql_environment(run, credentials))
+            site_transfer.backup(args, config, transfer_environment(args, run, config, credentials))
         return
 
     progress = run / 'progress.json'
@@ -253,7 +270,9 @@ def main():
     build.add_argument('--engine', type=Path, required=True)
     build.add_argument('--owner', required=True)
     build.add_argument('--name', required=True)
-    build.add_argument('--azure-credentials', type=Path, required=True)
+    database = build.add_mutually_exclusive_group(required=True)
+    database.add_argument('--azure-credentials', type=Path)
+    database.add_argument('--managed-mysql', action='store_true', help='Use Wasmer-managed MySQL with encrypted transport')
     build.add_argument('--ca-file', type=Path)
     build.add_argument('--archives', type=Path, help='Local copies of the pinned WordPress and WooCommerce ZIPs')
     build.add_argument('--title', default='Pagefeather on Wasmer')
@@ -306,6 +325,7 @@ def main():
     remove.add_argument('run', type=Path)
     remove.add_argument('--confirm', required=True, metavar='OWNER/APP')
     remove.add_argument('--discard-uploads', action='store_true')
+    remove.add_argument('--discard-database', action='store_true', help='Remove the app and its managed database')
     args = parser.parse_args()
     try:
         if args.command == 'prepare':

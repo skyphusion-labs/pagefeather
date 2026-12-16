@@ -46,7 +46,7 @@ class DeploymentTest(unittest.TestCase):
 
     def args(self, command='deploy', **overrides):
         options = {'run': self.run, 'command': command, 'token_file': None,
-                   'stage_only': False, 'confirm': '', 'discard_uploads': False, 'wasmer_volume': False, 'verify_only': False, 'diagnose': False}
+                   'stage_only': False, 'confirm': '', 'discard_uploads': False, 'discard_database': False, 'wasmer_volume': False, 'verify_only': False, 'diagnose': False}
         return argparse.Namespace(**(options | overrides))
 
     def record_app(self):
@@ -408,6 +408,23 @@ class DeploymentTest(unittest.TestCase):
         self.engine.write_bytes(b'wrong')
         with self.assertRaisesRegex(ValueError, 'SHA256SUMS'):
             bundle.copy_engine(self.engine, target)
+
+    def test_managed_mysql_uses_the_recorded_app_credentials_and_tls(self):
+        self.config['managed_mysql'] = True
+        self.config['region'] = 'fr-roub1'
+        spec = bundle.configuration(self.config)
+        self.assertIn('  database:\n    engine: mysql', spec)
+        self.record_app()
+        provider = Mock()
+        provider.cli.return_value = json.dumps([{'host': 'db.fixture.example', 'port': '3306',
+                                                'name': 'fixture', 'username': 'fixture', 'password': 'fixture-value'}])
+        with patch.object(example, 'Wasmer', return_value=provider), patch.object(example, 'token', return_value='fixture'):
+            env = example.transfer_environment(self.args(), self.run, self.config, {})
+        self.assertEqual(env['MYSQL_SSL_MODE'], 'REQUIRED')
+        self.assertEqual(env['MYSQL_HOST'], 'db.fixture.example')
+        provider.origin.assert_called_once_with(self.app, self.config, self.package)
+        provider.cli.assert_called_once_with('app', 'database', 'list', self.app, '--format', 'json',
+                                             '--with-password', cwd=self.package)
 
     def test_database_file_must_be_private(self):
         path = self.run / 'database.json'

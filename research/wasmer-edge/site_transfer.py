@@ -44,6 +44,21 @@ def mysql_environment(run, credentials):
     return env
 
 
+def managed_environment(provider, app, package):
+    rows = json.loads(provider.cli('app', 'database', 'list', app, '--format', 'json',
+                                   '--with-password', cwd=package))
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise ValueError('Expected exactly one managed database for the recorded Wasmer app')
+    db = rows[0]
+    fields = {'HOST': 'host', 'PORT': 'port', 'DATABASE': 'name', 'USER': 'username', 'PASSWORD': 'password'}
+    if not all(isinstance(db.get(key), str) and db[key] for key in fields.values()):
+        raise ValueError('Wasmer did not return a complete managed database login')
+    env = {name: os.environ[name] for name in ('PATH', 'HOME', 'TMPDIR') if name in os.environ}
+    env.update({f'MYSQL_{name}': db[key] for name, key in fields.items()})
+    env['MYSQL_SSL_MODE'] = 'REQUIRED'
+    return env
+
+
 def command(argv, env=None, *, silent=False):
     result = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL if silent else None)
     if result.returncode != 0:

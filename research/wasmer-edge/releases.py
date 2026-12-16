@@ -9,7 +9,7 @@ from urllib.error import URLError
 from bundle import configuration, digest, package_digest, private_json, save_private
 
 RELEASE = re.compile(r'[a-f0-9]{24}')
-UNCHANGED = ('owner', 'name', 'region', 'wordpress', 'woocommerce', 'public', 'persistent_uploads', 'title', 'site_origin', 'cron', 'smtp', 'cache_paths')
+UNCHANGED = ('owner', 'name', 'region', 'wordpress', 'woocommerce', 'public', 'persistent_uploads', 'title', 'site_origin', 'cron', 'smtp', 'cache_paths', 'managed_mysql')
 DATABASE = ('PF_AZ_HOST', 'PF_AZ_PORT', 'PF_AZ_DATABASE', 'PF_AZ_USER', 'PF_AZ_PASSWORD')
 
 

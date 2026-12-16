@@ -28,6 +28,21 @@ user, server, and firewall under your control. The default CA is the
 repo's pinned Azure root. Supply your Azure CA bundle with `--ca-file`
 if the server uses a different documented chain.
 
+## Try Wasmer-managed MySQL
+
+For a disposable experiment, replace `--azure-credentials` with
+`--managed-mysql --region fr-roub1`. Wasmer supplies the per-app
+database credentials when it deploys the app. The managed option
+requires TLS, with certificate chain verification disabled for
+Wasmer's private CA. For certificate and hostname verification,
+use the Azure path. [Wasmer database connection details](https://docs.wasmer.io/edge/learn/databases/#connect-to-your-database)
+
+Stage the app before running backup or restore. The workstation
+needs network access to the managed database endpoint. The transfer
+commands retrieve its credentials from the recorded app. Removing
+the app also removes its database. After exporting its data, use
+`remove --discard-database` in addition to any upload removal option.
+
 ## Prepare and deploy
 
 Install Wasmer CLI 7.6 or later, Python 3, and curl. Build the WASIX

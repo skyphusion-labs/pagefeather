@@ -33,7 +33,7 @@ function pf_result(array $data, int $status = 200): never {
     exit;
 }
 
-require '/pf/mysql.php';
+require_once '/pf/mysql.php';
 
 try {
     if ($path === '/_pf/ping') {

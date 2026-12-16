@@ -129,8 +129,11 @@ def assemble_wordpress(stage, package, woo, archives):
         raise ValueError('The pinned wpdb connection no longer has one expected MySQL initialization')
     tls = (
         '\t\tmysqli_options( $this->dbh, MYSQLI_OPT_CONNECT_TIMEOUT, 6 );\n'
-        '\t\tmysqli_options( $this->dbh, MYSQLI_OPT_SSL_VERIFY_SERVER_CERT, true );\n'
-        '\t\tmysqli_ssl_set( $this->dbh, null, null, "/certs/mysql.pem", null, null );\n'
+        '\t\t$pf_managed_mysql = getenv( "PF_MANAGED_MYSQL" ) === "1";\n'
+        '\t\tmysqli_options( $this->dbh, MYSQLI_OPT_SSL_VERIFY_SERVER_CERT, ! $pf_managed_mysql );\n'
+        '\t\tif ( ! $pf_managed_mysql ) {\n'
+        '\t\t\tmysqli_ssl_set( $this->dbh, null, null, "/certs/mysql.pem", null, null );\n'
+        '\t\t}\n'
     )
     wpdb.write_text(text.replace(anchor, anchor + tls))
     (wordpress / 'wp-content/mu-plugins').mkdir()
@@ -159,6 +162,8 @@ def configuration(config):
         '  cdn_cache:',
         '    enabled: ' + ('true' if config.get('cache_paths') else 'false'),
     ]
+    if config.get('managed_mysql'):
+        lines += ['  database:', '    engine: mysql']
     if config.get('cron'):
         lines += ['jobs:', '  - name: wordpress-cron', '    trigger: "2m"', '    timeout: "60s"',
                   '    action:', '      execute:', '        command: php',
@@ -197,7 +202,9 @@ def prepare(args):
         raise ValueError('Supply a valid WordPress administrator email')
     if not args.title.strip() or len(args.title) > 120 or '\x00' in args.title:
         raise ValueError('Supply a WordPress title from 1 to 120 characters')
-    database = load_database(args.azure_credentials)
+    if args.managed_mysql and args.region != 'fr-roub1':
+        raise ValueError('Wasmer-managed MySQL currently requires fr-roub1')
+    database = None if args.managed_mysql else load_database(args.azure_credentials)
     ca = args.ca_file.read_text() if args.ca_file else vendored_ca_pem()
     if not re.fullmatch(r'\s*(?:-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+', ca):
         raise ValueError('Use a public PEM certificate bundle as the Azure MySQL CA file')
@@ -208,6 +215,8 @@ def prepare(args):
         raise ValueError('Use a new directory for a new deployment')
     config = {'owner': args.owner, 'name': args.name, 'region': args.region, 'public': args.public,
               'persistent_uploads': args.persistent_uploads, 'title': args.title, 'release': secrets.token_hex(12)}
+    if args.managed_mysql:
+        config['managed_mysql'] = True
     if args.cache_path:
         if not args.public or any(not re.fullmatch(r'/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*', path)
                                   for path in args.cache_path):
@@ -220,14 +229,17 @@ def prepare(args):
     if args.site_origin:
         config['site_origin'] = site_origin(args.site_origin)
     private = {
-        'PF_AZ_HOST': database['host'], 'PF_AZ_PORT': str(database['port']),
-        'PF_AZ_DATABASE': database['database'], 'PF_AZ_USER': database['user'],
-        'PF_AZ_PASSWORD': database['password'], 'PF_SITE_TITLE': args.title,
+        'PF_SITE_TITLE': args.title,
         'PF_ADMIN_USER': 'pagefeather', 'PF_ADMIN_EMAIL': args.admin_email,
         'PF_ADMIN_PASSWORD': secrets.token_urlsafe(32), 'PF_WP_SALT': secrets.token_urlsafe(48),
         'PF_PROBE_TOKEN': secrets.token_hex(32), 'PF_PUBLIC_SITE': str(int(args.public)),
         'PF_WOOCOMMERCE': str(int(args.woocommerce)), 'PF_PERSIST_UPLOADS': str(int(args.persistent_uploads)),
     }
+    if database is not None:
+        for name in ('host', 'port', 'database', 'user', 'password'):
+            private['PF_AZ_' + name.upper()] = str(database[name])
+    else:
+        private['PF_MANAGED_MYSQL'] = '1'
     if args.cache_path:
         private['PF_CACHE_PATHS'] = ','.join(config['cache_paths'])
     if args.cron:
