@@ -1685,6 +1685,29 @@ for bad in trigger-list trigger-name trigger-version; do
   ok "MUTANT no trigger validation accepts $bad and fails the rejection assertion" "$([ "$(cat "$T/oc-m-$bad.rc")" = 0 ] && ! oc_rejects "oc-m-$bad" && echo 0 || echo 1)"
 done
 
+echo "-- mr1214 #2547: the upgrade redeploy of a standalone Worker (approach-a, paid-dosql) is deploy.sh, never deploy/wfp/site update"
+redeploy() {  # redeploy <script> <dir> <kind>: the real upgrade_redeploy and deploy_site with the edges stubbed; <dir>/calls says which door ran
+  local sc=$1 D=$2 kind=$3
+  mkdir -p "$D/pf/deploy/wfp" "$D/stage"
+  printf '#!/bin/bash\necho "wfp-site $*" >> "%s/calls"\nexit 0\n' "$D" > "$D/pf/deploy/wfp/site"
+  printf '#!/bin/bash\necho "deploy.sh VARIANT=${VARIANT:-} NAME=${NAME:-}" >> "%s/calls"\nexit 0\n' "$D" > "$D/pf/deploy/deploy.sh"
+  chmod +x "$D/pf/deploy/wfp/site" "$D/pf/deploy/deploy.sh"
+  ( ROOT=$D; PFD=$D/pf; O=$D/stage; C=tests/conformance; SITE_KIND=$kind; TS=""; PF_SHA=$P40; UPGRADE_FROM_SHA=1111111111111111111111111111111111111111
+    STATE_BUCKET_NAME=x-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; MYSQL_PROVIDER=planetscale
+    for f in upgrade_redeploy deploy_site cred mysql_pw mysql_env az_box; do eval "$(fn "$sc" $f)"; done
+    log() { :; }; bash() { echo IMPORT_CONTENT=/x; }
+    cd "$D/pf" && upgrade_redeploy bl1203a WP; echo $? > "$D/rc" ) > "$D/harness.out" 2>&1
+}
+for k in approach-a paid-dosql; do
+  D=$T/upg-$k; redeploy "$here/box-job.sh" "$D" $k
+  ok "UPG1: tier $k redeploys through deploy.sh (rc 0) and never through deploy/wfp/site update" "$([ "$(cat "$D/rc")" = 0 ] && grep -q '^deploy.sh ' "$D/calls" && ! grep -q '^wfp-site' "$D/calls" && echo 0 || echo 1)"
+done
+D=$T/upg-pd2; redeploy "$here/box-job.sh" "$D" paid-dosql
+ok "UPG2: the paid-dosql redeploy is VARIANT=b-dosql on the site's own NAME" "$(grep -q '^deploy.sh VARIANT=b-dosql NAME=bl1203a$' "$D/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/upg1.sh" '      approach-a|paid-dosql) deploy_site' '      approach-a) deploy_site'
+D=$T/m-upg; redeploy "$T/m/upg1.sh" "$D" paid-dosql
+ok "MUTANT paid-dosql falls to the default arm again: UPG1 goes red (deploy/wfp/site update runs, deploy.sh does not)" "$(grep -q '^wfp-site update' "$D/calls" && ! grep -q '^deploy.sh ' "$D/calls" && echo 0 || echo 1)"
+
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
 ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] && [ "$(ls "$R3/out")" = STOP.txt ] && echo 0 || echo 1)"

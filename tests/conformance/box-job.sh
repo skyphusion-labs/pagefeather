@@ -553,7 +553,7 @@ upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($
   log "upgrade deploy $s start ($PF_SHA over $UPGRADE_FROM_SHA, tier $SITE_KIND)"
   ( cd "$PFD" && eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1
     case $SITE_KIND in
-      approach-a) deploy_site "$s" "$t" ;;   # the same deploy.sh run on the same NAME and R2 state: for approach A that IS the upgrade
+      approach-a|paid-dosql) deploy_site "$s" "$t" ;;   # a standalone Worker: deploy/wfp/site update has no site for it; the same deploy.sh run on the same NAME and R2 state: for approach A that IS the upgrade
       a) ( mysql_env "$t"; export KIND=a; deploy/wfp/site update "$s" ) ;;
       *) deploy/wfp/site update "$s" ;;
     esac ) > "$O/upgrade-deploy.log" 2>&1
