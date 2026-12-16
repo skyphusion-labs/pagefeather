@@ -1129,6 +1129,11 @@ provider still need verification.
 | WASI WooCommerce OPcache, exact VFS buffer | local FastEdge Run 0.23.0 arm64 | 2026-12-16 | n/a | Reserve the decoded file length once and run the protected fixture at 128,000,000 bytes. | Checkout and order read-back passed. Deferred mail returned HTTP 200 but left one job queued and captured zero mail calls. |
 | WASI WooCommerce OPcache, exact buffer and smaller archive | local FastEdge Run 0.23.0 arm64 | 2026-12-16 | n/a | Pack the same fixture with VFS deflate level 6 and rerun at 128,000,000 bytes. | Checkout and order read-back passed. The deferred action completed and intercepted two mail calls. |
 | FastEdge WooCommerce OPcache, smaller packed component | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the protected WooCommerce harness on the exact-output VFS build packed at deflate level 6. | Checkout took 806 ms. A fresh request found the on-hold $12.00 order. The deferred action completed with two intercepted mail calls. All three steps used zero source compilations. Provider reads verified teardown. |
+| FastEdge WASI Azure lifecycle, initial apply | FastEdge PAYG EUR | 2026-12-16 | 4.107.0 | Apply reviewed Azure and FastEdge plans. Install WordPress over verified TLS. Run the transaction and MySQL fixture checks. | A check before relay connectivity returned 502 and left the database unchanged. Once reachable, the fixture committed a post change, rejected replay and stale revisions, and picked one winning concurrent write. Direct MySQL reads verified the post and revision. The binary-column control passed. |
+| FastEdge WASI Azure lifecycle, update | FastEdge PAYG EUR | 2026-12-16 | 4.107.0 | Apply the primed component using `terraform-lifecycle.py` and check the served artifact and original Azure rows. | The app identity and the written rows stayed the same. The MySQL marker passed three of three requests. The homepage returned HTTP 502 on all three checks. |
+| FastEdge WASI Azure lifecycle, rollback | FastEdge PAYG EUR | 2026-12-16 | 4.107.0 | Reapply the initial artifact and verify the served build and committed rows. | The original build and same Azure rows returned. The MySQL marker passed three of three checks. One of three homepage checks passed. |
+| FastEdge WASI Azure lifecycle, longer reply timeout trial | FastEdge PAYG EUR | 2026-12-16 | 4.107.0 | Allow the Azure homepage read batch up to one second for its first byte. | The marker passed five of five checks. The homepage returned HTTP 532 on all five. The timeout change was dropped. |
+| FastEdge WASI Azure lifecycle, restore | FastEdge PAYG EUR | 2026-12-16 | 4.107.0 | Restore the schema on the disposable server. Bind the relay to it and reapply the original artifact. | Direct MySQL found the WordPress user, edited title, and revision. FastEdge served the restored marker and complete homepage with the edited title five of five times. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1213,3 +1218,5 @@ provider still need verification.
 [FastEdge WASI fileinfo memory and allocator results](results-raw/wasi-gcore-woo-fileinfo-memory-2026-12-16.json)
 
 [FastEdge WooCommerce file OPcache results](results-raw/wasi-gcore-woo-opcache-2026-12-16.json)
+
+[FastEdge Terraform and Azure MySQL operating results](results-raw/wasi-gcore-azure-operating-2026-12-16.json)

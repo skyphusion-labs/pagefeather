@@ -242,3 +242,18 @@ transfer. General WooCommerce use, external mail delivery, and MySQL
 checkout remain outside this result.
 
 [FastEdge WooCommerce file OPcache results](../../docs/results-raw/wasi-gcore-woo-opcache-2026-12-16.json)
+
+### Azure MySQL operating run
+
+Terraform applied new FastEdge binaries to the same disposable app.
+A protected update committed the post title and revision in Azure.
+Direct MySQL verified the same rows after update and rollback. The
+check also preserved an exact binary column through the HTTPS relay.
+
+The SQL dump restored the WordPress user, edited title, and revision.
+The original component served five complete homepage responses from
+the restored schema. Other homepage trials returned 502 or 532. The
+experiment uses captured homepage queries and a fixture transaction.
+General WordPress admin and WooCommerce on MySQL remain open.
+
+[FastEdge Terraform and Azure operating results](../../docs/results-raw/wasi-gcore-azure-operating-2026-12-16.json)
