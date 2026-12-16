@@ -43,32 +43,30 @@ def stop_output(text, rc=None):
 class FakeStore:
     def __init__(self, rec_bytes=None, cs_bytes=None, key=KEY):
         self.key, self.rec_bytes, self.cs_bytes, self.saves, self.lock, self.history = key, rec_bytes, cs_bytes, 0, True, []
-        if rec_bytes:
-            self.history = [REC.open_signed(rec_bytes, key)["counter"]]
 
     def load(self):
         if not self.rec_bytes:
             return None
         try:
-            rec = REC.open_signed(self.rec_bytes, self.key)
-            REC.check_not_replayed(rec, self.history)
+            rec = REC.open_signed(self.rec_bytes, self.key, RUN)
             cs = CS.open_signed(self.cs_bytes, self.key, rec["run_id"]) if self.cs_bytes else CS.empty(rec["run_id"], "")
         except Refused as e:
             raise CO.RecordBad(str(e).split(":")[0])
         return rec, cs
 
     def save(self, rec, cs):
-        prev = REC.open_signed(self.rec_bytes, self.key)
+        prev = REC.open_signed(self.rec_bytes, self.key, RUN)
         REC.check_advance(prev, rec)   # the real rule: a step that adds a stem, moves a state back or skips the counter raises here
         self.rec_bytes, self.cs_bytes = REC.seal(rec, self.key), CS.seal(cs, self.key)
         self.history.append(rec["counter"])
         self.saves += 1
 
-    def release_lock(self):
+    def release_lock(self, run_id):
+        assert run_id == RUN
         self.lock = False
 
     def record(self):
-        return REC.open_signed(self.rec_bytes, self.key)
+        return REC.open_signed(self.rec_bytes, self.key, RUN)
 
     def cstate(self):
         return CS.open_signed(self.cs_bytes, self.key, RUN) if self.cs_bytes else None

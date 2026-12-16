@@ -57,6 +57,15 @@ class Rows(unittest.TestCase):
         self.assertTrue(rows[0].startswith("| #2548-arms approach A upgrade upgrade |"))
         R.validate_out(out_of(rows))
 
+    def test_a_kind_with_no_suite_arm_gets_the_done_row_only_for_a_done_end_with_exit_zero(self):   # ernst #2778 finding 6
+        for end in ({"end": "arm_cut", "code": "ARM_CUT", "line": "", "rc": 22, "arms": {}}, {"end": "done", "code": "DONE", "line": "", "rc": None, "arms": {}},
+                    {"end": "defect", "code": "JOB_FAILED", "line": "", "rc": 22, "arms": {}}):
+            i = copy.deepcopy(INFO)
+            i["boxes"] = {"cq7k2mp-b03": {"job": "p-upgrade-a", "site_kind": "approach-a", "arms": ["upgrade"], "arm_secs": 0, "end": end, "rerun": False}}
+            rows, issues = R.build_rows(i)
+            self.assertEqual((rows, len(issues)), ([], 1), end)
+            R.validate_out(out_of([], issues))
+
     def test_a_defect_makes_an_issue_with_the_cause_and_no_row(self):
         i = copy.deepcopy(INFO)
         i["boxes"]["cq7k2mp-b01"]["end"] = {"end": "defect", "code": "JOB_FAILED", "line": "arm wc seed failed", "rc": 22, "arms": {}}
@@ -103,6 +112,7 @@ class Files(unittest.TestCase):
 class FakeApi:
     def __init__(self, fail_at=None):
         self.calls, self.fail_at = [], fail_at
+        self.search = (200, {"items": []})
 
     def __call__(self, method, path, body=None):
         self.calls.append((method, path, body))
@@ -116,9 +126,34 @@ class FakeApi:
             return 200, {}
         if method == "POST" and path.endswith("/pulls"):
             return 201, {"number": 4242}
+        if method == "GET" and path.startswith("/search/issues"):
+            return self.search
         if method == "POST" and path.endswith("/issues"):
             return 201, {"number": 77}
         return 404, {}
+
+
+class Dedup(unittest.TestCase):   # ernst #2778 finding 5
+    ISSUE = {"title": "conformance round cq7k2m: x ended in JOB_FAILED", "code": "JOB_FAILED", "body": "b"}
+
+    def test_an_open_issue_with_the_same_title_is_not_opened_again(self):
+        api = FakeApi()
+        api.search = (200, {"items": [{"title": self.ISSUE["title"], "number": 9, "state": "open"}]})
+        self.assertEqual(R.open_issue(api, self.ISSUE), 9)
+        self.assertEqual([c for c in api.calls if c[0] == "POST"], [])
+
+    def test_another_title_or_none_open_posts_once(self):
+        api = FakeApi()
+        api.search = (200, {"items": [{"title": "something else", "number": 9, "state": "open"}]})
+        self.assertEqual(R.open_issue(api, self.ISSUE), 77)
+        self.assertEqual(len([c for c in api.calls if c[0] == "POST"]), 1)
+
+    def test_an_unreadable_search_refuses_and_posts_nothing(self):
+        api = FakeApi()
+        api.search = (500, {})
+        with self.assertRaises(ValueError):
+            R.open_issue(api, self.ISSUE)
+        self.assertEqual([c for c in api.calls if c[0] == "POST"], [])
 
 
 class Pr(unittest.TestCase):
@@ -167,4 +202,4 @@ if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
     print("RESULTS TESTS: ran %d" % n)
-    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 11 else 1)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 15 else 1)

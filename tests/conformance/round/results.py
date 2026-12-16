@@ -12,6 +12,7 @@ Stdlib only; runs under `python3 -I`.
 import json
 import os
 import re
+import urllib.parse
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,6 +89,10 @@ def build_rows(rec):
                 rows.append(_row("%s %s %s" % (tag if suite else tag + "-arms", tier, a), plan, date, cmd, res))
             continue
         if not suite:
+            if e["end"] != "done" or e.get("rc") != 0:   # fail closed (ernst #2778 finding 6): the "exited 0" row only for a done end whose exit code was READ as 0
+                issues.append({"title": "conformance round %s: %s did not finish clean" % (rec["tag"], job), "code": e.get("code") or "NOT_DONE",
+                               "body": "Round %s, box %s, class %s, code %s, exit code %s.\n" % (rec["tag"], stem, e["end"], e.get("code"), e.get("rc"))})
+                continue
             rows.append(_row("%s-arms %s %s" % (tag, tier, b["arms"][0]), plan, date, cmd, "**done, the box job exited 0.**"))
             continue
         for a in suite:
@@ -185,6 +190,15 @@ def open_pr(api, out, files, base="main", now_tag="0"):
 
 
 def open_issue(api, issue):
+    """One OPEN issue per title: the title is the dedup key (a fixed text per round and cause), so a 15 minute schedule cannot open the same issue again and again
+    (ernst #2778 finding 5). An unreadable search refuses (the job goes red) instead of posting blind. Returns the number, an existing one included."""
+    q = 'repo:%s is:issue is:open in:title "%s"' % (REPO, issue["title"].replace('"', " "))
+    c, found = api("GET", "/search/issues?q=" + urllib.parse.quote(q) + "&per_page=30", None)
+    if c != 200 or not isinstance(found, dict) or not isinstance(found.get("items"), list):
+        raise ValueError("API_ISSUE_SEARCH")
+    for it in found["items"]:
+        if isinstance(it, dict) and it.get("title") == issue["title"] and it.get("state", "open") == "open":
+            return it.get("number")
     c, d = api("POST", "/repos/%s/issues" % REPO, {"title": issue["title"], "body": issue["body"], "labels": []})
     if c not in (200, 201):
         raise ValueError("API_ISSUE")

@@ -31,6 +31,7 @@ ARM_API = "2023-12-30"
 ARM_HOST = "https://management.azure.com"
 MEMBERS = ("conditions.txt", "job.log")        # the only members read from out.tgz, after the scan released the outputs
 MEMBER_MAX = 2 * 1024 * 1024
+PER_PAGE, MAX_PAGES = 50, 40
 
 
 class RoundStore:
@@ -41,28 +42,33 @@ class RoundStore:
         c, b = self.r2.get(key)
         return b if c == 200 else None
 
+    def _read_cstate(self, key):
+        """Only a 404 means there is no state yet. Any other status (a 500, a 403) is an UNREADABLE state: taken as empty, the next save would write over the real one (ernst #2778 finding 4)."""
+        c, b = self.r2.get(key)
+        if c == 200:
+            return b
+        if c == 404:
+            return None
+        raise CO.RecordBad("CSTATE_UNREADABLE")
+
     def load(self):
-        """The one open round, verified, or None. Reads every run/<id>/record.json: a record that fails verification is RecordBad even if it is not the open one (a forged record must be seen)."""
-        ids = sorted({m.group(1) for k in self.r2.list(REC.RECORD_PREFIX) for m in [re.fullmatch(r"run/(run[0-9a-f]{12})/record\.json", k)] if m})
+        """The one open round, verified, or None. EVERY run under run/ is read through record.read_record (the whole history chain verified: MAC, run id, counter, each step): a record
+        that fails is RecordBad even if it is not the open one (a forged record must be seen)."""
+        ids = sorted({m.group(1) for k in self.list_keys(REC.RECORD_PREFIX) for m in [re.fullmatch(r"run/(run[0-9a-f]{12})/h/[^/]+", k)] if m})
         opened = []
         for rid in ids:
-            data = self._read(REC.record_key(rid))
             try:
-                rec = REC.open_signed(data or b"", self.key)
-                if rec["run_id"] != rid:
-                    raise Refused("RUN_ID_MISMATCH", "the record is under another run id")
-                hist = [h for h in (REC.history_counter(k, rid) for k in self.r2.list("%s%s/h/" % (REC.RECORD_PREFIX, rid))) if h is not None]
-                REC.check_not_replayed(rec, hist)
+                rec = REC.read_record(self, self.key, rid)
             except Refused as e:
                 raise CO.RecordBad(e.code)
-            if rec["state"] == "open":
+            if rec is not None and rec["state"] == "open":
                 opened.append(rec)
         if len(opened) > 1:
             raise CO.RecordBad("MULTI_OPEN")
         if not opened:
             return None
         rec = opened[0]
-        raw = self._read(CS.key_for(rec["run_id"]))
+        raw = self._read_cstate(CS.key_for(rec["run_id"]))
         try:
             cs = CS.open_signed(raw, self.key, rec["run_id"]) if raw else CS.empty(rec["run_id"], "")
         except Refused as e:
@@ -70,18 +76,33 @@ class RoundStore:
         return rec, cs
 
     def save(self, rec, cs):
+        """The collect state first (an overwrite, repeatable), then the record: ONE exclusive create of the next history object (record.write_record). A crash between the two leaves
+        the state ahead of the record, and the next pass derives the same step again; the other order would lose the ends of boxes already torn down."""
         try:
-            prev = REC.open_signed(self._read(REC.record_key(rec["run_id"])) or b"", self.key)
-            REC.check_advance(prev, rec)
-            body, cbody = REC.seal(rec, self.key), CS.seal(cs, self.key)
+            prev = REC.read_record(self, self.key, rec["run_id"])
+            cbody = CS.seal(cs, self.key)
+            REC.check_advance(prev, rec) if prev is not None else None
         except Refused as e:
             raise CO.RecordBad(e.code)
-        for k, d in ((REC.history_key(rec["run_id"], rec["counter"]), body), (CS.key_for(rec["run_id"]), cbody), (REC.record_key(rec["run_id"]), body)):
-            if self.r2.put(k, d) not in (200, 201, 204):
-                raise CO.RecordBad("WRITE_FAILED")
+        if self.r2.put(CS.key_for(rec["run_id"]), cbody) not in (200, 201, 204):
+            raise CO.RecordBad("WRITE_FAILED")
+        try:
+            REC.write_record(self, self.key, rec, prev)
+        except Refused as e:
+            raise CO.RecordBad(e.code)
 
-    def release_lock(self):
-        REC.release_lock(self)
+    def release_lock(self, run_id):
+        REC.release_lock(self, run_id)
+
+    # the store interface of record.py
+    def list_keys(self, prefix):
+        return self.r2.list(prefix)
+
+    def get(self, key):
+        return self.r2.get(key)
+
+    def put_if_absent(self, key, data):
+        return self.r2.put_if_absent(key, data)
 
     # the two methods record.release_lock needs
     def delete(self, key):
@@ -209,11 +230,20 @@ class BrokerOps:
         return self.b.cf(self.b.readtok("mint.tok"), "DELETE", self._tp("item", tid))[0]
 
     def cf_token_find(self, name):
-        c, d = self.b.cf(self.b.readtok("mint.tok"), "GET", self._tp("mint"))
-        if c != 200 or not isinstance(d, dict) or not isinstance(d.get("result"), list):
-            raise Refused("TOKEN_LIST_UNREADABLE", "the token list could not be read")
-        ids = [x.get("id") for x in d["result"] if x.get("name") == name]
-        return ids[0] if len(ids) == 1 else None
+        """EVERY id whose token name is `name`, after reading EVERY page. [] only means none after a complete list; a page that is not 200, a list without paging info, or more than
+        MAX_PAGES pages RAISES (teardown keeps the item). The caller deletes each id through the owned rule (ernst #2778 finding 3; MUST 18, 19)."""
+        ids, page = [], 1
+        while True:
+            c, d = self.b.cf(self.b.readtok("mint.tok"), "GET", "%s?page=%d&per_page=%d" % (self._tp("mint"), page, PER_PAGE))
+            info = d.get("result_info") if isinstance(d, dict) else None
+            if c != 200 or not isinstance(d, dict) or not isinstance(d.get("result"), list) or not isinstance(info, dict) or not isinstance(info.get("total_pages"), int):
+                raise Refused("TOKEN_LIST_UNREADABLE", "the token list could not be read")
+            ids += [x.get("id") for x in d["result"] if isinstance(x, dict) and x.get("name") == name and isinstance(x.get("id"), str)]
+            if page >= info["total_pages"]:
+                return ids
+            page += 1
+            if page > MAX_PAGES:
+                raise Refused("TOKEN_LIST_UNREADABLE", "the token list is longer than the page cap")
 
     def cf_sweep(self, stem):
         return {"clean": bool(self.b.diff_and_sweep(sweep=True, stem=stem).get("clean"))}

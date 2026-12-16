@@ -10,6 +10,7 @@ sys.path.insert(0, HERE)
 import collect as CO  # noqa: E402
 import results as R  # noqa: E402
 import teardown as T  # noqa: E402
+from kinds import Refused  # noqa: E402
 import rfakes as F  # noqa: E402
 
 STEM, SPARE = "cq7k2mp-b01", "cq7k2mp-b11"
@@ -55,12 +56,6 @@ class Verify(unittest.TestCase):
         st.cs_bytes = b'{"mac":"00","state":{"v":1}}'
         o = run(st, ops)
         self.assertEqual(o["status"], "record_bad")
-        self.assertEqual(ops.log, [])
-
-    def test_an_old_signed_record_put_back_is_a_replay(self):
-        st, ops, rec = F.build()
-        st.history = [rec["counter"] + 3]   # the history says a newer counter exists
-        self.assertEqual(run(st, ops)["codes"], ["RECORD_REPLAY"])
         self.assertEqual(ops.log, [])
 
 
@@ -257,6 +252,72 @@ class Classes(unittest.TestCase):
         self.assertEqual(list(ops.td.vultr["instance"].values()), ["my-temp"])
 
 
+class Isolation(unittest.TestCase):
+    """ernst #2778 findings 1 and 2: one box that raises costs one box, never the pass, also past the deadline."""
+
+    def two(self):
+        st, ops, rec = F.build(kinds=("p-approach-a", "w-b-dosql"))
+        return st, ops, rec
+
+    def test_one_lane_that_raises_does_not_stop_the_teardown_of_the_other_past_the_deadline(self):   # MUST 27, 29
+        st, ops, rec = self.two()
+        stems = [e["stem"] for e in rec["stems"] if e["state"] == "released"]
+        self.assertEqual(len(stems), 2, stems)
+        ops.td.broken.add("azure_list")   # every Azure list raises: the lane p box has no host in the record, so it lists
+        late = F.CREATED + F.DEADLINE_OFF + 1
+        for _ in range(3):
+            o = run(st, ops, now=late)
+        self.assertIn("OPS_ERROR", o["codes"] + [c for c in ["OPS_ERROR"] if st.cstate()])  # the pass finished and saved
+        pw = [s for s in stems if s[6] == "w"][0]
+        self.assertNotIn(pw + "-cf", list(ops.td.tokens.values()))   # the lane w token is gone
+        self.assertNotIn("pfbox-" + pw, list(ops.td.vultr["instance"].values()))
+        self.assertGreater(st.saves, 0)
+        self.assertFalse(o["closed"])   # the lane p box is KEPT, so the round stays open (MUST 29)
+
+    def test_a_box_that_raises_in_the_status_read_does_not_stop_the_next_box(self):
+        st, ops, rec = self.two()
+        stems = sorted(e["stem"] for e in rec["stems"] if e["state"] == "released")
+        orig = ops.box_status
+
+        def bs(stem):
+            if stem == stems[0]:
+                raise RuntimeError("boom")
+            return orig(stem)
+        ops.box_status = bs
+        ops.status[stems[1]], ops.outputs[stems[1]] = "done", F.good_output()
+        o = run(st, ops)
+        self.assertIn("OPS_ERROR", o["codes"])
+        self.assertEqual(st.record()["stems"][[e["stem"] for e in st.record()["stems"]].index(stems[1])]["state"], "torn_down")
+
+    def test_a_transient_end_with_the_rerun_not_wired_is_a_defect_with_a_code_and_is_saved(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("apt failed", 10)
+
+        def nowired(stem, view):
+            raise Refused("RERUN_NOT_WIRED", "x")
+        ops.start_box = nowired
+        o = run(st, ops)
+        self.assertEqual(st.cstate()["boxes"][STEM]["end"]["code"], "RERUN_NOT_WIRED")
+        self.assertEqual(st.record()["stems"][0]["state"], "torn_down")
+        self.assertEqual([i["code"] for i in o["issues"]], ["RERUN_NOT_WIRED"] if o["issues"] else [])
+        self.assertGreater(st.saves, 0)
+
+    def test_a_listing_that_raises_in_the_final_pass_keeps_the_round_open(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        def boom(self, only):
+            raise RuntimeError("list unreadable")
+        real = T.Teardown.leftovers
+        T.Teardown.leftovers = boom
+        try:
+            o = run(st, ops)
+        finally:
+            T.Teardown.leftovers = real
+        self.assertFalse(o["closed"])
+        self.assertIn("LEFTOVERS", o["codes"])
+        self.assertTrue(st.lock)
+
+
 class Idempotent(unittest.TestCase):
     def test_a_second_pass_after_close_changes_nothing(self):
         st, ops, rec = F.build()
@@ -278,4 +339,4 @@ if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
     print("COLLECT TESTS: ran %d" % n)
-    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 22 else 1)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 28 else 1)

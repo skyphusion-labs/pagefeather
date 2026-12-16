@@ -12,7 +12,9 @@ Meets:
   MUST 18  The record holds ids and names, never a value: a token id is 32 hex, an instance id a uuid, and a field that holds anything else is refused. A token VALUE (40
            characters of [A-Za-z0-9_-]) does not fit either grammar. The Vultr address and the firewall rule are NOT in the record (MUST 14: read from the Vultr API by id).
   MUST 19  The write-ahead rule is a function: `check_advance(prev, new)` refuses a new record that changes the stem set, the run id, the sha, the mode, the kinds or the
-           deadline, that lowers or repeats the counter, or that reopens a closed record. COLLECT sweeps by name every stem of every record that is not closed.
+           deadline, that lowers or repeats the counter, that reopens a closed record, or that closes with a stem not torn_down (MUST 29). COLLECT sweeps by name every stem of every
+           record that is not closed. There is ONE write path and ONE read path: `write_record` (exclusive create of the history object of the new counter; nothing else is written) and
+           `read_record` (the newest history object, after the whole chain verified). A kill between two writes cannot exist: there is one write.
   MUST 26  `lock_key` is one exclusive-create key (`put_if_absent`); START refuses when it exists. `acquire_lock` and `release_lock` are written over a two-method store.
 
 A signed record is canonical JSON bytes (sorted keys, no spaces, ASCII only). The HMAC covers `RECORD_DOMAIN + NUL + canonical(record)`. The domain string stops a
@@ -45,9 +47,10 @@ TOKEN_ID_RE = re.compile(r"^[0-9a-f]{32}$")                                     
 INSTANCE_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")   # a Vultr instance id (uuid)
 
 ROUND_STATES = ("open", "closed")
-# Per-stem states, in the order a stem moves through them. `kept` is a teardown item not yet proven gone (MUST 29): it can go on to torn_down, never back to a live state.
-STEM_STATES = ("planned", "minted", "created", "released", "ended", "kept", "torn_down", "failed")
+# Per-stem states, in the order a stem moves through them. `kept` is a teardown item not yet proven gone (MUST 29); only `torn_down` proves it gone, and only an all-torn_down record may close.
+STEM_STATES = ("planned", "minted", "created", "released", "ended", "kept", "torn_down")
 _RANK = {s: i for i, s in enumerate(STEM_STATES)}
+MAX_BOX_KEY = 512                         # a presigned box key is at most this long
 MAX_ROUND_S = 48 * 3600                   # a record's deadline is at most this far past its creation (token life is 24 h at most, MUST 22; this leaves the COLLECT slack)
 
 _TOP_KEYS = frozenset(("v", "run_id", "counter", "state", "sha", "mode", "kinds", "stems", "created", "deadline"))
@@ -55,19 +58,30 @@ _STEM_KEYS = frozenset(("stem", "kind", "state", "token_id", "instance_id"))
 _ENVELOPE_KEYS = frozenset(("record", "mac"))
 
 
-def record_key(run_id):
-    """The live key of a record. One key, rewritten; its history is `history_key` (replay check)."""
+def check_run_id(run_id):
     if not isinstance(run_id, str) or RUN_ID_RE.fullmatch(run_id) is None:
         raise Refused("RUN_ID_BAD", "the run id is not run plus 12 lowercase hex")
-    return "%s%s/record.json" % (RECORD_PREFIX, run_id)
+    return run_id
+
+
+def history_prefix(run_id):
+    return "%s%s/h/" % (RECORD_PREFIX, check_run_id(run_id))
 
 
 def history_key(run_id, counter):
-    """One immutable key per counter value, written next to the live key. A replayed OLD record at the live key reads lower than the newest history key: `check_not_replayed`."""
+    """The ONLY key a record is written to: one immutable object per counter value, made by exclusive create."""
     if not isinstance(counter, int) or isinstance(counter, bool) or not 1 <= counter <= 999999:
         raise Refused("COUNTER_BAD", "the counter is not a whole number from 1 to 999999")
-    record_key(run_id)   # validates the run id
-    return "%s%s/h/%06d" % (RECORD_PREFIX, run_id, counter)
+    return "%s%06d" % (history_prefix(run_id), counter)
+
+
+def history_counter(key, run_id):
+    """The counter named by a history key of this run, else None."""
+    pre = history_prefix(run_id)
+    if not isinstance(key, str) or not key.startswith(pre):
+        return None
+    tail = key[len(pre):]
+    return int(tail) if re.fullmatch(r"[0-9]{6}", tail) else None
 
 
 def box_key_ok(key, stem=None):
@@ -77,6 +91,8 @@ def box_key_ok(key, stem=None):
         return False
     parts = key[len(BOX_PREFIX):].split("/")
     if len(parts) < 2 or STEM_RE.fullmatch(parts[0]) is None or (stem is not None and parts[0] != stem):
+        return False
+    if len(key) > MAX_BOX_KEY or any(c in key for c in "?#\n\r\\"):
         return False
     return all(p not in ("", ".", "..") for p in parts[1:])
 
@@ -134,7 +150,7 @@ def validate_record(rec):
         seen.add(e["stem"])
         if not isinstance(e["kind"], str) or e["kind"] not in rec["kinds"]:
             raise Refused("STEM_KIND", "a stem names a kind that the round does not hold")
-        if e["state"] not in _RANK:
+        if not isinstance(e["state"], str) or e["state"] not in _RANK:
             raise Refused("STEM_STATE_BAD", "a stem state is not one of the fixed states")
         if "token_id" in e and (not isinstance(e["token_id"], str) or TOKEN_ID_RE.fullmatch(e["token_id"]) is None):
             raise Refused("ID_BAD", "a token id is not 32 lowercase hex")
@@ -189,10 +205,12 @@ def _no_const(_):
     raise ValueError("non-finite number")
 
 
-def open_signed(data, key):
+def open_signed(data, key, run_id):
     """The one way COLLECT reads a record. Order: size cap, parse (no duplicate key, no NaN), envelope shape, HMAC in constant time, THEN the schema. A record that fails
-    any step is a Refused with a fixed code and is never acted on. Returns the record dict."""
+    any step is a Refused with a fixed code and is never acted on. The record must be FOR `run_id` (ernst r2776 1: a genuine signed record copied under another run's key reads as
+    that run's, so the caller names the run it asked for). Returns the record dict."""
     k = _key_bytes(key)
+    check_run_id(run_id)
     if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_RECORD_BYTES:
         raise Refused("RECORD_SIZE", "the record is not bytes or is over the size cap")
     try:
@@ -207,7 +225,10 @@ def open_signed(data, key):
         raise Refused("RECORD_PARSE", "the record is not canonical JSON")
     if not hmac.compare_digest(want.encode("ascii"), env["mac"].encode("utf-8", "replace")):
         raise Refused("RECORD_MAC", "the record signature does not verify")
-    return validate_record(env["record"])
+    rec = validate_record(env["record"])
+    if rec["run_id"] != run_id:
+        raise Refused("RECORD_RUN_MISMATCH", "the record is for another run")
+    return rec
 
 
 # ---- the write-ahead rules (MUST 19) ---------------------------------------------------------------------------------
@@ -216,7 +237,7 @@ _FIXED_FIELDS = ("v", "run_id", "sha", "mode", "kinds", "created", "deadline")
 
 def check_advance(prev, new):
     """Refuses a `new` record that is not a legal next step of `prev`. Both are verified records. The stem set is fixed at the first write (write-ahead), the counter rises by
-    exactly 1, a closed record stays closed, a stem never moves back to an earlier state (a `kept` stem may still reach `torn_down`), and an id once recorded is never changed."""
+    exactly 1, a closed record stays closed, a stem never moves back to an earlier state, and an id once recorded is never changed."""
     validate_record(prev)
     validate_record(new)
     for f in _FIXED_FIELDS:
@@ -234,48 +255,82 @@ def check_advance(prev, new):
         p = pm[s]
         if e["kind"] != p["kind"]:
             raise Refused("ADVANCE_STEMS", "a stem changed kind")
-        if _RANK[e["state"]] < _RANK[p["state"]] and not (p["state"] == "kept" and e["state"] == "torn_down"):
+        if _RANK[e["state"]] < _RANK[p["state"]]:
             raise Refused("ADVANCE_STATE", "a stem moved back to an earlier state")
         for idk in ("token_id", "instance_id"):
             if idk in p and e.get(idk) != p[idk]:
                 raise Refused("ADVANCE_ID", "a recorded id changed")
-    if new["state"] == "closed" and any(e["state"] not in ("torn_down", "failed") for e in new["stems"]):
+    if new["state"] == "closed" and any(e["state"] != "torn_down" for e in new["stems"]):
         raise Refused("ADVANCE_CLOSE", "a record was closed with a stem not torn down")
     return new
 
 
-def check_not_replayed(rec, history_counters):
-    """Replay check. `history_counters`: the counters of the history keys listed under run/<run_id>/h/. A verified record is the NEWEST only when its counter equals the
-    highest history counter; a lower one is an old record put back at the live key (an attacker with R2 write cannot forge a new MAC but can copy an old signed object)."""
-    if not history_counters:
-        raise Refused("REPLAY_NO_HISTORY", "no history key holds this record")
-    if rec["counter"] != max(history_counters):
-        raise Refused("RECORD_REPLAY", "the record counter is not the newest in the history")
-    return rec
+def write_record(store, key, rec, prev=None):
+    """THE write path. Checks the step against `prev` (None for the first record, counter 1), seals, and creates the history object of rec["counter"] EXCLUSIVELY
+    (`store.put_if_absent(key, bytes) is True`); an object that already exists, or any other answer, is a refusal. Nothing else is written, so a kill leaves either the old
+    state or the new one, never a gap between a live key and a history key. Returns the bytes written."""
+    validate_record(rec)
+    if prev is None:
+        if rec["counter"] != 1 or rec["state"] != "open":
+            raise Refused("ADVANCE_COUNTER", "the first record is counter 1 and open")
+    else:
+        check_advance(prev, rec)
+    data = seal(rec, key)
+    if store.put_if_absent(history_key(rec["run_id"], rec["counter"]), data) is not True:
+        raise Refused("HISTORY_EXISTS", "the history object of this counter exists or could not be created")
+    return data
 
 
-def history_counter(key, run_id):
-    """The counter named by a history key of this run, else None."""
-    pre = "%s%s/h/" % (RECORD_PREFIX, run_id)
-    if not isinstance(key, str) or not key.startswith(pre):
+def read_record(store, key, run_id):
+    """THE read path. Lists the history objects of `run_id`; None when there are none. The counters must be 1..N with no gap (a deleted object is a refusal, not a rollback). EVERY object is
+    fetched and verified (MAC, schema, this run id, counter equals its key) and each step is checked by `check_advance`, then the newest is returned. A substituted, copied-in or
+    forged object anywhere in the chain is a refusal with a fixed code. `store` needs list_keys(prefix) and get(key) -> (status, bytes)."""
+    check_run_id(run_id)
+    counters = sorted(n for n in (history_counter(k, run_id) for k in store.list_keys(history_prefix(run_id))) if n is not None)
+    if not counters:
         return None
-    tail = key[len(pre):]
-    return int(tail) if re.fullmatch(r"[0-9]{6}", tail) else None
+    if counters != list(range(1, len(counters) + 1)):
+        raise Refused("RECORD_HISTORY_GAP", "the history counters are not 1 to N")
+    prev = None
+    for n in counters:
+        c, data = store.get(history_key(run_id, n))
+        if c != 200:
+            raise Refused("RECORD_UNREADABLE", "a history object could not be read")
+        rec = open_signed(data, key, run_id)
+        if rec["counter"] != n:
+            raise Refused("RECORD_COUNTER_MISMATCH", "a history object holds another counter than its key")
+        if prev is None:
+            if n != 1 or rec["state"] != "open":
+                raise Refused("ADVANCE_COUNTER", "the first record is counter 1 and open")
+        else:
+            check_advance(prev, rec)
+        prev = rec
+    return prev
 
 
 # ---- the round lock (MUST 26) ----------------------------------------------------------------------------------------
 def acquire_lock(store, run_id):
-    """Exclusive create of LOCK_KEY. `store.put_if_absent(key, body_bytes) -> bool` must be a conditional create (R2: `If-None-Match: *`) and answer False when the key exists;
-    anything else (an error) propagates. Raises Refused ROUND_OPEN when the lock is held. The body names the run id only; the lock's content is never trusted."""
-    if RUN_ID_RE.fullmatch(run_id or "") is None:
-        raise Refused("RUN_ID_BAD", "the run id is not run plus 12 lowercase hex")
-    if not store.put_if_absent(LOCK_KEY, run_id.encode("ascii")):
+    """Exclusive create of LOCK_KEY. `store.put_if_absent(key, body) -> True` created, `False` exists (R2: `If-None-Match: *`, 412). ONLY the bool True takes the lock and ONLY the bool False reads
+    as held: any other answer (a response object, None) is LOCK_UNREADABLE. The body names the run id; the lock's content is never trusted for anything but "is it mine"."""
+    check_run_id(run_id)
+    r = store.put_if_absent(LOCK_KEY, run_id.encode("ascii"))
+    if r is True:
+        return LOCK_KEY
+    if r is False:
         raise Refused("ROUND_OPEN", "a round is already open")
-    return LOCK_KEY
+    raise Refused("LOCK_UNREADABLE", "the lock write answered neither created nor exists")
 
 
-def release_lock(store):
-    """Delete the lock, then read it back gone. Raises Refused LOCK_STUCK when it still reads present."""
+def release_lock(store, run_id):
+    """Delete the lock only when this run holds it, then read it back gone. A lock held by another run is never deleted (LOCK_NOT_OURS); one that still reads present is LOCK_STUCK."""
+    check_run_id(run_id)
+    c, body = store.get(LOCK_KEY)
+    if c == 404:
+        return
+    if c != 200:
+        raise Refused("LOCK_UNREADABLE", "the lock could not be read")
+    if body != run_id.encode("ascii"):
+        raise Refused("LOCK_NOT_OURS", "the lock is held by another run")
     store.delete(LOCK_KEY)
     if store.exists(LOCK_KEY):
         raise Refused("LOCK_STUCK", "the round lock still reads present after the delete")

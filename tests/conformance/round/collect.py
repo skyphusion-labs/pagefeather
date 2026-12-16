@@ -10,11 +10,11 @@
 `ops` holds every outside effect (the CI run uses fakes): ops.td (the raw calls teardown.Teardown needs), ops.box_status(stem) -> "done"|"FAILED"|"running",
 ops.fetch_scan(stem, kindkey, azure) -> {"decision","files","hits","patterns"}, ops.start_box(stem, view) -> {"token_id","instance_id"} for the one re-run.
 
-Stem states are the record's: planned, minted, created (START died), released (the box runs), ended, kept, torn_down, failed. Per box: past the round deadline the box, rule and token
+Stem states are the record's: planned, minted, created (START died), released (the box runs), ended, kept, torn_down. Per box: past the round deadline the box, rule and token
 are removed WITHOUT reading the box (MUST 27); an ended box has its token deleted by id and read 404 BEFORE any output is fetched (MUST 18), then fetch, scan (a hit holds the outputs
 in R2; family names and counts only, MUST 25), classify and score, and teardown item by item with read-back (MUST 29). A box START never finished (COLLECT only runs while START
 does not: one concurrency group, MUST 26) is swept by name (MUST 19). A transient end gets ONE re-run on a spare stem the record holds (MUST 26). The round closes only when every
-stem is torn_down or failed and the final LISTING finds nothing of ours; one KEPT item past the retry limit holds it and opens an issue.
+stem is torn_down and the final LISTING finds nothing of ours; one KEPT item past the retry limit holds it and opens an issue.
 Nothing here prints a box-typed string except through classify.safe_line, and nothing holds a secret value (MUST 25).
 """
 import copy
@@ -109,30 +109,10 @@ def run_collect(store, ops, now):
     firsts = set(_firsts(rec).values())
 
     for stem in sorted(ent):
-        e, c, v = ent[stem], cs["boxes"][stem], V[stem]
-        st = e["state"]
-        if st in ("torn_down", "failed"):
-            continue
-        if st in PRE or (st == "planned" and stem in firsts):   # MUST 19: START died; sweep by name, the ids of the record are not trusted to be complete
-            c["end"] = {"end": "defect", "code": "START_KILLED", "line": "", "arms": {}, "rc": None}
-            st = e["state"] = "ended"
-            out["codes"].append("START_KILLED")
-        elif st == "planned":
-            continue   # a spare: not used yet
-        elif st == "released":
-            if now >= rec["deadline"]:
-                c["end"] = C.classify_end({"deadline": True})   # MUST 27: nothing is read from the box
-                st = e["state"] = "ended"
-            else:
-                stt = ops.box_status(stem)
-                if stt not in ("done", "FAILED"):
-                    continue
-                st = e["state"] = "ended"
-                _end_box(stem, e, c, v, stt, td, ops)
-        if st in ("ended", "kept"):
-            _teardown(stem, e, c, v, td, tag, out)
-        if e["state"] == "torn_down":
-            _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag)
+        try:
+            _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts)
+        except Exception:   # ONE box never stops the others (MUST 27, 29): the failure is a fixed code, the box is KEPT, the next pass tries again; never the exception text
+            _one_failed(ent[stem], cs["boxes"][stem], stem, out)
     _finish(rec, cs, V, ent, td, out, tag, firsts, now)
     cs["hold"] = any(e["state"] == "kept" and cs["boxes"][s]["kept_tries"] > T.RETRY_LIMIT for s, e in ent.items())
     if _meaningful(rec, rec0, cs, cs0):
@@ -141,8 +121,44 @@ def run_collect(store, ops, now):
         rec["counter"] += 1
         store.save(rec, cs)
     if rec["state"] == "closed":
-        store.release_lock()
+        store.release_lock(rec["run_id"])
     return out
+
+
+def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts):
+        e, c, v = ent[stem], cs["boxes"][stem], V[stem]
+        st = e["state"]
+        if st == "torn_down":
+            return
+        if st in PRE or (st == "planned" and stem in firsts):   # MUST 19: START died; sweep by name, the ids of the record are not trusted to be complete
+            c["end"] = {"end": "defect", "code": "START_KILLED", "line": "", "arms": {}, "rc": None}
+            st = e["state"] = "ended"
+            out["codes"].append("START_KILLED")
+        elif st == "planned":
+            return   # a spare: not used yet
+        elif st == "released":
+            if now >= rec["deadline"]:
+                c["end"] = C.classify_end({"deadline": True})   # MUST 27: nothing is read from the box
+                st = e["state"] = "ended"
+            else:
+                stt = ops.box_status(stem)
+                if stt not in ("done", "FAILED"):
+                    return
+                st = e["state"] = "ended"
+                _end_box(stem, e, c, v, stt, td, ops)
+        if st in ("ended", "kept"):
+            _teardown(stem, e, c, v, td, tag, out)
+        if e["state"] == "torn_down":
+            _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag)
+
+
+def _one_failed(e, c, stem, out):
+    out["codes"].append("OPS_ERROR")
+    if e["state"] in ("ended", "kept"):
+        if not c["end"]:
+            c["end"] = {"end": "defect", "code": "OPS_ERROR", "line": "", "arms": {}, "rc": None}
+        e["state"] = "kept"
+        c["kept_tries"] = min(c["kept_tries"] + 1, 99)
 
 
 def _end_box(stem, e, c, v, status, td, ops):
@@ -193,7 +209,10 @@ def _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag):
         return refuse("NO_SPARE_STEM")
     if now + V[spare]["life_s"] > rec["deadline"]:
         return refuse("RERUN_NO_TIME")
-    got = ops.start_box(spare, V[spare])
+    try:
+        got = ops.start_box(spare, V[spare])
+    except Exception as x:   # a placeholder or an API error: this box ends as a defect with a code and the pass goes on (ernst #2778 finding 2); the text is never kept
+        return refuse(getattr(x, "code", None) if getattr(x, "code", None) in ("RERUN_NOT_WIRED",) else "RERUN_START_FAILED")
     ent[spare]["token_id"], ent[spare]["instance_id"], ent[spare]["state"] = got["token_id"], got["instance_id"], "released"
     cs["boxes"][spare]["rerun_of"] = stem
     c["reruns"] += 1
@@ -208,14 +227,17 @@ def _meaningful(rec, rec0, cs, cs0):
 
 
 def _finish(rec, cs, V, ent, td, out, tag, firsts, now):
-    live = [s for s, e in ent.items() if e["state"] not in ("torn_down", "failed", "planned") or (e["state"] == "planned" and s in firsts)]
+    live = [s for s, e in ent.items() if e["state"] not in ("torn_down", "planned") or (e["state"] == "planned" and s in firsts)]
     if live:
         return
     if any(e["state"] == "planned" for e in ent.values()):
         for s, e in ent.items():
             if e["state"] == "planned":
-                e["state"] = "failed"   # a spare that was never needed
-    lo = td.leftovers()   # MUST 17, 29: a final LISTING by the grammar; a hit is deleted by the owned rule and read back
+                e["state"] = "torn_down"   # a spare that was never needed: nothing was made for it, the final listing below proves that (the record has no "failed" state)
+    try:
+        lo = td.leftovers(only=sorted(ent))   # MUST 17, 29: a final LISTING by the grammar; a hit is deleted by the owned rule and read back
+    except Exception:
+        lo = {"listing": "kept:OPS_ERROR"}
     if T.kept_items(lo):
         out["codes"].append("LEFTOVERS")
         return

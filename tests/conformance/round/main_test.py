@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tarfile
 import tempfile
@@ -165,6 +166,13 @@ class FakeR2:
         self.puts.append(k)
         return 200
 
+    def put_if_absent(self, k, d):
+        if k in self.o:
+            return False
+        self.o[k] = d
+        self.puts.append(k)
+        return True
+
     def delete(self, k):
         self.o.pop(k, None)
         return 204
@@ -180,7 +188,6 @@ class Store(unittest.TestCase):
     def seeded(self, **kw):
         st0, ops, rec = F.build(**kw)
         r = FakeR2()
-        r.o[REC.record_key(F.RUN)] = st0.rec_bytes
         r.o[REC.history_key(F.RUN, 1)] = st0.rec_bytes
         r.o[REC.LOCK_KEY] = F.RUN.encode()
         return IO.RoundStore(r, F.KEY), r, ops
@@ -195,7 +202,7 @@ class Store(unittest.TestCase):
         rec["stems"][0]["state"] = "ended"
         cs["counter"] += 1
         st.save(rec, cs)
-        self.assertEqual(r.puts, [REC.history_key(F.RUN, 2), "run/%s/collect.json" % F.RUN, REC.record_key(F.RUN)])
+        self.assertEqual(r.puts, ["run/%s/collect.json" % F.RUN, REC.history_key(F.RUN, 2)])   # the state first, then ONE exclusive create of the next history object
         self.assertEqual(st.load()[0]["stems"][0]["state"], "ended")
 
     def test_a_save_that_breaks_the_advance_rule_writes_nothing(self):
@@ -208,30 +215,78 @@ class Store(unittest.TestCase):
 
     def test_a_forged_a_replayed_and_a_double_open_record_are_refused(self):
         st, r, ops = self.seeded()
-        good = r.o[REC.record_key(F.RUN)]
-        r.o[REC.record_key(F.RUN)] = good.replace(b"cq7k2mp-b01", b"cq7k2mp-b02", 1)
+        good = r.o[REC.history_key(F.RUN, 1)]
+        r.o[REC.history_key(F.RUN, 1)] = good.replace(b"cq7k2mp-b01", b"cq7k2mp-b02", 1)
         with self.assertRaises(CO.RecordBad) as c:
             st.load()
         self.assertEqual(c.exception.code, "RECORD_MAC")
-        r.o[REC.record_key(F.RUN)] = good
-        r.o[REC.history_key(F.RUN, 5)] = good
+        r.o[REC.history_key(F.RUN, 1)] = good
+        r.o[REC.history_key(F.RUN, 5)] = good   # a gap in the chain: a deleted object is a refusal, not a rollback
         with self.assertRaises(CO.RecordBad) as c:
             st.load()
-        self.assertEqual(c.exception.code, "RECORD_REPLAY")
+        self.assertEqual(c.exception.code, "RECORD_HISTORY_GAP")
 
     def test_a_record_under_another_run_id_is_refused(self):
         st, r, ops = self.seeded()
-        r.o["run/run00000000ffff/record.json"] = r.o[REC.record_key(F.RUN)]
+        r.o["run/run00000000ffff/h/000001"] = r.o[REC.history_key(F.RUN, 1)]
         with self.assertRaises(CO.RecordBad):
             st.load()
 
     def test_the_lock_is_released_and_read_gone(self):
         st, r, ops = self.seeded()
-        st.release_lock()
+        st.release_lock(F.RUN)
         self.assertNotIn(REC.LOCK_KEY, r.o)
 
 
+    def test_a_collect_state_that_cannot_be_read_is_never_taken_as_empty(self):   # ernst #2778 finding 4
+        st, r, ops = self.seeded()
+        real = r.get
+        r.get = lambda k: (500, b"") if k.endswith("collect.json") else real(k)
+        with self.assertRaises(CO.RecordBad) as c:
+            st.load()
+        self.assertEqual(c.exception.code, "CSTATE_UNREADABLE")
+        r.get = lambda k: (404, b"") if k.endswith("collect.json") else real(k)   # only a 404 is "no state yet"
+        self.assertEqual(st.load()[1]["boxes"], {})
+
+    def test_a_second_create_of_one_history_object_is_refused(self):
+        st, r, ops = self.seeded()
+        rec, cs = st.load()
+        rec["counter"] += 1
+        st.save(rec, cs)
+        with self.assertRaises(KRefused) as c:
+            REC.write_record(st, F.KEY, rec, REC.read_record(st, F.KEY, F.RUN))   # the counter was written already: the same history key cannot be created twice
+        self.assertIn(c.exception.code, ("HISTORY_EXISTS", "ADVANCE_COUNTER"))
+
+    def test_the_lock_of_another_run_is_never_deleted(self):
+        st, r, ops = self.seeded()
+        r.o[REC.LOCK_KEY] = b"run0000000000ff"
+        with self.assertRaises(KRefused) as c:
+            st.release_lock(F.RUN)
+        self.assertEqual(c.exception.code, "LOCK_NOT_OURS")
+        self.assertIn(REC.LOCK_KEY, r.o)
+
+
 class OutsideWorld(unittest.TestCase):
+    def test_r2_put_if_absent_reads_201_created_412_exists_and_anything_else_unknown(self):
+        mk = lambda code: R2.R2("https://x.r2.cloudflarestorage.com", "b", "i", "s", opener=lambda req: (code, b"") if req.headers.get("If-none-match") == "*" else (500, b""))
+        self.assertEqual([mk(c).put_if_absent("run/run000000000001/h/000001", b"x") for c in (200, 412, 500)], [True, False, None])
+
+    def test_cf_token_find_follows_every_page_and_returns_every_id(self):   # ernst #2778 finding 3
+        pages = {1: [{"id": "1" * 32, "name": "other"}, {"id": "2" * 32, "name": "cq7k2mp-b01-cf"}], 2: [{"id": "3" * 32, "name": "cq7k2mp-b01-cf"}], 3: []}
+        b = FakeBroker()
+        b.cf = lambda tok, m, p, body=None: (200, {"result": pages[int(re.search(r"[?&]page=(\d+)", p).group(1))], "result_info": {"total_pages": 3}})
+        ops = IO.BrokerOps(b, "cq7k2m", {}, tempfile.mkdtemp(), arm=None)
+        self.assertEqual(ops.cf_token_find("cq7k2mp-b01-cf"), ["2" * 32, "3" * 32])   # the token on page 2 is found
+        b.cf = lambda tok, m, p, body=None: (200, {"result": [], "result_info": {"total_pages": 1}})
+        self.assertEqual(ops.cf_token_find("x"), [])   # none only after a complete list
+        for bad in ((500, {}), (200, {"result": []}), (200, {"result": [], "result_info": {"total_pages": "2"}})):
+            b.cf = lambda tok, m, p, body=None, bad=bad: bad
+            with self.assertRaises(KRefused):
+                ops.cf_token_find("x")
+        b.cf = lambda tok, m, p, body=None: (200, {"result": [], "result_info": {"total_pages": 10 ** 6}})
+        with self.assertRaises(KRefused):
+            ops.cf_token_find("x")   # a list longer than the cap is not read as whole
+
     def test_r2_signs_only_the_run_prefix(self):
         kw = dict(endpoint="https://x.r2.cloudflarestorage.com", bucket="bkt", kid="id", secret="sec")
         self.assertIn("X-Amz-Signature=", R2.presign("GET", key="run/run0/record.json", query=None, **kw))
@@ -393,4 +448,4 @@ if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
     print("MAIN TESTS: ran %d" % n)
-    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 24 else 1)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 29 else 1)

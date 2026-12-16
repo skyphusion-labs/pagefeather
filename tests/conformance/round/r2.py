@@ -77,6 +77,13 @@ class R2:
         c, _ = self._call("PUT", key, body=data)
         return c
 
+    def put_if_absent(self, key, data):
+        """Exclusive create: `If-None-Match: *`. True created, False exists (412), None for any other answer (the caller refuses). The header is not part of the signature; R2 reads it as
+        a precondition. NOT measured against the live bucket here: the first canary proves it (a second create of one key must answer 412)."""
+        url = presign("PUT", self.endpoint, self.bucket, key, None, self.kid, self.secret)
+        c, _ = self.opener(urllib.request.Request(url, data=data, method="PUT", headers={"User-Agent": UA, "If-None-Match": "*"}))
+        return True if c in (200, 201) else (False if c == 412 else None)
+
     def delete(self, key):
         c, _ = self._call("DELETE", key)
         return c
