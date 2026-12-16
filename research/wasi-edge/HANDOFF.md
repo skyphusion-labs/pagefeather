@@ -166,6 +166,13 @@ cart checks and returned 532 at checkout, including the build staged
 with the repository flag.
 [FastEdge WooCommerce order-table results](../../docs/results-raw/wasi-gcore-woo-hpos-2026-12-16.json)
 
+The order callback profile found 167 queries in WooCommerce's
+order-step debug logger. Local checkout and separate order read-back
+passed with logging on and off. Both hosted logging-off runs reached
+checkout and returned 532. The logging-on controls timed out during
+add-to-cart, before the logger could run.
+[FastEdge WooCommerce order callback profile](../../docs/results-raw/wasi-gcore-woo-order-phases-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

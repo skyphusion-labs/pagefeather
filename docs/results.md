@@ -1093,6 +1093,12 @@ provider still need verification.
 | Gcore WASI WooCommerce SQLite order tables, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the same order-table artifact on a fresh app. | Catalog, add, signature rejection, and cart passed. Checkout returned 532 with internal status 3010. |
 | Gcore WASI WooCommerce SQLite order tables, repository fixture | FastEdge PAYG EUR | 2026-12-16 | n/a | Build the seed with `--woocommerce-hpos` and run the same checkout harness. | Catalog, add, signature rejection, and cart passed. Checkout returned 532 with internal status 3010. Provider reads found no remaining disposable apps, binaries, or secrets from the three tests. |
 | WASI WooCommerce address preparation with order tables | local FastEdge Run 0.23.0 arm64, 128 MiB | 2026-12-16 | n/a | Compare direct checkout on the same artifact against a cart customer update followed by checkout. Test an ordinary checkout PUT as a separate control. | The cart update saved the address without creating an order. Both POST checkouts saved and restored the same $12.00 order. Dispatch took 901.35 ms directly and 888.71 ms after preparation. The extra preparation request took 122.44 ms in dispatch alone. The PUT control did not save the billing address. |
+| WASI WooCommerce order-processing profile | local FastEdge Run 0.23.0 arm64, 128 MiB | 2026-12-16 | n/a | Run alternating checkout controls on one HPOS component. Turn WooCommerce's order-step debug logger off with its own filter for two of the runs. | The logger issued 167 queries and took 247 to 272 ms in each enabled run. It issued zero queries when disabled. Checkout dispatch went from 695 to 795 ms with logging to 455 to 552 ms without it. All four runs read the saved order separately. |
+| WASI WooCommerce order-processing optimized component | local FastEdge Run 0.23.0 arm64, 128 MiB | 2026-12-16 | n/a | Apply Binaryen `-O3` to the same packed core and run the logger-off checkout control. | Component size fell to 33,202,682 bytes. Checkout and the separate order read passed. Checkout dispatch took 552 ms. |
+| Gcore WASI WooCommerce order-step logging profile, logger off, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the profiled HPOS component with WooCommerce order-step logging disabled. | Catalog, cart add, signature rejection, and cart read passed. Checkout returned 532 with internal status 3010. |
+| Gcore WASI WooCommerce order-step logging profile, logger on, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the same profiled HPOS component with order-step logging enabled. | Catalog passed. Cart add returned 532 before checkout. |
+| Gcore WASI WooCommerce order-step logging profile, logger off, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the logger-off run with the same component on a new app. | Catalog, cart add, signature rejection, and cart read passed. Checkout returned 532 with internal status 3010. |
+| Gcore WASI WooCommerce order-step logging profile, logger on, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the logger-on run with the same component on a new app. | Catalog passed. Cart add returned 532. Provider read-back found no remaining apps, binaries, or secrets from the four runs. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1165,3 +1171,5 @@ provider still need verification.
 [FastEdge WooCommerce SQLite order-table results](results-raw/wasi-gcore-woo-hpos-2026-12-16.json)
 
 [Local WooCommerce customer preparation results](results-raw/wasi-gcore-woo-customer-prep-2026-12-16.json)
+
+[FastEdge WooCommerce order callback phase results](results-raw/wasi-gcore-woo-order-phases-2026-12-16.json)
