@@ -5,7 +5,10 @@ provider "registry.terraform.io/upstash/upstash" {
   version     = "2.1.0"
   constraints = "2.1.0"
   hashes = [
+    "h1:0xcytA5fn+TM3oy9f8lleoXX1qWarUmBIqkEtb8Y49I=",
+    "h1:SELFbaPTi+KjwfA5MFeb2oJ7v94Hk35GJDsx8DLof1s=",
     "h1:XQDppn5MJRD+w5lxREBB8Kq63edj85Wks0X+uBgPn2A=",
+    "h1:znkYflvGwvJV0+uOGpkOpVB8egh0kQj/7oHzIqGGh3g=",
     "zh:165a081536d428610a3244cfb9cbad9c8f0b9238b6a1aa8856c2c2aafc5e17a9",
     "zh:32c2ebe21769c482ed7f67c4bfe5e965377d4283827d094d395e7970438186d9",
     "zh:3ebdb505c3dd899149353ad22b2703177e3fe22392831bd4d71b74dc50cfb03d",
