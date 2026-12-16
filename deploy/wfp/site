@@ -818,11 +818,12 @@ if [ "$cmd" = add ]; then
     export SITE_HD_ID
   fi
   "$WFP/site.sh" up "$s" || { rc=$?
-    if [ "$SITE_KIND" = a ] && [ "$rc" = 42 ]; then
+    if [ "$SITE_KIND" = a ] && { [ "$rc" = 42 ] || [ "$rc" = 43 ]; }; then
       # #1545: the grants guard refused the MySQL user. Take every part made so far, read each back gone.
       echo "site $s: removing every part made so far" >&2
       WFP_NO_DB_DELETE=1 "$WFP/site" remove "$s" || { echo "site $s: REFUSED, and the remove did not finish: run deploy/wfp/site remove $s" >&2; exit 1; }
-      echo "site add $s: REFUSED (the MySQL user reaches beyond $MYSQL_DATABASE); every part was removed" >&2
+      if [ "$rc" = 43 ]; then echo "site add $s: REFUSED (the grants guard could not read the grants; see its HTTP status above); every part was removed" >&2
+      else echo "site add $s: REFUSED (the MySQL user reaches beyond $MYSQL_DATABASE); every part was removed" >&2; fi
       exit 2
     fi
     [ "$SITE_KIND" != a ] || { ps_record_put "$s" || true; az_record_put "$s" || true; echo "site $s: the add failed after its Hyperdrive config was made; run deploy/wfp/site remove $s" >&2; }; exit "$rc"; }
