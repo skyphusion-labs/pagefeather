@@ -1054,3 +1054,35 @@ fixture assumes a quiescent database during a render. Ordinary MySQL
 calls use one statement per HTTP request. Transactions across
 requests, binary column round trips, WordPress admin and checkout on
 MySQL still need their own implementation and verification.
+
+### Check an Azure MySQL transaction
+
+Use a disposable WordPress schema with the `wp_` prefix and InnoDB
+tables. Keep the schema unchanged while testing. Add one
+`_pf_wasi_revision` postmeta row to the synthetic post. Set its value to
+a random 32-character lowercase hex string. Record the post ID and the
+metadata row ID.
+
+Set `PF_MYSQL_TRANSACTION_FIXTURE=1` on both the FastEdge app and the
+relay Worker. Disable Hyperdrive query caching for this run. The
+FastEdge route accepts a protected POST to
+`/wordpress/mysql/transaction`. The relay uses one connection to lock
+the post, update its title and update its revision. A stale revision
+rolls back the title update. If FastEdge loses the commit reply, read
+back the revision before attempting a new write.
+
+Run the smoke with a MySQL client configuration that uses
+`ssl-mode=VERIFY_IDENTITY` and connects directly to Azure:
+
+```bash
+python3 research/wasi-edge/mysql-transaction-smoke.py \
+  --tf-dir "$fastedge_state_dir" --artifact "$component_path" \
+  --token-file "$fastedge_token_file" --probe-file "$probe_key_file" \
+  --build "$build_id" "$mysql_client_config" "$post_id" "$meta_id"
+```
+
+The smoke ties the served build to Terraform and the FastEdge binary
+checksum. It checks access, cache headers, commit, and rollback.
+The independent Azure connection checks both rows after each write.
+The route covers one controlled update to a fixture post. WordPress
+admin writes still use the single-statement bridge.

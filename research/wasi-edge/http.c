@@ -1520,6 +1520,40 @@ release:
     free(snapshot);
 }
 
+static void send_mysql_transaction(pf_http_types_borrow_incoming_request_t request,
+                                  pf_http_types_own_response_outparam_t out)
+{
+    char key[65];
+    const char *authority = durable_authority();
+    if (!authority || !read_durable_key(key) || !authorized_durable_request(request, key)) {
+        uint8_t missing[] = "Not found\n";
+        send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);
+        return;
+    }
+    struct upload_context input = {0};
+    if (!read_upload(request, &input, true, 64 * 1024 + 1) || input.input->length > 64 * 1024) {
+        uint8_t invalid[] = "{\"ok\":false,\"outcome\":\"invalid\"}";
+        send_response(out, 400, "application/json", invalid, sizeof(invalid) - 1);
+        free(input.input);
+        return;
+    }
+    struct response_body *reply = calloc(1, sizeof(*reply));
+    uint16_t status = reply ? fetch_bridge(authority, key, "/fixture/mysql/transaction",
+                                           PF_HTTP_TYPES_METHOD_POST, input.input, reply, NULL) : 0;
+    if (status == 200 && reply->length) {
+        send_response(out, status, "application/json", reply->bytes, reply->length);
+    } else {
+        const char *outcome = status == 400 ? "invalid" : status == 409 ? "conflict"
+            : status == 424 ? "aborted" : "unknown";
+        uint8_t payload[64];
+        int length = snprintf((char *) payload, sizeof(payload), "{\"ok\":false,\"outcome\":\"%s\"}", outcome);
+        send_response(out, status == 400 || status == 409 ? status : 502,
+                      "application/json", payload, (size_t) length);
+    }
+    free(reply);
+    free(input.input);
+}
+
 static void send_mysql_probe(pf_http_types_borrow_incoming_request_t request, bool render,
                             pf_http_types_own_response_outparam_t out)
 {
@@ -1561,9 +1595,16 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     const proxy_string_t *uri = have_path ? &path : NULL;
     const char *mysql_mode = getenv("PF_WASI_MYSQL");
     bool mysql_site = matches_route(uri, "/wordpress/mysql/site");
-    if (mysql_mode && strcmp(mysql_mode, "1") == 0 && method.tag == PF_HTTP_TYPES_METHOD_GET
-        && (mysql_site || matches_route(uri, "/wordpress/mysql"))) {
-        send_mysql_probe(request_ref, mysql_site, out);
+    const char *transaction_mode = getenv("PF_MYSQL_TRANSACTION_FIXTURE");
+    bool mysql_transaction = transaction_mode && strcmp(transaction_mode, "1") == 0
+        && method.tag == PF_HTTP_TYPES_METHOD_POST && matches_route(uri, "/wordpress/mysql/transaction");
+    bool mysql_read = method.tag == PF_HTTP_TYPES_METHOD_GET && (mysql_site || matches_route(uri, "/wordpress/mysql"));
+    if (mysql_mode && strcmp(mysql_mode, "1") == 0 && (mysql_read || mysql_transaction)) {
+        if (mysql_transaction) {
+            send_mysql_transaction(request_ref, out);
+        } else {
+            send_mysql_probe(request_ref, mysql_site, out);
+        }
         pf_http_types_method_free(&method);
         proxy_string_free(&path);
         pf_http_types_incoming_request_drop_own(request);

@@ -1,6 +1,7 @@
 import { connect } from 'cloudflare:sockets';
 import { LeanMysql } from '../../runtime/mysql-lean.js';
 import durable, { readLimitedBody } from './durable-worker.mjs';
+import { updateFixturePost } from './mysql-transaction.mjs';
 
 const headers = { 'Cache-Control': 'private, no-store' };
 const decoder = new TextDecoder();
@@ -49,7 +50,12 @@ async function fixtureReadBatch(reads, config) {
 export default {
   scheduled: durable.scheduled,
   async fetch(request, env) {
-    if (new URL(request.url).pathname !== '/fixture/mysql') {
+    const path = new URL(request.url).pathname;
+    const transaction = path === '/fixture/mysql/transaction';
+    if (transaction && env.PF_MYSQL_TRANSACTION_FIXTURE !== '1') {
+      return new Response(null, { status: 404, headers });
+    }
+    if (path !== '/fixture/mysql' && !transaction) {
       return env.FIXTURE_DB ? durable.fetch(request, env) : new Response(null, { status: 404, headers });
     }
     if (request.method !== 'POST') {
@@ -71,6 +77,10 @@ export default {
       input = JSON.parse(decoder.decode(body));
     } catch {
       return Response.json({ ok: false, error: 'Invalid query request' }, { status: 400, headers });
+    }
+    if (transaction) {
+      const { result, status } = await updateFixturePost(input, () => LeanMysql.connect(env.MYSQL, connect));
+      return Response.json(result, { status, headers });
     }
     if (Object.hasOwn(input ?? {}, 'readBatch')) {
       return fixtureReadBatch(input.readBatch, env.MYSQL);
