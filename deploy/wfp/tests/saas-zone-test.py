@@ -18,6 +18,7 @@
 6. B2: reference.env puts its SaaS values in a CHILD process.
 """
 import http.server
+import importlib.util
 import json
 import os
 import re
@@ -440,6 +441,11 @@ case "$*" in
 esac
 '''.replace("@CALLS@", calls2).replace("@Z@", Z))
 os.chmod(os.path.join(bin2, "terraform"), 0o755)
+# #2671: the scripts run from a MIRROR of deploy/ whose deploy/wr, wrangler and npx are a stub (wr_stub.py), never from the real tree.
+_spec = importlib.util.spec_from_file_location("wr_stub", os.path.join(HERE, "wr_stub.py"))
+wr_stub = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(wr_stub)
+MIRROR = wr_stub.make_mirror(T2)
 CMDS = {
     "up.sh": ["bash", os.path.join(WFP, "up.sh")],
     "site add": ["bash", os.path.join(WFP, "site"), "add", "one"],
@@ -450,15 +456,18 @@ CMDS = {
 def run_cmd(cmd, env, kill_on=None, timeout=25):
     open(calls2, "w").close()
     del Stub.log[:]
-    e = {"PATH": bin2 + ":" + BASE_ENV["PATH"], "HOME": BASE_ENV["HOME"], "TMPDIR": BASE_ENV["TMPDIR"], "WFP_API": API, "WFP_STATE": "local",
+    cmd = [MIRROR["wfp"] + a[len(WFP):] if a.startswith(WFP + os.sep) else a for a in cmd]
+    e = {"PATH": MIRROR["bin"] + ":" + bin2 + ":" + BASE_ENV["PATH"], "HOME": BASE_ENV["HOME"], "TMPDIR": BASE_ENV["TMPDIR"], "WFP_API": API, "WFP_STATE": "local",
          "CLOUDFLARE_API_TOKEN": "t", "ACCOUNT_ID": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "BUILD": "0", "GONE_WAIT_S": "1",
          "PF_TF_PLUGIN_CACHE": "off"}
+    e.update(MIRROR["env"])
     e.update(env)
+    wr_stub.require_only_stub(MIRROR, e)  # red, before anything starts, when a real Wrangler could run
     marker = kill_on.encode() if kill_on else None
     deadline = time.monotonic() + timeout
     output = bytearray()
     with subprocess.Popen(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          cwd=WFP, start_new_session=True) as p:
+                          cwd=MIRROR["wfp"], start_new_session=True) as p:
         try:
             while (remaining := deadline - time.monotonic()) > 0:
                 ready, _, _ = select.select([p.stdout], [], [], remaining)
@@ -476,11 +485,11 @@ def run_cmd(cmd, env, kill_on=None, timeout=25):
         except subprocess.TimeoutExpired:
             pass
         finally:
-            if p.returncode is None:
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            # #2671: the whole process group, whether or not the script is still running; what it started must not outlive the run
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
     out = output.decode(errors="replace")
     return p.returncode, out, len(Stub.log), len(open(calls2).read().split("\n")) - 1
 
