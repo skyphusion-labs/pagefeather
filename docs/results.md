@@ -1068,6 +1068,12 @@ provider still need verification.
 | Gcore WASI public cache with site jobs enabled | FastEdge PAYG EUR and isolated D1 | 2026-12-16 | n/a | Read the public homepage twice, then repeat with a cart cookie and a query string. Check access on the ordinary posts REST route. | The miss took 690 ms and the hit took 173 ms. The cart cookie and query bypassed cache. The published post returned HTTP 200 and an anonymous post write returned 401. |
 | Gcore WASI site jobs handoff | FastEdge PAYG EUR, isolated D1 and SMTP2GO sandbox | 2026-12-16 | n/a | Run `site-backup.py export --handoff-site-jobs` on a disposable source. Restore the bundle into a fresh FastEdge bridge and repeat the worker tick. | The source froze at revision 7. The bundle restored one PNG and two receipts at revision 1. The submitted message stayed at one attempt. The pending job resumed at attempt two with simulated delivery. The provider recorded one real sandbox message across both sites. A repeated restore was refused. |
 | Gcore WASI browser read after jobs handoff | FastEdge PAYG EUR and isolated D1 | 2026-12-16 | n/a | Sign into the restored site, check the dashboard, and request the restored PNG with and without the session cookie. | The first two login attempts returned 532. The third returned 302 with no-store. The dashboard returned 200 with no-store, the guest download returned 404, and the signed-in download returned 200 with matching bytes. Both apps, both Workers and D1 databases, and the scoped sandbox key were verified removed. |
+| Gcore WASI instrumented WooCommerce reference | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the unchanged split checkout fixture with diagnostic phase timings. | The anonymous gate returned 404. Catalog returned HTTP 532 before the cart test. |
+| Gcore WASI Binaryen WooCommerce, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Apply Binaryen 130 `-O3` to the packed core and run the same checkout harness. | The component size fell from 41,882,045 to 33,314,065 bytes. The catalog passed, and add-to-cart returned HTTP 532. |
+| Gcore WASI Binaryen WooCommerce, repeat app | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the same optimized artifact again. | The catalog passed, and add-to-cart returned HTTP 532. Checkout did not run. |
+| Gcore WASI SELECT parse cache, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Enable a request-local cache of validated SELECT parse trees on a disposable app. | The catalog passed. Add-to-cart returned HTTP 533 with internal code 3002. The exit cause is unverified. |
+| Gcore WASI SELECT parse control | FastEdge PAYG EUR | 2026-12-16 | n/a | Apply the same diagnostic artifact with parse caching off. | The catalog returned HTTP 532. |
+| Gcore WASI SELECT parse cache, repeat app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the cache-on deployment with the same artifact. | The catalog returned HTTP 532. The six test apps, binaries and secrets were verified absent after their runs. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1128,3 +1134,5 @@ provider still need verification.
 [Scheduled site jobs raw results](results-raw/wasi-gcore-site-jobs-2026-12-16.json)
 
 [FastEdge jobs handoff raw results](results-raw/wasi-gcore-jobs-handoff-2026-12-16.json)
+
+[FastEdge WooCommerce code generation and SQL parse trials](results-raw/wasi-gcore-woo-codegen-2026-12-16.json)

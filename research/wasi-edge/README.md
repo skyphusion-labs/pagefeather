@@ -902,6 +902,20 @@ page and object caching still need integration and verification. The FastEdge ac
 Edge Storage stores. The account key got HTTP 403 when listing object
 storage.
 
+A Binaryen 130 `-O3` pass on the packed core reduced the component
+from 41,882,045 to 33,314,065 bytes. The local checkout and separate
+order read passed before and after the pass. Two hosted optimized
+deployments served the catalog and hit HTTP 532 on add-to-cart.
+
+A separate experiment kept up to 128 validated SELECT parse trees
+for one request. It executed each query against current SQLite data.
+Local checkout reused 121 trees and reduced the number of parses from
+440 to 319. Native controls read an updated row, respected a change
+in SQL mode, and refused a second SQL statement. The hosted cache-on
+runs exited at add-to-cart or timed out at catalog. The default build
+keeps both optimizations off.
+[Run details](../../docs/results-raw/wasi-gcore-woo-codegen-2026-12-16.json)
+
 ## Experimental Azure MySQL and Terraform
 
 FastEdge PAYG denied standard WASI TCP socket creation. The MySQL
