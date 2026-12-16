@@ -1303,8 +1303,11 @@ static bool site_login_budget_applies(const proxy_string_t *uri, bool write, con
 {
     if (write && matches_route(uri, "/site/wp-login.php")) return true;
     if (!has_path_prefix(uri, "/site/wp-json/") || strncmp(authorization, "Basic ", 6) != 0) return false;
+    // PHP's strict Base64 decoder still allows ASCII whitespace.
     const char *payload = authorization + 6;
-    return *payload && payload[strspn(payload, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")] == '\0';
+    payload += strspn(payload, " \t\r\n");
+    return *payload
+        && payload[strspn(payload, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/= \t\r\n")] == '\0';
 }
 
 static const char *site_method(const proxy_string_t *uri, uint8_t method)
