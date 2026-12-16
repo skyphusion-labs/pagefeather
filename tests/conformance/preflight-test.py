@@ -6,7 +6,7 @@
 The four rc1212 defects (#2232), then the TM-MR1214 MUST 21 reds, then one green case. Each red case also proves the
 instrument could say red: the same plan without the defect is green (the control). Runs with no network; the preflight
 itself refuses a socket and scrubs the environment of its shells."""
-import copy, json, os, subprocess, sys, tempfile
+import copy, json, re, os, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SH = os.path.join(HERE, "preflight.sh")
@@ -108,6 +108,12 @@ assert lost != text
 red_on("b05 evidence lost", plan, "dry-run", "b05b", files={"job.sh": mk(lost)})
 rc, out, _ = run(plan, "b05c", "p-approach-a", {"job.sh": mk(text)})
 ok("b05 control: the unmodified job text is green", rc == 0, out[-800:])
+
+print("mr1214 RC1: a job over the broker's MAX_JOB_BYTES is refused offline, not at the queue")
+cap = int(re.search(r"^MAX_JOB_BYTES = (\d+)", open(os.path.join(HERE, "broker", "broker.py")).read(), re.M).group(1))
+ok("the real box-job.sh job fits the broker cap (the RC1 defect: 96 KB against 65536)", len(mk(text).encode()) <= cap, "%d > %d" % (len(mk(text).encode()), cap))
+big = mk(text) + "# " + "x" * (cap + 1 - len(mk(text).encode())) + "\n"
+red_on("job over the broker cap", plan, "job-size", "jobcap", files={"job.sh": big})
 
 print("mr1214 upgrade rows (#2547): ARMS=upgrade is a job the preflight runs, and refuses a bad input")
 def upgrade_plan(**extra):

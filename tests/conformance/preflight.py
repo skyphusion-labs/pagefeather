@@ -9,6 +9,8 @@ only after it exits 0. Per job it runs these checks (the name of each is what th
   plan                 the plan file is well formed (lanes, prefixes, boxes)
   shell-syntax         `bash -n` of the job text under /bin/bash (macOS: bash 3.2)
   shellcheck           shellcheck of the job text, warnings and up
+  job-size             the job text fits the broker's MAX_JOB_BYTES, read from the broker source (a job over it is refused at the
+                       queue, after the window opened: the mr1214 RC1 defect, every job 96 KB against a 65536-byte cap)
   locals-clobber       no function's local is assigned by a function it calls (bash scopes locals dynamically: the b05 defect,
                        a step() helper whose locals a callee overwrote, so the evidence was lost)
   dry-run              the job runs to the end of finalize against fakes (Cloudflare API, R2, the sites, Azure MySQL and the
@@ -635,6 +637,23 @@ def sha(b):
 BROKER_DIR = os.path.join(HERE, "broker")
 
 
+def broker_job_cap():
+    """The broker's MAX_JOB_BYTES, read from broker.py's source (not imported: the broker reads lead files at import). None if not found."""
+    try:
+        m = re.search(r"^MAX_JOB_BYTES = (\d+)\b", open(os.path.join(BROKER_DIR, "broker.py")).read(), re.M)
+    except OSError:
+        return None
+    return int(m.group(1)) if m else None
+
+
+def check_job_size(text, cap):
+    """A list of problems: the job's bytes (UTF-8, as the broker reads the queue file) over the broker's cap, or a cap that could not be read."""
+    if cap is None:
+        return ["the broker's MAX_JOB_BYTES could not be read from %s: could not measure" % os.path.join(BROKER_DIR, "broker.py")]
+    n = len(text.encode())
+    return [] if n <= cap else ["the job is %d bytes; the broker refuses a job over %d (MAX_JOB_BYTES)" % (n, cap)]
+
+
 def broker_hashes():
     """{file name: sha256} of every *.py file of the broker directory (receipt broker_sha256; the broker hashes the same set)."""
     out = {}
@@ -790,6 +809,7 @@ def main(argv=None):
             rep.check("shell-syntax %s" % n, p, det)
             rep.check("shellcheck %s" % n, check_shellcheck(text, work), "no warning")
             rep.check("locals-clobber %s" % n, check_locals_clobber(text), "no local is assigned by a callee")
+            rep.check("job-size %s" % n, check_job_size(text, broker_job_cap()), "%d bytes, within the broker's %s" % (len(text.encode()), broker_job_cap()))
             res = None
             if os.path.isfile("/bin/bash"):
                 res = run_dry(job, lane, plan, text, inp, scratch, tree, fixtures_file)
