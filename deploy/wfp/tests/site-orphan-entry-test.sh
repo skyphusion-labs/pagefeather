@@ -10,6 +10,8 @@
 #   remove orph6  the entry is not JSON: refused, nothing deleted
 #   remove orph7  no entry, only a bucket: the by-name down still runs (a failed add that stopped at the bucket)
 #   remove orph8  no entry, the user Worker is there: refused (no workspace, so no proof it is ours)
+#   remove hdna-hdnd (orph1's shape; mr1214 canary c11): the Hyperdrive list answers 403 (no Hyperdrive Read). With KIND=b-dosql declared the remove
+#                 finishes; with no KIND or KIND=a it still stops (a read that fails is not absence); a 500 stops whatever KIND says
 # R2 name block (code 10073) retry: deploy/wfp/tests/r2-name-retry-test.sh.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -32,7 +34,11 @@ cat > "$T/state.json" <<'JSON'
  "orph5": {"entry": "{\"script\":\"site-orph5\",\"kind\":\"wp\"}"},
  "orph6": {"entry": "not json"},
  "orph7": {"bucket": []},
- "orph8": {"script": {"etag": "u", "modified_on": "m"}}},
+ "orph8": {"script": {"etag": "u", "modified_on": "m"}},
+ "hdna": {"entry": "{\"script\":\"site-hdna\",\"installed\":false}"},
+ "hdnb": {"entry": "{\"script\":\"site-hdnb\",\"installed\":false}"},
+ "hdnc": {"entry": "{\"script\":\"site-hdnc\",\"installed\":false}"},
+ "hdnd": {"entry": "{\"script\":\"site-hdnd\",\"installed\":false}"}},
  "ns_list_shape": "top"}
 JSON
 python3 -I "$HERE/fake-account.py" "$T/port" "$T/state.json" & pid=$!
@@ -76,5 +82,13 @@ run_case orph5 2 0 no "the provisioning core"
 run_case orph6 2 0 no "is unknown"
 run_case orph7 1 0 yes -
 run_case orph8 2 0 no "WFP_STATE"
+# mr1214: the lane token has no Hyperdrive Read (the list answers 403) and the site never made a config.
+hd_status() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d["hd_list_status"] = int(sys.argv[2]); json.dump(d, open(sys.argv[1], "w"))' "$T/state.json" "$1"; }
+hd_status 403
+run_case hdna 1 1 yes "not every part is gone"
+KIND=b-dosql run_case hdnb 0 1 yes "every part is gone"
+KIND=a run_case hdnc 1 1 yes "not every part is gone"
+hd_status 500
+KIND=b-dosql run_case hdnd 1 1 yes "not every part is gone"
 echo "$fails failing case(s)"
 exit $fails

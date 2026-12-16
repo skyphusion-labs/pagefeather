@@ -1930,9 +1930,15 @@ if b and method == "GET": out(200 if os.path.exists(api + "/bucket." + b.group(1
 if b and method == "DELETE":
     if not os.path.exists(api + "/bucket.nodelete") and os.path.exists(api + "/bucket." + b.group(1)): os.remove(api + "/bucket." + b.group(1))
     out(200)
+lm = re.match(r"workers/dispatch/namespaces/[a-z0-9-]+/scripts\?per_page=1000$", p)
+if lm and method == "GET":   # the namespace script list: the user Workers the test made (api/up.site-<name>); api/read.fail makes it fail
+    if os.path.exists(api + "/read.fail"): out(500, False)
+    sys.stdout.write(json.dumps({"success": True, "result": [{"id": f[3:]} for f in sorted(os.listdir(api)) if f.startswith("up.site-")]}) + "\n200"); sys.exit(0)
 sm = re.match(r"workers/(scripts/wp-|dispatch/namespaces/[a-z0-9-]+/scripts/site-)([a-z0-9]+)$", p)
 if sm and method == "GET":   # one site's dispatcher and user Worker: there only when the test made api/up.<name>; api/read.fail makes the read fail
     if os.path.exists(api + "/read.fail"): out(500, False)
+    if sm.group(1) != "scripts/wp-" and os.path.exists(api + "/ghost") and not os.path.exists(api + "/up.site-" + sm.group(2)):   # canary c11: the API answers 200 with an EMPTY record for a script that is not there
+        sys.stdout.write(json.dumps({"success": True, "result": {}}) + "\n200"); sys.exit(0)
     nm = ("wp-" if sm.group(1) == "scripts/wp-" else "site-") + sm.group(2)
     out(200 if os.path.exists(api + "/up." + nm) else 404, os.path.exists(api + "/up." + nm))
 if re.match(r"(workers/dispatch/namespaces/[a-z0-9-]+|workers/scripts/[a-z0-9-]+|storage/kv/namespaces/[0-9a-f]+)$", p) and method == "GET":
@@ -1964,7 +1970,7 @@ EOT
   cat > "$r/pf/deploy/wfp/site" <<'EOT'
 #!/bin/bash
 [ "$1" = remove ] || exit 2
-echo "site remove $2" >> "$BOX_ROOT/order.log"
+echo "site remove $2 KIND=${KIND:-unset}" >> "$BOX_ROOT/order.log"
 [ ! -e "$BOX_ROOT/site.rc" ] || exit "$(cat "$BOX_ROOT/site.rc")"
 EOT
   printf '#!/usr/bin/env python3\nimport os, sys\nopen(os.environ["BOX_ROOT"] + "/order.log", "a").write("r2_temp %%s\\n" %% " ".join(sys.argv[1:3]))\nopen(sys.argv[4], "w").write("R2_KEY_ID=k\\nR2_SECRET=s\\nR2_SESSION_TOKEN=t\\n")\n' > "$r/pf/deploy/wfp/r2_temp.py"
@@ -2078,13 +2084,22 @@ d1() {  # d1 <root> <script> [file made under api/ before the run]: one site add
   bsrun "$r" "$2" SITE_KIND=b-dosql BS_SITES=mr1214wb02a
 }
 R=$T/d1-gone; d1 "$R" "$here/box-job.sh"
-ok "D1: remove exit 2 and both reads 404: the site is not live, the stack IS removed (rc 0, shared pieces and bucket gone, down.sh ran)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && [ ! -e "$R/api/bucket.$BSB" ] && [ "$(nlog "$R" 'down SITES')" = 1 ] && ! grep -q 'STILL UP\|BOX STACK KEPT' "$R/out/job.log" && grep -q 'both read 404' "$R/out/job.log" && echo 0 || echo 1)"
+ok "D1: remove exit 2 and both reads 404: the site is not live, the stack IS removed (rc 0, shared pieces and bucket gone, down.sh ran)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && [ ! -e "$R/api/bucket.$BSB" ] && [ "$(nlog "$R" 'down SITES')" = 1 ] && ! grep -q 'STILL UP\|BOX STACK KEPT' "$R/out/job.log" && grep -q 'reads gone: not live' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/d1-disp; d1 "$R" "$here/box-job.sh" up.wp-mr1214wb02a
 ok "D1: remove exit 2 and the dispatcher still reads 200: STILL UP, the stack is KEPT, rc 21 (positive control)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/d1-user; d1 "$R" "$here/box-job.sh" up.site-mr1214wb02a
 ok "D1: remove exit 2 and the user Worker still reads 200: STILL UP, KEPT, rc 21" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/d1-fail; d1 "$R" "$here/box-job.sh" read.fail
 ok "D1: remove exit 2 and the reads FAIL (HTTP 500): counted live (STILL UP, KEPT, rc 21)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/d1-ghost; d1 "$R" "$here/box-job.sh" ghost
+ok "D4 (canary c11): the dispatcher reads 404 and the user Worker GET answers 200 with an EMPTY record (not in the list): gone, not live; the stack IS removed (rc 0, no STILL UP, no KEPT)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && ! grep -q 'STILL UP\|BOX STACK KEPT' "$R/out/job.log" && grep -q 'reads gone: not live' "$R/out/job.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d4.sh" 'elif oc == "200" and isinstance(o, dict) and isinstance(o.get("result"), dict): print("present" if name in ids(o["result"]) else "gone")' 'elif oc == "200": print("present")'
+R=$T/d4-mut; d1 "$R" "$BM/d4.sh" ghost
+ok "MUTANT a 200 single GET counts as present: the D4 case goes red (STILL UP, KEPT, rc 21)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+ok "D5 (canary c11): a b-dosql box tells site remove its tier (KIND=b-dosql), so a no-workspace remove does not need Hyperdrive Read" "$(grep -qF 'site remove mr1214wb02a KIND=b-dosql' "$T/d1-gone/order.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d5.sh" '{ [ "$SITE_KIND" != b-dosql ] || export KIND=b-dosql; } && ' ''
+R=$T/d5-mut; d1 "$R" "$BM/d5.sh"
+ok "MUTANT the tier is not passed: the D5 case goes red (KIND=unset)" "$(grep -qF 'site remove mr1214wb02a KIND=unset' "$R/order.log" && ! grep -qF 'KIND=b-dosql' "$R/order.log" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/d1.sh" 'if [ $rx != 0 ] && site_still_up "$s"; then' 'if [ $rx != 0 ]; then'
 R=$T/d1-mut; d1 "$R" "$BM/d1.sh"
 ok "MUTANT a non-zero remove is live without a read-back: the D1 case goes red (the stack is KEPT, rc 21, shared pieces left)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && echo 0 || echo 1)"

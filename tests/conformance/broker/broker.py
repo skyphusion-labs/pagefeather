@@ -17,7 +17,7 @@ Queue contract (seat side, SEAT_DIR):
 Lead side, LEAD_DIR/lane-<letter>/ (lead-only; the baselines are per account: LEAD_DIR/baseline_<account8>.json):
   assign.json  kinds.json  perm_allow.json  mint.tok  sweep.tok  azure-admin-<server>.env (azure kinds; one per sprint server, a box reads the one of its planned host)  mode.json  HANDOVER  as in rc1212; no instance.json, no PlanetScale (a kind with ps is refused).
   kinds.json per kind: {"cf": {"policies": [...], "life_s": N<=10800, "life_reason": "..."(needed above 3 h)}, "public": {"WFP_SAAS_ZONE_ID": ...}, "azure": bool, "doc": "path:line", "exclusive": bool (the c1 row)}
-Fixed here, never by a job: the box stem, plan vc2-2c-2gb, region lax, outputs "out.tgz STOP.txt?" (BOX_OUTPUTS), --creds, the names of box_env().
+Fixed here, never by a job: the box stem, plan vhf-3c-8gb, region lax, outputs "out.tgz STOP.txt?" (BOX_OUTPUTS), --creds, the names of box_env().
 Usage: python3 -I broker.py --lanes PATH --lane P --receipt PATH     run
        python3 -I broker.py --scan P --lanes PATH --lane LETTER --receipt PATH   scan a file or a directory (recursive): exit 0 clean, 1 hit, 2 control failed (or nothing to scan)
        python3 -I broker.py --selftest planted controls go red, a clean set goes green; no network, no lead files
@@ -49,6 +49,7 @@ AZ_PW_MIN = 40                                     # TM-RC1212-5: the Azure admi
 START = time.time()
 DEADLINE = START + 8 * 3600
 JOB_CAP_S = 3 * 3600
+BOX_PLAN = "vhf-3c-8gb"                             # Vultr high frequency, 3 vCPU, 8 GB (about $0.066/h): vc2-2c-2gb could not start the local dev server in 180 s (canary c11, 2026-12-16; #2548); the region stays lax
 BOX_OUTPUTS = "out.tgz STOP.txt?"                  # box-job.sh ships /root/out/out.tgz (required) and STOP.txt when it stops; box.py create refuses an optional or absent out.tgz (#2548 RC1)
 RESULTS_TGZ = "out_out.tgz"                         # box.py fetch saves out/<name> as out_<name>
 STOP_FILE = "out_STOP.txt"
@@ -2073,7 +2074,7 @@ def boxenv(run):
     e.update(envfile(os.path.join(S, "box.env")))
     check_results_target(e.get("BOX_R2_ENDPOINT", ""), e.get("BOX_R2_BUCKET", ""))   # box.py reads the same file
     e["VULTR_API_KEY"] = open(VULTR_KEY_FILE).read().strip()
-    e.update(BOX_PLAN="vc2-2c-2gb", BOX_REGION="lax", BOX_RUN_MUST_CONTAIN=SPRINT, BOX_OUTPUTS=BOX_OUTPUTS, BOX_STARTED_WAIT_S="600",
+    e.update(BOX_PLAN=BOX_PLAN, BOX_REGION="lax", BOX_RUN_MUST_CONTAIN=SPRINT, BOX_OUTPUTS=BOX_OUTPUTS, BOX_STARTED_WAIT_S="600",
              BOX_CREDS_FILE=os.path.join(S, "creds", run + ".env"), BOX_PUBLIC_KEYS=" ".join(PUBLIC_KEYS),
              BOX_STATE_DIR=os.path.join(S, "state", run))
     return e
@@ -2428,7 +2429,7 @@ def run_job(attempt, stem, kind, kinds):
     """One box. The stem was made by par.claim_run (an exclusive create) and is single-use; every name the box makes is owned by it (MUST 3, 4). The caller bound LIVE to this thread."""
     run = stem
     cfg = kinds[kind]
-    rec = {"attempt": attempt, "run": run, "kind": kind, "plan": "vc2-2c-2gb", "region": "lax", "image": "Ubuntu 24.04 (os 2284)", "lane": JOB, "job_account": JOB_ACCT[:8], "names": par.box_env(stem)}
+    rec = {"attempt": attempt, "run": run, "kind": kind, "plan": BOX_PLAN, "region": "lax", "image": "Ubuntu 24.04 (os 2284)", "lane": JOB, "job_account": JOB_ACCT[:8], "names": par.box_env(stem)}
     if not par.STEM_RE.fullmatch(stem) or not stem.startswith(PREFIX):
         raise Refused("run_job: %r is not a box stem of lane %s" % (stem, PREFIX))
     if os.path.exists(os.path.join(S, "state", run)):

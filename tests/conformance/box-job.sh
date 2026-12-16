@@ -498,16 +498,34 @@ site_remove() {  # site_remove <site>: ONE exact site name, no glob and no prefi
     approach-a|paid-dosql)
       ( stack_env && cd "$PFD" && export NAME=$s DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$ACCOUNT_ID.r2.cloudflarestorage.com" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/destroy.sh ) || return $?
       state_gone "$s" ;;
-    *) ( stack_env && cd "$PFD" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) ;;
+    # mr1214 D5 (canary c11): the job KNOWS its tier. A b-dosql site whose add failed before its workspace has no record to say so, and the b-dosql lane token has no Hyperdrive Read, so say KIND=b-dosql (deploy/wfp/site: a declaration; the 403 skip still needs the list to answer 403). Any other tier says nothing
+    *) ( stack_env && cd "$PFD" && { [ "$SITE_KIND" != b-dosql ] || export KIND=b-dosql; } && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) ;;
   esac
 }
-site_still_up() {  # site_still_up <site>: 0 = live or not shown gone; 1 only when the dispatcher AND the user Worker both read 404. The approach A tiers keep their own state read-back (state_gone), so they are always live here
+ns_script_state_box() {  # ns_script_state_box <script>: present | gone | unknown. The SAME rule as deploy/wfp/lib.sh ns_script_state: the namespace list must read 200; present when the list has the script; else gone when the single GET is 404 or answers 200 with an EMPTY record (the API does that for a script that is not there); anything else is unknown
+  local l o
+  l=$(cfx GET "workers/dispatch/namespaces/$NAMESPACE/scripts?per_page=1000"); o=$(cfx GET "workers/dispatch/namespaces/$NAMESPACE/scripts/$1")
+  L=$l O=$o python3 -I -c 'import json, os, sys
+name = sys.argv[1]
+def rd(s):
+    b, _, c = s.rpartition("\n")
+    try: return c.strip(), json.loads(b)
+    except ValueError: return c.strip(), None
+def ids(x): return {x.get("id"), (x.get("script") or {}).get("id")} if isinstance(x, dict) else set()
+lc, l = rd(os.environ["L"]); oc, o = rd(os.environ["O"])
+if lc != "200" or not isinstance(l, dict) or not isinstance(l.get("result"), list): print("unknown")
+elif any(name in ids(x) for x in l["result"]): print("present")
+elif oc == "404": print("gone")
+elif oc == "200" and isinstance(o, dict) and isinstance(o.get("result"), dict): print("present" if name in ids(o["result"]) else "gone")
+else: print("unknown")' "$1" 2>/dev/null || echo unknown
+}
+site_still_up() {  # site_still_up <site>: 0 = live or not shown gone; 1 only when the dispatcher reads 404 AND the user Worker reads gone by the product's rule (ns_script_state_box: a 200 with an empty record is gone). The approach A tiers keep their own state read-back (state_gone), so they are always live here
   local s=$1 d u
   case $SITE_KIND in approach-a|paid-dosql) return 0;; esac
   [ -n "${NAMESPACE:-}" ] || return 0
-  d=$(cfx_code GET "workers/scripts/wp-$s"); u=$(cfx_code GET "workers/dispatch/namespaces/$NAMESPACE/scripts/site-$s")
-  if [ "$d" = 404 ] && [ "$u" = 404 ]; then log "site $s: the remove exited non-zero, but the dispatcher wp-$s and the user Worker site-$s both read 404: not live"; return 1; fi
-  log "site $s: read-back of the dispatcher (HTTP $d) and the user Worker (HTTP $u): not shown gone"; return 0
+  d=$(cfx_code GET "workers/scripts/wp-$s"); u=$(ns_script_state_box "site-$s")
+  if [ "$d" = 404 ] && [ "$u" = gone ]; then log "site $s: the remove exited non-zero, but the dispatcher wp-$s reads 404 and the user Worker site-$s reads gone: not live"; return 1; fi
+  log "site $s: read-back of the dispatcher (HTTP $d) and the user Worker ($u): not shown gone"; return 0
 }
 failed_site_remove() {  # failed_site_remove <site>: a MySQL site whose add failed or was refused is taken down NOW, not at finalize (RV-1685 m4); the tier is already stopped
   local s=$1 n keep=""
