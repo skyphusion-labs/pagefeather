@@ -107,6 +107,53 @@ upload volume survive both version changes. An older site prepared
 before release markers were added needs a new deployment run before
 using these commands.
 
+## Backup and restore
+
+Install the MySQL `mysql` and `mysqldump` clients. Pause site writes
+before making the volume copy and keep them paused through backup.
+Copy the volume to a private local directory with your Wasmer volume
+tools. Use the directory whose top level matches the on-site uploads
+directory. Keep its relative paths, including the `fonts/` directory.
+
+```sh
+python3 research/wasmer-edge/deploy-example.py backup "$scratch/site" \
+  "$scratch/site.tar.gz" --uploads-dir "$scratch/volume-copy"
+```
+
+The private archive uses the [Pagefeather transfer format](../../deploy/import/README.md).
+It contains the WordPress MySQL tables and the upload tree. Keep it in
+backup storage that protects site data. The Wasmer package version,
+app secrets, plugins, and themes come from the prepared package and
+your secret store. Keep the run directory and its release information
+separately.
+
+Prepare a recovery run with a new per-site Azure schema and user.
+Use the same WordPress and WooCommerce versions and upload setting.
+Run restore before installing WordPress or opening the recovery app.
+
+```sh
+python3 research/wasmer-edge/deploy-example.py restore "$scratch/recovery" \
+  "$scratch/site.tar.gz" --uploads-out "$scratch/recovered-uploads"
+```
+
+Omit both upload options for a site prepared without a volume.
+Restore verifies the archive before loading MySQL over verified TLS.
+Use a trusted bundle from your own export. The destination must have
+a fresh empty schema. If MySQL stops after loading some tables, retry
+with a new empty schema. The command produces a local upload tree.
+Copy its contents into the destination Wasmer volume while the app
+is staged and private. Then run `deploy` and `check` against the
+recovery run and verify a media file and a font. For a private recovery
+drill, prepare the recovery run without `--public`.
+Sign in with an administrator account from the source database.
+
+For a changed hostname, migrate the stored WordPress URLs with a
+serialization-aware search and replace before running the final
+`deploy`. This workflow accepts MySQL archives with uploads only.
+It does not migrate SQLite, package custom plugins or themes, or
+connect to object storage. Volumes without an existing local copy
+still need a separate Wasmer copy step.
+
 ## Media and removal
 
 Prepare with `--persistent-uploads --region fr-roub1` to configure a

@@ -4,6 +4,8 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -117,6 +119,34 @@ class DeploymentTest(unittest.TestCase):
         result = bundle.configuration(self.config | {'persistent_uploads': True, 'region': 'fr-roub1'})
         self.assertIn('mount: /app/wp-content/uploads', result)
         self.assertIn('- fr-roub1', result)
+
+    def test_backup_uses_local_content_and_ignores_ambient_storage_settings(self):
+        bundle.save_private(self.run / 'credentials.json', {
+            'PF_AZ_HOST': 'fixture.mysql.database.azure.com', 'PF_AZ_PORT': '3306',
+            'PF_AZ_USER': 'fixture', 'PF_AZ_DATABASE': 'fixture', 'PF_AZ_PASSWORD': 'test-value',
+        })
+        bundle.save_private(self.run / 'deployment.json', self.config | {'persistent_uploads': True})
+        volume = self.run / 'volume'
+        (volume / 'fonts').mkdir(parents=True)
+        (volume / 'fonts/proof.woff2').write_bytes(b'wOF2')
+        output = self.run / 'backup.tar.gz'
+
+        def exporter(argv, env):
+            self.assertTrue(argv[-1].endswith('/deploy/export.sh'))
+            self.assertEqual(env['MYSQL_SSL_MODE'], 'VERIFY_IDENTITY')
+            self.assertEqual(env['OUT'], str(output))
+            self.assertFalse({'MEDIA_BUCKET', 'R2_ENDPOINT', 'MYSQL_STAGED_CNF'} & env.keys())
+            with tarfile.open(env['CONTENT']) as content:
+                with content.extractfile('wp-content/uploads/fonts/proof.woff2') as font:
+                    self.assertEqual(font.read(), b'wOF2')
+
+        ambient = {'MEDIA_BUCKET': 'unused-fixture', 'R2_ENDPOINT': 'https://example.test',
+                   'MYSQL_STAGED_CNF': '/outside/client.cnf'}
+        with patch.dict(os.environ, ambient), patch.object(example, 'Wasmer') as provider, \
+                patch.object(example.site_transfer, 'command', side_effect=exporter) as command:
+            example.operation(self.args('backup', output=output, uploads_dir=volume))
+        provider.assert_not_called()
+        command.assert_called_once()
 
     def test_engine_bundle_requires_the_published_checksum(self):
         checksums = self.engine.with_name('SHA256SUMS')

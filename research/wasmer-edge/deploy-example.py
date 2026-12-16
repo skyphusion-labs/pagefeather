@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import tarfile
 import time
 from pathlib import Path
 from urllib.error import URLError
@@ -14,6 +15,7 @@ from urllib.error import URLError
 sys.dont_write_bytecode = True
 from bundle import DbError, REGIONS, digest, package_digest, prepare, private_json, save_private  # noqa: E402
 from releases import Releases  # noqa: E402
+import site_transfer  # noqa: E402
 from wasmer import APP_ID, Wasmer, app_request  # noqa: E402
 
 
@@ -39,6 +41,13 @@ def operation(args):
     package = run / 'package'
     config = private_json(run / 'deployment.json')
     credentials = private_json(run / 'credentials.json')
+    if args.command in ('backup', 'restore'):
+        env = site_transfer.mysql_environment(run, credentials)
+        if args.command == 'backup':
+            site_transfer.backup(args, config, env)
+        else:
+            site_transfer.restore(args, run, config, env)
+        return
     progress = run / 'progress.json'
     state = private_json(progress) if progress.exists() else {}
     app = saved_app(package)
@@ -188,6 +197,14 @@ def main():
     update.add_argument('candidate', type=Path)
     rollback = actions.add_parser('rollback', help='Restore the previous verified version')
     rollback.add_argument('run', type=Path)
+    backup = actions.add_parser('backup', help='Export MySQL and a local volume copy to a portable bundle')
+    backup.add_argument('run', type=Path)
+    backup.add_argument('output', type=Path)
+    backup.add_argument('--uploads-dir', type=Path)
+    restore = actions.add_parser('restore', help='Restore a portable bundle into a fresh schema and local directory')
+    restore.add_argument('run', type=Path)
+    restore.add_argument('bundle', type=Path)
+    restore.add_argument('--uploads-out', type=Path)
     remove = actions.add_parser('remove', help='Remove the Wasmer app while keeping Azure data')
     remove.add_argument('run', type=Path)
     remove.add_argument('--confirm', required=True, metavar='OWNER/APP')
@@ -203,7 +220,7 @@ def main():
                 except BlockingIOError as error:
                     raise RuntimeError('Another operation is using this Wasmer run') from error
                 operation(args)
-    except (DbError, OSError, RuntimeError, ValueError) as error:
+    except (DbError, OSError, RuntimeError, ValueError, tarfile.TarError) as error:
         parser.exit(1, f'{error}\n')
 
 
