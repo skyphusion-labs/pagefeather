@@ -9,6 +9,9 @@
 #      A. then serves a zip: the step succeeds after 3 attempts and unzips it.
 #      B. then serves a zip whose sha256 is NOT the pinned one: the step still retries (3 attempts), then refuses, and unzips nothing.
 #      C. never serves: curl stops after 6 attempts (1 + --retry 5) and the step fails, so the retry is bounded.
+#    And the zip cache of #2635 (ernst TM-CT1216-13), the same script with the zip already in RUNNER_TEMP, as a cache hit leaves it:
+#      D. a hit with the right sha256: no request is made, the step succeeds and unzips it.
+#      E. a hit with the WRONG sha256: no request is made, the step fails with the mismatch and unzips nothing (the check runs on a hit).
 # Runs on ubuntu (CI) and macOS (a shim stands in for sha256sum). About 20 s: the cases run in parallel.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd); CI_YML="$ROOT/.github/workflows/ci.yml"
@@ -24,10 +27,10 @@ for f in .github/workflows/ci.yml tests/plugins/pc1202-s2/pc1202-s2-prep.sh test
   check "$f: every Terraform zip curl ($total) has the retry flags" "$good" "$total"
   check "$f: every Terraform zip curl is followed by a sha256sum -c" "$(grep -A2 'releases.hashicorp.com/terraform' "$ROOT/$f" | grep -c 'sha256sum -c')" "$total"
 done
-check "ci.yml has 5 Terraform zip curls" "$(grep -c 'releases.hashicorp.com/terraform' "$CI_YML")" 5
+check "ci.yml has 10 Terraform zip curls (one per part)" "$(grep -c 'releases.hashicorp.com/terraform' "$CI_YML")" 10
 check "the HashiCorp apt key curl has the retry flags" "$(grep 'apt.releases.hashicorp.com/gpg' "$ROOT/tools/box/jobs/fr1208-proof/prep.sh" | grep -c -e "$FLAGS")" 1
 check "no curl to releases.hashicorp.com anywhere else in the repo (sh, yml, py, md excluded)" \
-  "$(git -C "$ROOT" grep -lI 'releases.hashicorp.com/terraform' -- ':!*.md' ':!tests/ci/hashicorp-retry-test.sh' | sort | tr '\n' ' ')" \
+  "$(git -C "$ROOT" grep -lI 'releases.hashicorp.com/terraform' -- ':!*.md' ':!tests/ci/hashicorp-retry-test.sh' ':!tests/ci/ci_split.py' | sort | tr '\n' ' ')" \
   ".github/workflows/ci.yml tests/conformance/box-job.sh tests/plugins/pc1202-s2/pc1202-s2-prep.sh "
 python3 -I - "$CI_YML" "$ROOT/deploy/tests/tf-warm-cache.sh" > "$T/static.out" <<'PY'
 import re, sys
@@ -35,20 +38,23 @@ ci = open(sys.argv[1]).read(); warm = open(sys.argv[2]).read()
 def job(name):
     m = re.search(r"^  %s:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n)" % name, ci, re.S | re.M)
     return m.group(1)
-for j in ("ci-rest-a", "ci-rest-b"):
+for j in ("ci-rest-a", "ci-rest-a2", "ci-rest-a3", "ci-rest-a4", "ci-rest-a5", "ci-rest-b", "ci-rest-b2"):
     b = job(j)
     for k, v in (("TF_REGISTRY_CLIENT_TIMEOUT", '"60"'), ("TF_REGISTRY_DISCOVERY_RETRY", '"6"'), ("TF_PROVIDER_DOWNLOAD_RETRY", '"6"')):
         print("%s sets %s=%s: %s" % (j, k, v, "yes" if re.search(r"^      %s: %s$" % (k, v), b, re.M) else "no"))
-b = job("ci-rest-b")
-print("ci-rest-b sets TF_CLI_CONFIG_FILE and warms the cached path: %s" % ("yes" if "TF_CLI_CONFIG_FILE: /home/runner/tf-mirror.tfrc" in b and "path: ~/.terraform.d/plugin-cache" in b and "run: deploy/tests/tf-warm-cache.sh ~/.terraform.d/plugin-cache" in b else "no"))
-print("ci-rest-b warms after the cache restore and before its tests: %s" % ("yes" if b.index("actions/cache@") < b.index("deploy/tests/tf-warm-cache.sh") < b.index("run: tests/fixtures/tests/tf-clean-test.sh") else "no"))
-key = re.search(r"hashFiles\(([^)]*)\)", b).group(1)
-locks = sorted(re.findall(r"'([^']+)'", key))
-roots = re.search(r'^ROOTS="([^"]+)"', warm, re.M).group(1).split()
-print("the cache key hashes exactly the locks of the warmed roots: %s" % ("yes" if locks == sorted(r + "/.terraform.lock.hcl" for r in roots) else "no (%s vs %s)" % (locks, roots)))
+for j in ("ci-rest-b", "ci-rest-b2"):
+    b = job(j)
+    print("%s sets TF_CLI_CONFIG_FILE and warms the cached path: %s" % (j, "yes" if "TF_CLI_CONFIG_FILE: /home/runner/tf-mirror.tfrc" in b and "path: ~/.terraform.d/plugin-cache" in b and "run: deploy/tests/tf-warm-cache.sh ~/.terraform.d/plugin-cache" in b else "no"))
+    # the provider cache is the second actions/cache step; the first is the Terraform zip (#2635)
+    prov = b.index("actions/cache@", b.index("actions/cache@") + 1)
+    print("%s warms after the cache restore and before its first terraform test: %s" % (j, "yes" if prov < b.index("deploy/tests/tf-warm-cache.sh") < b.index("terraform", b.index("deploy/tests/tf-warm-cache.sh") + 60) else "no"))
+    key = re.search(r"hashFiles\(([^)]*)\)", b).group(1)
+    locks = sorted(re.findall(r"'([^']+)'", key))
+    roots = re.search(r'^ROOTS="([^"]+)"', warm, re.M).group(1).split()
+    print("%s: the cache key hashes exactly the locks of the warmed roots: %s" % (j, "yes" if locks == sorted(r + "/.terraform.lock.hcl" for r in roots) else "no (%s vs %s)" % (locks, roots)))
 PY
 while IFS= read -r l; do check "${l%: *}" "${l##*: }" yes; done < "$T/static.out"
-[ "$(wc -l < "$T/static.out" | tr -d ' ')" = 9 ] || check "the static probe printed its 9 lines" bad ok
+[ "$(wc -l < "$T/static.out" | tr -d ' ')" = 27 ] || check "the static probe printed its 27 lines" bad ok
 
 # The first CI run failed because the mirror rc sat in ~/.terraform.d, which terraform loads by itself (every *.tfrc there), so the
 # warm step's registry path used the mirror too. The warm script now refuses such a path.
@@ -71,12 +77,12 @@ for i, l in enumerate(lines):
                 break
             body.append(l2[10:])
         out.append("\n".join(body).rstrip() + "\n")
-assert len(out) == 5, len(out)
-assert len(set(out)) == 1, "the five install steps differ"
+assert len(out) == 10, len(out)
+assert len(set(out)) == 1, "the ten install steps differ"
 open(sys.argv[2], "w").write(out[0])
-print("5 install steps read from ci.yml, byte-identical")
+print("10 install steps read from ci.yml, byte-identical")
 PY
-check "the five install steps are one script" "$?" 0
+check "the ten install steps are one script" "$?" 0
 grep -q 'sha256sum -c' "$T/step.sh"; check "the shipped step verifies the sha256" "$?" 0
 printf 'not a real zip, only bytes\n' > "$T/good.zip"
 printf 'bytes the pinned sha256 does not match\n' > "$T/bad.zip"
@@ -114,9 +120,21 @@ run_case() { # name fail_n zip sha
   (cd "$d" && PATH="$T/shim:$PATH" RUNNER_TEMP="$d/tmp" SHIMLOG="$d/shim.log" bash "$d/run.sh" > "$d/out" 2>&1; echo $? > "$d/rc")
   kill "$sp" 2>/dev/null
 }
+run_hit() { # name zip sha: the zip is already in RUNNER_TEMP, as a cache hit leaves it; the server counts any request
+  local d="$T/$1"; mkdir -p "$d/tmp"
+  python3 -I "$T/server.py" "$d/port" "$d/count" 0 "$T/good.zip" & local sp=$!
+  for _ in $(seq 1 50); do [ -s "$d/port" ] && break; sleep 0.1; done
+  cp "$2" "$d/tmp/terraform_1.17.1_linux_amd64.zip"
+  sed -e "s#https://releases.hashicorp.com#http://127.0.0.1:$(cat "$d/port")#" -e "s#$PINNED#$3#" "$T/step.sh" > "$d/run.sh"
+  echo 0 > "$d/count"; : > "$d/shim.log"
+  (cd "$d" && PATH="$T/shim:$PATH" RUNNER_TEMP="$d/tmp" SHIMLOG="$d/shim.log" bash "$d/run.sh" > "$d/out" 2>&1; echo $? > "$d/rc")
+  kill "$sp" 2>/dev/null
+}
 run_case A 2 "$T/good.zip" "$GOODSHA" &
 run_case B 2 "$T/bad.zip" "$PINNED" &
 run_case C 999 "$T/good.zip" "$GOODSHA" &
+run_hit D "$T/good.zip" "$GOODSHA" &
+run_hit E "$T/bad.zip" "$PINNED" &
 wait
 check "A: two 503s then a zip: the step succeeds" "$(cat "$T/A/rc")" 0
 check "A: the server saw 3 attempts" "$(cat "$T/A/count")" 3
@@ -128,5 +146,13 @@ check "B: nothing was unzipped" "$(grep -c '^unzip' "$T/B/shim.log" 2>/dev/null)
 check "C: a server that never serves: the step fails" "$([ "$(cat "$T/C/rc")" != 0 ] && echo failed)" failed
 check "C: curl stopped after 6 attempts (1 + --retry 5), so the retry is bounded" "$(cat "$T/C/count")" 6
 check "C: nothing was unzipped" "$(grep -c '^unzip' "$T/C/shim.log" 2>/dev/null)" 0
+check "D: a cache hit with the right sha256: the step succeeds" "$(cat "$T/D/rc")" 0
+check "D: no request reached the server (the download was skipped)" "$(cat "$T/D/count")" 0
+check "D: it said where the zip came from" "$(grep -c 'zip: from the cache' "$T/D/out")" 1
+check "D: the zip was unzipped" "$(grep -c '^unzip' "$T/D/shim.log" 2>/dev/null)" 1
+check "E: a cache hit with the WRONG sha256: the step fails" "$(cat "$T/E/rc")" 1
+check "E: no request reached the server (so the failure is the check on the hit, not a download)" "$(cat "$T/E/count")" 0
+check "E: it named the mismatch and the cache" "$(grep -c 'sha256 mismatch; refusing to install it (zip from the cache' "$T/E/out")" 1
+check "E: nothing was unzipped" "$(grep -c '^unzip' "$T/E/shim.log" 2>/dev/null)" 0
 echo "$fails failing check(s)"
 [ "$fails" = 0 ]

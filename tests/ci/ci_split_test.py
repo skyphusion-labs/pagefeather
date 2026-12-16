@@ -158,5 +158,59 @@ for label, mut, want in (
     ("the issue lookup losing the author filter", chk.replace(" --author app/github-actions", "", 1), "sha256"),
 ):
     check("%s -> red (%s)" % (label, want), any(want in e for e in cs.nightly_errs(mut)))
+# ---- #2635: more parts, the Terraform zip cache, a step in one part only (ernst TM-CT1216-13, TM-CT1216-18)
+def part_text(name):
+    m = re.search(r"^  %s:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n)" % re.escape(name), ci, re.S | re.M)
+    return "  %s:\n%s" % (name, m.group(1))
+doctor = part_text("ci-doctor")
+setup_only = re.search(r"^(  ci-doctor:\n.*?      - name: Fetch the SQLite driver\n        run: \|\n(?:          [^\n]*\n)+)", ci, re.S | re.M).group(1)
+def add_part(text, name, body=None, wire_needs=True, wire_agg=True):
+    """text + a new part `name` made of the doctor's setup steps only; wired into ci.needs and the aggregator unless told not to."""
+    job = (body or setup_only).replace("  ci-doctor:\n", "  %s:\n" % name, 1)
+    out = text.replace("  ci:\n    # The required check.", job + "  ci:\n    # The required check.", 1)
+    if wire_needs:
+        out = out.replace("    needs: [", "    needs: [%s, " % name, 1)
+    if wire_agg:
+        var = "R_" + name.upper().replace("-", "_")
+        out = out.replace("    env:\n      R_CI_DOCTOR:", "    env:\n      %s: ${{ needs.%s.result }}\n      R_CI_DOCTOR:" % (var, name), 1)
+        out = out.replace('          bad=0\n', '          bad=0\n          if [ "$%s" != success ]; then echo "::error::%s result: ${%s}"; bad=1; fi\n' % (var, name, var), 1)
+    return out
+# the relaxation: a new part, wired on purpose, is accepted; each way it can be wired wrong is red
+green_new = add_part(ci, "ci-rest-new")
+check("a new part wired into ci.needs and the aggregator is accepted %s" % cs.check(green_new, others, base, nightly)[:2], cs.check(green_new, others, base, nightly) == [])
+red("a new part missing from ci.needs", add_part(ci, "ci-rest-new", wire_needs=False), want="ci.needs")
+red("a new part the aggregator never reads", add_part(ci, "ci-rest-new", wire_agg=False), want="never reads needs.ci-rest-new.result")
+red("a new part with an if", add_part(ci, "ci-rest-new").replace("  ci-rest-new:\n", "  ci-rest-new:\n    if: false\n", 1), want="has `if:`")
+red("a new part with needs", add_part(ci, "ci-rest-new").replace("  ci-rest-new:\n", "  ci-rest-new:\n    needs: [ci-doctor]\n", 1), want="has `needs:`")
+red("a new part with a step-level if", add_part(ci, "ci-rest-new").replace("  ci-rest-new:\n", "  ci-rest-new:\n", 1).replace("      - name: Fetch the SQLite driver\n", "      - name: Fetch the SQLite driver\n        if: false\n", 1), want="`if:` or `continue-on-error:`")
+red("a new part with a continue-on-error step", add_part(ci, "ci-rest-new").replace("      - name: Fetch the SQLite driver\n", "      - name: Fetch the SQLite driver\n        continue-on-error: true\n", 1), want="continue-on-error")
+np = add_part(ci, "ci-rest-new")
+at = np.index("  ci-rest-new:\n")
+red("a new part with no timeout", np[:at] + np[at:].replace("    timeout-minutes: 45\n", "", 1), want="part ci-rest-new has no timeout-minutes")
+# a step runs in one part: a copy of a test step in a second part is refused, a repeat of a setup or state step is not
+dup_step = "      - name: PHP syntax\n        run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n"
+red("a test step copied into a second part", add_part(ci, "ci-rest-new").replace("      - name: Fetch the SQLite driver\n", dup_step + "      - name: Fetch the SQLite driver\n", 1), want="is in 2 parts")
+red("a step twice in one part", ci.replace(dup_step, dup_step + dup_step, 1), want="runs a step twice")
+npm_step = "      - name: " + cs.NPM_KEY + "\n        run: npm ci --prefix runtime --ignore-scripts --no-audit --no-fund\n"
+with_npm = add_part(ci, "ci-rest-new", body=setup_only + npm_step)
+check("a new part that repeats the npm ci state step is accepted %s" % cs.check(with_npm, others, base, nightly)[:2], cs.check(with_npm, others, base, nightly) == [])
+# the Terraform zip cache step is the pinned text, in every part
+cache_step = re.search(r"      - name: Cache the Terraform zip \(#2635\)\n(?:        [^\n]*\n|          [^\n]*\n)+", ci).group(0)
+n_parts = len([j for j in cs.parse(ci) if j not in cs.EXEMPT])
+check("the real ci.yml has the cache step in every part (%d of %d)" % (ci.count(cache_step), n_parts), ci.count(cache_step) == n_parts)
+red("restore-keys added to the Terraform zip cache", ci.replace(cache_step, cache_step + "          restore-keys: terraform-zip-\n", 1), want="has restore-keys")
+red("restore-keys added to the Terraform zip cache, the pinned text fails too", ci.replace(cache_step, cache_step + "          restore-keys: terraform-zip-\n", 1), want="not the pinned text")
+red("the cache step with a step-level if", ci.replace(cache_step, cache_step.replace("        uses:", "        if: always()\n        uses:", 1), 1), want="`if:` or `continue-on-error:`")
+red("the cache action moved to another sha", ci.replace(cache_step, cache_step.replace("0057852bfaa89a56745cba8c7296529d2fc39830", "1111111111111111111111111111111111111111", 1), 1), want="not the pinned text")
+red("the cache key without the sha256", ci.replace(cache_step, cache_step.replace("-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061", "", 1), 1), want="not the pinned text")
+red("the cache path moved", ci.replace(cache_step, cache_step.replace("terraform_1.17.1_linux_amd64.zip", "tf.zip", 1), 1), want="not the pinned text")
+red("the cache step dropped from one part", ci.replace(cache_step, "", 1), want="setup steps")
+red("restore-keys on the SQLite driver step", ci.replace("      - name: Fetch the SQLite driver\n        run: |\n", "      - name: Fetch the SQLite driver\n        restore-keys: x\n        run: |\n", 1), want="has restore-keys")
+# the install step checks the pinned sha256 on a hit and on a download, before the unzip
+sha_check = '          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then\n'
+red("the sha256 check skipped on a cache hit", ci.replace(sha_check, sha_check.replace("if ! echo", 'if [ "$src" = download ] && ! echo', 1), 1), want="not the pinned text")
+red("the sha256 check removed", ci.replace(sha_check, "          if false; then\n", 1), want="not the pinned text")
+red("the unzip before the check", ci.replace('          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin\n', "", 1).replace(sha_check, '          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin\n' + sha_check, 1), want="not the pinned text")
+red("the install step with the zip trusted on a hit", ci.replace('          [ -e "$RUNNER_TEMP/$zip" ] || src=download\n', '          [ -e "$RUNNER_TEMP/$zip" ] || src=download\n          [ "$src" = cache ] && { sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin; exit 0; }\n', 1), want="not the pinned text")
 print("ci_split_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

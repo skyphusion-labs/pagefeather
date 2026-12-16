@@ -26,9 +26,13 @@ jobs:
   # one part, in its old order. The job `ci` below is the required check and fails unless every part succeeded.
   # A NEW STEP goes in exactly one part, after that part's setup steps, and its key (its name) goes in tests/ci/ci-steps-baseline.txt
   # in the SAME PR. Removing or renaming a step means editing its baseline line in that PR too: the baseline edit is the reviewed act.
+  # The parts are balanced from MEASURED step times, not by hand (#2635): python3 -I tests/ci/ci_balance.py reads the jobs API of recent
+  # successful runs and proposes the cuts, aiming at about 8 min of work per part. A cut never sits inside a runner-state group (the
+  # Node 24 switch to the end of ci-rest-b2, the MySQL service step of ci-rest-b2); a part that starts after the engine steps repeats
+  # their npm ci. Every step runs in exactly one part; only the setup and state steps may repeat (COPY_KEYS in tests/ci/ci_split.py).
   # tests/ci/ci_split.py fails with the line to change. Do not edit the job `ci`, its `needs`, or add `if:` to a step.
   ci-doctor:
-    # deploy/doctor --check (#1723), alone: about 10 min.
+    # deploy/doctor --check (#1723), alone: 3.7 min (median of 5 successful runs, jobs API, 2026-12-16; the old note said about 10 min).
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -40,6 +44,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
       - name: Install Terraform 1.17.1 (checksum-verified)
         # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
         # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
@@ -50,9 +62,14 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
-            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
             exit 1
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
@@ -69,7 +86,7 @@ jobs:
           bash deploy/doctor-lib/tests/site-check-test.sh
           bash deploy/doctor-lib/tests/site-check-mutations.sh
   ci-plugins:
-    # Gate 2 plugin harness (#426), alone: about 30 min.
+    # Gate 2 plugin harness (#426), alone: 8.7 min, one 518 s step (median of 5 successful runs, jobs API, 2026-12-16; the old note said about 30 min).
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -81,6 +98,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
       - name: Install Terraform 1.17.1 (checksum-verified)
         # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
         # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
@@ -91,9 +116,14 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
-            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
             exit 1
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
@@ -136,6 +166,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
       - name: Install Terraform 1.17.1 (checksum-verified)
         # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
         # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
@@ -146,9 +184,14 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
-            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
             exit 1
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
@@ -175,7 +218,7 @@ jobs:
           CIBOX_MG_HEAD: ${{ github.event.merge_group.head_sha }}
         run: bash tests/ci/cibox-run.sh
   ci-rest-a:
-    # Every step before the box step except the doctor and plugin steps: about 12 min.
+    # Steps 1 to 26 of the old ci-rest-a: the release, deploy-script and engine-guard steps up to /_install (#2635). About 5.8 min (sum of the step medians of 5 successful runs, jobs API, 2026-12-16).
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -193,6 +236,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
       - name: Install Terraform 1.17.1 (checksum-verified)
         # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
         # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
@@ -203,9 +254,14 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
-            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
             exit 1
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
@@ -221,6 +277,7 @@ jobs:
         run: |
           python3 -I tests/ci/ci_split_test.py
           python3 -I tests/ci/cibox_run_test.py
+          python3 -I tests/ci/ci_balance_test.py
       - name: HashiCorp downloads retry, and a bad sha256 still fails after the retries (#2071)
         # tests/ci/hashicorp-retry-test.sh runs the shipped "Install Terraform" step against a local server that answers 503 twice:
         # a good zip installs after 3 attempts, a zip with the wrong sha256 is refused after the same retries, a dead server stops at 6.
@@ -333,6 +390,59 @@ jobs:
       - name: /_install retries until the site is installed (#811)
         # A stub answers 403, then the install JSON. A stub that never installs fails the step.
         run: bash deploy/tests/install-retry-test.sh
+  ci-rest-a2:
+    # Steps 27 to 84: the engine as code (the inline npm ci steps), the import steps, the conformance content step and the box job test (#2635). About 5.8 min (step medians, as above).
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
+      # These are terraform's documented knobs: a 60 s client timeout, 6 retries for discovery and registry calls, 6 for provider downloads.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "6"
+      TF_PROVIDER_DOWNLOAD_RETRY: "6"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
       - name: Cloudflare API calls go through one retrying helper (#2078)
         # The shared cases (deploy/lib/cf-retry-vectors.json) against the shell, Python and Node helpers; 18 mutants
         # (never retries, retries a 4xx or a POST 500, ignores Retry-After, misses 10002, prints the raw URL), each
@@ -604,7 +714,69 @@ jobs:
           python3 -I tests/conformance/redact-test.py
           python3 -I tests/conformance/scan-test.py
           python3 -I tests/conformance/scan.py control
-          bash tests/conformance/box-job-test.sh
+      - name: Conformance box job, offline (#759)
+        # tests/conformance/box-job-test.sh, split out of the step above and below it, same command, same place in the order (#2635): it is 210 to 300 s of the old step.
+        run: bash tests/conformance/box-job-test.sh
+  ci-rest-a3:
+    # Steps 85 to 92: the conformance runner, matrix, gaps, seed, routes and broker, then the probes and traces up to the memory trace hooks (#2635). About 4.5 min (step medians, as above).
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
+      # These are terraform's documented knobs: a 60 s client timeout, 6 retries for discovery and registry calls, 6 for provider downloads.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "6"
+      TF_PROVIDER_DOWNLOAD_RETRY: "6"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      # A part that starts after the engine steps carries the install those steps made before it (#2635): the same npm ci as
+      # "The pure helpers of the engine", so node_modules is there as it was when these steps ran after them in one part.
+      - name: Install the runtime locked dependencies, as the earlier engine steps leave them (#2635)
+        run: npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
+      - name: Conformance runner, matrix, gaps, seed, routes and broker, offline (#759)
+        # The rest of the old "Conformance content and runner" step, after box-job-test.sh, in the same order (#2635).
+        run: |
           bash tests/conformance/vps-gb-browsers-test.sh
           python3 -I tests/conformance/runner_test.py
           python3 -I tests/conformance/matrix_test.py
@@ -660,6 +832,63 @@ jobs:
           php runtime/tests/mem-trace-hooks-test.php "$d"
           # The reserved stock batch on the real class-wpdb.php and hyperdrive-db.php (#2590): no SKIP allowed here.
           WPDB="$d/class-wpdb.php" REQUIRE_REAL_WPDB=1 php runtime/tests/reserved-stock-wpdb-test.php
+  ci-rest-a4:
+    # Steps 93 to 217: the b-dosql, load-test and cron steps (#2635). About 5.5 min (step medians, as above).
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
+      # These are terraform's documented knobs: a 60 s client timeout, 6 retries for discovery and registry calls, 6 for provider downloads.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "6"
+      TF_PROVIDER_DOWNLOAD_RETRY: "6"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      # A part that starts after the engine steps carries the install those steps made before it (#2635): the same npm ci as
+      # "The pure helpers of the engine", so node_modules is there as it was when these steps ran after them in one part.
+      - name: Install the runtime locked dependencies, as the earlier engine steps leave them (#2635)
+        run: npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
       - name: b-dosql rows-only export for a store move, against a real SQLite (#479)
         run: node --test runtime/tests/mysql-export.test.mjs
       - name: b-dosql performance headers need the spike token
@@ -1007,6 +1236,63 @@ jobs:
         run: python3 -I runtime/tests/content-id-pins-test.py
       - name: b-dosql build id says whether the OPcache is primed (issue #377)
         run: runtime/tests/build-id-test.sh
+  ci-rest-a5:
+    # Steps 218 to 232: WfP slice 5, the c1 steps and the Terraform locks (#2635). About 6.3 min (step medians, as above). The old ci-rest-a took 27 to 28 min.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
+      # These are terraform's documented knobs: a 60 s client timeout, 6 retries for discovery and registry calls, 6 for provider downloads.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "6"
+      TF_PROVIDER_DOWNLOAD_RETRY: "6"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      # A part that starts after the engine steps carries the install those steps made before it (#2635): the same npm ci as
+      # "The pure helpers of the engine", so node_modules is there as it was when these steps ran after them in one part.
+      - name: Install the runtime locked dependencies, as the earlier engine steps leave them (#2635)
+        run: npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
       - name: "the PHP engine resolver: lean by default, by hash; npm and explicit files (#771)"
         run: bash runtime/tests/engine-resolve-test.sh
       - name: engine tag (#827)
@@ -1069,7 +1355,8 @@ jobs:
         # every build is stamped -dirty. terraform providers lock for linux and darwin, amd64 and arm64, must add nothing.
         run: deploy/tests/tf-lock-platforms-test.sh
   ci-rest-b:
-    # Every step after the box step, to the Python 3.12 floor: about 12 min. Node 24 and Python 3.12 are switched on inside this part only.
+    # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
+    # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     services:
@@ -1103,6 +1390,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
       - name: Install Terraform 1.17.1 (checksum-verified)
         # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
         # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
@@ -1113,9 +1408,14 @@ jobs:
           set -euo pipefail
           ver=1.17.1
           zip="terraform_${ver}_linux_amd64.zip"
-          curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
           if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
-            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it"
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
             exit 1
           fi
           sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
@@ -1357,6 +1657,92 @@ jobs:
           runtime/tests/free-port-test.sh
           runtime/tests/opcache-a-port-test.sh
           LIST
+  ci-rest-b2:
+    # Steps 21 to 57 of the old ci-rest-b: the MySQL 8.4 isolation test, the deploy checks, and, on Node 24 and then Python 3.12 (switched on inside this part only), the engine and package steps (#2635).
+    # About 6.2 min plus 26 s for the MySQL service container (step medians, as above).
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          # Public fixture password for this disposable service.
+          MYSQL_ROOT_PASSWORD: isolation-fixture
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping --protocol=TCP -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
+      # These are terraform's documented knobs: a 60 s client timeout, 6 retries for discovery and registry calls, 6 for provider downloads.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "6"
+      TF_PROVIDER_DOWNLOAD_RETRY: "6"
+      # The CLI config the warm step writes: the cached providers become a filesystem mirror, so the tests' own terraform init
+      # reads the locked roots' providers from disk and never asks the registry. Absent until the warm step runs (terraform only warns).
+      # NOT under ~/.terraform.d: terraform loads every *.tfrc there on its own, which would put the mirror on the warm step's registry path.
+      TF_CLI_CONFIG_FILE: /home/runner/tf-mirror.tfrc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.terraform.d/plugin-cache
+          # The locks of the roots deploy/tests/tf-warm-cache.sh warms (tests/ci/hashicorp-retry-test.sh checks the two lists agree).
+          key: tf-providers-${{ runner.os }}-${{ hashFiles('deploy/terraform/.terraform.lock.hcl', 'deploy/azure-mysql/.terraform.lock.hcl', 'deploy/wfp/terraform/shared/.terraform.lock.hcl', 'deploy/wfp/terraform/site/.terraform.lock.hcl', 'tests/fixtures/terraform/.terraform.lock.hcl') }}
+          restore-keys: tf-providers-${{ runner.os }}-
+      - name: Warm the Terraform provider cache (bounded retry, #2071)
+        # One `terraform init -backend=false -lockfile=readonly` per locked root, in a copy. A cache hit reads the mirror and makes no
+        # registry call; a miss fetches the providers with 4 tries and the cache step saves them when the job passes. Then it writes
+        # TF_CLI_CONFIG_FILE, so the tests' own init reads the mirror, and the lock's h1 hashes still verify what it reads.
+        run: deploy/tests/tf-warm-cache.sh ~/.terraform.d/plugin-cache
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      # The arena test inflates real deflate data with fflate, the Worker's own inflater (#508). The
+      # ci job installs nothing else, so install the Worker's locked dependencies here (no scripts).
+      - name: b-dosql Worker dependencies, as locked (for the arena test)
+        working-directory: runtime
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Per-site database isolation on MySQL 8.4 (#2324)
         env:
           PF_TEST_MYSQL_HOST: '127.0.0.1'
@@ -1583,7 +1969,7 @@ jobs:
     # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or
     # skipped part still runs this job; each result is compared to success by name, so only a part that succeeded is green.
     # Any change to this job or its `needs` is a security review (ernst, TM-CI1207).
-    needs: [ci-doctor, ci-plugins, ci-box, ci-rest-a, ci-rest-b]
+    needs: [ci-doctor, ci-plugins, ci-box, ci-rest-a, ci-rest-a2, ci-rest-a3, ci-rest-a4, ci-rest-a5, ci-rest-b, ci-rest-b2]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1593,7 +1979,12 @@ jobs:
       R_CI_PLUGINS: ${{ needs.ci-plugins.result }}
       R_CI_BOX: ${{ needs.ci-box.result }}
       R_CI_REST_A: ${{ needs.ci-rest-a.result }}
+      R_CI_REST_A2: ${{ needs.ci-rest-a2.result }}
+      R_CI_REST_A3: ${{ needs.ci-rest-a3.result }}
+      R_CI_REST_A4: ${{ needs.ci-rest-a4.result }}
+      R_CI_REST_A5: ${{ needs.ci-rest-a5.result }}
       R_CI_REST_B: ${{ needs.ci-rest-b.result }}
+      R_CI_REST_B2: ${{ needs.ci-rest-b2.result }}
     steps:
       - name: Every part succeeded
         run: |
@@ -1603,7 +1994,12 @@ jobs:
           if [ "$R_CI_PLUGINS" != success ]; then echo "::error::ci-plugins result: ${R_CI_PLUGINS}"; bad=1; fi
           if [ "$R_CI_BOX" != success ]; then echo "::error::ci-box result: ${R_CI_BOX}"; bad=1; fi
           if [ "$R_CI_REST_A" != success ]; then echo "::error::ci-rest-a result: ${R_CI_REST_A}"; bad=1; fi
+          if [ "$R_CI_REST_A2" != success ]; then echo "::error::ci-rest-a2 result: ${R_CI_REST_A2}"; bad=1; fi
+          if [ "$R_CI_REST_A3" != success ]; then echo "::error::ci-rest-a3 result: ${R_CI_REST_A3}"; bad=1; fi
+          if [ "$R_CI_REST_A4" != success ]; then echo "::error::ci-rest-a4 result: ${R_CI_REST_A4}"; bad=1; fi
+          if [ "$R_CI_REST_A5" != success ]; then echo "::error::ci-rest-a5 result: ${R_CI_REST_A5}"; bad=1; fi
           if [ "$R_CI_REST_B" != success ]; then echo "::error::ci-rest-b result: ${R_CI_REST_B}"; bad=1; fi
+          if [ "$R_CI_REST_B2" != success ]; then echo "::error::ci-rest-b2 result: ${R_CI_REST_B2}"; bad=1; fi
           [ "$bad" = 0 ] || exit 1
           echo "every part succeeded"
   coverage:

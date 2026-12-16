@@ -1,10 +1,12 @@
 uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 run: php -v
 uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=22]
+Cache the Terraform zip (#2635)
 Install Terraform 1.17.1 (checksum-verified)
 uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
 Warm the Terraform provider cache (bounded retry, #2071)
 Fetch the SQLite driver
+Install the runtime locked dependencies, as the earlier engine steps leave them (#2635)
 HashiCorp downloads retry, and a bad sha256 still fails after the retries (#2071)
 PHP syntax
 JS syntax
@@ -84,6 +86,8 @@ Media move, pull from one bucket and push to another and read back (issue #1750;
 plugin-memory.py never counts a page-cache copy as a fresh runtime (issue #344)
 Gate 2 plugin harness, offline (#426)
 Conformance content and runner, offline (#759)
+Conformance box job, offline (#759)
+Conformance runner, matrix, gaps, seed, routes and broker, offline (#759)
 conformance upload persistence probe against a stub (#759)
 x-wasm-mib leaves only with the spike token (#1271)
 conformance on Cloudflare Browser Run, the CDP preload against a stub (#759)
