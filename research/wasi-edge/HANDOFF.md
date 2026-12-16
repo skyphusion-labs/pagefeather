@@ -177,8 +177,10 @@ WooCommerce deferred email reduced local checkout dispatch from 496
 to 310 ms with debug logging off. The saved checkout snapshot carried
 one Action Scheduler job. A fresh request restored the order. Another
 request completed the saved action and captured two mail calls. Both
-repository artifacts passed this local control. All four hosted
-deferred-mail runs still timed out at checkout.
+repository artifacts passed this local control. All five hosted
+deferred-mail runs returned 532 at checkout. The mode control
+confirmed that the hosted guest registered the deferred WooCommerce
+email callback and used the requested checkout settings.
 [FastEdge WooCommerce deferred mail results](../../docs/results-raw/wasi-gcore-woo-deferred-email-2026-12-16.json)
 
 Use a separate live change request for each disposable deployment.

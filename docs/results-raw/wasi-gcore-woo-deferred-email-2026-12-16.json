@@ -681,5 +681,46 @@
     }
   },
   "mail_transport": "Intercepted by pre_wp_mail in the fixture",
-  "shared_conformance_bucket_used": false
+  "shared_conformance_bucket_used": false,
+  "hosted_mode_control": {
+    "artifact_sha256": "a2f145ebbc2f5824820ef64b26f05999e865e378af66be3cc312a08adaeaed09",
+    "stages": {
+      "anonymous": {
+        "http_status": 404,
+        "internal_status": null,
+        "ms": 96.4
+      },
+      "catalog": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 1030.4,
+        "checkout_modes": {
+          "signed_state": true,
+          "step_logging_disabled": true,
+          "deferred_mail_hook": true
+        }
+      },
+      "add": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 1053.4
+      },
+      "tampered": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 125.7
+      },
+      "cart": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 939.0
+      },
+      "checkout": {
+        "http_status": 532,
+        "internal_status": "3010",
+        "ms": 1134.1
+      }
+    },
+    "resources_absent": true
+  }
 }
