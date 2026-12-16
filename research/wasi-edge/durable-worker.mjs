@@ -1,12 +1,52 @@
 const headers = { 'Cache-Control': 'private, no-store' };
 const snapshotLimit = 256 * 1024;
+const assetLimit = 64 * 1024;
+
+async function readLimitedBody(request, limit) {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const bytes = new Uint8Array(limit);
+  let length = 0;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (length + value.length > limit) {
+      await reader.cancel();
+      return null;
+    }
+    bytes.set(value, length);
+    length += value.length;
+  }
+  return bytes.subarray(0, length);
+}
+
+async function siteAsset(request, database, digest) {
+  if (request.method === 'GET') {
+    const row = await database.prepare('SELECT content FROM site_asset WHERE digest = ?').bind(digest).first();
+    return row
+      ? new Response(Uint8Array.from(row.content), { headers: { ...headers, 'Content-Type': 'application/octet-stream' } })
+      : new Response(null, { status: 404, headers });
+  }
+
+  if (!request.body) return new Response(null, { status: 400, headers });
+  const content = await readLimitedBody(request, assetLimit);
+  if (!content) return new Response(null, { status: 413, headers });
+  const checksum = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', content)),
+    byte => byte.toString(16).padStart(2, '0')).join('');
+  if (content.length === 0 || checksum !== digest) return new Response(null, { status: 400, headers });
+  const row = await database.prepare(
+    'INSERT INTO site_asset (digest, content) VALUES (?, ?) ON CONFLICT (digest) DO NOTHING RETURNING digest',
+  ).bind(digest, content).first();
+  return new Response(null, { status: row ? 201 : 204, headers });
+}
 
 export default {
   async fetch(request, env) {
     const method = request.method;
     const path = new URL(request.url).pathname;
+    const asset = /^\/fixture\/asset\/([0-9a-f]{64})$/.exec(path);
     const methods = path === '/fixture' ? ['GET', 'HEAD', 'POST']
-      : path === '/fixture/cron' ? ['GET', 'POST'] : [];
+      : path === '/fixture/cron' || asset ? ['GET', 'POST'] : [];
     if (!methods.includes(method)) {
       return new Response(null, { status: 404, headers });
     }
@@ -16,6 +56,7 @@ export default {
     if (!env.PF_DURABLE_SECRET || a.length !== b.length || !crypto.subtle.timingSafeEqual(a, b)) {
       return new Response(null, { status: 404, headers });
     }
+    if (asset) return siteAsset(request, env.FIXTURE_DB, asset[1]);
     if (path === '/fixture/cron') {
       return cronConfiguration(request, env.FIXTURE_DB);
     }
@@ -34,21 +75,10 @@ export default {
       return new Response(null, { status: 428, headers });
     }
     const revision = Number(match[1]);
-    const chunks = new Uint8Array(snapshotLimit);
-    const reader = request.body?.getReader();
-    if (!reader) return new Response(null, { status: 400, headers });
-    let length = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (length + value.length >= snapshotLimit) {
-        await reader.cancel();
-        return new Response(null, { status: 413, headers });
-      }
-      chunks.set(value, length);
-      length += value.length;
-    }
-    const snapshot = new TextDecoder().decode(chunks.subarray(0, length));
+    if (!request.body) return new Response(null, { status: 400, headers });
+    const chunks = await readLimitedBody(request, snapshotLimit - 1);
+    if (!chunks) return new Response(null, { status: 413, headers });
+    const snapshot = new TextDecoder().decode(chunks);
     if (snapshot.length === 0) return new Response(null, { status: 400, headers });
     const database = env.FIXTURE_DB;
     const row = revision === 0

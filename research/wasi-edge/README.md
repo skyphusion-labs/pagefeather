@@ -151,6 +151,26 @@ component exceeded the hosted plan's memory limit on the first page.
 [Site change request #2711](https://github.com/skyphusion-labs/pagefeather/issues/2711)
 [Browser change request #2712](https://github.com/skyphusion-labs/pagefeather/issues/2712)
 
+## Exercise a durable PNG upload
+
+Add this table to the disposable D1 database used by the site bridge.
+
+```sql
+CREATE TABLE site_asset (digest TEXT PRIMARY KEY, content BLOB NOT NULL) STRICT;
+```
+
+Add `--site-media "$run/fixture.png"` to the browser smoke command.
+The test sends the raw PNG body to WordPress's media REST endpoint
+with an application password. WordPress creates the attachment and
+stores its metadata in the site snapshot. The bridge stores the file
+bytes separately, keyed by SHA-256. Another request reads the file
+through its WordPress upload URL with the saved browser cookie.
+
+The test transport caps uploads at 64 KiB and supports PNG originals.
+It keeps the upload URL private and rejects unauthenticated writes and
+downloads. Media processing, the Media Library's multipart upload,
+and integration with a production file store are separate stack gates.
+
 ## Probe durable SQLite over HTTPS
 
 The fixture has a protected `/wordpress/durable` route. This route uses

@@ -28,6 +28,14 @@ Independent read-back found the session record in D1 revision 4.
 All browser smoke routes require the private probe header.
 [Live browser results](../../docs/results-raw/wasi-gcore-site-browser-2026-12-16.json)
 
+A diagnostic FastEdge build accepted a raw PNG at the WordPress media
+REST endpoint. An authenticated download and independent D1 read
+returned identical bytes. Runs on the ordinary component hit HTTP
+502 on media creation and HTTP 532 during one-time site setup. The
+production file store, browser multipart upload, fonts, and recovery
+remain open.
+[Live media results](../../docs/results-raw/wasi-gcore-site-media-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

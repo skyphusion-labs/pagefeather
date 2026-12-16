@@ -649,12 +649,12 @@ def verify_woo_stages(origin, key, results, binary_state=False):
         raise RuntimeError('The saved WooCommerce order was not restored by a separate request')
 
 
-def verify_site(origin, key, results, browser=False):
+def verify_site(origin, key, results, browser=False, media=None):
     route = '/site/wp-json/wp/v2/posts'
     title = 'Pagefeather durable REST entry'
     revised = title + ' updated'
 
-    def request(name, path, status, *, data=None, auth=None, probe=True, html=False):
+    def request(name, path, status, *, data=None, auth=None, probe=True, html=False, wait_for_site=False):
         headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
         if probe:
             headers['X-Pagefeather-Probe'] = key
@@ -664,12 +664,21 @@ def verify_site(origin, key, results, browser=False):
             headers['Content-Type'] = 'application/json'
         req = Request(origin + path, headers=headers, data=json.dumps(data).encode() if data is not None else None)
         started = time.monotonic()
-        try:
-            response = HTTP.open(req, timeout=10)
-        except HTTPError as error:
-            response = error
+        pending = []
+        for attempt in range(15 if wait_for_site else 1):
+            try:
+                response = HTTP.open(req, timeout=10)
+            except HTTPError as error:
+                response = error
+            if response.status != 404 or not wait_for_site or attempt == 14:
+                break
+            pending.append(response.status)
+            response.close()
+            time.sleep(2)
         with response:
             record = {'status': response.status, 'ms': round((time.monotonic() - started) * 1000, 1)}
+            if pending:
+                record['readiness_responses'] = pending
             results[name] = record
             if response.status != status:
                 raise RuntimeError(f'WordPress site {name} returned HTTP {response.status}, expected {status}')
@@ -682,7 +691,7 @@ def verify_site(origin, key, results, browser=False):
             return json.load(response)
 
     request('private_gate', '/site/', 404, probe=False)
-    initial = request('initial_homepage', '/site/', 200, html=True)
+    initial = request('initial_homepage', '/site/', 200, html=True, wait_for_site=True)
     if b'Hello world!' not in initial or not initial.rstrip().endswith(b'</html>'):
         raise RuntimeError('WordPress did not serve the seeded front page')
 
@@ -712,7 +721,9 @@ def verify_site(origin, key, results, browser=False):
         raise RuntimeError('The normal WordPress front page did not render the updated post')
     results['updated_homepage']['bytes'] = len(page)
     if browser:
-        verify_browser_site(origin, key, credentials['username'], credentials['login_password'], results)
+        cookie = verify_browser_site(origin, key, credentials['username'], credentials['login_password'], results)
+        if media:
+            verify_site_media(origin, key, auth, cookie, media, results)
 
 
 def verify_browser_site(origin, key, username, password, results):
@@ -766,9 +777,58 @@ def verify_browser_site(origin, key, username, password, results):
         content, response_headers = request(name, url, 200, cookie=cookie)
         if len(content) < 1024 or response_headers.get_content_type() != mime:
             raise RuntimeError(f'WordPress served an invalid browser asset for {name}')
+    return cookie
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None):
+def verify_site_media(origin, key, auth, cookie, fixture, results):
+    source = fixture.read_bytes()
+    route = '/site/wp-json/wp/v2/media'
+
+    def request(name, path, status, *, data=None, extra=None):
+        headers = {'X-Pagefeather-Probe': key, 'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+        headers.update(extra or {})
+        started = time.monotonic()
+        try:
+            response = HTTP.open(Request(origin + path, headers=headers, data=data), timeout=10)
+        except HTTPError as error:
+            response = error
+        with response:
+            body = response.read()
+            record = {'status': response.status, 'ms': round((time.monotonic() - started) * 1000, 1)}
+            results[name] = record
+            if response.headers.get_content_type() == 'application/json':
+                parsed = json.loads(body)
+                if isinstance(parsed, dict) and isinstance(parsed.get('code'), str):
+                    record['code'] = parsed['code']
+            if response.status != status:
+                raise RuntimeError(f'WordPress media {name} returned HTTP {response.status}, expected {status}')
+            return body, response.headers
+
+    upload = {'Content-Type': 'image/png', 'Content-Disposition': 'attachment; filename="fixture.png"'}
+    request('media_denies_unauthenticated_write', route, 401, data=source, extra=upload)
+    upload['Authorization'] = auth
+    request('media_denies_invalid_image', route, 400, data=b'not an image', extra=upload)
+    body, _ = request('media_create', route, 201, data=source, extra=upload)
+    asset = json.loads(body)
+    item_route = f"{route}/{asset['id']}"
+    body, _ = request('media_read', item_route, 200, extra={'Authorization': auth})
+    saved = json.loads(body)
+    url = saved['source_url']
+    digest = hashlib.sha256(source).hexdigest()
+    if saved['id'] != asset['id'] or url != asset['source_url'] or not re.fullmatch(
+            re.escape(origin) + r'/site/wp-content/uploads/(?:[0-9]{4}/[0-9]{2}/)?' + digest + r'\.png', url):
+        raise RuntimeError('WordPress did not restore the uploaded asset or its URL')
+    path = url.removeprefix(origin)
+    request('media_denies_anonymous_download', path, 404)
+    downloaded, headers = request('media_download', path, 200, extra={'Cookie': cookie})
+    if headers.get_content_type() != 'image/png' or downloaded != source:
+        raise RuntimeError('WordPress did not return the original PNG')
+    results['media_download']['sha256'] = digest
+    results['media_download']['bytes'] = len(downloaded)
+
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -922,7 +982,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             verify_object_cache(origin, peer_origin, app_key, state['object_cache'])
         if site:
             state['site'] = {}
-            verify_site(origin, app_key, state['site'], browser=browser_site)
+            verify_site(origin, app_key, state['site'], browser=browser_site, media=site_media)
         elif woo_stages:
             state['woo_stages'] = {}
             verify_woo_stages(origin, app_key, state['woo_stages'], binary_state)
@@ -989,6 +1049,7 @@ def main():
     parser.add_argument('--binary-seed', action='store_true', help='Load the staged SQLite image instead of replaying SQL')
     parser.add_argument('--assets-artifact', type=Path, help='Serve browser assets from a separate FastEdge component')
     parser.add_argument('--browser-site', action='store_true', help='Verify the normal login, administration page and browser assets')
+    parser.add_argument('--site-media', type=Path, metavar='PNG', help='Upload a PNG to the browser site and verify its download')
     parser.add_argument('--site', action='store_true', help='Exercise WordPress site requests and durable REST writes')
     parser.add_argument('--binary-state', action='store_true', help='Carry signed SQLite page snapshots between requests')
     args = parser.parse_args()
@@ -996,6 +1057,8 @@ def main():
         parser.error('--binary-state requires --binary-seed')
     if args.assets_artifact and not args.browser_site:
         parser.error('--assets-artifact requires --browser-site')
+    if args.site_media and not args.browser_site:
+        parser.error('--site-media requires --browser-site')
     if args.browser_site and not args.site:
         parser.error('--browser-site requires --site')
     if args.site and (not args.durable_config or args.woocommerce or args.woo_stages or args.guest_cache
@@ -1030,7 +1093,7 @@ def main():
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
-            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state, args.site, args.browser_site, args.assets_artifact)
+            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state, args.site, args.browser_site, args.assets_artifact, args.site_media)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

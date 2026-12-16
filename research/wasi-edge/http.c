@@ -81,7 +81,10 @@ static const struct upload_context *active_upload;
 struct site_request {
     const proxy_string_t *uri;
     const char *method;
+    const char *key;
     char authorization[1024];
+    char request_type[128];
+    char disposition[512];
     char cookie_header[8192];
     struct response_body *snapshot;
     char content_type[128];
@@ -149,11 +152,18 @@ PHP_FUNCTION(pf_wasi_commit_site_snapshot)
     snapshot->length = ZSTR_LEN(data);
 }
 
+PHP_FUNCTION(pf_wasi_site_asset);
+ZEND_BEGIN_ARG_INFO_EX(site_asset_args, 0, 0, 1)
+    ZEND_ARG_TYPE_INFO(0, digest, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO(0, content, IS_STRING, 1)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_INFO_EX(site_snapshot_args, 0, 0, 1)
     ZEND_ARG_TYPE_INFO(0, snapshot, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 static const zend_function_entry site_functions[] = {
     PHP_FE(pf_wasi_commit_site_snapshot, site_snapshot_args)
+    PHP_FE(pf_wasi_site_asset, site_asset_args)
     PHP_FE_END
 };
 
@@ -234,6 +244,10 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_URI", (const char *) uri->ptr, uri->len, 0);
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_METHOD", method, strlen(method), 0);
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_AUTHORIZATION", authorization, strlen(authorization), 0);
+            const char *request_type = active_site_request->request_type;
+            const char *disposition = active_site_request->disposition;
+            REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_CONTENT_TYPE", request_type, strlen(request_type), 0);
+            REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_CONTENT_DISPOSITION", disposition, strlen(disposition), 0);
             const char *cookie = active_site_request->cookie_header;
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_COOKIE", cookie, strlen(cookie), 0);
 
@@ -470,7 +484,8 @@ static uint16_t fetch_bridge(const char *authority, const char key[65], const ch
     append_header(headers, "authorization", authorization);
     append_header(headers, "user-agent", "Pagefeather-WASI-fixture/1.0");
     if (upload) {
-        append_header(headers, "content-type", "application/json");
+        append_header(headers, "content-type", strncmp(route, "/fixture/asset/", sizeof("/fixture/asset/") - 1) == 0
+            ? "application/octet-stream" : "application/json");
         if (revision) {
             append_header(headers, "if-match", revision);
         }
@@ -537,6 +552,48 @@ static uint16_t fetch_bridge(const char *authority, const char key[65], const ch
     }
     pf_http_types_incoming_response_drop_own(response);
     return status;
+}
+
+PHP_FUNCTION(pf_wasi_site_asset)
+{
+    zend_string *digest;
+    zend_string *content = NULL;
+    ZEND_PARSE_PARAMETERS_START(1, 2)
+        Z_PARAM_STR(digest)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_STR_OR_NULL(content)
+    ZEND_PARSE_PARAMETERS_END();
+
+    const char *authority = durable_authority();
+    if (!active_site_request || !authority || ZSTR_LEN(digest) != 64
+        || strspn(ZSTR_VAL(digest), "0123456789abcdef") != 64
+        || (content && (ZSTR_LEN(content) == 0 || ZSTR_LEN(content) > 64 * 1024))) {
+        RETURN_FALSE;
+    }
+    char route[sizeof("/fixture/asset/") + 64];
+    snprintf(route, sizeof(route), "/fixture/asset/%s", ZSTR_VAL(digest));
+    struct response_body *body = malloc(sizeof(*body));
+    if (!body) {
+        RETURN_FALSE;
+    }
+    body->length = 0;
+    body->overflow = false;
+    if (content) {
+        body->length = ZSTR_LEN(content);
+        memcpy(body->bytes, ZSTR_VAL(content), body->length);
+        uint16_t status = fetch_bridge(authority, active_site_request->key, route,
+                                       PF_HTTP_TYPES_METHOD_POST, body, NULL, NULL);
+        RETVAL_BOOL(status == 201 || status == 204);
+    } else {
+        uint16_t status = fetch_bridge(authority, active_site_request->key, route,
+                                       PF_HTTP_TYPES_METHOD_GET, NULL, body, NULL);
+        if (status == 200) {
+            RETVAL_STRINGL((const char *) body->bytes, body->length);
+        } else {
+            RETVAL_FALSE;
+        }
+    }
+    free(body);
 }
 
 PHP_FUNCTION(pf_wasi_object_cache_call)
@@ -1085,8 +1142,11 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
     }
     if (method == PF_HTTP_TYPES_METHOD_GET
         && (matches_route(uri, "/site/wp-admin/") || matches_route(uri, "/site/wp-admin/index.php"))) return "GET";
+    if (uri->len > 2048 || memchr(uri->ptr, 0, uri->len)) return NULL;
+    if (has_path_prefix(uri, "/site/wp-content/uploads/") && method == PF_HTTP_TYPES_METHOD_GET) return "GET";
     if (!has_path_prefix(uri, "/site/wp-json/wp/v2/posts")
-        || uri->len > 2048 || memchr(uri->ptr, 0, uri->len)) {
+        && !has_path_prefix(uri, "/site/wp-json/wp/v2/media")
+        && !has_path_prefix(uri, "/site/wp-json/wp/v2/font-families")) {
         return NULL;
     }
     if (method == PF_HTTP_TYPES_METHOD_GET) return "GET";
@@ -1240,7 +1300,7 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     }
 
     struct upload_context input = {0};
-    struct site_request site = { .uri = uri, .method = method };
+    struct site_request site = { .uri = uri, .method = method, .key = key };
     uint16_t status = 502;
     uint8_t failed[] = "WordPress site unavailable\n";
     const char *type = "text/plain";
@@ -1255,7 +1315,9 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
 
     if (!read_site_header(request, "authorization", site.authorization, sizeof(site.authorization))
         || !read_site_header(request, "cookie", site.cookie_header, sizeof(site.cookie_header))
-        || !read_upload(request, &input, write, 64 * 1024)) {
+        || !read_site_header(request, "content-type", site.request_type, sizeof(site.request_type))
+        || !read_site_header(request, "content-disposition", site.disposition, sizeof(site.disposition))
+        || !read_upload(request, &input, write, 64 * 1024 + 1)) {
         status = 400;
         goto finish;
     }

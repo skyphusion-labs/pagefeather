@@ -7,6 +7,7 @@ $pf_site_path = parse_url(PF_WASI_SITE_URI, PHP_URL_PATH);
 $pf_site_query = parse_url(PF_WASI_SITE_URI, PHP_URL_QUERY);
 $pf_site_rest = str_starts_with($pf_site_path, '/site/wp-json/');
 $pf_site_setup = $pf_site_path === '/site/setup';
+$pf_site_upload = str_starts_with($pf_site_path, '/site/wp-content/uploads/');
 $pf_site_login = $pf_site_path === '/site/wp-login.php';
 $pf_site_admin = in_array($pf_site_path, ['/site/wp-admin/', '/site/wp-admin/index.php'], true);
 $pf_site_host = parse_url(PF_WASI_ORIGIN, PHP_URL_HOST);
@@ -31,7 +32,7 @@ if ($pf_site_login && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD'
     parse_str(PF_WASI_UPLOAD, $_POST);
 }
 define('WP_HOME', PF_WASI_ORIGIN . '/site');
-define('WP_USE_THEMES', !$pf_site_rest && !$pf_site_setup && !$pf_site_login && !$pf_site_admin);
+define('WP_USE_THEMES', !$pf_site_rest && !$pf_site_setup && !$pf_site_upload && !$pf_site_login && !$pf_site_admin);
 if ($pf_site_admin) {
     define('WP_ADMIN', true);
     define('CONCATENATE_SCRIPTS', false);
@@ -49,6 +50,11 @@ if ($pf_site_rest) {
 
 require __DIR__ . '/wordpress/wp-load.php';
 add_filter('pre_wp_mail', '__return_true');
+require __DIR__ . '/site-media.php';
+if ($pf_site_upload) {
+    pf_wasi_site_media_download($pf_site_path);
+    return;
+}
 
 if ($pf_site_setup) {
     if (!defined('PF_WASI_SNAPSHOT')) {
@@ -101,10 +107,14 @@ if ($pf_site_admin) {
 }
 
 if ($pf_site_rest) {
+    pf_wasi_register_site_media();
     $request = new WP_REST_Request(PF_WASI_SITE_METHOD, substr($pf_site_path, strlen('/site/wp-json')));
     $request->set_query_params($_GET);
     if (defined('PF_WASI_UPLOAD')) {
-        $request->set_header('Content-Type', 'application/json');
+        $request->set_header('Content-Type', PF_WASI_SITE_CONTENT_TYPE ?: 'application/json');
+        if (PF_WASI_SITE_CONTENT_DISPOSITION !== '') {
+            $request->set_header('Content-Disposition', PF_WASI_SITE_CONTENT_DISPOSITION);
+        }
         $request->set_body(PF_WASI_UPLOAD);
     }
     $server = rest_get_server();
