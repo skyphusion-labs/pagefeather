@@ -1033,6 +1033,11 @@ provider still need verification.
 | Gcore WASI WordPress media retry | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the full site and media smoke with the original component and separate assets app. | The protected initial homepage returned 404 after the public control passed. |
 | Gcore WASI WordPress media retry with site readiness | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the full smoke with a bounded wait for the protected homepage. | The homepage returned 200. Site setup returned HTTP 532 before the media checks. |
 | Gcore WASI WordPress media retry without asset checks | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the login and media checks with the original component and no companion asset app. | The homepage returned 200. Site setup returned HTTP 532 before the media checks. All disposable resources from these five runs were removed. |
+| Gcore WASI WordPress setup with local password hashing | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the site, browser, and media smoke with `--site-wordpress`. | The homepage returned 200. The unauthenticated posts write control returned HTTP 502 before setup ran. Disposable app resources were removed. |
+| Gcore WASI WordPress setup with seeded user data preserved | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat with the fixture saving the precomputed hash alongside the existing user fields. | The homepage returned 200. The unauthenticated posts write control returned HTTP 404 before setup ran. Disposable app resources were removed. |
+| Gcore WASI WordPress prehashed setup, login, and PNG | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the setup, login, dashboard, and media checks with the same runtime and without the companion asset check. Read the D1 data independently. | WordPress rejected a malformed hash with 400. Setup returned 201 in 639.3 ms, replay returned 409, login returned 302 with two cookies, and the authenticated dashboard returned 200. PNG creation returned 201 in 811.9 ms. The separate 70-byte download matched the file and attachment record in D1 revision 5. All disposable resources were removed. |
+
+[Live WordPress setup results](results-raw/wasi-gcore-site-setup-2026-12-16.json)
 
 [Live WordPress media results](results-raw/wasi-gcore-site-media-2026-12-16.json)
 

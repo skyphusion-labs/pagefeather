@@ -140,6 +140,12 @@ python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
   --assets-artifact "$assets/pagefeather-wordpress.wasm"
 ```
 
+Add `--site-wordpress "$site/wordpress"` to have the staged WordPress
+core hash a generated browser password on the operator machine. This
+removes password hashing from the one-time setup request. WordPress
+still verifies the password during login. The harness holds the
+plaintext passwords in memory.
+
 The browser smoke verifies the login form, the anonymous admin
 redirect, the WordPress session cookies, the authenticated dashboard,
 and core CSS and JavaScript. All test routes require the private probe

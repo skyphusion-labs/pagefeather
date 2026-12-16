@@ -58,17 +58,37 @@ if ($pf_site_upload) {
 
 if ($pf_site_setup) {
     if (!defined('PF_WASI_SNAPSHOT')) {
+        $input = json_decode(PF_WASI_UPLOAD, true);
+        $login_hash = $input['login_hash'] ?? null;
+        if ($login_hash !== null && (!is_string($login_hash) || !preg_match('~^\$wp\$2y\$1[2-4]\$[./A-Za-z0-9]{53}$~D', $login_hash))) {
+            http_response_code(400);
+            header('Content-Type: application/json; charset=utf-8');
+            echo wp_json_encode(['code' => 'invalid_login_hash'], JSON_THROW_ON_ERROR);
+            return;
+        }
         $created = WP_Application_Passwords::create_new_application_password(1, ['name' => 'FastEdge operator']);
         if (is_wp_error($created)) {
             throw new RuntimeException('WordPress could not provision an application password');
         }
         [$password] = $created;
-        $login_password = wp_generate_password(32, false);
-        wp_set_password($login_password, 1);
+        $user = get_userdata(1);
+        $credentials = ['username' => $user->user_login, 'password' => $password];
+        if ($login_hash === null) {
+            $login_password = wp_generate_password(32, false);
+            wp_set_password($login_password, 1);
+            $credentials['login_password'] = $login_password;
+        } else {
+            $user_data = $user->to_array();
+            $user_data['user_pass'] = $login_hash;
+            $updated = wp_insert_user(wp_slash($user_data));
+            if (is_wp_error($updated)) {
+                throw new RuntimeException('WordPress could not save the login hash');
+            }
+        }
         pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
         http_response_code(201);
         header('Content-Type: application/json; charset=utf-8');
-        echo wp_json_encode(['username' => get_userdata(1)->user_login, 'password' => $password, 'login_password' => $login_password], JSON_THROW_ON_ERROR);
+        echo wp_json_encode($credentials, JSON_THROW_ON_ERROR);
         return;
     }
 

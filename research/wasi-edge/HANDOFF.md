@@ -36,6 +36,13 @@ production file store, browser multipart upload, fonts, and recovery
 remain open.
 [Live media results](../../docs/results-raw/wasi-gcore-site-media-2026-12-16.json)
 
+A setup run with operator-side WordPress password hashing finished in
+639.3 ms, rejected setup replay, and passed login, dashboard, and PNG
+checks. Independent D1 read-back verified the saved attachment and
+original file. Two earlier deployments failed before setup. The
+deployment gate still needs repeatable results.
+[Live setup results](../../docs/results-raw/wasi-gcore-site-setup-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and
