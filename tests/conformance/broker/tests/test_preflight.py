@@ -51,12 +51,14 @@ class Preflight(B4Case):
 
     AZ = ".mysql.database.azure.com"
 
-    def arm_azure(self, jobs, hosts, files=("mr1214p-mysql-1",), job_kinds=None):
+    def arm_azure(self, jobs, hosts, files=("mr1214p-mysql-1",), job_kinds=None, assign=None, site_kinds=None):
         """An armed world whose kinds.json has an azure kind k1 and a plain kind k2, a receipt that binds hosts to jobs, and a valid server file for each name in files."""
         self.arm()
         self.kinds["k1"]["azure"] = True
         self.kinds["k2"] = {"cf": self.kinds["k1"]["cf"], "doc": "kind-doc:2"}
-        self.arm_kinds(self.kinds, jobs=jobs, hosts=hosts, job_kinds=job_kinds or {j: "k1" for j in jobs})
+        jk = job_kinds or {j: "k1" for j in jobs}
+        # assign: the lead's kind name per job (assign.json); site_kinds: the receipt's SITE_KIND per job, which is NOT a kinds.json key (several kinds share one SITE_KIND)
+        self.arm_kinds(self.kinds, jobs=jobs, hosts=hosts, job_kinds=site_kinds or jk, assign=jk if assign is None else assign)
         for n in ("mr1214p-mysql-1", "mr1214p-mysql-2"):   # a re-arm starts from no server file
             if os.path.exists(b.lead("azure-admin-%s.env" % n)):
                 os.unlink(b.lead("azure-admin-%s.env" % n))
@@ -88,6 +90,26 @@ class Preflight(B4Case):
         self.assertIn("not azure", self.refuses("a host on a job of a plain kind"))
         self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, job_kinds={"a1": "k1", "a2": "k2"})
         self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])   # the control: one azure job with its host, one plain job without
+
+    def test_the_start_reads_a_jobs_kind_from_assign_json_not_from_the_receipt_site_kind(self):
+        """mr1214 live (both lane brokers refused at start: job p-approach-a, kind 'approach-a' is not azure): the receipt holds the SITE_KIND per job, kinds.json is keyed by the lead's kind names, and several kinds share one SITE_KIND. The job's kind is assign.json's."""
+        jobs = {"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)}
+        self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={"a1": "k1", "a2": "k2"}, site_kinds={"a1": "approach-a", "a2": "approach-a"})
+        self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])   # one SITE_KIND, an azure kind with its host and a plain kind without: green
+        self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ, "a2": "mr1214p-mysql-2" + self.AZ}, files=("mr1214p-mysql-1", "mr1214p-mysql-2"), assign={"a1": "k1", "a2": "k2"}, site_kinds={"a1": "approach-a", "a2": "approach-a"})
+        self.assertIn("not azure", self.refuses("a host on a job whose ASSIGNED kind is plain"))
+        self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={"a1": "k1", "a2": "k1"}, site_kinds={"a1": "approach-a", "a2": "approach-a"})
+        self.assertIn("mr1214p-b02", self.refuses("an ASSIGNED azure kind with no host"))
+
+    def test_a_job_of_this_lane_with_no_usable_assign_entry_refuses_the_start(self):
+        """Fail closed: no assign entry, or an assigned kind that kinds.json does not define, is refused at the start (never a skipped check)."""
+        jobs = {"a1": ("mr1214p-b01", JOB_BODY)}
+        self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={})
+        self.assertIn("assign.json", self.refuses("no assign entry"))
+        self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={"a1": "nokind"})
+        self.assertIn("nokind", self.refuses("an assigned kind kinds.json does not define"))
+        self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, assign={"a1": "k1"})
+        self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])   # the control
 
     def test_an_azure_job_of_another_lane_does_not_need_a_host_in_this_lane(self):
         self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214w-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})   # a2 is lane w's: its host is lane w's check
