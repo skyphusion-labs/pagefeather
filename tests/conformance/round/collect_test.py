@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Tests of the COLLECT pass against the fakes (#2762, #2763; ernst TM-CA1216 MUST 15, 18, 19, 25, 26, 27, 29).
+Run: python3 -I tests/conformance/round/collect_test.py. A full record goes from open to closed with rows; each failure class of #2763 has a case that goes red without its handling."""
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import collect as CO  # noqa: E402
+import results as R  # noqa: E402
+import teardown as T  # noqa: E402
+import rfakes as F  # noqa: E402
+
+STEM, SPARE = "cq7k2mp-b01", "cq7k2mp-b11"
+CUT = "arm wp: test total 12 is not the expected 22 for tier approach-a: not measured"
+
+
+def run(store, ops, now=F.NOW):
+    return CO.run_collect(store, ops, now)
+
+
+class NoRound(unittest.TestCase):
+    def test_no_open_round_exits_with_no_call_and_no_write(self):   # SHOULD 4
+        st, ops = F.FakeStore(None), F.FakeRoundOps()
+        o = run(st, ops)
+        self.assertEqual((o["status"], ops.log, st.saves), ("no_round", [], 0))
+
+    def test_a_closed_record_is_left_alone(self):
+        st, ops, rec = F.build(state="torn_down")
+        o = run(st, ops)   # every primary torn down and the spare planned: the pass closes it
+        self.assertEqual(o["status"], "closed")
+        o2 = run(st, ops)
+        self.assertEqual((o2["status"], o2["rows"]), ("closed", []))
+
+
+class Verify(unittest.TestCase):
+    def test_a_record_with_one_changed_byte_is_reported_and_never_acted_on(self):   # MUST 15
+        st, ops, rec = F.build()
+        st.rec_bytes = st.rec_bytes.replace(b"cq7k2mp-b01", b"cq7k2mp-b02", 1)
+        o = run(st, ops)
+        self.assertEqual(o["status"], "record_bad")
+        self.assertEqual(o["codes"], ["RECORD_MAC"])
+        self.assertEqual(ops.log, [])   # not one call of any kind
+        self.assertTrue(o["issues"] and "may be open" in o["issues"][0]["body"])
+
+    def test_a_record_signed_with_another_key_is_never_acted_on(self):
+        st, ops, rec = F.build()
+        st.key = b"z" * 32
+        self.assertEqual(run(st, ops)["status"], "record_bad")
+        self.assertEqual(ops.log, [])
+
+    def test_a_forged_collect_state_is_refused(self):
+        st, ops, rec = F.build()
+        st.cs_bytes = b'{"mac":"00","state":{"v":1}}'
+        o = run(st, ops)
+        self.assertEqual(o["status"], "record_bad")
+        self.assertEqual(ops.log, [])
+
+    def test_an_old_signed_record_put_back_is_a_replay(self):
+        st, ops, rec = F.build()
+        st.history = [rec["counter"] + 3]   # the history says a newer counter exists
+        self.assertEqual(run(st, ops)["codes"], ["RECORD_REPLAY"])
+        self.assertEqual(ops.log, [])
+
+
+class Order(unittest.TestCase):
+    def good(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        return st, ops
+
+    def test_a_done_box_goes_from_open_to_closed_with_rows(self):
+        st, ops = self.good()
+        o = run(st, ops)
+        self.assertEqual((o["status"], o["closed"]), ("closed", True))
+        self.assertEqual(len(o["rows"]), 3)
+        self.assertTrue(all(r.startswith("| ca1216-cq7k2m approach A ") for r in o["rows"]), o["rows"])
+        self.assertIn("**22 expected, 0 unexpected of 22**, skipped 0.", o["rows"][0])
+        self.assertEqual(st.record()["state"], "closed")
+        self.assertFalse(st.lock)
+        self.assertEqual(ops.td.tokens, {})
+        self.assertEqual(ops.td.vultr["instance"], {})
+        self.assertEqual(ops.td.azure["mr1214p-mysql-1.mysql.database.azure.com"], set())
+        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
+
+    def test_the_box_token_is_deleted_and_read_404_before_any_output_is_fetched(self):   # MUST 18
+        st, ops = self.good()
+        run(st, ops)
+        i_del = next(i for i, c in enumerate(ops.log) if c[0] == "cf_token_delete")
+        i_404 = next(i for i, c in enumerate(ops.log) if c[0] == "cf_token_get" and i > i_del)
+        i_fetch = next(i for i, c in enumerate(ops.log) if c[0] == "fetch_scan")
+        self.assertLess(i_del, i_404)
+        self.assertLess(i_404, i_fetch)
+
+    def test_a_token_not_proven_gone_means_no_fetch_at_all(self):   # MUST 18: red without the revoke gate
+        st, ops = self.good()
+        ops.td.stuck.add(F.TID("1"))
+        o = run(st, ops)
+        self.assertFalse(any(c[0] == "fetch_scan" for c in ops.log))
+        self.assertEqual(o["status"], "open")
+        self.assertEqual(st.cstate()["boxes"][STEM]["end"]["code"], "REVOKE_NOT_PROVEN")
+        self.assertEqual(st.record()["stems"][0]["state"], "kept")
+
+    def test_a_running_box_is_left_alone_and_nothing_is_written(self):
+        st, ops, rec = F.build()
+        ops.status[STEM] = "running"
+        o = run(st, ops)
+        self.assertEqual((o["status"], o["rows"], st.saves), ("open", [], 0))
+        self.assertEqual(ops.td.deletes(), [])
+        self.assertTrue(st.lock)
+
+    def test_no_row_and_no_close_while_one_box_still_runs(self):
+        st, ops, rec = F.build(kinds=("p-approach-a", "p-paid-dosql"))
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        o = run(st, ops)
+        self.assertEqual((o["status"], o["rows"]), ("open", []))
+        self.assertEqual(st.record()["state"], "open")
+
+
+class Classes(unittest.TestCase):
+    """The rows of #2763, each red without its handling."""
+
+    def test_arm_cut_is_classified_and_scored(self):
+        st, ops, rec = F.build()
+        cut = {"wp": (10, 2, 0, 0, 1800 * 1000, 22), "wc": (229, 0, 0, 0, 100000, 229), "wc-api": (214, 0, 0, 0, 90000, 214)}
+        ops.status[STEM] = "FAILED"
+        ops.outputs[STEM] = {"decision": "release", "hits": 0, "patterns": {}, "files": {"conditions.txt": F.conditions(cut, CUT), "job.log": b"finalize start (job rc 22)\n"}}
+        o = run(st, ops)
+        self.assertEqual(st.cstate()["boxes"][STEM]["end"]["end"], "arm_cut")
+        self.assertTrue(o["closed"])
+        self.assertEqual(sum("NOT RUN" in r for r in o["rows"]), 1)   # only the cut arm; wc and wc-api matched and keep their counts
+        self.assertTrue(any("NOT RUN, arm cut by the 1800 s time cap; 10 expected, 2 unexpected of 12 seen." in r for r in o["rows"]), o["rows"])
+
+    def test_early_transient_death_gets_one_logged_rerun_on_the_spare_stem(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("apt failed", 10)
+        o = run(st, ops)
+        self.assertEqual(o["codes"], ["RERUN"])
+        self.assertEqual(ops.started, [SPARE])
+        self.assertEqual(o["status"], "open")
+        rc = st.record()
+        self.assertEqual([e["state"] for e in rc["stems"]], ["torn_down", "released"])
+        cs = st.cstate()
+        self.assertEqual(cs["boxes"][SPARE]["rerun_of"], STEM)
+        self.assertTrue(any("rerun %s as %s after APT_LOCK" % (STEM, SPARE) in x for x in cs["log"]))
+        # the rerun ends well: the round closes with rows from the rerun box
+        ops.status[SPARE], ops.outputs[SPARE] = "done", F.good_output()
+        o = run(st, ops)
+        self.assertTrue(o["closed"])
+        self.assertTrue(all(SPARE in r for r in o["rows"]), o["rows"])
+        self.assertEqual(o["issues"], [])
+
+    def test_a_second_transient_is_a_defect_the_cap_is_one_rerun_per_box(self):   # MUST 26
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("apt failed", 10)
+        run(st, ops)
+        ops.status[SPARE], ops.outputs[SPARE] = "FAILED", F.stop_output("apt failed", 10)
+        o = run(st, ops)
+        self.assertEqual(ops.started, [SPARE])   # no third box
+        self.assertEqual(st.cstate()["boxes"][SPARE]["end"]["code"], "TRANSIENT_REPEAT")
+        self.assertTrue(o["closed"])
+        self.assertEqual((o["rows"], [i["code"] for i in o["issues"]]), ([], ["TRANSIENT_REPEAT"]))
+
+    def test_a_transient_with_no_spare_stem_is_a_defect_with_a_code(self):
+        st, ops, rec = F.build(spares=False)
+        ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("apt failed", 10)
+        o = run(st, ops)
+        self.assertEqual(ops.started, [])
+        self.assertEqual([i["code"] for i in o["issues"]], ["NO_SPARE_STEM"])
+
+    def test_a_rerun_that_cannot_finish_before_the_deadline_is_not_started(self):
+        st, ops, rec = F.build(deadline_off=8000)
+        ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("apt failed", 10)
+        o = run(st, ops)
+        self.assertEqual(ops.started, [])
+        self.assertEqual([i["code"] for i in o["issues"]], ["RERUN_NO_TIME"])
+
+    def test_a_defect_opens_an_issue_with_the_cause_and_makes_no_row(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("node FAILED: reads [v18.1.0] @team #9 `x`", 11)
+        o = run(st, ops)
+        self.assertTrue(o["closed"])
+        self.assertEqual(o["rows"], [])
+        self.assertEqual([i["code"] for i in o["issues"]], ["NODE_V18"])
+        body = o["issues"][0]["body"]
+        for bad in ("@", "#9", "`x`"):
+            self.assertNotIn(bad, body)
+        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
+
+    def test_a_scan_hit_holds_the_outputs_and_names_families_and_counts_only(self):
+        st, ops, rec = F.build()
+        ops.status[STEM] = "done"
+        ops.outputs[STEM] = {"decision": "hold", "hits": 2, "patterns": {"cloudflare-token": 1, "mysql-url": 1}, "files": {"STOP.txt": b"SECRET-VALUE-XYZ"}}
+        o = run(st, ops)
+        cs = st.cstate()["boxes"][STEM]
+        self.assertEqual((cs["end"]["code"], cs["scan"]), ("SCAN_HIT", {"hits": 2, "patterns": {"cloudflare-token": 1, "mysql-url": 1}}))
+        self.assertNotIn("SECRET-VALUE-XYZ", repr(o) + repr(st.cs_bytes))
+        self.assertEqual(o["rows"], [])
+
+    def test_a_deadline_removes_the_box_without_reading_it_and_the_row_reads_deadline(self):   # MUST 27
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()   # even a box that says done is not read past the deadline
+        o = run(st, ops, now=F.CREATED + F.DEADLINE_OFF + 1)
+        self.assertFalse(any(c[0] in ("box_status", "fetch_scan") for c in ops.log))
+        self.assertEqual(st.cstate()["boxes"][STEM]["end"]["end"], "deadline")
+        self.assertTrue(o["closed"])
+        self.assertTrue(o["rows"] and all("NOT RUN, deadline" in r for r in o["rows"]))
+        self.assertEqual((ops.td.tokens, ops.td.vultr["instance"]), ({}, {}))
+
+    def test_start_killed_mid_run_is_swept_by_name_for_every_stem(self):   # MUST 19
+        st, ops, rec = F.build(state="minted")
+        # START died after the mint and after the create: the record names the token but the box exists with no instance id in it
+        ops.td.vultr["instance"]["00000009-0000-0000-0000-000000000009"] = "pfbox-" + STEM
+        ops.td.vultr["firewall"]["00000008-0000-0000-0000-000000000008"] = "pfbox-%s sentinel" % STEM
+        ops.td.vultr["instance"]["00000007-0000-0000-0000-000000000007"] = "postern-mail"
+        o = run(st, ops)
+        self.assertEqual(o["codes"], ["START_KILLED"])
+        self.assertEqual(ops.td.tokens, {})
+        self.assertEqual(list(ops.td.vultr["instance"].values()), ["postern-mail"])   # the resident is still there
+        self.assertEqual(ops.td.vultr["firewall"], {})
+        self.assertFalse(any(c[0] in ("box_status", "fetch_scan") for c in ops.log))
+        self.assertEqual([i["code"] for i in o["issues"]], ["START_KILLED"])
+        self.assertTrue(o["closed"])
+
+    def test_a_planned_stem_that_START_never_reached_is_cleaned_and_reported(self):
+        st, ops, rec = F.build(state="planned")
+        o = run(st, ops)
+        self.assertEqual(o["codes"], ["START_KILLED"])
+        self.assertTrue(o["closed"] and o["rows"] == [])
+
+    def test_kept_items_hold_the_round_open_and_an_issue_names_them_once(self):   # MUST 29, #2763 KEPT
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        ops.td.creds = 200   # the creds key never reads 404
+        issues = []
+        for n in range(T.RETRY_LIMIT + 3):
+            o = run(st, ops)
+            issues += o["issues"]
+            self.assertEqual((o["status"], o["rows"]), ("open", []))
+        self.assertEqual([i["code"] for i in issues], ["KEPT_PAST_LIMIT"])   # once
+        self.assertIn("creds", issues[0]["body"])
+        self.assertTrue(st.cstate()["hold"])
+        self.assertEqual(st.record()["stems"][0]["state"], "kept")
+        ops.td.creds = 404   # the next pass proves it gone
+        o = run(st, ops)
+        self.assertTrue(o["closed"])
+        self.assertFalse(st.cstate()["hold"])
+
+    def test_the_final_listing_deletes_an_owned_leftover_and_a_resident_stays(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        ops.td.vultr["instance"]["00000005-0000-0000-0000-000000000005"] = "pfbox-" + SPARE   # a stray box of a spare stem of this round
+        ops.td.vultr["instance"]["00000006-0000-0000-0000-000000000006"] = "my-temp"
+        o = run(st, ops)
+        self.assertTrue(o["closed"])
+        self.assertEqual(list(ops.td.vultr["instance"].values()), ["my-temp"])
+
+
+class Idempotent(unittest.TestCase):
+    def test_a_second_pass_after_close_changes_nothing(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        run(st, ops)
+        n = st.saves
+        calls = len(ops.log)
+        run(st, ops)
+        self.assertEqual((st.saves, len(ops.log)), (n, calls))
+
+    def test_every_save_is_a_legal_advance_of_the_record(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("apt failed", 10)
+        run(st, ops)
+        self.assertEqual(st.record()["counter"], rec["counter"] + 1)   # exactly one step per pass (record.check_advance ran in FakeStore.save)
+
+
+if __name__ == "__main__":
+    r = unittest.main(exit=False, verbosity=1).result
+    n = r.testsRun
+    print("COLLECT TESTS: ran %d" % n)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 22 else 1)

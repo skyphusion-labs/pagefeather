@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Round-level fakes for the COLLECT tests (#2762): a FakeStore that signs and checks like the real one (record.py and cstate.py, check_advance, replay), a FakeRoundOps over fakes.FakeOps, and
+build() that makes one signed record with its resources. Offline; every id is made up."""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import collect as CO  # noqa: E402
+import cstate as CS  # noqa: E402
+import plan as P  # noqa: E402
+import record as REC  # noqa: E402
+from fakes import FakeOps, UUID, TID  # noqa: E402
+from kinds import Refused  # noqa: E402
+
+TAG, SHA, KEY, RUN = "cq7k2m", "a" * 40, b"k" * 32, "run000000000001"
+CREATED, DEADLINE_OFF = 1_000_000, 36000
+NOW = CREATED + 5000
+
+
+def conditions(arms, failures="none"):
+    out = []
+    for a, (e, u, s, f, d, w) in sorted(arms.items()):
+        tot = e + u + s + f
+        out.append("arm %s tests: %s" % (a, json.dumps({"expected": e, "unexpected": u, "skipped": s, "flaky": f, "duration": d}, separators=(",", ":"))))
+        out.append("arm %s total: %d of expected %d for tier approach-a (%s)" % (a, tot, w, "MATCH" if tot == w else "MISMATCH, a README cell reads not measured"))
+    out.append("job failures: " + failures)
+    return "\n".join(out).encode()
+
+
+PASSING = {"wp": (22, 0, 0, 0, 640000, 22), "wc": (229, 0, 0, 0, 6000000, 229), "wc-api": (214, 0, 0, 0, 1000000, 214)}
+
+
+def good_output():
+    return {"decision": "release", "hits": 0, "patterns": {}, "files": {"conditions.txt": conditions(PASSING), "job.log": b"finalize start (job rc 0)\n"}}
+
+
+def stop_output(text, rc=None):
+    return {"decision": "release", "hits": 0, "patterns": {}, "files": {"STOP.txt": ("STOPPED: %s; job exit code %s" % (text, rc)).encode(), "job.log": b""}}
+
+
+class FakeStore:
+    def __init__(self, rec_bytes=None, cs_bytes=None, key=KEY):
+        self.key, self.rec_bytes, self.cs_bytes, self.saves, self.lock, self.history = key, rec_bytes, cs_bytes, 0, True, []
+        if rec_bytes:
+            self.history = [REC.open_signed(rec_bytes, key)["counter"]]
+
+    def load(self):
+        if not self.rec_bytes:
+            return None
+        try:
+            rec = REC.open_signed(self.rec_bytes, self.key)
+            REC.check_not_replayed(rec, self.history)
+            cs = CS.open_signed(self.cs_bytes, self.key, rec["run_id"]) if self.cs_bytes else CS.empty(rec["run_id"], "")
+        except Refused as e:
+            raise CO.RecordBad(str(e).split(":")[0])
+        return rec, cs
+
+    def save(self, rec, cs):
+        prev = REC.open_signed(self.rec_bytes, self.key)
+        REC.check_advance(prev, rec)   # the real rule: a step that adds a stem, moves a state back or skips the counter raises here
+        self.rec_bytes, self.cs_bytes = REC.seal(rec, self.key), CS.seal(cs, self.key)
+        self.history.append(rec["counter"])
+        self.saves += 1
+
+    def release_lock(self):
+        self.lock = False
+
+    def record(self):
+        return REC.open_signed(self.rec_bytes, self.key)
+
+    def cstate(self):
+        return CS.open_signed(self.cs_bytes, self.key, RUN) if self.cs_bytes else None
+
+
+class FakeRoundOps:
+    def __init__(self):
+        self.td = FakeOps()
+        self.td.azure = {}
+        self.log = self.td.calls
+        self.status, self.outputs, self.started = {}, {}, []
+        self.protected_tokens = ()
+
+    def box_status(self, stem):
+        self.log.append(("box_status", stem))
+        return self.status.get(stem, "running")
+
+    def fetch_scan(self, stem, kindkey, azure):
+        self.log.append(("fetch_scan", stem))
+        return self.outputs[stem]
+
+    def start_box(self, stem, view):
+        self.log.append(("start_box", stem))
+        n = 50 + len(self.started)
+        self.started.append(stem)
+        self.td.tokens[TID("%x" % n)[:32]] = stem + "-cf"
+        self.td.vultr["instance"][UUID(n)] = "pfbox-" + stem
+        return {"token_id": TID("%x" % n)[:32], "instance_id": UUID(n)}
+
+    def order(self, *names):
+        idx = [next(i for i, c in enumerate(self.log) if c[0] == n) for n in names]
+        return idx == sorted(idx)
+
+
+def build(kinds=("p-approach-a",), mode="canary", state="released", spares=True, deadline_off=DEADLINE_OFF):
+    """(store, ops, rec). One record for `kinds`, every primary stem in `state`, with the matching fake resources (token, instance, firewall, Azure rule)."""
+    r = P.make_plan(TAG, SHA, mode, list(kinds))
+    stems, ops = [], FakeRoundOps()
+    for i, j in enumerate(r["plan"]["jobs"]):
+        stems.append((j["box"], j["name"]))
+    if spares:
+        for s, k in list(stems):
+            stems.append((s[:-2] + "1%s" % s[-1], k))   # b01 -> b11: the spare stem of the same kind
+    rec = REC.new_record(RUN, SHA, mode, [j["name"] for j in r["plan"]["jobs"]], stems, CREATED, CREATED + deadline_off)
+    for i, e in enumerate(rec["stems"]):
+        if e["stem"] in [s for s, _ in stems[:len(r["plan"]["jobs"])]]:
+            e["state"] = state
+            if state in ("minted", "created", "released"):
+                e["token_id"] = TID("%x" % (i + 1))
+                ops.td.tokens[e["token_id"]] = e["stem"] + "-cf"
+            if state in ("created", "released"):
+                e["instance_id"] = UUID(i + 1)
+                ops.td.vultr["instance"][UUID(i + 1)] = "pfbox-" + e["stem"]
+    for j in r["plan"]["jobs"]:
+        if j.get("mysql_host"):
+            ops.td.azure.setdefault(j["mysql_host"], set()).add(j["box"])
+    for h in ("mr1214p-mysql-1", "mr1214p-mysql-2", "mr1214w-mysql-1", "mr1214w-mysql-2", "mr1214w-mysql-3"):
+        ops.td.azure.setdefault(h + ".mysql.database.azure.com", set())
+    rb = REC.seal(rec, KEY)
+    return FakeStore(rb), ops, rec

@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Tests of the rows, the PR artifact and the results PR (#2762 item 8; ernst TM-CA1216 MUST 23, 24, 25d).
+Run: python3 -I tests/conformance/round/results_test.py"""
+import base64
+import copy
+import json
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import results as R  # noqa: E402
+
+END_DONE = {"end": "done", "code": "DONE", "line": "", "rc": 0, "arms": {a: {"expected": e, "unexpected": u, "skipped": 0, "flaky": 0, "total": e + u, "want": e + u, "match": True}
+                                                                            for a, (e, u) in {"wp": (19, 3), "wc": (193, 36), "wc-api": (214, 0)}.items()}}
+INFO = {"tag": "cq7k2m", "sha": "a" * 40, "mode": "round", "date": "2026-12-17",
+        "boxes": {"cq7k2mp-b01": {"job": "p-approach-a", "site_kind": "approach-a", "arms": ["serial", "wp", "wc", "wc-api"], "arm_secs": 14400, "end": END_DONE, "rerun": False}}}
+
+
+def out_of(rows, issues=(), closed=True):
+    return {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": list(rows), "issues": list(issues), "closed": closed}
+
+
+class Rows(unittest.TestCase):
+    def test_rows_use_the_epic_tag_and_the_readme_reads_them(self):
+        rows, issues = R.build_rows(INFO)
+        self.assertEqual(issues, [])
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(rows[0].startswith("| #2548 approach A wp | Paid (approach A, Hyperdrive, Azure eastus) | 2026-12-17 | n/a | Main `aaaaaaaa`, box `cq7k2mp-b01`"))
+        self.assertIn("**19 expected, 3 unexpected of 22**, skipped 0.", rows[0])
+        R.validate_out(out_of(rows))
+        # the generator of the README accepts them (the one reader that must never exit 2)
+        import subprocess
+        text = "\n".join(["| Id | Plan | Date (UTC) | Wrangler | Command | Result |", "| --- | --- | --- | --- | --- | --- |"] + rows) + "\n"
+        rd = "<!-- conformance:begin run=#2548 -->\nx\n<!-- conformance:end -->\n"
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "r.md"), "w").write(rd)
+            open(os.path.join(d, "res.md"), "w").write(text)
+            p = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "tests", "ci", "readme_conformance.py"), os.path.join(d, "r.md"), os.path.join(d, "res.md")],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("19 of 22", open(os.path.join(d, "r.md")).read())
+
+    def test_a_canary_row_never_starts_with_the_epic_tag(self):
+        i = copy.deepcopy(INFO)
+        i["mode"] = "canary"
+        rows, _ = R.build_rows(i)
+        self.assertTrue(all(r.startswith("| ca1216-cq7k2m ") for r in rows))
+
+    def test_a_non_suite_kind_gets_an_arms_row_the_readme_does_not_read(self):
+        i = copy.deepcopy(INFO)
+        i["boxes"] = {"cq7k2mp-b03": {"job": "p-upgrade-a", "site_kind": "approach-a", "arms": ["upgrade"], "arm_secs": 0, "end": {"end": "done", "code": "DONE", "line": "", "rc": 0, "arms": {}}, "rerun": False}}
+        rows, _ = R.build_rows(i)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].startswith("| #2548-arms approach A upgrade upgrade |"))
+        R.validate_out(out_of(rows))
+
+    def test_a_defect_makes_an_issue_with_the_cause_and_no_row(self):
+        i = copy.deepcopy(INFO)
+        i["boxes"]["cq7k2mp-b01"]["end"] = {"end": "defect", "code": "JOB_FAILED", "line": "arm wc seed failed", "rc": 22, "arms": {}}
+        rows, issues = R.build_rows(i)
+        self.assertEqual(rows, [])
+        self.assertEqual([x["code"] for x in issues], ["JOB_FAILED"])
+        self.assertIn("```\narm wc seed failed\n```", issues[0]["body"])
+        R.validate_out(out_of([], issues))
+
+
+class Artifact(unittest.TestCase):
+    def test_a_hostile_row_or_issue_is_refused_as_data(self):   # MUST 24
+        rows, _ = R.build_rows(INFO)
+        good = out_of(rows)
+        R.validate_out(good)
+        bad_rows = [rows[0].replace("**19 expected", "**19 expected @team"), rows[0] + " extra", rows[0].replace("Main `aaaaaaaa`", "Main `aaaaaaaa` Closes #1"),
+                    rows[0].replace("| n/a |", "| n/a | x |"), rows[0].replace("2026-12-17", "2026-12-17\n| x"), "| #2548 x | y |", rows[0].replace("wp |", "wp ::add-mask::x |", 1)]
+        for r in bad_rows:
+            with self.assertRaises(ValueError, msg=r[:60]):
+                R.validate_out(out_of([r]))
+        for t in ("see #1234", "@someone", "::error::x", "```x"):
+            with self.assertRaises(ValueError, msg=t):
+                R.validate_out(out_of([], [{"title": "t", "code": "X", "body": t}]))
+        with self.assertRaises(ValueError):
+            R.validate_out(dict(good, extra=1))
+        with self.assertRaises(ValueError):
+            R.validate_out(dict(good, rows=rows * 30))
+
+    def test_an_issue_body_holds_one_code_block_at_most(self):
+        with self.assertRaises(ValueError):
+            R.validate_out(out_of([], [{"title": "t", "code": "X", "body": "```\na\n```\n```\nb\n```"}]))
+
+
+class Files(unittest.TestCase):
+    def test_apply_rows_appends_after_the_table_before_the_links(self):
+        t = "# Results\n\n| Id | a |\n| --- | --- |\n| x | y |\n\n[link](a)\n"
+        out = R.apply_rows(t, ["| new | row |"])
+        self.assertEqual(out.split("\n")[5:7], ["| new | row |", ""])
+        self.assertTrue(out.endswith("[link](a)\n"))
+        with self.assertRaises(ValueError):
+            R.apply_rows("no table", ["| r |"])
+
+
+class FakeApi:
+    def __init__(self, fail_at=None):
+        self.calls, self.fail_at = [], fail_at
+
+    def __call__(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if method == "GET" and "/git/ref/" in path:
+            return 200, {"object": {"sha": "b" * 40}}
+        if method == "POST" and path.endswith("/git/refs"):
+            return 201, {}
+        if method == "GET" and "/contents/" in path:
+            return 200, {"sha": "c" * 40}
+        if method == "PUT":
+            return 200, {}
+        if method == "POST" and path.endswith("/pulls"):
+            return 201, {"number": 4242}
+        if method == "POST" and path.endswith("/issues"):
+            return 201, {"number": 77}
+        return 404, {}
+
+
+class Pr(unittest.TestCase):
+    def test_the_pr_changes_only_the_two_files_through_the_contents_api_and_never_merges(self):
+        rows, _ = R.build_rows(INFO)
+        api = FakeApi()
+        n = R.open_pr(api, out_of(rows), {"docs/results.md": "R", "README.md": "M"})
+        self.assertEqual(n, 4242)
+        puts = [c for c in api.calls if c[0] == "PUT"]
+        self.assertEqual(sorted(c[1].split("/contents/")[1] for c in puts), ["README.md", "docs/results.md"])
+        self.assertEqual(base64.b64decode(puts[1][2]["content"]).decode(), "R")
+        self.assertTrue(all(c[2]["branch"] == "conformance-results/cq7k2m" for c in puts))
+        paths = " ".join(c[1] for c in api.calls)
+        for word in ("merge", "reviews", "auto_merge", "approve", "graphql", "workflows"):
+            self.assertNotIn(word, paths)
+        body = [c for c in api.calls if c[1].endswith("/pulls")][0][2]["body"]
+        self.assertNotRegex(body, r"(?i)\b(close[sd]?|fix(es|ed)?|resolve[sd]?)\b")
+        self.assertIn("Part of #2548", body)
+
+    def test_any_other_path_is_refused_before_one_api_call(self):   # MUST 24
+        rows, _ = R.build_rows(INFO)
+        for p in (".github/workflows/ci.yml", "docs/runbooks/conformance.md", "../README.md", "README.md/x", "tests/conformance/round/kinds.py"):
+            api = FakeApi()
+            with self.assertRaises(ValueError) as c:
+                R.open_pr(api, out_of(rows), {"docs/results.md": "R", p: "x"})
+            self.assertEqual((str(c.exception), api.calls), ("PATH_NOT_ALLOWED", []))
+
+    def test_an_invalid_artifact_opens_nothing(self):
+        api = FakeApi()
+        with self.assertRaises(ValueError):
+            R.open_pr(api, out_of(["| #2548 forged | row |"]), {"docs/results.md": "R"})
+        self.assertEqual([c for c in api.calls if c[0] in ("POST", "PUT")], [])
+
+    def test_a_failing_commit_stops_before_the_pr(self):
+        rows, _ = R.build_rows(INFO)
+        api = FakeApi()
+        orig = api.__call__
+        def broken(method, path, body=None):
+            return (500, {}) if method == "PUT" else orig(method, path, body)
+        with self.assertRaises(ValueError):
+            R.open_pr(broken, out_of(rows), {"docs/results.md": "R"})
+        self.assertFalse(any(c[1].endswith("/pulls") for c in api.calls))
+
+
+if __name__ == "__main__":
+    r = unittest.main(exit=False, verbosity=1).result
+    n = r.testsRun
+    print("RESULTS TESTS: ran %d" % n)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 11 else 1)

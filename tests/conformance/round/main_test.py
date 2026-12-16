@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""Tests of the COLLECT entry points and the outside world adapters (#2762; ernst TM-CA1216 MUST 12, 16, 23, 25, 31).
+Run: python3 -I tests/conformance/round/main_test.py. Every secret here is planted and fake; a run that prints one, or its base64, fails the suite."""
+import base64
+import contextlib
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
+import app_auth as AA  # noqa: E402
+import collect as CO  # noqa: E402
+import collect_io as IO  # noqa: E402
+import collect_main as M  # noqa: E402
+import pins  # noqa: E402
+import r2 as R2  # noqa: E402
+import record as REC  # noqa: E402
+import results as R  # noqa: E402
+import rfakes as F  # noqa: E402
+from parallel import Refused as PRefused  # noqa: E402
+from kinds import Refused as KRefused  # noqa: E402
+
+VALUES = {n: ("val-%s-" % n) + "q7" * 24 for n in M.ALL_SECRET_NAMES}
+
+
+def pins_file(d, values=VALUES):
+    p = os.path.join(d, "secret_pins.json")
+    with open(p, "w") as f:
+        json.dump({n: [pins.pin_of(n, v)] for n, v in values.items()}, f)
+    return p
+
+
+def no_secret_in(testcase, text):
+    for n, v in VALUES.items():
+        testcase.assertNotIn(v, text, n)
+        testcase.assertNotIn(base64.b64encode(v.encode()).decode(), text, n)
+        testcase.assertNotIn(base64.urlsafe_b64encode(v.encode()).decode(), text, n)
+
+
+class Cloud(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.pf = pins_file(self.d)
+        self.env = dict(VALUES)
+
+    def run_cloud(self, env=None, **kw):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = M.cloud(os.path.join(self.d, "out"), environ=self.env if env is None else env, now=F.NOW, pins_path=self.pf, **kw)
+        out = json.load(open(os.path.join(self.d, "out", "out.json")))
+        return rc, out, buf.getvalue()
+
+    def test_a_good_environment_with_no_round_runs_and_writes_a_valid_artifact(self):
+        rc, out, log = self.run_cloud(make_store=lambda sec: F.FakeStore(None), make_ops=lambda sec: None)
+        self.assertEqual((rc, out["status"]), (0, "no_round"))
+        R.validate_out(out)
+        no_secret_in(self, log + json.dumps(out))
+
+    def test_each_secret_replaced_in_turn_means_no_cloud_call_at_all(self):   # MUST 31, red case of the addendum
+        for name in M.CLOUD_SECRETS:
+            seen = []
+            env = dict(self.env, **{name: "attacker-controlled-value-" + "z" * 30})
+            rc, out, log = self.run_cloud(env, make_store=lambda sec: seen.append("store"), make_ops=lambda sec: seen.append("ops"))
+            self.assertEqual((seen, out["status"], out["codes"]), ([], "pin_refused", ["PIN_MISMATCH"]), name)
+            self.assertIn(name, out["issues"][0]["body"])
+            self.assertIn("A round may be open", out["issues"][0]["body"])
+            self.assertIn("COLLECT REFUSED PIN_MISMATCH %s" % name, log)
+            no_secret_in(self, log + json.dumps(out))
+            self.assertNotIn("attacker-controlled", log + json.dumps(out))
+
+    def test_an_absent_or_empty_secret_and_a_missing_pin_file_refuse_the_same_way(self):
+        for name in M.CLOUD_SECRETS:
+            for env in ({k: v for k, v in self.env.items() if k != name}, dict(self.env, **{name: ""})):
+                seen = []
+                rc, out, _ = self.run_cloud(env, make_store=lambda sec: seen.append(1))
+                self.assertEqual((seen, out["codes"]), ([], ["PIN_ABSENT"]), name)
+        seen = []
+        self.pf = os.path.join(self.d, "missing.json")
+        rc, out, _ = self.run_cloud(make_store=lambda sec: seen.append(1))
+        self.assertEqual((seen, out["codes"]), ([], ["PIN_FILE_BAD"]))
+
+    def test_an_exception_text_never_reaches_the_artifact_or_the_log(self):   # MUST 25e
+        def boom(sec):
+            raise RuntimeError("Vultr said default_password=%s" % VALUES["VULTR_API_KEY"])
+        rc, out, log = self.run_cloud(make_store=boom)
+        self.assertEqual((rc, out["codes"]), (1, ["RUNTIMEERROR"]))
+        no_secret_in(self, log + json.dumps(out))
+        self.assertNotIn("default_password", log + json.dumps(out))
+
+    def test_a_full_pass_against_the_fakes_leaks_no_planted_value_into_log_or_artifact(self):
+        st, ops, rec = F.build()
+        ops.status["cq7k2mp-b01"], ops.outputs["cq7k2mp-b01"] = "done", F.good_output()
+        rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
+        self.assertEqual((rc, out["status"], out["closed"], len(out["rows"])), (0, "closed", True, 3))
+        no_secret_in(self, log + json.dumps(out))
+
+    def test_the_workflow_secret_names_are_the_pinned_set(self):
+        self.assertEqual(len(set(M.ALL_SECRET_NAMES)), len(M.ALL_SECRET_NAMES))
+        self.assertEqual(set(VALUES) - set(M.ALL_SECRET_NAMES), set())
+
+
+class Pr(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.pf = pins_file(self.d)
+        rows, _ = R.build_rows(__import__("results_test").INFO)
+        self.out = {"status": "closed", "tag": "cq7k2m", "codes": [], "rows": rows, "closed": True,
+                    "issues": [{"title": "conformance round cq7k2m: x ended in JOB_FAILED", "code": "JOB_FAILED", "body": "Round cq7k2m. Code: JOB_FAILED.\n"}]}
+        os.makedirs(os.path.join(self.d, "in"))
+        json.dump(self.out, open(os.path.join(self.d, "in", "out.json"), "w"))
+        open(os.path.join(self.d, "results.md"), "w").write("| Id | a |\n| --- | --- |\n| x | y |\n")
+        open(os.path.join(self.d, "README.md"), "w").write("<!-- conformance:begin run=#2548 -->\nx\n<!-- conformance:end -->\n")
+
+    def go(self, env=None, api=None):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = M.pr(os.path.join(self.d, "in"), environ=env or VALUES, api=api, readme=os.path.join(self.d, "README.md"), results=os.path.join(self.d, "results.md"), pins_path=self.pf)
+        return rc, buf.getvalue()
+
+    def test_the_pr_job_opens_the_issue_then_the_pr(self):
+        from results_test import FakeApi
+        api = FakeApi()
+        rc, log = self.go(api=api)
+        self.assertEqual(rc, 0)
+        self.assertEqual([c[1].rsplit("/", 1)[1] for c in api.calls if c[0] == "POST"], ["issues", "refs", "pulls"])
+        self.assertIn("pr 4242", log)
+
+    def test_a_replaced_app_key_makes_no_api_call(self):
+        from results_test import FakeApi
+        api = FakeApi()
+        rc, log = self.go(env=dict(VALUES, GH_APP_PRIVATE_KEY="not-the-pinned-key-" + "z" * 30), api=api)
+        self.assertEqual((rc, api.calls), (1, []))
+        self.assertIn("PIN_MISMATCH GH_APP_PRIVATE_KEY", log)
+
+    def test_the_app_id_constant_must_be_set_by_a_reviewed_pr(self):
+        rc, log = self.go()
+        self.assertEqual(rc, 1)
+        self.assertIn("APP_ID_NOT_SET", log)
+
+    def test_a_tampered_artifact_is_refused_as_data(self):
+        self.out["rows"][0] = self.out["rows"][0].replace("Main", "@x Main")
+        json.dump(self.out, open(os.path.join(self.d, "in", "out.json"), "w"))
+        from results_test import FakeApi
+        api = FakeApi()
+        with self.assertRaises(ValueError):
+            self.go(api=api)
+        self.assertEqual(api.calls, [])
+
+
+class FakeR2:
+    def __init__(self):
+        self.o, self.puts = {}, []
+
+    def get(self, k):
+        return (200, self.o[k]) if k in self.o else (404, b"")
+
+    def put(self, k, d):
+        self.o[k] = d
+        self.puts.append(k)
+        return 200
+
+    def delete(self, k):
+        self.o.pop(k, None)
+        return 204
+
+    def exists(self, k):
+        return k in self.o
+
+    def list(self, p):
+        return sorted(k for k in self.o if k.startswith(p))
+
+
+class Store(unittest.TestCase):
+    def seeded(self, **kw):
+        st0, ops, rec = F.build(**kw)
+        r = FakeR2()
+        r.o[REC.record_key(F.RUN)] = st0.rec_bytes
+        r.o[REC.history_key(F.RUN, 1)] = st0.rec_bytes
+        r.o[REC.LOCK_KEY] = F.RUN.encode()
+        return IO.RoundStore(r, F.KEY), r, ops
+
+    def test_no_run_means_no_round(self):
+        self.assertIsNone(IO.RoundStore(FakeR2(), F.KEY).load())
+
+    def test_the_open_round_is_verified_and_a_save_writes_history_state_and_record(self):
+        st, r, ops = self.seeded()
+        rec, cs = st.load()
+        rec["counter"] += 1
+        rec["stems"][0]["state"] = "ended"
+        cs["counter"] += 1
+        st.save(rec, cs)
+        self.assertEqual(r.puts, [REC.history_key(F.RUN, 2), "run/%s/collect.json" % F.RUN, REC.record_key(F.RUN)])
+        self.assertEqual(st.load()[0]["stems"][0]["state"], "ended")
+
+    def test_a_save_that_breaks_the_advance_rule_writes_nothing(self):
+        st, r, ops = self.seeded()
+        rec, cs = st.load()
+        rec["counter"] += 2
+        with self.assertRaises(CO.RecordBad):
+            st.save(rec, cs)
+        self.assertEqual(r.puts, [])
+
+    def test_a_forged_a_replayed_and_a_double_open_record_are_refused(self):
+        st, r, ops = self.seeded()
+        good = r.o[REC.record_key(F.RUN)]
+        r.o[REC.record_key(F.RUN)] = good.replace(b"cq7k2mp-b01", b"cq7k2mp-b02", 1)
+        with self.assertRaises(CO.RecordBad) as c:
+            st.load()
+        self.assertEqual(c.exception.code, "RECORD_MAC")
+        r.o[REC.record_key(F.RUN)] = good
+        r.o[REC.history_key(F.RUN, 5)] = good
+        with self.assertRaises(CO.RecordBad) as c:
+            st.load()
+        self.assertEqual(c.exception.code, "RECORD_REPLAY")
+
+    def test_a_record_under_another_run_id_is_refused(self):
+        st, r, ops = self.seeded()
+        r.o["run/run00000000ffff/record.json"] = r.o[REC.record_key(F.RUN)]
+        with self.assertRaises(CO.RecordBad):
+            st.load()
+
+    def test_the_lock_is_released_and_read_gone(self):
+        st, r, ops = self.seeded()
+        st.release_lock()
+        self.assertNotIn(REC.LOCK_KEY, r.o)
+
+
+class OutsideWorld(unittest.TestCase):
+    def test_r2_signs_only_the_run_prefix(self):
+        kw = dict(endpoint="https://x.r2.cloudflarestorage.com", bucket="bkt", kid="id", secret="sec")
+        self.assertIn("X-Amz-Signature=", R2.presign("GET", key="run/run0/record.json", query=None, **kw))
+        for bad in ("box/cq7k2mp-b01/creds.env", "run/../box/x", "run//x", "/run/x", "runx/y", "run/" + "a" * 300, None):
+            with self.assertRaises(R2.R2Refused, msg=str(bad)[:20]):
+                R2.presign("GET", key=bad, query=None, **kw) if bad is not None else R2.presign("GET", key=None, query={"prefix": "box/"}, **kw)
+        with self.assertRaises(R2.R2Refused):
+            R2.R2("http://x", "b", "i", "s")
+
+    def test_a_truncated_list_is_refused_not_read_as_whole(self):
+        r = R2.R2("https://x.r2.cloudflarestorage.com", "b", "i", "s", opener=lambda req: (200, b"<IsTruncated>true</IsTruncated><Key>run/a</Key>"))
+        with self.assertRaises(R2.R2Refused):
+            r.list("run/")
+
+    def test_arm_urls_use_the_group_of_the_server_and_refuse_the_live_host(self):
+        seen = []
+        arm = IO.ArmClient("tok", "SUB", opener=lambda req: (seen.append((req.get_method(), req.full_url)) or (200, b'{"name":"cq7k2mp-b01","value":[{"name":"cq7k2mp-b01"}]}')))
+        self.assertEqual(arm.get("mr1214p-mysql-1.mysql.database.azure.com", "cq7k2mp-b01"), (200, "cq7k2mp-b01"))
+        self.assertEqual(arm.list("mr1214p-mysql-1.mysql.database.azure.com"), ["cq7k2mp-b01"])
+        self.assertIn("/resourceGroups/rg-mr1214p-mysql-1/providers/Microsoft.DBforMySQL/flexibleServers/mr1214p-mysql-1/firewallRules/cq7k2mp-b01?api-version=", seen[0][1])
+        n = len(seen)
+        for h in ("pf-mysql-test.mysql.database.azure.com", "mr1214p-mysql-9.mysql.database.azure.com"):
+            with self.assertRaises(KRefused):
+                arm.delete(h, "cq7k2mp-b01")
+        self.assertEqual(len(seen), n)
+
+    def test_only_two_named_members_are_read_from_the_output_archive(self):
+        d = tempfile.mkdtemp()
+        with tarfile.open(os.path.join(d, "out.tgz"), "w:gz") as t:
+            for name, data in (("./conditions.txt", b"c"), ("job.log", b"j"), ("../evil", b"e"), ("results-wp.json", b"r"), ("big/conditions.txt", b"b")):
+                ti = tarfile.TarInfo(name)
+                ti.size = len(data)
+                t.addfile(ti, io.BytesIO(data))
+            ti = tarfile.TarInfo("link")
+            ti.type, ti.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            t.addfile(ti)
+            ti = tarfile.TarInfo("conditions.txt")   # a second, oversized member of the same name
+            ti.size = IO.MEMBER_MAX + 1
+            t.addfile(ti, io.BytesIO(b"x" * (IO.MEMBER_MAX + 1)))
+        open(os.path.join(d, "STOP.txt"), "w").write("STOPPED")
+        got = IO._read_members(d)
+        self.assertEqual(sorted(got), ["STOP.txt", "conditions.txt", "job.log"])
+        self.assertEqual(got["conditions.txt"], b"c")
+
+    def test_the_app_token_asks_for_one_repo_and_three_permissions_and_is_masked(self):
+        calls = []
+
+        class Resp:
+            def __init__(self, s, b):
+                self.status, self.b = s, b
+
+            def read(self):
+                return self.b
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def opener(req, timeout=0):
+            calls.append((req.get_method(), req.full_url, req.data))
+            if req.full_url.endswith("/installation"):
+                return Resp(200, b'{"id": 9}')
+            return Resp(201, b'{"token": "ghs_planted_token_value"}')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            api = AA.installation_api(123, "PEM", "skyphusion-labs/pagefeather", opener=opener, sign=lambda pem, msg: b"sig")
+        body = json.loads(calls[1][2])
+        self.assertEqual(body, {"repositories": ["pagefeather"], "permissions": {"contents": "write", "pull_requests": "write", "issues": "write"}})
+        self.assertNotIn("workflows", json.dumps(body))
+        self.assertEqual(buf.getvalue().strip(), "::add-mask::ghs_planted_token_value")
+        self.assertEqual(AA.make_jwt(1, "PEM", now=1000, sign=lambda p, m: b"s").count("."), 2)
+
+
+class FakeBroker:
+    """The names of broker.py that BrokerOps calls, recording each call."""
+    OWN_IDS, BASE_TOKEN_IDS, JOB_TOKEN_SHAPE, JOB_ACCT = {"o" * 32}, {"b" * 32}, "account", "a" * 32
+
+    def __init__(self):
+        self.calls, self.REVOKED = [], set()
+
+    def configure_round(self, *a):
+        self.calls.append(("configure", a[0]))
+
+    def load_round_state(self):
+        self.calls.append(("state",))
+
+    def vultr_api(self, m, p):
+        self.calls.append((m, p))
+        return 200, {"instance": {"label": "pfbox-x"}, "firewall_group": {"description": "d"}}
+
+    def vultr_list(self, p, k):
+        return [{"id": "1", "label": "pfbox-a", "description": "pfbox-b sentinel"}]
+
+    def token_path(self, shape, what, acct, tid=""):
+        return "/t/%s/%s" % (what, tid)
+
+    def readtok(self, n):
+        return "tok"
+
+    def cf(self, tok, m, p, body=None):
+        self.calls.append((m, p))
+        return 200, {"result": {"name": "cq7k2mp-b01-cf"}}
+
+    def s3(self, m, key=None, q=None):
+        return 404, b""
+
+    def purge_prefix(self, p):
+        return {"ok": True}
+
+    def box_status(self, stem):
+        return "done"
+
+    def fetch_outputs(self, stem, dest):
+        assert stem in self.REVOKED
+        os.makedirs(dest)
+        open(os.path.join(dest, "STOP.txt"), "w").write("S")
+        return {"rc": 0}
+
+    def scan_outputs(self, dest, stem, azure):
+        return {"decision": "release", "hits": 0, "patterns": {}}
+
+
+class Ops(unittest.TestCase):
+    def test_raw_calls_map_to_the_broker_and_each_lane_is_configured_once(self):
+        b = FakeBroker()
+        ops = IO.BrokerOps(b, "cq7k2m", {}, tempfile.mkdtemp(), arm=None).prime()
+        self.assertEqual([c for c in b.calls if c[0] == "configure"], [("configure", "p"), ("configure", "w")])
+        self.assertEqual(ops.protected_tokens, frozenset({"o" * 32, "b" * 32}))
+        self.assertEqual(ops.vultr_get("instance", "1"), (200, "pfbox-x"))
+        self.assertEqual(ops.vultr_get("firewall", "1"), (200, "d"))
+        self.assertEqual(ops.vultr_list("firewall"), [("1", "pfbox-b sentinel")])
+        self.assertEqual(ops.cf_token_get("c" * 32), (200, "cq7k2mp-b01-cf"))
+        self.assertEqual(ops.creds_status("cq7k2mp-b01"), 404)
+        self.assertEqual(len([c for c in b.calls if c[0] == "configure"]), 2)
+        ops.box_status("cq7k2mp-b01")
+        ops.box_status("cq7k2mw-b01")
+        self.assertEqual(len([c for c in b.calls if c[0] == "configure"]), 4)   # a lane switch configures again
+
+    def test_fetch_needs_the_revoke_mark_and_leaves_no_directory_behind(self):
+        b = FakeBroker()
+        root = tempfile.mkdtemp()
+        ops = IO.BrokerOps(b, "cq7k2m", {}, root, arm=None)
+        with self.assertRaises(AssertionError):
+            ops.fetch_scan("cq7k2mp-b01", "approach-a-az", True)
+        ops.mark_revoked("cq7k2mp-b01")
+        r = ops.fetch_scan("cq7k2mp-b01", "approach-a-az", True)
+        self.assertEqual((r["decision"], r["files"]), ("release", {"STOP.txt": b"S"}))
+        self.assertEqual(os.listdir(root), [])
+
+    def test_the_rerun_without_a_start_helper_refuses_by_name(self):
+        with self.assertRaises(KRefused) as c:
+            IO.BrokerOps(FakeBroker(), "cq7k2m", {}, tempfile.mkdtemp(), arm=None).start_box("cq7k2mp-b11", {})
+        self.assertEqual(c.exception.code, "RERUN_NOT_WIRED")
+
+
+if __name__ == "__main__":
+    r = unittest.main(exit=False, verbosity=1).result
+    n = r.testsRun
+    print("MAIN TESTS: ran %d" % n)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 24 else 1)

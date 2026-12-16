@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""What ended a box, and what it scored (#2762 items 3 and 4, #2763 rows "arm cut", "early transient death", "node v18", "v0.5.0 grants 404").
+
+  safe_line(text, n=120)            the log line that names the end: printable ASCII, no `@`, `#`, backtick or `::`, cut to a fixed length (ernst TM-CA1216 MUST 24)
+  parse_conditions(text)            conditions.txt read by a FIXED schema: only whole numbers and listed words are kept (MUST 24)
+  arm_cut_only(scores, arm_secs)    True when every arm that missed its total was cut by the ARM_SECS time cap and nothing else failed
+  classify_end(ctx)                 -> {"end": done|arm_cut|transient|defect|deadline, "code", "line", "arms", "rc"}
+
+Box output is attacker-shaped (it runs third-party test suites). Nothing here returns a string a box typed except through `safe_line`, and `safe_line`
+output is only ever shown inside a code block. The scoring is a port of the lead kit's canary.py (arm_cut_only) and score.py; the kit was not readable
+from the crew seat, so the rules below are written from box-job.sh (what it writes and when it calls a total a MISMATCH) and are stated in the runbook.
+Stdlib only; runs under `python3 -I`.
+"""
+import json
+import re
+
+LINE_LEN = 120
+SUITE_ARMS = ("wp", "wc", "wc-api")
+STATS_KEYS = ("expected", "unexpected", "skipped", "flaky")
+CUT_SLACK_S = 120          # a suite arm whose Playwright duration is within this of ARM_SECS was stopped by the cap, not by itself
+EARLY_LINE = "no arm report"
+
+# the exit codes of box-job.sh, and what a recurrence means (#2763): transient = a retry can fix it, defect = a human must
+TRANSIENT_RC = {10: "APT_LOCK", 12: "TF_DOWNLOAD", 13: "CLONE", 14: "TOKEN_VERIFY", 15: "FIXTURE_PRESIGN", 24: "AZURE_HOST_WAIT", 25: "BOX_STACK"}
+DEFECT_RC = {11: "NODE_INSTALL", 19: "PREFLIGHT_REFUSED", 20: "BOX_JOB", 21: "SITE_STILL_UP", 22: "JOB_FAILED", 23: "BOX_JOB"}
+GRANTS_404 = re.compile(r"grants?[^\n]{0,80}404|404[^\n]{0,80}grants?", re.I)   # v0.5.0 grants 404 (#2755): a transient if it recurs
+NODE_OLD = re.compile(r"node(\.js)? v?18\b|reads \[v18", re.I)                      # node v18 on the box (#2755): a recurrence is a defect
+
+_BAD = re.compile(r"[^\x20-\x7e]")
+_STRIP = re.compile(r"[@#`]")
+_STATS = re.compile(r"^arm (wp|wc|wc-api) tests: (\{.*\})\s*$", re.M)
+_TOTAL = re.compile(r"^arm (wp|wc|wc-api) total: ([0-9]{1,7}) of expected ([0-9]{1,7}) for tier ([a-z][a-z-]{0,19}) \((MATCH|MISMATCH)", re.M)
+_RC = re.compile(r"finalize start \(job rc ([0-9]{1,3})\)")
+_STOP_RC = re.compile(r"job exit code ([0-9]{1,3})")
+_JOBFAIL = re.compile(r"^job failures: (.*)$", re.M)
+_ONLY_TOTAL_FAIL = re.compile(r"^arm (wp|wc|wc-api): test total [0-9]{1,7} is not the expected [0-9]{1,7} for tier [a-z-]{1,20}: not measured$")
+
+
+def safe_line(text, n=LINE_LEN):
+    """Printable ASCII only; `@`, `#` and backticks removed (no mention, no issue reference, no code-span break); `::` cannot form a workflow command; cut to n.
+    The result is shown inside a code block and nowhere else (MUST 24)."""
+    t = text.decode("utf-8", "replace") if isinstance(text, (bytes, bytearray)) else str(text)
+    t = _BAD.sub(" ", t)
+    t = _STRIP.sub("", t)
+    t = re.sub(r":{2,}", ":", t)
+    t = re.sub(r" +", " ", t).strip()
+    return t[:n]
+
+
+def expected_total(arm, kind):
+    """The totals of box-job.sh expected_total (wc-api is 244 on the DO SQL tiers, else 214)."""
+    if arm == "wp":
+        return 22
+    if arm == "wc":
+        return 229
+    if arm == "wc-api":
+        return 244 if kind in ("b-dosql", "paid-dosql") else 214
+    return 0
+
+
+def _int(v, hi=10 ** 7):
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= hi else None
+
+
+def parse_conditions(text):
+    """{"arms": {arm: {"expected","unexpected","skipped","flaky","duration_ms","total","want","match"}}, "jobfail": [safe strings], "none": bool}.
+    Only integers and the words MATCH or MISMATCH are taken from the box; every other value is dropped. A line that does not fit the schema is not read."""
+    t = text.decode("utf-8", "replace") if isinstance(text, (bytes, bytearray)) else (text or "")
+    arms = {}
+    for m in _STATS.finditer(t):
+        try:
+            d = json.loads(m.group(2))
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        row = {k: _int(d.get(k)) for k in STATS_KEYS}
+        dur = d.get("duration")
+        row["duration_ms"] = int(dur) if isinstance(dur, (int, float)) and not isinstance(dur, bool) and 0 <= dur <= 10 ** 9 else None
+        if None in [row[k] for k in STATS_KEYS]:
+            continue
+        arms[m.group(1)] = row
+    for m in _TOTAL.finditer(t):
+        a = arms.setdefault(m.group(1), {k: None for k in STATS_KEYS + ("duration_ms",)})
+        a["total"], a["want"], a["match"] = int(m.group(2)), int(m.group(3)), m.group(5) == "MATCH"
+    jf = _JOBFAIL.search(t)
+    raw = jf.group(1).strip() if jf else ""
+    parts = [] if raw in ("", "none") else [p.strip() for p in raw.split(";") if p.strip()]
+    return {"arms": arms, "jobfail": parts, "none": raw == "none"}
+
+
+def arm_cut_only(cond, arm_secs):
+    """The port of the kit's arm_cut_only. True when (a) at least one suite arm missed its total, (b) each such arm ran to within CUT_SLACK_S of ARM_SECS, so the time cap
+    stopped it, (c) every job failure is the fixed "test total ... not measured" sentence of a missed total, and (d) no other arm failed. Anything else is not a cut."""
+    missed = [a for a, r in cond["arms"].items() if a in SUITE_ARMS and r.get("match") is False]
+    if not missed or not cond["jobfail"]:
+        return False
+    cap_ms = (int(arm_secs) - CUT_SLACK_S) * 1000
+    for a in missed:
+        d = cond["arms"][a].get("duration_ms")
+        if d is None or d < cap_ms:
+            return False
+    return all(_ONLY_TOTAL_FAIL.match(p) and _ONLY_TOTAL_FAIL.match(p).group(1) in missed for p in cond["jobfail"])
+
+
+def job_rc(job_log, stop_txt):
+    """The exit code of the box job: job.log "finalize start (job rc N)", else STOP.txt "job exit code N", else None."""
+    for blob, rx in ((job_log, _RC), (stop_txt, _STOP_RC)):
+        m = rx.search(blob.decode("utf-8", "replace") if isinstance(blob, (bytes, bytearray)) else (blob or ""))
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _text(b):
+    return b.decode("utf-8", "replace") if isinstance(b, (bytes, bytearray)) else (b or "")
+
+
+def _last_line(job_log):
+    lines = [x for x in _text(job_log).splitlines() if x.strip()]
+    for x in reversed(lines):
+        if "FAILED" in x or "STOP" in x:
+            return x
+    return lines[-1] if lines else ""
+
+
+def classify_end(ctx):
+    """ctx: {"deadline": bool, "scan": "release"|"hold", "status": "done"|"FAILED"|"running", "kind": site kind, "arm_secs": int, "arms": [requested arms],
+             "files": {"conditions.txt": bytes, "STOP.txt": bytes, "job.log": bytes}}  (files only when the scan released them)
+    Returns {"end", "code", "line", "arms", "rc"}. `line` is safe_line text or "" and `arms` holds integers only."""
+    out = {"end": "defect", "code": "UNCLASSIFIED", "line": "", "arms": {}, "rc": None}
+    if ctx.get("deadline"):
+        out.update(end="deadline", code="DEADLINE")
+        return out   # MUST 27: nothing is read from the box
+    if ctx.get("scan") != "release":
+        out.update(end="defect", code="SCAN_HIT")
+        return out   # the hits are family names and counts, kept by the caller; no byte of the output is shown
+    files = ctx.get("files") or {}
+    cond = parse_conditions(files.get("conditions.txt", b""))
+    out["arms"] = {a: {k: v for k, v in r.items() if v is not None} for a, r in cond["arms"].items()}
+    stop, log = files.get("STOP.txt", b""), files.get("job.log", b"")
+    out["rc"] = job_rc(log, stop)
+    status = ctx.get("status")
+    if status == "done" and not stop and out["rc"] in (0, None) and not cond["jobfail"]:
+        want = [a for a in ctx.get("arms", []) if a in SUITE_ARMS]
+        if all(cond["arms"].get(a, {}).get("match") for a in want):
+            out.update(end="done", code="DONE")
+            return out
+    text = _text(stop) + "\n" + _text(log)
+    out["line"] = safe_line(_text(stop).splitlines()[0] if _text(stop).strip() else _last_line(log))
+    if arm_cut_only(cond, ctx.get("arm_secs") or 0):
+        out.update(end="arm_cut", code="ARM_CUT")
+        return out
+    measured = any(r.get("total") is not None for r in cond["arms"].values())
+    rc = out["rc"]
+    if NODE_OLD.search(text):
+        out.update(end="defect", code="NODE_V18")
+    elif rc in DEFECT_RC:
+        out.update(end="defect", code=DEFECT_RC[rc])
+    elif not measured and (rc in TRANSIENT_RC or GRANTS_404.search(text)):
+        out.update(end="transient", code=TRANSIENT_RC.get(rc, "GRANTS_404"))
+    else:
+        out.update(end="defect", code="UNCLASSIFIED" if measured or rc is None else "MEASURED_FAILURE")
+    return out
