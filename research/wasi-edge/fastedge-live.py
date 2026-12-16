@@ -1,6 +1,7 @@
 """Deploy the synthetic WASI WordPress fixture to FastEdge and verify cleanup."""
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -646,7 +647,71 @@ def verify_woo_stages(origin, key, results, binary_state=False):
         raise RuntimeError('The saved WooCommerce order was not restored by a separate request')
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False):
+def verify_site(origin, key, results):
+    route = '/site/wp-json/wp/v2/posts'
+    title = 'Pagefeather durable REST entry'
+    revised = title + ' updated'
+
+    def request(name, path, status, *, data=None, auth=None, probe=True, html=False):
+        headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+        if probe:
+            headers['X-Pagefeather-Probe'] = key
+        if auth:
+            headers['Authorization'] = auth
+        if data is not None:
+            headers['Content-Type'] = 'application/json'
+        req = Request(origin + path, headers=headers, data=json.dumps(data).encode() if data is not None else None)
+        started = time.monotonic()
+        try:
+            response = HTTP.open(req, timeout=10)
+        except HTTPError as error:
+            response = error
+        with response:
+            record = {'status': response.status, 'ms': round((time.monotonic() - started) * 1000, 1)}
+            results[name] = record
+            if response.status != status:
+                raise RuntimeError(f'WordPress site {name} returned HTTP {response.status}, expected {status}')
+            if not probe:
+                return None
+            if html:
+                return response.read()
+            if response.headers.get_content_type() != 'application/json':
+                raise RuntimeError(f'WordPress site {name} returned an unexpected response type')
+            return json.load(response)
+
+    request('private_gate', '/site/', 404, probe=False)
+    initial = request('initial_homepage', '/site/', 200, html=True)
+    if b'Hello world!' not in initial or not initial.rstrip().endswith(b'</html>'):
+        raise RuntimeError('WordPress did not serve the seeded front page')
+
+    denied = request('wordpress_denies_unauthenticated_write', route, 401, data={'title': title, 'status': 'publish'})
+    results['wordpress_denies_unauthenticated_write']['code'] = denied.get('code')
+    credentials = request('setup', '/site/setup', 201, data={})
+    auth = 'Basic ' + base64.b64encode(f"{credentials['username']}:{credentials['password']}".encode()).decode()
+    request('setup_replay', '/site/setup', 409, data={})
+
+    created = request('create_post', route, 201, auth=auth, data={'title': title, 'status': 'publish'})
+    post_id = created['id']
+    if created.get('status') != 'publish' or created['title']['rendered'] != title or post_id < 1:
+        raise RuntimeError('WordPress did not publish the REST post')
+    results['create_post']['post_id'] = post_id
+    item_route = f'{route}/{post_id}'
+    read = request('read_post', item_route, 200)
+    if read['id'] != post_id or read['title']['rendered'] != title:
+        raise RuntimeError('A separate request did not restore the published post')
+    edited = request('update_post', item_route, 200, auth=auth, data={'title': revised})
+    if edited['id'] != post_id or edited['title']['rendered'] != revised:
+        raise RuntimeError('WordPress did not update the post')
+    reread = request('read_updated_post', item_route, 200)
+    if reread['title']['rendered'] != revised:
+        raise RuntimeError('A separate request did not restore the update')
+    page = request('updated_homepage', '/site/', 200, html=True)
+    if revised.encode() not in page:
+        raise RuntimeError('The normal WordPress front page did not render the updated post')
+    results['updated_homepage']['bytes'] = len(page)
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -716,6 +781,8 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             write_state()
             app_params['secrets']['PF_WASI_WOO_SNAPSHOT_SECRET'] = {'id': signing_id}
             app_params.setdefault('env', {})['PF_WASI_WOO_BINARY_STATE'] = '1'
+        if site:
+            app_params.setdefault('env', {})['PF_WASI_SITE'] = '1'
         if woo_stages:
             app_params.setdefault('env', {})['PF_WASI_WOO_STAGES'] = '1'
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
@@ -730,7 +797,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             raise RuntimeError('The deployed app does not match the requested generated origin and binary')
         print(f'App {state["app"]} active at its generated hostname.', flush=True)
         public_ready(origin)
-        if durable and not (resume_uploads or cache_revisions):
+        if durable and not (resume_uploads or cache_revisions or site):
             state['durable'] = {}
             verify_durable(origin, durable['secret'], state['durable'])
         if cron:
@@ -765,7 +832,10 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             public_ready(peer_origin)
             state['object_cache'] = {}
             verify_object_cache(origin, peer_origin, app_key, state['object_cache'])
-        if woo_stages:
+        if site:
+            state['site'] = {}
+            verify_site(origin, app_key, state['site'])
+        elif woo_stages:
             state['woo_stages'] = {}
             verify_woo_stages(origin, app_key, state['woo_stages'], binary_state)
             seed_mode = 'binary' if binary_seed else 'sql'
@@ -828,12 +898,16 @@ def main():
     parser.add_argument('--woo-stages', action='store_true', help='Exercise the Store API over separate requests')
     parser.add_argument('--system-allocator', action='store_true', help='Use the system allocator for the WooCommerce fixture')
     parser.add_argument('--binary-seed', action='store_true', help='Load the staged SQLite image instead of replaying SQL')
+    parser.add_argument('--site', action='store_true', help='Exercise WordPress site requests and durable REST writes')
     parser.add_argument('--binary-state', action='store_true', help='Carry signed SQLite page snapshots between requests')
     args = parser.parse_args()
     if args.binary_state and not args.binary_seed:
         parser.error('--binary-state requires --binary-seed')
-    if args.binary_seed and not args.woo_stages:
-        parser.error('--binary-seed requires --woo-stages')
+    if args.site and (not args.durable_config or args.woocommerce or args.woo_stages or args.guest_cache
+                      or args.cron or args.uploads or args.cache_revisions):
+        parser.error('--site requires its own --durable-config run')
+    if args.binary_seed and not (args.woo_stages or args.site):
+        parser.error('--binary-seed requires --woo-stages or --site')
     if args.woo_stages and (not args.woocommerce or args.durable_config or args.object_cache_config or args.mail_config or args.guest_cache):
         parser.error('--woo-stages requires --woocommerce and its own run')
     if args.system_allocator and not args.woocommerce:
@@ -861,7 +935,7 @@ def main():
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
-            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state)
+            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state, args.site)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

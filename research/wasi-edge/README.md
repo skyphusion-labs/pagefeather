@@ -108,6 +108,32 @@ python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
   "$run/evidence.json" --token-file "$gcore_token"
 ```
 
+## Exercise a WordPress site with durable REST writes
+
+Stage the ordinary WordPress fixture with `--binary-seed` and build it
+with FastEdge Secrets Manager. Use a fresh durable bridge for the
+site. The bridge keeps a single versioned SQLite snapshot and accepts a
+write only when its revision matches the one the request loaded.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/site.json" --token-file "$gcore_token" \
+  --durable-config "$run/bridge.json" --site --binary-seed
+```
+
+The private fixture serves the WordPress front page at `/site/`.
+The first setup request creates a WordPress application password,
+which the harness holds in memory. The standard WordPress posts REST
+endpoint checks that password before accepting writes. The smoke
+checks the private gate, setup replay, and authenticated post
+creation and editing. It then checks the updated post through a
+separate REST read and front-page request.
+
+The site fixture covers the front page and posts REST routes. Follow
+the [stack readiness gates](HANDOFF.md) for browser assets, login,
+installation, and operating workflows.
+[Change request #2711](https://github.com/skyphusion-labs/pagefeather/issues/2711)
+
 ## Probe durable SQLite over HTTPS
 
 The fixture has a protected `/wordpress/durable` route. This route uses

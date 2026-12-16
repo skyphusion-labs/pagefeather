@@ -1,0 +1,29 @@
+# FastEdge stack readiness
+
+This work is tracked in [the FastEdge stack epic](https://github.com/skyphusion-labs/pagefeather/issues/2710).
+The first CLI integration starts after the stack gates below have
+live evidence on the tested plan.
+
+| Gate | Evidence required |
+| --- | --- |
+| WordPress site | A generated FastEdge hostname serves the public site, static assets, login, admin, and normal REST routes. A write survives a fresh invocation. Authenticated writes and private responses keep their access and cache rules. |
+| Database | A fresh install and upgrade use an operator-owned database. Verify connection recovery, concurrent writes, and backup and restore. Record which SQLite and managed MySQL paths the stack supports. |
+| WooCommerce | A hosted shopper loads a product, keeps a cart, checks out, and reads the saved order after a fresh request. Record the execution and memory limits. Current FastEdge PAYG checkout attempts have returned HTTP 532. |
+| Media | WordPress uploads, fonts, and downloads survive across requests and a deploy. Measure upload size and document supported image operations. |
+| Cache | Public WordPress and WooCommerce cache rules are respected. Guest pages update after writes and cart, admin, and private requests bypass shared caching. |
+| Jobs and mail | Scheduled work, queue retries, and mail operate on the same deployed site. Verify idempotency and observable failure and recovery paths. |
+| Operations | A documented command deploys and checks a fresh site. Update and rollback retain user data. Export and restore recreate the site. Teardown verifies resources are gone. |
+
+The current site fixture serves the front page and posts REST API.
+It verified application-password authorization and durable create
+and edit on a generated FastEdge hostname. The same updated post,
+front page, and one-time setup guard survived replacement of the
+FastEdge app. Independent read-back found the post in D1 revision 3.
+[Live site results](../../docs/results-raw/wasi-gcore-site-path-2026-12-16.json)
+
+Use a separate live change request for each disposable deployment.
+Record the artifact checksum, platform limits, and an independent
+read-back for durable writes. Keep credentials, fixture exports, and
+generated probe addresses in the private run directory. The current
+prototype uses authenticated routes while the public site transport
+and installation flow are being built.

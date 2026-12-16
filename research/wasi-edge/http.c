@@ -77,6 +77,39 @@ struct upload_context {
 
 static const struct upload_context *active_upload;
 
+struct site_request {
+    const proxy_string_t *uri;
+    const char *method;
+    char authorization[1024];
+    struct response_body *snapshot;
+};
+
+static struct site_request *active_site_request;
+
+PHP_FUNCTION(pf_wasi_commit_site_snapshot)
+{
+    zend_string *data;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR(data)
+    ZEND_PARSE_PARAMETERS_END();
+
+    struct response_body *snapshot = active_site_request ? active_site_request->snapshot : NULL;
+    if (!snapshot || ZSTR_LEN(data) == 0 || ZSTR_LEN(data) >= sizeof(snapshot->bytes)) {
+        zend_throw_error(NULL, "The site snapshot does not fit the bridge");
+        RETURN_THROWS();
+    }
+    memcpy(snapshot->bytes, ZSTR_VAL(data), ZSTR_LEN(data));
+    snapshot->length = ZSTR_LEN(data);
+}
+
+ZEND_BEGIN_ARG_INFO_EX(site_snapshot_args, 0, 0, 1)
+    ZEND_ARG_TYPE_INFO(0, snapshot, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+static const zend_function_entry site_functions[] = {
+    PHP_FE(pf_wasi_commit_site_snapshot, site_snapshot_args)
+    PHP_FE_END
+};
+
 static const char *active_object_cache_key;
 static const char *active_woo_snapshot_key;
 static const char *active_mail_key;
@@ -146,6 +179,16 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
                 REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_UPLOAD", (const char *) file->bytes, file->length, 0);
             }
         }
+        bool site_ready = true;
+        if (active_site_request) {
+            const proxy_string_t *uri = active_site_request->uri;
+            const char *method = active_site_request->method;
+            const char *authorization = active_site_request->authorization;
+            REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_URI", (const char *) uri->ptr, uri->len, 0);
+            REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_METHOD", method, strlen(method), 0);
+            REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_AUTHORIZATION", authorization, strlen(authorization), 0);
+            site_ready = zend_register_functions(NULL, site_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
+        }
         if (active_woo_snapshot_key) {
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_WOO_SNAPSHOT_KEY", active_woo_snapshot_key, 64, 0);
         }
@@ -158,7 +201,7 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
         const char *seed = getenv("PF_WASI_BINARY_SEED");
         bool seed_ready = !seed || strcmp(seed, "1") != 0
             || zend_register_functions(NULL, pf_wasi_sqlite_seed_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
-        if (mail_ready && object_cache_ready && seed_ready && state_ready) {
+        if (mail_ready && object_cache_ready && seed_ready && state_ready && site_ready) {
             success = zend_eval_stringl(program, length, NULL, "Pagefeather WASI") == SUCCESS
                 && EG(exception) == NULL;
         }
@@ -958,6 +1001,117 @@ static void send_woo_stage(pf_http_types_own_response_outparam_t out, const char
     free(body);
 }
 
+static bool has_path_prefix(const proxy_string_t *uri, const char *prefix)
+{
+    size_t length = strlen(prefix);
+    return uri && uri->len >= length && memcmp(uri->ptr, prefix, length) == 0;
+}
+
+static const char *site_method(const proxy_string_t *uri, uint8_t method)
+{
+    const char *mode = getenv("PF_WASI_SITE");
+    if (!mode || strcmp(mode, "1") != 0 || !has_path_prefix(uri, "/site/")) {
+        return NULL;
+    }
+
+    if (method == PF_HTTP_TYPES_METHOD_GET
+        && (matches_route(uri, "/site/") || has_path_prefix(uri, "/site/?"))) return "GET";
+    if (method == PF_HTTP_TYPES_METHOD_POST && matches_route(uri, "/site/setup")) return "POST";
+    if (!has_path_prefix(uri, "/site/wp-json/wp/v2/posts")
+        || uri->len > 2048 || memchr(uri->ptr, 0, uri->len)) {
+        return NULL;
+    }
+    if (method == PF_HTTP_TYPES_METHOD_GET) return "GET";
+    if (method == PF_HTTP_TYPES_METHOD_POST) return "POST";
+    return NULL;
+}
+
+static bool read_site_authorization(pf_http_types_borrow_incoming_request_t request, char authorization[1024])
+{
+    pf_http_types_own_fields_t headers = pf_http_types_method_incoming_request_headers(request);
+    proxy_string_t name = { (uint8_t *) "authorization", sizeof("authorization") - 1 };
+    pf_http_types_list_field_value_t values;
+    pf_http_types_method_fields_get(pf_http_types_borrow_fields(headers), &name, &values);
+    bool valid = values.len == 0 || (values.len == 1 && values.ptr[0].len < 1024
+        && !memchr(values.ptr[0].ptr, 0, values.ptr[0].len));
+    if (valid && values.len == 1) {
+        memcpy(authorization, values.ptr[0].ptr, values.ptr[0].len);
+        authorization[values.ptr[0].len] = '\0';
+    }
+    pf_http_types_list_field_value_free(&values);
+    pf_http_types_fields_drop_own(headers);
+    return valid;
+}
+
+static void send_site_request(pf_http_types_borrow_incoming_request_t request, const proxy_string_t *uri,
+                              const char *method, pf_http_types_own_response_outparam_t out)
+{
+    char key[65];
+    const char *authority = durable_authority();
+    if (!read_durable_key(key) || !authorized_durable_request(request, key)) {
+        uint8_t missing[] = "Not found\n";
+        send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);
+        return;
+    }
+
+    struct upload_context input = {0};
+    struct site_request site = { .uri = uri, .method = method };
+    uint16_t status = 502;
+    uint8_t failed[] = "WordPress site unavailable\n";
+    const char *type = "text/plain";
+    uint8_t *bytes = failed;
+    size_t length = sizeof(failed) - 1;
+    bool write = strcmp(method, "POST") == 0;
+    struct response_body *snapshot = calloc(1, sizeof(*snapshot));
+    struct response_body *body = calloc(1, sizeof(*body));
+    struct response_body *changed = write ? calloc(1, sizeof(*changed)) : NULL;
+    char revision[REVISION_SIZE];
+    site.snapshot = changed;
+
+    if (!read_site_authorization(request, site.authorization)
+        || !read_upload(request, &input, write, 64 * 1024)) {
+        status = 400;
+        goto finish;
+    }
+    if (!authority || !snapshot || !body || (write && !changed)) goto finish;
+
+    uint16_t current = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_GET, NULL, snapshot, revision);
+    if (current != 200 && current != 204) goto finish;
+
+    struct guest_headers headers = {0};
+    active_site_request = &site;
+    active_upload = &input;
+    active_guest_headers = &headers;
+    const char program[] = "require '/pf-site/site.php';";
+    bool rendered = run_php(body, program, sizeof(program) - 1, current == 200 ? snapshot : NULL);
+    active_guest_headers = NULL;
+    active_upload = NULL;
+    active_site_request = NULL;
+    if (!rendered || headers.status < 200 || headers.status > 599) goto finish;
+
+    if (write && headers.status < 300) {
+        if (!changed->length) goto finish;
+        uint16_t saved = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_POST, changed, NULL, revision);
+        if (saved == 412) {
+            status = 409;
+            goto finish;
+        }
+        if (saved != 201 && saved != 204) goto finish;
+    }
+    status = headers.status;
+    type = has_path_prefix(uri, "/site/wp-json/") || matches_route(uri, "/site/setup")
+        ? "application/json; charset=utf-8" : "text/html; charset=utf-8";
+    bytes = body->bytes;
+    length = body->length;
+
+finish:
+    send_response(out, status, type, bytes, length);
+    free(input.input);
+    free(changed);
+    free(body);
+    free(snapshot);
+}
+
 void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_request_t request,
                                                pf_http_types_own_response_outparam_t out)
 {
@@ -967,6 +1121,14 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     pf_http_types_method_incoming_request_method(request_ref, &method);
     bool have_path = pf_http_types_method_incoming_request_path_with_query(request_ref, &path);
     const proxy_string_t *uri = have_path ? &path : NULL;
+    const char *site = site_method(uri, method.tag);
+    if (site) {
+        send_site_request(request_ref, uri, site, out);
+        pf_http_types_method_free(&method);
+        proxy_string_free(&path);
+        pf_http_types_incoming_request_drop_own(request);
+        return;
+    }
     bool is_get = method.tag == PF_HTTP_TYPES_METHOD_GET;
     bool is_post = method.tag == PF_HTTP_TYPES_METHOD_POST;
     bool is_root = matches_route(uri, "/");
