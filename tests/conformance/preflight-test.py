@@ -303,8 +303,8 @@ def refused(wrapper, lane, files):
 
 
 good = json.load(open(rcpt))
-lb = open(os.path.join(ROUND, "lanes.json"), "rb").read()
 lanes, lanes_bytes = par.read_lanes(os.path.join(ROUND, "lanes.json"))
+lb = lanes_bytes   # the broker hashes the CANONICAL bytes of the parsed lanes object (#2760), not the file bytes
 kb = {l: open(os.path.join(ROUND, "lane-%s" % l, "kinds.json"), "rb").read() for l in ("p", "w")}
 ok("the receipt keys are exactly the broker's RECEIPT_KEYS", set(good["receipt"]) == set(par.RECEIPT_KEYS) and good["receipt"]["receipt_format"] == par.RECEIPT_FORMAT)
 for l in ("p", "w"):

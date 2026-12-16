@@ -258,7 +258,7 @@ PS_END_KEY = "expires_at"                                # key of the end time i
 PS_PROBE_DB = "mr1214-probe"                              # unused this sprint
 
 
-ID_IN_LOG = re.compile(r"\b([0-9a-f]{8})(?:[0-9a-f]{24,}|-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b")
+ID_IN_LOG = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{8})(?:[0-9A-Fa-f]{24,}|-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(?![0-9A-Fa-f])")   # hex lookarounds, not \b: \b does not cut next to _ and a letter after the id
 
 
 def clip_ids(text):
@@ -2143,7 +2143,7 @@ def destroy_live(why):
             sd = os.path.join(S, "state", run)
             if os.path.exists(os.path.join(sd, "ids.json")):  # no `destroyed` test (box.py writes it before the delete)
                 rc, out = box(run, "destroy", run)
-                log(run, "destroy on exit path (%s) rc" % why, rc, out[-300:])
+                log(run, "destroy on exit path (%s) rc" % why, rc)   # rc only: the box.py output tail is never logged (ernst note 4)
                 if rc != 0:
                     log("DESTROY FAILED on exit path for", run, ": check Vultr by hand")
     finally:

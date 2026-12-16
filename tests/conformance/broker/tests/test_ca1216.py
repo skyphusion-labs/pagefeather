@@ -118,6 +118,14 @@ class LogsCutIds(unittest.TestCase):
         self.assertEqual(b.clip_ids("vultr " + VID), "vultr 0a1b2c3d")
         self.assertEqual(b.clip_ids("short abcdef12 stays"), "short abcdef12 stays")
 
+    def test_ids_next_to_underscore_letters_and_in_upper_case_are_cut(self):
+        full = "0123456789abcdef0123456789abcdef"
+        self.assertEqual(b.clip_ids("id_" + full + "_x"), "id_01234567_x")
+        self.assertEqual(b.clip_ids("id=" + full.upper()), "id=01234567")
+        self.assertEqual(b.clip_ids("ID_" + VID.upper() + "_z"), "ID_0A1B2C3D_z")
+        self.assertEqual(b.clip_ids("x" + full), "x01234567")   # a non-hex letter before it still ends the run: the id is cut
+        self.assertEqual(b.clip_ids(full + "0123"), "01234567")   # a longer hex run is one id
+
     def test_log_never_prints_a_long_id(self):
         buf = io.StringIO()
         with redirect_stdout(buf), patch.object(b, "LOG", os.devnull):
@@ -125,6 +133,17 @@ class LogsCutIds(unittest.TestCase):
         out = buf.getvalue()
         self.assertNotIn("0123456789abcdef0123", out); self.assertNotIn(VID, out)
         self.assertIn("01234567", out)
+
+
+class DestroyLog(B4Case):
+    def test_destroy_live_logs_the_rc_and_never_the_box_output(self):
+        buf = io.StringIO()
+        with patch.object(b, "box", lambda *a, **k: (1, "SECRETTAIL-output-of-box-py")), patch.object(b, "end_box_tokens", lambda *a, **k: None), \
+                patch.object(b, "LOG", os.devnull), redirect_stdout(buf):
+            os.makedirs(os.path.join(b.S, "state", STEM), exist_ok=True); open(os.path.join(b.S, "state", STEM, "ids.json"), "w").write("{}")
+            b.LIVE["run"] = STEM
+            b.destroy_live("t")
+        self.assertNotIn("SECRETTAIL", buf.getvalue()); self.assertIn("rc 1", buf.getvalue())
 
 
 class Config(unittest.TestCase):
