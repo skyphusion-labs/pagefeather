@@ -236,9 +236,21 @@ class Site(BaseHTTPRequestHandler):
             return
         if path in ("/wp-json", "/wp-json/"):
             return self._json(200, {"routes": {"/": {}}, "namespaces": list(st.get("namespaces", ["wp/v2", "wc/v3"]))})
+        if path == "/wp-admin/upgrade.php":
+            st["db_upgraded"] = True
+            return self.reply(200, b"<p>Database update complete</p>", "text/html")
+        if path == "/wp-admin/options-permalink.php" and method == "GET" and st.get("stale_db") and not st.get("db_upgraded"):
+            # wp-admin/admin.php: db_version differs from the code's, so the page is the upgrade prompt, with no form
+            # the real answer: a 302 to upgrade.php with an empty body (the seed does not follow redirects)
+            self.send_response(302)
+            self.send_header("Location", "/wp-admin/upgrade.php?_wp_http_referer=%2Fwp-admin%2Foptions-permalink.php")
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
         if path == "/wp-admin/options-permalink.php" and method == "GET":
             return self.reply(200, b'<input name="_wpnonce" value="0123456789">', "text/html")
         if path == "/wp-admin/options-permalink.php" and method == "POST":
+            st["permalink_posted"] = True
             return self.reply(200, b"ok", "text/html")
         route, q = self._route()
         if route == "/wc-cleanup/v1/reset":
@@ -825,5 +837,21 @@ p, state, report = run_email_editor_seed({"SEED_RESET_GLOBAL_STYLES": "1", "SEED
 check("#1401 SEED_RESET_GLOBAL_STYLES=1 on a local site with no marker: refused (exit 2), the route never called",
       p.returncode == 2 and "SEED_RESET_GLOBAL_STYLES=1 needs the throwaway marker" in p.stderr and not [r for r in state.get("routes", []) if r[1] == GS],
       (p.returncode, p.stderr[-200:], state.get("routes")))
+# A site whose db_version is older than the build's (a sample store dumped on the previous WordPress): the permalink form is
+# behind the upgrade prompt. The seed runs upgrade.php step 1, asks again, and saves the structure.
+p, state, report = run_email_editor_seed(stale_db=True)
+check("db_version stale: the seed runs upgrade.php step 1 and then POSTs the permalink form",
+      state.get("db_upgraded") is True and state.get("permalink_posted") is True, (p.returncode, state.get("db_upgraded"), state.get("permalink_posted")))
+p, state, report = run_email_editor_seed()
+check("db_version current: no upgrade request, the permalink form is POSTed",
+      not state.get("db_upgraded") and state.get("permalink_posted") is True, (state.get("db_upgraded"), state.get("permalink_posted")))
+H = {"Location": "http://h:1/wp-admin/upgrade.php?_wp_http_referer=%2Fx"}
+check("db_upgrade_pending: a 302 to upgrade.php on this host is, a 302 elsewhere or a 200 form is not",
+      _seed.db_upgrade_pending(302, H, b"", "h:1") and _seed.db_upgrade_pending(302, {"location": "/wp-admin/upgrade.php?x=1"}, b"", "h:1")
+      and not _seed.db_upgrade_pending(302, {"Location": "http://evil/wp-admin/upgrade.php"}, b"", "h:1")
+      and not _seed.db_upgrade_pending(302, {"Location": "/wp-login.php"}, b"", "h:1")
+      and not _seed.db_upgrade_pending(200, {}, b'<input name="_wpnonce" value="01">', "h:1")
+      and _seed.db_upgrade_pending(200, {}, b'<a href="upgrade.php?step=1&amp;x">', "h:1"))
+check("location_path: path only, 160 cap", _seed.location_path({"Location": "http://h/a/b?q=1"}) == "/a/b" and len(_seed.location_path({"Location": "/" + "x" * 300})) == 160)
 print("%d failing" % len(fails))
 sys.exit(1 if fails else 0)
