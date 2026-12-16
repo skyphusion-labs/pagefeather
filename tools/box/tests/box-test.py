@@ -24,7 +24,7 @@ LAST = ["(start)", time.time()]
 # mutant in no part, or in two, is a red check in EVERY part. Only the main run reads BOX_PART: a mutation copy (BOX_NO_MUTANTS) ignores it, and
 # tests/ci/cibox-run.sh drops a caller's value before it sets its own from its validated argument.
 PHASES = ("s2", "np1209:A", "np1209:B", "cf1209", "mr1214", "prebox")
-PART_PLAN = {"1": ("s2", "np1209:A", "prebox"), "2": ("np1209:B", "cf1209", "mr1214"), "3": ()}
+PART_PLAN = {"1": ("s2", "np1209:A", "mr1214", "prebox"), "2": ("np1209:B", "cf1209"), "3": ()}
 PART = None if os.environ.get("BOX_NO_MUTANTS") else os.environ.get("BOX_PART")
 if PART is not None and PART not in PART_PLAN:
     print("FAIL BOX_PART %r is not one of %s" % (PART, sorted(PART_PLAN))); sys.exit(1)
@@ -1516,28 +1516,29 @@ ROUTES = {
 # NIGHTLY_SHA256 in tests/ci/ci_split.py). The expected count is also derived from the table itself (len of todo), never typed twice.
 MUTANT_PIN = (132, "d47a3c59085d5a20565de59bf68d0659a69d4fd3149d583b060424b69e31a364")
 # The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, so a part is a plain read of this table and never a computed split. Part 1 runs no mutant
-# (it carries the s2 suites and half of the np1209 mutants), part 2 the 30 prebox-routed mutants (with the other half of np1209, cf1209 and mr1214), part 3 the 102 core-routed
-# ones (2678 of the 2774 mutant seconds, median of 5 runs 2026-12-16). The gate below proves the lists are
+# (it carries the s2 suites, half of the np1209 mutants and mr1214) runs 7 core-routed ones, part 2 the 30 prebox-routed mutants (with the other half of np1209 and cf1209), part 3
+# the other 95 core-routed ones. The core-routed mutants are 2678 of the 2774 mutant seconds (median of 5 runs, 2026-12-16); the 7 are about 200 of them. The gate below proves the lists are
 # a partition of the table: a mutant in no shard, in two, or a name that is not in the table is a red check in every part, and a part run asserts it ran exactly its list.
 SHARDS = {
-    "1": (),
+    "1": (
+        "M7-argv", "M7-cfg-rm", "M8-meta", "M8-ud", "M8-sweep-ctl", "M8-sweep", "M-r2-probe"
+    ),
     "2": (
         "P-gate", "P-age", "P-sha", "P-run", "P-configs", "P-bypass-log", "P-bypass-reason", "P-status-404", "P-status-json", "P-status-clean", "P-names",
         "P-ud-cfg", "P-ud-mode", "PB-ca", "PB-wfp", "PB-caid", "PB-rm-marker", "PB-token-del", "PB-verify-del", "PB-inv", "CH-fetch-file", "CH-groups",
         "CH-account", "CH-life", "CH-policy-del", "CH-build-failed", "CH-ip", "CH-old-cap", "PB-limit-create", "PB-limit-verify"
     ),
     "3": (
-        "M-r2-retry", "M-r2-start-gate", "M-r2-probe", "M-gate", "M-late-flag", "M-kill", "M-meta", "M-userdata-read", "M-root-read", "M-release-gate",
-        "M-finally", "M-destroy-creds", "M-required", "M-jrc", "M-optional", "M-opt-names", "M-opt-fetch", "M-opt-refuse", "M-names", "M-dot", "M-need-out",
+        "M-r2-retry", "M-r2-start-gate", "M-gate", "M-late-flag", "M-kill", "M-meta", "M-userdata-read", "M-root-read", "M-release-gate", "M-finally",
+        "M-destroy-creds", "M-required", "M-jrc", "M-optional", "M-opt-names", "M-opt-fetch", "M-opt-refuse", "M-names", "M-dot", "M-need-out",
         "M-fetch-names", "M-create-names", "M-ids", "M-expiry", "M-partfile", "M7-readback", "M7-cron", "M7-at", "M7-unit", "M7-linger", "M7-ruid", "M7-euid",
-        "M7-lock", "M7-deny", "M7-argv", "M7-cfg-rm", "M8-meta", "M8-ud", "M8-sweep-ctl", "M8-sweep", "C2-g-builddone", "C2-g-credsread", "C2-g-wants",
-        "C2-g-oneshot", "C2-g-failed", "C2-g-done", "C2-instance", "C2-running", "C2-active", "C2-flag2", "C2-flag1", "C2-flag-write", "C2-terminal",
-        "C2-finally", "C2-ok-read", "C2-key", "C2-rel-keys", "C2-rel2-keys", "C2-keys-outside", "C2-keys-missing", "C2-destroy-del", "C2-destroy-left",
-        "M-destroy-unreadable", "C2-destroy-main", "C2-once", "C2-deadline", "C2-names", "C2-chars", "C2-part", "C2-want-marker", "C2-read-marker",
-        "C2-job-limit", "C2-finish-file", "C2-finish-dir", "C2-env", "C2-cfg-mode", "C2-life", "C2-life-puts", "C2-cap", "D-final-head", "B-build-tune",
-        "R2-retry-404", "R2-build-marker", "R2-done-marker", "R2-probe-cleanup", "R2-probe-marker", "C2-env-tune", "C2-deadline-val", "C2-late-main",
-        "C2-late-ud", "C2-secrets", "C2-rel-spaced", "J-pfjob-link", "J-fin-bare", "J-fin-mv", "J-fin-stop", "J-ua-post", "J-ua-get", "J-brace", "P-key-wait",
-        "M-timeout"
+        "M7-lock", "M7-deny", "C2-g-builddone", "C2-g-credsread", "C2-g-wants", "C2-g-oneshot", "C2-g-failed", "C2-g-done", "C2-instance", "C2-running",
+        "C2-active", "C2-flag2", "C2-flag1", "C2-flag-write", "C2-terminal", "C2-finally", "C2-ok-read", "C2-key", "C2-rel-keys", "C2-rel2-keys",
+        "C2-keys-outside", "C2-keys-missing", "C2-destroy-del", "C2-destroy-left", "M-destroy-unreadable", "C2-destroy-main", "C2-once", "C2-deadline",
+        "C2-names", "C2-chars", "C2-part", "C2-want-marker", "C2-read-marker", "C2-job-limit", "C2-finish-file", "C2-finish-dir", "C2-env", "C2-cfg-mode",
+        "C2-life", "C2-life-puts", "C2-cap", "D-final-head", "B-build-tune", "R2-retry-404", "R2-build-marker", "R2-done-marker", "R2-probe-cleanup",
+        "R2-probe-marker", "C2-env-tune", "C2-deadline-val", "C2-late-main", "C2-late-ud", "C2-secrets", "C2-rel-spaced", "J-pfjob-link", "J-fin-bare",
+        "J-fin-mv", "J-fin-stop", "J-ua-post", "J-ua-get", "J-brace", "P-key-wait", "M-timeout"
     ),
 }
 def sub_of(name): return sub_of_in(name, ROUTES)
