@@ -290,7 +290,10 @@ def remove(run, api, token, state):
             if record:
                 if record["name"] != name:
                     raise ValueError("FastEdge returned a secret outside this run's scope")
-                api.delete_verified(path)
+                if type(record.get("app_count")) is not int or record["app_count"] != 0:
+                    raise ValueError("The FastEdge secret is still in use or its application count is unknown")
+                # FastEdge requires force to delete an encrypted slot.
+                api.delete_verified(path, force=bool(record["secret_slots"]))
         del state["secret_ids"][key]
         write_json(run / "site.json", state)
     print(json.dumps({"app_removed": True, "database_retained": True}))

@@ -1,0 +1,191 @@
+{
+  "date_utc": "2026-12-16",
+  "issue": 2753,
+  "change_request": 2754,
+  "source_commit": "6eb9b337",
+  "plan": "FastEdge PAYG EUR",
+  "wrangler": "4.107.0",
+  "terraform": "1.17.3",
+  "providers": {
+    "gcore": "0.37.3",
+    "azurerm": "4.81.0"
+  },
+  "vantage": "Operator laptop over generated FastEdge and Workers hostnames and direct MySQL TLS",
+  "azure": {
+    "region": "eastus",
+    "version": "8.0.46-azure",
+    "tls": "TLS_AES_128_GCM_SHA256"
+  },
+  "artifact": {
+    "build_id": "cf3ec3ce8692",
+    "sha256": "1e3be24d9058dca58dcbc1c58a91ac927fbd5778bd9f6474da46650b23780637"
+  },
+  "commands": [
+    "python3 research/wasi-edge/site-deploy.py add ... --kind mysql",
+    "python3 research/wasi-edge/site-deploy.py check ...",
+    "POST /fixture/mysql with the captured WordPress read batch and a rejected-comment control",
+    "python3 research/wasi-edge/site-deploy.py remove ..."
+  ],
+  "attempts": [
+    {
+      "php_control": {
+        "status": 200,
+        "ms": 112.8,
+        "passed": true
+      },
+      "mysql_private": {
+        "status": 404,
+        "ms": 99.6,
+        "passed": true
+      },
+      "mysql_bridge": {
+        "status": 200,
+        "ms": 393.0,
+        "passed": true
+      },
+      "mysql_wordpress": {
+        "status": 532,
+        "ms": 1163.6,
+        "passed": false
+      }
+    },
+    {
+      "php_control": {
+        "status": 200,
+        "ms": 94.2,
+        "passed": true
+      },
+      "mysql_private": {
+        "status": 404,
+        "ms": 197.6,
+        "passed": true
+      },
+      "mysql_bridge": {
+        "status": 200,
+        "ms": 465.6,
+        "passed": true
+      },
+      "mysql_wordpress": {
+        "status": 532,
+        "ms": 1320.2,
+        "passed": false
+      }
+    },
+    {
+      "php_control": {
+        "status": 200,
+        "ms": 96.7,
+        "passed": true
+      },
+      "mysql_private": {
+        "status": 404,
+        "ms": 106.3,
+        "passed": true
+      },
+      "mysql_bridge": {
+        "status": 200,
+        "ms": 294.6,
+        "passed": true
+      },
+      "mysql_wordpress": {
+        "status": 532,
+        "ms": 1157.9,
+        "passed": false
+      }
+    },
+    {
+      "php_control": {
+        "status": 200,
+        "ms": 95.9,
+        "passed": true
+      },
+      "mysql_private": {
+        "status": 404,
+        "ms": 96.9,
+        "passed": true
+      },
+      "mysql_bridge": {
+        "status": 200,
+        "ms": 200.5,
+        "passed": true
+      },
+      "mysql_wordpress": {
+        "status": 532,
+        "ms": 1253.0,
+        "passed": false
+      }
+    },
+    {
+      "php_control": {
+        "status": 200,
+        "ms": 115.1,
+        "passed": true
+      },
+      "mysql_private": {
+        "status": 404,
+        "ms": 91.1,
+        "passed": true
+      },
+      "mysql_bridge": {
+        "status": 200,
+        "ms": 265.2,
+        "passed": true
+      },
+      "mysql_wordpress": {
+        "status": 532,
+        "ms": 1213.4,
+        "passed": false
+      }
+    },
+    {
+      "php_control": {
+        "status": 200,
+        "ms": 99.0,
+        "passed": true
+      },
+      "mysql_private": {
+        "status": 404,
+        "ms": 90.8,
+        "passed": true
+      },
+      "mysql_bridge": {
+        "status": 200,
+        "ms": 309.2,
+        "passed": true
+      },
+      "mysql_wordpress": {
+        "status": 532,
+        "ms": 1092.2,
+        "passed": false
+      }
+    }
+  ],
+  "quoted_literal": {
+    "status": 200,
+    "exact_value": true
+  },
+  "startup_batch": {
+    "status": 200,
+    "read_count": 17,
+    "all_ok": true,
+    "elapsed_ms": 190
+  },
+  "batch_with_comment_control": {
+    "status": 400,
+    "read_count": 0,
+    "all_ok": false,
+    "elapsed_ms": 141
+  },
+  "cleanup": {
+    "azure": {
+      "group_absent": true,
+      "server_absent": true
+    },
+    "fastedge": {
+      "verified": true,
+      "resources": 4
+    },
+    "worker_absent": true,
+    "hyperdrive_absent": true
+  }
+}

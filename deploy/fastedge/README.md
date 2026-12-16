@@ -62,7 +62,8 @@ npx pagefeather fastedge remove "$run" --source "$checkout" --gcore-token-file "
 ```
 
 Remove deletes the app, its verified binary, and the CLI-created
-FastEdge secrets. The operator owns the relay and database. Keep
+FastEdge secrets with no application bindings. The operator owns the
+relay and database. Keep
 the Terraform state, ownership receipt, and operation log private.
 The CLI covers the tested fixture site. General MySQL administration,
 public checkout, external mail, and custom hostnames remain outside
@@ -70,7 +71,10 @@ this workflow.
 
 The packaged CLI completed [the live SQLite lifecycle test](../../docs/results-raw/wasi-gcore-npm-lifecycle-2026-12-16.json).
 The MySQL CLI configuration check runs in CI. The reviewed Azure
-results come from the underlying fixture tools.
+results come from the underlying fixture tools. In the [read guard retest](../../docs/results-raw/wasi-gcore-azure-read-guard-2026-12-16.json),
+the dedicated Azure relay accepted all startup reads, while the
+FastEdge WordPress homepage returned HTTP 532 on six of six requests
+([#2753](https://github.com/skyphusion-labs/pagefeather/issues/2753)).
 
 A run created before binary ownership receipts were introduced needs
 manual recovery. Check the Terraform state against the original

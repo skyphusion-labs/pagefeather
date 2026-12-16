@@ -68,11 +68,19 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directo
     state = {"name": "pagefeather-wasi-123456789012", "secret_ids": {"PF_PROBE_SECRET": None}}
     secret_name = deploy.secret_name(state, "PF_PROBE_SECRET")
     api = Mock()
-    api.call.side_effect = [{"count": 1, "secrets": [{"id": 17, "name": secret_name}]}, {"name": secret_name}]
+    api.call.side_effect = [{"count": 1, "secrets": [{"id": 17, "name": secret_name}]}, {"name": secret_name, "app_count": 0, "secret_slots": [{"slot": 123}]}]
     with patch.object(deploy.subprocess, "run", return_value=Namespace(returncode=0, stdout="", stderr="")):
         deploy.remove(work, api, token, state)
-    api.delete_verified.assert_called_once_with("/secrets/17")
+    api.delete_verified.assert_called_once_with("/secrets/17", force=True)
     assert not json.loads((work / "site.json").read_text())["secret_ids"]
+
+    state["secret_ids"]["PF_PROBE_SECRET"] = 17
+    api.reset_mock(side_effect=True)
+    api.call.return_value = {"name": secret_name, "app_count": 1, "secret_slots": [{"slot": 123}]}
+    with patch.object(deploy.subprocess, "run", return_value=Namespace(returncode=0, stdout="", stderr="")):
+        rejected(lambda: deploy.remove(work, api, token, state), "still in use")
+    api.delete_verified.assert_not_called()
+    assert state["secret_ids"]["PF_PROBE_SECRET"] == 17
 
     receipt = work / "fastedge-binary-ownership.json"
     receipt.with_suffix(".tmp").write_text("interrupted earlier write")

@@ -1136,6 +1136,7 @@ provider still need verification.
 | FastEdge WASI Azure lifecycle, restore | FastEdge PAYG EUR | 2026-12-16 | 4.107.0 | Restore the schema on the disposable server. Bind the relay to it and reapply the original artifact. | Direct MySQL found the WordPress user, edited title, and revision. FastEdge served the restored marker and complete homepage with the edited title five of five times. |
 | FastEdge npm SQLite fixture, first add | FastEdge PAYG EUR | 2026-12-16 | n/a | Run `pagefeather fastedge add` from a local npm package. | Terraform deployed the app. An outdated staged WordPress fixture lacked two PHP files and returned HTTP 502. The CLI removed the app. |
 | FastEdge npm SQLite fixture, complete lifecycle | FastEdge PAYG EUR | 2026-12-16 | n/a | Run add, check, update, rollback and remove from the local npm package. Use a fresh D1-backed relay. | Setup and a WordPress post write passed. Update and rollback kept the same app and saved post. The three credential-scope controls returned 404. Remove preserved the database. Provider reads verified teardown of the app, all three binaries, both secrets, relay and D1 fixture. |
+| FastEdge Azure MySQL read guard | FastEdge PAYG EUR | 2026-12-16 | 4.107.0 | Apply a fresh Azure MySQL fixture and run `site-deploy.py add --kind mysql` and five `check` runs. Send the captured startup batch and controls to the relay. | The private marker passed six of six checks. The WordPress homepage returned HTTP 532 on all six. The relay accepted all 17 captured SELECTs and returned the punctuation literal intact. The comment control returned HTTP 400. Provider reads verified teardown. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1224,3 +1225,5 @@ provider still need verification.
 [FastEdge Terraform and Azure MySQL operating results](results-raw/wasi-gcore-azure-operating-2026-12-16.json)
 
 [FastEdge npm lifecycle results](results-raw/wasi-gcore-npm-lifecycle-2026-12-16.json)
+
+[FastEdge Azure MySQL read guard results](results-raw/wasi-gcore-azure-read-guard-2026-12-16.json)
