@@ -219,3 +219,18 @@ read-back for durable writes. Keep credentials, fixture exports, and
 generated probe addresses in the private run directory. The fixture
 defaults to probe-protected routes. Public access is an explicit
 deployment setting for the generated hostname.
+
+### Hosted WooCommerce checkout with file OPcache
+
+The primed file cache let three hosted PAYG apps complete the signed
+SQLite WooCommerce checkout. A fresh request read the $12.00 on-hold
+order and found one deferred mail job. The checked-in build compiled
+zero PHP source files during checkout. Deferred mail returned HTTP 531
+with internal status 3020 in all three hosted runs.
+
+The same packed component completed the mail job locally at 134,217,728
+bytes. The local runner reproduced the hosted error at 128,000,000 bytes.
+The trace showed a failed memory allocation during VFS decompression.
+The SQLite fixture uses signed snapshots and a synthetic bank transfer.
+
+[FastEdge WooCommerce file OPcache results](../../docs/results-raw/wasi-gcore-woo-opcache-2026-12-16.json)

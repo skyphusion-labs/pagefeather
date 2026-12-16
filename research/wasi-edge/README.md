@@ -797,6 +797,33 @@ Completed protected WooCommerce fixture requests report allocated
 linear memory as `X-Pagefeather-Wasm-Pages`. One page is 64 KiB.
 The harness records the page count from successful responses.
 
+### Prime a read-only PHP bytecode cache
+
+Use the pinned PHP WASI source checkout and a staged WooCommerce
+fixture with a binary SQLite seed. First build a local component
+that can write the cache. Run the protected checkout smoke in
+Wasmtime 48.0.11 with a private cache directory.
+
+```bash
+export WASI_OPCACHE_SOURCE="$php_wasi_source"
+env -u FASTEDGE_SECRET_WIT -u FASTEDGE_CACHE_WIT WASI_OPCACHE_PRIME=1 \
+  bash research/wasi-edge/build.sh "$prime" --embed "$staged_site"
+python3 research/wasi-edge/prime-woo-opcache.py \
+  --wasmtime "$wasmtime" --artifact "$prime/pagefeather-wordpress.wasm" \
+  --sdk "$PHP_WASI_SDK" --fixture "$staged_site" --cache "$cache"
+WASI_OPCACHE_CACHE="$cache" FASTEDGE_SECRET_WIT="$secret_wit" \
+  bash research/wasi-edge/build.sh "$packed" --embed "$staged_site"
+```
+
+The build checks the cache against the PHP SDK, OPcache patch,
+and complete staged source before packing it. After a source or
+engine change, prime a fresh cache for the next deploy. The artifact
+uses read-only file OPcache. Shared cache memory and PHP process
+preloading are unavailable. Completed tests report
+`X-Pagefeather-Source-Compiles`. Zero means the measured request
+did not compile a PHP file under `/pf-site`. The hosted measurements
+also enabled compact fileinfo and used the system allocator.
+
 ## Local results
 
 On macOS arm64 on December 16, 2026, the ordinary 23,838,193-byte

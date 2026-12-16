@@ -227,12 +227,66 @@ static size_t append_php_output(const char *bytes, size_t length)
 
 static bool site_jobs_enabled(void);
 
+#ifdef PF_WASI_OPCACHE
+extern int (*php_register_internal_extensions_func)(void);
+extern int php_register_internal_extensions(void);
+extern zend_module_entry opcache_module_entry;
+
+static zend_op_array *(*original_compile_file)(zend_file_handle *, int);
+static unsigned source_compiles;
+
+static zend_op_array *count_compile_file(zend_file_handle *file, int type)
+{
+    if (file->filename && ZSTR_LEN(file->filename) >= 9 && !memcmp(ZSTR_VAL(file->filename), "/pf-site/", 9)) {
+        ++source_compiles;
+    }
+    return original_compile_file(file, type);
+}
+
+static int register_with_opcache(void)
+{
+    original_compile_file = zend_compile_file;
+    zend_compile_file = count_compile_file;
+    if (php_register_internal_extensions() == FAILURE) {
+        return FAILURE;
+    }
+    return zend_register_internal_module(&opcache_module_entry) ? SUCCESS : FAILURE;
+}
+
+static void opcache_setting(HashTable *ini, const char *name, const char *value)
+{
+    zval entry;
+    ZVAL_STR(&entry, zend_string_init(value, strlen(value), 1));
+    zend_hash_str_update(ini, name, strlen(name), &entry);
+}
+
+static void opcache_defaults(HashTable *ini)
+{
+    opcache_setting(ini, "opcache.enable", "1");
+    opcache_setting(ini, "opcache.enable_cli", "1");
+    opcache_setting(ini, "opcache.file_cache_only", "1");
+    opcache_setting(ini, "opcache.file_cache", "/pf-cache");
+#ifdef PF_WASI_OPCACHE_PRIME
+    opcache_setting(ini, "opcache.file_cache_read_only", "0");
+#else
+    opcache_setting(ini, "opcache.file_cache_read_only", "1");
+#endif
+    opcache_setting(ini, "opcache.file_update_protection", "0");
+    opcache_setting(ini, "opcache.validate_timestamps", "0");
+}
+#endif
+
 static bool run_php(struct response_body *body, const char *program, size_t length,
                     const struct response_body *snapshot)
 {
     char name[] = "pagefeather-wasi";
     char *argv[] = { name, NULL };
     php_embed_module.ub_write = append_php_output;
+#ifdef PF_WASI_OPCACHE
+    source_compiles = 0;
+    php_register_internal_extensions_func = register_with_opcache;
+    php_embed_module.ini_defaults = opcache_defaults;
+#endif
     active_body = body;
     if (php_embed_init(1, argv) == FAILURE) {
         active_body = NULL;
@@ -1205,6 +1259,11 @@ static void send_woo_stage(pf_http_types_own_response_outparam_t out, const char
         char pages[16];
         snprintf(pages, sizeof(pages), "%zu", __builtin_wasm_memory_size(0));
         append_header(fields, "x-pagefeather-wasm-pages", pages);
+#ifdef PF_WASI_OPCACHE
+        char compilations[16];
+        snprintf(compilations, sizeof(compilations), "%u", source_compiles);
+        append_header(fields, "x-pagefeather-source-compiles", compilations);
+#endif
         send_http_response(out, 200, fields, body->bytes, body->length);
     } else {
         uint8_t failure[] = "WooCommerce fixture stage failed\n";

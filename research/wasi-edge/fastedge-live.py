@@ -604,6 +604,9 @@ def woo_stage_request(origin, key, results, name, payload=None, *, authenticated
         pages = reply.headers.get('X-Pagefeather-Wasm-Pages', '')
         if pages.isdecimal():
             record['wasm_pages'] = int(pages)
+        compiles = reply.headers.get('X-Pagefeather-Source-Compiles', '')
+        if compiles.isdecimal():
+            record['source_compiles'] = int(compiles)
         proof = json.load(reply)
         if 'snapshot' in proof:
             record['snapshot_bytes'] = len(proof['snapshot'])

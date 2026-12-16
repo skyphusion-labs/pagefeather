@@ -1118,6 +1118,14 @@ provider still need verification.
 | Gcore WASI WooCommerce fileinfo data, deferred | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the same harness with `WASI_COMPACT_FILEINFO_SOURCE`. | Catalog used 1,588 pages and cart read used 1,612. Both used 151 fewer pages than the control. Catalog, cart and signature checks passed. Checkout returned 532. |
 | Gcore WASI WooCommerce fileinfo data, stock repeat | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the stock test on a fresh app. | Catalog and cart read used the same page counts as the first stock run. Checkout returned 532. |
 | Gcore WASI WooCommerce fileinfo data, deferred repeat | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the deferred test on a fresh app. | Catalog and cart read again used 151 fewer pages. Checkout returned 532. Independent provider reads found all four apps and their resources absent. |
+| FastEdge WooCommerce OPcache, empty cache | FastEdge PAYG EUR | 2026-12-16 | n/a | Upload the file-only OPcache build with an empty read-only cache and run the protected HPOS checkout harness. | The catalog returned HTTP 532. |
+| FastEdge WooCommerce OPcache, full cache | FastEdge PAYG EUR | 2026-12-16 | n/a | Pack the primed file cache and run catalog, cart, checkout, order read-back and deferred mail. | Checkout took 827 ms and saved an on-hold $12.00 order. A fresh request found the order and one deferred mail action. Deferred mail returned HTTP 531, internal status 3020. |
+| FastEdge WooCommerce OPcache, full cache repeat | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the full cache test on another disposable app. | Checkout and order read-back passed with zero source compilations. Deferred mail returned HTTP 531, internal status 3020. |
+| FastEdge WooCommerce OPcache, smaller cache | FastEdge PAYG EUR | 2026-12-16 | n/a | Remove the 42 largest compressed cache entries before packing. | The first catalog request returned 404. |
+| FastEdge WooCommerce OPcache, smaller cache with readiness check | FastEdge PAYG EUR | 2026-12-16 | n/a | Verify the host responds before running the protected catalog and checkout harness with the smaller cache. | Catalog and cart passed. Checkout returned HTTP 532. |
+| FastEdge WooCommerce OPcache, repository build | FastEdge PAYG EUR | 2026-12-16 | n/a | Build with `WASI_OPCACHE_CACHE` after `prime-woo-opcache.py` and run the protected checkout harness. | Checkout took 874 ms with zero source compilations and a fresh request found the $12.00 on-hold order. Deferred mail returned HTTP 531, internal status 3020. Provider reads verified teardown for all six deployments. |
+| WASI WooCommerce OPcache, local control | local Wasmtime 48.0.11 arm64 | 2026-12-16 | n/a | Run the same checkout once with an empty cache and once with a primed cache. | Source compilations fell from 1,338 to zero and checkout fell from 812 ms to 346 ms. Both runs saved and read back the order and exercised deferred mail. |
+| WASI WooCommerce OPcache, memory sweep | local FastEdge Run 0.23.0 arm64 | 2026-12-16 | n/a | Run the packed component at 134,217,728 bytes and 128,000,000 bytes. | Checkout and order read-back passed at both limits. The deferred mail action passed at 134,217,728 bytes. It returned HTTP 531 at 128,000,000 bytes when VFS decompression could not allocate a buffer. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1200,3 +1208,5 @@ provider still need verification.
 [FastEdge WooCommerce seed migration results](results-raw/wasi-gcore-woo-seed-migrations-2026-12-16.json)
 
 [FastEdge WASI fileinfo memory and allocator results](results-raw/wasi-gcore-woo-fileinfo-memory-2026-12-16.json)
+
+[FastEdge WooCommerce file OPcache results](results-raw/wasi-gcore-woo-opcache-2026-12-16.json)
