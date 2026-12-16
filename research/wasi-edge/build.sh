@@ -69,6 +69,9 @@ if [ -n "$fixture" ]; then
         -Wl,--whole-archive "$WASI_VFS_LIB" -Wl,--no-whole-archive
         -Wl,--export-if-defined=__wasi_vfs_rt_init -Wl,--strip-debug
         -o "$out/pagefeather-core.wasm")
+    if [ -n "${WASI_VFS_STACK_SIZE:-}" ]; then
+        link_options+=("-Wl,-z,stack-size=$WASI_VFS_STACK_SIZE")
+    fi
 fi
 
 "$WASI_SDK/bin/clang" --target="$target" --no-wasm-opt -mexec-model=reactor -O2 \

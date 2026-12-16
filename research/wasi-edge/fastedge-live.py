@@ -572,7 +572,7 @@ def verify_object_cache(origin, peer, key, results):
         raise RuntimeError('The first app did not rebuild the flushed stylesheet')
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None):
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -627,6 +627,9 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
                 app_params['env']['PF_WASI_THEME_CACHE'] = '1'
             if cache_revisions:
                 app_params['env']['PF_WASI_GUEST_REVISIONS'] = '1'
+        if system_allocator:
+            app_params.setdefault('env', {})['USE_ZEND_ALLOC'] = '0'
+            state['allocator'] = 'system'
         app = client.call('/apps', 'POST', app_params)
         app_path = f'/apps/{resource_id(app)}'
         origin = app['url'].rstrip('/')
@@ -721,7 +724,10 @@ def main():
     parser.add_argument('--resume-uploads', action='store_true', help='Resume after the media write at fixture revision 4')
     parser.add_argument('--guest-cache', action='store_true', help='Verify guest cache safety and expiry')
     parser.add_argument('--cache-revisions', action='store_true', help='Verify cache invalidation after WordPress writes')
+    parser.add_argument('--system-allocator', action='store_true', help='Use the system allocator for the WooCommerce fixture')
     args = parser.parse_args()
+    if args.system_allocator and not args.woocommerce:
+        parser.error('--system-allocator requires --woocommerce')
     if args.object_cache_config and args.guest_cache:
         parser.error('--object-cache-config and --guest-cache use separate fixtures')
     if args.cache_revisions and (not args.durable_config or args.cron or args.uploads or args.guest_cache):
@@ -745,7 +751,7 @@ def main():
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
-            config if args.object_cache_config else None)
+            config if args.object_cache_config else None, args.system_allocator)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

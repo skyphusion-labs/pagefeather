@@ -393,6 +393,46 @@ browser scripts because this test exercises the Store API. Run the
 same smoke with `--woocommerce` to require the product, cart,
 checkout, and order results.
 
+### Build a compressed WooCommerce fixture
+
+The optional [compression patch](patches/wasi-vfs-compression.patch)
+applies to wasi-vfs `0f4db4b64882db50ef8c04018e7e98bf59a63f92`
+(tag `v0.6.3`). It stores an embedded file in compressed form when
+smaller. The embedded filesystem reports the original file size.
+It decompresses a file on its first read and keeps those bytes until
+the file closes. PHP reads the original source, including comments.
+
+Clone wasi-vfs at that ref and initialize its submodules. With a Rust
+toolchain that has the `wasm32-unknown-unknown` target, build the
+patched static library:
+
+```sh
+git -C "$vfs_source" apply --unidiff-zero "$PWD/research/wasi-edge/patches/wasi-vfs-compression.patch"
+(
+  cd "$vfs_source"
+  WASI_SDK_PATH="$wasi_sdk" CFLAGS_wasm32_unknown_unknown=--target=wasm32-wasip1 \
+    cargo build --locked --release --target wasm32-unknown-unknown
+)
+```
+
+Use the v0.6.3 packer. Set `WASI_VFS_LIB` to the patched
+`target/wasm32-unknown-unknown/release/libwasi_vfs.a` and set
+`WASI_VFS_STACK_SIZE=1048576` for the compression step. Build the
+same seeded fixture with `build.sh --embed` and verify it with the
+full WooCommerce smoke.
+
+```sh
+python3 research/wasi-edge/smoke.py fastedge "$out/pagefeather-wordpress.wasm" \
+  --runner "$fastedge_run" --embedded-site --woocommerce --system-allocator
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/woo.json" --token-file "$gcore_token" --woocommerce --system-allocator
+```
+
+The system allocator option applies to this disposable fixture.
+It bypasses Zend's allocator and its PHP-level memory limit. FastEdge
+still limits Wasm linear memory. Keep the normal allocator for other
+tests unless measuring the same trade-off.
+
 ## Local results
 
 On macOS arm64 on December 16, 2026, the ordinary 23,838,193-byte
@@ -500,6 +540,18 @@ stylesheet through a disposable Redis relay. A dynamic filter skipped
 the cache, and a group flush on the second app made the first app rebuild.
 Both apps also returned the stylesheet during a failed relay run.
 [Change request #2701](https://github.com/skyphusion-labs/pagefeather/issues/2701)
+
+A later WooCommerce run compressed the embedded fixture from
+80,936,910 to 41,225,504 bytes and reduced initial Wasm linear memory
+from 71 MiB to 34.375 MiB. The default allocator still ran out of
+memory while loading WooCommerce in the 128 MiB FastEdge runner.
+With the system allocator, the compressed build completed the
+$12.00 bank-transfer checkout locally. Hosted FastEdge returned a
+complete WordPress homepage in 1.009 seconds from the workstation.
+The full hosted checkout proof returned HTTP 532 on repeat runs.
+The hosted test proves the homepage. Checkout remains blocked by
+the execution limit of the tested PAYG plan.
+[Change request #2702](https://github.com/skyphusion-labs/pagefeather/issues/2702)
 
 General WordPress database persistence, Azure MySQL, production
 media storage, image editing, general cron and plugin jobs, SMTP

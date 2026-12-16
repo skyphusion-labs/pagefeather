@@ -108,7 +108,10 @@ def main():
     filesystem.add_argument('--site', type=Path, help='Private WordPress fixture directory mounted in Spin')
     filesystem.add_argument('--embedded-site', action='store_true', help='The component contains the fixture filesystem')
     parser.add_argument('--woocommerce', action='store_true', help='Verify the seeded WooCommerce fixture')
+    parser.add_argument('--system-allocator', action='store_true', help='Use the system allocator for the FastEdge WooCommerce fixture')
     args = parser.parse_args()
+    if args.system_allocator and (args.host != 'fastedge' or not args.woocommerce):
+        parser.error('--system-allocator requires the FastEdge WooCommerce fixture')
     if args.site and args.host != 'spin':
         parser.error('--site requires the Spin local host')
     artifact = args.artifact.resolve(strict=True)
@@ -123,6 +126,8 @@ def main():
         if args.host == 'fastedge':
             command = [str(runner), 'http', '--port', str(port), '--wasm', str(artifact),
                        '--wasi-http', 'true', '--max-duration', '1000', '-m', str(128 * 1024 * 1024)]
+            if args.system_allocator:
+                command.extend(['--env', 'USE_ZEND_ALLOC=0'])
         else:
             shutil.copyfile(artifact, work / 'site.wasm')
             manifest = '''spin_manifest_version = 2
