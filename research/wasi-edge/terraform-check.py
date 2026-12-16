@@ -96,19 +96,23 @@ def check_site(origin, args):
         and control.get('database') == args.mysql_database
         and control.get('value') == 'WordPress: ' + args.mysql_marker
         and bool(control.get('version'))
+        and (not args.mysql_binary or control.get('binary_hex') == '00ff80c32800')
     )
     mysql, data = request(origin, '/wordpress/mysql/site', probe=probe_key)
     mysql['passed'] = (
         mysql['status'] == 200 and mysql['build'] == args.build and mysql['no_store']
         and args.mysql_title.encode() in data and data.rstrip().endswith(b'</html>')
     )
-    sqlite, data = request(origin, '/site/')
-    sqlite['passed'] = (
-        sqlite['status'] == 200 and sqlite['build'] == args.build
-        and args.sqlite_title.encode() in data and data.rstrip().endswith(b'</html>')
-    )
-    return {'php_control': root, 'mysql_private': private, 'mysql_bridge': probe,
-            'mysql_wordpress': mysql, 'sqlite_wordpress': sqlite}
+    results = {'php_control': root, 'mysql_private': private, 'mysql_bridge': probe,
+               'mysql_wordpress': mysql}
+    if args.sqlite_title is not None:
+        sqlite, data = request(origin, '/site/')
+        sqlite['passed'] = (
+            sqlite['status'] == 200 and sqlite['build'] == args.build
+            and args.sqlite_title.encode() in data and data.rstrip().endswith(b'</html>')
+        )
+        results['sqlite_wordpress'] = sqlite
+    return results
 
 
 def main():
@@ -121,7 +125,8 @@ def main():
     parser.add_argument('--mysql-database', required=True)
     parser.add_argument('--mysql-marker', required=True)
     parser.add_argument('--mysql-title', required=True)
-    parser.add_argument('--sqlite-title', required=True)
+    parser.add_argument('--mysql-binary', action='store_true', help='Verify the binary-column control')
+    parser.add_argument('--sqlite-title', help='Also verify the separately staged SQLite fixture')
     args = parser.parse_args()
     origin, deployment = read_live_deployment(args.tf_dir, args.artifact, live.FastEdge(args.token_file))
     results = check_site(origin, args)

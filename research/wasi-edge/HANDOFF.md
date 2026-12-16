@@ -1,18 +1,20 @@
 # FastEdge stack readiness
 
 This work is tracked in [the FastEdge stack epic](https://github.com/skyphusion-labs/pagefeather/issues/2710).
-The first CLI integration starts after the stack gates below have
-live evidence on the tested plan.
+The first CLI integration needs a documented deployment and check, a
+persistent WordPress write, a checked update and rollback, and verified
+teardown. FastEdge is an experimental provider under development.
+Pagefeather's supported deployments use Cloudflare primitives.
 
-| Gate | Evidence required |
+| Area | Experimental scope and limits |
 | --- | --- |
-| WordPress site | A generated FastEdge hostname serves the public site, static assets, login, admin, and normal REST routes. A write survives a fresh invocation. Authenticated writes and private responses keep their access and cache rules. |
-| Database | A fresh install and upgrade use an operator-owned database. Verify connection recovery, concurrent writes, and backup and restore. Record which SQLite and managed MySQL paths the stack supports. |
-| WooCommerce | A hosted shopper loads a product, keeps a cart, checks out, and reads the saved order after a fresh request. Record the execution and memory limits. Current FastEdge PAYG checkout attempts have returned HTTP 532. |
-| Media | WordPress uploads, fonts, and downloads survive across requests and a deploy. Measure upload size and document supported image operations. |
-| Cache | Public WordPress and WooCommerce cache rules are respected. Guest pages update after writes and cart, admin, and private requests bypass shared caching. |
-| Jobs and mail | Scheduled work, queue retries, and mail operate on the same deployed site. Verify idempotency and observable failure and recovery paths. |
-| Operations | A documented command deploys and checks a fresh site. Update and rollback retain user data. Export and restore recreate the site. Teardown verifies resources are gone. |
+| WordPress | The hosted SQLite fixture has served the public homepage, browser assets, login, admin and posts REST routes. Some invocations hit the FastEdge deadline. |
+| Database | SQLite persists signed snapshots through an isolated D1 binding. The Azure MySQL fixture uses an HTTPS relay and Hyperdrive. MySQL administration and transactions across runtime requests remain open. |
+| WooCommerce | The protected SQLite fixture has passed catalog, cart, synthetic bank-transfer checkout, order read-back and one deferred email action. The email calls were intercepted. MySQL checkout remains open. |
+| Media | The SQLite research fixture has stored a PNG and a WOFF2 font through raw REST uploads up to 64 KiB. Browser multipart uploads and a production file store remain open. |
+| Cache | The public WordPress fixture passed guest cache invalidation and private request bypass. Live WooCommerce cache rules remain open. |
+| Jobs and mail | A protected tick published a scheduled post, and the isolated WooCommerce fixture ran one deferred action. General plugin jobs and external mail on the same site remain open. |
+| Operations | A site can update and roll back while retaining its data. The SQLite transfer bundle restored posts and asset bytes, with hosted timeouts observed in restored browser downloads. |
 
 The current site fixture serves the front page and posts REST API.
 It verified application-password authorization and durable create

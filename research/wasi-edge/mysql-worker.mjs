@@ -6,6 +6,15 @@ import { updateFixturePost } from './mysql-transaction.mjs';
 const headers = { 'Cache-Control': 'private, no-store' };
 const decoder = new TextDecoder();
 
+function resultRows(result) {
+  const binary = result.columns.map(column => column.characterSet === 63);
+  return result.rows.map(row => row.map((value, index) => {
+    if (value === null) return null;
+    if (binary[index]) return { $b: value.toBase64() };
+    return decoder.decode(value);
+  }));
+}
+
 async function fixtureReadBatch(reads, config) {
   if (!Array.isArray(reads) || !reads.length || reads.length > 32
     || reads.some(sql => typeof sql !== 'string' || !/^\s*SELECT\s/i.test(sql) || sql.length > 4096)
@@ -31,7 +40,7 @@ async function fixtureReadBatch(reads, config) {
           items[index] = {
             ok: true,
             columns: result.columns.map(column => column.name),
-            rows: result.rows.map(row => row.map(value => value === null ? null : decoder.decode(value))),
+            rows: resultRows(result),
           };
         }
         await connection.query('COMMIT');
@@ -101,7 +110,7 @@ export default {
         return Response.json({ ok: true, affected: result.affectedRows, insert_id: result.insertId }, { headers });
       }
       const columns = result.columns.map(column => column.name);
-      const rows = result.rows.map(row => row.map(value => value === null ? null : decoder.decode(value)));
+      const rows = resultRows(result);
       const payload = JSON.stringify({ ok: true, columns, rows });
       if (new TextEncoder().encode(payload).length > 240 * 1024) {
         return Response.json({ ok: false, error: 'MySQL reply exceeds the fixture limit' }, { headers });

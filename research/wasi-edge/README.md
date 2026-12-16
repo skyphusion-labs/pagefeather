@@ -1031,8 +1031,10 @@ state contains the FastEdge secret ID.
    row using `CREATE TABLE pf_wasi_probe (id INT PRIMARY KEY, value
    VARCHAR(100) NOT NULL)` and put a synthetic marker at ID 1.
    Use the user and database for the Hyperdrive binding named `MYSQL`.
-3. Deploy [the bridge](mysql-worker.mjs) with
-   `PF_DURABLE_SECRET` as a Worker secret. Attach an isolated
+3. Create a dedicated Hyperdrive binding with the fixture user, query
+   caching off, and `VERIFY_IDENTITY`. Use the [Azure CA setup](../../deploy/azure-mysql/README.md#tls-to-hyperdrive-measured-pagefeather2371).
+   Deploy [the bridge](mysql-worker.mjs) with `PF_DURABLE_SECRET` as a
+   Worker secret. Attach an isolated
    `FIXTURE_DB` D1 binding to run the SQLite fixture through the same
    bridge. Use the `fixture` and `site_asset` schema from the public
    WordPress fixture. The Worker uses the checked-in MySQL client.
@@ -1063,8 +1065,9 @@ state contains the FastEdge secret ID.
    Use a distinct `WASI_BUILD_ID` for each version. The read profile
    contains SQL from a disposable site. Keep it in the private build
    directory.
-5. Copy [the FastEdge Terraform module](terraform/) into a fresh run
-   directory. Set `GCORE_PERMANENT_TOKEN` through the environment.
+5. Copy [the FastEdge Terraform module](terraform/) and its provider
+   lock into a fresh run directory. The lifecycle script reads the
+   Gcore API token from the file you name.
    Put the unique app name, component path and nonsecret settings in
    `disposable.auto.tfvars.json`. Set `PF_WASI_MYSQL=1` and
    `PF_DURABLE_ORIGIN` in `environment`. Bind `PF_DURABLE_SECRET`
@@ -1072,12 +1075,22 @@ state contains the FastEdge secret ID.
    Secrets Manager entry. For a combined fixture enable the normal
    SQLite site settings `PF_WASI_SITE=1`, `PF_WASI_PUBLIC_SITE=1` and
    `PF_WASI_BINARY_SEED=1` as well.
-6. Run `terraform init`, then review and apply a saved
-   `terraform plan -out=deploy.plan`. Use the app ID to look up the
-   generated HTTPS hostname through the FastEdge API. Check the app
-   binary ID, checksum, and served build header. A GET to
+6. Run `terraform init`, save a rollout plan, and review it before applying.
+   Set the plan path and Terraform state directory inside a private run
+   directory. Keep the previous artifact there for rollback.
+
+   ```bash
+   python3 research/wasi-edge/terraform-lifecycle.py plan \
+     --tf-dir "$fastedge_state_dir" --token-file "$fastedge_token_file" --plan "$fastedge_plan"
+   python3 research/wasi-edge/terraform-lifecycle.py apply \
+     --tf-dir "$fastedge_state_dir" --token-file "$fastedge_token_file" --plan "$fastedge_plan"
+   ```
+
+   The apply command checks the artifact SHA-256 before applying the plan
+   and verifies the live app and binary after compilation. A GET to
    `/wordpress/mysql` with the private `X-Pagefeather-Probe` header
    must return the MySQL database name, version and prefixed marker.
+   Pass `--mysql-binary` to verify the binary column on current builds.
    `/wordpress/mysql/site` must return the synthetic WordPress post
    inside a complete HTML document. A request without the header must
    return 404. For the combined fixture, run the check below after each
@@ -1088,14 +1101,15 @@ state contains the FastEdge secret ID.
      --tf-dir "$fastedge_state_dir" --artifact "$component_path" \
      --token-file "$fastedge_token_file" --probe-file "$probe_key_file" \
      --build "$build_id" --mysql-database wordpress \
-     --mysql-marker "$marker" --mysql-title "$mysql_post_title" \
+     --mysql-marker "$marker" --mysql-title "$mysql_post_title" --mysql-binary \
      --sqlite-title "$sqlite_post_title"
    ```
 
    The check compares the applied SHA-256 and provider binary checksum
    with the local artifact. It checks the build header on PHP, Azure
    MySQL, and SQLite responses. Each request reports its status and
-   time. A failed check exits nonzero.
+   time. Omit `--sqlite-title` for a MySQL-only deployment. A failed
+   check exits nonzero.
 7. For an update, change the artifact path and review the plan.
    The module updates the same app and replaces its binary. For a
    rollback, plan and apply again with the saved previous artifact.
@@ -1103,24 +1117,27 @@ state contains the FastEdge secret ID.
    Keep prior artifacts available for this operation.
 8. To exercise an Azure restore, dump the disposable WordPress schema
    over TLS with `mysqldump --single-transaction --no-tablespaces
-   --set-gtid-purged=OFF`. Keep the client options and dump private.
+   --set-gtid-purged=OFF`. Pass the schema on the command line. Use a
+   private client options file without a `database=` setting and keep
+   the dump in the same private run directory.
    The fixture account can dump its schema. If your client supports
    masking policies, set `--skip-masking-policies` to skip the
    server-wide policy query. Restore the dump into an empty schema
    with a separate TLS user. Check the expected post and WordPress
    user in MySQL, then bind the relay to the restored schema. Run the
    combined check with the restored schema name as `--mysql-database`.
-9. Review and apply a destroy plan in the disposable state. Verify
-   the FastEdge app and binaries are gone through the API, then
-   remove the disposable secret. Remove the relay Worker, Hyperdrive
-   binding, D1 database and Azure fixture. Verify their absence.
+9. Use the same lifecycle command with `plan-destroy`. Review the plan
+   and use `destroy` to apply it. The script checks that the app and
+   current binary are gone through the FastEdge API. Remove the
+   disposable secret, relay Worker, Hyperdrive binding, any fixture
+   D1 database, and Azure fixture. Verify their absence.
 
 The homepage experiment groups a captured set of reads over four
 connections. The groups can see different database snapshots. The
 fixture assumes a quiescent database during a render. Ordinary MySQL
 calls use one statement per HTTP request. Transactions across
-requests, binary column round trips, WordPress admin and checkout on
-MySQL still need their own implementation and verification.
+requests, binary writes, WordPress admin and checkout on MySQL still
+need their own implementation and verification.
 
 ### Check an Azure MySQL transaction
 

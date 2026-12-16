@@ -24,15 +24,23 @@ function skyphusion_worker_call(string $message): string
 
 if (!PF_WASI_MYSQL_RENDER) {
     require __DIR__ . '/wordpress/wp-includes/plugin.php';
-    $reply = json_decode(skyphusion_worker_call('{"mysql":"SELECT DATABASE() AS db, VERSION() AS version, value FROM pf_wasi_probe WHERE id = 1"}'), true);
+    $query = 'SELECT DATABASE() AS db, VERSION() AS version, value, CAST(0x00FF80C32800 AS BINARY) AS binary_value'
+        . ' FROM pf_wasi_probe WHERE id = 1';
+    $reply = json_decode(skyphusion_worker_call(json_encode(['mysql' => $query], JSON_THROW_ON_ERROR)), true);
     if (empty($reply['ok']) || count($reply['rows']) !== 1) {
         http_response_code(502);
         echo '{"code":"mysql_query_failed"}';
         return;
     }
     add_filter('pf_wasi_mysql_control', static fn ($value) => 'WordPress: ' . $value);
-    [$database, $version, $value] = $reply['rows'][0];
-    echo json_encode(['database' => $database, 'version' => $version, 'value' => apply_filters('pf_wasi_mysql_control', $value)], JSON_THROW_ON_ERROR);
+    [$database, $version, $value, $binary] = $reply['rows'][0];
+    $bytes = is_array($binary) && is_string($binary['$b'] ?? null) ? base64_decode($binary['$b'], true) : false;
+    echo json_encode([
+        'database' => $database,
+        'version' => $version,
+        'value' => apply_filters('pf_wasi_mysql_control', $value),
+        'binary_hex' => $bytes === false ? null : bin2hex($bytes),
+    ], JSON_THROW_ON_ERROR);
     return;
 }
 
