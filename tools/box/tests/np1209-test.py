@@ -530,10 +530,10 @@ NP_SHARDS = {
         "N-prefix", "N-pre-ns", "N-pre-dns", "N-empty", "N-integrity", "N-npx-version", "N-td-rc", "N-redact", "N-pre-fo-unreadable", "N-creds-early",
         "N-curl-get", "N-readbacks-rc", "N-ps-env-global", "N-clean-env", "N-clean-global", "N-lock-extra", "N-integrity-unfilled", "N-ps-dbcheck",
         "N-creds2-rm", "N-keep-database", "N-said-db", "N-hd-404", "N-delete-long", "N-delete-short", "N-delete-config", "N-teardown-twice", "N-pre-rs",
-        "N-guard-account", "N-keys"
+        "N-pre-rs-http", "N-rs-json", "N-rs-kind", "N-guard-account", "N-keys"
     ),
     "B": (
-        "N-pre-rs-http", "N-rs-json", "N-rs-kind", "N-rs-entry",
+        "N-rs-entry",
         "N-pre-gate", "N-pre-fo", "N-pre-unreadable", "N-checkout", "N-npm-version", "N-step-stop", "N-creds2-main", "N-pre-zone", "N-pre-dns-unreadable",
         "N-creds2-keys", "N-ps-gone", "N-onboard-db", "N-clean-dirs", "N-clean-registry", "N-lock-int", "N-lock-count", "N-integrity-hint", "N-db-from-env",
         "N-remove-rc", "N-said-hd", "N-said-left", "N-jobside-hd", "N-delete-equals", "N-delete-cluster", "N-jobside-db", "N-rs-readback",
