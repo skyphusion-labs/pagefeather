@@ -40,12 +40,25 @@ def ran_errs(ran, expect):
     return (["phase %s is in the plan but did not run" % ph for ph in expect if ph not in ran] + ["phase %s ran but is not in the plan" % ph for ph in sorted(set(ran)) if ph not in expect]
             + ["phase %s ran %d times" % (ph, ran.count(ph)) for ph in sorted(set(ran)) if ran.count(ph) > 1])
 def runs_literal_errs(src, phases):
-    """Failures of the phase gates in this file's text: every gate literal (either quote style) names a phase of PHASES, the number of gate calls equals the number of literals read
-    (a gate with a variable or any other form is red), and every phase but the np1209 shards (gated by NP_SHARDS_HERE) has a gate."""
-    lits = [m[1] for m in re.findall(r"\bruns\((['\"])([^'\"]*)\1\)", src)]
-    calls = len(re.findall(r"(?<!def )\bruns\(", src))
+    """Failures of the phase gates in this file's code (read as Python tokens, so spacing and comments do not matter): every gate is the name, a bracket, one quoted literal and a bracket,
+    and names a phase of PHASES; every use of the gate name that is not its definition is such a gate (an alias, a variable or a call of another form is red); every phase but the np1209
+    shards (gated by NP_SHARDS_HERE) has a gate."""
+    import io, tokenize, ast
+    try:
+        toks = [t for t in tokenize.generate_tokens(io.StringIO(src).readline) if t.type not in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT)]
+    except (tokenize.TokenError, SyntaxError, IndentationError) as e_:
+        return ["the file cannot be tokenized (%s), so its phase gates cannot be checked" % e_]
+    uses, lits = 0, []
+    for n, t in enumerate(toks):
+        if t.type != tokenize.NAME or t.string != "runs" or (n and toks[n - 1].string == "def"):
+            continue
+        uses += 1
+        if n + 3 < len(toks) and toks[n + 1].string == "(" and toks[n + 2].type == tokenize.STRING and toks[n + 3].string == ")":
+            try: v = ast.literal_eval(toks[n + 2].string)
+            except (ValueError, SyntaxError): continue
+            if isinstance(v, str): lits.append(v)
     return (["a phase gate names %r, which is not a phase of PHASES (it would run in no part)" % l for l in sorted(set(lits)) if l not in phases]
-            + (["the file has %d phase gate calls but %d literal gates were read (a gate whose argument is not a quoted phase name is not checked)" % (calls, len(lits))] if calls != len(lits) else [])
+            + (["the file uses the gate name %d times but %d are a bracketed quoted phase name (an alias, a variable or another form is not checked)" % (uses, len(lits))] if uses != len(lits) else [])
             + ["phase %s has no phase gate" % ph for ph in phases if not ph.startswith("np1209:") and ph not in lits])
 def np_keys_of(src):
     """The shard keys of NP_SHARDS in np1209-test.py's text, by an exact parse of the literal; None when the block cannot be read (the caller fails closed)."""
@@ -1665,6 +1678,10 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     check("parts: PLANTED a phase with no gate (prebox) is red", runs_literal_errs(_me.replace(_rc + '"prebox")', 'True', 1), PHASES), ["phase prebox has no phase gate"])
     check("parts: PLANTED a new single-quoted gate for a phase no part has is red", runs_literal_errs(_me + "\nif " + _rc + "'newsuite'): pass\n", PHASES), ["a phase gate names 'newsuite', which is not a phase of PHASES (it would run in no part)"])
     check("parts: PLANTED a gate with a variable (not a literal) is red", len(runs_literal_errs(_me + "\nif " + _rc + "_x): pass\n", PHASES)), 1)
+    _rn = "ru" + "ns"
+    check("parts: PLANTED a gate with a space before the bracket and a phase no part has is red", runs_literal_errs(_me + "\nif " + _rn + " ('newsuite'): pass\n", PHASES), ["a phase gate names 'newsuite', which is not a phase of PHASES (it would run in no part)"])
+    check("parts: PLANTED an alias of the gate called with a literal is red", len(runs_literal_errs(_me + "\n_g = " + _rn + "\nif _g('newsuite'): pass\n", PHASES)), 1)
+    check("parts: PLANTED a gate with a space and a double-quoted real phase stays green (spacing alone is not a defect)", runs_literal_errs(_me.replace(_rc + '"prebox")', _rn + ' ("prebox")', 1), PHASES), [])
     _k0 = sorted(k for k, v in PART_PLAN.items() if v)[0]  # the first part that has a phase, and its first phase, derived from the plan (a plan that moves a phase cannot make the plant a no-op)
     _ph_other = [ph for ph in PHASES if ph not in PART_PLAN[_k0]][0]
     check("parts: PLANTED a part that ran one phase less than its plan is red", ran_errs(list(PART_PLAN[_k0][1:]), PART_PLAN[_k0]), ["phase %s is in the plan but did not run" % PART_PLAN[_k0][0]])
