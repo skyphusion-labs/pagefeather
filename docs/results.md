@@ -889,3 +889,16 @@ held no test files before deletion. Its empty bucket returned HTTP 500
 to DeleteBucket.
 
 [File hashes and HTTP results](results-raw/wasix-wasmer-volume-s3-2026-12-16.json)
+
+## WASIX Wasmer custom hostname and HTTPS
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer custom hostname on private staging | Wasmer Free | 2026-12-16 | n/a | With Wasmer CLI 7.6.0 and deployment commit `50df69a9`, run the [custom hostname workflow](../research/wasmer-edge/README.md#use-a-custom-hostname) through `deploy --stage-only`. Run authenticated and unauthenticated HTTPS `GET /_pf/ping` on both hostnames from a macOS client. | The custom hostname negotiated TLS 1.3 and passed certificate hostname verification. Both hostnames returned 200 with authentication and 404 without it. PHP reported the configured custom origin and private access. This stage leaves WordPress uninstalled and MySQL unused. |
+
+The temporary DNS change ran under [CR #2666](https://github.com/skyphusion-labs/pagefeather/issues/2666).
+After removal, Cloudflare listed no matching record. Both authoritative
+nameservers and the public resolver returned NXDOMAIN. The Wasmer
+domain binding and the disposable app were removed.
+
+[HTTPS and cleanup results](results-raw/wasix-wasmer-custom-domain-2026-12-16.json)
