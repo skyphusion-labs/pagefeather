@@ -14,6 +14,8 @@ fails=0
 ok() { echo "  ok   $1"; }
 bad() { echo "  FAIL $1" >&2; fails=$((fails + 1)); }
 T=$(mktemp -d "${TMPDIR:-/tmp}/s2beh.XXXXXX"); trap 'rm -rf "$T"' EXIT
+# #1834: a SIGTERM, SIGINT or SIGHUP (a timeout, a reboot's shutdown, a closed terminal) also removes the dir, which holds several GiB. SIGKILL cannot be trapped.
+trap 'rm -rf "$T"; exit 143' TERM; trap 'rm -rf "$T"; exit 130' INT HUP
 extract() { sed -n "/# BEGIN $2/,/# END $2/p" "$1"; }
 
 

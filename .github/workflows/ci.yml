@@ -119,13 +119,18 @@ jobs:
           # pc1202 S2-ONE: the row of a plugin whose deploy failed and rolled back (cause from the site's own Worker log; fake API, no live call).
           python3 -I tests/plugins/pc_deploy_row_test.py
   ci-box:
-    # tools/box throwaway box tool (#1327), alone: about 21 min. The step has its own 100 min timeout.
+    # tools/box throwaway box tool (#1327), alone. Measured before #2633: p50 46.9 min over 15 successful runs (jobs API, 2026-12-15); the
+    # old note said about 21 min and was wrong. The step has its own 100 min timeout. It always runs and reports; the box step calls
+    # tests/ci/cibox-run.sh, which skips the suite only on a pull_request or merge_group whose whole diff touches no path of
+    # tests/ci/cibox-paths.txt (#2633). schedule, workflow_dispatch and every other event run it in full, all mutants included.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # The path decision needs the base commit and the merge base (git diff BASE...HEAD).
+          fetch-depth: 0
       # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
       - run: php -v
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -162,7 +167,13 @@ jobs:
         # No credential in the user-data (refused, plain or base64; BOX_PUBLIC_KEYS exempts only named identifiers); the
         # one-shot creds pass only on a 404 read-back and FAIL when the object is left in place; no IPv6 address (read back);
         # HOME set for the job; teardown reads back; the SigV4 presigning matches botocore's (#1327, #1405).
-        run: python3 -I tools/box/tests/box-test.py
+        env:
+          CIBOX_EVENT: ${{ github.event_name }}
+          CIBOX_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CIBOX_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          CIBOX_MG_BASE: ${{ github.event.merge_group.base_sha }}
+          CIBOX_MG_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: bash tests/ci/cibox-run.sh
   ci-rest-a:
     # Every step before the box step except the doctor and plugin steps: about 12 min.
     runs-on: ubuntu-latest
@@ -207,7 +218,9 @@ jobs:
         # tests/ci/ci_split.py: ci.needs is every part, the aggregator is if always() and tests every result, no part
         # has if or continue-on-error, no other workflow has a job named ci, and the step list is the baseline.
         # The test plants each defect on a copy and demands a failure.
-        run: python3 -I tests/ci/ci_split_test.py
+        run: |
+          python3 -I tests/ci/ci_split_test.py
+          python3 -I tests/ci/cibox_run_test.py
       - name: HashiCorp downloads retry, and a bad sha256 still fails after the retries (#2071)
         # tests/ci/hashicorp-retry-test.sh runs the shipped "Install Terraform" step against a local server that answers 503 twice:
         # a good zip installs after 3 attempts, a zip with the wrong sha256 is refused after the same retries, a dead server stops at 6.
