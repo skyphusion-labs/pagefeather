@@ -245,6 +245,18 @@ for spelling in ('"if": false', "if : false", "'continue-on-error': true", "? if
 red("all box parts with a flow-mapping step", all_parts(lambda bj, k: bj.replace("      - run: php -v\n", "      - {if: false, run: php -v}\n", 1)), want="exact allowlist")
 red("all box parts with a step that opens with if", all_parts(lambda bj, k: bj.replace("      - run: php -v\n", "      - if: false\n        run: php -v\n", 1)), want="exact allowlist")
 red("all box parts with a quoted run key", all_parts(lambda bj, k: bj.replace("        run: bash tests/ci/cibox-run.sh %s" % k, "        \"run\": bash tests/ci/cibox-run.sh %s" % k, 1)), want="exact allowlist")
+# the box job text is pinned line for line apart from the part number: a value of the box step (a suffix on the run line, another run value, a forced env value) is red on ALL THREE parts at once
+RUNL = "        run: bash tests/ci/cibox-run.sh %s"
+for what_, fn_ in (("a run line with || :", lambda bj, k: bj.replace(RUNL % k, RUNL % k + " || :", 1)),
+                   ("a run line with || exit 0", lambda bj, k: bj.replace(RUNL % k, RUNL % k + " || exit 0", 1)),
+                   ("a run line sent to the background with &", lambda bj, k: bj.replace(RUNL % k, RUNL % k + " &", 1)),
+                   ("a run line that is true with the script in a trailing comment", lambda bj, k: bj.replace(RUNL % k, "        run: true # bash tests/ci/cibox-run.sh %s" % k, 1)),
+                   ("a run line that only echoes the script", lambda bj, k: bj.replace(RUNL % k, "        run: echo bash tests/ci/cibox-run.sh %s" % k, 1)),
+                   ("a forced CIBOX_EVENT", lambda bj, k: bj.replace("CIBOX_EVENT: ${{ github.event_name }}", "CIBOX_EVENT: pull_request", 1)),
+                   ("a forced CIBOX_PR_BASE", lambda bj, k: bj.replace("CIBOX_PR_BASE: ${{ github.event.pull_request.base.sha }}", "CIBOX_PR_BASE: ${{ github.sha }}", 1)),
+                   ("a forced CIBOX_PR_HEAD", lambda bj, k: bj.replace("CIBOX_PR_HEAD: ${{ github.event.pull_request.head.sha }}", "CIBOX_PR_HEAD: ${{ github.sha }}", 1))):
+    check("%s: the planted text is in the box job" % what_, all_parts(fn_) != ci)
+    red("all box parts with %s" % what_, all_parts(fn_), want="pinned box job text")
 red("a box part dropped (the text of ci-box3 removed)", ci.replace(b3, "", 1), want="the box jobs are")
 red("a box part dropped and no longer needed (the job, its needs entry and its result var removed)",
     ci.replace(b3, "", 1).replace(", ci-box3", "", 1).replace("      R_CI_BOX3: ${{ needs.ci-box3.result }}\n", "", 1).replace(re.search(r"          if \[ \"\$R_CI_BOX3\" != success \][^\n]*\n", ci).group(0), "", 1), want="the box jobs are")

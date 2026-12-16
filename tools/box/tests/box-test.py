@@ -40,9 +40,12 @@ def ran_errs(ran, expect):
     return (["phase %s is in the plan but did not run" % ph for ph in expect if ph not in ran] + ["phase %s ran but is not in the plan" % ph for ph in sorted(set(ran)) if ph not in expect]
             + ["phase %s ran %d times" % (ph, ran.count(ph)) for ph in sorted(set(ran)) if ran.count(ph) > 1])
 def runs_literal_errs(src, phases):
-    """Failures of the phase gates in this file's text: every gate literal names a phase of PHASES, and every phase but the np1209 shards (gated by NP_SHARDS_HERE) has a gate."""
-    lits = re.findall(r"\bruns\(\"([^\"]*)\"\)", src)
+    """Failures of the phase gates in this file's text: every gate literal (either quote style) names a phase of PHASES, the number of gate calls equals the number of literals read
+    (a gate with a variable or any other form is red), and every phase but the np1209 shards (gated by NP_SHARDS_HERE) has a gate."""
+    lits = [m[1] for m in re.findall(r"\bruns\((['\"])([^'\"]*)\1\)", src)]
+    calls = len(re.findall(r"(?<!def )\bruns\(", src))
     return (["a phase gate names %r, which is not a phase of PHASES (it would run in no part)" % l for l in sorted(set(lits)) if l not in phases]
+            + (["the file has %d phase gate calls but %d literal gates were read (a gate whose argument is not a quoted phase name is not checked)" % (calls, len(lits))] if calls != len(lits) else [])
             + ["phase %s has no phase gate" % ph for ph in phases if not ph.startswith("np1209:") and ph not in lits])
 def np_keys_of(src):
     """The shard keys of NP_SHARDS in np1209-test.py's text, by an exact parse of the literal; None when the block cannot be read (the caller fails closed)."""
@@ -1543,7 +1546,7 @@ ROUTES = {
 MUTANT_PIN = (132, "d47a3c59085d5a20565de59bf68d0659a69d4fd3149d583b060424b69e31a364")
 # The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, so a part is a plain read of this table and never a computed split. Part 1 (it carries the s2
 # suites, np1209 shard A and prebox) runs 4 core-routed mutants, part 2 (np1209 shard B and cf1209) runs the 30 prebox-routed mutants, part 3 (mr1214) runs the other 98
-# core-routed ones. The core-routed mutants are 2678 of the 2774 mutant seconds (median of 5 runs, 2026-12-16); the 7 are about 200 of them. The gate below proves the lists are
+# core-routed ones. The core-routed mutants are 2678 of the 2774 mutant seconds (median of 5 runs, 2026-12-16); the 4 of part 1 are about 120 of them. The gate below proves the lists are
 # a partition of the table: a mutant in no shard, in two, or a name that is not in the table is a red check in every part, and a part run asserts it ran exactly its list.
 SHARDS = {
     "1": (
@@ -1657,12 +1660,17 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     check("parts: PLANTED a missing NP_SHARDS block is red (fail closed)", np_keys_of("x = 1\n"), None)
     _me = open(os.path.abspath(__file__)).read()
     check("parts: every phase gate in this file names a phase of PHASES, and every phase has a gate", runs_literal_errs(_me, PHASES), [])
-    check("parts: PLANTED a gate that names a phase no part has (mr1214x) is red", len(runs_literal_errs(_me.replace('runs(' + '"mr1214")', 'runs(' + '"mr1214x")', 1), PHASES)) == 2, True)
-    check("parts: PLANTED a phase with no gate (prebox) is red", runs_literal_errs(_me.replace('runs(' + '"prebox")', 'True', 1), PHASES), ["phase prebox has no phase gate"])
-    check("parts: PLANTED a part that ran one phase less than its plan (mr1214) is red", ran_errs([p_ for p_ in PART_PLAN["1"] if p_ != "mr1214"], PART_PLAN["1"]), ["phase mr1214 is in the plan but did not run"])
-    check("parts: PLANTED a part that ran a phase of another part is red", ran_errs(list(PART_PLAN["1"]) + ["cf1209"], PART_PLAN["1"]), ["phase cf1209 ran but is not in the plan"])
-    check("parts: PLANTED a part that ran a phase twice is red", ran_errs(list(PART_PLAN["1"]) + ["s2"], PART_PLAN["1"]), ["phase s2 ran 2 times"])
-    check("parts: PLANTED a full run that left one phase out is red", ran_errs(list(PHASES[1:]), list(PHASES)), ["phase s2 is in the plan but did not run"])
+    _rc = "ru" + "ns("  # the gate call, built so that this file's own text holds no gate call in a plant
+    check("parts: PLANTED a gate that names a phase no part has (mr1214x) is red", len(runs_literal_errs(_me.replace(_rc + '"mr1214")', _rc + '"mr1214x")', 1), PHASES)) == 2, True)
+    check("parts: PLANTED a phase with no gate (prebox) is red", runs_literal_errs(_me.replace(_rc + '"prebox")', 'True', 1), PHASES), ["phase prebox has no phase gate"])
+    check("parts: PLANTED a new single-quoted gate for a phase no part has is red", runs_literal_errs(_me + "\nif " + _rc + "'newsuite'): pass\n", PHASES), ["a phase gate names 'newsuite', which is not a phase of PHASES (it would run in no part)"])
+    check("parts: PLANTED a gate with a variable (not a literal) is red", len(runs_literal_errs(_me + "\nif " + _rc + "_x): pass\n", PHASES)), 1)
+    _k0 = sorted(k for k, v in PART_PLAN.items() if v)[0]  # the first part that has a phase, and its first phase, derived from the plan (a plan that moves a phase cannot make the plant a no-op)
+    _ph_other = [ph for ph in PHASES if ph not in PART_PLAN[_k0]][0]
+    check("parts: PLANTED a part that ran one phase less than its plan is red", ran_errs(list(PART_PLAN[_k0][1:]), PART_PLAN[_k0]), ["phase %s is in the plan but did not run" % PART_PLAN[_k0][0]])
+    check("parts: PLANTED a part that ran a phase of another part is red", ran_errs(list(PART_PLAN[_k0]) + [_ph_other], PART_PLAN[_k0]), ["phase %s ran but is not in the plan" % _ph_other])
+    check("parts: PLANTED a part that ran a phase twice is red", ran_errs(list(PART_PLAN[_k0]) + [PART_PLAN[_k0][0]], PART_PLAN[_k0]), ["phase %s ran 2 times" % PART_PLAN[_k0][0]])
+    check("parts: PLANTED a full run that left one phase out is red", ran_errs(list(PHASES[1:]), list(PHASES)), ["phase %s is in the plan but did not run" % PHASES[0]])
     check("shards: every mutant of the table is in exactly one shard (the union is the table, no overlap)", partition_errs(_names, SHARDS), [])
     check("shards: PLANTED a mutant in no shard is red", partition_errs(_names, {k: tuple(n for n in v if n != _names[0]) for k, v in SHARDS.items()}) != [], True)
     check("shards: PLANTED a mutant in two shards is red", partition_errs(_names, dict(SHARDS, **{"1": (_names[0],)})) != [], True)

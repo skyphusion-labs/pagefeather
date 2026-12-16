@@ -143,6 +143,62 @@ def box_key_errs(jid, lines):
     return errs
 
 
+# The whole box job, line for line apart from the part number (comments and blank lines are skipped, `@` is the part number): the keys, the step values, the env and the
+# run line. A suffix on the run line (`|| :`, `&`, a trailing comment), another run value or a forced env value is a failure; a wanted change is a change to this constant in the
+# same PR, which is the reviewed act (the same pin as COVERAGE_LINES). The checks above it only say what went wrong.
+BOX_LINES = [
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 45',
+    '    steps:',
+    '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
+    '        with:',
+    '          persist-credentials: false',
+    '          fetch-depth: 0',
+    '      - run: php -v',
+    '      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0',
+    '        with:',
+    "          node-version: '22'",
+    '      - name: Cache the Terraform zip (#2635)',
+    '        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0',
+    '        with:',
+    '          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip',
+    '          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061',
+    '      - name: Install Terraform 1.17.1 (checksum-verified)',
+    '        run: |',
+    '          set -euo pipefail',
+    '          ver=1.17.1',
+    '          zip="terraform_${ver}_linux_amd64.zip"',
+    '          src=cache',
+    '          [ -e "$RUNNER_TEMP/$zip" ] || src=download',
+    '          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"',
+    '          if [ "$src" = download ]; then',
+    '            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"',
+    '          fi',
+    '          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then',
+    '            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"',
+    '            exit 1',
+    '          fi',
+    '          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin',
+    '          terraform version',
+    '      - name: Fetch the SQLite driver',
+    '        run: |',
+    '          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration',
+    '          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"',
+    '      - name: b-dosql Worker dependencies, as locked (for the arena test)',
+    '        working-directory: runtime',
+    '        run: npm ci --ignore-scripts --no-audit --no-fund',
+    '      - name: tools/box throwaway box tool, part @ of 3 (issue #1327)',
+    '        timeout-minutes: 40  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)',
+    '        env:',
+    '          CIBOX_EVENT: ${{ github.event_name }}',
+    '          CIBOX_PR_BASE: ${{ github.event.pull_request.base.sha }}',
+    '          CIBOX_PR_HEAD: ${{ github.event.pull_request.head.sha }}',
+    '          CIBOX_MG_BASE: ${{ github.event.merge_group.base_sha }}',
+    '          CIBOX_MG_HEAD: ${{ github.event.merge_group.head_sha }}',
+    '        run: bash tests/ci/cibox-run.sh @',
+]
+
+
 def box_part_errs(jobs, plan):
     """Rule 11: the jobs that run the box suite are one per part of the plan and are the same text apart from the part number."""
     errs = []
@@ -164,6 +220,10 @@ def box_part_errs(jobs, plan):
             errs.append("%s must name part %s of %d once and run `bash tests/ci/cibox-run.sh %s` once; it has %s and %s" % (jid, k, len(plan), k, names, runs))
             continue
         norm = BOX_RUN_RE.sub("cibox-run.sh @", BOX_STEP_RE.sub("part @ of %d (issue #1327)" % len(plan), text))
+        if norm.split("\n") != BOX_LINES:
+            first = next((x for x in zip(norm.split("\n"), BOX_LINES) if x[0] != x[1]), ("(a line count differs)", ""))
+            errs.append("%s is not the pinned box job text in tests/ci/ci_split.py (BOX_LINES) apart from the part number (first difference: %r vs %r); the box job text is pinned line for line apart from the part number"
+                        % (jid, first[0].strip()[:90], first[1].strip()[:90]))
         if base is None:
             base = (jid, norm)
         elif norm != base[1]:
