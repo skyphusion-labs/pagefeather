@@ -1727,12 +1727,12 @@ imparm() {  # imparm <script> <dir>: the real import_arm_run; edges stubbed; dep
   cat > "$D/pf/deploy/wfp/site" <<'EOT'
 #!/bin/bash
 cmd=$1; name=$2; st=$BOX_D/state
-echo "$cmd conf=${CONFORMANCE:-} throw=${THROWAWAY:-} secret=${TURNSTILE_SECRET:+SET} woo=${WOO_ACTIVE:-} repl=${REPLACE_INPUTS:-} mu=${IMPORT_MU_PLUGINS:+SET}" >> "$BOX_D/calls"
+echo "$cmd conf=${CONFORMANCE:-} throw=${THROWAWAY:-} secret=${TURNSTILE_SECRET:+SET} woo=${WOO_ACTIVE:-} repl=${REPLACE_INPUTS:-} mu=${IMPORT_MU_PLUGINS:+SET} pc=${POST_CHECK:-}" >> "$BOX_D/calls"
 case $cmd in
   import)
     [ -z "${DRY_RUN:-}" ] || exit 1
     [ -e "$st/woo" ] || { echo "NOT IN THE BUILD (the site will not look or work the same): plugin woocommerce/woocommerce.php"; exit 1; }
-    exit 0 ;;
+    : > "$st/imported"; exit 0 ;;
   update)
     . "$BOX_REPO/deploy/conformance.sh"
     if [ -e "$st/conf" ] && [ -z "${IMPORT_MU_PLUGINS:-}" ]; then IMPORT_MU_PLUGINS=pf-conformance-throwaway.php; fi   # the recorded inputs
@@ -1740,6 +1740,8 @@ case $cmd in
     if [ -e "$st/secret" ] && [ -z "${TURNSTILE_SECRET:-}" ]; then echo "  settings: a required secret is missing from this run: export it, or drop it on purpose with DROP_SETTINGS" >&2; exit 2; fi
     [ -n "${IMPORT_MU_PLUGINS:-}" ] && : > "$st/conf"
     [ "${WOO_ACTIVE:-}" = 1 ] && : > "$st/woo"
+    if [ "${POST_CHECK:-1}" = 0 ]; then echo "site $name: the post-install check is SKIPPED (POST_CHECK=0)"
+    elif [ ! -e "$st/imported" ]; then echo "FAIL product page: GET /wp-json/wc/store/v1/products answered [404] (WooCommerce is on); no product page to check"; echo "site $name: UPDATED, but the post-install check FAILED" >&2; exit 1; fi
     exit 0 ;;
 esac
 EOT
@@ -1755,15 +1757,19 @@ EOT
 }
 D=$T/imp-ok; imparm "$here/box-job.sh" "$D"
 ok "IMP1: with the fixes every step passes (add, update, import, plain update; no job failure)" "$([ "$(cat "$D/rc")" = 0 ] && [ ! -s "$D/jobfails" ] && grep -q '^update with IMPORT_\* and REPLACE_INPUTS=1: rc 0$' "$D/stage/import-result.txt" && grep -q '^site import: rc 0$' "$D/stage/import-result.txt" && grep -q '^plain update after the import: rc 0$' "$D/stage/import-result.txt" && echo 0 || echo 1)"
-ok "IMP2: the content update carries CONFORMANCE=on, THROWAWAY=1, the Turnstile secret, WOO_ACTIVE=1 and REPLACE_INPUTS=1" "$(grep -q '^update conf=on throw=1 secret=SET woo=1 repl=1 mu=SET$' "$D/calls" && echo 0 || echo 1)"
-ok "IMP3: the plain update carries CONFORMANCE=on, THROWAWAY=1 and the Turnstile secret, and NO WOO_ACTIVE and no REPLACE_INPUTS (the recorded inputs are used)" "$(grep -q '^update conf=on throw=1 secret=SET woo= repl= mu=$' "$D/calls" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/imp1.sh" 'eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1 REPLACE_INPUTS=1;' 'eval "export $line"; export REPLACE_INPUTS=1;'
+ok "IMP2: the content update carries CONFORMANCE=on, THROWAWAY=1, the Turnstile secret, WOO_ACTIVE=1 and REPLACE_INPUTS=1" "$(grep -q '^update conf=on throw=1 secret=SET woo=1 repl=1 mu=SET pc=0$' "$D/calls" && echo 0 || echo 1)"
+ok "IMP3: the plain update carries CONFORMANCE=on, THROWAWAY=1 and the Turnstile secret, and NO WOO_ACTIVE and no REPLACE_INPUTS (the recorded inputs are used)" "$(grep -q '^update conf=on throw=1 secret=SET woo= repl= mu= pc=$' "$D/calls" && echo 0 || echo 1)"
+ok "IMP4: the skip of the post-install check is recorded in import-result.txt, and the plain update after the import ran the check (no skip line in its log)" "$(grep -q '^update: post-install check SKIPPED on purpose' "$D/stage/import-result.txt" && ! grep -q SKIPPED "$D/stage/import-plain-update.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/imp1.sh" 'eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1 REPLACE_INPUTS=1 POST_CHECK=0;' 'eval "export $line"; export REPLACE_INPUTS=1;'
 D=$T/m-imp1; imparm "$T/m/imp1.sh" "$D"
 ok "MUTANT the update as it was (c15): refused (rc 2), 'needs CONFORMANCE=on', then the import fails too" "$([ -s "$D/jobfails" ] && grep -q '^update with IMPORT_\* and REPLACE_INPUTS=1: rc 2$' "$D/stage/import-result.txt" && grep -q 'needs CONFORMANCE=on' "$D/stage/import-update.log" && grep -q '^site import: rc 1$' "$D/stage/import-result.txt"; echo $?)"
+mutate "$here/box-job.sh" "$T/m/imp4.sh" ' REPLACE_INPUTS=1 POST_CHECK=0;' ' REPLACE_INPUTS=1;'
+D=$T/m-imp4; imparm "$T/m/imp4.sh" "$D"
+ok "MUTANT no POST_CHECK=0 on the content update (c16): its post-install check fails (rc 1, 404), the skip line is missing and the arm fails" "$(grep -q '^update with IMPORT_\* and REPLACE_INPUTS=1: rc 1$' "$D/stage/import-result.txt" && grep -q 'post-install check FAILED' "$D/stage/import-update.log" && grep -q 'skip line was not printed' "$D/jobfails"; echo $?)"
 mutate "$here/box-job.sh" "$T/m/imp2.sh" 'eval "export $TS"; export CONFORMANCE=on THROWAWAY=1; stack_env' 'stack_env'
 D=$T/m-imp2; imparm "$T/m/imp2.sh" "$D"
 ok "MUTANT the plain update as it was (c15): refused (rc 2), the arm fails with the plain-update line" "$(grep -q '^plain update after the import: rc 2$' "$D/stage/import-result.txt" && grep -q 'the plain update after the import exit 2' "$D/jobfails"; echo $?)"
-mutate "$here/box-job.sh" "$T/m/imp3.sh" 'THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1 REPLACE_INPUTS=1;' 'THROWAWAY=1 OBSERVABILITY=1 BUILD=1 REPLACE_INPUTS=1;'
+mutate "$here/box-job.sh" "$T/m/imp3.sh" 'THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1 REPLACE_INPUTS=1 POST_CHECK=0;' 'THROWAWAY=1 OBSERVABILITY=1 BUILD=1 REPLACE_INPUTS=1 POST_CHECK=0;'
 D=$T/m-imp3; imparm "$T/m/imp3.sh" "$D"
 ok "MUTANT no WOO_ACTIVE=1 on the update: woocommerce is not in the build, the import is refused (rc 1)" "$(grep -q '^site import: rc 1$' "$D/stage/import-result.txt" && grep -q 'NOT IN THE BUILD' "$D/stage/import-run.log"; echo $?)"
 echo "== mr1214 azdb: the box makes its own databases and users (MYSQL_PROVIDER=azure), and finalize drops them"
