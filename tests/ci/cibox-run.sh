@@ -19,7 +19,7 @@
 # and one optional argument, the PART of the suite this CI job runs (#2691): a single digit, 1 to 3 in ci.yml, one job each (ci-box, ci-box2, ci-box3).
 # The argument NEVER changes the decision: every part reads the same list and the same diff, so all parts run or all skip (TM-CT1216-1, -4, -8). It only
 # says which share of the suite a run does, and box-test.py refuses a part its PART_PLAN does not know. No argument runs the whole suite. A caller's
-# BOX_PART is dropped like the other BOX_ knobs; the one the suite sees is set here, from the argument, after the decision.
+# BOX_PART and NP_SHARD (the np1209 mutant share, set by the suite itself from its part) are dropped like the other BOX_ knobs; the one the suite sees is set here, from the argument, after the decision.
 # There is no other knob. The test copies this script and the list into a scratch repo that holds a stub suite.
 set -uo pipefail
 part=${1-}
@@ -103,7 +103,7 @@ if [ "$verdict" = skip ]; then
   exit 0
 fi
 # The main and nightly run must not be narrowable: drop every knob that skips part of the suite, whatever set it (the workflow file, the runner).
-unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART
+unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD
 if [ -n "$part" ]; then export BOX_PART="$part"; fi
 if [ -n "$lc_was_set" ]; then export LC_ALL="$lc_was"; else unset LC_ALL; fi
 exec python3 -I tools/box/tests/box-test.py

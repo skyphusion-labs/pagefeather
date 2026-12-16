@@ -23,12 +23,13 @@ LAST = ["(start)", time.time()]
 # table) says which mutants each part runs. A gate in the suite proves the plan is a partition of the phases and of the mutant table, so a phase or a
 # mutant in no part, or in two, is a red check in EVERY part. Only the main run reads BOX_PART: a mutation copy (BOX_NO_MUTANTS) ignores it, and
 # tests/ci/cibox-run.sh drops a caller's value before it sets its own from its validated argument.
-PHASES = ("s2", "np1209", "cf1209", "mr1214", "prebox")
-PART_PLAN = {"1": ("np1209",), "2": ("s2", "cf1209", "mr1214", "prebox"), "3": ()}
+PHASES = ("s2", "np1209:A", "np1209:B", "cf1209", "mr1214", "prebox")
+PART_PLAN = {"1": ("s2", "np1209:A", "mr1214", "prebox"), "2": ("np1209:B", "cf1209"), "3": ()}
 PART = None if os.environ.get("BOX_NO_MUTANTS") else os.environ.get("BOX_PART")
 if PART is not None and PART not in PART_PLAN:
     print("FAIL BOX_PART %r is not one of %s" % (PART, sorted(PART_PLAN))); sys.exit(1)
 def runs(phase): return PART is None or phase in PART_PLAN[PART]
+NP_SHARDS_HERE = [None] if PART is None else [ph.split(":")[1] for ph in PART_PLAN[PART] if ph.startswith("np1209:")]  # the np1209 mutant shards this part runs (None: all, in one run)
 def phase_errs(plan, phases):
     """Failures of a part plan: every phase is in exactly one part and no part names an unknown phase."""
     errs = ["phase %s is in %d parts" % (ph, len([k for k, v in plan.items() if ph in v])) for ph in phases if len([k for k, v in plan.items() if ph in v]) != 1]
@@ -1288,12 +1289,15 @@ SUBCORE = bool(os.environ.get("BOX_NO_MUTANTS")) and os.environ.get("BOX_SUBSUIT
 tick("s2 and the checks up to the proof scripts")
 if SUBCORE:
     print("SKIP np1209 npx job: a core-suite mutant copy does not run it (its mutants run it by itself)")
-elif not runs("np1209"):
+elif not NP_SHARDS_HERE:
     print("SKIP np1209 npx job: part %s of the suite does not run it (PART_PLAN)" % PART)
 else:
-    _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test.py")], env=dict(os.environ), limit=3000)
-    if _rc != 0: sub_fail(_o, _e)
-    check("np1209 npx job: tools/box/tests/np1209-test.py passes (exit 0)", _rc, 0)
+    for _sh in NP_SHARDS_HERE:  # a full run: one run of all its mutants; a part: its own share of them (NP_SHARDS in np1209-test.py, proved a partition there)
+        _env = {k: v for k, v in os.environ.items() if k != "NP_SHARD"}
+        if _sh: _env["NP_SHARD"] = _sh
+        _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test.py")], env=_env, limit=3000)
+        if _rc != 0: sub_fail(_o, _e)
+        check("np1209 npx job%s: tools/box/tests/np1209-test.py passes (exit 0)" % (" (mutant shard %s)" % _sh if _sh else ""), _rc, 0)
 
 # 12d. the cf1209 stock-arms job (tools/box/jobs/cf1209-stock, #2070): its own test file, the same way.
 tick("np1209")
@@ -1510,28 +1514,29 @@ ROUTES = {
 # dropped or renamed) must change this line in the SAME PR, so a dropped mutant is a red check and the edit is the reviewed act (same pattern as
 # NIGHTLY_SHA256 in tests/ci/ci_split.py). The expected count is also derived from the table itself (len of todo), never typed twice.
 MUTANT_PIN = (132, "d47a3c59085d5a20565de59bf68d0659a69d4fd3149d583b060424b69e31a364")
-# The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, balanced by the measured seconds of each mutant (median of 5 runs, 2026-12-16), so a
-# part is a plain read of this table and never a computed split. Part 1 runs no mutant (it carries the np1209 job suite). The gate below proves the lists are
+# The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, so a part is a plain read of this table and never a computed split. Part 1 runs no mutant
+# (it carries the s2 suites, half of the np1209 mutants and mr1214), part 2 the 30 prebox-routed mutants (with the other half of np1209 and cf1209), part 3 the 102 core-routed
+# ones (2678 of the 2774 mutant seconds, median of 5 runs 2026-12-16). The gate below proves the lists are
 # a partition of the table: a mutant in no shard, in two, or a name that is not in the table is a red check in every part, and a part run asserts it ran exactly its list.
 SHARDS = {
     "1": (),
     "2": (
         "P-gate", "P-age", "P-sha", "P-run", "P-configs", "P-bypass-log", "P-bypass-reason", "P-status-404", "P-status-json", "P-status-clean", "P-names",
         "P-ud-cfg", "P-ud-mode", "PB-ca", "PB-wfp", "PB-caid", "PB-rm-marker", "PB-token-del", "PB-verify-del", "PB-inv", "CH-fetch-file", "CH-groups",
-        "CH-account", "CH-life", "CH-policy-del", "CH-build-failed", "CH-ip", "CH-old-cap", "PB-limit-create", "PB-limit-verify", "M-gate", "M-meta",
-        "M-optional", "M-opt-names", "M-opt-refuse", "M-fetch-names", "M-ids", "M-partfile", "M7-cron", "M7-ruid", "M7-lock", "M7-cfg-rm", "M8-sweep-ctl",
-        "C2-g-credsread", "C2-g-wants", "C2-g-failed", "C2-flag1", "C2-key", "C2-rel-keys", "C2-destroy-left", "M-destroy-unreadable", "C2-once", "C2-part",
-        "C2-want-marker", "C2-job-limit", "C2-env", "C2-cfg-mode", "C2-life", "C2-cap", "D-final-head", "R2-build-marker", "R2-probe-cleanup", "C2-late-ud",
-        "J-fin-bare", "J-fin-mv"
+        "CH-account", "CH-life", "CH-policy-del", "CH-build-failed", "CH-ip", "CH-old-cap", "PB-limit-create", "PB-limit-verify"
     ),
     "3": (
-        "M-r2-retry", "M-r2-start-gate", "M-r2-probe", "M-late-flag", "M-kill", "M-userdata-read", "M-root-read", "M-release-gate", "M-finally",
-        "M-destroy-creds", "M-required", "M-jrc", "M-opt-fetch", "M-names", "M-dot", "M-need-out", "M-create-names", "M-expiry", "M7-readback", "M7-at",
-        "M7-unit", "M7-linger", "M7-euid", "M7-deny", "M7-argv", "M8-meta", "M8-ud", "M8-sweep", "C2-g-builddone", "C2-g-oneshot", "C2-g-done", "C2-instance",
-        "C2-running", "C2-active", "C2-flag2", "C2-flag-write", "C2-terminal", "C2-finally", "C2-ok-read", "C2-rel2-keys", "C2-keys-outside",
-        "C2-keys-missing", "C2-destroy-del", "C2-destroy-main", "C2-deadline", "C2-names", "C2-chars", "C2-read-marker", "C2-finish-file", "C2-finish-dir",
-        "C2-life-puts", "B-build-tune", "R2-retry-404", "R2-done-marker", "R2-probe-marker", "C2-env-tune", "C2-deadline-val", "C2-late-main", "C2-secrets",
-        "C2-rel-spaced", "J-pfjob-link", "J-fin-stop", "J-ua-post", "J-ua-get", "J-brace", "P-key-wait", "M-timeout"
+        "M-r2-retry", "M-r2-start-gate", "M-r2-probe", "M-gate", "M-late-flag", "M-kill", "M-meta", "M-userdata-read", "M-root-read", "M-release-gate",
+        "M-finally", "M-destroy-creds", "M-required", "M-jrc", "M-optional", "M-opt-names", "M-opt-fetch", "M-opt-refuse", "M-names", "M-dot", "M-need-out",
+        "M-fetch-names", "M-create-names", "M-ids", "M-expiry", "M-partfile", "M7-readback", "M7-cron", "M7-at", "M7-unit", "M7-linger", "M7-ruid", "M7-euid",
+        "M7-lock", "M7-deny", "M7-argv", "M7-cfg-rm", "M8-meta", "M8-ud", "M8-sweep-ctl", "M8-sweep", "C2-g-builddone", "C2-g-credsread", "C2-g-wants",
+        "C2-g-oneshot", "C2-g-failed", "C2-g-done", "C2-instance", "C2-running", "C2-active", "C2-flag2", "C2-flag1", "C2-flag-write", "C2-terminal",
+        "C2-finally", "C2-ok-read", "C2-key", "C2-rel-keys", "C2-rel2-keys", "C2-keys-outside", "C2-keys-missing", "C2-destroy-del", "C2-destroy-left",
+        "M-destroy-unreadable", "C2-destroy-main", "C2-once", "C2-deadline", "C2-names", "C2-chars", "C2-part", "C2-want-marker", "C2-read-marker",
+        "C2-job-limit", "C2-finish-file", "C2-finish-dir", "C2-env", "C2-cfg-mode", "C2-life", "C2-life-puts", "C2-cap", "D-final-head", "B-build-tune",
+        "R2-retry-404", "R2-build-marker", "R2-done-marker", "R2-probe-cleanup", "R2-probe-marker", "C2-env-tune", "C2-deadline-val", "C2-late-main",
+        "C2-late-ud", "C2-secrets", "C2-rel-spaced", "J-pfjob-link", "J-fin-bare", "J-fin-mv", "J-fin-stop", "J-ua-post", "J-ua-get", "J-brace", "P-key-wait",
+        "M-timeout"
     ),
 }
 def sub_of(name): return sub_of_in(name, ROUTES)
@@ -1609,6 +1614,11 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     check("parts: PLANTED a phase in two parts is red", phase_errs({"1": ("np1209", "s2"), "2": ("s2", "cf1209", "mr1214", "prebox")}, PHASES) != [], True)
     check("parts: PLANTED an unknown phase is red", phase_errs({"1": PHASES + ("x",)}, PHASES) != [], True)
     check("parts: the shards and the part plan name the same parts", sorted(SHARDS) == sorted(PART_PLAN), True)
+    _np_src = open(os.path.join(HERE, "np1209-test.py")).read()
+    _np_keys = sorted(re.findall(r'^    "([A-Za-z0-9]+)": \(', _np_src[_np_src.index("NP_SHARDS = {"):_np_src.index("def np_partition_errs")], re.M))
+    _np_phases = sorted(ph.split(":")[1] for ph in PHASES if ph.startswith("np1209:"))
+    check("parts: the np1209 mutant shards of np1209-test.py are exactly the np1209 phases of PART_PLAN (a shard no part runs would leave its mutants unrun)", (_np_keys, _np_keys == _np_phases), (_np_phases, True))
+    check("parts: PLANTED an np1209 shard that no part runs is red", sorted(_np_keys + ["C"]) == _np_phases, False)
     check("shards: every mutant of the table is in exactly one shard (the union is the table, no overlap)", partition_errs(_names, SHARDS), [])
     check("shards: PLANTED a mutant in no shard is red", partition_errs(_names, {k: tuple(n for n in v if n != _names[0]) for k, v in SHARDS.items()}) != [], True)
     check("shards: PLANTED a mutant in two shards is red", partition_errs(_names, dict(SHARDS, **{"1": (_names[0],)})) != [], True)

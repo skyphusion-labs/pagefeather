@@ -27,7 +27,7 @@ for f in .github/workflows/ci.yml tests/plugins/pc1202-s2/pc1202-s2-prep.sh test
   check "$f: every Terraform zip curl ($total) has the retry flags" "$good" "$total"
   check "$f: every Terraform zip curl is followed by a sha256sum -c" "$(grep -A2 'releases.hashicorp.com/terraform' "$ROOT/$f" | grep -c 'sha256sum -c')" "$total"
 done
-check "ci.yml has 10 Terraform zip curls (one per part)" "$(grep -c 'releases.hashicorp.com/terraform' "$CI_YML")" 10
+check "ci.yml has 12 Terraform zip curls (one per part)" "$(grep -c 'releases.hashicorp.com/terraform' "$CI_YML")" 12
 check "the HashiCorp apt key curl has the retry flags" "$(grep 'apt.releases.hashicorp.com/gpg' "$ROOT/tools/box/jobs/fr1208-proof/prep.sh" | grep -c -e "$FLAGS")" 1
 check "no curl to releases.hashicorp.com anywhere else in the repo (sh, yml, py, md excluded)" \
   "$(git -C "$ROOT" grep -lI 'releases.hashicorp.com/terraform' -- ':!*.md' ':!tests/ci/hashicorp-retry-test.sh' ':!tests/ci/ci_split.py' | sort | tr '\n' ' ')" \
@@ -77,12 +77,12 @@ for i, l in enumerate(lines):
                 break
             body.append(l2[10:])
         out.append("\n".join(body).rstrip() + "\n")
-assert len(out) == 10, len(out)
-assert len(set(out)) == 1, "the ten install steps differ"
+assert len(out) == 12, len(out)
+assert len(set(out)) == 1, "the twelve install steps differ"
 open(sys.argv[2], "w").write(out[0])
-print("10 install steps read from ci.yml, byte-identical")
+print("12 install steps read from ci.yml, byte-identical")
 PY
-check "the ten install steps are one script" "$?" 0
+check "the twelve install steps are one script" "$?" 0
 grep -q 'sha256sum -c' "$T/step.sh"; check "the shipped step verifies the sha256" "$?" 0
 printf 'not a real zip, only bytes\n' > "$T/good.zip"
 printf 'bytes the pinned sha256 does not match\n' > "$T/bad.zip"

@@ -103,7 +103,7 @@ def make_repo(name, script=SCRIPT, lst=LIST, suite_rc=0):
     put(repo, "tests/ci/cibox-run.sh", script)
     if lst is not None:
         put(repo, "tests/ci/cibox-paths.txt", lst)
-    put(repo, "tools/box/tests/box-test.py", "import os, sys\nprint('SUITE-RAN')\nprint('KNOBS=[%s][%s] LC=[%s]' % (os.environ.get('BOX_NO_MUTANTS', ''), os.environ.get('BOX_SUBSUITE', ''), os.environ.get('LC_ALL', 'unset')))\nprint('PART=[%s]' % os.environ.get('BOX_PART', ''))\nsys.exit(SUITE_RC)\n".replace("SUITE_RC", str(suite_rc)))
+    put(repo, "tools/box/tests/box-test.py", "import os, sys\nprint('SUITE-RAN')\nprint('KNOBS=[%s][%s] LC=[%s]' % (os.environ.get('BOX_NO_MUTANTS', ''), os.environ.get('BOX_SUBSUITE', ''), os.environ.get('LC_ALL', 'unset')))\nprint('PART=[%s] NPSHARD=[%s]' % (os.environ.get('BOX_PART', ''), os.environ.get('NP_SHARD', '')))\nsys.exit(SUITE_RC)\n".replace("SUITE_RC", str(suite_rc)))
     put(repo, "deploy/wfp/lib.sh", "lib\n")
     put(repo, "tests/conformance/scan.py", "scan\n")
     put(repo, "tools/box/tests/old.py", "a rename needs content that is identical, so git sees the move\n" * 5)
@@ -254,11 +254,11 @@ def cases(script, lst, tag):
         want("part %s: a docs-only pull_request skips (same as every other part)" % k, pr_case(repo(), lambda r: put(r, "notes/a.txt", "changed\n"), args=(k,)), 0, False)
         want("part %s: a change under tools/box runs the suite" % k, pr_case(repo(), lambda r: put(r, "tools/box/box.py"), args=(k,)), 0, True)
         res = pr_case(repo(), lambda r: put(r, "tools/box/box.py"), args=(k,))
-        out.append(("part %s: the suite sees BOX_PART=%s" % (k, k), "PART=[%s]" % k in res[2]))
+        out.append(("part %s: the suite sees BOX_PART=%s" % (k, k), "PART=[%s] " % k in res[2]))
     want("part 2: a docs-only merge_group skips", pr_case(repo(), lambda r: put(r, "notes/a.txt", "changed\n"), "merge_group", True, args=("2",)), 0, False)
     want("part 3: a docs-only change on schedule runs the suite", pr_case(repo(), lambda r: put(r, "notes/a.txt", "changed\n"), "schedule", args=("3",)), 0, True)
     res = pr_case(repo(), lambda r: put(r, "tools/box/box.py"))
-    out.append(("no argument: the suite sees no BOX_PART (the whole suite)", "PART=[]" in res[2]))
+    out.append(("no argument: the suite sees no BOX_PART (the whole suite)", "PART=[] " in res[2]))
     for bad in ("0", "x", "12", "1 2", "$(true)"):
         want("a part argument %r is refused (exit 2, no suite), on a docs-only pull_request" % bad, pr_case(repo(), lambda r: put(r, "notes/a.txt", "changed\n"), args=(bad,)), 2, False)
     want("a part argument 'x' is refused (exit 2, no suite) on schedule", pr_case(repo(), lambda r: put(r, "tools/box/box.py"), "schedule", args=("x",)), 2, False)
@@ -266,10 +266,10 @@ def cases(script, lst, tag):
     r = repo()
     git(r, "checkout", "-q", "-b", "partknob", sha(r, "main"))
     put(r, "tools/box/box.py"); git(r, "add", "-A"); git(r, "commit", "-q", "-m", "k")
-    res = run(r, "schedule", sha(r, "main"), sha(r, "HEAD"), extra={"BOX_PART": "3"})
-    out.append(("a BOX_PART of the caller with no argument is dropped before the suite", "PART=[]" in res[2]))
-    res = run(r, "schedule", sha(r, "main"), sha(r, "HEAD"), extra={"BOX_PART": "3"}, args=("2",))
-    out.append(("a BOX_PART of the caller is replaced by the argument", "PART=[2]" in res[2] and "PART=[3]" not in res[2]))
+    res = run(r, "schedule", sha(r, "main"), sha(r, "HEAD"), extra={"BOX_PART": "3", "NP_SHARD": "A"})
+    out.append(("a BOX_PART and an NP_SHARD of the caller with no argument are dropped before the suite", "PART=[] NPSHARD=[]" in res[2]))
+    res = run(r, "schedule", sha(r, "main"), sha(r, "HEAD"), extra={"BOX_PART": "3", "NP_SHARD": "A"}, args=("2",))
+    out.append(("a BOX_PART of the caller is replaced by the argument, and its NP_SHARD is dropped", "PART=[2] NPSHARD=[]" in res[2]))
     # the step summary carries the verdict line
     r = repo()
     summ = os.path.join(SCRATCH, "summary-%s" % tag)
@@ -319,8 +319,9 @@ def main():
         ("two dots, not three", [('"$base...$head"', '"$base..$head"')]),
         ("the merge_group variables are not read", [("merge_group) base=${CIBOX_MG_BASE:-}; head=${CIBOX_MG_HEAD:-} ;;", "merge_group) base=${CIBOX_PR_BASE:-}; head=${CIBOX_PR_HEAD:-} ;;")]),
         ("the step hides a red suite (exit 0 after the suite)", [("exec python3 -I tools/box/tests/box-test.py", "python3 -I tools/box/tests/box-test.py; exit 0")]),
-        ("the BOX_* knobs are not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART\n", "")]),
-        ("a BOX_PART of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE\n")]),
+        ("the BOX_* knobs are not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "")]),
+        ("a BOX_PART of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE NP_SHARD\n")]),
+        ("an NP_SHARD of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART\n")]),
         ("the part argument is not passed to the suite", [('if [ -n "$part" ]; then export BOX_PART="$part"; fi\n', "")]),
         ("the part argument is not checked", [('if [ "$#" -gt 1 ] || { [ -n "$part" ] && ! [[ $part =~ ^[1-9]$ ]]; }; then', "if false; then")]),
         ("a second argument is not refused", [('[ "$#" -gt 1 ] || ', "")]),
@@ -378,7 +379,7 @@ def main():
         say(env_keys(step.replace("        env:\n", "        env:\n          BOX_PART: '1'\n", 1)) != five, "%s: PLANTED BOX_PART in the step env is red" % jid)
         say("fetch-depth: 0" in body, "%s: the checkout fetches the whole history (the decision needs the base commit)" % jid)
     # no BOX_ knob is named anywhere in ci.yml (a job or workflow env could set one too)
-    knob = re.compile(r"^\s+BOX_[A-Z_]+:", re.M)
+    knob = re.compile(r"^\s+(?:BOX|NP)_[A-Z_]+:", re.M)
     say(not knob.search(CI_YML), "ci.yml sets no BOX_ variable in any env block")
     say(bool(knob.search(CI_YML.replace("  ci-box2:\n", "  ci-box2:\n    env:\n      BOX_NO_MUTANTS: '1'\n", 1))), "PLANTED a job-level BOX_NO_MUTANTS in ci-box2 is seen by the same check")
     say(bool(knob.search(CI_YML.replace("  ci-box3:\n", "  ci-box3:\n    env:\n      BOX_PART: '1'\n", 1))), "PLANTED a job-level BOX_PART in ci-box3 is seen by the same check")
