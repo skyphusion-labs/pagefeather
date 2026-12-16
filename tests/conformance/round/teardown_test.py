@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Tests of the COLLECT teardown (#2762 item 7, #2763 rows KEPT or LEFT BEHIND and START killed mid-run; ernst TM-CA1216 MUST 9, 14, 17, 19, 29).
+Run: python3 -I tests/conformance/round/teardown_test.py. Every case that must refuse asserts the fake saw ZERO delete requests."""
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import teardown as T  # noqa: E402
+from fakes import FakeOps, UUID, TID, STEM_P, STEM_W, HOST_P, HOST_W, LIVE_HOST  # noqa: E402
+
+STEMS = [STEM_P, STEM_W]
+
+
+def mk(stems=STEMS, **kw):
+    o = FakeOps()
+    o.azure = {HOST_P: set(), HOST_W: set()}
+    return o, T.Teardown(o, stems, **kw)
+
+
+class Vultr(unittest.TestCase):
+    def test_the_mail_host_label_is_refused_and_no_delete_is_sent(self):   # the red case of #2762 item 7
+        o, td = mk()
+        o.vultr["instance"][UUID(1)] = "postern-mail"
+        with self.assertRaises(T.Kept) as c:
+            td.owned_vultr(STEM_P, UUID(1))
+        self.assertEqual(c.exception.code, "VULTR_LABEL_REFUSED")
+        self.assertEqual(o.deletes(), [])
+        self.assertIn(UUID(1), o.vultr["instance"])
+
+    def test_a_personal_box_and_a_label_of_another_stem_are_refused(self):
+        o, td = mk()
+        o.vultr["instance"][UUID(2)] = "my-temp"
+        o.vultr["instance"][UUID(3)] = "pfbox-" + STEM_W
+        for vid in (UUID(2), UUID(3)):
+            with self.assertRaises(T.Kept):
+                td.owned_vultr(STEM_P, vid)
+        self.assertEqual(o.deletes(), [])
+
+    def test_an_unreadable_label_is_refused_not_guessed(self):
+        o, td = mk()
+        o.vultr["instance"][UUID(4)] = "pfbox-" + STEM_P
+        o.unreadable.add(UUID(4))
+        with self.assertRaises(T.Kept):
+            td.owned_vultr(STEM_P, UUID(4))
+        self.assertEqual(o.deletes(), [])
+
+    def test_the_owned_label_is_deleted_and_read_404(self):
+        o, td = mk()
+        o.vultr["instance"][UUID(5)] = "pfbox-" + STEM_P
+        self.assertEqual(td.owned_vultr(STEM_P, UUID(5)), "gone")
+        self.assertEqual([c[0] for c in o.calls], ["vultr_get", "vultr_delete", "vultr_get"])   # read by id, DELETE, read back
+        self.assertNotIn(UUID(5), o.vultr["instance"])
+
+    def test_a_delete_that_does_not_read_404_is_kept(self):
+        o, td = mk()
+        o.vultr["instance"][UUID(6)] = "pfbox-" + STEM_P
+        o.stuck.add(UUID(6))
+        with self.assertRaises(T.Kept) as c:
+            td.owned_vultr(STEM_P, UUID(6))
+        self.assertEqual(c.exception.code, "VULTR_NOT_GONE")
+
+    def test_a_firewall_group_needs_the_sentinel_description(self):
+        o, td = mk()
+        o.vultr["firewall"][UUID(7)] = "pfbox-" + STEM_P            # no sentinel
+        o.vultr["firewall"][UUID(8)] = "pfbox-%s sentinel" % STEM_P
+        with self.assertRaises(T.Kept):
+            td.owned_vultr(STEM_P, UUID(7), "firewall")
+        self.assertEqual(td.owned_vultr(STEM_P, UUID(8), "firewall"), "gone")
+
+    def test_a_stem_outside_the_record_or_the_grammar_makes_no_call(self):
+        o, td = mk()
+        for s in ("cq0000p-b01", "mr1214p-b01", "postern-mail", "cq7k2mp-b01 ", None):
+            with self.assertRaises(T.Kept):
+                td.owned_vultr(s, UUID(9))
+        self.assertEqual(o.calls, [])
+
+    def test_an_id_that_is_not_a_uuid_makes_no_call(self):
+        o, td = mk()
+        for vid in ("postern-mail", "../instances", UUID(1) + "x", "", None, 5):
+            with self.assertRaises(T.Kept):
+                td.owned_vultr(STEM_P, vid)
+        self.assertEqual(o.calls, [])
+
+
+class Azure(unittest.TestCase):
+    def test_the_stem_rule_is_deleted_and_read_404(self):
+        o, td = mk()
+        o.azure[HOST_P] = {STEM_P}
+        self.assertEqual(td.owned_azure_rule(STEM_P, HOST_P, STEM_P), "gone")
+        self.assertEqual(o.azure[HOST_P], set())
+
+    def test_a_rule_name_that_is_not_the_stem_is_refused(self):
+        o, td = mk()
+        o.azure[HOST_P] = {"allow-all", "AllowAllWindowsAzureIps"}
+        for r in ("allow-all", "AllowAllWindowsAzureIps", STEM_P + "x", ""):
+            with self.assertRaises(T.Kept):
+                td.owned_azure_rule(STEM_P, HOST_P, r)
+        self.assertEqual(o.deletes(), [])
+
+    def test_the_live_server_and_another_lanes_server_are_refused_with_no_call(self):
+        o, td = mk()
+        for h in (LIVE_HOST, "pf-mysql-test", HOST_P + ".evil", HOST_W, "mr1214p-mysql-9.mysql.database.azure.com", None):
+            with self.assertRaises(T.Kept) as c:
+                td.owned_azure_rule(STEM_P, h, STEM_P)
+            self.assertEqual(c.exception.code, "AZURE_HOST_REFUSED")
+        self.assertEqual(o.calls, [])
+
+    def test_a_rule_that_stays_is_kept(self):
+        o, td = mk()
+        o.azure[HOST_P] = {STEM_P}
+        o.stuck.add((HOST_P, STEM_P))
+        with self.assertRaises(T.Kept) as c:
+            td.owned_azure_rule(STEM_P, HOST_P, STEM_P)
+        self.assertEqual(c.exception.code, "AZURE_NOT_GONE")
+
+
+class Token(unittest.TestCase):
+    def test_a_token_whose_name_is_not_the_stem_is_refused(self):
+        o, td = mk()
+        o.tokens[TID("a")] = "pf-conformance-mint"
+        with self.assertRaises(T.Kept) as c:
+            td.owned_token(STEM_P, TID("a"))
+        self.assertEqual(c.exception.code, "TOKEN_NAME_REFUSED")
+        self.assertEqual(o.deletes(), [])
+
+    def test_a_protected_id_and_a_bad_id_are_refused_with_no_call(self):
+        o, td = mk(protected_tokens=[TID("b")])
+        for t in (TID("b"), "x" * 32, TID("c")[:-1], None):
+            with self.assertRaises(T.Kept):
+                td.owned_token(STEM_P, t)
+        self.assertEqual(o.calls, [])
+
+    def test_the_box_token_is_deleted_by_id_and_read_404(self):
+        o, td = mk()
+        o.tokens[TID("d")] = STEM_P + "-cf"
+        self.assertEqual(td.revoke(STEM_P, TID("d")), "gone")
+        self.assertEqual(o.tokens, {})
+
+    def test_a_token_that_survives_its_delete_is_not_proven_and_kept(self):
+        o, td = mk()
+        o.tokens[TID("e")] = STEM_P + "-cf"
+        o.stuck.add(TID("e"))
+        with self.assertRaises(T.Kept) as c:
+            td.revoke(STEM_P, TID("e"))
+        self.assertEqual(c.exception.code, "TOKEN_NOT_GONE")
+
+
+class Box(unittest.TestCase):
+    def full(self):
+        o, td = mk()
+        o.tokens[TID("a")] = STEM_P + "-cf"
+        o.vultr["instance"][UUID(1)] = "pfbox-" + STEM_P
+        o.vultr["firewall"][UUID(2)] = "pfbox-%s sentinel" % STEM_P
+        o.azure[HOST_P] = {STEM_P}
+        return o, td
+
+    def test_every_item_is_deleted_and_read_back(self):
+        o, td = self.full()
+        r = td.box(STEM_P, {"token": TID("a"), "instance": UUID(1), "firewall": UUID(2), "azure_host": HOST_P})
+        self.assertTrue(T.all_gone(r), r)
+        self.assertEqual(sorted(r), ["azure_rule", "cf", "creds", "firewall", "instance", "r2", "token"])
+        self.assertEqual((o.tokens, o.vultr["instance"], o.vultr["firewall"], o.azure[HOST_P]), ({}, {}, {}, set()))
+
+    def test_an_id_the_record_lacks_is_found_by_name_start_killed_mid_run(self):   # #2763: START killed mid-run
+        o, td = self.full()
+        r = td.box(STEM_P, {})   # START died after the mint and the create: the record names no id
+        self.assertTrue(T.all_gone(r), r)
+        self.assertEqual((o.tokens, o.vultr["instance"], o.vultr["firewall"], o.azure[HOST_P]), ({}, {}, {}, set()))
+
+    def test_an_item_not_proven_gone_stays_kept_and_names_the_item(self):   # #2763: KEPT items
+        o, td = self.full()
+        o.creds = 200      # a creds object still reads present
+        o.r2_ok = False    # box/<stem>/ is not empty
+        o.cf_clean = False
+        r = td.box(STEM_P, {"token": TID("a"), "instance": UUID(1), "firewall": UUID(2), "azure_host": HOST_P})
+        self.assertFalse(T.all_gone(r))
+        self.assertEqual(T.kept_items(r), ["cf", "creds", "r2"])
+        o.creds, o.r2_ok, o.cf_clean = 404, True, True   # the next pass
+        self.assertTrue(T.all_gone(td.box(STEM_P, {})))
+
+    def test_a_resident_in_the_id_slot_of_the_record_is_never_deleted(self):   # a forged or wrong id: the label check is the control
+        o, td = self.full()
+        o.vultr["instance"][UUID(3)] = "postern-mail"
+        r = td.box(STEM_P, {"token": TID("a"), "instance": UUID(3), "firewall": UUID(2), "azure_host": HOST_P})
+        self.assertEqual(r["instance"], "kept:VULTR_LABEL_REFUSED")
+        self.assertIn(UUID(3), o.vultr["instance"])
+        self.assertNotIn(("vultr_delete", "instance", UUID(3)), o.calls)
+
+
+class Leftovers(unittest.TestCase):
+    def test_owned_labels_of_the_open_record_are_found_by_listing_and_residents_are_not_touched(self):
+        o, td = mk()
+        o.vultr["instance"].update({UUID(1): "pfbox-" + STEM_P, UUID(2): "postern-mail", UUID(3): "my-temp", UUID(4): "pfbox-cq0000p-b01", UUID(5): "pfbox-cq7k2mp-b99"})
+        o.vultr["firewall"].update({UUID(6): "pfbox-%s sentinel" % STEM_W, UUID(7): "office"})
+        o.azure[HOST_P] = {STEM_P, "keep-me"}
+        o.azure[HOST_W] = {"cq0000w-b01"}
+        r = td.leftovers()
+        self.assertEqual(sorted(k for k in r if k != "ignored"), ["azure_rule:" + STEM_P, "firewall:" + STEM_W, "instance:" + STEM_P])
+        self.assertTrue(T.all_gone(r), r)
+        self.assertEqual(set(o.vultr["instance"]), {UUID(2), UUID(3), UUID(4), UUID(5)})   # residents, another round, a stem not in the record: all still there
+        self.assertEqual(o.vultr["firewall"], {UUID(7): "office"})
+        self.assertEqual(o.azure[HOST_P], {"keep-me"})
+        self.assertEqual(r["ignored"], 4 + 1 + 1 + 1)
+
+    def test_only_limits_the_sweep_so_a_running_box_is_not_destroyed(self):
+        o, td = mk()
+        o.vultr["instance"].update({UUID(1): "pfbox-" + STEM_P, UUID(2): "pfbox-" + STEM_W})
+        r = td.leftovers(only=[STEM_W])   # STEM_P is a RUNNING box; only the box START never finished is swept
+        self.assertEqual(set(o.vultr["instance"]), {UUID(1)})
+        self.assertEqual([k for k in r if k != "ignored"], ["instance:" + STEM_W])
+
+    def test_an_instance_that_stays_after_the_sweep_is_reported_kept(self):
+        o, td = mk()
+        o.vultr["instance"][UUID(1)] = "pfbox-" + STEM_P
+        o.stuck.add(UUID(1))
+        self.assertEqual(T.kept_items(td.leftovers()), ["instance:" + STEM_P])
+
+
+class Grammar(unittest.TestCase):
+    def test_a_record_stem_outside_the_grammar_is_refused_at_construction(self):
+        for bad in ("postern-mail", "cq7k2mp-b1", "CQ7K2MP-B01", "cq7k2mx-b01"):
+            with self.assertRaises(ValueError):
+                T.Teardown(FakeOps(), [bad])
+
+
+if __name__ == "__main__":
+    r = unittest.main(exit=False, verbosity=1).result
+    n = r.testsRun
+    print("TEARDOWN TESTS: ran %d" % n)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 20 else 1)

@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Fakes for the COLLECT tests (#2762). Offline: every id is made up. A fake records every call, so a test can say "the fake saw zero DELETE requests"."""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+UUID = lambda n: "%08d-0000-0000-0000-%012d" % (n, n)     # a Vultr id
+TID = lambda c: c * 32                                     # a Cloudflare token id
+STEM_P = "cq7k2mp-b01"
+STEM_W = "cq7k2mw-b01"
+HOST_P = "mr1214p-mysql-1.mysql.database.azure.com"
+HOST_W = "mr1214w-mysql-1.mysql.database.azure.com"
+LIVE_HOST = "pf-mysql-test.mysql.database.azure.com"
+
+
+class FakeOps:
+    """The raw calls teardown.Teardown needs, over dict-backed resources. `stuck` ids survive their DELETE (to test "not proven gone")."""
+
+    def __init__(self):
+        self.vultr = {"instance": {}, "firewall": {}}
+        self.azure = {}
+        self.tokens = {}
+        self.stuck = set()
+        self.calls = []
+        self.creds = 404
+        self.r2_ok = True
+        self.cf_clean = True
+        self.unreadable = set()
+
+    def deletes(self):
+        return [c for c in self.calls if c[0].endswith("_delete")]
+
+    def vultr_get(self, what, vid):
+        self.calls.append(("vultr_get", what, vid))
+        if vid in self.unreadable:
+            return 500, None
+        t = self.vultr[what]
+        return (200, t[vid]) if vid in t else (404, None)
+
+    def vultr_delete(self, what, vid):
+        self.calls.append(("vultr_delete", what, vid))
+        if vid not in self.stuck:
+            self.vultr[what].pop(vid, None)
+        return 204
+
+    def vultr_list(self, what):
+        self.calls.append(("vultr_list", what))
+        return sorted(self.vultr[what].items())
+
+    def azure_get(self, host, rule):
+        self.calls.append(("azure_get", host, rule))
+        return (200, rule) if rule in self.azure.get(host, set()) else (404, None)
+
+    def azure_delete(self, host, rule):
+        self.calls.append(("azure_delete", host, rule))
+        if (host, rule) not in self.stuck:
+            self.azure[host].discard(rule)
+        return 200
+
+    def azure_list(self, host):
+        self.calls.append(("azure_list", host))
+        return sorted(self.azure.get(host, set()))
+
+    def cf_token_get(self, tid):
+        self.calls.append(("cf_token_get", tid))
+        return (200, self.tokens[tid]) if tid in self.tokens else (404, None)
+
+    def cf_token_delete(self, tid):
+        self.calls.append(("cf_token_delete", tid))
+        if tid not in self.stuck:
+            self.tokens.pop(tid, None)
+        return 200
+
+    def cf_token_find(self, name):
+        self.calls.append(("cf_token_find", name))
+        return next((i for i, n in sorted(self.tokens.items()) if n == name), None)
+
+    def cf_sweep(self, stem):
+        self.calls.append(("cf_sweep", stem))
+        return {"clean": self.cf_clean}
+
+    def creds_status(self, stem):
+        self.calls.append(("creds_status", stem))
+        return self.creds
+
+    def r2_purge(self, stem):
+        self.calls.append(("r2_purge", stem))
+        return self.r2_ok
