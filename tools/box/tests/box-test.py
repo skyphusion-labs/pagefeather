@@ -24,7 +24,7 @@ LAST = ["(start)", time.time()]
 # mutant in no part, or in two, is a red check in EVERY part. Only the main run reads BOX_PART: a mutation copy (BOX_NO_MUTANTS) ignores it, and
 # tests/ci/cibox-run.sh drops a caller's value before it sets its own from its validated argument.
 PHASES = ("s2", "np1209:A", "np1209:B", "cf1209", "mr1214", "prebox")
-PART_PLAN = {"1": ("s2", "np1209:A", "mr1214", "prebox"), "2": ("np1209:B", "cf1209"), "3": ()}
+PART_PLAN = {"1": ("s2", "np1209:A", "prebox"), "2": ("np1209:B", "cf1209"), "3": ("mr1214",)}
 PART = None if os.environ.get("BOX_NO_MUTANTS") else os.environ.get("BOX_PART")
 if PART is not None and PART not in PART_PLAN:
     print("FAIL BOX_PART %r is not one of %s" % (PART, sorted(PART_PLAN))); sys.exit(1)
@@ -1542,12 +1542,12 @@ ROUTES = {
 # NIGHTLY_SHA256 in tests/ci/ci_split.py). The expected count is also derived from the table itself (len of todo), never typed twice.
 MUTANT_PIN = (132, "d47a3c59085d5a20565de59bf68d0659a69d4fd3149d583b060424b69e31a364")
 # The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, so a part is a plain read of this table and never a computed split. Part 1 (it carries the s2
-# suites, np1209 shard A, mr1214 and prebox) runs 7 core-routed mutants, part 2 (np1209 shard B and cf1209) runs the 30 prebox-routed mutants, part 3 runs the other 95
+# suites, np1209 shard A and prebox) runs 4 core-routed mutants, part 2 (np1209 shard B and cf1209) runs the 30 prebox-routed mutants, part 3 (mr1214) runs the other 98
 # core-routed ones. The core-routed mutants are 2678 of the 2774 mutant seconds (median of 5 runs, 2026-12-16); the 7 are about 200 of them. The gate below proves the lists are
 # a partition of the table: a mutant in no shard, in two, or a name that is not in the table is a red check in every part, and a part run asserts it ran exactly its list.
 SHARDS = {
     "1": (
-        "M7-argv", "M7-cfg-rm", "M8-meta", "M8-ud", "M8-sweep-ctl", "M8-sweep", "M-r2-probe"
+        "M7-argv", "M7-cfg-rm", "M8-meta", "M8-ud"
     ),
     "2": (
         "P-gate", "P-age", "P-sha", "P-run", "P-configs", "P-bypass-log", "P-bypass-reason", "P-status-404", "P-status-json", "P-status-clean", "P-names",
@@ -1555,6 +1555,7 @@ SHARDS = {
         "CH-account", "CH-life", "CH-policy-del", "CH-build-failed", "CH-ip", "CH-old-cap", "PB-limit-create", "PB-limit-verify"
     ),
     "3": (
+        "M8-sweep-ctl", "M8-sweep", "M-r2-probe",
         "M-r2-retry", "M-r2-start-gate", "M-gate", "M-late-flag", "M-kill", "M-meta", "M-userdata-read", "M-root-read", "M-release-gate", "M-finally",
         "M-destroy-creds", "M-required", "M-jrc", "M-optional", "M-opt-names", "M-opt-fetch", "M-opt-refuse", "M-names", "M-dot", "M-need-out",
         "M-fetch-names", "M-create-names", "M-ids", "M-expiry", "M-partfile", "M7-readback", "M7-cron", "M7-at", "M7-unit", "M7-linger", "M7-ruid", "M7-euid",
