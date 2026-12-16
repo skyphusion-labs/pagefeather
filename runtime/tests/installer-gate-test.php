@@ -243,7 +243,7 @@ $program = <<<'C'
 typedef struct { const uint8_t *ptr; size_t len; } proxy_string_t;
 enum { PF_HTTP_TYPES_METHOD_GET, PF_HTTP_TYPES_METHOD_POST };
 C;
-foreach ( array( 'matches_route', 'has_path_prefix', 'site_jobs_enabled', 'site_method' ) as $route_function ) {
+foreach ( array( 'matches_route', 'has_path_prefix', 'site_jobs_enabled', 'site_method', 'site_login_budget_applies' ) as $route_function ) {
 	preg_match( '/^static [^\n]*\b' . $route_function . '\([^\n]*\)\n\{.*?^\}/ms', $fastedge, $match );
 	if ( empty( $match[0] ) ) {
 		throw new RuntimeException( "FastEdge router function missing: $route_function" );
@@ -254,9 +254,10 @@ foreach ( array( 'matches_route', 'has_path_prefix', 'site_jobs_enabled', 'site_
 $program .= <<<'C'
 
 int main(int argc, char **argv) {
-    if (argc != 3) return 2;
+    if (argc < 3 || argc > 4) return 2;
     proxy_string_t path = {(const uint8_t *) argv[2], strlen(argv[2])};
     uint8_t method = !strcmp(argv[1], "GET") ? PF_HTTP_TYPES_METHOD_GET : PF_HTTP_TYPES_METHOD_POST;
+    if (argc == 4) return site_login_budget_applies(&path, method == PF_HTTP_TYPES_METHOD_POST, argv[3]) ? 0 : 4;
     // The HTTP handler sends a 404 for a /site/ route rejected by site_method.
     return site_method(&path, method) ? 0 : 4;
 }
@@ -279,6 +280,16 @@ foreach ( array_merge( $installer, array( array( 'GET', '/wp-admin/setup-config.
 }
 exec( 'PF_WASI_SITE=1 ' . escapeshellarg( "$dir/original" ) . ' POST /site/setup', $output, $status );
 ok( 'FastEdge: the protected setup route still reaches the site handler', 0 === $status );
+foreach ( array(
+	array( 'GET', '/site/', 'Basic Zml4dHVyZTpwdw==', 4 ),
+	array( 'GET', '/site/wp-json/wp/v2/posts', 'x', 4 ),
+	array( 'GET', '/site/wp-json/wp/v2/posts', 'Basic not a credential', 4 ),
+	array( 'GET', '/site/wp-json/wp/v2/posts', 'Basic Zml4dHVyZTpwdw==', 0 ),
+	array( 'POST', '/site/wp-login.php', '', 0 ),
+) as list( $method, $path, $header, $expected ) ) {
+	exec( 'PF_WASI_SITE=1 ' . escapeshellarg( "$dir/original" ) . ' ' . escapeshellarg( $method ) . ' ' . escapeshellarg( $path ) . ' ' . escapeshellarg( $header ), $output, $status );
+	ok( "FastEdge: $method $path charges only an applicable login budget", $status === $expected );
+}
 rmtree( $dir );
 
 $idx = engine_src( $root );

@@ -17,8 +17,12 @@ function resultRows(result) {
 
 // The bridge serves the fixture homepage and fixed transaction endpoint.
 function fixtureSelect(sql, limit) {
-  return typeof sql === 'string' && sql.length <= limit && /^\s*SELECT\s/i.test(sql)
-    && !/[;\x00]|\/\*|--|#|\b(?:SLEEP|BENCHMARK|GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS|LOAD_FILE)\s*\(|\b(?:INTO|FOR\s+(?:UPDATE|SHARE)|LOCK\s+IN)\b|:=/i.test(sql);
+  if (typeof sql !== 'string' || sql.length > limit || !/^\s*SELECT\s/i.test(sql)
+    || /[\\\x00]/.test(sql)) return false;
+  // Mask complete quoted strings and identifiers. Reject backslash escapes
+  // so connection SQL modes cannot disagree about where a quote ends.
+  const tokens = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`/g, quoted => quoted[0] === "'" ? ' ' : quoted.slice(1, -1).replace(/[^a-zA-Z0-9_$]/g, ' '));
+  return !/[;'"\x60]|\/\*|--|#|\b(?:SLEEP|BENCHMARK|GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS|LOAD_FILE|SOURCE_POS_WAIT|MASTER_POS_WAIT|WAIT_FOR_EXECUTED_GTID_SET|WAIT_UNTIL_SQL_THREAD_AFTER_GTIDS)\b|\b(?:INTO|FOR\s+(?:UPDATE|SHARE)|LOCK\s+IN)\b|:=/i.test(tokens);
 }
 
 async function fixtureReadBatch(reads, config) {
@@ -41,7 +45,7 @@ async function fixtureReadBatch(reads, config) {
       try {
         await connection.query('START TRANSACTION READ ONLY');
         for (const [index, sql] of group) {
-          const hinted = sql.replace(/^(\s*SELECT)\s/i, "$1 /*+ SET_VAR(sql_mode='NO_ENGINE_SUBSTITUTION') */ ");
+          const hinted = sql.replace(/^(\s*SELECT)\s/i, "$1 /*+ MAX_EXECUTION_TIME(500) SET_VAR(sql_mode='NO_ENGINE_SUBSTITUTION') */ ");
           const result = await connection.query(hinted);
           items[index] = {
             ok: true,
@@ -108,7 +112,7 @@ export default {
     let connection;
     try {
       connection = await LeanMysql.connect(env.MYSQL, connect);
-      const result = await connection.query(sql);
+      const result = await connection.query(sql.replace(/^(\s*SELECT)\s/i, "$1 /*+ MAX_EXECUTION_TIME(500) */ "));
       if (result.kind === 'ok') {
         return Response.json({ ok: true, affected: result.affectedRows, insert_id: result.insertId }, { headers });
       }

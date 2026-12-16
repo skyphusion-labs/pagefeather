@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import secrets
@@ -33,9 +35,14 @@ API = 'https://api.gcore.com/fastedge/v1'
 
 class FastEdge:
     def __init__(self, token_file):
-        token = token_file.read_text().strip()
+        with token_file.open() as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError("Use a private Gcore API key file owned by your account")
+            token = stream.read().strip()
         if not token or any(char.isspace() for char in token):
             raise ValueError('Use a file containing one FastEdge API key')
+        self.token = token
         self.authorization = 'APIKey ' + token
 
     def call(self, path, method='GET', payload=None, *, absent=False):

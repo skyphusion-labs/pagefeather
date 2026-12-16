@@ -1299,6 +1299,14 @@ static bool public_site_enabled(void)
     return mode && strcmp(mode, "1") == 0;
 }
 
+static bool site_login_budget_applies(const proxy_string_t *uri, bool write, const char *authorization)
+{
+    if (write && matches_route(uri, "/site/wp-login.php")) return true;
+    if (!has_path_prefix(uri, "/site/wp-json/") || strncmp(authorization, "Basic ", 6) != 0) return false;
+    const char *payload = authorization + 6;
+    return *payload && payload[strspn(payload, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")] == '\0';
+}
+
 static const char *site_method(const proxy_string_t *uri, uint8_t method)
 {
     const char *mode = getenv("PF_WASI_SITE");
@@ -1529,7 +1537,7 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     }
     if (!authority || !snapshot || !body || (write && !changed)) goto finish;
 
-    if (site.authorization[0] || (write && matches_route(uri, "/site/wp-login.php"))) {
+    if (site_login_budget_applies(uri, write, site.authorization)) {
         uint16_t budget = fetch_bridge(authority, key, "/fixture/login-budget", PF_HTTP_TYPES_METHOD_POST,
                                         body, NULL, NULL);
         if (budget != 204) {

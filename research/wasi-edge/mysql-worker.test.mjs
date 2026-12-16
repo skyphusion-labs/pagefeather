@@ -16,3 +16,10 @@ for (const query of ['SET autocommit = 0', '/* comment */ SELECT 1', 'SELECT SLE
 const read = await send({ mysql: 'SELECT 1' });
 assert.equal(read.status, 200);
 assert.deepEqual(await read.json(), { ok: false, error: 'MySQL query failed', errno: 2000 });
+
+for (const query of ["SELECT 'put into; # --'", "SELECT 'quoted ''into'' here'"]) {
+  assert.equal((await send({ mysql: query })).status, 200);
+}
+for (const query of ['SELECT WAIT_FOR_EXECUTED_GTID_SET(1)', 'SELECT `SLEEP`(1)', "SELECT 'open"]) {
+  assert.equal((await send({ mysql: query })).status, 400);
+}
