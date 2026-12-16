@@ -9,7 +9,7 @@ with its stem in one of six shapes (parallel.owned), and the sweep after a box j
 The results bucket of a lane sits on the results account, which is no lane account (MUST 8).
 
 Queue contract (seat side, SEAT_DIR):
-  queue/<attempt>.sh     the job (regular file, owned by the seat, <= 64 KiB, name [a-z0-9][a-z0-9-]{0,19}), run as root on stock Ubuntu 24.04
+  queue/<attempt>.sh     the job (regular file, owned by the seat, <= MAX_JOB_BYTES (256 KiB), name [a-z0-9][a-z0-9-]{0,19}), run as root on stock Ubuntu 24.04
                          after /root/creds.env arrives. The job file chooses NOTHING about its tokens, kind or names.
   queue/<attempt>.ready  empty file, written last
   queue/STOP             the broker exits after the current jobs
@@ -49,7 +49,7 @@ AZ_PW_MIN = 40                                     # TM-RC1212-5: the Azure admi
 START = time.time()
 DEADLINE = START + 8 * 3600
 JOB_CAP_S = 3 * 3600
-MAX_JOB_BYTES = 65536
+MAX_JOB_BYTES = 262144                             # 256 KiB. box-job.sh is ~96 KB (69 KB when this broker merged), so the old 65536 refused every real job (#2548). Vultr took 140,000 bytes of user-data on 2026-12-16 (base64 of a 96 KB job is ~128 KB)
 TOKEN_MAX_LIFE_S = par.LIFE_HARD_CAP_S             # the hard ceiling of a token end date; check_scopes holds a normal box to 3 h (MUST 14)
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
 KIND_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
@@ -2427,7 +2427,7 @@ def run_job(attempt, stem, kind, kinds):
         return
     if not got:
         log("refused job", attempt, "(not a regular seat-owned file under the size limit)")
-        seat_note(attempt, "broker: job refused (not a regular file you own, or over 64 KiB)")
+        seat_note(attempt, "broker: job refused (not a regular file you own, or over %d bytes)" % MAX_JOB_BYTES)
         return
     job, body = got
     why_ = job_body_refusal(body)
