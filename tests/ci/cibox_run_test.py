@@ -24,6 +24,47 @@ GITENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": SCRATCH, "LC_
           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org"}
 fails = 0
 n_case = 0
+# The floor of tests/ci/cibox-paths.txt (ernst S1): every one of these entries must stay in the list. A dropped entry is a red check here, so removing a path
+# is the reviewed act of editing this tuple in the same PR. Adding an entry needs no edit.
+REQUIRED = (
+    "tools/box/",
+    "tests/conformance/",
+    "tests/load/",
+    "tests/plugins/",
+    "tests/prod-guard.sh",
+    "deploy/",
+    "runtime/http-allow.mjs",
+    "runtime/engine.sh",
+    "runtime/package.json",
+    "runtime/package-lock.json",
+    "tests/ci/cibox-run.sh",
+    "tests/ci/cibox-paths.txt",
+    "tests/ci/cibox_run_test.py",
+    "tests/ci/ci_split.py",
+    "tests/ci/ci-steps-baseline.txt",
+    ".github/workflows/ci.yml",
+)
+
+
+def floor_errs(entries, required=REQUIRED):
+    return ["the list dropped %r" % r for r in required if r not in entries]
+
+
+def type_errs(entries, root):
+    """A slash entry must be a directory of the tree, any other entry a file: a directory without its slash matches only a file of that name."""
+    errs = []
+    for e in entries:
+        if e.endswith("/") and not os.path.isdir(os.path.join(root, e)):
+            errs.append("%s is written as a directory but is not one" % e)
+        if not e.endswith("/") and not os.path.isfile(os.path.join(root, e)):
+            errs.append("%s is written as a file but is not one" % e)
+    return errs
+
+
+def env_keys(step):
+    """The keys of the step's env block (indent 10)."""
+    m = re.search(r"^        env:\n((?:          [A-Za-z_]+: .*\n)+)", step, re.M)
+    return sorted(re.findall(r"^          ([A-Za-z_]+):", m.group(1), re.M)) if m else []
 
 
 def say(ok, label):
@@ -54,7 +95,7 @@ def put(repo, rel, body="x\n"):
         f.write(body if isinstance(body, bytes) else body.encode())
 
 
-def make_repo(name, script=SCRIPT, lst=LIST):
+def make_repo(name, script=SCRIPT, lst=LIST, suite_rc=0):
     """A repo with one base commit on main: the script, the list, a stub suite, a docs file, a box file."""
     repo = os.path.join(SCRATCH, name)
     os.makedirs(repo)
@@ -62,7 +103,9 @@ def make_repo(name, script=SCRIPT, lst=LIST):
     put(repo, "tests/ci/cibox-run.sh", script)
     if lst is not None:
         put(repo, "tests/ci/cibox-paths.txt", lst)
-    put(repo, "tools/box/tests/box-test.py", "print('SUITE-RAN')\n")
+    put(repo, "tools/box/tests/box-test.py", "import os, sys\nprint('SUITE-RAN')\nprint('KNOBS=[%s][%s] LC=[%s]' % (os.environ.get('BOX_NO_MUTANTS', ''), os.environ.get('BOX_SUBSUITE', ''), os.environ.get('LC_ALL', 'unset')))\nsys.exit(SUITE_RC)\n".replace("SUITE_RC", str(suite_rc)))
+    put(repo, "deploy/wfp/lib.sh", "lib\n")
+    put(repo, "tests/conformance/scan.py", "scan\n")
     put(repo, "tools/box/tests/old.py", "a rename needs content that is identical, so git sees the move\n" * 5)
     put(repo, "notes/a.txt", "docs\n")
     put(repo, "README.md", "readme\n")
@@ -184,6 +227,28 @@ def cases(script, lst, tag):
     put(r, "tools/box/other-pr.py"); git(r, "add", "-A"); git(r, "commit", "-q", "-m", "someone else, merged first")
     b1 = sha(r, "main")
     want("a box change that landed on the base after the branch point does not run the suite for a docs-only PR (three dots)", run(r, "pull_request", b1, h), 0, False)
+    # M1: the step exits with the suite's own exit code. A stub suite that exits 7 must make the script exit 7 (a hidden red suite is the worst failure here)
+    r7 = make_repo("%s-rc7" % tag, script, lst, suite_rc=7)
+    want("a failing suite (exit 7) makes the step exit 7 on a box change", pr_case(r7, lambda r: put(r, "tools/box/box.py")), 7, True)
+    r7 = make_repo("%s-rc7b" % tag, script, lst, suite_rc=7)
+    want("a failing suite (exit 7) makes the step exit 7 on schedule", pr_case(r7, lambda r: put(r, "notes/a.txt"), "schedule"), 7, True)
+    r7 = make_repo("%s-rc7c" % tag, script, lst, suite_rc=7)
+    want("a skipped suite exits 0 even though the stub would exit 7", pr_case(r7, lambda r: put(r, "notes/a.txt")), 0, False)
+    # S2: no BOX_* knob that narrows the run reaches the suite, whoever set it; LC_ALL goes back as it was (N1)
+    r = repo()
+    res = pr_case(r, lambda x: put(x, "tools/box/box.py"))
+    out.append(("the suite sees no BOX_NO_MUTANTS, no BOX_SUBSUITE and no LC_ALL of the script", "KNOBS=[][] LC=[unset]" in res[2]))
+    r = repo()
+    base_, = [sha(r, "main")]
+    git(r, "checkout", "-q", "-b", "knobs", base_)
+    put(r, "tools/box/box.py"); git(r, "add", "-A"); git(r, "commit", "-q", "-m", "k")
+    res = run(r, "schedule", base_, sha(r, "HEAD"), extra={"BOX_NO_MUTANTS": "1", "BOX_SUBSUITE": "core", "LC_ALL": "de_DE.UTF-8"})
+    out.append(("BOX_NO_MUTANTS and BOX_SUBSUITE set by the caller are dropped before the suite; a LC_ALL of the caller is kept", "KNOBS=[][] LC=[de_DE.UTF-8]" in res[2]))
+    # S1: a directory entry without its trailing slash makes the list invalid, so the suite runs
+    r2 = make_repo("%s-noslash" % tag, script, "deploy\ntools/box/\n")
+    want("a list that names the directory deploy without a slash is refused: a change under it runs the suite", pr_case(r2, lambda r: put(r, "deploy/wfp/lib.sh", "changed\n")), 0, True)
+    r2 = make_repo("%s-noslash2" % tag, script, "tools/box/\ntests/conformance\n")
+    want("a list that names tests/conformance without a slash is refused: a docs-only change runs the suite", pr_case(r2, lambda r: put(r, "notes/a.txt")), 0, True)
     # the step summary carries the verdict line
     r = repo()
     summ = os.path.join(SCRATCH, "summary-%s" % tag)
@@ -232,6 +297,10 @@ def main():
         ("a directory entry matches nothing", [('if [[ $path == "$e"* ]]; then hit="$path"; break; fi', "if false; then hit=; fi")]),
         ("two dots, not three", [('"$base...$head"', '"$base..$head"')]),
         ("the merge_group variables are not read", [("merge_group) base=${CIBOX_MG_BASE:-}; head=${CIBOX_MG_HEAD:-} ;;", "merge_group) base=${CIBOX_PR_BASE:-}; head=${CIBOX_PR_HEAD:-} ;;")]),
+        ("the step hides a red suite (exit 0 after the suite)", [("exec python3 -I tools/box/tests/box-test.py", "python3 -I tools/box/tests/box-test.py; exit 0")]),
+        ("the BOX_* knobs are not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE\n", "")]),
+        ("LC_ALL is not put back", [('if [ -n "$lc_was_set" ]; then export LC_ALL="$lc_was"; else unset LC_ALL; fi\n', "")]),
+        ("a directory without its slash is accepted", [('if [[ $line != */ && -d $line ]]; then', "if false; then")]),
         ("the verdict starts at skip", [('verdict=run\nreason="decision not reached"', 'verdict=skip\nreason="decision not reached"')]),
     ]
     for name, edits in mutants:
@@ -249,6 +318,16 @@ def main():
             if d.startswith("mut-"):
                 shutil.rmtree(os.path.join(SCRATCH, d), ignore_errors=True)
 
+    # S1: the floor of the list, and the type of each entry on the real tree
+    real = [l.strip() for l in LIST.splitlines() if l.strip() and not l.startswith("#")]
+    say(floor_errs(real) == [], "the real list keeps every entry of the floor %s" % floor_errs(real)[:3])
+    say(floor_errs([e for e in real if e != "deploy/"]) != [], "PLANTED the list without deploy/ is red")
+    say(floor_errs([e for e in real if e != "runtime/package-lock.json"]) != [], "PLANTED the list without runtime/package-lock.json is red")
+    say(type_errs(real, ROOT) == [], "every entry of the real list is the right type in the tree %s" % type_errs(real, ROOT)[:3])
+    say(type_errs(["deploy"], ROOT) != [], "PLANTED a directory written without its slash is red")
+    say(type_errs(["tests/ci/ci_split.py/"], ROOT) != [], "PLANTED a file written with a slash is red")
+    say(type_errs(["tools/box/nonexistent-zq7/"], ROOT) != [], "PLANTED an entry that is not in the tree is red")
+
     # the wiring in ci.yml: the box step calls the script, passes the five inputs, and the gate shapes stay (no job or step `if:`)
     m = re.search(r"      - name: tools/box throwaway box tool \(issue #1327\)\n(.*?)(?=\n  ci-rest-a:)", CI_YML, re.S)
     step = m.group(1) if m else ""
@@ -258,6 +337,15 @@ def main():
                       ("CIBOX_MG_BASE", "github.event.merge_group.base_sha"), ("CIBOX_MG_HEAD", "github.event.merge_group.head_sha")):
         say(("          %s: ${{ %s }}" % (var, expr)) in step, "the ci-box step sets %s from %s" % (var, expr))
     say(not re.search(r"^\s+if:", step, re.M), "the ci-box step has no `if:`")
+    # S2: the step env holds the five CIBOX_ keys and nothing else; no BOX_ knob is named anywhere in ci.yml (a job or workflow env could set one too)
+    five = sorted(["CIBOX_EVENT", "CIBOX_PR_BASE", "CIBOX_PR_HEAD", "CIBOX_MG_BASE", "CIBOX_MG_HEAD"])
+    say(env_keys(step) == five, "the ci-box step env holds exactly the five CIBOX_ keys %s" % env_keys(step))
+    say(env_keys(step.replace("        env:\n", "        env:\n          BOX_NO_MUTANTS: '1'\n", 1)) != five, "PLANTED BOX_NO_MUTANTS in the step env is red")
+    say(env_keys(step.replace("        env:\n", "        env:\n          BOX_SUBSUITE: core\n", 1)) != five, "PLANTED BOX_SUBSUITE in the step env is red")
+    knob = re.compile(r"^\s+BOX_[A-Z_]+:", re.M)
+    say(not knob.search(CI_YML), "ci.yml sets no BOX_ variable in any env block")
+    say(bool(knob.search(CI_YML.replace("  ci-box:\n", "  ci-box:\n    env:\n      BOX_NO_MUTANTS: '1'\n", 1))), "PLANTED a job-level BOX_NO_MUTANTS is seen by the same check")
+    say(bool(knob.search(CI_YML.replace("env:\n  # Same pin", "env:\n  BOX_SUBSUITE: core\n  # Same pin", 1))), "PLANTED a workflow-level BOX_SUBSUITE is seen by the same check")
     box_job = re.search(r"\n  ci-box:\n(.*?)(?=\n  ci-rest-a:)", CI_YML, re.S).group(1)
     say("fetch-depth: 0" in box_job, "the ci-box checkout fetches the whole history (the decision needs the base commit)")
     say("${{" not in SCRIPT, "the decision script holds no ${{ }} expression")

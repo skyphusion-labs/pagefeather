@@ -18,7 +18,8 @@
 #   CIBOX_EVENT, CIBOX_PR_BASE, CIBOX_PR_HEAD, CIBOX_MG_BASE, CIBOX_MG_HEAD
 # There is no other knob. The test copies this script and the list into a scratch repo that holds a stub suite.
 set -uo pipefail
-export LC_ALL=C   # byte-wise matching: a non-ASCII path is compared as bytes, never as a locale string
+lc_was_set=${LC_ALL+set}; lc_was=${LC_ALL-}
+export LC_ALL=C   # byte-wise matching: a non-ASCII path is compared as bytes, never as a locale string; put back before the suite runs
 
 root=$(cd "$(dirname "$0")/../.." && pwd) || exit 1
 cd "$root" || exit 1
@@ -50,6 +51,8 @@ decide() {
     if ! [[ $line =~ ^[A-Za-z0-9._/-]+$ ]] || [[ $line == /* || $line == *..* ]]; then
       reason="path list has an entry this script does not accept"; entries=(); return
     fi
+    # a directory written without its trailing slash would match only a file of that exact name, so a change under it would skip: refuse the list
+    if [[ $line != */ && -d $line ]]; then reason="path list entry $line is a directory written without a trailing slash"; entries=(); return; fi
     entries+=("$line")
   done < "$list"
   if [ "${#entries[@]}" -eq 0 ]; then reason="path list has no entry"; return; fi
@@ -90,4 +93,7 @@ if [ "$verdict" = skip ]; then
   echo "cibox: SKIPPED. This is not a pass of the box suite; the nightly run and any PR that touches a box path run it in full."
   exit 0
 fi
+# The main and nightly run must not be narrowable: drop every knob that skips part of the suite, whatever set it (the workflow file, the runner).
+unset BOX_NO_MUTANTS BOX_SUBSUITE
+if [ -n "$lc_was_set" ]; then export LC_ALL="$lc_was"; else unset LC_ALL; fi
 exec python3 -I tools/box/tests/box-test.py

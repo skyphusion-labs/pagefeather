@@ -1258,9 +1258,10 @@ for what, args in (("DELETE_DATABASE read from state", (_job.replace("DELETE_DAT
                    ("no clone in untrusted", (_job, _prep, _unt.replace("git clone", "true")))):
     check("proof scripts: planted violation caught: %s" % what, proof_rules(*args) != [], True)
 
+SUBCORE = bool(os.environ.get("BOX_NO_MUTANTS")) and os.environ.get("BOX_SUBSUITE") == "core"  # ernst S2: BOX_SUBSUITE narrows a MUTANT COPY only; the main and nightly run ignores it
 # 12c. the np1209 npx job (tools/box/jobs/np1209-npx, #2051): its own test file (the real scripts on stubs, then its own mutation phase, which it skips inside
 # a mutant copy of this file because BOX_NO_MUTANTS is set there). Run in its own session so a stub it leaves behind cannot hold the CI job.
-if os.environ.get("BOX_SUBSUITE") == "core":
+if SUBCORE:
     print("SKIP np1209 npx job: a core-suite mutant copy does not run it (its mutants run it by itself)")
 else:
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test.py")], env=dict(os.environ), limit=3000)
@@ -1268,7 +1269,7 @@ else:
     check("np1209 npx job: tools/box/tests/np1209-test.py passes (exit 0)", _rc, 0)
 
 # 12d. the cf1209 stock-arms job (tools/box/jobs/cf1209-stock, #2070): its own test file, the same way.
-if os.environ.get("BOX_SUBSUITE") == "core":
+if SUBCORE:
     print("SKIP cf1209 stock job: a core-suite mutant copy does not run it (its mutants run it by itself)")
 else:
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test.py")], env=dict(os.environ), limit=3000)
@@ -1287,7 +1288,7 @@ else:
 
 # 12f. the fail-fast tools (#2571): the pre-box check (prebox.py), the create gate and the status progress line (box.py), the chain (chain.py). Needs nothing outside tools/box,
 # so it runs in a mutation copy too: the P-, PB- and CH- mutants below are caught by it.
-if os.environ.get("BOX_SUBSUITE") == "core":
+if SUBCORE:
     print("SKIP fail-fast tools: a core-suite mutant copy does not run it (its mutants run it by itself)")
 else:
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "prebox-test.py")], env=dict(os.environ), limit=900)
@@ -1295,7 +1296,7 @@ else:
     check("fail-fast tools: tools/box/tests/prebox-test.py passes (exit 0)", _rc, 0)
 
 # 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
-# changed, and a marker line in the copy differs) and must turn box-test.py RED (non-zero exit, or a timeout). A control run of the
+# changed, and a marker line in the copy differs) and must turn box-test.py RED (a non-zero exit with a FAIL line, or a crash after a passing check; a timeout is NOT a kill, and an exit with no reason is not one either). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
 MUTANTS = (
     ("M-r2-retry", "a 403 on a marker or output is not retried", '[ "$code" = 403 ] && [ "$attempt" -lt 6 ] || return 1', 'return 1'),
@@ -1472,9 +1473,22 @@ ROUTES = {
 # dropped or renamed) must change this line in the SAME PR, so a dropped mutant is a red check and the edit is the reviewed act (same pattern as
 # NIGHTLY_SHA256 in tests/ci/ci_split.py). The expected count is also derived from the table itself (len of todo), never typed twice.
 MUTANT_PIN = (132, "d47a3c59085d5a20565de59bf68d0659a69d4fd3149d583b060424b69e31a364")
-def sub_of(name):
-    hits = [k for k, v in ROUTES.items() if name in v]
-    return hits[0] if len(hits) == 1 else "full"
+def sub_of(name): return sub_of_in(name, ROUTES)
+def sub_of_in(name, routes):
+    hits = [k for k, v in routes.items() if name in v]
+    return hits[0] if len(hits) == 1 else "full"  # no entry, or two entries: the full suite
+def verdict_of(rc, out, err):
+    """(verdict, reason) of one mutant copy. A timeout is NOT a kill. An exit 0 is GREEN (the mutant STAYED GREEN). A non-zero exit is a kill only with a reason:
+    a line that starts with `FAIL ` (a check named itself), or a traceback AFTER the suite had passed at least one check (a crash in the code under test; an
+    import crash of box.py runs no check and has no reason, so it is NOREASON and fails). ernst S3."""
+    if rc == "timeout": return "TIMEOUT", "timed out"
+    if rc == 0: return "GREEN", ""
+    fl = [l for l in out.splitlines() if l.startswith("FAIL ")]
+    if fl: return "RED", fl[0][:200]
+    n_pass = len([l for l in out.splitlines() if l.startswith("PASS ")])
+    if "Traceback (most recent call last)" in err and n_pass > 0:
+        return "RED", "crash after %d passing checks: %s" % (n_pass, (err.strip().splitlines() or [""])[-1][:160])
+    return "NOREASON", "exit %s with no FAIL line and no crash after a passing check; stderr end: %s" % (rc, (err.strip().splitlines() or [""])[-1][:160])
 def table_digest(names): return hashlib.sha256("\n".join(sorted(names)).encode()).hexdigest()
 def pin_errs(names, pin):
     """Failures of the mutant table against the pin: a count or a digest that differs."""
@@ -1517,10 +1531,8 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         else: argv, env_ = [sys.executable, "-I", root + "/tools/box/tests/box-test.py"], dict(os.environ, BOX_NO_MUTANTS="1", BOX_SUBSUITE="core", TMPDIR=scratch)
         rc_, out_, _err = run_bounded(argv, env=env_, limit=900)
         passes = len([l for l in out_.splitlines() if l.startswith("PASS")])
-        fails_ = [l for l in out_.splitlines() if l.startswith("FAIL")]
-        # a timeout is NOT a kill (it proves nothing about the guard); an exit 0 is GREEN; any other exit is RED
-        verdict = "TIMEOUT" if rc_ == "timeout" else "GREEN" if rc_ == 0 else "RED"
-        return name, verdict, (loaded, fails_[:2], int(time.time() - _t0), passes, sub)
+        verdict, why = verdict_of(rc_, out_, _err)  # a timeout is NOT a kill; a non-zero exit with no reason is NOREASON, not a kill (ernst S3)
+        return name, verdict, (loaded, [why] if why else [], int(time.time() - _t0), passes, sub)
     todo = [(n, (a, b)) for n, _d, a, b in MUTANTS if b is not None]
     # M-timeout needs two edits (the wrapper and its argument): done as one edit on the two adjacent lines
     todo = [(n, e) for n, e in todo if n != "M-timeout"] + [("M-timeout", ('"timeout -k 30 %d runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?" % t["build_timeout_s"],', '"runuser -u pfjob -- bash /home/pfjob/build.sh; BRC=$?",'))]
@@ -1534,6 +1546,16 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     check("mutant denominator: PLANTED a run with a missing verdict is red", denominator_errs(10, 10, 9, 10) != [], True)
     check("mutant denominator: PLANTED a run with one mutant not killed is red", denominator_errs(10, 10, 10, 9) != [], True)
     check("mutant denominator: a complete run is green", denominator_errs(10, 10, 10, 10), [])
+    # ernst S3, S4: the verdict rule and the routing fallback, each with a planted input that must be red
+    check("verdict: PLANTED a timeout is TIMEOUT, not a kill", verdict_of("timeout", "FAIL x: got [1], want [2]\n", "")[0], "TIMEOUT")
+    check("verdict: an exit 0 is GREEN (the mutant stayed green)", verdict_of(0, "PASS a\n", "")[0], "GREEN")
+    check("verdict: a FAIL line is a kill with its reason", verdict_of(1, "PASS a\nFAIL b: got [1], want [2]\n", ""), ("RED", "FAIL b: got [1], want [2]"))
+    check("verdict: PLANTED an import crash (exit 1, no check ran, a traceback) is NOT a kill", verdict_of(1, "", "Traceback (most recent call last):\n  File x\nImportError: boom\n")[0], "NOREASON")
+    check("verdict: PLANTED an exit 1 with no output at all is NOT a kill", verdict_of(1, "", "")[0], "NOREASON")
+    check("verdict: a crash after a passing check is a kill with its reason", verdict_of(1, "PASS a\n", "Traceback (most recent call last):\nValueError: z\n")[0], "RED")
+    check("verdict: the FAILS summary line of a green run is not a FAIL line", verdict_of(1, "PASS a\nFAILS: 0\n", "")[0], "NOREASON")
+    _rt = {"prebox": ("A",), "core": ("B",), "full": ()}
+    check("routes: a mutant with an entry runs its suite, with no entry runs FULL, with two entries runs FULL", (sub_of_in("A", _rt), sub_of_in("B", _rt), sub_of_in("NEW", _rt), sub_of_in("A", {"prebox": ("A",), "core": ("A",)})), ("prebox", "core", "full", "full"))
     check("mutant routes: no mutant is routed twice and no route names a mutant that is not in the table", (sorted(n for v in ROUTES.values() for n in v) == sorted(set(n for v in ROUTES.values() for n in v)), [n for v in ROUTES.values() for n in v if n not in _names]), (True, []))
     _full = [n for n in _names if sub_of(n) == "full" and n not in ROUTES["full"]]
     print("MUTANT ROUTES: %s; %d with no route (run FULL as the fallback)%s" % (", ".join("%s %d" % (k, len([n for n in _names if sub_of(n) == k])) for k in ROUTES), len(_full), ": " + ", ".join(_full) if _full else ""), flush=True)
