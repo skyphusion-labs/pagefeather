@@ -18,6 +18,29 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 fails = 0
 LAST = ["(start)", time.time()]
+# ci-box parts (#2691). `BOX_PART=k python3 -I tools/box/tests/box-test.py` runs ONE part of the suite on its own CI job; no BOX_PART runs everything.
+# The plan is explicit and committed: PART_PLAN says which job suites each part runs (the core checks run in every part), SHARDS (below the mutant
+# table) says which mutants each part runs. A gate in the suite proves the plan is a partition of the phases and of the mutant table, so a phase or a
+# mutant in no part, or in two, is a red check in EVERY part. Only the main run reads BOX_PART: a mutation copy (BOX_NO_MUTANTS) ignores it, and
+# tests/ci/cibox-run.sh drops a caller's value before it sets its own from its validated argument.
+PHASES = ("s2", "np1209", "cf1209", "mr1214", "prebox")
+PART_PLAN = {"1": ("np1209",), "2": ("s2", "cf1209", "mr1214", "prebox"), "3": ()}
+PART = None if os.environ.get("BOX_NO_MUTANTS") else os.environ.get("BOX_PART")
+if PART is not None and PART not in PART_PLAN:
+    print("FAIL BOX_PART %r is not one of %s" % (PART, sorted(PART_PLAN))); sys.exit(1)
+def runs(phase): return PART is None or phase in PART_PLAN[PART]
+def phase_errs(plan, phases):
+    """Failures of a part plan: every phase is in exactly one part and no part names an unknown phase."""
+    errs = ["phase %s is in %d parts" % (ph, len([k for k, v in plan.items() if ph in v])) for ph in phases if len([k for k, v in plan.items() if ph in v]) != 1]
+    return errs + ["part %s names the unknown phase %s" % (k, ph) for k, v in plan.items() for ph in v if ph not in phases]
+def partition_errs(names, shards):
+    """Failures of the mutant shards: every mutant of the table is in exactly one shard and no shard names a mutant that is not in the table."""
+    allv = [n for v in shards.values() for n in v]
+    return (["mutant %s is in no shard" % n for n in names if n not in allv] + ["mutant %s is in %d shards" % (n, allv.count(n)) for n in sorted(set(allv)) if allv.count(n) > 1]
+            + ["shard names %s, which is not in the table" % n for n in sorted(set(allv)) if n not in names])
+_tick = [time.time()]
+def tick(name):  # the seconds since the last tick, flushed: the log shows which phase takes the time (stdout is block-buffered, the heartbeat is not)
+    now = time.time(); print("PHASE-TIME %s: %d s" % (name, now - _tick[0]), flush=True); _tick[0] = now
 def _heartbeat():  # a line every 5 minutes with the last check and the time since it: a stuck step shows WHERE in the CI log
     while True:
         time.sleep(300); print("HEARTBEAT last check: %s (%d s ago)" % (LAST[0], time.time() - LAST[1]), flush=True)
@@ -823,6 +846,7 @@ box.key_active_error = _real_kae
 box.run_markers = _real_rm  # N18: put main's function back (the cases above need the stub until here)
 mvs.shutdown(); box.Vultr = _Vultr
 
+tick("core checks to the s2 job scripts")
 # 10b. the s2 job scripts (ernst B2): static rules, each run against a planted violation that must be caught (tests/plugins/pc1202-s2/s2-test.sh).
 def s2_reason(rc, so, se, cap=12000):
     """Why a s2 suite exited non-zero, for the CI log (#1880, merge_group run 47971692711). The suite prints `ok` lines to stdout and every failing
@@ -839,13 +863,13 @@ def s2_reason(rc, so, se, cap=12000):
     out += ["  stderr: " + l for l in bad(se)] + ["  stdout: " + l for l in bad(so)]
     out += ["  stderr tail: " + l[:300] for l in se.splitlines()[-40:]] + ["  stdout tail: " + l[:300] for l in so.splitlines()[-40:]]
     return "\n".join(out)[:cap]
-if not os.environ.get("BOX_NO_MUTANTS"):
+if not os.environ.get("BOX_NO_MUTANTS") and runs("s2"):
     s2t = os.path.join(HERE, "..", "..", "..", "tests", "plugins", "pc1202-s2", "s2-test.sh")
     check("s2 job scripts: the static test exists", os.path.isfile(s2t), True)
     _rc, _so, _se = run_bounded(["bash", s2t], limit=int(os.environ.get("BOX_S2T_LIMIT_S", "900")))  # bounded, own process group (psa1206, #1807)
     class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
     check("s2 job scripts: every rule holds and every planted violation is caught", (pr.returncode, "0 failing check(s)" in pr.stdout), (0, True))
-if not os.environ.get("BOX_NO_MUTANTS"):
+if not os.environ.get("BOX_NO_MUTANTS") and runs("s2"):
     s2b = os.path.join(HERE, "..", "..", "..", "tests", "plugins", "pc1202-s2", "s2-behaviour-test.sh")
     check("s2 behaviour test: exists", os.path.isfile(s2b), True)
     # bounded and in its own process group (psa1206, #1807): this call had no limit, and the suite it runs shims tar and unzip and runs 20+
@@ -868,7 +892,7 @@ _r = s2_reason(1, "  ok   fine\n", "")
 check("s2_reason: an exit 1 with no failing line still prints the status and the tails", ("exit status: 1" in _r, "stdout tail:   ok   fine" in _r), (True, True))
 # #1860: the filter has two guards, each with a mutant that must turn this section red: (a) `ok` lines are dropped from the problem lines, (b) stderr is listed first.
 _src = open(os.path.join(HERE, "box-test.py")).read()
-_h = _src[_src.index("def s2_reason"):_src.index('if not os.environ.get("BOX_NO_MUTANTS"):\n    s2t')]
+_h = _src[_src.index("def s2_reason"):_src.index('if not os.environ.get("BOX_NO_MUTANTS") and runs("s2"):\n    s2t')]
 def _load(edit=None):
     t = _h
     if edit:
@@ -1261,16 +1285,22 @@ for what, args in (("DELETE_DATABASE read from state", (_job.replace("DELETE_DAT
 SUBCORE = bool(os.environ.get("BOX_NO_MUTANTS")) and os.environ.get("BOX_SUBSUITE") == "core"  # ernst S2: BOX_SUBSUITE narrows a MUTANT COPY only; the main and nightly run ignores it
 # 12c. the np1209 npx job (tools/box/jobs/np1209-npx, #2051): its own test file (the real scripts on stubs, then its own mutation phase, which it skips inside
 # a mutant copy of this file because BOX_NO_MUTANTS is set there). Run in its own session so a stub it leaves behind cannot hold the CI job.
+tick("s2 and the checks up to the proof scripts")
 if SUBCORE:
     print("SKIP np1209 npx job: a core-suite mutant copy does not run it (its mutants run it by itself)")
+elif not runs("np1209"):
+    print("SKIP np1209 npx job: part %s of the suite does not run it (PART_PLAN)" % PART)
 else:
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "np1209-test.py")], env=dict(os.environ), limit=3000)
     if _rc != 0: sub_fail(_o, _e)
     check("np1209 npx job: tools/box/tests/np1209-test.py passes (exit 0)", _rc, 0)
 
 # 12d. the cf1209 stock-arms job (tools/box/jobs/cf1209-stock, #2070): its own test file, the same way.
+tick("np1209")
 if SUBCORE:
     print("SKIP cf1209 stock job: a core-suite mutant copy does not run it (its mutants run it by itself)")
+elif not runs("cf1209"):
+    print("SKIP cf1209 stock job: part %s of the suite does not run it (PART_PLAN)" % PART)
 else:
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test.py")], env=dict(os.environ), limit=3000)
     if _rc != 0: sub_fail(_o, _e)
@@ -1279,8 +1309,11 @@ else:
 # 12e. the mr1214 latency attribution job (tools/box/jobs/mr1214-latency, #2549): its own test file, the same way.
 # A mutation copy (BOX_NO_MUTANTS) holds tools/box and a few test inputs only: mr1214-test.py runs the REAL deploy/wfp/lib.sh, which the copy does not carry, and it tests no
 # line of box.py, so a mutant of box.py cannot change its result. The main run (no BOX_NO_MUTANTS) runs it; the copy says so and skips it.
+tick("cf1209")
 if os.environ.get("BOX_NO_MUTANTS"):
     print("SKIP mr1214 latency job: a mutation copy has no deploy/wfp (the main run covers it)")
+elif not runs("mr1214"):
+    print("SKIP mr1214 latency job: part %s of the suite does not run it (PART_PLAN)" % PART)
 else:
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "mr1214-test.py")], env=dict(os.environ), limit=3000)
     if _rc != 0: sub_fail(_o, _e)
@@ -1288,13 +1321,17 @@ else:
 
 # 12f. the fail-fast tools (#2571): the pre-box check (prebox.py), the create gate and the status progress line (box.py), the chain (chain.py). Needs nothing outside tools/box,
 # so it runs in a mutation copy too: the P-, PB- and CH- mutants below are caught by it.
+tick("mr1214")
 if SUBCORE:
     print("SKIP fail-fast tools: a core-suite mutant copy does not run it (its mutants run it by itself)")
+elif not runs("prebox"):
+    print("SKIP fail-fast tools: part %s of the suite does not run it (PART_PLAN)" % PART)
 else:
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "prebox-test.py")], env=dict(os.environ), limit=900)
     if _rc != 0: sub_fail(_o, _e)
     check("fail-fast tools: tools/box/tests/prebox-test.py passes (exit 0)", _rc, 0)
 
+tick("prebox")
 # 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (a non-zero exit with a FAIL line, or a crash after a passing check; a timeout is NOT a kill, and an exit with no reason is not one either). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
@@ -1473,6 +1510,30 @@ ROUTES = {
 # dropped or renamed) must change this line in the SAME PR, so a dropped mutant is a red check and the edit is the reviewed act (same pattern as
 # NIGHTLY_SHA256 in tests/ci/ci_split.py). The expected count is also derived from the table itself (len of todo), never typed twice.
 MUTANT_PIN = (132, "d47a3c59085d5a20565de59bf68d0659a69d4fd3149d583b060424b69e31a364")
+# The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, balanced by the measured seconds of each mutant (median of 5 runs, 2026-12-16), so a
+# part is a plain read of this table and never a computed split. Part 1 runs no mutant (it carries the np1209 job suite). The gate below proves the lists are
+# a partition of the table: a mutant in no shard, in two, or a name that is not in the table is a red check in every part, and a part run asserts it ran exactly its list.
+SHARDS = {
+    "1": (),
+    "2": (
+        "P-gate", "P-age", "P-sha", "P-run", "P-configs", "P-bypass-log", "P-bypass-reason", "P-status-404", "P-status-json", "P-status-clean", "P-names",
+        "P-ud-cfg", "P-ud-mode", "PB-ca", "PB-wfp", "PB-caid", "PB-rm-marker", "PB-token-del", "PB-verify-del", "PB-inv", "CH-fetch-file", "CH-groups",
+        "CH-account", "CH-life", "CH-policy-del", "CH-build-failed", "CH-ip", "CH-old-cap", "PB-limit-create", "PB-limit-verify", "M-gate", "M-meta",
+        "M-optional", "M-opt-names", "M-opt-refuse", "M-fetch-names", "M-ids", "M-partfile", "M7-cron", "M7-ruid", "M7-lock", "M7-cfg-rm", "M8-sweep-ctl",
+        "C2-g-credsread", "C2-g-wants", "C2-g-failed", "C2-flag1", "C2-key", "C2-rel-keys", "C2-destroy-left", "M-destroy-unreadable", "C2-once", "C2-part",
+        "C2-want-marker", "C2-job-limit", "C2-env", "C2-cfg-mode", "C2-life", "C2-cap", "D-final-head", "R2-build-marker", "R2-probe-cleanup", "C2-late-ud",
+        "J-fin-bare", "J-fin-mv"
+    ),
+    "3": (
+        "M-r2-retry", "M-r2-start-gate", "M-r2-probe", "M-late-flag", "M-kill", "M-userdata-read", "M-root-read", "M-release-gate", "M-finally",
+        "M-destroy-creds", "M-required", "M-jrc", "M-opt-fetch", "M-names", "M-dot", "M-need-out", "M-create-names", "M-expiry", "M7-readback", "M7-at",
+        "M7-unit", "M7-linger", "M7-euid", "M7-deny", "M7-argv", "M8-meta", "M8-ud", "M8-sweep", "C2-g-builddone", "C2-g-oneshot", "C2-g-done", "C2-instance",
+        "C2-running", "C2-active", "C2-flag2", "C2-flag-write", "C2-terminal", "C2-finally", "C2-ok-read", "C2-rel2-keys", "C2-keys-outside",
+        "C2-keys-missing", "C2-destroy-del", "C2-destroy-main", "C2-deadline", "C2-names", "C2-chars", "C2-read-marker", "C2-finish-file", "C2-finish-dir",
+        "C2-life-puts", "B-build-tune", "R2-retry-404", "R2-done-marker", "R2-probe-marker", "C2-env-tune", "C2-deadline-val", "C2-late-main", "C2-secrets",
+        "C2-rel-spaced", "J-pfjob-link", "J-fin-stop", "J-ua-post", "J-ua-get", "J-brace", "P-key-wait", "M-timeout"
+    ),
+}
 def sub_of(name): return sub_of_in(name, ROUTES)
 def sub_of_in(name, routes):
     hits = [k for k, v in routes.items() if name in v]
@@ -1542,6 +1603,16 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     check("mutant pin: PLANTED one mutant removed, pin unchanged, is red", len(pin_errs(_names[1:], MUTANT_PIN)) == 2, True)
     check("mutant pin: PLANTED one mutant renamed, pin unchanged, is red", len(pin_errs(_names[:-1] + ["X-renamed"], MUTANT_PIN)) == 1, True)
     check("mutant pin: PLANTED one mutant added, pin unchanged, is red", len(pin_errs(_names + ["X-new"], MUTANT_PIN)) == 2, True)
+    # #2691: the parts. The plan is a partition of the phases and of the table, proved here in EVERY part (and in the full run), with each defect planted.
+    check("parts: every phase is in exactly one part (PART_PLAN)", phase_errs(PART_PLAN, PHASES), [])
+    check("parts: PLANTED a phase in no part is red", phase_errs({"1": ("np1209",), "2": ("s2", "cf1209", "mr1214")}, PHASES) != [], True)
+    check("parts: PLANTED a phase in two parts is red", phase_errs({"1": ("np1209", "s2"), "2": ("s2", "cf1209", "mr1214", "prebox")}, PHASES) != [], True)
+    check("parts: PLANTED an unknown phase is red", phase_errs({"1": PHASES + ("x",)}, PHASES) != [], True)
+    check("parts: the shards and the part plan name the same parts", sorted(SHARDS) == sorted(PART_PLAN), True)
+    check("shards: every mutant of the table is in exactly one shard (the union is the table, no overlap)", partition_errs(_names, SHARDS), [])
+    check("shards: PLANTED a mutant in no shard is red", partition_errs(_names, {k: tuple(n for n in v if n != _names[0]) for k, v in SHARDS.items()}) != [], True)
+    check("shards: PLANTED a mutant in two shards is red", partition_errs(_names, dict(SHARDS, **{"1": (_names[0],)})) != [], True)
+    check("shards: PLANTED a name that is not in the table is red", partition_errs(_names, dict(SHARDS, **{"1": ("X-ghost",)})) != [], True)
     check("mutant denominator: PLANTED a run that skipped one mutant is red", denominator_errs(10, 9, 9, 9) != [], True)
     check("mutant denominator: PLANTED a run with a missing verdict is red", denominator_errs(10, 10, 9, 10) != [], True)
     check("mutant denominator: PLANTED a run with one mutant not killed is red", denominator_errs(10, 10, 10, 9) != [], True)
@@ -1557,9 +1628,10 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     _rt = {"prebox": ("A",), "core": ("B",), "full": ()}
     check("routes: a mutant with an entry runs its suite, with no entry runs FULL, with two entries runs FULL", (sub_of_in("A", _rt), sub_of_in("B", _rt), sub_of_in("NEW", _rt), sub_of_in("A", {"prebox": ("A",), "core": ("A",)})), ("prebox", "core", "full", "full"))
     check("mutant routes: no mutant is routed twice and no route names a mutant that is not in the table", (sorted(n for v in ROUTES.values() for n in v) == sorted(set(n for v in ROUTES.values() for n in v)), [n for v in ROUTES.values() for n in v if n not in _names]), (True, []))
+    if PART is not None: todo = [t for t in todo if t[0] in SHARDS[PART]]  # this part's shard; the gate above proved the shards are a partition of the table
     _full = [n for n in _names if sub_of(n) == "full" and n not in ROUTES["full"]]
     print("MUTANT ROUTES: %s; %d with no route (run FULL as the fallback)%s" % (", ".join("%s %d" % (k, len([n for n in _names if sub_of(n) == k])) for k in ROUTES), len(_full), ": " + ", ".join(_full) if _full else ""), flush=True)
-    _subs = sorted({sub_of(n) for n in _names} | {"core"})
+    _subs = sorted({sub_of(n) for n, _e in todo} | ({"core"} if todo else set()))  # the controls this part's mutants need (a full run: every sub-suite and core)
     with concurrent.futures.ThreadPoolExecutor(max(4, os.cpu_count() or 4)) as ex:
         ctls = {sub_: ex.submit(run_copy, "control-" + sub_, None, sub_) for sub_ in _subs}
         res = list(ex.map(lambda t: run_copy(*t), todo)); ctl = {k: v.result() for k, v in ctls.items()}
@@ -1572,8 +1644,11 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         check("mutation: %s (%s) goes RED" % (n, d_), verdict, "RED")
     # TM-CT1216-6: the denominator. Every listed mutant ran and has a verdict; the log says how many were killed; a run with fewer than expected FAILS.
     n_killed = len([1 for _n, v, _i in res if v == "RED"])
-    print("MUTANT DENOMINATOR: %d of %d mutants run, %d killed (the table has %d, the pin says %d, %d distinct verdicts)" % (len(res), len(todo), n_killed, len(todo), MUTANT_PIN[0], len({n_ for n_, _v, _i in res})), flush=True)
+    print("MUTANT DENOMINATOR: %d of %d mutants run, %d killed (the table has %d, the pin says %d, %d distinct verdicts; part %s)" % (len(res), len(todo), n_killed, len(_names), MUTANT_PIN[0], len({n_ for n_, _v, _i in res}), PART or "all"), flush=True)
     check("mutation: every mutant of the table ran, has one verdict and was killed", denominator_errs(len(todo), len(res), len({n_ for n_, _v, _i in res}), n_killed), [])
+    # #2691: a part runs exactly its shard (a full run, all of the table), by name: not fewer, not a different one.
+    check("mutation: this part ran exactly its shard of the table (%d mutants)" % len(todo), sorted(n_ for n_, _v, _i in res), sorted(SHARDS[PART]) if PART is not None else sorted(_names))
+    tick("mutants")
 
 for _d in TEMPS: shutil.rmtree(_d, ignore_errors=True)
 if not os.environ.get("BOX_NO_MUTANTS"):

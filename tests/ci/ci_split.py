@@ -25,6 +25,10 @@ This checks the file the way no single job can check itself:
      checks the pinned sha256 on every path (cache hit or download) before it unzips.
  10. A step key may be in more than one part only if it is a setup or state step a part must repeat (COPY_KEYS); any
      other step runs in exactly one part, and in no part twice (#2635: the balancer moves steps, it never copies a test).
+ 11. The ci-box parts (#2691, ernst TM-CT1216-1, -4, -8): the jobs that run the tools/box suite are exactly ci-box, ci-box2, ... one per part of
+     PART_PLAN in tools/box/tests/box-test.py, and each is the same text as the others apart from its own part number (its step name and the
+     argument of `bash tests/ci/cibox-run.sh N`), so all of them take one decision from the same script and list: all run or all skip. A part
+     with a different env, checkout, step or `if:`, a part missing, a number twice, or a job for a part the plan does not have, is a failure.
 
   python3 -I tests/ci/ci_split.py              check the repo (exit 1 on a failure)
   python3 -I tests/ci/ci_split.py --list FILE JOB...   print the step keys of those jobs, in order
@@ -85,6 +89,56 @@ INSTALL_LINES = [
     '          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin',
     '          terraform version',
 ]
+
+# The ci-box parts (#2691). The part numbers come from PART_PLAN in the suite itself (one line, a literal dict), so a part added there needs its job here.
+BOX_TEST = os.path.join("tools", "box", "tests", "box-test.py")
+BOX_STEP_RE = re.compile(r"part (\d) of (\d) \(issue #1327\)")
+BOX_RUN_RE = re.compile(r"cibox-run\.sh (\S+)")
+
+
+def box_plan_parts(root=ROOT):
+    """The part numbers of PART_PLAN in the suite, read from its text (a single-line literal dict); [] when it cannot be read."""
+    m = re.search(r"^PART_PLAN = (\{.*\})$", open(os.path.join(root, BOX_TEST), encoding="utf-8").read(), re.M)
+    if not m:
+        return []
+    import ast
+    try:
+        return sorted(ast.literal_eval(m.group(1)))
+    except (ValueError, SyntaxError):
+        return []
+
+
+def box_job_id(k):
+    return "ci-box" if k == "1" else "ci-box" + k
+
+
+def box_part_errs(jobs, plan):
+    """Rule 11: the jobs that run the box suite are one per part of the plan and are the same text apart from the part number."""
+    errs = []
+    if not plan:
+        return ["PART_PLAN could not be read from %s (a single-line literal dict); the ci-box parts cannot be checked" % BOX_TEST]
+    box = {j: v for j, v in jobs.items() if "cibox-run.sh" in "\n".join(code_lines("\n".join(v["lines"]))) or any(k.startswith("tools/box throwaway box tool") for k in v["steps"])}
+    want = {box_job_id(k): k for k in plan}
+    if sorted(box) != sorted(want):
+        errs.append("the box jobs are %s but PART_PLAN has the parts %s, which want %s" % (sorted(box), plan, sorted(want)))
+    base = None
+    for jid, k in sorted(want.items()):
+        if jid not in box:
+            continue
+        text = "\n".join(code_lines("\n".join(box[jid]["lines"])))
+        names, runs = BOX_STEP_RE.findall(text), BOX_RUN_RE.findall(text)
+        if names != [(k, str(len(plan)))] or runs != [k]:
+            errs.append("%s must name part %s of %d once and run `bash tests/ci/cibox-run.sh %s` once; it has %s and %s" % (jid, k, len(plan), k, names, runs))
+            continue
+        norm = BOX_RUN_RE.sub("cibox-run.sh @", BOX_STEP_RE.sub("part @ of %d (issue #1327)" % len(plan), text))
+        if base is None:
+            base = (jid, norm)
+        elif norm != base[1]:
+            a, b = base[1].split("\n"), norm.split("\n")
+            first = next((x for x in zip(a, b) if x[0] != x[1]), ("(a line count differs)", "")) if a != b else ("", "")
+            errs.append("%s is not the same text as %s apart from the part number (first difference: %r vs %r); every ci-box part must take the one decision, so they must not differ" % (jid, base[0], first[0].strip()[:90], first[1].strip()[:90]))
+    return errs
+
 
 STEP_KEY = re.compile(r"^( {6}- | {8})(if|continue-on-error):", re.M)
 EXTRA = ("The ci split gate, every part behind the one ci check (#1844)",)
@@ -315,8 +369,8 @@ def setup_errs(p, job):
     return errs
 
 
-def check(ci_text, others, baseline, nightly=None):
-    """others: {file name: text} of the other workflow files. Returns a list of failures."""
+def check(ci_text, others, baseline, nightly=None, plan=None):
+    """others: {file name: text} of the other workflow files. plan: the part numbers of the box suite (default: read from the tree). Returns a list of failures."""
     errs = []
     if LINE_SEPARATORS.search(ci_text):
         errs.append("ci.yml has a line separator other than LF (U+2028, U+2029, U+0085 or a bare CR); the gate and YAML would read it differently")
@@ -407,6 +461,7 @@ def check(ci_text, others, baseline, nightly=None):
         if len(ps) > 1 and k not in COPY_KEYS:
             errs.append("step %r is in %d parts (%s); only a setup or state step may be repeated (COPY_KEYS in tests/ci/ci_split.py), "
                         "so a step that was moved must be left in exactly one part" % (k, len(ps), ", ".join(ps)))
+    errs.extend(box_part_errs(jobs, box_plan_parts() if plan is None else plan))
     cov = "\n".join(jobs["coverage"]["lines"]) if "coverage" in jobs else ""
     if "persist-credentials: false" not in cov:
         errs.append("the coverage job checks out with persist credentials; add `with: persist-credentials: false`")

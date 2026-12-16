@@ -16,8 +16,17 @@
 #
 # Inputs, all from the step's env block (this file holds no workflow expression):
 #   CIBOX_EVENT, CIBOX_PR_BASE, CIBOX_PR_HEAD, CIBOX_MG_BASE, CIBOX_MG_HEAD
+# and one optional argument, the PART of the suite this CI job runs (#2691): a single digit, 1 to 3 in ci.yml, one job each (ci-box, ci-box2, ci-box3).
+# The argument NEVER changes the decision: every part reads the same list and the same diff, so all parts run or all skip (TM-CT1216-1, -4, -8). It only
+# says which share of the suite a run does, and box-test.py refuses a part its PART_PLAN does not know. No argument runs the whole suite. A caller's
+# BOX_PART is dropped like the other BOX_ knobs; the one the suite sees is set here, from the argument, after the decision.
 # There is no other knob. The test copies this script and the list into a scratch repo that holds a stub suite.
 set -uo pipefail
+part=${1-}
+if [ "$#" -gt 1 ] || { [ -n "$part" ] && ! [[ $part =~ ^[1-9]$ ]]; }; then
+  echo "cibox: REFUSED: the one optional argument is a single digit (the part number), got $# argument(s): '$*'"
+  exit 2
+fi
 lc_was_set=${LC_ALL+set}; lc_was=${LC_ALL-}
 export LC_ALL=C   # byte-wise matching: a non-ASCII path is compared as bytes, never as a locale string; put back before the suite runs
 
@@ -84,7 +93,7 @@ decide() {
 decide
 [ -z "$tmp" ] || rm -f "$tmp" "$tmp.err"   # exec below skips the EXIT trap
 tmp=""
-line="cibox: event=${event:-none} base=${base:-none} head=${head:-none} files=$count verdict=$verdict ($reason)"
+line="cibox: part=${part:-all} event=${event:-none} base=${base:-none} head=${head:-none} files=$count verdict=$verdict ($reason)"
 echo "$line"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   { echo "### ci-box path decision"; echo; echo "\`$line\`"; } >> "$GITHUB_STEP_SUMMARY" 2> /dev/null || true
@@ -94,6 +103,7 @@ if [ "$verdict" = skip ]; then
   exit 0
 fi
 # The main and nightly run must not be narrowable: drop every knob that skips part of the suite, whatever set it (the workflow file, the runner).
-unset BOX_NO_MUTANTS BOX_SUBSUITE
+unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART
+if [ -n "$part" ]; then export BOX_PART="$part"; fi
 if [ -n "$lc_was_set" ]; then export LC_ALL="$lc_was"; else unset LC_ALL; fi
 exec python3 -I tools/box/tests/box-test.py

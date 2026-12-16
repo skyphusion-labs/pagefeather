@@ -149,12 +149,15 @@ jobs:
           # pc1202 S2-ONE: the row of a plugin whose deploy failed and rolled back (cause from the site's own Worker log; fake API, no live call).
           python3 -I tests/plugins/pc_deploy_row_test.py
   ci-box:
-    # tools/box throwaway box tool (#1327), alone. Measured before #2633: p50 46.9 min over 15 successful runs (jobs API, 2026-12-15); the
-    # old note said about 21 min and was wrong. The step has its own 100 min timeout. It always runs and reports; the box step calls
-    # tests/ci/cibox-run.sh, which skips the suite only on a pull_request or merge_group whose whole diff touches no path of
-    # tests/ci/cibox-paths.txt (#2633). schedule, workflow_dispatch and every other event run it in full, all mutants included.
+    # tools/box throwaway box tool (#1327), in 3 parts that run in parallel (#2691): ci-box, ci-box2 and ci-box3, each 15 min or less. One part was 29.4 to
+    # 29.8 min (runs 49761051607 and 49772180608; measured before #2633: p50 46.9 min over 15 successful runs, jobs API, 2026-12-15). The plan is
+    # PART_PLAN and SHARDS in tools/box/tests/box-test.py (which job suites and which mutants a part runs, explicit and committed; the suite proves the plan is
+    # a partition); the core checks run in every part. All three parts are the SAME job apart from the part number (tests/ci/cibox_run_test.py checks that
+    # text against each other): each calls tests/ci/cibox-run.sh with its number, so the same list and the same diff decide for all of them, and all of them run
+    # or all of them skip a pull_request or merge_group whose whole diff touches no path of tests/ci/cibox-paths.txt (#2633). schedule, workflow_dispatch and
+    # every other event run every part in full, all mutants included. Every part is in ci.needs, so a part that is missing, red or cancelled is a red ci.
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -205,8 +208,8 @@ jobs:
       - name: b-dosql Worker dependencies, as locked (for the arena test)
         working-directory: runtime
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: tools/box throwaway box tool (issue #1327)
-        timeout-minutes: 100  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)
+      - name: tools/box throwaway box tool, part 1 of 3 (issue #1327)
+        timeout-minutes: 40  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)
         # No credential in the user-data (refused, plain or base64; BOX_PUBLIC_KEYS exempts only named identifiers); the
         # one-shot creds pass only on a 404 read-back and FAIL when the object is left in place; no IPv6 address (read back);
         # HOME set for the job; teardown reads back; the SigV4 presigning matches botocore's (#1327, #1405).
@@ -216,7 +219,139 @@ jobs:
           CIBOX_PR_HEAD: ${{ github.event.pull_request.head.sha }}
           CIBOX_MG_BASE: ${{ github.event.merge_group.base_sha }}
           CIBOX_MG_HEAD: ${{ github.event.merge_group.head_sha }}
-        run: bash tests/ci/cibox-run.sh
+        run: bash tests/ci/cibox-run.sh 1
+  ci-box2:
+    # Part 2 of 3 of the tools/box suite: the same job as ci-box but for the part number (see the comment there).
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # The path decision needs the base commit and the merge base (git diff BASE...HEAD).
+          fetch-depth: 0
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      # The arena test inflates real deflate data with fflate, the Worker's own inflater (#508). The
+      # ci job installs nothing else, so install the Worker's locked dependencies here (no scripts).
+      - name: b-dosql Worker dependencies, as locked (for the arena test)
+        working-directory: runtime
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: tools/box throwaway box tool, part 2 of 3 (issue #1327)
+        timeout-minutes: 40  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)
+        # No credential in the user-data (refused, plain or base64; BOX_PUBLIC_KEYS exempts only named identifiers); the
+        # one-shot creds pass only on a 404 read-back and FAIL when the object is left in place; no IPv6 address (read back);
+        # HOME set for the job; teardown reads back; the SigV4 presigning matches botocore's (#1327, #1405).
+        env:
+          CIBOX_EVENT: ${{ github.event_name }}
+          CIBOX_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CIBOX_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          CIBOX_MG_BASE: ${{ github.event.merge_group.base_sha }}
+          CIBOX_MG_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: bash tests/ci/cibox-run.sh 2
+  ci-box3:
+    # Part 3 of 3 of the tools/box suite: the same job as ci-box but for the part number (see the comment there).
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # The path decision needs the base commit and the merge base (git diff BASE...HEAD).
+          fetch-depth: 0
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: Fetch the SQLite driver
+        run: |
+          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
+          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
+      # The arena test inflates real deflate data with fflate, the Worker's own inflater (#508). The
+      # ci job installs nothing else, so install the Worker's locked dependencies here (no scripts).
+      - name: b-dosql Worker dependencies, as locked (for the arena test)
+        working-directory: runtime
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: tools/box throwaway box tool, part 3 of 3 (issue #1327)
+        timeout-minutes: 40  # a hung step fails here; the test also has its own watchdog (BOX_TEST_WATCHDOG_S)
+        # No credential in the user-data (refused, plain or base64; BOX_PUBLIC_KEYS exempts only named identifiers); the
+        # one-shot creds pass only on a 404 read-back and FAIL when the object is left in place; no IPv6 address (read back);
+        # HOME set for the job; teardown reads back; the SigV4 presigning matches botocore's (#1327, #1405).
+        env:
+          CIBOX_EVENT: ${{ github.event_name }}
+          CIBOX_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CIBOX_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          CIBOX_MG_BASE: ${{ github.event.merge_group.base_sha }}
+          CIBOX_MG_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: bash tests/ci/cibox-run.sh 3
   ci-rest-a:
     # Steps 1 to 26 of the old ci-rest-a: the release, deploy-script and engine-guard steps up to /_install (#2635). About 5.8 min (sum of the step medians of 5 successful runs, jobs API, 2026-12-16).
     runs-on: ubuntu-latest
@@ -1969,7 +2104,7 @@ jobs:
     # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or
     # skipped part still runs this job; each result is compared to success by name, so only a part that succeeded is green.
     # Any change to this job or its `needs` is a security review (ernst, TM-CI1207).
-    needs: [ci-doctor, ci-plugins, ci-box, ci-rest-a, ci-rest-a2, ci-rest-a3, ci-rest-a4, ci-rest-a5, ci-rest-b, ci-rest-b2]
+    needs: [ci-doctor, ci-plugins, ci-box, ci-box2, ci-box3, ci-rest-a, ci-rest-a2, ci-rest-a3, ci-rest-a4, ci-rest-a5, ci-rest-b, ci-rest-b2]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1978,6 +2113,8 @@ jobs:
       R_CI_DOCTOR: ${{ needs.ci-doctor.result }}
       R_CI_PLUGINS: ${{ needs.ci-plugins.result }}
       R_CI_BOX: ${{ needs.ci-box.result }}
+      R_CI_BOX2: ${{ needs.ci-box2.result }}
+      R_CI_BOX3: ${{ needs.ci-box3.result }}
       R_CI_REST_A: ${{ needs.ci-rest-a.result }}
       R_CI_REST_A2: ${{ needs.ci-rest-a2.result }}
       R_CI_REST_A3: ${{ needs.ci-rest-a3.result }}
@@ -1993,6 +2130,8 @@ jobs:
           if [ "$R_CI_DOCTOR" != success ]; then echo "::error::ci-doctor result: ${R_CI_DOCTOR}"; bad=1; fi
           if [ "$R_CI_PLUGINS" != success ]; then echo "::error::ci-plugins result: ${R_CI_PLUGINS}"; bad=1; fi
           if [ "$R_CI_BOX" != success ]; then echo "::error::ci-box result: ${R_CI_BOX}"; bad=1; fi
+          if [ "$R_CI_BOX2" != success ]; then echo "::error::ci-box2 result: ${R_CI_BOX2}"; bad=1; fi
+          if [ "$R_CI_BOX3" != success ]; then echo "::error::ci-box3 result: ${R_CI_BOX3}"; bad=1; fi
           if [ "$R_CI_REST_A" != success ]; then echo "::error::ci-rest-a result: ${R_CI_REST_A}"; bad=1; fi
           if [ "$R_CI_REST_A2" != success ]; then echo "::error::ci-rest-a2 result: ${R_CI_REST_A2}"; bad=1; fi
           if [ "$R_CI_REST_A3" != success ]; then echo "::error::ci-rest-a3 result: ${R_CI_REST_A3}"; bad=1; fi
