@@ -17,15 +17,12 @@ export function redisCacheConfig(env) {
 	return { endpoint: endpoint.replace(/\/$/, ''), token };
 }
 
-export async function createRedisObjectCache({ endpoint, token }, site, request = fetch) {
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(site)));
-	const key = 'pagefeather:theme-json:v1:' + new Uint8Array(digest).toHex();
-
-	async function command(op, ...args) {
+export function redisCommands({ endpoint, token }, request = fetch) {
+	return async (...args) => {
 		const response = await request(endpoint, {
 			method: 'POST', redirect: 'error', signal: AbortSignal.timeout(500),
 			headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-			body: JSON.stringify([op, key, ...args]),
+			body: JSON.stringify(args),
 		});
 		if (!response.ok) {
 			await response.body?.cancel();
@@ -34,7 +31,14 @@ export async function createRedisObjectCache({ endpoint, token }, site, request 
 		const reply = await response.json();
 		if (!reply || reply.error || !Object.hasOwn(reply, 'result')) throw new Error('Redis command failed');
 		return reply.result;
-	}
+	};
+}
+
+export async function createRedisObjectCache(config, site, request = fetch) {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(site)));
+	const key = 'pagefeather:theme-json:v1:' + new Uint8Array(digest).toHex();
+	const send = redisCommands(config, request);
+	const command = (op, ...args) => send(op, key, ...args);
 
 	// Stop fetching and populating after a failure in this PHP invocation.
 	// Deletes and flushes are rare and still attempt invalidation, each

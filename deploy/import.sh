@@ -389,21 +389,30 @@ fi
 MEDIA_CONTENT=${MEDIA_CONTENT:-$SRC_CONTENT}
 BUILD_WC="$APP/build/wordpress/wp-content"
 [ "$VARIANT" != c1 ] || BUILD_WC="$ROOT/research/c1-woo-container/build/wordpress/wp-content"
-VARIANT=$VARIANT python3 - "$WORK/report.json" "$BUILD_WC" "$SRC_CONTENT" "$WORK/import-line.txt" <<'PY'
-import json, os, shlex, sys
+VARIANT=$VARIANT BUNNY_MYSQL_IMPORT=$BUNNY_MYSQL_IMPORT python3 - "$WORK/report.json" "$BUILD_WC" "$SRC_CONTENT" "$WORK/import-line.txt" <<'PY'
+import json, os, shlex, sys, zipfile
 r = json.load(open(sys.argv[1]))["site"]
 wc, src, line_file = sys.argv[2], sys.argv[3], sys.argv[4]
 c1 = os.environ.get("VARIANT") == "c1"
 themes = sorted({t for t in (r["template"], r["stylesheet"]) if t})
 plugins = r["active_plugins"] or []
 names = sorted({p.split("/", 1)[0] for p in plugins})
+bunny = os.environ["VARIANT"] == "bunny-sqlite" or os.environ["BUNNY_MYSQL_IMPORT"] == "1"
+build_zip = os.environ.get("BUNNY_BUILD_ARCHIVE") if bunny else None
+entries = set()
+if build_zip:
+    with zipfile.ZipFile(build_zip) as archive:
+        entries = set(archive.namelist())
 def there(kind, name):
     sub = "themes" if kind == "theme" else "plugins"
+    if build_zip:
+        path = f"wordpress/wp-content/{sub}/{name}"
+        return any(entry.startswith(path + "/") for entry in entries) if kind == "theme" else path in entries
     test = os.path.isdir if kind == "theme" else os.path.exists
     return test(os.path.join(wc, sub, name)) or (c1 and src and test(os.path.join(src, sub, name)))
 missing = [f"theme {t}" for t in themes if not there("theme", t)]
 missing += [f"plugin {p}" for p in plugins if not there("plugin", p)]
-if src:
+if src and (missing or not build_zip):
     absent = [f"theme {t}" for t in themes if not os.path.isdir(os.path.join(src, "themes", t))]
     absent += [f"plugin {p}" for p in plugins if not os.path.exists(os.path.join(src, "plugins", p))]
     if absent:
@@ -467,6 +476,10 @@ fi
 [ "${#target_loader[@]}" -gt 0 ] || media_step
 
 # 7. The home page, uncached: status and title.
+if [ "${BUNNY_DEFER_SITE_CHECK:-}" = 1 ] && { [ "$VARIANT" = bunny-sqlite ] || [ "$BUNNY_MYSQL_IMPORT" = 1 ]; }; then
+  echo "Database and media restored. The Bunny installer will check the home page after publish."
+  exit 0
+fi
 home_curl_config=""
 if { [ "$VARIANT" = bunny-sqlite ] || [ "$BUNNY_MYSQL_IMPORT" = 1 ]; } && [ -n "${BUNNY_SITE_TOKEN:-}" ]; then
   home_curl_config=$(python3 -I -c '

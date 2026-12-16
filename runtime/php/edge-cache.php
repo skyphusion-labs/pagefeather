@@ -22,7 +22,15 @@ if ( defined( 'PAGEFEATHER_BUNNY_CACHE_POLICY' ) && PAGEFEATHER_BUNNY_CACHE_POLI
 	}
 
 	add_filter( 'wp_headers', static function ( $headers ) {
-		return skyphusion_bunny_private_page() ? array_merge( $headers, wp_get_nocache_headers() ) : $headers;
+		if ( skyphusion_bunny_private_page() ) {
+			return array_merge( $headers, wp_get_nocache_headers() );
+		}
+		if ( defined( 'PAGEFEATHER_BUNNY_GUEST_CACHE' ) &&
+			( is_front_page() || is_home() || is_singular( array( 'post', 'page' ) ) ) &&
+			( ! is_singular() || ! post_password_required() ) && ! is_feed() ) {
+			$headers['X-Pagefeather-Guest-Cacheable'] = '1';
+		}
+		return $headers;
 	}, PHP_INT_MAX );
 
 	add_action( 'template_redirect', static function () {

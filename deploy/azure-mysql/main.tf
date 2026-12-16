@@ -10,7 +10,11 @@ locals {
     for c in data.cloudflare_ip_ranges.this.ipv4_cidrs :
     "cf-${replace(replace(c, ".", "_"), "/", "-")}" => { start = cidrhost(c, 0), end = cidrhost(c, -1) }
   }
-  firewall_rules = var.firewall_open_all ? { allow-all = { start = "0.0.0.0", end = "255.255.255.255" } } : local.cf_rules
+  bunny_rules = {
+    for ip in var.bunny_ipv4_addresses :
+    "bunny-${replace(ip, ".", "_")}" => { start = ip, end = ip }
+  }
+  firewall_rules = var.firewall_open_all ? { allow-all = { start = "0.0.0.0", end = "255.255.255.255" } } : merge(local.cf_rules, local.bunny_rules)
 
   # Server parameters the runtime needs.
   parameters = merge({
