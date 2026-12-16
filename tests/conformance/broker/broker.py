@@ -49,6 +49,7 @@ AZ_PW_MIN = 40                                     # TM-RC1212-5: the Azure admi
 START = time.time()
 DEADLINE = START + 8 * 3600
 JOB_CAP_S = 3 * 3600
+BOX_LABEL_PREFIX = "pfbox-"                          # tools/box/box.py create(api, "pfbox-" + run, ...): the Vultr label of a box and of its firewall (`<label> sentinel`)
 BOX_OUTPUTS = "out.tgz STOP.txt?"                  # box-job.sh ships /root/out/out.tgz (required) and STOP.txt when it stops; box.py create refuses an optional or absent out.tgz (#2548 RC1)
 RESULTS_TGZ = "out_out.tgz"                         # box.py fetch saves out/<name> as out_<name>
 STOP_FILE = "out_STOP.txt"
@@ -2131,9 +2132,13 @@ def halt_all(why, account=True):
 
 
 def vultr_leftovers(stem=None):
-    """The instances and firewall groups of this box (label == stem; the firewall is `<stem> sentinel`), or, with no stem, of the whole lane (label starts with the lane prefix). MUST 3."""
+    """The instances and firewall groups of this box, or, with no stem, of the whole lane. MUST 3. box.py names the instance `pfbox-<run>` and its firewall
+    `pfbox-<run> sentinel` (BOX_LABEL_PREFIX); the bare stem is matched too, so a leftover is never missed (over-reporting is the safe side). #2548 lead 17:
+    matching only the bare stem read every real box as gone, so this check could not go red."""
     key = open(VULTR_KEY_FILE).read().strip()
-    mine = (lambda s: s == stem or s.startswith(stem + " ")) if stem else (lambda s: s.startswith(PREFIX))
+    def strip(s):
+        return s[len(BOX_LABEL_PREFIX):] if s.startswith(BOX_LABEL_PREFIX) else s
+    mine = (lambda s: strip(s) == stem or strip(s).startswith(stem + " ")) if stem else (lambda s: strip(s).startswith(PREFIX))
     out = {}
     for k, p in (("instances", "/instances?per_page=500"), ("firewall_groups", "/firewalls?per_page=500")):
         r = urllib.request.Request("https://api.vultr.com/v2" + p, headers={"Authorization": "Bearer " + key, "User-Agent": UA})
