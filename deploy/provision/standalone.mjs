@@ -43,7 +43,7 @@ import { activeVersionBindings, uploadDispatchAssets, assetsMetadata, ASSETS_BIN
 import { bDosqlBindings, aBindings } from './wp-site-config.mjs';
 import { splitLiveBindings, UPDATE_KEEP_BINDINGS } from './provision.mjs';
 import { loadModules, openTokenFile, installFinishHint as siteFinishHint } from './cli.mjs';
-import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
+import { BundleError, fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
 import { loadLocalPacks, emptyZipModules } from './local-packs.mjs';
 import { remotePackConfig, applyRemotePackBindings } from './remote-packs.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
@@ -245,11 +245,9 @@ async function cleanProbe(ctx, io, name, path) {
 
 // ---------------------------------------------------------------- the bundle (the one seam of the build side)
 
-// { mainModule, modules: [{ name, content, type }], packs }. packs (kind a only) is the remote pack set or null (a build with OPCACHE_REMOTE=0). kind wp: a local bundle only until the b-dosql bundle is pinned in this package
-// (pagefeather#2244). kind a: a local bundle, or the pinned and verified release bundle (bundle-fetch.mjs).
+// Both kinds load a local override or the pinned release bundle, with its remote packs when present.
 export async function defaultLoadBundle(kind, env, io) {
-  if (kind === 'wp') {
-    if (!env.BDOSQL_BUNDLE_DIR) refuse('the b-dosql bundle is not pinned in this package yet (pagefeather#2244), so there is nothing verified to upload. Set BDOSQL_BUNDLE_DIR to a built b-dosql bundle folder (a local bundle is NOT checked against a pin). Nothing was made.');
+  if (kind === 'wp' && env.BDOSQL_BUNDLE_DIR) {
     io.err(LOCAL_BUNDLE_NOTICE.replace('A_BUNDLE_DIR', 'BDOSQL_BUNDLE_DIR'));
     // pagefeather#394: the b-dosql bundle is built with the remote packs ON by default (build-bundle.sh, remote_pack_defaults), so its
     // site.zip and opcache.zip modules are EMPTY and the packs sit in <bundle>/../release (BDOSQL_PACKS_DIR names another folder). A
@@ -263,12 +261,20 @@ export async function defaultLoadBundle(kind, env, io) {
     }
     return { mainModule: env.WP_MAIN || 'index.js', modules: await loadModules(env.BDOSQL_BUNDLE_DIR), packs };
   }
-  if (env.A_BUNDLE_DIR) {
+  if (kind === 'a' && env.A_BUNDLE_DIR) {
     io.err(LOCAL_BUNDLE_NOTICE);
     return { mainModule: env.A_MAIN || 'index-a-lean.js', modules: await loadModules(env.A_BUNDLE_DIR), packs: await loadLocalPacks(env) };
   }
-  const f = await fetchReleaseBundle({ env, fetchImpl: io.bundleFetchImpl || globalThis.fetch, log: io.err });
-  return { mainModule: f.mainModule, modules: f.modules, packs: f.packs || null };
+  if (kind === 'wp' && (env.WP_MAIN || env.BDOSQL_PACKS_DIR)) {
+    refuse('WP_MAIN and BDOSQL_PACKS_DIR require BDOSQL_BUNDLE_DIR. The pinned release supplies its own main module and packs.');
+  }
+  try {
+    const f = await fetchReleaseBundle({ kind, env, fetchImpl: io.bundleFetchImpl || globalThis.fetch, log: io.err });
+    return { mainModule: f.mainModule, modules: f.modules, packs: f.packs || null };
+  } catch (e) {
+    if (kind === 'wp' && e instanceof BundleError) refuse(e.message);
+    throw e;
+  }
 }
 
 // ---------------------------------------------------------------- shared pieces
