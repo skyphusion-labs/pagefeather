@@ -254,7 +254,60 @@ def verify_cron(origin, bridge, key, previous_revision, results):
         raise RuntimeError('A repeated WordPress cron tick changed the published post')
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False):
+def verify_mail(origin, bridge, key, results, replay_only=False, sandbox=False):
+    def request(name, url, method, expected, *, authorized=True, decode=True):
+        headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+        if authorized:
+            if url.startswith(origin + '/'):
+                headers['X-Pagefeather-Probe'] = key
+            else:
+                headers['Authorization'] = 'Bearer ' + key
+        start = time.monotonic()
+        try:
+            response = HTTP.open(Request(url, headers=headers, method=method), timeout=10)
+        except HTTPError as error:
+            response = error
+        with response:
+            results[name] = {'status': response.code, 'ms': round(1000 * (time.monotonic() - start), 1)}
+            if response.code not in expected:
+                raise RuntimeError(f'Mail fixture {name} returned HTTP {response.code}')
+            if decode and response.code != 532:
+                results[name]['data'] = json.load(response)
+            return results[name].get('data')
+
+    mail = origin + '/wordpress/mail'
+    receipt = bridge + '/fixture/mail'
+    request('anonymous_send', mail, 'POST', (404,), authorized=False, decode=False)
+    request('anonymous_smtp_probe', mail + '/probe', 'GET', (404,), authorized=False, decode=False)
+    probes = request('smtp_tcp', mail + '/probe', 'GET', (200,))
+    if (type(probes.get('tcp_transport')) is not bool or set(probes.get('ports', {})) != {'465', '587'}
+            or any(type(port.get('connected')) is not bool for port in probes['ports'].values())):
+        raise RuntimeError('FastEdge did not report both SMTP TCP probes')
+    if replay_only:
+        saved = request('receipt', receipt, 'GET', (200,))
+    else:
+        if request('empty_receipt', receipt, 'GET', (200,)) is not None:
+            raise RuntimeError('The disposable mail fixture already has a reservation')
+        sent = request('send', mail, 'POST', (202,))
+        if sent != {'sent': True}:
+            raise RuntimeError('WordPress did not acknowledge the mail reservation')
+        deadline = time.monotonic() + 30
+        while True:
+            saved = request('receipt', receipt, 'GET', (200,))
+            if not isinstance(saved, dict) or saved.get('state') != 'reserved' or time.monotonic() >= deadline:
+                break
+            time.sleep(1)
+    accepted = isinstance(saved, dict) and saved.get('state') == 'submitted'
+    rejected_in_sandbox = sandbox and isinstance(saved, dict) and saved.get('state') == 'rejected'
+    if not rejected_in_sandbox and (not accepted or saved.get('provider_status') != 200 or not saved.get('email_id')):
+        raise RuntimeError('The mail provider did not confirm submission')
+    if request('repeat', mail, 'POST', (409,)) != {'sent': False}:
+        raise RuntimeError('WordPress accepted a repeated fixture send')
+    if request('receipt_after_repeat', receipt, 'GET', (200,)) != saved:
+        raise RuntimeError('The repeat changed the provider receipt')
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -274,6 +327,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False):
 
     with runfile.open('x') as stream:
         json.dump(state, stream)
+    bridge = durable or mail
     binary_path = None
     app_path = None
     secret_path = None
@@ -291,14 +345,14 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False):
         print(f'Binary {binary} compiled and matched the uploaded artifact.', flush=True)
 
         app_params = {'binary': binary, 'name': name, 'status': 1}
-        if durable:
-            slot = {'slot': int(time.time()) - 60, 'value': durable['secret']}
+        if bridge:
+            slot = {'slot': int(time.time()) - 60, 'value': bridge['secret']}
             secret = client.call('/secrets', 'POST', {'name': name, 'secret_slots': [slot]})
             secret_id = resource_id(secret)
             secret_path = f'/secrets/{secret_id}'
             state['secret_id'] = secret_id
             write_state()
-            app_params['env'] = {'PF_DURABLE_ORIGIN': durable['origin']}
+            app_params['env'] = {'PF_DURABLE_ORIGIN': bridge['origin']}
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
             app_params['secrets'] = {'PF_DURABLE_SECRET': {'id': secret_id}}
         app = client.call('/apps', 'POST', app_params)
@@ -319,6 +373,10 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False):
             state['cron'] = {}
             revision = int(state['durable']['final_read']['etag'].strip('"'))
             verify_cron(origin, durable['origin'], durable['secret'], revision, state['cron'])
+        if mail:
+            state['mail'] = {}
+            verify_mail(origin, mail['origin'], mail['secret'], state['mail'],
+                        replay_only=mail_replay, sandbox=mail.get('sandbox') is True)
         state['wordpress'] = verify(origin, True, woocommerce)
         write_state()
         state['homepage_request_ms'] = measure_home(origin)
@@ -356,17 +414,25 @@ def main():
     parser.add_argument('runfile', type=Path)
     parser.add_argument('--token-file', type=Path, required=True)
     parser.add_argument('--woocommerce', action='store_true', help='Verify the seeded WooCommerce fixture')
-    parser.add_argument('--durable-config', type=Path, help='Private file with the bridge origin and secret')
+    bridge = parser.add_mutually_exclusive_group()
+    bridge.add_argument('--durable-config', type=Path, help='Private file with the snapshot bridge origin and secret')
+    bridge.add_argument('--mail-config', type=Path, help='Private file with the mail bridge origin and secret')
     parser.add_argument('--cron', action='store_true', help='Verify a configured Worker Cron Trigger')
+    parser.add_argument('--mail-replay', action='store_true', help='Verify an existing receipt without a new send')
     args = parser.parse_args()
+    if args.mail_replay and not args.mail_config:
+        parser.error('--mail-replay requires --mail-config')
     if args.cron and not args.durable_config:
         parser.error('--cron requires --durable-config')
     try:
-        durable = json.loads(args.durable_config.read_text()) if args.durable_config else None
-        if durable and (not re.fullmatch(r'https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev', durable.get('origin', ''))
-                        or not re.fullmatch(r'[a-f0-9]{64}', durable.get('secret', ''))):
-            raise ValueError('Invalid durable fixture config')
-        run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce, durable, args.cron)
+        fixture = args.durable_config or args.mail_config
+        config = json.loads(fixture.read_text()) if fixture else None
+        if fixture and (not isinstance(config, dict)
+                        or not re.fullmatch(r'https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev', config.get('origin', ''))
+                        or not re.fullmatch(r'[a-f0-9]{64}', config.get('secret', ''))):
+            raise ValueError('Invalid bridge fixture config')
+        run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
+            config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

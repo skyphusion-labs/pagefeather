@@ -201,6 +201,56 @@ SQLite. External effects such as sending email need their own retry
 handling.
 Remove the Cron Trigger with the Worker and database.
 
+## Verify one WordPress mail delivery
+
+The mail fixture calls `wp_mail()` for a fixed test message. A
+`pre_wp_mail` callback sends it through the WASI HTTP host and a
+disposable [mail relay Worker](mail-worker.mjs). The Worker uses a
+separately scoped SMTP2GO send key and the test sender and recipient
+configured in its secret bindings. The WordPress fixture uses a
+placeholder address internally. The relay supplies the test mailbox
+and rejects other message content.
+
+Use a fresh Worker with the same generated hostname format and
+`PF_DURABLE_SECRET` binding as the snapshot test. Bind an empty D1
+database as `FIXTURE_DB` and create its mail receipt table.
+
+```sql
+CREATE TABLE mail_fixture (
+  id INTEGER PRIMARY KEY,
+  state TEXT NOT NULL,
+  provider_status INTEGER,
+  email_id TEXT
+);
+```
+
+Set `PF_MAIL_API_KEY`, `PF_MAIL_FROM`, `PF_MAIL_TO`, and the unique
+`PF_MAIL_SUBJECT` in the Worker secret store. Use a temporary key
+scoped to [SMTP2GO email send](https://developers.smtp2go.com/docs/send-an-email).
+Only the Worker receives the SMTP2GO key. Use the same private origin
+and secret JSON format as the snapshot test with this command.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/evidence.json" --token-file "$gcore_token" --mail-config "$run/bridge.json"
+```
+
+The relay reserves the single send in D1 and returns HTTP 202 before
+contacting SMTP2GO in the background. The WordPress callback returns
+true when the relay accepts a new reservation. A repeat returns HTTP 409. If the
+provider response is lost, check SMTP2GO activity before sending a
+new message. This fixture does not resubmit a reserved message.
+
+The harness checks the provider receipt. Confirm delivery in SMTP2GO
+activity by the unique subject and email ID. To test the acknowledgment
+without delivering another message, use a
+[sandbox key](https://support.smtp2go.com/hc/en-gb/articles/29736421853337-Sandbox-Mode)
+and set `sandbox` to `true` in the private bridge JSON. Use
+`--mail-replay` with an existing submitted receipt to test a duplicate
+without a new send. The harness also probes TCP on ports 465 and 587
+without authenticating or sending SMTP commands. Remove the Worker,
+database, and SMTP2GO key after the run.
+
 ## Exercise the WooCommerce Store API
 
 Pass `--woocommerce "$woocommerce_zip"` when staging the fixture. The
@@ -280,9 +330,17 @@ published post at the same revision. A direct restore confirmed one
 run, an empty fixture queue, and REST status 200. A replay kept that
 revision. [Change request #2687](https://github.com/skyphusion-labs/pagefeather/issues/2687)
 
+The live mail fixture delivered one message through SMTP2GO despite
+a FastEdge timeout. A second deployment replayed the request and
+received HTTP 409 with the same provider receipt. The asynchronous
+relay then returned HTTP 202 in 521.7 ms in a live sandbox run. SMTP2GO
+processed and discarded the sandbox message. The PHP SDK exposed no
+TCP stream transport, so neither the 465 nor the 587 probe opened a
+socket. [Change request #2690](https://github.com/skyphusion-labs/pagefeather/issues/2690)
+
 General WordPress database persistence, Azure MySQL, upload and font
-writes, general cron and plugin jobs, SMTP, guest page caching, and a
-shared object cache still
-need integration and verification. The FastEdge account listed zero
+writes, general cron and plugin jobs, SMTP plugins, guest page
+caching, and a shared object cache still need integration and
+verification. The FastEdge account listed zero
 Edge Storage stores. The account key got HTTP 403 when listing object
 storage.
