@@ -286,7 +286,7 @@ await ok('azure --dry-run: no request, no command; the plan names the host, the 
   const io = makeIo({ env: azEnv(), fetchImpl, run, dryRun: true });
   const r = await onboard('azure', io);
   const t = JSON.stringify(r);
-  return r.dryRun === true && r.host === AZ_HOST && r.database === 'wpsite' && /site_db\.py create/.test(r.note) && /grants_check\.py --azure/.test(r.note) && /sets no server parameter/.test(r.note)
+  return r.dryRun === true && r.host === AZ_HOST && r.database === 'wpsite' && /site_db\.py/.test(r.note) && /least-privilege grants/.test(r.note) && /sets no server parameter/.test(r.note)
     && !t.includes(ADMIN_USER) && !t.includes(ADMIN_PW) && fetchImpl.calls.length === 0 && run.calls.length === 0 && !/az mysql|relax/i.test(t);
 });
 const hdFails = (m, p, b) => (m === 'POST' && p.endsWith('/hyperdrive/configs') ? { status: 400, obj: { success: false, result: null, errors: [{ code: 2008, message: 'origin_connection_limit too high' }] } } : cfHandler(m, p, b));
@@ -319,19 +319,66 @@ await ok('azure: a stopped run (the Hyperdrive create fails) names the hand drop
   return m !== null && io._logs.some((l) => l.includes(`to undo by hand: site_db.py drop --database wpsite --user ${SITE_USER}`)) && !wrote && !cred
     && !m.includes(SITE_PW) && !io._logs.join('\n').includes(SITE_PW) && !m.includes(ADMIN_PW);
 });
-await ok('azure: with no site_db.py (the package) the dry run names the clone requirement and a real run stops before any request or command', async () => {
+await ok('npm Azure: creates a least-privilege site and handles rejected or uncertain writes', async () => {
   const { cp } = await import('node:fs/promises');
   const root = await mkdtemp(join(tmpdir(), 'az-pkg-'));
-  const here = new URL('..', import.meta.url).pathname; // deploy/onboard/
-  await cp(here, join(root, 'deploy', 'onboard'), { recursive: true });
-  await cp(join(here, '..', 'provision'), join(root, 'deploy', 'provision'), { recursive: true });
-  const mod = await import(join(root, 'deploy', 'onboard', 'onboard.mjs'));
-  const fetchImpl = fakeFetch(cfHandler), run = siteDbRun();
-  const plan = await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run, dryRun: true }));
-  let m = null;
-  try { await mod.onboard('azure', makeIo({ env: { AZ_MYSQL_HOST: AZ_HOST, PLACEMENT: AZ_PLACEMENT }, fetchImpl, run })); } catch (e) { m = e.message; }
-  await rm(root, { recursive: true, force: true });
-  return plan.dryRun === true && /real.*needs a clone/.test(plan.note) && /site_db\.py is not present/.test(m || '') && !/AZ_MYSQL_ADMIN/.test(m || '') && fetchImpl.calls.length === 0 && run.calls.length === 0;
+  const here = new URL('..', import.meta.url).pathname;
+  try {
+    await cp(here, join(root, 'deploy', 'onboard'), { recursive: true });
+    await cp(join(here, '..', 'provision'), join(root, 'deploy', 'provision'), { recursive: true });
+    const mod = await import(join(root, 'deploy', 'onboard', 'onboard.mjs'));
+    for (const outcome of ['success', 'excess grants', 'Hyperdrive refusal', 'Hyperdrive uncertain']) {
+      const calls = [];
+      let schema = 0, users = 0;
+      const fetchImpl = fakeFetch((method, path, body) => {
+        if (outcome === 'Hyperdrive refusal') return hdFails(method, path, body);
+        if (outcome === 'Hyperdrive uncertain' && method === 'POST' && path.endsWith('/hyperdrive/configs')) {
+          return { status: 500 };
+        }
+        return cfHandler(method, path, body);
+      });
+      const run = async (cmd, argv, opts) => {
+        const sql = opts.input?.trim();
+        calls.push({ cmd, argv, opts, sql });
+        if (!sql) return { code: 0, stdout: 'mysql  Ver 8.4.0 for macos' };
+        let stdout = '';
+        if (sql.startsWith('SELECT @@GLOBAL')) stdout = '500';
+        else if (sql.startsWith('SELECT COUNT(*) FROM information_schema')) stdout = String(schema);
+        else if (sql.startsWith('SELECT COUNT(*) FROM mysql.user')) stdout = String(users);
+        else if (sql.startsWith('SELECT COALESCE')) stdout = '0';
+        else if (sql.startsWith('CREATE DATABASE')) schema++;
+        else if (sql.startsWith('CREATE USER')) users++;
+        else if (sql.startsWith('DROP DATABASE')) schema--;
+        else if (sql.startsWith('DROP USER')) users--;
+        else if (sql.startsWith('SHOW GRANTS')) {
+          const user = sql.match(/'(u[0-9a-f]+)'/)[1];
+          const privs = 'SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, TRIGGER, CREATE TEMPORARY TABLES, LOCK TABLES';
+          stdout = "GRANT USAGE ON *.* TO `" + user + "`@`%`\nGRANT " + privs + (outcome === 'excess grants' ? ', EVENT' : '') + " ON `wpsite`.* TO `" + user + "`@`%`";
+        } else if (sql.startsWith('SHOW CREATE USER')) {
+          const user = sql.match(/'(u[0-9a-f]+)'/)[1];
+          stdout = "CREATE USER '" + user + "'@'%' REQUIRE SSL WITH MAX_USER_CONNECTIONS 70";
+        }
+        return { code: 0, stdout };
+      };
+      const io = makeIo({ env: azEnv(), fetchImpl, run });
+      let result, error;
+      try { result = await mod.onboard('azure', io); } catch (e) { error = e; }
+      const hd = fetchImpl.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+      const user = calls.find((c) => c.sql?.startsWith('CREATE USER'));
+      if (!user || user.cmd !== 'mysql' || !user.argv.includes('--ssl-mode=VERIFY_IDENTITY')
+          || user.opts.env.MYSQL_PWD !== ADMIN_PW || user.opts.env.CLOUDFLARE_API_TOKEN
+          || user.argv.includes(ADMIN_PW)) return false;
+      if (outcome === 'excess grants') {
+        if (!/grants/.test(error?.message || '') || hd || schema !== 0 || users !== 0) return false;
+      } else if (outcome === 'Hyperdrive refusal') {
+        if (!error || !hd || schema !== 0 || users !== 0 || !io._logs.some((line) => line.includes('Both read back gone'))) return false;
+      } else if (outcome === 'Hyperdrive uncertain') {
+        if (!error || !hd || schema !== 1 || users !== 1 || !io._logs.some((line) => line.includes('result is uncertain'))) return false;
+      } else if (!result || hd?.body.origin.user === ADMIN_USER || hd?.body.origin.database !== 'wpsite'
+          || !user.sql.includes(hd.body.origin.password) || !noAdmin(io, result, [hd.body.origin.password])) return false;
+    }
+    return true;
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 await ok('azure: --host with no value, or followed by an option, is an error', () =>
   throws(() => parseArgs(['azure', '--name', 'x', '--host'])) && throws(() => parseArgs(['azure', '--host', '--dry-run'])));

@@ -33,16 +33,15 @@ check "npx file:<tarball> site --help exits 0" 0 "$rc"
 case "$out" in *"site add"*) echo "PASS site --help prints the usage";; *) echo "FAIL site --help: $out"; fail=1;; esac
 out=$(npx --yes "$spec" onboard --help 2>&1); rc=$?
 check "npx file:<tarball> onboard --help exits 0" 0 "$rc"
-# #2306: azure runs through the package now, but never picks a server: no host is refused, and a real run stops because the
-# package ships no Python file (site_db.py), before any secret is read or any request is made.
+# Azure onboarding from npm needs an explicit server and its admin login.
 out=$(env -u AZ_MYSQL_HOST npx --yes "$spec" onboard azure --name smokedb --dry-run 2>&1); rc=$?
 check "npx file:<tarball> onboard azure with no host exits 1" 1 "$rc"
 case "$out" in *"no default server"*) echo "PASS onboard azure with no host says there is no default server";; *) echo "FAIL onboard azure with no host says there is no default server: $out"; fail=1;; esac
 out=$(env -u AZ_MYSQL_HOST npx --yes "$spec" onboard azure --name smokedb --host smoke.mysql.database.azure.com --placement azure:eastus --dry-run 2>&1); rc=$?
 check "npx file:<tarball> onboard azure --host --dry-run exits 0" 0 "$rc"
-out=$(env -u AZ_MYSQL_HOST -u HYPERDRIVE_ID npx --yes "$spec" onboard azure --name smokedb --host smoke.mysql.database.azure.com --placement azure:eastus 2>&1); rc=$?
+out=$(env -u AZ_MYSQL_HOST -u AZ_MYSQL_ADMIN_USER -u AZ_MYSQL_ADMIN_PASSWORD -u HYPERDRIVE_ID npx --yes "$spec" onboard azure --name smokedb --host smoke.mysql.database.azure.com --placement azure:eastus 2>&1); rc=$?
 check "npx file:<tarball> a real onboard azure run from the package exits 1" 1 "$rc"
-case "$out" in *"needs a clone of the repository"*) echo "PASS a real onboard azure run from the package says it needs a clone";; *) echo "FAIL a real onboard azure run from the package says it needs a clone: $out"; fail=1;; esac
+case "$out" in *"AZ_MYSQL_ADMIN_USER"*) echo "PASS npm Azure refuses a missing admin login";; *) echo "FAIL npm Azure missing admin login: $out"; fail=1;; esac
 out=$(npx --yes "$spec" onboard 2>&1); rc=$?
 check "npx file:<tarball> onboard with no provider is refused (exit 2, #2301)" 2 "$rc"
 case "$out" in *"no default"*) echo "PASS onboard with no provider says there is no default";; *) echo "FAIL onboard with no provider says there is no default: $out"; fail=1;; esac

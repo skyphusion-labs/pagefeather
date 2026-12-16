@@ -297,6 +297,10 @@ export const INSTANCE_RESOURCES = {
 // resources. GET .../settings can answer an older version's bindings for a while after a deploy, so a deploy is never
 // verified through it.
 export async function activeVersionBindings(ctx, name, op = 'activeVersionBindings') {
+  return (await activeWorkerVersion(ctx, name, op)).bindings;
+}
+
+export async function activeWorkerVersion(ctx, name, op) {
   const base = `/accounts/${ctx.acct}/workers/scripts/${name}`;
   const dep = await cfFetch(ctx.token, 'GET', `${base}/deployments`, { fetchImpl: ctx.fetchImpl });
   if (!dep.ok) throw opError(`${op} deployments`, name, dep);
@@ -308,7 +312,9 @@ export async function activeVersionBindings(ctx, name, op = 'activeVersionBindin
   if (!v || !v.version_id) throw new Error(`${op}(${name}): no active version at 100% in the newest deployment`);
   const ver = await cfFetch(ctx.token, 'GET', `${base}/versions/${v.version_id}`, { fetchImpl: ctx.fetchImpl });
   if (!ver.ok) throw opError(`${op} versions`, name, ver);
-  return (ver.result && ver.result.resources && ver.result.resources.bindings) || [];
+  const bindings = ver.result?.resources?.bindings;
+  if (!Array.isArray(bindings)) throw new Error(`${op}(${name}): the active version did not return a binding list`);
+  return { id: v.version_id, bindings };
 }
 
 export async function enableWorkersDevSubdomain(ctx, name) {

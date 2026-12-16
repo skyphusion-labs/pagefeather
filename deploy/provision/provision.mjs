@@ -256,7 +256,7 @@ async function provisionNamespaceSiteRun(ctx, cfg, made) {
   // with a fresh strong password. Idempotent server-side (already-installed is ok).
   // Approach A installs over the SAME /_install + x-spike-token path (index.js
   // handles the spike endpoints whether PHP runs in the Worker or a DO).
-  const adminPassword = genSecret(16);
+  const adminPassword = cfg.initialPassword ?? genSecret(16);
   const adminUrl = `https://${cfg.hostname}/wp-admin/`;
   // PRIMARY: install via the dispatch-namespace binding (ctx.dispatcher), which
   // routes straight to site-<name> and avoids the KV->dispatcher propagation 530
@@ -265,6 +265,7 @@ async function provisionNamespaceSiteRun(ctx, cfg, made) {
   // fail the provision; a deployed-but-uninstalled site beats a hard failure.
   let install = null, installError = null;
   try {
+    cfg.onInstallStart?.();
     install = await installWordPress({
       dispatcher: ctx.dispatcher, scriptName: script,
       hostname: cfg.hostname, spikeToken: cfg.secrets && cfg.secrets.SPIKE_TOKEN,

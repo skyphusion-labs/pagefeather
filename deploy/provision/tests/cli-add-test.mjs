@@ -1,14 +1,14 @@
 // Offline test of `site add` output and the site token file (pagefeather#1779). The REAL provisionSite and installWordPress
 // run against a fake Cloudflare API (fetchImpl); only the network is faked. No live call.
 process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
-import { mkdtempSync, writeFileSync, readFileSync, statSync, existsSync, rmSync, chmodSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, statSync, existsSync, rmSync, chmodSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // PF_SRC=<dir holding provision/ and onboard/> runs this suite against a copy (token-file-mutations.sh breaks one check in it).
 const SRC = process.env.PF_SRC || join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const { addCommand, parseArgs, installFinishHint, installFinishCommand } = await import(pathToFileURL(join(SRC, 'provision', 'cli.mjs')).href);
+const { addCommand, main, parseArgs, installFinishHint, installFinishCommand } = await import(pathToFileURL(join(SRC, 'provision', 'cli.mjs')).href);
 
 let pass = 0, fail = 0;
 const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++; console.log('FAIL', n); } };
@@ -25,7 +25,7 @@ function fakeApi({ installFails = false, existing = null } = {}) {
   const res = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
   const fetchImpl = async (url, init = {}) => {
     const method = init.method || 'GET';
-    calls.push({ url, method, body: init.body });
+    calls.push({ url, method, body: init.body, headers: init.headers });
     if (method === 'GET' && /\/zones\/[^/?]+$/.test(url)) return res({ success: true, result: { name: 'skyphusionwp.dev' } });
     if (method === 'POST' && url.endsWith('/_install')) {
       return installFails ? res({}, 503) : res({ out: '{"installed":true,"user_id":1}' });
@@ -33,7 +33,7 @@ function fakeApi({ installFails = false, existing = null } = {}) {
     if (method === 'POST' && /\/storage\/kv\/namespaces$/.test(url)) return res({ success: true, result: { id: 'OCKVID', title: 'oc' } });
     if (method === 'GET' && /\/storage\/kv\/namespaces\/[^/]+\/values\//.test(url)) return existing ? res(existing) : res({ success: false, errors: [{ code: 10009 }] }, 404);
     if (method === 'GET' && /\/scripts\/[^/]+$/.test(url)) return res({ success: false, errors: [{ code: 10090 }] }, 404);
-    if (method === 'GET' && /\/hyperdrive\/configs\/[^/]+$/.test(url)) return res({ success: true, result: { id: 'HD', caching: { disabled: true } } });
+    if (method === 'GET' && /\/hyperdrive\/configs\/[^/]+$/.test(url)) return res({ success: true, result: { id: 'HD', origin: { scheme: 'mysql', host: 'sql.example.dev' }, caching: { disabled: true } } });
     return res({ success: true, result: {} });
   };
   return { fetchImpl, calls, mutating: () => calls.filter((c) => c.method !== 'GET') };
@@ -71,6 +71,59 @@ ok('--token-file is refused on remove (an unknown flag)', await rej(() => parseA
   ok('good: the token file holds the token that was deployed as SPIKE_TOKEN', /^[0-9a-f]{48}$/.test(tokenInFile) && tokenInFile === deployedToken);
   ok('good: the token is in neither stdout nor stderr nor any request URL', !(outText + errText).includes(tokenInFile) && !api.calls.some((c) => c.url.includes(tokenInFile)));
   ok('good: stdout names the token file (path only)', s.siteTokenFile === tf);
+}
+
+// The package writes the initial login to a private file even in CI.
+{
+  const api = fakeApi();
+  const af = join(dir, 'wfp.admin.json');
+  const outs = [], errs = [];
+  const parsed = { ...parsedFor(undefined), adminFile: af };
+  const ctx = { acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl };
+  const result = await addCommand(ctx, parsed, env({ GITHUB_ACTIONS: 'true' }), {
+    out: (line) => outs.push(line), err: (line) => errs.push(line),
+  });
+  const saved = existsSync(af) ? JSON.parse(readFileSync(af, 'utf8')) : {};
+  const sent = api.calls.find((call) => call.url.endsWith('/_install'))?.headers?.['x-admin-password'];
+  ok('private admin file has the password used to install and mode 0600',
+    typeof sent === 'string' && saved.password === sent && (statSync(af).mode & 0o777) === 0o600);
+  ok('private admin file: stdout is JSON only and both streams omit the password',
+    result.summary.admin.passwordFile === af && !('password' in result.summary.admin)
+    && outs.length === 1 && typeof sent === 'string' && ![...outs, ...errs].join('\n').includes(sent));
+  const occupied = fakeApi();
+  const msg = await rej(() => addCommand({ ...ctx, fetchImpl: occupied.fetchImpl }, parsed, env(), { err: () => {} }));
+  ok('private admin file: an occupied path is refused before any write', /already exists/.test(msg || '') && occupied.mutating().length === 0);
+}
+
+// Run the same main entry point the npm bin uses, with no credential-file flag.
+{
+  const api = fakeApi();
+  const savedFetch = globalThis.fetch, savedOut = console.log, savedErr = console.error;
+  const pwd = process.cwd();
+  const outs = [], errs = [];
+  let error;
+  try {
+    process.chdir(dir);
+    globalThis.fetch = api.fetchImpl;
+    console.log = (line) => outs.push(line);
+    console.error = (line) => errs.push(line);
+    await main(['add', '--kind', 'a', 'atest', '--hyperdrive', 'd'.repeat(32), '--placement', 'none'], env({
+      CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32), CLOUDFLARE_API_TOKEN: 'localfixture',
+      WFP_KV_ID: 'b'.repeat(32), WFP_SAAS_ZONE_ID: 'c'.repeat(32), DNS_WAIT_S: '0',
+      WFP_SAAS_FALLBACK: 'fallback.skyphusionwp.dev',
+    }));
+  } catch (e) { error = e; }
+  finally {
+    process.chdir(pwd);
+    globalThis.fetch = savedFetch; console.log = savedOut; console.error = savedErr;
+  }
+  const af = join(dir, 'atest.admin.json');
+  const saved = existsSync(af) ? JSON.parse(readFileSync(af, 'utf8')) : {};
+  const output = outs.length === 1 ? JSON.parse(outs[0]) : {};
+  ok('WfP CLI main defaults to a private admin file and sends only its path to stdout',
+    !error && existsSync(af) && output.admin?.passwordFile === realpathSync(af) && typeof saved.password === 'string'
+    && ![...outs, ...errs].join('\n').includes(saved.password));
+  if (error) console.error(error.message);
 }
 
 // failed install
