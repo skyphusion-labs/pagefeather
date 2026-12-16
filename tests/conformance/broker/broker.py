@@ -1,43 +1,40 @@
 #!/usr/bin/env python3
-"""mr1214 parallel box broker (lead-run, bounded), pagefeather #2545, epic #2548. Base: the rc1212 broker v4 as ernst passed it in R6 (broker4.py, sha256 f20e3a2e...);
-README.md lists the diff from that base. Controls follow ernst's TM-MR1214 (#2548 comment 7716275667) on top of the rc1212 controls (TM-RC1212-N, TM-v3-N below).
+"""Conformance box broker, a LIBRARY (pagefeather #2760, epic #2758, ernst TM-CA1216 MUST 4, 17, 25). Base: the mr1214 parallel broker (#2545, #2548) with every TM-MR1214 control kept.
+It runs on a GitHub-hosted runner as the library that START and COLLECT import (item 3 of the epic). Nothing runs on import. There is no seat, no queue, no lane lock and no run loop: a step is a call.
 
-ONE broker process serves ONE lane: a lane is (account id, lane prefix), read from the lead's lanes.json (--lanes PATH, outside the repo; parallel.py holds the schema and every refusal).
-The pure control library is parallel.py; the offline preflight (#2546) calls it and this file's checks, and its receipt is required to start (MUST 21).
-Boxes of a lane may run at the same time up to the lane's parallel cap. Each box has a stem (lane prefix + run id, mr1214p-b07), made by an exclusive create; every name a box makes starts
-with its stem in one of six shapes (parallel.owned), and the sweep after a box judges and deletes only those names.
-The results bucket of a lane sits on the results account, which is no lane account (MUST 8).
+One round has a tag (`cq` + 4 of [a-z0-9], made by START). configure_round(lane, tag, inputs) sets the process state for ONE lane (lanes p and w; call it again for the other lane). A box has a stem
+(<tag><lane>-b<NN>, cq7k2mp-b01), made by an exclusive create; every name a box makes starts with its stem in one of six shapes (parallel.owned), and the sweep judges and deletes only those names.
+The results bucket sits on the results account, which is no lane account (MUST 8).
 
-Queue contract (seat side, SEAT_DIR):
-  queue/<attempt>.sh     the job (regular file, owned by the seat, <= MAX_JOB_BYTES (256 KiB), name [a-z0-9][a-z0-9-]{0,19}), run as root on stock Ubuntu 24.04
-                         after /root/creds.env arrives. The job file chooses NOTHING about its tokens, kind or names.
-  queue/<attempt>.ready  empty file, written last
-  queue/STOP             the broker exits after the current jobs
-  results/<attempt>/     written AS the seat by the broker: BROKER.txt, box.log, STOP.txt, results/ (members of /root/out/out.tgz)
-Lead side, LEAD_DIR/lane-<letter>/ (lead-only; the baselines are per account: LEAD_DIR/baseline_<account8>.json):
-  assign.json  kinds.json  perm_allow.json  mint.tok  sweep.tok  azure-admin-<server>.env (azure kinds; one per sprint server, a box reads the one of its planned host)  mode.json  HANDOVER  as in rc1212; no instance.json, no PlanetScale (a kind with ps is refused).
-  kinds.json per kind: {"cf": {"policies": [...], "life_s": N<=10800, "life_reason": "..."(needed above 3 h)}, "public": {"WFP_SAAS_ZONE_ID": ...}, "azure": bool, "doc": "path:line", "exclusive": bool (the c1 row)}
-Fixed here, never by a job: the box stem, plan vhf-3c-8gb, region lax, outputs "out.tgz STOP.txt?" (BOX_OUTPUTS), --creds, the names of box_env().
-Usage: python3 -I broker.py --lanes PATH --lane P --receipt PATH     run
-       python3 -I broker.py --scan P --lanes PATH --lane LETTER --receipt PATH   scan a file or a directory (recursive): exit 0 clean, 1 hit, 2 control failed (or nothing to scan)
-       python3 -I broker.py --selftest planted controls go red, a clean set goes green; no network, no lead files
+Fixed here or in config.py, never from a run record or an input (MUST 17): the account prefix, the lanes, the plan vhf-3c-8gb, the region, the Azure host set, the stem grammar. From the
+environment: the ids the repo does not hold (config.py). Secrets and plan data come IN, as `inputs` (a dict; no lead files, no seat paths):
+  mint.tok sweep.tok vultr.key box.env (BOX_R2_ENDPOINT, _BUCKET, _KEY_ID, _SECRET) r2.tok? pscale-admin.tok? kinds.json (bytes) perm_allow.json baseline.json assign.json mode.json c1-idle.json?
+  azure-admin-<server>.env (one per sprint server)
+  kinds.json per kind: {"cf": {"policies": [...], "life_s": N<=10800, "life_reason": "..."(needed above 3 h)}, "public": {"WFP_SAAS_ZONE_ID": ...}, "azure": bool, "doc": "path:line", "exclusive": bool}
+Steps (the callable API): preflight(), mint_set(), mint_box_token(), create_box(), release_creds(), revoke_box_token(), fetch_outputs(), scan_outputs(), sweep_by_grammar(), owned_delete(),
+owned_vultr_delete(), owned_azure_rule_delete(), destroy_box(). The README lists the signatures.
+Usage: python3 -I broker.py --selftest   planted controls go red, a clean set goes green; no network, no credential
+       python3 -I broker.py --scan P --tag cqXXXX --lane LETTER --receipt PATH   scan a file or a directory with the pinned secrets in the environment (inputs_from_env): exit 0 clean, 1 hit, 2 control failed
 """
-import base64, datetime, fcntl, fnmatch, hashlib, hmac, io, json, os, posixpath, re, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, urllib.parse, urllib.request, urllib.error
+import base64, datetime, fnmatch, hashlib, hmac, io, json, os, posixpath, re, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, urllib.parse, urllib.request, urllib.error
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.append(HERE)   # python3 -I keeps the script directory out of sys.path; parallel.py sits beside this file (appended, so it can never shadow the standard library)
 import parallel as par   # noqa: E402
+import config   # noqa: E402
+import pins   # noqa: E402
 from parallel import Refused   # noqa: E402,F401
 
-# ---------- nothing about a lane, an account or a path is a constant here (MUST 1): configure_lane() sets these from lanes.json ----------
+# ---------- nothing about a lane or an account is a constant here (MUST 1): configure_round() sets these from config.py and the environment ----------
 BOX = os.path.normpath(os.path.join(HERE, "..", "..", "..", "tools", "box", "box.py"))   # the product's own box driver, unchanged from main
 SPRINT = par.SPRINT                                # mr1214
-LANES = None                                       # the parsed lanes.json
-LEAD_DIR = SEAT = SEAT_DIR = VULTR_KEY_FILE = RUN_ROOT = S = LANE = PREFIX = None
+LANES = None                                       # the parsed lanes of the round (config.lanes)
+INPUTS = {}                                        # the secrets and plan data passed in (configure_round); never a file
+RUN_ROOT = S = LANE = PREFIX = None
 JOB = JOB_ACCT = RESULTS_ACCT = ACCT_KEY = ZONE_ID = RESULTS_BUCKET = LOG = None   # JOB is the lane letter
 JOB_TOKEN_SHAPE = "account"                        # every lane account mints account tokens; no mr1214 box token is a user token or lives on the results account (MUST 8)
 MAX_BOXES = PARALLEL = 0
-UA = "mr1214-broker/5"
+UA = "conformance-broker/6"
 PS_ORG = "skyphusion-testing"
 ACCEPTED_CA_NAME = "pagefeather-azure-digicert-g2"  # TM-RC1212-7: the one accepted, permanent addition to the CA list of the Paid account
 LIVE_SERVER = par.LIVE_SERVER                      # TM-RC1212-3, MUST 3: no creds key or value may hold it (rg-pf-mysql-test contains it)
@@ -49,7 +46,8 @@ AZ_PW_MIN = 40                                     # TM-RC1212-5: the Azure admi
 START = time.time()
 DEADLINE = START + 8 * 3600
 JOB_CAP_S = 3 * 3600
-BOX_PLAN = "vhf-3c-8gb"                             # Vultr high frequency, 3 vCPU, 8 GB (about $0.066/h): vc2-2c-2gb could not start the local dev server in 180 s (canary c11, 2026-12-16; #2548); the region stays lax
+BOX_REGION = config.BOX_REGION
+BOX_PLAN = config.BOX_PLAN                             # Vultr high frequency, 3 vCPU, 8 GB (about $0.066/h): vc2-2c-2gb could not start the local dev server in 180 s (canary c11, 2026-12-16; #2548); the region stays lax
 BOX_LABEL_PREFIX = "pfbox-"                          # tools/box/box.py create(api, "pfbox-" + run, ...): the Vultr label of a box and of its firewall (`<label> sentinel`)
 BOX_OUTPUTS = "out.tgz STOP.txt?"                  # box-job.sh ships /root/out/out.tgz (required) and STOP.txt when it stops; box.py create refuses an optional or absent out.tgz (#2548 RC1)
 RESULTS_TGZ = "out_out.tgz"                         # box.py fetch saves out/<name> as out_<name>
@@ -61,7 +59,6 @@ NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
 KIND_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
 CF_API = "https://api.cloudflare.com/client/v4"
 PS_API = "https://api.planetscale.com/v1"
-SERIAL_KINDS = ("wfp", "npx")                      # kind-name prefixes that need the lead's handover in serial mode (see is_serial_kind: a zone resource or a WfP/dispatch group also does)
 AZ_PUBLIC_KEYS = ("AZ_MYSQL_HOST", "AZ_MYSQL_ADMIN_USER")
 AZ_SECRET_KEY = "AZ_MYSQL_ADMIN_PASSWORD"
 AZ_KEYS = AZ_PUBLIC_KEYS + (AZ_SECRET_KEY,)
@@ -72,7 +69,7 @@ KIND_PUBLIC_KEYS = ("WFP_SAAS_ZONE_ID",)           # what kinds.json "public" ma
 PS_ALLOWED_ACCESS = ("create_databases",)          # never delete_databases (TM-v3-5)
 SLEEP = time.sleep
 RUN_RE = par.STEM_RE                                                # the PlanetScale helpers (unused this sprint) read these two names
-RUN_TOKEN_NAME = re.compile(r"mr1214[a-z]-b\d\d-(?:cf|ps)")
+RUN_TOKEN_NAME = re.compile(par.TAG_PAT + r"[a-z]-b\d\d-(?:cf|ps)")
 
 
 class _PerBox:
@@ -92,6 +89,18 @@ class _PerBox:
             self._by[stem] = d
         self._t.d = d
         return d
+
+    def state(self, stem):
+        """The state dict of the box `stem`: made when it is not there. A step (mint_box_token, revoke_box_token, ...) runs inside `with LIVE.using(LIVE.state(stem))`, so two boxes of one process never share a record."""
+        with self._lock:
+            d = self._by.get(stem)
+            if d is None:
+                d = self._by[stem] = {"run": stem, "tokens": None, "tokvals": [], "tokids": [], "creds": None, "lock": threading.RLock()}
+            return d
+
+    def forget(self, stem):
+        with self._lock:
+            self._by.pop(stem, None)
 
     def unbind(self):
         d = getattr(self._t, "d", None)
@@ -183,7 +192,6 @@ class _Halt:
 
 HALT = _Halt()
 LOG_FAIL = {"n": 0}   # log writes that failed; the end report prints it
-LOCK = {"fd": None}                                # the open lane lock file; never closed while the process lives
 AZ_PW_RE = re.compile(r"[A-Za-z0-9]{40,}")         # R2 ernst MUST 2: letters and digits only, 40 or more: no quote, no shell or URL character, so the scan needle IS the value the box sees
 CA_G2_SERIAL_HEX = "33af1e6a711a9a0bb2864b11d09fae5"   # R2 ernst 10: serial number of DigiCert Global Root G2 (03:3A:F1:E6:A7:11:A9:A0:BB:28:64:B1:1D:09:FA:E5), leading zero dropped
 
@@ -250,34 +258,29 @@ PS_END_KEY = "expires_at"                                # key of the end time i
 PS_PROBE_DB = "mr1214-probe"                              # unused this sprint
 
 
+ID_IN_LOG = re.compile(r"\b([0-9a-f]{8})(?:[0-9a-f]{24,}|-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b")
+
+
+def clip_ids(text):
+    """MUST 25 (c): at most 8 characters of any id (a 32-hex Cloudflare id, an account id, a Vultr uuid) reach a log line; a longer run of hex is cut to its first 8 here, whatever the caller passed."""
+    return ID_IN_LOG.sub(lambda m: m.group(1), str(text))
+
+
 def log(*a):
-    line = time.strftime("%Y-%m-%dT%H:%M:%SZ ", time.gmtime()) + " ".join(str(x) for x in a)
+    line = clip_ids(time.strftime("%Y-%m-%dT%H:%M:%SZ ", time.gmtime()) + " ".join(str(x) for x in a))
     print(line, flush=True)
     try:
         with open(LOG, "a") as f:
             f.write(line + "\n")
-    except OSError:
+    except (OSError, TypeError):
         LOG_FAIL["n"] += 1
-        print("(log file unwritable: %s)" % LOG, flush=True)
+        print("(log file unwritable)", flush=True)
 
 
-class _R:
-    def __init__(self, rc, out=b"", err=b""):
-        self.returncode, self.stdout, self.stderr = rc, out, err
-
-
-def seat(script, *args, stdin=None, timeout=60):
-    """Run a FIXED script as the seat user; every queue-derived value is a positional arg ($1..), never inside the script text (TM-13).
-    A timeout is a refusal (rc 124), never a hang."""
-    try:
-        return subprocess.run(["sudo", "-n", "-H", "-u", SEAT, "bash", "-c", script, "seat"] + list(args), input=stdin, capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return _R(124)
-
-
-def envfile(p):
+def envtext(text):
+    """KEY=VALUE lines of an env text (a comment and a blank line are skipped): {key: value}."""
     out = {}
-    for ln in open(p):
+    for ln in str(text).splitlines():
         ln = ln.strip()
         if ln and not ln.startswith("#") and "=" in ln:
             k, v = ln.split("=", 1)
@@ -285,14 +288,50 @@ def envfile(p):
     return out
 
 
-def lead(name):
-    """A lead file of THIS lane: LEAD_DIR/lane-<letter>/<name>."""
-    if not LEAD_DIR or not JOB:
-        raise Refused("the lane is not configured")
-    return os.path.join(LEAD_DIR, "lane-" + JOB, name)
+def _inp_bytes(name):
+    v = INPUTS.get(name)
+    if v is None:
+        return None
+    if isinstance(v, (bytes, bytearray)):
+        return bytes(v)
+    return (v if isinstance(v, str) else json.dumps(v)).encode()
 
 
-OLD_AZURE_FILE = "azure-admin.env"   # the rc1212 single-server file: no longer read, so one left in a lane dir is refused at the start and read as a needle
+def inp_has(name):
+    v = _inp_bytes(name)
+    return bool(v)
+
+
+def inp_bytes(name):
+    """An input of the round as bytes. A missing or empty one is a refusal, naming the input and never its value."""
+    v = _inp_bytes(name)
+    if not v:
+        raise Refused("missing or empty input: %s" % name)
+    return bytes(v)
+
+
+def inp_text(name):
+    return inp_bytes(name).decode("utf-8", "replace")
+
+
+def inp_json(name, default=None):
+    try:
+        return json.loads(inp_text(name))
+    except Exception:
+        return default
+
+
+def readtok(name):
+    """A single-value secret input (mint.tok, sweep.tok, vultr.key, ...), stripped. Missing or empty is a refusal."""
+    v = inp_text(name).strip()
+    if not v:
+        raise Refused("empty input: %s" % name)
+    return v
+
+
+def azure_admin_name(host):
+    """The input name of one sprint server: azure-admin-<server>.env (each server has its own admin password). The name comes from the exact host set, never from a job."""
+    return "azure-admin-%s.env" % par.host_server(host)
 
 
 def lane_azure_hosts():
@@ -304,23 +343,9 @@ def lane_azure_hosts():
     return sorted({h for j, h in (r.get("hosts") or {}).items() if str(boxes.get(j, "")).startswith(PREFIX)})
 
 
-def azure_admin_files():
-    """The azure-admin-<server>.env files of this lane that exist: exactly the six names of the host set, never a glob of the directory."""
-    return [p for p in (lead("azure-admin-%s.env" % h[:-len(par.AZURE_DOMAIN)]) for h in sorted(par.SPRINT_AZURE_HOSTS)) if os.path.exists(p)]
-
-
-def lead_acct(name):
-    """A lead file of the ACCOUNT, shared by every lane on it (the baseline): LEAD_DIR/<name>."""
-    if not LEAD_DIR:
-        raise Refused("the lane is not configured")
-    return os.path.join(LEAD_DIR, name)
-
-
-def readtok(path):
-    v = open(path).read().strip()
-    if not v:
-        raise Refused("empty credential file %s" % os.path.basename(path))
-    return v
+def azure_admin_names():
+    """The azure-admin-<server>.env inputs that are present: exactly the names of the host set, never a glob."""
+    return [n for n in (azure_admin_name(h) for h in sorted(par.SPRINT_AZURE_HOSTS)) if inp_has(n)]
 
 
 # ---------- HTTP ----------
@@ -329,40 +354,64 @@ def assert_split():
     """MUST 8: the results account is in no lane (no lane, no declared user) and is not the job account; the results bucket is this lane's own. Asserted at preflight, in
     check_results_target, in _sign (before every presign), in check_scopes and in mint_cf."""
     if LANES is None or LANE is None or JOB_ACCT is None or JOB_ACCT != LANE.account:
-        raise Refused("the lane is not configured (lanes.json)")
+        raise Refused("the round is not configured")
     if RESULTS_ACCT is None or RESULTS_ACCT == JOB_ACCT:
         raise Refused("the results account is the job account: a box token could reach the results bucket")
     if RESULTS_ACCT in LANES.lane_accounts():
-        raise Refused("the results account is a lane account: no mr1214 box token may sit on the account that holds results (MUST 8)")
-    if RESULTS_BUCKET != LANE.results_bucket or RESULTS_BUCKET != "mr1214%s-results" % JOB:
-        raise Refused("the results bucket is not this lane's own (mr1214%s-results)" % JOB)
+        raise Refused("the results account is a lane account: no box token may sit on the account that holds results (MUST 8)")
+    if RESULTS_BUCKET != LANE.results_bucket or RESULTS_BUCKET != LANES.results["buckets"].get(JOB):
+        raise Refused("the results bucket is not this lane's own")
     return True
 
 
-def configure_lane(lanes, name):
-    """Set this process's lane from the parsed lanes.json: account, prefix, caps, paths, the run dir S. No lane is read from anywhere else (MUST 2)."""
+def configure_lane(lanes, name, inputs=None, run_root=None):
+    """Set this process's lane from the parsed lanes (config.lanes): account, prefix, caps, the run dir S. No lane is read from anywhere else (MUST 2). inputs: the secrets and plan data passed in."""
     global LANES, LANE, JOB, JOB_ACCT, RESULTS_ACCT, RESULTS_BUCKET, ACCT_KEY, ZONE_ID, PREFIX, MAX_BOXES, PARALLEL
-    global LEAD_DIR, SEAT, SEAT_DIR, VULTR_KEY_FILE, RUN_ROOT, S, LOG
+    global RUN_ROOT, S, LOG, SPRINT, INPUTS
     ln = lanes.lane(name)
-    LANES, LANE, JOB, PREFIX = lanes, ln, ln.name, ln.prefix
+    LANES, LANE, JOB, PREFIX, SPRINT = lanes, ln, ln.name, ln.prefix, lanes.tag
     JOB_ACCT, RESULTS_ACCT, RESULTS_BUCKET = ln.account, lanes.results["account"], ln.results_bucket
     ACCT_KEY = "com.cloudflare.api.account.%s" % JOB_ACCT
     ZONE_ID = lanes.accounts[JOB_ACCT]["zone_id"] if ln.zone else None
     MAX_BOXES, PARALLEL = ln.max_boxes, ln.parallel
-    LEAD_DIR, SEAT, SEAT_DIR, VULTR_KEY_FILE = lanes.paths["lead_dir"], lanes.seat, lanes.paths["seat_dir"], lanes.paths["vultr_key_file"]
-    RUN_ROOT = lanes.run_root
+    if inputs is not None:
+        INPUTS = dict(inputs)
+    RUN_ROOT = os.path.realpath(run_root) if run_root else (RUN_ROOT or tempfile.mkdtemp(prefix="pf-round-"))
     S = os.path.join(RUN_ROOT, "lane-" + ln.name)
+    for d in ("state", "jobs", "results", "creds", "broker"):
+        os.makedirs(os.path.join(S, d), mode=0o700, exist_ok=True)
     LOG = os.path.join(S, "broker", "%s-broker.log" % ln.prefix.rstrip("-"))
     return assert_split()
 
 
-def acquire_lock():
-    """MUST 2: the lane's one lock, under the pinned run root. Refuses a second process on the lane. Called before anything is read or minted."""
-    if LOCK["fd"] is not None:
-        return
-    if LANE is None:
-        raise Refused("the lane is not configured")
-    LOCK["fd"] = par.lane_lock(RUN_ROOT, JOB_ACCT, PREFIX)
+def inputs_from_env(environ=None, pins_path=None, consts=None):
+    """The secret-bearing inputs of a round, read from the environment through pins.load_secret ONLY (MUST 31): each value is checked against its pin before this returns, so a replaced or missing
+    secret means no input and therefore no cloud call. Returns the dict `configure_round` takes (the plan data of the round, such as kinds.json and the receipt, is added by the caller; it is not a
+    secret). The results endpoint and bucket, the Azure hosts and the admin login are repo constants (config.py), never the environment."""
+    c = config.CONSTANTS if consts is None else consts
+    for k in ("results_account", "results_bucket", "azure_admin_user"):
+        if not c.get(k):
+            raise Refused("config constant %s is not set in the repo" % k)
+    names = list(config.SECRET_NAMES.values()) + [config.azure_secret_name(par.host_server(h)) for h in config.round_hosts()]
+    s = pins.load_secrets(names, environ, pins_path)
+    out = {k: s[config.SECRET_NAMES[k]] for k in ("mint.tok", "sweep.tok", "vultr.key")}
+    out["box.env"] = "BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=%s\nBOX_R2_SECRET=%s\n" % (
+        c["results_account"], c["results_bucket"], s[config.SECRET_NAMES["r2_key_id"]], s[config.SECRET_NAMES["r2_secret"]])
+    for h in config.round_hosts():   # the five lane-bound sprint servers
+        srv = par.host_server(h)
+        out[azure_admin_name(h)] = "AZ_MYSQL_HOST=%s\nAZ_MYSQL_ADMIN_USER=%s\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % (h, c["azure_admin_user"], s[config.azure_secret_name(srv)])
+    return out
+
+
+def configure_round(lane, tag, inputs, run_root=None, consts=None):
+    """STEP 0 (START and COLLECT call it once per lane): build the lanes of this round from config.py, take the secrets and plan data in `inputs`, set the process
+    state for `lane`, and make the run dir. The lane list, the account prefix, the plan and region, the caps and the stem grammar are fixed in config.py; the account ids, the results bucket and the zone are
+    constants there too (MUST 31.4; `consts` is a test seam START never passes); nothing comes from a run record or the environment. Returns None; raises Refused."""
+    lanes, lb = config.lanes(tag, consts)
+    RECEIPT["lanes_bytes"] = lb
+    configure_lane(lanes, lane, inputs, run_root)
+    if isinstance(inputs, dict) and isinstance(inputs.get("receipt"), dict):
+        RECEIPT["data"] = inputs["receipt"]
 
 
 def load_results_bucket():
@@ -374,7 +423,7 @@ def load_results_bucket():
 def scope_for(stem=None):
     """What a sweep may judge: this box (stem), or the whole lane (stem None; only when no box of the lane is live). Declared: every other prefix on the account."""
     if LANE is None:
-        raise Refused("the lane is not configured")
+        raise Refused("the round is not configured")
     return par.Scope(PREFIX, stem, LANES.others(PREFIX))
 
 
@@ -418,18 +467,13 @@ def check_azure_keys(kv, host=None):
         raise Refused("AZ_MYSQL_ADMIN_PASSWORD must be %d or more letters and digits and nothing else (no quote, no other character)" % AZ_PW_MIN)
 
 
-def azure_admin_name(host):
-    """The lead file of one sprint server: azure-admin-<server>.env (each server has its own admin password). The name comes from the exact host set, never from a job."""
-    return "azure-admin-%s.env" % par.host_server(host)
-
-
 def load_azure_admin(host):
     """azure-admin-<server>.env of this box's host: exactly the three Azure keys, checked as the creds are, and its AZ_MYSQL_HOST is the host asked for. Read only for a kind that sets azure true."""
-    name = azure_admin_name(host)   # Refused for a host outside the exact set, before any file is read
+    name = azure_admin_name(host)   # Refused for a host outside the exact set, before any input is read
     try:
-        kv = envfile(lead(name))
-    except OSError:
-        raise Refused("%s is missing or unreadable" % name)
+        kv = envtext(inp_text(name))
+    except Refused:
+        raise Refused("%s is missing or empty" % name)
     if set(kv) != set(AZ_KEYS):
         raise Refused("%s must hold exactly %s" % (name, ", ".join(AZ_KEYS)))
     for k, v in kv.items():
@@ -873,7 +917,7 @@ def ps_token_delete_confirm(cred, tid, why):
             break
     log("pscale token %s delete (%s): DELETE %d, GET %d, absent from the admin list %s" % (tid[:8], why, c, g, absent))
     if not done:
-        log("TOKEN NOT CONFIRMED DELETED: pscale token id %s; the lead deletes it by hand" % tid)
+        log("TOKEN NOT CONFIRMED DELETED: pscale token id %s; delete it by hand" % tid[:8])
     return done
 
 
@@ -897,7 +941,7 @@ def ps_positive_control(cred):
 def ps_diff_and_sweep(sweep=True, lb=None):
     """The job's PlanetScale database is deleted after each box and read back gone (rc1212* only); the org's service-token list is diffed against the lead's
     baseline ids: an id the broker made, or named rc1212*, is deleted and confirmed from the admin side; any other new id is left and the diff is not clean (r2 SHOULD 1)."""
-    cred = readtok(lead("pscale-admin.tok")); admin = ps_admin_id(cred)
+    cred = readtok("pscale-admin.tok"); admin = ps_admin_id(cred)
     lb = lb or load_lead_baselines()
     c, names, trunc = ps_list(cred)
     rep = ps_compare(c, names, trunc, lb["ps_databases"])
@@ -931,9 +975,9 @@ def ps_diff_and_sweep(sweep=True, lb=None):
 
 def _jload(name):
     try:
-        return json.load(open(lead_acct(name)))
+        return json.loads(inp_text(name))
     except Exception:
-        raise Refused("lead baseline %s is missing or unreadable" % name)
+        raise Refused("baseline input %s is missing or unreadable" % name)
 
 
 def _strmap(v, what, valid=lambda x: isinstance(x, str) and x):
@@ -980,7 +1024,7 @@ def load_lead_baselines():
     """Everything the lead READ on the job account, one JSON (baseline_<job>.json) plus baseline_ps.json, all required (MUST 6, 7). Missing, unreadable or the wrong shape
     refuses; nothing is defaulted and nothing about an account is hard-coded in the broker. Tokens: ids with a policies hash PINNED FOR EACH; D1 by uuid with its table count;
     buckets by name with their object count; scripts by name with modified_on and etag."""
-    fn = "baseline_%s.json" % JOB_ACCT[:8]   # the baseline is the ACCOUNT's, shared by every lane on it
+    fn = "baseline.json"   # the baseline input: the account's, signed with the run record by START
     b = _jload(fn)
     need = ("account", "token_list", "tokens", "scripts", "kv", "hyperdrive", "ca_certs", "d1", "r2", "vectorize", "queues", "dispatch", "zones", "subdomain", "subscriptions")
     extra = ("dispatch_scripts", "do_namespaces", "audit_newest", "script_detail", "zone_detail")   # MUST 22 reads the lead keeps beside the diff; the broker does not judge them
@@ -1047,7 +1091,7 @@ def _baseline_names(b):
 def load_allow():
     """The union of the permission names on the doc pages (SHOULD 11): the lead's file. A name that is not in it is a refusal."""
     try:
-        v = json.load(open(lead("perm_allow.json")))
+        v = json.loads(inp_text("perm_allow.json"))
     except Exception:
         raise Refused("perm_allow.json is missing or unreadable")
     nm = v.get("names") if isinstance(v, dict) else None
@@ -1084,7 +1128,7 @@ def diff_and_sweep(need_ps=False, sweep=True, stem=None):
     if stem is None and sweep and LIVE.stems_live():
         raise Refused("a lane-wide sweep runs only when no box of the lane is live (live: %s)" % ", ".join(LIVE.stems_live()))
     scope = scope_for(stem)
-    tok, mint, lb = readtok(lead("sweep.tok")), readtok(lead("mint.tok")), load_lead_baselines()
+    tok, mint, lb = readtok("sweep.tok"), readtok("mint.tok"), load_lead_baselines()
     inv = inventory(tok, mint, lb)
     rep = compare(inv, lb, scope=scope)
     g0 = hyperdrive_guard(inv)
@@ -1201,7 +1245,7 @@ def parse_iso(s):
 def check_token_body(body, now):
     """The body the broker is about to POST: named for the sprint, ends in 24 h or less, in the future."""
     nm = str(body.get("name", ""))
-    m = re.fullmatch(r"(mr1214[a-z]-b\d\d)-cf", nm)
+    m = re.fullmatch(r"(" + par.TAG_PAT + r"[a-z]-b\d\d)-cf", nm)
     if not m or not PREFIX or not m.group(1).startswith(PREFIX):
         raise Refused("token name %r is not <stem>-cf of a box of this lane" % nm)
     exp = body.get("expires_on")
@@ -1281,7 +1325,7 @@ def persist_tokens():
     with open(p + ".tmp", "w") as f:
         json.dump(rec, f)
     os.replace(p + ".tmp", p)
-    log("live box tokens of %s (ids only): cf %s ps %s" % (t["run"], rec["cf"], rec["ps"]))
+    log("live box tokens of %s (id8): cf %s ps %s" % (t["run"], (rec["cf"] or "")[:8], (rec["ps"] or "")[:8]))
 
 
 def mark_tokens_deleted(run, status=None):
@@ -1311,7 +1355,7 @@ def mint_cf(run, cfg, now=None, azure=False):
     refuse_if_halted("mint")                                  # MUST 7: this process's own reason (account=False halts) or the account file
     par.check_not_halted(RUN_ROOT, JOB_ACCT)                  # MUST 7: every lane on the account reads the halt file before EVERY mint
     par.check_no_exclusive(RUN_ROOT, JOB_ACCT, PREFIX)         # MUST 9: another lane's c1 row holds the account alone
-    mint = readtok(lead("mint.tok"))
+    mint = readtok("mint.tok")
     groups = cf_groups(mint)
     life = check_scopes(cfg, groups, ALLOW, azure)
     body = {"name": run + "-cf", "policies": cfg["policies"], "expires_on": iso(now + life)}
@@ -1414,7 +1458,7 @@ def mint_ps(run, cfg, now=None):
     check_ps_scopes(cfg)
     if not ps_ttl_int_ok():
         raise Refused("PS TTL value must be an integer number of seconds, 1 to 86400")
-    cred = readtok(lead("pscale-admin.tok"))
+    cred = readtok("pscale-admin.tok")
     c, d = ps(cred, "POST", PS_TOKENS_PATH % q(PS_ORG), {"name": run + "-ps", PS_TTL_FIELD: PS_TTL_VALUE})
     tid = d.get("id") if isinstance(d, dict) else None
     val = d.get("token") if isinstance(d, dict) else None
@@ -1571,9 +1615,9 @@ def _end_box_tokens(why):
     ok = True
     if t.get("cf"):
         try:
-            mint = readtok(lead("mint.tok"))
+            mint = readtok("mint.tok")
         except Exception as ex:
-            log("TOKEN DELETE: mint cred unreadable (%s): the lead deletes cf token %s by hand" % (type(ex).__name__, t["cf"]["id"])); mint = None; ok = False
+            log("TOKEN DELETE: mint cred unreadable (%s): cf token %s is deleted by hand" % (type(ex).__name__, t["cf"]["id"][:8])); mint = None; ok = False
         if mint:
             try:
                 gone, c, v, codes = cf_token_confirm_gone(mint, t["cf"]["id"], t["cf"].get("value"))
@@ -1584,10 +1628,10 @@ def _end_box_tokens(why):
             log("cf token %s delete (%s): DELETE %d, verify %s, GET by id %s, gone %s" % (t["cf"]["id"][:8], why, codes["delete"], codes["verify"], codes["get"], gone))
             if not gone:
                 ok = False
-                log("TOKEN NOT CONFIRMED DELETED: cf token id %s; the lead deletes it by hand" % t["cf"]["id"])
+                log("TOKEN NOT CONFIRMED DELETED: cf token id %s; delete it by hand" % t["cf"]["id"][:8])
     if t.get("ps"):
         try:
-            cred = readtok(lead("pscale-admin.tok"))
+            cred = readtok("pscale-admin.tok")
         except Exception as ex:
             log("TOKEN DELETE: pscale admin cred unreadable (%s): the lead deletes pscale token %s by hand" % (type(ex).__name__, t["ps"]["id"])); cred = None; ok = False
         if cred:
@@ -1635,7 +1679,7 @@ def recover_tokens():
             continue
         LIVE["tokens"] = {"run": name, "cf": {"id": ci, "value": None} if isinstance(ci, str) and ci else None,
                           "ps": {"id": pi, "value": None} if isinstance(pi, str) and pi else None}
-        log("recovering tokens of an earlier run", name, ": cf", ci, "ps", pi)
+        log("recovering tokens of an earlier run", name, ": cf", (ci or "")[:8], "ps", (pi or "")[:8])
         if not end_box_tokens("recovery of " + name):
             ok = False
     return ok
@@ -1644,20 +1688,18 @@ def recover_tokens():
 # ---------- secrets and the scan (v2 TM-8..11, TM-v3-10, 12) ----------
 
 def static_secret_values():
-    vals, ids = [open(VULTR_KEY_FILE).read().strip()], []
-    be = envfile(os.path.join(S, "box.env"))
+    """Every long-lived value the round holds, for the scan (TM-CA1216 MUST 18 keeps this list; the box token values are known to START only and are revoked by id before any fetch)."""
+    vals, ids = [readtok("vultr.key")], []
+    be = envtext(inp_text("box.env")) if inp_has("box.env") else {}
     vals += [be[k] for k in ("BOX_R2_SECRET", "BOX_R2_KEY_ID") if be.get(k)]
-    for p in (lead("mint.tok"), lead("sweep.tok"), os.path.join(S, "r2.tok")):
-        if os.path.exists(p):
-            vals.append(open(p).read().strip())
-    for az in azure_admin_files() + [p for p in (lead(OLD_AZURE_FILE),) if os.path.exists(p)]:   # TM-RC1212-12: every Azure admin password (one file per server) is a value the scan looks for in every form
-        try:
-            pw = envfile(az).get(AZ_SECRET_KEY)
-        except OSError:
-            pw = None
+    for nm in ("mint.tok", "sweep.tok", "r2.tok"):
+        if inp_has(nm):
+            vals.append(inp_text(nm).strip())
+    for nm in azure_admin_names():   # TM-RC1212-12: every Azure admin password (one input per server) is a value the scan looks for in every form
+        pw = envtext(inp_text(nm)).get(AZ_SECRET_KEY)
         if pw:
             vals.append(pw)
-            vals.append(pw.strip().strip("\"'"))   # R2 ernst 2: also the value without quotes (the box shell strips them); the loader now refuses a quoted password
+            vals.append(pw.strip().strip("\"'"))   # R2 ernst 2: also the value without quotes (the box shell strips them); the loader refuses a quoted password
     return vals, ids
 
 
@@ -2009,7 +2051,7 @@ def check_results_target(ep, bucket):
 
 
 def _s3():
-    e = envfile(os.path.join(S, "box.env"))
+    e = envtext(inp_text("box.env"))
     check_results_target(e["BOX_R2_ENDPOINT"], e["BOX_R2_BUCKET"])
     return e["BOX_R2_ENDPOINT"].rstrip("/"), e["BOX_R2_BUCKET"], e["BOX_R2_KEY_ID"], e["BOX_R2_SECRET"]
 
@@ -2071,11 +2113,11 @@ def purge_prefix(prefix):
 
 # ---------- the box ----------
 def boxenv(run):
-    e = dict(os.environ)
-    e.update(envfile(os.path.join(S, "box.env")))
+    e = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "SYSTEMROOT") if k in os.environ}   # a box call gets no other variable of the runner: no secret of the workflow rides along
+    e.update(envtext(inp_text("box.env")))
     check_results_target(e.get("BOX_R2_ENDPOINT", ""), e.get("BOX_R2_BUCKET", ""))   # box.py reads the same file
-    e["VULTR_API_KEY"] = open(VULTR_KEY_FILE).read().strip()
-    e.update(BOX_PLAN=BOX_PLAN, BOX_REGION="lax", BOX_RUN_MUST_CONTAIN=SPRINT, BOX_OUTPUTS=BOX_OUTPUTS, BOX_STARTED_WAIT_S="600",
+    e["VULTR_API_KEY"] = readtok("vultr.key")
+    e.update(BOX_PLAN=BOX_PLAN, BOX_REGION=BOX_REGION, BOX_RUN_MUST_CONTAIN=SPRINT, BOX_OUTPUTS=BOX_OUTPUTS, BOX_STARTED_WAIT_S="600",
              BOX_CREDS_FILE=os.path.join(S, "creds", run + ".env"), BOX_PUBLIC_KEYS=" ".join(PUBLIC_KEYS),
              BOX_STATE_DIR=os.path.join(S, "state", run))
     return e
@@ -2136,7 +2178,7 @@ def vultr_leftovers(stem=None):
     """The instances and firewall groups of this box, or, with no stem, of the whole lane. MUST 3. box.py names the instance `pfbox-<run>` and its firewall
     `pfbox-<run> sentinel` (BOX_LABEL_PREFIX); the bare stem is matched too, so a leftover is never missed (over-reporting is the safe side). #2548 lead 17:
     matching only the bare stem read every real box as gone, so this check could not go red."""
-    key = open(VULTR_KEY_FILE).read().strip()
+    key = readtok("vultr.key")
     def strip(s):
         return s[len(BOX_LABEL_PREFIX):] if s.startswith(BOX_LABEL_PREFIX) else s
     mine = (lambda s: strip(s) == stem or strip(s).startswith(stem + " ")) if stem else (lambda s: strip(s).startswith(PREFIX))
@@ -2152,52 +2194,27 @@ def vultr_leftovers(stem=None):
     return out
 
 
-def take_job(attempt, stem):
-    """A regular file, not a link, owned by the seat, <= MAX_JOB_BYTES; read as the seat (so no lead-only file is reachable),
-    copied once into a new lead-only file."""
-    r = seat('f="$2/queue/$1.sh"; [ -f "$f" ] && [ ! -L "$f" ] && [ "$(stat -f %Su "$f")" = "$3" ] && [ "$(stat -f %z "$f")" -le "$4" ] && head -c "$(($4+1))" -- "$f"',
-             attempt, SEAT_DIR, SEAT, str(MAX_JOB_BYTES))
-    if r.returncode != 0 or not r.stdout or len(r.stdout) > MAX_JOB_BYTES:  # rc 124 = seat timeout = refusal
-        return None
+RECEIPT = {"data": None, "inner": None, "lanes_bytes": b""}   # the preflight receipt as loaded, its verified inner receipt (set by check_receipt), the canonical lanes bytes
+
+
+def verify_job(job_name, body):
+    """MUST 21 (job text check): a job that is not in the preflight receipt, or whose sha256 differs, is refused; a job text that names the live database server is refused (R2 ernst 13), and a
+    job over MAX_JOB_BYTES. The job is built in process from the plan; nothing is read from a queue. Returns the body bytes. Raises Refused."""
     if RECEIPT["inner"] is None:
         raise Refused("no verified preflight receipt: no job is taken (MUST 21)")
-    par.verify_job(RECEIPT["inner"], attempt, r.stdout)   # MUST 21: a job that is not in the preflight receipt, or changed after it, is refused (Refused to the caller)
-    job = os.path.join(S, "jobs", "%s-%s.sh" % (stem, attempt))
-    fd = os.open(job, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(r.stdout)
-    return job, r.stdout
+    if not isinstance(body, (bytes, bytearray)) or not body or len(body) > MAX_JOB_BYTES:
+        raise Refused("job %s is empty or over %d bytes" % (job_name, MAX_JOB_BYTES))
+    par.verify_job(RECEIPT["inner"], job_name, bytes(body))
+    why = job_body_refusal(body)
+    if why:
+        raise Refused("job %s refused: %s" % (job_name, why))
+    return bytes(body)
 
 
-RECEIPT = {"data": None, "inner": None, "lanes_bytes": b""}   # the preflight receipt as loaded, its verified inner receipt (set by check_receipt), the lanes.json bytes
-
-
-def hand_over(attempt, files, rec):
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tw:
-        def add(name, data):
-            ti = tarfile.TarInfo(attempt + "/" + name); ti.size = len(data); ti.mode = 0o644; tw.addfile(ti, io.BytesIO(data))
-        for name, data in files:
-            add(name, data)
-        add("BROKER.txt", (json.dumps(rec, indent=1) + "\n").encode())
-    # extracted AS THE SEAT into the seat's dir: the lead's user never writes through a seat path
-    r1 = seat('mkdir -p "$1/results" && tar -x --no-same-owner -C "$1/results"', SEAT_DIR, stdin=buf.getvalue(), timeout=300)
-    if r1.returncode != 0:
-        log("hand_over tar rc", r1.returncode, "for", attempt)
-        seat('mkdir -p "$1/results/$2" && echo "broker: results could not be handed over; ask the lead" > "$1/results/$2/BROKER.txt"', SEAT_DIR, attempt)
-    r2 = seat('rm -f "$1/queue/$2.ready" && mv -f "$1/queue/$2.sh" "$1/results/$2/job.sh"', SEAT_DIR, attempt)
-    if r2.returncode != 0:
-        log("hand_over queue cleanup rc", r2.returncode, "for", attempt)
-
-
-def seat_note(attempt, text):
-    seat('rm -f "$1/queue/$2.ready"; mkdir -p "$1/results/$2" && printf "%s\\n" "$3" > "$1/results/$2/BROKER.txt"', SEAT_DIR, attempt, text)
-
-
-# ---------- the lead's files and the gate ----------
+# ---------- the inputs and the gate ----------
 def load_json(name, default=None):
     try:
-        return json.load(open(lead(name)))
+        return json.loads(inp_text(name))
     except Exception:
         return default
 
@@ -2280,7 +2297,7 @@ def validate_kinds_static(kinds):
 
 
 
-LEAD_FILES = ("mint.tok", "sweep.tok", "kinds.json", "perm_allow.json")   # per lane; plus the account's baseline_<account8>.json and, for an azure kind, azure-admin-<server>.env
+REQUIRED_INPUTS = ("vultr.key", "box.env", "mint.tok", "sweep.tok", "kinds.json", "perm_allow.json", "baseline.json")   # plus, for an azure kind, azure-admin-<server>.env of each planned server
 
 
 RECEIPT_FILE_PATHS = (("rules_sha256", os.path.join("preflight", "broker_adapter.py")), ("preflight_sha256", "preflight.py"), ("box_job_sha256", "box-job.sh"))   # relative to the broker dir's parent
@@ -2306,7 +2323,7 @@ def receipt_files():
     out = {key: _rb(os.path.join(up, rel)) for key, rel in RECEIPT_FILE_PATHS}
     out["broker_files"] = broker_source_files()
     out["lanes_file"] = RECEIPT["lanes_bytes"] or None
-    out["kinds_file"] = _rb(lead("kinds.json")) if LEAD_DIR else None
+    out["kinds_file"] = _inp_bytes("kinds.json")
     return out
 
 
@@ -2314,7 +2331,7 @@ def load_kinds_checked():
     """MUST 21: this lane's kinds.json, read now, as the bytes the preflight hashed (receipt kinds_sha256). Called at the start, on every loop turn and before every mint. Raises Refused."""
     if RECEIPT["inner"] is None:
         raise Refused("no verified preflight receipt: kinds.json cannot be checked (MUST 21)")
-    data = _rb(lead("kinds.json"))
+    data = _inp_bytes("kinds.json")
     par.check_kinds_bytes(RECEIPT["inner"], JOB, data)
     try:
         return json.loads(data.decode("utf-8"))
@@ -2324,14 +2341,14 @@ def load_kinds_checked():
 
 def check_receipt(rc=None, files=None):
     """MUST 21: the broker does not start a window without a preflight receipt (#2552's format) that it can check: parallel.verify_receipt (digest, lanes against lanes.json, caps against
-    lanes.json and parallel.check_caps, the three file hashes). Sets RECEIPT["inner"], which take_job checks each job against."""
+    lanes.json and parallel.check_caps, the three file hashes). Sets RECEIPT["inner"], which verify_job checks each job against."""
     rc = rc if rc is not None else RECEIPT["data"]
     RECEIPT["inner"] = par.verify_receipt(rc, LANES, JOB, files if files is not None else receipt_files())
     return RECEIPT["inner"]
 
 
 def load_receipt(path):
-    """The receipt file the preflight wrote: an absolute path to a regular file (strict JSON)."""
+    """The receipt file the preflight wrote (the --scan CLI): an absolute path to a regular file (strict JSON)."""
     if not isinstance(path, str) or not os.path.isabs(path) or not os.path.isfile(path) or os.path.islink(path):
         raise Refused("the preflight receipt is not a regular file at an absolute path")
     try:
@@ -2341,19 +2358,17 @@ def load_receipt(path):
 
 
 def preflight():
-    """Everything is read BEFORE the first box (MUST 4): the lane, the receipt, the files, the kinds, the Vultr leftovers of this lane, the tokens of an earlier run, the whole job account
+    """Everything is read BEFORE the first box (MUST 4): the lane, the receipt, the inputs, the kinds, the Vultr leftovers of this lane, the tokens of an earlier run, the whole job account
     against the baseline (the broker's own diff, no sweep, with the Hyperdrive guard)."""
     global OWN_IDS, GROUPS, ALLOW, BASE_TOKEN_IDS
     assert_split()
     par.check_not_halted(RUN_ROOT, JOB_ACCT)
-    for p in [VULTR_KEY_FILE, os.path.join(S, "box.env")] + [lead(f) for f in LEAD_FILES] + [lead_acct("baseline_%s.json" % JOB_ACCT[:8])]:
-        if not os.path.exists(p) or os.path.getsize(p) == 0:
-            raise Refused("missing or empty: %s" % os.path.basename(p))
+    for nm in REQUIRED_INPUTS:
+        if not inp_has(nm):
+            raise Refused("missing or empty input: %s" % nm)
     check_receipt(RECEIPT["data"])
     kinds = load_kinds_checked()   # the bytes the preflight hashed (MUST 21)
     validate_kinds_static(kinds)
-    if os.path.exists(lead(OLD_AZURE_FILE)):
-        raise Refused("%s is in the lane dir: it is no longer read (one file per server now). Remove it, or rename it to its server's azure-admin-<server>.env" % OLD_AZURE_FILE)
     rin = RECEIPT["inner"]
     assign_ = load_json("assign.json", {})
     for j_, stem_ in sorted(rin["boxes"].items()):   # ernst #2665 SHOULD 4: a job's host is checked here, not at the mint (a mint refusal halts every lane on the account)
@@ -2378,9 +2393,7 @@ def preflight():
     lb = load_lead_baselines()
     par.check_hyperdrive_room(LANES, JOB, len(lb["hyperdrive"]))   # MUST 9 (ernst #2559 finding 10): the caps fit in the FREE configs, 25 minus the resident ones
     _s3()
-    for d in ("state", "jobs", "results", "creds", "broker"):
-        os.makedirs(os.path.join(S, d), mode=0o700, exist_ok=True)
-    mint, sweep = readtok(lead("mint.tok")), readtok(lead("sweep.tok"))
+    mint, sweep = readtok("mint.tok"), readtok("sweep.tok")
     OWN_IDS = own_token_ids(mint, sweep)
     BASE_TOKEN_IDS = set(lb["tokens"]["ids"])
     # r2: recovery first (SHOULD 2): a killed broker's tokens are ended before the Vultr leftover read can refuse the start
@@ -2430,130 +2443,392 @@ def job_body_refusal(body):
     return None
 
 
-def run_job(attempt, stem, kind, kinds):
-    """One box. The stem was made by par.claim_run (an exclusive create) and is single-use; every name the box makes is owned by it (MUST 3, 4). The caller bound LIVE to this thread."""
+REVOKED = set()   # stems whose box token was deleted AND read 404 by id in THIS process: fetch_outputs refuses any other (TM-CA1216 MUST 18)
+
+
+def _stem_of_lane(stem):
+    """The stem is a box stem of THIS configured lane, in the fixed grammar of a live round (cq<4><lane>-bNN) or the legacy test tag. Raises Refused."""
+    if not isinstance(stem, str) or not par.STEM_RE.fullmatch(stem) or PREFIX is None or not stem.startswith(PREFIX):
+        raise Refused("%r is not a box stem of lane %s" % (str(stem)[:24], PREFIX))
+    if SPRINT != par.SPRINT and not par.OWNED_STEM_RE.fullmatch(stem):
+        raise Refused("stem %r is outside the owned grammar" % (stem[:24],))
+    return stem
+
+
+def load_round_state():
+    """What a step needs about the account before it deletes or mints: the ids of the broker's own mint and sweep tokens (never deleted), the baseline's token ids (never deleted), the permission allow list and
+    the baseline view. preflight() calls it; COLLECT calls it alone (it runs no preflight diff). Raises Refused."""
+    global OWN_IDS, BASE_TOKEN_IDS, ALLOW
+    assert_split()
+    OWN_IDS = own_token_ids(readtok("mint.tok"), readtok("sweep.tok"))
+    lb = load_lead_baselines()
+    BASE_TOKEN_IDS = set(lb["tokens"]["ids"])
+    ALLOW = load_allow()
+    LEAD_BASE["cache"] = baseline_view(lb)
+    return None
+
+
+def mint_box_token(stem, kind):
+    """STEP: mint this box's token set (scopes from kinds.json, never from a job) and write its mode 600 creds file. The value stays in this process (LIVE) and in that file until release_creds; it is
+    never returned, never in a record. Returns {"token_id", "token_id8", "expires_on", "creds_path"}. A refusal ends any token it made, halts the account and raises Refused."""
+    _stem_of_lane(stem)
+    with LIVE.using(LIVE.state(stem)):
+        LIVE["run"] = stem
+        try:
+            kinds = load_kinds_checked()   # MUST 21: kinds.json is still the bytes the preflight hashed
+            validate_kinds_static(kinds)
+            cfg = kinds.get(kind) if isinstance(kind, str) else None
+            if not isinstance(cfg, dict):
+                raise Refused("kind %r is not defined" % (str(kind)[:20],))
+            known, _ = static_secret_values()
+            path, meta = mint_set(stem, cfg, known)
+        except Refused as ex:
+            log(stem, "TOKEN MINT REFUSED:", str(ex))
+            end_box_tokens("mint refused")
+            halt_all("token mint refused for %s: %s" % (stem, ex))
+            LIVE["run"] = None
+            raise
+        tid = LIVE["tokens"]["cf"]["id"]
+        return {"token_id": tid, "token_id8": tid[:8], "expires_on": meta["cf_expires_on"], "creds_path": path}
+
+
+def create_box(stem, job_body, job_name=None):
+    """STEP: verify the job text against the receipt (verify_job), then box.py create (label pfbox-<stem>, plan and region fixed here). Returns {"rc", "job_sha256"}. A halted account creates nothing."""
+    _stem_of_lane(stem)
+    with LIVE.using(LIVE.state(stem)):
+        LIVE["run"] = stem
+        refuse_if_halted("create")
+        body = verify_job(job_name or stem, job_body)
+        job = os.path.join(S, "jobs", "%s-%s.sh" % (stem, job_name or "job"))
+        fd = os.open(job, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+        rc, _out = box(stem, "create", stem, job, "--creds")
+        log(stem, "create rc", rc)
+        return {"rc": rc, "job_sha256": hashlib.sha256(body).hexdigest()}
+
+
+def release_creds(stem, keep_values=False):
+    """STEP: the one-shot release (box.py release): put the creds, wait for the box to read them, delete, read the object back 404. Then the local creds file is removed and, unless keep_values, the token
+    values leave this process (START exits holding nothing). Returns {"rc", "released", "creds_read", "creds_404"}; released needs rc 0 AND a 404 read of the creds key."""
+    _stem_of_lane(stem)
+    with LIVE.using(LIVE.state(stem)):
+        refuse_if_halted("release")
+        cp = os.path.join(S, "creds", stem + ".env")
+        rc, _out = box(stem, "release", stem, cp, timeout=4000)
+        c, _b = s3("GET", "box/%s/creds.env" % stem)
+        log(stem, "release rc", rc, "creds key read", c)
+        try:
+            os.unlink(cp)
+        except OSError:
+            pass
+        LIVE["creds"] = None
+        if not keep_values:
+            LIVE["tokvals"] = []
+        return {"rc": rc, "released": rc == 0 and c == 404, "creds_read": rc == 0, "creds_404": c == 404}
+
+
+def box_status(stem):
+    """STEP: "done", "FAILED" or "running" from the box's markers."""
+    _stem_of_lane(stem)
+    with LIVE.using(LIVE.state(stem)):
+        _, st = box(stem, "status", stem)
+    if re.search(r"(^|\n)done True", st):
+        return "done"
+    if re.search(r"(^|\n)FAILED True", st):
+        return "FAILED"
+    return "running"
+
+
+TOKEN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def revoke_box_token(stem, token_id=None):
+    """STEP (TM-CA1216 MUST 18): delete this box's token BY ID and read GET by id 404, with no token value needed (the value is not known to COLLECT). The id read from a run record is checked first: 32 hex, not the
+    broker's own token, not a baseline token, and its NAME read by id now is exactly <stem>-cf (MUST 17); an id whose name is another name is never deleted. A token already gone (404) is gone.
+    Only after this returns gone may fetch_outputs run. Returns {"gone", "delete", "get", "token_id8"}."""
+    _stem_of_lane(stem)
+    with LIVE.using(LIVE.state(stem)):
+        LIVE["run"] = stem
+        if token_id is not None:
+            if not isinstance(token_id, str) or not TOKEN_ID_RE.fullmatch(token_id):
+                raise Refused("the token id is not 32 hex")
+            if token_id in OWN_IDS or token_id in BASE_TOKEN_IDS or not OWN_IDS or not BASE_TOKEN_IDS:
+                raise Refused("refused to delete a Cloudflare token that is, or may be, the broker's own or a baseline token (run load_round_state first)")
+            c, d = cf(readtok("mint.tok"), "GET", token_path(JOB_TOKEN_SHAPE, "item", JOB_ACCT, token_id))
+            if c == 200:
+                nm = (d.get("result") or {}).get("name") if isinstance(d, dict) else None
+                if nm != stem + "-cf":
+                    raise Refused("refused to delete token %s: its name is not %s-cf" % (token_id[:8], stem))
+            elif c != 404:
+                raise Refused("the token %s cannot be read (code %s): not deleted" % (token_id[:8], c))
+            LIVE["tokens"] = {"run": stem, "cf": {"id": token_id, "value": None}, "ps": None}
+        ok = end_box_tokens("revoke by id")
+        st = (LIVE.get("token_status") or [{}])[-1]
+        if ok and st.get("get") == 404:
+            REVOKED.add(stem)
+        return {"gone": bool(ok and st.get("get") == 404), "delete": st.get("delete"), "get": st.get("get"), "token_id8": (st.get("token_id8") or "")}
+
+
+def fetch_outputs(stem, dest):
+    """STEP: box.py fetch into the new directory `dest`. Refused unless THIS process deleted the box token by id and read it 404 (revoke_box_token): nothing is fetched while a token that code on the box could have
+    leaked is alive (MUST 18). Returns {"rc"}."""
+    _stem_of_lane(stem)
+    if stem not in REVOKED:
+        raise Refused("fetch refused: the box token of %s is not revoked and read 404 in this process (MUST 18)" % stem)
+    with LIVE.using(LIVE.state(stem)):
+        os.makedirs(dest)   # new; fails if it exists
+        rc, _out = box(stem, "fetch", stem, dest)
+        return {"rc": rc}
+
+
+def scan_outputs(dest, stem, azure=False, extra_secrets=(), rec=None):
+    """STEP: the secret scan of every output in `dest` (box.log, STOP.txt, every member of out_out.tgz): the long-lived values and every pattern family, with the positive control first. Returns {"decision"
+    ("release"|"hold"), "why", "files", "hits", "patterns", "control_ok"}: hits are counts, patterns family names and counts, never bytes. A failed control or any hit holds everything (R2 ernst MUST 5)."""
+    _stem_of_lane(stem)
+    rec = rec if rec is not None else {}
+    with LIVE.using(LIVE.state(stem)):
+        sec, ids = secrets(list(extra_secrets) + list(LIVE["tokvals"]), LIVE["tokids"])
+        nd = needles(sec, ids)
+        az = load_azure_admin(par.host_for_box(RECEIPT["inner"], stem))[AZ_SECRET_KEY] if azure else None
+        req = required_secrets(list(extra_secrets) + list(LIVE["tokvals"]), LIVE["tokids"], az)
+        if not control_ok(sec, nd, ids, required=req):
+            halt_all("scan control failed")
+            log(stem, "SCAN CONTROL FAILED")
+            return {"decision": "hold", "why": "scan control failed", "files": [], "hits": 0, "patterns": {}, "control_ok": False}
+        files, hits, pat = collect_and_scan(dest, rec, nd)
+        log(stem, "secret hits", hits, "pattern hits", json.dumps(pat))
+        verdict = release_decision(files, hits, pat)
+        if verdict[0] == "hold":
+            end_box_tokens("scan hit in " + stem)
+            halt_all("scan hit in %s (value hits %d, pattern families %s)" % (stem, hits, sorted(pat)))
+        return {"decision": verdict[0], "why": verdict[1] if verdict[0] == "hold" else "", "files": verdict[1] if verdict[0] == "release" else [], "hits": hits, "patterns": pat, "control_ok": True, "rec": rec}
+
+
+def destroy_box(stem, instance_id=None):
+    """STEP: destroy the box and read it gone. With the state of box.py (START's process) it runs box.py destroy (instance, firewall and creds objects read back). Without (COLLECT, a fresh process) it deletes
+    the instance by the id of the run record through owned_vultr_delete (label must be exactly pfbox-<stem>) and the firewall group by the same grammar. Then the Vultr leftover list for this stem and the purge of
+    box/<stem>/ in R2. Any item not proven gone halts the account. Returns {"rc", "vultr_leftovers", "r2_purge", "gone"}."""
+    _stem_of_lane(stem)
+    with LIVE.using(LIVE.state(stem)):
+        sd = os.path.join(S, "state", stem)
+        if os.path.exists(os.path.join(sd, "ids.json")):
+            rc, _out = box(stem, "destroy", stem)
+        else:
+            rc = 0
+            if instance_id is not None:
+                rc = 0 if owned_vultr_delete(stem, instance_id).get("gone") else 1
+            for g in vultr_list("/firewalls", "firewall_groups"):
+                if g.get("description") == "%s%s sentinel" % (BOX_LABEL_PREFIX, stem):
+                    rc = rc or (0 if owned_vultr_delete(stem, g["id"], what="firewall").get("gone") else 1)
+        LIVE["run"] = None
+        lv = vultr_leftovers(stem)
+        purge = purge_prefix("box/%s/" % stem)
+        gone = rc == 0 and not any(lv[k] for k in lv) and bool(purge.get("ok"))
+        log(stem, "destroy rc", rc, "leftovers", json.dumps({k: (len(v) if isinstance(v, list) else v) for k, v in lv.items()}), "r2 purge ok", purge.get("ok"))
+        if not gone:
+            halt_all("destroy not proven for %s" % stem)
+        return {"rc": rc, "vultr_leftovers": lv, "r2_purge": purge, "gone": gone}
+
+
+# ---------- owned delete: ONE rule for every resource kind (MUST 17) ----------
+VULTR_ID_RE = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+
+
+def vultr_api(method, path):
+    """(status, parsed JSON or {}) of one Vultr call with the key passed in. The answer is never logged: a create answer holds default_password."""
+    r = urllib.request.Request("https://api.vultr.com/v2" + path, method=method, headers={"Authorization": "Bearer " + readtok("vultr.key"), "User-Agent": UA})
+    try:
+        with urllib.request.urlopen(r, timeout=60) as x:
+            raw = x.read()
+            return x.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+    except Exception:
+        return 0, {}
+
+
+def vultr_list(path, key):
+    """Every row of a Vultr list, pages followed (cursor). A page that cannot be read raises Refused: a short list is never read as a whole one."""
+    out, cursor = [], ""
+    for _ in range(50):
+        c, d = vultr_api("GET", path + ("?per_page=500" + ("&cursor=" + urllib.parse.quote(cursor) if cursor else "")))
+        if c != 200 or not isinstance(d, dict) or not isinstance(d.get(key), list):
+            raise Refused("Vultr list %s unreadable (code %s)" % (key, c))
+        out += d[key]
+        cursor = ((d.get("meta") or {}).get("links") or {}).get("next") or ""
+        if not cursor:
+            return out
+    raise Refused("Vultr list %s has more than 50 pages" % key)
+
+
+def owned_vultr_delete(stem, vid, what="instance"):
+    """Delete ONE Vultr instance (or firewall group) after the owned check: the id is a uuid; the label (firewall: description) read BY ID just now is exactly `pfbox-<stem>` (firewall: `pfbox-<stem> sentinel`)
+    for a stem of this lane (parallel.vultr_owned); then DELETE and a GET that must read 404. postern-mail, my-temp and any resident fail the label check and are never sent a DELETE."""
+    _stem_of_lane(stem)
+    if what not in ("instance", "firewall"):
+        raise Refused("unknown Vultr kind")
+    if not isinstance(vid, str) or not VULTR_ID_RE.fullmatch(vid):
+        raise Refused("the Vultr id is not a uuid")
+    base, key, lab = ("/instances/", "instance", "label") if what == "instance" else ("/firewalls/", "firewall_group", "description")
+    c, d = vultr_api("GET", base + vid)
+    if c == 404:
+        return {"delete": None, "get": 404, "gone": True}
+    name = ((d or {}).get(key) or {}).get(lab) if c == 200 else None
+    if not par.vultr_owned(stem, name, what):
+        raise Refused("refused to delete Vultr %s %s: its label is not pfbox-%s" % (what, vid[:8], stem))
+    dc, _ = vultr_api("DELETE", base + vid)
+    gc, _ = vultr_api("GET", base + vid)
+    return {"delete": dc, "get": gc, "gone": gc == 404}
+
+
+def owned_azure_rule_delete(stem, server, rule_name, arm_get, arm_delete):
+    """Delete ONE Azure MySQL firewall rule after the owned check: the server is one of the exact sprint servers (parallel.SPRINT_AZURE_HOSTS; the deny of pf-mysql* first) and bound to this stem's lane, and the rule
+    name equals the stem exactly. arm_get(server, rule_name) -> (status, {"name":...,"start","end"} or {}) and arm_delete(server, rule_name) -> status are the caller's (the broker holds no ARM credential).
+    The rule is read by name just before the DELETE and again after: it must read 404. Returns {"delete", "get", "gone"}."""
+    _stem_of_lane(stem)
+    host = server if str(server).endswith(par.AZURE_DOMAIN) else str(server) + par.AZURE_DOMAIN
+    if not par.host_ok(host) or par.SPRINT_HOST_LANE.get(host) != stem[len(PREFIX) - 2]:
+        raise Refused("the Azure server is not a sprint server of this box's lane")
+    if not par.azure_rule_owned(stem, rule_name):
+        raise Refused("refused to delete the Azure firewall rule %r: its name is not the stem %s" % (str(rule_name)[:24], stem))
+    c, d = arm_get(par.host_server(host), rule_name)
+    if c == 404:
+        return {"delete": None, "get": 404, "gone": True}
+    if c != 200 or (d or {}).get("name") != rule_name:
+        raise Refused("the Azure rule read by name now is not %s (code %s): not deleted" % (stem, c))
+    dc = arm_delete(par.host_server(host), rule_name)
+    gc, _ = arm_get(par.host_server(host), rule_name)
+    return {"delete": dc, "get": gc, "gone": gc == 404}
+
+
+def owned_delete(kind, name, oid, stem):
+    """Delete ONE Cloudflare object of this lane's account by the one rule (parallel.check_delete): the stem is in the grammar, the name is owned by it, not in the baseline, the name read by id just before the DELETE
+    is the name, never the broker's own token. kind "tokens" uses the mint token, every other kind the sweep token. Needs load_round_state(). Returns {"delete", "read_back", "gone"}."""
+    _stem_of_lane(stem)
+    if LEAD_BASE["cache"] is None:
+        load_round_state()
+    return delete_obj(readtok("mint.tok") if kind == "tokens" else readtok("sweep.tok"), kind, name, oid, scope=scope_for(stem), baseline=LEAD_BASE["cache"])
+
+
+def vultr_sweep(stem=None, delete=True):
+    """Find this lane's boxes by LISTING Vultr (instances and firewall groups) and judge each label with the grammar, not by the ids of a record. A label that is not pfbox-<a stem of this lane> is never touched
+    (the residents). With delete, each owned one goes through owned_vultr_delete. Returns {"found", "deleted", "left", "ignored"} (counts and labels of ours only)."""
+    found, deleted, left, ignored = [], [], [], 0
+    for what, path, key, lab in (("instance", "/instances", "instances", "label"), ("firewall", "/firewalls", "firewall_groups", "description")):
+        for row in vultr_list(path, key):
+            name = row.get(lab) or ""
+            m = par.vultr_stem(name, what)
+            if m is None or not m.startswith(PREFIX) or (stem is not None and m != stem):
+                ignored += 1
+                continue
+            found.append("%s %s" % (what, name))
+            if delete:
+                r = owned_vultr_delete(m, row.get("id"), what)
+                (deleted if r["gone"] else left).append("%s %s" % (what, name))
+            else:
+                left.append("%s %s" % (what, name))
+    return {"found": found, "deleted": deleted, "left": left, "ignored": ignored}
+
+
+def sweep_by_grammar(stem=None, delete=True):
+    """STEP: the sweep by name, never by recorded id (MUST 19, 29). Cloudflare: diff_and_sweep (list the account, delete only the new names this stem, or, with stem None and no live box, this lane, owns), and Vultr:
+    vultr_sweep. Returns {"cf": diff report, "vultr": ..., "clean"}."""
+    cfr = diff_and_sweep(sweep=delete, stem=stem)
+    vr = vultr_sweep(stem, delete)
+    return {"cf": cfr, "vultr": vr, "clean": bool(cfr["clean"]) and not vr["left"]}
+
+
+def run_job(attempt, stem, kind, kinds, job_body, dest=None, wait=None):
+    """One box, start to end, in ONE process, from the steps (tests and a local canary; START and COLLECT call the steps in two processes). Same order as the steps' contract: mint, create, release, wait for the
+    marker, revoke the token (read 404), fetch, destroy, sweep, scan. Returns {"verdict": "release"|"hold"|"refused"|"halted", "rec", "files"}. Raises nothing for a refused job."""
     run = stem
     cfg = kinds[kind]
-    rec = {"attempt": attempt, "run": run, "kind": kind, "plan": BOX_PLAN, "region": "lax", "image": "Ubuntu 24.04 (os 2284)", "lane": JOB, "job_account": JOB_ACCT[:8], "names": par.box_env(stem)}
-    if not par.STEM_RE.fullmatch(stem) or not stem.startswith(PREFIX):
-        raise Refused("run_job: %r is not a box stem of lane %s" % (stem, PREFIX))
+    rec = {"attempt": attempt, "run": run, "kind": kind, "plan": BOX_PLAN, "region": BOX_REGION, "lane": JOB, "job_account": JOB_ACCT[:8], "names": par.box_env(stem)}
+    _stem_of_lane(stem)
     if os.path.exists(os.path.join(S, "state", run)):
         log(run, "run name used already")
-        seat_note(attempt, "broker: run name clash; job not run; ask the lead")
-        return
+        return {"verdict": "refused", "rec": dict(rec, why="run name clash"), "files": []}
     try:
-        got = take_job(attempt, stem)
+        verify_job(attempt, job_body)
     except Refused as ex:
         log(run, "refused job", attempt, ":", ex)
-        seat_note(attempt, "broker: job refused: %s" % ex)
-        return
-    if not got:
-        log("refused job", attempt, "(not a regular seat-owned file under the size limit)")
-        seat_note(attempt, "broker: job refused (not a regular file you own, or over %d bytes)" % MAX_JOB_BYTES)
-        return
-    job, body = got
-    why_ = job_body_refusal(body)
-    if why_:
-        log("refused job", attempt, ":", why_)
-        seat_note(attempt, "broker: job refused: it names the live database server; use the sprint server name and resubmit")
-        return
-    rec["job_sha256"] = hashlib.sha256(body).hexdigest()
+        return {"verdict": "refused", "rec": dict(rec, why=str(ex)), "files": []}
+    rec["job_sha256"] = hashlib.sha256(job_body).hexdigest()
     t0 = time.time()
     LIVE["run"] = run
     try:
-        # Signals: Python runs a signal handler in the MAIN thread only, so a mask here (a box thread) would do nothing. The handler (_sig) sets this process's halt reason; the
-        # record of a new token is made under the box's token lock (mint_cf), which a halt waits for, and this thread reads the halt before every step (ernst #2559 finding 1).
         try:
-            if load_kinds_checked().get(kind) != cfg:   # MUST 21: before every mint, kinds.json is still the file the preflight hashed, and this kind is the one the box was given
-                raise Refused("kind %s is not the kind of the verified kinds.json" % kind)
-            known, _ = static_secret_values()
-            _, meta = mint_set(run, cfg, known)
-            rec["tokens"] = meta
+            mint = mint_box_token(stem, kind)
+            rec["tokens"] = {"cf_token_id8": mint["token_id8"], "cf_expires_on": mint["expires_on"]}
         except Refused as ex:
-            log(run, "TOKEN MINT REFUSED:", str(ex))
-            end_box_tokens("mint refused")
-            halt_all("token mint refused for %s: %s" % (run, ex))
-            seat_note(attempt, "broker: the lead's token scope was refused, or the account is halted; job not run; ask the lead")
-            LIVE["run"] = None
-            return
+            return {"verdict": "refused", "rec": dict(rec, why="token mint refused: %s" % ex), "files": []}
         if HALT["why"]:   # MUST 7: no box is created on a halted account (the tokens are ended below, before anything else)
-            rc, out = 1, "not created: halted (%s)" % HALT["why"]
+            rc = 1
             rec["final"] = "halted"
         else:
-            rc, out = box(run, "create", run, job, "--creds")
-        rec["create"] = "rc %d: %s" % (rc, out[-600:])
-        log(run, attempt, "create rc", rc)
-        fd = os.path.join(S, "results", run)
+            rc = create_box(stem, job_body, attempt)["rc"]
+        rec["create"] = "rc %d" % rc
+        fd = dest or os.path.join(S, "results", run)
         if rc == 0:
             rec["created_at"] = time.strftime("%H:%M:%SZ", time.gmtime())
-            if HALT["why"]:   # MUST 7: the release hands the creds to the box; never after a halt
-                rc2, out2 = 1, "not released: halted (%s)" % HALT["why"]
-            else:
-                rc2, out2 = box(run, "release", run, os.path.join(S, "creds", run + ".env"), timeout=4000)
-            rec["release"] = "rc %d: %s" % (rc2, out2[-400:])
-            log(run, "release rc", rc2)
+            rel = {"rc": 1, "released": False} if HALT["why"] else release_creds(stem, keep_values=True)   # MUST 7: the release hands the creds to the box; never after a halt
+            rec["release"] = "rc %d" % rel["rc"]
             final = "halted" if HALT["why"] else "timeout"
-            if rc2 == 0:
+            if rel["rc"] == 0:
                 rec["creds_read_at"] = time.strftime("%H:%M:%SZ", time.gmtime())
                 end = time.time() + JOB_CAP_S
                 while time.time() < end:
                     if HALT["why"]:   # MUST 7: the account is halted; the tokens are already deleted
                         final = "halted"; break
-                    _, st = box(run, "status", run)
-                    if re.search(r"(^|\n)done True", st): final = "done"; break
-                    if re.search(r"(^|\n)FAILED True", st): final = "FAILED"; break
-                    SLEEP(30)
+                    stt = box_status(stem)
+                    if stt in ("done", "FAILED"):
+                        final = stt; break
+                    (wait or SLEEP)(30)
             elif final != "halted":
                 final = "release failed"
             rec["final"] = final
             rec["ended_at"] = time.strftime("%H:%M:%SZ", time.gmtime())
-            end_box_tokens("box ended: " + final)  # tokens die the moment the job ends, before fetch and destroy
-            os.makedirs(fd)  # new, lead-only; fails if it exists
-            rc3, out3 = box(run, "fetch", run, fd)
-            rec["fetch"] = out3
+            rv = revoke_box_token(stem)   # tokens die the moment the job ends, before fetch and destroy
+            if rv["gone"]:
+                rec["fetch"] = "rc %d" % fetch_outputs(stem, fd)["rc"]
+            else:
+                rec["fetch"] = "not fetched: the box token is not proven gone"
         end_box_tokens("before destroy")
-        rec["token_status"] = LIVE.get("token_status")   # MUST 15 (ernst #2559 finding 12): DELETE, verify 401 and GET by id 404 of each box token
-        rc4, out4 = box(run, "destroy", run) if rc == 0 or os.path.exists(os.path.join(S, "state", run, "ids.json")) else (0, "nothing created")
-        LIVE["run"] = None
-        rec["destroy"] = "rc %d (0 = instance and firewall read back gone, creds object 404): %s" % (rc4, out4[-400:])
-        rec["vultr_leftovers"] = lv = vultr_leftovers(stem)   # this box's own label only: a sibling box is live
-        if rc4 != 0 or any(lv[k] for k in lv):
-            halt_all("destroy not proven for %s: rc %d, vultr %s leftovers %s" % (run, rc4, run, json.dumps(lv)))
-            log("DESTROY NOT PROVEN:", HALT["why"])
-        rec["r2_purge"] = purge_prefix("box/%s/" % run)
-        if not rec["r2_purge"].get("ok"):
+        rec["token_status"] = LIVE.get("token_status")   # MUST 15: DELETE, verify 401 and GET by id 404 of each box token
+        dz = destroy_box(stem) if rc == 0 or os.path.exists(os.path.join(S, "state", run, "ids.json")) else {"rc": 0, "vultr_leftovers": vultr_leftovers(stem), "r2_purge": purge_prefix("box/%s/" % run), "gone": True}
+        rec["destroy"] = "rc %d (0 = instance and firewall read back gone, creds object 404)" % dz["rc"]
+        rec["vultr_leftovers"], rec["r2_purge"] = dz["vultr_leftovers"], dz["r2_purge"]
+        if not dz["r2_purge"].get("ok"):
             HALT["why"] = HALT["why"] or "r2 purge not ok for %s" % run
-        log(run, "final", rec.get("final"), "destroy rc", rc4, "r2 purge", rec["r2_purge"])
         rec["wall_s_box"] = int(time.time() - t0)
         full_diff = diff_and_sweep(stem=stem)   # MUST 3: only this box's names are judged and swept
-        log(run, "account diff (full ids: the lead's log only)", json.dumps(full_diff))
-        rec["account_diff"] = redact_ps_ids(full_diff)
+        log(run, "account diff clean", full_diff.get("clean"), "deleted", len(full_diff.get("deleted") or {}), "left", len(full_diff.get("left") or []))
+        rec["account_diff"] = short_report(full_diff)
         guard_halt(full_diff, run)
         if not full_diff["clean"]:
-            HALT["why"] = HALT["why"] or "account (or PlanetScale org) not back to baseline after %s" % run
-        # scan every file in memory; on a hit nothing is released. Per-box token values are scanned too (they are still in memory).
-        sec, ids = secrets(LIVE["tokvals"], LIVE["tokids"]); nd = needles(sec, ids)
-        req = required_secrets(LIVE["tokvals"], LIVE["tokids"], load_azure_admin(par.host_for_box(RECEIPT["inner"], run))[AZ_SECRET_KEY] if cfg.get("azure") is True else None)
-        if not control_ok(sec, nd, ids, required=req):
-            halt_all("scan control failed"); rec["scan"] = "control failed: nothing released"
-            log(run, "SCAN CONTROL FAILED"); hand_over(attempt, [], {"attempt": attempt, "run": run, "scan": "broker scan control failed: nothing released; ask the lead"})
-            json.dump(rec, open(os.path.join(S, "results", run + ".json"), "w"), indent=1)   # the lead's box record is kept on this path too (it held the token statuses only in the log)
-            return
-        files, hits, pat = collect_and_scan(fd, rec, nd)
-        rec["secret_hits"] = hits
-        rec["pattern_hits"] = pat  # family names and counts only, never the matched bytes
-        log(run, "secret hits", hits, "pattern hits", json.dumps(pat))
-        verdict = release_decision(files, hits, pat)   # R2 ernst MUST 5: the one decision, driven by the selftest with every kind of hit
-        if verdict[0] == "hold":
-            ok = end_box_tokens("scan hit in " + run)
-            halt_all("scan hit in %s (value hits %d, pattern families %s); tokens deleted: %s" % (run, hits, sorted(pat), ok))
-            hand_over(attempt, [], {"attempt": attempt, "run": run, "scan": "a secret or import data was found in the outputs of this run: they are held back. Ask the lead."})
-            json.dump(rec, open(os.path.join(S, "results", run + ".json"), "w"), indent=1)
-            return
-        hand_over(attempt, verdict[1], rec)
-        json.dump(rec, open(os.path.join(S, "results", run + ".json"), "w"), indent=1)
+            HALT["why"] = HALT["why"] or "account not back to baseline after %s" % run
+        if not os.path.isdir(fd):
+            return {"verdict": "halted", "rec": rec, "files": []}
+        res = scan_outputs(fd, stem, cfg.get("azure") is True, (), rec)
+        rec["secret_hits"], rec["pattern_hits"] = res["hits"], res["patterns"]   # family names and counts only, never the matched bytes
+        if res["decision"] == "hold":
+            rec["scan"] = res["why"] or "held back"
+            return {"verdict": "hold", "rec": rec, "files": []}
+        return {"verdict": "release", "rec": rec, "files": res["files"]}
     finally:
-        end_box_tokens("run_job exit")  # idempotent; an exception here still ends the tokens (destroy_live handles the box)
+        end_box_tokens("run_job exit")  # idempotent; an exception here still ends the tokens
+
+
+def short_report(rep):
+    """The diff report as a record may carry it: names and counts and ids cut to 8 characters, never the lists of the API (MUST 25)."""
+    def cutv(v):
+        if isinstance(v, dict):
+            return {str(k)[:60]: cutv(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple, set)):
+            return [cutv(x) for x in v]
+        return clip_ids(v) if isinstance(v, str) else v
+    return cutv({k: rep.get(k) for k in ("clean", "deleted", "left", "missing", "modified", "dependent", "unreadable", "accepted", "hyperdrive_guard")})
 
 
 SIGNAL = {"n": None}            # the first signal the main thread received (SIGINT, SIGTERM, SIGHUP)
@@ -2592,17 +2867,11 @@ def guard_halt(full_diff, run):
 
 
 def scan_sources():
-    """R2 ernst MUST 3: (loaded, missing): the names of the value sources --scan reads. Expected: the Vultr key, box.env, mint.tok, sweep.tok, pscale-admin.tok, and
-    the azure-admin-<server>.env of EVERY host the receipt binds to a box of this lane, when kinds.json has an azure kind (kinds.json itself must read). A file of a server that was
-    destroyed and removed is therefore missing, not forgotten. An expected source that is absent or empty is `missing`; optional ones (r2.tok, the Free mint env) are listed when
-    present. A source that is not there makes a clean answer meaningless, so --scan exits 2."""
-    def have(p):
-        try:
-            return os.path.getsize(p) > 0
-        except OSError:
-            return False
-    expected = [("vultr api key", VULTR_KEY_FILE), ("box.env", os.path.join(S, "box.env")), ("mint.tok", lead("mint.tok")), ("sweep.tok", lead("sweep.tok"))]
-    optional = [("r2.tok", os.path.join(S, "r2.tok"))]
+    """R2 ernst MUST 3: (loaded, missing): the names of the value sources --scan reads. Expected: the Vultr key, box.env, mint.tok, sweep.tok, and the azure-admin-<server>.env input of EVERY host the receipt
+    binds to a box of this lane, when kinds.json has an azure kind (kinds.json itself must read). An expected source that is absent or empty is `missing`; optional ones (r2.tok) are listed when present. A source
+    that is not there makes a clean answer meaningless, so --scan exits 2."""
+    expected = [("vultr api key", "vultr.key"), ("box.env", "box.env"), ("mint.tok", "mint.tok"), ("sweep.tok", "sweep.tok")]
+    optional = [("r2.tok", "r2.tok")]
     loaded, missing = [], []
     kinds = load_json("kinds.json")
     if isinstance(kinds, dict) and kinds:
@@ -2613,22 +2882,20 @@ def scan_sources():
             elif not hosts:
                 missing.append("a sprint database host in the receipt for this lane (kinds.json has an azure kind)")
             for h_ in hosts:
-                expected.append((azure_admin_name(h_), lead(azure_admin_name(h_))))
-            if os.path.exists(lead(OLD_AZURE_FILE)):
-                loaded.append(OLD_AZURE_FILE + " (an old file: read as a needle; remove it)")
+                expected.append((azure_admin_name(h_), azure_admin_name(h_)))
     else:
         missing.append("kinds.json (it says whether azure-admin-<server>.env is expected)")
-    for name, p in expected:
-        (loaded if have(p) else missing).append(name)
-    for name, p in optional:
-        if have(p):
+    for name, key in expected:
+        (loaded if inp_has(key) else missing).append(name)
+    for name, key in optional:
+        if inp_has(key):
             loaded.append(name)
     return loaded, missing
 
 
 def scan_main(path):
     """--scan P: exit 0 clean, 1 hit, 2 control failed, a value source missing (printed), or nothing was scanned: an empty tree proves nothing. P is a file or a directory (recursive).
-    Every value source it loaded is printed first. Run it BEFORE azure-admin-<server>.env is removed at teardown: a file that is gone for a server the receipt names is MISSING (exit 2).
+    Every value source it loaded is printed first. Run it while the azure-admin-<server>.env inputs are still passed in: an input that is gone for a server the receipt names is MISSING (exit 2).
     The lane and the receipt come from the command line (scan_cli)."""
     if not os.path.exists(path) and not os.path.islink(path):
         print("scan target does not exist: could not measure"); return 2
@@ -2655,28 +2922,27 @@ def scan_main(path):
 SYN_LEAD = {"p": "1" * 32, "res": "2" * 32, "zone": "3" * 32}
 
 
-def synthetic_lanes_obj(root="/tmp/mr1214-synthetic", lead_dir=None, seat_dir=None):
-    """A lanes.json document with fake ids: lanes p and w and the declared user l on ONE account, a results account that is no lane, a zone on lane p only (the shape of the real file;
-    no real id, path or name). The selftest and the unit tests parse it with par.parse_lanes."""
+def synthetic_lanes_obj(root=None, tag="mr1214"):
+    """A lanes object (schema 2) with fake ids: lanes p and w and the declared user l on ONE account, a results account that is no lane, a zone on lane p only (the shape of config.lanes_obj;
+    no real id, path or name). The selftest and the unit tests parse it with par.parse_lanes. `root` is ignored (the run root is an argument of the round, never a lanes field)."""
     a, r, z = SYN_LEAD["p"], SYN_LEAD["res"], SYN_LEAD["zone"]
-    return {"schema": 1, "run_root": root, "seat": "seatuser",
-            "paths": {"lead_dir": lead_dir or root + "/lead", "seat_dir": seat_dir or root + "/seat", "vultr_key_file": root + "/vultr.key"},
+    return {"schema": 2, "tag": tag,
             "accounts": {a: {"token_shape": "account", "zone_id": z}},
-            "results": {"account": r, "buckets": {"p": "mr1214p-results", "w": "mr1214w-results"}},
-            "lanes": {"p": {"account": a, "prefix": "mr1214p-", "max_boxes": 12, "parallel": 3, "zone": True},
-                      "w": {"account": a, "prefix": "mr1214w-", "max_boxes": 12, "parallel": 3, "zone": False}},
-            "declared": {"l": {"account": a, "prefix": "mr1214l-", "parallel": 1, "owner": "#2549"}}}
+            "results": {"account": r, "buckets": {"p": "%sp-results" % tag, "w": "%sw-results" % tag}},
+            "lanes": {"p": {"account": a, "prefix": "%sp-" % tag, "max_boxes": 12, "parallel": 3, "zone": True},
+                      "w": {"account": a, "prefix": "%sw-" % tag, "max_boxes": 12, "parallel": 3, "zone": False}},
+            "declared": {"l": {"account": a, "prefix": "%sl-" % tag, "parallel": 1, "owner": "#2549"}}}
 
 
-_LANE_GLOBALS = ("LANES", "LANE", "JOB", "JOB_ACCT", "RESULTS_ACCT", "RESULTS_BUCKET", "ACCT_KEY", "ZONE_ID", "PREFIX", "MAX_BOXES", "PARALLEL", "LEAD_DIR", "SEAT", "SEAT_DIR",
-                 "VULTR_KEY_FILE", "RUN_ROOT", "S", "LOG", "cf", "ps")
+_LANE_GLOBALS = ("LANES", "LANE", "JOB", "JOB_ACCT", "RESULTS_ACCT", "RESULTS_BUCKET", "ACCT_KEY", "ZONE_ID", "PREFIX", "MAX_BOXES", "PARALLEL", "INPUTS", "SPRINT",
+                 "RUN_ROOT", "S", "LOG", "cf", "ps")
 
 
 def selftest(quiet=False):
     """--selftest (item 8, MUST 11): for EVERY family (old and new), EVERY value form and EVERY forbidden member name, plant it in a synthetic out_out.tgz (RESULTS_TGZ) and in box.log and prove
     the release path (collect_and_scan) refuses it (red); then prove a clean synthetic set releases (green). Also: the creds refusals (MUST 3, TM-RC1212-4, -5) and the results-bucket
     asserts (MUST 10) go red, and a good creds set passes. No network, no lead file, no real secret. Returns (ok, [labels that did not go red]); the process exits non-zero when not ok."""
-    global cf, ps, LEAD_DIR, LOG
+    global cf, ps, LOG, INPUTS
     saved = {k: globals()[k] for k in _LANE_GLOBALS}
     fails, n = [], [0]
 
@@ -2698,7 +2964,7 @@ def selftest(quiet=False):
 
     tmp = tempfile.mkdtemp(prefix="mr1214-selftest-")
     _lanes = par.parse_lanes(synthetic_lanes_obj(os.path.join(tmp, "run")))
-    configure_lane(_lanes, "p")
+    configure_lane(_lanes, "p", {}, os.path.join(tmp, "run"))
     netcalls = []
 
     def _nonet(*a, **k):   # R2 ernst 12: the selftest never reaches the network, not even on the path where a refusal under test fails
@@ -2938,8 +3204,6 @@ def selftest(quiet=False):
         raises("delete: delete_obj with no baseline", lambda: delete_obj("t", "scripts", "mr1214p-b01-x", None, _sc1, None))
         raises("delete: delete_obj with an empty baseline", lambda: delete_obj("t", "scripts", "mr1214p-b01-x", None, _sc1, {"names": {}, "ids": {}}))
         raises("delete: an owned name that is in the baseline", lambda: par.check_delete(_sc1, {"names": {"scripts": {"mr1214p-b01-x"}}, "ids": {}}, "scripts", "mr1214p-b01-x"))
-        lead_tmp = os.path.join(tmp, "lead"); os.makedirs(os.path.join(lead_tmp, "lane-p"))
-        LEAD_DIR = lead_tmp
         # the zone: lane p has one, lane w has none (MUST 9)
         zone_pol = {"policies": [{"effect": "allow", "resources": {"com.cloudflare.api.account.zone.%s" % ZONE_ID: "*"}, "permission_groups": [{"id": "g3"}]}]}
         gz = {"g3": {"name": "Zone Read", "scopes": [ZONE_SCOPE]}}
@@ -2948,7 +3212,6 @@ def selftest(quiet=False):
         raises("lane w: a zone group", lambda: check_scopes({"policies": [{"effect": "allow", "resources": {"com.cloudflare.api.account.zone.%s" % SYN_LEAD["zone"]: "*"}, "permission_groups": [{"id": "g3"}]}]}, gz, {"Zone Read"}, False))
         raises("lane w: WFP_SAAS_ZONE_ID in the creds", lambda: validate_creds({"CLOUDFLARE_API_TOKEN": tok, "CLOUDFLARE_ACCOUNT_ID": JOB_ACCT, "WFP_SAAS_ZONE_ID": SYN_LEAD["zone"]}, (), False))
         configure_lane(_lanes, "p")
-        LEAD_DIR = lead_tmp
         # 7. the Hyperdrive guard (MUST 6) goes red on the live server's host and on an unreadable host or list
         def hd(host):
             o = {"id": "a" * 32, "name": "x"}
@@ -3032,19 +3295,41 @@ def selftest(quiet=False):
         for lit in (b"define('DB_NAME', 'x');", b"define('DB_PASSWORD', '');", b"mysql --password\nz", b"mysql --port 3306 -h x"):
             _, h_, p_ = release(None, {"a.txt": b"x " + lit + b" y\n"})
             red("near miss %s is clean" % lit.decode(), not p_ and h_ == 0)
-        # MUST 2: one lock per lane, under the pinned run root; another lane's lock is its own
         rr_ = os.path.join(tmp, "run")
-        fd1 = par.lane_lock(rr_, JOB_ACCT, "mr1214p-")
-        raises("lock: a second holder of the same lane", lambda: par.lane_lock(rr_, JOB_ACCT, "mr1214p-"))
-        fd1b = par.lane_lock(rr_, JOB_ACCT, "mr1214w-")
-        red("lock: another lane is not blocked", fd1b is not None)
-        red("lock: the other lane's lock is seen as held", par.other_locks_held(rr_, JOB_ACCT, "mr1214p-") == ["%s-mr1214w-lock" % JOB_ACCT[:8]])
-        raises("lock: there is no path parameter (one lock file per lane)", lambda: par.lane_lock(rr_, JOB_ACCT, "mr1214p-", path=os.path.join(tmp, "elsewhere", "x")), exc=TypeError)
-        rl_ = os.path.join(tmp, "run-linked"); os.makedirs(rl_); os.makedirs(os.path.join(tmp, "elsewhere-locks")); os.symlink(os.path.join(tmp, "elsewhere-locks"), os.path.join(rl_, "locks"))
-        raises("lock: a locks dir that is a link out of the run root", lambda: par.lane_lock(rl_, JOB_ACCT, "mr1214p-"))
-        os.close(fd1); os.close(fd1b)
-        fd2 = par.lane_lock(rr_, JOB_ACCT, "mr1214p-"); os.close(fd2)
-        red("lock: freed with the fd", True)
+        # TM-CA1216 MUST 17: ONE owned rule for every resource kind. Vultr: a label that is not pfbox-<stem> is refused before any DELETE (postern-mail, my-temp, a sibling box, a longer stem)
+        _vstem = "cq7k2mp-b01"
+        red("owned vultr: the box's own instance label", par.vultr_owned(_vstem, "pfbox-cq7k2mp-b01", "instance"))
+        red("owned vultr: the box's own firewall description", par.vultr_owned(_vstem, "pfbox-cq7k2mp-b01 sentinel", "firewall"))
+        for _lab in ("postern-mail", "my-temp", "pfbox-cq7k2mp-b02", "pfbox-cq7k2mp-b01x", "pfbox-cq7k2mp-b011", "pfbox-cq7k2mw-b01", "pfbox-mr1214p-b01 ", "cq7k2mp-b01", ""):
+            red("owned vultr: %r is refused" % _lab, not par.vultr_owned(_vstem, _lab, "instance"))
+        red("owned vultr: an instance label is not a firewall description", not par.vultr_owned(_vstem, "pfbox-cq7k2mp-b01", "firewall"))
+        _vcalls = []
+        _vsave = vultr_api
+        try:
+            globals()["vultr_api"] = lambda m, pth: (_vcalls.append((m, pth)), (200, {"instance": {"label": "postern-mail"}}))[1]
+            configure_lane(par.parse_lanes(synthetic_lanes_obj(tag="cq7k2m")), "p", {}, os.path.join(tmp, "run"))
+            raises("owned vultr: a resident's id with the label postern-mail is never sent a DELETE", lambda: owned_vultr_delete(_vstem, "0" * 8 + "-0000-0000-0000-" + "0" * 12))
+            red("owned vultr: no DELETE call was made", not any(m == "DELETE" for m, _p in _vcalls))
+            raises("owned vultr: an id that is not a uuid", lambda: owned_vultr_delete(_vstem, "../instances"))
+        finally:
+            globals()["vultr_api"] = _vsave
+        # Azure: the rule name must be the stem, on a server of the exact set bound to this stem's lane
+        red("owned azure: the stem is the rule name", par.azure_rule_owned(_vstem, _vstem))
+        for _rn in ("AllowAll", "cq7k2mp-b02", "cq7k2mp-b01 ", "CQ7K2MP-B01", "cq7k2mp-b01-x", "", "0.0.0.0"):
+            red("owned azure: the rule name %r is refused" % _rn, not par.azure_rule_owned(_vstem, _rn))
+        _acalls = []
+        raises("owned azure: a rule that is not the stem is never deleted", lambda: owned_azure_rule_delete(_vstem, "mr1214p-mysql-1", "AllowAllWindowsAzureIps", lambda *a: (_acalls.append(("get",) + a), (200, {"name": "x"}))[1], lambda *a: _acalls.append(("delete",) + a)))
+        raises("owned azure: the live server is never a target", lambda: owned_azure_rule_delete(_vstem, "pf-mysql-test", _vstem, lambda *a: (200, {"name": _vstem}), lambda *a: 200))
+        raises("owned azure: a server of the other lane", lambda: owned_azure_rule_delete(_vstem, "mr1214w-mysql-1", _vstem, lambda *a: (200, {"name": _vstem}), lambda *a: 200))
+        red("owned azure: nothing was called for a refused rule", not _acalls)
+        _ad = []
+        _ar = owned_azure_rule_delete(_vstem, "mr1214p-mysql-1", _vstem, lambda srv, nm: (_ad.append("get"), (404, {}) if _ad.count("get") > 1 else (200, {"name": nm}))[1], lambda srv, nm: (_ad.append("delete"), 200)[1])
+        red("owned azure: the rule of the stem on its own server is deleted and read 404", _ar["gone"] and _ad == ["get", "delete", "get"])
+        configure_lane(_lanes, "p")
+        # MUST 25: at most 8 characters of an id reach a log line
+        red("log: a 32-hex id is cut to 8 characters", clip_ids("token " + "ab12cd34" + "e" * 24 + " ok") == "token ab12cd34 ok")
+        red("log: a Vultr uuid is cut to 8 characters", clip_ids("instance 0a1b2c3d-1111-2222-3333-444455556666 x") == "instance 0a1b2c3d x")
+        red("log: a short id is left alone", clip_ids("id ab12cd34 x") == "id ab12cd34 x")
         # MUST 3, 5, 6: the names, and what a delete may reach
         red("owned: the stem's six shapes", all(par.owned("mr1214p-b07", n) for n in ("mr1214p-b07", "mr1214p-b07-x", "site-mr1214p-b07-a", "wp-mr1214p-b07", "wp-wfp-mr1214p-b07", "wp-wfp-probe-mr1214p-b07", "pf-sa-mr1214p-b07-m")))
         red("owned: a sibling box, another lane, a longer run id and a resident are not", not any(par.owned("mr1214p-b07", n) for n in ("mr1214p-b08", "mr1214w-b07", "mr1214p-b070", "postern", "wp-dispatch", "pf-purge-budget")))
@@ -3078,11 +3363,11 @@ def selftest(quiet=False):
             red("live_server_ref sees the %s name" % label, live_server_ref(enc))
         red("live_server_ref leaves a sprint name alone", not live_server_ref("rc1212-mysql.mysql.database.azure.com"))
         az_ok = "AZ_MYSQL_HOST=rc1212-mysql.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=rc1212admin\n%s=%s\n" % (AZ_SECRET_KEY, azpw)
-        _h12, _azf = "rc1212-mysql.mysql.database.azure.com", os.path.join(lead_tmp, "lane-p", "azure-admin-rc1212-mysql.env")
-        open(_azf, "w").write(az_ok)
+        _h12, _azf = "rc1212-mysql.mysql.database.azure.com", "azure-admin-rc1212-mysql.env"
+        INPUTS[_azf] = az_ok
         red("azure-admin-<server>.env: a good file loads", load_azure_admin(_h12)[AZ_SECRET_KEY] == azpw)
         raises("azure-admin-<server>.env: a host that is not in the set has no file name", lambda: load_azure_admin("pf-mysql-test.mysql.database.azure.com"))
-        open(_azf, "w").write(az_ok.replace("rc1212-mysql", "rc1212-pf-mysql-test"))
+        INPUTS[_azf] = az_ok.replace("rc1212-mysql", "rc1212-pf-mysql-test")
         raises("azure-admin-<server>.env: the live server name inside an otherwise valid host", lambda: load_azure_admin(_h12))
         _cak = check_azure_keys   # isolate the live-name check: the key rules below it would refuse this file too, which hides a removed check
         try:
@@ -3090,7 +3375,7 @@ def selftest(quiet=False):
             raises("azure-admin-<server>.env: the live server name is refused by its own check", lambda: load_azure_admin(_h12))
         finally:
             globals()["check_azure_keys"] = _cak
-        open(_azf, "w").write(az_ok.replace(azpw, '"' + azpw + '"'))
+        INPUTS[_azf] = az_ok.replace(azpw, '"' + azpw + '"')
         raises("azure-admin-<server>.env: a quoted password", lambda: load_azure_admin(_h12))
         files, h_, p_ = release(None, {"bin.dat": b"ab\x00cd", "gz.dat": b"\x1f\x8b\x08data", "ok.txt": b"clean\n"})
         red("a binary or compressed member is held back, not released", {f[0] for f in files} == {"results/ok.txt"} and h_ == 0)
@@ -3106,179 +3391,20 @@ def selftest(quiet=False):
     return (not fails), fails
 
 
-def _box_thread(attempt, stem, kind, kinds, exclusive):
-    """The thread of one box: its LIVE state is its own; an error here halts the account (MUST 7), not just this box."""
-    LIVE.bind(stem)
-    try:
-        run_job(attempt, stem, kind, kinds)
-    except Exception as ex:
-        log(stem, "job error", attempt, type(ex).__name__)
-        halt_all("job error %s in %s" % (type(ex).__name__, stem))
-        seat_note(attempt, "broker error; ask the lead")
-    finally:
-        try:
-            if exclusive:
-                par.exclusive_end(RUN_ROOT, JOB_ACCT, PREFIX)
-        finally:
-            LIVE.unbind()
-
-
-def main(argv=None):
-    a = list(sys.argv[1:] if argv is None else argv)
-    opts = {}
-    while a:
-        k = a.pop(0)
-        if k not in ("--lanes", "--lane", "--receipt") or not a:
-            print("usage: broker.py --lanes PATH --lane LETTER --receipt PATH | --scan P | --selftest"); return 2
-        opts[k] = a.pop(0)
-    if set(opts) != {"--lanes", "--lane", "--receipt"}:
-        print("usage: broker.py --lanes PATH --lane LETTER --receipt PATH | --scan P | --selftest"); return 2
-    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(s, _sig)
-    ok_, bad_ = selftest(quiet=True)   # MUST 11: every planted control goes red (and a clean set green) before the first real box
-    if not ok_:
-        print("SELFTEST FAILED: a planted control did not go red:", json.dumps(bad_)); return 2
-    try:
-        lanes, RECEIPT["lanes_bytes"] = par.read_lanes(opts["--lanes"])   # one read: the receipt hashes the bytes that were parsed (MUST 21)
-        configure_lane(lanes, opts["--lane"])
-        os.makedirs(os.path.join(S, "broker"), mode=0o700, exist_ok=True)
-        log("broker v5 start, lane", JOB, PREFIX, "account", JOB_ACCT[:8], "deadline", time.strftime("%H:%M:%SZ", time.gmtime(DEADLINE)), "max boxes", MAX_BOXES, "parallel", PARALLEL)
-        log("selftest ok: every planted control went red, the clean set went green")
-        acquire_lock()   # MUST 2: one process per lane; nothing is read or minted before this
-        RECEIPT["data"] = load_receipt(opts["--receipt"])   # MUST 21: no receipt, no start
-    except Refused as ex:
-        log("start refused:", ex); return 2
-    try:
-        kinds = preflight()
-    except Refused as ex:
-        log("preflight refused:", ex); return 2
-    log("job account", JOB_ACCT[:8], "results account", RESULTS_ACCT[:8], "results bucket", RESULTS_BUCKET)
-    sec, ids = secrets()
-    if not control_ok(sec, needles(sec, ids), ids):
-        log("scan control failed at start: refusing to run"); return 2
-    done, deferred, n = set(), set(), len(os.listdir(os.path.join(S, "state", "runs"))) if os.path.isdir(os.path.join(S, "state", "runs")) else 0   # boxes used survive a restart
-    log("boxes used so far", n)
-    running = {}   # stem -> (thread, kind, serial, exclusive)
-    why = "deadline"
-    try:
-        while time.time() < DEADLINE:
-            for st_ in [s_ for s_, v_ in running.items() if not v_[0].is_alive()]:
-                running.pop(st_)
-            if SIGNAL["n"]:
-                why = "interrupted: signal %d" % SIGNAL["n"]; break
-            if HALT["why"]:
-                why = "HALT: " + HALT["why"]; break
-            r = seat('ls -1 "$1/queue" 2>/dev/null', SEAT_DIR)
-            if r.returncode != 0:
-                log("queue ls rc", r.returncode)
-            names = r.stdout.decode(errors="replace").split()
-            if "STOP" in names:
-                why = "STOP"; break
-            ready = sorted(x[:-6] for x in names if x.endswith(".ready"))
-            if n >= MAX_BOXES and not running:
-                why = "box limit"; break
-            for a_ in ready:
-                if SIGNAL["n"] or HALT["why"]:   # no box starts after a signal or a halt; the next turn of the loop ends the broker
-                    break
-                if a_ in done or n >= MAX_BOXES or len(running) >= PARALLEL:
-                    continue
-                if not NAME.fullmatch(a_) or a_ + ".sh" not in names:
-                    done.add(a_); log("skip bad name or no .sh"); continue
-                try:
-                    kinds = load_kinds_checked()   # MUST 21: a kinds.json changed after the preflight halts the lane
-                    validate_kinds_static(kinds)
-                except Refused as ex:
-                    log("kinds.json refused:", ex); halt_all("kinds.json invalid or changed after the preflight: %s" % ex); break
-                verdict = gate(a_, load_json("assign.json", {}), kinds, load_json("mode.json"), os.path.exists(lead("HANDOVER")))
-                if verdict[0] == "defer":
-                    if a_ not in deferred:
-                        deferred.add(a_); log("deferred", a_, ":", verdict[1])
-                    continue
-                if verdict[0] == "refuse":
-                    done.add(a_); log("refused", a_, ":", verdict[1]); seat_note(a_, "broker: job not run (kind not defined by the lead); ask the lead"); continue
-                cfg = kinds[verdict[1]]
-                serial, excl = is_serial_kind(verdict[1], cfg), cfg.get("exclusive") is True
-                if (serial and any(v_[2] for v_ in running.values())) or (excl and running) or any(v_[3] for v_ in running.values()):
-                    if a_ not in deferred:
-                        deferred.add(a_); log("deferred", a_, ": a serial or exclusive row needs the lane to itself")
-                    continue
-                try:
-                    stem = par.stem_for(RECEIPT["inner"], a_, PREFIX)   # the plan's box for this job; read BEFORE the c1 marker, so no refusal here leaves a marker (ernst #2559 finding 9 a)
-                except Refused as ex:
-                    done.add(a_); log("refused", a_, ":", ex); seat_note(a_, "broker: job not run: %s" % ex); continue
-                if stem is None:
-                    done.add(a_); log("skip", a_, ": a job of another lane"); continue
-                if excl:
-                    try:
-                        check_exclusive_idle(cfg, time.time())   # MUST 9 (finding 9 c): #2549 holds no lane lock; the lead records it idle
-                        par.exclusive_begin(RUN_ROOT, JOB_ACCT, PREFIX)   # MUST 9: refused while any other lane lock or c1 marker is held
-                    except Refused as ex:
-                        done.add(a_); log("refused", a_, ":", ex); seat_note(a_, "broker: exclusive row not run: %s; ask the lead" % ex); continue
-                done.add(a_)
-                n += 1
-                try:
-                    stem = par.claim_stem(os.path.join(S, "state"), PREFIX, stem)   # an exclusive create under the lane lock; single-use (MUST 3)
-                except Refused as ex:
-                    if excl:
-                        par.exclusive_end(RUN_ROOT, JOB_ACCT, PREFIX)   # finding 9 a: a refusal after the marker removes it
-                    log("run id refused:", ex); halt_all("run id refused: %s" % ex); break
-                th = threading.Thread(target=_box_thread, args=(a_, stem, verdict[1], kinds, excl), name=stem, daemon=False)
-                running[stem] = (th, verdict[1], serial, excl)
-                th.start()
-            WAIT(30)
-    except KeyboardInterrupt as ex:
-        why = "interrupted: %s" % ex
-    finally:
-        for s_ in SIGS:  # a second signal can not abort the cleanup
-            signal.signal(s_, signal.SIG_IGN)
-        if why.startswith("HALT") or why.startswith("interrupted"):
-            try:
-                halt_all("broker end: " + why, account=False)   # the signal path, or another lane's halt: tokens, then boxes, for ALL live boxes of this lane
-            except Exception as ex:
-                log("HALT FAILED:", type(ex).__name__)
-        for stem_, v_ in list(running.items()):
-            v_[0].join(timeout=JOB_CAP_S + 6000)
-        try:
-            for d in LIVE.all():
-                if d.get("run") or d.get("tokens"):
-                    with LIVE.using(d):
-                        destroy_live(why)
-        except Exception as ex:
-            log("DESTROY_LIVE FAILED:", type(ex).__name__)
-        log("broker end:", why)
-        if log_fail_note():   # R1 lead 7: a log write that failed is reported at the end, not lost
-            print(log_fail_note(), flush=True)
-        try:
-            lv = vultr_leftovers()   # no box of the lane is live now: the lane-wide read
-            log("vultr %s* leftovers" % PREFIX, json.dumps(lv))
-            if any(lv[k] for k in lv):
-                log("VULTR %s* LEFTOVERS OR UNREADABLE AT BROKER END: the lead destroys them by hand" % PREFIX)
-        except Exception as ex:
-            log("VULTR LEFTOVER READ FAILED:", type(ex).__name__)
-        try:
-            rep = diff_and_sweep()   # lane-wide: allowed only because no box of the lane is live (MUST 3)
-            log("account diff at broker end", json.dumps(rep))
-            if not rep["clean"]:
-                log("ACCOUNT NOT BACK TO BASELINE at broker end: the lead reconciles by hand")
-        except Exception as ex:
-            log("ACCOUNT DIFF FAILED at broker end:", type(ex).__name__)
-    return 0
-
-
-
 def scan_cli(argv):
-    """--scan P --lanes PATH --lane LETTER --receipt PATH: the lane and the receipt are needed to know which server files the scan must find (ernst #2665 MUST 1). Exit 2 on a refusal."""
+    """--scan P --tag cqXXXX --lane LETTER --receipt PATH: the round and the receipt are needed to know which server inputs the scan must find (ernst #2665 MUST 1). The inputs come from the environment
+    (the named secrets of config.SECRET_NAMES, each checked against its pin by pins.py). Exit 2 on a refusal."""
     opts, a = {}, list(argv)
     while a:
         k = a.pop(0)
-        if k not in ("--scan", "--lanes", "--lane", "--receipt") or not a or k in opts:
+        if k not in ("--scan", "--tag", "--lane", "--receipt") or not a or k in opts:
             print(SCAN_USAGE); return 2
         opts[k] = a.pop(0)
-    if set(opts) != {"--scan", "--lanes", "--lane", "--receipt"}:
+    if set(opts) != {"--scan", "--tag", "--lane", "--receipt"}:
         print(SCAN_USAGE); return 2
     try:
-        lanes, RECEIPT["lanes_bytes"] = par.read_lanes(opts["--lanes"])
-        configure_lane(lanes, opts["--lane"])
+        inputs = inputs_from_env()   # every secret is checked against its pin first (MUST 31)
+        configure_round(opts["--lane"], opts["--tag"], inputs)
         RECEIPT["data"] = load_receipt(opts["--receipt"])
         check_receipt(RECEIPT["data"])
         return scan_main(opts["--scan"])
@@ -3286,7 +3412,7 @@ def scan_cli(argv):
         print("scan refused:", ex, ": could not measure"); return 2
 
 
-SCAN_USAGE = "usage: broker.py --scan P --lanes PATH --lane LETTER --receipt PATH"
+SCAN_USAGE = "usage: broker.py --scan P --tag cqXXXX --lane LETTER --receipt PATH"
 
 
 if __name__ == "__main__":
@@ -3295,4 +3421,5 @@ if __name__ == "__main__":
         sys.exit(0 if ok_ else 1)
     if "--scan" in sys.argv[1:]:
         sys.exit(scan_cli(sys.argv[1:]))
-    sys.exit(main())
+    print("usage: broker.py --selftest | " + SCAN_USAGE)
+    sys.exit(2)

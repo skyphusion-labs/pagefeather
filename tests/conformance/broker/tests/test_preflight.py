@@ -9,8 +9,8 @@ class Preflight(B4Case):
         """A complete mocked world for preflight(): lead files, box.env, Vultr, Cloudflare answers and a good receipt."""
         api, lb = self.lead_set()
         self.api = api
-        b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr"); open(b.VULTR_KEY_FILE, "w").write("vultr-key-0123456789abcdef\n")
-        open(os.path.join(self.tmp, "box.env"), "w").write("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=kid0123456789abcdef\nBOX_R2_SECRET=sec-0123456789abcdef-0123\n" % (b.RESULTS_ACCT, b.RESULTS_BUCKET))   # gitleaks:allow (a fake test value)
+        b.INPUTS["vultr.key"] = ("vultr-key-0123456789abcdef\n")
+        b.INPUTS["box.env"] = ("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=kid0123456789abcdef\nBOX_R2_SECRET=sec-0123456789abcdef-0123\n" % (b.RESULTS_ACCT, b.RESULTS_BUCKET))   # gitleaks:allow (a fake test value)
         self.lead("perm_allow.json", {"names": ["Workers Scripts Write"]})
         self.kinds = {"k1": {"cf": {"policies": [{"effect": "allow", "resources": {b.ACCT_KEY: "*"}, "permission_groups": [{"id": "g1"}]}], "life_s": 3600}, "doc": "kind-doc:1"}}
         self.routes = routes_for(api, b.JOB_ACCT, None)
@@ -60,10 +60,10 @@ class Preflight(B4Case):
         # assign: the lead's kind name per job (assign.json); site_kinds: the receipt's SITE_KIND per job, which is NOT a kinds.json key (several kinds share one SITE_KIND)
         self.arm_kinds(self.kinds, jobs=jobs, hosts=hosts, job_kinds=site_kinds or jk, assign=jk if assign is None else assign)
         for n in ("mr1214p-mysql-1", "mr1214p-mysql-2"):   # a re-arm starts from no server file
-            if os.path.exists(b.lead("azure-admin-%s.env" % n)):
-                os.unlink(b.lead("azure-admin-%s.env" % n))
+            if ("azure-admin-%s.env" % n in b.INPUTS):
+                b.INPUTS.pop("azure-admin-%s.env" % n, None)
         for n in files:
-            open(b.lead("azure-admin-%s.env" % n), "w").write("AZ_MYSQL_HOST=%s%s\nAZ_MYSQL_ADMIN_USER=u%s\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % (n, self.AZ, n.replace("-", ""), AZPW))
+            b.INPUTS["azure-admin-%s.env" % n] = "AZ_MYSQL_HOST=%s%s\nAZ_MYSQL_ADMIN_USER=u%s\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % (n, self.AZ, n.replace("-", ""), AZPW)
 
     def test_an_azure_job_with_a_host_and_its_file_starts(self):
         """The control of the four tests below: the good world passes, so a refusal there is the defect under test and nothing else."""
@@ -115,15 +115,6 @@ class Preflight(B4Case):
         self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214w-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})   # a2 is lane w's: its host is lane w's check
         self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])
 
-    def test_an_old_azure_admin_env_in_the_lane_dir_refuses_the_start(self):
-        """ernst #2665 SHOULD 6: the rc1212 single file is no longer read, so a copy left behind is refused loudly, with or without an azure kind."""
-        self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})
-        open(b.lead("azure-admin.env"), "w").write("AZ_MYSQL_ADMIN_PASSWORD=%s\n" % AZPW)
-        self.assertIn("azure-admin.env", self.refuses("an old single file"))
-        self.arm()
-        open(b.lead("azure-admin.env"), "w").write("x=y\n")
-        self.assertIn("azure-admin.env", self.refuses("an old single file, no azure kind"))
-
     def test_no_receipt_no_start(self):
         """MUST 21: a missing receipt refuses the start; so does one that is not a pass, or changed."""
         self.arm(); b.RECEIPT["data"] = None
@@ -134,11 +125,11 @@ class Preflight(B4Case):
         self.assertIn("digest", self.refuses("edited after the digest"))
 
     def test_each_precondition_refuses(self):
-        self.arm(); os.unlink(os.path.join(b.LEAD_DIR, "baseline_%s.json" % PAID[:8])); self.refuses("no baseline")
+        self.arm(); b.INPUTS.pop("baseline.json", None); self.refuses("no baseline")
         self.arm(); self.lead("baseline_%s.json" % PAID[:8], dict(state()[1], account=FREE)); self.refuses("baseline of another account")
         self.arm(); self.kinds["k1"]["azure"] = True; self.arm_kinds(self.kinds); self.refuses("azure kind with no azure-admin.env")   # re-armed: the receipt matches, so the azure rule is the refusal
         self.arm(); self.arm_kinds({"k1": dict(self.kinds["k1"], doc="uses pf-mysql-test")}); self.refuses("live server named in kinds.json")
-        self.arm(); open(os.path.join(self.tmp, "box.env"), "w").write("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=k\nBOX_R2_SECRET=s\n" % (b.JOB_ACCT, b.RESULTS_BUCKET))
+        self.arm(); b.INPUTS["box.env"] = ("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\nBOX_R2_KEY_ID=k\nBOX_R2_SECRET=s\n" % (b.JOB_ACCT, b.RESULTS_BUCKET))
         self.refuses("the results endpoint is the job account")
         self.arm(); par.write_halt(b.RUN_ROOT, b.JOB_ACCT, "a halt"); self.assertIn("halt", self.refuses("the account is halted").lower())
 

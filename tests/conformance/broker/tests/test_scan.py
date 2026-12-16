@@ -144,8 +144,8 @@ class LogAndBoxEnv(B4Case):
         b.LOG_FAIL["n"] = 0
 
     def test_boxenv_waits_ten_minutes_for_the_box_to_start(self):
-        open(os.path.join(b.S, "box.env"), "w").write("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\n" % (b.RESULTS_ACCT, b.RESULTS_BUCKET))
-        b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr.key"); open(b.VULTR_KEY_FILE, "w").write("vultr-key-0123456789abcdef\n")
+        b.INPUTS["box.env"] = ("BOX_R2_ENDPOINT=https://%s.r2.cloudflarestorage.com\nBOX_R2_BUCKET=%s\n" % (b.RESULTS_ACCT, b.RESULTS_BUCKET))
+        b.INPUTS["vultr.key"] = ("vultr-key-0123456789abcdef\n")
         e = b.boxenv("rc1212-b01")
         self.assertEqual(e["BOX_STARTED_WAIT_S"], "600")
 
@@ -179,12 +179,11 @@ class ScanCli(B4Case):
 
     def make_sources(self, azure=False):
         """Every value source the scan expects, as files (the VALUES come from the patched static_secret_values)."""
-        b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr.key")
-        for p, v in ((b.VULTR_KEY_FILE, "v\n"), (os.path.join(b.S, "box.env"), "BOX_R2_SECRET=x\n"), (b.lead("mint.tok"), "m\n"), (b.lead("sweep.tok"), "s\n"), (b.lead("pscale-admin.tok"), "p\n")):
-            open(p, "w").write(v)
+        for k, v in (("vultr.key", "v\n"), ("box.env", "BOX_R2_SECRET=x\n"), ("mint.tok", "m\n"), ("sweep.tok", "s\n"), ("pscale-admin.tok", "p\n")):
+            b.INPUTS[k] = v
         self.lead("kinds.json", {"k": {"cf": {}, "azure": azure}})
         if azure:
-            open(b.lead("azure-admin-rc1212-mysql.env"), "w").write("AZ_MYSQL_ADMIN_PASSWORD=x\n")
+            b.INPUTS["azure-admin-rc1212-mysql.env"] = "AZ_MYSQL_ADMIN_PASSWORD=x\n"
 
     def setUp(self):
         super().setUp()
@@ -308,10 +307,10 @@ class SideFilesF1(B4Case):
 
 class SelfTest(B4Case):
     def test_selftest_passes_and_restores_state(self):
-        before = (b.JOB, b.JOB_ACCT, b.RESULTS_ACCT, b.LEAD_DIR)
+        before = (b.JOB, b.JOB_ACCT, b.RESULTS_ACCT, b.SPRINT, b.RUN_ROOT)
         ok, bad = b.selftest(quiet=True)
         self.assertTrue(ok, bad); self.assertEqual(bad, [])
-        self.assertEqual((b.JOB, b.JOB_ACCT, b.RESULTS_ACCT, b.LEAD_DIR), before)
+        self.assertEqual((b.JOB, b.JOB_ACCT, b.RESULTS_ACCT, b.SPRINT, b.RUN_ROOT), before)
 
     def run_cli(self, path, *args):
         return subprocess.run([sys.executable, "-I", path] + list(args), capture_output=True, text=True, cwd=self.tmp, timeout=300)
@@ -324,7 +323,7 @@ class SelfTest(B4Case):
     def mutant(self, old, new, which="broker.py"):
         """One mutant of broker.py or parallel.py in its own dir (the other file is copied beside it); the selftest of that copy must go red."""
         d = os.path.join(self.tmp, "mut"); os.makedirs(d, exist_ok=True)
-        for fn in ("broker.py", "parallel.py"):
+        for fn in ("broker.py", "parallel.py", "config.py", "pins.py"):
             shutil.copy(os.path.join(OUT, fn), os.path.join(d, fn))
         src = open(os.path.join(OUT, which)).read()
         self.assertEqual(src.count(old), 1, "the mutation target must occur exactly once: " + old[:60])
@@ -371,7 +370,6 @@ class SelfTest(B4Case):
             ("the space form of the mysql password flag dropped", '(?:-p\\S|--password[ \\t]+\\S)', '(?:-p\\S)'),
             ("lz4 and 7z not unscannable", 'b"\\x04\\x22\\x4d\\x18", b"7z\\xbc\\xaf\\x27\\x1c", b"\\xff\\xfe"', 'b"\\xff\\xfe"'),
             ("base64 text of a compressed stream not seen", "    if _B64_STREAM.search(d):", "    if False:"),
-            ("the lane lock never exclusive", "    try:\n        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    except OSError:\n        os.close(fd)", "    try:\n        pass\n    except OSError:\n        os.close(fd)", "parallel.py"),
             ("a name of another box owned", "    return any(_starts(name, p) for p in _form_prefixes(stem))", "    return any(name.startswith(p) for p in _form_prefixes(stem))", "parallel.py"),
             ("the delete gate ignores ownership", '    if classify(scope, baseline, kind, name, oid) != "owned":', "    if False:", "parallel.py"),
             ("the delete gate ignores the read by id", "        if read_name(kind, oid) != name:", "        if False:", "parallel.py"),
@@ -380,7 +378,7 @@ class SelfTest(B4Case):
             ("the host is a pattern, not exact", "    return isinstance(host, str) and not host_denied(host) and host in SPRINT_AZURE_HOSTS", "    return isinstance(host, str) and host.endswith('.mysql.database.azure.com')", "parallel.py"),
             ("the results split never asserted", "    if RESULTS_ACCT is None or RESULTS_ACCT == JOB_ACCT:", "    return True\n    if RESULTS_ACCT is None or RESULTS_ACCT == JOB_ACCT:"),
             ("a lane account allowed as the results account", "    if RESULTS_ACCT in LANES.lane_accounts():", "    if False:"),
-            ("the lane's own results bucket not asserted", '    if RESULTS_BUCKET != LANE.results_bucket or RESULTS_BUCKET != "mr1214%s-results" % JOB:', "    if False:"),
+            ("the lane's own results bucket not asserted", '    if RESULTS_BUCKET != LANE.results_bucket or RESULTS_BUCKET != LANES.results["buckets"].get(JOB):', "    if False:"),
             ("a read-back naming the results account allowed", "    if RESULTS_ACCT and RESULTS_ACCT in json.dumps(pols, sort_keys=True):", "    if False:"),
         ]
         for label, old, new, *which in muts:
