@@ -677,6 +677,19 @@ Each request owns a writable SQLite memory buffer and releases it
 when the connection closes. The staged Store API still carries and
 restores the existing logical snapshots between requests.
 
+### Use dedicated WooCommerce order tables in a test fixture
+
+Pass `--woocommerce-hpos` together with `--woocommerce` when staging
+a fresh SQLite fixture. WooCommerce creates its order tables, stores
+orders there, and uses the request-local order cache. The test
+fixture leaves synchronization with legacy post storage disabled.
+Existing site data needs its own migration.
+
+The 128 MiB local runner completed checkout and read the order in a
+fresh invocation. The checkout snapshot contained the matching
+`wc-on-hold` row in `wp_wc_orders`. Hosted checkout remains subject
+to the FastEdge request deadline.
+
 ### Compare signed SQLite page snapshots with logical snapshots
 
 Add `--binary-state` to the binary-seed command to carry SQLite pages

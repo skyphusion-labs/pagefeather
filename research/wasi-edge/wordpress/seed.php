@@ -15,6 +15,14 @@ if (is_file(WP_PLUGIN_DIR . '/' . $woo_plugin)) {
         throw new RuntimeException($activation->get_error_message());
     }
     WC_Install::install();
+    if (($argv[3] ?? '') === '--woocommerce-hpos') {
+        update_option('woocommerce_custom_orders_table_data_sync_enabled', 'no');
+        update_option('woocommerce_custom_orders_table_enabled', 'yes');
+        update_option('woocommerce_hpos_datastore_caching_enabled', 'yes');
+        if (!\Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled()) {
+            throw new RuntimeException('WooCommerce could not enable the SQLite order tables');
+        }
+    }
     update_option('woocommerce_bacs_settings', ['enabled' => 'yes', 'title' => 'Bank transfer']);
     update_option('woocommerce_default_country', 'US:CA');
     $product = new WC_Product_Simple();

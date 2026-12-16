@@ -159,6 +159,13 @@ read-back. Both hosted repeats passed the cart checks and reached
 checkout, where FastEdge returned 532.
 [FastEdge WooCommerce route context results](../../docs/results-raw/wasi-gcore-woo-route-context-2026-12-16.json)
 
+A fresh SQLite fixture also completed the local flow with WooCommerce
+order tables and legacy synchronization disabled. A separate request
+found the saved order in `wp_wc_orders`. Three hosted runs passed the
+cart checks and returned 532 at checkout, including the build staged
+with the repository flag.
+[FastEdge WooCommerce order-table results](../../docs/results-raw/wasi-gcore-woo-hpos-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

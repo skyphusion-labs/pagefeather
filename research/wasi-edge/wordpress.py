@@ -60,7 +60,8 @@ def stage_mysql_bridge(output):
         shutil.copyfile(RUNTIME / 'php' / name, content / name)
 
 
-def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, browser_site=False, mysql_bridge=False):
+def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, browser_site=False,
+          mysql_bridge=False, woo_hpos=False):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(sqlite_checkout), *args], text=True).strip()
 
@@ -109,8 +110,10 @@ def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, brow
 
     with tempfile.TemporaryDirectory(prefix='pf-wasi-seed-') as temporary:
         seed = Path(temporary) / 'fixture.sqlite'
-        subprocess.run(['php', str(fixture / 'seed.php'), str(site.resolve()), str(seed)],
-                       check=True, stdout=subprocess.DEVNULL)
+        seed_command = ['php', str(fixture / 'seed.php'), str(site.resolve()), str(seed)]
+        if woo_hpos:
+            seed_command.append('--woocommerce-hpos')
+        subprocess.run(seed_command, check=True, stdout=subprocess.DEVNULL)
         with sqlite3.connect(seed) as database:
             statements = '\n'.join(database.iterdump()) + '\n'
         if binary_seed:
@@ -146,6 +149,8 @@ def main():
         command.add_argument('archive', type=Path)
         command.add_argument('output', type=Path)
     stage_site.add_argument('--woocommerce', type=Path, help='The WooCommerce ZIP pinned by the runtime')
+    stage_site.add_argument('--woocommerce-hpos', action='store_true',
+                            help='Use dedicated WooCommerce order tables in the fresh SQLite fixture')
     stage_site.add_argument('--browser-site', action='store_true', help='Keep browser assets in the site fixture')
     stage_site.add_argument('--binary-seed', action='store_true', help='Also stage the binary SQLite seed for the WASI fixture')
     stage_site.add_argument('--mysql-bridge', action='store_true', help='Use the Pagefeather MySQL bridge for the hosted database experiment')
@@ -156,7 +161,10 @@ def main():
         if args.command == 'pack':
             pack(args.archive, args.output)
         else:
-            stage(args.archive, args.sqlite_checkout, args.output, args.woocommerce, args.binary_seed, args.browser_site, args.mysql_bridge)
+            if args.woocommerce_hpos and not args.woocommerce:
+                parser.error('--woocommerce-hpos requires --woocommerce')
+            stage(args.archive, args.sqlite_checkout, args.output, args.woocommerce, args.binary_seed,
+                  args.browser_site, args.mysql_bridge, args.woocommerce_hpos)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 
