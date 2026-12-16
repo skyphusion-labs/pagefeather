@@ -27,7 +27,7 @@ import pins  # noqa: E402
 b = T.b
 
 FAILS = []
-CONSTS = {"job_account": "32ce15b8" + "a" * 24, "results_account": "b7fc7545" + "b" * 24, "zone_id": "c" * 32, "results_bucket": "pf-conf-results", "azure_admin_user": "pfadmin"}
+CONSTS = {"job_account": K.TEST_ACCOUNT, "results_account": "b7fc7545" + "b" * 24, "zone_id": "c" * 32, "results_bucket": "pf-conf-results", "azure_admin_user": "pfadmin"}
 ACC = CONSTS["job_account"]
 SHA = "a" * 40
 TAG = "cq7k2m"
@@ -112,7 +112,7 @@ class World:
             rows += [{"id": t["id"], "name": t["name"], "policies": t["policies"], "expires_on": t["expires_on"]} for t in self.tokens.values() if t["alive"]]
             return ok(rows)
         lists = {base + "/workers/scripts": [dict(id=s, modified_on="2026-01-01T00:00:00Z", etag="e") for s in self.scripts] or [{"id": "resident", "modified_on": "2026-01-01T00:00:00Z", "etag": "e1"}],
-                 base + "/storage/kv/namespaces": [{"id": "c" * 32, "title": "kvres"}], base + "/hyperdrive/configs": [{"id": "d" * 32, "name": "hdres", "origin": {"host": "ok.example.com"}}],
+                 base + "/storage/kv/namespaces": [{"id": "c" * 32, "title": "kvres"}], base + "/hyperdrive/configs": [{"id": "d" * 32, "name": "hdres", "origin": {"host": self.opt.get("hd_host", "ok.example.com")}}],
                  base + "/r2/buckets": {"buckets": [{"name": "resbucket"}]}, base + "/d1/database": [{"uuid": "d1-uuid-0001", "name": "resdb"}],
                  base + "/workers/dispatch/namespaces": [], base + "/subscriptions": [{"id": "f" * 32, "rate_plan": {"id": "r2_paid"}}], base + "/workers/durable_objects/namespaces": [],
                  base + "/workers/subdomain": {"subdomain": "sub"}, "/zones": [{"id": "e" * 32, "name": "z.site"}], base + "/vectorize/v2/indexes": [], base + "/queues": [],
@@ -147,6 +147,13 @@ class World:
                 return 204, {}
             return (200, {"firewall_group": {"id": iid, "description": self.fws[iid]}}) if iid in self.fws else (404, {})
         return 404, {}
+
+    def leftovers(self, stem=None):
+        """Fake of broker.vultr_leftovers (which calls urllib directly, not b.vultr_api): same shape, over this world."""
+        pre = b.PREFIX if not stem else stem
+        mine = lambda s: (s[len("pfbox-"):] if s.startswith("pfbox-") else s).startswith(pre)
+        return {"instances": [v["label"] for v in self.instances.values() if mine(v["label"])] + [i["label"] for i in self.extra_instances if mine(i["label"])],
+                "firewall_groups": [d for d in self.fws.values() if mine(d)]}
 
     # --- box.py
     def box(self, run, *args, timeout=900):
@@ -267,8 +274,8 @@ def run(world, env, workers=1, fn=None):
     """Runs START with the fakes installed. Returns (result or Stop, captured stdout)."""
     stream = io.StringIO()
     out = LS.Out(stream=stream, summary_path=None)
-    saved = (b.cf, b.vultr_api, b.box, b.s3)
-    b.cf, b.vultr_api, b.box, b.s3 = world.cf, world.vultr, world.box, world.s3
+    saved = (b.cf, b.vultr_api, b.box, b.s3, b.vultr_leftovers)
+    b.cf, b.vultr_api, b.box, b.s3, b.vultr_leftovers = world.cf, world.vultr, world.box, world.s3, world.leftovers
     try:
         ctx = make_ctx(world, env, out, workers)
         try:
@@ -276,12 +283,14 @@ def run(world, env, workers=1, fn=None):
         except T.Stop as s:
             return s, stream.getvalue(), ctx
     finally:
-        b.cf, b.vultr_api, b.box, b.s3 = saved
+        b.cf, b.vultr_api, b.box, b.s3, b.vultr_leftovers = saved
 
 
 def record_of(world):
-    rec = R.open_signed(world.r2[R.record_key(RUN)], SECRETS["RUN_RECORD_HMAC_KEY"])
-    return rec
+    class S:
+        list_keys = staticmethod(lambda pre: sorted(k for k in world.r2 if k.startswith(pre)))
+        get = staticmethod(lambda k: (200, world.r2[k]) if k in world.r2 else (404, b""))
+    return R.read_record(S, SECRETS["RUN_RECORD_HMAC_KEY"], RUN)
 
 
 def states(rec):
@@ -309,7 +318,7 @@ if isinstance(res, dict):
     check("the record verifies with the key and holds primaries plus spares", len(rec["stems"]) == 4 and rec["state"] == "open" and rec["sha"] == SHA and rec["mode"] == "canary")
     check("both primaries are released, the spares are still planned", [st[s] for s in ("cq7k2mp-b02", "cq7k2mp-b04")] == ["released", "released"] and st["cq7k2mp-b12"] == st["cq7k2mp-b14"] == "planned")
     check("the spares are the same kind, number 10 + n", {e["stem"]: e["kind"] for e in rec["stems"]}["cq7k2mp-b12"] == "p-paid-dosql")
-    check("the counter rose with each write and the history holds every counter", rec["counter"] == 1 + 2 * 3 and all(R.history_key(RUN, i) in w.r2 for i in range(1, rec["counter"] + 1)))
+    check("the counter rose with each write and the history holds every counter", rec["counter"] == 1 + 2 * 3 and sorted(k for k in w.r2 if k.startswith(R.history_prefix(RUN))) == [R.history_key(RUN, i) for i in range(1, rec["counter"] + 1)])
     check("the record carries a token id and an instance id for each released box", all("token_id" in e and "instance_id" in e for e in rec["stems"] if e["state"] == "released"))
     check("the signed baseline verifies", RD.open_baseline(RUN, w.r2[RD.baseline_key(RUN)], SECRETS["RUN_RECORD_HMAC_KEY"])["account"] == ACC)
     check("the round lock is held by this run (COLLECT releases it)", w.r2[R.LOCK_KEY] == RUN.encode())
@@ -384,6 +393,9 @@ check("control: the residents are not counted and not touched", isinstance(res, 
 w = World(d1_tables=0)
 res, log, _ = run(w, env_for("p-paid-dosql"))
 check("a D1 that reads 0 tables refuses D1_ZERO_TABLES (#2763) and nothing is minted", isinstance(res, T.Stop) and res.code == "D1_ZERO_TABLES" and not w.tokens and record_of(w)["state"] == "closed")
+w = World(hd_host="pf-mysql-test.mysql.database.azure.com")
+res, log, _ = run(w, env_for("p-paid-dosql"))
+check("a Hyperdrive config pointing at pf-mysql refuses HYPERDRIVE_GUARD and nothing is minted (MUST 21)", isinstance(res, T.Stop) and res.code == "HYPERDRIVE_GUARD" and not w.tokens)
 w = World(scripts=["cqaaaap-b01-worker"])
 res, log, _ = run(w, env_for("p-paid-dosql"))
 check("a stem-shaped name already on the account refuses BASELINE_STEM_NAME (MUST 21)", isinstance(res, T.Stop) and res.code == "BASELINE_STEM_NAME" and not w.tokens)
@@ -449,7 +461,7 @@ check("cleanup never touches a lock another run holds", res == 0 and w3.r2[R.LOC
 # ============ 7. forged and replayed records are never acted on ===============================================================
 w = World(ip="10.1.2.3")
 run(w, env_for("p-approach-a"))
-key = R.record_key(RUN)
+key = max(k for k in w.r2 if k.startswith(R.history_prefix(RUN)))
 forged = bytearray(w.r2[key])
 forged[40] ^= 1
 w.r2[key] = bytes(forged)

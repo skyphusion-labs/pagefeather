@@ -69,7 +69,7 @@ class Fake:
 
 f = Fake()
 st = S.RecordStore(EP, "pf-results", "kid", "sec", f, lambda: now)
-k = R.record_key("run0123456789ab")
+k = R.history_key("run0123456789ab", 1)
 st.put(k, b"hello")
 check("put then get reads the bytes back", st.get(k) == (200, b"hello"))
 check("exists reads True, then False after a delete", st.exists(k) and (st.delete(k) or True) and not st.exists(k))

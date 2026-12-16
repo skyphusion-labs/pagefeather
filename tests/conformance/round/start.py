@@ -48,6 +48,7 @@ import pins  # noqa: E402
 
 SECRET_NAMES = ["CF_MINT_TOKEN", "CF_READ_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY",
                 "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"] + [BC.azure_secret_name(s) for s in K.AZURE_SERVERS]
+GH_APP_ID = 6258046      # the conformance GitHub App (a repo constant, never a variable: MUST 31.5); START holds no App key, COLLECT and the results PR use it
 AZURE_NAMES = ("AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID")
 INPUT_NAMES = ("START_SHA", "START_MODE", "START_KINDS", "START_TAG", "START_RUN_ID", "START_MERGED")
 VULTR_CAP_PREFIX = b.BOX_LABEL_PREFIX
@@ -132,15 +133,14 @@ def start_inputs(secrets, consts):
 
 # ---- the record, written ahead and after each step (MUST 15, 19) ------------------------------------------------------------
 class Recorder:
-    """The run record in R2. Every update is checked by record.check_advance, written to the history key first and then to the live key. One lock: boxes update from threads."""
+    """The run record in R2. ONE write path (record.write_record: exclusive create of the history object of the new counter, step checked by check_advance) and ONE read path
+    (record.read_record). One lock: boxes update from threads."""
 
     def __init__(self, store, key, rec):
         self.store, self.key, self.rec, self.lock = store, key, rec, threading.Lock()
 
     def write_first(self):
-        data = R.seal(self.rec, self.key)
-        self.store.put(R.history_key(self.rec["run_id"], self.rec["counter"]), data)
-        self.store.put(R.record_key(self.rec["run_id"]), data)
+        R.write_record(self.store, self.key, self.rec)
 
     def update(self, stem=None, state=None, close=False, **ids):
         with self.lock:
@@ -153,10 +153,7 @@ class Recorder:
                     e.update(ids)
             if close:
                 new["state"] = "closed"
-            R.check_advance(self.rec, new)
-            data = R.seal(new, self.key)
-            self.store.put(R.history_key(new["run_id"], new["counter"]), data)
-            self.store.put(R.record_key(new["run_id"]), data)
+            R.write_record(self.store, self.key, new, self.rec)
             self.rec = new
             return new
 
@@ -165,19 +162,11 @@ class Recorder:
 
 
 def load_record(store, key, run_id):
-    """Read and VERIFY the record of this run: MAC, schema, run id, the newest history counter (replay), and the plan rebuilt from its own inputs (ernst #2766 note 3)."""
-    c, data = store.get(R.record_key(run_id))
-    if c == 404:
-        return None
-    if c != 200:
-        raise Stop("record-read", "RECORD_UNREADABLE")
+    """Read and VERIFY the record of this run (record.read_record: whole chain, MAC, run binding), then the plan rebuilt from its own inputs (ernst #2766 note 3)."""
     try:
-        rec = R.open_signed(data, key)
-        if rec["run_id"] != run_id:
-            raise Refused("RUN_ID_BAD", "the record is for another run")
-        pre = "%s%s/h/" % (R.RECORD_PREFIX, run_id)
-        R.check_not_replayed(rec, [n for n in (R.history_counter(k, run_id) for k in store.list_keys(pre)) if n is not None])
-        P.plan_matches_record(rec)
+        rec = R.read_record(store, key, run_id)
+        if rec is not None:
+            P.plan_matches_record(rec)
     except Refused as e:
         raise Stop("record-read", e.code)
     return rec
@@ -197,7 +186,7 @@ def run_preflight(plan, lanes_bytes, kinds_bytes, run_root):
     with open(os.path.join(d, "plan.json"), "w") as f:
         json.dump(plan, f)
     rp = os.path.join(d, "receipt.json")
-    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C", "HOME": d}
+    env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "LC_ALL": "C", "HOME": d}   # PATH is not a secret; the runner image and a dev box differ
     if os.environ.get("TMPDIR"):
         env["TMPDIR"] = os.environ["TMPDIR"]
     try:
@@ -205,6 +194,8 @@ def run_preflight(plan, lanes_bytes, kinds_bytes, run_root):
                            env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3000)
     except (OSError, subprocess.SubprocessError):
         raise Stop("preflight", "PREFLIGHT_NOT_RUN")
+    with open(os.path.join(d, "report.txt"), "w") as f:     # kept in the private run root, never echoed
+        f.write(r.stdout[-20000:] + r.stderr[-5000:])
     if r.returncode != 0 or not os.path.isfile(rp):
         raise Stop("preflight", "PREFLIGHT_FAILED")   # the report is not echoed: a job text can hold a name
     try:
@@ -298,7 +289,7 @@ def teardown_stem(ctx, arm, sub, jobs, e):
     ok = ok and not sw["left"]
     dz = b.destroy_box(stem, e.get("instance_id") or instance_id_of(stem))
     ok = bool(dz.get("gone")) and ok
-    c, _ = b.s3("GET", "box/%s/creds.env" % stem)
+    c, _ = b.s3("GET", R.assert_box_key("box/%s/creds.env" % stem, stem))
     return ok and c == 404
 
 
@@ -309,36 +300,38 @@ def teardown_round(ctx, run_id, secrets, store, key, arm, sub, rec=None, recorde
     ours = lock[0] == 200 and lock[1] == run_id.encode()
     if rec is None:
         if ours:
-            guard("teardown", R.release_lock, store)
+            guard("teardown", R.release_lock, store, run_id)
             return "closed"
         return "nothing"
     if rec["state"] == "closed":
         return "closed"
     rc = recorder or Recorder(store, key, rec)
-    live = [e for e in rc.rec["stems"] if e["state"] not in ("torn_down", "failed")]
+    live = [e for e in rc.rec["stems"] if e["state"] != "torn_down"]
     plan = P.plan_matches_record(rc.rec)
     jobs = {j["box"]: j for j in plan["plan"]["jobs"]}
     tag = rc.rec["stems"][0]["stem"][:6]
-    if any(e["state"] != "planned" for e in live):
-        c, data = store.get(RD.baseline_key(run_id))
-        if c != 200:
-            raise Stop("teardown", "BASELINE_DOC_UNREADABLE")
+    # The baseline is written BEFORE the first mint, so its absence proves nothing was minted. With it present a `planned` stem may still own a token (START died between the mint and its record
+    # update, MUST 19), so EVERY stem is swept by NAME, whatever the record says.
+    c, data = store.get(RD.baseline_key(run_id))
+    if c == 200:
         baseline = guard("teardown", RD.open_baseline, run_id, data, key)
         allow = json.dumps({"names": sorted({n for k in K.PERMISSIONS.values() for n in k})})
-        for lane in sorted({lane_of(e["stem"]) for e in live if e["state"] != "planned"}):
+        for lane in sorted({lane_of(e["stem"]) for e in live}):
             inputs = start_inputs(secrets, ctx.consts)
             inputs.update({"baseline.json": json.dumps(baseline), "perm_allow.json": allow})
             guard("teardown", b.configure_round, lane, tag, inputs, ctx.run_root, ctx.consts)
             guard("teardown", b.load_round_state)
-            for e in [x for x in live if lane_of(x["stem"]) == lane and x["state"] != "planned"]:
+            for e in [x for x in live if lane_of(x["stem"]) == lane]:
                 gone = guard("teardown", teardown_stem, ctx, arm, sub, jobs, rc.entry(e["stem"]))
                 reached = rc.entry(e["stem"])["state"] in ("released", "ended")
                 rc.update(e["stem"], "torn_down" if (gone and not reached) else "kept")
+    elif c != 404:
+        raise Stop("teardown", "BASELINE_DOC_UNREADABLE")
     for e in [x for x in rc.rec["stems"] if x["state"] == "planned"]:
-        rc.update(e["stem"], "torn_down")
+        rc.update(e["stem"], "torn_down")      # no baseline: nothing was minted
     if all(e["state"] == "torn_down" for e in rc.rec["stems"]):
         rc.update(close=True)
-        guard("teardown", R.release_lock, store)
+        guard("teardown", R.release_lock, store, run_id)
         return "closed"
     return "open"
 
@@ -462,7 +455,7 @@ def _run(ctx, st):
     for lane in lanes:
         guard("config", b.configure_round, lane, tag, dict(inputs, **{"baseline.json": json.dumps(baseline), "perm_allow.json": allow_json}), ctx.run_root, ctx.consts)
         for j in [x for x in plan["jobs"] if x["lane"] == lane]:
-            code, _ = b.s3("GET", "box/%s/creds.env" % j["box"])
+            code, _ = b.s3("GET", R.assert_box_key("box/%s/creds.env" % j["box"], j["box"]))
             if code != 404:
                 raise Stop("creds", "CREDS_KEY_LEFT")
     out.say("START done: run %s, %d boxes released, deadline %d" % (inp["run_id"], len(stems), rc.rec["deadline"]))
@@ -486,7 +479,7 @@ def start_one_box(ctx, st, rc, job, assign, rendered, abort=None):
         raise Stop("create", "BOX_NO_INSTANCE_ID")
     rc.update(stem, "created", instance_id=iid)
     if job.get("mysql_host"):
-        ip = box_ip(ctx, stem, iid)
+        ip = guard("firewall", box_ip, ctx, stem, iid)
         guard("firewall", FW.open_rule, st["arm"], st["sub"], job["mysql_host"], stem, ip, None, ctx.sleep)
     if abort.is_set():
         return None
@@ -508,6 +501,9 @@ def _run_lane(ctx, st, rc, lane, jobs, assign, rendered):
             start_one_box(ctx, st, rc, job, assign, rendered, abort)
         except Stop as s:
             failures.append(s)
+            abort.set()
+        except Refused as e:
+            failures.append(Stop("box", e.code))
             abort.set()
         except Exception:
             failures.append(Stop("box", "INTERNAL_ERROR"))

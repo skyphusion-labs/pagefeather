@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Structure of .github/workflows/conformance-start.yml (ernst TM-CA1216 MUST 3, 4, 5, 31). python3 -I tests/conformance/round/workflow_test.py
+
+A line-level reading (no YAML library: the CI step runs with the stdlib only). Each rule is also run against a MUTATED copy of the file to prove the rule can fail.
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+import start as T  # noqa: E402
+
+WF = os.path.join(HERE, "..", "..", "..", ".github", "workflows", "conformance-start.yml")
+FAILS = []
+
+
+def check(label, cond):
+    print(("ok   " if cond else "FAIL ") + label)
+    if not cond:
+        FAILS.append(label)
+
+
+def problems(text):
+    """Every rule, as a list of violated rule names."""
+    bad = []
+    lines = text.splitlines()
+    code = [re.sub(r"\s+#.*$", "", l) for l in lines if not l.lstrip().startswith("#")]
+    body = "\n".join(code)
+    on = re.search(r"^on:\n((?:  .*\n|\n)+)", body + "\n", re.M)
+    trig = set(re.findall(r"^  ([a-z_]+):", on.group(1), re.M)) if on else set()
+    if trig != {"workflow_dispatch"}:
+        bad.append("trigger-not-only-workflow_dispatch")
+    if not re.search(r"^permissions: \{\}\s*$", body, re.M):
+        bad.append("top-level-permissions-not-empty")
+    for m in re.finditer(r"uses:\s*(\S+)", body):
+        if not re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", m.group(1)):
+            bad.append("action-not-pinned-by-sha")
+    if re.search(r"\bvars\.", body):
+        bad.append("vars-context-used")
+    names = set(re.findall(r"secrets\.([A-Z0-9_]+)", body))
+    if not names <= set(T.SECRET_NAMES) | {"GITHUB_TOKEN"}:
+        bad.append("secret-not-in-pin-set")
+    if not set(T.SECRET_NAMES) <= names:
+        bad.append("pinned-secret-never-passed")
+    # inputs reach a script only through env: an `${{ inputs.* }}` or `github.event.*` on a run: line or in a script body is refused
+    for i, l in enumerate(code):
+        if re.search(r"\$\{\{\s*(inputs|github\.event|github\.head_ref)", l) and not re.match(r"\s+[A-Z_]+:\s", l) and not re.match(r"\s+(ref|if):", l):
+            bad.append("expression-outside-env")
+    if re.search(r"run:.*\$\{\{", body):
+        bad.append("expression-in-run-line")
+    jobs = re.split(r"^  ([a-z_]+):\n", body.split("\njobs:\n", 1)[1] if "\njobs:\n" in body else "", flags=re.M)
+    J = {jobs[i]: jobs[i + 1] for i in range(1, len(jobs) - 1, 2)}
+    if set(J) != {"gate", "approve", "start", "notify"}:
+        bad.append("jobs-not-gate-approve-start-notify")
+    for n, t in J.items():
+        if "timeout-minutes:" not in t:
+            bad.append("no-timeout-" + n)
+    idt = [n for n, t in J.items() if "id-token: write" in t]
+    if idt != ["start"]:
+        bad.append("id-token-not-only-on-start")
+    if "secrets." in J.get("gate", "") or "environment:" in J.get("gate", ""):
+        bad.append("gate-holds-secret-or-environment")
+    if "environment: conformance-unmerged" not in J.get("approve", ""):
+        bad.append("approve-environment")
+    if not re.search(r"environment: conformance\n", J.get("start", "")):
+        bad.append("start-environment")
+    if "secrets." in J.get("approve", "") or "secrets." in J.get("notify", ""):
+        bad.append("secret-outside-start")
+    if re.search(r"^\s+ref:", J.get("start", ""), re.M):
+        bad.append("start-checks-out-the-sha-under-test")
+    if "if: ${{ always() }}" not in J.get("start", "") or "start.py cleanup" not in J.get("start", ""):
+        bad.append("no-always-cleanup-step")
+    if not re.search(r"group: conformance-round\n\s+cancel-in-progress: false", body):
+        bad.append("concurrency")
+    if re.search(r"set -x|curl -v|ACTIONS_STEP_DEBUG|--verbose", text):
+        bad.append("tracing")
+    return sorted(set(bad))
+
+
+text = open(WF).read()
+check("the shipped workflow breaks no rule", problems(text) == [])
+mutations = {
+    "trigger-not-only-workflow_dispatch": ("workflow_dispatch:", "pull_request:\n  workflow_dispatch:"),
+    "top-level-permissions-not-empty": ("permissions: {}\n\nconcurrency", "permissions: write-all\n\nconcurrency"),
+    "action-not-pinned-by-sha": ("actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          fetch-depth", "actions/checkout@v4\n        with:\n          fetch-depth"),
+    "vars-context-used": ("GH_REPO: ${{ github.repository }}", "GH_REPO: ${{ vars.REPO }}"),
+    "secret-not-in-pin-set": ("CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}", "CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}\n          X: ${{ secrets.OTHER }}"),
+    "pinned-secret-never-passed": ("RUN_RECORD_HMAC_KEY: ${{ secrets.RUN_RECORD_HMAC_KEY }}", "RUN_RECORD_HMAC_KEY: x"),
+    "expression-in-run-line": ("run: python3 -I tests/conformance/round/start.py gate", "run: python3 -I tests/conformance/round/start.py gate ${{ inputs.sha }}"),
+    "id-token-not-only-on-start": ("permissions:\n      contents: read\n    outputs:\n      merged", "permissions:\n      contents: read\n      id-token: write\n    outputs:\n      merged"),
+    "gate-holds-secret-or-environment": ("  gate:\n    runs-on: ubuntu-latest", "  gate:\n    environment: conformance\n    runs-on: ubuntu-latest"),
+    "start-checks-out-the-sha-under-test": ("persist-credentials: false\n      - name: START", "persist-credentials: false\n          ref: ${{ inputs.sha }}\n      - name: START"),
+    "no-always-cleanup-step": ("if: ${{ always() }}\n        env:", "if: ${{ success() }}\n        env:"),
+    "concurrency": ("cancel-in-progress: false", "cancel-in-progress: true"),
+    "tracing": ("run: python3 -I tests/conformance/round/start.py cleanup", "run: set -x; python3 -I tests/conformance/round/start.py cleanup"),
+    "no-timeout-gate": ("    timeout-minutes: 10\n", ""),
+}
+for rule, (a, b) in mutations.items():
+    ok = a in text
+    check("mutation %s: the needle exists in the workflow" % rule, ok)
+    if ok:
+        check("mutation %s: the rule goes red" % rule, rule in problems(text.replace(a, b)))
+print("\n%s: %d failed" % ("FAILED" if FAILS else "all passed", len(FAILS)))
+sys.exit(1 if FAILS else 0)

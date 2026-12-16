@@ -23,7 +23,7 @@ MAX_BASELINE_BYTES = 4 * 1024 * 1024
 
 
 def baseline_key(run_id):
-    R.record_key(run_id)   # validates the run id
+    R.check_run_id(run_id)
     return "%s%s/baseline.json" % (R.RECORD_PREFIX, run_id)
 
 
