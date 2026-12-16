@@ -35,6 +35,7 @@ Engine tests that ran in no workflow (#1010)
 WP-CLI allowlist under the code lock (issue #1258)
 WP-CLI operator endpoint (issue #1258)
 Every engine test is named in a workflow (#1010)
+Every test file in the repo is run by a workflow or is on the allowlist (#1867)
 Engine tests read the engine source through one helper (#1994)
 The pure helpers of the engine, and no undefined name in runtime/index.js or runtime/index/*.mjs (#1995)
 The email area runs as code (#1996)
@@ -138,6 +139,7 @@ load test CLEANUP cancels queued order emails for the orders it deletes (#1145)
 load test classes a plain post as post and a Woo product as product (#691)
 load test skips stock-managed products and keeps each non-2xx Store API code, never a body (#296)
 load.py ERRLOG keeps every failed request's headers, session values redacted
+load.py against a stub Store API, no add-item or checkout without a Nonce, no 401 counted (issue #40)
 load test 1102 counter counts 5xx only (issue #394)
 page-stale probe measures old stock on a cached page, with its controls (#628)
 the #724 live-run driver and its scorer, against a stub site (#598)
@@ -234,7 +236,10 @@ c1 strips the operator headers before the container, as b2 does (#1432)
 c1 deploy check tests
 c1 rollout wait tests
 c1 boot log watch tests
+terraform test of the bunny and ssh-source roots, providers mocked (#1867)
 deploy Terraform locks hold every platform's hashes (issue #1382)
+uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=26]
+research/bunny-edge tests (#1867)
 tools/box throwaway box tool, part 1 of 3 (issue #1327)
 tools/box throwaway box tool, part 2 of 3 (issue #1327)
 tools/box throwaway box tool, part 3 of 3 (issue #1327)

@@ -50,7 +50,27 @@ def lanes_text(mut=None):
 LEAD_FILES = {"lanes.json": lanes_text(), "lane-p/kinds.json": '{"k": "p"}\n', "lane-w/kinds.json": '{"k": "w"}\n'}   # plan.example.json lead_files
 
 
-def run(plan, name, only=None, files=None):
+def tree_copy(name, edits):
+    """A copy of the repo under test (tracked and new files, no .git) in the test's own temp dir, with edits {repo path: (old, new)} applied to the COPY.
+    Returns the copy's preflight.sh. #2688 ernst N1: a red case never writes the tracked tree, so a kill mid-test cannot leave a changed broker.py behind."""
+    import shutil
+    repo = os.path.dirname(os.path.dirname(HERE))
+    dst = os.path.join(T, "tree-" + name)
+    r = subprocess.run(["git", "-C", repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], capture_output=True, check=True)
+    for f in [x for x in r.stdout.decode().split("\0") if x]:
+        src = os.path.join(repo, f)
+        if os.path.isfile(src) and not os.path.islink(src):
+            os.makedirs(os.path.dirname(os.path.join(dst, f)), exist_ok=True)
+            shutil.copy2(src, os.path.join(dst, f))
+    for rel, (old, new) in edits.items():
+        p = os.path.join(dst, rel)
+        body = open(p).read()
+        assert body.count(old) == 1, (rel, old)
+        open(p, "w").write(body.replace(old, new))
+    return os.path.join(dst, "tests", "conformance", "preflight.sh")
+
+
+def run(plan, name, only=None, files=None, sh=None):
     d = os.path.join(T, name)
     os.makedirs(d)
     for fn, body in dict(LEAD_FILES, **(files or {})).items():
@@ -58,7 +78,7 @@ def run(plan, name, only=None, files=None):
         open(os.path.join(d, fn), "w").write(body)
     pp = os.path.join(d, "plan.json")
     json.dump(plan, open(pp, "w"))
-    cmd = ["bash", SH, "--plan", pp, "--receipt", os.path.join(d, "receipt.json")] + (["--only", only] if only else [])
+    cmd = ["bash", sh or SH, "--plan", pp, "--receipt", os.path.join(d, "receipt.json")] + (["--only", only] if only else [])
     r = subprocess.run(cmd, capture_output=True, text=True, env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"})
     return r.returncode, r.stdout + r.stderr, os.path.join(d, "receipt.json")
 
@@ -67,8 +87,8 @@ def failed_names(out):
     return [l[5:].split(":")[0] for l in out.splitlines() if l.startswith("FAIL ")]
 
 
-def red_on(label, plan, check, name, only="p-approach-a", files=None):
-    rc, out, _ = run(plan, name, only, files)
+def red_on(label, plan, check, name, only="p-approach-a", files=None, sh=None):
+    rc, out, _ = run(plan, name, only, files, sh)
     f = failed_names(out)
     ok("%s: exit 1" % label, rc == 1, out[-400:])
     ok("%s: %s is named red" % (label, check), any(x.startswith(check) for x in f), "failed: %s" % f)
@@ -115,11 +135,40 @@ ok("the real box-job.sh job fits the broker cap (the RC1 defect: 96 KB against 6
 big = mk(text) + "# " + "x" * (cap + 1 - len(mk(text).encode())) + "\n"
 red_on("job over the broker cap", plan, "job-size", "jobcap", files={"job.sh": big})
 
+print("mr1214 RC1: box.py refuses the broker's BOX_OUTPUTS for a job that names out.tgz")
+bp = os.path.join(HERE, "broker", "broker.py")
+bsrc = open(bp).read()
+ok("the green run names box-outputs ok", "ok   box-outputs" in green_out, green_out[-600:])
+red_on("broker outputs results.tgz?", base(), "box-outputs", "boxout",
+       sh=tree_copy("boxout", {"tests/conformance/broker/broker.py": ('BOX_OUTPUTS = "out.tgz STOP.txt?"', 'BOX_OUTPUTS = "results.tgz?"')}))
+ok("the tracked broker.py is untouched by the box-outputs red case (N1: the copy was changed)", open(bp).read() == bsrc)
+
+print("mr1214 #2688 ernst sweep: the dry run gets exactly the broker's creds, so a job that refuses them goes red offline")
+ok("the green run names creds-contract ok", "ok   creds-contract" in green_out, green_out[-600:])
+jtext = open(os.path.join(HERE, "box-job.sh")).read()
+allow = "      NAMESPACE|WFP_OUTBOUND|WFP_SITEMAP_TITLE|WFP_PROBE|WFP_STATE_BUCKET) ;;"
+ok("box-job.sh allows the broker's box names", allow in jtext)
+nonames = jtext.replace(allow + "", "", 1)
+red_on("box-job.sh without the broker names on its creds allowlist (exit 19 on every box)", plan, "dry-run", "nonames", files={"job.sh": mk(nonames)})
+fb = jtext[jtext.index("if [ -z \"${BROWSER_RUN_TOKEN:-}\" ]; then"):jtext.index("stack_env || { log")]
+nofb = jtext.replace(fb, "", 1)
+assert nofb != jtext
+red_on("box-job.sh with no Browser Run fallback (set -u, no BROWSER_RUN_TOKEN from the broker)", plan, "dry-run", "nofallback", files={"job.sh": mk(nofb)})
+pl = base(); pl["jobs"][0]["creds"] = {"BROWSER_RUN_TOKEN": "pfpreflight-browser-" + "b" * 20}
+red_on("a fake key the broker never hands out", pl, "creds-contract", "extrakey")
+red_on("broker.py without the box names in PUBLIC_KEYS", base(), "creds-contract", "nopub",
+       sh=tree_copy("nopub", {"tests/conformance/broker/broker.py": (' + AZ_PUBLIC_KEYS + BOX_NAME_KEYS   #', ' + AZ_PUBLIC_KEYS   #')}))
+pl = base(); pl["jobs"][0]["inputs"]["STATE_BUCKET_NAME"] = "mr1214p-b01-tfstate"
+red_on("a job input that names another state bucket than the broker's", pl, "dry-run", "twonames")
+pl = base(); pl["jobs"][0]["inputs"]["STATE_BUCKET_NAME"] = "mr1214p-b01-state"
+rc, out, _ = run(pl, "samename", "p-approach-a")
+ok("the control: a job input equal to the broker's name is green", rc == 0, out[-800:])
+
 print("mr1214 upgrade rows (#2547): ARMS=upgrade is a job the preflight runs, and refuses a bad input")
 def upgrade_plan(**extra):
     pl = base(); jb = pl["jobs"][0]
     jb["inputs"] = {"SITE_KIND": "approach-a", "SITE_TAG": "mr1214p", "SITE_WP": "mr1214pb01a", "SITE_WC": "mr1214pb01b", "SITE_WCAPI": "mr1214pb01c",
-                    "STATE_BUCKET_NAME": "mr1214p-b01-tfstate", "MYSQL_PROVIDER": "azure", "ARMS": "upgrade"}
+                    "MYSQL_PROVIDER": "azure", "ARMS": "upgrade"}   # no stack names: the broker's creds name the stack (box-job.sh broker_names)
     jb["inputs"].update(extra); jb["token_ttl_s"] = 14400; jb["token_life_reason"] = "upgrade row: one arm bound 3600 s plus 7200 s, one box"
     return pl
 rc, out, _ = run(upgrade_plan(), "upg-green", "p-approach-a")
@@ -159,7 +208,7 @@ rc, out, _ = run(plan, "acct8")
 ok("an account in the plan is refused: it comes from lanes.json (MUST 2)", rc == 1 and "plan" in failed_names(out), out[-500:])
 
 print("MUST 21 and the guard checks")
-plan = base(); del plan["jobs"][1]["inputs"]["NAMESPACE"]; plan["jobs"][1]["inputs"]["NAMESPACE"] = "wp-wfp"
+plan = base(); plan["jobs"][1]["inputs"]["NAMESPACE"] = "wp-wfp"
 red_on("a default NAMESPACE (the live stack's name)", plan, "owned-names", "own1", only="w-b-dosql")
 plan = base(); plan["jobs"][0]["inputs"]["STATE_BUCKET_NAME"] = "wp-on-cf-tfstate"
 red_on("the live state bucket", plan, "owned-names", "own2")
