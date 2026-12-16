@@ -127,7 +127,7 @@ case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lis
 esac
 NSENS=$(set -- $SITE_SENSITIVE; echo $#)
 standalone() { case $SITE_KIND in approach-a|paid-dosql) return 0;; esac; return 1; }   # a Worker made by deploy/deploy.sh, state in deploy/terraform (R2); no WfP stack
-mysql_tier() { case $SITE_KIND in a|approach-a) return 0;; esac; return 1; }   # the tiers that have a MySQL database per site
+mysql_tier() { case $SITE_KIND in b-dosql|paid-dosql) return 1;; esac; return 0; }   # every tier but the two b-dosql ones has a MySQL database per site (an unknown tier is refused by TIER_BAD, after the MySQL rules)
 STACK_SITEMAP=""
 export SITE_KIND STATE_BUCKET_NAME
 SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
@@ -405,7 +405,7 @@ register_site_values() {  # register_site_values <site>: prints a line for final
 cron_default() { grep -aoE 'CRON_INTERVAL_MS\)? \|\| [0-9]+' "$PFD/runtime/index.js" 2>/dev/null | head -1 | grep -o '[0-9]*$' || true; }
 cron_readback() {  # cron_readback <site>: the value the deploy recorded for the site, read from its media bucket
   local s=$1 b j v; j=$ROOT/settings-$s.json
-  ! standalone || { echo "not read back here (a deploy.sh site: deploy.sh: deploy.sh reads it; there is no deploy/wfp record)"; return 0; }
+  ! standalone || { echo "not read back here (approach A or Paid DO: deploy.sh: deploy.sh reads it; there is no deploy/wfp record)"; return 0; }
   b=$(tf_out "$s" media_bucket 2>/dev/null) && [ -n "$b" ] || { echo "unreadable (no media bucket name from terraform)"; return 0; }
   ( stack_env && cd "$PFD" && tmo 60 python3 -I deploy/wfp/site_settings.py get "$b" "$j" ) >/dev/null 2>&1 || { echo "unreadable (no settings record in the bucket)"; return 0; }
   v=$(jq -r '.settings.CRON_INTERVAL_MS // empty' "$j" 2>/dev/null); rm -f "$j"
@@ -523,9 +523,7 @@ load_sample() {  # load_sample <site>: the sample store into <site>; returns non
   # $ROOT written after the source pointed at a file that is not there, so the load never ran on the fixture.
   local sample=$ROOT/sample-store.sql.gz
   # kind a (#1478): the loader reads the login from the environment (the password stays in this one subshell, MUST 7); mysql_env runs BEFORE lib.sh, which resets ROOT
-  ( if [ "$SITE_KIND" = a ]; then mysql_env WP; fi
-    if [ "$SITE_KIND" = paid-dosql ]; then export SITE_SOURCE=deploy NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"; unset SITE_ORIGIN; fi   # the loader reads a deploy.sh site from its R2 state
-    stack_env && cd "$PFD" && . deploy/wfp/lib.sh && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
+  ( if [ "$SITE_KIND" = a ]; then mysql_env WP; fi; stack_env && cd "$PFD" && . deploy/wfp/lib.sh && if [ "$SITE_KIND" = paid-dosql ]; then export SITE_SOURCE=deploy NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"; unset SITE_ORIGIN; fi && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
   local rc=$?
   log "sample_store_c_exit:$rc"
   if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1$([ "$SITE_KIND" = a ] && echo ' by the job through the mysql client, kind a, #1478') (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; jobfail "sample store not loaded into $1 (exit $rc)"; fi
