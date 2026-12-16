@@ -236,6 +236,20 @@ cov_red("the gate step removed", "      - name: Coverage floors (PHP dialect and
 cov_red("the self-test step removed", "run: python3 -I tests/ci/coverage_gate_test.py", "run: true", "does not run tests/ci/coverage_gate_test.py")
 red("coverage with a needs", ci[:cov_at] + ci[cov_at:].replace("    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    needs: [ci-doctor]\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", 1), want="the coverage job has `needs:`")
 red("no coverage job", ci.replace("\n  coverage:\n", "\n  coverage-renamed:\n", 1), want="no job with id coverage")
+# ernst's plants against the key denylist (pr 2694 review, c01 to c10): each is one edit of the coverage job and must fail the exact pin
+PIN = "is not the pinned text"
+cov_red("c01 a quoted if on the gate step", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n" + '        "if": false\n', PIN)
+cov_red("c02 a quoted continue-on-error on the gate step", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n" + "        'continue-on-error': true\n", PIN)
+cov_red("c03 an if with a space before the colon", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n" + "        if : false\n", PIN)
+cov_red("c04 a shell on the gate step that exits 0", COV_RUN, COV_RUN + "        shell: echo {0}\n", PIN)
+cov_red("c05 a job-level default shell", "    timeout-minutes: 30\n", "    timeout-minutes: 30\n    defaults:\n      run:\n        shell: echo {0}\n", PIN)
+cov_red("c06 a quoted job-level if", "    timeout-minutes: 30\n", "    timeout-minutes: 30\n    \"if\": false\n", PIN)
+cov_red("c07 a quoted job-level continue-on-error", "    timeout-minutes: 30\n", "    timeout-minutes: 30\n    \"continue-on-error\": true\n", PIN)
+cov_red("c08 BASE_SHA is the head sha, the pinned text kept in a comment", "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n",
+        "          # BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n          BASE_SHA: ${{ github.event.pull_request.head.sha }}\n", PIN)
+cov_red("c09 a step that rewrites the gate script", "      - name: Coverage floors", "      - name: Rewrite the gate\n        run: echo 'sys.exit(0)' > tests/ci/coverage_gate.py\n      - name: Coverage floors", PIN)
+cov_red("c10 a working-directory on the gate step", COV_RUN, COV_RUN + "        working-directory: runtime\n", PIN)
+check("the exact pin: a comment line added to the coverage job stays green", cs.check(ci[:cov_at] + ci[cov_at:].replace("      - name: Coverage floors", "      # a comment\n      - name: Coverage floors", 1), others, base, nightly) == [])
 check("coverage is not in a path filter and not in ci.needs", "coverage" not in cs.parse(ci)["ci"]["needs"] and not re.search(r"^\s+(paths|paths-ignore):", ci.split("\njobs:", 1)[0], re.M))
 print("ci_split_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

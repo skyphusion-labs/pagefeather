@@ -316,6 +316,41 @@ def setup_errs(p, job):
     return errs
 
 
+# The whole `coverage` job, line for line (#2636, ernst TM-CT1216-16; comments and blank lines are skipped). Any other key, a quoted
+# or spaced spelling, a `shell:`, `defaults`, `working-directory`, another BASE_SHA or an extra step is a failure; a wanted change is a
+# change to this constant in the same PR, which is the reviewed act. The readable checks below it only say what went wrong.
+COVERAGE_LINES = [
+    '  coverage:',
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 30',
+    '    steps:',
+    '      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0',
+    '        with:',
+    '          persist-credentials: false',
+    '      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0',
+    '        with:',
+    "          node-version: '22'",
+    '      - name: Install pcov',
+    '        run: |',
+    '          sudo apt-get update -q && sudo apt-get install -y -q php-cli php-pcov',
+    '          v=$(php -r \'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;\')',
+    '          echo "runner PHP $v"',
+    '          sudo phpenmod -v "$v" -s cli pcov',
+    '          php -m | grep -i pcov',
+    '      - name: Fetch the SQLite driver',
+    '        run: |',
+    '          git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration',
+    '          git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"',
+    '      - name: Install the runtime locked dependencies (the JS tests import fflate)',
+    '        run: npm ci --prefix runtime --ignore-scripts --no-audit --no-fund',
+    '      - name: The coverage gate proves itself red (planted defects)',
+    '        run: python3 -I tests/ci/coverage_gate_test.py',
+    '      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)',
+    '        env:',
+    '          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}',
+    '        run: python3 -I tests/ci/coverage_gate.py',
+]
+
 COV_GATE_RUN = "run: python3 -I tests/ci/coverage_gate.py"
 COV_NODE = "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=22]"
 COV_BASE_ENV = "BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
@@ -329,6 +364,9 @@ def coverage_errs(jobs):
     j = jobs["coverage"]
     f = j["fields"]
     errs = []
+    if ["  coverage:"] + code_lines("\n".join(j["lines"])) != COVERAGE_LINES:
+        errs.append("the coverage job is not the pinned text in tests/ci/ci_split.py (COVERAGE_LINES): a key, a spelling, a `shell:`, "
+                    "`defaults`, `working-directory`, a BASE_SHA or a step changed; a wanted change is an edit of COVERAGE_LINES in the same PR (ernst TM-CT1216-16)")
     for bad in ("if", "continue-on-error", "name", "needs", "strategy", "permissions", "concurrency"):
         if bad in f:
             errs.append("the coverage job has `%s:`; the job id is the required context and nothing may skip, soften or rename it (ernst TM-CT1216-16)" % bad)

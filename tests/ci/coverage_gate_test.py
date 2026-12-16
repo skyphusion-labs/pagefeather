@@ -38,24 +38,47 @@ check("floor lowered with its log line -> green", cg.ratchet_errs(LOGGED, BASE) 
 check("log line for another drop -> red", any("dropped" in e for e in cg.ratchet_errs(LOW + "lowered 2026-12-16 php 60 55 pagefeather#2636\n", BASE)))
 check("log line for the other key -> red", any("dropped" in e for e in cg.ratchet_errs(LOW + "lowered 2026-12-16 js 60.5 55 pagefeather#2636\n", BASE)))
 BASE_LOGGED = BASE + "lowered 2026-12-16 php 60.5 55 pagefeather#2636\n"
-check("a log line that the base already had is not a new act -> red", any("dropped" in e for e in cg.ratchet_errs(LOGGED, BASE_LOGGED.replace("php 60.5", "php 60.5"))))
+check("a log line that the base already had is not a new act -> red", any("dropped" in e for e in cg.ratchet_errs(LOGGED, BASE_LOGGED)))
 check("a malformed line in the floor file -> red", cg.parse_floors(BASE + "php 1e9\n")[2] != [])
 check("the same key twice -> red", cg.parse_floors(BASE + "php 1\n")[2] != [])
 check("the base has no floor file (first change) -> only the head is checked", cg.ratchet_errs(BASE, None) == [])
 check("the base floor file is unreadable -> red", cg.ratchet_errs(BASE, "garbage\n") != [])
 
-# 3. a deleted test that removes a JS module from the report goes red: the denominator is every file on disk
+# 3. a deleted test that removes a JS module from the report goes red: the denominator is every pinned file, in lines
 files = ["runtime/index/a.mjs", "runtime/index/b.mjs", "runtime/index/c.mjs"]
 full = {"runtime/index/a.mjs": (100, 90), "runtime/index/b.mjs": (100, 80), "runtime/index/c.mjs": (100, 10)}
+disk = {f: 100 for f in files}
 gone = {k: v for k, v in full.items() if k != "runtime/index/c.mjs"}  # the only test of c.mjs deleted: c leaves the report
-before = cg.js_percent(full, files)[0]
-after, per = cg.js_percent(gone, files)
-naive = sum(100.0 * h / f for f, h in gone.values()) / len(gone)  # what a report-only mean would say
-check("a module out of the report scores 0 %% (%s)" % per["runtime/index/c.mjs"], per["runtime/index/c.mjs"] == 0.0)
+before = cg.js_percent(full, files, disk)[0]
+after, per = cg.js_percent(gone, files, disk)
+naive = 100.0 * sum(h for f, h in gone.values()) / sum(f for f, h in gone.values())  # what a report-only total would say
+check("a module out of the report counts its disk lines as found, none hit %s" % (per["runtime/index/c.mjs"],), per["runtime/index/c.mjs"] == (100, 0))
 check("the percent after the deletion (%.1f) is lower than before (%.1f)" % (after, before), after < before)
-check("a report-only mean would have gone UP (%.1f > %.1f): the instrument sees what it must" % (naive, before), naive > before)
-fl = {"php": 0.0, "js": round(before, 2)}
-check("so the deleted test goes red against the floor", any("js coverage" in e for e in cg.measure_errs({"php": 1.0, "js": after}, fl)))
+check("a report-only total would have gone UP (%.1f > %.1f): the instrument sees what it must" % (naive, before), naive > before)
+check("so the deleted test goes red against the floor", any("js coverage" in e for e in cg.measure_errs({"php": 1.0, "js": after}, {"php": 0.0, "js": round(before, 2)})))
+# SHOULD-1 (ernst): five one-line modules at 100 % must not hide a lost test. Pinned list: a module not on the list fails; on the list, lines weigh.
+pad = ["runtime/index/zz-pad-%s.mjs" % c for c in "abcde"]
+disk_pad = ["runtime/index/a.mjs", "runtime/index/b.mjs", "runtime/index/c.mjs"] + pad
+check("a module on disk and not in the pinned list -> red", any("zz-pad-a.mjs is not in" in e for e in cg.module_errs(files, disk_pad)))
+check("a pinned module not on disk -> red", any("not on disk" in e for e in cg.module_errs(files + ["runtime/index/gone.mjs"], files)))
+check("the pinned list equals the disk -> green", cg.module_errs(files, files) == [])
+many = {"runtime/index/m%d.mjs" % i: (200, 100) for i in range(4)}
+many["runtime/index/weak.mjs"] = (200, 160)
+fm = list(many)
+lost = dict(many, **{"runtime/index/weak.mjs": (200, 0)})  # a test lost: weak.mjs drops to 0 hit
+padded = dict(lost, **{p: (1, 1) for p in pad})
+tot_before = cg.js_percent(many, fm)[0]
+tot_padded = cg.js_percent(padded, fm + pad)[0]
+check("with line totals, five one-line modules do not hide the lost test (%.2f -> %.2f)" % (tot_before, tot_padded), tot_padded < tot_before - 10)
+check("a pinned list line that is not runtime/index/NAME.mjs -> error", cg.parse_modules("runtime/index/a.mjs\n../x.mjs\n")[1] != [])
+check("an empty pinned list -> error", cg.parse_modules("# only a comment\n")[1] != [])
+check("the real pinned list parses and equals the disk", cg.parse_modules(open(os.path.join(cg.ROOT, cg.MODULES_FILE), encoding="utf-8").read())[1] == []
+      and cg.module_errs(cg.parse_modules(open(os.path.join(cg.ROOT, cg.MODULES_FILE), encoding="utf-8").read())[0], cg.index_files()) == [])
+# MUST-1 (ernst): any node:coverage directive in a module hides lines
+for d in ("/* node:coverage disable */", "/* node:coverage ignore next */", "// node:coverage enable", "/* node:coverage ignore next 3 */"):
+    check("the directive %r in a module -> red" % d, cg.directive_errs({"runtime/index/php-request.mjs": "const a = 1;\n" + d + "\nconst b = 2;\n"}) != [])
+check("a module with no directive -> green", cg.directive_errs({"runtime/index/a.mjs": "export const a = 1;\n"}) == [])
+check("no real runtime/index module holds a node:coverage directive", cg.directive_errs({f: open(os.path.join(cg.ROOT, f), encoding="utf-8").read() for f in cg.index_files()}) == [])
 
 # 4. an unparsable or missing number goes red
 good = "coverage php/d1-dialect.php: 70 of 100 lines, 70.0%\n"
@@ -70,12 +93,40 @@ check("a lcov hit count over the found count -> None", cg.parse_lcov("SF:a.mjs\n
 check("output with no lcov record (another reporter, a changed format) -> None", cg.parse_lcov("TAP version 13\nok 1 - x\n") is None)
 check("a good lcov parses", cg.parse_lcov("SF:./a.mjs\nLF:4\nLH:3\nend_of_record\n") == {"a.mjs": (4, 3)})
 check("an empty file list has no percent", cg.js_percent({}, []) is None)
+check("a report of zero lines has no percent", cg.js_percent({"a.mjs": (0, 0)}, ["a.mjs"]) is None)
 
 # 5. the base sha: none on a pull_request is a failure, none on a schedule is not
 check("no BASE_SHA on pull_request -> error", cg.base_floor_text("", "pull_request")[1] is not None)
 check("no BASE_SHA on merge_group -> error", cg.base_floor_text("", "merge_group")[1] is not None)
 check("no BASE_SHA on schedule -> allowed", cg.base_floor_text("", "schedule") == (None, None))
 check("a BASE_SHA that is not a sha -> error", cg.base_floor_text("main; echo x", "pull_request")[1] is not None)
+
+# SHOULD-2 (ernst): a base without the floor file passes only at the first introduction (the base has no gate script either)
+class R:
+    def __init__(self, rc=0, out="", err=""):
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+
+def fake(tree, show="php 1\njs 1\n", fetch_rc=0):
+    """A runner over a base tree: the set of paths present at the base."""
+    def runner(cmd):
+        if cmd[1] == "fetch":
+            return R(fetch_rc)
+        if cmd[1] == "ls-tree":
+            return R(0, cmd[-1] + "\n" if cmd[-1] in tree else "")
+        if cmd[1] == "show":
+            return R(0, show)
+        return R(1, "", "unexpected")
+    return runner
+
+
+SHA = "a" * 40
+check("first introduction: the base has neither file -> allowed", cg.base_floor_text(SHA, "pull_request", fake(set())) == (None, None))
+check("rename bypass: the base has the gate but not the floor file -> red", cg.base_floor_text(SHA, "pull_request", fake({cg.GATE_FILE}))[1] is not None)
+check("the base has both -> its floor text", cg.base_floor_text(SHA, "pull_request", fake({cg.GATE_FILE, cg.FLOOR_FILE})) == ("php 1\njs 1\n", None))
+check("the base has the floor file only -> its floor text", cg.base_floor_text(SHA, "pull_request", fake({cg.FLOOR_FILE}))[0] is not None)
+check("a failed fetch -> red", cg.base_floor_text(SHA, "pull_request", fake(set(), fetch_rc=1))[1] is not None)
+check("a failed ls-tree is an error, not an absent file", cg.base_floor_text(SHA, "pull_request", lambda c: R(1, "", "boom") if c[1] == "ls-tree" else R(0))[1] is not None)
 
 print("coverage_gate_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

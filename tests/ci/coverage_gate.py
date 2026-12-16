@@ -14,9 +14,12 @@ Rules (each has a planted proof in tests/ci/coverage_gate_test.py):
   * Floor ratchet (TM-CT1216-14): the floor file at head is compared with the floor file at BASE_SHA (the PR base or the merge
     group base). A lower value fails unless the head file carries a line `lowered DATE KEY FROM TO ISSUE` for exactly that
     drop that the base file did not have. That line is the reviewed act. No base sha on a pull_request or merge_group event
-    fails; a schedule or workflow_dispatch run has no base, so only the measured-versus-floor check runs there.
-  * Fixed denominator (TM-CT1216-15): the JS percent is the mean of the line percent of EVERY runtime/index/*.mjs file on disk;
-    a file that is not in the report counts 0 %, so deleting the one test that loads a module cannot raise the number.
+    fails; a base without the floor file passes only when it also has no coverage_gate.py (the first introduction); a schedule or workflow_dispatch run has no base, so only the measured-versus-floor check runs there.
+  * Fixed denominator (TM-CT1216-15): the JS percent is total lines hit over total lines found across the modules pinned in
+    tests/ci/coverage-modules.txt. The list must equal the runtime/index/*.mjs files on disk (a new module fails until it is
+    added, a removed one until it is dropped), so five one-line modules cannot hide a lost test. A module that is not in the
+    report counts its non-blank lines on disk as found and none as hit, so deleting the one test that loads it cannot raise the
+    number. A `node:coverage` directive in any of them fails (it hides lines from the report).
   * Fail closed: a missing or unparsable number is a failure, never 0 and never a pass.
 The floor is read from the file, so the job text holds no floor literal (tests/ci/ci_split.py checks that).
 """
@@ -29,6 +32,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FLOOR_FILE = "tests/ci/coverage-floor.txt"
+MODULES_FILE = "tests/ci/coverage-modules.txt"
+GATE_FILE = "tests/ci/coverage_gate.py"
 KEYS = ("php", "js")
 NUM = r"[0-9]+(?:\.[0-9]+)?"
 FLOOR_LINE = re.compile(r"^(php|js) (%s)$" % NUM)
@@ -107,15 +112,54 @@ def parse_lcov(text):
     return out or None  # no record at all is not a report
 
 
-def js_percent(report, files):
-    """(mean line percent over files, per-file {file: pct}); a file not in the report is 0 %. None when there are no files."""
+def parse_modules(text):
+    """[module path, ...] of the pinned list; blank lines and # comments are skipped. Errors for a line that is not runtime/index/NAME.mjs."""
+    mods, errs = [], []
+    for n, line in enumerate(text.split("\n"), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        if not re.fullmatch(r"runtime/index/[A-Za-z0-9_.-]+\.mjs", line):
+            errs.append("%s line %d is not runtime/index/NAME.mjs: %r" % (MODULES_FILE, n, line))
+        elif line in mods:
+            errs.append("%s lists %s twice" % (MODULES_FILE, line))
+        else:
+            mods.append(line)
+    if not mods:
+        errs.append("%s lists no module" % MODULES_FILE)
+    return mods, errs
+
+
+def module_errs(pinned, on_disk):
+    """The pinned list must be exactly the runtime/index/*.mjs files on disk."""
+    errs = []
+    for f in sorted(set(on_disk) - set(pinned)):
+        errs.append("%s is not in %s: add it in the same PR (a module outside the list is outside the denominator)" % (f, MODULES_FILE))
+    for f in sorted(set(pinned) - set(on_disk)):
+        errs.append("%s is in %s but not on disk: drop the line in the same PR" % (f, MODULES_FILE))
+    return errs
+
+
+def directive_errs(texts):
+    """{file: source text}. A `node:coverage` directive (ignore, disable, enable, ignore next) hides lines from the report (TM-CT1216-15)."""
+    return ["%s holds a node:coverage directive: it hides lines from the report, so the percent no longer counts them" % f
+            for f, s in sorted(texts.items()) if "node:coverage" in s]
+
+
+def js_percent(report, files, disk_lines=None):
+    """(total lines hit / total lines found over files, {file: (found, hit)}). A file not in the report counts its non-blank
+    lines on disk (disk_lines[file], default 1) as found and 0 as hit. None when there is nothing to count."""
     if not files:
         return None
     per = {}
     for f in files:
-        lf, lh = report.get(os.path.normpath(f), (0, 0))
-        per[f] = 100.0 * lh / lf if lf else 0.0
-    return sum(per.values()) / len(per), per
+        if os.path.normpath(f) in report:
+            per[f] = report[os.path.normpath(f)]
+        else:
+            per[f] = ((disk_lines or {}).get(f, 1), 0)
+    lf = sum(v[0] for v in per.values())
+    if lf == 0:
+        return None
+    return 100.0 * sum(v[1] for v in per.values()) / lf, per
 
 
 def measure_errs(measured, floors):
@@ -133,20 +177,33 @@ def run(cmd, **kw):
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, **kw)
 
 
-def base_floor_text(base_sha, event):
-    """(text or None, error or None). The floor file at the base commit."""
+def base_floor_text(base_sha, event, runner=None):
+    """(text or None, error or None). The floor file at the base commit. None with no error: schedule or workflow_dispatch (no base),
+    or the first introduction (the base has neither the floor file nor this script). A base that has the script but not the
+    floor file is a failure (a rename of the floor file must not skip the ratchet)."""
+    runner = runner or run
     if not base_sha:
         if event in ("schedule", "workflow_dispatch"):
             return None, None
         return None, "no BASE_SHA on a %r event: the floor cannot be compared with the base, which is a failure" % event
     if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
         return None, "BASE_SHA is not a 40 hex sha: %r" % base_sha
-    f = run(["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", base_sha])
+    f = runner(["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", base_sha])
     if f.returncode != 0:
         return None, "git fetch of the base %s failed: %s" % (base_sha, f.stderr.strip())
-    s = run(["git", "show", "%s:%s" % (base_sha, FLOOR_FILE)])
+    present = {}
+    for path in (FLOOR_FILE, GATE_FILE):
+        r = runner(["git", "ls-tree", "--name-only", base_sha, "--", path])
+        if r.returncode != 0:
+            return None, "git ls-tree of %s at the base failed: %s" % (path, r.stderr.strip())
+        present[path] = r.stdout.strip() == path
+    if not present[FLOOR_FILE]:
+        if present[GATE_FILE]:
+            return None, "the base has %s but no %s: a base without the floor file is a failure once the gate exists (a rename must not skip the ratchet)" % (GATE_FILE, FLOOR_FILE)
+        return None, None  # the first introduction of the gate
+    s = runner(["git", "show", "%s:%s" % (base_sha, FLOOR_FILE)])
     if s.returncode != 0:
-        return None, None  # the base has no floor file: this change adds it
+        return None, "git show of the floor file at the base failed: %s" % s.stderr.strip()
     return s.stdout, None
 
 
@@ -161,7 +218,7 @@ def js_test_files():
     out = []
     for p in sorted(glob.glob(os.path.join(ROOT, "runtime", "tests", "*.test.mjs"))):
         with open(p, encoding="utf-8") as fh:
-            if re.search(r"index/[a-z-]+\.mjs", fh.read()):
+            if re.search(r"index/[A-Za-z0-9_.-]+\.mjs", fh.read()):
                 out.append(os.path.relpath(p, ROOT))
     return out
 
@@ -170,7 +227,12 @@ def index_files():
     return sorted(os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "runtime", "index", "*.mjs")))
 
 
-def measure_js():
+def read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def measure_js(modules):
     tests = js_test_files()
     if not tests:
         return None, "no test file imports runtime/index"
@@ -186,12 +248,13 @@ def measure_js():
             report = parse_lcov(fh.read())
     if report is None:
         return None, "the lcov report is malformed"
-    res = js_percent(report, index_files())
+    disk = {f: sum(1 for l in read(f).split("\n") if l.strip()) for f in modules}
+    res = js_percent(report, modules, disk)
     if res is None:
-        return None, "no runtime/index/*.mjs file on disk"
+        return None, "no module to count"
     pct, per = res
     for f in sorted(per):
-        print("  js %-40s %6.2f %%%s" % (f, per[f], "" if os.path.normpath(f) in report else "  (not in the report: 0 %)"))
+        print("  js %-40s %4d of %4d lines%s" % (f, per[f][1], per[f][0], "" if os.path.normpath(f) in report else "  (not in the report: 0 hit)"))
     return pct, None
 
 
@@ -209,7 +272,15 @@ def main(argv):
             errs.extend(ratchet_errs(head, base))
     measured = {}
     measured["php"] = measure_php(floors.get("php", 0.0))
-    measured["js"], jerr = measure_js()
+    modules, merrs = parse_modules(read(MODULES_FILE))
+    disk_files = index_files()
+    merrs += module_errs(modules, disk_files)
+    merrs += directive_errs({f: read(f) for f in disk_files})
+    errs.extend(merrs)
+    if merrs:
+        measured["js"], jerr = None, "the module list or a source file is wrong (above)"
+    else:
+        measured["js"], jerr = measure_js(modules)
     if jerr:
         errs.append("js coverage: " + jerr)
     for k in KEYS:
