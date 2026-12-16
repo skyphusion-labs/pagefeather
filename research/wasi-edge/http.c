@@ -352,13 +352,21 @@ static void send_http_response(pf_http_types_own_response_outparam_t out, uint16
     write_http_body(body, bytes, length);
 }
 
+static void append_uncached_headers(pf_http_types_own_fields_t headers)
+{
+    append_header(headers, "cache-control", "private, no-store");
+#ifdef PF_WASI_BUILD_ID
+    append_header(headers, "x-pagefeather-build", PF_WASI_BUILD_ID);
+#endif
+}
+
 static void send_response_with_etag(pf_http_types_own_response_outparam_t out, uint16_t status,
                                     const char *content_type, uint8_t *bytes, size_t length,
                                     const char *etag, const char *cache_state, const char *cookie, const char *revision)
 {
     pf_http_types_own_fields_t headers = pf_http_types_constructor_fields();
     append_header(headers, "content-type", content_type);
-    append_header(headers, "cache-control", "private, no-store");
+    append_uncached_headers(headers);
     if (etag) {
         append_header(headers, "etag", etag);
     }
@@ -1390,7 +1398,7 @@ finish:
     if (body && bytes == body->bytes) {
         pf_http_types_own_fields_t fields = pf_http_types_constructor_fields();
         append_header(fields, "content-type", type);
-        append_header(fields, "cache-control", "private, no-store");
+        append_uncached_headers(fields);
         if (site.location[0]) append_header(fields, "location", site.location);
         for (size_t i = 0; i < site.cookie_count; i++) {
             append_header(fields, "set-cookie", site.cookies[i]);

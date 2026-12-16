@@ -199,6 +199,30 @@ It keeps upload URLs private and rejects unauthenticated writes and
 downloads. Media processing, the Media Library's multipart upload,
 and integration with a production file store are separate stack gates.
 
+## Exercise an in-place update and rollback
+
+Build two runtime components from the same fixture. Set
+`WASI_BUILD_ID` to a different 12-digit lowercase hexadecimal value
+for each build. The runtime returns the embedded value in
+`X-Pagefeather-Build`. Add the second binary and both build IDs to a
+fresh site smoke.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$first/pagefeather-wordpress.wasm" \
+  "$run/lifecycle.json" --token-file "$gcore_token" \
+  --durable-config "$run/bridge.json" --site --public-site --binary-seed \
+  --site-wordpress "$site/wordpress" \
+  --replacement-artifact "$second/pagefeather-wordpress.wasm" \
+  --build-ids a10000000001 a20000000002
+```
+
+The smoke updates the binary of the app it created. It checks the
+app's identity, hostname, environment, and secret bindings. It also
+checks the build that was served at each step. The replacement reads
+and updates a post. After rollback, the first build must serve the
+updated post. Teardown removes the app, its two binaries, and the
+secret. The operator removes the disposable database bridge.
+
 ## Probe durable SQLite over HTTPS
 
 The fixture has a protected `/wordpress/durable` route. This route uses

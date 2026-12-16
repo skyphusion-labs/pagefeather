@@ -65,6 +65,14 @@ earlier attempt timed out after creating the font family. The final
 run read both original files back from D1 revision 7.
 [Live atomic file results](../../docs/results-raw/wasi-gcore-atomic-media-2026-12-16.json)
 
+The in-place update and rollback smoke kept the generated hostname
+and database binding. The replacement binary read and changed a post.
+The original binary served the new title after rollback. Both builds
+identified themselves on the WordPress responses, and D1 revision 4
+contained the updated title. Export and restore to a fresh site remain
+open.
+[Live update and rollback results](../../docs/results-raw/wasi-gcore-lifecycle-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

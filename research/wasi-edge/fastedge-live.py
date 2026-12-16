@@ -757,6 +757,7 @@ def verify_site(origin, key, results, browser=False, media=None, wordpress=None,
         cookie = verify_browser_site(origin, key, credentials['username'], login_password or credentials['login_password'], results, public)
         if media:
             verify_site_media(origin, key, auth, cookie, media, results, font, public)
+    return f'/site/wp-json/wp/v2/posts/{post_id}', revised, auth
 
 
 def verify_browser_site(origin, key, username, password, results, public=False):
@@ -913,7 +914,73 @@ def verify_site_media(origin, key, auth, cookie, fixture, results, font=None, pu
 
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False):
+def wait_for_served_build(origin, expected):
+    attempts = []
+    for _ in range(20):
+        try:
+            with HTTP.open(origin + '/', timeout=8) as response:
+                actual = response.headers.get('X-Pagefeather-Build')
+                attempts.append({'status': response.status, 'build': actual})
+                if response.status == 200 and actual == expected and json.load(response).get('sqlite_result') == 323:
+                    return attempts
+        except HTTPError as error:
+            with error:
+                if error.code not in (404, 502, 503, 530, 532):
+                    raise RuntimeError(f'FastEdge build check returned HTTP {error.code}') from None
+                attempts.append({'status': error.code})
+        time.sleep(2)
+    raise RuntimeError(f'FastEdge did not serve build {expected}')
+
+
+def verify_site_lifecycle(client, app_path, original, replacement, origin, key, site_data, public, evidence):
+    post_path, title, auth = site_data
+    headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+    if not public:
+        headers['X-Pagefeather-Probe'] = key
+
+    def verify_post(expected, build, *, new_title=None):
+        request_headers = headers
+        data = None
+        if new_title:
+            request_headers = {**headers, 'Authorization': auth, 'Content-Type': 'application/json'}
+            data = json.dumps({'title': new_title}).encode()
+        try:
+            with HTTP.open(Request(origin + post_path, headers=request_headers, data=data), timeout=10) as response:
+                post = json.load(response)
+                if (response.status == 200 and post.get('title', {}).get('rendered') == expected
+                        and response.headers.get('X-Pagefeather-Build') == build):
+                    return {'status': response.status, 'served_build': build}
+        except HTTPError as error:
+            with error:
+                raise RuntimeError(f'FastEdge lifecycle post request returned HTTP {error.code}') from None
+        raise RuntimeError('The expected build and durable WordPress title were not served together')
+
+    identity = client.call(app_path)
+    stable_fields = ('id', 'name', 'url', 'env', 'secrets', 'status')
+    stable = {field: identity.get(field) for field in stable_fields}
+    if identity.get('binary') != original['binary']:
+        raise RuntimeError('The original FastEdge binary is no longer active')
+
+    def activate(label, target):
+        client.call(app_path, 'PATCH', {'binary': target['binary']})
+        selected = client.call(app_path)
+        if selected.get('binary') != target['binary'] or any(selected.get(field) != stable[field] for field in stable_fields):
+            raise RuntimeError('FastEdge returned a different app configuration after changing the binary')
+        evidence[label] = {'binary': target['binary'], 'expected_build': target['build'],
+                           'served_build_checks': wait_for_served_build(origin, target['build'])}
+
+    evidence['initial'] = {'binary': original['binary'], 'expected_build': original['build'],
+                           'served_build_checks': wait_for_served_build(origin, original['build'])}
+    evidence['initial']['post_read'] = verify_post(title, original['build'])
+    activate('update', replacement)
+    evidence['update']['previous_post_read'] = verify_post(title, replacement['build'])
+    changed_title = title + ' during update'
+    evidence['update']['post_write'] = verify_post(changed_title, replacement['build'], new_title=changed_title)
+    activate('rollback', original)
+    evidence['rollback']['updated_post_read'] = verify_post(changed_title, original['build'])
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False, replacement_artifact=None, build_ids=None):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -942,6 +1009,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
     signing_path = None
     assets_app_path = None
     assets_binary_path = None
+    replacement_path = None
     try:
         binary = resource_id(client.call('/binaries/raw', 'POST', binary_data))
         if binary in initial:
@@ -1071,8 +1139,8 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             verify_object_cache(origin, peer_origin, app_key, state['object_cache'])
         if site:
             state['site'] = {}
-            verify_site(origin, app_key, state['site'], browser=browser_site, media=site_media,
-                        wordpress=site_wordpress, font=site_font, public=public_site)
+            site_data = verify_site(origin, app_key, state['site'], browser=browser_site, media=site_media,
+                                    wordpress=site_wordpress, font=site_font, public=public_site)
             if public_site and assets_artifact:
                 try:
                     assets_response = HTTP.open(asset_origin + '/site/wp-admin/css/common.min.css', timeout=10)
@@ -1082,6 +1150,27 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
                     state['site']['asset_origin_private'] = {'status': assets_response.status}
                     if assets_response.status != 404:
                         raise RuntimeError('The FastEdge assets origin allowed a direct unauthenticated request')
+            if replacement_artifact:
+                replacement_data = replacement_artifact.read_bytes()
+                if not 0 < len(replacement_data) <= 100_000_000 or replacement_data == binary_data:
+                    raise ValueError('The replacement must be a distinct component that fits a FastEdge binary upload')
+                existing = {resource_id(item) for item in client.call('/binaries')['binaries']}
+                replacement_binary = resource_id(client.call('/binaries/raw', 'POST', replacement_data))
+                if replacement_binary in existing:
+                    raise RuntimeError('FastEdge returned an existing binary for the update')
+                replacement_path = f'/binaries/{replacement_binary}'
+                state['replacement_binary'] = replacement_binary
+                state['replacement_sha256'] = hashlib.sha256(replacement_data).hexdigest()
+                write_state()
+                wait_compiled(client, replacement_binary)
+                row = client.call(replacement_path)
+                if row.get('checksum', '').lower() != hashlib.md5(replacement_data).hexdigest():
+                    raise RuntimeError('The replacement binary checksum could not be verified')
+                state['lifecycle'] = {}
+                original = {'binary': binary, 'build': build_ids[0]}
+                replacement = {'binary': replacement_binary, 'build': build_ids[1]}
+                verify_site_lifecycle(client, app_path, original, replacement, origin, app_key, site_data,
+                                      public_site, state['lifecycle'])
         elif woo_stages:
             state['woo_stages'] = {}
             verify_woo_stages(origin, app_key, state['woo_stages'], binary_state)
@@ -1111,7 +1200,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         cleanup_errors = []
         for resource, path in (('peer', peer_path), ('app', app_path), ('assets_app', assets_app_path),
                                ('binary', binary_path), ('assets_binary', assets_binary_path),
-                               ('secret', secret_path), ('signing_secret', signing_path)):
+                               ('replacement_binary', replacement_path), ('secret', secret_path), ('signing_secret', signing_path)):
             if path is None:
                 continue
             try:
@@ -1152,6 +1241,8 @@ def main():
     parser.add_argument('--site-font', type=Path, metavar='WOFF2', help='Upload a WOFF2 font to the browser site')
     parser.add_argument('--site-media', type=Path, metavar='PNG', help='Upload a PNG to the browser site and verify its download')
     parser.add_argument('--public-site', action='store_true', help='Test ordinary WordPress access without the fixture probe header')
+    parser.add_argument('--replacement-artifact', type=Path, help='Update the same disposable site to a second binary and roll it back')
+    parser.add_argument('--build-ids', nargs=2, metavar=('INITIAL', 'REPLACEMENT'), help='Build IDs embedded in the two lifecycle test components')
     parser.add_argument('--site', action='store_true', help='Exercise WordPress site requests and durable REST writes')
     parser.add_argument('--binary-state', action='store_true', help='Carry signed SQLite page snapshots between requests')
     args = parser.parse_args()
@@ -1161,8 +1252,13 @@ def main():
         parser.error('--assets-artifact requires --browser-site')
     if args.public_site and not args.site:
         parser.error('--public-site requires --site')
-    if args.site_wordpress and not args.browser_site:
-        parser.error('--site-wordpress requires --browser-site')
+    if args.site_wordpress and not args.site:
+        parser.error('--site-wordpress requires --site')
+    if args.replacement_artifact and (not args.site or not args.build_ids):
+        parser.error('--replacement-artifact requires --site and --build-ids')
+    if args.build_ids and (not args.replacement_artifact or len(set(args.build_ids)) != 2
+                           or any(not re.fullmatch(r'[0-9a-f]{12}', item) for item in args.build_ids)):
+        parser.error('--build-ids requires a replacement and two distinct 12-digit lowercase hexadecimal build IDs')
     if args.site_font and not args.site_media:
         parser.error('--site-font requires --site-media')
     if args.site_media and not args.browser_site:
@@ -1203,7 +1299,8 @@ def main():
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
             config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state,
             site=args.site, browser_site=args.browser_site, assets_artifact=args.assets_artifact,
-            site_media=args.site_media, site_wordpress=args.site_wordpress, site_font=args.site_font, public_site=args.public_site)
+            site_media=args.site_media, site_wordpress=args.site_wordpress, site_font=args.site_font, public_site=args.public_site,
+            replacement_artifact=args.replacement_artifact, build_ids=args.build_ids)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

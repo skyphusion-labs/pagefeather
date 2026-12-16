@@ -26,6 +26,13 @@ fi
 mkdir -p "$out"
 http_wit=$WASI_HTTP_WIT
 host_options=()
+if [ -n "${WASI_BUILD_ID:-}" ]; then
+    if [[ ! "$WASI_BUILD_ID" =~ ^[0-9a-f]{12}$ ]]; then
+        echo "WASI_BUILD_ID must contain 12 lowercase hexadecimal digits" >&2
+        exit 2
+    fi
+    host_options+=("-DPF_WASI_BUILD_ID=\"$WASI_BUILD_ID\"")
+fi
 if [ -n "${FASTEDGE_SECRET_WIT:-}${FASTEDGE_CACHE_WIT:-}" ]; then
     http_wit="$out/fastedge-wit"
     mkdir -p "$http_wit/deps/fastedge"
