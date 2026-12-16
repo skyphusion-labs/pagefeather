@@ -22,6 +22,7 @@ function lifecycle_result(array $data, int $status = 200): never {
     exit;
 }
 
+$phase = 'request';
 try {
     $request = json_decode(file_get_contents('php://input'), true, 8, JSON_THROW_ON_ERROR);
     $slug = $request['slug'] ?? '';
@@ -31,59 +32,60 @@ try {
         lifecycle_result(['error' => 'unknown_fixture'], 400);
     }
 
+    $phase = 'plugin_directory';
     $plugins = '/app/wp-content/uploads/drill-plugins';
     if (!is_dir($plugins) && !mkdir($plugins, 0700)) {
         throw new RuntimeException('Plugin fixture volume unavailable');
     }
     define('WP_PLUGIN_DIR', $plugins);
     define('WP_ADMIN', true);
+    $phase = 'wordpress_boot';
     require '/app/wp-load.php';
     require_once ABSPATH . 'wp-admin/includes/plugin.php';
     $pin = $pins[$slug];
 
     if ($action === 'install') {
-        $archive_path = tempnam(sys_get_temp_dir(), 'pf-plugin-');
-        $archive_file = fopen($archive_path, 'wb');
-        $url = "https://downloads.wordpress.org/plugin/$slug.{$pin['version']}.zip";
-        $handle = curl_init($url);
-        curl_setopt_array($handle, [
-            CURLOPT_FILE => $archive_file, CURLOPT_FAILONERROR => true, CURLOPT_TIMEOUT => 35,
-            CURLOPT_CAINFO => ABSPATH . 'wp-includes/certificates/ca-bundle.crt',
-        ]);
-        $downloaded = curl_exec($handle);
-        fclose($archive_file);
+        $phase = 'zip_checksum';
+        $archive_path = "/app/wp-content/uploads/lifecycle-zips/$slug.zip";
+        if (!is_file($archive_path) || !hash_equals($pin['sha256'], hash_file('sha256', $archive_path))) {
+            throw new RuntimeException('The staged archive does not match its pin');
+        }
+
+        $phase = 'zip_open';
+        $archive = new ZipArchive();
+        if ($archive->open($archive_path) !== true) {
+            throw new RuntimeException('The plugin ZIP could not be opened');
+        }
         try {
-            if (!$downloaded || !hash_equals($pin['sha256'], hash_file('sha256', $archive_path))) {
-                throw new RuntimeException('The plugin archive did not match its pin');
-            }
-            $archive = new ZipArchive();
-            if ($archive->open($archive_path) !== true) {
-                throw new RuntimeException('The plugin ZIP could not be opened');
-            }
-            try {
-                for ($index = 0; $index < $archive->numFiles; ++$index) {
-                    $entry = $archive->getNameIndex($index);
-                    if (!str_starts_with($entry, "$slug/") || str_contains($entry, "\\")
-                        || in_array('..', explode('/', $entry), true)) {
-                        throw new RuntimeException('Unexpected plugin archive path');
-                    }
+            $phase = 'zip_entries';
+            for ($index = 0; $index < $archive->numFiles; ++$index) {
+                $entry = $archive->getNameIndex($index);
+                $archive->getExternalAttributesIndex($index, $system, $attributes);
+                if (!str_starts_with($entry, "$slug/") || str_contains($entry, "\\")
+                    || in_array('..', explode('/', $entry), true)
+                    || ($system === ZipArchive::OPSYS_UNIX && (($attributes >> 16) & 0170000) === 0120000)) {
+                    throw new RuntimeException('Unexpected plugin archive path');
                 }
-                if (!$archive->extractTo($plugins)) {
-                    throw new RuntimeException('Could not extract the plugin');
-                }
-            } finally {
-                $archive->close();
+            }
+            $phase = 'zip_extract';
+            if (!$archive->extractTo($plugins)) {
+                throw new RuntimeException('Could not extract the plugin');
             }
         } finally {
-            unlink($archive_path);
+            $archive->close();
         }
     }
 
-    $installed = get_plugins('/' . $slug);
-    if (count($installed) !== 1 || current($installed)['Version'] !== $pin['version']) {
-        throw new RuntimeException('WordPress did not find the single pinned plugin entry');
+    $phase = 'plugin_lookup';
+    $plugin = $slug . '/' . $pin['entry'];
+    if (!is_file("$plugins/$plugin")) {
+        throw new RuntimeException('The pinned plugin entry is missing');
     }
-    $plugin = $slug . '/' . array_key_first($installed);
+    $phase = 'plugin_header';
+    if (get_plugin_data("$plugins/$plugin", false, false)['Version'] !== $pin['version']) {
+        throw new RuntimeException('The plugin header does not match the pin');
+    }
+    $phase = $action;
     if ($action === 'activate') {
         if (is_wp_error(activate_plugin($plugin))) {
             throw new RuntimeException('WordPress refused plugin activation');
@@ -97,5 +99,5 @@ try {
     }
     lifecycle_result(['action' => $action, 'version' => $pin['version'], 'active' => $active]);
 } catch (Throwable $error) {
-    lifecycle_result(['error' => $error::class, 'code' => $error->getCode()], 502);
+    lifecycle_result(['error' => $error::class, 'code' => $error->getCode(), 'phase' => $phase], 502);
 }

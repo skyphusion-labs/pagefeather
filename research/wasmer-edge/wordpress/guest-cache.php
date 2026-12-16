@@ -42,7 +42,7 @@ function pf_cache_guest_html(): void {
         if ($html_response) {
             $GLOBALS['pf_cache_guest_html_shared'] = true;
             header('Cache-Control: public, max-age=0, s-maxage=30, must-revalidate');
-            header('Vary: X-Pagefeather-Probe', false);
+            header('Vary: Cookie, Authorization, X-Pagefeather-Probe', false);
             header('Content-Length: ' . strlen($html));
         }
         return $html;

@@ -1,6 +1,6 @@
 <?php
 /**
- * The browser installer is refused by every wp-config.php a build ships, and the operator's install is not.
+ * Every site build refuses the browser installer and keeps the operator install path.
  *
  * Each real wp-config.php is copied into a small tree with stub scripts, and PHP's built-in server serves it. Each
  * stub loads wp-config.php the way the real script does and then prints a marker. The same requests are sent to a
@@ -42,11 +42,15 @@ function rmtree( $d ) {
 	}
 	rmdir( $d );
 }
-function serve( $docroot ) {
+function serve( $docroot, $router = null, $env = null ) {
 	$s = stream_socket_server( 'tcp://127.0.0.1:0' );
 	$port = (int) substr( strrchr( stream_socket_get_name( $s, false ), ':' ), 1 );
 	fclose( $s );
-	$proc = proc_open( array( PHP_BINARY, '-S', "127.0.0.1:$port", '-t', $docroot ), array( array( 'file', '/dev/null', 'r' ), array( 'file', '/dev/null', 'w' ), array( 'file', '/dev/null', 'w' ) ), $pipes );
+	$command = array( PHP_BINARY, '-S', "127.0.0.1:$port", '-t', $docroot );
+	if ( null !== $router ) {
+		$command[] = $router;
+	}
+	$proc = proc_open( $command, array( array( 'file', '/dev/null', 'r' ), array( 'file', '/dev/null', 'w' ), array( 'file', '/dev/null', 'w' ) ), $pipes, null, $env );
 	for ( $i = 0; $i < 100; $i++ ) {
 		$c = @fsockopen( '127.0.0.1', $port, $en, $es, 0.1 );
 		if ( $c ) {
@@ -58,12 +62,15 @@ function serve( $docroot ) {
 	return array( $proc, 0 );
 }
 // One request, sent raw so the path is not changed on the way. Returns array( status, body ).
-function request( $port, $method, $path, $body = '' ) {
+function request( $port, $method, $path, $body = '', $probe = '' ) {
 	$c = @fsockopen( '127.0.0.1', $port, $en, $es, 5 );
 	if ( ! $c ) {
 		return array( 0, '' );
 	}
 	$h = "$method $path HTTP/1.0\r\nHost: 127.0.0.1\r\n";
+	if ( '' !== $probe ) {
+		$h .= "X-Pagefeather-Probe: $probe\r\n";
+	}
 	if ( '' !== $body ) {
 		$h .= "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " . strlen( $body ) . "\r\n";
 	}
@@ -96,9 +103,10 @@ foreach ( $it as $f ) {
 	}
 }
 sort( $found );
-$known = array_map( 'realpath', array_column( $configs, 0 ) );
+$wasmer = "$research/wasmer-edge/wordpress";
+$known = array_map( 'realpath', array_merge( array_column( $configs, 0 ), array( "$wasmer/wp-config.php" ) ) );
 sort( $known );
-ok( 'the repository holds no wp-config.php other than the two tested here (found ' . count( $found ) . ')', $found === $known );
+ok( 'the repository holds only the wp-config.php files covered by the installer checks (found ' . count( $found ) . ')', $found === $known );
 
 $installer = array(
 	array( 'GET', '/wp-admin/install.php', '' ),
@@ -160,6 +168,41 @@ foreach ( $configs as $which => $pair ) {
 	}
 	rmtree( $good );
 	rmtree( $bad );
+}
+
+// Wasmer refuses the stock installer at the router before WordPress runs.
+$router = file_get_contents( "$wasmer/router.php" );
+$mutant = str_replace( '$installer || ', '', $router, $gate_count );
+ok( 'Wasmer: the mutant removes exactly one installer gate', 1 === $gate_count );
+$env = array_merge( getenv(), array( 'PF_PROBE_TOKEN' => 'fixture-probe', 'PF_ORIGIN' => 'https://fixture.wasmer.app' ) );
+$wasmer_servers = array();
+foreach ( array( $router, $mutant ) as $copy ) {
+	$directory = tree( "<?php echo \"SETTINGS-LOADED\\n\";\n" );
+	$copy = str_replace( "require_once '/pf/mysql.php';", 'require_once __DIR__ . "/mysql-test.php";', $copy, $mount_count );
+	ok( 'Wasmer: the test maps the MySQL helper mount', 1 === $mount_count );
+	file_put_contents( "$directory/router.php", $copy );
+	file_put_contents( "$directory/mysql-test.php", '<?php function pf_azure_check(): array { http_response_code(418); echo "OPERATOR-ROUTE"; exit; }' );
+	list( $process, $port ) = serve( $directory, "$directory/router.php", $env );
+	$wasmer_servers[] = array( $process, $port, $directory );
+}
+list( , $wasmer_port ) = $wasmer_servers[0];
+list( , $mutant_port ) = $wasmer_servers[1];
+foreach ( $installer as list( $method, $path, $payload ) ) {
+	list( $status, $body ) = request( $wasmer_port, $method, $path, $payload, 'fixture-probe' );
+	ok( "Wasmer: $method $path is refused before WordPress", 404 === $status && false === strpos( $body, 'SCRIPT-RAN' ) );
+}
+list( $status, $body ) = request( $mutant_port, 'GET', '/wp-admin/install.php', '', 'fixture-probe' );
+ok( 'Wasmer: the stock installer runs with the router gate removed', 200 === $status && false !== strpos( $body, 'SCRIPT-RAN' ) );
+list( $status ) = request( $wasmer_port, 'POST', '/_pf/install', 'fixture=1' );
+ok( 'Wasmer: unauthenticated operator POST is refused', 404 === $status );
+list( $status ) = request( $wasmer_port, 'GET', '/_pf/install', '', 'fixture-probe' );
+ok( 'Wasmer: authenticated GET cannot install', 405 === $status );
+list( $status, $body ) = request( $wasmer_port, 'POST', '/_pf/install', 'fixture=1', 'fixture-probe' );
+ok( 'Wasmer: authenticated operator POST reaches the database check', 418 === $status && 'OPERATOR-ROUTE' === $body );
+foreach ( $wasmer_servers as list( $process, , $dir ) ) {
+	proc_terminate( $process );
+	proc_close( $process );
+	rmtree( $dir );
 }
 
 $idx = engine_src( $root );

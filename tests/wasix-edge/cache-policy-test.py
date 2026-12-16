@@ -66,6 +66,9 @@ echo 'guest fixture';
                     raise RuntimeError('Local PHP cache fixture did not start')
                 assert headers['Cache-Control'] == 'public, max-age=0, s-maxage=30, must-revalidate'
                 assert headers['Content-Length'] == str(len(body))
+                assert {'Cookie', 'Authorization', 'X-Pagefeather-Probe'} <= {
+                    value.strip() for value in headers['Vary'].split(',')
+                }
                 for path, request_headers in [
                     ('/', {'Cookie': 'woocommerce_items_in_cart=1'}),
                     ('/', {'Authorization': 'Basic test'}),

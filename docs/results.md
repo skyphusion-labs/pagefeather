@@ -921,3 +921,34 @@ domain binding and the disposable app were removed.
 | WASIX Wasmer-managed MySQL TLS | Wasmer Free in Roubaix | 2026-12-16 | n/a | Deploy the WASIX engine from `29856dd9` with Wasmer CLI 7.6.0 and an app-scoped MySQL capability. In three uncached PHP requests verify the TLS cipher and read a synthetic row from the app's database. | MySQL 8.4.11 returned 323 on all three requests using TLS_AES_256_GCM_SHA384. The disposable probe used TLS with chain verification off because Wasmer documents a private CA. This did not run the WordPress installer. The probe app was removed. |
 
 [Wasmer-managed database connection details](https://docs.wasmer.io/edge/learn/databases/#connect-to-your-database)
+
+## WASIX Wasmer storefront and recovery
+
+The disposable drill used WASIX engine `29856dd9`, Wasmer CLI 7.6.0,
+and the managed database deployment at `a41e8113`. The checkout used
+an offline bank-transfer payment and a synthetic virtual product.
+The 12-request samples used four concurrent clients on macOS.
+See [the installation handoff](../research/wasmer-edge/HANDOFF.md#run-the-recovery-drill).
+This run used no conformance bucket.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer Roubaix to Azure MySQL | Wasmer Free in Roubaix and Azure B1ms in East US | 2026-12-16 | n/a | Stage WordPress with uploads, collect the outbound HTTPS IPv4 with `firewall-plan`, and add its exact Azure rule. Run `check --diagnose` and the authenticated database probe. | Azure accepted certificate-verified TLS from the operator. Wasmer's database probe timed out after the observed address was allowed. The combined Azure deployment remains unverified. The Azure group was deleted and confirmed absent. |
+| Wasmer-managed storefront | Wasmer Free in Roubaix with managed MySQL 8.4.11 | 2026-12-16 | n/a | Deploy the private app, seed a checkout and media with `tests/wasix-edge/wordpress-check.py`, then back up MySQL and the Wasmer uploads volume. | WooCommerce saved the order. WordPress generated a 150 pixel image thumbnail. The image, thumbnail and font were readable. Homepage median 969.45 ms and p95 1568.2 ms. |
+| Wasmer-managed release and rollback | Wasmer Free in Roubaix with managed MySQL 8.4.11 | 2026-12-16 | n/a | Verify the staged preview, activate the update, roll back, and run the storefront check again. | The release markers matched at each switch. The rolled-back app returned the same order, image, thumbnail and font. Homepage median 916.25 ms and p95 1552.9 ms. |
+| Wasmer-managed full site restore | Wasmer Free in Roubaix with a fresh managed MySQL 8.4.11 app | 2026-12-16 | n/a | Restore the transfer archive to a fresh app and hostname, verify uploads against the recovered volume, deploy, and recheck through the new origin. | The restored administrator signed in using the original password. WooCommerce returned the saved order, WordPress served the attachment at the new origin, and all three asset hashes matched. Homepage median 922.7 ms and p95 1514.2 ms. |
+
+[Storefront and recovery evidence](results-raw/wasix-wasmer-stack-2026-12-16.json)
+
+### Wasmer guest CDN isolation
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer restored storefront guest CDN | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run `tests/wasix-edge/cache-live.py` on the restored app with `--cache-path /`. | The repeat guest request had Age 2. A WooCommerce cookie request also reused the cached response, so the original policy failed. The authenticated probe, query string and cart API remained no-store. |
+| Wasmer guest CDN cookie variant | Wasmer Free in Roubaix | 2026-12-16 | n/a | Deploy a small WASIX PHP fixture using `guest-cache.php` with explicit `Vary: Cookie, Authorization, X-Pagefeather-Probe`. Read the same path as a guest twice, then with a WooCommerce cookie and HTTP authorization. | The guest repeat had Age 2. The cookie received its distinct response body and no-store. Both the cookie and authorization requests had no Age header. This retest covers the live CDN policy with a synthetic response. |
+
+The local WASIX fixture ran one due WordPress cron event and sent a
+WordPress password reset and WooCommerce order message to a TLS SMTP
+test sink. Native GD generated a 150 pixel WordPress thumbnail. These
+checks used local services. Wasmer scheduler delivery and a live mail
+provider still need verification.

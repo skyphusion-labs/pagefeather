@@ -65,12 +65,15 @@ Keep the run records if any cleanup fails.
 Prepare a separate private disposable app named `pf-wasmer-plugins-*`
 with persistent uploads and no WooCommerce. Run the fixture prepare
 step before deployment. It adds a protected test router to this
-package only. The remote fixture downloads and verifies the pinned
-ZIPs, then checks install, activation, and deactivation across
-separate requests.
+package only. Stage the app and use its volume to supply the pinned
+ZIP files as `lifecycle-zips/SLUG.zip` under uploads. The private
+fixture verifies each ZIP again before extraction. It checks install,
+activation, and deactivation in separate requests.
 
 ```sh
 python3 tests/wasix-edge/plugin-lifecycle-check.py prepare "$plugin_run"
+python3 research/wasmer-edge/deploy-example.py deploy "$plugin_run" --stage-only
+python3 research/wasmer-edge/deploy-example.py restore-uploads "$plugin_run" "$plugin_upload_tree"
 python3 research/wasmer-edge/deploy-example.py deploy "$plugin_run"
 python3 tests/wasix-edge/plugin-lifecycle-check.py check "$plugin_run"
 ```
@@ -81,10 +84,16 @@ managed MySQL, remove its database too.
 ## Remaining qualification
 
 Exercise native scheduler delivery and SMTP on the intended plans.
-Run the storefront cache controls against the live CDN, including
-custom checkout paths, authenticated requests, and responses that set
-cookies. Measure cold and warm latency separately. A shared object
-cache is a separate research option.
+Run `tests/wasix-edge/cache-live.py` on the disposable public recovery
+app configured with `--cache-path /`. Check custom checkout paths,
+authenticated requests, and responses that set cookies. The first
+live storefront run exposed a cookie bypass gap. The explicit cookie
+variant passed on a small live PHP fixture. Repeat the storefront
+check with the updated policy before enabling it on a store. Measure
+cold and warm latency separately. WordPress uses its request-local
+object cache on this path. The Bunny Redis cache uses a JavaScript
+bridge. A Wasmer persistent cache would need a PHP drop-in and
+separate qualification.
 
 Run plugin lifecycle checks before claiming compatibility. Run
 WordPress conformance only when its authorized bucket and prefix are

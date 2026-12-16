@@ -12,7 +12,11 @@ sys.path.insert(0, str(HERE.parents[1] / 'research/wasmer-edge'))
 from bundle import package_digest, private_json, save_private
 from wasmer import app_request
 
-FIXTURES = ('classic-editor', 'contact-form-7', 'wordpress-importer')
+FIXTURES = {
+    'classic-editor': 'classic-editor.php',
+    'contact-form-7': 'wp-contact-form-7.php',
+    'wordpress-importer': 'wordpress-importer.php',
+}
 
 
 def prepare(run, config):
@@ -25,7 +29,7 @@ def prepare(run, config):
         if line and not line.startswith('#'):
             slug, version, digest, *_ = line.split()
             if slug in FIXTURES:
-                pins[slug] = {'version': version, 'sha256': digest}
+                pins[slug] = {'version': version, 'sha256': digest, 'entry': FIXTURES[slug]}
     if pins.keys() != set(FIXTURES):
         raise ValueError('The plugin fixture list does not match the pinned suite')
     (control / 'lifecycle-pins.json').write_text(json.dumps(pins) + '\n')
@@ -60,8 +64,12 @@ def check(run):
                 with HTTP.open(request, timeout=65) as response:
                     body = json.load(response)
             except HTTPError as error:
-                error.close()
-                results[slug][action] = {'http': error.code}
+                with error:
+                    try:
+                        body = json.load(error)
+                    except ValueError:
+                        body = {}
+                results[slug][action] = {'http': error.code, **{key: body[key] for key in ('phase', 'code') if key in body}}
                 break
             if body.get('action') != action or body.get('active') is not (action == 'activate'):
                 raise ValueError(f'Unexpected lifecycle result for {slug} {action}')

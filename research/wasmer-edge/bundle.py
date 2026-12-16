@@ -202,8 +202,8 @@ def prepare(args):
         raise ValueError('Supply a valid WordPress administrator email')
     if not args.title.strip() or len(args.title) > 120 or '\x00' in args.title:
         raise ValueError('Supply a WordPress title from 1 to 120 characters')
-    if args.managed_mysql and args.region != 'fr-roub1':
-        raise ValueError('Wasmer-managed MySQL currently requires fr-roub1')
+    if args.managed_mysql and (args.region != 'fr-roub1' or args.ca_file):
+        raise ValueError('Wasmer-managed MySQL requires fr-roub1 and does not accept an Azure CA file')
     database = None if args.managed_mysql else load_database(args.azure_credentials)
     ca = args.ca_file.read_text() if args.ca_file else vendored_ca_pem()
     if not re.fullmatch(r'\s*(?:-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+', ca):

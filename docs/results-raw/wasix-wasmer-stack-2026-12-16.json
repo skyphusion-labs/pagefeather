@@ -1,0 +1,152 @@
+{
+  "date_utc": "2026-12-16",
+  "deployment_commit": "a41e8113",
+  "engine_commit": "29856dd9",
+  "wasmer_cli": "7.6.0",
+  "wasmer_plan": "Free",
+  "region": "fr-roub1",
+  "wordpress": "7.2",
+  "woocommerce": "11.2.1",
+  "azure": {
+    "plan": "B1ms in East US",
+    "operator_tls": "certificate and hostname verified",
+    "roubaix_tls": "database probe timed out after applying the observed HTTPS source rule",
+    "resource_group_after_cleanup": "absent"
+  },
+  "wasmer_mysql": {
+    "version": "8.4.11",
+    "tls_cipher": "TLS_AES_256_GCM_SHA384",
+    "certificate_chain_verified": false
+  },
+  "source": {
+    "checkout_and_media": "passed",
+    "requests": 12,
+    "clients": 4,
+    "median_ms": 969.45,
+    "p95_ms": 1568.2,
+    "worst_ms": 1568.2
+  },
+  "after_rollback": {
+    "checkout_and_media": "passed",
+    "requests": 12,
+    "clients": 4,
+    "median_ms": 916.25,
+    "p95_ms": 1552.9,
+    "worst_ms": 1552.9
+  },
+  "fresh_restored_app": {
+    "checkout_and_media": "passed",
+    "requests": 12,
+    "clients": 4,
+    "median_ms": 922.7,
+    "p95_ms": 1514.2,
+    "worst_ms": 1514.2
+  },
+  "archive_bytes": 98242,
+  "archive_sha256": "c384b379910b7d834a61330473d07241652c04f423aa15afc25f9f8c92c1005a",
+  "synthetic_checkout_and_asset_proof": {
+    "order": 13,
+    "product": 11,
+    "media": 12,
+    "assets": [
+      {
+        "path": "/wp-content/uploads/2026/12/wasix-recovery.png",
+        "bytes": 1948,
+        "sha256": "ab80c5acc816c618f70760ca2e8a18719ff7a9ba6bba614d1e8b4c51bc85c5b4"
+      },
+      {
+        "path": "/wp-content/uploads/2026/12/wasix-recovery-150x150.png",
+        "bytes": 487,
+        "sha256": "eecf50aea4cfcf61f1c788e829634db10315455b53ea6c0bdacc64e9db98b902"
+      },
+      {
+        "path": "/wp-content/uploads/fonts/proof.woff2",
+        "bytes": 32784,
+        "sha256": "67a470d0ad82fd108edb771c9a731b7f2d4924f9827e94b77605b89882daefe6"
+      }
+    ]
+  },
+  "conformance": "not run; bucket untouched",
+  "cdn_storefront_original": {
+    "guest": {
+      "http": 200,
+      "bytes": 98450,
+      "cache_control": "public, max-age=0, s-maxage=30, must-revalidate",
+      "age": null,
+      "cache": null
+    },
+    "repeat": {
+      "http": 200,
+      "bytes": 98450,
+      "cache_control": "public, max-age=0, s-maxage=30, must-revalidate",
+      "age": "2",
+      "cache": null
+    },
+    "bypass": {
+      "cookie": {
+        "http": 200,
+        "bytes": 98450,
+        "cache_control": "public, max-age=0, s-maxage=30, must-revalidate",
+        "age": "3",
+        "cache": null
+      },
+      "probe": {
+        "http": 200,
+        "bytes": 98450,
+        "cache_control": "private, no-store",
+        "age": null,
+        "cache": null
+      },
+      "query": {
+        "http": 200,
+        "bytes": 98450,
+        "cache_control": "private, no-store",
+        "age": null,
+        "cache": null
+      },
+      "cart_api": {
+        "http": 200,
+        "bytes": 1009,
+        "cache_control": "private, no-store",
+        "age": null,
+        "cache": null
+      }
+    }
+  },
+  "cdn_explicit_cookie_variant": {
+    "guest": {
+      "body": "synthetic guest",
+      "policy": "public, max-age=0, s-maxage=30, must-revalidate",
+      "age": null,
+      "vary": "Cookie, Authorization, X-Pagefeather-Probe",
+      "ms": 477.7
+    },
+    "repeat": {
+      "body": "synthetic guest",
+      "policy": "public, max-age=0, s-maxage=30, must-revalidate",
+      "age": "2",
+      "vary": "Cookie, Authorization, X-Pagefeather-Probe",
+      "ms": 358.3
+    },
+    "cookie": {
+      "body": "synthetic cookie bypass",
+      "policy": "private, no-store",
+      "age": null,
+      "vary": null,
+      "ms": 362.3
+    },
+    "authorization": {
+      "body": "synthetic guest",
+      "policy": "private, no-store",
+      "age": null,
+      "vary": null,
+      "ms": 355.3
+    }
+  },
+  "local_runtime_checks": {
+    "wpdb_cron_event": "executed",
+    "smtp_tls_password_reset": "received by local sink",
+    "smtp_tls_order_email": "received by local sink",
+    "native_gd_thumbnail_pixels": 150
+  }
+}
