@@ -115,7 +115,7 @@ static void send_response_with_etag(pf_http_types_own_response_outparam_t out, u
     pf_http_types_method_outgoing_response_set_status_code(response_ref, status);
 
     pf_http_types_own_outgoing_body_t body;
-    bool have_body = pf_http_types_method_outgoing_response_body(response_ref, &body);
+    bool have_body = status != 204 && pf_http_types_method_outgoing_response_body(response_ref, &body);
     pf_http_types_result_own_outgoing_response_error_code_t result = { .is_err = false, .val.ok = response };
     pf_http_types_static_response_outparam_set(out, &result);
     if (!have_body) {
@@ -284,8 +284,10 @@ static uint16_t fetch_durable_fixture(const char *authority, const char key[65],
     return status;
 }
 
-static void send_durable_response(pf_http_types_own_response_outparam_t out, bool write, const char key[65],
-                                  char expected[REVISION_SIZE])
+enum fixture_route { FIXTURE_NONE, FIXTURE_POSTS, FIXTURE_CRON, FIXTURE_SCHEDULE };
+
+static void send_durable_response(pf_http_types_own_response_outparam_t out, enum fixture_route route,
+                                  bool write, const char key[65], char *expected)
 {
     const char *authority = durable_authority();
     struct response_body *snapshot = calloc(1, sizeof(*snapshot));
@@ -299,29 +301,42 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, boo
     uint8_t *bytes = failure;
     size_t length = sizeof(failure) - 1;
 
-    const char create[] = "$pf_durable_write = true; require '/pf-site/durable.php';";
-    const char read[] = "$pf_durable_write = false; require '/pf-site/durable.php';";
+    const char *mutation = "$pf_durable_write = true; require '/pf-site/durable.php';";
+    const char *read = "$pf_durable_write = false; require '/pf-site/durable.php';";
+    if (route == FIXTURE_CRON) {
+        mutation = "$pf_cron_action = 'tick'; require '/pf-site/cron.php';";
+        read = "$pf_cron_action = 'status'; require '/pf-site/cron.php';";
+    } else if (route == FIXTURE_SCHEDULE) {
+        mutation = "$pf_cron_action = 'schedule'; require '/pf-site/cron.php';";
+    }
+
     if (authority && snapshot && result) {
         uint16_t current = fetch_durable_fixture(authority, key, NULL, snapshot, revision);
         if (current == 200 || current == 204) {
+            const struct response_body *loaded = current == 200 ? snapshot : NULL;
             if (write) {
-                if (strcmp(expected, revision) != 0) {
+                if (expected && strcmp(expected, revision) != 0) {
                     status = 412;
-                } else if (run_php(result, create, sizeof(create) - 1, current == 200 ? snapshot : NULL)) {
-                    uint16_t reply = fetch_durable_fixture(authority, key, result, NULL, expected);
-                    if (reply == 201 || reply == 204) {
-                        status = 200;
-                        bytes = saved;
-                        length = sizeof(saved) - 1;
-                    } else if (reply == 412) {
-                        status = 412;
+                } else if (run_php(result, mutation, strlen(mutation), loaded)) {
+                    if (route != FIXTURE_POSTS && result->length == 4 && memcmp(result->bytes, "null", 4) == 0) {
+                        status = 204;
+                        length = 0;
+                    } else {
+                        uint16_t reply = fetch_durable_fixture(authority, key, result, NULL, revision);
+                        if (reply == 201 || reply == 204) {
+                            status = 200;
+                            bytes = saved;
+                            length = sizeof(saved) - 1;
+                        } else if (reply == 412) {
+                            status = 412;
+                        }
                     }
                 }
-            } else if (current == 204) {
+            } else if (current == 204 && route == FIXTURE_POSTS) {
                 status = 200;
                 bytes = empty;
                 length = sizeof(empty) - 1;
-            } else if (run_php(result, read, sizeof(read) - 1, snapshot)) {
+            } else if (run_php(result, read, strlen(read), loaded)) {
                 status = 200;
                 bytes = result->bytes;
                 length = result->length;
@@ -403,20 +418,32 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     const char proof_route[] = "/wordpress/proof";
     const char outbound_route[] = "/wordpress/outbound";
     const char durable_route[] = "/wordpress/durable";
+    const char cron_route[] = "/wordpress/cron";
+    const char schedule_route[] = "/wordpress/cron/schedule";
     bool is_wordpress = have_path && path.len == sizeof(wordpress_route) - 1
         && memcmp(path.ptr, wordpress_route, sizeof(wordpress_route) - 1) == 0;
     bool is_proof = have_path && path.len == sizeof(proof_route) - 1
         && memcmp(path.ptr, proof_route, sizeof(proof_route) - 1) == 0;
     bool is_outbound = have_path && path.len == sizeof(outbound_route) - 1
         && memcmp(path.ptr, outbound_route, sizeof(outbound_route) - 1) == 0;
-    bool is_durable = have_path && path.len == sizeof(durable_route) - 1
-        && memcmp(path.ptr, durable_route, sizeof(durable_route) - 1) == 0;
     bool is_post = method.tag == PF_HTTP_TYPES_METHOD_POST;
+    enum fixture_route route = FIXTURE_NONE;
+    if (have_path && path.len == sizeof(durable_route) - 1
+        && memcmp(path.ptr, durable_route, sizeof(durable_route) - 1) == 0) {
+        route = FIXTURE_POSTS;
+    } else if (have_path && path.len == sizeof(cron_route) - 1
+               && memcmp(path.ptr, cron_route, sizeof(cron_route) - 1) == 0) {
+        route = FIXTURE_CRON;
+    } else if (is_post && have_path && path.len == sizeof(schedule_route) - 1
+               && memcmp(path.ptr, schedule_route, sizeof(schedule_route) - 1) == 0) {
+        route = FIXTURE_SCHEDULE;
+    }
     char durable_key[65];
-    bool durable_access = is_durable && (is_get || is_post) && read_durable_key(durable_key)
+    bool durable_access = route != FIXTURE_NONE && (is_get || is_post) && read_durable_key(durable_key)
         && authorized_durable_request(request_ref, durable_key);
     char revision[REVISION_SIZE];
-    bool has_precondition = !durable_access || !is_post
+    bool needs_precondition = durable_access && is_post && route != FIXTURE_CRON;
+    bool has_precondition = !needs_precondition
         || read_revision_header(pf_http_types_method_incoming_request_headers(request_ref), "if-match", revision);
     pf_http_types_method_free(&method);
     if (have_path) {
@@ -435,7 +462,7 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
             uint8_t required[] = "A strong If-Match revision is required\n";
             send_response(out, 428, "text/plain", required, sizeof(required) - 1);
         } else {
-            send_durable_response(out, is_post, durable_key, revision);
+            send_durable_response(out, route, is_post, durable_key, needs_precondition ? revision : NULL);
         }
         return;
     }

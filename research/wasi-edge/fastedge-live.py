@@ -191,7 +191,70 @@ def verify_durable(origin, key, results):
     request('anonymous_final_read', 'GET', (404,), credential=None)
 
 
-def run(client, artifact, runfile, woocommerce, durable=None):
+def verify_cron(origin, bridge, key, previous_revision, results):
+    tick = origin + '/wordpress/cron'
+    scheduler = bridge + '/fixture/cron'
+
+    def request(name, url, method, status, *, authenticated=True, revision=None, data=None, decode=False):
+        headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+        if authenticated:
+            if url.startswith(origin + '/'):
+                headers['X-Pagefeather-Probe'] = key
+            else:
+                headers['Authorization'] = 'Bearer ' + key
+        if revision is not None:
+            headers['If-Match'] = f'"{revision}"'
+        start = time.monotonic()
+        try:
+            response = HTTP.open(Request(url, data=data, headers=headers, method=method), timeout=8)
+        except HTTPError as error:
+            response = error
+        with response:
+            record = {'status': response.code, 'ms': round(1000 * (time.monotonic() - start), 1)}
+            results[name] = record
+            if response.code != status:
+                raise RuntimeError(f'Cron fixture {name} returned HTTP {response.code}')
+            if decode:
+                record['etag'] = response.headers.get('ETag')
+                record['data'] = json.load(response)
+            return record
+
+    request('anonymous_tick', tick, 'POST', 404, authenticated=False)
+    request('schedule', tick + '/schedule', 'POST', 200, revision=previous_revision)
+    pending = request('pending', tick, 'GET', 200, decode=True)
+    job = pending['data']
+    if (pending['etag'] != f'"{previous_revision + 1}"'
+            or job['post_status'] != 'pending' or job['runs'] != 0 or job['next_run'] <= int(time.time())):
+        raise RuntimeError('WordPress did not store a pending cron event')
+    request('early_tick', tick, 'POST', 204)
+    request('enable_scheduled_delivery', scheduler, 'POST', 201, data=origin.encode())
+    print('WordPress stored the pending post. Waiting for a Worker Cron Trigger delivery.', flush=True)
+
+    deadline = time.monotonic() + 17 * 60
+    previous_attempts = 0
+    while time.monotonic() < deadline:
+        outcome = request('worker_delivery', scheduler, 'GET', 200, decode=True)['data']
+        if outcome['published_at']:
+            break
+        if outcome['attempts'] != previous_attempts:
+            previous_attempts = outcome['attempts']
+            print(f'Worker Cron Trigger attempt {previous_attempts} returned {outcome["last_status"]}.', flush=True)
+        time.sleep(8)
+    else:
+        raise RuntimeError('The Worker Cron Trigger did not publish the scheduled post')
+
+    published = request('published', tick, 'GET', 200, decode=True)
+    expected = {'post_id': job['post_id'], 'post_status': 'publish', 'next_run': None, 'runs': 1, 'rest_status': 200}
+    if (outcome['published_at'] < 1000 * job['next_run']
+            or published['etag'] != f'"{previous_revision + 2}"' or published['data'] != expected):
+        raise RuntimeError('The scheduled delivery did not complete the saved WordPress event once')
+    request('replayed_tick', tick, 'POST', 204)
+    reread = request('read_after_replay', tick, 'GET', 200, decode=True)
+    if reread['etag'] != published['etag'] or reread['data'] != published['data']:
+        raise RuntimeError('A repeated WordPress cron tick changed the published post')
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -252,6 +315,10 @@ def run(client, artifact, runfile, woocommerce, durable=None):
         if durable:
             state['durable'] = {}
             verify_durable(origin, durable['secret'], state['durable'])
+        if cron:
+            state['cron'] = {}
+            revision = int(state['durable']['final_read']['etag'].strip('"'))
+            verify_cron(origin, durable['origin'], durable['secret'], revision, state['cron'])
         state['wordpress'] = verify(origin, True, woocommerce)
         write_state()
         state['homepage_request_ms'] = measure_home(origin)
@@ -290,13 +357,16 @@ def main():
     parser.add_argument('--token-file', type=Path, required=True)
     parser.add_argument('--woocommerce', action='store_true', help='Verify the seeded WooCommerce fixture')
     parser.add_argument('--durable-config', type=Path, help='Private file with the bridge origin and secret')
+    parser.add_argument('--cron', action='store_true', help='Verify a configured Worker Cron Trigger')
     args = parser.parse_args()
+    if args.cron and not args.durable_config:
+        parser.error('--cron requires --durable-config')
     try:
         durable = json.loads(args.durable_config.read_text()) if args.durable_config else None
         if durable and (not re.fullmatch(r'https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev', durable.get('origin', ''))
                         or not re.fullmatch(r'[a-f0-9]{64}', durable.get('secret', ''))):
             raise ValueError('Invalid durable fixture config')
-        run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce, durable)
+        run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce, durable, args.cron)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

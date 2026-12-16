@@ -81,7 +81,7 @@ def stage(archive, sqlite_checkout, output, woo_archive):
     for name in ('index.php', 'style.css'):
         shutil.copyfile(fixture / name, theme / name)
     shutil.copyfile(fixture / 'wp-config.php', site / 'wp-config.php')
-    for name in ('request.php', 'boot.php', 'outbound.php', 'durable.php', 'snapshot.php'):
+    for name in ('request.php', 'boot.php', 'outbound.php', 'durable.php', 'snapshot.php', 'cron.php'):
         shutil.copyfile(fixture / name, output / name)
 
     with tempfile.TemporaryDirectory(prefix='pf-wasi-seed-') as temporary:

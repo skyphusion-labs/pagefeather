@@ -4,7 +4,8 @@ const snapshotLimit = 256 * 1024;
 export default {
   async fetch(request, env) {
     const method = request.method;
-    if (new URL(request.url).pathname !== '/fixture' || !['GET', 'POST'].includes(method)) {
+    const path = new URL(request.url).pathname;
+    if (!['/fixture', '/fixture/cron'].includes(path) || !['GET', 'POST'].includes(method)) {
       return new Response(null, { status: 404, headers });
     }
     const input = request.headers.get('authorization') ?? '';
@@ -12,6 +13,9 @@ export default {
     const b = new TextEncoder().encode('Bearer ' + env.PF_DURABLE_SECRET);
     if (a.length !== b.length || !crypto.subtle.timingSafeEqual(a, b)) {
       return new Response(null, { status: 404, headers });
+    }
+    if (path === '/fixture/cron') {
+      return cronConfiguration(request, env.FIXTURE_DB);
     }
     if (method === 'GET') {
       const row = await env.FIXTURE_DB.prepare('SELECT snapshot, revision FROM fixture WHERE id = 1').first();
@@ -48,4 +52,54 @@ export default {
         .bind(snapshot, revision).first();
     return new Response(null, { status: row ? (revision === 0 ? 201 : 204) : 412, headers });
   },
+  async scheduled(controller, env) {
+    const db = env.FIXTURE_DB;
+    const target = await db.prepare('SELECT origin FROM cron_fixture WHERE id = 1 AND attempts < 18 AND published_at IS NULL').first();
+    if (!target) return;
+    const url = target.origin + '/wordpress/cron';
+    const options = {
+      headers: {
+        'X-Pagefeather-Probe': env.PF_DURABLE_SECRET,
+        'User-Agent': 'Pagefeather-WASI-fixture/1.0',
+      },
+      redirect: 'manual',
+    };
+    let status = 0;
+    try {
+      status = (await fetch(url, { ...options, method: 'POST', body: '' })).status;
+    } catch {
+      // A network failure can hide a committed WordPress snapshot.
+    }
+    const published = status === 200 || await confirmPublication(url, options);
+    await db.prepare(`UPDATE cron_fixture
+      SET attempts = attempts + 1, last_status = ?, scheduled_at = ?,
+          published_at = CASE WHEN ? THEN ? ELSE published_at END
+      WHERE id = 1`)
+      .bind(status, controller.scheduledTime, Number(published), Date.now()).run();
+  },
 };
+
+async function confirmPublication(url, options) {
+  try {
+    const response = await fetch(url, options);
+    if (!response.ok) return false;
+    const state = await response.json();
+    return state.post_status === 'publish' && state.runs === 1 && state.next_run === null;
+  } catch {
+    return false;
+  }
+}
+
+async function cronConfiguration(request, database) {
+  if (request.method === 'GET') {
+    const task = await database.prepare('SELECT attempts, last_status, scheduled_at, published_at FROM cron_fixture WHERE id = 1').first();
+    return Response.json(task, { headers });
+  }
+  const origin = await request.text();
+  if (!/^https:\/\/pagefeather-wasi-[a-f0-9]{12}(?:-[0-9]+)?\.fastedge\.app$/.test(origin)) {
+    return new Response(null, { status: 400, headers });
+  }
+  const task = await database.prepare('INSERT INTO cron_fixture (id, origin) VALUES (1, ?) ON CONFLICT(id) DO NOTHING RETURNING id')
+    .bind(origin).first();
+  return new Response(null, { status: task ? 201 : 409, headers });
+}

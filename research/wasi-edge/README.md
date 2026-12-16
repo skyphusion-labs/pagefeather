@@ -165,6 +165,42 @@ commits. A separate REST read verifies all three committed posts and
 their metadata. It requires `Cache-Control: no-store` on successful
 responses. Delete the disposable Worker and D1 database after the run.
 
+## Verify scheduled WordPress work
+
+The cron fixture uses the same disposable FastEdge app, Worker, and
+D1 database as the snapshot test. Add a table for the scheduler's
+target and delivery evidence.
+
+```sql
+CREATE TABLE cron_fixture (
+  id INTEGER PRIMARY KEY,
+  origin TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_status INTEGER,
+  scheduled_at INTEGER,
+  published_at INTEGER
+);
+```
+
+Configure the bridge Worker with a one-minute
+[Cron Trigger](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+(`* * * * *`). Add `--cron` to the durable live command above.
+The harness creates a pending WordPress post and uses
+`wp_schedule_single_event()` to record a fixture event due in 20 seconds.
+It checks that an early tick leaves the event in place, then configures
+the bridge to call the protected FastEdge cron endpoint on its next
+scheduled invocation.
+
+The tick runs only the fixture's WordPress hook. It commits the post
+publication and event removal in one revision, and the harness checks
+both in a separate request. A repeat tick returns HTTP 204 and keeps
+the saved revision. If a tick times out, the bridge checks the saved
+post and event status before recording success. Its `published_at`
+field records the confirmation time. This covers effects stored in
+SQLite. External effects such as sending email need their own retry
+handling.
+Remove the Cron Trigger with the Worker and database.
+
 ## Exercise the WooCommerce Store API
 
 Pass `--woocommerce "$woocommerce_zip"` when staging the fixture. The
@@ -236,8 +272,17 @@ also yielded one successful update and one rejected stale revision.
 The fixture covers post creation, revision checks, and readback for a
 small seeded site. [Change request #2685](https://github.com/skyphusion-labs/pagefeather/issues/2685)
 
+A scheduled Worker triggered the WordPress cron fixture on FastEdge.
+A tick returned HTTP 532, and a separate read showed that WordPress had
+already committed the publication. After the bridge added a readback
+on ambiguous responses, the next scheduled confirmation observed the
+published post at the same revision. A direct restore confirmed one
+run, an empty fixture queue, and REST status 200. A replay kept that
+revision. [Change request #2687](https://github.com/skyphusion-labs/pagefeather/issues/2687)
+
 General WordPress database persistence, Azure MySQL, upload and font
-writes, cron, SMTP, guest page caching, and a shared object cache still
+writes, general cron and plugin jobs, SMTP, guest page caching, and a
+shared object cache still
 need integration and verification. The FastEdge account listed zero
 Edge Storage stores. The account key got HTTP 403 when listing object
 storage.
