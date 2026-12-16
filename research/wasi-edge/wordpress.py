@@ -44,7 +44,7 @@ def pack(archive, output):
         header.write('    0,\n};\n')
 
 
-def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False):
+def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, browser_site=False):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(sqlite_checkout), *args], text=True).strip()
 
@@ -107,8 +107,9 @@ def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False):
         raise ValueError('The SQLite seed connection patch did not apply')
     seeded = (fixture / 'seed-connection.php').read_text().removeprefix('<?php\n')
     driver.write_text(text.replace(normal, seeded + normal, 1))
-    subprocess.run(['bash', str(RUNTIME / 'prune-php-tree.sh'), str(site)], check=True)
-    if woo_archive:
+    if not browser_site:
+        subprocess.run(['bash', str(RUNTIME / 'prune-php-tree.sh'), str(site)], check=True)
+    if woo_archive and not browser_site:
         # This fixture exposes the Store API and a PHP theme. Browser bundles
         # belong in a separate static deployment and consume guest memory if packed here.
         assets = plugin.parent / 'woocommerce/assets'
@@ -127,6 +128,7 @@ def main():
         command.add_argument('archive', type=Path)
         command.add_argument('output', type=Path)
     stage_site.add_argument('--woocommerce', type=Path, help='The WooCommerce ZIP pinned by the runtime')
+    stage_site.add_argument('--browser-site', action='store_true', help='Keep browser assets in the site fixture')
     stage_site.add_argument('--binary-seed', action='store_true', help='Also stage the binary SQLite seed for the WASI fixture')
     stage_site.add_argument('--sqlite-checkout', type=Path, required=True)
     args = parser.parse_args()
@@ -135,7 +137,7 @@ def main():
         if args.command == 'pack':
             pack(args.archive, args.output)
         else:
-            stage(args.archive, args.sqlite_checkout, args.output, args.woocommerce, args.binary_seed)
+            stage(args.archive, args.sqlite_checkout, args.output, args.woocommerce, args.binary_seed, args.browser_site)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

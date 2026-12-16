@@ -7,6 +7,8 @@ $pf_site_path = parse_url(PF_WASI_SITE_URI, PHP_URL_PATH);
 $pf_site_query = parse_url(PF_WASI_SITE_URI, PHP_URL_QUERY);
 $pf_site_rest = str_starts_with($pf_site_path, '/site/wp-json/');
 $pf_site_setup = $pf_site_path === '/site/setup';
+$pf_site_login = $pf_site_path === '/site/wp-login.php';
+$pf_site_admin = in_array($pf_site_path, ['/site/wp-admin/', '/site/wp-admin/index.php'], true);
 $pf_site_host = parse_url(PF_WASI_ORIGIN, PHP_URL_HOST);
 $_SERVER['REQUEST_METHOD'] = PF_WASI_SITE_METHOD;
 $_SERVER['REQUEST_URI'] = PF_WASI_SITE_URI;
@@ -14,12 +16,26 @@ $_SERVER['HTTP_HOST'] = $pf_site_host;
 $_SERVER['SERVER_NAME'] = $pf_site_host;
 $_SERVER['SERVER_PORT'] = '443';
 $_SERVER['HTTPS'] = 'on';
-$_SERVER['SCRIPT_NAME'] = '/site/index.php';
+$_SERVER['SCRIPT_NAME'] = $pf_site_admin ? '/site/wp-admin/index.php' : ($pf_site_login ? '/site/wp-login.php' : '/site/index.php');
 $_SERVER['PHP_SELF'] = $_SERVER['SCRIPT_NAME'];
 $_SERVER['QUERY_STRING'] = $pf_site_query ?? '';
 parse_str($_SERVER['QUERY_STRING'], $_GET);
+$_COOKIE = [];
+foreach (explode(';', PF_WASI_SITE_COOKIE) as $pf_cookie) {
+    [$pf_cookie_name, $pf_cookie_value] = array_pad(explode('=', trim($pf_cookie), 2), 2, '');
+    if ($pf_cookie_name !== '' && !isset($_COOKIE[$pf_cookie_name])) {
+        $_COOKIE[$pf_cookie_name] = rawurldecode($pf_cookie_value);
+    }
+}
+if ($pf_site_login && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD')) {
+    parse_str(PF_WASI_UPLOAD, $_POST);
+}
 define('WP_HOME', PF_WASI_ORIGIN . '/site');
-define('WP_USE_THEMES', !$pf_site_rest && !$pf_site_setup);
+define('WP_USE_THEMES', !$pf_site_rest && !$pf_site_setup && !$pf_site_login && !$pf_site_admin);
+if ($pf_site_admin) {
+    define('WP_ADMIN', true);
+    define('CONCATENATE_SCRIPTS', false);
+}
 
 if ($pf_site_rest) {
     define('REST_REQUEST', true);
@@ -41,16 +57,46 @@ if ($pf_site_setup) {
             throw new RuntimeException('WordPress could not provision an application password');
         }
         [$password] = $created;
+        $login_password = wp_generate_password(32, false);
+        wp_set_password($login_password, 1);
         pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
         http_response_code(201);
         header('Content-Type: application/json; charset=utf-8');
-        echo wp_json_encode(['username' => get_userdata(1)->user_login, 'password' => $password], JSON_THROW_ON_ERROR);
+        echo wp_json_encode(['username' => get_userdata(1)->user_login, 'password' => $password, 'login_password' => $login_password], JSON_THROW_ON_ERROR);
         return;
     }
 
     http_response_code(409);
     header('Content-Type: application/json; charset=utf-8');
     echo wp_json_encode(['code' => 'site_already_initialized'], JSON_THROW_ON_ERROR);
+    return;
+}
+
+if ($pf_site_login) {
+    if (PF_WASI_SITE_METHOD === 'POST') {
+        $user = wp_signon([], true);
+        if (!is_wp_error($user)) {
+            pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
+            wp_safe_redirect(admin_url());
+            echo 'Signed in.';
+            return;
+        }
+        http_response_code(401);
+    }
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!doctype html><html><head><title>WordPress login</title></head><body>';
+    wp_login_form(['redirect' => admin_url()]);
+    echo '</body></html>';
+    return;
+}
+
+if ($pf_site_admin) {
+    if (!is_user_logged_in()) {
+        wp_safe_redirect(wp_login_url(admin_url()));
+        echo 'Sign in to WordPress.';
+        return;
+    }
+    require ABSPATH . 'wp-admin/index.php';
     return;
 }
 

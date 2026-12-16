@@ -3,6 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from http.cookies import SimpleCookie
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ import sys
 from threading import Barrier
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 sys.dont_write_bytecode = True
@@ -647,7 +649,7 @@ def verify_woo_stages(origin, key, results, binary_state=False):
         raise RuntimeError('The saved WooCommerce order was not restored by a separate request')
 
 
-def verify_site(origin, key, results):
+def verify_site(origin, key, results, browser=False):
     route = '/site/wp-json/wp/v2/posts'
     title = 'Pagefeather durable REST entry'
     revised = title + ' updated'
@@ -709,9 +711,64 @@ def verify_site(origin, key, results):
     if revised.encode() not in page:
         raise RuntimeError('The normal WordPress front page did not render the updated post')
     results['updated_homepage']['bytes'] = len(page)
+    if browser:
+        verify_browser_site(origin, key, credentials['username'], credentials['login_password'], results)
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False):
+def verify_browser_site(origin, key, username, password, results):
+    headers = {'X-Pagefeather-Probe': key, 'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+
+    def request(name, url, expected, *, body=None, cookie=None):
+        args = dict(headers)
+        if body is not None:
+            args['Content-Type'] = 'application/x-www-form-urlencoded'
+        if cookie:
+            args['Cookie'] = cookie
+        started = time.monotonic()
+        try:
+            reply = HTTP.open(Request(origin + url, headers=args, data=body), timeout=10)
+        except HTTPError as error:
+            reply = error
+        with reply:
+            content = reply.read()
+            results[name] = {'status': reply.status, 'ms': round((time.monotonic() - started) * 1000, 1),
+                             'bytes': len(content)}
+            if reply.status != expected:
+                raise RuntimeError(f'WordPress browser {name} returned HTTP {reply.status}, expected {expected}')
+            return content, reply.headers
+
+    page, _ = request('login_form', '/site/wp-login.php', 200)
+    if b'name="log"' not in page or b'name="pwd"' not in page:
+        raise RuntimeError('WordPress did not render the login form')
+    _, redirect = request('admin_redirect', '/site/wp-admin/', 302)
+    if not redirect.get('Location', '').startswith(origin + '/site/wp-login.php'):
+        raise RuntimeError('The admin page did not send an anonymous user to login')
+    payload = urlencode({'log': username, 'pwd': password}).encode()
+    _, login = request('login_submit', '/site/wp-login.php', 302, body=payload)
+    if login.get('Location') != origin + '/site/wp-admin/':
+        raise RuntimeError('WordPress did not take the authenticated user to administration')
+    cookies = SimpleCookie()
+    for header in login.get_all('Set-Cookie', []):
+        cookies.load(header)
+    names = list(cookies)
+    if not any(name.startswith('wordpress_logged_in_') for name in names) or not any(
+            name.startswith('wordpress_sec_') for name in names):
+        raise RuntimeError('WordPress did not send both login and administration cookies')
+    results['login_submit']['cookies'] = len(names)
+    cookie = '; '.join(f'{name}={cookies[name].coded_value}' for name in names)
+    admin, _ = request('admin', '/site/wp-admin/', 200, cookie=cookie)
+    if b'id="wpbody-content"' not in admin or b'Dashboard' not in admin:
+        raise RuntimeError('The saved browser session did not open the WordPress dashboard')
+    for name, url, mime in (
+        ('core_css', '/site/wp-admin/css/common.min.css?ver=7.2', 'text/css'),
+        ('core_javascript', '/site/wp-includes/js/jquery/jquery.min.js?ver=7.2', 'text/javascript'),
+    ):
+        content, response_headers = request(name, url, 200, cookie=cookie)
+        if len(content) < 1024 or response_headers.get_content_type() != mime:
+            raise RuntimeError(f'WordPress served an invalid browser asset for {name}')
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -738,6 +795,8 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
     peer_path = None
     secret_path = None
     signing_path = None
+    assets_app_path = None
+    assets_binary_path = None
     try:
         binary = resource_id(client.call('/binaries/raw', 'POST', binary_data))
         if binary in initial:
@@ -786,6 +845,35 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         if woo_stages:
             app_params.setdefault('env', {})['PF_WASI_WOO_STAGES'] = '1'
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
+        if assets_artifact:
+            assets_data = assets_artifact.read_bytes()
+            if not assets_data or len(assets_data) > 100_000_000:
+                raise ValueError('The asset component must fit in a FastEdge binary upload')
+            asset_binary = resource_id(client.call('/binaries/raw', 'POST', assets_data))
+            if asset_binary in initial or asset_binary == binary:
+                raise RuntimeError('FastEdge returned an existing asset binary')
+            assets_binary_path = f'/binaries/{asset_binary}'
+            state['assets_binary'] = asset_binary
+            state['assets_sha256'] = hashlib.sha256(assets_data).hexdigest()
+            write_state()
+            wait_compiled(client, asset_binary)
+            asset_row = client.call(assets_binary_path)
+            if asset_row.get('checksum', '').lower() != hashlib.md5(assets_data).hexdigest():
+                raise RuntimeError('The hosted asset binary checksum could not be verified')
+            asset_name = 'pagefeather-wasi-' + secrets.token_hex(6)
+            sidecar = client.call('/apps', 'POST', {
+                'binary': asset_binary, 'name': asset_name, 'status': 1,
+                'env': {'PF_WASI_SITE': '1', 'PF_WASI_ASSETS_ONLY': '1'}, 'secrets': app_params['secrets'],
+            })
+            assets_app_path = f'/apps/{resource_id(sidecar)}'
+            asset_origin = sidecar['url'].rstrip('/')
+            state['assets_app'] = resource_id(sidecar)
+            write_state()
+            sidecar = client.call(assets_app_path)
+            if (sidecar.get('binary') != asset_binary or sidecar.get('status') != 1
+                    or not re.fullmatch(r'https://' + re.escape(asset_name) + r'(?:-[0-9]+)?\.fastedge\.app', asset_origin)):
+                raise RuntimeError('The asset app does not match its generated origin and verified binary')
+            app_params['env']['PF_WASI_ASSET_ORIGIN'] = asset_origin
         app = client.call('/apps', 'POST', app_params)
         app_path = f'/apps/{resource_id(app)}'
         origin = app['url'].rstrip('/')
@@ -834,7 +922,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             verify_object_cache(origin, peer_origin, app_key, state['object_cache'])
         if site:
             state['site'] = {}
-            verify_site(origin, app_key, state['site'])
+            verify_site(origin, app_key, state['site'], browser=browser_site)
         elif woo_stages:
             state['woo_stages'] = {}
             verify_woo_stages(origin, app_key, state['woo_stages'], binary_state)
@@ -862,7 +950,8 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         raise
     finally:
         cleanup_errors = []
-        for resource, path in (('peer', peer_path), ('app', app_path), ('binary', binary_path),
+        for resource, path in (('peer', peer_path), ('app', app_path), ('assets_app', assets_app_path),
+                               ('binary', binary_path), ('assets_binary', assets_binary_path),
                                ('secret', secret_path), ('signing_secret', signing_path)):
             if path is None:
                 continue
@@ -898,11 +987,17 @@ def main():
     parser.add_argument('--woo-stages', action='store_true', help='Exercise the Store API over separate requests')
     parser.add_argument('--system-allocator', action='store_true', help='Use the system allocator for the WooCommerce fixture')
     parser.add_argument('--binary-seed', action='store_true', help='Load the staged SQLite image instead of replaying SQL')
+    parser.add_argument('--assets-artifact', type=Path, help='Serve browser assets from a separate FastEdge component')
+    parser.add_argument('--browser-site', action='store_true', help='Verify the normal login, administration page and browser assets')
     parser.add_argument('--site', action='store_true', help='Exercise WordPress site requests and durable REST writes')
     parser.add_argument('--binary-state', action='store_true', help='Carry signed SQLite page snapshots between requests')
     args = parser.parse_args()
     if args.binary_state and not args.binary_seed:
         parser.error('--binary-state requires --binary-seed')
+    if args.assets_artifact and not args.browser_site:
+        parser.error('--assets-artifact requires --browser-site')
+    if args.browser_site and not args.site:
+        parser.error('--browser-site requires --site')
     if args.site and (not args.durable_config or args.woocommerce or args.woo_stages or args.guest_cache
                       or args.cron or args.uploads or args.cache_revisions):
         parser.error('--site requires its own --durable-config run')
@@ -935,7 +1030,7 @@ def main():
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
-            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state, args.site)
+            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state, args.site, args.browser_site, args.assets_artifact)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

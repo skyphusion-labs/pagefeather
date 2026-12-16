@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <unistd.h>
 #include <string.h>
 #include <strings.h>
@@ -81,10 +82,56 @@ struct site_request {
     const proxy_string_t *uri;
     const char *method;
     char authorization[1024];
+    char cookie_header[8192];
     struct response_body *snapshot;
+    char content_type[128];
+    char location[1024];
+    char cookies[8][1024];
+    size_t cookie_count;
+    uint16_t status;
+    bool header_overflow;
 };
 
 static struct site_request *active_site_request;
+
+static bool copy_site_header(char *field, size_t capacity, const char *value)
+{
+    size_t length = strlen(value);
+    if (length >= capacity) {
+        return false;
+    }
+    memcpy(field, value, length + 1);
+    return true;
+}
+
+static int capture_site_headers(sapi_headers_struct *headers)
+{
+    struct site_request *site = active_site_request;
+    site->status = headers->http_response_code ? headers->http_response_code : 200;
+    zend_llist_position position;
+    for (sapi_header_struct *entry = zend_llist_get_first_ex(&headers->headers, &position); entry;
+         entry = zend_llist_get_next_ex(&headers->headers, &position)) {
+        const char *separator = strchr(entry->header, ':');
+        if (!separator) continue;
+        size_t name_length = separator - entry->header;
+        const char *value = separator + 1;
+        value += strspn(value, " \t");
+        bool valid = true;
+        if (name_length == sizeof("content-type") - 1 && strncasecmp(entry->header, "content-type", name_length) == 0) {
+            valid = copy_site_header(site->content_type, sizeof(site->content_type), value);
+        } else if (name_length == sizeof("location") - 1 && strncasecmp(entry->header, "location", name_length) == 0) {
+            valid = copy_site_header(site->location, sizeof(site->location), value);
+        } else if (name_length == sizeof("set-cookie") - 1 && strncasecmp(entry->header, "set-cookie", name_length) == 0) {
+            valid = site->cookie_count < sizeof(site->cookies) / sizeof(site->cookies[0]);
+            if (valid) {
+                valid = copy_site_header(site->cookies[site->cookie_count], sizeof(site->cookies[0]), value);
+                site->cookie_count++;
+            }
+        }
+        if (!valid) site->header_overflow = true;
+    }
+    return SAPI_HEADER_SENT_SUCCESSFULLY;
+}
 
 PHP_FUNCTION(pf_wasi_commit_site_snapshot)
 {
@@ -161,10 +208,10 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
     }
 
     int (*previous_send_headers)(sapi_headers_struct *) = sapi_module.send_headers;
-    if (active_guest_headers) {
+    if (active_guest_headers || active_site_request) {
         SG(headers_sent) = 0;
         SG(request_info).no_headers = 0;
-        sapi_module.send_headers = capture_guest_headers;
+        sapi_module.send_headers = active_site_request ? capture_site_headers : capture_guest_headers;
     }
 
     volatile bool success = false;
@@ -187,6 +234,9 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_URI", (const char *) uri->ptr, uri->len, 0);
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_METHOD", method, strlen(method), 0);
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_AUTHORIZATION", authorization, strlen(authorization), 0);
+            const char *cookie = active_site_request->cookie_header;
+            REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_COOKIE", cookie, strlen(cookie), 0);
+
             site_ready = zend_register_functions(NULL, site_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
         }
         if (active_woo_snapshot_key) {
@@ -255,6 +305,24 @@ static bool write_http_body(pf_http_types_own_outgoing_body_t body, uint8_t *byt
     return written && finished;
 }
 
+static void send_http_response(pf_http_types_own_response_outparam_t out, uint16_t status,
+                               pf_http_types_own_fields_t headers, uint8_t *bytes, size_t length)
+{
+    pf_http_types_own_outgoing_response_t response = pf_http_types_constructor_outgoing_response(headers);
+    pf_http_types_borrow_outgoing_response_t response_ref = pf_http_types_borrow_outgoing_response(response);
+    pf_http_types_method_outgoing_response_set_status_code(response_ref, status);
+
+    pf_http_types_own_outgoing_body_t body;
+    bool have_body = status != 204 && pf_http_types_method_outgoing_response_body(response_ref, &body);
+    pf_http_types_result_own_outgoing_response_error_code_t result = { .is_err = false, .val.ok = response };
+    pf_http_types_static_response_outparam_set(out, &result);
+    if (!have_body) {
+        return;
+    }
+
+    write_http_body(body, bytes, length);
+}
+
 static void send_response_with_etag(pf_http_types_own_response_outparam_t out, uint16_t status,
                                     const char *content_type, uint8_t *bytes, size_t length,
                                     const char *etag, const char *cache_state, const char *cookie, const char *revision)
@@ -274,19 +342,7 @@ static void send_response_with_etag(pf_http_types_own_response_outparam_t out, u
     if (revision) {
         append_header(headers, "x-pagefeather-snapshot-revision", revision);
     }
-    pf_http_types_own_outgoing_response_t response = pf_http_types_constructor_outgoing_response(headers);
-    pf_http_types_borrow_outgoing_response_t response_ref = pf_http_types_borrow_outgoing_response(response);
-    pf_http_types_method_outgoing_response_set_status_code(response_ref, status);
-
-    pf_http_types_own_outgoing_body_t body;
-    bool have_body = status != 204 && pf_http_types_method_outgoing_response_body(response_ref, &body);
-    pf_http_types_result_own_outgoing_response_error_code_t result = { .is_err = false, .val.ok = response };
-    pf_http_types_static_response_outparam_set(out, &result);
-    if (!have_body) {
-        return;
-    }
-
-    write_http_body(body, bytes, length);
+    send_http_response(out, status, headers, bytes, length);
 }
 
 static void send_response(pf_http_types_own_response_outparam_t out, uint16_t status,
@@ -695,23 +751,29 @@ static bool read_durable_key(char key[65])
     return read_fixture_secret("PF_DURABLE_SECRET", key);
 }
 
-static bool authorized_durable_request(pf_http_types_borrow_incoming_request_t request,
-                                       const char expected[65])
+static bool authorized_fixture_header(pf_http_types_borrow_incoming_request_t request,
+                                       const char *field, const char *expected)
 {
     pf_http_types_own_headers_t headers = pf_http_types_method_incoming_request_headers(request);
-    proxy_string_t name = { (uint8_t *) "x-pagefeather-probe", sizeof("x-pagefeather-probe") - 1 };
+    proxy_string_t name = { (uint8_t *) field, strlen(field) };
     pf_http_types_list_field_value_t values;
     pf_http_types_method_fields_get(pf_http_types_borrow_fields(headers), &name, &values);
+    size_t length = strlen(expected);
     unsigned difference = 1;
-    if (values.len == 1 && values.ptr[0].len == 64) {
+    if (values.len == 1 && values.ptr[0].len == length) {
         difference = 0;
-        for (size_t i = 0; i < 64; i++) {
+        for (size_t i = 0; i < length; i++) {
             difference |= (uint8_t) expected[i] ^ values.ptr[0].ptr[i];
         }
     }
     pf_http_types_list_field_value_free(&values);
     pf_http_types_fields_drop_own(headers);
     return difference == 0;
+}
+
+static bool authorized_durable_request(pf_http_types_borrow_incoming_request_t request, const char key[65])
+{
+    return authorized_fixture_header(request, "x-pagefeather-probe", key);
 }
 
 static bool matches_route(const proxy_string_t *path, const char *route)
@@ -1017,6 +1079,12 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
     if (method == PF_HTTP_TYPES_METHOD_GET
         && (matches_route(uri, "/site/") || has_path_prefix(uri, "/site/?"))) return "GET";
     if (method == PF_HTTP_TYPES_METHOD_POST && matches_route(uri, "/site/setup")) return "POST";
+    if (matches_route(uri, "/site/wp-login.php")) {
+        if (method == PF_HTTP_TYPES_METHOD_GET) return "GET";
+        if (method == PF_HTTP_TYPES_METHOD_POST) return "POST";
+    }
+    if (method == PF_HTTP_TYPES_METHOD_GET
+        && (matches_route(uri, "/site/wp-admin/") || matches_route(uri, "/site/wp-admin/index.php"))) return "GET";
     if (!has_path_prefix(uri, "/site/wp-json/wp/v2/posts")
         || uri->len > 2048 || memchr(uri->ptr, 0, uri->len)) {
         return NULL;
@@ -1026,17 +1094,134 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
     return NULL;
 }
 
-static bool read_site_authorization(pf_http_types_borrow_incoming_request_t request, char authorization[1024])
+static bool site_asset_path(const proxy_string_t *uri, char path[2048], const char **type)
+{
+    if (!has_path_prefix(uri, "/site/wp-includes/") && !has_path_prefix(uri, "/site/wp-admin/")
+        && !has_path_prefix(uri, "/site/wp-content/themes/") && !has_path_prefix(uri, "/site/wp-content/plugins/")) {
+        return false;
+    }
+    const char *directory = "/pf-site/wordpress";
+    const size_t prefix = sizeof("/site") - 1;
+    const uint8_t *query = memchr(uri->ptr, '?', uri->len);
+    size_t length = (query ? (size_t) (query - uri->ptr) : uri->len) - prefix;
+    size_t base = strlen(directory);
+    if (length >= 2048 - base) return false;
+    memcpy(path, directory, base);
+    memcpy(path + base, uri->ptr + prefix, length);
+    path[base + length] = '\0';
+    if (strspn(path + base, "/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != length
+        || strstr(path + base, "/.") || strstr(path + base, "//")) {
+        return false;
+    }
+
+    static const struct { const char *ext; const char *mime; } formats[] = {
+        {".css", "text/css; charset=utf-8"}, {".js", "text/javascript; charset=utf-8"},
+        {".svg", "image/svg+xml"}, {".png", "image/png"}, {".jpg", "image/jpeg"},
+        {".gif", "image/gif"}, {".webp", "image/webp"},
+        {".woff", "font/woff"}, {".woff2", "font/woff2"},
+    };
+    const char *extension = strrchr(path + base, '.');
+    for (size_t i = 0; extension && i < sizeof(formats) / sizeof(formats[0]); i++) {
+        if (strcmp(extension, formats[i].ext) == 0) {
+            *type = formats[i].mime;
+            return true;
+        }
+    }
+    return false;
+}
+
+static const char *site_asset_authority(void)
+{
+    const char *origin = getenv("PF_WASI_ASSET_ORIGIN");
+    const char prefix[] = "https://pagefeather-wasi-";
+    if (!origin || strncmp(origin, prefix, sizeof(prefix) - 1) != 0) return NULL;
+
+    const char *suffix = origin + sizeof(prefix) - 1;
+    if (strspn(suffix, "0123456789abcdef") != 12) return NULL;
+    suffix += 12;
+    if (*suffix == '-') {
+        ++suffix;
+        size_t digits = strspn(suffix, "0123456789");
+        if (!digits || digits > 12) return NULL;
+        suffix += digits;
+    }
+    if (strcmp(suffix, ".fastedge.app") != 0) return NULL;
+    return origin + sizeof("https://") - 1;
+}
+
+static void send_site_asset(pf_http_types_borrow_incoming_request_t request, const char *path, const char *type,
+                            pf_http_types_own_response_outparam_t out)
+{
+    char key[65];
+    bool signed_request = false;
+    if (read_durable_key(key)) {
+        if (getenv("PF_WASI_ASSETS_ONLY")) {
+            char bearer[sizeof("Bearer ") + 64];
+            snprintf(bearer, sizeof(bearer), "Bearer %s", key);
+            signed_request = authorized_fixture_header(request, "authorization", bearer);
+        } else {
+            signed_request = authorized_durable_request(request, key);
+        }
+    }
+    if (!signed_request) {
+        uint8_t message[] = "Asset unavailable\n";
+        send_response(out, 404, "text/plain", message, sizeof(message) - 1);
+        return;
+    }
+    if (getenv("PF_WASI_ASSET_ORIGIN")) {
+        const char *authority = site_asset_authority();
+        struct response_body *proxy_body = calloc(1, sizeof(*proxy_body));
+        char route[2048];
+        int written = snprintf(route, sizeof(route), "/site%s", path + sizeof("/pf-site/wordpress") - 1);
+        uint16_t status = authority && proxy_body && written > 0 && (size_t) written < sizeof(route)
+            ? fetch_bridge(authority, key, route, PF_HTTP_TYPES_METHOD_GET, NULL, proxy_body, NULL) : 0;
+        if (status == 200) {
+            send_response(out, 200, type, proxy_body->bytes, proxy_body->length);
+        } else {
+            uint8_t message[] = "Asset origin unavailable\n";
+            send_response(out, status == 404 ? 404 : 502, "text/plain", message, sizeof(message) - 1);
+        }
+        free(proxy_body);
+        return;
+    }
+
+    FILE *file = fopen(path, "rb");
+    long length = file && fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+    if (length < 0 || length > 2 * 1024 * 1024 || fseek(file, 0, SEEK_SET) != 0) {
+        if (file) fclose(file);
+        uint8_t message[] = "Asset unavailable\n";
+        send_response(out, 404, "text/plain", message, sizeof(message) - 1);
+        return;
+    }
+    size_t size = (size_t) length;
+    uint8_t *body = malloc(size ? size : 1);
+    bool read = body && fread(body, 1, size, file) == size;
+    fclose(file);
+    if (read) {
+        pf_http_types_own_fields_t fields = pf_http_types_constructor_fields();
+        append_header(fields, "content-type", type);
+        append_header(fields, "cache-control", "private, no-store");
+        append_header(fields, "x-content-type-options", "nosniff");
+        send_http_response(out, 200, fields, body, size);
+    } else {
+        uint8_t message[] = "Asset read failed\n";
+        send_response(out, 502, "text/plain", message, sizeof(message) - 1);
+    }
+    free(body);
+}
+
+static bool read_site_header(pf_http_types_borrow_incoming_request_t request, const char *field,
+                             char *output, size_t capacity)
 {
     pf_http_types_own_fields_t headers = pf_http_types_method_incoming_request_headers(request);
-    proxy_string_t name = { (uint8_t *) "authorization", sizeof("authorization") - 1 };
+    proxy_string_t name = { (uint8_t *) field, strlen(field) };
     pf_http_types_list_field_value_t values;
     pf_http_types_method_fields_get(pf_http_types_borrow_fields(headers), &name, &values);
-    bool valid = values.len == 0 || (values.len == 1 && values.ptr[0].len < 1024
+    bool valid = values.len == 0 || (values.len == 1 && values.ptr[0].len < capacity
         && !memchr(values.ptr[0].ptr, 0, values.ptr[0].len));
     if (valid && values.len == 1) {
-        memcpy(authorization, values.ptr[0].ptr, values.ptr[0].len);
-        authorization[values.ptr[0].len] = '\0';
+        memcpy(output, values.ptr[0].ptr, values.ptr[0].len);
+        output[values.ptr[0].len] = '\0';
     }
     pf_http_types_list_field_value_free(&values);
     pf_http_types_fields_drop_own(headers);
@@ -1068,7 +1253,8 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     char revision[REVISION_SIZE];
     site.snapshot = changed;
 
-    if (!read_site_authorization(request, site.authorization)
+    if (!read_site_header(request, "authorization", site.authorization, sizeof(site.authorization))
+        || !read_site_header(request, "cookie", site.cookie_header, sizeof(site.cookie_header))
         || !read_upload(request, &input, write, 64 * 1024)) {
         status = 400;
         goto finish;
@@ -1078,18 +1264,16 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     uint16_t current = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_GET, NULL, snapshot, revision);
     if (current != 200 && current != 204) goto finish;
 
-    struct guest_headers headers = {0};
     active_site_request = &site;
     active_upload = &input;
-    active_guest_headers = &headers;
     const char program[] = "require '/pf-site/site.php';";
     bool rendered = run_php(body, program, sizeof(program) - 1, current == 200 ? snapshot : NULL);
-    active_guest_headers = NULL;
     active_upload = NULL;
     active_site_request = NULL;
-    if (!rendered || headers.status < 200 || headers.status > 599) goto finish;
+    if (!rendered || site.header_overflow || site.status < 200 || site.status > 599) goto finish;
 
-    if (write && headers.status < 300) {
+    bool login_redirect = matches_route(uri, "/site/wp-login.php") && site.status == 302;
+    if (write && (site.status < 300 || login_redirect)) {
         if (!changed->length) goto finish;
         uint16_t saved = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_POST, changed, NULL, revision);
         if (saved == 412) {
@@ -1098,14 +1282,24 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
         }
         if (saved != 201 && saved != 204) goto finish;
     }
-    status = headers.status;
-    type = has_path_prefix(uri, "/site/wp-json/") || matches_route(uri, "/site/setup")
-        ? "application/json; charset=utf-8" : "text/html; charset=utf-8";
+    status = site.status;
+    type = site.content_type[0] ? site.content_type : "text/html; charset=utf-8";
     bytes = body->bytes;
     length = body->length;
 
 finish:
-    send_response(out, status, type, bytes, length);
+    if (body && bytes == body->bytes) {
+        pf_http_types_own_fields_t fields = pf_http_types_constructor_fields();
+        append_header(fields, "content-type", type);
+        append_header(fields, "cache-control", "private, no-store");
+        if (site.location[0]) append_header(fields, "location", site.location);
+        for (size_t i = 0; i < site.cookie_count; i++) {
+            append_header(fields, "set-cookie", site.cookies[i]);
+        }
+        send_http_response(out, status, fields, bytes, length);
+    } else {
+        send_response(out, status, type, bytes, length);
+    }
     free(input.input);
     free(changed);
     free(body);
@@ -1121,6 +1315,17 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     pf_http_types_method_incoming_request_method(request_ref, &method);
     bool have_path = pf_http_types_method_incoming_request_path_with_query(request_ref, &path);
     const proxy_string_t *uri = have_path ? &path : NULL;
+    const char *site_mode = getenv("PF_WASI_SITE");
+    char asset_path[2048];
+    const char *asset_type;
+    if (site_mode && strcmp(site_mode, "1") == 0 && method.tag == PF_HTTP_TYPES_METHOD_GET
+        && site_asset_path(uri, asset_path, &asset_type)) {
+        send_site_asset(request_ref, asset_path, asset_type, out);
+        pf_http_types_method_free(&method);
+        proxy_string_free(&path);
+        pf_http_types_incoming_request_drop_own(request);
+        return;
+    }
     const char *site = site_method(uri, method.tag);
     if (site) {
         send_site_request(request_ref, uri, site, out);

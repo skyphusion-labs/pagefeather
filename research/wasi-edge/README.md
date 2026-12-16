@@ -129,10 +129,27 @@ checks the private gate, setup replay, and authenticated post
 creation and editing. It then checks the updated post through a
 separate REST read and front-page request.
 
-The site fixture covers the front page and posts REST routes. Follow
-the [stack readiness gates](HANDOFF.md) for browser assets, login,
-installation, and operating workflows.
-[Change request #2711](https://github.com/skyphusion-labs/pagefeather/issues/2711)
+For the browser smoke, build the runtime from the ordinary stage.
+Build a second component from the same WordPress version staged with
+`--browser-site`. Pass that component as `--assets-artifact`.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/browser.json" --token-file "$gcore_token" \
+  --durable-config "$run/bridge.json" --site --binary-seed --browser-site \
+  --assets-artifact "$assets/pagefeather-wordpress.wasm"
+```
+
+The browser smoke verifies the login form, the anonymous admin
+redirect, the WordPress session cookies, the authenticated dashboard,
+and core CSS and JavaScript. All test routes require the private probe
+header. The assets app needs a separate authenticated request, and the
+proxy accepts at most 256 KiB for each asset. The combined browser
+component exceeded the hosted plan's memory limit on the first page.
+
+[Stack readiness gates](HANDOFF.md)
+[Site change request #2711](https://github.com/skyphusion-labs/pagefeather/issues/2711)
+[Browser change request #2712](https://github.com/skyphusion-labs/pagefeather/issues/2712)
 
 ## Probe durable SQLite over HTTPS
 

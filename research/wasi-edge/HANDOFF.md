@@ -21,6 +21,13 @@ front page, and one-time setup guard survived replacement of the
 FastEdge app. Independent read-back found the post in D1 revision 3.
 [Live site results](../../docs/results-raw/wasi-gcore-site-path-2026-12-16.json)
 
+The browser smoke served the WordPress login form and admin dashboard.
+WordPress sent two session cookies, redirected an anonymous admin request,
+and loaded core CSS and JavaScript from a separate FastEdge asset app.
+Independent read-back found the session record in D1 revision 4.
+All browser smoke routes require the private probe header.
+[Live browser results](../../docs/results-raw/wasi-gcore-site-browser-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and
