@@ -25,7 +25,9 @@ function fixtureSelect(sql, limit) {
   const tokens = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`/g, (quoted, offset) => {
     const callable = quoted[0] !== "'" && /^\s*\(/.test(sql.slice(offset + quoted.length));
     if ((quoted[0] === '`' || callable) && nonAscii.test(quoted)) return quoted;
-    return callable ? quoted.slice(1, -1).replace(/[^a-zA-Z0-9_$]/g, ' ') : ' ';
+    if (!callable) return ' ';
+    // Keep the recovered name separate from any adjacent SQL token.
+    return ` ${quoted.slice(1, -1).replace(/[^a-zA-Z0-9_$]/g, ' ')} `;
   });
   return !nonAscii.test(tokens) && !/[;'"\x60]|\/\*|--|#|\b(?:SLEEP|BENCHMARK|GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS|LOAD_FILE|SOURCE_POS_WAIT|MASTER_POS_WAIT|WAIT_FOR_EXECUTED_GTID_SET|WAIT_UNTIL_SQL_THREAD_AFTER_GTIDS)\b|\b(?:INTO|FOR\s+(?:UPDATE|SHARE)|LOCK\s+IN)\b|:=/i.test(tokens);
 }

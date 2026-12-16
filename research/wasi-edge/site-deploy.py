@@ -53,11 +53,15 @@ def workspace(path, create):
 
 
 def bridge_settings(path, kind):
+    limit = 64 * 1024
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("Use a private bridge config file owned by your account")
-        config = json.load(stream)
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("The bridge config file exceeds 64 KiB")
+    config = json.loads(data)
     if (not isinstance(config, dict)
             or not isinstance(config.get("origin"), str) or not isinstance(config.get("secret"), str)
             or not re.fullmatch(r"https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev", config.get("origin", ""))

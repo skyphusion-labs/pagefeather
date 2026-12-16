@@ -13,7 +13,14 @@ for (const query of ['SET autocommit = 0', '/* comment */ SELECT 1', 'SELECT SLE
   assert.equal((await send({ mysql: query })).status, 400);
   assert.equal((await send({ readBatch: [query] })).status, 400);
 }
-for (const query of ['SELECT café', 'SELECT `café`', 'SELECT "café"(1)']) {
+for (const query of [
+  'SELECT café',
+  'SELECT `café`',
+  'SELECT "café"(1)',
+  'SELECT 1 OR`SLEEP`(0)',
+  'SELECT 1 OR"SLEEP"(0)',
+  'SELECT 1 AND`BENCHMARK`(1,1)',
+]) {
   assert.equal((await send({ mysql: query })).status, 400, query);
   assert.equal((await send({ readBatch: [query] })).status, 400, query);
 }

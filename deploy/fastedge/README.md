@@ -20,8 +20,8 @@ login budget tables. For MySQL, prepare the database and relay with
 The MySQL fixture needs the native WordPress install, control row, and
 captured homepage read profile from that runbook.
 
-Create a private JSON file with the relay's generated `origin` and
-the bridge bearer as `secret`. For MySQL, add the expected
+Create a private JSON file up to 64 KiB with the relay's generated
+`origin` and the bridge bearer as `secret`. For MySQL, add the expected
 `database`, `marker`, and WordPress post `title` in the same file.
 Keep both files outside the checkout, owned by your account, with mode 600. The CLI puts
 app credentials in FastEdge Secrets Manager. Each probe uses a
