@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from contextlib import closing
 import hashlib
 from pathlib import Path
 import re
@@ -116,7 +117,24 @@ def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, brow
         if woo_hpos:
             seed_command.append('--woocommerce-hpos')
         subprocess.run(seed_command, check=True, stdout=subprocess.DEVNULL)
-        with sqlite3.connect(seed) as database:
+        if woo_archive:
+            subprocess.run(
+                ['php', str(fixture / 'seed-woo-migrations.php'), str(site.resolve()), str(seed)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+        with closing(sqlite3.connect(seed)) as database:
+            if woo_archive:
+                migrations = dict(database.execute(
+                    'SELECT option_name, option_value FROM wp_options WHERE option_name IN '
+                    "('action_scheduler_migration_status', 'wc_variation_gallery_migration_completed_at')"
+                ))
+                if (migrations.get('action_scheduler_migration_status') != 'complete'
+                        or not int(migrations.get('wc_variation_gallery_migration_completed_at', '0'))):
+                    raise ValueError('The WooCommerce setup jobs did not finish in the seed database')
+            # A native WordPress boot can enable WAL. SQLite cannot deserialize a WAL image.
+            if binary_seed and database.execute('PRAGMA journal_mode=DELETE').fetchone() != ('delete',):
+                raise ValueError('The SQLite seed is still using WAL')
             statements = '\n'.join(database.iterdump()) + '\n'
         if binary_seed:
             shutil.copyfile(seed, output / 'fixture.sqlite')

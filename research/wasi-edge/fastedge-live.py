@@ -606,7 +606,7 @@ def woo_stage_request(origin, key, results, name, payload=None, *, authenticated
             record['snapshot_bytes'] = len(proof['snapshot'])
         record.update({field: proof[field] for field in ('status', 'error', 'product', 'product_id',
                        'item_count', 'product_ids', 'order', 'seed_mode', 'seed_ms', 'boot_ms', 'state_mode', 'state_export_ms', 'database_ms', 'state_decode_ms',
-                       'queued_mail_jobs', 'completed_mail_jobs', 'captured_mail_calls') if field in proof})
+                       'setup_migrations', 'dispatch_ms', 'queued_mail_jobs', 'completed_mail_jobs', 'captured_mail_calls') if field in proof})
         return proof
 
 def verify_woo_stages(origin, key, results, binary_state=False, *, deferred_mail=False):

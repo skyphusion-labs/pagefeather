@@ -685,6 +685,12 @@ orders there, and uses the request-local order cache. The test
 fixture leaves synchronization with legacy post storage disabled.
 Existing site data needs its own migration.
 
+Fresh WooCommerce staging runs the Action Scheduler store migration
+and the WooCommerce variation gallery migration before exporting
+the SQLite seed. It processes only these two setup jobs through
+WooCommerce's scheduler and checks that both finish. Binary staging
+returns SQLite to rollback journal mode before packing the image.
+
 The 128 MiB local runner completed checkout and read the order in a
 fresh invocation. The checkout snapshot contained the matching
 `wc-on-hold` row in `wp_wc_orders`. Hosted checkout remains subject

@@ -62,6 +62,10 @@ $pf_woo_boot = [
     'database_ms' => round(PF_WASI_DATABASE_NS / 1e6, 2),
     'state_decode_ms' => $pf_woo_decode_ms,
     'boot_ms' => round((hrtime(true) - $pf_woo_boot_started) / 1e6, 2),
+    'setup_migrations' => [
+        'action_scheduler' => ActionScheduler_DataController::is_migration_complete(),
+        'variation_gallery' => (bool) get_option(\Automattic\WooCommerce\Internal\VariationGallery\Migration::COMPLETED_OPTION),
+    ],
 ];
 add_filter('pre_wp_mail', '__return_true');
 if ($pf_woo_stage === 'checkout' && getenv('PF_WASI_WOO_STEP_LOG') === 'off') {
@@ -112,9 +116,14 @@ if ($pf_woo_stage === 'add') {
     $request->set_header('Cart-Token', $pf_woo_token);
 }
 
+$pf_woo_dispatch_started = hrtime(true);
 $response = rest_do_request($request);
 $data = $response->get_data();
-$proof = ['status' => $response->get_status(), ...$pf_woo_boot];
+$proof = [
+    'status' => $response->get_status(),
+    ...$pf_woo_boot,
+    'dispatch_ms' => round((hrtime(true) - $pf_woo_dispatch_started) / 1e6, 2),
+];
 if ($proof['status'] >= 400) {
     $proof['error'] = $data['code'] ?? 'unknown';
 } elseif ($pf_woo_stage === 'catalog') {

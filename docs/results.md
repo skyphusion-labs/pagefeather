@@ -1110,6 +1110,10 @@ provider still need verification.
 | Gcore WASI Azure transaction and WordPress read-back | FastEdge PAYG EUR | 2026-12-16 | 4.107.0 | Run `mysql-transaction-smoke.py --check-homepage` against the deployed artifact. | Commit, replay rejection, forced rollback, and competing writes passed. Native Azure read-back matched both rows. Three of five WordPress homepage requests showed the winning title. Two returned 532. |
 | Gcore WASI Azure transaction, FastEdge update | FastEdge PAYG EUR | 2026-12-16 | n/a | Apply the replacement binary to the same app. Check the build header, MySQL marker, and both committed Azure rows. | The first five requests still served the prior build. The replacement later served the marker. Native MySQL found both rows unchanged. |
 | Gcore WASI Azure transaction, FastEdge rollback | FastEdge PAYG EUR | 2026-12-16 | n/a | Reapply the original binary. Check the build header, MySQL marker, and both committed Azure rows. | The original build served the marker after rollout. Native MySQL found both rows unchanged. |
+| Gcore WASI WooCommerce seed migrations, control | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the signed page snapshot and deferred email checkout harness with the original HPOS seed. | Catalog, add-to-cart, signature rejection and cart read passed. Checkout returned 532. |
+| Gcore WASI WooCommerce seed migrations, completed | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the same harness with the Action Scheduler and variation gallery migrations completed during staging. | Catalog, add-to-cart, signature rejection and cart read passed. Catalog boot took 664.32 ms, compared with 787.51 ms in the control. Checkout returned 532. |
+| Gcore WASI WooCommerce seed migrations, control repeat | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the original seed again and run the same checkout harness. | Catalog returned 532 before the cart could be created. |
+| Gcore WASI WooCommerce seed migrations, completed repeat | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the migrated seed again and run the same checkout harness. | Catalog, add-to-cart, signature rejection and cart read passed. Checkout returned 532. Provider reads verified removal of the resources from all four runs. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1188,3 +1192,5 @@ provider still need verification.
 [FastEdge WooCommerce deferred email and checkout results](results-raw/wasi-gcore-woo-deferred-email-2026-12-16.json)
 
 [FastEdge Azure transaction and lifecycle results](results-raw/wasi-gcore-azure-transaction-2026-12-16.json)
+
+[FastEdge WooCommerce seed migration results](results-raw/wasi-gcore-woo-seed-migrations-2026-12-16.json)

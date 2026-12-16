@@ -196,6 +196,14 @@ single-query bridge. MySQL admin, reliable homepage serving, and hosted
 checkout remain open.
 [FastEdge Azure transaction results](../../docs/results-raw/wasi-gcore-azure-transaction-2026-12-16.json)
 
+Fresh WooCommerce staging now finishes the Action Scheduler and
+variation gallery migrations before packing the SQLite image.
+Both local controls completed checkout, a separate order read, and
+the deferred mail job. Both migrated hosted runs passed catalog and
+cart checks. Both returned HTTP 532 at checkout. The original seed
+returned HTTP 532 at checkout once and at catalog on the repeat.
+[FastEdge WooCommerce seed migration results](../../docs/results-raw/wasi-gcore-woo-seed-migrations-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and
