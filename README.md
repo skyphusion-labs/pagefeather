@@ -67,7 +67,18 @@ Live examples: [pagefeather.dev](https://pagefeather.dev) (WordPress, built-in d
 
 ## Why not a container?
 
-Pagefeather runs PHP as WebAssembly inside Workers, not in a container. We expect that to cost less when the site is idle and to scale without planning. That is our goal, not a measured result yet ([#1562](https://github.com/skyphusion-labs/pagefeather/issues/1562)), so we claim no win over containers. Pagefeather runs on Cloudflare only, on purpose.
+Pagefeather runs PHP as WebAssembly inside Workers, not in a container. We expect that to cost less when the site is idle and to scale without planning. That is our goal, not a measured result yet ([#1562](https://github.com/skyphusion-labs/pagefeather/issues/1562)), so we claim no win over containers. The supported paths run on Cloudflare only, on purpose. Other edge platforms are experimental; see the next section.
+
+## Experimental: other edge platforms
+
+These paths are on `main` and not in a release. They are experimental and under development. Use a throwaway account and test data. Do not run a real site or a real shop on them. Each one runs WordPress in the account you own, with no hosted Pagefeather service.
+
+| Platform | What it runs | Measured so far | What is not done |
+| --- | --- | --- | --- |
+| **Bunny.net Edge Scripting** | The Pagefeather engine in an Edge Script. Bunny Database (SQLite) or your own MySQL over verified TLS. Bunny Storage for media. Optional Upstash Redis and QStash. Install with `deploy-example.py` or an experimental `pagefeather bunny` npm command. [Guide](deploy/bunny/README.md). | WordPress browser suite at `c59f6ce6`: 17 of 22 on Azure MySQL, 7 of 22 on Bunny Database. On Azure MySQL, 7 of 7 test checkouts saved an order. Backup, restore and a custom hostname passed ([rows](docs/results.md#automated-bunny-edge-deployment)). | WooCommerce and Gutenberg suites not run. SQLite checkout timed out 4 of 7 times, so treat it as a test only. MySQL reach from every Bunny location is not verified. |
+| **Wasmer Edge (WASIX)** | A WASIX build of the engine ([engine/wasix](engine/wasix/README.md)) with native PHP MySQL to Azure over verified TLS. [Guide](research/wasmer-edge/README.md). | WordPress 7.2 installed, and a WooCommerce Store API checkout made an order. Anonymous home page p50 450 ms with WordPress, 667 ms with WooCommerce active ([rows](docs/results.md#wasix-wordpress-and-woocommerce-on-azure-mysql)). | It uses PHP's development HTTP server; a supported path needs a production HTTP host. Media uploads need a volume, which Wasmer offers in one region only. No conformance suite run. |
+| **Gcore FastEdge (standard WASI)** | WordPress built as a standard WASI HTTP component on a PHP 8.5 SDK (not the pinned engine). SQLite is loaded from a snapshot each request, and writes persist through an HTTPS bridge to a D1 database in your Cloudflare account. [Guide](research/wasi-edge/README.md), [readiness](research/wasi-edge/HANDOFF.md). | Home page 12 of 12 at concurrency four, median 448 ms. A post write and a separate REST read passed, and a stale write returned 412. Login and the dashboard worked with separate asset and runtime apps ([rows](docs/results.md#standard-wasi-on-gcore-fastedge)). | WooCommerce checkout fails on hosted FastEdge (HTTP 532, execution and memory limits); it passed only in local runners. One app with the full browser bundle exceeded the plan's memory limit. There is no CLI path yet ([#2710](https://github.com/skyphusion-labs/pagefeather/issues/2710)). |
+| **Deno (local)** | One WordPress site on a loopback address with the pinned engine and a local SQLite database. [Guide](runtime/deno/README.md). | Boot and first home page median 662 ms on macOS arm64 ([benchmark](research/deno-opcache/README.md)). | Local only. No scheduled jobs, mail or WooCommerce. It is the base the Bunny path builds on, not a host. |
 
 ## Cost
 
@@ -82,7 +93,7 @@ Full figures: [cost](docs/guide/cost.md).
 - [Guide](docs/guide/README.md): install, log in, day-to-day work, limits, cost.
 - [Engineering](docs/engineering/README.md): how it works, conformance, measured results, IaC.
 - [Docs map](docs/README.md) and the [deploy reference](deploy/README.md).
-- [Bunny deployment](deploy/bunny/README.md) is experimental and under development. The guide covers fixture setup, configuration, and measured limits.
+- Experimental edge platforms, not in a release: [Bunny.net](deploy/bunny/README.md), [Wasmer Edge](research/wasmer-edge/README.md), [Gcore FastEdge](research/wasi-edge/README.md), and [local Deno](runtime/deno/README.md). Each guide states its measured limits.
 
 If you use an engine mirror, keep logins out of `LEAN_BASE_URL` and `PF_ENGINE_BASE_URL`. Use a public base URL. See [engine download settings](deploy/README.md#engine-download-settings).
 
