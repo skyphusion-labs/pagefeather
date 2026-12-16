@@ -4,7 +4,10 @@
 #   site $SITE_WP (default hb1202c): conformance build, sample store (big store), wp suite
 #   site $SITE_WC (default hb1202d): conformance build, fresh store, wc
 #   site $SITE_WCAPI (default hb1202e): conformance build (wc suite), fresh store, wc-api; its own site, so no store reset (#1676)
-# /root/creds.env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, BROWSER_RUN_TOKEN. Outputs in /root/out, redacted.
+# /root/creds.env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, and BROWSER_RUN_TOKEN (optional: absent, the job uses CLOUDFLARE_API_TOKEN for Browser Run,
+# which is how the mr1214 broker runs it; that token then needs Browser Run Write). The broker also writes its box names (NAMESPACE, WFP_OUTBOUND,
+# WFP_SITEMAP_TITLE, WFP_PROBE, WFP_STATE_BUCKET): when present they are the stack names, and a job input that differs is refused (broker_names).
+# Outputs in /root/out, redacted.
 # The token is per-run, short-lived and holds only the grants the job needs (#1327); it is deleted at teardown. The R2 key
 # derived from it has the token's R2 grant, no less (with WFP_STATE=r2 that reaches the shared state bucket), and every
 # package this script installs runs as root with the token in its environment (RV-1629 N2, N3): a throwaway box only.
@@ -73,7 +76,7 @@
 #   draft save and the GET /_ocversions answer in oc-evidence.json. The A11 red run (the bump off) needs a deploy switch that does not exist yet: this job does not make one.
 #   SPIKE_TOKEN reaches only those two commands (a subshell each): the browser suite gets no token and PERF_HEADERS is not set (R22). Isolate ids for Workers Logs come from the perf lines.
 # The creds.env KEY NAMES are an allowlist per tier (the preflight refuses any other key, RV-1685 m5): b-dosql has only
-# CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and BROWSER_RUN_TOKEN; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
+# CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, BROWSER_RUN_TOKEN, the broker's box names and WFP_SAAS_ZONE_ID; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
 # A refused preflight ships its reason in /root/out/STOP.txt (names only, no value) and exits 19, with no clone and no API call.
 # A MySQL site whose add failed or was refused stops the tier and is removed AT ONCE, not at finalize (RV-1685 m1, m4).
 # Exit codes added: 24 (azure: no firewall rule for this box on the host, or the admin login was refused, before any API call), 19 the tier preflight refused (before any API call), 23 the stack guard refused (before any site is added), 22 a step failed or an arm has no report or no
@@ -129,7 +132,7 @@ BOOT_SQL_PREFETCH=${BOOT_SQL_PREFETCH:-}   # bq1211 #2201 item 3, #2246
 ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (wp, wc, wc-api), a job input; 1800 to 36000 s, so the token budget below can fit a 24 h token
 UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-d0b44f8ee04870b84c2a46d5b6c7172eca3eb676}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-64486}; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
 DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
-FORBID_TAG=pc1202; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
+FORBID_TAG=pc1202; STATE_BUCKET_IN=${STATE_BUCKET_NAME:-}; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # STATE_BUCKET_IN: the job input as given, before the default (broker_names compares it)   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
 PROD_NAMES="wp-wfp wp-wfp-sites wp-wfp-outbound wp-dispatch"; PROD_STATE_BUCKET=wp-on-cf-tfstate   # the production stack; np1209 deletes these by name on the paid test account too
@@ -423,6 +426,8 @@ creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY
     seen="$seen $k"
     case $k in
       CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|BROWSER_RUN_TOKEN) ;;
+      NAMESPACE|WFP_OUTBOUND|WFP_SITEMAP_TITLE|WFP_PROBE|WFP_STATE_BUCKET) ;;   # mr1214 #2548: the broker's box names (parallel.box_env); broker_names makes them THE names of the job
+      WFP_SAAS_ZONE_ID) ;;   # a broker public key (kinds.json "public"); stack_env unsets it (phase A, workers.dev), so it changes nothing here
       AZ_MYSQL_HOST|AZ_MYSQL_ADMIN_USER|AZ_MYSQL_ADMIN_PASSWORD)
         az_box || { echo "creds.env key $k is for MYSQL_PROVIDER=azure on a MySQL tier only: refused"; bad=1; } ;;
       MYSQL_HOST|MYSQL_PORT|PLACEMENT|HYPERDRIVE_SQL_MODE|MYSQL_DATABASE_WP|MYSQL_DATABASE_WC|MYSQL_DATABASE_WCAPI|MYSQL_USER_WP|MYSQL_USER_WC|MYSQL_USER_WCAPI|MYSQL_PASSWORD_WP|MYSQL_PASSWORD_WC|MYSQL_PASSWORD_WCAPI)
@@ -433,12 +438,27 @@ creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY
   done < "$f"
   [ "$bad" = 0 ]
 }
+broker_names() {  # mr1214 #2548 (ernst sweep 3): ONE source for the stack names. When creds.env carries the broker's names (parallel.box_env of the box stem), they ARE
+  # the names of this job; a job input that names something else is refused, never silently overridden. Prints names of keys only, never a value
+  local p var k v cur bad=0
+  for p in NAMESPACE:NAMESPACE OUTBOUND_NAME:WFP_OUTBOUND SITEMAP_TITLE:WFP_SITEMAP_TITLE STATE_BUCKET_IN:WFP_STATE_BUCKET; do
+    var=${p%%:*}; k=${p#*:}; v=$(cred "$k")
+    [ -n "$v" ] || continue
+    cur=${!var:-}
+    if [ -n "$cur" ] && [ "$cur" != "$v" ]; then echo "job input ${var/STATE_BUCKET_IN/STATE_BUCKET_NAME} differs from the broker's $k in creds.env: refused (the broker names the stack; drop the input from the job)"; bad=1; continue; fi
+    printf -v "$var" %s "$v"
+  done
+  [ -z "$STATE_BUCKET_IN" ] || STATE_BUCKET_NAME=$STATE_BUCKET_IN
+  v=$(cred WFP_PROBE); [ -z "$v" ] || [[ $v =~ $STACK_RE ]] || { echo "creds.env WFP_PROBE is not a lower-case name of 3 to 40 characters: refused"; bad=1; }
+  [ "$bad" = 0 ]
+}
 tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs BEFORE any API call (MUST 1, 3). Reads names and the creds file; never prints a password
   local bad=0 s t a d u p seen="" acct n pl expected
   [[ $SITE_TAG =~ $TAG_RE ]] || { echo "SITE_TAG must be 2 letters, 4 digits and an optional letter (for example cf1209): refused"; return 1; }
   [ "$SITE_TAG" != "$FORBID_TAG" ] || { echo "SITE_TAG is $FORBID_TAG: refused"; return 1; }
   [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a, approach-a or paid-dosql, not $SITE_KIND"; bad=1; }
   creds_keys_check || bad=1
+  broker_names || bad=1   # before the name checks below, so they judge the names the job will use
   acct=$(cred CLOUDFLARE_ACCOUNT_ID)   # pagefeather#2069: test accounts only, and never the production one
   acct_check "$acct" || bad=1
   if ! standalone; then   # the WfP tiers read a stack that is named by the run, never by a default
@@ -729,6 +749,9 @@ git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD" && cd "$P
 log "pagefeather HEAD $(git rev-parse HEAD)"
 [ -f "$S/scan.py" ] && [ -f "$S/redact.py" ] && [ -f "$S/token-expiry.py" ] || { log "PF_SHA has no scan.py/redact.py/token-expiry.py: refusing to run a job whose outputs cannot be redacted"; exit 17; }
 load_creds
+if [ -z "${BROWSER_RUN_TOKEN:-}" ]; then   # mr1214 #2548 (ernst sweep 2): the broker hands one token per box, with Browser Run Write on it (lead kinds.json); a hand-made creds.env may still name its own
+  BROWSER_RUN_TOKEN=$CLOUDFLARE_API_TOKEN; export BROWSER_RUN_TOKEN; log "Browser Run: creds.env has no BROWSER_RUN_TOKEN, the box token is used for Browser Run"
+fi   # here, right after load_creds: finalize (scan.py gather --need BROWSER_RUN_TOKEN) runs on every exit after this line, exit 24 included
 stack_env || { log "stack_env refused the account: no API call was made"; exit 23; }   # RV-2072 B1: the account is proven BEFORE any token, verify or API call
 if ! { az_ca_file && az_wait_host; }; then log "azure database host not usable, job FAILED before any API call: ${AZ_WAIT_WHY:-unknown}"; exit 24; fi   # exit 24: the host did not admit this box; nothing was made or added
 printf %s "$BROWSER_RUN_TOKEN" > "$ROOT/br.token"; chmod 600 "$ROOT/br.token"
