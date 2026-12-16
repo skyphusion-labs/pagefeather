@@ -196,6 +196,8 @@ def setup_sqlite(run, origin, logins):
 
 
 def secret_name(state, key):
+    if not re.fullmatch(r"pagefeather-wasi-[a-f0-9]{12}", state["name"]):
+        raise ValueError("Unrecognized FastEdge run name")
     if key not in ("PF_DURABLE_SECRET", "PF_PROBE_SECRET"):
         raise ValueError("Unrecognized FastEdge secret role")
     return f'{state["name"]}-{key.lower()}'

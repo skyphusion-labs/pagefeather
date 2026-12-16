@@ -103,6 +103,9 @@ if ($pf_site_setup) {
             throw new RuntimeException('WordPress could not provision an application password');
         }
         [$password] = $created;
+        if ($application_password !== null && !hash_equals($application_password, $password)) {
+            throw new RuntimeException('WordPress generated a different application password');
+        }
         $user = get_userdata(1);
         $credentials = ['username' => $user->user_login, 'password' => $password];
         if ($login_hash === null) {
