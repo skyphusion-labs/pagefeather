@@ -71,19 +71,20 @@ def active(directory, api, name):
 
 
 def inventory(api, collection):
+    if collection == "binaries":
+        # The API returns the full binary list. Only the apps endpoint is paginated.
+        return {int(row["id"]): row for row in api.call("/binaries")["binaries"]}
     rows = {}
-    for offset in range(10000):
-        page = api.call(f"/{collection}?limit=1&offset={offset}")[collection]
-        if not page:
-            return rows
-        for row in page:
+    for offset in range(0, 10000, 100):
+        page = api.call(f"/apps?limit=100&offset={offset}&ordering=id")
+        for row in page["apps"]:
             resource = int(row["id"])
             if resource in rows:
-                raise ValueError(f"Cannot verify complete FastEdge {collection} inventory")
+                raise ValueError("Cannot verify complete FastEdge app inventory")
             rows[resource] = row
-        if len(page) != 1:
-            raise ValueError(f"FastEdge did not honor the {collection} inventory page size")
-    raise ValueError(f"Cannot verify complete FastEdge {collection} inventory")
+        if len(rows) == int(page["count"]):
+            return rows
+    raise ValueError("Cannot verify complete FastEdge app inventory")
 
 
 def verify_binary_ownership(api, receipt, previous, actions, artifact):
@@ -101,7 +102,7 @@ def verify_binary_ownership(api, receipt, previous, actions, artifact):
     initial = inventory(api, "binaries")
     with artifact.open("rb") as stream:
         checksum = hashlib.file_digest(stream, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
-    if any(row["checksum"].lower() == checksum for row in initial.values()):
+    if any(api.call(f"/binaries/{binary}")["checksum"].lower() == checksum for binary in initial):
         raise ValueError("The artifact matches an existing FastEdge binary. Build with a new WASI_BUILD_ID.")
     return initial
 
