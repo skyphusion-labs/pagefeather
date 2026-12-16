@@ -6,9 +6,10 @@ The experiment runs in local workerd. It requires a build with `PLUGIN_SQLITE_PR
 
 ## Reproduce
 
-The tested prototype and runtime hooks are in commit `255b83932d8836e671a94dc77d9d25a8cb1384bf`. The research record on current main contains the runner and results. To repeat the experiment, check out the tested commit in a separate worktree.
+The tested prototype and runtime hooks are in commit `255b83932d8836e671a94dc77d9d25a8cb1384bf`. The research record on current main contains the runner and results. The merge queue squashes the PR, so fetch its head ref to recover the tested commit from a fresh clone. Then open the tested commit in a separate worktree.
 
 ```sh
+git fetch --no-tags origin refs/pull/2779/head
 git worktree add --detach ../pagefeather-plugin-probe 255b83932d8836e671a94dc77d9d25a8cb1384bf
 cd ../pagefeather-plugin-probe
 ```
@@ -25,9 +26,11 @@ bash research/bdosql-plugin-store/run.sh directory
 bash research/bdosql-plugin-store/run.sh upload
 PF_PLUGIN_SLUG=seo-by-rank-math PF_PLUGIN_ENTRY=seo-by-rank-math/rank-math \
   bash research/bdosql-plugin-store/run.sh directory
+PF_PLUGIN_SLUG=wordpress-seo PF_PLUGIN_ENTRY=wordpress-seo/wp-seo \
+  bash research/bdosql-plugin-store/run.sh directory 'CODE_LOCK:off PLUGIN_SQLITE_PROBE:on'
 ```
 
-The second command that starts a site is the red control. The plugin installs and activates, then vanishes on restart. The ZIP test exercises WordPress's own upload and replacement forms and verifies both executed PHP and served CSS. It injects a save error inside the SQLite transaction after removal of the old chunks and verifies recovery of the previous version. It also checks deletion after another process restart. The directory checks use current WordPress.org packages. Record their reported versions when comparing runs.
+The second command that starts a site is the red control. The final command reproduces the Yoast activation failure in #1714. The plugin installs and activates, then vanishes on restart. The ZIP test exercises WordPress's own upload and replacement forms and verifies both executed PHP and served CSS. It injects a save error inside the SQLite transaction after removal of the old chunks and verifies recovery of the previous version. It also checks deletion after another process restart. The directory checks use current WordPress.org packages. Record their reported versions when comparing runs.
 
 ## Scope of the prototype
 
