@@ -126,7 +126,7 @@ php runtime/tests/dialect-test.php
 for f in $(git ls-files '*.sh'); do bash -n "$f"; done
 ```
 
-The Worker files are ES modules, and `package.json` says `commonjs`, so check
+The Worker files are ES modules, but `runtime/package.json` and `research/b1-boot/package.json` say `commonjs` (the root `package.json` says `module`), so check
 them as `.mjs`:
 
 ```bash

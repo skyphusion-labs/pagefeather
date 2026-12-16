@@ -2333,14 +2333,18 @@ def preflight():
     if os.path.exists(lead(OLD_AZURE_FILE)):
         raise Refused("%s is in the lane dir: it is no longer read (one file per server now). Remove it, or rename it to its server's azure-admin-<server>.env" % OLD_AZURE_FILE)
     rin = RECEIPT["inner"]
+    assign_ = load_json("assign.json", {})
     for j_, stem_ in sorted(rin["boxes"].items()):   # ernst #2665 SHOULD 4: a job's host is checked here, not at the mint (a mint refusal halts every lane on the account)
         if not str(stem_).startswith(PREFIX):
             continue
-        cfg_ = kinds.get(rin["kinds"].get(j_))
+        kind_ = assign_.get(j_) if isinstance(assign_, dict) else None   # the lead's kind name of the job (assign.json, as gate() reads it): rin["kinds"] holds the receipt's SITE_KIND, several kinds share one, so it never keys kinds.json
+        if not isinstance(kind_, str) or kind_ not in kinds:
+            raise Refused("job %s (box %s) has no kind in assign.json that kinds.json defines (assigned %r): refused at the start, before any mint" % (j_, stem_, kind_))
+        cfg_ = kinds[kind_]
         if isinstance(cfg_, dict) and cfg_.get("azure") is True:
             par.host_for_box(rin, stem_)   # Refused: an azure job with no sprint host
         elif j_ in (rin.get("hosts") or {}):
-            raise Refused("job %s (box %s) has a database host and its kind %r is not azure" % (j_, stem_, rin["kinds"].get(j_)))
+            raise Refused("job %s (box %s) has a database host and its kind %r is not azure" % (j_, stem_, kind_))
     if any(c.get("azure") for c in kinds.values()):
         mine = lane_azure_hosts()
         if not mine:
