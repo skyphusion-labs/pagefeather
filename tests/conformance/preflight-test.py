@@ -115,6 +115,18 @@ ok("the real box-job.sh job fits the broker cap (the RC1 defect: 96 KB against 6
 big = mk(text) + "# " + "x" * (cap + 1 - len(mk(text).encode())) + "\n"
 red_on("job over the broker cap", plan, "job-size", "jobcap", files={"job.sh": big})
 
+print("mr1214 RC1: box.py refuses the broker's BOX_OUTPUTS for a job that names out.tgz")
+bp = os.path.join(HERE, "broker", "broker.py")
+bsrc = open(bp).read()
+ok("the green run names box-outputs ok", "ok   box-outputs" in green_out, green_out[-600:])
+try:
+    open(bp, "w").write(bsrc.replace('BOX_OUTPUTS = "out.tgz STOP.txt?"', 'BOX_OUTPUTS = "results.tgz?"', 1))
+    assert open(bp).read() != bsrc
+    red_on("broker outputs results.tgz?", base(), "box-outputs", "boxout")
+finally:
+    open(bp, "w").write(bsrc)
+ok("broker.py restored after the box-outputs red case", open(bp).read() == bsrc)
+
 print("mr1214 upgrade rows (#2547): ARMS=upgrade is a job the preflight runs, and refuses a bad input")
 def upgrade_plan(**extra):
     pl = base(); jb = pl["jobs"][0]

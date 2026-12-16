@@ -13,11 +13,11 @@ Queue contract (seat side, SEAT_DIR):
                          after /root/creds.env arrives. The job file chooses NOTHING about its tokens, kind or names.
   queue/<attempt>.ready  empty file, written last
   queue/STOP             the broker exits after the current jobs
-  results/<attempt>/     written AS the seat by the broker: BROKER.txt, box.log, results/ (members of /root/out/results.tgz)
+  results/<attempt>/     written AS the seat by the broker: BROKER.txt, box.log, STOP.txt, results/ (members of /root/out/out.tgz)
 Lead side, LEAD_DIR/lane-<letter>/ (lead-only; the baselines are per account: LEAD_DIR/baseline_<account8>.json):
   assign.json  kinds.json  perm_allow.json  mint.tok  sweep.tok  azure-admin-<server>.env (azure kinds; one per sprint server, a box reads the one of its planned host)  mode.json  HANDOVER  as in rc1212; no instance.json, no PlanetScale (a kind with ps is refused).
   kinds.json per kind: {"cf": {"policies": [...], "life_s": N<=10800, "life_reason": "..."(needed above 3 h)}, "public": {"WFP_SAAS_ZONE_ID": ...}, "azure": bool, "doc": "path:line", "exclusive": bool (the c1 row)}
-Fixed here, never by a job: the box stem, plan vc2-2c-2gb, region lax, outputs results.tgz?, --creds, the names of box_env().
+Fixed here, never by a job: the box stem, plan vc2-2c-2gb, region lax, outputs "out.tgz STOP.txt?" (BOX_OUTPUTS), --creds, the names of box_env().
 Usage: python3 -I broker.py --lanes PATH --lane P --receipt PATH     run
        python3 -I broker.py --scan P --lanes PATH --lane LETTER --receipt PATH   scan a file or a directory (recursive): exit 0 clean, 1 hit, 2 control failed (or nothing to scan)
        python3 -I broker.py --selftest planted controls go red, a clean set goes green; no network, no lead files
@@ -49,6 +49,9 @@ AZ_PW_MIN = 40                                     # TM-RC1212-5: the Azure admi
 START = time.time()
 DEADLINE = START + 8 * 3600
 JOB_CAP_S = 3 * 3600
+BOX_OUTPUTS = "out.tgz STOP.txt?"                  # box-job.sh ships /root/out/out.tgz (required) and STOP.txt when it stops; box.py create refuses an optional or absent out.tgz (#2548 RC1)
+RESULTS_TGZ = "out_out.tgz"                         # box.py fetch saves out/<name> as out_<name>
+STOP_FILE = "out_STOP.txt"
 MAX_JOB_BYTES = 262144                             # 256 KiB. box-job.sh is ~96 KB (69 KB when this broker merged), so the old 65536 refused every real job (#2548). Vultr took 140,000 bytes of user-data on 2026-12-16 (base64 of a 96 KB job is ~128 KB)
 TOKEN_MAX_LIFE_S = par.LIFE_HARD_CAP_S             # the hard ceiling of a token end date; check_scopes holds a normal box to 3 h (MUST 14)
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
@@ -1900,7 +1903,7 @@ def scan_tar(tg, nd, fams, rec, pat, keep=None):
 
 
 def collect_and_scan(fd, rec, nd):
-    """Scan box.log and every member of out_results.tgz in memory. Returns (files to release, value hits, {family: count}). The release is refused when either is non-zero."""
+    """Scan box.log and every member of out_out.tgz (RESULTS_TGZ) and STOP.txt in memory. Returns (files to release, value hits, {family: count}). The release is refused when either is non-zero."""
     fams = fam_regexes()
     files, hits, pat = [], 0, {}
 
@@ -1910,14 +1913,16 @@ def collect_and_scan(fd, rec, nd):
 
     if os.path.exists(os.path.join(fd, "box.log")):
         d = open(os.path.join(fd, "box.log"), "rb").read(); hits += scan(d, nd); add_pat(d); files.append(("box.log", d))
-    tg = os.path.join(fd, "out_results.tgz")
+    if os.path.exists(os.path.join(fd, STOP_FILE)):   # the job's stop reason: scanned like box.log, released as STOP.txt
+        d = open(os.path.join(fd, STOP_FILE), "rb").read(); hits += scan(d, nd); add_pat(d); files.append(("STOP.txt", d))
+    tg = os.path.join(fd, RESULTS_TGZ)
     if os.path.exists(tg):
         try:
             hits += scan_tar(tg, nd, fams, rec, pat, files)
         except Exception as ex:   # R1 lead v3-flaw 1: a parse error at ANY stage is a hit. The caller holds every output (box.log too) and halts.
             rec["results_tgz_error"] = repr(ex)
             pat["unreadable-archive"] = pat.get("unreadable-archive", 0) + 1
-            files[:] = [f for f in files if f[0] == "box.log"]   # nothing from the half-read tgz stays in the release list
+            files[:] = [f for f in files if f[0] in ("box.log", "STOP.txt")]   # nothing from the half-read tgz stays in the release list
     if rec.get("held_back_cap"):   # R3 ernst 2: a member past the size or count cap was never scanned, so it is a hold on the release path too, never a quiet omission
         pat["unscannable"] = pat.get("unscannable", 0) + len(rec["held_back_cap"])
     rj = json.dumps(rec).encode()
@@ -2057,7 +2062,7 @@ def boxenv(run):
     e.update(envfile(os.path.join(S, "box.env")))
     check_results_target(e.get("BOX_R2_ENDPOINT", ""), e.get("BOX_R2_BUCKET", ""))   # box.py reads the same file
     e["VULTR_API_KEY"] = open(VULTR_KEY_FILE).read().strip()
-    e.update(BOX_PLAN="vc2-2c-2gb", BOX_REGION="lax", BOX_RUN_MUST_CONTAIN=SPRINT, BOX_OUTPUTS="results.tgz?", BOX_STARTED_WAIT_S="600",
+    e.update(BOX_PLAN="vc2-2c-2gb", BOX_REGION="lax", BOX_RUN_MUST_CONTAIN=SPRINT, BOX_OUTPUTS=BOX_OUTPUTS, BOX_STARTED_WAIT_S="600",
              BOX_CREDS_FILE=os.path.join(S, "creds", run + ".env"), BOX_PUBLIC_KEYS=" ".join(PUBLIC_KEYS),
              BOX_STATE_DIR=os.path.join(S, "state", run))
     return e
@@ -2651,7 +2656,7 @@ _LANE_GLOBALS = ("LANES", "LANE", "JOB", "JOB_ACCT", "RESULTS_ACCT", "RESULTS_BU
 
 
 def selftest(quiet=False):
-    """--selftest (item 8, MUST 11): for EVERY family (old and new), EVERY value form and EVERY forbidden member name, plant it in a synthetic out_results.tgz and in box.log and prove
+    """--selftest (item 8, MUST 11): for EVERY family (old and new), EVERY value form and EVERY forbidden member name, plant it in a synthetic out_out.tgz (RESULTS_TGZ) and in box.log and prove
     the release path (collect_and_scan) refuses it (red); then prove a clean synthetic set releases (green). Also: the creds refusals (MUST 3, TM-RC1212-4, -5) and the results-bucket
     asserts (MUST 10) go red, and a good creds set passes. No network, no lead file, no real secret. Returns (ok, [labels that did not go red]); the process exits non-zero when not ok."""
     global cf, ps, LEAD_DIR, LOG
@@ -2704,7 +2709,7 @@ def selftest(quiet=False):
             fd = os.path.join(tmp, "set%d" % cnt[0]); os.makedirs(fd)
             if boxlog is not None:
                 open(os.path.join(fd, "box.log"), "wb").write(boxlog)
-            with tarfile.open(os.path.join(fd, "out_results.tgz"), "w:gz") as tw:
+            with tarfile.open(os.path.join(fd, RESULTS_TGZ), "w:gz") as tw:
                 for name, data in members.items():
                     ti = tarfile.TarInfo(name)
                     if data is None:
@@ -2761,7 +2766,7 @@ def selftest(quiet=False):
             fd = os.path.join(tmp, "set%d" % cnt[0]); os.makedirs(fd)
             if boxlog is not None:
                 open(os.path.join(fd, "box.log"), "wb").write(boxlog)
-            open(os.path.join(fd, "out_results.tgz"), "wb").write(raw)
+            open(os.path.join(fd, RESULTS_TGZ), "wb").write(raw)
             return collect_and_scan(fd, {"attempt": "selftest"}, nd)
         bio = io.BytesIO()
         with tarfile.open(fileobj=bio, mode="w:gz") as tw:

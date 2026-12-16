@@ -11,6 +11,8 @@ only after it exits 0. Per job it runs these checks (the name of each is what th
   shellcheck           shellcheck of the job text, warnings and up
   job-size             the job text fits the broker's MAX_JOB_BYTES, read from the broker source (a job over it is refused at the
                        queue, after the window opened: the mr1214 RC1 defect, every job 96 KB against a 65536-byte cap)
+  box-outputs          tools/box/box.py's own outputs_error passes the broker's BOX_OUTPUTS for the job text (the mr1214 RC1 defect: the
+                       broker asked for results.tgz?, box-job.sh ships out.tgz, every create refused)
   locals-clobber       no function's local is assigned by a function it calls (bash scopes locals dynamically: the b05 defect,
                        a step() helper whose locals a callee overwrote, so the evidence was lost)
   dry-run              the job runs to the end of finalize against fakes (Cloudflare API, R2, the sites, Azure MySQL and the
@@ -654,6 +656,31 @@ def check_job_size(text, cap):
     return [] if n <= cap else ["the job is %d bytes; the broker refuses a job over %d (MAX_JOB_BYTES)" % (n, cap)]
 
 
+def broker_box_outputs():
+    """The broker's BOX_OUTPUTS literal, read from broker.py's source. None if not found."""
+    try:
+        m = re.search(r'^BOX_OUTPUTS = "([^"]*)"', open(os.path.join(BROKER_DIR, "broker.py")).read(), re.M)
+    except OSError:
+        return None
+    return m.group(1) if m else None
+
+
+def check_box_outputs(text):
+    """A list of problems: tools/box/box.py's outputs_error(broker BOX_OUTPUTS, job text), or could not measure."""
+    spec = broker_box_outputs()
+    if spec is None:
+        return ["the broker's BOX_OUTPUTS could not be read from %s: could not measure" % os.path.join(BROKER_DIR, "broker.py")]
+    bp = os.path.normpath(os.path.join(HERE, "..", "..", "tools", "box", "box.py"))
+    try:
+        import importlib.util
+        sp = importlib.util.spec_from_file_location("pf_box_for_preflight", bp)
+        m = importlib.util.module_from_spec(sp); sp.loader.exec_module(m)
+        why = m.outputs_error(spec, text)
+    except Exception as e:
+        return ["tools/box/box.py outputs_error could not be run (%s): could not measure" % e]
+    return [] if why is None else ["box.py refuses the broker's BOX_OUTPUTS %r for this job: %s" % (spec, why)]
+
+
 def broker_hashes():
     """{file name: sha256} of every *.py file of the broker directory (receipt broker_sha256; the broker hashes the same set)."""
     out = {}
@@ -808,6 +835,7 @@ def main(argv=None):
             p, det = check_syntax(text, work)
             rep.check("shell-syntax %s" % n, p, det)
             rep.check("shellcheck %s" % n, check_shellcheck(text, work), "no warning")
+            rep.check("box-outputs %s" % n, check_box_outputs(text), "box.py accepts the broker's BOX_OUTPUTS %r" % broker_box_outputs())
             rep.check("locals-clobber %s" % n, check_locals_clobber(text), "no local is assigned by a callee")
             rep.check("job-size %s" % n, check_job_size(text, broker_job_cap()), "%d bytes, within the broker's %s" % (len(text.encode()), broker_job_cap()))
             res = None

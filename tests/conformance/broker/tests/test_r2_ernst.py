@@ -427,14 +427,14 @@ class R3(B4Case):
     def test_a_member_over_50mb_is_a_hold_on_the_release_path(self):
         _, _, nd = needle_set()
         fd = os.path.join(self.tmp, "set"); os.makedirs(fd)
-        os.replace(self.tgz_with_member("huge.txt", 51 * 1024 * 1024), os.path.join(fd, "out_results.tgz"))
+        os.replace(self.tgz_with_member("huge.txt", 51 * 1024 * 1024), os.path.join(fd, b.RESULTS_TGZ))
         rec = {}
         files, hits, pat = b.collect_and_scan(fd, rec, nd)
         self.assertEqual(rec["held_back_cap"], ["huge.txt"]); self.assertEqual(pat, {"unscannable": 1})   # never a quiet omission
         self.assertEqual(b.release_decision(files, hits, pat)[0], "hold")
         self.assertNotIn("results/huge.txt", [f[0] for f in files])
         # the control: a member under the cap is released
-        os.makedirs(os.path.join(self.tmp, "set2")); os.replace(self.tgz_with_member("small.txt", 1024), os.path.join(self.tmp, "set2", "out_results.tgz"))
+        os.makedirs(os.path.join(self.tmp, "set2")); os.replace(self.tgz_with_member("small.txt", 1024), os.path.join(self.tmp, "set2", b.RESULTS_TGZ))
         files, hits, pat = b.collect_and_scan(os.path.join(self.tmp, "set2"), {}, nd)
         self.assertEqual((pat, [f[0] for f in files]), ({}, ["results/small.txt"]))
 

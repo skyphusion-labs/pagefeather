@@ -16,7 +16,7 @@ def make_set(root, boxlog=None, members=None):
     if boxlog is not None:
         open(os.path.join(root, "box.log"), "wb").write(boxlog)
     if members is not None:
-        with tarfile.open(os.path.join(root, "out_results.tgz"), "w:gz") as tw:
+        with tarfile.open(os.path.join(root, "out_out.tgz"), "w:gz") as tw:
             for name, data in members.items():
                 ti = tarfile.TarInfo(name)
                 if data is None:
@@ -115,14 +115,14 @@ class ForbiddenNames(B4Case):
                                           ("bad gzip", b"\x1f\x8b" + b"\0" * 30))):
             d = os.path.join(self.tmp, "c%d" % i); os.makedirs(d)
             open(os.path.join(d, "box.log"), "wb").write(b"all ok\n")
-            open(os.path.join(d, "out_results.tgz"), "wb").write(raw)
+            open(os.path.join(d, "out_out.tgz"), "wb").write(raw)
             rec = {}
             files, hits, pat = b.collect_and_scan(d, rec, nd)
             self.assertEqual(pat.get("unreadable-archive"), 1, label)   # the hit: the caller refuses to release on `hits or pat`, so box.log is held too
             self.assertIn("results_tgz_error", rec, label)
             self.assertNotIn("results/a.txt", [f[0] for f in files], label)
         d = os.path.join(self.tmp, "cgood"); os.makedirs(d)
-        open(os.path.join(d, "out_results.tgz"), "wb").write(good)
+        open(os.path.join(d, "out_out.tgz"), "wb").write(good)
         self.assertEqual(b.collect_and_scan(d, {}, nd)[1:], (0, {}))   # the control: the intact archive is clean
 
     def test_work_files_and_terraform_dirs(self):
@@ -234,6 +234,35 @@ class ScanCli(B4Case):
             self.assertEqual(b.scan_main(d), 2)
         finally:
             b.selftest = saved
+
+
+class BoxContract(B4Case):
+    """#2548 RC1: the broker's outputs are what box-job.sh ships and what tools/box/box.py accepts (the first real create refused results.tgz?)."""
+    def _box(self):
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(b.__file__))
+        spec = importlib.util.spec_from_file_location("box_for_contract", os.path.normpath(os.path.join(here, "..", "..", "..", "tools", "box", "box.py")))
+        m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m, here
+
+    def test_box_py_accepts_the_broker_outputs_for_the_real_job(self):
+        box, here = self._box()
+        job = open(os.path.join(here, "..", "box-job.sh")).read()
+        self.assertIn("out.tgz", job)
+        self.assertIsNone(box.outputs_error(b.BOX_OUTPUTS, job))
+        self.assertIsNotNone(box.outputs_error("results.tgz?", job))   # the control: the old value is refused by the same check
+        self.assertIn("out.tgz", box.split_outputs(b.BOX_OUTPUTS)[0])   # required, not optional
+        self.assertEqual(b.RESULTS_TGZ, "out_out.tgz")                   # box.py fetch saves out/out.tgz as out_out.tgz
+
+    def test_stop_txt_is_scanned_and_released(self):
+        _, _, nd = needle_set()
+        d = os.path.join(self.tmp, "stop"); make_set(d, b"ok\n", {"a.txt": b"clean\n"})
+        open(os.path.join(d, b.STOP_FILE), "wb").write(b"stopped: cell a-c70 failed\n")
+        files, hits, pat = b.collect_and_scan(d, {}, nd)
+        self.assertEqual((hits, pat), (0, {}))
+        self.assertIn("STOP.txt", [f[0] for f in files])
+        d2 = os.path.join(self.tmp, "stop2"); make_set(d2, b"ok\n", {"a.txt": b"clean\n"})
+        open(os.path.join(d2, b.STOP_FILE), "wb").write(("token " + TOK + "\n").encode())
+        self.assertGreater(b.collect_and_scan(d2, {}, nd)[1], 0)   # a secret in STOP.txt is a hit
 
 
 class SelfTest(B4Case):
