@@ -1,0 +1,190 @@
+{
+  "date_utc": "2026-12-15",
+  "engine_commit": "29856dd9",
+  "engine_sha256": "7b02f16be3f222be39346deb04cc5b603a82554380fcefd256bd63e9f66e3796",
+  "wasmer_cli": "7.6.0",
+  "compute": "Wasmer Free, us-ashburn",
+  "database": "Azure Database for MySQL Flexible Server, B1ms, East US",
+  "database_connection": {
+    "mysql": "8.0.46-azure",
+    "tls_cipher": "TLS_AES_256_GCM_SHA384",
+    "database_ms": 63,
+    "http_ms": 204.3
+  },
+  "wordpress": "7.2",
+  "woocommerce": "11.2.1",
+  "measurement": "Sequential HTTPS requests from macOS. Unique query strings, Wasmer CDN caching disabled. Full response time in milliseconds. Nearest-rank p95.",
+  "wordpress_checks": [
+    {
+      "wordpress_install_ms": 14235.8,
+      "post_id": 4
+    },
+    {
+      "wordpress_login_ms": 1134.4,
+      "wordpress_dashboard_ms": 446.3
+    }
+  ],
+  "woocommerce_checks": [
+    {
+      "woocommerce": "11.2.1",
+      "activation_ms": 11433.2,
+      "product_id": 13
+    },
+    {
+      "add_to_cart_ms": 488.6,
+      "store_api_checkout_ms": 2993.1,
+      "saved_order": {
+        "id": 14,
+        "status": "on-hold",
+        "total": "12.00",
+        "method": "bacs",
+        "items": [
+          {
+            "product": 13,
+            "quantity": 1
+          }
+        ]
+      }
+    }
+  ],
+  "samples": [
+    {
+      "label": "wordpress anonymous homepage",
+      "n": 15,
+      "p50_ms": 450.1,
+      "p95_ms": 587.6,
+      "min_ms": 419.8,
+      "max_ms": 587.6,
+      "samples_ms": [
+        587.6,
+        538.8,
+        450.1,
+        419.8,
+        438.0,
+        437.4,
+        454.5,
+        433.6,
+        480.2,
+        448.6,
+        472.0,
+        483.9,
+        447.6,
+        437.3,
+        456.7
+      ]
+    },
+    {
+      "label": "wordpress public REST posts",
+      "n": 15,
+      "p50_ms": 296.3,
+      "p95_ms": 322.5,
+      "min_ms": 281.8,
+      "max_ms": 322.5,
+      "samples_ms": [
+        284.0,
+        306.6,
+        305.5,
+        281.8,
+        289.2,
+        318.7,
+        296.3,
+        286.8,
+        292.3,
+        286.2,
+        291.6,
+        322.5,
+        319.3,
+        303.4,
+        303.9
+      ]
+    },
+    {
+      "label": "woocommerce active anonymous homepage",
+      "n": 15,
+      "p50_ms": 667.1,
+      "p95_ms": 881.8,
+      "min_ms": 619.8,
+      "max_ms": 881.8,
+      "samples_ms": [
+        652.4,
+        658.0,
+        881.8,
+        721.5,
+        676.8,
+        679.1,
+        649.0,
+        713.1,
+        679.0,
+        646.8,
+        619.8,
+        648.4,
+        646.0,
+        854.9,
+        667.1
+      ]
+    },
+    {
+      "label": "woocommerce active public REST posts",
+      "n": 15,
+      "p50_ms": 583.8,
+      "p95_ms": 717.2,
+      "min_ms": 535.4,
+      "max_ms": 717.2,
+      "samples_ms": [
+        701.8,
+        615.3,
+        535.4,
+        568.2,
+        583.8,
+        599.4,
+        669.2,
+        587.2,
+        717.2,
+        591.7,
+        559.5,
+        569.7,
+        548.7,
+        563.8,
+        558.4
+      ]
+    },
+    {
+      "label": "woocommerce Store API product",
+      "n": 15,
+      "p50_ms": 441.5,
+      "p95_ms": 520.9,
+      "min_ms": 401.8,
+      "max_ms": 520.9,
+      "samples_ms": [
+        461.6,
+        460.9,
+        439.5,
+        407.9,
+        401.8,
+        456.4,
+        520.9,
+        421.1,
+        441.5,
+        440.3,
+        438.7,
+        450.4,
+        471.5,
+        456.3,
+        439.9
+      ]
+    }
+  ],
+  "azure_readback": [
+    "ID\tpost_status\tpost_title",
+    "4\tpublish\tWASIX WordPress probe",
+    "ID\tpost_type\tpost_status",
+    "14\tshop_order\twc-on-hold",
+    "meta_key\tmeta_value",
+    "_order_currency\tUSD",
+    "_order_total\t12.00",
+    "_payment_method\tbacs",
+    "order_item_id\tmeta_key\tmeta_value",
+    "1\t_product_id\t13",
+    "1\t_qty\t1"
+  ]
+}

@@ -1,0 +1,15 @@
+diff --git a/wasix-configure-eh.sh b/wasix-configure-eh.sh
+--- a/wasix-configure-eh.sh
++++ b/wasix-configure-eh.sh
+@@ -16,9 +16,9 @@
+   ZLIB_CFLAGS="-I$PHP_WASIX_DEPS/include/zlib" \
+   ZLIB_LIBS="-lz" \
+   LIBXML_CFLAGS="-I$PHP_WASIX_DEPS/include/libxml2" \
+-  LIBXML_LIBS="-lxml2 -llzma" \
++  LIBXML_LIBS="-lxml2 -llzma -licuuc -licudata" \
+   SQLITE_CFLAGS="-I$PHP_WASIX_DEPS/include/sqlite" \
+-  SQLITE_LIBS="-lsqlite3" \
++  SQLITE_LIBS="-lsqlite3 -licui18n -licuuc -licudata" \
+   OPENSSL_CFLAGS="-I$PHP_WASIX_DEPS/include/openssl" \
+   OPENSSL_LIBS="-lssl -lcrypto" \
+   ICONV_CFLAGS="-I$PHP_WASIX_DEPS/include/iconv" \

@@ -1,0 +1,37 @@
+{
+  "date_utc": "2026-12-16",
+  "plan": "Wasmer Free",
+  "wasmer_cli": "7.6.0",
+  "deployment_commit": "50df69a9",
+  "engine_commit": "29856dd9",
+  "change_request": 2666,
+  "test_vantage": "macOS operator client outside Wasmer",
+  "generated_hostname": {
+    "authenticated_http": 200,
+    "unauthenticated_http": 404,
+    "php": "8.3.36",
+    "public": false,
+    "site_origin": "https://wasmer.pagefeather.dev"
+  },
+  "custom_hostname": {
+    "authenticated_http": 200,
+    "unauthenticated_http": 404,
+    "php": "8.3.36",
+    "public": false,
+    "site_origin": "https://wasmer.pagefeather.dev",
+    "tls": "TLSv1.3",
+    "certificate_not_after": "Mar 15 23:44:15 2027 GMT",
+    "hostname_verified": true
+  },
+  "cleanup": {
+    "temporary_dns_only_cname": "deleted",
+    "cloudflare_matching_records": 0,
+    "authoritative_dns_status": [
+      "NXDOMAIN",
+      "NXDOMAIN"
+    ],
+    "public_resolver_dns_status": "NXDOMAIN",
+    "wasmer_domain_binding": "removed and confirmed absent",
+    "disposable_app": "removed and confirmed absent"
+  }
+}

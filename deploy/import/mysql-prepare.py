@@ -254,6 +254,8 @@ def main():
     ap.add_argument("--max-statement", type=int, required=True)
     ap.add_argument("--old")
     ap.add_argument("--new")
+    ap.add_argument("--verify-source-origin", action="store_true",
+                    help="require both stored WordPress URLs to match --old before writing output")
     ap.add_argument("--media-from-url", action="append", default=[])
     ap.add_argument("--legacy-fonts", action="store_true")
     ap.add_argument("--emails", help="import.sh's SQLite copy of the dump: cancel its pending order emails (#364)")
@@ -265,6 +267,10 @@ def main():
         fail("--max-statement is too small")
     if not PREFIX_RE.match(a.to_prefix):
         fail("--to-prefix must be 1 to 40 of A-Z a-z 0-9 _")
+    if a.verify_source_origin and not (a.old and a.new and sr.ORIGIN_RE.fullmatch(a.old)
+                                     and sr.ORIGIN_RE.fullmatch(a.new)):
+        fail("--verify-source-origin needs HTTP or HTTPS origins in --old and --new")
+    source_urls = set()
     NEW = a.to_prefix
     old = a.prefix.encode()
     if (a.media_from_url or a.legacy_fonts) and not (a.old and a.new):
@@ -359,10 +365,24 @@ def main():
                 if "action_id" not in names or "status" not in names:
                     fail(f"{t} has no action_id or status column: cannot cancel the pending emails")
                 id_col, st_col = names.index("action_id"), names.index("status")
+            site_options = None
+            if a.verify_source_origin and t == NEW + "options":
+                if not {"option_name", "option_value"} <= set(names):
+                    fail("the options table does not contain both WordPress option columns")
+                site_options = names.index("option_name"), names.index("option_value")
             enc_rows = []
             for row in parsed:
                 if len(row) != len(names):
                     fail(f"a row of {t} has {len(row)} values, its table {len(names)} columns")
+                if site_options is not None:
+                    name_col, value_col = site_options
+                    option = row[name_col]
+                    if option in (("s", b"home"), ("s", b"siteurl")):
+                        value = row[value_col]
+                        if (value[0] != "s" or value[1].removesuffix(b"/") != a.old.encode()
+                                or option[1] in source_urls):
+                            fail("the stored WordPress home and siteurl must both match the source origin")
+                        source_urls.add(option[1])
                 if rep:
                     for j, v in enumerate(row):
                         if v[0] == "s" and names[j].lower() != "guid":
@@ -402,6 +422,8 @@ def main():
             rows[logs_t] = rows.get(logs_t, 0) + len(enc_rows)
             emit(logs_t.encode(), enc_rows)
             emails["logged"] = len(enc_rows)
+    if a.verify_source_origin and source_urls != {b"home", b"siteurl"}:
+        fail("the dump does not contain both WordPress home and siteurl")
     # The client load sends each entry plus ";" to the mysql client, which runs whatever it is given. So every statement
     # passes the rule of /_sqlimport (checkStatement, check-statement.py) BEFORE the file is written: one statement per
     # entry, no ";" or comment outside a string, a CREATE TABLE that is a column list only, the site's own tables only.
@@ -420,7 +442,12 @@ def main():
     with open(tmp, "w", encoding="utf-8") as f:
         f.writelines(lines)
     os.replace(tmp, a.out)
-    print(json.dumps({"statements": len(out), "rows": dict(sorted(rows.items())), "skipped_tables": skipped, "not_imported": objects, "changed": changed, "hint": os.environ.get("NO_HINT") != "1", "flavour": a.flavour, "emails": emails}, indent=1))
+    report = {"statements": len(out), "rows": dict(sorted(rows.items())), "skipped_tables": skipped,
+              "not_imported": objects, "changed": changed, "hint": os.environ.get("NO_HINT") != "1",
+              "flavour": a.flavour, "emails": emails}
+    if a.verify_source_origin:
+        report["skipped_serialized"] = rep.skipped
+    print(json.dumps(report, indent=1))
 
 
 if __name__ == "__main__":

@@ -145,6 +145,21 @@ variable "bunny_ipv4_addresses" {
   }
 }
 
+variable "additional_firewall_ipv4" {
+  description = "Extra individual IPv4 source addresses added to the Cloudflare allowlist."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for ip in var.additional_firewall_ipv4 :
+      try(cidrnetmask("${ip}/32") == "255.255.255.255" && cidrhost("${ip}/32", 0) == ip, false)
+      && !contains(["0.0.0.0", "255.255.255.255"], ip)
+    ])
+    error_message = "Use individual IPv4 addresses, excluding 0.0.0.0 and 255.255.255.255."
+  }
+}
+
 variable "firewall_rule_limit" {
   description = "Azure allows 500 IP firewall rules per flexible server. The plan fails above this number, which keeps room for the temporary operator and box rules."
   type        = number

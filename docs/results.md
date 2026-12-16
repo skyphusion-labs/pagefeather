@@ -850,3 +850,113 @@ Both comparison Workers returned HTTP 404 after teardown. The temporary Hyperdri
 The disposable Cloudflare Workers and Hyperdrive configuration, Bunny
 fixtures and their storage and database resources, and the separate Azure
 MySQL test resource group were deleted and verified absent.
+
+## WASIX engine smoke on Wasmer Edge
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| WASIX engine HTTP and SQL | Wasmer Free | 2026-12-15 | n/a | Deploy engine `29856dd9` with Wasmer CLI 7.6.0 and run the [HTTP verifier](../tests/wasix-edge/README.md) from macOS. | PHP 8.3.36 served 3 of 3 distinct, uncached HTTP 200 responses. Each request wrote and read a row in SQLite and Wasmer-managed MySQL. The engine exposed the lazy-body OPcache setting. The malformed request returned HTTP 400. After cleanup, the Wasmer API returned no app or database, and the hostname served the provider's Not Found page. |
+
+## WASIX WordPress and WooCommerce on Azure MySQL
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| WASIX WordPress and WooCommerce with Azure MySQL | Wasmer Free in Ashburn, Azure Flexible MySQL B1ms in East US | 2026-12-15 | n/a | Deploy engine `29856dd9` with Wasmer CLI 7.6.0. Install WordPress 7.2, log in, and load a published post. Run 15 sequential HTTPS requests per route before and after activating WooCommerce 11.2.1. Add a virtual product to a Store API cart and complete bank-transfer checkout. | MySQL 8.0.46 connected over certificate-verified TLS. WordPress installed, published a post, and loaded the dashboard. The Store API created a $12.00 order in 2,993 ms. An independent query to Azure found the post and the on-hold order with the expected product and quantity. All 75 timing requests passed. |
+
+The client ran on macOS. Each sample downloaded the full response with a
+unique query string and Wasmer CDN caching disabled. The p95 is the
+nearest-rank percentile. Two observed Wasmer egress addresses were
+allowed by individual Azure firewall rules for this run.
+
+| Route | WordPress p50 / p95 | WooCommerce active p50 / p95 |
+| --- | --- | --- |
+| Anonymous homepage | 450 / 588 ms | 667 / 882 ms |
+| REST posts | 296 / 323 ms | 584 / 717 ms |
+| Store API product | n/a | 442 / 521 ms |
+
+[Raw timings and database readback](results-raw/wasix-wordpress-azure-2026-12-15.json)
+
+## WASIX persistent volume across Wasmer releases
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| WASIX Wasmer release and upload volume | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the [volume smoke](../tests/wasix-edge/README.md#persistent-volume-and-release-smoke) on Wasmer CLI 7.6.0 with engine `29856dd9`. Publish a preview with `--no-default`, activate it, and roll back. Repeat the switch with the research release script. | The same 32-byte PHP-written file was readable from the default and preview URLs, after activation, and after rollback. The active version and the PHP response agreed at both switches. The disposable app was absent after deletion and Wasmer reported zero volume storage. The fixture tested the mount itself. |
+
+## WASIX Wasmer uploads recovery over S3
+
+Use Wasmer CLI 7.6.0 and rclone 1.76.1. Stage the pinned WordPress
+package with WASIX engine `29856dd9` and an uploads volume. The app
+uses its generated hostname and stays private. The drill exercises
+the mounted volume and the PHP HTTP server. It leaves MySQL unused.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer uploads recovery, default listing | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the [volume recovery check](../tests/wasix-edge/README.md#wasmer-s3-uploads-recovery) against CLI commit `20ee82d3`. | Wasmer issued S3 credentials. The restore stopped before upload because the endpoint returned HTTP 500 for ListObjects. |
+| Wasmer uploads recovery, V2 listing | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the volume recovery check with ListObjectsV2 selected. | The upload reached S3, but the byte check missed nested keys. The endpoint returned nested object names with the directory delimiter. |
+| Wasmer uploads recovery, recursive listing by name | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the volume recovery check with ListObjectsV2 and recursive listing, targeting the name `uploads`. | S3 checks and download passed. The PHP server returned 404 for the uploaded image and font. A separate S3 bucket had both files. The mounted volume ID was empty. |
+| Wasmer uploads recovery, recursive listing by ID | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the volume recovery check with ListObjectsV2 and recursive listing against the volume ID from the app. | Both files matched through S3 and authenticated HTTPS. Without authentication, both returned 404. A retry passed. A conflicting retry stopped before writes. |
+
+Wasmer confirmed the app was absent after deletion. The diagnostic alias
+held no test files before deletion. Its empty bucket returned HTTP 500
+to DeleteBucket.
+
+[File hashes and HTTP results](results-raw/wasix-wasmer-volume-s3-2026-12-16.json)
+
+## WASIX Wasmer custom hostname and HTTPS
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer custom hostname on private staging | Wasmer Free | 2026-12-16 | n/a | With Wasmer CLI 7.6.0 and deployment commit `50df69a9`, run the [custom hostname workflow](../research/wasmer-edge/README.md#use-a-custom-hostname) through `deploy --stage-only`. Run authenticated and unauthenticated HTTPS `GET /_pf/ping` on both hostnames from a macOS client. | The custom hostname negotiated TLS 1.3 and passed certificate hostname verification. Both hostnames returned 200 with authentication and 404 without it. PHP reported the configured custom origin and private access. This stage leaves WordPress uninstalled and MySQL unused. |
+
+The temporary DNS change ran under [CR #2666](https://github.com/skyphusion-labs/pagefeather/issues/2666).
+After removal, Cloudflare listed no matching record. Both authoritative
+nameservers and the public resolver returned NXDOMAIN. The Wasmer
+domain binding and the disposable app were removed.
+
+[HTTPS and cleanup results](results-raw/wasix-wasmer-custom-domain-2026-12-16.json)
+
+## WASIX Wasmer-managed MySQL over TLS
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| WASIX Wasmer-managed MySQL TLS | Wasmer Free in Roubaix | 2026-12-16 | n/a | Deploy the WASIX engine from `29856dd9` with Wasmer CLI 7.6.0 and an app-scoped MySQL capability. In three uncached PHP requests verify the TLS cipher and read a synthetic row from the app's database. | MySQL 8.4.11 returned 323 on all three requests using TLS_AES_256_GCM_SHA384. The disposable probe used TLS with chain verification off because Wasmer documents a private CA. This did not run the WordPress installer. The probe app was removed. |
+
+[Wasmer-managed database connection details](https://docs.wasmer.io/edge/learn/databases/#connect-to-your-database)
+
+## WASIX Wasmer storefront and recovery
+
+The disposable drill used WASIX engine `29856dd9`, Wasmer CLI 7.6.0,
+and the managed database deployment at `a41e8113`. The checkout used
+an offline bank-transfer payment and a synthetic virtual product.
+The 12-request samples used four concurrent clients on macOS.
+See [the installation handoff](../research/wasmer-edge/HANDOFF.md#run-the-recovery-drill).
+This run used no conformance bucket.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer Roubaix to Azure MySQL | Wasmer Free in Roubaix and Azure B1ms in East US | 2026-12-16 | n/a | Stage WordPress with uploads, collect the outbound HTTPS IPv4 with `firewall-plan`, and add its exact Azure rule. Run `check --diagnose` and the authenticated database probe. | Azure accepted certificate-verified TLS from the operator. Wasmer's database probe timed out after the observed address was allowed. The combined Azure deployment remains unverified. The Azure group was deleted and confirmed absent. |
+| Wasmer-managed storefront | Wasmer Free in Roubaix with managed MySQL 8.4.11 | 2026-12-16 | n/a | Deploy the private app, seed a checkout and media with `tests/wasix-edge/wordpress-check.py`, then back up MySQL and the Wasmer uploads volume. | WooCommerce saved the order. WordPress generated a 150 pixel image thumbnail. The image, thumbnail and font were readable. Homepage median 969.45 ms and p95 1568.2 ms. |
+| Wasmer-managed release and rollback | Wasmer Free in Roubaix with managed MySQL 8.4.11 | 2026-12-16 | n/a | Verify the staged preview, activate the update, roll back, and run the storefront check again. | The release markers matched at each switch. The rolled-back app returned the same order, image, thumbnail and font. Homepage median 916.25 ms and p95 1552.9 ms. |
+| Wasmer-managed full site restore | Wasmer Free in Roubaix with a fresh managed MySQL 8.4.11 app | 2026-12-16 | n/a | Restore the transfer archive to a fresh app and hostname, verify uploads against the recovered volume, deploy, and recheck through the new origin. | The restored administrator signed in using the original password. WooCommerce returned the saved order, WordPress served the attachment at the new origin, and all three asset hashes matched. Homepage median 922.7 ms and p95 1514.2 ms. |
+
+[Storefront and recovery evidence](results-raw/wasix-wasmer-stack-2026-12-16.json)
+
+### Wasmer guest CDN isolation
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer restored storefront guest CDN | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run `tests/wasix-edge/cache-live.py` on the restored app with `--cache-path /`. | The repeat guest request had Age 2. A WooCommerce cookie request also reused the cached response, so the original policy failed. The authenticated probe, query string and cart API remained no-store. |
+| Wasmer guest CDN cookie variant | Wasmer Free in Roubaix | 2026-12-16 | n/a | Deploy a small WASIX PHP fixture using `guest-cache.php` with explicit `Vary: Cookie, Authorization, X-Pagefeather-Probe`. Read the same path as a guest twice, then with a WooCommerce cookie and HTTP authorization. | The guest repeat had Age 2. The cookie received its distinct response body and no-store. Both the cookie and authorization requests had no Age header. This retest covers the live CDN policy with a synthetic response. |
+| Wasmer storefront cookie variant | Wasmer Free in Roubaix with managed MySQL | 2026-12-16 | n/a | Run `tests/wasix-edge/cache-live.py` on a fresh public WordPress 7.2 and WooCommerce 11.2.1 store with the updated policy. | The guest repeat had Age 2. WooCommerce cookie, authorization, operator, query and cart API requests all returned no-store with no Age header. |
+
+The local WASIX fixture ran one due WordPress cron event and sent a
+WordPress password reset and WooCommerce order message to a TLS SMTP
+test sink. Native GD generated a 150 pixel WordPress thumbnail. These
+checks used local services. Wasmer scheduler delivery and a live mail
+provider still need verification.
+
+### Wasmer plugin lifecycle
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer plugin lifecycle fixture | Wasmer Free in Roubaix with managed MySQL | 2026-12-16 | n/a | Stage a private WordPress site, copy checksum-pinned plugin ZIPs to its Wasmer upload volume, and run `tests/wasix-edge/plugin-lifecycle-check.py check`. | The ZIP hashes and extraction calls passed. The Classic Editor 1.7.0, Contact Form 7 6.2.6, and WordPress Importer 0.9.7 entry files were missing at the expected path after extraction. All three installs returned HTTP 502 at `plugin_lookup`. Activation and deactivation did not run. |

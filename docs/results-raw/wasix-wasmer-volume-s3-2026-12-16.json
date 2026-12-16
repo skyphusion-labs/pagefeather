@@ -1,0 +1,31 @@
+{
+  "date_utc": "2026-12-16",
+  "plan": "Wasmer Free",
+  "region": "fr-roub1",
+  "wasmer_cli": "7.6.0",
+  "rclone": "1.76.1",
+  "engine_commit": "29856dd9",
+  "app_stage": "private, WordPress uninstalled, no MySQL connection",
+  "list_objects": "V2 with recursive listing",
+  "s3_target": "volume ID obtained from the app",
+  "files": {
+    "2026/12/volume-proof.png": {
+      "bytes": 68,
+      "sha256": "18667021a87a6078d660132baf78c75265e89ee6910de9b93c32858be7bb95dc"
+    },
+    "fonts/volume-proof.woff2": {
+      "bytes": 27,
+      "sha256": "3e95e1abb615243331b28722d8cc4e54451d7c13e33a7895124ed95a01201d10"
+    }
+  },
+  "authenticated_file_read": "200 with matching bytes",
+  "unauthenticated_file_read": 404,
+  "s3_download": "exact match",
+  "repeat_upload": "verified",
+  "conflicting_retry": "failed before writing any file",
+  "cleanup": {
+    "diagnostic_alias_files": "removed and confirmed absent before app deletion",
+    "diagnostic_alias_bucket": "DeleteBucket returned HTTP 500 before app deletion",
+    "disposable_app": "absent by app ID and in the personal app inventory"
+  }
+}

@@ -12,7 +12,7 @@ fails=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/mysql-prepare-statement.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-prep() { python3 -I "$IMP/mysql-prepare.py" "$1" "$2" --prefix wp_ --to-prefix wp_ --flavour mysql --max-statement 1048576; }
+prep() { python3 -I "$IMP/mysql-prepare.py" --prefix wp_ --to-prefix wp_ --flavour mysql --max-statement 1048576 "$@"; }
 # a dump with ONE bad CREATE TABLE after a good one; $1 = the bad tail of the second CREATE TABLE
 dump() {  # dump <file> <the second CREATE TABLE, whole>
   printf '%s\n' 'DROP TABLE IF EXISTS `wp_t0`;' 'CREATE TABLE `wp_t0` (' '  `id` int NOT NULL' ') ENGINE=InnoDB;' > "$1"
@@ -267,6 +267,38 @@ bunny_mode=$(
   printf '%s' "$A_SQL_MODE"
 )
 check "Bunny direct import uses the WordPress runtime mode for zero-date DDL" "$bunny_mode" "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+
+# A Wasmer recovery can rewrite origins only after checking the original WordPress options.
+origin_check() {
+  local label=$1 values=$2 expected=$3 file="$T/origin.jsonl" actual
+  rm -f "$file" "$file.part"
+  cat > "$T/origin.sql" <<'SQL'
+CREATE TABLE `wp_options` (
+  `option_id` int,
+  `option_name` varchar(191),
+  `option_value` longtext
+);
+SQL
+  printf 'INSERT INTO `wp_options` VALUES %s;\n' "$values" >> "$T/origin.sql"
+  if prep "$T/origin.sql" "$file" --old https://old.example --new https://new.example \
+      --verify-source-origin > "$T/origin.log" 2>&1; then
+    actual=accepted
+  else
+    actual=refused
+  fi
+  check "source origin: $label" "$actual" "$expected"
+  if [ "$expected" = accepted ] && [ "$actual" = refused ]; then
+    cat "$T/origin.log"
+  elif [ "$expected" = accepted ]; then
+    check "source origin: both stored URLs were rewritten" "$(grep -o 'https://new.example' "$file" | wc -l | tr -d ' ')" 2
+  else
+    check "source origin: $label leaves no output" "$(test ! -e "$file" && test ! -e "$file.part" && echo yes)" yes
+  fi
+}
+origin_check 'both match' "(1,'home','https://old.example'),(2,'siteurl','https://old.example/')" accepted
+origin_check 'one differs' "(1,'home','https://old.example'),(2,'siteurl','https://other.example')" refused
+origin_check 'one missing' "(1,'home','https://old.example')" refused
+origin_check 'one duplicated' "(1,'home','https://old.example'),(2,'siteurl','https://old.example'),(3,'home','https://old.example')" refused
 
 echo "mysql-prepare-statement-test: $fails failing"
 exit $((fails > 0))

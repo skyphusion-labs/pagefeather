@@ -1,0 +1,18 @@
+[package]
+description = "Pagefeather WordPress on WASIX"
+private = true
+
+[[module]]
+name = "php"
+source = "php.wasm"
+abi = "wasi"
+
+[[command]]
+name = "php"
+module = "php"
+runner = "wasi"
+
+[fs]
+"/app" = "wordpress"
+"/pf" = "control"
+"/certs" = "certs"

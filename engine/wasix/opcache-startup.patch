@@ -1,0 +1,41 @@
+diff --git a/ext/opcache/ZendAccelerator.c b/ext/opcache/ZendAccelerator.c
+--- a/ext/opcache/ZendAccelerator.c
++++ b/ext/opcache/ZendAccelerator.c
+@@ -44,6 +44,7 @@
+ #include "zend_ini.h"
+ #include "zend_virtual_cwd.h"
+ #include "zend_accelerator_util_funcs.h"
++#include "zend_system_id.h" /* pagefeather lazy bodies (#582 M2a) */
+ #include "zend_accelerator_hash.h"
+ #include "zend_file_cache.h"
+ #include "zend_atomic.h"
+@@ -2789,6 +2790,7 @@
+ 
+ 	zend_shared_alloc_safe_unlock(); /* be sure we didn't leave cache locked */
+ 	accel_unlock_all();
++	pf_lb_profile_flush(); /* pagefeather lazy bodies (#582 M2b stage 5) */
+ 	ZCG(counted) = false;
+ 
+ 	return SUCCESS;
+@@ -3138,6 +3140,13 @@
+ 
+ int accel_startup(zend_extension *extension)
+ {
++	/* pagefeather lazy bodies (#582 M2a): ACCEL_LOG_ERROR on purpose. This runs once at startup, before any
++	 * request, with no bailout address, so the runtime stops LOUDLY (it does not boot). Without the entropy,
++	 * lazy and eager file-cache files could share a system id and mix. No request path is affected. */
++	if (zend_add_system_entropy("opcache", "pagefeather-lazy-body-4", NULL, 0) != SUCCESS) {
++		zend_accel_error(ACCEL_LOG_ERROR, "pagefeather lazy bodies: the system id could not take the lazy-body entropy\n");
++	}
++	pf_lb_startup(); /* pagefeather lazy bodies (#582 M2b stage 2): the trampoline, its opcode handler, the op_array slot (warns and stays eager on failure) */
+ #ifdef HAVE_JIT
+ 	zend_jit_init();
+ #endif
+@@ -3153,6 +3162,7 @@
+ 		zend_error(E_WARNING, ACCELERATOR_PRODUCT_NAME ": module registration failed!");
+ 		return FAILURE;
+ 	}
++	pf_lb_profile_startup(); /* pagefeather lazy bodies (#582 M2b stage 5): after the INI entries exist, before the observers are fixed */
+ 
+ #ifdef ZEND_WIN32
+ 	if (UNEXPECTED(accel_gen_uname_id() == FAILURE)) {

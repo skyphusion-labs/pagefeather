@@ -18,6 +18,8 @@ Run it on another build:
 
 It needs `npm ci` and `./prepare.sh` in `runtime`, and Node 24 or later (JSPI).
 
+The [experimental WASIX build](wasix/README.md) targets Wasmer with a local CLI and OPcache verification path.
+
 ## Fibers (#624)
 
 `Fiber::start()` must not abort the wasm runtime. The check `fibers: start() does not abort the runtime` runs the probe from the issue. On the lean engine (static, no dylink section) the runtime must survive that probe and the next `php.run()` must work. On the npm engine the same probe aborts. The check passes there and records the abort as a known gap (`@event fiber-gap`). The npm package is upstream's binary.

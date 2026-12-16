@@ -1,0 +1,50 @@
+name: WASIX research smoke
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/wasix-smoke.yml"
+      - "engine/wasix/**"
+      - "engine/UPSTREAM"
+      - "engine/fileinfo/**"
+      - "engine/opcache/**"
+      - "research/wasmer-edge/**"
+      - "tests/wasix-edge/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wasix-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y autoconf bison build-essential cpio pkg-config re2c
+      - name: Build and verify the pinned WASIX engine
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/wasix-tools"
+          output="$RUNNER_TEMP/wasix-build"
+          bash engine/wasix/install-linux-toolchain.sh "$tools"
+          export PATH="$tools/bin:$tools/binaryen/bin:$tools/wasmer/bin:$PATH"
+          export WASIXCC_LLVM_LOCATION="$tools/llvm" WASIXCC_SYSROOT_PREFIX="$tools/sysroots"
+          export WASIXCC_BINARYEN_LOCATION="$tools/binaryen" PF_WASIX_BUILD_JOBS=4
+          bash engine/wasix/build.sh "$output"
+          bash engine/wasix/verify.sh "$output/php.wasm"
+          python3 tests/wasix-edge/staged-package-smoke.py "$output/php.wasm"
+          python3 tests/wasix-edge/cache-policy-test.py
+          python3 research/wasmer-edge/deploy-example-test.py
+          python3 research/wasmer-edge/releases-test.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pagefeather-wasix-linux
+          path: |
+            ${{ runner.temp }}/wasix-build/php.wasm
+            ${{ runner.temp }}/wasix-build/SHA256SUMS
+          if-no-files-found: error

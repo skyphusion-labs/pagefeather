@@ -1,0 +1,16 @@
+[package]
+description = "Disposable Pagefeather WASIX engine smoke"
+private = true
+
+[[module]]
+name = "php"
+source = "php.wasm"
+abi = "wasi"
+
+[[command]]
+name = "php"
+module = "php"
+runner = "wasi"
+
+[fs]
+"/app" = "site"
