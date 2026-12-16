@@ -1,9 +1,10 @@
 <?php
 declare(strict_types=1);
 
-$path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
-$path = is_string($path) ? preg_replace('~/+~', '/', rawurldecode($path)) : '';
-if ($path === '' || str_contains($path, "\0") || preg_match('~(?:^|/)\.{1,2}(?:/|$)~', $path)) {
+$request_path = explode('?', $_SERVER['REQUEST_URI'] ?? '/', 2)[0];
+$decoded_path = rawurldecode($request_path);
+$path = preg_replace('~/+~', '/', $decoded_path);
+if (!str_starts_with($path, '/') || str_contains($path, "\\") || preg_match('~[[:cntrl:]]|(?:^|/)\.~', $path)) {
     http_response_code(404);
     return true;
 }
@@ -13,12 +14,25 @@ $canonical = parse_url(getenv('PF_ORIGIN') ?: '', PHP_URL_HOST);
 $public_host = $canonical && strcasecmp($_SERVER['HTTP_HOST'] ?? '', $canonical) === 0;
 $operator = $token && hash_equals($token, $_SERVER['HTTP_X_PAGEFEATHER_PROBE'] ?? '');
 $controls = str_starts_with($path, '/_pf/');
-$upload_script = preg_match('~^/wp-content/uploads/.*\.(?:php[0-9]*|phtml|phar)(?:/|$)~i', $path);
 $web_cron = preg_match('~^/wp-cron\.php(?:/|$)~i', $path);
 $installer = preg_match('~^/wp-admin/(?:install|setup-config)\.php(?:/|$)~i', $path);
-if (!$token || $installer || $web_cron || $upload_script || (!$operator && ($controls || !$public_host || getenv('PF_PUBLIC_SITE') !== '1'))) {
+if (!$token || $installer || $web_cron || (!$operator && ($controls || !$public_host || getenv('PF_PUBLIC_SITE') !== '1'))) {
     http_response_code(404);
     return true;
+}
+if (preg_match('~^/wp-content/uploads(?:/|$)~i', $path)) {
+    // Only hand existing static files to php -S. Directory and missing paths
+    // can otherwise fall back to an index.php in the uploads tree.
+    $root = realpath($_SERVER['DOCUMENT_ROOT'] ?? '');
+    $file = $root . $path;
+    if ($root === false || $path !== $decoded_path || preg_match('~%2f~i', $request_path)
+        || preg_match('~[%?#;]|[. ]/|^/wp-content/uploads/(?:woocommerce_uploads|wc-logs)(?:/|$)~i', $path)
+        || !preg_match('~\.[a-z0-9]+$~iD', $path)
+        || preg_match('~\.(?:php[a-z0-9]*|phtml?|pht|phar)(?:[. /]|$)~i', $path)
+        || realpath($file) !== $file || !is_file($file)) {
+        http_response_code(404);
+        return true;
+    }
 }
 if (!$controls) {
     return false;

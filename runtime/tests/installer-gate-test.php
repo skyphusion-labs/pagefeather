@@ -174,12 +174,23 @@ foreach ( $configs as $which => $pair ) {
 $router = file_get_contents( "$wasmer/router.php" );
 $mutant = str_replace( '$installer || ', '', $router, $gate_count );
 ok( 'Wasmer: the mutant removes exactly one installer gate', 1 === $gate_count );
-$env = array_merge( getenv(), array( 'PF_PROBE_TOKEN' => 'fixture-probe', 'PF_ORIGIN' => 'https://fixture.wasmer.app' ) );
+$env = array_merge( getenv(), array( 'PF_PROBE_TOKEN' => 'fixture-probe', 'PF_ORIGIN' => 'http://127.0.0.1', 'PF_PUBLIC_SITE' => '1' ) );
 $wasmer_servers = array();
 foreach ( array( $router, $mutant ) as $copy ) {
 	$directory = tree( "<?php echo \"SETTINGS-LOADED\\n\";\n" );
 	$copy = str_replace( "require_once '/pf/mysql.php';", 'require_once __DIR__ . "/mysql-test.php";', $copy, $mount_count );
 	ok( 'Wasmer: the test maps the MySQL helper mount', 1 === $mount_count );
+	$uploads = "$directory/wp-content/uploads";
+	foreach ( array( 'nested', 'woocommerce_uploads', 'wc-logs' ) as $subdirectory ) {
+		mkdir( "$uploads/$subdirectory", 0700, true );
+	}
+	file_put_contents( "$uploads/nested/index.php", '<?php echo "FIXTURE-INDEX";' );
+	file_put_contents( "$uploads/nested/index.PHP", 'FIXTURE-STATIC' );
+	file_put_contents( "$uploads/nested/example.php", '<?php echo "FIXTURE-EXAMPLE";' );
+	file_put_contents( "$uploads/nested/public font.woff2", 'FONT-FIXTURE' );
+	file_put_contents( "$uploads/woocommerce_uploads/private.pdf", 'PRIVATE-FIXTURE' );
+	file_put_contents( "$uploads/wc-logs/private.log", 'PRIVATE-FIXTURE' );
+	file_put_contents( "$directory/.env", 'DOTFILE-FIXTURE' );
 	file_put_contents( "$directory/router.php", $copy );
 	file_put_contents( "$directory/mysql-test.php", '<?php function pf_azure_check(): array { http_response_code(418); echo "OPERATOR-ROUTE"; exit; }' );
 	list( $process, $port ) = serve( $directory, "$directory/router.php", $env );
@@ -199,6 +210,23 @@ list( $status ) = request( $wasmer_port, 'GET', '/_pf/install', '', 'fixture-pro
 ok( 'Wasmer: authenticated GET cannot install', 405 === $status );
 list( $status, $body ) = request( $wasmer_port, 'POST', '/_pf/install', 'fixture=1', 'fixture-probe' );
 ok( 'Wasmer: authenticated operator POST reaches the database check', 418 === $status && 'OPERATOR-ROUTE' === $body );
+foreach ( array(
+	'/wp-content/uploads/nested',
+	'/wp-content/uploads/nested/',
+	'//wp-content/uploads/nested/',
+	'/wp-content%2Fuploads/nested/',
+	'/wp-content/uploads/nested/missing/child',
+	'/wp-content/uploads/nested/example.php%20',
+	'/wp-content/uploads/nested/index.PHP',
+	'/wp-content/uploads/woocommerce_uploads/private.pdf',
+	'/wp-content/uploads/wc-logs/private.log',
+	'/.env',
+) as $path ) {
+	list( $status, $body ) = request( $wasmer_port, 'GET', $path );
+	ok( "Wasmer: public request for $path returns 404 without fixture bytes", 404 === $status && false === stripos( $body, 'fixture-' ) && false === stripos( $body, '-fixture' ) );
+}
+list( $status, $body ) = request( $wasmer_port, 'GET', '/wp-content/uploads/nested/public%20font.woff2?ver=1' );
+ok( 'Wasmer: a regular public upload remains readable', 200 === $status && 'FONT-FIXTURE' === $body );
 foreach ( $wasmer_servers as list( $process, , $dir ) ) {
 	proc_terminate( $process );
 	proc_close( $process );

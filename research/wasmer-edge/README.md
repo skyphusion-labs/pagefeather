@@ -7,7 +7,9 @@ Database for MySQL. The generated Wasmer hostname serves the site.
 
 The [live engine and Azure results](../../docs/results.md#wasix-wordpress-and-woocommerce-on-azure-mysql)
 cover a WordPress install and a WooCommerce Store API checkout. This
-deployment path is experimental and under development.
+deployment path is experimental and under development. It uses PHP's
+development HTTP server. Any supported deployment needs a production
+HTTP host.
 
 ## Prepare an Azure database
 
@@ -245,8 +247,9 @@ python3 research/wasmer-edge/deploy-example.py restore "$scratch/recovery" \
 
 For a site prepared without a volume, omit the upload options and skip
 `restore-uploads`.
-Restore verifies the archive before loading MySQL over verified TLS.
-Use a trusted bundle from your own export. The destination must have
+Restore checks the archive before loading MySQL over TLS.
+Use a trusted bundle from your own export. Without `--from-origin`,
+restore loads the bundled SQL directly. The destination must have
 a fresh empty schema. An interrupted database load blocks the final
 deploy. Retry against an empty schema. If some tables were loaded,
 prepare a new run with a fresh schema. The command produces a local
