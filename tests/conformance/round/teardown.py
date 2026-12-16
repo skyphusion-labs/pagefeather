@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""COLLECT teardown: one owned-delete rule, read-back per item, KEPT items (#2762 item 7, #2763 rows "KEPT or LEFT BEHIND" and "START killed mid-run";
+ernst TM-CA1216 MUST 9, 14, 17, 19, 27, 29).
+
+  Teardown(ops, stems, protected_tokens=()).box(stem, ids)    -> {item: "gone" | "kept:<CODE>"}   every item deleted by the owned rule and read back gone
+  Teardown(...).leftovers()                                    -> {item: ...}   what LISTING with the stem grammar finds for the stems of the open record
+  owned_vultr / owned_azure_rule / owned_token                  the three delete functions; each refuses before it sends a DELETE
+
+`ops` holds RAW calls only (no policy): vultr_get, vultr_delete, vultr_list, azure_get, azure_delete, azure_list, cf_token_get, cf_token_delete, cf_token_find, cf_sweep, creds_status,
+r2_purge. The policy is here, so a test with a fake `ops` exercises the real decision: a Vultr DELETE is sent only for an id whose label, read by id just before, is
+exactly `pfbox-<stem>` of a stem in the verified record. A resident (`postern-mail`, Conrad's personal box) fails that check and no DELETE is sent.
+An item that is not proven gone is KEPT: the caller keeps it in the record, retries it, and past RETRY_LIMIT holds the round and opens an issue (names only).
+Stdlib only; runs under `python3 -I`.
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import kinds as K  # noqa: E402
+
+RETRY_LIMIT = 3
+VULTR_ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+TOKEN_ID = re.compile(r"^[0-9a-f]{32}$")
+LABEL_RE = re.compile(r"^pfbox-(cq[a-z0-9]{4}[pw]-b[0-9]{2})( sentinel)?$")
+ITEMS = ("token", "instance", "firewall", "azure_rule", "creds", "r2", "cf")
+
+
+def _kept(code):
+    raise Kept(code)
+
+
+class Kept(Exception):
+    """An item that is not proven gone. `code` is fixed text; nothing from an API answer is in it."""
+
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
+def label_for(stem, what):
+    return "pfbox-%s" % stem + (" sentinel" if what == "firewall" else "")
+
+
+def azure_server_for(stem, host):
+    """The host must be one of the five fixed sprint hosts (the deny of pf-mysql* first) and carry this stem's lane letter."""
+    return K.host_ok(host) and host.startswith("mr1214%s-" % stem[6])
+
+
+class Teardown:
+    def __init__(self, ops, stems, protected_tokens=()):
+        self.ops, self.stems, self.protected = ops, frozenset(stems), frozenset(protected_tokens)
+        for s in self.stems:
+            if K.STEM_RE.fullmatch(s) is None:
+                raise ValueError("a stem of the record is not in the grammar")   # a verified record holds only grammar stems; this is a second look
+
+    def _own(self, stem):
+        if not isinstance(stem, str) or K.STEM_RE.fullmatch(stem) is None or stem not in self.stems:
+            raise Kept("STEM_NOT_OWNED")
+        return stem
+
+    # ---- Vultr (MUST 9, 17): the mail host guard ----
+    def owned_vultr(self, stem, vid, what="instance"):
+        self._own(stem)
+        if what not in ("instance", "firewall") or not isinstance(vid, str) or VULTR_ID.fullmatch(vid) is None:
+            raise Kept("VULTR_ID_BAD")
+        c, label = self.ops.vultr_get(what, vid)
+        if c == 404:
+            return "gone"
+        if c != 200 or label != label_for(stem, what):   # postern-mail and every resident end here: no DELETE is sent
+            raise Kept("VULTR_LABEL_REFUSED")
+        self.ops.vultr_delete(what, vid)
+        c2, _ = self.ops.vultr_get(what, vid)
+        if c2 != 404:
+            raise Kept("VULTR_NOT_GONE")
+        return "gone"
+
+    # ---- Azure (MUST 14): the rule name is the stem, the server one of five ----
+    def owned_azure_rule(self, stem, host, rule):
+        self._own(stem)
+        if not azure_server_for(stem, host):
+            raise Kept("AZURE_HOST_REFUSED")
+        if rule != stem:
+            raise Kept("AZURE_RULE_REFUSED")
+        c, name = self.ops.azure_get(host, rule)
+        if c == 404:
+            # ARM also answers 404 when the server or its resource group does not exist: a wrong parent reads as "rule gone". Read the host's rule list once; it must answer
+            # (an unreadable list raises, and the item is KEPT as OPS_ERROR) and must not hold the rule.
+            if rule in self.ops.azure_list(host):
+                raise Kept("AZURE_RULE_UNREADABLE")
+            return "gone"
+        if c != 200 or name != rule:
+            raise Kept("AZURE_RULE_UNREADABLE")
+        self.ops.azure_delete(host, rule)
+        c2, _ = self.ops.azure_get(host, rule)
+        if c2 != 404:
+            raise Kept("AZURE_NOT_GONE")
+        return "gone"
+
+    # ---- the Cloudflare box token (MUST 18): delete by id, GET must read 404 ----
+    def owned_token(self, stem, tid):
+        self._own(stem)
+        if not isinstance(tid, str) or TOKEN_ID.fullmatch(tid) is None or tid in self.protected:
+            raise Kept("TOKEN_ID_REFUSED")
+        c, name = self.ops.cf_token_get(tid)
+        if c == 404:
+            return "gone"
+        if c != 200 or name != stem + "-cf":
+            raise Kept("TOKEN_NAME_REFUSED")
+        self.ops.cf_token_delete(tid)
+        c2, _ = self.ops.cf_token_get(tid)
+        if c2 != 404:
+            raise Kept("TOKEN_NOT_GONE")
+        return "gone"
+
+    def revoke(self, stem, tid):
+        """Step 1 of a box (MUST 18). Returns "gone" or raises Kept; the caller fetches nothing unless this returned gone."""
+        return self.owned_token(stem, tid)
+
+    def _try(self, out, item, fn):
+        """One item costs one item: a Kept, or ANY exception an ops call raises (an unreadable list, a transport error), is `kept:<CODE>` and the next item runs (MUST 27, 29).
+        The exception text is never kept: it can hold an API answer."""
+        try:
+            out[item] = fn()
+        except Kept as e:
+            out[item] = "kept:" + e.code
+        except Exception:
+            out[item] = "kept:OPS_ERROR"
+
+    def box(self, stem, ids):
+        """Every item of one box, each read back. `ids` is the record's {"token": id, "instance": id, "firewall": id, "azure_host": host}; a missing id is looked
+        up by LISTING (an id the record lacks is never a reason to skip)."""
+        out = {}
+        self._own(stem)
+        ids = ids or {}
+        self._try(out, "token", lambda: self._token(stem, ids.get("token")))
+        self._try(out, "instance", lambda: self._by_label(stem, "instance", ids.get("instance")))
+        self._try(out, "firewall", lambda: self._by_label(stem, "firewall", ids.get("firewall")))
+        host = ids.get("azure_host")
+        if host:
+            self._try(out, "azure_rule", lambda: self.owned_azure_rule(stem, host, stem))
+        else:
+            self._try(out, "azure_rule", lambda: "gone" if self._no_azure_rule(stem) else _kept("AZURE_RULE_UNPROVEN"))
+        self._try(out, "r2", lambda: self._r2_empty(stem))   # box/<stem>/ holds the creds object too: purge first, so the creds read below is right on the first pass
+        self._try(out, "creds", lambda: self._creds_gone(stem))
+        self._try(out, "cf", lambda: self._cf_clean(stem))
+        return out
+
+    def _token(self, stem, tid):
+        """With an id from the record: the owned delete. Without one (START died between the mint and the record) the tokens are found by NAME. The contract of
+        ops.cf_token_find(name): it returns the list of EVERY id with that name, and returns [] only after reading the complete list (every page); an incomplete or unreadable
+        list RAISES. So [] is proof of absence, and one id or several are each deleted by the owned rule and read back (MUST 18, 19)."""
+        ids = [tid] if tid else list(self.ops.cf_token_find(stem + "-cf"))
+        for i in ids:
+            self.owned_token(stem, i)
+        return "gone"
+
+    def _by_label(self, stem, what, vid):
+        if vid:
+            return self.owned_vultr(stem, vid, what)
+        for rid, label in self.ops.vultr_list(what):   # no id in the record: found by LISTING with the grammar
+            if label == label_for(stem, what):
+                return self.owned_vultr(stem, rid, what)
+        return "gone"
+
+    def _no_azure_rule(self, stem):
+        """No host in the record: every host of the stem's lane is listed (2 for lane p, 3 for lane w). With a host in the record only that host is read here; a rule on another
+        host of the lane stays until the final leftovers() listing, and the round does not close before it."""
+        for host in sorted(K.AZURE_HOSTS):
+            if azure_server_for(stem, host):
+                for name in self.ops.azure_list(host):
+                    if name == stem:
+                        try:
+                            return self.owned_azure_rule(stem, host, name) == "gone"
+                        except Kept:
+                            return False
+        return True
+
+    def _creds_gone(self, stem):
+        if self.ops.creds_status(stem) != 404:
+            raise Kept("CREDS_PRESENT")
+        return "gone"
+
+    def _r2_empty(self, stem):
+        if not self.ops.r2_purge(stem):
+            raise Kept("R2_NOT_EMPTY")
+        return "gone"
+
+    def _cf_clean(self, stem):
+        r = self.ops.cf_sweep(stem)
+        if not isinstance(r, dict) or not r.get("clean"):
+            raise Kept("CF_NOT_CLEAN")
+        return "gone"
+
+    # ---- leftovers by LISTING (MUST 17, 19): never only the ids of a record ----
+    def leftovers(self, only):
+        """Lists Vultr and every sprint Azure host. A label or rule name in the owned grammar AND naming a stem of the open record is deleted by the owned rule;
+        everything else (the residents, another round's names) is counted as ignored and never sent a DELETE."""
+        out, ignored = {}, 0
+        scope = self.stems & frozenset(only)   # `only` is required: the empty set sweeps nothing, and a caller must name the stems that are not running. a RUNNING box owns a live instance: the caller names only the stems whose box START never finished
+        for what in ("instance", "firewall"):
+            for rid, label in self.ops.vultr_list(what):
+                m = LABEL_RE.fullmatch(label or "")
+                if m is None or m.group(1) not in scope or bool(m.group(2)) != (what == "firewall"):
+                    ignored += 1
+                    continue
+                self._try(out, "%s:%s" % (what, m.group(1)), lambda r=rid, s=m.group(1), w=what: self.owned_vultr(s, r, w))
+        for host in sorted(K.AZURE_HOSTS):
+            for name in self.ops.azure_list(host):
+                if name in scope and azure_server_for(name, host):
+                    self._try(out, "azure_rule:%s" % name, lambda h=host, n=name: self.owned_azure_rule(n, h, n))
+                else:
+                    ignored += 1
+        out["ignored"] = ignored
+        return out
+
+
+def all_gone(result):
+    return all(v == "gone" for k, v in result.items() if k != "ignored")
+
+
+def kept_items(result):
+    return sorted(k for k, v in result.items() if k != "ignored" and v != "gone")

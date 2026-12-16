@@ -935,6 +935,7 @@ jobs:
           python3 -I tests/conformance/preflight-test.py
           python3 -I tests/conformance/round/plan_test.py
           python3 -I tests/conformance/round/sha_test.py
+          python3 -I tests/conformance/round/teardown_test.py
       - name: conformance upload persistence probe against a stub (#759)
         run: python3 -I tests/conformance/media_probe_test.py
       - name: x-wasm-mib leaves only with the spike token (#1271)
