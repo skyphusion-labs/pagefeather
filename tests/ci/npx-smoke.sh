@@ -94,6 +94,9 @@ check "npx bunny public add forwards the public opt-in" "up|$empty/run|--bunny-k
 out=$(npx --yes "$spec" bunny check run --source "$source_dir" --bunny-key-file keyfile --qstash-token-file qstash-token); rc=$?
 check "npx bunny check exits 0" 0 "$rc"
 check "npx bunny check reads the existing run" "check|$empty/run|--bunny-key-file|$empty/keyfile|--qstash-token-file|$empty/qstash-token" "$out"
+out=$(npx --yes "$spec" bunny check run --source "$source_dir" --bunny-key-file keyfile --bunny-network 192.0.2.0/24 --bunny-network '' 2>&1); rc=$?
+check "npx bunny refuses an empty repeated network" 2 "$rc"
+case "$out" in *'takes one non-empty setting'*) echo "PASS empty network stops before the installer";; *) echo "FAIL empty network refusal: $out"; fail=1;; esac
 out=$(npx --yes "$spec" bunny update run --source "$source_dir" --bunny-key-file keyfile --assets 'new assets' --public-assets public); rc=$?
 check "npx bunny update exits 0" 0 "$rc"
 check "npx bunny update forwards the new artifacts" "update|$empty/run|--bunny-key-file|$empty/keyfile|--assets|$empty/new assets|--public-assets|$empty/public" "$out"

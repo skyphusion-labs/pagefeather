@@ -30,7 +30,7 @@ import { deadMailCount, drainMail, enqueueMail, mailConfig, prepareOutbox, siteM
 import { uploadSqliteSnapshot } from './sqlite-snapshot.mjs';
 import { qstashConfig, qstashJob, wakeCron } from './qstash.mjs';
 import { createRedisObjectCache, redisCacheConfig } from './redis-cache.mjs';
-import { allowGuestResponse, guestCache, guestRequest, guestResponse, stripGuestMarker } from './guest-cache.mjs';
+import { allowGuestResponse, guestCache, guestHeaders, guestRequest, guestResponse, stripGuestMarker } from './guest-cache.mjs';
 
 const docroot = '/wordpress';
 const release = typeof BUNNY_RELEASE === 'undefined' ? null : BUNNY_RELEASE;
@@ -457,7 +457,7 @@ export async function handle(request, waitUntil) {
 			jobs.due = false;
 			jobs.pageDirty = false;
 			try {
-				const headers = Object.fromEntries(request.headers);
+				const headers = pageCache ? guestHeaders(request.headers) : Object.fromEntries(request.headers);
 				delete headers['x-pagefeather-probe'];
 				stripOperatorHeaders(headers, false);
 				sealTokenHeaders(headers, false);
@@ -506,7 +506,8 @@ export async function handle(request, waitUntil) {
 			const empty = request.method === 'HEAD' || [204, 205, 304].includes(page.httpStatusCode);
 			return new Response(empty ? null : page.bytes, { status: page.httpStatusCode, headers });
 		} catch (error) {
-			return responseJson({ phase, error: errorCode(error) }, 502);
+			return operator ? responseJson({ phase, error: errorCode(error) }, 502)
+				: new Response(null, { status: 502, headers: { 'cache-control': 'no-store' } });
 		}
 	}, { signal: request.signal, shedMs: 30000 });
 	return result === PHP_SHED ? responseJson({ error: 'busy' }, 503) : result;

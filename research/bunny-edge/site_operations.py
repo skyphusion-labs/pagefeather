@@ -18,18 +18,24 @@ def azure_server(resource, mysql_host):
     return match.groups()
 
 
-def firewall_drift(feed, networks, rules):
+def firewall_drift(feed, networks, rules, cloudflare_feed=''):
     published = {ipaddress.IPv4Address(value) for value in feed.split()}
     if not published or ipaddress.IPv4Address(0) in published:
         raise ValueError('Invalid published Bunny IPv4 feed')
     prefixes = [ipaddress.IPv4Network(value) for value in networks]
     expected = sorted({int(ip) for ip in published if any(ip in prefix for prefix in prefixes)})
     empty = [str(prefix) for prefix in prefixes if not any(ip in prefix for ip in published)]
+    cloudflare = [ipaddress.IPv4Network(value) for value in cloudflare_feed.split()]
+    cloudflare_rules = {
+        (int(network.network_address), int(network.broadcast_address), 'cf-' + str(network).replace('.', '_').replace('/', '-'))
+        for network in cloudflare
+    }
     active = []
     wildcard = []
     for rule in rules:
         first, last = (int(ipaddress.IPv4Address(rule[key])) for key in ('startIpAddress', 'endIpAddress'))
-        if first == 0 or last < first:
+        identity = (first, last, rule['name'])
+        if first == 0 or last < first or (last - first + 1 > 2**16 and identity not in cloudflare_rules):
             wildcard.append(rule['name'])
         if rule['name'].startswith('bunny-'):
             active.append((first, last, rule['name']))
