@@ -109,6 +109,18 @@ transaction fidelity, WooCommerce checkout and a fresh hosted
 install remain open before CLI integration.
 [Live Azure MySQL and Terraform results](../../docs/results-raw/wasi-gcore-azure-mysql-2026-12-16.json)
 
+The jobs-enabled public site accepted a protected scheduled mail
+fixture and refused duplicate registration. Its live scheduler
+removed the WordPress event and committed its mail intent in D1
+revision 3. A deliberately injected 429 left the job pending. A
+later tick submitted the message once to the SMTP2GO sandbox, and the
+provider recorded the same email ID as D1. The FastEdge update retained
+the pending WordPress job. The rollback retained the submitted receipt
+and did not advance the snapshot revision. The same site passed guest
+cache and public REST controls. Arbitrary plugin hooks, production
+mail, and transferring the outbox with a site restore remain open.
+[Live scheduled mail results](../../docs/results-raw/wasi-gcore-site-jobs-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

@@ -378,6 +378,50 @@ SQLite. External effects such as sending email need their own retry
 handling.
 Remove the Cron Trigger with the Worker and database.
 
+## Exercise a scheduled WordPress mail job on the site
+
+Use the public SQLite fixture and the FastEdge Terraform module.
+The app sets `PF_WASI_SITE_JOBS=1` alongside the regular site and
+SQLite seed settings. Use [the site jobs Worker](site-jobs-worker.mjs)
+as the snapshot bridge and use an isolated D1 database. Create the
+`fixture` table and apply [the outbox schema](site-jobs.sql).
+
+Before enabling the minute Cron Trigger, set
+`PF_WASI_SITE_JOBS_ORIGIN` to the generated FastEdge HTTPS origin.
+Use the same scoped `PF_DURABLE_SECRET` in both runtimes. Supply the
+mail Worker with `PF_MAIL_API_KEY`, `PF_MAIL_FROM`, `PF_MAIL_TO`
+and a unique `PF_MAIL_SUBJECT`. Use a temporary SMTP2GO sandbox key
+with permission for `/email/send`. The sandbox records provider
+activity without delivering a message.
+
+Set up WordPress through `/site/setup`. Then POST a JSON object
+with an `id` of 32 lowercase hexadecimal characters to
+`/site/fixture-job` with the private probe header. A new job returns
+202. An attempt with the same ID returns 409. A request without the
+probe header returns 404.
+
+The Worker calls the site's protected `/site/wp-cron.php`. WordPress
+dispatches the fixture hook and calls `wp_mail()`. The dispatch saves
+the removal of the cron event and the mail intent in one snapshot
+revision. The Worker reads that durable revision even if the FastEdge
+response times out. It puts each intent in D1 once and claims one due
+message per scheduled invocation. Check a receipt at
+`/fixture/site-jobs/<id>` with the private bearer. Confirm the same
+message ID in SMTP2GO activity.
+
+An explicit HTTP 429 schedules another attempt, with up to three
+attempts in total. An uncertain provider result or an expired claim
+leaves the receipt in `unknown`. Reconcile it with the provider before
+submitting a replacement. The fixture sends one fixed text message to
+the configured recipient for each job. It supports eight intents per
+disposable site and handles one allowlisted mail hook. General plugin
+jobs, arbitrary recipients and attachments require a separate
+implementation. Keep the scheduler disabled on restored snapshots
+until the outbox is reconciled. The transfer bundle carries the
+WordPress intent, and the delivery receipt lives in D1 outside the
+bundle. Remove the Cron Trigger, bridge, database, FastEdge
+app and temporary provider key after the test.
+
 ## Verify one WordPress mail delivery
 
 The mail fixture calls `wp_mail()` for a fixed test message. A

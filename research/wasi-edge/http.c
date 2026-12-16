@@ -225,6 +225,8 @@ static size_t append_php_output(const char *bytes, size_t length)
     return length;
 }
 
+static bool site_jobs_enabled(void);
+
 static bool run_php(struct response_body *body, const char *program, size_t length,
                     const struct response_body *snapshot)
 {
@@ -268,6 +270,7 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
             const char *disposition = active_site_request->disposition;
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_CONTENT_TYPE", request_type, strlen(request_type), 0);
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_CONTENT_DISPOSITION", disposition, strlen(disposition), 0);
+            REGISTER_MAIN_BOOL_CONSTANT("PF_WASI_SITE_JOBS", site_jobs_enabled(), 0);
             REGISTER_MAIN_BOOL_CONSTANT("PF_WASI_SITE_CACHE_CANDIDATE", active_site_request->cache_candidate, 0);
             const char *cookie = active_site_request->cookie_header;
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_COOKIE", cookie, strlen(cookie), 0);
@@ -1210,6 +1213,12 @@ static bool has_path_prefix(const proxy_string_t *uri, const char *prefix)
     return uri && uri->len >= length && memcmp(uri->ptr, prefix, length) == 0;
 }
 
+static bool site_jobs_enabled(void)
+{
+    const char *mode = getenv("PF_WASI_SITE_JOBS");
+    return mode && strcmp(mode, "1") == 0;
+}
+
 static bool public_site_enabled(void)
 {
     const char *mode = getenv("PF_WASI_PUBLIC_SITE");
@@ -1226,7 +1235,8 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
     if (method == PF_HTTP_TYPES_METHOD_GET
         && (matches_route(uri, "/site/") || has_path_prefix(uri, "/site/?"))) return "GET";
     if (method == PF_HTTP_TYPES_METHOD_POST
-        && (matches_route(uri, "/site/setup") || matches_route(uri, "/site/wp-cron.php"))) return "POST";
+        && (matches_route(uri, "/site/setup") || matches_route(uri, "/site/wp-cron.php")
+            || (site_jobs_enabled() && matches_route(uri, "/site/fixture-job")))) return "POST";
     if (matches_route(uri, "/site/wp-login.php")) {
         if (method == PF_HTTP_TYPES_METHOD_GET) return "GET";
         if (method == PF_HTTP_TYPES_METHOD_POST) return "POST";
@@ -1406,7 +1416,8 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     char key[65];
     const char *authority = durable_authority();
     bool cron = matches_route(uri, "/site/wp-cron.php");
-    bool need_probe = cron || matches_route(uri, "/site/setup") || !public_site_enabled();
+    bool need_probe = cron || matches_route(uri, "/site/setup")
+        || matches_route(uri, "/site/fixture-job") || !public_site_enabled();
     if (!read_durable_key(key) || (need_probe && !authorized_durable_request(request, key))) {
         uint8_t missing[] = "Not found\n";
         send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);

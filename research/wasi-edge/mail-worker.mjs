@@ -48,7 +48,7 @@ async function recordSubmission(database, env, body) {
     .bind(receipt.state, receipt.status, receipt.emailId).run();
 }
 
-async function sendFixture(env, body) {
+export async function sendFixture(env, body, subject = env.PF_MAIL_SUBJECT) {
   let status = null;
   try {
     const reply = await fetch('https://api.smtp2go.com/v3/email/send', {
@@ -58,11 +58,12 @@ async function sendFixture(env, body) {
       body: JSON.stringify({
         sender: env.PF_MAIL_FROM,
         to: [env.PF_MAIL_TO],
-        subject: env.PF_MAIL_SUBJECT,
+        subject,
         text_body: body,
       }),
     });
     status = reply.status;
+    if (status === 429) return { state: 'rejected', status, emailId: null };
     const { data } = await reply.json();
     if (reply.ok && data?.succeeded === 1 && data.failed === 0 && typeof data.email_id === 'string') {
       return { state: 'submitted', status, emailId: data.email_id };

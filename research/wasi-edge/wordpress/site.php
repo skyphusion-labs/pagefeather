@@ -8,6 +8,7 @@ $pf_site_query = parse_url(PF_WASI_SITE_URI, PHP_URL_QUERY);
 $pf_site_rest = str_starts_with($pf_site_path, '/site/wp-json/');
 $pf_site_setup = $pf_site_path === '/site/setup';
 $pf_site_cron = $pf_site_path === '/site/wp-cron.php';
+$pf_site_job = PF_WASI_SITE_JOBS && $pf_site_path === '/site/fixture-job';
 $pf_site_upload = str_starts_with($pf_site_path, '/site/wp-content/uploads/');
 $pf_site_login = $pf_site_path === '/site/wp-login.php';
 $pf_site_admin = in_array($pf_site_path, ['/site/wp-admin/', '/site/wp-admin/index.php'], true);
@@ -33,7 +34,7 @@ if ($pf_site_login && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD'
     parse_str(PF_WASI_UPLOAD, $_POST);
 }
 define('WP_HOME', PF_WASI_ORIGIN . '/site');
-define('WP_USE_THEMES', !$pf_site_rest && !$pf_site_setup && !$pf_site_cron && !$pf_site_upload && !$pf_site_login && !$pf_site_admin);
+define('WP_USE_THEMES', !$pf_site_rest && !$pf_site_setup && !$pf_site_cron && !$pf_site_job && !$pf_site_upload && !$pf_site_login && !$pf_site_admin);
 if ($pf_site_cron) {
     define('DOING_CRON', true);
 }
@@ -54,6 +55,13 @@ if ($pf_site_rest) {
 
 require __DIR__ . '/wordpress/wp-load.php';
 add_filter('pre_wp_mail', '__return_true');
+if (PF_WASI_SITE_JOBS) {
+    require __DIR__ . '/site-jobs.php';
+}
+if ($pf_site_job) {
+    pf_wasi_schedule_site_job();
+    return;
+}
 require __DIR__ . '/site-media.php';
 require __DIR__ . '/media-types.php';
 if ($pf_site_upload) {
@@ -107,6 +115,9 @@ if ($pf_site_setup) {
 }
 
 if ($pf_site_cron) {
+    if (PF_WASI_SITE_JOBS && pf_wasi_run_site_job()) {
+        return;
+    }
     $hook = 'publish_future_post';
     foreach (wp_get_ready_cron_jobs() as $timestamp => $hooks) {
         foreach ($hooks[$hook] ?? [] as $event) {
