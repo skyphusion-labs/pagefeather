@@ -112,6 +112,36 @@ def box_job_id(k):
     return "ci-box" if k == "1" else "ci-box" + k
 
 
+BOX_JOB_KEYS = ("runs-on", "timeout-minutes", "steps")
+BOX_STEP_FIRST = ("name", "uses", "run")
+BOX_STEP_KEYS = ("name", "uses", "with", "env", "run", "timeout-minutes", "working-directory")
+
+
+def box_key_errs(jid, lines):
+    """ci_split: step and job keys in box parts are an exact allowlist; any other spelling is red.
+    Every line of the job below the step contents (indent under 10) must be one of the bare keys: job keys at indent 4, `- <name|uses|run>:` at indent 6,
+    step keys at indent 8. A quoted key, a space before the colon, a `?` key, a flow mapping, a tab, an odd indent or an unknown key is red."""
+    errs = []
+    for i, l in enumerate(lines):
+        if not l.strip() or l.lstrip(" ").startswith("#"):
+            continue
+        n = len(l) - len(l.lstrip(" "))
+        if n >= 10:
+            continue
+        if n == 4:
+            ok = re.fullmatch(r" {4}steps:\s*(#.*)?", l) or re.fullmatch(r" {4}(runs-on|timeout-minutes):( [^ ].*)?", l)
+        elif n == 6:
+            ok = re.fullmatch(r" {6}- (name|uses|run):( [^ ].*)?", l)
+        elif n == 8:
+            ok = re.fullmatch(r" {8}(name|uses|with|env|run|timeout-minutes|working-directory):( [^ ].*)?", l) or re.fullmatch(r" {8}(with|env|run):\s*(#.*)?", l)
+        else:
+            ok = False
+        if not ok:
+            errs.append("box part %s, line %d of the job: %r is not an allowed bare key (job keys %s, step starts %s, step keys %s); "
+                        "step and job keys in box parts are an exact allowlist, any other spelling is red" % (jid, i + 1, l.strip()[:60], BOX_JOB_KEYS, BOX_STEP_FIRST, BOX_STEP_KEYS))
+    return errs
+
+
 def box_part_errs(jobs, plan):
     """Rule 11: the jobs that run the box suite are one per part of the plan and are the same text apart from the part number."""
     errs = []
@@ -119,6 +149,8 @@ def box_part_errs(jobs, plan):
         return ["PART_PLAN could not be read from %s (a single-line literal dict); the ci-box parts cannot be checked" % BOX_TEST]
     box = {j: v for j, v in jobs.items() if "cibox-run.sh" in "\n".join(code_lines("\n".join(v["lines"]))) or any(k.startswith("tools/box throwaway box tool") for k in v["steps"])}
     want = {box_job_id(k): k for k in plan}
+    for jid in sorted(box):
+        errs.extend(box_key_errs(jid, box[jid]["lines"]))
     if sorted(box) != sorted(want):
         errs.append("the box jobs are %s but PART_PLAN has the parts %s, which want %s" % (sorted(box), plan, sorted(want)))
     base = None

@@ -231,6 +231,20 @@ red("a box part with another base sha (a different decision)", with_job("3", b3.
 red("a box part with a shallow checkout (the decision needs the base commit)", with_job("2", b2.replace("          fetch-depth: 0\n", "", 1)), want="not the same text as ci-box")
 red("a box part with an extra env knob", with_job("3", b3.replace("        env:\n", "        env:\n          BOX_PART: '1'\n", 1)), want="not the same text as ci-box")
 red("a box part with a different step (an extra step before the suite)", with_job("2", b2.replace("      - run: php -v\n", "      - run: php -v\n      - run: echo extra\n", 1)), want="not the same text as ci-box")
+# step and job keys in box parts are an exact allowlist; any other spelling is red. Each spelling is planted on ALL THREE parts at once (the parts stay the same text
+# as each other, so the same-text rule cannot see it), at the job level and on the box step.
+def all_parts(fn):
+    out = ci
+    for k in plan:
+        bj = box_job(k)
+        out = out.replace(bj, fn(bj, k), 1)
+    return out
+for spelling in ('"if": false', "if : false", "'continue-on-error': true", "? if\n        : false", "continue-on-error : true", "unknown-key: 1"):
+    red("all box parts with a job key spelled %r" % spelling.replace("\n", " "), all_parts(lambda bj, k: bj.replace("    runs-on:", "    " + spelling.replace("\n", "\n  ").replace("        :", "    :") + "\n    runs-on:", 1)), want="exact allowlist")
+    red("all box parts with a step key spelled %r on the box step" % spelling.replace("\n", " "), all_parts(lambda bj, k: bj.replace("        run: bash tests/ci/cibox-run.sh %s" % k, "        " + spelling + "\n        run: bash tests/ci/cibox-run.sh %s" % k, 1)), want="exact allowlist")
+red("all box parts with a flow-mapping step", all_parts(lambda bj, k: bj.replace("      - run: php -v\n", "      - {if: false, run: php -v}\n", 1)), want="exact allowlist")
+red("all box parts with a step that opens with if", all_parts(lambda bj, k: bj.replace("      - run: php -v\n", "      - if: false\n        run: php -v\n", 1)), want="exact allowlist")
+red("all box parts with a quoted run key", all_parts(lambda bj, k: bj.replace("        run: bash tests/ci/cibox-run.sh %s" % k, "        \"run\": bash tests/ci/cibox-run.sh %s" % k, 1)), want="exact allowlist")
 red("a box part dropped (the text of ci-box3 removed)", ci.replace(b3, "", 1), want="the box jobs are")
 red("a box part dropped and no longer needed (the job, its needs entry and its result var removed)",
     ci.replace(b3, "", 1).replace(", ci-box3", "", 1).replace("      R_CI_BOX3: ${{ needs.ci-box3.result }}\n", "", 1).replace(re.search(r"          if \[ \"\$R_CI_BOX3\" != success \][^\n]*\n", ci).group(0), "", 1), want="the box jobs are")

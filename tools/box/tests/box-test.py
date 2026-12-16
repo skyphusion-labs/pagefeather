@@ -34,6 +34,25 @@ def phase_errs(plan, phases):
     """Failures of a part plan: every phase is in exactly one part and no part names an unknown phase."""
     errs = ["phase %s is in %d parts" % (ph, len([k for k, v in plan.items() if ph in v])) for ph in phases if len([k for k, v in plan.items() if ph in v]) != 1]
     return errs + ["part %s names the unknown phase %s" % (k, ph) for k, v in plan.items() for ph in v if ph not in phases]
+RAN = []  # the phases this run really ran, by name (appended in the branch that runs the suite); asserted equal to the plan after the job suites
+def ran_errs(ran, expect):
+    """Failures of the phases a run did: it ran exactly the phases of its plan, each once, by name (not a count)."""
+    return (["phase %s is in the plan but did not run" % ph for ph in expect if ph not in ran] + ["phase %s ran but is not in the plan" % ph for ph in sorted(set(ran)) if ph not in expect]
+            + ["phase %s ran %d times" % (ph, ran.count(ph)) for ph in sorted(set(ran)) if ran.count(ph) > 1])
+def runs_literal_errs(src, phases):
+    """Failures of the phase gates in this file's text: every gate literal names a phase of PHASES, and every phase but the np1209 shards (gated by NP_SHARDS_HERE) has a gate."""
+    lits = re.findall(r"\bruns\(\"([^\"]*)\"\)", src)
+    return (["a phase gate names %r, which is not a phase of PHASES (it would run in no part)" % l for l in sorted(set(lits)) if l not in phases]
+            + ["phase %s has no phase gate" % ph for ph in phases if not ph.startswith("np1209:") and ph not in lits])
+def np_keys_of(src):
+    """The shard keys of NP_SHARDS in np1209-test.py's text, by an exact parse of the literal; None when the block cannot be read (the caller fails closed)."""
+    import ast
+    try:
+        i = src.index("NP_SHARDS = {") + len("NP_SHARDS = ")
+        d = ast.literal_eval(src[i:src.index("\ndef np_partition_errs", i)].strip())
+        return sorted(d) if isinstance(d, dict) and all(isinstance(k, str) for k in d) else None
+    except (ValueError, SyntaxError, TypeError):
+        return None
 def partition_errs(names, shards):
     """Failures of the mutant shards: every mutant of the table is in exactly one shard and no shard names a mutant that is not in the table."""
     allv = [n for v in shards.values() for n in v]
@@ -866,6 +885,7 @@ def s2_reason(rc, so, se, cap=12000):
     return "\n".join(out)[:cap]
 if not os.environ.get("BOX_NO_MUTANTS") and runs("s2"):
     s2t = os.path.join(HERE, "..", "..", "..", "tests", "plugins", "pc1202-s2", "s2-test.sh")
+    RAN.append("s2")
     check("s2 job scripts: the static test exists", os.path.isfile(s2t), True)
     _rc, _so, _se = run_bounded(["bash", s2t], limit=int(os.environ.get("BOX_S2T_LIMIT_S", "900")))  # bounded, own process group (psa1206, #1807)
     class pr: returncode = 1 if _rc == "timeout" else _rc; stdout = _so; stderr = _se
@@ -1292,6 +1312,7 @@ if SUBCORE:
 elif not NP_SHARDS_HERE:
     print("SKIP np1209 npx job: part %s of the suite does not run it (PART_PLAN)" % PART)
 else:
+    RAN.extend(["np1209:" + _sh for _sh in NP_SHARDS_HERE] if PART is not None else [ph for ph in PHASES if ph.startswith("np1209:")])
     for _sh in NP_SHARDS_HERE:  # a full run: one run of all its mutants; a part: its own share of them (NP_SHARDS in np1209-test.py, proved a partition there)
         _env = {k: v for k, v in os.environ.items() if k != "NP_SHARD"}
         if _sh: _env["NP_SHARD"] = _sh
@@ -1307,6 +1328,7 @@ if SUBCORE:
 elif not runs("cf1209"):
     print("SKIP cf1209 stock job: part %s of the suite does not run it (PART_PLAN)" % PART)
 else:
+    RAN.append("cf1209")
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "cf1209-test.py")], env=dict(os.environ), limit=3000)
     if _rc != 0: sub_fail(_o, _e)
     check("cf1209 stock job: tools/box/tests/cf1209-test.py passes (exit 0)", _rc, 0)
@@ -1320,6 +1342,7 @@ if os.environ.get("BOX_NO_MUTANTS"):
 elif not runs("mr1214"):
     print("SKIP mr1214 latency job: part %s of the suite does not run it (PART_PLAN)" % PART)
 else:
+    RAN.append("mr1214")
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "mr1214-test.py")], env=dict(os.environ), limit=3000)
     if _rc != 0: sub_fail(_o, _e)
     check("mr1214 latency job: tools/box/tests/mr1214-test.py passes (exit 0)", _rc, 0)
@@ -1332,11 +1355,14 @@ if SUBCORE:
 elif not runs("prebox"):
     print("SKIP fail-fast tools: part %s of the suite does not run it (PART_PLAN)" % PART)
 else:
+    RAN.append("prebox")
     _rc, _o, _e = run_bounded([sys.executable, "-I", os.path.join(HERE, "prebox-test.py")], env=dict(os.environ), limit=900)
     if _rc != 0: sub_fail(_o, _e)
     check("fail-fast tools: tools/box/tests/prebox-test.py passes (exit 0)", _rc, 0)
 
 tick("prebox")
+if not os.environ.get("BOX_NO_MUTANTS"):  # a mutation copy runs no job suite; the main run asserts, by name, that it ran exactly the phases of its part (a full run: all of PHASES)
+    check("parts: this run ran exactly the phases of its plan, by name (%s)" % (PART or "all"), ran_errs(RAN, PART_PLAN[PART] if PART is not None else list(PHASES)), [])
 # 11. MUTATION: each mutant is one real removal in a COPY of tools/box. Each is proved LOADED (the edit text occurred once, the file hash
 # changed, and a marker line in the copy differs) and must turn box-test.py RED (a non-zero exit with a FAIL line, or a crash after a passing check; a timeout is NOT a kill, and an exit with no reason is not one either). A control run of the
 # unmutated copy must pass. Skipped inside a mutant run (BOX_NO_MUTANTS), so there is no recursion. Runs in parallel.
@@ -1515,9 +1541,9 @@ ROUTES = {
 # dropped or renamed) must change this line in the SAME PR, so a dropped mutant is a red check and the edit is the reviewed act (same pattern as
 # NIGHTLY_SHA256 in tests/ci/ci_split.py). The expected count is also derived from the table itself (len of todo), never typed twice.
 MUTANT_PIN = (132, "d47a3c59085d5a20565de59bf68d0659a69d4fd3149d583b060424b69e31a364")
-# The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, so a part is a plain read of this table and never a computed split. Part 1 runs no mutant
-# (it carries the s2 suites, half of the np1209 mutants and mr1214) runs 7 core-routed ones, part 2 the 30 prebox-routed mutants (with the other half of np1209 and cf1209), part 3
-# the other 95 core-routed ones. The core-routed mutants are 2678 of the 2774 mutant seconds (median of 5 runs, 2026-12-16); the 7 are about 200 of them. The gate below proves the lists are
+# The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, so a part is a plain read of this table and never a computed split. Part 1 (it carries the s2
+# suites, np1209 shard A, mr1214 and prebox) runs 7 core-routed mutants, part 2 (np1209 shard B and cf1209) runs the 30 prebox-routed mutants, part 3 runs the other 95
+# core-routed ones. The core-routed mutants are 2678 of the 2774 mutant seconds (median of 5 runs, 2026-12-16); the 7 are about 200 of them. The gate below proves the lists are
 # a partition of the table: a mutant in no shard, in two, or a name that is not in the table is a red check in every part, and a part run asserts it ran exactly its list.
 SHARDS = {
     "1": (
@@ -1617,10 +1643,25 @@ if not os.environ.get("BOX_NO_MUTANTS"):
     check("parts: PLANTED an unknown phase is red", phase_errs({"1": PHASES + ("x",)}, PHASES) != [], True)
     check("parts: the shards and the part plan name the same parts", sorted(SHARDS) == sorted(PART_PLAN), True)
     _np_src = open(os.path.join(HERE, "np1209-test.py")).read()
-    _np_keys = sorted(re.findall(r'^    "([A-Za-z0-9]+)": \(', _np_src[_np_src.index("NP_SHARDS = {"):_np_src.index("def np_partition_errs")], re.M))
+    _np_keys = np_keys_of(_np_src)
+    check("parts: the NP_SHARDS block of np1209-test.py is read by an exact parse (a block that cannot be parsed is red, never an empty list)", _np_keys is not None, True)
+    _np_keys = _np_keys or []
     _np_phases = sorted(ph.split(":")[1] for ph in PHASES if ph.startswith("np1209:"))
     check("parts: the np1209 mutant shards of np1209-test.py are exactly the np1209 phases of PART_PLAN (a shard no part runs would leave its mutants unrun)", (_np_keys, _np_keys == _np_phases), (_np_phases, True))
     check("parts: PLANTED an np1209 shard that no part runs is red", sorted(_np_keys + ["C"]) == _np_phases, False)
+    _np_c1 = _np_src.replace('NP_SHARDS = {\n', 'NP_SHARDS = {\n    "C_1": ("N-rs-all",),\n', 1)
+    check("parts: PLANTED an np1209 shard key C_1 (a character the old regex missed) is read and is red", (np_keys_of(_np_c1), np_keys_of(_np_c1) == _np_phases), (sorted(_np_keys + ["C_1"]), False))
+    check("parts: PLANTED an np1209 shard key with a hyphen and one with single quotes are read and are red", (np_keys_of(_np_src.replace('NP_SHARDS = {\n', 'NP_SHARDS = {\n    "C-1": (), \'D\': (),\n', 1)) or []) == sorted(_np_keys + ["C-1", "D"]), True)
+    check("parts: PLANTED an NP_SHARDS block that cannot be parsed is red (fail closed)", np_keys_of(_np_src.replace('NP_SHARDS = {\n', 'NP_SHARDS = {\n    **X,\n', 1)), None)
+    check("parts: PLANTED a missing NP_SHARDS block is red (fail closed)", np_keys_of("x = 1\n"), None)
+    _me = open(os.path.abspath(__file__)).read()
+    check("parts: every phase gate in this file names a phase of PHASES, and every phase has a gate", runs_literal_errs(_me, PHASES), [])
+    check("parts: PLANTED a gate that names a phase no part has (mr1214x) is red", len(runs_literal_errs(_me.replace('runs(' + '"mr1214")', 'runs(' + '"mr1214x")', 1), PHASES)) == 2, True)
+    check("parts: PLANTED a phase with no gate (prebox) is red", runs_literal_errs(_me.replace('runs(' + '"prebox")', 'True', 1), PHASES), ["phase prebox has no phase gate"])
+    check("parts: PLANTED a part that ran one phase less than its plan (mr1214) is red", ran_errs([p_ for p_ in PART_PLAN["1"] if p_ != "mr1214"], PART_PLAN["1"]), ["phase mr1214 is in the plan but did not run"])
+    check("parts: PLANTED a part that ran a phase of another part is red", ran_errs(list(PART_PLAN["1"]) + ["cf1209"], PART_PLAN["1"]), ["phase cf1209 ran but is not in the plan"])
+    check("parts: PLANTED a part that ran a phase twice is red", ran_errs(list(PART_PLAN["1"]) + ["s2"], PART_PLAN["1"]), ["phase s2 ran 2 times"])
+    check("parts: PLANTED a full run that left one phase out is red", ran_errs(list(PHASES[1:]), list(PHASES)), ["phase s2 is in the plan but did not run"])
     check("shards: every mutant of the table is in exactly one shard (the union is the table, no overlap)", partition_errs(_names, SHARDS), [])
     check("shards: PLANTED a mutant in no shard is red", partition_errs(_names, {k: tuple(n for n in v if n != _names[0]) for k, v in SHARDS.items()}) != [], True)
     check("shards: PLANTED a mutant in two shards is red", partition_errs(_names, dict(SHARDS, **{"1": (_names[0],)})) != [], True)

@@ -16,6 +16,8 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ci_split as cs  # noqa: E402  (box_key_errs: the exact allowlist of step and job keys, shared with the gate)
 SCRIPT = open(os.path.join(ROOT, "tests", "ci", "cibox-run.sh"), encoding="utf-8").read()
 LIST = open(os.path.join(ROOT, "tests", "ci", "cibox-paths.txt"), encoding="utf-8").read()
 CI_YML = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
@@ -372,7 +374,12 @@ def main():
         for var, expr in (("CIBOX_EVENT", "github.event_name"), ("CIBOX_PR_BASE", "github.event.pull_request.base.sha"), ("CIBOX_PR_HEAD", "github.event.pull_request.head.sha"),
                           ("CIBOX_MG_BASE", "github.event.merge_group.base_sha"), ("CIBOX_MG_HEAD", "github.event.merge_group.head_sha")):
             say(("          %s: ${{ %s }}" % (var, expr)) in step, "%s: the box step sets %s from %s" % (jid, var, expr))
-        say(not re.search(r"^\s+if:", body, re.M), "%s: no job or step `if:`" % jid)
+        # every key of the job is an exact bare allowlisted key (a bare `if:` regex alone misses "if": and `if :`); the same helper as ci_split rule 11
+        jl = body.split("\n")[1:]
+        say(cs.box_key_errs(jid, jl) == [], "%s: every job and step key is an exact allowlisted bare key %s" % (jid, cs.box_key_errs(jid, jl)[:1]))
+        for sp in ('"if": false', "if : false", "'continue-on-error': true", "? if"):
+            say(cs.box_key_errs(jid, [("        " + sp) if x.startswith("        run: bash tests/ci/cibox-run.sh") else x for x in jl]) != [], "%s: PLANTED a step key spelled %r is red" % (jid, sp))
+            say(cs.box_key_errs(jid, ["    " + sp if x.startswith("    runs-on:") else x for x in jl]) != [], "%s: PLANTED a job key spelled %r is red" % (jid, sp))
         # S2: the step env holds the five CIBOX_ keys and nothing else
         say(env_keys(step) == five, "%s: the box step env holds exactly the five CIBOX_ keys %s" % (jid, env_keys(step)))
         say(env_keys(step.replace("        env:\n", "        env:\n          BOX_NO_MUTANTS: '1'\n", 1)) != five, "%s: PLANTED BOX_NO_MUTANTS in the step env is red" % jid)

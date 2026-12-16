@@ -152,8 +152,8 @@ jobs:
     # tools/box throwaway box tool (#1327), in 3 parts that run in parallel (#2691): ci-box, ci-box2 and ci-box3, each 15 min or less. One part was 29.4 to
     # 29.8 min (runs 49761051607 and 49772180608; measured before #2633: p50 46.9 min over 15 successful runs, jobs API, 2026-12-15). The plan is
     # PART_PLAN and SHARDS in tools/box/tests/box-test.py (which job suites and which mutants a part runs, explicit and committed; the suite proves the plan is
-    # a partition); the core checks run in every part. All three parts are the SAME job apart from the part number (tests/ci/cibox_run_test.py checks that
-    # text against each other): each calls tests/ci/cibox-run.sh with its number, so the same list and the same diff decide for all of them, and all of them run
+    # a partition); the core checks run in every part. All three parts are the SAME job apart from the part number (tests/ci/ci_split.py rule 11 checks that
+    # text against each other, and that every step and job key is an exact bare allowlisted key): each calls tests/ci/cibox-run.sh with its number, so the same list and the same diff decide for all of them, and all of them run
     # or all of them skip a pull_request or merge_group whose whole diff touches no path of tests/ci/cibox-paths.txt (#2633). schedule, workflow_dispatch and
     # every other event run every part in full, all mutants included. Every part is in ci.needs, so a part that is missing, red or cancelled is a red ci.
     runs-on: ubuntu-latest
