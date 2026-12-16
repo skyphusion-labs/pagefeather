@@ -81,8 +81,15 @@ def stage(archive, sqlite_checkout, output, woo_archive):
     for name in ('index.php', 'style.css'):
         shutil.copyfile(fixture / name, theme / name)
     shutil.copyfile(fixture / 'wp-config.php', site / 'wp-config.php')
-    for name in ('request.php', 'boot.php', 'outbound.php', 'durable.php', 'snapshot.php', 'cron.php', 'mail.php', 'smtp-probe.php', 'uploads.php'):
+    for name in ('request.php', 'boot.php', 'outbound.php', 'durable.php', 'snapshot.php', 'cron.php', 'mail.php', 'smtp-probe.php', 'uploads.php', 'object-cache-proof.php'):
         shutil.copyfile(fixture / name, output / name)
+
+    content = site / 'wp-content'
+    for name in ('object-cache.php', 'object-cache-js.php', 'theme-json-cache.php'):
+        shutil.copyfile(RUNTIME / 'php' / name, content / name)
+    mu_plugins = content / 'mu-plugins'
+    mu_plugins.mkdir(exist_ok=True)
+    shutil.copyfile(fixture / 'theme-cache-plugin.php', mu_plugins / 'pagefeather-wasi-theme.php')
 
     with tempfile.TemporaryDirectory(prefix='pf-wasi-seed-') as temporary:
         seed = Path(temporary) / 'fixture.sqlite'

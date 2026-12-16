@@ -992,6 +992,10 @@ provider still need verification.
 | Gcore WASI guest cache during revision service removal | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the publish and purge checks, warm the guest page, and remove the disposable Worker. | The publish checks passed. The warm route returned HTTP 503 after Worker removal. The response lacked the expected Cache-Control header. All disposable resources were removed. |
 | Gcore WASI guest cache outage diagnostic setup | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the publish checks before a planned bridge removal. | The first WordPress publish check failed with HTTP 502. The run stopped before the outage check. All disposable resources were removed. |
 | Gcore WASI warm cache outage diagnostic | FastEdge PAYG EUR | 2026-12-16 | n/a | Warm an empty guest page and remove the disposable Worker. Record the HTTP error response. | The warm route returned the Pagefeather HTTP 503 with no old page content 1.62 s after bridge removal began. The response lacked Cache-Control. All disposable resources were removed. |
+| Gcore WASI theme object cache relay with redirect error | FastEdge PAYG EUR and Upstash Redis PAYG | 2026-12-16 | n/a | Run `fastedge-live.py --object-cache-config` with two apps and a temporary Redis relay. | The Worker rejected the outbound redirect setting. Both apps rebuilt the same 10,510-byte stylesheet locally and returned HTTP 200. The shared cache hit check failed. All disposable resources were removed. |
+| Gcore WASI shared theme object cache | FastEdge PAYG EUR and Upstash Redis PAYG | 2026-12-16 | n/a | Repeat the two-app check with the relay set to return redirects as errors. Verify the stylesheet field directly in Redis. | The first app calculated the stylesheet in 756.4 ms. The second app reused the same bytes in 492.6 ms. A dynamic theme filter used no cache calls, and a group flush on the second app forced the first app to rebuild. All disposable resources were removed. |
+
+[Shared theme object cache raw results](results-raw/wasi-gcore-object-cache-2026-12-16.json)
 
 [Guest cache revision checks and raw timings](results-raw/wasi-gcore-cache-revisions-2026-12-16.json)
 

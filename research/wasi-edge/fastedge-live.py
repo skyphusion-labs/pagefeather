@@ -530,7 +530,49 @@ def verify_cache_revisions(origin, key, results):
         raise RuntimeError('The current cache revision did not purge')
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False):
+def verify_object_cache(origin, peer, key, results):
+    route = '/wordpress/object-cache'
+
+    def read(name, base, suffix='', method='GET', auth=True):
+        headers = {'X-Pagefeather-Probe': key} if auth else {}
+        request = Request(base + route + suffix, method=method, headers=headers)
+        started = time.monotonic()
+        try:
+            response = HTTP.open(request, timeout=10)
+        except HTTPError as error:
+            response = error
+        with response:
+            record = {'status': response.status, 'ms': round((time.monotonic() - started) * 1000, 1)}
+            results[name] = record
+            expected = 200 if auth else 404
+            if response.status != expected:
+                raise RuntimeError(f'Object cache {name} returned HTTP {response.status}, expected {expected}')
+            if auth:
+                record.update(json.load(response))
+            return record
+
+    read('anonymous', origin, auth=False)
+    cold = read('first_app_cold', origin)
+    warm = read('second_app_warm', peer)
+    if (not cold['theme_cache'].startswith('salt:') or cold['stylesheet_bytes'] <= 0
+            or cold['cache']['hits'] != 0 or cold['cache']['writes'] < 1 or cold['cache']['errors'] != 0):
+        raise RuntimeError('The first FastEdge app did not fill an empty theme cache')
+    if (warm['stylesheet_sha256'] != cold['stylesheet_sha256'] or warm['theme_cache'] != cold['theme_cache']
+            or warm['cache']['hits'] < 1 or warm['cache']['errors'] != 0):
+        raise RuntimeError('The second FastEdge app did not reuse the first app stylesheet')
+    dynamic = read('dynamic_filter', peer, '/dynamic')
+    if (not dynamic['theme_cache'].startswith('bypass:filter:')
+            or any(dynamic['cache'].values()) or dynamic['stylesheet_sha256'] != cold['stylesheet_sha256']):
+        raise RuntimeError('A request with a dynamic theme filter used the shared cache')
+    if not read('flush', peer, '/flush', 'POST')['flushed']:
+        raise RuntimeError('WordPress did not flush the theme cache group')
+    refreshed = read('first_app_after_flush', origin)
+    if (refreshed['stylesheet_sha256'] != cold['stylesheet_sha256']
+            or refreshed['cache']['hits'] != 0 or refreshed['cache']['writes'] < 1 or refreshed['cache']['errors'] != 0):
+        raise RuntimeError('The first app did not rebuild the flushed stylesheet')
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -550,10 +592,11 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
 
     with runfile.open('x') as stream:
         json.dump(state, stream)
-    bridge = durable or mail
+    bridge = durable or mail or object_cache
     app_key = bridge['secret'] if bridge else (secrets.token_hex(32) if guest_cache else None)
     binary_path = None
     app_path = None
+    peer_path = None
     secret_path = None
     try:
         binary = resource_id(client.call('/binaries/raw', 'POST', binary_data))
@@ -580,6 +623,8 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         if bridge:
             app_params['env'] = {'PF_DURABLE_ORIGIN': bridge['origin']}
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
+            if object_cache:
+                app_params['env']['PF_WASI_THEME_CACHE'] = '1'
             if cache_revisions:
                 app_params['env']['PF_WASI_GUEST_REVISIONS'] = '1'
         app = client.call('/apps', 'POST', app_params)
@@ -614,6 +659,20 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         if cache_revisions:
             state['cache_revisions'] = {}
             verify_cache_revisions(origin, app_key, state['cache_revisions'])
+        if object_cache:
+            peer_name = 'pagefeather-wasi-' + secrets.token_hex(6)
+            peer = client.call('/apps', 'POST', {**app_params, 'name': peer_name})
+            peer_path = f'/apps/{resource_id(peer)}'
+            peer_origin = peer['url'].rstrip('/')
+            state['peer'] = resource_id(peer)
+            write_state()
+            peer = client.call(peer_path)
+            if (peer.get('binary') != binary or peer.get('status') != 1
+                    or not re.fullmatch(r'https://' + re.escape(peer_name) + r'(?:-[0-9]+)?\.fastedge\.app', peer_origin)):
+                raise RuntimeError('The peer app does not match the requested generated origin and binary')
+            public_ready(peer_origin)
+            state['object_cache'] = {}
+            verify_object_cache(origin, peer_origin, app_key, state['object_cache'])
         state['wordpress'] = verify(origin, True, woocommerce)
         write_state()
         state['homepage_request_ms'] = measure_home(origin)
@@ -630,7 +689,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         raise
     finally:
         cleanup_errors = []
-        for resource, path in (('app', app_path), ('binary', binary_path), ('secret', secret_path)):
+        for resource, path in (('peer', peer_path), ('app', app_path), ('binary', binary_path), ('secret', secret_path)):
             if path is None:
                 continue
             try:
@@ -653,6 +712,7 @@ def main():
     parser.add_argument('--woocommerce', action='store_true', help='Verify the seeded WooCommerce fixture')
     bridge = parser.add_mutually_exclusive_group()
     bridge.add_argument('--durable-config', type=Path, help='Private file with the snapshot bridge origin and secret')
+    bridge.add_argument('--object-cache-config', type=Path, help='Private file with the object cache bridge origin and secret')
     bridge.add_argument('--mail-config', type=Path, help='Private file with the mail bridge origin and secret')
     parser.add_argument('--cron', action='store_true', help='Verify a configured Worker Cron Trigger')
     parser.add_argument('--mail-replay', action='store_true', help='Verify an existing receipt without a new send')
@@ -662,6 +722,8 @@ def main():
     parser.add_argument('--guest-cache', action='store_true', help='Verify guest cache safety and expiry')
     parser.add_argument('--cache-revisions', action='store_true', help='Verify cache invalidation after WordPress writes')
     args = parser.parse_args()
+    if args.object_cache_config and args.guest_cache:
+        parser.error('--object-cache-config and --guest-cache use separate fixtures')
     if args.cache_revisions and (not args.durable_config or args.cron or args.uploads or args.guest_cache):
         parser.error('--cache-revisions requires its own --durable-config run')
     if args.resume_uploads and not args.uploads:
@@ -675,14 +737,15 @@ def main():
     if args.cron and not args.durable_config:
         parser.error('--cron requires --durable-config')
     try:
-        fixture = args.durable_config or args.mail_config
+        fixture = args.durable_config or args.mail_config or args.object_cache_config
         config = json.loads(fixture.read_text()) if fixture else None
         if fixture and (not isinstance(config, dict)
                         or not re.fullmatch(r'https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev', config.get('origin', ''))
                         or not re.fullmatch(r'[a-f0-9]{64}', config.get('secret', ''))):
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
-            config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions)
+            config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
+            config if args.object_cache_config else None)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

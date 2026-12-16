@@ -338,6 +338,50 @@ The primary read adds one HTTPS request to a cache hit.
 See the [D1 read replication documentation](https://developers.cloudflare.com/d1/best-practices/read-replication/)
 for the database read behavior.
 
+## Verify the shared theme object cache
+
+Use a disposable Upstash Redis database. Install the pinned
+dependencies with `npm ci --prefix runtime` and `npm ci --prefix deploy/tools`,
+then bundle the relay:
+
+```sh
+deploy/tools/node_modules/.bin/esbuild research/wasi-edge/object-cache-worker.mjs \
+  --bundle --format=esm --outfile="$run/relay.mjs"
+```
+
+Deploy the bundle to a generated `workers.dev` hostname with the fixture naming pattern
+`pf-wasi-db-<12 lowercase hex digits>`. Bind the Redis REST origin as
+`UPSTASH_REDIS_REST_URL` and its token as `UPSTASH_REDIS_REST_TOKEN`.
+Set a separate 64-character hex secret as `PF_DURABLE_SECRET`. The
+FastEdge fixture reads only the relay origin and its secret. Keep both
+tokens in their respective secret stores.
+
+Stage and build the WordPress fixture with FastEdge Secrets Manager
+enabled. Create a private JSON file containing the `origin` and
+`secret` of the relay, then run:
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/object-cache.json" --token-file "$gcore_token" \
+  --object-cache-config "$run/relay.json"
+```
+
+The harness deploys two apps with the same relay. WordPress renders
+its global stylesheet on the first app. The second app must read the
+same stylesheet from Redis. The probe adds a dynamic theme filter
+and checks that the request uses no Redis reads or writes. A group
+flush on the second app must make the first app rebuild the stylesheet.
+
+The experiment uses the same fingerprinted `theme_json` policy as
+the Deno runtime. The probe keeps its database in memory. Options,
+transients, and store data stay off Redis. If the relay fails,
+WordPress builds the stylesheet in the current request. This
+experiment uses a protected route and leaves the site homepage on
+its existing cache path. Each remote cache operation takes one
+FastEdge-to-Worker request and one Worker-to-Redis request. The
+harness removes both apps, the binary, and their shared secret.
+Remove the Worker and the Redis database after the run.
+
 ## Exercise the WooCommerce Store API
 
 Pass `--woocommerce "$woocommerce_zip"` when staging the fixture. The
@@ -451,9 +495,15 @@ HTTP 503 with no old page content. FastEdge delivered the fixture's
 error body and omitted its Cache-Control header.
 [Change request #2700](https://github.com/skyphusion-labs/pagefeather/issues/2700)
 
+Two live FastEdge apps shared the same 10,510-byte WordPress
+stylesheet through a disposable Redis relay. A dynamic filter skipped
+the cache, and a group flush on the second app made the first app rebuild.
+Both apps also returned the stylesheet during a failed relay run.
+[Change request #2701](https://github.com/skyphusion-labs/pagefeather/issues/2701)
+
 General WordPress database persistence, Azure MySQL, production
 media storage, image editing, general cron and plugin jobs, SMTP
-plugins, production page-cache integration, and a shared object
-cache still need integration and verification. The FastEdge account listed zero
+plugins, and production page and object caching still need
+integration and verification. The FastEdge account listed zero
 Edge Storage stores. The account key got HTTP 403 when listing object
 storage.

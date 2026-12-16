@@ -77,8 +77,18 @@ struct upload_context {
 
 static const struct upload_context *active_upload;
 
+static const char *active_object_cache_key;
 static const char *active_mail_key;
 static uint16_t mail_reply_status;
+
+PHP_FUNCTION(pf_wasi_object_cache_call);
+ZEND_BEGIN_ARG_INFO_EX(object_cache_args, 0, 0, 1)
+    ZEND_ARG_TYPE_INFO(0, message, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+static const zend_function_entry object_cache_functions[] = {
+    PHP_FE(pf_wasi_object_cache_call, object_cache_args)
+    PHP_FE_END
+};
 
 PHP_FUNCTION(pf_wasi_send_fixture_mail);
 ZEND_BEGIN_ARG_INFO_EX(mail_args, 0, 0, 1)
@@ -132,7 +142,11 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
                 REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_UPLOAD", (const char *) file->bytes, file->length, 0);
             }
         }
-        if (!active_mail_key || zend_register_functions(NULL, mail_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS) {
+        bool mail_ready = !active_mail_key
+            || zend_register_functions(NULL, mail_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
+        bool object_cache_ready = !active_object_cache_key
+            || zend_register_functions(NULL, object_cache_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
+        if (mail_ready && object_cache_ready) {
             success = zend_eval_stringl(program, length, NULL, "Pagefeather WASI") == SUCCESS
                 && EG(exception) == NULL;
         }
@@ -297,7 +311,7 @@ static bool read_http_body(pf_http_types_own_incoming_body_t body, struct respon
     return complete;
 }
 
-static bool read_durable_body(pf_http_types_borrow_incoming_response_t response, struct response_body *output)
+static bool read_bridge_body(pf_http_types_borrow_incoming_response_t response, struct response_body *output)
 {
     pf_http_types_own_incoming_body_t body;
     return pf_http_types_method_incoming_response_consume(response, &body)
@@ -403,15 +417,46 @@ static uint16_t fetch_bridge(const char *authority, const char key[65], const ch
     pf_http_types_own_incoming_response_t response = result.val.ok.val.ok;
     pf_http_types_borrow_incoming_response_t response_ref = pf_http_types_borrow_incoming_response(response);
     uint16_t status = pf_http_types_method_incoming_response_status(response_ref);
-    if (!upload && revision && (status == 200 || status == 204)) {
-        if (!read_revision_header(pf_http_types_method_incoming_response_headers(response_ref), "etag", revision)
-            || (status == 200 && method_tag != PF_HTTP_TYPES_METHOD_HEAD
-                && (!download || !read_durable_body(response_ref, download)))) {
-            status = 0;
-        }
+    if (!upload && revision && (status == 200 || status == 204)
+        && !read_revision_header(pf_http_types_method_incoming_response_headers(response_ref), "etag", revision)) {
+        status = 0;
+    }
+    if (status == 200 && download && !read_bridge_body(response_ref, download)) {
+        status = 0;
     }
     pf_http_types_incoming_response_drop_own(response);
     return status;
+}
+
+PHP_FUNCTION(pf_wasi_object_cache_call)
+{
+    char *message;
+    size_t length;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STRING(message, length)
+    ZEND_PARSE_PARAMETERS_END();
+
+    const char *authority = durable_authority();
+    if (!active_object_cache_key || !authority || length == 0 || length >= sizeof(((struct response_body *) 0)->bytes)) {
+        RETURN_EMPTY_STRING();
+    }
+    struct response_body *upload = calloc(1, sizeof(*upload));
+    struct response_body *download = calloc(1, sizeof(*download));
+    if (upload && download) {
+        memcpy(upload->bytes, message, length);
+        upload->length = length;
+        uint16_t status = fetch_bridge(authority, active_object_cache_key, "/fixture/object-cache",
+                                       PF_HTTP_TYPES_METHOD_POST, upload, download, NULL);
+        if (status == 200) {
+            RETVAL_STRINGL((const char *) download->bytes, download->length);
+        } else {
+            RETVAL_EMPTY_STRING();
+        }
+    } else {
+        RETVAL_EMPTY_STRING();
+    }
+    free(download);
+    free(upload);
 }
 
 PHP_FUNCTION(pf_wasi_send_fixture_mail)
@@ -831,6 +876,25 @@ unavailable:
     send_guest_unavailable(out);
 }
 
+static void send_object_cache_proof(pf_http_types_own_response_outparam_t out,
+                                    const char *key, bool dynamic, bool flush)
+{
+    const char *program = flush ? "$pf_wasi_flush_theme_cache = true; require '/pf-site/object-cache-proof.php';"
+        : dynamic ? "define('PF_WASI_DYNAMIC_THEME', true); require '/pf-site/object-cache-proof.php';"
+        : "require '/pf-site/object-cache-proof.php';";
+    struct response_body *body = calloc(1, sizeof(*body));
+    active_object_cache_key = key;
+    bool ok = body && run_php(body, program, strlen(program), NULL);
+    active_object_cache_key = NULL;
+    if (ok) {
+        send_response(out, 200, "application/json", body->bytes, body->length);
+    } else {
+        uint8_t failure[] = "WordPress object cache fixture failed\n";
+        send_response(out, 502, "text/plain", failure, sizeof(failure) - 1);
+    }
+    free(body);
+}
+
 void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_request_t request,
                                                pf_http_types_own_response_outparam_t out)
 {
@@ -850,6 +914,12 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool is_proof = matches_route(uri, "/wordpress/proof");
     bool is_outbound = matches_route(uri, "/wordpress/outbound");
     bool is_guest_purge = is_post && matches_route(uri, "/wordpress/cache/purge");
+    bool is_object_cache = is_get && matches_route(uri, "/wordpress/object-cache");
+    bool is_object_dynamic = is_get && matches_route(uri, "/wordpress/object-cache/dynamic");
+    bool is_object_flush = is_post && matches_route(uri, "/wordpress/object-cache/flush");
+    const char *object_cache = getenv("PF_WASI_THEME_CACHE");
+    bool is_object_probe = (is_object_cache || is_object_dynamic || is_object_flush)
+        && object_cache && strcmp(object_cache, "1") == 0;
     bool is_mail = is_post && matches_route(uri, "/wordpress/mail");
     bool is_smtp_probe = is_get && matches_route(uri, "/wordpress/mail/probe");
     enum fixture_route route = FIXTURE_NONE;
@@ -871,7 +941,7 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool is_asset = route == FIXTURE_PNG || route == FIXTURE_WOFF2;
     bool is_upload = route == FIXTURE_MEDIA || route == FIXTURE_FONT || is_asset;
     char durable_key[65];
-    bool authorized = (route != FIXTURE_NONE || is_mail || is_smtp_probe || is_guest_purge) && (is_get || is_post)
+    bool authorized = (route != FIXTURE_NONE || is_object_probe || is_mail || is_smtp_probe || is_guest_purge) && (is_get || is_post)
         && read_durable_key(durable_key) && (is_asset || authorized_durable_request(request_ref, durable_key));
     bool durable_access = authorized && route != FIXTURE_NONE;
     char revision[REVISION_SIZE];
@@ -889,6 +959,11 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
 
     if (guest != GUEST_NONE) {
         send_guest_page(out, guest, bypass_guest);
+        return;
+    }
+
+    if (authorized && is_object_probe) {
+        send_object_cache_proof(out, durable_key, is_object_dynamic, is_object_flush);
         return;
     }
 
