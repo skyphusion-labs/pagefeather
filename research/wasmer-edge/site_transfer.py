@@ -1,12 +1,14 @@
 """Use the shared Pagefeather bundle for Wasmer MySQL and upload volume copies."""
 
+import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
 
-from bundle import private_json
+from bundle import private_json, site_origin
 
 IMPORT = Path(__file__).resolve().parents[2] / 'deploy/import'
 RESTORE_MYSQL = r'''
@@ -22,8 +24,9 @@ fi
 # Noninteractive binary mode disables local mysql commands embedded in the input.
 if ! "${client[@]}" --binary-mode --local-infile=0 -- "$MYSQL_DATABASE" < "$3" 2>/dev/null ||
    ! "${client[@]}" --batch --skip-column-names \
-      -e "SELECT 1 FROM wp_options WHERE option_name = 'home' AND option_value <> ''" -- "$MYSQL_DATABASE" > "$2/restored-home" 2>/dev/null ||
-   [[ ! -s "$2/restored-home" ]]; then
+      -e "SELECT option_value FROM wp_options WHERE option_name IN ('home', 'siteurl') ORDER BY option_name" \
+      -- "$MYSQL_DATABASE" > "$2/restored-urls" 2>/dev/null ||
+   [[ ! -s "$2/restored-urls" ]]; then
     echo 'MySQL restore failed or lacks a WordPress home option. Use a new empty schema for a retry.' >&2
     exit 1
 fi
@@ -74,14 +77,52 @@ def backup(args, config, env):
                 {**env, 'VARIANT': 'a', 'CONTENT': str(content), 'OUT': str(output)})
 
 
+def rewrite_origin(database, staging, previous, target):
+    previous = previous.removesuffix('/')
+    if not re.fullmatch(r'https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?', previous):
+        raise ValueError('Use the original HTTP or HTTPS WordPress origin without a path')
+    statements = staging / 'rewritten.jsonl'
+    result = subprocess.run([
+        'python3', '-I', str(IMPORT / 'mysql-prepare.py'), str(database), str(statements),
+        '--prefix', 'wp_', '--to-prefix', 'wp_', '--flavour', 'mysql', '--max-statement', str(16 * 1024 * 1024),
+        '--old', previous, '--new', target, '--verify-source-origin',
+    ], capture_output=True, text=True)
+    if result.returncode:
+        # SQL parser diagnostics can contain site data. Keep it out of the console.
+        if 'stored WordPress home and siteurl' in result.stderr or 'both WordPress home and siteurl' in result.stderr:
+            raise ValueError('The bundle must contain WordPress home and siteurl matching --from-origin')
+        raise ValueError('Could not prepare a safe MySQL origin rewrite from this bundle')
+    report = json.loads(result.stdout)
+    if report.get('skipped_serialized'):
+        raise ValueError('The archive contains custom serialized data that needs a separate origin rewrite')
+    if report['skipped_tables'] or report['not_imported']:
+        raise ValueError('The archive contains tables or database objects outside the WordPress site')
+    rewritten = staging / 'rewritten.sql'
+    with statements.open() as source, rewritten.open('w', encoding='utf-8') as sql:
+        sql.write("SET NAMES utf8mb4; SET SESSION sql_mode='NO_AUTO_VALUE_ON_ZERO';\n"
+                  "SET TIME_ZONE='+00:00'; SET FOREIGN_KEY_CHECKS=0;\n")
+        for entry in source:
+            sql.write(json.loads(entry)['sql'] + ';\n')
+    return rewritten
+
+
 def restore(args, run, config, env):
     output = args.uploads_out.absolute() if args.uploads_out else None
     if config['persistent_uploads'] != (output is not None):
         raise ValueError('Pass --uploads-out for a Wasmer run with a persistent volume')
+    state = {}
     if (run / 'progress.json').exists():
         state = private_json(run / 'progress.json')
         if state.get('public') or state.get('current') or state.get('pending'):
             raise ValueError('Restore into a fresh prepared or stage-only deployment')
+    canonical = None
+    if args.from_origin:
+        if not state.get('app') or state.get('public') is not False:
+            raise ValueError('Stage the destination privately before rewriting its origin')
+        target = config.get('site_origin') or state.get('origin')
+        if not target or state.get('site_origin', state.get('origin')) != target:
+            raise ValueError('The staged site origin does not match the recovery configuration')
+        canonical = site_origin(target)
     bundle = args.bundle.absolute()
     with tempfile.TemporaryDirectory(prefix='pf-wasmer-restore-', dir=output.parent if output else None) as scratch:
         staging = Path(scratch)
@@ -90,6 +131,8 @@ def restore(args, run, config, env):
         database = extracted / 'database.sql'
         if not database.is_file():
             raise ValueError('Wasmer restore requires a MySQL transfer bundle')
+        if canonical:
+            database = rewrite_origin(database, staging, args.from_origin, canonical)
         content = staging / 'content'
         command(['python3', '-I', str(IMPORT / 'untar.py'), str(extracted / 'wp-content.tar.gz'), str(content)],
                 silent=True)
@@ -105,6 +148,11 @@ def restore(args, run, config, env):
         try:
             command(['bash', '-c', RESTORE_MYSQL, 'wasmer-mysql-restore', str(IMPORT / 'mysql-login.sh'),
                      str(staging), str(database)], env)
+            urls = (staging / 'restored-urls').read_text().splitlines()
+            if len(urls) != 2 or not all(urls):
+                raise RuntimeError('The database lacks WordPress home or siteurl. Use a fresh schema for a retry.')
+            if canonical and [value.removesuffix('/') for value in urls] != [canonical, canonical]:
+                raise RuntimeError('The loaded WordPress URLs do not match the staged origin. Use a fresh schema for a retry.')
             if output is not None:
                 uploads.chmod(0o700)
                 uploads.rename(output)
@@ -112,6 +160,9 @@ def restore(args, run, config, env):
             if output is not None:
                 output.rmdir()
             raise
-    print('Restored WordPress data into the fresh schema.')
+    if canonical:
+        print(f'Restored WordPress data with origin {canonical}.')
+    else:
+        print('Restored WordPress data into the fresh schema.')
     if output is not None:
         print(f'Restored uploads to {output}. Copy them into the new Wasmer volume before opening the site.')

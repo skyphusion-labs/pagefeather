@@ -95,6 +95,43 @@ class DeploymentTest(unittest.TestCase):
             ('request', 'ping'), ('request', 'status'),
         ])
 
+    def test_custom_origin_is_verified_before_database_install(self):
+        custom = 'https://wasmer.pagefeather.dev'
+        self.config['site_origin'] = custom
+        bundle.save_private(self.run / 'deployment.json', self.config)
+        provider = Mock()
+        provider.exists.return_value = False
+        provider.origin.return_value = self.origin
+        provider.cli.side_effect = lambda *args, **kwargs: self.record_app()
+        ping = (200, {'php': '8.3.36', 'public': False, 'site_origin': custom})
+        ready = (200, {'installed': True, 'wordpress': '7.2', 'woocommerce': '11.2.1',
+                       'persistent_uploads': False, 'public': False, 'database': {'cipher': 'TLS_AES_256_GCM_SHA384'}})
+        responses = [ping, ping, (200, {}), ready, ping, ready]
+        with patch.object(example, 'token', return_value='fixture'), patch.object(example, 'Wasmer', return_value=provider), \
+                patch.object(example, 'app_request', side_effect=responses) as http:
+            example.operation(self.args())
+        self.assertEqual([(one.args[0], one.args[2]) for one in http.call_args_list], [
+            (self.origin, 'ping'), (custom, 'ping'), (self.origin, 'database'),
+            (self.origin, 'install'), (custom, 'ping'), (custom, 'status'),
+        ])
+        self.assertEqual(provider.set_secrets.call_args.args[1]['PF_ORIGIN'], custom)
+
+    def test_origin_rewrite_requires_matching_source_and_keeps_serialized_lengths(self):
+        origin = 'https://old.example.com'
+        target = 'https://wasmer.pagefeather.dev'
+        value = f'a:1:{{s:3:"url";s:{len(origin)}:"{origin}";}}'
+        dump = self.run / 'database.sql'
+        dump.write_text(
+            'CREATE TABLE `wp_options` (\n  `option_name` varchar(191),\n  `option_value` longtext\n);\n'
+            f"INSERT INTO `wp_options` VALUES ('home','{origin}'),('siteurl','{origin}/'),('font','{value}');\n"
+        )
+        with self.assertRaisesRegex(ValueError, 'matching --from-origin'):
+            example.site_transfer.rewrite_origin(dump, self.run, 'https://wrong.example.com', target)
+        self.assertFalse((self.run / 'rewritten.sql').exists())
+        rewritten = example.site_transfer.rewrite_origin(dump, self.run, origin, target).read_text()
+        self.assertIn(f's:{len(target)}:"{target}";', rewritten)
+        self.assertNotIn(origin, rewritten)
+
     def test_existing_unrelated_app_is_refused(self):
         provider = Mock()
         provider.exists.return_value = True

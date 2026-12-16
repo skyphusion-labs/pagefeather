@@ -162,6 +162,12 @@ def configuration(config):
     return '\n'.join(lines) + '\n'
 
 
+def site_origin(value):
+    if not re.fullmatch(r'https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+', value):
+        raise ValueError('Use an HTTPS site origin with a DNS hostname and no path or port')
+    return value
+
+
 def prepare(args):
     if not NAME.fullmatch(args.owner) or not NAME.fullmatch(args.name):
         raise ValueError('Use Wasmer-compatible lowercase owner and app names')
@@ -182,6 +188,8 @@ def prepare(args):
         raise ValueError('Use a new directory for a new deployment')
     config = {'owner': args.owner, 'name': args.name, 'region': args.region, 'public': args.public,
               'persistent_uploads': args.persistent_uploads, 'title': args.title, 'release': secrets.token_hex(12)}
+    if args.site_origin:
+        config['site_origin'] = site_origin(args.site_origin)
     private = {
         'PF_AZ_HOST': database['host'], 'PF_AZ_PORT': str(database['port']),
         'PF_AZ_DATABASE': database['database'], 'PF_AZ_USER': database['user'],

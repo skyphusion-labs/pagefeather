@@ -51,7 +51,8 @@ function pf_azure_check(): array {
 
 try {
     if ($path === '/_pf/ping') {
-        pf_result(['php' => PHP_VERSION, 'public' => getenv('PF_PUBLIC_SITE') === '1']);
+        pf_result(['php' => PHP_VERSION, 'public' => getenv('PF_PUBLIC_SITE') === '1',
+            'site_origin' => getenv('PF_ORIGIN')]);
     }
     if ($path === '/_pf/egress') {
         $curl = curl_init('https://api.ipify.org');

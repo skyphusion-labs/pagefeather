@@ -76,6 +76,16 @@ traffic after WordPress installation passes its health check. The operator route
 web installer entry points stay closed. Guest page caching, cron
 delivery and email delivery are disabled in this research profile.
 
+## Use a custom hostname
+
+Pass `--site-origin https://wordpress.example.com` to `prepare` for
+a canonical WordPress hostname. Deploy with `--stage-only` first.
+Add the custom hostname to the Wasmer app and follow its
+[DNS instructions](https://docs.wasmer.io/edge/learn/custom-domains/).
+Keep the generated hostname as the app's default address in Wasmer.
+The deployment uses that address for staging and checks the custom
+hostname over HTTPS before installation or public access.
+
 ## Update and rollback
 
 Prepare a new candidate directory with the same owner, app name, site
@@ -169,8 +179,14 @@ file and a font. For a private drill, prepare the recovery run without
 `--public`. Sign in with an administrator account from the source
 database.
 
-For a changed hostname, migrate the stored WordPress URLs with a
-serialization-aware search and replace before the final `deploy`.
+To recover at a new hostname, prepare and stage the destination before
+restore. Use its generated address or configure a custom site origin.
+Add `--from-origin https://old.example.com` to `restore`. The
+backup must contain matching WordPress `home` and `siteurl` values.
+Restore rewrites URLs, including PHP serialized values, and keeps
+WordPress GUIDs. Custom serialization, database routines and WordPress
+installs in a subdirectory require a separate migration.
+
 Wasmer restore accepts MySQL archives with uploads only. Keep custom
 plugins and themes in the prepared package. The remote copy uses the
 Wasmer uploads volume. It reads the full upload tree again to verify

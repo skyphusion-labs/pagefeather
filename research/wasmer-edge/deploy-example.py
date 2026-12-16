@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.error import URLError
 
 sys.dont_write_bytecode = True
-from bundle import DbError, REGIONS, digest, package_digest, prepare, private_json, save_private  # noqa: E402
+from bundle import DbError, REGIONS, digest, package_digest, prepare, private_json, save_private, site_origin  # noqa: E402
 from releases import Releases  # noqa: E402
 import site_transfer  # noqa: E402
 from volume import UploadVolume  # noqa: E402
@@ -90,10 +90,17 @@ def operation(args):
             time.sleep(2)
         raise RuntimeError(f'Wasmer still lists {identity} after deletion')
 
+    custom = site_origin(config['site_origin']) if config.get('site_origin') else None
+    canonical = custom or origin
+
     def health(url, release):
+        if custom and url == canonical:
+            ping = validate(url, credentials, 'ping')
+            if ping.get('site_origin') != canonical:
+                raise RuntimeError('The custom hostname does not serve the configured Wasmer site origin')
         return verify(url, config, credentials, state.get('public', False), release)
 
-    releases = Releases(provider, app, origin, run, state, health)
+    releases = Releases(provider, app, canonical, run, state, health)
     if args.command in ('update', 'rollback'):
         result = releases.update(args.candidate.resolve()) if args.command == 'update' else releases.rollback()
         print(json.dumps(result, indent=2))
@@ -103,29 +110,33 @@ def operation(args):
     if args.command == 'deploy':
         if state.get('pending'):
             raise RuntimeError('An interrupted release change is pending. Run rollback before resuming deploy.')
-        if state.get('app') != app or state.get('origin') != origin:
-            provider.set_secrets(app, {**credentials, 'PF_ORIGIN': origin, 'PF_PUBLIC_SITE': '0'})
-            state.update(app=app, origin=origin, public=False)
+        if state.get('app') != app or state.get('origin') != origin or (custom and state.get('site_origin') != canonical):
+            if state.get('current') or state.get('public'):
+                raise RuntimeError('The deployed site identity changed. Prepare a separate recovery run.')
+            provider.set_secrets(app, {**credentials, 'PF_ORIGIN': canonical, 'PF_PUBLIC_SITE': '0'})
+            state.update(app=app, origin=origin, site_origin=canonical, public=False)
             save_private(progress, state)
-        wait_runtime(origin, credentials, state['public'])
+        wait_runtime(origin, credentials, state['public'], custom)
         if args.stage_only:
             print(f'Staged {identity} at {origin}')
             return
+        if custom:
+            wait_runtime(canonical, credentials, state['public'], custom)
         validate(origin, credentials, 'database')
         validate(origin, credentials, 'install', post=True)
-        status = health(origin, release)
+        status = health(canonical, release)
         if config['public'] and not state['public']:
             provider.set_secrets(app, {'PF_PUBLIC_SITE': '1'})
             state['public'] = True
             save_private(progress, state)
-            wait_runtime(origin, credentials, True)
-            status = health(origin, release)
+            wait_runtime(canonical, credentials, True, custom)
+            status = health(canonical, release)
         if 'current' not in state:
             releases.record_initial()
         print(json.dumps(status, indent=2))
         print(f'WordPress administrator credentials are in {run / "credentials.json"}')
     elif args.command == 'check':
-        print(json.dumps(health(origin, release), indent=2))
+        print(json.dumps(health(canonical, release), indent=2))
     else:
         if args.version:
             version = provider.versions(app).get(args.version)
@@ -162,12 +173,13 @@ def transfer_volume(args, run, package, config, credentials):
     print('Restored and verified the Wasmer uploads volume.')
 
 
-def wait_runtime(origin, credentials, public):
+def wait_runtime(origin, credentials, public, canonical=None):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         try:
             status, body = app_request(origin, credentials['PF_PROBE_TOKEN'], 'ping', timeout=8)
-            if status == 200 and body.get('php') and body.get('public') is public:
+            if (status == 200 and body.get('php') and body.get('public') is public
+                    and (canonical is None or body.get('site_origin') == canonical)):
                 return
         except (URLError, TimeoutError, ValueError):
             pass
@@ -213,6 +225,7 @@ def main():
     build.add_argument('--admin-email', required=True)
     build.add_argument('--region', choices=REGIONS, default='us-ashburn')
     build.add_argument('--woocommerce', action='store_true')
+    build.add_argument('--site-origin', help='Canonical HTTPS origin on a custom Wasmer domain')
     build.add_argument('--public', action='store_true', help='Allow public requests outside operator routes')
     build.add_argument('--persistent-uploads', action='store_true')
 
@@ -238,6 +251,7 @@ def main():
     restore.add_argument('run', type=Path)
     restore.add_argument('bundle', type=Path)
     restore.add_argument('--uploads-out', type=Path)
+    restore.add_argument('--from-origin', help='Rewrite URLs from the original site into this staged site')
     upload = actions.add_parser('restore-uploads', help='Copy recovered files into a staged private Wasmer app')
     upload.add_argument('run', type=Path)
     upload.add_argument('uploads_dir', type=Path)
