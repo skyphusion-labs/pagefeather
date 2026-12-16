@@ -1930,6 +1930,11 @@ if b and method == "GET": out(200 if os.path.exists(api + "/bucket." + b.group(1
 if b and method == "DELETE":
     if not os.path.exists(api + "/bucket.nodelete") and os.path.exists(api + "/bucket." + b.group(1)): os.remove(api + "/bucket." + b.group(1))
     out(200)
+km = re.match(r"storage/kv/namespaces\?per_page=100&page=([0-9]+)$", p)
+if km and method == "GET":   # the KV namespace list: one namespace titled by the file api/kvns (the title is its content) when the test left one; api/kvlist.fail makes it fail
+    if os.path.exists(api + "/kvlist.fail"): out(500, False)
+    res = [{"id": "9d3c41aa0123456789abcdef01234567", "title": open(api + "/kvns").read()}] if os.path.exists(api + "/kvns") else []
+    sys.stdout.write(json.dumps({"success": True, "result": res, "result_info": {"page": 1, "total_pages": 1}}) + "\n200"); sys.exit(0)
 lm = re.match(r"workers/dispatch/namespaces/[a-z0-9-]+/scripts\?per_page=1000$", p)
 if lm and method == "GET":   # the namespace script list: the user Workers the test made (api/up.site-<name>); api/read.fail makes it fail
     if os.path.exists(api + "/read.fail"): out(500, False)
@@ -1957,6 +1962,7 @@ EOT
 #!/bin/bash
 # the REAL call shape: SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0, the stack names from stack_env, the AWS key for WFP_STATE=r2, the resident flag
 echo "up SITES=$SITES BUILD=$BUILD CHECK=$CHECK CACHE_PROBE=$CACHE_PROBE WFP_STATE=$WFP_STATE RESIDENT=${PURGE_BUDGET_RESIDENT:-} NAMESPACE=$NAMESPACE WFP_OUTBOUND=$WFP_OUTBOUND WFP_SITEMAP_TITLE=$WFP_SITEMAP_TITLE WFP_PROBE=$WFP_PROBE WFP_STATE_BUCKET=$WFP_STATE_BUCKET AWS=${AWS_ACCESS_KEY_ID:+SET}${AWS_SECRET_ACCESS_KEY:+SET} ZONE=${WFP_ZONE_ID:-none} cwd=$(basename "$PWD")" >> "$BOX_ROOT/order.log"
+[ ! -e "$BOX_ROOT/up.kvleft" ] || printf %s "$WFP_SITEMAP_TITLE" > "$BOX_ROOT/api/kvns"
 [ ! -e "$BOX_ROOT/up.fail" ] || exit 1
 : > "$BOX_ROOT/api/shared"; printf %s 9d3c41aa0123456789abcdef01234567 > "$BOX_ROOT/tfvals/kv_namespace_id"
 EOT
@@ -1971,6 +1977,7 @@ EOT
 #!/bin/bash
 [ "$1" = remove ] || exit 2
 echo "site remove $2 KIND=${KIND:-unset}" >> "$BOX_ROOT/order.log"
+[ ! -e "$BOX_ROOT/site.nosite" ] || echo "no site $2: nothing to remove" >&2
 [ ! -e "$BOX_ROOT/site.rc" ] || exit "$(cat "$BOX_ROOT/site.rc")"
 EOT
   printf '#!/usr/bin/env python3\nimport os, sys\nopen(os.environ["BOX_ROOT"] + "/order.log", "a").write("r2_temp %%s\\n" %% " ".join(sys.argv[1:3]))\nopen(sys.argv[4], "w").write("R2_KEY_ID=k\\nR2_SECRET=s\\nR2_SESSION_TOKEN=t\\n")\n' > "$r/pf/deploy/wfp/r2_temp.py"
@@ -2080,7 +2087,7 @@ R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
 ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] && [ "$(ls "$R3/out")" = STOP.txt ] && echo 0 || echo 1)"
 echo "== D1 (canary c8): a site remove that exits non-zero is live only when a read-back shows the site"
 d1() {  # d1 <root> <script> [file made under api/ before the run]: one site added, its remove exits 2
-  local r=$1; bsroot "$r" yes; echo 2 > "$r/site.rc"; [ -z "${3:-}" ] || : > "$r/api/$3"
+  local r=$1; bsroot "$r" yes; echo 2 > "$r/site.rc"; [ -z "${3:-}" ] || : > "$r/api/$3"; [ "${4:-yes}" = no ] || : > "$r/site.nosite"
   bsrun "$r" "$2" SITE_KIND=b-dosql BS_SITES=mr1214wb02a
 }
 R=$T/d1-gone; d1 "$R" "$here/box-job.sh"
@@ -2100,7 +2107,67 @@ ok "D5 (canary c11): a b-dosql box tells site remove its tier (KIND=b-dosql), so
 mutate "$here/box-job.sh" "$BM/d5.sh" '{ [ "$SITE_KIND" != b-dosql ] || export KIND=b-dosql; } && ' ''
 R=$T/d5-mut; d1 "$R" "$BM/d5.sh"
 ok "MUTANT the tier is not passed: the D5 case goes red (KIND=unset)" "$(grep -qF 'site remove mr1214wb02a KIND=unset' "$R/order.log" && ! grep -qF 'KIND=b-dosql' "$R/order.log" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$BM/d1.sh" 'if [ $rx != 0 ] && site_still_up "$s"; then' 'if [ $rx != 0 ]; then'
+echo "== ernst on #2715 (B1, B2, S1) and D7"
+R=$T/b2-part; d1 "$R" "$here/box-job.sh" "" no
+ok "B2: a remove that fails, with the dispatcher and user Worker gone but NO 'no site <s>: nothing to remove' line (a part such as the media bucket may be left): STILL UP, the stack KEPT, rc 21" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/bucket.$BSB" ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && [ "$(nlog "$R" 'api DELETE')" = 0 ] && echo 0 || echo 1)"
+ok "B2 (positive control): the same failure WITH the exact line is clean (D1: rc 0, bucket removed)" "$([ "$(cat "$T/d1-gone/rc")" = 0 ] && [ ! -e "$T/d1-gone/api/bucket.$BSB" ] && grep -qx 'no site mr1214wb02a: nothing to remove' "$T/d1-gone/out/remove-mr1214wb02a.log" 2>/dev/null; echo $?)"
+mutate "$here/box-job.sh" "$BM/b2.sh" ' || ! grep -qxF "no site $s: nothing to remove" "$O/remove-$s.log" 2>/dev/null' ''
+R=$T/b2-mut; d1 "$R" "$BM/b2.sh" "" no
+ok "MUTANT the 'nothing to remove' line is not required: the B2 case goes red (the stack is removed, rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+b1() {  # b1 <root> <script> [file made before the run]: up.sh made the KV namespace (titled by the stem) and then FAILED, so no site map id was ever read
+  local r=$1; bsroot "$r" yes; : > "$r/up.fail"; : > "$r/up.kvleft"; [ -z "${3:-}" ] || : > "$r/api/$3"
+  bsrun "$r" "$2" SITE_KIND=b-dosql
+}
+R=$T/b1-left; b1 "$R" "$here/box-job.sh"
+ok "B1: up.sh made the site map KV namespace and failed: finalize finds it by title, exits 21 (not 25), names it, and KEEPS the state bucket (no empty, no bucket delete)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q "the site map KV namespace $BSN is STILL THERE" "$R/out/job.log" && grep -q "state bucket $BSB KEPT" "$R/out/job.log" && [ -e "$R/api/bucket.$BSB" ] && [ "$(nlog "$R" 'empty ')" = 0 ] && [ "$(nlog "$R" 'api DELETE r2')" = 0 ] && echo 0 || echo 1)"
+R=$T/b1-list; b1 "$R" "$here/box-job.sh" kvlist.fail
+ok "B1: the KV list cannot be read (HTTP 500): NOT shown gone, the bucket is KEPT, exit 21" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'KV namespace list page 1 answered HTTP 500' "$R/out/job.log" && [ -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+ok "B1 (positive control): no leftover namespace (BS18, up.sh failed and made nothing): the list reads 200 with none, the site map is gone, the bucket is removed" "$(grep -q "no KV namespace titled $BSN" "$T/bs-f4/out/job.log" && [ ! -e "$T/bs-f4/api/bucket.$BSB" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/b1.sh" 'else box_kv_title_gone "$SITEMAP_TITLE" || bad=1; fi' 'fi'
+R=$T/b1-mut; b1 "$R" "$BM/b1.sh"
+ok "MUTANT with no id the site map read-back is skipped: the B1 case goes red (the bucket is deleted with the namespace left)" "$([ ! -e "$R/api/bucket.$BSB" ] && [ "$(cat "$R/rc")" != 21 -o -e "$R/api/kvns" ] && echo 0 || echo 1)"
+bsd noprobe '/^WFP_PROBE=/d'
+ok "S1: no WFP_PROBE in creds.env (the box would fall back to the account-wide wp-probe): refused, nothing created, nothing removed" "$(bsd_ok && grep -q 'WFP_PROBE in creds.env is absent or is not' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+bsd badprobe 's/^WFP_PROBE=.*/WFP_PROBE=wp-probe/'
+ok "S1: WFP_PROBE=wp-probe (the account-wide one) is refused the same way" "$(bsd_ok && grep -q 'WFP_PROBE in creds.env is absent or is not wp-wfp-probe-' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+bsd badout 's/^WFP_OUTBOUND=.*/WFP_OUTBOUND=wp-outbound/'
+ok "S1: a WFP_OUTBOUND the stem does not own is refused" "$(bsd_ok && grep -q 'WFP_OUTBOUND in creds.env is absent or is not' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/s1.sh" '    [ "$(cred "$k")" = "$want" ] ||' '    true ||'
+BS_SC=$BM/s1.sh bsd mutprobe '/^WFP_PROBE=/d'
+ok "MUTANT the five-name check is removed: the S1 case goes red (the make goes on with no probe name)" "$(bsd_ok && echo 1 || echo 0)"
+unset BS_SC
+node_fn=$T/node_install.fn; python3 -I - "$here/box-job.sh" "$node_fn" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase() {  # nodecase <name> <curl rc> <node version or none> <npm: yes|no> [fn file]: the D7 function with stand-ins for curl, bash, apt-get, node, npm; prints rc and the calls
+  local d=$T/node-$1 fn=${5:-$node_fn}; mkdir -p "$d/bin"; : > "$d/calls"
+  printf '#!/bin/bash\necho curl >> %s/calls\nfor a; do [ "$a" = -o ] && o=$2; shift; done\n[ %s = 0 ] && echo "echo setup" > "$o"\nexit %s\n' "$d" "$2" "$2" > "$d/bin/curl"
+  printf '#!/bin/bash\necho apt-get >> %s/calls\n' "$d" > "$d/bin/apt-get"
+  if [ "$3" = none ]; then printf '#!/bin/bash\nexit 127\n' > "$d/bin/node"; else printf '#!/bin/bash\necho %s\n' "$3" > "$d/bin/node"; fi
+  [ "$4" = no ] || printf '#!/bin/bash\necho npm >> %s/calls\n' "$d" > "$d/bin/npm"
+  chmod +x "$d"/bin/*
+  ( log() { echo "LOG $*" >> "$d/log"; }; PATH="$d/bin:/usr/bin:/bin"; . "$fn"; node_install; echo $? > "$d/rc" )
+}
+nodecase ok 0 v24.1.0 yes
+ok "D7: curl ok, node v24, npm there: node_install returns 0 and runs apt-get and npm" "$([ "$(cat "$T/node-ok/rc")" = 0 ] && grep -q apt-get "$T/node-ok/calls" && grep -q npm "$T/node-ok/calls" && echo 0 || echo 1)"
+nodecase curlfail 22 v24.1.0 yes
+ok "D7: the setup script cannot be fetched (curl 22): node_install returns 11, names the fetch, and apt-get never runs (the old pipe let bash exit 0 and installed Ubuntu's nodejs)" "$([ "$(cat "$T/node-curlfail/rc")" = 11 ] && grep -q 'could not be fetched' "$T/node-curlfail/log" && ! grep -q apt-get "$T/node-curlfail/calls" && echo 0 || echo 1)"
+nodecase old 0 v18.19.1 yes
+ok "D7: node reads v18 after the install: returns 11 and names the version" "$([ "$(cat "$T/node-old/rc")" = 11 ] && grep -q 'reads \[v18.19.1\], not v24.x' "$T/node-old/log" && echo 0 || echo 1)"
+nodecase nonpm 0 v24.1.0 no
+ok "D7: node v24 but no npm: returns 11 and names npm" "$([ "$(cat "$T/node-nonpm/rc")" = 11 ] && grep -q 'npm is not installed' "$T/node-nonpm/log" && echo 0 || echo 1)"
+ok "D7: the job calls node_install and exits 11 on its failure" "$(grep -q '^node_install || exit 11$' "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d7.sh" '-o "$s" https://deb.nodesource.com/setup_24.x ||' 'https://deb.nodesource.com/setup_24.x | bash - >/dev/null ||'
+python3 -I - "$BM/d7.sh" "$T/node_install.mut" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase mut 22 v24.1.0 yes "$T/node_install.mut"
+ok "MUTANT the pipe form is back: the D7 curl-failure case goes red (apt-get runs after a failed fetch)" "$(grep -q apt-get "$T/node-mut/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d1.sh" 'if site_still_up "$s" || ! grep -qxF "no site $s: nothing to remove" "$O/remove-$s.log" 2>/dev/null; then' 'if true; then'
 R=$T/d1-mut; d1 "$R" "$BM/d1.sh"
 ok "MUTANT a non-zero remove is live without a read-back: the D1 case goes red (the stack is KEPT, rc 21, shared pieces left)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && echo 0 || echo 1)"
 
@@ -2136,7 +2203,7 @@ mutate "$here/box-job.sh" "$BM/nc2.sh" '[ ! -f "$S/scan.py" ] && [ -z "$CREDS_LO
 NN=$T/nc-m2; mkroot "$NN" "$T/empty2"; cp "$NA/body.sh" "$NN/body.sh"; run "$NN" "$BM/nc2.sh"
 ok "MUTANT the CREDS_LOADED guard removed: the post-load_creds test goes red (the tokens LEAK into STOP.txt)" "$(leak "$NN/out" && echo 0 || echo 1)"
 ok "every apt-get in the pre-clone path waits for the dpkg lock (DPkg::Lock::Timeout)" "$([ -z "$(grep -v '^[[:space:]]*#' "$here/box-job.sh" | grep -o 'apt-get [^|&;]*' | grep -v Lock::Timeout)" ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$BM/nc3.sh" '&& apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs' '&& apt-get install -yq nodejs'
+mutate "$here/box-job.sh" "$BM/nc3.sh" 'apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs' 'apt-get install -yq nodejs'
 ok "MUTANT the nodesource apt-get loses the lock wait: the apt check goes red" "$([ -z "$(grep -v '^[[:space:]]*#' "$BM/nc3.sh" | grep -o 'apt-get [^|&;]*' | grep -v Lock::Timeout)" ] && echo 1 || echo 0)"
 
 echo "$fails failing case(s)"; [ "$fails" = 0 ]

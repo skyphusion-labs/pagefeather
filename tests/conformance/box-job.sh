@@ -337,11 +337,15 @@ cfx() {  # cfx <METHOD> <path under the account> [json body]: ONE Cloudflare API
 }
 cfx_code() { cfx "$@" | tail -1; }
 box_named() { [ -n "$(cred WFP_STATE_BUCKET)" ]; }   # the broker named this box's stack (parallel.box_env): the job makes it, and finalize removes it
-box_owned_ok() {  # prints the refusal and returns 1 unless the state bucket is the one this box owns: <box stem>-state, never the production bucket (#2548 MUST 4)
-  local ns; ns=$(cred NAMESPACE)
+box_owned_ok() {  # prints the refusal and returns 1 unless every name of this box is the one it owns (parallel.box_env of the stem), never the production bucket (#2548 MUST 4). S1 (ernst): all five names are required, none has a default
+  local ns pr k want; ns=$(cred NAMESPACE)
   [ "$STATE_BUCKET_NAME" = "$PROD_STATE_BUCKET" ] && { echo "the state bucket is the production one ($PROD_STATE_BUCKET): refused"; return 1; }
   [[ $ns =~ $BOX_STEM_RE ]] || { echo "NAMESPACE in creds.env is not a box stem: refused (the job makes only a bucket named for its own box)"; return 1; }
   [ "$STATE_BUCKET_NAME" = "$ns-state" ] || { echo "the state bucket $STATE_BUCKET_NAME is not $ns-state, the name this box owns: refused"; return 1; }
+  for pr in WFP_OUTBOUND:wp-wfp-$ns WFP_SITEMAP_TITLE:$ns WFP_PROBE:wp-wfp-probe-$ns WFP_STATE_BUCKET:$ns-state; do
+    k=${pr%%:*}; want=${pr#*:}
+    [ "$(cred "$k")" = "$want" ] || { echo "$k in creds.env is absent or is not $want, the name this box owns: refused (the broker gives all five names and none has a default)"; return 1; }
+  done
 }
 box_budget_present() { ( stack_env && cd "$PFD" && . deploy/wfp/lib.sh && purge_budget_present ) 2>/dev/null; }   # yes, no or unknown (the product's own read)
 box_bucket_make() {  # the R2 state bucket of this box: read first (404 expected: a bucket this job did not make is never touched), recorded BEFORE the create (MUST 14), created, hardened, and checked
@@ -360,7 +364,7 @@ box_bucket_make() {  # the R2 state bucket of this box: read first (404 expected
 box_shared_make() {  # the WfP tiers: the shared pieces by the product's own up.sh, with no site and no purge budget (pf-purge-budget is the lead's resident, MUST 12)
   local rc
   printf 'shared %s\n' "$NAMESPACE" >> "$ROOT/box-stack.txt"
-  { echo "dispatch-namespace $NAMESPACE"; echo "kv-namespace $SITEMAP_TITLE (the site map)"; echo "worker $OUTBOUND_NAME"; echo "worker ${WFP_PROBE:-wp-probe}"; } >> "$ROOT/resources.txt"
+  { echo "dispatch-namespace $NAMESPACE"; echo "kv-namespace $SITEMAP_TITLE (the site map)"; echo "worker $OUTBOUND_NAME"; echo "worker $(cred WFP_PROBE)"; } >> "$ROOT/resources.txt"
   ( stack_env && cd "$PFD" && export SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1 && tmo "${BOX_SHARED_TIMEOUT:-2400}" deploy/wfp/up.sh ) > "$O/box-shared-up.log" 2>&1; rc=$?
   [ $rc = 0 ] || { log "shared pieces: up.sh exit $rc"; return 1; }
   log "shared pieces made by up.sh (SITES=none, no purge budget)"
@@ -380,14 +384,39 @@ box_gone() {  # box_gone <what> <path under the account>: 0 only when the API re
   [ "$c" = 404 ] && { log "read-back: $1 is gone (HTTP 404)"; return 0; }
   log "read-back: $1 is NOT shown gone (HTTP $c): STILL THERE or could not be read"; return 1
 }
+box_kv_title_gone() {  # box_kv_title_gone <title>: 0 only when EVERY page of the KV namespace list reads 200 and none has this title; a list that cannot be read, or a title that is there, is NOT gone (B1)
+  local t=$1 p=1 tp=1 out code res
+  [ -n "$t" ] || { log "read-back: the site map title is empty: NOT shown gone"; return 1; }
+  while [ "$p" -le "$tp" ]; do
+    out=$(cfx GET "storage/kv/namespaces?per_page=100&page=$p"); code=${out##*$'\n'}
+    [ "$code" = 200 ] || { log "read-back: KV namespace list page $p answered HTTP $code: the site map $t is NOT shown gone"; return 1; }
+    res=$(B=${out%$'\n'*} python3 -I -c 'import json, os, sys
+try: d = json.loads(os.environ["B"])
+except ValueError: print("BAD"); sys.exit()
+r = d.get("result") if isinstance(d, dict) else None
+if not isinstance(r, list): print("BAD"); sys.exit()
+if any(isinstance(x, dict) and x.get("title") == sys.argv[1] for x in r): print("FOUND"); sys.exit()
+ri = d.get("result_info") or {}
+print("NONE %d" % (ri.get("total_pages") or 1) if isinstance(ri.get("total_pages") or 1, int) else "BAD")' "$t") || res=BAD
+    case $res in
+      FOUND) log "read-back: the site map KV namespace $t is STILL THERE (found by title)"; return 1 ;;
+      NONE\ *) tp=${res#NONE }; [ "$tp" -le 50 ] || { log "read-back: the KV list has $tp pages: NOT shown gone (could not measure)"; return 1; } ;;
+      *) log "read-back: KV namespace list page $p is not readable JSON: the site map $t is NOT shown gone"; return 1 ;;
+    esac
+    p=$((p + 1))
+  done
+  log "read-back: no KV namespace titled $t (the list read 200 on all $tp page(s)): the site map is gone"
+}
 box_shared_down() {  # finalize, after the sites: the product's down.sh scoped to this box (no site, no cache probe, the purge budget KEPT), then each name read back gone
-  local rc p bad=0
+  local rc p bad=0 why pn; pn=$(cred WFP_PROBE)
+  why=$(box_owned_ok) || { log "shared pieces of $NAMESPACE: not removed, $why"; return 1; }   # S1: no name is taken on trust, no default probe
   ( stack_env && cd "$PFD" && export SITES='' CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1 && tmo "${BOX_SHARED_TIMEOUT:-2400}" deploy/wfp/down.sh ) > "$O/box-shared-down.log" 2>&1; rc=$?
   log "box_shared_down_exit:$rc"
   box_gone "namespace $NAMESPACE" "workers/dispatch/namespaces/$NAMESPACE" || bad=1
   box_gone "outbound Worker $OUTBOUND_NAME" "workers/scripts/$OUTBOUND_NAME" || bad=1
-  box_gone "probe Worker ${WFP_PROBE:-wp-probe}" "workers/scripts/${WFP_PROBE:-wp-probe}" || bad=1
-  [ -z "${STACK_SITEMAP:-}" ] || box_gone "site map ${STACK_SITEMAP:0:8}..." "storage/kv/namespaces/$STACK_SITEMAP" || bad=1
+  box_gone "probe Worker $pn" "workers/scripts/$pn" || bad=1
+  if [ -n "${STACK_SITEMAP:-}" ]; then box_gone "site map ${STACK_SITEMAP:0:8}..." "storage/kv/namespaces/$STACK_SITEMAP" || bad=1
+  else box_kv_title_gone "$SITEMAP_TITLE" || bad=1; fi   # B1: no id (up.sh failed before the guard read it): the list must read 200 and hold no namespace of that title
   p=$(box_budget_present) || p=""
   [ "$p" = yes ] || { log "pf-purge-budget no longer reads as present (answer: ${p:-none}): the lead's resident is GONE or unreadable after this box's remove"; bad=1; }
   [ $bad = 0 ] || log "SHARED PIECES OF $NAMESPACE NOT SHOWN GONE (see box-shared-down.log); remove them by hand with deploy/wfp/down.sh"
@@ -570,6 +599,7 @@ broker_names() {  # mr1214 #2548 (ernst sweep 3): ONE source for the stack names
     printf -v "$var" %s "$v"
   done
   [ -z "$STATE_BUCKET_IN" ] || STATE_BUCKET_NAME=$STATE_BUCKET_IN
+  if box_named; then for k in NAMESPACE WFP_OUTBOUND WFP_SITEMAP_TITLE WFP_PROBE; do [ -n "$(cred "$k")" ] || { echo "creds.env $k is missing while WFP_STATE_BUCKET is set: refused (the broker gives all five names and none has a default)"; bad=1; }; done; fi   # S1
   v=$(cred WFP_PROBE); [ -z "$v" ] || [[ $v =~ $STACK_RE ]] || { echo "creds.env WFP_PROBE is not a lower-case name of 3 to 40 characters: refused"; bad=1; }
   [ "$bad" = 0 ]
 }
@@ -756,7 +786,14 @@ finalize() {
     # mr1214 #2548 (canary c8, 2026-12-16): a remove that exits non-zero is NOT proof the site is up. A failed add had already removed every
     # part itself, so the second remove exited 2 ("no site ...: nothing to remove") and the box stack was KEPT. A site is live only when a
     # read-back shows it (site_still_up), and a read that fails counts as live.
-    if [ $rx != 0 ] && site_still_up "$s"; then log "SITE $s STILL UP: remove failed; its credential is live"; live="$live $s"; rc=21; fi
+    # mr1214 #2548 (ernst B2): a failed remove counts clean ONLY when the read-back says gone AND the remove itself said, in its own log, that nothing was left
+    # (deploy/wfp/site: "no site <s>: nothing to remove"). Any other non-zero exit ("not every part is gone", exit 2 refusals) may leave the media bucket, the map entry,
+    # the search index or the Hyperdrive config, and the state bucket holds the workspace a retry needs: rc=21, named, the stack KEPT.
+    if [ $rx != 0 ]; then
+      if site_still_up "$s" || ! grep -qxF "no site $s: nothing to remove" "$O/remove-$s.log" 2>/dev/null; then
+        log "SITE $s STILL UP: remove exit $rx and not shown gone with 'no site $s: nothing to remove' in its log (a part may be left); its credential may be live and the stack is KEPT"; live="$live $s"; rc=21
+      fi
+    fi
   done
   az_drop_all || { azl=1; rc=21; }   # the made databases and users go AFTER the sites that used them; a drop that does not read back gone is exit 21
   box_stack_drop "$live" || { bsl=1; rc=21; }   # mr1214 #2548: the shared pieces, then the state bucket, AFTER the sites that used them; each read back gone, or exit 21 and named
@@ -884,7 +921,18 @@ export DEBIAN_FRONTEND=noninteractive
 if command -v cloud-init >/dev/null 2>&1; then timeout 600 cloud-init status --wait >/dev/null 2>&1 || log "cloud-init status --wait did not finish: continuing, apt waits for the lock itself"; fi
 printf 'DPkg::Lock::Timeout "600";\n' > /etc/apt/apt.conf.d/99box-lock-timeout 2>/dev/null || log "could not write the apt lock-timeout drop-in: the -o option on each apt command still applies"
 apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=600 install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null || { log "apt FAILED"; exit 10; }
-curl -q -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null || { log "node FAILED"; exit 11; }
+node_install() {  # D7 (canary c13, 2026-12-16): the old "curl | bash" form let a failed curl feed bash nothing (exit 0), the nodesource repo was never added, Ubuntu's own nodejs (no npm) installed and npm was missing. Fetch to a file, run it only if curl exited 0, then require node v24 and npm
+  local s v; s=$(mktemp)
+  curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$s" https://deb.nodesource.com/setup_24.x || { log "node FAILED: the nodesource setup script could not be fetched (curl)"; rm -f "$s"; return 11; }
+  bash "$s" >/dev/null || { log "node FAILED: the nodesource setup script exited non-zero"; rm -f "$s"; return 11; }
+  rm -f "$s"
+  apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs >/dev/null || { log "node FAILED: the nodejs package install"; return 11; }
+  v=$(node --version 2>/dev/null) || v=""
+  case $v in v24.*) ;; *) log "node FAILED: node --version reads [${v:-none}], not v24.x"; return 11 ;; esac
+  command -v npm >/dev/null 2>&1 || { log "node FAILED: npm is not installed after nodejs"; return 11; }
+  npm install -g npm@11 >/dev/null || { log "node FAILED: npm install -g npm@11"; return 11; }
+}
+node_install || exit 11
 curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
 echo "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b  /tmp/tf.zip" | sha256sum -c - || { log "terraform checksum FAILED"; exit 12; }
 unzip -oq /tmp/tf.zip -d /usr/local/bin terraform
