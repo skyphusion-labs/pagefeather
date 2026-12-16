@@ -148,5 +148,87 @@
     "smtp_tls_password_reset": "received by local sink",
     "smtp_tls_order_email": "received by local sink",
     "native_gd_thumbnail_pixels": 150
+  },
+  "engine_wasm_sha256": "7b02f16be3f222be39346deb04cc5b603a82554380fcefd256bd63e9f66e3796",
+  "cdn_storefront_retest": {
+    "deployment_commit": "6e733723",
+    "guest": {
+      "http": 200,
+      "bytes": 90808,
+      "cache_control": "public, max-age=0, s-maxage=30, must-revalidate",
+      "age": null,
+      "cache": null
+    },
+    "repeat": {
+      "http": 200,
+      "bytes": 90808,
+      "cache_control": "public, max-age=0, s-maxage=30, must-revalidate",
+      "age": "2",
+      "cache": null
+    },
+    "bypass": {
+      "cookie": {
+        "http": 200,
+        "bytes": 90808,
+        "cache_control": "private, no-store",
+        "age": null,
+        "cache": null
+      },
+      "authorization": {
+        "http": 200,
+        "bytes": 90808,
+        "cache_control": "private, no-store",
+        "age": null,
+        "cache": null
+      },
+      "probe": {
+        "http": 200,
+        "bytes": 90808,
+        "cache_control": "private, no-store",
+        "age": null,
+        "cache": null
+      },
+      "query": {
+        "http": 200,
+        "bytes": 90808,
+        "cache_control": "private, no-store",
+        "age": null,
+        "cache": null
+      },
+      "cart_api": {
+        "http": 200,
+        "bytes": 1003,
+        "cache_control": "private, no-store",
+        "age": null,
+        "cache": null
+      }
+    }
+  },
+  "plugin_lifecycle": {
+    "deployment_commit": "6e733723",
+    "archive_volume_verified": true,
+    "results": {
+      "classic-editor": {
+        "install": {
+          "http": 502,
+          "phase": "plugin_lookup",
+          "code": 0
+        }
+      },
+      "contact-form-7": {
+        "install": {
+          "http": 502,
+          "phase": "plugin_lookup",
+          "code": 0
+        }
+      },
+      "wordpress-importer": {
+        "install": {
+          "http": 502,
+          "phase": "plugin_lookup",
+          "code": 0
+        }
+      }
+    }
   }
 }

@@ -947,9 +947,16 @@ This run used no conformance bucket.
 | --- | --- | --- | --- | --- | --- |
 | Wasmer restored storefront guest CDN | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run `tests/wasix-edge/cache-live.py` on the restored app with `--cache-path /`. | The repeat guest request had Age 2. A WooCommerce cookie request also reused the cached response, so the original policy failed. The authenticated probe, query string and cart API remained no-store. |
 | Wasmer guest CDN cookie variant | Wasmer Free in Roubaix | 2026-12-16 | n/a | Deploy a small WASIX PHP fixture using `guest-cache.php` with explicit `Vary: Cookie, Authorization, X-Pagefeather-Probe`. Read the same path as a guest twice, then with a WooCommerce cookie and HTTP authorization. | The guest repeat had Age 2. The cookie received its distinct response body and no-store. Both the cookie and authorization requests had no Age header. This retest covers the live CDN policy with a synthetic response. |
+| Wasmer storefront cookie variant | Wasmer Free in Roubaix with managed MySQL | 2026-12-16 | n/a | Run `tests/wasix-edge/cache-live.py` on a fresh public WordPress 7.2 and WooCommerce 11.2.1 store with the updated policy. | The guest repeat had Age 2. WooCommerce cookie, authorization, operator, query and cart API requests all returned no-store with no Age header. |
 
 The local WASIX fixture ran one due WordPress cron event and sent a
 WordPress password reset and WooCommerce order message to a TLS SMTP
 test sink. Native GD generated a 150 pixel WordPress thumbnail. These
 checks used local services. Wasmer scheduler delivery and a live mail
 provider still need verification.
+
+### Wasmer plugin lifecycle
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer plugin lifecycle fixture | Wasmer Free in Roubaix with managed MySQL | 2026-12-16 | n/a | Stage a private WordPress site, copy checksum-pinned plugin ZIPs to its Wasmer upload volume, and run `tests/wasix-edge/plugin-lifecycle-check.py check`. | The ZIP hashes and extraction calls passed. The Classic Editor 1.7.0, Contact Form 7 6.2.6, and WordPress Importer 0.9.7 entry files were missing at the expected path after extraction. All three installs returned HTTP 502 at `plugin_lookup`. Activation and deactivation did not run. |

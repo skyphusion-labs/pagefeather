@@ -111,8 +111,9 @@ The policy excludes requests with authentication, cookies, query
 strings, or explicit cache bypass headers. WooCommerce cart,
 checkout and account pages stay dynamic. A cacheable response
 can stay fresh for 30 seconds. A deployment provides a new cache
-namespace. The cookie bypass fix passed on a small live PHP fixture.
-Repeat the storefront check before enabling guest caching on a store.
+namespace. The cookie and authorization controls passed on a live
+WooCommerce store. Run the [installation handoff](HANDOFF.md) to check
+your checkout and account paths before enabling guest caching.
 [Wasmer CDN cache](https://docs.wasmer.io/edge/learn/cdn-cache/)
 
 WordPress uses the WASIX engine's native GD extension to create

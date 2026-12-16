@@ -35,6 +35,7 @@ def main():
     repeated = check('/', {})
     controls = {
         'cookie': check('/', {'Cookie': 'woocommerce_items_in_cart=1'}),
+        'authorization': check('/', {'Authorization': 'Bearer synthetic-control'}),
         'probe': check('/', {'X-Pagefeather-Probe': credentials['PF_PROBE_TOKEN']}),
         'query': check('/?fixture=guest-control', {}),
         'cart_api': check('/?rest_route=/wc/store/v1/cart', {}),
@@ -43,7 +44,9 @@ def main():
     print(json.dumps(report, indent=2))
     if 's-maxage=30' not in (guest['cache_control'] or '') or 's-maxage=30' not in (repeated['cache_control'] or ''):
         raise RuntimeError('The eligible guest response did not carry the configured cache header')
-    if any('no-store' not in (row['cache_control'] or '') for row in controls.values()):
+    if int(repeated['age'] or 0) < 1:
+        raise RuntimeError('The repeated guest request did not demonstrate a CDN hit')
+    if any('no-store' not in (row['cache_control'] or '') or row['age'] is not None for row in controls.values()):
         raise RuntimeError('A bypass response did not remain no-store')
 
 
