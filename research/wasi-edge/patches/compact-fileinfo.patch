@@ -1,0 +1,35 @@
+--- apprentice.c
++++ apprentice.c
+@@ -187 +187 @@
+-#include "../data_file.c"
++#include "pf-fileinfo-data.h"
+@@ -600 +600 @@
+-	if (map->p != php_magic_database) {
++	if (map->p == NULL || map->p != pf_magic_database) {
+@@ -3224 +3224,13 @@
+-		map->p = (void *)&php_magic_database;
++		if (pf_magic_database == NULL) {
++			uLongf length = PF_MAGIC_DATABASE_BYTES;
++			void *database = malloc(length);
++			if (database == NULL ||
++			    uncompress(database, &length, pf_magic_compressed, sizeof(pf_magic_compressed)) != Z_OK ||
++			    length != PF_MAGIC_DATABASE_BYTES) {
++				free(database);
++				file_error(ms, 0, "Cannot load the builtin magic database");
++				goto error;
++			}
++			pf_magic_database = database;
++		}
++		map->p = pf_magic_database;
+@@ -3293,3 +3305,3 @@
+-	/* php_magic_database is a const, performing writes will segfault. This is for big-endian
+-	machines only, PPC and Sparc specifically. Consider static variable or MINIT in
+-	future. */
++	/* Copy the shared database before swapping its byte order.
++	 * Only the per-handle copy belongs to apprentice_unmap().
++	 */
+@@ -3297,2 +3309,2 @@
+-		map->p = emalloc(sizeof(php_magic_database));
+-		map->p = memcpy(map->p, php_magic_database, sizeof(php_magic_database));
++		map->p = emalloc(PF_MAGIC_DATABASE_BYTES);
++		map->p = memcpy(map->p, pf_magic_database, PF_MAGIC_DATABASE_BYTES);

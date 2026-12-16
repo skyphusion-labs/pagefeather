@@ -1,0 +1,143 @@
+{
+  "date_utc": "2026-12-16",
+  "epic": 2710,
+  "change_request": 2711,
+  "plan": "FastEdge PAYG EUR",
+  "vantage": "HTTPS from the workstation to generated FastEdge app hostnames",
+  "command": "python3 research/wasi-edge/fastedge-live.py <wasm> <results> --durable-config <private-bridge-config> --site --binary-seed",
+  "artifact": {
+    "bytes": 31143504,
+    "sha256": "7b98afcee91ad500773663e395aefe19c357c3ae8a42f9b18191fac995cf5beb"
+  },
+  "runs": {
+    "fresh": {
+      "artifact_sha256": "7b98afcee91ad500773663e395aefe19c357c3ae8a42f9b18191fac995cf5beb",
+      "binary": 11584,
+      "app": 4870,
+      "site": {
+        "private_gate": {
+          "status": 404,
+          "ms": 95.8
+        },
+        "initial_homepage": {
+          "status": 200,
+          "ms": 622.1
+        },
+        "wordpress_denies_unauthenticated_write": {
+          "status": 401,
+          "ms": 541.2,
+          "code": "rest_cannot_create"
+        },
+        "setup": {
+          "status": 201,
+          "ms": 645.4
+        },
+        "setup_replay": {
+          "status": 409,
+          "ms": 480.1
+        },
+        "create_post": {
+          "status": 201,
+          "ms": 655.6,
+          "post_id": 4
+        },
+        "read_post": {
+          "status": 200,
+          "ms": 500.9
+        },
+        "update_post": {
+          "status": 200,
+          "ms": 660.4
+        },
+        "read_updated_post": {
+          "status": 200,
+          "ms": 538.8
+        },
+        "updated_homepage": {
+          "status": 200,
+          "ms": 528.3,
+          "bytes": 21142
+        }
+      },
+      "homepage_request_ms": [
+        512.3,
+        516.8,
+        533.8,
+        506.3,
+        501.7,
+        544.0,
+        532.9,
+        496.4,
+        472.8,
+        579.2,
+        506.2,
+        534.8
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true
+    },
+    "replacement": {
+      "artifact_sha256": "7b98afcee91ad500773663e395aefe19c357c3ae8a42f9b18191fac995cf5beb",
+      "binary": 11585,
+      "app": 4871,
+      "site": {
+        "post": {
+          "status": 200,
+          "ms": 531.3
+        },
+        "homepage": {
+          "status": 200,
+          "ms": 549.8
+        },
+        "setup_replay": {
+          "status": 409,
+          "ms": 535.5
+        }
+      },
+      "homepage_request_ms": [
+        499.9,
+        504.4,
+        515.2,
+        525.0,
+        489.0,
+        492.1,
+        509.3,
+        510.9,
+        489.4,
+        486.0,
+        500.6,
+        510.1
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true
+    }
+  },
+  "independent_d1_read": {
+    "revision": 3,
+    "published_post_id": "4",
+    "post_title": "Pagefeather durable REST entry updated",
+    "application_password_record_present": true
+  },
+  "worker_removed": true,
+  "database_removed": true
+}

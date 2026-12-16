@@ -1,0 +1,169 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2701,
+  "plan": "FastEdge PAYG EUR and Upstash Redis PAYG",
+  "vantage": "HTTPS from the workstation to both generated FastEdge app hostnames",
+  "command": "python3 research/wasi-edge/fastedge-live.py <wasm> <results> --object-cache-config <private-relay-config>",
+  "artifact_bytes": 49632462,
+  "worker_removed": true,
+  "redis_removed": true,
+  "runs": [
+    {
+      "artifact_sha256": "39356036a7810a117623b8c56d720f6be1fa8ddc30f64513a528e870eca01a1d",
+      "binary": 11553,
+      "app": 4837,
+      "peer": 4838,
+      "object_cache": {
+        "anonymous": {
+          "status": 404,
+          "ms": 92.3
+        },
+        "first_app_cold": {
+          "status": 200,
+          "ms": 518.7,
+          "theme_cache": "salt:1f4c7eff",
+          "stylesheet_bytes": 10510,
+          "stylesheet_sha256": "f6cfd91ee39ea195857a100e2a12284e7a6b1b56e99ed3a3ed0097d899df204e",
+          "cache": {
+            "reads": 1,
+            "hits": 0,
+            "writes": 0,
+            "errors": 1
+          }
+        },
+        "second_app_warm": {
+          "status": 200,
+          "ms": 474.5,
+          "theme_cache": "salt:1f4c7eff",
+          "stylesheet_bytes": 10510,
+          "stylesheet_sha256": "f6cfd91ee39ea195857a100e2a12284e7a6b1b56e99ed3a3ed0097d899df204e",
+          "cache": {
+            "reads": 1,
+            "hits": 0,
+            "writes": 0,
+            "errors": 1
+          }
+        }
+      },
+      "failure": "The first FastEdge app did not fill an empty theme cache",
+      "peer_removed": true,
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "relay_redirect_mode": "error",
+      "relay_diagnostic": "The deployed Worker rejected redirect mode error without a compatibility flag."
+    },
+    {
+      "artifact_sha256": "39356036a7810a117623b8c56d720f6be1fa8ddc30f64513a528e870eca01a1d",
+      "binary": 11554,
+      "app": 4839,
+      "peer": 4840,
+      "object_cache": {
+        "anonymous": {
+          "status": 404,
+          "ms": 87.3
+        },
+        "first_app_cold": {
+          "status": 200,
+          "ms": 756.4,
+          "theme_cache": "salt:1f4c7eff",
+          "stylesheet_bytes": 10510,
+          "stylesheet_sha256": "f6cfd91ee39ea195857a100e2a12284e7a6b1b56e99ed3a3ed0097d899df204e",
+          "cache": {
+            "reads": 1,
+            "hits": 0,
+            "writes": 1,
+            "errors": 0
+          }
+        },
+        "second_app_warm": {
+          "status": 200,
+          "ms": 492.6,
+          "theme_cache": "salt:1f4c7eff",
+          "stylesheet_bytes": 10510,
+          "stylesheet_sha256": "f6cfd91ee39ea195857a100e2a12284e7a6b1b56e99ed3a3ed0097d899df204e",
+          "cache": {
+            "reads": 1,
+            "hits": 1,
+            "writes": 0,
+            "errors": 0
+          }
+        },
+        "dynamic_filter": {
+          "status": 200,
+          "ms": 413.8,
+          "theme_cache": "bypass:filter:wp_theme_json_data_theme",
+          "stylesheet_bytes": 10510,
+          "stylesheet_sha256": "f6cfd91ee39ea195857a100e2a12284e7a6b1b56e99ed3a3ed0097d899df204e",
+          "cache": {
+            "reads": 0,
+            "hits": 0,
+            "writes": 0,
+            "errors": 0
+          }
+        },
+        "flush": {
+          "status": 200,
+          "ms": 629.9,
+          "flushed": true
+        },
+        "first_app_after_flush": {
+          "status": 200,
+          "ms": 746.9,
+          "theme_cache": "salt:1f4c7eff",
+          "stylesheet_bytes": 10510,
+          "stylesheet_sha256": "f6cfd91ee39ea195857a100e2a12284e7a6b1b56e99ed3a3ed0097d899df204e",
+          "cache": {
+            "reads": 1,
+            "hits": 0,
+            "writes": 1,
+            "errors": 0
+          }
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        447.2,
+        460.1,
+        460.0,
+        442.4,
+        452.6,
+        448.3,
+        485.3,
+        420.1,
+        428.0,
+        450.6,
+        450.2,
+        431.7
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "peer_removed": true,
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "relay_redirect_mode": "manual",
+      "redis_readback": {
+        "theme_fields": 1,
+        "expected_stylesheet_field": true
+      }
+    }
+  ]
+}

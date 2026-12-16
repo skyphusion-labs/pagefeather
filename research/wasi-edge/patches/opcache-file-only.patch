@@ -1,0 +1,168 @@
+--- ZendAccelerator.c
++++ ZendAccelerator.c
+@@ -91,3 +91,9 @@
+-# include <sys/wait.h>
+-# include <pwd.h>
+-# include <grp.h>
++# ifndef __wasi__
++#  include <sys/wait.h>
++# endif
++# ifndef __wasi__
++#  include <pwd.h>
++# endif
++# ifndef __wasi__
++#  include <grp.h>
++# endif
+@@ -141 +147 @@
+-#ifndef ZEND_WIN32
++#if !defined(ZEND_WIN32) && !defined(__wasi__)
+@@ -277,0 +284,3 @@
++#ifdef __wasi__
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++#else
+@@ -292,0 +302 @@
++#endif
+@@ -296,0 +307,3 @@
++#ifdef __wasi__
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++#else
+@@ -312,0 +326 @@
++#endif
+@@ -316,0 +331,3 @@
++#ifdef __wasi__
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++#else
+@@ -340,0 +358 @@
++#endif
+@@ -345,0 +364,3 @@
++#ifdef __wasi__
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++#else
+@@ -363,0 +385 @@
++#endif
+@@ -368,0 +391,3 @@
++#ifdef __wasi__
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++#else
+@@ -387,0 +413 @@
++#endif
+@@ -391,0 +418,5 @@
++#ifdef __wasi__
++	if (lock_file != -1) {
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++	}
++#else
+@@ -408,0 +440 @@
++#endif
+@@ -839,0 +872,3 @@
++#ifdef __wasi__
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++#else
+@@ -898,0 +934 @@
++#endif
+@@ -903,0 +940,3 @@
++#ifdef __wasi__
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++#else
+@@ -941,0 +981 @@
++#endif
+@@ -2704,0 +2745,2 @@
++#elif defined(__wasi__)
++		zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Unexpected shared cache count on WASI");
+@@ -3246,0 +3289,5 @@
++#ifdef __wasi__
++	if (!file_cache_only) {
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++	}
++#endif
+@@ -5057 +5104,4 @@
+-#ifdef ZEND_WIN32
++#if defined(__wasi__)
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Process preloading is unavailable on WASI");
++	return FAILURE;
++#elif defined(ZEND_WIN32)
+--- zend_accelerator_debug.c
++++ zend_accelerator_debug.c
+@@ -56,0 +57,2 @@
++#elif defined(__wasi__)
++		fprintf(fLog, "%s (WASI): ", time_string);
+--- zend_file_cache.c
++++ zend_file_cache.c
+@@ -1091,0 +1092,38 @@
++#ifdef __wasi__
++static bool zend_file_cache_read_all(int fd, void *data, size_t length)
++{
++	char *cursor = data;
++	while (length != 0) {
++		ssize_t received = read(fd, cursor, length);
++		if (received < 0 && errno == EINTR) {
++			continue;
++		}
++		if (received <= 0) {
++			return false;
++		}
++		cursor += received;
++		length -= received;
++	}
++	return true;
++}
++static bool zend_file_cache_write_all(int fd, const void *data, size_t length)
++{
++	const char *cursor = data;
++	while (length != 0) {
++		ssize_t written = write(fd, cursor, length);
++		if (written < 0 && errno == EINTR) {
++			continue;
++		}
++		if (written <= 0) {
++			if (written == 0) {
++				errno = EIO;
++			}
++			return false;
++		}
++		cursor += written;
++		length -= written;
++	}
++	return true;
++}
++#endif
++
+@@ -1097 +1135,5 @@
+-#ifdef HAVE_SYS_UIO_H
++#ifdef __wasi__
++	return zend_file_cache_write_all(fd, info, sizeof(*info))
++		&& zend_file_cache_write_all(fd, buf, script->size)
++		&& zend_file_cache_write_all(fd, ZSTR_VAL(s), info->str_size);
++#elif defined(HAVE_SYS_UIO_H)
+@@ -1928,0 +1971,3 @@
++#ifdef __wasi__
++	if (!zend_file_cache_read_all(fd, &info, sizeof(info))) {
++#else
+@@ -1929,0 +1975 @@
++#endif
+@@ -1994,0 +2041,3 @@
++#ifdef __wasi__
++	if (!zend_file_cache_read_all(fd, mem, info.mem_size + info.str_size)) {
++#else
+@@ -1995,0 +2045 @@
++#endif
+--- zend_shared_alloc.c
++++ zend_shared_alloc.c
+@@ -84,0 +85,3 @@
++#ifdef __wasi__
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++#else
+@@ -126,0 +130 @@
++#endif
+@@ -487,0 +492,3 @@
++#ifdef __wasi__
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++#else
+@@ -522,0 +530 @@
++#endif
+@@ -526,0 +535,3 @@
++#ifdef __wasi__
++	zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Shared OPcache is unavailable on WASI");
++#else
+@@ -549,0 +561 @@
++#endif

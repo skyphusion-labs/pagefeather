@@ -1,0 +1,1198 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2743,
+  "source_base": "1d30e77d",
+  "provider_plan": "FastEdge PAYG EUR",
+  "vantage": "Operator laptop over HTTPS to generated FastEdge hostnames",
+  "local_runner": "FastEdge Run 0.23.0 arm64",
+  "memory_unit_bytes": 65536,
+  "artifacts": {
+    "repo-stock": {
+      "sha256": "30afed896d95e1dc48d7e01f6be058bbc75cd05625d5f2b68e0ffb0c0dfb1043",
+      "bytes": 41823759,
+      "packed_initial_pages": 575
+    },
+    "repo-compact": {
+      "sha256": "d58e36aaf5fe0a654b216f78a921bb6dddea6382fa0f6b31cc702a2de69fdb0f",
+      "bytes": 34097365,
+      "packed_initial_pages": 424
+    },
+    "system-runtime": {
+      "sha256": "f4548c7848571e9277cc01fe622758b2d60e6414484629269b86e0613cca122b",
+      "bytes": 41823759,
+      "packed_initial_pages": 575
+    },
+    "mimalloc-runtime": {
+      "sha256": "9bc49eba51fe7b77a0c6a8f68f7efd984fadaa24b4c6a35ec21ba58deef4dff5",
+      "bytes": 43519936,
+      "packed_initial_pages": 1281
+    },
+    "bounded-runtime": {
+      "sha256": "fa4c6294c68800f49e37643df31ec859f6a6e99c2977ed2f9d51d3142b68ebdf",
+      "bytes": 43519936,
+      "packed_initial_pages": 1281
+    },
+    "v1-runtime": {
+      "sha256": "2c5cdbf4cfd096f5b02441a9bd60dceb8cb4eba7cf83c915627e6bb19e00fcc9",
+      "bytes": 44651538,
+      "packed_initial_pages": 1356
+    }
+  },
+  "allocators": {
+    "mimalloc_revision": "d152301e379fd5040408a9a1f60b4b0db9811ab4",
+    "mimalloc_v1_revision": "7579a577a192d224544c7a9f875ce36421465e2f",
+    "bounded_mimalloc_arena_reserve_kib": 16384,
+    "dlmalloc_128_mib": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 4419.8,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 7072.7,
+        "internal_status": null,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10,
+        "seed_mode": "binary",
+        "seed_ms": 4.17,
+        "boot_ms": 995.06,
+        "state_mode": "pages",
+        "database_ms": 4.18,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 116.19,
+        "wasm_pages": 1739
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 6358.2,
+        "internal_status": null,
+        "snapshot_bytes": 10436,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 3.75,
+        "boot_ms": 974.95,
+        "state_mode": "pages",
+        "state_export_ms": 10.92,
+        "database_ms": 3.76,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 156.89,
+        "wasm_pages": 1767
+      },
+      "tampered": {
+        "http_status": 200,
+        "ms": 5031.8,
+        "internal_status": null,
+        "status": 422,
+        "error": "invalid_snapshot_signature",
+        "wasm_pages": 598
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 5202.9,
+        "internal_status": null,
+        "status": 200,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 2.88,
+        "boot_ms": 911.69,
+        "state_mode": "pages",
+        "database_ms": 2.88,
+        "state_decode_ms": 0.36,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 134.35,
+        "wasm_pages": 1763
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 6853.4,
+        "internal_status": null,
+        "snapshot_bytes": 25480,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 3.4,
+        "boot_ms": 1215.03,
+        "state_mode": "pages",
+        "state_export_ms": 13.28,
+        "database_ms": 3.4,
+        "state_decode_ms": 0.71,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 615.98,
+        "wasm_pages": 1779
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 9853.8,
+        "internal_status": null,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 3.78,
+        "boot_ms": 1061.27,
+        "state_mode": "pages",
+        "database_ms": 3.79,
+        "state_decode_ms": 1.73,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "queued_mail_jobs": 1,
+        "wasm_pages": 1737
+      },
+      "mail_queue": {
+        "http_status": 200,
+        "ms": 13553.2,
+        "internal_status": null,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 5.74,
+        "boot_ms": 1839.04,
+        "state_mode": "pages",
+        "database_ms": 5.75,
+        "state_decode_ms": 0.96,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "queued_mail_jobs": 1,
+        "completed_mail_jobs": 1,
+        "captured_mail_calls": 2,
+        "wasm_pages": 1814
+      }
+    },
+    "zend_128_mib": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 9351.4,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 502,
+        "ms": 6100.4,
+        "internal_status": null
+      }
+    },
+    "mimalloc_default_128_mib": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 4341.7,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 533,
+        "ms": 6786.0,
+        "internal_status": "3002"
+      }
+    },
+    "mimalloc_bounded_128_mib": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 4460.5,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 533,
+        "ms": 7125.5,
+        "internal_status": "3002"
+      }
+    },
+    "mimalloc_v1_128_mib": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 4827.9,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 533,
+        "ms": 6763.7,
+        "internal_status": "3002"
+      }
+    },
+    "mimalloc_bounded_256_mib": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 4775.9,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 6524.3,
+        "internal_status": null,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10,
+        "seed_mode": "binary",
+        "seed_ms": 4.39,
+        "boot_ms": 966.89,
+        "state_mode": "pages",
+        "database_ms": 4.4,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 115.64,
+        "wasm_pages": 2305
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 6063.0,
+        "internal_status": null,
+        "snapshot_bytes": 10440,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 4.18,
+        "boot_ms": 905.1,
+        "state_mode": "pages",
+        "state_export_ms": 9.32,
+        "database_ms": 4.19,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 159.08,
+        "wasm_pages": 2305
+      },
+      "tampered": {
+        "http_status": 200,
+        "ms": 4937.2,
+        "internal_status": null,
+        "status": 422,
+        "error": "invalid_snapshot_signature",
+        "wasm_pages": 1281
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 6231.3,
+        "internal_status": null,
+        "status": 200,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 4.24,
+        "boot_ms": 991.32,
+        "state_mode": "pages",
+        "database_ms": 4.24,
+        "state_decode_ms": 0.5,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 136.23,
+        "wasm_pages": 2305
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 10214.5,
+        "internal_status": null,
+        "snapshot_bytes": 25492,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 2.89,
+        "boot_ms": 952.32,
+        "state_mode": "pages",
+        "state_export_ms": 12.37,
+        "database_ms": 2.89,
+        "state_decode_ms": 0.44,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 496.22,
+        "wasm_pages": 2305
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 6235.8,
+        "internal_status": null,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 4.33,
+        "boot_ms": 1047.2,
+        "state_mode": "pages",
+        "database_ms": 4.34,
+        "state_decode_ms": 2.28,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "queued_mail_jobs": 1,
+        "wasm_pages": 2305
+      },
+      "mail_queue": {
+        "http_status": 200,
+        "ms": 6921.4,
+        "internal_status": null,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 4.16,
+        "boot_ms": 1200.06,
+        "state_mode": "pages",
+        "database_ms": 4.17,
+        "state_decode_ms": 1.28,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "queued_mail_jobs": 1,
+        "completed_mail_jobs": 1,
+        "captured_mail_calls": 2,
+        "wasm_pages": 2305
+      }
+    },
+    "failure_diagnosis": "The replacement allocators exited during catalog startup at 128 MiB. Native runner stacks showed zend_out_of_memory."
+  },
+  "fileinfo": {
+    "sdk_revision": "4dafa96bf68d3b832ec9ebfbd9958980b110edfa",
+    "database_bytes": 10355712,
+    "compressed_bytes": 441504,
+    "database_sha256": "d9545ebe36da3ad435a915022374bd8f0715050e526680ccdc1dfb4b96badb9f",
+    "changed_database_rejected": true,
+    "mime_comparison": {
+      "stock": {
+        "png": "image/png",
+        "shared_png": "image/png",
+        "plain": "text/plain",
+        "custom": "application/x-pf-mime-control"
+      },
+      "compact": {
+        "png": "image/png",
+        "shared_png": "image/png",
+        "plain": "text/plain",
+        "custom": "application/x-pf-mime-control"
+      }
+    },
+    "compact_with_zend_128_mib": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 2776.8,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 533,
+        "ms": 3552.0,
+        "internal_status": "3003"
+      }
+    },
+    "stock_128_mib": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 2618.2,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 3402.1,
+        "internal_status": null,
+        "wasm_pages": 1739,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10,
+        "seed_mode": "binary",
+        "seed_ms": 2.33,
+        "boot_ms": 548.46,
+        "state_mode": "pages",
+        "database_ms": 2.34,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 70.84
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 3414.2,
+        "internal_status": null,
+        "wasm_pages": 1767,
+        "snapshot_bytes": 10436,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 2.51,
+        "boot_ms": 544.73,
+        "state_mode": "pages",
+        "state_export_ms": 5.38,
+        "database_ms": 2.51,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 88.85
+      },
+      "tampered": {
+        "http_status": 200,
+        "ms": 4072.0,
+        "internal_status": null,
+        "wasm_pages": 598,
+        "status": 422,
+        "error": "invalid_snapshot_signature"
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 4085.4,
+        "internal_status": null,
+        "wasm_pages": 1763,
+        "status": 200,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 2.5,
+        "boot_ms": 641.3,
+        "state_mode": "pages",
+        "database_ms": 2.5,
+        "state_decode_ms": 0.34,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 81.44
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 4630.8,
+        "internal_status": null,
+        "wasm_pages": 1779,
+        "snapshot_bytes": 25488,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 4.55,
+        "boot_ms": 693.48,
+        "state_mode": "pages",
+        "state_export_ms": 7.93,
+        "database_ms": 4.56,
+        "state_decode_ms": 0.43,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 364.92
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 4270.6,
+        "internal_status": null,
+        "wasm_pages": 1737,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 3.05,
+        "boot_ms": 731.13,
+        "state_mode": "pages",
+        "database_ms": 3.06,
+        "state_decode_ms": 0.94,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "queued_mail_jobs": 1
+      },
+      "mail_queue": {
+        "http_status": 200,
+        "ms": 4616.9,
+        "internal_status": null,
+        "wasm_pages": 1814,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 5.57,
+        "boot_ms": 1240.4,
+        "state_mode": "pages",
+        "database_ms": 5.57,
+        "state_decode_ms": 2.4,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "queued_mail_jobs": 1,
+        "completed_mail_jobs": 1,
+        "captured_mail_calls": 2
+      }
+    },
+    "compact_128_mib": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 4051.3,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 6206.6,
+        "internal_status": null,
+        "wasm_pages": 1588,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10,
+        "seed_mode": "binary",
+        "seed_ms": 2.68,
+        "boot_ms": 800.95,
+        "state_mode": "pages",
+        "database_ms": 2.68,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 125.67
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 6518.8,
+        "internal_status": null,
+        "wasm_pages": 1615,
+        "snapshot_bytes": 10440,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 2.5,
+        "boot_ms": 1072.62,
+        "state_mode": "pages",
+        "state_export_ms": 8.06,
+        "database_ms": 2.51,
+        "state_decode_ms": null,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 190.24
+      },
+      "tampered": {
+        "http_status": 200,
+        "ms": 4458.0,
+        "internal_status": null,
+        "wasm_pages": 447,
+        "status": 422,
+        "error": "invalid_snapshot_signature"
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 3488.6,
+        "internal_status": null,
+        "wasm_pages": 1612,
+        "status": 200,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ],
+        "seed_mode": "binary",
+        "seed_ms": 2.3,
+        "boot_ms": 588.49,
+        "state_mode": "pages",
+        "database_ms": 2.3,
+        "state_decode_ms": 0.34,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 74.1
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 3687.3,
+        "internal_status": null,
+        "wasm_pages": 1628,
+        "snapshot_bytes": 25488,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 2.55,
+        "boot_ms": 560.7,
+        "state_mode": "pages",
+        "state_export_ms": 6.12,
+        "database_ms": 2.55,
+        "state_decode_ms": 0.28,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "dispatch_ms": 299.39
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 3401.0,
+        "internal_status": null,
+        "wasm_pages": 1586,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 2.32,
+        "boot_ms": 610.52,
+        "state_mode": "pages",
+        "database_ms": 2.33,
+        "state_decode_ms": 0.78,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "queued_mail_jobs": 1
+      },
+      "mail_queue": {
+        "http_status": 200,
+        "ms": 3613.5,
+        "internal_status": null,
+        "wasm_pages": 1663,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "seed_mode": "binary",
+        "seed_ms": 2.51,
+        "boot_ms": 620.39,
+        "state_mode": "pages",
+        "database_ms": 2.51,
+        "state_decode_ms": 0.73,
+        "setup_migrations": {
+          "action_scheduler": true,
+          "variation_gallery": true
+        },
+        "queued_mail_jobs": 1,
+        "completed_mail_jobs": 1,
+        "captured_mail_calls": 2
+      }
+    }
+  },
+  "hosted": {
+    "stock": {
+      "app": 4974,
+      "binary": 11698,
+      "artifact_sha256": "30afed896d95e1dc48d7e01f6be058bbc75cd05625d5f2b68e0ffb0c0dfb1043",
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 94.7,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 906.3,
+          "internal_status": null,
+          "wasm_pages": 1739,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10,
+          "seed_mode": "binary",
+          "seed_ms": 4.5,
+          "boot_ms": 665.49,
+          "state_mode": "pages",
+          "database_ms": 4.51,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 87.71
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 888.1,
+          "internal_status": null,
+          "wasm_pages": 1767,
+          "snapshot_bytes": 10444,
+          "status": 201,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 3.69,
+          "boot_ms": 632.9,
+          "state_mode": "pages",
+          "state_export_ms": 6.39,
+          "database_ms": 3.7,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 101.69
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 100.6,
+          "internal_status": null,
+          "wasm_pages": 598,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 901.7,
+          "internal_status": null,
+          "wasm_pages": 1763,
+          "status": 200,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 4.13,
+          "boot_ms": 667.91,
+          "state_mode": "pages",
+          "database_ms": 4.13,
+          "state_decode_ms": 0.34,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 87.54
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1103.2,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce checkout returned HTTP 532, expected 200",
+      "provider_absence": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    },
+    "compact": {
+      "app": 4973,
+      "binary": 11697,
+      "artifact_sha256": "d58e36aaf5fe0a654b216f78a921bb6dddea6382fa0f6b31cc702a2de69fdb0f",
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 186.4,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 1121.4,
+          "internal_status": null,
+          "wasm_pages": 1588,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10,
+          "seed_mode": "binary",
+          "seed_ms": 4.73,
+          "boot_ms": 764.14,
+          "state_mode": "pages",
+          "database_ms": 4.74,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 102.15
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 1065.1,
+          "internal_status": null,
+          "wasm_pages": 1614,
+          "snapshot_bytes": 10440,
+          "status": 201,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 3.62,
+          "boot_ms": 680.19,
+          "state_mode": "pages",
+          "state_export_ms": 5.99,
+          "database_ms": 3.62,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 112.53
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 222.5,
+          "internal_status": null,
+          "wasm_pages": 447,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 1005.3,
+          "internal_status": null,
+          "wasm_pages": 1612,
+          "status": 200,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 3.64,
+          "boot_ms": 646.16,
+          "state_mode": "pages",
+          "database_ms": 3.64,
+          "state_decode_ms": 0.38,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 81.31
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1212.4,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce checkout returned HTTP 532, expected 200",
+      "provider_absence": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    },
+    "stock-repeat": {
+      "app": 4976,
+      "binary": 11700,
+      "artifact_sha256": "30afed896d95e1dc48d7e01f6be058bbc75cd05625d5f2b68e0ffb0c0dfb1043",
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 91.5,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 928.4,
+          "internal_status": null,
+          "wasm_pages": 1739,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10,
+          "seed_mode": "binary",
+          "seed_ms": 4.12,
+          "boot_ms": 684.73,
+          "state_mode": "pages",
+          "database_ms": 4.12,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 87.57
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 957.6,
+          "internal_status": null,
+          "wasm_pages": 1766,
+          "snapshot_bytes": 10440,
+          "status": 201,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 4.62,
+          "boot_ms": 698.58,
+          "state_mode": "pages",
+          "state_export_ms": 6.44,
+          "database_ms": 4.63,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 109.4
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 111.4,
+          "internal_status": null,
+          "wasm_pages": 598,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 878.4,
+          "internal_status": null,
+          "wasm_pages": 1763,
+          "status": 200,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 3.46,
+          "boot_ms": 653.32,
+          "state_mode": "pages",
+          "database_ms": 3.46,
+          "state_decode_ms": 0.3,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 86.42
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1109.7,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce checkout returned HTTP 532, expected 200",
+      "provider_absence": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    },
+    "compact-repeat": {
+      "app": 4975,
+      "binary": 11699,
+      "artifact_sha256": "d58e36aaf5fe0a654b216f78a921bb6dddea6382fa0f6b31cc702a2de69fdb0f",
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 92.9,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 900.0,
+          "internal_status": null,
+          "wasm_pages": 1588,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10,
+          "seed_mode": "binary",
+          "seed_ms": 3.17,
+          "boot_ms": 658.18,
+          "state_mode": "pages",
+          "database_ms": 3.17,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 82.86
+        },
+        "add": {
+          "http_status": 200,
+          "ms": 880.5,
+          "internal_status": null,
+          "wasm_pages": 1615,
+          "snapshot_bytes": 10440,
+          "status": 201,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 3.2,
+          "boot_ms": 631.27,
+          "state_mode": "pages",
+          "state_export_ms": 5.77,
+          "database_ms": 3.21,
+          "state_decode_ms": null,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 101.93
+        },
+        "tampered": {
+          "http_status": 200,
+          "ms": 107.2,
+          "internal_status": null,
+          "wasm_pages": 447,
+          "status": 422,
+          "error": "invalid_snapshot_signature"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 904.3,
+          "internal_status": null,
+          "wasm_pages": 1612,
+          "status": 200,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ],
+          "seed_mode": "binary",
+          "seed_ms": 4.23,
+          "boot_ms": 679.54,
+          "state_mode": "pages",
+          "database_ms": 4.24,
+          "state_decode_ms": 0.33,
+          "setup_migrations": {
+            "action_scheduler": true,
+            "variation_gallery": true
+          },
+          "dispatch_ms": 86.02
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1107.0,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce checkout returned HTTP 532, expected 200",
+      "provider_absence": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    }
+  }
+}

@@ -1,0 +1,453 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2706,
+  "plan": "FastEdge PAYG EUR",
+  "vantage": "HTTPS from the workstation to each generated FastEdge hostname",
+  "command": "python3 research/wasi-edge/fastedge-live.py <wasm> <results> --woocommerce --system-allocator --woo-stages",
+  "local_runner": "FastEdge Run 0.23.0, macOS arm64, 128 MiB limit",
+  "profile_source": "Native PHP get_included_files union from the add-to-cart and checkout requests for the same fixture.",
+  "profile_files": 1582,
+  "profile_source_bytes": 24123883,
+  "codec_options": {
+    "DEFLATE": "miniz_oxide 0.8.9, raw DEFLATE level 1, with decoded bytes kept until close",
+    "LZ4": "lz4_flex 0.14.0, safe block encoder and decoder",
+    "PHP SDK zlib": "miniz_oxide zlib wrapper at build time, uncompress from the PHP SDK at runtime",
+    "mixed": "Pick LZ4 for PHP files if it is smaller than raw and no more than 256 bytes larger than DEFLATE. Store incompressible files raw.",
+    "raw_budget_large": "Rank profiled files by source size descending, admit files while their estimated added bytes fit in 8 MiB.",
+    "raw_budget_small": "Rank profiled files by estimated added bytes ascending, admit files while the total fits in 2 MiB."
+  },
+  "artifacts": {
+    "packed-fixed": {
+      "bytes": 41238162,
+      "sha256": "e5d3ed9b00b1aa90cd16bf66a240bcd7948c88cc77dbd0f72438388bacc38a53",
+      "initial_wasm_pages": 550
+    },
+    "packed-all-hot": {
+      "bytes": 57698075,
+      "sha256": "922a88cfdf6588a6e23e7d4a73cb39a3e7470d8e6b3da2da2676865889f20b35",
+      "initial_wasm_pages": 800
+    },
+    "packed-budget": {
+      "bytes": 49136197,
+      "sha256": "ac90d3938638665e8e1eec86565afc814eb303be0bfa03cc5bfd5e258a87aff1",
+      "initial_wasm_pages": 670
+    },
+    "packed-small": {
+      "bytes": 43327474,
+      "sha256": "08c2c454ed1e099b869707fbee9cce4a641df9ef18de2ff6f0d5ee5e1cd7a80a",
+      "initial_wasm_pages": 582
+    },
+    "packed-lz4": {
+      "bytes": 45575537,
+      "sha256": "fd520bca4e5481271b9a7e0d8c81c23444bc17adf9dda18614d263e686562325",
+      "initial_wasm_pages": 613
+    },
+    "packed-zlib": {
+      "bytes": 41276141,
+      "sha256": "0b6678dc06d170d3dfac56782f3d22fa5697f7c95fc235837988da29df150fd8",
+      "initial_wasm_pages": 550
+    },
+    "packed-mixed": {
+      "bytes": 41565463,
+      "sha256": "ddb137b12319094242e15c91c348cb26b70e116026754ea0f6e9ba835e0980bd",
+      "initial_wasm_pages": 558
+    }
+  },
+  "hosted": {
+    "reference": {
+      "artifact_sha256": "e5d3ed9b00b1aa90cd16bf66a240bcd7948c88cc77dbd0f72438388bacc38a53",
+      "binary": 11570,
+      "allocator": "system",
+      "app": 4856,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 100.7,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 532,
+          "ms": 1101.7,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce catalog returned HTTP 532, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "profile": "DEFLATE reference",
+      "artifact": "packed-fixed"
+    },
+    "all-hot": {
+      "artifact_sha256": "922a88cfdf6588a6e23e7d4a73cb39a3e7470d8e6b3da2da2676865889f20b35",
+      "binary": 11566,
+      "allocator": "system",
+      "app": 4852,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 92.6,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 533,
+          "ms": 811.0,
+          "internal_status": "3002"
+        }
+      },
+      "failure": "WooCommerce catalog returned HTTP 533, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "profile": "All 1,582 profiled files raw",
+      "artifact": "packed-all-hot"
+    },
+    "budget": {
+      "artifact_sha256": "ac90d3938638665e8e1eec86565afc814eb303be0bfa03cc5bfd5e258a87aff1",
+      "binary": 11567,
+      "allocator": "system",
+      "app": 4853,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 232.2,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 533,
+          "ms": 1141.3,
+          "internal_status": "3002"
+        }
+      },
+      "failure": "WooCommerce catalog returned HTTP 533, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "profile": "113 largest profiled files raw",
+      "artifact": "packed-budget"
+    },
+    "small": {
+      "artifact_sha256": "08c2c454ed1e099b869707fbee9cce4a641df9ef18de2ff6f0d5ee5e1cd7a80a",
+      "binary": 11568,
+      "allocator": "system",
+      "app": 4854,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 251.5,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 1181.2,
+          "internal_status": null,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10
+        },
+        "add": {
+          "http_status": 532,
+          "ms": 1217.5,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce add returned HTTP 532, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "profile": "963 smallest profiled files raw",
+      "artifact": "packed-small"
+    },
+    "lz4": {
+      "artifact_sha256": "fd520bca4e5481271b9a7e0d8c81c23444bc17adf9dda18614d263e686562325",
+      "binary": 11569,
+      "allocator": "system",
+      "app": 4855,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 90.7,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 200,
+          "ms": 978.5,
+          "internal_status": null,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10
+        },
+        "add": {
+          "http_status": 533,
+          "ms": 990.6,
+          "internal_status": "3002"
+        }
+      },
+      "failure": "WooCommerce add returned HTTP 533, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "profile": "LZ4 for compressible files",
+      "artifact": "packed-lz4"
+    },
+    "zlib": {
+      "artifact_sha256": "0b6678dc06d170d3dfac56782f3d22fa5697f7c95fc235837988da29df150fd8",
+      "binary": 11571,
+      "allocator": "system",
+      "app": 4857,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 85.2,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 532,
+          "ms": 1107.6,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce catalog returned HTTP 532, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "profile": "DEFLATE packed, PHP SDK zlib decode",
+      "artifact": "packed-zlib"
+    },
+    "zlib-controls": {
+      "artifact_sha256": "0b6678dc06d170d3dfac56782f3d22fa5697f7c95fc235837988da29df150fd8",
+      "binary": 11572,
+      "allocator": "system",
+      "app": 4858,
+      "woo_stages": {
+        "catalog": {
+          "http_status": 200,
+          "ms": 1031.8,
+          "internal_status": null,
+          "status": 200,
+          "product": "WASI fixture product",
+          "product_id": 10
+        },
+        "add": {
+          "http_status": 532,
+          "ms": 1125.5,
+          "internal_status": "3010"
+        },
+        "cart": {
+          "http_status": 200,
+          "ms": 1072.3,
+          "internal_status": null,
+          "status": 200,
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        },
+        "checkout": {
+          "http_status": 532,
+          "ms": 1137.6,
+          "internal_status": "3010"
+        },
+        "order": {
+          "http_status": 200,
+          "ms": 1016.1,
+          "internal_status": null,
+          "status": 200,
+          "order": {
+            "order_id": 11,
+            "order_total": "12.00",
+            "order_status": "on-hold",
+            "payment_method": "bacs",
+            "item_count": 1,
+            "product_ids": [
+              10
+            ]
+          }
+        }
+      },
+      "failure": "One or more independent WooCommerce controls did not pass",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "profile": "PHP SDK zlib, independent controls",
+      "artifact": "packed-zlib"
+    },
+    "mixed": {
+      "artifact_sha256": "ddb137b12319094242e15c91c348cb26b70e116026754ea0f6e9ba835e0980bd",
+      "binary": 11573,
+      "allocator": "system",
+      "app": 4859,
+      "woo_stages": {
+        "anonymous": {
+          "http_status": 404,
+          "ms": 94.7,
+          "internal_status": null
+        },
+        "catalog": {
+          "http_status": 532,
+          "ms": 1105.0,
+          "internal_status": "3010"
+        }
+      },
+      "failure": "WooCommerce catalog returned HTTP 532, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "profile": "DEFLATE and LZ4 mixed",
+      "artifact": "packed-mixed"
+    }
+  },
+  "local": {
+    "all-hot": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 1934.1,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 533,
+        "ms": 2663.5,
+        "internal_status": "3002"
+      },
+      "diagnostic": "The runner backtrace reached zend_out_of_memory."
+    },
+    "lz4": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 1991.3,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 2561.2,
+        "internal_status": null,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 2583.4,
+        "internal_status": null,
+        "snapshot_bytes": 23968,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ]
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 3087.6,
+        "internal_status": null,
+        "status": 200,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ]
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 3059.0,
+        "internal_status": null,
+        "snapshot_bytes": 26384,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 3163.7,
+        "internal_status": null,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      }
+    },
+    "mixed": {
+      "anonymous": {
+        "http_status": 404,
+        "ms": 2028.6,
+        "internal_status": null
+      },
+      "catalog": {
+        "http_status": 200,
+        "ms": 3112.3,
+        "internal_status": null,
+        "status": 200,
+        "product": "WASI fixture product",
+        "product_id": 10
+      },
+      "add": {
+        "http_status": 200,
+        "ms": 3277.1,
+        "internal_status": null,
+        "snapshot_bytes": 23960,
+        "status": 201,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ]
+      },
+      "cart": {
+        "http_status": 200,
+        "ms": 2702.7,
+        "internal_status": null,
+        "status": 200,
+        "item_count": 1,
+        "product_ids": [
+          10
+        ]
+      },
+      "checkout": {
+        "http_status": 200,
+        "ms": 3192.6,
+        "internal_status": null,
+        "snapshot_bytes": 26428,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      },
+      "order": {
+        "http_status": 200,
+        "ms": 2691.4,
+        "internal_status": null,
+        "status": 200,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      }
+    }
+  }
+}

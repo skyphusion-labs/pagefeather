@@ -1,0 +1,380 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2702,
+  "local_runner": "FastEdge Run 0.23.0, macOS arm64",
+  "spin_runner": "Spin 4.3.1, macOS arm64",
+  "hosted_plan": "FastEdge PAYG EUR",
+  "hosted_vantage": "HTTPS from the workstation",
+  "artifacts": {
+    "base": {
+      "bytes": 80936910,
+      "sha256": "5814028d92a13f86cb00cccf2a7c4040176f479a5b004226bf9249e58893e0d5"
+    },
+    "compact": {
+      "bytes": 61097245,
+      "sha256": "f34492febe276af757a9aad87d80edb5b65b3b7a6ca0ed631a2f5041c72ff941"
+    },
+    "compressed": {
+      "bytes": 41225504,
+      "sha256": "e0f7a5098c6d62b4c604fad44dc41f0a51d993d6ebd3202a25046a2a1e617e20"
+    },
+    "cached": {
+      "bytes": 41226234,
+      "sha256": "31fbb09356c06103e209ca9929fea3bba152c3a3b9aab0970e9a2b5713de0a55"
+    }
+  },
+  "initial_pages": {
+    "base": 1136,
+    "compact": 833,
+    "compressed": 550
+  },
+  "local": {
+    "base-128": {
+      "memory_mib": 128,
+      "execution_ms": 1000,
+      "requests": {
+        "/": {
+          "error": "TimeoutError",
+          "ms": 12019.1
+        },
+        "/wordpress": {
+          "status": 500,
+          "ms": 11330.6,
+          "bytes": 21,
+          "internal_status": null
+        },
+        "/wordpress/proof": {
+          "status": 500,
+          "ms": 10876.9,
+          "bytes": 21,
+          "internal_status": null
+        }
+      }
+    },
+    "compact-128": {
+      "memory_mib": 128,
+      "execution_ms": 1000,
+      "requests": {
+        "/": {
+          "status": 200,
+          "ms": 4921.9,
+          "bytes": 83,
+          "internal_status": null
+        },
+        "/wordpress": {
+          "status": 500,
+          "ms": 5654.5,
+          "bytes": 21,
+          "internal_status": null
+        },
+        "/wordpress/proof": {
+          "status": 500,
+          "ms": 5339.1,
+          "bytes": 21,
+          "internal_status": null
+        }
+      }
+    },
+    "trace-focused-128": {
+      "memory_mib": 128,
+      "execution_ms": 1000,
+      "requests": {
+        "/wordpress/proof": {
+          "status": 500,
+          "ms": 13513.1,
+          "bytes": 1269,
+          "internal_status": null,
+          "php_heap_bytes": 38273024,
+          "php_next_allocation_bytes": 32768,
+          "woocommerce_file": "includes/class-wc-ajax.php"
+        }
+      }
+    },
+    "compressed-128": {
+      "memory_mib": 128,
+      "execution_ms": 1000,
+      "requests": {
+        "/": {
+          "status": 200,
+          "ms": 4754.9,
+          "bytes": 83,
+          "internal_status": null
+        },
+        "/wordpress": {
+          "status": 500,
+          "ms": 5809.9,
+          "bytes": 21,
+          "internal_status": null
+        },
+        "/wordpress/proof": {
+          "status": 500,
+          "ms": 6168.2,
+          "bytes": 21,
+          "internal_status": null
+        }
+      }
+    },
+    "compressed-128-long": {
+      "memory_mib": 128,
+      "execution_ms": 10000,
+      "requests": {
+        "/wordpress/proof": {
+          "status": 500,
+          "ms": 16322.5,
+          "bytes": 21,
+          "internal_status": null
+        }
+      }
+    },
+    "trace-compressed-128": {
+      "memory_mib": 128,
+      "execution_ms": 1000,
+      "requests": {
+        "/wordpress/proof": {
+          "status": 500,
+          "ms": 5039.1,
+          "bytes": 1420,
+          "internal_status": null,
+          "php_heap_bytes": 46661632,
+          "php_next_allocation_bytes": 32768,
+          "woocommerce_file": "includes/class-wc-template-loader.php"
+        }
+      }
+    },
+    "diagnostic-256": {
+      "memory_mib": 256,
+      "execution_ms": 10000,
+      "requests": {
+        "/": {
+          "status": 200,
+          "ms": 5391.7,
+          "bytes": 83,
+          "internal_status": null
+        },
+        "/wordpress": {
+          "status": 200,
+          "ms": 6572.7,
+          "bytes": 24283,
+          "internal_status": null
+        },
+        "/wordpress/proof": {
+          "status": 200,
+          "ms": 7559.1,
+          "bytes": 404,
+          "internal_status": null,
+          "woocommerce": {
+            "version": "11.2.1",
+            "store_status": 200,
+            "store_product": "WASI fixture product",
+            "cart_status": 201,
+            "cart_items": 1,
+            "checkout_status": 200,
+            "order_total": "12.00",
+            "order_status": "on-hold",
+            "payment_method": "bacs"
+          }
+        }
+      }
+    },
+    "malloc-128": {
+      "memory_mib": 128,
+      "execution_ms": 1000,
+      "requests": {
+        "/": {
+          "status": 200,
+          "ms": 4315.7,
+          "bytes": 83,
+          "internal_status": null
+        },
+        "/wordpress": {
+          "status": 200,
+          "ms": 7164.2,
+          "bytes": 24283,
+          "internal_status": null
+        },
+        "/wordpress/proof": {
+          "status": 200,
+          "ms": 20505.7,
+          "bytes": 404,
+          "internal_status": null,
+          "woocommerce": {
+            "version": "11.2.1",
+            "store_status": 200,
+            "store_product": "WASI fixture product",
+            "cart_status": 201,
+            "cart_items": 1,
+            "checkout_status": 200,
+            "order_total": "12.00",
+            "order_status": "on-hold",
+            "payment_method": "bacs"
+          }
+        }
+      }
+    },
+    "malloc-base-128": {
+      "memory_mib": 128,
+      "execution_ms": 1000,
+      "requests": {
+        "/wordpress/proof": {
+          "status": 533,
+          "ms": 6191.3,
+          "bytes": 20,
+          "internal_status": "3002"
+        }
+      }
+    },
+    "memory-trace-128": {
+      "memory_mib": 128,
+      "execution_ms": 1000,
+      "requests": {
+        "/wordpress/proof": {
+          "status": 500,
+          "ms": 7149.3,
+          "bytes": 1439,
+          "internal_status": null,
+          "php_heap_bytes": 46661632,
+          "php_next_allocation_bytes": 32768,
+          "woocommerce_file": "includes/class-wc-template-loader.php",
+          "wasm_pages_at_bailout": 1985
+        }
+      }
+    },
+    "cached-128": {
+      "memory_mib": 128,
+      "execution_ms": 1000,
+      "requests": {
+        "/": {
+          "status": 200,
+          "ms": 5808.4,
+          "bytes": 83,
+          "internal_status": null
+        },
+        "/wordpress": {
+          "status": 200,
+          "ms": 8863.7,
+          "bytes": 24283,
+          "internal_status": null
+        },
+        "/wordpress/proof": {
+          "status": 200,
+          "ms": 9145.3,
+          "bytes": 404,
+          "internal_status": null,
+          "woocommerce": {
+            "version": "11.2.1",
+            "store_status": 200,
+            "store_product": "WASI fixture product",
+            "cart_status": 201,
+            "cart_items": 1,
+            "checkout_status": 200,
+            "order_total": "12.00",
+            "order_status": "on-hold",
+            "payment_method": "bacs"
+          }
+        }
+      }
+    }
+  },
+  "hosted": [
+    {
+      "artifact_sha256": "5814028d92a13f86cb00cccf2a7c4040176f479a5b004226bf9249e58893e0d5",
+      "binary": 11556,
+      "app": 4842,
+      "failure": "<generated-origin>/wordpress/proof returned HTTP 500: b'PHP execution failed\\n'",
+      "app_removed": true,
+      "binary_removed": true,
+      "build": "Original packed fixture",
+      "allocator": "zend"
+    },
+    {
+      "artifact_sha256": "f34492febe276af757a9aad87d80edb5b65b3b7a6ca0ed631a2f5041c72ff941",
+      "binary": 11555,
+      "app": 4841,
+      "failure": "<generated-origin>/wordpress/proof returned HTTP 500: b'PHP execution failed\\n'",
+      "app_removed": true,
+      "binary_removed": true,
+      "build": "PHP whitespace stripped",
+      "allocator": "zend"
+    },
+    {
+      "artifact_sha256": "2071f0735153d4cd8c77ac24d76e09536c373a805d8a7856014b29083bedddba",
+      "binary": 11557,
+      "app": 4843,
+      "failure": "<generated-origin>/wordpress/proof returned HTTP 500: b'PHP execution failed\\n'",
+      "app_removed": true,
+      "binary_removed": true,
+      "build": "Whitespace-stripped fixture with PHP trace",
+      "allocator": "zend"
+    },
+    {
+      "artifact_sha256": "e0f7a5098c6d62b4c604fad44dc41f0a51d993d6ebd3202a25046a2a1e617e20",
+      "binary": 11558,
+      "app": 4844,
+      "failure": "<generated-origin>/wordpress/proof returned HTTP 500: b'PHP execution failed\\n'",
+      "app_removed": true,
+      "binary_removed": true,
+      "build": "Lossless filesystem compression",
+      "allocator": "zend"
+    },
+    {
+      "artifact_sha256": "e0f7a5098c6d62b4c604fad44dc41f0a51d993d6ebd3202a25046a2a1e617e20",
+      "binary": 11559,
+      "app": 4845,
+      "failure": "<generated-origin>/wordpress/proof returned HTTP 532: b'fastedge: Execution timeout'",
+      "app_removed": true,
+      "binary_removed": true,
+      "build": "Lossless filesystem compression",
+      "allocator": "system"
+    },
+    {
+      "artifact_sha256": "31fbb09356c06103e209ca9929fea3bba152c3a3b9aab0970e9a2b5713de0a55",
+      "binary": 11560,
+      "allocator": "system",
+      "app": 4846,
+      "failure": "<generated-origin>/wordpress/proof returned HTTP 532: b'fastedge: Execution timeout'",
+      "app_removed": true,
+      "binary_removed": true,
+      "build": "Lossless compression and decoded file reuse"
+    },
+    {
+      "artifact_sha256": "31fbb09356c06103e209ca9929fea3bba152c3a3b9aab0970e9a2b5713de0a55",
+      "binary": 11561,
+      "allocator": "system",
+      "app": 4847,
+      "failure": "<generated-origin>/wordpress/proof returned HTTP 532: b'fastedge: Execution timeout'",
+      "app_removed": true,
+      "binary_removed": true,
+      "build": "Lossless compression and decoded file reuse, homepage control",
+      "homepage_control": {
+        "status": 200,
+        "bytes": 24283,
+        "ms": 1009.0,
+        "title": true,
+        "complete_html": true,
+        "internal_status": null
+      }
+    }
+  ],
+  "spin_compressed": {
+    "wordpress": "7.2",
+    "title": "Pagefeather WASI fixture",
+    "post_count": 1,
+    "first_post": "Hello world!",
+    "init_count": 1,
+    "database": ":memory:",
+    "rest_status": 200,
+    "rest_post_title": "Hello world!",
+    "woocommerce": {
+      "version": "11.2.1",
+      "store_status": 200,
+      "store_product": "WASI fixture product",
+      "cart_status": 201,
+      "cart_items": 1,
+      "checkout_status": 200,
+      "order_total": "12.00",
+      "order_status": "on-hold",
+      "payment_method": "bacs"
+    },
+    "homepage_bytes": 24283
+  }
+}

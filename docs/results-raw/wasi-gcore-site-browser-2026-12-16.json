@@ -1,0 +1,205 @@
+{
+  "change_request": 2712,
+  "cases": {
+    "single_app": {
+      "artifact_sha256": "607aace6eb5db26a15149b6a2bf2af5ac345adab675842daa6f44afb36882642",
+      "binary": 11586,
+      "app": 4872,
+      "site": {
+        "private_gate": {
+          "status": 404,
+          "ms": 93.1
+        },
+        "initial_homepage": {
+          "status": 531,
+          "ms": 246.7
+        }
+      },
+      "failure": "WordPress site initial_homepage returned HTTP 531, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true
+    },
+    "assets_app": {
+      "artifact_sha256": "0ff1461669d5ccb48bd56af35f5f1b179b3d64cb84832e6e6912bdf33bfdbb89",
+      "binary": 11587,
+      "assets_binary": 11588,
+      "assets_sha256": "c3272b384d84bed23904a5f99cbc8676fe0ca7cd31689bc10f3180992801487a",
+      "assets_app": 4873,
+      "app": 4874,
+      "site": {
+        "private_gate": {
+          "status": 404,
+          "ms": 88.3
+        },
+        "initial_homepage": {
+          "status": 200,
+          "ms": 642.6
+        },
+        "wordpress_denies_unauthenticated_write": {
+          "status": 401,
+          "ms": 548.3,
+          "code": "rest_cannot_create"
+        },
+        "setup": {
+          "status": 201,
+          "ms": 866.7
+        },
+        "setup_replay": {
+          "status": 409,
+          "ms": 463.4
+        },
+        "create_post": {
+          "status": 201,
+          "ms": 637.1,
+          "post_id": 4
+        },
+        "read_post": {
+          "status": 200,
+          "ms": 494.8
+        },
+        "update_post": {
+          "status": 200,
+          "ms": 674.1
+        },
+        "read_updated_post": {
+          "status": 200,
+          "ms": 497.2
+        },
+        "updated_homepage": {
+          "status": 200,
+          "ms": 539.7,
+          "bytes": 21142
+        },
+        "login_form": {
+          "status": 502,
+          "ms": 548.2,
+          "bytes": 27
+        }
+      },
+      "failure": "WordPress browser login_form returned HTTP 502, expected 200",
+      "app_removed": true,
+      "assets_app_removed": true,
+      "binary_removed": true,
+      "assets_binary_removed": true,
+      "secret_removed": true
+    },
+    "wordpress_default_status": {
+      "artifact_sha256": "212f447c328ef2e718b33175776417ceab09120d53726a44278edfe1d75f289c",
+      "binary": 11589,
+      "assets_binary": 11590,
+      "assets_sha256": "3edfa8f65cd65a3a5f3094baf319aac695d4cf56e01709e0de38499e0193c8fb",
+      "assets_app": 4875,
+      "app": 4876,
+      "site": {
+        "private_gate": {
+          "status": 404,
+          "ms": 89.2
+        },
+        "initial_homepage": {
+          "status": 200,
+          "ms": 634.9
+        },
+        "wordpress_denies_unauthenticated_write": {
+          "status": 401,
+          "ms": 526.5,
+          "code": "rest_cannot_create"
+        },
+        "setup": {
+          "status": 201,
+          "ms": 935.3
+        },
+        "setup_replay": {
+          "status": 409,
+          "ms": 515.2
+        },
+        "create_post": {
+          "status": 201,
+          "ms": 656.8,
+          "post_id": 4
+        },
+        "read_post": {
+          "status": 200,
+          "ms": 571.6
+        },
+        "update_post": {
+          "status": 200,
+          "ms": 674.7
+        },
+        "read_updated_post": {
+          "status": 200,
+          "ms": 558.8
+        },
+        "updated_homepage": {
+          "status": 200,
+          "ms": 593.3,
+          "bytes": 21142
+        },
+        "login_form": {
+          "status": 200,
+          "ms": 489.7,
+          "bytes": 1051
+        },
+        "admin_redirect": {
+          "status": 302,
+          "ms": 464.6,
+          "bytes": 21
+        },
+        "login_submit": {
+          "status": 302,
+          "ms": 847.8,
+          "bytes": 10,
+          "cookies": 2
+        },
+        "admin": {
+          "status": 200,
+          "ms": 669.4,
+          "bytes": 110970
+        },
+        "core_css": {
+          "status": 200,
+          "ms": 110.1,
+          "bytes": 62633
+        },
+        "core_javascript": {
+          "status": 200,
+          "ms": 180.4,
+          "bytes": 87553
+        }
+      },
+      "homepage_request_ms": [
+        556.2,
+        514.9,
+        522.9,
+        500.1,
+        500.6,
+        525.3,
+        478.2,
+        480.3,
+        487.7,
+        493.1,
+        508.9,
+        509.5
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "assets_app_removed": true,
+      "binary_removed": true,
+      "assets_binary_removed": true,
+      "secret_removed": true
+    }
+  },
+  "database_check": {
+    "revision": 4,
+    "wordpress_session_record": true
+  },
+  "isolated_workers_and_d1_databases_removed": true
+}

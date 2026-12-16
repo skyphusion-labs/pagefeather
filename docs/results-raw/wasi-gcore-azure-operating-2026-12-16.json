@@ -1,0 +1,958 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2746,
+  "plan": "FastEdge PAYG EUR",
+  "vantage": "Operator laptop over HTTPS to a generated FastEdge hostname and verified MySQL TLS to Azure",
+  "terraform": {
+    "version": "1.17.3",
+    "gcore_provider": "0.37.3",
+    "azurerm_provider": "4.81.0",
+    "azure_plan_create_count": 22,
+    "azure_apply_complete": true,
+    "azure_resources_created": 22
+  },
+  "wrangler": "4.107.0",
+  "azure": {
+    "region": "eastus",
+    "sku": "B_Standard_B1ms",
+    "server_version": "8.0.46-azure",
+    "tls_cipher": "TLS_AES_128_GCM_SHA256",
+    "fresh_wordpress_install": true,
+    "independent_provisioning_check": {
+      "server_ready": true,
+      "matching_firewall_rules": 16,
+      "planned_firewall_rules": 16,
+      "parameter_matches": {
+        "log_bin_trust_function_creators": true,
+        "require_secure_transport": true,
+        "sql_mode": true,
+        "tls_version": true
+      }
+    },
+    "relay": "workers.dev with TLS-verified Hyperdrive and query caching disabled"
+  },
+  "before_relay_firewall_readiness": [
+    {
+      "deployment": {
+        "app_id": 4983,
+        "binary_id": 11707,
+        "sha256": "fcea63cee08cefc980977bb495d60c5c75c2f8694a0fce05c70e4649f93b0c38"
+      }
+    },
+    {
+      "case": "read_method",
+      "status": 404,
+      "wall_ms": 92,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "unauthorized",
+      "status": 404,
+      "wall_ms": 83,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "invalid",
+      "status": 400,
+      "wall_ms": 705,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "commit",
+      "status": 502,
+      "wall_ms": 792,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "independent_state": "other"
+    }
+  ],
+  "azure_transaction": [
+    {
+      "deployment": {
+        "app_id": 4983,
+        "binary_id": 11707,
+        "sha256": "fcea63cee08cefc980977bb495d60c5c75c2f8694a0fce05c70e4649f93b0c38"
+      }
+    },
+    {
+      "case": "read_method",
+      "status": 404,
+      "wall_ms": 86,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "unauthorized",
+      "status": 404,
+      "wall_ms": 102,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "invalid",
+      "status": 400,
+      "wall_ms": 294,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "commit",
+      "status": 200,
+      "wall_ms": 506,
+      "cache_control": "no-store",
+      "build_matches": true
+    },
+    {
+      "case": "identical_request",
+      "status": 409,
+      "wall_ms": 502,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "stale",
+      "status": 409,
+      "wall_ms": 434,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "independent_commit_and_rollback": true
+    },
+    {
+      "case": "competing_commit",
+      "status": 200,
+      "wall_ms": 440,
+      "cache_control": "no-store",
+      "build_matches": true
+    },
+    {
+      "case": "competing_conflict",
+      "status": 409,
+      "wall_ms": 575,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "independent_competing_write": true
+    },
+    {
+      "homepage_attempt": 1,
+      "passed": false,
+      "status": 532,
+      "ms": 1314.1,
+      "build": null,
+      "cache": null,
+      "no_store": false
+    },
+    {
+      "homepage_attempt": 2,
+      "passed": false,
+      "status": 532,
+      "ms": 1467.4,
+      "build": null,
+      "cache": null,
+      "no_store": false
+    },
+    {
+      "homepage_attempt": 3,
+      "passed": false,
+      "status": 502,
+      "ms": 798.4,
+      "build": "0a4675e22891",
+      "cache": null,
+      "no_store": false
+    },
+    {
+      "homepage_attempt": 4,
+      "passed": false,
+      "status": 502,
+      "ms": 806.6,
+      "build": "0a4675e22891",
+      "cache": null,
+      "no_store": false
+    },
+    {
+      "homepage_attempt": 5,
+      "passed": false,
+      "status": 502,
+      "ms": 851.2,
+      "build": "0a4675e22891",
+      "cache": null,
+      "no_store": false
+    }
+  ],
+  "initial": {
+    "deployment": {
+      "app_id": 4983,
+      "binary_id": 11707,
+      "sha256": "fcea63cee08cefc980977bb495d60c5c75c2f8694a0fce05c70e4649f93b0c38"
+    },
+    "rollout": [
+      {
+        "status": 200,
+        "build": "0a4675e22891"
+      }
+    ],
+    "checks": [
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 101.8,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 92.0,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 394.7,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 502,
+          "ms": 798.7,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 105.4,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 91.9,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 245.5,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 502,
+          "ms": 796.9,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 102.6,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 92.8,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 328.6,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 502,
+          "ms": 796.7,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      }
+    ]
+  },
+  "update": {
+    "deployment": {
+      "app_id": 4983,
+      "binary_id": 11709,
+      "sha256": "dc62faab35440cfd8c1b709f2f93b04b0b70f223388d542940dad72a41ec9c46"
+    },
+    "rollout": [
+      {
+        "status": 200,
+        "build": "0a4675e22891"
+      },
+      {
+        "status": 200,
+        "build": "05eeef7489c3"
+      }
+    ],
+    "checks": [
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 97.4,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 94.9,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 266.6,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 502,
+          "ms": 803.0,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 124.2,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 95.8,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 239.5,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 502,
+          "ms": 793.7,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 102.4,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 89.0,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 237.5,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 502,
+          "ms": 800.8,
+          "build": "05eeef7489c3",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      }
+    ]
+  },
+  "rollback": {
+    "deployment": {
+      "app_id": 4983,
+      "binary_id": 11710,
+      "sha256": "fcea63cee08cefc980977bb495d60c5c75c2f8694a0fce05c70e4649f93b0c38"
+    },
+    "rollout": [
+      {
+        "status": 200,
+        "build": "05eeef7489c3"
+      },
+      {
+        "status": 200,
+        "build": "0a4675e22891"
+      }
+    ],
+    "checks": [
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 106.1,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 89.3,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 256.7,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 1072.4,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 107.7,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 111.0,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 281.7,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 502,
+          "ms": 803.5,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 106.0,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 96.9,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 219.6,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 502,
+          "ms": 796.1,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      }
+    ]
+  },
+  "warm_timeout_trial": {
+    "deployment": {
+      "app_id": 4983,
+      "binary_id": 11711,
+      "sha256": "4f8081d5512617549ecf29191793f39d94045b954a317134efefdb55003af0c3"
+    },
+    "rollout": [
+      {
+        "status": 200,
+        "build": "0a4675e22891"
+      },
+      {
+        "status": 200,
+        "build": "0a4675e22891"
+      },
+      {
+        "status": 200,
+        "build": "3c0344c545c8"
+      }
+    ],
+    "checks": [
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 96.7,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 85.1,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 339.2,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 532,
+          "ms": 1098.8,
+          "build": null,
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 98.3,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 87.0,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 301.6,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 532,
+          "ms": 1182.1,
+          "build": null,
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 107.9,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 94.0,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 282.6,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 532,
+          "ms": 1119.0,
+          "build": null,
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 96.5,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 85.7,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 280.2,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 532,
+          "ms": 1173.6,
+          "build": null,
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 108.3,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 100.3,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 330.2,
+          "build": "3c0344c545c8",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 532,
+          "ms": 1101.0,
+          "build": null,
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        }
+      }
+    ]
+  },
+  "restored": {
+    "deployment": {
+      "app_id": 4983,
+      "binary_id": 11713,
+      "sha256": "fcea63cee08cefc980977bb495d60c5c75c2f8694a0fce05c70e4649f93b0c38"
+    },
+    "rollout": [
+      {
+        "status": 200,
+        "build": "3c0344c545c8"
+      },
+      {
+        "status": 200,
+        "build": "0a4675e22891"
+      }
+    ],
+    "checks": [
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 107.4,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 91.0,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 384.8,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 923.6,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 98.8,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 92.7,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 294.9,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 888.2,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 96.2,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 91.5,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 303.5,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 756.3,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 95.4,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 97.5,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 233.7,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 788.4,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        }
+      },
+      {
+        "php_control": {
+          "status": 200,
+          "ms": 100.6,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 90.1,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 212.6,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 913.2,
+          "build": "0a4675e22891",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        }
+      }
+    ]
+  },
+  "independent_mysql": {
+    "rows_survived_update": true,
+    "rows_survived_rollback": true,
+    "restored_rows_match": true,
+    "restored_wordpress_user_count": 1
+  },
+  "resources_absent": {
+    "fastedge": {
+      "app_absent": true,
+      "binary_absent": true,
+      "binary_11707_absent": true,
+      "binary_11709_absent": true,
+      "binary_11710_absent": true,
+      "binary_11711_absent": true,
+      "binary_11713_absent": true,
+      "secret_absent": true
+    },
+    "relay": {
+      "worker": true,
+      "app": true,
+      "restore": true
+    },
+    "azure": {
+      "group_absent": true,
+      "server_absent": true
+    }
+  }
+}

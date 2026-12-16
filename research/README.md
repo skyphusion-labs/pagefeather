@@ -9,6 +9,7 @@ Research prototypes and research gates. Each one answered a question about runni
 - `wp-cli-1258` a local harness that checks whether the real `wp-cli.phar` runs in the PHP runtime (issue #1258). Write-up: [docs/research/spikes/wp-cli-1258.md](../docs/research/spikes/wp-cli-1258.md).
 - `bq1211-boot-stmt-probe` why a statement on a boot request costs 2.5x a warm one (#2202, sprint bq1211): a token-gated probe Worker, a runner that deploys, samples, tears down and reads every resource back 404, and a seed. The lead runs it; nothing here runs in CI except its offline tests.
 - [bunny-edge](bunny-edge/README.md) tests whether the Pagefeather engine can serve WordPress with Bunny Database and fit the Edge Scripting limits.
+- [wasi-edge](wasi-edge/README.md) checks PHP and WordPress core code in a standard WASI HTTP component.
 - `tx` and `http` two research gates (SQL transactions through `$wpdb`, issue #60; the HTTP bridge). They need a built site and, for the HTTP gate, an echo server. Findings: [docs/research/approach-b.md](../docs/research/approach-b.md).
 
 The WordPress runtime that these prototypes grew into is `runtime/` (it was `spikes/b2-wordpress`).

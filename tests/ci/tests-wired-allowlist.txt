@@ -17,3 +17,6 @@ research/tx/test-tx-route.php | a test-only mu-plugin (a fixture) that research/
 # A teardown, not a test: it DELETES what tests/a2/probe.sh made on a live Cloudflare account (the Worker wp-a2-probe, two Hyperdrive
 # configs and a token) and needs CLOUDFLARE_API_TOKEN. CI has no such credential and must never run a destroy.
 tests/a2/destroy-probe.sh | live teardown of the approach A probe on a Cloudflare account; needs CLOUDFLARE_API_TOKEN and destroys resources
+#
+# Builds the control and socket fixtures for the operator's live FastEdge permission check.
+research/wasi-edge/socket-probe.sh | builds WASI binaries for the live FastEdge socket permission check; performs no hosted assertion itself

@@ -1,0 +1,519 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2736,
+  "runtime_source_base": "666e3c00",
+  "hosted_plan": "FastEdge PAYG EUR",
+  "local_runtime": "FastEdge Run 0.23.0 arm64",
+  "local_guest_memory_mib": 128,
+  "local_checkout_harness": "verify_woo_stages with system allocator, binary seed, and signed page state",
+  "local": {
+    "woo-cold-1": {
+      "anonymous": {
+        "http_status": 404,
+        "internal_status": null,
+        "ms": 20099.6
+      }
+    },
+    "woo-warm-1": {
+      "anonymous": {
+        "http_status": 404,
+        "internal_status": null,
+        "ms": 20813.3
+      },
+      "catalog": {
+        "http_status": 533,
+        "internal_status": "3002",
+        "ms": 26826.8
+      }
+    },
+    "woo-readonly-1": {
+      "anonymous": {
+        "http_status": 404,
+        "internal_status": null,
+        "ms": 29382.5
+      },
+      "catalog": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 38496.5,
+        "boot_ms": 2625.67,
+        "dispatch_ms": 638.75
+      },
+      "add": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 36673.6,
+        "boot_ms": 4119.39,
+        "dispatch_ms": 1314.74,
+        "state_export_ms": 17.45
+      },
+      "tampered": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 24794.5
+      },
+      "cart": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 32046.0,
+        "boot_ms": 2412.45,
+        "dispatch_ms": 166.96
+      },
+      "checkout": {
+        "http_status": 531,
+        "internal_status": "3020",
+        "ms": 53653.7
+      }
+    },
+    "woo-digest-1": {
+      "anonymous": {
+        "http_status": 404,
+        "internal_status": null,
+        "ms": 13763.5
+      },
+      "catalog": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 14030.6,
+        "boot_ms": 1591.32,
+        "dispatch_ms": 508.2
+      },
+      "add": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 20228.5,
+        "boot_ms": 3908.02,
+        "dispatch_ms": 465.59,
+        "state_export_ms": 10.25
+      },
+      "tampered": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 11001.3
+      },
+      "cart": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 10528.1,
+        "boot_ms": 1038.26,
+        "dispatch_ms": 190.78
+      },
+      "checkout": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 8657.7,
+        "boot_ms": 1266.24,
+        "dispatch_ms": 1292.5,
+        "state_export_ms": 11.26,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      },
+      "order": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 8923.6,
+        "boot_ms": 1288.86,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      }
+    },
+    "woo-stock-digest-1": {
+      "anonymous": {
+        "http_status": 404,
+        "internal_status": null,
+        "ms": 2668.1
+      },
+      "catalog": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 3411.0,
+        "boot_ms": 601.77,
+        "dispatch_ms": 112.86
+      },
+      "add": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 4283.1,
+        "boot_ms": 542.87,
+        "dispatch_ms": 124.39,
+        "state_export_ms": 4.25
+      },
+      "tampered": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 2205.1
+      },
+      "cart": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 6005.4,
+        "boot_ms": 1408.64,
+        "dispatch_ms": 170.24
+      },
+      "checkout": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 5490.3,
+        "boot_ms": 555.61,
+        "dispatch_ms": 571.26,
+        "state_export_ms": 6.92,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      },
+      "order": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 5585.8,
+        "boot_ms": 787.6,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      }
+    },
+    "woo-repo-digest-1": {
+      "anonymous": {
+        "http_status": 404,
+        "internal_status": null,
+        "ms": 2771.0
+      },
+      "catalog": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 3776.3,
+        "boot_ms": 764.27,
+        "dispatch_ms": 128.71
+      },
+      "add": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 4049.6,
+        "boot_ms": 611.17,
+        "dispatch_ms": 141.28,
+        "state_export_ms": 5.19
+      },
+      "tampered": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 4006.5
+      },
+      "cart": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 4476.3,
+        "boot_ms": 739.42,
+        "dispatch_ms": 205.35
+      },
+      "checkout": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 6573.7,
+        "boot_ms": 787.37,
+        "dispatch_ms": 864.48,
+        "state_export_ms": 16.04,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      },
+      "order": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 4936.7,
+        "boot_ms": 767.57,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      }
+    },
+    "woo-repo-default-1": {
+      "anonymous": {
+        "http_status": 404,
+        "internal_status": null,
+        "ms": 2660.9
+      },
+      "catalog": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 3713.4,
+        "boot_ms": 566.26,
+        "dispatch_ms": 123.98
+      },
+      "add": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 5395.5,
+        "boot_ms": 848.5,
+        "dispatch_ms": 285.04,
+        "state_export_ms": 7.17
+      },
+      "tampered": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 4253.5
+      },
+      "cart": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 6465.1,
+        "boot_ms": 1209.1,
+        "dispatch_ms": 292.8
+      },
+      "checkout": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 7569.5,
+        "boot_ms": 1235,
+        "dispatch_ms": 1056.03,
+        "state_export_ms": 5.96,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      },
+      "order": {
+        "http_status": 200,
+        "internal_status": null,
+        "ms": 6572.1,
+        "boot_ms": 1264.25,
+        "order": {
+          "order_id": 11,
+          "order_total": "12.00",
+          "order_status": "on-hold",
+          "payment_method": "bacs",
+          "item_count": 1,
+          "product_ids": [
+            10
+          ]
+        }
+      }
+    }
+  },
+  "hosted": {
+    "live-opcache-digest-1": {
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "internal_status": null,
+          "ms": 90.4
+        },
+        "catalog": {
+          "http_status": 533,
+          "internal_status": "3002",
+          "ms": 1010.9
+        }
+      },
+      "artifact_sha256": "9e299ecb92bd1eaa6103a09601641be417e96e6cb11c48e56c86c9f964de3757",
+      "failure": "WooCommerce catalog returned HTTP 533, expected 200",
+      "resources_absent": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    },
+    "live-opcache-digest-2": {
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "internal_status": null,
+          "ms": 87.3
+        },
+        "catalog": {
+          "http_status": 533,
+          "internal_status": "3002",
+          "ms": 994.0
+        }
+      },
+      "artifact_sha256": "9e299ecb92bd1eaa6103a09601641be417e96e6cb11c48e56c86c9f964de3757",
+      "failure": "WooCommerce catalog returned HTTP 533, expected 200",
+      "resources_absent": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    },
+    "live-stock-digest-1": {
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "internal_status": null,
+          "ms": 101.6
+        },
+        "catalog": {
+          "http_status": 200,
+          "internal_status": null,
+          "ms": 1078.3,
+          "boot_ms": 752.83
+        },
+        "add": {
+          "http_status": 200,
+          "internal_status": null,
+          "ms": 1106.9,
+          "boot_ms": 732.55,
+          "state_export_ms": 5.8
+        },
+        "tampered": {
+          "http_status": 200,
+          "internal_status": null,
+          "ms": 314.9
+        },
+        "cart": {
+          "http_status": 200,
+          "internal_status": null,
+          "ms": 1034.9,
+          "boot_ms": 657.78
+        },
+        "checkout": {
+          "http_status": 532,
+          "internal_status": "3010",
+          "ms": 1133.1
+        }
+      },
+      "artifact_sha256": "01873bb70073e8b576fecf7ca17797b39dcfcb0ec7e310e93ce9f77b8e373d3a",
+      "failure": "WooCommerce checkout returned HTTP 532, expected 200",
+      "resources_absent": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    },
+    "live-stock-digest-2": {
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "internal_status": null,
+          "ms": 97.7
+        },
+        "catalog": {
+          "http_status": 532,
+          "internal_status": "3010",
+          "ms": 1098.3
+        }
+      },
+      "artifact_sha256": "01873bb70073e8b576fecf7ca17797b39dcfcb0ec7e310e93ce9f77b8e373d3a",
+      "failure": "WooCommerce catalog returned HTTP 532, expected 200",
+      "resources_absent": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    },
+    "live-repo-digest": {
+      "checks": {
+        "anonymous": {
+          "http_status": 404,
+          "internal_status": null,
+          "ms": 355.8
+        },
+        "catalog": {
+          "http_status": 200,
+          "internal_status": null,
+          "ms": 1077.6,
+          "boot_ms": 747.68
+        },
+        "add": {
+          "http_status": 200,
+          "internal_status": null,
+          "ms": 1075.8,
+          "boot_ms": 733.48,
+          "state_export_ms": 6.46
+        },
+        "tampered": {
+          "http_status": 200,
+          "internal_status": null,
+          "ms": 122.8
+        },
+        "cart": {
+          "http_status": 200,
+          "internal_status": null,
+          "ms": 996.7,
+          "boot_ms": 646.6
+        },
+        "checkout": {
+          "http_status": 532,
+          "internal_status": "3010",
+          "ms": 1159.3
+        }
+      },
+      "artifact_sha256": "77d67198146614a09de3067e1fc03fd9bad27d0d4f69a27e9d00307afb6400bb",
+      "failure": "WooCommerce checkout returned HTTP 532, expected 200",
+      "resources_absent": {
+        "app": true,
+        "binary": true,
+        "secret": true,
+        "signing_secret": true
+      }
+    }
+  },
+  "opcache_file_control": {
+    "cached_value_in_fresh_process": 22,
+    "value_after_removing_cache": 29,
+    "primed_files": 12
+  },
+  "local_observed_failures": {
+    "woo-cold-1": "The catalog exceeded the local HTTP client timeout.",
+    "woo-warm-1": "The guest reported a PHP memory allocation failure while preparing an uncached script.",
+    "woo-readonly-1": "The guest exhausted memory while the embedded filesystem decompressed the SQLite seed during checkout export."
+  },
+  "seed_digest_control": "Unchanged, edited, shrunk, zero-extended, and nonzero-extended images produced the same page deltas as byte comparison.",
+  "built_artifacts_sha256": {
+    "opcache_with_seed_digests": "9e299ecb92bd1eaa6103a09601641be417e96e6cb11c48e56c86c9f964de3757",
+    "stock_with_seed_digests": "01873bb70073e8b576fecf7ca17797b39dcfcb0ec7e310e93ce9f77b8e373d3a",
+    "repo_stock_with_seed_digests": "77d67198146614a09de3067e1fc03fd9bad27d0d4f69a27e9d00307afb6400bb",
+    "repo_stock_default": "043e3a8345e31ccbb631838785be8ba68349075461b7dc5dc2251746894ad330"
+  },
+  "shared_conformance_bucket_used": false
+}
