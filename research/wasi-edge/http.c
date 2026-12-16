@@ -33,7 +33,7 @@ static struct guest_headers *active_guest_headers;
 static int capture_guest_headers(sapi_headers_struct *headers)
 {
     struct guest_headers *page = active_guest_headers;
-    page->status = headers->http_response_code;
+    page->status = headers->http_response_code ? headers->http_response_code : 200;
     bool explicit_public = false;
     bool unsafe = false;
     bool html = false;
@@ -96,6 +96,7 @@ struct site_request {
     size_t cookie_count;
     uint16_t status;
     bool header_overflow;
+    bool cache_candidate;
 };
 
 static struct site_request *active_site_request;
@@ -114,6 +115,9 @@ static int capture_site_headers(sapi_headers_struct *headers)
 {
     struct site_request *site = active_site_request;
     site->status = headers->http_response_code ? headers->http_response_code : 200;
+    if (active_guest_headers) {
+        capture_guest_headers(headers);
+    }
     zend_llist_position position;
     for (sapi_header_struct *entry = zend_llist_get_first_ex(&headers->headers, &position); entry;
          entry = zend_llist_get_next_ex(&headers->headers, &position)) {
@@ -251,6 +255,7 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
             const char *disposition = active_site_request->disposition;
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_CONTENT_TYPE", request_type, strlen(request_type), 0);
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_CONTENT_DISPOSITION", disposition, strlen(disposition), 0);
+            REGISTER_MAIN_BOOL_CONSTANT("PF_WASI_SITE_CACHE_CANDIDATE", active_site_request->cache_candidate, 0);
             const char *cookie = active_site_request->cookie_header;
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SITE_COOKIE", cookie, strlen(cookie), 0);
 
@@ -1327,6 +1332,27 @@ static bool read_site_header(pf_http_types_borrow_incoming_request_t request, co
     return valid;
 }
 
+static bool public_site_cache_enabled(void)
+{
+#ifdef PF_FASTEDGE_CACHE
+    const char *mode = getenv("PF_WASI_SITE_CACHE");
+    return public_site_enabled() && mode && strcmp(mode, "1") == 0;
+#else
+    return false;
+#endif
+}
+
+static bool site_home_cache_slot(char slot[320], const char *origin, const char *authority, const char *revision)
+{
+#ifdef PF_WASI_BUILD_ID
+    const char *build = PF_WASI_BUILD_ID;
+#else
+    const char *build = "unversioned";
+#endif
+    int length = snprintf(slot, 320, "pf-wasi-site-home/%s/%s/%s/%s", build, origin, authority, revision);
+    return length > 0 && length < 320;
+}
+
 static void send_site_request(pf_http_types_borrow_incoming_request_t request, const proxy_string_t *uri,
                               const char *method, pf_http_types_own_response_outparam_t out)
 {
@@ -1353,6 +1379,11 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     struct response_body *changed = write ? calloc(1, sizeof(*changed)) : NULL;
     char revision[REVISION_SIZE];
     site.snapshot = changed;
+    bool cache_mode = public_site_cache_enabled();
+    bool use_cache = cache_mode && !write && matches_route(uri, "/site/") && !skip_guest_cache(request);
+    const char *cache_state = cache_mode ? "BYPASS" : NULL;
+    struct guest_headers cache_policy = {0};
+    char slot[320];
 
     if (!read_site_header(request, "authorization", site.authorization, sizeof(site.authorization))
         || !read_site_header(request, "cookie", site.cookie_header, sizeof(site.cookie_header))
@@ -1366,12 +1397,23 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
 
     uint16_t current = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_GET, NULL, snapshot, revision);
     if (current != 200 && current != 204) goto finish;
+    if (use_cache && site_home_cache_slot(slot, input.origin, authority, revision)) {
+        enum cache_lookup lookup = lookup_guest(slot, body);
+        if (lookup == CACHE_HIT) {
+            send_response_with_etag(out, 200, "text/html; charset=utf-8", body->bytes, body->length,
+                                    NULL, "HIT", NULL, NULL);
+            goto release;
+        }
+        site.cache_candidate = lookup == CACHE_MISS;
+    }
 
     active_site_request = &site;
+    active_guest_headers = site.cache_candidate ? &cache_policy : NULL;
     active_upload = &input;
     const char program[] = "require '/pf-site/site.php';";
     bool rendered = run_php(body, program, sizeof(program) - 1, current == 200 ? snapshot : NULL);
     active_upload = NULL;
+    active_guest_headers = NULL;
     active_site_request = NULL;
     if (!rendered || site.header_overflow || site.status < 200 || site.status > 599) goto finish;
 
@@ -1394,12 +1436,16 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     type = site.content_type[0] ? site.content_type : "text/html; charset=utf-8";
     bytes = body->bytes;
     length = body->length;
+    if (site.cache_candidate && cache_policy.cacheable && status == 200 && store_guest(slot, body)) {
+        cache_state = "MISS";
+    }
 
 finish:
     if (body && bytes == body->bytes) {
         pf_http_types_own_fields_t fields = pf_http_types_constructor_fields();
         append_header(fields, "content-type", type);
         append_uncached_headers(fields);
+        if (cache_state) append_header(fields, "x-pagefeather-guest-cache", cache_state);
         if (site.location[0]) append_header(fields, "location", site.location);
         for (size_t i = 0; i < site.cookie_count; i++) {
             append_header(fields, "set-cookie", site.cookies[i]);
@@ -1408,6 +1454,7 @@ finish:
     } else {
         send_response(out, status, type, bytes, length);
     }
+release:
     free(site.asset);
     free(input.input);
     free(changed);

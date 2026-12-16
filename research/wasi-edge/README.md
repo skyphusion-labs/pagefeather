@@ -275,6 +275,16 @@ Each tick handles at most one due WordPress publication event. This
 fixture verifies core scheduled publication. Plugin jobs and mail use
 separate stack gates.
 
+## Exercise the public guest cache
+
+Build the runtime with FastEdge Cache support and a distinct
+`WASI_BUILD_ID` per release. Add `--site-cache` to the public site
+smoke. The cache uses the WordPress snapshot revision read from D1.
+A hit skips rendering. A WordPress edit gives the next guest request a
+fresh cache entry. Requests with cookies, authorization, conditional
+requests, query strings, an explicit no-cache header, or admin bypass
+the cache. Browser and downstream responses retain `no-store`.
+
 ## Probe durable SQLite over HTTPS
 
 The fixture has a protected `/wordpress/durable` route. This route uses

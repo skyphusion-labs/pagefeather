@@ -180,4 +180,13 @@ if ($pf_site_rest) {
 }
 
 wp();
+if (PF_WASI_SITE_CACHE_CANDIDATE && is_home() && !is_user_logged_in() && !is_preview()) {
+    $response_headers = array_map(static fn ($header) => strtolower(strtok($header, ':')), headers_list());
+    if (!in_array('cache-control', $response_headers, true)) {
+        header('Cache-Control: public, max-age=10');
+    }
+    if (!in_array('content-type', $response_headers, true)) {
+        header('Content-Type: text/html; charset=utf-8');
+    }
+}
 require ABSPATH . WPINC . '/template-loader.php';

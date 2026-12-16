@@ -1,0 +1,173 @@
+{
+  "change_request": 2726,
+  "runs": {
+    "head_then_snapshot": {
+      "artifact_sha256": "4e94aa3ecc774559e04107f60426a6a31b84b5b7021939cf85d4d9d8aa309b96",
+      "binary": 11637,
+      "public_site": true,
+      "app": 4923,
+      "site": {
+        "setup_gate": {
+          "status": 404,
+          "ms": 94.1
+        },
+        "initial_homepage": {
+          "status": 532,
+          "ms": 1096.8
+        }
+      },
+      "failure": "WordPress site initial_homepage returned HTTP 532, expected 200",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true
+    },
+    "one_snapshot_read": {
+      "artifact_sha256": "19ade744b66fe72429c6a5817acb2bb0eb6ca81881f83becb87ae1816245d155",
+      "binary": 11640,
+      "public_site": true,
+      "app": 4926,
+      "site": {
+        "setup_gate": {
+          "status": 404,
+          "ms": 99.1
+        },
+        "initial_homepage": {
+          "status": 200,
+          "ms": 873.4
+        },
+        "wordpress_denies_unauthenticated_write": {
+          "status": 401,
+          "ms": 552.2,
+          "code": "rest_cannot_create"
+        },
+        "setup_denies_invalid_hash": {
+          "status": 400,
+          "ms": 514.2
+        },
+        "setup": {
+          "status": 201,
+          "ms": 1026.4
+        },
+        "setup_replay": {
+          "status": 409,
+          "ms": 505.0
+        },
+        "create_post": {
+          "status": 201,
+          "ms": 636.8,
+          "post_id": 4
+        },
+        "read_post": {
+          "status": 200,
+          "ms": 620.0
+        },
+        "update_post": {
+          "status": 200,
+          "ms": 804.2
+        },
+        "read_updated_post": {
+          "status": 200,
+          "ms": 937.5
+        },
+        "updated_homepage": {
+          "status": 200,
+          "ms": 644.5,
+          "bytes": 21142
+        }
+      },
+      "site_cache": {
+        "before_update": {
+          "status": 200,
+          "cache": "HIT",
+          "body_sha256": "ed6b011fc5816cd38b53269afcd93b9d1c9ed285c61cccf8bbc7ea990c0ff377",
+          "ms": 267.3
+        },
+        "first_after_update": {
+          "status": 200,
+          "cache": "MISS",
+          "body_sha256": "a3ec99c7ee91d2903247780665c557777c0bcf0408c28bb52c109ca4f96a6d35",
+          "ms": 614.4
+        },
+        "second_after_update": {
+          "status": 200,
+          "cache": "HIT",
+          "body_sha256": "a3ec99c7ee91d2903247780665c557777c0bcf0408c28bb52c109ca4f96a6d35",
+          "ms": 174.2
+        },
+        "login_cookie": {
+          "status": 200,
+          "cache": "BYPASS",
+          "body_sha256": "a3ec99c7ee91d2903247780665c557777c0bcf0408c28bb52c109ca4f96a6d35",
+          "ms": 640.9
+        },
+        "cart_cookie": {
+          "status": 200,
+          "cache": "BYPASS",
+          "body_sha256": "a3ec99c7ee91d2903247780665c557777c0bcf0408c28bb52c109ca4f96a6d35",
+          "ms": 619.3
+        },
+        "authorization": {
+          "status": 200,
+          "cache": "BYPASS",
+          "body_sha256": "a3ec99c7ee91d2903247780665c557777c0bcf0408c28bb52c109ca4f96a6d35",
+          "ms": 551.1
+        },
+        "no_cache": {
+          "status": 200,
+          "cache": "BYPASS",
+          "body_sha256": "a3ec99c7ee91d2903247780665c557777c0bcf0408c28bb52c109ca4f96a6d35",
+          "ms": 525.9
+        },
+        "query": {
+          "status": 200,
+          "cache": "BYPASS",
+          "body_sha256": "a3ec99c7ee91d2903247780665c557777c0bcf0408c28bb52c109ca4f96a6d35",
+          "ms": 526.4
+        },
+        "admin_redirect": {
+          "status": 302,
+          "cache": "BYPASS",
+          "body_sha256": "9471f319dd46933cc1d56e53ca085f2998a5636c698c6b953cd73dbe12a43bb1",
+          "ms": 534.5
+        },
+        "guest_after_bypasses": {
+          "status": 200,
+          "cache": "HIT",
+          "body_sha256": "a3ec99c7ee91d2903247780665c557777c0bcf0408c28bb52c109ca4f96a6d35",
+          "ms": 447.4
+        }
+      },
+      "homepage_request_ms": [
+        531.0,
+        535.6,
+        526.2,
+        517.2,
+        532.2,
+        524.2,
+        519.8,
+        504.0,
+        518.5,
+        526.2,
+        527.1,
+        507.6
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true
+    }
+  },
+  "independent_database_read": {
+    "revision": 4,
+    "edited_title": true
+  },
+  "isolated_worker_and_database_removed": true
+}

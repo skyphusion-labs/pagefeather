@@ -915,6 +915,50 @@ def verify_site_media(origin, key, auth, cookie, fixture, results, font=None, pu
 
 
 
+def verify_site_cache(origin, site_data, results):
+    post_path, title, auth = site_data
+    headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+
+    def read(name, expected, text, *, path='/site/', extra=None, status=200):
+        started = time.monotonic()
+        try:
+            response = HTTP.open(Request(origin + path, headers={**headers, **(extra or {})}), timeout=10)
+        except HTTPError as error:
+            response = error
+        with response:
+            body = response.read()
+            mode = response.headers.get('X-Pagefeather-Guest-Cache')
+            directives = {part.strip().lower() for line in response.headers.get_all('Cache-Control', [])
+                          for part in line.split(',')}
+            results[name] = {'status': response.status, 'cache': mode, 'body_sha256': hashlib.sha256(body).hexdigest(),
+                             'ms': round((time.monotonic() - started) * 1000, 1)}
+            if response.status != status or mode != expected or text.encode() not in body or 'no-store' not in directives:
+                raise RuntimeError(f'The public WordPress cache check {name} failed')
+            return results[name]['body_sha256']
+
+    read('before_update', 'HIT', title)
+    revised = title + ' after cache invalidation'
+    publication = Request(origin + post_path, data=json.dumps({'title': revised}).encode(),
+                          headers={**headers, 'Authorization': auth, 'Content-Type': 'application/json'})
+    with HTTP.open(publication, timeout=10) as response:
+        if response.status != 200 or json.load(response)['title']['rendered'] != revised:
+            raise RuntimeError('WordPress did not save the cache invalidation control')
+    fresh = read('first_after_update', 'MISS', revised)
+    if read('second_after_update', 'HIT', revised) != fresh:
+        raise RuntimeError('The public WordPress cache did not retain the rendered response')
+    for label, extra, path in (
+        ('login_cookie', {'Cookie': 'wordpress_logged_in_fixture=sample'}, '/site/'),
+        ('cart_cookie', {'Cookie': 'woocommerce_items_in_cart=1'}, '/site/'),
+        ('authorization', {'Authorization': auth}, '/site/'),
+        ('no_cache', {'Cache-Control': 'no-cache'}, '/site/'),
+        ('query', {}, '/site/?pf_cache_probe=1'),
+    ):
+        read(label, 'BYPASS', revised, path=path, extra=extra)
+    read('admin_redirect', 'BYPASS', 'Sign in to WordPress.', path='/site/wp-admin/', status=302)
+    if read('guest_after_bypasses', 'HIT', revised) != fresh:
+        raise RuntimeError('A private request replaced the cached WordPress guest response')
+
+
 def verify_site_cron(origin, bridge, auth, results):
     title = 'Pagefeather scheduled publication'
     request_headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
@@ -1041,7 +1085,7 @@ def verify_site_lifecycle(client, app_path, original, replacement, origin, key, 
     evidence['rollback']['updated_post_read'] = verify_post(changed_title, original['build'])
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False, replacement_artifact=None, build_ids=None, site_cron=False):
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False, replacement_artifact=None, build_ids=None, site_cron=False, site_cache=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -1120,6 +1164,8 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             if public_site:
                 app_params['env']['PF_WASI_PUBLIC_SITE'] = '1'
                 state['public_site'] = True
+            if site_cache:
+                app_params['env']['PF_WASI_SITE_CACHE'] = '1'
         if woo_stages:
             app_params.setdefault('env', {})['PF_WASI_WOO_STAGES'] = '1'
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
@@ -1211,6 +1257,9 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
                     state['site']['asset_origin_private'] = {'status': assets_response.status}
                     if assets_response.status != 404:
                         raise RuntimeError('The FastEdge assets origin allowed a direct unauthenticated request')
+            if site_cache:
+                state['site_cache'] = {}
+                verify_site_cache(origin, site_data, state['site_cache'])
             if site_cron:
                 state['site_cron'] = {}
                 verify_site_cron(origin, durable, site_data[2], state['site_cron'])
@@ -1307,6 +1356,7 @@ def main():
     parser.add_argument('--public-site', action='store_true', help='Test ordinary WordPress access without the fixture probe header')
     parser.add_argument('--replacement-artifact', type=Path, help='Update the same disposable site to a second binary and roll it back')
     parser.add_argument('--build-ids', nargs=2, metavar=('INITIAL', 'REPLACEMENT'), help='Build IDs embedded in the two lifecycle test components')
+    parser.add_argument('--site-cache', action='store_true', help='Verify the public WordPress homepage cache')
     parser.add_argument('--site-cron', action='store_true', help='Verify scheduled WordPress publication on the public site')
     parser.add_argument('--site', action='store_true', help='Exercise WordPress site requests and durable REST writes')
     parser.add_argument('--binary-state', action='store_true', help='Carry signed SQLite page snapshots between requests')
@@ -1315,6 +1365,8 @@ def main():
         parser.error('--binary-state requires --binary-seed')
     if args.assets_artifact and not args.browser_site:
         parser.error('--assets-artifact requires --browser-site')
+    if args.site_cache and not args.public_site:
+        parser.error('--site-cache requires --public-site')
     if args.site_cron and not args.public_site:
         parser.error('--site-cron requires --public-site')
     if args.public_site and not args.site:
@@ -1367,7 +1419,7 @@ def main():
             config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state,
             site=args.site, browser_site=args.browser_site, assets_artifact=args.assets_artifact,
             site_media=args.site_media, site_wordpress=args.site_wordpress, site_font=args.site_font, public_site=args.public_site,
-            replacement_artifact=args.replacement_artifact, build_ids=args.build_ids, site_cron=args.site_cron)
+            replacement_artifact=args.replacement_artifact, build_ids=args.build_ids, site_cron=args.site_cron, site_cache=args.site_cache)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

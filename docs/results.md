@@ -1056,6 +1056,10 @@ provider still need verification.
 | Gcore WASI TCP socket creation | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the component that imports and calls `wasi:sockets/tcp-create-socket`. | The app returned 204 and reported `access-denied`. The local FastEdge runner reported the same result. The app and binary were removed. |
 | Gcore WASI public WordPress scheduled publication setup | FastEdge PAYG EUR and isolated D1 | 2026-12-16 | n/a | Start the site and live Cron Trigger smoke. | An initial setup control returned HTTP 502 before scheduling. The app, binary, and secret were removed. |
 | Gcore WASI public WordPress scheduled publication | FastEdge PAYG EUR and isolated D1 | 2026-12-16 | n/a | Create a future post on the public site and let the Cron Trigger send the protected tick. | WordPress refused a guest tick with 404 and returned 204 before the due time. The scheduler recorded five attempts and a successful 200 tick. A guest read the published post. The repeat tick returned 204 and D1 stayed at revision 5. The schedule and all disposable resources were removed. |
+| Gcore WASI public WordPress cache with two database reads | FastEdge PAYG EUR and isolated D1 | 2026-12-16 | n/a | Run the public site cache smoke with separate revision and snapshot reads. | The initial homepage returned 532. The app, binary, and secret were removed. |
+| Gcore WASI public WordPress cache with one database read | FastEdge PAYG EUR and isolated D1 | 2026-12-16 | n/a | Run the cache smoke after switching to one snapshot read and edit a post through WordPress REST. | The edit produced a miss in 614.4 ms followed by a hit in 174.2 ms. Auth, login and cart cookies, query strings, explicit no-cache, and admin bypassed the cache. The saved post change was in D1 revision 4. All disposable resources were removed. |
+
+[Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
 [Live public WordPress cron results](results-raw/wasi-gcore-public-cron-2026-12-16.json)
 
