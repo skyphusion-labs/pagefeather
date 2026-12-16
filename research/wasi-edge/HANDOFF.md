@@ -85,6 +85,12 @@ TCP socket creation. A direct managed MySQL connection remains
 unverified on this host.
 [Live TCP capability results](../../docs/research/wasi-fastedge-sockets-2026-12-16.md)
 
+The public WordPress site published a future post on a scheduled,
+protected tick. The guest REST read saw the published post. A repeat
+tick left the saved revision at 5. General plugin jobs, queue
+processing, and mail on the same site remain open.
+[Live scheduled publication results](../../docs/results-raw/wasi-gcore-public-cron-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

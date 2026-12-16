@@ -3,6 +3,7 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 import hashlib
 import json
@@ -914,6 +915,66 @@ def verify_site_media(origin, key, auth, cookie, fixture, results, font=None, pu
 
 
 
+def verify_site_cron(origin, bridge, auth, results):
+    title = 'Pagefeather scheduled publication'
+    request_headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+    probe = {**request_headers, 'X-Pagefeather-Probe': bridge['secret']}
+    relay = {**request_headers, 'Authorization': 'Bearer ' + bridge['secret']}
+
+    def request(url, expected, headers, data=None, method=None):
+        if data is not None:
+            headers = {**headers, 'Content-Type': 'application/json'}
+        try:
+            response = HTTP.open(Request(url, json.dumps(data).encode() if data is not None else None,
+                                         headers, method=method), timeout=10)
+        except HTTPError as error:
+            response = error
+        with response:
+            if response.status != expected:
+                raise RuntimeError(f'WordPress cron expected HTTP {expected} and received {response.status}')
+            return response.read(), response.headers
+
+    tick = origin + '/site/wp-cron.php'
+    request(tick, 404, request_headers, {})
+    results['anonymous_tick'] = 404
+    date = datetime.fromtimestamp(time.time() + 75, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
+    posts = origin + '/site/wp-json/wp/v2/posts'
+    reply, _ = request(posts, 201, {**request_headers, 'Authorization': auth},
+                       {'title': title, 'status': 'future', 'date_gmt': date})
+    post = json.loads(reply)
+    if post.get('status') != 'future':
+        raise RuntimeError('WordPress did not schedule a future post')
+    post_id = post['id']
+    results['scheduled_post'] = {'id': post_id, 'status': 'future'}
+    request(tick, 204, probe, {})
+    results['early_tick'] = 204
+    url = bridge['origin'] + '/fixture/site-cron'
+    request(url, 201, relay, {'origin': origin, 'post_id': post_id})
+
+    deadline = time.monotonic() + 1080
+    while time.monotonic() < deadline:
+        reply, _ = request(url, 200, relay)
+        job = json.loads(reply)
+        results['scheduler'] = job
+        if job and job.get('published_at'):
+            break
+        time.sleep(8)
+    else:
+        raise RuntimeError('The live Cron Trigger did not publish the scheduled WordPress post')
+
+    reply, _ = request(f'{posts}/{post_id}', 200, request_headers)
+    published = json.loads(reply)
+    if published.get('status') != 'publish' or published.get('title', {}).get('rendered') != title:
+        raise RuntimeError('A guest could not read the published WordPress post')
+    snapshot = bridge['origin'] + '/fixture'
+    _, before = request(snapshot, 204, relay, method='HEAD')
+    request(tick, 204, probe, {})
+    _, after = request(snapshot, 204, relay, method='HEAD')
+    if not before.get('ETag') or before.get('ETag') != after.get('ETag'):
+        raise RuntimeError('The repeat cron tick changed the saved WordPress revision')
+    results['published'] = {'status': 'publish', 'revision': after['ETag'], 'repeat_tick': 204}
+
+
 def wait_for_served_build(origin, expected):
     attempts = []
     for _ in range(20):
@@ -980,7 +1041,7 @@ def verify_site_lifecycle(client, app_path, original, replacement, origin, key, 
     evidence['rollback']['updated_post_read'] = verify_post(changed_title, original['build'])
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False, replacement_artifact=None, build_ids=None):
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False, replacement_artifact=None, build_ids=None, site_cron=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -1150,6 +1211,9 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
                     state['site']['asset_origin_private'] = {'status': assets_response.status}
                     if assets_response.status != 404:
                         raise RuntimeError('The FastEdge assets origin allowed a direct unauthenticated request')
+            if site_cron:
+                state['site_cron'] = {}
+                verify_site_cron(origin, durable, site_data[2], state['site_cron'])
             if replacement_artifact:
                 replacement_data = replacement_artifact.read_bytes()
                 if not 0 < len(replacement_data) <= 100_000_000 or replacement_data == binary_data:
@@ -1243,6 +1307,7 @@ def main():
     parser.add_argument('--public-site', action='store_true', help='Test ordinary WordPress access without the fixture probe header')
     parser.add_argument('--replacement-artifact', type=Path, help='Update the same disposable site to a second binary and roll it back')
     parser.add_argument('--build-ids', nargs=2, metavar=('INITIAL', 'REPLACEMENT'), help='Build IDs embedded in the two lifecycle test components')
+    parser.add_argument('--site-cron', action='store_true', help='Verify scheduled WordPress publication on the public site')
     parser.add_argument('--site', action='store_true', help='Exercise WordPress site requests and durable REST writes')
     parser.add_argument('--binary-state', action='store_true', help='Carry signed SQLite page snapshots between requests')
     args = parser.parse_args()
@@ -1250,6 +1315,8 @@ def main():
         parser.error('--binary-state requires --binary-seed')
     if args.assets_artifact and not args.browser_site:
         parser.error('--assets-artifact requires --browser-site')
+    if args.site_cron and not args.public_site:
+        parser.error('--site-cron requires --public-site')
     if args.public_site and not args.site:
         parser.error('--public-site requires --site')
     if args.site_wordpress and not args.site:
@@ -1300,7 +1367,7 @@ def main():
             config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state,
             site=args.site, browser_site=args.browser_site, assets_artifact=args.assets_artifact,
             site_media=args.site_media, site_wordpress=args.site_wordpress, site_font=args.site_font, public_site=args.public_site,
-            replacement_artifact=args.replacement_artifact, build_ids=args.build_ids)
+            replacement_artifact=args.replacement_artifact, build_ids=args.build_ids, site_cron=args.site_cron)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

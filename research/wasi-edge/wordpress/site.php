@@ -7,6 +7,7 @@ $pf_site_path = parse_url(PF_WASI_SITE_URI, PHP_URL_PATH);
 $pf_site_query = parse_url(PF_WASI_SITE_URI, PHP_URL_QUERY);
 $pf_site_rest = str_starts_with($pf_site_path, '/site/wp-json/');
 $pf_site_setup = $pf_site_path === '/site/setup';
+$pf_site_cron = $pf_site_path === '/site/wp-cron.php';
 $pf_site_upload = str_starts_with($pf_site_path, '/site/wp-content/uploads/');
 $pf_site_login = $pf_site_path === '/site/wp-login.php';
 $pf_site_admin = in_array($pf_site_path, ['/site/wp-admin/', '/site/wp-admin/index.php'], true);
@@ -32,7 +33,10 @@ if ($pf_site_login && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD'
     parse_str(PF_WASI_UPLOAD, $_POST);
 }
 define('WP_HOME', PF_WASI_ORIGIN . '/site');
-define('WP_USE_THEMES', !$pf_site_rest && !$pf_site_setup && !$pf_site_upload && !$pf_site_login && !$pf_site_admin);
+define('WP_USE_THEMES', !$pf_site_rest && !$pf_site_setup && !$pf_site_cron && !$pf_site_upload && !$pf_site_login && !$pf_site_admin);
+if ($pf_site_cron) {
+    define('DOING_CRON', true);
+}
 if ($pf_site_admin) {
     define('WP_ADMIN', true);
     define('CONCATENATE_SCRIPTS', false);
@@ -99,6 +103,26 @@ if ($pf_site_setup) {
     http_response_code(409);
     header('Content-Type: application/json; charset=utf-8');
     echo wp_json_encode(['code' => 'site_already_initialized'], JSON_THROW_ON_ERROR);
+    return;
+}
+
+if ($pf_site_cron) {
+    $hook = 'publish_future_post';
+    foreach (wp_get_ready_cron_jobs() as $timestamp => $hooks) {
+        foreach ($hooks[$hook] ?? [] as $event) {
+            $id = (int) ($event['args'][0] ?? 0);
+            if (!$id || true !== wp_unschedule_event($timestamp, $hook, $event['args'], true)) {
+                throw new RuntimeException('Could not unschedule a due WordPress publication');
+            }
+            do_action_ref_array($hook, $event['args']);
+            pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
+            header('Content-Type: application/json; charset=utf-8');
+            echo wp_json_encode(['post_id' => $id, 'status' => get_post_status($id)], JSON_THROW_ON_ERROR);
+            return;
+        }
+    }
+    http_response_code(204);
+    echo 'No scheduled publication.';
     return;
 }
 

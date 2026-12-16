@@ -76,9 +76,10 @@ export default {
     const path = new URL(request.url).pathname;
     const asset = /^\/fixture\/asset\/([0-9a-f]{64})$/.exec(path);
     const assetCommit = /^\/fixture\/commit\/([0-9a-f]{64})$/.exec(path);
+    const siteCron = path === '/fixture/site-cron' && env.PF_WASI_SITE_CRON === '1';
     const methods = path === '/fixture' ? ['GET', 'HEAD', 'POST']
       : assetCommit ? ['POST']
-        : path === '/fixture/cron' || asset ? ['GET', 'POST'] : [];
+        : path === '/fixture/cron' || asset || siteCron ? ['GET', 'POST'] : [];
     if (!methods.includes(method)) {
       return new Response(null, { status: 404, headers });
     }
@@ -88,6 +89,7 @@ export default {
     if (!env.PF_DURABLE_SECRET || a.length !== b.length || !crypto.subtle.timingSafeEqual(a, b)) {
       return new Response(null, { status: 404, headers });
     }
+    if (siteCron) return siteCronConfiguration(request, env.FIXTURE_DB);
     if (asset) return siteAsset(request, env.FIXTURE_DB, asset[1]);
     if (path === '/fixture/cron') {
       return cronConfiguration(request, env.FIXTURE_DB);
@@ -117,6 +119,7 @@ export default {
     return new Response(null, { status: row ? (revision === 0 ? 201 : 204) : 412, headers });
   },
   async scheduled(controller, env) {
+    if (env.PF_WASI_SITE_CRON === '1') return publishDueSitePost(controller, env);
     const db = env.FIXTURE_DB;
     const target = await db.prepare('SELECT origin FROM cron_fixture WHERE id = 1 AND attempts < 18 AND published_at IS NULL').first();
     if (!target) return;
@@ -166,4 +169,67 @@ async function cronConfiguration(request, database) {
   const task = await database.prepare('INSERT INTO cron_fixture (id, origin) VALUES (1, ?) ON CONFLICT(id) DO NOTHING RETURNING id')
     .bind(origin).first();
   return new Response(null, { status: task ? 201 : 409, headers });
+}
+
+async function siteCronConfiguration(request, database) {
+  if (request.method === 'GET') {
+    const job = await database.prepare(
+      'SELECT post_id, attempts, last_status, scheduled_at, published_at FROM site_cron_fixture WHERE id = 1',
+    ).first();
+    return Response.json(job, { headers });
+  }
+
+  const bytes = await readLimitedBody(request, 1024);
+  let job;
+  try {
+    if (bytes) job = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return new Response(null, { status: 400, headers });
+  }
+  if (!job || typeof job.origin !== 'string'
+      || !/^https:\/\/pagefeather-wasi-[a-f0-9]{12}(?:-[0-9]+)?\.fastedge\.app$/.test(job.origin)
+      || !Number.isSafeInteger(job.post_id) || job.post_id < 1) {
+    return new Response(null, { status: 400, headers });
+  }
+  const inserted = await database.prepare(
+    'INSERT INTO site_cron_fixture (id, origin, post_id) VALUES (1, ?, ?) ON CONFLICT(id) DO NOTHING RETURNING id',
+  ).bind(job.origin, job.post_id).first();
+  return new Response(null, { status: inserted ? 201 : 409, headers });
+}
+
+async function publishDueSitePost(controller, env) {
+  const db = env.FIXTURE_DB;
+  const job = await db.prepare(
+    'SELECT origin, post_id FROM site_cron_fixture WHERE id = 1 AND attempts < 18 AND published_at IS NULL',
+  ).first();
+  if (!job) return;
+  const requestHeaders = { 'User-Agent': 'Pagefeather-WASI-fixture/1.0' };
+  let status = 0;
+  try {
+    const tick = await fetch(job.origin + '/site/wp-cron.php', {
+      method: 'POST',
+      body: '{}',
+      headers: { ...requestHeaders, 'X-Pagefeather-Probe': env.PF_DURABLE_SECRET, 'Content-Type': 'application/json' },
+      redirect: 'manual',
+    });
+    status = tick.status;
+  } catch {
+    // A network error can hide a committed snapshot.
+  }
+  let published = false;
+  try {
+    const reply = await fetch(job.origin + '/site/wp-json/wp/v2/posts/' + job.post_id, {
+      headers: requestHeaders,
+      redirect: 'manual',
+    });
+    if (reply.ok) {
+      const post = await reply.json();
+      published = post.id === job.post_id && post.status === 'publish';
+    }
+  } catch {
+    // The next scheduled check can read the saved post.
+  }
+  await db.prepare(`UPDATE site_cron_fixture SET attempts = attempts + 1, last_status = ?, scheduled_at = ?,
+      published_at = COALESCE(published_at, CASE WHEN ? THEN ? ELSE NULL END) WHERE id = 1`)
+    .bind(status, controller.scheduledTime, Number(published), Date.now()).run();
 }

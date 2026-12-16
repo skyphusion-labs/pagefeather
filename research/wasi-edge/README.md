@@ -250,6 +250,31 @@ covers the stored database and uploaded PNG and WOFF2 files. The
 runtime build provides WordPress core and the staged theme and plugin
 files for the restored site.
 
+## Exercise scheduled publication on the test site
+
+Set `PF_WASI_SITE_CRON=1` on the disposable bridge Worker. Add the
+following table and a Cron Trigger that runs once each minute.
+
+```sql
+CREATE TABLE site_cron_fixture (
+  id INTEGER PRIMARY KEY,
+  origin TEXT NOT NULL,
+  post_id INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_status INTEGER,
+  scheduled_at INTEGER,
+  published_at INTEGER
+);
+```
+
+Add `--site-cron` to a fresh `--site --public-site` smoke. The test
+creates a future post through WordPress REST. The Worker sends a
+protected tick to `/site/wp-cron.php` and confirms that a guest can
+read the post. A later tick must leave the saved revision unchanged.
+Each tick handles at most one due WordPress publication event. This
+fixture verifies core scheduled publication. Plugin jobs and mail use
+separate stack gates.
+
 ## Probe durable SQLite over HTTPS
 
 The fixture has a protected `/wordpress/durable` route. This route uses

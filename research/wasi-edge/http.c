@@ -1173,7 +1173,8 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
 
     if (method == PF_HTTP_TYPES_METHOD_GET
         && (matches_route(uri, "/site/") || has_path_prefix(uri, "/site/?"))) return "GET";
-    if (method == PF_HTTP_TYPES_METHOD_POST && matches_route(uri, "/site/setup")) return "POST";
+    if (method == PF_HTTP_TYPES_METHOD_POST
+        && (matches_route(uri, "/site/setup") || matches_route(uri, "/site/wp-cron.php"))) return "POST";
     if (matches_route(uri, "/site/wp-login.php")) {
         if (method == PF_HTTP_TYPES_METHOD_GET) return "GET";
         if (method == PF_HTTP_TYPES_METHOD_POST) return "POST";
@@ -1331,8 +1332,8 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
 {
     char key[65];
     const char *authority = durable_authority();
-    bool setup = matches_route(uri, "/site/setup");
-    bool need_probe = setup || !public_site_enabled();
+    bool cron = matches_route(uri, "/site/wp-cron.php");
+    bool need_probe = cron || matches_route(uri, "/site/setup") || !public_site_enabled();
     if (!read_durable_key(key) || (need_probe && !authorized_durable_request(request, key))) {
         uint8_t missing[] = "Not found\n";
         send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);
@@ -1375,7 +1376,7 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     if (!rendered || site.header_overflow || site.status < 200 || site.status > 599) goto finish;
 
     bool login_redirect = matches_route(uri, "/site/wp-login.php") && site.status == 302;
-    if (write && (site.status < 300 || login_redirect)) {
+    if (write && (site.status < 300 || login_redirect) && !(cron && site.status == 204)) {
         if (!changed->length) goto finish;
         char route[sizeof("/fixture/commit/") + 64] = "/fixture";
         if (site.asset) {
