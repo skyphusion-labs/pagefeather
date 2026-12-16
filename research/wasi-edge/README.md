@@ -64,22 +64,33 @@ page in chunks of at most 4096 bytes, the standard's limit for one
 blocking stream write. The mount holds the code and theme. The
 database starts empty on each request.
 
-## Try an embedded filesystem
+## Build a self-contained component
 
-The FastEdge local runner has no filesystem mount option. The ordinary
-component returns HTTP 503 on the WordPress route when the fixture is
-missing. To reproduce the embedded filesystem experiment, build
-[WASI Virt at `5b0c24a4`](https://github.com/bytecodealliance/WASI-Virt/tree/5b0c24a48302e45babbb7cf0c4bbaf01c9d1de49)
-with `cargo build --release --locked`. Then compose the same staged
-fixture into the component as a read-only directory.
+The FastEdge local runner has no filesystem mount option. Use
+[wasi-vfs 0.6.3](https://github.com/kateinoigakukun/wasi-vfs/releases/tag/v0.6.3)
+to pack the staged WordPress tree into the core module before
+componentization. The core links against the Preview 1 filesystem
+ABI. The final component still exports Preview 2 WASI HTTP. No host
+mount is needed.
+
+Use [wasm-tools 1.264.0](https://github.com/bytecodealliance/wasm-tools/releases/tag/v1.264.0)
+and the pinned [Preview 1 reactor adapter](https://github.com/bytecodealliance/WASI-Virt/blob/5b0c24a48302e45babbb7cf0c4bbaf01c9d1de49/lib/wasi_snapshot_preview1.reactor.wasm)
+with SHA-256
+`4d901f97f9173acb190fd29c174241cca2d3d8657792385d329923b6ccd413f5`.
+The packer needs the executable and static library from the release.
+The PHPX build still handles outbound HTTP through WASI HTTP.
+POSIX services and protocol lookups return unsupported in this build.
 
 ```sh
-wasi-virt "$out/pagefeather-wasi.wasm" --mount "/pf-site=$site" \
-  --allow-all --allow-fs=false --wasi-version 0.2.6 \
-  -o "$out/pagefeather-wordpress.wasm"
-wasm-tools validate "$out/pagefeather-wordpress.wasm"
+WASI_SDK="$wasi_sdk" PHP_WASI_SDK="$php_sdk" WIT_BINDGEN="$wit_bindgen" \
+  WASI_HTTP_WIT="$wasi_http_wit" WORDPRESS_ARCHIVE="$wordpress_zip" \
+  WASI_VFS="$wasi_vfs" WASI_VFS_LIB="$wasi_vfs_lib" WASM_TOOLS="$wasm_tools" \
+  WASI_REACTOR_ADAPTER="$reactor_adapter" \
+  bash research/wasi-edge/build.sh "$out" --embed "$site"
 python3 research/wasi-edge/smoke.py fastedge "$out/pagefeather-wordpress.wasm" \
   --runner "$fastedge_run" --embedded-site
+python3 research/wasi-edge/smoke.py spin "$out/pagefeather-wordpress.wasm" \
+  --runner "$spin" --embedded-site
 ```
 
 ## Local results
@@ -91,9 +102,14 @@ also passed the installation, REST and homepage checks. The
 homepage was 20,822 bytes. The component's SHA-256 was
 `7b09ebc6336b5786eb98e567d713da7b36d4a542972bc3e7a44a0ca8ecf27fa8`.
 
-The 51,440,243-byte embedded component passed wasm-tools 1.264.0
-validation and had no external filesystem imports. FastEdge Run
-returned HTTP 530 because a core module defined two function tables
-and the pooling allocator permits one per module. Spin returned
-HTTP 500 because the composed HTTP handler had a resource type
-mismatch. Both failures happened before PHP ran.
+The 49,460,562-byte filesystem-packed component passed the same
+WordPress checks in both local runners, without a host mount. FastEdge
+used its configured 1 second execution limit and 128 MiB allocator limit.
+The SHA-256 of the tested build was
+`368386cf41abac658575541b31be0a54c65a243faf782834cdaa5fb5100596fa`.
+
+An earlier 51,440,243-byte experiment composed WASI Virt after linking.
+FastEdge Run returned HTTP 530 because a core module defined two function
+tables and the pooling allocator permits one per module. Spin returned
+HTTP 500 because the composed HTTP handler had a resource type mismatch.
+Packing at the core stage avoided both failures.

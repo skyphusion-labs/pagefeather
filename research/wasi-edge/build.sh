@@ -2,7 +2,20 @@
 # Build the research component using the toolchain described in README.md.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-out=${1:?usage: build.sh OUTPUT_DIRECTORY}
+out=${1:?usage: build.sh OUTPUT_DIRECTORY [--embed WORDPRESS_FIXTURE]}
+shift
+fixture=
+if [ "$#" -ne 0 ]; then
+    if [ "$#" -ne 2 ] || [ "$1" != --embed ] || [ ! -f "$2/boot.php" ]; then
+        echo "usage: build.sh OUTPUT_DIRECTORY [--embed WORDPRESS_FIXTURE]" >&2
+        exit 2
+    fi
+    fixture=$(cd "$2" && pwd)
+    : "${WASI_VFS:?set WASI_VFS to the wasi-vfs executable}"
+    : "${WASI_VFS_LIB:?set WASI_VFS_LIB to libwasi_vfs.a}"
+    : "${WASM_TOOLS:?set WASM_TOOLS to the wasm-tools executable}"
+    : "${WASI_REACTOR_ADAPTER:?set WASI_REACTOR_ADAPTER to the Preview 1 reactor adapter}"
+fi
 : "${WASI_SDK:?set WASI_SDK to the unpacked WASI SDK}"
 : "${PHP_WASI_SDK:?set PHP_WASI_SDK to the unpacked PHPX WASI SDK}"
 : "${WIT_BINDGEN:?set WIT_BINDGEN to the wit-bindgen executable}"
@@ -23,9 +36,29 @@ python3 "$here/wordpress.py" pack "$WORDPRESS_ARCHIVE" "$out/php-probe.h"
     --out-dir "$out" "$WASI_HTTP_WIT"
 
 headers="$PHP_WASI_SDK/include/php"
-"$WASI_SDK/bin/clang" --target=wasm32-wasip2 --no-wasm-opt -mexec-model=reactor -O2 -D_GNU_SOURCE -fwasm-exceptions -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
+target=wasm32-wasip2
+link_options=(-Wl,--strip-all -o "$out/pagefeather-wasi.wasm")
+if [ -n "$fixture" ]; then
+    # Pack the core while the filesystem calls still use the Preview 1 ABI.
+    # The final artifact exposes the same Preview 2 WASI HTTP interface.
+    target=wasm32-wasip1
+    link_options=("$here/service-database.c"
+        -Wl,--whole-archive "$WASI_VFS_LIB" -Wl,--no-whole-archive
+        -Wl,--export-if-defined=__wasi_vfs_rt_init -Wl,--strip-debug
+        -o "$out/pagefeather-core.wasm")
+fi
+
+"$WASI_SDK/bin/clang" --target="$target" --no-wasm-opt -mexec-model=reactor -O2 \
+    -D_GNU_SOURCE -fwasm-exceptions -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
     -I"$out" -I"$headers" -I"$headers/main" -I"$headers/Zend" -I"$headers/TSRM" \
     "$here/http.c" "$out/proxy.c" "$out/proxy_component_type.o" \
-    "$PHP_WASI_SDK/lib/libphp.a" \
-    -lwasi-emulated-signal -lsetjmp -lunwind -ldl -lm \
-    -Wl,--strip-all -o "$out/pagefeather-wasi.wasm"
+    "$PHP_WASI_SDK/lib/libphp.a" -lwasi-emulated-signal -lsetjmp -lunwind -ldl -lm \
+    "${link_options[@]}"
+
+if [ -n "$fixture" ]; then
+    "$WASI_VFS" pack "$out/pagefeather-core.wasm" --dir "$fixture::/pf-site" \
+        -o "$out/pagefeather-packed-core.wasm"
+    "$WASM_TOOLS" component new "$out/pagefeather-packed-core.wasm" \
+        --adapt "$WASI_REACTOR_ADAPTER" -o "$out/pagefeather-wordpress.wasm"
+    "$WASM_TOOLS" validate "$out/pagefeather-wordpress.wasm"
+fi
