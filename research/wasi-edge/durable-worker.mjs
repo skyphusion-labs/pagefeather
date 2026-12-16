@@ -20,6 +20,38 @@ async function readLimitedBody(request, limit) {
   return bytes.subarray(0, length);
 }
 
+async function assetChecksum(content) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', content)),
+    byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function saveSnapshot(database, snapshot, revision) {
+  return revision === 0
+    ? database.prepare('INSERT INTO fixture (id, snapshot, revision) VALUES (1, ?, 1) ON CONFLICT(id) DO NOTHING RETURNING revision')
+      .bind(snapshot)
+    : database.prepare('UPDATE fixture SET snapshot = ?, revision = revision + 1 WHERE id = 1 AND revision = ? RETURNING revision')
+      .bind(snapshot, revision);
+}
+
+async function saveSnapshotWithAsset(request, database, digest, revision) {
+  const payload = await readLimitedBody(request, snapshotLimit + assetLimit);
+  if (!payload) return new Response(null, { status: 413, headers });
+
+  // Compact snapshot JSON, one LF, then the original file bytes.
+  const boundary = payload.indexOf(10);
+  if (boundary <= 0 || boundary >= snapshotLimit) return new Response(null, { status: 400, headers });
+  const content = payload.subarray(boundary + 1);
+  if (!content.length || content.length > assetLimit || await assetChecksum(content) !== digest) {
+    return new Response(null, { status: 400, headers });
+  }
+  const snapshot = new TextDecoder().decode(payload.subarray(0, boundary));
+  const insert = database.prepare(`INSERT INTO site_asset (digest, content)
+    SELECT ?, ? WHERE COALESCE((SELECT revision FROM fixture WHERE id = 1), 0) = ?
+    ON CONFLICT (digest) DO NOTHING`).bind(digest, content, revision);
+  const [, updated] = await database.batch([insert, saveSnapshot(database, snapshot, revision)]);
+  return new Response(null, { status: updated.results.length ? (revision === 0 ? 201 : 204) : 412, headers });
+}
+
 async function siteAsset(request, database, digest) {
   if (request.method === 'GET') {
     const row = await database.prepare('SELECT content FROM site_asset WHERE digest = ?').bind(digest).first();
@@ -31,9 +63,7 @@ async function siteAsset(request, database, digest) {
   if (!request.body) return new Response(null, { status: 400, headers });
   const content = await readLimitedBody(request, assetLimit);
   if (!content) return new Response(null, { status: 413, headers });
-  const checksum = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', content)),
-    byte => byte.toString(16).padStart(2, '0')).join('');
-  if (content.length === 0 || checksum !== digest) return new Response(null, { status: 400, headers });
+  if (content.length === 0 || await assetChecksum(content) !== digest) return new Response(null, { status: 400, headers });
   const row = await database.prepare(
     'INSERT INTO site_asset (digest, content) VALUES (?, ?) ON CONFLICT (digest) DO NOTHING RETURNING digest',
   ).bind(digest, content).first();
@@ -45,8 +75,10 @@ export default {
     const method = request.method;
     const path = new URL(request.url).pathname;
     const asset = /^\/fixture\/asset\/([0-9a-f]{64})$/.exec(path);
+    const assetCommit = /^\/fixture\/commit\/([0-9a-f]{64})$/.exec(path);
     const methods = path === '/fixture' ? ['GET', 'HEAD', 'POST']
-      : path === '/fixture/cron' || asset ? ['GET', 'POST'] : [];
+      : assetCommit ? ['POST']
+        : path === '/fixture/cron' || asset ? ['GET', 'POST'] : [];
     if (!methods.includes(method)) {
       return new Response(null, { status: 404, headers });
     }
@@ -76,16 +108,12 @@ export default {
     }
     const revision = Number(match[1]);
     if (!request.body) return new Response(null, { status: 400, headers });
+    if (assetCommit) return saveSnapshotWithAsset(request, env.FIXTURE_DB, assetCommit[1], revision);
     const chunks = await readLimitedBody(request, snapshotLimit - 1);
     if (!chunks) return new Response(null, { status: 413, headers });
     const snapshot = new TextDecoder().decode(chunks);
     if (snapshot.length === 0) return new Response(null, { status: 400, headers });
-    const database = env.FIXTURE_DB;
-    const row = revision === 0
-      ? await database.prepare('INSERT INTO fixture (id, snapshot, revision) VALUES (1, ?, 1) ON CONFLICT(id) DO NOTHING RETURNING revision')
-        .bind(snapshot).first()
-      : await database.prepare('UPDATE fixture SET snapshot = ?, revision = revision + 1 WHERE id = 1 AND revision = ? RETURNING revision')
-        .bind(snapshot, revision).first();
+    const row = await saveSnapshot(env.FIXTURE_DB, snapshot, revision).first();
     return new Response(null, { status: row ? (revision === 0 ? 201 : 204) : 412, headers });
   },
   async scheduled(controller, env) {

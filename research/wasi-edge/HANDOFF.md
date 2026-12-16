@@ -58,6 +58,13 @@ Separate runs saw hosted timeouts after D1 had recorded a session or
 media write. Those failures keep the reliability gate open.
 [Live public site results](../../docs/results-raw/wasi-gcore-public-site-2026-12-16.json)
 
+The public smoke passed with an atomic write of each file and its
+WordPress metadata. An independent competing-write control found the
+winning file and confirmed that the stale request wrote none. An
+earlier attempt timed out after creating the font family. The final
+run read both original files back from D1 revision 7.
+[Live atomic file results](../../docs/results-raw/wasi-gcore-atomic-media-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

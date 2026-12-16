@@ -182,6 +182,17 @@ one raw WOFF2 with its face settings and a separate browser-authenticated
 request reads the stored file. WordPress records the source URL and
 font filename in the site snapshot.
 
+The bridge commits the file and its WordPress metadata in one D1
+transaction and checks the snapshot revision. A stale write returns
+409 from WordPress and stores no new file. Deploy the updated bridge
+before installing this runtime. The bridge keeps its previous
+snapshot and file routes so the prior runtime can still use it.
+
+Run `node --test research/wasi-edge/durable-worker.test.mjs` to check
+the transaction SQL against a local SQLite database. The test sends
+competing writes, checks the saved bytes, and verifies rollback after
+a SQL failure.
+
 The test transport caps uploads at 64 KiB and supports PNG originals
 and WOFF2 fonts.
 It keeps upload URLs private and rejects unauthenticated writes and

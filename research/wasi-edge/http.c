@@ -87,6 +87,9 @@ struct site_request {
     char disposition[512];
     char cookie_header[8192];
     struct response_body *snapshot;
+    uint8_t *asset;
+    size_t asset_length;
+    char asset_digest[65];
     char content_type[128];
     char location[1024];
     char cookies[8][1024];
@@ -288,15 +291,8 @@ static void append_header(pf_http_types_own_fields_t headers, const char *key, c
     }
 }
 
-static bool write_http_body(pf_http_types_own_outgoing_body_t body, uint8_t *bytes, size_t length)
+static bool write_http_bytes(pf_io_streams_borrow_output_stream_t output, uint8_t *bytes, size_t length)
 {
-    pf_http_types_own_output_stream_t stream;
-    if (!pf_http_types_method_outgoing_body_write(pf_http_types_borrow_outgoing_body(body), &stream)) {
-        pf_http_types_outgoing_body_drop_own(body);
-        return false;
-    }
-    bool written = true;
-    pf_io_streams_borrow_output_stream_t output = pf_io_streams_borrow_output_stream(stream);
     // WASI limits each blocking write to 4096 bytes.
     for (size_t offset = 0; offset < length;) {
         size_t remaining = length - offset;
@@ -305,11 +301,25 @@ static bool write_http_body(pf_http_types_own_outgoing_body_t body, uint8_t *byt
         pf_io_streams_stream_error_t error;
         if (!pf_io_streams_method_output_stream_blocking_write_and_flush(output, &data, &error)) {
             pf_io_streams_stream_error_free(&error);
-            written = false;
-            break;
+            return false;
         }
         offset += count;
     }
+    return true;
+}
+
+static bool write_http_payload(pf_http_types_own_outgoing_body_t body, uint8_t *bytes, size_t length,
+                               uint8_t *asset, size_t asset_length)
+{
+    pf_http_types_own_output_stream_t stream;
+    if (!pf_http_types_method_outgoing_body_write(pf_http_types_borrow_outgoing_body(body), &stream)) {
+        pf_http_types_outgoing_body_drop_own(body);
+        return false;
+    }
+    pf_io_streams_borrow_output_stream_t output = pf_io_streams_borrow_output_stream(stream);
+    uint8_t newline = '\n';
+    bool written = write_http_bytes(output, bytes, length)
+        && (!asset || (write_http_bytes(output, &newline, 1) && write_http_bytes(output, asset, asset_length)));
     pf_io_streams_output_stream_drop_own(stream);
     pf_http_types_error_code_t error;
     bool finished = pf_http_types_static_outgoing_body_finish(body, NULL, &error);
@@ -317,6 +327,11 @@ static bool write_http_body(pf_http_types_own_outgoing_body_t body, uint8_t *byt
         pf_http_types_error_code_free(&error);
     }
     return written && finished;
+}
+
+static bool write_http_body(pf_http_types_own_outgoing_body_t body, uint8_t *bytes, size_t length)
+{
+    return write_http_payload(body, bytes, length, NULL, 0);
 }
 
 static void send_http_response(pf_http_types_own_response_outparam_t out, uint16_t status,
@@ -472,9 +487,9 @@ static bool read_upload(pf_http_types_borrow_incoming_request_t request, struct 
         && read_http_body(body, upload->input, limit) && upload->input->length > 0;
 }
 
-static uint16_t fetch_bridge(const char *authority, const char key[65], const char *route, uint8_t method_tag,
-                             struct response_body *upload, struct response_body *download,
-                             char *revision)
+static uint16_t fetch_bridge_payload(const char *authority, const char key[65], const char *route, uint8_t method_tag,
+                                     struct response_body *upload, struct response_body *download, char *revision,
+                                     uint8_t *asset, size_t asset_length)
 {
     char authorization[sizeof("Bearer ") + 64];
     memcpy(authorization, "Bearer ", sizeof("Bearer ") - 1);
@@ -484,8 +499,7 @@ static uint16_t fetch_bridge(const char *authority, const char key[65], const ch
     append_header(headers, "authorization", authorization);
     append_header(headers, "user-agent", "Pagefeather-WASI-fixture/1.0");
     if (upload) {
-        append_header(headers, "content-type", strncmp(route, "/fixture/asset/", sizeof("/fixture/asset/") - 1) == 0
-            ? "application/octet-stream" : "application/json");
+        append_header(headers, "content-type", asset ? "application/octet-stream" : "application/json");
         if (revision) {
             append_header(headers, "if-match", revision);
         }
@@ -524,7 +538,7 @@ static uint16_t fetch_bridge(const char *authority, const char key[65], const ch
         }
         return 0;
     }
-    if (upload && !write_http_body(request_body, upload->bytes, upload->length)) {
+    if (upload && !write_http_payload(request_body, upload->bytes, upload->length, asset, asset_length)) {
         pf_http_types_future_incoming_response_drop_own(future);
         return 0;
     }
@@ -554,6 +568,12 @@ static uint16_t fetch_bridge(const char *authority, const char key[65], const ch
     return status;
 }
 
+static uint16_t fetch_bridge(const char *authority, const char key[65], const char *route, uint8_t method_tag,
+                             struct response_body *upload, struct response_body *download, char *revision)
+{
+    return fetch_bridge_payload(authority, key, route, method_tag, upload, download, revision, NULL, 0);
+}
+
 PHP_FUNCTION(pf_wasi_site_asset)
 {
     zend_string *digest;
@@ -564,34 +584,38 @@ PHP_FUNCTION(pf_wasi_site_asset)
         Z_PARAM_STR_OR_NULL(content)
     ZEND_PARSE_PARAMETERS_END();
 
+    struct site_request *site = active_site_request;
     const char *authority = durable_authority();
-    if (!active_site_request || !authority || ZSTR_LEN(digest) != 64
-        || strspn(ZSTR_VAL(digest), "0123456789abcdef") != 64
-        || (content && (ZSTR_LEN(content) == 0 || ZSTR_LEN(content) > 64 * 1024))) {
+    if (!site || !authority || ZSTR_LEN(digest) != 64
+        || strspn(ZSTR_VAL(digest), "0123456789abcdef") != 64) {
         RETURN_FALSE;
     }
+    if (content) {
+        size_t length = ZSTR_LEN(content);
+        if (!site->snapshot || site->asset || !length || length > 64 * 1024) {
+            RETURN_FALSE;
+        }
+        site->asset = malloc(length);
+        if (!site->asset) {
+            RETURN_FALSE;
+        }
+        memcpy(site->asset, ZSTR_VAL(content), length);
+        memcpy(site->asset_digest, ZSTR_VAL(digest), sizeof(site->asset_digest));
+        site->asset_length = length;
+        RETURN_TRUE;
+    }
+
     char route[sizeof("/fixture/asset/") + 64];
     snprintf(route, sizeof(route), "/fixture/asset/%s", ZSTR_VAL(digest));
-    struct response_body *body = malloc(sizeof(*body));
+    struct response_body *body = calloc(1, sizeof(*body));
     if (!body) {
         RETURN_FALSE;
     }
-    body->length = 0;
-    body->overflow = false;
-    if (content) {
-        body->length = ZSTR_LEN(content);
-        memcpy(body->bytes, ZSTR_VAL(content), body->length);
-        uint16_t status = fetch_bridge(authority, active_site_request->key, route,
-                                       PF_HTTP_TYPES_METHOD_POST, body, NULL, NULL);
-        RETVAL_BOOL(status == 201 || status == 204);
+    uint16_t status = fetch_bridge(authority, site->key, route, PF_HTTP_TYPES_METHOD_GET, NULL, body, NULL);
+    if (status == 200) {
+        RETVAL_STRINGL((const char *) body->bytes, body->length);
     } else {
-        uint16_t status = fetch_bridge(authority, active_site_request->key, route,
-                                       PF_HTTP_TYPES_METHOD_GET, NULL, body, NULL);
-        if (status == 200) {
-            RETVAL_STRINGL((const char *) body->bytes, body->length);
-        } else {
-            RETVAL_FALSE;
-        }
+        RETVAL_FALSE;
     }
     free(body);
 }
@@ -1345,7 +1369,12 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     bool login_redirect = matches_route(uri, "/site/wp-login.php") && site.status == 302;
     if (write && (site.status < 300 || login_redirect)) {
         if (!changed->length) goto finish;
-        uint16_t saved = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_POST, changed, NULL, revision);
+        char route[sizeof("/fixture/commit/") + 64] = "/fixture";
+        if (site.asset) {
+            snprintf(route, sizeof(route), "/fixture/commit/%s", site.asset_digest);
+        }
+        uint16_t saved = fetch_bridge_payload(authority, key, route, PF_HTTP_TYPES_METHOD_POST, changed,
+                                             NULL, revision, site.asset, site.asset_length);
         if (saved == 412) {
             status = 409;
             goto finish;
@@ -1370,6 +1399,7 @@ finish:
     } else {
         send_response(out, status, type, bytes, length);
     }
+    free(site.asset);
     free(input.input);
     free(changed);
     free(body);
