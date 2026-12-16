@@ -69,9 +69,16 @@ The in-place update and rollback smoke kept the generated hostname
 and database binding. The replacement binary read and changed a post.
 The original binary served the new title after rollback. Both builds
 identified themselves on the WordPress responses, and D1 revision 4
-contained the updated title. Export and restore to a fresh site remain
-open.
+contained the updated title.
 [Live update and rollback results](../../docs/results-raw/wasi-gcore-lifecycle-2026-12-16.json)
+
+The export and restore commands reuse Pagefeather's SQLite transfer
+bundle. A fresh FastEdge hostname served the restored post and refused
+setup replay. An independent database read matched both uploaded
+files. Hosted timeouts prevented the restored browser from finishing
+the file download checks. Production file storage, multipart uploads,
+and repeatable browser recovery remain open.
+[Live export and restore results](../../docs/results-raw/wasi-gcore-backup-2026-12-16.json)
 
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent

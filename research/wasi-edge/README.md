@@ -223,6 +223,33 @@ and updates a post. After rollback, the first build must serve the
 updated post. Teardown removes the app, its two binaries, and the
 secret. The operator removes the disposable database bridge.
 
+## Export and restore a test site
+
+Use the staged `fixture.sqlite` from the same WordPress build. Export
+the saved WordPress tables and referenced PNG and WOFF2 files as a
+Pagefeather transfer bundle. The bundle has private permissions
+because its database includes WordPress account data.
+
+```sh
+python3 research/wasi-edge/site-backup.py export \
+  --bridge "$run/source.json" --seed "$site/fixture.sqlite" \
+  --bundle "$run/transfer.tar.gz"
+
+python3 research/wasi-edge/site-backup.py restore \
+  --bridge "$run/destination.json" --seed "$site/fixture.sqlite" \
+  --bundle "$run/transfer.tar.gz" --source-origin "$source" \
+  --destination-origin "$destination"
+```
+
+Use an empty destination bridge. The restore checks the archived file
+hashes and WordPress schema. It rewrites site URLs with the standard
+Pagefeather search-and-replace tool, uploads the original files, and
+then publishes the restored tables at revision 1. It verifies the
+result directly against the destination database. The fixture format
+covers the stored database and uploaded PNG and WOFF2 files. The
+runtime build provides WordPress core and the staged theme and plugin
+files for the restored site.
+
 ## Probe durable SQLite over HTTPS
 
 The fixture has a protected `/wordpress/durable` route. This route uses
