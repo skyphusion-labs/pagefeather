@@ -99,7 +99,11 @@ main() {
 
 	# Read back each one: the state, not the response.
 	for e in conformance conformance-pr conformance-unmerged; do
-		env=$(gh api "repos/$REPO/environments/$e") && pol=$(gh api "repos/$REPO/environments/$e/deployment-branch-policies") || { echo "FAIL read back $e"; rc=1; continue; }
+		# No policy list for unmerged: GitHub answers 404 on it when deployment_branch_policy is null (measured 2026-12-16),
+		# and check_env reads the null from the environment itself.
+		pol='{}'
+		env=$(gh api "repos/$REPO/environments/$e") || { echo "FAIL read back $e"; rc=1; continue; }
+		if [ "$e" != conformance-unmerged ]; then pol=$(gh api "repos/$REPO/environments/$e/deployment-branch-policies") || { echo "FAIL read back $e"; rc=1; continue; }; fi
 		if [ "$e" = conformance-unmerged ]; then
 			sec=$(gh api "repositories/$repo_id/environments/$e/secrets") || { echo "FAIL read back secrets of $e"; rc=1; continue; }
 			check_env "$env" "$pol" unmerged && check_no_secrets "$sec"
