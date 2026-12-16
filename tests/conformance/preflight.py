@@ -485,6 +485,7 @@ def run_dry(job, lane, plan, text, inp, scratch, tree, fixtures_file):
     env = scrubbed_env({
         "PATH": os.pathsep.join([os.path.join(FAKES, "bin"), py, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
         "HOME": os.path.join(root, "home"), "TMPDIR": os.path.join(root, "tmp"),
+        "NODESOURCE_SRC_DIR": os.path.join(root, "nodesource-src"),   # node_install reads the apt source dir for the nodesource file; the fake setup script writes it HERE, never into the real /etc/apt
         "BOX_ROOT": root, "BOX_OUT": os.path.join(root, "out"), "BOX_HOME": os.path.join(root, "home"),
         "PF_SHA": "0123456789abcdef0123456789abcdef01234567",
         "PF_PREFLIGHT_ROOT": root, "PF_PREFLIGHT_TREE": tree, "PF_PREFLIGHT_JOB": jp, "PF_PREFLIGHT_NETLOG": netlog,
