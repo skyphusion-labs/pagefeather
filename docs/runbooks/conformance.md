@@ -191,7 +191,7 @@ Duty until `skyphusion-monitor` alerts on an open record past its deadline plus 
 | D1 baseline reads 0 tables | START baseline | (START) | START refuses |
 | node v18 on the box | `classify.py` text and exit 11 | `NODE_V18`, `NODE_INSTALL` | defect: issue, no row |
 | v0.5.0 grants 404 | `classify.py`, nothing measured | `GRANTS_404` | transient: one re-run |
-| arm cut | `classify.arm_cut_only` (a missed total, duration within 120 s of ARM_SECS, only that failure) | `ARM_CUT` | row "NOT RUN, arm cut" for that arm |
+| arm cut | `classify.arm_cut_only`, fail closed: a missed total, duration within 120 s of ARM_SECS, at least one test run, `arm <a>_run_exit:124 end` in job.log, exactly one `job FAILED:` line whose items are all cut items, no non-zero seed or prepare exit, no KEPT, STILL UP, LEFT BEHIND, NOT removed or not shown gone | `ARM_CUT` | row "NOT RUN, arm cut" for that arm |
 | early transient death | exit codes 10, 12, 13, 14, 15, 24, 25 with no arm measured | `APT_LOCK`, `TF_DOWNLOAD`, `CLONE`, `TOKEN_VERIFY`, `FIXTURE_PRESIGN`, `AZURE_HOST_WAIT`, `BOX_STACK` | one re-run on a spare stem; a second is `TRANSIENT_REPEAT`; no spare `NO_SPARE_STEM`; no time `RERUN_NO_TIME`; not wired `RERUN_NOT_WIRED` (defects) |
 | other defect | exit 19, 20, 21, 22, 23 or measured failure | `PREFLIGHT_REFUSED`, `SITE_STILL_UP`, `JOB_FAILED`, `BOX_JOB`, `MEASURED_FAILURE`, `UNCLASSIFIED` | issue with the cause, no row |
 | KEPT or LEFT BEHIND | `teardown.py` read-back and the final listing | `kept:<CODE>`, `LEFTOVERS` | retried each run; past 3 tries the round holds and one issue names the items (`KEPT_PAST_LIMIT`) |
@@ -202,7 +202,7 @@ Duty until `skyphusion-monitor` alerts on an open record past its deadline plus 
 | START killed mid-run | stems in planned/minted/created | `START_KILLED` | sweep by name; issue |
 | bad record or state | `record.py`, `cstate.py` | `RECORD_MAC`, `RECORD_REPLAY`, `MULTI_OPEN`, ... | reported, never acted on |
 
-Scoring is a port written from `box-job.sh` (what it writes to `conditions.txt` and when it calls a total a MISMATCH): the lead kit (`canary.py arm_cut_only`, `score.py`) was not readable from the crew seat. Compare the two on the first canary.
+Scoring is a port written from `box-job.sh` (what it writes to `conditions.txt` and when it calls a total a MISMATCH): the lead diffed it against the kit (`canary.py`, lead 19's rule) and its three missing guards and the exit 124 evidence are in. The kit counts tests from `run-<arm>.log`; COLLECT reads the report stats instead (at least one expected, unexpected or flaky test).
 
 Limits: the fakes prove the decision path, not the shipped artifact; the first canary is the real check. The collect state is signed but has no history keys, so an old signed state put back is not detected (the record's replay check is).
 

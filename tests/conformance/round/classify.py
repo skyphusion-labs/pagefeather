@@ -89,18 +89,37 @@ def parse_conditions(text):
     return {"arms": arms, "jobfail": parts, "none": raw == "none"}
 
 
-def arm_cut_only(cond, arm_secs):
-    """The port of the kit's arm_cut_only. True when (a) at least one suite arm missed its total, (b) each such arm ran to within CUT_SLACK_S of ARM_SECS, so the time cap
-    stopped it, (c) every job failure is the fixed "test total ... not measured" sentence of a missed total, and (d) no other arm failed. Anything else is not a cut."""
+_SEED_PREP_FAIL = re.compile(r"_(seed|prepare)_exit:[1-9]")
+_NOT_PROVEN = re.compile(r"KEPT|STILL UP|LEFT BEHIND|NOT removed|not shown gone")
+_JOBFAILED_LINE = re.compile(r"job FAILED: ")
+_CUT_ITEM = re.compile(r"^arm (wp|wc|wc-api)(?::? (?:run exit 124|summarize exit [1-9][0-9]{0,2}|no report)|: test total [0-9]{1,7} is not the expected [0-9]{1,7} for tier [a-z-]{1,20}: not measured)$")
+
+
+def arm_cut_only(cond, arm_secs, job_log=""):
+    """The port of the kit's arm_cut_only, FAIL CLOSED: missing evidence is not a cut. True only when
+    (a) at least one suite arm missed its total and each such arm ran to within CUT_SLACK_S of ARM_SECS and counted at least one test;
+    (b) job.log holds `arm <a>_run_exit:124 end` for each cut arm (the time cap's own signature);
+    (c) job.log has exactly one `job FAILED: ` line and every item of `cond` job failures is a cut item of a cut arm (total missed, run exit 124, summarize exit, no report);
+    (d) no seed or prepare exit is non-zero (`_(seed|prepare)_exit:[1-9]`);
+    (e) job.log shows no teardown that was not proven (KEPT, STILL UP, LEFT BEHIND, NOT removed, not shown gone)."""
+    log = job_log.decode("utf-8", "replace") if isinstance(job_log, (bytes, bytearray)) else (job_log or "")
     missed = [a for a, r in cond["arms"].items() if a in SUITE_ARMS and r.get("match") is False]
     if not missed or not cond["jobfail"]:
         return False
+    if _SEED_PREP_FAIL.search(log) or _NOT_PROVEN.search(log) or len(_JOBFAILED_LINE.findall(log)) != 1:
+        return False
     cap_ms = (int(arm_secs) - CUT_SLACK_S) * 1000
     for a in missed:
-        d = cond["arms"][a].get("duration_ms")
-        if d is None or d < cap_ms:
+        r = cond["arms"][a]
+        d = r.get("duration_ms")
+        ran = sum(r.get(k) or 0 for k in ("expected", "unexpected", "flaky"))
+        if d is None or d < cap_ms or ran < 1 or ("arm %s_run_exit:124 end" % a) not in log:
             return False
-    return all(_ONLY_TOTAL_FAIL.match(p) and _ONLY_TOTAL_FAIL.match(p).group(1) in missed for p in cond["jobfail"])
+    for p in cond["jobfail"]:
+        m = _CUT_ITEM.match(p)
+        if not m or m.group(1) not in missed:
+            return False
+    return True
 
 
 def job_rc(job_log, stop_txt):
@@ -148,7 +167,7 @@ def classify_end(ctx):
             return out
     text = _text(stop) + "\n" + _text(log)
     out["line"] = safe_line(_text(stop).splitlines()[0] if _text(stop).strip() else _last_line(log))
-    if arm_cut_only(cond, ctx.get("arm_secs") or 0):
+    if arm_cut_only(cond, ctx.get("arm_secs") or 0, log):
         out.update(end="arm_cut", code="ARM_CUT")
         return out
     measured = any(r.get("total") is not None for r in cond["arms"].values())

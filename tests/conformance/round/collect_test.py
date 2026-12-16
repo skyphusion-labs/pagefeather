@@ -125,7 +125,7 @@ class Classes(unittest.TestCase):
         st, ops, rec = F.build()
         cut = {"wp": (10, 2, 0, 0, 1800 * 1000, 22), "wc": (229, 0, 0, 0, 100000, 229), "wc-api": (214, 0, 0, 0, 90000, 214)}
         ops.status[STEM] = "FAILED"
-        ops.outputs[STEM] = {"decision": "release", "hits": 0, "patterns": {}, "files": {"conditions.txt": F.conditions(cut, CUT), "job.log": b"finalize start (job rc 22)\n"}}
+        ops.outputs[STEM] = {"decision": "release", "hits": 0, "patterns": {}, "files": {"conditions.txt": F.conditions(cut, CUT), "job.log": b"arm wp_run_exit:124 end\njob FAILED: " + CUT.encode() + b";\nfinalize start (job rc 22)\n"}}
         o = run(st, ops)
         self.assertEqual(st.cstate()["boxes"][STEM]["end"]["end"], "arm_cut")
         self.assertTrue(o["closed"])

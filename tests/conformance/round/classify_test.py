@@ -62,25 +62,51 @@ class ArmCut(unittest.TestCase):
     CAP = 1800
     CUT = "arm wp: test total 12 is not the expected 22 for tier approach-a: not measured"
 
+    LOG = "arm wp_run_exit:124 end\njob FAILED: arm wp: test total 12 is not the expected 22 for tier approach-a: not measured;\nfinalize start (job rc 22)\n"
+    C1 = {"wp": (10, 2, 0, 0, 1800 * 1000, 22), "wc": (229, 0, 0, 0, 100000, 229), "wc-api": (214, 0, 0, 0, 90000, 214)}
+
+    def cut(self, log=None, arms=None, fail=None):
+        c = C.parse_conditions(cond(arms or self.C1, fail or self.CUT))
+        return C.arm_cut_only(c, self.CAP, self.LOG if log is None else log)
+
     def test_a_suite_arm_stopped_by_the_time_cap_is_an_arm_cut(self):
-        c = C.parse_conditions(cond({"wp": (10, 2, 0, 0, 1800 * 1000, 22), "wc": (229, 0, 0, 0, 100000, 229), "wc-api": (214, 0, 0, 0, 90000, 214)}, self.CUT))
-        self.assertTrue(C.arm_cut_only(c, self.CAP))
+        self.assertTrue(self.cut())
+
+    def test_no_run_exit_124_evidence_is_not_a_cut(self):   # fail closed
+        self.assertFalse(self.cut(log=self.LOG.replace("arm wp_run_exit:124 end\n", "")))
+        self.assertFalse(self.cut(log=""))
+
+    def test_a_seed_or_prepare_failure_is_not_a_cut(self):
+        for x in ("arm wc_seed_exit:1\n", "arm wp_prepare_exit:2\n"):
+            self.assertFalse(self.cut(log=x + self.LOG))
+
+    def test_a_teardown_not_proven_is_not_a_cut(self):
+        for x in ("SITE s STILL UP\n", "box stack KEPT\n", "LEFT BEHIND\n", "NOT removed\n", "not shown gone\n"):
+            self.assertFalse(self.cut(log=x + self.LOG), x)
+
+    def test_a_cut_arm_that_ran_zero_tests_is_not_a_cut(self):
+        self.assertFalse(self.cut(arms=dict(self.C1, wp=(0, 0, 0, 0, 1800 * 1000, 22))))
+
+    def test_zero_or_two_job_FAILED_lines_is_not_a_cut(self):
+        self.assertFalse(self.cut(log="arm wp_run_exit:124 end\n"))
+        self.assertFalse(self.cut(log=self.LOG + "job FAILED: again\n"))
+
+    def test_a_job_failure_item_that_is_not_a_cut_item_is_not_a_cut(self):
+        self.assertFalse(self.cut(fail=self.CUT + ";arm wp seed failed"))
+        self.assertTrue(self.cut(fail=self.CUT + ";arm wp summarize exit 1"))
 
     def test_a_short_arm_that_missed_its_total_is_not_a_cut(self):   # it ended by itself: a defect
-        c = C.parse_conditions(cond({"wp": (10, 2, 0, 0, 60000, 22)}, self.CUT))
-        self.assertFalse(C.arm_cut_only(c, self.CAP))
+        self.assertFalse(self.cut(arms={"wp": (10, 2, 0, 0, 60000, 22)}))
 
     def test_another_job_failure_alongside_a_cut_is_not_arm_cut_only(self):
-        c = C.parse_conditions(cond({"wp": (10, 2, 0, 0, 1800 * 1000, 22)}, self.CUT + ";arm wc: seed failed"))
-        self.assertFalse(C.arm_cut_only(c, self.CAP))
+        self.assertFalse(self.cut(fail=self.CUT + ";arm wc: seed failed"))
 
     def test_no_missed_total_or_no_report_is_not_a_cut(self):
-        self.assertFalse(C.arm_cut_only(C.parse_conditions(cond(GOOD)), self.CAP))
-        self.assertFalse(C.arm_cut_only(C.parse_conditions(b"job failures: none\n"), self.CAP))
+        self.assertFalse(C.arm_cut_only(C.parse_conditions(cond(GOOD)), self.CAP, self.LOG))
+        self.assertFalse(C.arm_cut_only(C.parse_conditions(b"job failures: none\n"), self.CAP, self.LOG))
 
     def test_a_job_failure_sentence_that_names_a_different_arm_is_not_a_cut(self):
-        c = C.parse_conditions(cond({"wp": (10, 2, 0, 0, 1800 * 1000, 22)}, "arm wc: test total 12 is not the expected 229 for tier approach-a: not measured"))
-        self.assertFalse(C.arm_cut_only(c, self.CAP))
+        self.assertFalse(self.cut(arms={"wp": (10, 2, 0, 0, 1800 * 1000, 22)}, fail="arm wc: test total 12 is not the expected 229 for tier approach-a: not measured"))
 
 
 class End(unittest.TestCase):
@@ -92,7 +118,7 @@ class End(unittest.TestCase):
 
     def test_an_arm_cut_is_classified_arm_cut(self):
         cut = {"wp": (10, 2, 0, 0, 1800 * 1000, 22), "wc": (229, 0, 0, 0, 100000, 229), "wc-api": (214, 0, 0, 0, 90000, 214)}
-        r = C.classify_end(ctx({"conditions.txt": cond(cut, ArmCut.CUT), "job.log": "finalize start (job rc 22)\n"}, status="FAILED"))
+        r = C.classify_end(ctx({"conditions.txt": cond(cut, ArmCut.CUT), "job.log": ArmCut.LOG}, status="FAILED"))
         self.assertEqual((r["end"], r["code"]), ("arm_cut", "ARM_CUT"))
 
     def test_an_early_death_with_a_transient_exit_code_and_no_report_is_transient(self):
@@ -142,4 +168,4 @@ if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
     print("CLASSIFY TESTS: ran %d" % n)
-    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 18 else 1)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 24 else 1)
