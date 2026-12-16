@@ -31,8 +31,7 @@ ACCT, RES, ZONE = "32ce15b8" + "0" * 24, "2" * 32, "3" * 32   # fake ids; the ac
 
 def lanes_obj():
     """A lanes.json in the broker's own schema (parallel.parse_lanes reads it): fake ids, lanes p and w on one account, the declared user l, a results account that is no lane."""
-    return {"schema": 1, "run_root": "/abs/run-root", "seat": "seatuser",
-            "paths": {"lead_dir": "/abs/lead", "seat_dir": "/abs/seat", "vultr_key_file": "/abs/vultr.key"},
+    return {"schema": 2, "tag": "mr1214",
             "accounts": {ACCT: {"token_shape": "account", "zone_id": ZONE}},
             "results": {"account": RES, "buckets": {"p": "mr1214p-results", "w": "mr1214w-results"}},
             "lanes": {"p": {"account": ACCT, "prefix": "mr1214p-", "max_boxes": 6, "parallel": 2, "zone": True},
@@ -308,8 +307,8 @@ def refused(wrapper, lane, files):
 
 
 good = json.load(open(rcpt))
-lb = open(os.path.join(ROUND, "lanes.json"), "rb").read()
 lanes, lanes_bytes = par.read_lanes(os.path.join(ROUND, "lanes.json"))
+lb = lanes_bytes   # the broker hashes the CANONICAL bytes of the parsed lanes object (#2760), not the file bytes
 kb = {l: open(os.path.join(ROUND, "lane-%s" % l, "kinds.json"), "rb").read() for l in ("p", "w")}
 ok("the receipt keys are exactly the broker's RECEIPT_KEYS", set(good["receipt"]) == set(par.RECEIPT_KEYS) and good["receipt"]["receipt_format"] == par.RECEIPT_FORMAT)
 for l in ("p", "w"):

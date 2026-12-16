@@ -100,19 +100,18 @@ def make_receipt_for(lanes, jobs=None, retries=0, mutate=None, files=None, hosts
 
 
 class B4Case(unittest.TestCase):
-    KEYS = ("S", "LOG", "LEAD_DIR", "JOB", "JOB_ACCT", "RESULTS_ACCT", "JOB_TOKEN_SHAPE", "ACCT_KEY", "OWN_IDS", "BASE_TOKEN_IDS", "BASE_PS_IDS", "SLEEP", "cf", "ps", "VULTR_KEY_FILE",
-            "GROUPS", "ALLOW", "RESULTS_BUCKET", "LANES", "LANE", "PREFIX", "ZONE_ID", "RUN_ROOT", "SEAT", "SEAT_DIR", "MAX_BOXES", "PARALLEL")
+    KEYS = ("S", "LOG", "INPUTS", "SPRINT", "JOB", "JOB_ACCT", "RESULTS_ACCT", "JOB_TOKEN_SHAPE", "ACCT_KEY", "OWN_IDS", "BASE_TOKEN_IDS", "BASE_PS_IDS", "SLEEP", "cf", "ps",
+            "GROUPS", "ALLOW", "RESULTS_BUCKET", "LANES", "LANE", "PREFIX", "ZONE_ID", "RUN_ROOT", "MAX_BOXES", "PARALLEL")
 
     def setUp(self):
         warnings.simplefilter("ignore", ResourceWarning)   # the runner resets filters per test; v3 style json.load(open(...)) is not a defect under test
         self.tmp = tempfile.mkdtemp(prefix="mr1214-test-")
         self._saved = {k: getattr(b, k) for k in self.KEYS}
-        self._lock_fd = b.LOCK["fd"]
-        self.lanes_obj = b.synthetic_lanes_obj(os.path.join(self.tmp, "run"), os.path.join(self.tmp, "lead"), os.path.join(self.tmp, "seat"))
+        self.lanes_obj = b.synthetic_lanes_obj()
         self.lanes = par.parse_lanes(self.lanes_obj)
-        b.configure_lane(self.lanes, "p")
-        b.S, b.LOG, b.LEAD_DIR = self.tmp, os.path.join(self.tmp, "log"), os.path.join(self.tmp, "lead")
-        os.makedirs(os.path.join(b.LEAD_DIR, "lane-p"))
+        b.configure_lane(self.lanes, "p", {}, os.path.join(self.tmp, "run"))
+        b.S, b.LOG = self.tmp, os.path.join(self.tmp, "log")
+        b.REVOKED.clear()
         b.SLEEP = lambda s: None
         b.HALT.mine = None
         b.LIVE._main.update(run=None, tokens=None, tokvals=[], tokids=[], creds=None)
@@ -129,7 +128,7 @@ class B4Case(unittest.TestCase):
         if assign is None:
             assign = dict(job_kinds) if job_kinds else {j: next(iter(kinds)) for j in (jobs or {"a1": 0})}
         self.lead("assign.json", assign)
-        files = dict(RECEIPT_FILES, kinds_file=open(p, "rb").read())
+        files = dict(RECEIPT_FILES, kinds_file=b._inp_bytes(p))
         b.receipt_files = lambda: dict(files)
         b.RECEIPT["data"] = make_receipt_for(self.lanes, jobs=jobs, files=files, hosts=hosts, job_kinds=job_kinds)
         b.RECEIPT["inner"] = b.RECEIPT["data"]["receipt"]
@@ -141,23 +140,19 @@ class B4Case(unittest.TestCase):
         b.HALT.mine = None
         b.LIVE._by.clear()
         b.RECEIPT.clear(); b.RECEIPT.update(self._rcpt[0]); b.receipt_files = self._rcpt[1]
-        b.LOCK["fd"] = self._lock_fd
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def lane(self, name):
         """Switch to another lane of the synthetic lanes.json (keeps the test's own S, LOG and LEAD_DIR)."""
-        keep = (b.S, b.LOG, b.LEAD_DIR)
-        b.configure_lane(self.lanes, name)
-        b.S, b.LOG, b.LEAD_DIR = keep
-        os.makedirs(os.path.join(b.LEAD_DIR, "lane-" + name), exist_ok=True)
+        keep = (b.S, b.LOG, dict(b.INPUTS))
+        b.configure_lane(self.lanes, name, keep[2], os.path.join(self.tmp, "run"))
+        b.S, b.LOG = keep[0], keep[1]
 
     def lead(self, name, data):
-        """A lead file: the account's baseline sits in LEAD_DIR, every other file in the lane's own dir."""
-        d = b.LEAD_DIR if name.startswith("baseline_") else os.path.join(b.LEAD_DIR, "lane-" + b.JOB)
-        p = os.path.join(d, name)
-        with open(p, "w") as f:
-            f.write(data if isinstance(data, str) else json.dumps(data))
-        return p
+        """An input of the round (the broker is handed these, never reads a lead file): the account's baseline is the input baseline.json, every other name is its own key. Returns the key."""
+        key = "baseline.json" if name.startswith("baseline_") else name
+        b.INPUTS[key] = data if isinstance(data, (str, bytes)) else json.dumps(data)
+        return key
 
     def loaded(self, lb, job="p"):
         """lb (the raw lead file) as the broker loads it."""

@@ -23,7 +23,7 @@ captured homepage read profile from that runbook.
 Create a private JSON file with the relay's generated `origin` and
 the bridge bearer as `secret`. For MySQL, add the expected
 `database`, `marker`, and WordPress post `title` in the same file.
-Set mode 600 on that file and on the Gcore token file. The CLI puts
+Keep both files outside the checkout, owned by your account, with mode 600. The CLI puts
 app credentials in FastEdge Secrets Manager. Each probe uses a
 different key from the relay bearer.
 
@@ -45,6 +45,11 @@ binary-column control. It uses the database you prepared.
 
 If an initial SQLite deployment exists but setup failed before committing,
 run `fastedge setup` with the same run directory and `--wordpress` path.
+If the setup write committed before the response was lost, the CLI
+verifies the pending password from its private run directory before
+saving it as the operator credential. For an older run without a
+pending password, use the saved browser login to create an application
+password in WordPress.
 Use a different build ID for each update. Keep the private run
 directory for checks, rollout, rollback, and removal.
 
@@ -57,7 +62,8 @@ npx pagefeather fastedge remove "$run" --source "$checkout" --gcore-token-file "
 ```
 
 Remove deletes the app, its verified binary, and the CLI-created
-FastEdge secrets. The operator owns the relay and database. Keep
+FastEdge secrets with no application bindings. The operator owns the
+relay and database. Keep
 the Terraform state, ownership receipt, and operation log private.
 The CLI covers the tested fixture site. General MySQL administration,
 public checkout, external mail, and custom hostnames remain outside
@@ -65,4 +71,13 @@ this workflow.
 
 The packaged CLI completed [the live SQLite lifecycle test](../../docs/results-raw/wasi-gcore-npm-lifecycle-2026-12-16.json).
 The MySQL CLI configuration check runs in CI. The reviewed Azure
-results come from the underlying fixture tools.
+results come from the underlying fixture tools. In the [read guard retest](../../docs/results-raw/wasi-gcore-azure-read-guard-2026-12-16.json),
+the dedicated Azure relay accepted all startup reads, while the
+FastEdge WordPress homepage returned HTTP 532 on six of six requests
+([#2753](https://github.com/skyphusion-labs/pagefeather/issues/2753)).
+
+A run created before binary ownership receipts were introduced needs
+manual recovery. Check the Terraform state against the original
+deployment evidence and inventory on the provider account before
+deleting resources. The CLI refuses to infer ownership of those
+binaries. Keep the run directory if a deployment or removal fails.

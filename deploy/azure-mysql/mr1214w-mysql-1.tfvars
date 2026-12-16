@@ -31,3 +31,7 @@ delete_lock = false
 
 # az resource list --tag sprint=mr1214 finds everything the sprint made.
 tags = { sprint = "mr1214" }
+
+# ca1216 (#2758, runbook 11.5 step 4): a new admin password, made for the conformance environment secret. Raising the
+# version makes Terraform send the write-only value again; the old value (kit file) stops working.
+admin_password_version = 2

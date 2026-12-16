@@ -32,42 +32,17 @@ class Must2LaneFile(B4Case):
         with self.assertRaises(b.Refused): par.parse_lanes(o)
 
     def test_the_schema_is_strict(self):
-        for mut in (lambda o: o.__setitem__("extra", 1), lambda o: o.pop("results"), lambda o: o.__setitem__("schema", 2), lambda o: o.__setitem__("run_root", "relative/run"),
-                    lambda o: o["lanes"]["p"].__setitem__("extra", 1), lambda o: o["paths"].pop("lead_dir"), lambda o: o["lanes"]["p"].__setitem__("max_boxes", 0),
+        for mut in (lambda o: o.__setitem__("extra", 1), lambda o: o.pop("results"), lambda o: o.__setitem__("schema", 1), lambda o: o.__setitem__("tag", "mr1214x"), lambda o: o.__setitem__("tag", "cqABCD"), lambda o: o.__setitem__("run_root", "/abs"), lambda o: o.__setitem__("seat", "x"),
+                    lambda o: o["lanes"]["p"].__setitem__("extra", 1), lambda o: o["results"]["buckets"].pop("p"), lambda o: o["lanes"]["p"].__setitem__("max_boxes", 0),
                     lambda o: o["lanes"]["p"].__setitem__("parallel", True), lambda o: o["lanes"]["p"].__setitem__("account", "short"), lambda o: o["accounts"].clear()):
             o = self.obj(); mut(o)
             with self.assertRaises(b.Refused): par.parse_lanes(o)
-
-    def test_a_second_process_on_a_lane_is_refused_and_another_lane_is_not(self):
-        root = os.path.join(self.tmp, "run"); os.makedirs(root)
-        fd = par.lane_lock(root, PAID, "mr1214p-")
-        with self.assertRaises(b.Refused): par.lane_lock(root, PAID, "mr1214p-")
-        fd2 = par.lane_lock(root, PAID, "mr1214w-")   # the control: another lane of the same account is a different lock
-        held = par.other_locks_held(root, PAID, "mr1214p-")
-        self.assertEqual(len(held), 1); self.assertIn("mr1214w-", held[0])
-        os.close(fd); os.close(fd2)
-        self.assertEqual(par.other_locks_held(root, PAID, "mr1214p-"), [])
-
-    def test_a_lock_path_outside_the_run_root_is_refused(self):
-        """ernst #2559 finding 8: lane_lock has no path parameter (a second lock file for the same lane is not possible), and a locks dir that is a link out of the run root is refused."""
-        root = os.path.join(self.tmp, "run"); os.makedirs(root)
-        with self.assertRaises(TypeError): par.lane_lock(root, PAID, "mr1214p-", path=os.path.join(root, "locks", "x.lock"))
-        linked = os.path.join(self.tmp, "run-linked"); os.makedirs(linked); os.makedirs(os.path.join(self.tmp, "out"))
-        os.symlink(os.path.join(self.tmp, "out"), os.path.join(linked, "locks"))
-        with self.assertRaises(b.Refused): par.lane_lock(linked, PAID, "mr1214p-")
-        self.assertEqual(os.listdir(os.path.join(self.tmp, "out")), [])   # no lock file was made out of the root
-        inside = os.path.join(self.tmp, "run-inside"); os.makedirs(os.path.join(inside, "other"))
-        os.symlink(os.path.join(inside, "other"), os.path.join(inside, "locks"))   # a link that stays under the root is still not THE locks dir
-        with self.assertRaises(b.Refused): par.lane_lock(inside, PAID, "mr1214p-")
-        self.assertEqual(os.listdir(os.path.join(inside, "other")), [])
-        fd = par.lane_lock(root, PAID, "mr1214p-"); os.close(fd)   # the control
-
-    def test_the_broker_takes_the_lock_before_it_reads_or_mints(self):
-        b.LOCK["fd"] = None
-        b.acquire_lock()
-        self.assertIsNotNone(b.LOCK["fd"])
-        with self.assertRaises(b.Refused): par.lane_lock(b.RUN_ROOT, b.JOB_ACCT, b.PREFIX)
-        os.close(b.LOCK["fd"]); b.LOCK["fd"] = None
+    def test_there_is_no_lane_lock_in_the_library(self):
+        """TM-CA1216 MUST 26 (one open round) is the R2 round lock of START; the broker keeps no fcntl lock and no lock file."""
+        for name in ("lane_lock", "lock_file", "other_locks_held"):
+            self.assertFalse(hasattr(par, name), name)
+        for name in ("acquire_lock", "LOCK", "main", "take_job", "hand_over", "seat_note", "seat", "SEAT", "SEAT_DIR", "LEAD_DIR", "VULTR_KEY_FILE", "lead", "lead_acct"):
+            self.assertFalse(hasattr(b, name), name)
 
 
 class Must3Stem(B4Case):
@@ -146,7 +121,7 @@ class Must3Stem(B4Case):
                 # the labels box.py really writes (pfbox-<run>), plus one bare stem (still counted) and other lanes and names (never counted)
                 return R({"instances": [{"label": "pfbox-mr1214p-b01"}, {"label": "pfbox-mr1214p-b010"}, {"label": "mr1214p-b02"}, {"label": "pfbox-mr1214w-b01"}, {"label": "other"}, {"label": "pfbox-other"}]})
             return R({"firewall_groups": [{"description": "pfbox-mr1214p-b01 sentinel"}, {"description": "pfbox-mr1214p-b010 sentinel"}, {"description": "mr1214p-b02 sentinel"}]})
-        b.VULTR_KEY_FILE = os.path.join(self.tmp, "vk"); open(b.VULTR_KEY_FILE, "w").write("vultr-key-0123456789abcdef\n")
+        b.INPUTS["vultr.key"] = ("vultr-key-0123456789abcdef\n")
         saved = b.urllib.request.urlopen; b.urllib.request.urlopen = fake
         try:
             self.assertEqual(b.vultr_leftovers("mr1214p-b01"), {"instances": ["pfbox-mr1214p-b01"], "firewall_groups": ["pfbox-mr1214p-b01 sentinel"]})
@@ -368,17 +343,8 @@ class Must9Caps(B4Case):
         o = b.synthetic_lanes_obj(os.path.join(self.tmp, "run")); o["lanes"]["p"].update(max_boxes=22, parallel=22); o["declared"]["l"]["parallel"] = 1
         with self.assertRaises(b.Refused): par.check_caps(par.parse_lanes(o), "p", 1, 0)   # 22 + 3 + 1 = 26
 
-    def test_the_exclusive_row_is_refused_while_another_lane_lock_is_held(self):
-        root = os.path.join(self.tmp, "run"); os.makedirs(root)
-        mine = par.lane_lock(root, PAID, "mr1214p-")
-        par.exclusive_begin(root, PAID, "mr1214p-")   # the control: alone, it is taken
-        par.exclusive_end(root, PAID, "mr1214p-")
-        other = par.lane_lock(root, PAID, "mr1214w-")
-        with self.assertRaises(b.Refused): par.exclusive_begin(root, PAID, "mr1214p-")
-        os.close(other); os.close(mine)
-
     def test_other_lanes_refuse_to_mint_while_the_marker_exists(self):
-        root = os.path.join(self.tmp, "run"); os.makedirs(root)
+        root = os.path.join(self.tmp, "run"); os.makedirs(root, exist_ok=True)
         par.exclusive_begin(root, PAID, "mr1214p-")
         with self.assertRaises(b.Refused): par.check_no_exclusive(root, PAID, "mr1214w-")
         par.check_no_exclusive(root, PAID, "mr1214p-")   # the holder itself is not refused
@@ -613,12 +579,6 @@ class Must21Receipt(B4Case):
         with self.assertRaises(b.Refused): b.check_receipt(None)
         self.assertFalse(b.RECEIPT["inner"])
 
-    def test_the_broker_start_refuses_without_a_receipt(self):
-        os.makedirs(b.S, exist_ok=True)
-        rc = b.main(["--lanes", os.path.join(self.tmp, "nolanes.json"), "--lane", "p", "--receipt", os.path.join(self.tmp, "none.json")])
-        self.assertEqual(rc, 2)   # a start with no lanes file, no receipt: refused
-        self.assertEqual(b.main(["--lanes", "x"]), 2)   # the three options are required
-
     def test_a_receipt_that_is_not_a_pass_or_whose_digest_is_wrong_refuses(self):
         for mut in (lambda w: w.__setitem__("result", "fail"), lambda w: w.__setitem__("failed", 1), lambda w: w.__setitem__("digest", "0" * 64), lambda w: w["receipt"]["jobs"].__setitem__("a1", "1" * 64),
                     lambda w: w["receipt"].__setitem__("round", "other"), lambda w: w["receipt"].__setitem__("extra", 1), lambda w: w["receipt"].pop("boxes")):
@@ -631,20 +591,18 @@ class Must21Receipt(B4Case):
         with self.assertRaises(b.Refused): par.verify_job(r, "a2", JOB_BODY)   # a job that is not in the receipt
         with self.assertRaises(b.Refused): par.verify_job(r, "a1", b"")
 
-    def test_take_job_checks_every_job_against_the_receipt(self):
-        os.makedirs(os.path.join(b.S, "jobs"), exist_ok=True)
+    def test_verify_job_checks_every_job_against_the_receipt(self):
         b.RECEIPT["inner"] = None
-        saved = b.seat
-        class R: returncode = 0; stdout = JOB_BODY
-        b.seat = lambda *a, **k: R()
-        try:
-            with self.assertRaises(b.Refused): b.take_job("a1", "mr1214p-b01")   # no verified receipt: no job is taken
-            b.RECEIPT["inner"] = self.check()
-            self.assertTrue(b.take_job("a1", "mr1214p-b01"))
-            R.stdout = JOB_BODY + b"# changed\n"
-            with self.assertRaises(b.Refused): b.take_job("a1", "mr1214p-b01")
-        finally:
-            b.seat = saved
+        with self.assertRaises(b.Refused): b.verify_job("a1", JOB_BODY)   # no verified receipt: no job is taken
+        b.RECEIPT["inner"] = self.check()
+        self.assertEqual(b.verify_job("a1", JOB_BODY), JOB_BODY)
+        with self.assertRaises(b.Refused): b.verify_job("a1", JOB_BODY + b"# changed\n")
+        with self.assertRaises(b.Refused): b.verify_job("a2", JOB_BODY)   # not in the receipt
+        with self.assertRaises(b.Refused): b.verify_job("a1", b"")
+        with self.assertRaises(b.Refused): b.verify_job("a1", b"x" * (b.MAX_JOB_BYTES + 1))
+        for name, body in (("live", b"mysql -h pf-mysql-test.mysql.database.azure.com"),):
+            r = self.check(jobs={"a1": ("mr1214p-b01", body)}); b.RECEIPT["inner"] = r
+            with self.assertRaises(b.Refused): b.verify_job("a1", body)   # the receipt matches, the text names the live server
 
     def test_the_lanes_and_caps_must_match_lanes_json(self):
         for label, mut in (("a lane of another account", lambda r: r["lanes"]["p"].__setitem__("account", "5" * 32)), ("a lane of another prefix", lambda r: r["lanes"]["p"].__setitem__("prefix", "mr1214w-")),
@@ -709,7 +667,8 @@ class BoxPlan(unittest.TestCase):
         self.assertNotIn('"vc2-2c-2gb"', src)
         self.assertIn("BOX_PLAN=BOX_PLAN", src)       # boxenv: what box.py create reads
         self.assertIn('"plan": BOX_PLAN', src)        # the attempt record
-        self.assertIn('BOX_REGION="lax"', src)        # the region is unchanged
+        self.assertEqual(b.BOX_REGION, "lax")         # the region is unchanged (fixed in config.py)
+        self.assertIn("BOX_REGION=BOX_REGION", src)
 
 
 if __name__ == "__main__":

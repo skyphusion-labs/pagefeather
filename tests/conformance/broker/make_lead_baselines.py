@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Turns the lead's mr1214 baseline reads into the broker's lead files (offline, pure; no network, no credential). Base: the rc1212 make_lead_baselines.py (R6).
 
-Usage: python3 -I make_lead_baselines.py LANES_JSON IN_DIR OUT_DIR
-  LANES_JSON the lead's lanes.json (parallel.py checks it); one baseline is built for EVERY account in it (the results account has no baseline here: no lane sits on it, MUST 8)
+Usage: python3 -I make_lead_baselines.py TAG IN_DIR OUT_DIR
+  TAG the round tag (cq + 4 of [a-z0-9]); the lanes come from config.py (parallel.py checks them); one baseline is built for EVERY account in it (the results account has no baseline here: no lane sits on it, MUST 8)
   IN_DIR  the baseline files of the lead (PFX_*.json, PFX = the first 4 characters of the account id)
   OUT_DIR the broker's lead dir: baseline_<account8>.json per lane account (files 0600, the dir 0700 if it is made here)
 
@@ -22,6 +22,7 @@ import hashlib, json, os, re, sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))   # python3 -I keeps the script directory out of sys.path
 import parallel as par   # noqa: E402
+import config   # noqa: E402
 READ_TOKEN_PREFIX = "mr1214-baseline-read"
 EXTRA = (("script_detail", dict), ("zone_detail", dict), ("dispatch_scripts", list), ("do_namespaces", list), ("audit_newest", dict))   # (file suffix, type): MUST 22 reads kept beside the diff
 
@@ -184,7 +185,7 @@ def main(argv):
     if len(argv) != 4:
         print(__doc__); return 2
     try:
-        built = build_all(load_dir(argv[2]), par.load_lanes(argv[1]))
+        built = build_all(load_dir(argv[2]), config.lanes(argv[1])[0])
     except Refused as ex:
         print("refused:", ex, file=sys.stderr); return 1
     write_all(argv[3], built)
