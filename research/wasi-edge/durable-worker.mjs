@@ -2,7 +2,7 @@ const headers = { 'Cache-Control': 'private, no-store' };
 const snapshotLimit = 256 * 1024;
 const assetLimit = 64 * 1024;
 
-async function readLimitedBody(request, limit) {
+export async function readLimitedBody(request, limit) {
   const reader = request.body?.getReader();
   if (!reader) return null;
   const bytes = new Uint8Array(limit);

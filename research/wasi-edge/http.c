@@ -174,6 +174,19 @@ static const zend_function_entry site_functions[] = {
     PHP_FE_END
 };
 
+static const char *active_mysql_key;
+static bool active_mysql_render;
+static int active_mysql_status;
+
+PHP_FUNCTION(pf_wasi_mysql_call);
+ZEND_BEGIN_ARG_INFO_EX(mysql_args, 0, 0, 1)
+    ZEND_ARG_TYPE_INFO(0, message, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+static const zend_function_entry mysql_functions[] = {
+    PHP_FE(pf_wasi_mysql_call, mysql_args)
+    PHP_FE_END
+};
+
 static const char *active_object_cache_key;
 static const char *active_woo_snapshot_key;
 static const char *active_mail_key;
@@ -273,13 +286,19 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
         const char *seed = getenv("PF_WASI_BINARY_SEED");
         bool seed_ready = !seed || strcmp(seed, "1") != 0
             || zend_register_functions(NULL, pf_wasi_sqlite_seed_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
-        if (mail_ready && object_cache_ready && seed_ready && state_ready && site_ready) {
+        bool mysql_ready = !active_mysql_key
+            || zend_register_functions(NULL, mysql_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
+        if (active_mysql_key) {
+            REGISTER_MAIN_BOOL_CONSTANT("PF_WASI_MYSQL_RENDER", active_mysql_render, 0);
+        }
+        if (mail_ready && object_cache_ready && seed_ready && state_ready && site_ready && mysql_ready) {
             success = zend_eval_stringl(program, length, NULL, "Pagefeather WASI") == SUCCESS
                 && EG(exception) == NULL;
         }
     } zend_catch {
         success = false;
     } zend_end_try();
+    if (active_mysql_key) active_mysql_status = SG(sapi_headers).http_response_code;
     php_embed_shutdown();
     sapi_module.send_headers = previous_send_headers;
     active_body = NULL;
@@ -631,6 +650,34 @@ PHP_FUNCTION(pf_wasi_site_asset)
         RETVAL_FALSE;
     }
     free(body);
+}
+
+PHP_FUNCTION(pf_wasi_mysql_call)
+{
+    char *message;
+    size_t length;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STRING(message, length)
+    ZEND_PARSE_PARAMETERS_END();
+
+    const char *authority = durable_authority();
+    if (!active_mysql_key || !authority || !length || length > 64 * 1024) {
+        RETURN_EMPTY_STRING();
+    }
+    struct response_body *request = malloc(sizeof(*request));
+    struct response_body *reply = calloc(1, sizeof(*reply));
+    RETVAL_EMPTY_STRING();
+    if (request && reply) {
+        request->length = length;
+        memcpy(request->bytes, message, length);
+        uint16_t result = fetch_bridge(authority, active_mysql_key, "/fixture/mysql",
+                                       PF_HTTP_TYPES_METHOD_POST, request, reply, NULL);
+        if (result == 200) {
+            RETVAL_STRINGL((const char *) reply->bytes, reply->length);
+        }
+    }
+    free(request);
+    free(reply);
 }
 
 PHP_FUNCTION(pf_wasi_object_cache_call)
@@ -1462,6 +1509,36 @@ release:
     free(snapshot);
 }
 
+static void send_mysql_probe(pf_http_types_borrow_incoming_request_t request, bool render,
+                            pf_http_types_own_response_outparam_t out)
+{
+    char key[65];
+    struct upload_context input = {0};
+    if (!read_durable_key(key) || !authorized_durable_request(request, key)
+        || !read_upload(request, &input, false, 0)) {
+        uint8_t missing[] = "Not found\n";
+        send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);
+        return;
+    }
+    struct response_body *body = calloc(1, sizeof(*body));
+    active_mysql_key = key;
+    active_mysql_render = render;
+    active_mysql_status = 200;
+    active_upload = &input;
+    const char program[] = "require '/pf-site/mysql-site.php';";
+    bool ok = body && run_php(body, program, sizeof(program) - 1, NULL);
+    active_upload = NULL;
+    active_mysql_key = NULL;
+    if (ok) {
+        uint16_t status = active_mysql_status >= 200 && active_mysql_status < 600 ? active_mysql_status : 200;
+        send_response(out, status, render ? "text/html; charset=utf-8" : "application/json", body->bytes, body->length);
+    } else {
+        uint8_t unavailable[] = "WordPress MySQL probe unavailable\n";
+        send_response(out, 502, "text/plain", unavailable, sizeof(unavailable) - 1);
+    }
+    free(body);
+}
+
 void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_request_t request,
                                                pf_http_types_own_response_outparam_t out)
 {
@@ -1471,6 +1548,16 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     pf_http_types_method_incoming_request_method(request_ref, &method);
     bool have_path = pf_http_types_method_incoming_request_path_with_query(request_ref, &path);
     const proxy_string_t *uri = have_path ? &path : NULL;
+    const char *mysql_mode = getenv("PF_WASI_MYSQL");
+    bool mysql_site = matches_route(uri, "/wordpress/mysql/site");
+    if (mysql_mode && strcmp(mysql_mode, "1") == 0 && method.tag == PF_HTTP_TYPES_METHOD_GET
+        && (mysql_site || matches_route(uri, "/wordpress/mysql"))) {
+        send_mysql_probe(request_ref, mysql_site, out);
+        pf_http_types_method_free(&method);
+        proxy_string_free(&path);
+        pf_http_types_incoming_request_drop_own(request);
+        return;
+    }
     const char *site_mode = getenv("PF_WASI_SITE");
     char asset_path[2048];
     const char *asset_type;

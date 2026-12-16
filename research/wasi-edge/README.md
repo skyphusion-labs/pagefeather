@@ -836,9 +836,78 @@ compared with 26,436 for rows. Hosted checkout still returned HTTP
 532 with either format and with checkout debug logging disabled.
 [Change request #2708](https://github.com/skyphusion-labs/pagefeather/issues/2708)
 
-General WordPress database persistence, Azure MySQL, production
-media storage, image editing, general cron and plugin jobs, SMTP
-plugins, and production page and object caching still need
-integration and verification. The FastEdge account listed zero
+Production WordPress database persistence, media storage, image
+editing, general cron and plugin jobs, SMTP plugins, and production
+page and object caching still need integration and verification. The FastEdge account listed zero
 Edge Storage stores. The account key got HTTP 403 when listing object
 storage.
+
+## Experimental Azure MySQL and Terraform
+
+FastEdge PAYG denied standard WASI TCP socket creation. The MySQL
+experiment uses a private HTTPS request from FastEdge to a Worker.
+The Worker uses Hyperdrive with Azure TLS identity verification and a
+database user scoped to the fixture schema. Keep the bearer in a
+Worker secret and a FastEdge Secrets Manager binding. The Terraform
+state contains the FastEdge secret ID.
+
+1. Provision a disposable Azure Flexible Server. Use the
+   [Azure MySQL configuration](../../deploy/azure-mysql/) and the
+   published Cloudflare IPv4 ranges. Add the operator's IPv4 address
+   for fixture setup and remove it with the disposable server.
+   A scratch copy with local Terraform state keeps the test isolated.
+2. Create an empty `wordpress` schema and a schema-scoped MySQL user
+   with `REQUIRE SSL`. Install the pinned WordPress with native PHP
+   and mysqli into that schema. Use the fixture theme and no active
+   plugins. Publish a synthetic post. Create the independent control
+   row using `CREATE TABLE pf_wasi_probe (id INT PRIMARY KEY, value
+   VARCHAR(100) NOT NULL)` and put a synthetic marker at ID 1.
+   Use the user and database for the Hyperdrive binding named `MYSQL`.
+3. Deploy [the bridge](mysql-worker.mjs) with
+   `PF_DURABLE_SECRET` as a Worker secret. Attach an isolated
+   `FIXTURE_DB` D1 binding to run the SQLite fixture through the same
+   bridge. Use the `fixture` and `site_asset` schema from the public
+   WordPress fixture. The Worker uses the checked-in MySQL client.
+4. Stage the pinned fixture with `wordpress.py stage --mysql-bridge`
+   and the existing `--binary-seed` option. Warm the
+   native WordPress fixture by requesting its homepage. Run
+   `php research/wasi-edge/mysql-profile.php <native-wordpress-dir>`
+   and save its output as `mysql-home-reads.json` in the staged
+   directory. Build with that fixture and the FastEdge secret WIT.
+   Use a distinct `WASI_BUILD_ID` for each version. The read profile
+   contains SQL from a disposable site. Keep it in the private build
+   directory.
+5. Copy [the FastEdge Terraform module](terraform/) into a fresh run
+   directory. Set `GCORE_PERMANENT_TOKEN` through the environment.
+   Put the unique app name, component path and nonsecret settings in
+   `disposable.auto.tfvars.json`. Set `PF_WASI_MYSQL=1` and
+   `PF_DURABLE_ORIGIN` in `environment`. Bind `PF_DURABLE_SECRET`
+   through `secret_ids` using the ID of the corresponding FastEdge
+   Secrets Manager entry. For a combined fixture enable the normal
+   SQLite site settings `PF_WASI_SITE=1`, `PF_WASI_PUBLIC_SITE=1` and
+   `PF_WASI_BINARY_SEED=1` as well.
+6. Run `terraform init`, then review and apply a saved
+   `terraform plan -out=deploy.plan`. Use the app ID to look up the
+   generated HTTPS hostname through the FastEdge API. Check the app
+   binary ID, checksum, and served build header. A GET to
+   `/wordpress/mysql` with the private `X-Pagefeather-Probe` header
+   must return the MySQL database name, version and prefixed marker.
+   `/wordpress/mysql/site` must return the synthetic WordPress post
+   inside a complete HTML document. A request without the header must
+   return 404.
+7. For an update, change the artifact path and review the plan.
+   The module updates the same app and replaces its binary. For a
+   rollback, plan and apply again with the saved previous artifact.
+   Check the build header and a persisted post after each switch.
+   Keep prior artifacts available for this operation.
+8. Review and apply a destroy plan in the disposable state. Verify
+   the FastEdge app and binaries are gone through the API, then
+   remove the disposable secret. Remove the relay Worker, Hyperdrive
+   binding, D1 database and Azure fixture. Verify their absence.
+
+The homepage experiment groups a captured set of reads over four
+connections. The groups can see different database snapshots. The
+fixture assumes a quiescent database during a render. Ordinary MySQL
+calls use one statement per HTTP request. Transactions across
+requests, binary column round trips, WordPress admin and checkout on
+MySQL still need their own implementation and verification.

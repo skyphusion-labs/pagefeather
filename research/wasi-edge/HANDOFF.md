@@ -97,6 +97,18 @@ cookies including cart cookies, query strings, and admin bypassed the
 guest entry. WooCommerce cache behavior still needs a live test.
 [Live public site cache results](../../docs/results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
+A Terraform-managed PAYG app served a complete WordPress homepage
+from temporary Azure MySQL through an authenticated HTTPS bridge.
+The probe read an independent MySQL marker and the homepage reflected
+an edit made directly on the Azure server. The first build sent each
+startup query over HTTPS and returned HTTP 532 in five attempts.
+The successful fixture used a captured read profile over four pooled
+connections. The same FastEdge app also served the SQLite fixture
+through an isolated D1 snapshot binding. MySQL administration,
+transaction fidelity, WooCommerce checkout and a fresh hosted
+install remain open before CLI integration.
+[Live Azure MySQL and Terraform results](../../docs/results-raw/wasi-gcore-azure-mysql-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

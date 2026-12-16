@@ -44,7 +44,23 @@ def pack(archive, output):
         header.write('    0,\n};\n')
 
 
-def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, browser_site=False):
+def stage_mysql_bridge(output):
+    fixture = HERE / 'wordpress'
+    site = output / 'wordpress'
+    content = site / 'wp-content'
+    shutil.copyfile(fixture / 'mysql-site.php', output / 'mysql-site.php')
+    (content / 'db.php').rename(content / 'pagefeather-sqlite-db.php')
+    shutil.copyfile(RUNTIME / 'php' / 'hyperdrive-db.php', content / 'pagefeather-mysql-db.php')
+    (content / 'db.php').write_text(
+        "<?php\n"
+        "require __DIR__ . (defined('PF_WASI_MYSQL_RENDER') && PF_WASI_MYSQL_RENDER\n"
+        "    ? '/pagefeather-mysql-db.php' : '/pagefeather-sqlite-db.php');\n"
+    )
+    for name in ('hyperdrive-sql-mode.php', 'hyperdrive-literals.php', 'hyperdrive-mysqli.php', 'hyperdrive-qtrace.php'):
+        shutil.copyfile(RUNTIME / 'php' / name, content / name)
+
+
+def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, browser_site=False, mysql_bridge=False):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(sqlite_checkout), *args], text=True).strip()
 
@@ -117,6 +133,8 @@ def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, brow
             asset.unlink()
         for log in (site / 'wp-content/uploads/wc-logs').glob('*.log'):
             log.unlink()
+    if mysql_bridge:
+        stage_mysql_bridge(output)
 
 
 def main():
@@ -130,6 +148,7 @@ def main():
     stage_site.add_argument('--woocommerce', type=Path, help='The WooCommerce ZIP pinned by the runtime')
     stage_site.add_argument('--browser-site', action='store_true', help='Keep browser assets in the site fixture')
     stage_site.add_argument('--binary-seed', action='store_true', help='Also stage the binary SQLite seed for the WASI fixture')
+    stage_site.add_argument('--mysql-bridge', action='store_true', help='Use the Pagefeather MySQL bridge for the hosted database experiment')
     stage_site.add_argument('--sqlite-checkout', type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -137,7 +156,7 @@ def main():
         if args.command == 'pack':
             pack(args.archive, args.output)
         else:
-            stage(args.archive, args.sqlite_checkout, args.output, args.woocommerce, args.binary_seed, args.browser_site)
+            stage(args.archive, args.sqlite_checkout, args.output, args.woocommerce, args.binary_seed, args.browser_site, args.mysql_bridge)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 
