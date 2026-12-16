@@ -351,13 +351,18 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   // a path that cannot be created: refused before any change
   const s3 = makeCf(); const r5 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', join(work, 'no-such-dir', 'a.json')], s3);
   ok('an admin file that cannot be created stops the add before any request (exit 2, the reason named)', r5.code === 2 && s3.calls.length === 0 && r5.installs.length === 0 && /could not be created/.test(r5.err), `${r5.code} ${s3.calls.length} ${r5.err}`);
-  // an add that fails leaves no admin file (the password was never set); a finished add keeps it
+  // Failure before the install removes the unused file. An uncertain install keeps it.
   const bf = join(work, 'refused.admin.json'); const s4 = makeCf(); s4.buckets.add('pf-sa-blog-media');
   const r6 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', bf], s4);
   ok('add refused at the bucket check: the admin file it made is removed', r6.code === 2 && !existsSync(bf), `${r6.code}`);
   const ff = join(work, 'failed-install.admin.json'); const s5 = makeCf();
-  const r7 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', ff], s5, { extra: { install: async () => { throw new Error('boom'); } } });
-  ok('a failed install: the admin file is removed (the password was never set) and the message does not hold it', r7.thrown && !existsSync(ff), `${r7.thrown && r7.thrown.message}`);
+  let sentPassword;
+  const r7 = await go(['add', '--kind', 'wp', 'blog', '--admin-file', ff], s5, { extra: {
+    install: async ({ adminPassword }) => { sentPassword = adminPassword; throw new Error('lost install response'); },
+  } });
+  ok('an uncertain install keeps the password file without printing the password', r7.thrown && typeof sentPassword === 'string'
+    && existsSync(ff) && JSON.parse(readFileSync(ff, 'utf8')).password === sentPassword
+    && r7.err.includes(ff) && ![r7.out, r7.err, r7.thrown.message].some((line) => line.includes(sentPassword)));
 }
 // the mark is repaired when the upload did not keep it, and a mark that cannot be set is an error that names the Worker
 {
@@ -1105,6 +1110,34 @@ for (const [kind, inventory] of [
   const second = await go(args, failed);
   ok('worker add does not repeat an uncertain Worker upload', second.code === 2
     && /already reached the Worker upload/.test(second.err) && failed.writes().length === before, second.err);
+}
+
+// A successful install must keep its admin file even if retry cleanup cannot finish.
+for (const part of ['record', 'upload marker', 'missing record']) {
+  const stateFile = join(work, `cleanup-${part}.retry.json`);
+  const uploadFile = stateFile + '.upload';
+  const adminFile = join(work, `cleanup-${part}.admin.json`);
+  const blocked = part === 'upload marker' ? uploadFile : stateFile;
+  let password;
+  const result = await go(['add', '--kind', 'wp', 'blog', '--retry-file', stateFile, '--admin-file', adminFile], makeCf(), {
+    extra: { install: async ({ adminPassword }) => {
+      password = adminPassword;
+      rmSync(blocked);
+      if (part !== 'missing record') mkdirSync(blocked);
+      return { installed: true };
+    } },
+  });
+  ok(`retry cleanup with a ${part} preserves the successful exit and the live admin file`,
+    result.code === 0 && typeof password === 'string' && existsSync(adminFile)
+    && JSON.parse(readFileSync(adminFile, 'utf8')).password === password
+    && JSON.parse(result.out).admin.passwordFile === adminFile
+    && !result.out.includes(password) && !result.err.includes(password));
+  if (part !== 'missing record') {
+    ok(`retry cleanup names the leftover ${part} and retains the upload marker`,
+      result.err.includes(blocked) && result.err.includes(uploadFile) && existsSync(uploadFile));
+  } else {
+    ok('retry cleanup removes the upload marker when the record is already gone', !existsSync(uploadFile));
+  }
 }
 
 done();

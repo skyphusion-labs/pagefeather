@@ -368,8 +368,7 @@ const dedupe = (a) => [...new Set(a)];
 
 // The admin password is never printed (CodeQL: clear-text logging). It goes to a NEW file, mode 600: O_EXCL refuses an existing path,
 // O_NOFOLLOW and O_EXCL together refuse a symlink. The file is made and written FIRST, before the first request, so a path that cannot
-// be written stops the add before any change it could not report. It is removed again when the add does not reach a finished install:
-// the password was then never set on the site.
+// be written stops the add before any change it could not report. Keep the file if the install request might have set the password.
 export function openAdminFile(path) {
   try { return openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600); }
   catch (e) {
@@ -421,6 +420,10 @@ const retryNonce = /^[a-f0-9]{20}$/;
 const retryTagPrefix = 'pagefeather-add-';
 const retryName = (name, nonce) => nonce ? `${name}-${nonce}` : name;
 
+function unlinkRetryFile(path) {
+  try { unlinkSync(path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+}
+
 async function withRetryFile(ctx, a, io, fn) {
   if (!a.retryFile) return fn(null);
   const path = a.retryFile;
@@ -454,9 +457,15 @@ async function withRetryFile(ctx, a, io, fn) {
       beforeUpload: () => newRetryRecord(submitted, { nonce: state.nonce }),
     });
     if (code === 0) {
-      // Leave the upload marker in place if the state file could not be removed.
-      unlinkSync(path);
-      unlinkSync(submitted);
+      let leftover = path;
+      try {
+        unlinkRetryFile(path);
+        leftover = submitted;
+        unlinkRetryFile(submitted);
+      } catch {
+        const files = leftover === path ? `${path} and ${submitted}` : submitted;
+        io.err(`worker add: the site is installed. Remove these retry files by hand: ${files}.`);
+      }
     }
     return code;
   } finally {
@@ -474,11 +483,18 @@ async function addCmd(ctx, a, env, io) {
     throw new Refusal(`worker add: the admin password could not be written to ${a.adminFile} (${(e && e.code) || 'error'}). Nothing was made.`);
   }
   closeSync(fd);
-  try { return await withRetryFile(ctx, a, io, (retry) => addRun(ctx, a, env, io, adminPassword, retry)); }
-  catch (e) { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } throw e; }
+  let installStarted = false;
+  const onInstallStart = () => { installStarted = true; };
+  try {
+    return await withRetryFile(ctx, a, io, (retry) => addRun(ctx, a, env, io, adminPassword, retry, onInstallStart));
+  } catch (e) {
+    if (installStarted) io.err(`worker add: keep ${a.adminFile}; WordPress may have received that password.`);
+    else { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }
+    throw e;
+  }
 }
 
-async function addRun(ctx, a, env, io, adminPassword, retry) {
+async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   const out = io.out; const err = io.err;
   const nowOf = io.now || Date.now;
   const own = await ownership(ctx, a.name);
@@ -574,6 +590,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry) {
   }
   let installed = null;
   try {
+    onInstallStart();
     installed = await (io.install || installWordPress)({ hostname: `${a.name}.${sub}.workers.dev`, scriptName: a.name, spikeToken: spike, adminPassword, siteName: a.name, title: env.SITE_TITLE || undefined, fetchImpl: io.siteFetchImpl || globalThis.fetch, log: err });
   } catch (e) {
     throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind)}`);
