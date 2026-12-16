@@ -113,13 +113,18 @@ try {
         }
     }
 
+    $installed = is_blog_installed();
+    $origins = $installed
+        ? $wpdb->get_col("SELECT option_value FROM $wpdb->options WHERE option_name IN ('home', 'siteurl') ORDER BY option_name")
+        : [];
     $woo_active = is_plugin_active('woocommerce/woocommerce.php');
     $woo_version = $woo_active ? get_plugin_data(WP_PLUGIN_DIR . '/woocommerce/woocommerce.php', false, false)['Version'] : null;
     pf_result([
         'php' => PHP_VERSION,
         'release' => trim(file_get_contents('/pf/release')),
         'wordpress' => get_bloginfo('version'),
-        'installed' => (bool) is_blog_installed(),
+        'installed' => (bool) $installed,
+        'origin_matches' => array_map('untrailingslashit', $origins) === [WP_HOME, WP_SITEURL],
         'woocommerce' => $woo_version,
         'persistent_uploads' => getenv('PF_PERSIST_UPLOADS') === '1',
         'public' => getenv('PF_PUBLIC_SITE') === '1',

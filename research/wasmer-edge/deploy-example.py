@@ -15,6 +15,7 @@ from urllib.error import URLError
 
 sys.dont_write_bytecode = True
 from bundle import DbError, REGIONS, digest, package_digest, prepare, private_json, save_private, site_origin  # noqa: E402
+from diagnostics import diagnose, wordpress_checks  # noqa: E402
 from releases import Releases  # noqa: E402
 import site_transfer  # noqa: E402
 from volume import UploadVolume, uploads_volume  # noqa: E402
@@ -56,6 +57,10 @@ def operation(args):
     progress = run / 'progress.json'
     state = private_json(progress) if progress.exists() else {}
     app = saved_app(package)
+    if args.command == 'check' and args.diagnose:
+        report = diagnose(run, config, credentials, state, app, lambda: Wasmer(token(args)))
+        print(json.dumps(report, indent=2))
+        return int(not report['ready'])
     identity = f"{config['owner']}/{config['name']}"
     recovery = site_transfer.recovery_state(run) if args.command == 'deploy' and not args.stage_only else None
     if recovery and recovery['phase'] != 'complete':
@@ -229,12 +234,9 @@ def validate(origin, credentials, path, *, post=False):
 
 def verify(origin, config, credentials, public, release):
     status = validate(origin, credentials, 'status')
-    if not (status.get('installed') is True and status.get('wordpress') == config['wordpress']
-            and status.get('woocommerce') == config['woocommerce']
-            and status.get('persistent_uploads') is config['persistent_uploads']
-            and status.get('public') is public and status.get('database', {}).get('cipher')
-            and (release is None or status.get('release') == release)):
-        raise RuntimeError('The live release, WordPress version, plugin state, access, storage, or MySQL TLS does not match')
+    mismatches = wordpress_checks(status, config, public, release)
+    if mismatches:
+        raise RuntimeError('The live site differs from its deployment: ' + ', '.join(mismatches))
     return {'origin': origin, **status}
 
 
@@ -261,7 +263,9 @@ def main():
     deploy = actions.add_parser('deploy', help='Deploy or resume a prepared run')
     deploy.add_argument('run', type=Path)
     deploy.add_argument('--stage-only', action='store_true', help='Stop before connecting to Azure or installing WordPress')
-    actions.add_parser('check').add_argument('run', type=Path)
+    check = actions.add_parser('check')
+    check.add_argument('run', type=Path)
+    check.add_argument('--diagnose', action='store_true', help='Report read-only checks for each part of the deployment')
     egress = actions.add_parser('egress')
     egress.add_argument('run', type=Path)
     egress.add_argument('--version', help='Probe a staged version belonging to this app')
@@ -299,10 +303,10 @@ def main():
                     fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError as error:
                     raise RuntimeError('Another operation is using this Wasmer run') from error
-                operation(args)
+                return operation(args)
     except (DbError, OSError, RuntimeError, ValueError, tarfile.TarError) as error:
         parser.exit(1, f'{error}\n')
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

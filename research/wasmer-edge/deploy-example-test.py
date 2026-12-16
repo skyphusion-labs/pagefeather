@@ -1,17 +1,22 @@
 """Local tests for preparing and operating a Wasmer deployment."""
 
 import argparse
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import ssl
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
+from urllib.error import URLError
 
 import bundle
+import diagnostics
 
 spec = importlib.util.spec_from_file_location('deploy_example', Path(__file__).with_name('deploy-example.py'))
 example = importlib.util.module_from_spec(spec)
@@ -40,7 +45,7 @@ class DeploymentTest(unittest.TestCase):
 
     def args(self, command='deploy', **overrides):
         options = {'run': self.run, 'command': command, 'token_file': None,
-                   'stage_only': False, 'confirm': '', 'discard_uploads': False, 'wasmer_volume': False, 'verify_only': False}
+                   'stage_only': False, 'confirm': '', 'discard_uploads': False, 'wasmer_volume': False, 'verify_only': False, 'diagnose': False}
         return argparse.Namespace(**(options | overrides))
 
     def record_app(self):
@@ -131,6 +136,52 @@ class DeploymentTest(unittest.TestCase):
         rewritten = example.site_transfer.rewrite_origin(dump, self.run, origin, target).read_text()
         self.assertIn(f's:{len(target)}:"{target}";', rewritten)
         self.assertNotIn(origin, rewritten)
+
+    def test_diagnostic_keeps_testing_database_when_custom_tls_fails(self):
+        self.record_app()
+        self.config['site_origin'] = 'https://wasmer.pagefeather.dev'
+        bundle.save_private(self.run / 'deployment.json', self.config)
+        bundle.save_private(self.run / 'progress.json', {'app': self.app, 'origin': self.origin, 'public': False})
+        bundle.save_private(self.run / example.site_transfer.RECOVERY, {'phase': 'uploads_pending'})
+        runtime = (200, {'php': '8.3.36', 'site_origin': self.config['site_origin'], 'public': False})
+        tls_rejected = URLError(ssl.SSLCertVerificationError('certificate hostname mismatch'))
+        firewall = (502, {'error': 'mysqli_sql_exception', 'code': 9000, 'client_ip': '192.0.2.10',
+                          'message': 'provider-private-response'})
+        stdout = io.StringIO()
+        with patch.object(example, 'Wasmer') as provider, patch.object(example, 'token', return_value='fixture'), \
+                patch.object(diagnostics, 'app_request', side_effect=[runtime, tls_rejected, firewall]) as request, \
+                redirect_stdout(stdout):
+            provider.return_value.origin.return_value = self.origin
+            code = example.operation(self.args('check', diagnose=True))
+        self.assertEqual(code, 1)
+        report = json.loads(stdout.getvalue())
+        self.assertFalse(report['ready'])
+        self.assertEqual(report['checks']['recovery'], {'ok': False, 'phase': 'uploads_pending'})
+        self.assertEqual(report['checks']['custom_hostname']['problem'], 'certificate_verification')
+        self.assertEqual(report['checks']['database'], {
+            'ok': False, 'http': 502, 'problem': 'azure_client_ip_denied', 'mysql_code': 9000,
+            'client_ip': '192.0.2.10',
+        })
+        self.assertNotIn('provider-private-response', stdout.getvalue())
+        self.assertEqual([one.args[2] for one in request.call_args_list], ['ping', 'ping', 'database'])
+        provider.return_value.set_secrets.assert_not_called()
+        provider.return_value.cli.assert_not_called()
+
+    def test_diagnostic_prepared_run_needs_no_provider(self):
+        stdout = io.StringIO()
+        with patch.object(example, 'Wasmer') as provider, redirect_stdout(stdout):
+            code = example.operation(self.args('check', diagnose=True))
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            'ready': False, 'checks': {'staging': {'ok': False, 'problem': 'site_not_staged'}},
+        })
+        provider.assert_not_called()
+
+    def test_wordpress_checks_report_stored_origin_mismatch(self):
+        status = {'installed': True, 'wordpress': self.config['wordpress'], 'woocommerce': self.config['woocommerce'],
+                  'persistent_uploads': False, 'public': False, 'database': {'cipher': 'TLS_AES_256_GCM_SHA384'},
+                  'origin_matches': False}
+        self.assertEqual(diagnostics.wordpress_checks(status, self.config, False, None), ['stored_origin'])
 
     def test_existing_unrelated_app_is_refused(self):
         provider = Mock()

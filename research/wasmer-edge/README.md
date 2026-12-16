@@ -76,6 +76,26 @@ traffic after WordPress installation passes its health check. The operator route
 web installer entry points stay closed. Guest page caching, cron
 delivery and email delivery are disabled in this research profile.
 
+## Diagnose a staged or deployed site
+
+```sh
+python3 research/wasmer-edge/deploy-example.py check "$scratch/site" --diagnose
+```
+
+This read-only command returns JSON and exits nonzero when a check
+fails. It checks the generated and custom hostnames, the authenticated
+PHP runtime, and the Azure MySQL TLS connection. If MySQL is available,
+it reports whether WordPress is installed and whether the live
+versions and stored site origin match. It also reports the Wasmer
+uploads volume and any unfinished recovery or release switch.
+An unfinished private stage can pass runtime and database checks while
+WordPress or public access is still pending.
+
+If Azure reports that it denied a client IP, the report includes that
+address. A connection timeout alone cannot identify a firewall rule.
+Use the [Azure connectivity guide](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/how-to-troubleshoot-common-connection-issues)
+to check firewall, TLS and credentials.
+
 ## Use a custom hostname
 
 Pass `--site-origin https://wordpress.example.com` to `prepare` for
