@@ -2040,11 +2040,17 @@ jobs:
           [ "$bad" = 0 ] || exit 1
           echo "every part succeeded"
   coverage:
+    # The coverage gate (#2636, ernst TM-CT1216-14..16): no `if:`, no `continue-on-error`, no `name:` (the job id is the required
+    # context), a timeout, no path filter. tests/ci/ci_split.py fails on each. The floors live in tests/ci/coverage-floor.txt, not here.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
       - name: Install pcov
         run: |
           # ubuntu-latest moved to 26.04, which has no php8.3-pcov. Install pcov for the
@@ -2059,5 +2065,13 @@ jobs:
         run: |
           git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
           git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
-      - name: Dialect coverage
-        run: php -d pcov.enabled=1 runtime/tests/coverage.php 0
+      - name: Install the runtime locked dependencies (the JS tests import fflate)
+        run: npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
+      - name: The coverage gate proves itself red (planted defects)
+        run: python3 -I tests/ci/coverage_gate_test.py
+      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)
+        # Measures both, fails below the floor in tests/ci/coverage-floor.txt, on a floor lower than the base commit's, or on a
+        # number that is missing or unparsable. BASE_SHA is the pull request or merge group base, never PR-controlled text.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: python3 -I tests/ci/coverage_gate.py
