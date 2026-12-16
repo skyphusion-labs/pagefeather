@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Operate an experimental FastEdge app against its own WordPress relay."""
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+from importlib import import_module
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError
+from urllib.request import Request
+
+check = import_module("terraform-check")
+lifecycle = import_module("terraform-lifecycle")
+live = check.live
+source = Path(__file__).resolve().parent
+key_pattern = re.compile(r"[a-f0-9]{64}")
+
+
+def write_json(path, value):
+    with path.with_suffix(".tmp").open("w") as stream:
+        json.dump(value, stream)
+        stream.write("\n")
+    path.with_suffix(".tmp").replace(path)
+
+
+@contextmanager
+def workspace(path, create):
+    if create:
+        path.mkdir(mode=0o700)
+        (path / ".gitignore").write_text("*\n")
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Use a private run directory owned by your account")
+    with (path / "operation.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("A FastEdge operation is already running in this directory") from None
+        yield path.resolve()
+
+
+def bridge_settings(path, kind):
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Use a private bridge config file owned by your account")
+    config = json.loads(path.read_text())
+    if (not isinstance(config, dict)
+            or not isinstance(config.get("origin"), str) or not isinstance(config.get("secret"), str)
+            or not re.fullmatch(r"https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev", config.get("origin", ""))
+            or not key_pattern.fullmatch(config.get("secret", ""))):
+        raise ValueError("The bridge needs a generated workers.dev origin and a 64-digit hexadecimal secret")
+    if kind == "mysql" and not all(isinstance(config.get(field), str) and config[field]
+                                   for field in ("database", "marker", "title")):
+        raise ValueError("A MySQL bridge config needs its database, marker and WordPress post title")
+    return config
+
+
+def store_artifact(run, artifact, build):
+    if not re.fullmatch(r"[a-f0-9]{12}", build):
+        raise ValueError("Supply the 12 hexadecimal digits embedded as WASI_BUILD_ID")
+    with artifact.open("rb") as stream:
+        if not 8 <= os.fstat(stream.fileno()).st_size <= 100_000_000 or stream.read(8) != b"\0asm\r\0\x01\0":
+            raise ValueError("Supply a WebAssembly component of at most 100 MB")
+        stream.seek(0)
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    destination = run / f"{digest}.wasm"
+    if not destination.exists():
+        with destination.open("xb") as output, artifact.open("rb") as stream:
+            shutil.copyfileobj(stream, output)
+    with destination.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError("The FastEdge artifact changed while it was being staged")
+    return {"path": destination.name, "build": build}
+
+
+def terraform_apply(run, token, version=None):
+    scope = run / "terraform"
+    if version:
+        settings_path = scope / "deployment.auto.tfvars.json"
+        settings = json.loads(settings_path.read_text())
+        settings["artifact"] = str(run / version["path"])
+        write_json(settings_path, settings)
+    plan = run / f"{secrets.token_hex(8)}.plan"
+    args = [sys.executable, str(source / "terraform-lifecycle.py"), "--tf-dir", str(scope),
+            "--token-file", str(token), "--plan", str(plan)]
+    with (run / "terraform.log").open("a") as stream:
+        for action in (("plan", "apply") if version else ("plan-destroy", "destroy")):
+            if subprocess.run([*args, action], stdout=stream, stderr=stream).returncode:
+                raise RuntimeError("Terraform could not finish the FastEdge operation. See the private terraform.log.")
+    plan.unlink()
+
+
+def deployed(run, api, state):
+    scope = run / "terraform"
+    actual = json.loads(lifecycle.terraform(scope, "output", "-json", capture=True))
+    sha = actual.get("artifact_sha256", {}).get("value")
+    version = next((v for v in state["versions"] if v["path"] == f"{sha}.wasm"), None)
+    if version is None:
+        raise ValueError("Terraform reports an artifact outside this run's version history")
+    lifecycle.active(scope, api, state["name"])
+    origin, deployment = check.read_live_deployment(scope, run / version["path"], api)
+    if not re.fullmatch(fr'https://{state["name"]}(?:-[0-9]+)?\.fastedge\.app', origin):
+        raise ValueError("The app did not return the expected generated origin")
+    return origin, deployment, version
+
+
+def health(run, api, state, *, wait=False):
+    origin, deployment, version = deployed(run, api, state)
+    if wait:
+        live.wait_for_served_build(origin, version["build"])
+    key = (run / "probe").read_text().strip()
+    if state["kind"] == "mysql":
+        config = state["mysql"]
+        args = argparse.Namespace(probe_file=run / "probe", build=version["build"], sqlite_title=None,
+                                  mysql_database=config["database"], mysql_marker=config["marker"],
+                                  mysql_title=config["title"], mysql_binary=True)
+        checks = check.check_site(origin, args)
+    else:
+        expected = version["build"]
+        root, data = check.request(origin, "/")
+        bare, _ = check.request(origin, "/site/")
+        page, html = check.request(origin, "/site/", key)
+        checks = {
+            "component": root["status"] == 200 and root["build"] == expected
+                         and check.body_object(data).get("sqlite_result") == 323,
+            "private_gate": bare["status"] == 404,
+            "wordpress": page["status"] == 200 and page["build"] == expected
+                         and page["no_store"] and html.rstrip().endswith(b"</html>"),
+        }
+        checks = {name: {"passed": passed} for name, passed in checks.items()}
+    result = {"origin": origin, "kind": state["kind"], "build": version["build"], **deployment, "checks": checks}
+    print(json.dumps(result))
+    if not all(item["passed"] for item in checks.values()):
+        raise RuntimeError("A FastEdge WordPress check failed")
+    return origin
+
+
+def setup_sqlite(run, origin, logins):
+    key = (run / "probe").read_text().strip()
+    owner = run / "owner.json"
+    current = json.loads(owner.read_text()) if owner.exists() else {}
+    if current.get("username"):
+        return
+    password = current.get("login_password") or secrets.token_urlsafe(24)
+    setup_data = {"login_hash": live.site_login_hash(logins, password)}
+    write_json(owner, {"login_password": password})
+    request = Request(origin + "/site/setup", json.dumps(setup_data).encode(),
+                      {"Content-Type": "application/json", "X-Pagefeather-Probe": key}, method="POST")
+    with live.HTTP.open(request, timeout=15) as reply:
+        credentials = json.load(reply)
+        if reply.status != 201 or not all(isinstance(credentials.get(field), str) and credentials[field]
+                                          for field in ("username", "password")):
+            raise RuntimeError("WordPress did not complete the one-time setup")
+    write_json(owner, {**credentials, "login_password": password})
+
+
+def add(run, api, token, args):
+    config = bridge_settings(args.bridge_config, args.kind)
+    if args.kind == "sqlite":
+        probe = Request(config["origin"] + "/fixture", headers={"Authorization": "Bearer " + config["secret"],
+                                 "User-Agent": "Pagefeather-WASI-fixture/1.0"})
+        with live.HTTP.open(probe, timeout=12) as response:
+            if response.status != 204 or response.headers.get("ETag") != '"0"':
+                raise ValueError("SQLite add needs a fresh, dedicated snapshot relay")
+    version = store_artifact(run, args.artifact, args.build)
+    (run / "probe").write_text(secrets.token_hex(32) + "\n")
+    scope = run / "terraform"
+    scope.mkdir(mode=0o700)
+    for filename in ("main.tf", "versions.tf", ".terraform.lock.hcl"):
+        shutil.copyfile(source / "terraform" / filename, scope / filename)
+    with (run / "terraform.log").open("a") as stream:
+        subprocess.run(["terraform", "init", "-input=false", "-lockfile=readonly"], cwd=scope,
+                       stdout=stream, stderr=stream, check=True)
+    state = {"kind": args.kind, "name": "pagefeather-wasi-" + secrets.token_hex(6),
+             "versions": [version], "secret_ids": {}, "previous": None}
+    if args.kind == "mysql":
+        state["mysql"] = {field: config[field] for field in ("database", "marker", "title")}
+    write_json(run / "site.json", state)
+    for key, value in (("PF_DURABLE_SECRET", config["secret"]), ("PF_PROBE_SECRET", (run / "probe").read_text().strip())):
+        secret = api.call("/secrets", "POST", {"name": f'{state["name"]}-{key.lower()}',
+                                               "secret_slots": [{"slot": int(time.time()) - 60, "value": value}]})
+        state["secret_ids"][key] = live.resource_id(secret)
+        write_json(run / "site.json", state)
+    mode = "PF_WASI_SITE" if args.kind == "sqlite" else "PF_WASI_MYSQL"
+    write_json(scope / "deployment.auto.tfvars.json", {
+        "name": state["name"], "artifact": str(run / version["path"]), "secret_ids": state["secret_ids"],
+        "environment": {mode: "1", "PF_WASI_BINARY_SEED": "1", "PF_DURABLE_ORIGIN": config["origin"]},
+    })
+    terraform_apply(run, token, version)
+    origin = health(run, api, state, wait=True)
+    if args.kind == "sqlite":
+        setup_sqlite(run, origin, args.wordpress)
+
+
+def remove(run, api, token, state):
+    scope = run / "terraform"
+    if lifecycle.terraform(scope, "output", "-json", capture=True).strip() != "{}":
+        terraform_apply(run, token)
+    else:
+        result = subprocess.run(["terraform", "state", "list"], cwd=scope, capture_output=True, text=True)
+        if result.returncode == 0 and result.stdout.strip():
+            raise RuntimeError("Terraform holds partial resources. Review the run state before removing its secrets.")
+        if result.returncode and "No state file was found" not in result.stderr:
+            raise RuntimeError("Could not verify whether Terraform still holds resources")
+    for key, secret in tuple(state["secret_ids"].items()):
+        path = f"/secrets/{int(secret)}"
+        record = api.call(path, absent=True)
+        if record:
+            if record["name"] != f'{state["name"]}-{key.lower()}':
+                raise ValueError("FastEdge returned a secret outside this run's scope")
+            api.delete_verified(path, force=True)
+        del state["secret_ids"][key]
+        write_json(run / "site.json", state)
+    print(json.dumps({"app_removed": True, "database_retained": True}))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("add", "setup", "check", "update", "rollback", "remove"))
+    parser.add_argument("run", type=Path)
+    parser.add_argument("--gcore-token-file", type=Path, required=True)
+    parser.add_argument("--kind", choices=("sqlite", "mysql"))
+    parser.add_argument("--bridge-config", type=Path)
+    parser.add_argument("--artifact", type=Path)
+    parser.add_argument("--build")
+    parser.add_argument("--wordpress", type=Path)
+    args = parser.parse_args()
+    if args.command in ("add", "update") and (not args.artifact or not args.build):
+        parser.error("Add and update need --artifact and --build")
+    if args.command == "add" and (not args.kind or not args.bridge_config
+                                 or (args.kind == "sqlite" and not args.wordpress)):
+        parser.error("Add needs a kind and bridge config. SQLite also needs --wordpress.")
+    os.umask(0o077)
+    try:
+        api = live.FastEdge(args.gcore_token_file)
+        with workspace(args.run, args.command == "add") as run:
+            if args.command == "add":
+                return add(run, api, args.gcore_token_file, args)
+            state = json.loads((run / "site.json").read_text())
+            if args.command == "check":
+                return health(run, api, state)
+            if args.command == "setup":
+                if state["kind"] != "sqlite" or not args.wordpress:
+                    raise ValueError("Setup needs a SQLite run and --wordpress")
+                return setup_sqlite(run, health(run, api, state), args.wordpress)
+            if args.command == "remove":
+                return remove(run, api, args.gcore_token_file, state)
+            _, _, current = deployed(run, api, state)
+            pending = state.get("pending")
+            previous = pending["prior"] if pending and current == pending["candidate"] else state["previous"]
+            version = (store_artifact(run, args.artifact, args.build) if args.command == "update"
+                       else previous)
+            if version is None or version == current or version["build"] == current["build"]:
+                raise ValueError("Choose a different deployment build")
+            if version not in state["versions"]:
+                state["versions"].append(version)
+            state["pending"] = {"prior": current, "candidate": version}
+            write_json(run / "site.json", state)
+            terraform_apply(run, args.gcore_token_file, version)
+            state["previous"] = current
+            del state["pending"]
+            write_json(run / "site.json", state)
+            health(run, api, state, wait=True)
+    except (HTTPError, KeyError, OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"FastEdge deployment: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

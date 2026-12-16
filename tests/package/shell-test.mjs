@@ -1,5 +1,5 @@
 // The bin dispatcher (bin/shell.mjs), in process (pagefeather#2003; ernst TM-NP1209-17, -23, -24).
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -38,6 +38,31 @@ const go = async (argv, env = {}, subcommands) => {
   ok('site --help prints the site usage and exits 0', sh.code === 0 && /site add/.test(sh.out), sh.out);
   const oh = await go(['onboard', '--help']);
   ok('onboard --help names azure, external and planetscale as providers, not vultr', oh.code === 0 && /<azure\|external\|planetscale>/.test(oh.out) && !/vultr\|/.test(oh.out) && !/\|vultr/.test(oh.out), oh.out);
+}
+
+{
+  const h = await go(['fastedge', '--help']);
+  ok('FastEdge help lists the fixture lifecycle', h.code === 0 && /check\|rollback\|remove/.test(h.out));
+  const unknown = await go(['fastedge', 'publish']);
+  ok('FastEdge rejects unknown operations', unknown.code === 2);
+
+  const checkout = mkdtempSync(join(tmpdir(), 'pf-fastedge-package-'));
+  try {
+    const source = join(checkout, 'research/wasi-edge');
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, 'site-deploy.py'), 'import json, os, sys; print(json.dumps({"argv": sys.argv[1:], "inherited": os.getenv("GCORE_PERMANENT_TOKEN")}))');
+    const tokenFile = join(checkout, 'key');
+    const run = join(checkout, 'site-run');
+    const args = ['fastedge', 'check', run, '--source', checkout, '--gcore-token-file', tokenFile];
+    const r = await go(args, { ...env0, PATH: process.env.PATH, GCORE_PERMANENT_TOKEN: 'fixture-host-token' });
+    const forwarded = r.code === 0 ? JSON.parse(r.out) : {};
+    ok('FastEdge invokes the trusted checkout with paths and filters ambient provider credentials',
+      r.code === 0 && !forwarded.inherited && forwarded.argv.join('|') === ['check', run, '--gcore-token-file', tokenFile].join('|'), r.err);
+    const duplicate = await go([...args, '--source', checkout]);
+    ok('FastEdge rejects duplicate options before running the checkout', duplicate.code === 2 && duplicate.out === '');
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
 }
 
 // TM-NP1209-23: onboard takes azure, external and planetscale; vultr is refused by name (#2306 adds azure)
