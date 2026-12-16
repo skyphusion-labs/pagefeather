@@ -8,6 +8,7 @@ record or the environment (MUST 31.4). Nothing here prints a key, a url or an an
 import datetime
 import hashlib
 import hmac
+import html
 import re
 import urllib.error
 import urllib.parse
@@ -15,11 +16,16 @@ import urllib.request
 
 PREFIX = "run/"
 UA = "conformance-collect/1"
+MAX_LIST_PAGES = 100   # 1000 keys a page: 100000 keys at most, then a refusal (a bounded read that fails closed)
 _KEY_OK = re.compile(r"^run/[A-Za-z0-9/_.-]{1,200}$")
 
 
 class R2Refused(Exception):
-    pass
+    """`code` is fixed text (LIST_TRUNCATED, LIST_UNREADABLE, ...), so a refusal reads by its cause, not its class name."""
+
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
 
 
 def presign(method, endpoint, bucket, key, query, kid, secret, now=None, expires=300):
@@ -79,7 +85,7 @@ class R2:
 
     def put_if_absent(self, key, data):
         """Exclusive create: `If-None-Match: *`. True created, False exists (412), None for any other answer (the caller refuses). The header is not part of the signature; R2 reads it as
-        a precondition. NOT measured against the live bucket here: the first canary proves it (a second create of one key must answer 412)."""
+        a precondition. Measured by the lead on 2026-12-16 on another bucket of the same account (first create True, second False/412); the results bucket is proven by the first canary (a second create of one key must answer 412) (ernst #2778 note 2)."""
         url = presign("PUT", self.endpoint, self.bucket, key, None, self.kid, self.secret)
         c, _ = self.opener(urllib.request.Request(url, data=data, method="PUT", headers={"User-Agent": UA, "If-None-Match": "*"}))
         return True if c in (200, 201) else (False if c == 412 else None)
@@ -95,11 +101,22 @@ class R2:
         return c == 200
 
     def list(self, prefix):
-        """Every key under prefix (one page of up to 1000; more than that is a refusal, a short list is never read as a whole one)."""
-        c, body = self._call("GET", None, {"list-type": "2", "prefix": prefix})
-        if c != 200:
-            raise R2Refused("LIST_UNREADABLE")
-        txt = body.decode("utf-8", "replace")
-        if "<IsTruncated>true</IsTruncated>" in txt:
-            raise R2Refused("LIST_TRUNCATED")
-        return re.findall(r"<Key>([^<]+)</Key>", txt)
+        """Every key under prefix, following the continuation token page by page. A page that is not 200, a truncated page with no token, or more than MAX_LIST_PAGES pages is a
+        refusal: a short list is never read as a whole one (MUST 27), and the key set no longer has to stay under one page (ernst #2778 finding 3)."""
+        keys, token = [], None
+        for _ in range(MAX_LIST_PAGES):
+            q = {"list-type": "2", "prefix": prefix}
+            if token:
+                q["continuation-token"] = token
+            c, body = self._call("GET", None, q)
+            if c != 200:
+                raise R2Refused("LIST_UNREADABLE")
+            txt = body.decode("utf-8", "replace")
+            keys += re.findall(r"<Key>([^<]+)</Key>", txt)
+            if "<IsTruncated>true</IsTruncated>" not in txt:
+                return keys
+            m = re.search(r"<NextContinuationToken>([^<]+)</NextContinuationToken>", txt)
+            if m is None:
+                raise R2Refused("LIST_TRUNCATED")
+            token = html.unescape(m.group(1))
+        raise R2Refused("LIST_TRUNCATED")

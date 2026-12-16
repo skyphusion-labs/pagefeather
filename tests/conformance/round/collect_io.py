@@ -77,11 +77,13 @@ class RoundStore:
 
     def save(self, rec, cs):
         """The collect state first (an overwrite, repeatable), then the record: ONE exclusive create of the next history object (record.write_record). A crash between the two leaves
-        the state ahead of the record, and the next pass derives the same step again; the other order would lose the ends of boxes already torn down."""
+        the state ahead of the record, and the next pass keeps every end the state holds (collect._one reads no box that has one); the other order would lose the ends of boxes already torn down."""
         try:
             prev = REC.read_record(self, self.key, rec["run_id"])
+            if prev is None:   # COLLECT never makes the first record: refuse BEFORE the state write (ernst #2778 note 7)
+                raise CO.RecordBad("RECORD_MISSING")
             cbody = CS.seal(cs, self.key)
-            REC.check_advance(prev, rec) if prev is not None else None
+            REC.check_advance(prev, rec)
         except Refused as e:
             raise CO.RecordBad(e.code)
         if self.r2.put(CS.key_for(rec["run_id"]), cbody) not in (200, 201, 204):

@@ -137,7 +137,9 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts):
         elif st == "planned":
             return   # a spare: not used yet
         elif st == "released":
-            if now >= rec["deadline"]:
+            if c["end"]:   # the state is saved before the record: a failed history create leaves a box that is already ended (and maybe deleted, its prefix purged). Its saved end stands, it is never read or classified again (ernst #2778 finding 2)
+                st = e["state"] = "ended"
+            elif now >= rec["deadline"]:
                 c["end"] = C.classify_end({"deadline": True})   # MUST 27: nothing is read from the box
                 st = e["state"] = "ended"
             else:
@@ -240,6 +242,9 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now):
         lo = {"listing": "kept:OPS_ERROR"}
     if T.kept_items(lo):
         out["codes"].append("LEFTOVERS")
+        if now >= rec["deadline"]:   # MUST 29: a hold past the limit is never silent. One issue (the title is the dedup key), and the run goes red (collect_main) (ernst #2778 finding 1)
+            out["codes"].append("LEFTOVERS_PAST_DEADLINE")
+            _issue(out, tag, "conformance round holds: final listing KEPT", "LEFTOVERS_PAST_DEADLINE", "; ".join(T.kept_items(lo)))
         return
     cs["date"] = cs["date"] or _date(now)
     info = {"tag": tag, "sha": rec["sha"], "mode": rec["mode"], "date": cs["date"], "boxes": {}}

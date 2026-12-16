@@ -11,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -154,6 +155,37 @@ class Pr(unittest.TestCase):
         self.assertEqual(api.calls, [])
 
 
+class CloudExit(unittest.TestCase):
+    def test_a_hold_past_the_deadline_writes_the_artifact_and_the_run_exits_red(self):   # ernst #2778 finding 1
+        d = tempfile.mkdtemp()
+        out = {"status": "open", "tag": "cq7k2m", "codes": ["LEFTOVERS", "LEFTOVERS_PAST_DEADLINE"], "rows": [], "closed": False,
+               "issues": [{"title": "conformance round holds: final listing KEPT", "code": "LEFTOVERS_PAST_DEADLINE", "body": "b"}]}
+        real = M.CO.run_collect
+        M.CO.run_collect = lambda store, ops, now: out
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = M.cloud(os.path.join(d, "out"), environ=dict(VALUES), now=F.NOW, pins_path=pins_file(d), make_store=lambda s: None, make_ops=lambda s: None)
+        finally:
+            M.CO.run_collect = real
+        self.assertEqual(rc, 1)
+        self.assertEqual(json.load(open(os.path.join(d, "out", "out.json")))["issues"][0]["code"], "LEFTOVERS_PAST_DEADLINE")
+
+
+class PrDedup(unittest.TestCase):
+    def test_two_issues_of_one_title_in_one_artifact_are_posted_once(self):   # ernst #2778 note 4
+        from results_test import FakeApi
+        d = tempfile.mkdtemp()
+        i = {"title": "conformance round holds: items KEPT", "code": "KEPT_PAST_LIMIT", "body": "b"}
+        os.makedirs(os.path.join(d, "in"))
+        json.dump({"status": "open", "tag": "cq7k2m", "codes": [], "rows": [], "closed": False, "issues": [i, dict(i)]}, open(os.path.join(d, "in", "out.json"), "w"))
+        api = FakeApi()
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = M.pr(os.path.join(d, "in"), environ=dict(VALUES), api=api, pins_path=pins_file(d))
+        self.assertEqual(rc, 0)
+        self.assertEqual(len([c for c in api.calls if c[0] == "POST" and c[1].endswith("/issues")]), 1)
+
+
 class FakeR2:
     def __init__(self):
         self.o, self.puts = {}, []
@@ -256,6 +288,67 @@ class Store(unittest.TestCase):
         with self.assertRaises(KRefused) as c:
             REC.write_record(st, F.KEY, rec, REC.read_record(st, F.KEY, F.RUN))   # the counter was written already: the same history key cannot be created twice
         self.assertIn(c.exception.code, ("HISTORY_EXISTS", "ADVANCE_COUNTER"))
+
+    def test_a_failed_history_create_does_not_overwrite_the_saved_end_of_a_passing_box(self):   # ernst #2778 finding 2
+        st, r, ops = self.seeded()
+        stem = "cq7k2mp-b01"
+        ops.status[stem], ops.outputs[stem] = "done", F.good_output()
+        real, n = r.put_if_absent, [0]
+
+        def flaky(k, d):
+            n[0] += 1
+            return None if n[0] == 1 else real(k, d)
+        r.put_if_absent = flaky
+        with self.assertRaises(CO.RecordBad):
+            CO.run_collect(st, ops, F.NOW)   # the state is saved, the history create answers nothing usable
+        reads = len([c for c in ops.log if c[0] == "box_status"])
+        o = CO.run_collect(st, ops, F.CREATED + F.DEADLINE_OFF + 1)   # the next pass is past the deadline: the saved end still stands
+        self.assertTrue(o["closed"], o)
+        self.assertEqual(len([c for c in ops.log if c[0] == "box_status"]), reads)   # the purged box is never read again
+        self.assertEqual(len(o["rows"]), 3)
+        self.assertFalse(any("NOT RUN" in x for x in o["rows"]), o["rows"])
+
+    def test_a_save_with_no_first_record_writes_nothing(self):   # ernst #2778 note 7
+        st = IO.RoundStore(FakeR2(), F.KEY)
+        st0, ops, rec = F.build()
+        cs = __import__("cstate").empty(F.RUN, "")
+        with self.assertRaises(CO.RecordBad) as c:
+            st.save(rec, cs)
+        self.assertEqual(c.exception.code, "RECORD_MISSING")
+        self.assertEqual(st.r2.puts, [])
+
+    def test_a_listing_of_more_than_one_page_is_read_whole(self):   # ernst #2778 finding 3
+        keys = ["run/k%05d" % i for i in range(2500)]
+        seen = []
+
+        def opener(req):
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)
+            start = int(q["continuation-token"][0].split("-")[0]) if "continuation-token" in q else 0
+            seen.append(start)
+            page = keys[start:start + 1000]
+            more = start + 1000 < len(keys)
+            tail = "<IsTruncated>true</IsTruncated><NextContinuationToken>%d-x&amp;y</NextContinuationToken>" % (start + 1000) if more else "<IsTruncated>false</IsTruncated>"
+            return 200, ("<ListBucketResult>" + "".join("<Key>%s</Key>" % k for k in page) + tail + "</ListBucketResult>").encode()
+        r = R2.R2("https://x.r2.cloudflarestorage.com", "b", "i", "s", opener=opener)
+        self.assertEqual(r.list("run/"), keys)
+        self.assertEqual(seen, [0, 1000, 2000])
+
+    def test_a_truncated_page_without_a_token_and_an_endless_list_both_refuse_by_code(self):
+        r = R2.R2("https://x.r2.cloudflarestorage.com", "b", "i", "s", opener=lambda req: (200, b"<IsTruncated>true</IsTruncated><Key>run/a</Key>"))
+        with self.assertRaises(R2.R2Refused) as c:
+            r.list("run/")
+        self.assertEqual(c.exception.code, "LIST_TRUNCATED")
+        n = [0]
+
+        def endless(req):
+            n[0] += 1
+            return 200, b"<IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken><Key>run/a</Key>"
+        with self.assertRaises(R2.R2Refused) as c:
+            R2.R2("https://x.r2.cloudflarestorage.com", "b", "i", "s", opener=endless).list("run/")
+        self.assertEqual((c.exception.code, n[0]), ("LIST_TRUNCATED", R2.MAX_LIST_PAGES))
+        with self.assertRaises(R2.R2Refused) as c:
+            R2.R2("https://x.r2.cloudflarestorage.com", "b", "i", "s", opener=lambda req: (500, b"")).list("run/")
+        self.assertEqual(c.exception.code, "LIST_UNREADABLE")
 
     def test_the_lock_of_another_run_is_never_deleted(self):
         st, r, ops = self.seeded()
@@ -448,4 +541,4 @@ if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
     print("MAIN TESTS: ran %d" % n)
-    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 29 else 1)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 35 else 1)

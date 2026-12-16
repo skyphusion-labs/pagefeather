@@ -69,7 +69,7 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
         return 1
     write_out(out_dir, out)
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
-    return 0
+    return 1 if "LEFTOVERS_PAST_DEADLINE" in out["codes"] else 0   # the artifact is written first, so the issue still posts; the run itself is red (ernst #2778 finding 1)
 
 
 def _store(sec):
@@ -134,7 +134,11 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         print("PR JOB REFUSED APP_ID_NOT_SET")
         return 1
     api = api or _app_api(GH_APP_ID, key)
+    seen = set()
     for i in out["issues"]:
+        if i["title"] in seen:   # the search index lags by seconds: two issues of one title in one artifact are posted once (ernst #2778 note 4)
+            continue
+        seen.add(i["title"])
         print("issue", R.open_issue(api, i))
     if out["closed"] and out["rows"]:
         files = {}

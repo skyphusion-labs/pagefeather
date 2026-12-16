@@ -318,6 +318,45 @@ class Isolation(unittest.TestCase):
         self.assertTrue(st.lock)
 
 
+class HeldListing(unittest.TestCase):   # ernst #2778 findings 1 and 4
+    def boom_run(self, now):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        real = T.Teardown.leftovers
+
+        def boom(self, only):
+            raise RuntimeError("list unreadable")
+        T.Teardown.leftovers = boom
+        try:
+            return st, run(st, ops, now)
+        finally:
+            T.Teardown.leftovers = real
+
+    def test_an_unreadable_final_listing_past_the_deadline_opens_one_issue_and_never_closes(self):
+        past = F.CREATED + F.DEADLINE_OFF + 10
+        st, o = self.boom_run(past)
+        self.assertFalse(o["closed"])
+        self.assertIn("LEFTOVERS_PAST_DEADLINE", o["codes"])
+        self.assertEqual([i["code"] for i in o["issues"]], ["LEFTOVERS_PAST_DEADLINE"])
+        self.assertTrue(st.lock)
+
+    def test_an_unreadable_listing_before_the_deadline_only_holds_the_round(self):
+        st, o = self.boom_run(F.NOW)
+        self.assertEqual(o["issues"], [])
+        self.assertNotIn("LEFTOVERS_PAST_DEADLINE", o["codes"])
+
+    def test_a_duplicate_label_with_one_instance_stuck_keeps_the_round_open(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        a, b = "00000005-0000-0000-0000-000000000005", "00000006-0000-0000-0000-000000000006"
+        ops.td.vultr["instance"].update({a: "pfbox-" + SPARE, b: "pfbox-" + SPARE})
+        ops.td.stuck.add(a)
+        o = run(st, ops)
+        self.assertFalse(o["closed"])
+        self.assertIn("LEFTOVERS", o["codes"])
+        self.assertTrue(st.lock)
+
+
 class Idempotent(unittest.TestCase):
     def test_a_second_pass_after_close_changes_nothing(self):
         st, ops, rec = F.build()
@@ -339,4 +378,4 @@ if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
     print("COLLECT TESTS: ran %d" % n)
-    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 28 else 1)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 31 else 1)

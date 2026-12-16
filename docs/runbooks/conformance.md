@@ -212,7 +212,7 @@ Codes of the COLLECT pass itself (ernst #2778 review; every one is a fixed word,
 - `RERUN_NOT_WIRED`, `RERUN_START_FAILED`: the one re-run could not start; the transient end becomes a defect with that code and the pass goes on.
 - `CSTATE_UNREADABLE`: `run/<id>/collect.json` answered anything but 200 or 404. COLLECT refuses and saves nothing; only a 404 means no state yet.
 - `TOKEN_LIST_UNREADABLE`: the Cloudflare token list was not complete (a page not 200, no paging info, or past the page cap). The token item is KEPT; "no token of that name" is read only after every page.
-- `API_ISSUE_SEARCH`: the open-issue search failed; the PR job goes red and posts nothing. An open issue with the same title is never opened again.
+- `API_ISSUE_SEARCH`: the open-issue search failed; the PR job goes red and posts nothing. An open issue with the same title is never opened again. The title is the dedup key, so a new code under a fixed title (for example `conformance COLLECT refused a run record or state`) is not posted while the old issue stays open: close it to see the next code. A final listing that stays unreadable or holds a kept item past the deadline opens `conformance round holds: final listing KEPT` and the run goes red.
 - A kind with no suite arm gets the `done, the box job exited 0` row only for a `done` end whose exit code was read as 0; every other end is an issue.
 - Spare stems never used end `torn_down` (the record has no `failed` state).
 
