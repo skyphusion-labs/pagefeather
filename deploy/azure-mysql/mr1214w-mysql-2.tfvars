@@ -1,0 +1,33 @@
+# mr1214 sprint server w-2 (epic #2548): lane W, wfpa site import row (#2511).
+# One server per MySQL box that can run at the same time, so no database is shared between boxes.
+# A server apart from the live one and from rc1212-mysql: its own resource group, name, state key
+# (azure-mysql/mr1214w-mysql-2.tfstate) and admin password. Never use the test state key or test.tfvars (README.md,
+# "A second, separate server"). Lifetime ends at sprint cleanup: destroy and read back by 2026-12-27 (CR #2403 is the precedent).
+environment = "sprint"
+
+resource_group_name = "rg-mr1214w-mysql-2"
+# A public DNS label (mr1214w-mysql-2.mysql.database.azure.com): unique across Azure, known only at apply time.
+# If Azure refuses the name, change it here and plan again.
+server_name = "mr1214w-mysql-2"
+
+# General Purpose, not Burstable (Conrad 2026-12-15): 2 vCores, 8 GiB, no CPU credits to run out in a 3 to 5 hour
+# suite run. rc1212-mysql is B1ms, so numbers from these servers are not comparable with its numbers.
+# Storage 128 GiB. IOPS autoscale (io_scaling_enabled, billed per IO): provisioned IOPS at 128 GiB would be
+# about 684, too few for a 100-user suite. Read back with az mysql flexible-server show after apply.
+sku_name              = "GP_Standard_D2ds_v4"
+storage_gb            = 128
+io_scaling_enabled    = true
+backup_retention_days = 1
+geo_redundant_backup  = false
+ha_mode               = "Disabled"
+
+# One box makes 3 sites, each site user has MAX_USER_CONNECTIONS 70 (#2597): 3 x 70 + 10 = 220 at most, and each
+# Hyperdrive config opens at most origin_connection_limit 60. 800 leaves wide margin and is below the GP D2ds
+# range (the allowed range is read with az mysql flexible-server parameter show at plan time; not measured here).
+max_connections = 800
+
+# No delete lock: the server goes away at the end of the sprint (README.md, "Destroy").
+delete_lock = false
+
+# az resource list --tag sprint=mr1214 finds everything the sprint made.
+tags = { sprint = "mr1214" }
