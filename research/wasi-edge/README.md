@@ -717,6 +717,25 @@ decompressing the seed again. The wire format and signature stay the
 same. The checkout control works in a local 128 MiB runner. Hosted
 success still depends on the FastEdge request deadline.
 
+### Verify a deferred WooCommerce email job
+
+With `--woo-stages --binary-seed --binary-state`, add
+`--woo-deferred-mail` to test the WooCommerce Action Scheduler email
+path. The fixture schedules the pending mail actions before exporting
+the signed checkout snapshot. It restores the saved order in one
+request and runs the recovered jobs with a mail intercept in a separate
+request. The check records the completed actions and captured
+`wp_mail` calls.
+
+Add `--woo-step-logging off` to compare checkout without WooCommerce
+order-step debug writes. In a paired local HPOS run, keeping debug
+logging off in both modes, deferring mail reduced checkout dispatch
+from 496 to 310 ms. Scheduling the email action before export took
+another 4 ms. A separate request found one queued action, completed it,
+and captured two mail calls in the local 128 MiB runner. Hosted
+FastEdge returned HTTP 532 at checkout in all four deferred-mail
+attempts.
+
 ### Build a compressed WooCommerce fixture
 
 The optional [compression patch](patches/wasi-vfs-compression.patch)

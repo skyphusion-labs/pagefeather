@@ -578,7 +578,7 @@ def verify_object_cache(origin, peer, key, results):
 
 
 def woo_stage_request(origin, key, results, name, payload=None, *, authenticated=True):
-    path = {'anonymous': 'catalog', 'tampered': 'cart'}.get(name, name)
+    path = {'anonymous': 'catalog', 'tampered': 'cart', 'mail_queue': 'order'}.get(name, name)
     headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0', 'Content-Type': 'application/json'}
     if authenticated:
         headers['X-Pagefeather-Probe'] = key
@@ -605,10 +605,11 @@ def woo_stage_request(origin, key, results, name, payload=None, *, authenticated
         if 'snapshot' in proof:
             record['snapshot_bytes'] = len(proof['snapshot'])
         record.update({field: proof[field] for field in ('status', 'error', 'product', 'product_id',
-                       'item_count', 'product_ids', 'order', 'seed_mode', 'seed_ms', 'boot_ms', 'state_mode', 'state_export_ms', 'database_ms', 'state_decode_ms') if field in proof})
+                       'item_count', 'product_ids', 'order', 'seed_mode', 'seed_ms', 'boot_ms', 'state_mode', 'state_export_ms', 'database_ms', 'state_decode_ms',
+                       'queued_mail_jobs', 'completed_mail_jobs', 'captured_mail_calls') if field in proof})
         return proof
 
-def verify_woo_stages(origin, key, results, binary_state=False):
+def verify_woo_stages(origin, key, results, binary_state=False, *, deferred_mail=False):
     def request(name, payload=None, *, authenticated=True):
         return woo_stage_request(origin, key, results, name, payload, authenticated=authenticated)
 
@@ -649,6 +650,14 @@ def verify_woo_stages(origin, key, results, binary_state=False):
     restored = request('order', order_state)
     if restored.get('status') != 200 or restored.get('order') != order:
         raise RuntimeError('The saved WooCommerce order was not restored by a separate request')
+    if deferred_mail:
+        pending = restored.get('queued_mail_jobs', 0)
+        if pending < 1:
+            raise RuntimeError('The saved WooCommerce order lost its deferred mail job')
+        replay = request('mail_queue', {**order_state, 'drain_queued_email': True})
+        if (replay.get('status') != 200 or replay.get('order') != order
+                or replay.get('completed_mail_jobs') != pending or replay.get('captured_mail_calls', 0) < 1):
+            raise RuntimeError('The restored WooCommerce mail job did not complete with captured mail')
 
 
 def site_login_hash(wordpress, password):
@@ -1085,7 +1094,7 @@ def verify_site_lifecycle(client, app_path, original, replacement, origin, key, 
     evidence['rollback']['updated_post_read'] = verify_post(changed_title, original['build'])
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False, replacement_artifact=None, build_ids=None, site_cron=False, site_cache=False):
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False, replacement_artifact=None, build_ids=None, site_cron=False, site_cache=False, *, woo_step_logging=True, woo_deferred_mail=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -1167,7 +1176,14 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             if site_cache:
                 app_params['env']['PF_WASI_SITE_CACHE'] = '1'
         if woo_stages:
-            app_params.setdefault('env', {})['PF_WASI_WOO_STAGES'] = '1'
+            state['woo_step_logging'] = woo_step_logging
+            state['woo_deferred_mail'] = woo_deferred_mail
+            env = app_params.setdefault('env', {})
+            env['PF_WASI_WOO_STAGES'] = '1'
+            if not woo_step_logging:
+                env['PF_WASI_WOO_STEP_LOG'] = 'off'
+            if woo_deferred_mail:
+                env['PF_WASI_WOO_DEFER_EMAILS'] = '1'
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
         if assets_artifact:
             assets_data = assets_artifact.read_bytes()
@@ -1286,7 +1302,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
                                       public_site, state['lifecycle'])
         elif woo_stages:
             state['woo_stages'] = {}
-            verify_woo_stages(origin, app_key, state['woo_stages'], binary_state)
+            verify_woo_stages(origin, app_key, state['woo_stages'], binary_state, deferred_mail=woo_deferred_mail)
             seed_mode = 'binary' if binary_seed else 'sql'
             state_mode = 'pages' if binary_state else 'rows'
             for name, row in state['woo_stages'].items():
@@ -1346,6 +1362,10 @@ def main():
     parser.add_argument('--guest-cache', action='store_true', help='Verify guest cache safety and expiry')
     parser.add_argument('--cache-revisions', action='store_true', help='Verify cache invalidation after WordPress writes')
     parser.add_argument('--woo-stages', action='store_true', help='Exercise the Store API over separate requests')
+    parser.add_argument('--woo-step-logging', choices=('on', 'off'), default='on',
+                        help='Set WooCommerce order-step debug logging for the checkout fixture')
+    parser.add_argument('--woo-deferred-mail', action='store_true',
+                        help='Verify the WooCommerce mail job saved with the signed checkout state')
     parser.add_argument('--system-allocator', action='store_true', help='Use the system allocator for the WooCommerce fixture')
     parser.add_argument('--binary-seed', action='store_true', help='Load the staged SQLite image instead of replaying SQL')
     parser.add_argument('--assets-artifact', type=Path, help='Serve browser assets from a separate FastEdge component')
@@ -1363,6 +1383,10 @@ def main():
     args = parser.parse_args()
     if args.binary_state and not args.binary_seed:
         parser.error('--binary-state requires --binary-seed')
+    if args.woo_step_logging == 'off' and not args.woo_stages:
+        parser.error('--woo-step-logging off requires --woo-stages')
+    if args.woo_deferred_mail and not (args.woo_stages and args.binary_state):
+        parser.error('--woo-deferred-mail requires --woo-stages and --binary-state')
     if args.assets_artifact and not args.browser_site:
         parser.error('--assets-artifact requires --browser-site')
     if args.site_cache and not args.public_site:
@@ -1419,7 +1443,8 @@ def main():
             config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state,
             site=args.site, browser_site=args.browser_site, assets_artifact=args.assets_artifact,
             site_media=args.site_media, site_wordpress=args.site_wordpress, site_font=args.site_font, public_site=args.public_site,
-            replacement_artifact=args.replacement_artifact, build_ids=args.build_ids, site_cron=args.site_cron, site_cache=args.site_cache)
+            replacement_artifact=args.replacement_artifact, build_ids=args.build_ids, site_cron=args.site_cron, site_cache=args.site_cache,
+            woo_step_logging=args.woo_step_logging == 'on', woo_deferred_mail=args.woo_deferred_mail)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

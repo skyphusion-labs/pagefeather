@@ -107,6 +107,8 @@ def stage(archive, sqlite_checkout, output, woo_archive, binary_seed=False, brow
     mu_plugins = content / 'mu-plugins'
     mu_plugins.mkdir(exist_ok=True)
     shutil.copyfile(fixture / 'theme-cache-plugin.php', mu_plugins / 'pagefeather-wasi-theme.php')
+    if woo_archive:
+        shutil.copyfile(fixture / 'woo-deferred-mail.php', mu_plugins / 'pagefeather-wasi-woo-deferred-mail.php')
 
     with tempfile.TemporaryDirectory(prefix='pf-wasi-seed-') as temporary:
         seed = Path(temporary) / 'fixture.sqlite'

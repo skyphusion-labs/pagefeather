@@ -1099,6 +1099,12 @@ provider still need verification.
 | Gcore WASI WooCommerce order-step logging profile, logger on, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the same profiled HPOS component with order-step logging enabled. | Catalog passed. Cart add returned 532 before checkout. |
 | Gcore WASI WooCommerce order-step logging profile, logger off, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the logger-off run with the same component on a new app. | Catalog, cart add, signature rejection, and cart read passed. Checkout returned 532 with internal status 3010. |
 | Gcore WASI WooCommerce order-step logging profile, logger on, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the logger-on run with the same component on a new app. | Catalog passed. Cart add returned 532. Provider read-back found no remaining apps, binaries, or secrets from the four runs. |
+| WASI WooCommerce deferred email and checkout | local FastEdge Run 0.23.0 arm64, 128 MiB | 2026-12-16 | n/a | Run the same HPOS checkout with debug logging off, once with synchronous mail and once with WooCommerce deferred mail. Schedule deferred actions before snapshot export. | Checkout dispatch took 496 ms with synchronous mail and 310 ms with deferred mail. Scheduling took 4 ms. The order read found one queued action. A separate run completed that action and intercepted two mail calls. |
+| WASI WooCommerce deferred email repository builds | local FastEdge Run 0.23.0 arm64, 128 MiB | 2026-12-16 | n/a | Run the repository harness with deferred mail on the staged component and the Binaryen-optimized component. Keep the ordinary checkout as a control. | Both deferred-mode builds completed the checkout, order read-back, and one queued email action with two intercepted mail calls. The ordinary fixture also passed its checkout and order read. |
+| Gcore WASI WooCommerce deferred email profile, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the profiled HPOS fixture with order-step logging off and deferred email on. | Catalog, cart add, signature rejection, and cart read passed. Checkout returned 532 with internal status 3010. |
+| Gcore WASI WooCommerce deferred email profile, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the same component and configuration on a new app. | Catalog, cart add, signature rejection, and cart read passed. Checkout returned 532 with internal status 3010. |
+| Gcore WASI WooCommerce deferred email repository build | FastEdge PAYG EUR | 2026-12-16 | n/a | Stage and build the repository fixture. Run the harness with `--woo-deferred-mail --woo-step-logging off`. | Catalog, cart add, signature rejection, and cart read passed. Checkout returned 532 with internal status 3010. |
+| Gcore WASI WooCommerce deferred email optimized repository build | FastEdge PAYG EUR | 2026-12-16 | n/a | Optimize the same packed core with Binaryen and repeat the repository harness. | Catalog, cart add, signature rejection, and cart read passed. Checkout returned 532 with internal status 3010. Provider reads confirmed removal of the disposable resources from all four deferred-email tests. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1173,3 +1179,5 @@ provider still need verification.
 [Local WooCommerce customer preparation results](results-raw/wasi-gcore-woo-customer-prep-2026-12-16.json)
 
 [FastEdge WooCommerce order callback phase results](results-raw/wasi-gcore-woo-order-phases-2026-12-16.json)
+
+[FastEdge WooCommerce deferred email and checkout results](results-raw/wasi-gcore-woo-deferred-email-2026-12-16.json)

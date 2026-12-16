@@ -64,10 +64,37 @@ $pf_woo_boot = [
     'boot_ms' => round((hrtime(true) - $pf_woo_boot_started) / 1e6, 2),
 ];
 add_filter('pre_wp_mail', '__return_true');
+if ($pf_woo_stage === 'checkout' && getenv('PF_WASI_WOO_STEP_LOG') === 'off') {
+    add_filter('woocommerce_order_step_logging_enabled', '__return_false');
+}
+$pf_woo_defer_mail = $pf_woo_binary_state && getenv('PF_WASI_WOO_DEFER_EMAILS') === '1';
 
 if ($pf_woo_stage === 'order') {
     $order = wc_get_order((int) ($pf_woo_input['order_id'] ?? 0));
-    echo wp_json_encode(['status' => $order ? 200 : 404, 'order' => $order ? pf_wasi_woo_order_details($order) : null, ...$pf_woo_boot], JSON_THROW_ON_ERROR);
+    $proof = ['status' => $order ? 200 : 404, 'order' => $order ? pf_wasi_woo_order_details($order) : null, ...$pf_woo_boot];
+    if ($order && $pf_woo_defer_mail) {
+        $pending = as_get_scheduled_actions([
+            'hook' => 'woocommerce_send_queued_transactional_email',
+            'group' => 'woocommerce-emails',
+            'status' => ActionScheduler_Store::STATUS_PENDING,
+            'per_page' => 10,
+        ], 'ids');
+        $proof['queued_mail_jobs'] = count($pending);
+        if (($pf_woo_input['drain_queued_email'] ?? false) === true) {
+            $captured = 0;
+            add_filter('pre_wp_mail', static function () use (&$captured) {
+                ++$captured;
+                return true;
+            }, PHP_INT_MAX);
+            foreach ($pending as $action_id) {
+                ActionScheduler::runner()->process_action($action_id, 'Pagefeather fixture');
+            }
+            $proof['completed_mail_jobs'] = count(array_filter($pending, static fn ($id) =>
+                ActionScheduler::store()->get_status($id) === ActionScheduler_Store::STATUS_COMPLETE));
+            $proof['captured_mail_calls'] = $captured;
+        }
+    }
+    echo wp_json_encode($proof, JSON_THROW_ON_ERROR);
     return;
 }
 
@@ -105,6 +132,11 @@ if ($proof['status'] >= 400) {
     $proof['order'] = $order ? pf_wasi_woo_order_details($order) : null;
 }
 if (in_array($pf_woo_stage, ['add', 'checkout'], true) && $proof['status'] < 400) {
+    if ($pf_woo_defer_mail && $pf_woo_stage === 'checkout') {
+        // WooCommerce normally schedules these actions at shutdown. Save the
+        // queued actions with the order before exporting the fixture state.
+        wc_get_container()->get(\Automattic\WooCommerce\Internal\Email\DeferredEmailQueue::class)->dispatch();
+    }
     $pf_woo_state_started = hrtime(true);
     $state = $pf_woo_binary_state
         ? pf_wasi_export_sqlite_delta($GLOBALS['@pdo'])
