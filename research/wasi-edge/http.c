@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
+#include <strings.h>
 
 #include <sapi/embed/php_embed.h>
 
@@ -19,6 +20,55 @@ struct response_body {
 
 /* The embed writer is called synchronously on this guest instance. */
 static struct response_body *active_body;
+
+struct guest_headers {
+    uint16_t status;
+    bool cacheable;
+    char cookie[256];
+};
+
+static struct guest_headers *active_guest_headers;
+
+static int capture_guest_headers(sapi_headers_struct *headers)
+{
+    struct guest_headers *page = active_guest_headers;
+    page->status = headers->http_response_code;
+    bool explicit_public = false;
+    bool unsafe = false;
+    bool html = false;
+    zend_llist_position position;
+    for (sapi_header_struct *entry = zend_llist_get_first_ex(&headers->headers, &position); entry;
+         entry = zend_llist_get_next_ex(&headers->headers, &position)) {
+        const char *line = entry->header;
+        const char *separator = strchr(line, ':');
+        if (!separator) {
+            continue;
+        }
+        size_t length = separator - line;
+        const char *value = separator + 1;
+        value += strspn(value, " \t");
+        if (length == sizeof("cache-control") - 1 && strncasecmp(line, "cache-control", length) == 0) {
+            if (explicit_public || strcmp(value, "public, max-age=10") != 0) {
+                unsafe = true;
+            }
+            explicit_public = true;
+        } else if (length == sizeof("content-type") - 1 && strncasecmp(line, "content-type", length) == 0) {
+            html = strncasecmp(value, "text/html", sizeof("text/html") - 1) == 0
+                && (value[sizeof("text/html") - 1] == ';' || value[sizeof("text/html") - 1] == '\0');
+        } else if (length == sizeof("set-cookie") - 1 && strncasecmp(line, "set-cookie", length) == 0) {
+            unsafe = true;
+            if (!page->cookie[0] && strlen(value) < sizeof(page->cookie)) {
+                strcpy(page->cookie, value);
+            }
+        } else if ((length == sizeof("vary") - 1 && strncasecmp(line, "vary", length) == 0)
+                   || (length == sizeof("location") - 1 && strncasecmp(line, "location", length) == 0)
+                   || (length == sizeof("content-encoding") - 1 && strncasecmp(line, "content-encoding", length) == 0)) {
+            unsafe = true;
+        }
+    }
+    page->cacheable = page->status == 200 && explicit_public && html && !unsafe;
+    return SAPI_HEADER_SENT_SUCCESSFULLY;
+}
 
 struct upload_context {
     char origin[256];
@@ -63,6 +113,13 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
         return false;
     }
 
+    int (*previous_send_headers)(sapi_headers_struct *) = sapi_module.send_headers;
+    if (active_guest_headers) {
+        SG(headers_sent) = 0;
+        SG(request_info).no_headers = 0;
+        sapi_module.send_headers = capture_guest_headers;
+    }
+
     volatile bool success = false;
     zend_first_try {
         if (snapshot) {
@@ -83,6 +140,7 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
         success = false;
     } zend_end_try();
     php_embed_shutdown();
+    sapi_module.send_headers = previous_send_headers;
     active_body = NULL;
     return success && !body->overflow && body->length > 0;
 }
@@ -130,13 +188,19 @@ static bool write_http_body(pf_http_types_own_outgoing_body_t body, uint8_t *byt
 
 static void send_response_with_etag(pf_http_types_own_response_outparam_t out, uint16_t status,
                                     const char *content_type, uint8_t *bytes, size_t length,
-                                    const char *etag)
+                                    const char *etag, const char *cache_state, const char *cookie)
 {
     pf_http_types_own_fields_t headers = pf_http_types_constructor_fields();
     append_header(headers, "content-type", content_type);
     append_header(headers, "cache-control", "private, no-store");
     if (etag) {
         append_header(headers, "etag", etag);
+    }
+    if (cache_state) {
+        append_header(headers, "x-pagefeather-guest-cache", cache_state);
+    }
+    if (cookie && *cookie) {
+        append_header(headers, "set-cookie", cookie);
     }
     pf_http_types_own_outgoing_response_t response = pf_http_types_constructor_outgoing_response(headers);
     pf_http_types_borrow_outgoing_response_t response_ref = pf_http_types_borrow_outgoing_response(response);
@@ -156,7 +220,7 @@ static void send_response_with_etag(pf_http_types_own_response_outparam_t out, u
 static void send_response(pf_http_types_own_response_outparam_t out, uint16_t status,
                           const char *content_type, uint8_t *bytes, size_t length)
 {
-    send_response_with_etag(out, status, content_type, bytes, length, NULL);
+    send_response_with_etag(out, status, content_type, bytes, length, NULL, NULL, NULL);
 }
 
 static bool read_revision_header(pf_http_types_own_fields_t headers, const char *key, char revision[REVISION_SIZE])
@@ -485,7 +549,7 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, enu
         length = sizeof(conflict) - 1;
     }
     send_response_with_etag(out, status, (status == 200 || status == 422) ? content_type : "text/plain",
-                            bytes, length, !write && !download && status == 200 ? revision : NULL);
+                            bytes, length, !write && !download && status == 200 ? revision : NULL, NULL, NULL);
     free(result);
     free(snapshot);
 }
@@ -546,6 +610,146 @@ static bool matches_route(const proxy_string_t *path, const char *route)
     return path && path->len == strlen(route) && memcmp(path->ptr, route, path->len) == 0;
 }
 
+enum guest_route { GUEST_NONE, GUEST_PUBLIC, GUEST_PRIVATE, GUEST_COOKIE, GUEST_VARY };
+
+static enum guest_route guest_route(const proxy_string_t *uri, bool *query)
+{
+    if (!uri) {
+        return GUEST_NONE;
+    }
+    proxy_string_t path = *uri;
+    const uint8_t *question = memchr(uri->ptr, '?', uri->len);
+    *query = question != NULL;
+    if (question) {
+        path.len = question - uri->ptr;
+    }
+    if (matches_route(&path, "/wordpress/cache")) return GUEST_PUBLIC;
+    if (matches_route(&path, "/wordpress/cache/private")) return GUEST_PRIVATE;
+    if (matches_route(&path, "/wordpress/cache/cookie")) return GUEST_COOKIE;
+    if (matches_route(&path, "/wordpress/cache/vary")) return GUEST_VARY;
+    return GUEST_NONE;
+}
+
+static bool skip_guest_cache(pf_http_types_borrow_incoming_request_t request)
+{
+    static const char *const skip[] = {
+        "cookie", "authorization", "proxy-authorization", "range", "if-range",
+        "if-match", "if-none-match", "if-modified-since", "if-unmodified-since",
+        "cache-control", "pragma", "x-pagefeather-probe",
+    };
+    pf_http_types_own_fields_t headers = pf_http_types_method_incoming_request_headers(request);
+    bool result = false;
+    for (size_t i = 0; i < sizeof(skip) / sizeof(skip[0]) && !result; i++) {
+        proxy_string_t name = { (uint8_t *) skip[i], strlen(skip[i]) };
+        result = pf_http_types_method_fields_has(pf_http_types_borrow_fields(headers), &name);
+    }
+    pf_http_types_fields_drop_own(headers);
+    return result;
+}
+
+enum cache_lookup { CACHE_UNAVAILABLE, CACHE_MISS, CACHE_HIT };
+
+static enum cache_lookup lookup_guest(const char *slot, struct response_body *body)
+{
+#ifdef PF_FASTEDGE_CACHE
+    proxy_string_t key = { (uint8_t *) slot, strlen(slot) };
+    gcore_fastedge_cache_sync_option_payload_t stored;
+    gcore_fastedge_cache_sync_error_t error;
+    if (!gcore_fastedge_cache_sync_get(&key, &stored, &error)) {
+        gcore_fastedge_cache_sync_error_free(&error);
+        return CACHE_UNAVAILABLE;
+    }
+    enum cache_lookup found = CACHE_MISS;
+    if (stored.is_some && stored.val.len > 0 && stored.val.len <= sizeof(body->bytes)) {
+        memcpy(body->bytes, stored.val.ptr, stored.val.len);
+        body->length = stored.val.len;
+        found = CACHE_HIT;
+    }
+    gcore_fastedge_cache_sync_option_payload_free(&stored);
+    return found;
+#else
+    return CACHE_UNAVAILABLE;
+#endif
+}
+
+static bool store_guest(const char *slot, struct response_body *body)
+{
+#ifdef PF_FASTEDGE_CACHE
+    proxy_string_t key = { (uint8_t *) slot, strlen(slot) };
+    gcore_fastedge_cache_sync_payload_t data = { body->bytes, body->length };
+    gcore_fastedge_cache_sync_error_t error;
+    uint64_t ttl_ms = 10000;
+    if (!gcore_fastedge_cache_sync_set(&key, &data, &ttl_ms, &error)) {
+        gcore_fastedge_cache_sync_error_free(&error);
+        return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+static const char guest_public_slot[] = "pf-wasi-guest-v1/public";
+
+static void purge_guest_page(pf_http_types_own_response_outparam_t out)
+{
+#ifdef PF_FASTEDGE_CACHE
+    proxy_string_t key = { (uint8_t *) guest_public_slot, sizeof(guest_public_slot) - 1 };
+    gcore_fastedge_cache_sync_error_t error;
+    if (gcore_fastedge_cache_sync_delete(&key, &error)) {
+        send_response(out, 204, "text/plain", NULL, 0);
+        return;
+    }
+    gcore_fastedge_cache_sync_error_free(&error);
+#endif
+    uint8_t failure[] = "Guest cache purge unavailable\n";
+    send_response(out, 503, "text/plain", failure, sizeof(failure) - 1);
+}
+
+static void send_guest_page(pf_http_types_own_response_outparam_t out, enum guest_route route, bool skip)
+{
+    static const char *const slots[] = {
+        [GUEST_PUBLIC] = guest_public_slot,
+        [GUEST_PRIVATE] = "pf-wasi-guest-v1/private",
+        [GUEST_COOKIE] = "pf-wasi-guest-v1/cookie",
+        [GUEST_VARY] = "pf-wasi-guest-v1/vary",
+    };
+    static const char *const programs[] = {
+        [GUEST_PUBLIC] = "$pf_wasi_cache_mode = 'public'; $pf_wasi_render_page = true; require '/pf-site/boot.php';",
+        [GUEST_PRIVATE] = "$pf_wasi_cache_mode = 'private'; $pf_wasi_render_page = true; require '/pf-site/boot.php';",
+        [GUEST_COOKIE] = "$pf_wasi_cache_mode = 'cookie'; $pf_wasi_render_page = true; require '/pf-site/boot.php';",
+        [GUEST_VARY] = "$pf_wasi_cache_mode = 'vary'; $pf_wasi_render_page = true; require '/pf-site/boot.php';",
+    };
+    struct response_body *body = calloc(1, sizeof(*body));
+    const char *type = "text/html; charset=utf-8";
+    if (body) {
+        enum cache_lookup lookup = skip ? CACHE_MISS : lookup_guest(slots[route], body);
+        if (lookup == CACHE_HIT) {
+            send_response_with_etag(out, 200, type, body->bytes, body->length, NULL, "HIT", NULL);
+            free(body);
+            return;
+        }
+
+        struct guest_headers policy = {0};
+        active_guest_headers = &policy;
+        const char *program = programs[route];
+        bool rendered = run_php(body, program, strlen(program), NULL);
+        active_guest_headers = NULL;
+        if (rendered && policy.status >= 200 && policy.status <= 599) {
+            const char *state = "BYPASS";
+            if (!skip && policy.cacheable) {
+                state = lookup == CACHE_MISS && store_guest(slots[route], body) ? "MISS" : "UNAVAILABLE";
+            }
+            send_response_with_etag(out, policy.status, type, body->bytes, body->length, NULL, state, policy.cookie);
+            free(body);
+            return;
+        }
+    }
+    free(body);
+    uint8_t failure[] = "Guest cache fixture unavailable\n";
+    send_response(out, 502, "text/plain", failure, sizeof(failure) - 1);
+}
+
 void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_request_t request,
                                                pf_http_types_own_response_outparam_t out)
 {
@@ -558,9 +762,13 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool is_get = method.tag == PF_HTTP_TYPES_METHOD_GET;
     bool is_post = method.tag == PF_HTTP_TYPES_METHOD_POST;
     bool is_root = matches_route(uri, "/");
+    bool query = false;
+    enum guest_route guest = is_get ? guest_route(uri, &query) : GUEST_NONE;
+    bool bypass_guest = query || (guest != GUEST_NONE && skip_guest_cache(request_ref));
     bool is_wordpress = matches_route(uri, "/wordpress");
     bool is_proof = matches_route(uri, "/wordpress/proof");
     bool is_outbound = matches_route(uri, "/wordpress/outbound");
+    bool is_guest_purge = is_post && matches_route(uri, "/wordpress/cache/purge");
     bool is_mail = is_post && matches_route(uri, "/wordpress/mail");
     bool is_smtp_probe = is_get && matches_route(uri, "/wordpress/mail/probe");
     enum fixture_route route = FIXTURE_NONE;
@@ -582,7 +790,7 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool is_asset = route == FIXTURE_PNG || route == FIXTURE_WOFF2;
     bool is_upload = route == FIXTURE_MEDIA || route == FIXTURE_FONT || is_asset;
     char durable_key[65];
-    bool authorized = (route != FIXTURE_NONE || is_mail || is_smtp_probe) && (is_get || is_post)
+    bool authorized = (route != FIXTURE_NONE || is_mail || is_smtp_probe || is_guest_purge) && (is_get || is_post)
         && read_durable_key(durable_key) && (is_asset || authorized_durable_request(request_ref, durable_key));
     bool durable_access = authorized && route != FIXTURE_NONE;
     char revision[REVISION_SIZE];
@@ -597,6 +805,16 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
         proxy_string_free(&path);
     }
     pf_http_types_incoming_request_drop_own(request);
+
+    if (guest != GUEST_NONE) {
+        send_guest_page(out, guest, bypass_guest);
+        return;
+    }
+
+    if (authorized && is_guest_purge) {
+        purge_guest_page(out);
+        return;
+    }
 
     if (authorized && (is_mail || is_smtp_probe)) {
         send_mail_response(out, is_smtp_probe, durable_key);

@@ -376,7 +376,92 @@ def verify_uploads(origin, key, revision, uploads, results, resume=False):
     record.update(size=len(body), sha256=hashlib.sha256(body).hexdigest())
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False):
+def verify_guest_cache(origin, results, purge_key=None):
+    def fetch(name, path='/wordpress/cache', headers=None):
+        request = Request(origin + path, headers=headers or {})
+        start = time.monotonic()
+        with HTTP.open(request, timeout=8) as response:
+            body = response.read()
+            render = re.search(rb'<!-- pf-wasi-render:([a-f0-9]{24}) -->', body)
+            if response.status != 200 or not render or b'<h1>Hello world!</h1>' not in body:
+                raise RuntimeError(f'Guest cache {name} did not return the rendered WordPress page')
+            if not re.search(r'(?:^|,)\s*no-store(?:\s*,|$)', response.headers.get('Cache-Control', '')):
+                raise RuntimeError(f'Guest cache {name} did not disable downstream storage')
+            result = {
+                'state': response.headers.get('X-Pagefeather-Guest-Cache'),
+                'render': render[1].decode(),
+                'body_sha256': hashlib.sha256(body).hexdigest(),
+                'set_cookie': response.headers.get('Set-Cookie') is not None,
+                'ms': round(1000 * (time.monotonic() - start), 1),
+            }
+            results[name] = result
+            return result
+
+    first = fetch('guest_first')
+    filled_at = time.monotonic()
+    second = fetch('guest_second')
+    if (first['state'], second['state']) != ('MISS', 'HIT') or first['body_sha256'] != second['body_sha256']:
+        raise RuntimeError(f'Guest cache did not reuse a page ({first["state"]}, {second["state"]})')
+
+    for name, headers, path in [
+        ('login_cookie', {'Cookie': 'wordpress_logged_in_fixture=sample'}, '/wordpress/cache'),
+        ('cart_cookie', {'Cookie': 'woocommerce_items_in_cart=1'}, '/wordpress/cache'),
+        ('authorization', {'Authorization': 'Basic fixture'}, '/wordpress/cache'),
+        ('explicit_no_cache', {'Cache-Control': 'no-cache'}, '/wordpress/cache'),
+        ('range', {'Range': 'bytes=0-100'}, '/wordpress/cache'),
+        ('query', {}, '/wordpress/cache?preview=fixture'),
+    ]:
+        bypass = fetch(name, path, headers)
+        if bypass['state'] != 'BYPASS' or bypass['render'] == first['render']:
+            raise RuntimeError(f'Guest cache served a cached page for {name}')
+
+    guest_again = fetch('guest_after_bypasses')
+    if guest_again['state'] != 'HIT' or guest_again['body_sha256'] != first['body_sha256']:
+        raise RuntimeError('A bypass request replaced the guest page')
+
+    for page in ('private', 'cookie', 'vary'):
+        first_bypass = fetch(page + '_first', '/wordpress/cache/' + page)
+        second_bypass = fetch(page + '_second', '/wordpress/cache/' + page)
+        if (first_bypass['state'] != 'BYPASS' or second_bypass['state'] != 'BYPASS'
+                or first_bypass['render'] == second_bypass['render']):
+            raise RuntimeError(f'Guest cache stored the {page} response')
+        if page == 'cookie' and not (first_bypass['set_cookie'] and second_bypass['set_cookie']):
+            raise RuntimeError('The cookie response did not reach the client')
+
+    time.sleep(max(0, 10.5 - (time.monotonic() - filled_at)))
+    expired = fetch('after_expiry')
+    if expired['state'] != 'MISS' or expired['render'] == first['render']:
+        raise RuntimeError('The guest page did not expire')
+    refilled_at = time.monotonic()
+    warmed = fetch('after_refill')
+    if warmed['state'] != 'HIT' or warmed['body_sha256'] != expired['body_sha256']:
+        raise RuntimeError('The guest cache did not fill again')
+
+    if purge_key:
+        def purge(name, headers, expected):
+            request = Request(origin + '/wordpress/cache/purge', headers=headers, method='POST')
+            start = time.monotonic()
+            try:
+                response = HTTP.open(request, timeout=8)
+            except HTTPError as error:
+                response = error
+            with response:
+                results[name] = {'status': response.code, 'ms': round(1000 * (time.monotonic() - start), 1)}
+                if response.code != expected:
+                    raise RuntimeError(f'Guest cache {name} returned HTTP {response.code}')
+
+        purge('anonymous_purge', {}, 404)
+        intact = fetch('guest_after_anonymous_purge')
+        if intact['state'] != 'HIT' or intact['body_sha256'] != warmed['body_sha256']:
+            raise RuntimeError('An anonymous request affected the guest cache')
+        purge('authorized_purge', {'X-Pagefeather-Probe': purge_key}, 204)
+        refreshed = fetch('guest_after_purge')
+        if (time.monotonic() - refilled_at >= 10 or refreshed['state'] != 'MISS'
+                or refreshed['render'] == warmed['render']):
+            raise RuntimeError('The authorized purge did not refresh the page before expiry')
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -397,6 +482,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
     with runfile.open('x') as stream:
         json.dump(state, stream)
     bridge = durable or mail
+    app_key = bridge['secret'] if bridge else (secrets.token_hex(32) if guest_cache else None)
     binary_path = None
     app_path = None
     secret_path = None
@@ -414,16 +500,17 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         print(f'Binary {binary} compiled and matched the uploaded artifact.', flush=True)
 
         app_params = {'binary': binary, 'name': name, 'status': 1}
-        if bridge:
-            slot = {'slot': int(time.time()) - 60, 'value': bridge['secret']}
+        if app_key:
+            slot = {'slot': int(time.time()) - 60, 'value': app_key}
             secret = client.call('/secrets', 'POST', {'name': name, 'secret_slots': [slot]})
             secret_id = resource_id(secret)
             secret_path = f'/secrets/{secret_id}'
             state['secret_id'] = secret_id
             write_state()
+            app_params['secrets'] = {'PF_DURABLE_SECRET': {'id': secret_id}}
+        if bridge:
             app_params['env'] = {'PF_DURABLE_ORIGIN': bridge['origin']}
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
-            app_params['secrets'] = {'PF_DURABLE_SECRET': {'id': secret_id}}
         app = client.call('/apps', 'POST', app_params)
         app_path = f'/apps/{resource_id(app)}'
         origin = app['url'].rstrip('/')
@@ -450,6 +537,9 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             state['mail'] = {}
             verify_mail(origin, mail['origin'], mail['secret'], state['mail'],
                         replay_only=mail_replay, sandbox=mail.get('sandbox') is True)
+        if guest_cache:
+            state['guest_cache'] = {}
+            verify_guest_cache(origin, state['guest_cache'], app_key)
         state['wordpress'] = verify(origin, True, woocommerce)
         write_state()
         state['homepage_request_ms'] = measure_home(origin)
@@ -495,6 +585,7 @@ def main():
     parser.add_argument('--uploads', type=Path, nargs=2, metavar=('PNG', 'WOFF2'),
                         help='Verify saved WordPress image and font bytes')
     parser.add_argument('--resume-uploads', action='store_true', help='Resume after the media write at fixture revision 4')
+    parser.add_argument('--guest-cache', action='store_true', help='Verify guest cache safety and expiry')
     args = parser.parse_args()
     if args.resume_uploads and not args.uploads:
         parser.error('--resume-uploads requires --uploads')
@@ -514,7 +605,7 @@ def main():
                         or not re.fullmatch(r'[a-f0-9]{64}', config.get('secret', ''))):
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
-            config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads)
+            config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

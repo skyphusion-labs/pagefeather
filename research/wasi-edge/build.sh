@@ -26,16 +26,26 @@ fi
 mkdir -p "$out"
 http_wit=$WASI_HTTP_WIT
 host_options=()
-if [ -n "${FASTEDGE_SECRET_WIT:-}" ]; then
+if [ -n "${FASTEDGE_SECRET_WIT:-}${FASTEDGE_CACHE_WIT:-}" ]; then
     http_wit="$out/fastedge-wit"
     mkdir -p "$http_wit/deps/fastedge"
     cp -R "$WASI_HTTP_WIT/." "$http_wit/"
-    cp "$FASTEDGE_SECRET_WIT" "$http_wit/deps/fastedge/secret.wit"
     printf 'package gcore:fastedge;\n' > "$http_wit/deps/fastedge/package.wit"
-    sed '/^world proxy {/a\
-    import gcore:fastedge/secret;\
-' "$WASI_HTTP_WIT/proxy.wit" > "$http_wit/proxy.wit"
-    host_options=(-DPF_FASTEDGE_SECRET)
+    if [ -n "${FASTEDGE_SECRET_WIT:-}" ]; then
+        cp "$FASTEDGE_SECRET_WIT" "$http_wit/deps/fastedge/secret.wit"
+        host_options+=(-DPF_FASTEDGE_SECRET)
+    fi
+    if [ -n "${FASTEDGE_CACHE_WIT:-}" ]; then
+        cp "$FASTEDGE_CACHE_WIT/cache-sync.wit" "$FASTEDGE_CACHE_WIT/cache-types.wit" "$http_wit/deps/fastedge/"
+        host_options+=(-DPF_FASTEDGE_CACHE)
+    fi
+    awk -v secret="${FASTEDGE_SECRET_WIT:-}" -v cache="${FASTEDGE_CACHE_WIT:-}" '
+        { print }
+        /^world proxy {/ {
+            if (secret != "") print "    import gcore:fastedge/secret;"
+            if (cache != "") print "    import gcore:fastedge/cache-sync;"
+        }
+    ' "$WASI_HTTP_WIT/proxy.wit" > "$http_wit/proxy.wit"
 fi
 python3 "$here/wordpress.py" pack "$WORDPRESS_ARCHIVE" "$out/php-probe.h"
 # PHP's outbound HTTP wrapper ships bindings for the same WASI interfaces.

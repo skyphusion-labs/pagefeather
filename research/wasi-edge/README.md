@@ -280,6 +280,36 @@ fixed asset paths, a protected write route, and a virtual temporary
 file. Image editing, derivatives, and a production object storage
 adapter remain open.
 
+## Verify native guest page caching
+
+To build the cache fixture for FastEdge, set `FASTEDGE_CACHE_WIT` to
+the directory containing
+[cache-sync.wit and cache-types.wit](https://github.com/G-Core/FastEdge-lib/tree/64eec56597565f1de1db6f826443b4e1b2c294ba/crates/reactor/wit).
+Use the embedded build with `FASTEDGE_SECRET_WIT` for the protected
+purge test. Run the hosted harness with `--guest-cache`.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/evidence.json" --token-file "$gcore_token" --guest-cache
+```
+
+The fixture uses fixed paths under `/wordpress/cache`. Only a GET
+without cookies, authentication, a query string, conditional
+headers, or a cache override can look up a page. The fixture stores
+an HTML response for 10 seconds only when WordPress explicitly sends
+`Cache-Control: public, max-age=10`. It skips responses with
+`Set-Cookie`, `Vary`, a redirect, or content encoding. Its public
+responses carry `Cache-Control: private, no-store` to keep the
+measurement inside FastEdge's cache.
+
+The harness checks that a hit returns the same page bytes, that
+login and cart cookies bypass the cache, and that private,
+cookie-setting, and varying responses render on every request.
+It checks expiry and an authenticated purge of the fixture's public
+page. This fixture has one fixed guest page and uses a synthetic
+theme. Connecting the cache to live WordPress content changes
+and real store variants remains open.
+
 ## Exercise the WooCommerce Store API
 
 Pass `--woocommerce "$woocommerce_zip"` when staging the fixture. The
@@ -375,9 +405,17 @@ font sideload returned HTTP 502 on two earlier runs. Checking the font
 in memory before registering it through the Font Library REST API
 passed. [Change request #2693](https://github.com/skyphusion-labs/pagefeather/issues/2693)
 
+The live native-cache fixture reused a WordPress guest page byte
+for byte and skipped authenticated, cart-cookie, private, varying,
+and cookie-setting requests. The final cold render took 504.9 ms and
+the next request took 119.6 ms from one workstation. Expiry and a
+protected purge each forced a new render. The fixture used FastEdge's
+native cache with a 10-second lifetime.
+[Change request #2698](https://github.com/skyphusion-labs/pagefeather/issues/2698)
+
 General WordPress database persistence, Azure MySQL, production
 media storage, image editing, general cron and plugin jobs, SMTP
-plugins, guest page caching, and a shared object cache still need
-integration and verification. The FastEdge account listed zero
+plugins, cache invalidation on WordPress content changes, and a shared
+object cache still need integration and verification. The FastEdge account listed zero
 Edge Storage stores. The account key got HTTP 403 when listing object
 storage.

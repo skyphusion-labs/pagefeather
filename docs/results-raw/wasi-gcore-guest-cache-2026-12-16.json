@@ -1,0 +1,390 @@
+{
+  "date_utc": "2026-12-16",
+  "provider": "Gcore FastEdge PAYG EUR",
+  "cache": "FastEdge native gcore:fastedge/cache-sync",
+  "vantage": "operator workstation using the generated HTTPS hostname",
+  "entry_ttl_ms": 10000,
+  "live_runs": [
+    {
+      "artifact_sha256": "40f36f37e5836595d9c87f6093749d889eede557199628dcda09a921caddf91b",
+      "binary": 11545,
+      "app": 4830,
+      "guest_cache": {
+        "guest_first": {
+          "state": "MISS",
+          "render": "09cd344e77a7518712d592e9",
+          "set_cookie": false,
+          "ms": 495.7
+        },
+        "guest_second": {
+          "state": "HIT",
+          "render": "09cd344e77a7518712d592e9",
+          "set_cookie": false,
+          "ms": 220.2
+        },
+        "login_cookie": {
+          "state": "BYPASS",
+          "render": "6892612e330250996b6a8061",
+          "set_cookie": false,
+          "ms": 505.5
+        },
+        "cart_cookie": {
+          "state": "BYPASS",
+          "render": "a46987a0f0fce090bb5ef783",
+          "set_cookie": false,
+          "ms": 465.9
+        },
+        "authorization": {
+          "state": "BYPASS",
+          "render": "06df056c968eec7fb42a1425",
+          "set_cookie": false,
+          "ms": 587.6
+        },
+        "explicit_no_cache": {
+          "state": "BYPASS",
+          "render": "931218f2e8a8d32c5590738d",
+          "set_cookie": false,
+          "ms": 440.4
+        },
+        "query": {
+          "state": "BYPASS",
+          "render": "c422e3bc8c384438e2ae4e5d",
+          "set_cookie": false,
+          "ms": 432.9
+        },
+        "guest_after_bypasses": {
+          "state": "HIT",
+          "render": "09cd344e77a7518712d592e9",
+          "set_cookie": false,
+          "ms": 100.5
+        },
+        "private_first": {
+          "state": "BYPASS",
+          "render": "198209ad3ee8f12ec2a8dbca",
+          "set_cookie": false,
+          "ms": 424.4
+        },
+        "private_second": {
+          "state": "BYPASS",
+          "render": "d46996a8c1f16c881e80e0a8",
+          "set_cookie": false,
+          "ms": 456.2
+        },
+        "cookie_first": {
+          "state": "BYPASS",
+          "render": "d8d1586b3339c96f9acffed2",
+          "set_cookie": true,
+          "ms": 423.6
+        },
+        "cookie_second": {
+          "state": "BYPASS",
+          "render": "704aa9640331cba220633982",
+          "set_cookie": true,
+          "ms": 470.6
+        },
+        "vary_first": {
+          "state": "BYPASS",
+          "render": "1b92cb57d30fc137b057b681",
+          "set_cookie": false,
+          "ms": 481.1
+        },
+        "vary_second": {
+          "state": "BYPASS",
+          "render": "16fdbcf67d1a1da3346dc6e9",
+          "set_cookie": false,
+          "ms": 453.7
+        },
+        "after_expiry": {
+          "state": "MISS",
+          "render": "316a4b7057f36a1d9be906ea",
+          "set_cookie": false,
+          "ms": 472.0
+        },
+        "after_refill": {
+          "state": "HIT",
+          "render": "316a4b7057f36a1d9be906ea",
+          "set_cookie": false,
+          "ms": 105.3
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        435.6,
+        417.7,
+        461.7,
+        456.8,
+        428.8,
+        455.1,
+        433.2,
+        444.1,
+        452.1,
+        442.0,
+        484.8,
+        455.8
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "artifact_bytes": 49584505
+    },
+    {
+      "artifact_sha256": "34303367ffec304db502746ee62f5a5c1f7afb854f4f8e7acbb69db1d1741324",
+      "binary": 11546,
+      "secret_id": 1362,
+      "app": 4831,
+      "guest_cache": {
+        "guest_first": {
+          "state": "MISS",
+          "render": "0dfaa1b92af66414b4344f86",
+          "body_sha256": "5546e29a48403cd42c5b2ecb48fe9783fb44d6b923ddd9f766da20ebe2fdaf1d",
+          "set_cookie": false,
+          "ms": 504.9
+        },
+        "guest_second": {
+          "state": "HIT",
+          "render": "0dfaa1b92af66414b4344f86",
+          "body_sha256": "5546e29a48403cd42c5b2ecb48fe9783fb44d6b923ddd9f766da20ebe2fdaf1d",
+          "set_cookie": false,
+          "ms": 119.6
+        },
+        "login_cookie": {
+          "state": "BYPASS",
+          "render": "e34acc0cfe66d48b1613e4dc",
+          "body_sha256": "5edf8372e524fbbb612f89d11272881c87343a526c2af95e803cc0a2afc3d1ab",
+          "set_cookie": false,
+          "ms": 488.3
+        },
+        "cart_cookie": {
+          "state": "BYPASS",
+          "render": "4eebfd3accfe4def0d425e19",
+          "body_sha256": "c075e65b3fbb25ccc27e2fa9c05fe5cfdfc2a12858c19b9a3334cb0d1c3a207d",
+          "set_cookie": false,
+          "ms": 461.1
+        },
+        "authorization": {
+          "state": "BYPASS",
+          "render": "f35324f7606ca428ddd40e5b",
+          "body_sha256": "34d7a7550451555bb8f2e8449203ccf29d0ce87c5d17e485484794407a629f72",
+          "set_cookie": false,
+          "ms": 461.7
+        },
+        "explicit_no_cache": {
+          "state": "BYPASS",
+          "render": "83807c8a9cbf98c93ca315f1",
+          "body_sha256": "ddacebf3e1715b45a91d6078e5667fb5f6db14633594d8c8ae4d0fb4ce2c0f8a",
+          "set_cookie": false,
+          "ms": 466.6
+        },
+        "range": {
+          "state": "BYPASS",
+          "render": "1adf1fa0d3bcf8b436069aaa",
+          "body_sha256": "089219a27a3b0f1f81d9836449fb5f4265ea0de7c2c9a67415dad43e13ec0660",
+          "set_cookie": false,
+          "ms": 478.9
+        },
+        "query": {
+          "state": "BYPASS",
+          "render": "b79b1c4fda3627cdcb66147f",
+          "body_sha256": "6972a58e2788d2bd0759bcd40363f0656db7004f07bc678904e4ccc5fc55a8bc",
+          "set_cookie": false,
+          "ms": 494.1
+        },
+        "guest_after_bypasses": {
+          "state": "HIT",
+          "render": "0dfaa1b92af66414b4344f86",
+          "body_sha256": "5546e29a48403cd42c5b2ecb48fe9783fb44d6b923ddd9f766da20ebe2fdaf1d",
+          "set_cookie": false,
+          "ms": 149.6
+        },
+        "private_first": {
+          "state": "BYPASS",
+          "render": "0d429393d80d99b8dc73f8d0",
+          "body_sha256": "f9da5ec8d954154a7ae352fc219b04067a176f68be14869259a1961c75012705",
+          "set_cookie": false,
+          "ms": 494.9
+        },
+        "private_second": {
+          "state": "BYPASS",
+          "render": "14e203690e4a529ed06a0715",
+          "body_sha256": "67872c705ab0d168516378a4b03d9b3752efcc1b00f69a0739e382c6e36ac996",
+          "set_cookie": false,
+          "ms": 468.0
+        },
+        "cookie_first": {
+          "state": "BYPASS",
+          "render": "a267d55afa68ba72b861e973",
+          "body_sha256": "799e46eab5e5cb977e507d7c06e8bf9a17ba1decbbeb1fd98868d71cbd989270",
+          "set_cookie": true,
+          "ms": 522.9
+        },
+        "cookie_second": {
+          "state": "BYPASS",
+          "render": "fb5ea218853a7a1e0c2c6795",
+          "body_sha256": "3434879386dc07f969370d79795afe7b16edde1ef86a20a2c0824d48840d5f09",
+          "set_cookie": true,
+          "ms": 488.7
+        },
+        "vary_first": {
+          "state": "BYPASS",
+          "render": "554e9734d1d653dcbc0a6acf",
+          "body_sha256": "5ea6256feb3bf567b3a239841d514949b09d119f92521a0aad729273d79cee12",
+          "set_cookie": false,
+          "ms": 449.6
+        },
+        "vary_second": {
+          "state": "BYPASS",
+          "render": "00a15c8aaeee9b338946c792",
+          "body_sha256": "d1efc147c0ee306949c9c8e10e93258cb5b36bde66b2362a24c9d976c51c8c1d",
+          "set_cookie": false,
+          "ms": 492.1
+        },
+        "after_expiry": {
+          "state": "MISS",
+          "render": "983bedb7f7530608bbd1b6bc",
+          "body_sha256": "4419f2b8821d7fbfa191a360576ddd57dcadc218da2fcb2a67be9f629d34fa1c",
+          "set_cookie": false,
+          "ms": 536.4
+        },
+        "after_refill": {
+          "state": "HIT",
+          "render": "983bedb7f7530608bbd1b6bc",
+          "body_sha256": "4419f2b8821d7fbfa191a360576ddd57dcadc218da2fcb2a67be9f629d34fa1c",
+          "set_cookie": false,
+          "ms": 96.7
+        },
+        "anonymous_purge": {
+          "status": 404,
+          "ms": 99.3
+        },
+        "guest_after_anonymous_purge": {
+          "state": "HIT",
+          "render": "983bedb7f7530608bbd1b6bc",
+          "body_sha256": "4419f2b8821d7fbfa191a360576ddd57dcadc218da2fcb2a67be9f629d34fa1c",
+          "set_cookie": false,
+          "ms": 107.2
+        },
+        "authorized_purge": {
+          "status": 204,
+          "ms": 142.2
+        },
+        "guest_after_purge": {
+          "state": "MISS",
+          "render": "1a369b4863d7276cc8a23f65",
+          "body_sha256": "cdbf2949fe2c8b26bc8bf51db380d19af718dc7086653984806b657b97628c7f",
+          "set_cookie": false,
+          "ms": 454.0
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        427.3,
+        440.8,
+        433.8,
+        433.6,
+        444.5,
+        427.5,
+        427.3,
+        460.4,
+        445.6,
+        424.9,
+        420.0,
+        427.5
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "artifact_bytes": 49585760
+    }
+  ],
+  "local_native_probe": {
+    "result": "Miss, hit and request bypass were observed. The cache expired before the assertion following the bypass sequence.",
+    "elapsed_ms": 31623.4,
+    "responses": {
+      "guest_first": {
+        "state": "MISS",
+        "render": "b889b5f31a51e43c82d4eb34",
+        "set_cookie": false,
+        "ms": 3952.1
+      },
+      "guest_second": {
+        "state": "HIT",
+        "render": "b889b5f31a51e43c82d4eb34",
+        "set_cookie": false,
+        "ms": 3848.7
+      },
+      "login_cookie": {
+        "state": "BYPASS",
+        "render": "3786232a9a4ec946c84e1216",
+        "set_cookie": false,
+        "ms": 3828.4
+      },
+      "cart_cookie": {
+        "state": "BYPASS",
+        "render": "35868502f9f81816e2d0fc1f",
+        "set_cookie": false,
+        "ms": 4608.1
+      },
+      "authorization": {
+        "state": "BYPASS",
+        "render": "57efbe0879adcb673988ec79",
+        "set_cookie": false,
+        "ms": 5646.0
+      },
+      "explicit_no_cache": {
+        "state": "BYPASS",
+        "render": "141f7e0b8fed6033a1ab1a68",
+        "set_cookie": false,
+        "ms": 4251.5
+      },
+      "query": {
+        "state": "BYPASS",
+        "render": "b9a1ffd5f5f0085e8ef41b2e",
+        "set_cookie": false,
+        "ms": 2794.9
+      },
+      "guest_after_bypasses": {
+        "state": "MISS",
+        "render": "5e6308f4384d9288cd0df34a",
+        "set_cookie": false,
+        "ms": 2693.7
+      }
+    }
+  }
+}

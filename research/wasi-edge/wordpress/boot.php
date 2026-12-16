@@ -5,6 +5,21 @@ require __DIR__ . '/request.php';
 define('WP_USE_THEMES', true);
 require __DIR__ . '/wordpress/wp-load.php';
 add_filter('pre_wp_mail', '__return_true');
+if (isset($pf_wasi_cache_mode)) {
+    add_action('send_headers', static function () use ($pf_wasi_cache_mode): void {
+        header($pf_wasi_cache_mode === 'private'
+            ? 'Cache-Control: private, no-store'
+            : 'Cache-Control: public, max-age=10');
+        if ($pf_wasi_cache_mode === 'cookie') {
+            setcookie('pf_wasi_fixture', '1', ['path' => '/', 'secure' => true, 'httponly' => true, 'samesite' => 'Lax']);
+        } elseif ($pf_wasi_cache_mode === 'vary') {
+            header('Vary: Accept-Language');
+        }
+    });
+    add_action('wp_footer', static function (): void {
+        echo '<!-- pf-wasi-render:' . bin2hex(random_bytes(12)) . ' -->';
+    });
+}
 wp();
 
 if ($pf_wasi_render_page) {
