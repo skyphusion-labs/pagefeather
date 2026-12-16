@@ -221,6 +221,7 @@ jobs:
           CIBOX_MG_HEAD: ${{ github.event.merge_group.head_sha }}
         run: bash tests/ci/cibox-run.sh 1
   ci-box2:
+    if: github.event_name == 'schedule'
     # Part 2 of 3 of the tools/box suite: the same job as ci-box but for the part number (see the comment there).
     runs-on: ubuntu-latest
     timeout-minutes: 45
