@@ -71,6 +71,9 @@ if ($pf_woo_stage === 'order') {
     return;
 }
 
+// Internal dispatch skips the WordPress request parser. Set the query
+// variable that WooCommerce uses to select the request's REST namespace.
+$GLOBALS['wp']->query_vars['rest_route'] = $pf_woo_route;
 $request = match ($pf_woo_stage) {
     'add' => pf_wasi_woo_add_request((int) ($pf_woo_input['product_id'] ?? 0)),
     'checkout' => pf_wasi_woo_checkout_request(),

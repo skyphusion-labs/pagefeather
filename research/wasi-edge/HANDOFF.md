@@ -151,6 +151,14 @@ a cart, and rejected tampered state. Hosted checkout returned 532.
 The full checkout gate remains open.
 [FastEdge WooCommerce seed-page digest results](../../docs/results-raw/wasi-gcore-woo-opcache-digests-2026-12-16.json)
 
+Setting the WordPress route context on internal dispatch lets
+WooCommerce select controllers for the request. The measured
+`wc/v3` route count fell from 111 to 19 alongside the Store API.
+Both local controls with route context completed checkout and order
+read-back. Both hosted repeats passed the cart checks and reached
+checkout, where FastEdge returned 532.
+[FastEdge WooCommerce route context results](../../docs/results-raw/wasi-gcore-woo-route-context-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

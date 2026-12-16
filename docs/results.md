@@ -1085,6 +1085,9 @@ provider still need verification.
 | Gcore WASI WooCommerce seed-page digests with stock PHP, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the signed page-state checkout smoke with seed-page digests and stock PHP. | Catalog, add, signature rejection, and cart passed. Checkout timed out with 532 and internal status 3010. |
 | Gcore WASI WooCommerce seed-page digests with stock PHP, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the stock PHP control on a fresh app. | Catalog timed out with 532. |
 | Gcore WASI WooCommerce opt-in seed-page digest build | FastEdge PAYG EUR | 2026-12-16 | n/a | Build with `WASI_SQLITE_SEED_PAGE_DIGESTS=1` and run the checkout smoke on the generated app. | Catalog, add, signature rejection, and cart passed. Checkout timed out with 532. |
+| WASI WooCommerce checkout with Store API route context | local FastEdge Run 0.23.0 arm64, 128 MiB | 2026-12-16 | n/a | Alternate the same signed SQLite checkout fixture with and without the WordPress REST query variable. Count the registered routes in a native control. | The `wc/v3` route count fell from 111 to 19, and Store API checkout stayed registered. The two context runs took 58.85 and 73.19 ms to initialize the REST server. The two controls took 146.47 and 394.61 ms. All four completed checkout and a separate order read. |
+| Gcore WASI WooCommerce Store API route context, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the pinned fixture with the WordPress REST query variable set and exercise the signed checkout harness. | Catalog, add, signature rejection, and cart passed. Checkout returned HTTP 532 with internal status 3010. Provider reads verified the temporary resources were gone. |
+| Gcore WASI WooCommerce Store API route context, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the same artifact and checkout harness on a new disposable app. | Catalog, add, signature rejection, and cart passed again. Checkout returned HTTP 532 with internal status 3010. Provider reads verified the temporary resources were gone. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1151,3 +1154,5 @@ provider still need verification.
 [Fresh Azure MySQL and FastEdge operations raw results](results-raw/wasi-gcore-azure-stack-retest-2026-12-16.json)
 
 [FastEdge WooCommerce opcode and seed-page digest trials](results-raw/wasi-gcore-woo-opcache-digests-2026-12-16.json)
+
+[FastEdge WooCommerce Store API route context results](results-raw/wasi-gcore-woo-route-context-2026-12-16.json)
