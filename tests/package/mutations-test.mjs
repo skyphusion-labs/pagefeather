@@ -89,7 +89,7 @@ mutant('site remove prints no effective settings', 'shell-test.mjs', [['deploy/p
 mutant('site update prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); await updateCommand", 'await updateCommand']]);
 mutant('site hostname add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); } await hostnameCommand", '} await hostnameCommand']]);
 mutant('site add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "  await effective(env);\n  if (parsed.kind", '  if (parsed.kind']]);
-mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', "  await effective(env);\n  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766\n  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });", "  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766\n  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });\n  await effective(env);"]]);
+mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', "  await effective(env);\n  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766\n  parsed.adminFile ??= `${parsed.name}.admin.json`;\n  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });", "  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766\n  parsed.adminFile ??= `${parsed.name}.admin.json`;\n  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });\n  await effective(env);"]]);
 mutant('the block prints an override VALUE', 'shell-test.mjs', [['deploy/provision/effective.mjs', "overridesSet(env).join(' ')", "overridesSet(env).map((k) => `${k}=${env[k]}`).join(' ')"]]);
 
 // #1733 T2: the main guard
@@ -102,22 +102,27 @@ mutant('worker: the name rule is not applied in parseArgs (R6)', SA, [[SF, "  ch
 mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (own.state !== 'absent') {\n    refuse(`worker add:", "  if (false) {\n    refuse(`worker add:"]]);
 mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);", "const isAbsentRead = (r) => !r.ok;"]]);
 mutant('worker wp loads the approach-A pin instead of its own', SA, [[SF, 'fetchReleaseBundle({ kind, env, fetchImpl:', 'fetchReleaseBundle({ env, fetchImpl:']]);
+mutant('worker remove never follows the next inventory page', SA, [[SF, 'if (morePages) {', 'if (false) {']]);
+mutant('worker remove ignores Pages R2 bindings', SA, [[SF, "bindings.push({ type: 'r2_bucket', bucket_name: bucket.name });", 'void bucket;']]);
+mutant('worker retry rejects its own lost bucket response', SA, [[SF, 'if (b.created !== true && !retry) refuse(', 'if (b.created !== true) refuse(']]);
+mutant('worker retry never records the Worker upload', SA, [[SF, '    retry?.beforeUpload();', '    void retry;']]);
+mutant('worker doctor accepts a broken homepage', SA, [[SF, 'healthy = homepageStatus >= 200 && homepageStatus < 300;', 'healthy = true;']]);
 mutant('worker add --kind wp: the OC_KV namespace id is not injected (pagefeather#2564, Cloudflare 10021)', SA, [[SF, "      ocKv.namespace_id = kv.id;\n", ""]]);
-mutant('worker add: adopts a bucket that already exists', SA, [[SF, "if (b.created !== true) refuse(", "if (false) refuse("]]);
-mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(await ownership(ctx, name), 'remove', name);\n  const live", "await ownership(ctx, name);\n  const live"], [SF, "  requireOurs(await ownership(ctx, name), 'remove', name);\n  // DELETE without force", "  // DELETE without force"]]);
-mutant('worker remove: the mark is not read again before the delete (R1)', SA, [[SF, "  requireOurs(await ownership(ctx, name), 'remove', name);\n  // DELETE without force", "  // DELETE without force"]]);
+mutant('worker add: adopts a bucket that already exists', SA, [[SF, "if (b.created !== true && !retry) refuse(", "if (false) refuse("]]);
+mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(own, 'remove', name);\n  const retryTags", "\n  const retryTags"], [SF, "  requireOurs(latest, 'remove', name);", "" ]]);
+mutant('worker remove: the mark is not read again before the delete (R1)', SA, [[SF, "  requireOurs(latest, 'remove', name);", "" ]]);
 mutant('worker update: no ownership check at all (R1)', SA, [[SF, "  requireOurs(own0, 'update', a.name);\n  const live", "  const live"], [SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
 mutant('worker update: the mark is not read again before the upload (R1)', SA, [[SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
 mutant('worker remove: b-dosql remove without --delete-data goes ahead (R4)', SA, [[SF, "  if (kind === 'wp' && !a.deleteData) refuse(R4_TEXT(name));\n", ""]]);
-mutant('worker remove: a bucket another script binds is deleted (R3)', SA, [[SF, "const shared = (pred) => others === null || others.some(", "const shared = (pred) => false && others.some("]]);
-mutant('worker remove: a bucket that is not the one made for this name is deleted (R3)', SA, [[SF, "const keep = id !== mediaBucketFor(name) ?", "const keep = false ?"]]);
+mutant('worker remove: a bucket another script binds is deleted (R3)', SA, [[SF, "    if (others.bindings.some(pred)) return 'another script binds it';", "    if (false) return 'another script binds it';"]]);
+mutant('worker remove: a bucket that is not the one made for this name is deleted (R3)', SA, [[SF, "const keep = id !== retryName(mediaBucketFor(name), nonce) ?", "const keep = false ?"]]);
 mutant('worker remove: something left behind exits 0 (R7)', SA, [[SF, "return left.some((l) => !l.info) ? EXIT_INCOMPLETE : 0;", "return 0;"]]);
 mutant('worker: the two account ids may differ (R5)', SA, [[SF, "  if (env.ACCOUNT_ID && env.CLOUDFLARE_ACCOUNT_ID && env.ACCOUNT_ID !== env.CLOUDFLARE_ACCOUNT_ID) {", "  if (false) {"], [SF, "  if (env.ACCOUNT_ID && env.ACCOUNT_ID !== acct.value) refuse(", "  if (false) refuse("]]);
 mutant('worker: kindOf reads a Hyperdrive binding as approach A before the PhpRuntime class (R4, ernst F1)', SA, [[SF, "  return wp && a ? null : wp ? 'wp' : a ? 'a' : null;", "  return a ? 'a' : wp ? 'wp' : null;"]]);
 mutant('worker add: the name is not read again before the upload (R2, ernst F2)', SA, [[SF, "if (again.state !== 'absent') refuse(", "if (false) refuse("]]);
-mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!t.ok || !t.result || t.result.title !== ocKvTitleFor(name) ?", "!t.ok || !t.result ?"]]);
-mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "const shared = (pred) => others === null || others.some(", "const shared = (pred) => (others || []).some("]]);
-mutant('worker add: an existing KV namespace is adopted (R2)', SA, [[SF, "if (kv.created !== true) refuse(", "if (false) refuse("]]);
+mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!t.ok || !t.result || t.result.title !== retryName(ocKvTitleFor(name), nonce) ?", "!t.ok || !t.result ?"]]);
+mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "return others.complete ? null : 'another script could not be read, so sharing is not ruled out';", "return null;"]]);
+mutant('worker add: an existing KV namespace is adopted (R2)', SA, [[SF, "if (kv.created !== true && !retry) refuse(", "if (false) refuse("]]);
 mutant('worker: the mark read back after the settings PATCH is skipped (a PATCH that drops tags passes)', SA, [[SF, "    if (await poll(io, READBACK_BOUND_MS, has)) return;\n    throw new Error(`tagWorker(${name}): the mark did not read back", "    return;\n    throw new Error(`tagWorker(${name}): the mark did not read back"]]);
 mutant('worker: the list filter disagreement is not a refusal (settings cross-check)', SA, [[SF, ".some((s) => s && s.id === name) !== tags.includes(TAG)) {", ".some((s) => s && s.id === name) !== tags.includes(TAG) && false) {"]]);
 mutant('worker update: the other tags are dropped (ernst note 5)', SA, [[SF, "const keepTags = [...new Set([...own1.tags, TAG])];", "const keepTags = [TAG];"]]);
@@ -164,10 +169,10 @@ mutant('worker add: the cache metadata is missing (#2285)', SA, [[SF, '      ...
 mutant('worker update: the cache metadata is missing (#2285)', SA, [[SF, '    ...pageCacheMetadata(), // #2285: both kinds; an upload replaces the script, so the cache config is sent again', '']]);
 mutant('worker add: the cache metadata is sent for kind a only, a wp upload has none (#2285)', SA, [[SF, '      ...pageCacheMetadata(), // #2285: both kinds. b-dosql via wrangler has the Workers Cache config, so a standalone wp upload must too', "      ...(a.kind === 'a' ? pageCacheMetadata() : {}),"]]);
 mutant('worker update: the cache metadata is sent for kind a only (#2285)', SA, [[SF, '    ...pageCacheMetadata(), // #2285: both kinds; an upload replaces the script, so the cache config is sent again', "    ...(kind === 'a' ? pageCacheMetadata() : {}),"]]);
-mutant('worker: the mark repair drops the approach A Pages exports', SA, [[SF, "{ tags: [...new Set([...cur, TAG])], exports }", "{ tags: [...new Set([...cur, TAG])] }"]]);
-mutant('worker update: the mark is not read back after upload', SA, [[SF, '  await ensureMark(ctx, io, a.name, metadata.exports); // an upload that drops the tags would orphan the site from remove', '  // mutant skips the read-back']]);
+mutant('worker: the mark repair drops the approach A Pages exports', SA, [[SF, "{ tags: [...new Set([...cur, ...expected])], exports }", "{ tags: [...new Set([...cur, ...expected])] }"]]);
+mutant('worker update: the mark is not read back after upload', SA, [[SF, '  await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags); // an upload that drops the tags would orphan the site from remove', '  // mutant skips the read-back']]);
 mutant('worker update: a failed repair PATCH is accepted', SA, [[SF, '    if (!patch.ok) throw new Error(`tagWorker', '    if (!patch.ok) return; if (false) throw new Error(`tagWorker']]);
-mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
+mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
 // the admin password never reaches stdout or stderr; it goes to a new 0600 file
 mutant('worker add: the admin password is printed in the JSON on stdout', SA, [[SF, "admin: { user: 'admin', passwordFile: a.adminFile }", "admin: { user: 'admin', password: adminPassword, passwordFile: a.adminFile }"]]);
 // pagefeather#2576: the admin login probe and the already-installed gate
@@ -182,7 +187,9 @@ mutant('worker add: an existing admin file is written over (no O_EXCL, no O_NOFO
 mutant('worker add: a symlink admin file is followed (O_EXCL and O_NOFOLLOW off, existing files still refused)', SA, [[SF, "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600)", "fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (existsSync(path) && !lstatSync(path).isSymbolicLink() ? fsConstants.O_EXCL : 0), 0o600)"], [SF, "import { resolve } from 'node:path';", "import { resolve } from 'node:path';\nimport { existsSync, lstatSync } from 'node:fs';"]]);
 mutant('worker add: the admin file is made only after the first request (not first)', SA, [[SF, "  const fd = openAdminFile(a.adminFile);\n  try { writeSync(fd,", "  await ownership(ctx, a.name);\n  const fd = openAdminFile(a.adminFile);\n  try { writeSync(fd,"]]);
 mutant('worker add: the path in the JSON is not the one given', SA, [[SF, "passwordFile: a.adminFile }", "passwordFile: resolve(a.name + '.admin.json') }"]]);
-mutant('worker add: a failed add leaves its admin file', SA, [[SF, "  catch (e) { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } throw e; }", "  catch (e) { throw e; }"]]);
+mutant('worker add: a before-install failure leaves its admin file', SA, [[SF, '    else { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }', '    else { /* mutant leaves the unused file */ }']]);
+mutant('worker add: an uncertain install deletes its admin file', SA, [[SF, "    if (installStarted) io.err(", "    if (false) io.err("]]);
+mutant('worker add: retry cleanup turns a successful install into a failed command', SA, [[SF, '        const files = leftover === path', "        throw new Error('cleanup failed');\n        const files = leftover === path"]]);
 mutant('worker add: the default admin file is not ./<name>.admin.json', SA, [[SF, "o.adminFile || `${o.name}.admin.json`", "o.adminFile || `${o.name}.pw`"]]);
 
 mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import { randomBytes } from 'node:crypto';", "import { randomBytes } from 'node:crypto';\nimport { spawn } from 'node:child_process';"]]);
