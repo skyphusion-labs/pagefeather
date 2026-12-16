@@ -266,7 +266,9 @@ ID of the site's MySQL Flexible Server and the same network selections
 used when planning the allowlist. The operator host needs Azure read
 access. The check reads Bunny's current IPv4 feed and Azure's live
 firewall rules. It reports missing published addresses, unexpected
-Bunny rules, networks with no published addresses, and wildcard rules.
+Bunny rules, networks with no published addresses, and broad rules. It
+flags rules that cover more than 65,536 addresses unless they match a
+current published Cloudflare range and its Terraform rule name.
 The check makes no firewall changes. Include the QStash region in the
 allowlist and use the job check to verify that separate route.
 
@@ -280,8 +282,11 @@ the automatic CDN cache.
 
 The page cache requires an eligible WordPress home page, post, or page.
 Requests with cookies, credentials, query strings, conditional requests,
-and WooCommerce cart, checkout, and account pages use PHP. Private
-responses and responses that set cookies bypass storage. Verify your
+and WooCommerce cart, checkout, and account pages bypass the cache.
+Requests with unrecognized headers also bypass it. On a cacheable request,
+PHP gets only the three headers used to select a cached response.
+Redis holds up to 32 guest responses per site across releases.
+Private responses and responses that set cookies bypass storage. Verify your
 themes and plugins on those paths before enabling the cache on a live
 site. The short TTL bounds staleness when invalidation fails.
 

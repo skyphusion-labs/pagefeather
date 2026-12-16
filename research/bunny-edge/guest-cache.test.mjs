@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowGuestResponse, guestCache, guestRequest, guestResponse } from './guest-cache.mjs';
+import { allowGuestResponse, guestCache, guestHeaders, guestRequest, guestResponse } from './guest-cache.mjs';
 
 const url = new URL('https://test.bunny.run/post/');
 
@@ -14,6 +14,18 @@ test('guest page lookup skips credentials, sessions, query strings and non-GET r
 	assert.equal(guestRequest(new Request(url, { method: 'POST' }), url), false);
 	const preview = new URL('?preview=1', url);
 	assert.equal(guestRequest(new Request(preview), preview), false);
+});
+
+test('guest requests with an unrecognized application header bypass the cache', () => {
+	assert.equal(guestRequest(new Request(url, { headers: { 'X-Forwarded-Host': 'fixture.example' } }), url), false);
+	for (const name of ['referer', 'origin', 'x-original-url', 'x-api-key']) {
+		assert.equal(guestRequest(new Request(url, { headers: { [name]: 'fixture' } }), url), false);
+	}
+	const browser = new Request(url, { headers: {
+		Accept: 'text/html', 'Sec-Fetch-Dest': 'document', 'CDN-RequestId': 'fixture', 'X-Forwarded-Proto': 'https',
+	} });
+	assert.equal(guestRequest(browser, url), true);
+	assert.deepEqual(guestHeaders(browser.headers), { accept: 'text/html' });
 });
 
 test('guest page storage requires an eligible HTML response from WordPress', () => {
@@ -57,4 +69,36 @@ test('publishing invalidates shared HTML and prevents an in-flight miss restorin
 	await another.invalidate();
 	await cold.store(headers, encode('late old response'));
 	for (const instance of [cache, another]) assert.equal((await instance.lookup(url, request.headers)).response, undefined);
+});
+
+test('guest variants share 32 slots without returning the wrong page', async () => {
+	const values = new Map();
+	const config = { origin: url.origin, salt: 'fixture', cacheRelease: 'release-1',
+		redis: { endpoint: 'https://test.upstash.io', token: 'fixture' } };
+	const redis = async (_url, req) => {
+		const [command, key, value] = JSON.parse(req.body);
+		if (command === 'GET') return Response.json({ result: values.get(key) ?? null });
+		values.set(key, value);
+		return Response.json({ result: 'OK' });
+	};
+	const cache = await guestCache(config, redis);
+	const headers = new Headers({ 'Content-Type': 'text/html' });
+	const clients = Array.from({ length: 96 }, (_, i) => new Headers({ 'User-Agent': `Guest fixture ${i}` }));
+	for (const [i, client] of clients.entries()) {
+		if (i === 48) await cache.invalidate();
+		const page = await cache.lookup(url, client);
+		assert.equal(page.response, undefined);
+		assert.equal(await page.store(headers, new TextEncoder().encode(String(i))), true);
+	}
+	assert.ok(values.size <= 33, `stored ${values.size} Redis keys including the epoch`);
+	let hits = 0;
+	for (const [i, client] of clients.entries()) {
+		const { response } = await cache.lookup(url, client);
+		if (response) {
+			assert.ok(i >= 48);
+			assert.equal(await response.text(), String(i));
+			hits++;
+		}
+	}
+	assert.ok(hits > 0);
 });
