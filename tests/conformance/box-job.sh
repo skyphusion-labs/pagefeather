@@ -103,7 +103,7 @@
 # pieces by deploy/wfp/up.sh (SITES=none, no purge budget: pf-purge-budget is the lead's resident and must read present, or the job stops before any create). Exit 25
 # when that fails. Finalize removes them AFTER the sites (down.sh scoped to the box, then the bucket emptied and deleted), each read back gone, or exit 21.
 # exit 23. No SaaS zone is used: WFP_ZONE_ID, WFP_SUBDOMAIN, WFP_SAAS_* and WFP_CUSTOM_DOMAIN are unset (phase A, workers.dev).
-# SITE_TAG (default bl1203; ^[a-z]{2}[0-9]{4}[a-z]?$, never pc1202) is the sprint tag: every site name and every MySQL database name carries it.
+# SITE_TAG (default bl1203; ^[a-z]{2}[0-9]{4}[a-z]?$ or the automated form ^cq[a-z0-9]{4}[pw]$, never pc1202) is the sprint tag: every site name and every MySQL database name carries it.
 # MYSQL tiers (one database per site, made by the lead before the box). MYSQL_PROVIDER (az1212 #2309, a job input set at the top of the job
 # script text, never a secret) is planetscale (default) or azure; anything else is refused in the preflight.
 #   planetscale: MYSQL_HOST is a <region>.connect.psdb.cloud host, MYSQL_USER_T is the PlanetScale generated login (8 to 64 of A-Za-z0-9_);
@@ -137,7 +137,7 @@ ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (
 UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-d0b44f8ee04870b84c2a46d5b6c7172eca3eb676}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-64486}; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
 DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
 FORBID_TAG=pc1202; STATE_BUCKET_IN=${STATE_BUCKET_NAME:-}; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # STATE_BUCKET_IN: the job input as given, before the default (broker_names compares it)   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
-TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
+TAG_RE='^([a-z]{2}[0-9]{4}[a-z]?|cq[a-z0-9]{4}[pw])$'   # the mr1214 form, and the automated round form cq + 4 letters or digits + the lane p or w (#2761); nothing wider
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
 PROD_NAMES="wp-wfp wp-wfp-sites wp-wfp-outbound wp-dispatch"; PROD_STATE_BUCKET=wp-on-cf-tfstate   # the production stack; np1209 deletes these by name on the paid test account too
 DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='^([a-z0-9-]+\.)+connect\.psdb\.cloud$';
@@ -329,7 +329,7 @@ az_drop_all() {  # finalize: site_db.py drop (DROP USER, DROP DATABASE, read bac
   done < "$ROOT/az-made.txt"
   [ $bad = 0 ]
 }
-BOX_STEM_RE='^[a-z]{2}[0-9]{4}[a-z]-b[0-9]{2}$'   # the shape of a broker box stem (parallel.STEM_RE): the NAMESPACE of a broker-named box
+BOX_STEM_RE='^([a-z]{2}[0-9]{4}[a-z]|cq[a-z0-9]{4}[pw])-b[0-9]{2}$'   # the shape of a broker box stem (parallel.STEM_RE; the automated form cq7k2mp-b01, #2761): the NAMESPACE of a broker-named box
 cfx() {  # cfx <METHOD> <path under the account> [json body]: ONE Cloudflare API call (mr1214 #2548); prints the body, then the HTTP status alone on the last line (000 = no answer). The token goes to curl by a config pipe, never argv
   local m=$1 p=$2 d=${3:-}
   if [ -n "$d" ]; then curl -q -sS -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") -H 'content-type: application/json' -d "$d" -w '\n%{http_code}' "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$p"
@@ -605,7 +605,7 @@ broker_names() {  # mr1214 #2548 (ernst sweep 3): ONE source for the stack names
 }
 tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs BEFORE any API call (MUST 1, 3). Reads names and the creds file; never prints a password
   local bad=0 s t a d u p seen="" acct n pl expected
-  [[ $SITE_TAG =~ $TAG_RE ]] || { echo "SITE_TAG must be 2 letters, 4 digits and an optional letter (for example cf1209): refused"; return 1; }
+  [[ $SITE_TAG =~ $TAG_RE ]] || { echo "SITE_TAG must be 2 letters, 4 digits and an optional letter (for example cf1209), or cq, 4 letters or digits and p or w (for example cq7k2mp): refused"; return 1; }
   [ "$SITE_TAG" != "$FORBID_TAG" ] || { echo "SITE_TAG is $FORBID_TAG: refused"; return 1; }
   [ -z "$TIER_BAD" ] || { echo "SITE_KIND must be b-dosql, a, approach-a or paid-dosql, not $SITE_KIND"; bad=1; }
   creds_keys_check || bad=1

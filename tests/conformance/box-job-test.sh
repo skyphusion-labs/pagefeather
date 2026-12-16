@@ -967,11 +967,16 @@ echo "-- SITE_TAG is an input with a strict pattern (default bl1203); pc1202 sta
 R=$T/t-ok; mkroot "$R" "$here"; mysql_creds "$R" cf1209a; sed -i.bak 's/bl1203b/cf1209b/; s/bl1203c/cf1209c/' "$R/creds.env"
 prerun "$R" "$here/box-job.sh" SITE_TAG=cf1209 SITE_WP=cf1209a SITE_WC=cf1209b SITE_WCAPI=cf1209c SITE_KIND=a WP_STORE=preloaded
 ok "SITE_TAG=cf1209 with cf1209 site and database names passes the preflight (reaches apt-get)" "$(wentOn "$R")"
+for t in cq7k2mp cq7k2mw; do   # the automated round tag (#2761): accepted with its own site and database names
+  R=$T/t-cq-$t; mkroot "$R" "$here"; mysql_creds "$R" "${t}a"; sed -i.bak "s/bl1203b/${t}b/; s/bl1203c/${t}c/" "$R/creds.env"
+  prerun "$R" "$here/box-job.sh" SITE_TAG=$t SITE_WP=${t}a SITE_WC=${t}b SITE_WCAPI=${t}c SITE_KIND=a WP_STORE=preloaded
+  ok "SITE_TAG=$t (the automated round form) passes the preflight (reaches apt-get)" "$(wentOn "$R")"
+done
 R=$T/t-def; mkroot "$R" "$here"; prerun "$R" "$here/box-job.sh"
 ok "the default tag is unchanged: with no SITE_TAG the default site names (bl1203a, b, c) pass the preflight" "$([ -s "$R/apicalls" ] && grep -q 'tier b-dosql' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/t-dbold; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" SITE_TAG=cf1209 SITE_WP=cf1209a SITE_WC=cf1209b SITE_WCAPI=cf1209c SITE_KIND=a WP_STORE=preloaded
 ok "SITE_TAG=cf1209 with bl1203 database names is refused (the tag is in the database-name guard)" "$(refused "$R" && grep -q 'MYSQL_DATABASE_WP' "$R/out/STOP.txt" && echo 0 || echo 1)"
-for t in pc1202 BL1203 bl12033 b1203 'bl1203;x' ''; do
+for t in pc1202 BL1203 bl12033 b1203 'bl1203;x' cq7k2mpx CQ7K2MP cq7k-mp cq7 cq7k2m cq7k2ml ''; do
   R=$T/t-bad-$t; mkroot "$R" "$here"; prerun "$R" "$here/box-job.sh" SITE_TAG="$t"
   case "$t" in "") exp=0;; *) exp=1;; esac
   if [ -z "$t" ]; then ok "an empty SITE_TAG (the shell default) is the bl1203 default" "$(wentOn "$R")"; else ok "SITE_TAG=[$t] is refused before any API call" "$(refused "$R" && grep -q 'SITE_TAG' "$R/out/STOP.txt" && echo 0 || echo 1)"; fi
@@ -2083,6 +2088,12 @@ bsd other 's/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=mr1214w-b03-state/'
 ok "BS12 (d): another box's bucket (mr1214w-b03-state under NAMESPACE $BSN) is refused" "$(bsd_ok && grep -q "is not $BSN-state" "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
 bsd nostem 's/^NAMESPACE=.*/NAMESPACE=cf1209-wfp/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=cf1209-wfp-state/'
 ok "BS13 (d): a name that is not stem-shaped (cf1209-wfp-state under NAMESPACE cf1209-wfp) is refused" "$(bsd_ok && grep -q 'is not a box stem' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+for st in cq7k2mx-b02 cq7k2mpp-b02 CQ7K2MW-b02 cq7k2m-b02 cq7k-mw-b02; do   # stems of the automated form that are not (#2761): wrong lane, one char too long, upper case, no lane, a dash
+  bsd "badcq-$st" "s/^NAMESPACE=.*/NAMESPACE=$st/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=$st-state/"
+  ok "BS13b: the stem $st is refused (not a box stem)" "$(bsd_ok && grep -q 'is not a box stem' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+done
+R=$T/bs-okcq; bsroot "$R" yes; sed -i.bak -E "s/mr1214w-b02/cq7k2mw-b02/g" "$R/creds.env"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS13c: the automated stem cq7k2mw-b02 is accepted: the box makes its own state bucket, exactly as for mr1214w-b02" "$([ "$(cat "$R/make.rc")" = 0 ] && [ "$(nlog "$R" 'state-bucket')" != 0 ] && echo 0 || echo 1)"
 bsd exists 's/^X=Y//' "$BSB"
 ok "BS14 (d): a bucket that is THERE already is refused (404 expected), never touched, and finalize leaves it alone" "$([ "$(cat "$BSD_R/make.rc")" = 1 ] && [ "$(nlog "$BSD_R" 'api POST')" = 0 ] && [ "$(nlog "$BSD_R" 'api DELETE')" = 0 ] && [ -e "$BSD_R/api/bucket.$BSB" ] && echo 0 || echo 1)"
 # --- failures the finalize must name, not hide
