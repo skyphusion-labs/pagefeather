@@ -136,8 +136,10 @@ def assemble_wordpress(stage, package, woo, archives):
     (wordpress / 'wp-content/mu-plugins').mkdir()
     (wordpress / 'wp-content/uploads').mkdir(exist_ok=True)
     shutil.copyfile(HERE / 'wordpress/wp-config.php', wordpress / 'wp-config.php')
-    shutil.copyfile(HERE / 'wordpress/wasmer-policy.php', wordpress / 'wp-content/mu-plugins/wasmer-policy.php')
-    shutil.copyfile(HERE / 'wordpress/router.php', package / 'control/router.php')
+    for name in ('wasmer-policy.php', 'guest-cache.php'):
+        shutil.copyfile(HERE / 'wordpress' / name, wordpress / 'wp-content/mu-plugins' / name)
+    for name in ('router.php', 'mysql.php', 'cron.php'):
+        shutil.copyfile(HERE / 'wordpress' / name, package / 'control' / name)
     return {'wordpress': pins['WP_VERSION'], 'woocommerce': pins['WOO_VERSION'] if woo else None}
 
 
@@ -155,8 +157,12 @@ def configuration(config):
         f"    - {config['region']}",
         'capabilities:',
         '  cdn_cache:',
-        '    enabled: false',
+        '    enabled: ' + ('true' if config.get('cache_paths') else 'false'),
     ]
+    if config.get('cron'):
+        lines += ['jobs:', '  - name: wordpress-cron', '    trigger: "2m"', '    timeout: "60s"',
+                  '    action:', '      execute:', '        command: php',
+                  '        cli_args: ["-n", "/pf/cron.php"]']
     if config['persistent_uploads']:
         lines += ['volumes:', '  - name: uploads', '    mount: /app/wp-content/uploads']
     return '\n'.join(lines) + '\n'
@@ -166,6 +172,20 @@ def site_origin(value):
     if not re.fullmatch(r'https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+', value):
         raise ValueError('Use an HTTPS site origin with a DNS hostname and no path or port')
     return value
+
+
+def smtp_credentials(path):
+    settings = private_json(path)
+    required = {'host', 'port', 'user', 'password', 'from'}
+    if not isinstance(settings, dict) or set(settings) != required:
+        raise ValueError('Use private SMTP settings with host, port, user, password and from')
+    if (settings['port'] not in (465, 587)
+            or any(not isinstance(settings[key], str) or not settings[key] or re.search(r'[\x00-\x1f]', settings[key])
+                   for key in required - {'port'})
+            or not re.fullmatch(r'[A-Za-z0-9.-]+', settings['host'])
+            or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', settings['from'])):
+        raise ValueError('Use an SMTP hostname, valid sender, credentials, and TLS port 465 or 587')
+    return {f'PF_SMTP_{key.upper()}': str(value) for key, value in settings.items()}
 
 
 def prepare(args):
@@ -188,6 +208,15 @@ def prepare(args):
         raise ValueError('Use a new directory for a new deployment')
     config = {'owner': args.owner, 'name': args.name, 'region': args.region, 'public': args.public,
               'persistent_uploads': args.persistent_uploads, 'title': args.title, 'release': secrets.token_hex(12)}
+    if args.cache_path:
+        if not args.public or any(not re.fullmatch(r'/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*', path)
+                                  for path in args.cache_path):
+            raise ValueError('Guest caching requires --public and exact paths without a query string')
+        config['cache_paths'] = sorted(set(args.cache_path))
+    if args.cron:
+        config['cron'] = True
+    if args.smtp_credentials:
+        config['smtp'] = True
     if args.site_origin:
         config['site_origin'] = site_origin(args.site_origin)
     private = {
@@ -199,6 +228,12 @@ def prepare(args):
         'PF_PROBE_TOKEN': secrets.token_hex(32), 'PF_PUBLIC_SITE': str(int(args.public)),
         'PF_WOOCOMMERCE': str(int(args.woocommerce)), 'PF_PERSIST_UPLOADS': str(int(args.persistent_uploads)),
     }
+    if args.cache_path:
+        private['PF_CACHE_PATHS'] = ','.join(config['cache_paths'])
+    if args.cron:
+        private['PF_ENABLE_CRON'] = '1'
+    if args.smtp_credentials:
+        private.update(smtp_credentials(args.smtp_credentials))
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=run.parent) as scratch:
         stage = Path(scratch)
         ready = stage / 'prepared'

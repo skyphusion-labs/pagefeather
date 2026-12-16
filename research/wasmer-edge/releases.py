@@ -9,7 +9,7 @@ from urllib.error import URLError
 from bundle import configuration, digest, package_digest, private_json, save_private
 
 RELEASE = re.compile(r'[a-f0-9]{24}')
-UNCHANGED = ('owner', 'name', 'region', 'wordpress', 'woocommerce', 'public', 'persistent_uploads', 'title', 'site_origin')
+UNCHANGED = ('owner', 'name', 'region', 'wordpress', 'woocommerce', 'public', 'persistent_uploads', 'title', 'site_origin', 'cron', 'smtp', 'cache_paths')
 DATABASE = ('PF_AZ_HOST', 'PF_AZ_PORT', 'PF_AZ_DATABASE', 'PF_AZ_USER', 'PF_AZ_PASSWORD')
 
 
@@ -53,6 +53,8 @@ class Releases:
             raise ValueError('Prepare the update with the same site, WordPress and WooCommerce versions, settings, and volume')
         if any(credentials.get(key) != self.credentials.get(key) for key in DATABASE):
             raise ValueError('Prepare the update with the existing Azure database credentials')
+        if any(credentials.get(key) != value for key, value in self.credentials.items() if key.startswith('PF_SMTP_')):
+            raise ValueError('Prepare the update with the same SMTP settings')
         release = config.get('release', '')
         if (not RELEASE.fullmatch(release) or (package / 'control/release').read_text().strip() != release
                 or digest(package / 'php.wasm') != config['wasm_sha256']

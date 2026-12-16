@@ -73,8 +73,35 @@ administrator password and the test access token.
 The default site requires the `X-Pagefeather-Probe` header from the
 run credentials. Add `--public` during preparation to allow browser
 traffic after WordPress installation passes its health check. The operator routes still require the token, and the stock
-web installer entry points stay closed. Guest page caching, cron
-delivery and email delivery are disabled in this research profile.
+web installer entry points stay closed. Guest page caching, cron and email use explicit configuration.
+
+## Enable optional jobs, mail and guest caching
+
+Add `--cron` when preparing a site to configure a native Wasmer job
+every two minutes. It runs WordPress cron through the PHP CLI and
+holds a per-site MySQL advisory lock while the process is active.
+The public `wp-cron.php` route stays closed. Verify scheduled delivery
+on the plan you intend to use. [Wasmer jobs](https://docs.wasmer.io/edge/configuration/jobs/)
+
+Add `--smtp-credentials FILE` for WordPress mail. Use a private JSON
+file with `host`, `port`, `user`, `password`, and `from` fields.
+Port 465 uses implicit TLS. Port 587 uses STARTTLS. The native
+WordPress mailer verifies the SMTP certificate. Verify password reset
+and an order email with your own provider before opening a store.
+
+Use `--public --cache-path /a-public-page/` to opt in an exact
+HTML path to the Wasmer CDN. Repeat `--cache-path` to add paths.
+Only cache storefront pages whose anonymous content is shared.
+The policy excludes requests with authentication, cookies, query
+strings, or explicit cache bypass headers. WooCommerce cart,
+checkout and account pages stay dynamic. A cacheable response
+can stay fresh for 30 seconds. A deployment provides a new cache
+namespace. [Wasmer CDN cache](https://docs.wasmer.io/edge/learn/cdn-cache/)
+
+WordPress uses the WASIX engine's native GD extension to create
+image variants. The uploads volume holds the resulting files and
+originals. Run the [installation handoff](HANDOFF.md) on the target
+plan before depending on these options.
 
 ## Collect Azure firewall addresses
 

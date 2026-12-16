@@ -261,6 +261,9 @@ def main():
     build.add_argument('--region', choices=REGIONS, default='us-ashburn')
     build.add_argument('--woocommerce', action='store_true')
     build.add_argument('--site-origin', help='Canonical HTTPS origin on a custom Wasmer domain')
+    build.add_argument('--cache-path', action='append', help='Allow opt-in guest caching on this exact public path')
+    build.add_argument('--cron', action='store_true', help='Configure a native Wasmer WordPress cron job')
+    build.add_argument('--smtp-credentials', type=Path, help='Private SMTP TLS credentials in JSON')
     build.add_argument('--public', action='store_true', help='Allow public requests outside operator routes')
     build.add_argument('--persistent-uploads', action='store_true')
 

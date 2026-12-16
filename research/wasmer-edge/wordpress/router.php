@@ -14,8 +14,9 @@ $public_host = $canonical && strcasecmp($_SERVER['HTTP_HOST'] ?? '', $canonical)
 $operator = $token && hash_equals($token, $_SERVER['HTTP_X_PAGEFEATHER_PROBE'] ?? '');
 $controls = str_starts_with($path, '/_pf/');
 $upload_script = preg_match('~^/wp-content/uploads/.*\.(?:php[0-9]*|phtml|phar)(?:/|$)~i', $path);
+$web_cron = preg_match('~^/wp-cron\.php(?:/|$)~i', $path);
 $installer = preg_match('~^/wp-admin/(?:install|setup-config)\.php(?:/|$)~i', $path);
-if (!$token || $installer || $upload_script || (!$operator && ($controls || !$public_host || getenv('PF_PUBLIC_SITE') !== '1'))) {
+if (!$token || $installer || $web_cron || $upload_script || (!$operator && ($controls || !$public_host || getenv('PF_PUBLIC_SITE') !== '1'))) {
     http_response_code(404);
     return true;
 }
@@ -32,22 +33,7 @@ function pf_result(array $data, int $status = 200): never {
     exit;
 }
 
-function pf_azure_check(): array {
-    mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
-    $db = mysqli_init();
-    $db->options(MYSQLI_OPT_CONNECT_TIMEOUT, 6);
-    $db->options(MYSQLI_OPT_SSL_VERIFY_SERVER_CERT, true);
-    $db->ssl_set(null, null, '/certs/mysql.pem', null, null);
-    $db->real_connect(getenv('PF_AZ_HOST'), getenv('PF_AZ_USER'), getenv('PF_AZ_PASSWORD'),
-        getenv('PF_AZ_DATABASE'), (int) getenv('PF_AZ_PORT'), null, MYSQLI_CLIENT_SSL);
-    $version = $db->query('SELECT VERSION()')->fetch_row()[0];
-    $cipher = $db->query("SHOW SESSION STATUS LIKE 'Ssl_cipher'")->fetch_row()[1];
-    $db->close();
-    if (!$cipher) {
-        throw new RuntimeException('Azure MySQL TLS is required');
-    }
-    return ['version' => $version, 'cipher' => $cipher];
-}
+require '/pf/mysql.php';
 
 try {
     if ($path === '/_pf/ping') {
