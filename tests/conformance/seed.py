@@ -457,6 +457,29 @@ def first_published_link(posts):
 
 
 
+def permalink_field(body):
+    """What the options-permalink.php form shows in its permalink_structure input: the value (empty for plain),
+    or None when the page has no such input (not the form, or a refusal). It is read through the same
+    get_option() as the REST link, so it tells a write that never landed from a read that serves an old value."""
+    b = body or b""
+    for pat in (rb'<input[^>]*name="permalink_structure"[^>]*value="([^"]*)"', rb'<input[^>]*value="([^"]*)"[^>]*name="permalink_structure"'):
+        m = re.search(pat, b)
+        if m:
+            return m.group(1).decode("utf-8", "replace")
+    return None
+
+
+def permalink_probe(get_status, nonce, post_status, post_headers, readback_status, readback_body):
+    """The evidence of the permalink save (mr1214 seed18): was the form fetched with a nonce, what did the POST
+    answer (status, redirect, engine headers), and what does the form say afterwards. A failed permalink check
+    without this cannot tell a refused POST from a write that was lost."""
+    h = post_headers or {}
+    return dict(get=get_status, nonce=bool(nonce), post=post_status,
+                location=(h.get("Location") or h.get("location") or "")[:160],
+                loss=h.get("x-write-loss") or "", sql_failure=h.get("x-sql-failure") or "", pf_call=h.get("x-pf-call") or "",
+                readback=readback_status, form_value=permalink_field(readback_body))
+
+
 def settings_timezone(settings):
     """Site timezone from /wp/v2/settings. Prefer timezone; accept timezone_string."""
     if not isinstance(settings, dict):
@@ -600,10 +623,13 @@ def main():
     # 1. permalinks /%postname%/
     c, b, _ = req(a, "/wp-admin/options-permalink.php")
     wn = re.search(rb'name="_wpnonce" value="([0-9a-f]+)"', b or b"")
+    save = dict(status=None, headers={})
     if wn:
         form = {"_wpnonce": wn.group(1).decode(), "_wp_http_referer": "/wp-admin/options-permalink.php", "selection": "/%postname%/",
                 "permalink_structure": "/%postname%/", "category_base": "", "tag_base": "", "submit": "Save Changes"}
-        req(a, "/wp-admin/options-permalink.php", urllib.parse.urlencode(form).encode(), {"Content-Type": "application/x-www-form-urlencoded"})
+        save["status"], _pb, save["headers"] = req(a, "/wp-admin/options-permalink.php", urllib.parse.urlencode(form).encode(), {"Content-Type": "application/x-www-form-urlencoded"})
+    rb_status, rb_body, _rbh = req(a, "/wp-admin/options-permalink.php") if wn else (None, b"", {})
+    probe = permalink_probe(c, wn, save["status"], save["headers"], rb_status, rb_body)
     c2, b2, _ = req(jar(), "/wp-json/")
     idx = js(b2)
     check("permalinks: a raw GET /wp-json/ is the REST index", c2 == 200 and isinstance(idx, dict) and "routes" in idx, status=c2)
@@ -625,7 +651,7 @@ def main():
         else:
             c3, posts = rest(a, n, "/wp/v2/posts?per_page=1&status=publish")
     link = first_published_link(posts)
-    detail = {"link": link}
+    detail = {"link": link, "probe": probe}
     if made is not None:
         detail["probe_status"] = made
     check("permalinks: /%postname%/ (a post link has no ?p= and no date)", bool(wn) and bool(link) and "?p=" not in link and not re.search(r"/\d{4}/\d{2}/", link), **detail)

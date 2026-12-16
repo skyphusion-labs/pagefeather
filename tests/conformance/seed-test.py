@@ -825,5 +825,13 @@ p, state, report = run_email_editor_seed({"SEED_RESET_GLOBAL_STYLES": "1", "SEED
 check("#1401 SEED_RESET_GLOBAL_STYLES=1 on a local site with no marker: refused (exit 2), the route never called",
       p.returncode == 2 and "SEED_RESET_GLOBAL_STYLES=1 needs the throwaway marker" in p.stderr and not [r for r in state.get("routes", []) if r[1] == GS],
       (p.returncode, p.stderr[-200:], state.get("routes")))
+form_plain = b'<input name="permalink_structure" id="permalink_structure" type="text" value="" class="regular-text" />'
+form_pretty = b'<input name="permalink_structure" id="permalink_structure" type="text" value="/%postname%/" class="regular-text" />'
+check("mr1214 seed18 permalink_field: plain reads empty", _seed.permalink_field(form_plain) == "")
+check("mr1214 seed18 permalink_field: pretty", _seed.permalink_field(form_pretty) == "/%postname%/")
+check("mr1214 seed18 permalink_field: not the form is None", _seed.permalink_field(b"<html>403</html>") is None)
+pr = _seed.permalink_probe(200, None, 302, {"Location": "/wp-admin/options-permalink.php?settings-updated=true", "x-write-loss": "rolled-back"}, 200, form_plain)
+check("mr1214 seed18 permalink_probe: no nonce, POST status, loss header and the form value are all reported",
+      pr["nonce"] is False and pr["post"] == 302 and pr["loss"] == "rolled-back" and pr["form_value"] == "" and "settings-updated" in pr["location"], pr)
 print("%d failing" % len(fails))
 sys.exit(1 if fails else 0)
