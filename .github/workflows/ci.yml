@@ -218,7 +218,8 @@ jobs:
           CIBOX_MG_HEAD: ${{ github.event.merge_group.head_sha }}
         run: bash tests/ci/cibox-run.sh
   ci-rest-a:
-    # The engine and deploy steps up to the conformance run: steps 1 to 82 of the old ci-rest-a (#2635).
+    # The engine and deploy steps up to the conformance run: steps 1 to 82 of the old ci-rest-a (#2635). About 8.0 min (sum of the step medians of 5
+    # successful runs, jobs API, 2026-12-16). The old ci-rest-a took 27 to 28 min.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -650,7 +651,8 @@ jobs:
         # reproduces the old probe needs git history and skips in a shallow checkout.
         run: python3 -I tests/wfp/plugin-memory-test.py
   ci-rest-a2:
-    # The conformance content and runner (one 470 s step) and the b-dosql steps up to the edge TTL one: old steps 83 to 94 (#2635).
+    # The conformance content and runner (one step, 470 s median; a slow runner took 650 s) and the b-dosql steps up to the edge TTL one: old steps
+    # 83 to 94 (#2635). About 8.0 min (step medians, as above). This is the floor of the split: one step is not cut.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -783,7 +785,7 @@ jobs:
       - name: b-dosql the Pages entrypoint stamps its render time, so a cached copy can be told from a fresh one (#628)
         run: node --test runtime/tests/page-stamp.test.mjs
   ci-rest-a3:
-    # Old steps 95 to 205 of ci-rest-a: the b-dosql, load-test and cron steps (#2635).
+    # Old steps 95 to 205 of ci-rest-a: the b-dosql, load-test and cron steps (#2635). About 5.6 min (step medians, as above).
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -1157,7 +1159,7 @@ jobs:
       - name: "Approach A cron: a cron object on another build than the tick's resets itself at a leg start, at most once per 10 min (#1152)"
         run: node --test runtime/tests/cron-version.test.mjs
   ci-rest-a4:
-    # Old steps 206 to 230 of ci-rest-a: the last cron steps, WfP slice 5 and the c1 steps (#2635).
+    # Old steps 206 to 230 of ci-rest-a: the last cron steps, WfP slice 5 and the c1 steps (#2635). About 6.3 min (step medians, as above).
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -1297,7 +1299,8 @@ jobs:
         # every build is stamped -dirty. terraform providers lock for linux and darwin, amd64 and arm64, must add nothing.
         run: deploy/tests/tf-lock-platforms-test.sh
   ci-rest-b:
-    # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests, with the Terraform provider cache (#2635).
+    # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
+    # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     services:
@@ -1600,6 +1603,7 @@ jobs:
           LIST
   ci-rest-b2:
     # Steps 21 to 57 of the old ci-rest-b: the MySQL 8.4 isolation test, the deploy checks, and, on Node 24 and then Python 3.12 (switched on inside this part only), the engine and package steps (#2635).
+    # About 6.2 min plus 26 s for the MySQL service container (step medians, as above).
     runs-on: ubuntu-latest
     timeout-minutes: 60
     services:
