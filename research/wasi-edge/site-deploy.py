@@ -37,6 +37,7 @@ def write_json(path, value):
 def workspace(path, create):
     if create:
         path.mkdir(mode=0o700)
+        (path / ".gitignore").write_text("*\n")
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError("Use a private run directory owned by your account")

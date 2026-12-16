@@ -12,7 +12,8 @@ deploy = import_module("site-deploy")
 with tempfile.TemporaryDirectory(prefix="pf-fastedge-cli-test-") as directory:
     work = Path(directory)
     run = work / "run"
-    run.mkdir(mode=0o700)
+    with deploy.workspace(run, create=True):
+        assert (run / ".gitignore").read_text() == "*\n"
     artifact = work / "fixture.wasm"
     artifact.write_bytes(b"\0asm\r\0\x01\0")
     config = work / "bridge.json"
