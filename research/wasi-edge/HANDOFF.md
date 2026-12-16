@@ -50,9 +50,17 @@ checksums. Uploads still use raw REST bodies and the disposable file
 store. The transport permits up to 64 KiB per file.
 [Live media and font results](../../docs/results-raw/wasi-gcore-site-fonts-2026-12-16.json)
 
+The public browser smoke served the homepage and assets without the
+probe header. Setup and direct asset-origin access stayed protected.
+WordPress rejected a bad password and redirected a guest after the
+authenticated dashboard had loaded. Login and admin sent `no-store`.
+Separate runs saw hosted timeouts after D1 had recorded a session or
+media write. Those failures keep the reliability gate open.
+[Live public site results](../../docs/results-raw/wasi-gcore-public-site-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and
-generated probe addresses in the private run directory. The current
-prototype uses authenticated routes while the public site transport
-and installation flow are being built.
+generated probe addresses in the private run directory. The fixture
+defaults to probe-protected routes. Public access is an explicit
+deployment setting for the generated hostname.

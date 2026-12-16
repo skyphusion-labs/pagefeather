@@ -664,13 +664,14 @@ def site_login_hash(wordpress, password):
     return result.stdout
 
 
-def verify_site(origin, key, results, browser=False, media=None, wordpress=None, font=None):
+def verify_site(origin, key, results, browser=False, media=None, wordpress=None, font=None, public=False):
     route = '/site/wp-json/wp/v2/posts'
     title = 'Pagefeather durable REST entry'
     revised = title + ' updated'
 
-    def request(name, path, status, *, data=None, auth=None, probe=True, html=False, wait_for_site=False):
+    def request(name, path, status, *, data=None, auth=None, probe=None, html=False, wait_for_site=False):
         headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+        probe = not public if probe is None else probe
         if probe:
             headers['X-Pagefeather-Probe'] = key
         if auth:
@@ -701,7 +702,7 @@ def verify_site(origin, key, results, browser=False, media=None, wordpress=None,
                 if response.status == 502:
                     record['site_unavailable'] = response.read(64) == b'WordPress site unavailable\n'
                 raise RuntimeError(f'WordPress site {name} returned HTTP {response.status}, expected {status}')
-            if not probe:
+            if status == 404:
                 return None
             if html:
                 return response.read()
@@ -709,7 +710,10 @@ def verify_site(origin, key, results, browser=False, media=None, wordpress=None,
                 raise RuntimeError(f'WordPress site {name} returned an unexpected response type')
             return json.load(response)
 
-    request('private_gate', '/site/', 404, probe=False)
+    if public:
+        request('setup_gate', '/site/setup', 404, probe=False, data={})
+    else:
+        request('private_gate', '/site/', 404, probe=False)
     initial = request('initial_homepage', '/site/', 200, html=True, wait_for_site=True)
     if b'Hello world!' not in initial or not initial.rstrip().endswith(b'</html>'):
         raise RuntimeError('WordPress did not serve the seeded front page')
@@ -720,15 +724,15 @@ def verify_site(origin, key, results, browser=False, media=None, wordpress=None,
     setup = {}
     if wordpress:
         login_password = secrets.token_urlsafe(24)
-        invalid = request('setup_denies_invalid_hash', '/site/setup', 400, data={'login_hash': 'invalid'})
+        invalid = request('setup_denies_invalid_hash', '/site/setup', 400, data={'login_hash': 'invalid'}, probe=True)
         if invalid.get('code') != 'invalid_login_hash':
             raise RuntimeError('WordPress did not reject the invalid login hash')
         setup['login_hash'] = site_login_hash(wordpress, login_password)
-    credentials = request('setup', '/site/setup', 201, data=setup)
+    credentials = request('setup', '/site/setup', 201, data=setup, probe=True)
     if wordpress and 'login_password' in credentials:
         raise RuntimeError('WordPress returned an unexpected browser password')
     auth = 'Basic ' + base64.b64encode(f"{credentials['username']}:{credentials['password']}".encode()).decode()
-    request('setup_replay', '/site/setup', 409, data={})
+    request('setup_replay', '/site/setup', 409, data={}, probe=True)
 
     created = request('create_post', route, 201, auth=auth, data={'title': title, 'status': 'publish'})
     post_id = created['id']
@@ -750,13 +754,15 @@ def verify_site(origin, key, results, browser=False, media=None, wordpress=None,
         raise RuntimeError('The normal WordPress front page did not render the updated post')
     results['updated_homepage']['bytes'] = len(page)
     if browser:
-        cookie = verify_browser_site(origin, key, credentials['username'], login_password or credentials['login_password'], results)
+        cookie = verify_browser_site(origin, key, credentials['username'], login_password or credentials['login_password'], results, public)
         if media:
-            verify_site_media(origin, key, auth, cookie, media, results, font)
+            verify_site_media(origin, key, auth, cookie, media, results, font, public)
 
 
-def verify_browser_site(origin, key, username, password, results):
-    headers = {'X-Pagefeather-Probe': key, 'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+def verify_browser_site(origin, key, username, password, results, public=False):
+    headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+    if not public:
+        headers['X-Pagefeather-Probe'] = key
 
     def request(name, url, expected, *, body=None, cookie=None):
         args = dict(headers)
@@ -775,6 +781,12 @@ def verify_browser_site(origin, key, username, password, results):
                              'bytes': len(content)}
             if reply.status != expected:
                 raise RuntimeError(f'WordPress browser {name} returned HTTP {reply.status}, expected {expected}')
+            if name in ('admin', 'login_submit', 'login_form'):
+                directives = {item.strip().lower() for header in reply.headers.get_all('Cache-Control', [])
+                              for item in header.split(',')}
+                results[name]['cache_control'] = sorted(directives)
+                if 'no-store' not in directives or 'public' in directives or 'must-understand' in directives:
+                    raise RuntimeError(f'WordPress browser {name} did not keep the response private')
             return content, reply.headers
 
     page, _ = request('login_form', '/site/wp-login.php', 200)
@@ -783,6 +795,11 @@ def verify_browser_site(origin, key, username, password, results):
     _, redirect = request('admin_redirect', '/site/wp-admin/', 302)
     if not redirect.get('Location', '').startswith(origin + '/site/wp-login.php'):
         raise RuntimeError('The admin page did not send an anonymous user to login')
+    if public:
+        rejected = urlencode({'log': username, 'pwd': secrets.token_urlsafe(24)}).encode()
+        _, bad_login = request('login_denies_wrong_password', '/site/wp-login.php', 401, body=rejected)
+        if bad_login.get_all('Set-Cookie'):
+            raise RuntimeError('WordPress sent cookies for an invalid password')
     payload = urlencode({'log': username, 'pwd': password}).encode()
     _, login = request('login_submit', '/site/wp-login.php', 302, body=payload)
     if login.get('Location') != origin + '/site/wp-admin/':
@@ -799,22 +816,28 @@ def verify_browser_site(origin, key, username, password, results):
     admin, _ = request('admin', '/site/wp-admin/', 200, cookie=cookie)
     if b'id="wpbody-content"' not in admin or b'Dashboard' not in admin:
         raise RuntimeError('The saved browser session did not open the WordPress dashboard')
+    if public:
+        guest, redirect = request('admin_still_requires_login', '/site/wp-admin/', 302)
+        if b'id="wpbody-content"' in guest or not redirect.get('Location', '').startswith(origin + '/site/wp-login.php'):
+            raise RuntimeError('The authenticated dashboard was visible to a guest')
     for name, url, mime in (
         ('core_css', '/site/wp-admin/css/common.min.css?ver=7.2', 'text/css'),
         ('core_javascript', '/site/wp-includes/js/jquery/jquery.min.js?ver=7.2', 'text/javascript'),
     ):
-        content, response_headers = request(name, url, 200, cookie=cookie)
+        content, response_headers = request(name, url, 200, cookie=None if public else cookie)
         if len(content) < 1024 or response_headers.get_content_type() != mime:
             raise RuntimeError(f'WordPress served an invalid browser asset for {name}')
     return cookie
 
 
-def verify_site_media(origin, key, auth, cookie, fixture, results, font=None):
+def verify_site_media(origin, key, auth, cookie, fixture, results, font=None, public=False):
     source = fixture.read_bytes()
     route = '/site/wp-json/wp/v2/media'
 
     def request(name, path, status, *, data=None, extra=None):
-        headers = {'X-Pagefeather-Probe': key, 'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+        headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+        if not public:
+            headers['X-Pagefeather-Probe'] = key
         headers.update(extra or {})
         started = time.monotonic()
         try:
@@ -890,7 +913,7 @@ def verify_site_media(origin, key, auth, cookie, fixture, results, font=None):
 
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None):
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False, site=False, browser_site=False, assets_artifact=None, site_media=None, site_wordpress=None, site_font=None, public_site=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -943,7 +966,8 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             app_params['secrets'] = {'PF_DURABLE_SECRET': {'id': secret_id}}
         if bridge:
             app_params['env'] = {'PF_DURABLE_ORIGIN': bridge['origin']}
-            app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
+            if not site:
+                app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
             if object_cache:
                 app_params['env']['PF_WASI_THEME_CACHE'] = '1'
             if cache_revisions:
@@ -964,6 +988,9 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             app_params.setdefault('env', {})['PF_WASI_WOO_BINARY_STATE'] = '1'
         if site:
             app_params.setdefault('env', {})['PF_WASI_SITE'] = '1'
+            if public_site:
+                app_params['env']['PF_WASI_PUBLIC_SITE'] = '1'
+                state['public_site'] = True
         if woo_stages:
             app_params.setdefault('env', {})['PF_WASI_WOO_STAGES'] = '1'
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
@@ -1044,7 +1071,17 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             verify_object_cache(origin, peer_origin, app_key, state['object_cache'])
         if site:
             state['site'] = {}
-            verify_site(origin, app_key, state['site'], browser=browser_site, media=site_media, wordpress=site_wordpress, font=site_font)
+            verify_site(origin, app_key, state['site'], browser=browser_site, media=site_media,
+                        wordpress=site_wordpress, font=site_font, public=public_site)
+            if public_site and assets_artifact:
+                try:
+                    assets_response = HTTP.open(asset_origin + '/site/wp-admin/css/common.min.css', timeout=10)
+                except HTTPError as error:
+                    assets_response = error
+                with assets_response:
+                    state['site']['asset_origin_private'] = {'status': assets_response.status}
+                    if assets_response.status != 404:
+                        raise RuntimeError('The FastEdge assets origin allowed a direct unauthenticated request')
         elif woo_stages:
             state['woo_stages'] = {}
             verify_woo_stages(origin, app_key, state['woo_stages'], binary_state)
@@ -1114,6 +1151,7 @@ def main():
     parser.add_argument('--site-wordpress', type=Path, metavar='WORDPRESS', help='Use the staged WordPress source to hash the login password locally')
     parser.add_argument('--site-font', type=Path, metavar='WOFF2', help='Upload a WOFF2 font to the browser site')
     parser.add_argument('--site-media', type=Path, metavar='PNG', help='Upload a PNG to the browser site and verify its download')
+    parser.add_argument('--public-site', action='store_true', help='Test ordinary WordPress access without the fixture probe header')
     parser.add_argument('--site', action='store_true', help='Exercise WordPress site requests and durable REST writes')
     parser.add_argument('--binary-state', action='store_true', help='Carry signed SQLite page snapshots between requests')
     args = parser.parse_args()
@@ -1121,6 +1159,8 @@ def main():
         parser.error('--binary-state requires --binary-seed')
     if args.assets_artifact and not args.browser_site:
         parser.error('--assets-artifact requires --browser-site')
+    if args.public_site and not args.site:
+        parser.error('--public-site requires --site')
     if args.site_wordpress and not args.browser_site:
         parser.error('--site-wordpress requires --browser-site')
     if args.site_font and not args.site_media:
@@ -1163,7 +1203,7 @@ def main():
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
             config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state,
             site=args.site, browser_site=args.browser_site, assets_artifact=args.assets_artifact,
-            site_media=args.site_media, site_wordpress=args.site_wordpress, site_font=args.site_font)
+            site_media=args.site_media, site_wordpress=args.site_wordpress, site_font=args.site_font, public_site=args.public_site)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

@@ -86,6 +86,9 @@ if ($pf_site_setup) {
                 throw new RuntimeException('WordPress could not save the login hash');
             }
         }
+        foreach (['auth', 'secure_auth', 'logged_in', 'nonce'] as $scheme) {
+            wp_salt($scheme);
+        }
         pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
         http_response_code(201);
         header('Content-Type: application/json; charset=utf-8');

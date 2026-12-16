@@ -1126,10 +1126,16 @@ static bool has_path_prefix(const proxy_string_t *uri, const char *prefix)
     return uri && uri->len >= length && memcmp(uri->ptr, prefix, length) == 0;
 }
 
+static bool public_site_enabled(void)
+{
+    const char *mode = getenv("PF_WASI_PUBLIC_SITE");
+    return mode && strcmp(mode, "1") == 0;
+}
+
 static const char *site_method(const proxy_string_t *uri, uint8_t method)
 {
     const char *mode = getenv("PF_WASI_SITE");
-    if (!mode || strcmp(mode, "1") != 0 || !has_path_prefix(uri, "/site/")) {
+    if (!mode || strcmp(mode, "1") != 0 || getenv("PF_WASI_ASSETS_ONLY") || !has_path_prefix(uri, "/site/")) {
         return NULL;
     }
 
@@ -1220,7 +1226,7 @@ static void send_site_asset(pf_http_types_borrow_incoming_request_t request, con
             snprintf(bearer, sizeof(bearer), "Bearer %s", key);
             signed_request = authorized_fixture_header(request, "authorization", bearer);
         } else {
-            signed_request = authorized_durable_request(request, key);
+            signed_request = public_site_enabled() || authorized_durable_request(request, key);
         }
     }
     if (!signed_request) {
@@ -1293,7 +1299,9 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
 {
     char key[65];
     const char *authority = durable_authority();
-    if (!read_durable_key(key) || !authorized_durable_request(request, key)) {
+    bool setup = matches_route(uri, "/site/setup");
+    bool need_probe = setup || !public_site_enabled();
+    if (!read_durable_key(key) || (need_probe && !authorized_durable_request(request, key))) {
         uint8_t missing[] = "Not found\n";
         send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);
         return;

@@ -149,8 +149,12 @@ plaintext passwords in memory.
 The browser smoke verifies the login form, the anonymous admin
 redirect, the WordPress session cookies, the authenticated dashboard,
 and core CSS and JavaScript. All test routes require the private probe
-header. The assets app needs a separate authenticated request, and the
-proxy accepts at most 256 KiB for each asset. The combined browser
+header by default. Add `--public-site` to serve the test site's
+homepage, WordPress REST routes, login, admin and browser assets
+without that header. Setup still requires the probe header. REST
+writes and admin still use WordPress authentication. The assets app
+uses a separate authenticated request, and the proxy accepts at most
+256 KiB for each asset. The combined browser
 component exceeded the hosted plan's memory limit on the first page.
 
 [Stack readiness gates](HANDOFF.md)
