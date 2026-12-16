@@ -2196,14 +2196,16 @@ open(sys.argv[2], "w").write(s[i:j])
 PY
 nodecase() {  # nodecase <name> <curl rc> <node version or none> <npm: yes|no> [fn file] [updates before the candidate turns 24.x: 0 default, never]: the D7 function with stand-ins for curl, bash, apt-get, apt-cache, sleep, node, npm; prints rc and the calls
   local d=$T/node-$1 fn=${5:-$node_fn} need=${6:-0}; mkdir -p "$d/bin"; : > "$d/calls"
-  printf '#!/bin/bash\necho curl >> %s/calls\nfor a; do [ "$a" = -o ] && o=$2; shift; done\n[ %s = 0 ] && echo "echo setup >> %s/calls" > "$o"\nexit %s\n' "$d" "$2" "$d" "$2" > "$d/bin/curl"
+  printf '#!/bin/bash\necho curl >> %s/calls\nfor a; do [ "$a" = -o ] && o=$2; shift; done\n[ %s = 0 ] && cp %s/setup.sh "$o"\nexit %s\n' "$d" "$2" "$d" "$2" > "$d/bin/curl"
   printf '#!/bin/bash\necho "apt-get $*" >> %s/calls\n' "$d" > "$d/bin/apt-get"
   printf '#!/bin/bash\nexit 0\n' > "$d/bin/sleep"
+  printf '#!/bin/bash\necho setup >> %s/calls\n[ "$(grep -c "^setup$" %s/calls)" -gt %s ] && { mkdir -p %s/src; touch %s/src/nodesource.list; }\nexit 0\n' "$d" "$d" "${7:-0}" "$d" "$d" > "$d/setup.sh"   # the fake nodesource setup: its first ${7:-0} runs exit 0 and write NO source file (canary c18)
+  printf '#!/bin/bash\necho fuser >> %s/calls\n[ "$(grep -c "^fuser$" %s/calls)" -le %s ]\n' "$d" "$d" "${8:-0}" > "$d/bin/fuser"   # a dpkg lock holder for the first ${8:-0} asks
   printf '#!/bin/bash\nn=$(grep -c "apt-get .*update" %s/calls)\nif [ %s != never ] && [ "$n" -ge %s ]; then c=24.1.0-1nodesource1; h=deb.nodesource.com/node_24.x; else c=18.19.1+dfsg-6ubuntu5; h=archive.ubuntu.com/ubuntu; fi\nprintf "nodejs:\\n  Installed: (none)\\n  Candidate: %%s\\n  Version table:\\n *** %%s 500\\n        500 https://%%s noble/main amd64 Packages\\n" "$c" "$c" "$h"\n' "$d" "$need" "$need" > "$d/bin/apt-cache"
   if [ "$3" = none ]; then printf '#!/bin/bash\nexit 127\n' > "$d/bin/node"; else printf '#!/bin/bash\necho %s\n' "$3" > "$d/bin/node"; fi
   [ "$4" = no ] || printf '#!/bin/bash\necho npm >> %s/calls\n' "$d" > "$d/bin/npm"
   chmod +x "$d"/bin/*
-  ( log() { echo "LOG $*" >> "$d/log"; }; PATH="$d/bin:/usr/bin:/bin"; . "$fn"; node_install; echo $? > "$d/rc" )
+  ( log() { echo "LOG $*" >> "$d/log"; }; PATH="$d/bin:/usr/bin:/bin"; NODESOURCE_SRC_DIR=$d/src; . "$fn"; node_install; echo $? > "$d/rc" )
 }
 nodecase ok 0 v24.1.0 yes
 ok "D7: curl ok, node v24, npm there: node_install returns 0 and runs apt-get and npm" "$([ "$(cat "$T/node-ok/rc")" = 0 ] && grep -q apt-get "$T/node-ok/calls" && grep -q npm "$T/node-ok/calls" && echo 0 || echo 1)"
@@ -2217,6 +2219,28 @@ nodecase upd1 0 v24.1.0 yes "$node_fn" 1
 ok "D7 (c15): the candidate is 18.x on the first read and 24.x after one apt-get update: node_install returns 0, updates once and installs nodejs once" "$([ "$(cat "$T/node-upd1/rc")" = 0 ] && [ "$(grep -c 'apt-get .*update' "$T/node-upd1/calls")" = 1 ] && [ "$(grep -c 'apt-get .*install' "$T/node-upd1/calls")" = 1 ] && echo 0 || echo 1)"
 nodecase stuck 0 v24.1.0 yes "$node_fn" never
 ok "D7 (c15): the candidate stays 18.x through every try: returns 11, names the candidate and the update result, runs the setup script a second time, and never installs nodejs" "$([ "$(cat "$T/node-stuck/rc")" = 11 ] && grep -q 'candidate for nodejs is \[18.19.1+dfsg-6ubuntu5\]' "$T/node-stuck/log" && grep -q 'last rc 0' "$T/node-stuck/log" && grep -q 'evidence: setup script exit 0; nodesource source files' "$T/node-stuck/log" && [ "$(grep -c 'apt-get .*update' "$T/node-stuck/calls")" = 4 ] && [ "$(grep -c '^setup$' "$T/node-stuck/calls")" = 2 ] && ! grep -q 'apt-get .*install' "$T/node-stuck/calls" && echo 0 || echo 1)"
+nodecase nosrc1 0 v24.1.0 yes "$node_fn" 0 1
+ok "D7 (c18): the setup script exits 0 but writes no nodesource source file once: it is run again AT ONCE (2 runs), no index update is spent, node_install returns 0" "$([ "$(cat "$T/node-nosrc1/rc")" = 0 ] && [ "$(grep -c '^setup$' "$T/node-nosrc1/calls")" = 2 ] && ! grep -q 'apt-get .*update' "$T/node-nosrc1/calls" && grep -q 'wrote no nodesource source file' "$T/node-nosrc1/log" && echo 0 || echo 1)"
+nodecase nosrc9 0 v24.1.0 yes "$node_fn" 0 9
+ok "D7 (c18): the setup script never writes a source file: 3 runs, returns 11 naming the missing source file, nodejs is never installed" "$([ "$(cat "$T/node-nosrc9/rc")" = 11 ] && [ "$(grep -c '^setup$' "$T/node-nosrc9/calls")" = 3 ] && grep -q 'no nodesource source file' "$T/node-nosrc9/log" && ! grep -q 'apt-get .*install' "$T/node-nosrc9/calls" && echo 0 || echo 1)"
+nodecase held 0 v24.1.0 yes "$node_fn" 0 0 2
+ok "D7 (c18): a process holds the dpkg lock for 2 asks: the job asks until it is free (3 asks) and only then runs the setup script" "$([ "$(cat "$T/node-held/rc")" = 0 ] && [ "$(grep -c '^fuser$' "$T/node-held/calls")" = 3 ] && [ "$(grep -n '^fuser$' "$T/node-held/calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n '^setup$' "$T/node-held/calls" | head -1 | cut -d: -f1)" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d7c.sh" '    if ls "$nc_sd"/nodesource.* >/dev/null 2>&1; then nc_f=1; break; fi' '    if true; then nc_f=1; break; fi'
+python3 -I - "$BM/d7c.sh" "$T/node_install.mutc" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase mutc 0 v24.1.0 yes "$T/node_install.mutc" 1 1
+ok "MUTANT the missing source file is not checked: the D7 c18 nosrc1 case goes red (one setup run, then the index updates are spent)" "$([ "$(grep -c '^setup$' "$T/node-mutc/calls")" = 1 ] && grep -q 'apt-get .*update' "$T/node-mutc/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d7d.sh" 'fuser /var/lib/dpkg/lock-frontend' 'true /var/lib/dpkg/lock-frontend'
+python3 -I - "$BM/d7d.sh" "$T/node_install.mutd" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase mutd 0 v24.1.0 yes "$T/node_install.mutd" 0 0 2
+ok "MUTANT the lock wait never asks: the D7 c18 held case goes red (no fuser ask before the setup script)" "$([ "$(grep -c '^fuser$' "$T/node-mutd/calls")" = 0 ] && echo 0 || echo 1)"
 ok "D7: the job calls node_install and exits 11 on its failure" "$(grep -q '^node_install || exit 11$' "$here/box-job.sh" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/d7.sh" '-o "$s" https://deb.nodesource.com/setup_24.x ||' 'https://deb.nodesource.com/setup_24.x | bash - >/dev/null ||'
 python3 -I - "$BM/d7.sh" "$T/node_install.mut" <<'PY'
@@ -2224,6 +2248,7 @@ import sys
 s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
 open(sys.argv[2], "w").write(s[i:j])
 PY
+mkdir -p "$T/node-mut/src"; touch "$T/node-mut/src/nodesource.list"   # a source file already there: only the fetch gate is under test
 nodecase mut 22 v24.1.0 yes "$T/node_install.mut"
 ok "MUTANT the pipe form is back: the D7 curl-failure case goes red (apt-get runs after a failed fetch)" "$(grep -q apt-get "$T/node-mut/calls" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/d7a.sh" '    apt-get -o DPkg::Lock::Timeout=600 update -q >/dev/null 2>&1; nc_rc=$?' '    nc_rc=0'

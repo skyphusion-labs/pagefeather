@@ -949,8 +949,19 @@ apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=6
 node_install() {  # D7 (canary c13, 2026-12-16): the old piped fetch-and-run form let a failed fetch feed bash nothing (exit 0), the nodesource repo was never added, Ubuntu's own nodejs (no npm) installed and npm was missing. Fetch to a file, run it only if the fetch exited 0, then require node v24 and npm. Candidate gate (canary c15, 2026-12-16 18:07Z, box mr1214w-b05): the setup script exited 0 although its own index update could not reach the nodesource repo, apt kept Ubuntu's 18.19.1 as the candidate and the install read v18. Before the install, require the apt candidate of nodejs to be 24.x from deb.nodesource.com; if not, re-run the apt index update (4 tries, 15 s apart), then the setup script once more, then stop with the candidate and the update result named
   local s v nc_cand nc_pol nc_try nc_rc nc_ok nc_src; s=$(mktemp); nc_rc=none; nc_ok=0
   curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$s" https://deb.nodesource.com/setup_24.x || { log "node FAILED: the nodesource setup script could not be fetched (curl)"; rm -f "$s"; return 11; }
-  bash "$s" >/dev/null; nc_src=$?
-  [ "$nc_src" = 0 ] || { log "node FAILED: the nodesource setup script exited non-zero ($nc_src)"; rm -f "$s"; return 11; }
+  # canary c18 (2026-12-16): the setup script printed "Unable to acquire the dpkg frontend lock" yet exited 0 and wrote no nodesource source file, so four index updates found nothing. Wait (bounded, 600 s) until no process holds the dpkg or apt lock, run the setup script, and treat "no nodesource.* source file after it" as the setup failing: run it again at once (3 runs) instead of spending index updates
+  nc_sd=${NODESOURCE_SRC_DIR:-/etc/apt/sources.list.d}; nc_s=0; nc_f=0
+  while [ "$nc_s" -lt 3 ]; do
+    nc_s=$((nc_s + 1)); nc_w=0
+    while [ "$nc_w" -lt 40 ] && command -v fuser >/dev/null 2>&1 && fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1; do nc_w=$((nc_w + 1)); sleep 15; done
+    [ "$nc_w" = 0 ] || log "node: a process held the dpkg or apt lock; waited $nc_w x 15 s before setup run $nc_s"
+    bash "$s" >/dev/null; nc_src=$?
+    [ "$nc_src" = 0 ] || { log "node FAILED: the nodesource setup script exited non-zero ($nc_src)"; rm -f "$s"; return 11; }
+    if ls "$nc_sd"/nodesource.* >/dev/null 2>&1; then nc_f=1; break; fi
+    log "node: the setup script exited 0 but wrote no nodesource source file (run $nc_s of 3): running it again"
+    sleep 15
+  done
+  [ "$nc_f" = 1 ] || { log "node FAILED: the nodesource setup script exited 0 three times and left no nodesource source file in $nc_sd"; rm -f "$s"; return 11; }
   nc_try=0
   while :; do
     nc_pol=$(apt-cache policy nodejs 2>/dev/null) || nc_pol=""
