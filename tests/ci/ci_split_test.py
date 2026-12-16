@@ -131,7 +131,7 @@ for label, body in (
 ):
     red("a second workflow with %s as its group" % label, None, dict(others, **{"x.yml": body}), want="could equal ci")
 red("a part without its setup step", ci.replace("      - run: php -v\n", "", 1), want="setup steps")
-red("the coverage checkout persists credentials", ci.replace("      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - name: Install pcov", "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - name: Install pcov", 1), want="coverage job checks out")
+red("the coverage checkout persists credentials", ci.replace("      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          persist-credentials: false\n      - uses: actions/setup-node", "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n      - uses: actions/setup-node", 1), want="coverage job checks out")
 # the failure text says the fix
 red("a step added to a part says where the baseline is", ci.replace("      - name: PHP syntax\n", "      - name: PHP syntax\n        run: true\n      - name: A new step\n", 1), want="add it to tests/ci/ci-steps-baseline.txt in the same PR")
 red("a step dropped says the baseline edit is the reviewed act", ci.replace("      - name: PHP syntax\n        run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l \"$f\"; done\n", "", 1), want="the baseline edit is the reviewed act")
@@ -212,5 +212,30 @@ red("the sha256 check skipped on a cache hit", ci.replace(sha_check, sha_check.r
 red("the sha256 check removed", ci.replace(sha_check, "          if false; then\n", 1), want="not the pinned text")
 red("the unzip before the check", ci.replace('          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin\n', "", 1).replace(sha_check, '          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin\n' + sha_check, 1), want="not the pinned text")
 red("the install step with the zip trusted on a hit", ci.replace('          [ -e "$RUNNER_TEMP/$zip" ] || src=download\n', '          [ -e "$RUNNER_TEMP/$zip" ] || src=download\n          [ "$src" = cache ] && { sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin; exit 0; }\n', 1), want="not the pinned text")
+# ---- #2636: the coverage job is under the gate (ernst TM-CT1216-16); each defect is planted in the coverage job only
+cov_at = ci.index("\n  coverage:\n")
+def cov_red(label, old, new, want):
+    seg = ci[cov_at:]
+    check("%s: the planted text is in the coverage job" % label, old in seg)
+    red(label, ci[:cov_at] + seg.replace(old, new, 1), want=want)
+COV_RUN = "        run: python3 -I tests/ci/coverage_gate.py\n"
+cov_red("a job-level if on coverage", "    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    if: false\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "the coverage job has `if:`")
+cov_red("a job-level continue-on-error on coverage", "    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    continue-on-error: true\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "the coverage job has `continue-on-error:`")
+cov_red("a name on coverage", "    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    name: cov\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "the coverage job has `name:`")
+cov_red("coverage without a timeout", "    timeout-minutes: 30\n", "", "the coverage job has no timeout-minutes")
+cov_red("a step-level if in coverage", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n        if: false\n", "a coverage step has")
+cov_red("a step-level continue-on-error in coverage", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n        continue-on-error: true\n", "a coverage step has")
+cov_red("a step-level if on the self-test step", "      - name: The coverage gate proves itself red (planted defects)\n", "      - name: The coverage gate proves itself red (planted defects)\n        if: false\n", "a coverage step has")
+cov_red("coverage without the pinned Node", "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0\n        with:\n          node-version: '22'\n      - name: Install pcov", "      - name: Install pcov", "does not pin Node 22")
+cov_red("coverage with another Node", "          node-version: '22'\n      - name: Install pcov", "          node-version: '18'\n      - name: Install pcov", "does not pin Node 22")
+cov_red("a floor literal passed on the gate step", COV_RUN, COV_RUN.replace("coverage_gate.py", "coverage_gate.py 0"), "is not exactly")
+cov_red("the gate run with --report", COV_RUN, COV_RUN.replace("coverage_gate.py", "coverage_gate.py --report"), "is not exactly")
+cov_red("the gate step without BASE_SHA", "          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}\n", "          BASE_SHA: ''\n", "has no `BASE_SHA")
+cov_red("the old literal floor back on coverage.php", COV_RUN, COV_RUN + "      - name: old\n        run: php -d pcov.enabled=1 runtime/tests/coverage.php 0\n", "passes a floor")
+cov_red("the gate step removed", "      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)\n", "      - name: Coverage floors, renamed\n", "gate steps, not 1")
+cov_red("the self-test step removed", "run: python3 -I tests/ci/coverage_gate_test.py", "run: true", "does not run tests/ci/coverage_gate_test.py")
+red("coverage with a needs", ci[:cov_at] + ci[cov_at:].replace("    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", "    needs: [ci-doctor]\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n", 1), want="the coverage job has `needs:`")
+red("no coverage job", ci.replace("\n  coverage:\n", "\n  coverage-renamed:\n", 1), want="no job with id coverage")
+check("coverage is not in a path filter and not in ci.needs", "coverage" not in cs.parse(ci)["ci"]["needs"] and not re.search(r"^\s+(paths|paths-ignore):", ci.split("\njobs:", 1)[0], re.M))
 print("ci_split_test: %d failure(s)" % fails)
 sys.exit(1 if fails else 0)

@@ -19,7 +19,8 @@ This checks the file the way no single job can check itself:
      `continue-on-error`; a part has no `permissions` or `concurrency`; every part opens with the setup
      steps; the workflow has no path filter and no `concurrency` but the one pull_request-only form (#2632); every job line parses (a trailing
      comment on a job id is fine; anything else that hides a job is a failure).
-  8. The `coverage` checkout has `persist-credentials: false`.
+  8. The `coverage` checkout has `persist-credentials: false`, and the job is under the gate (#2636, TM-CT1216-16): no `if:`,
+     `continue-on-error`, `name:` or `needs:`, a `timeout-minutes`, the pinned Node 22, one gate step with no floor in its text.
   9. The Terraform zip cache step and the install step are the pinned text (CACHE_LINES, INSTALL_LINES, #2635, ernst
      TM-CT1216-13): the cache is read back by an exact key, no `restore-keys` in any setup step, and the install step
      checks the pinned sha256 on every path (cache hit or download) before it unzips.
@@ -315,6 +316,46 @@ def setup_errs(p, job):
     return errs
 
 
+COV_GATE_RUN = "run: python3 -I tests/ci/coverage_gate.py"
+COV_NODE = "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=22]"
+COV_BASE_ENV = "BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+
+
+def coverage_errs(jobs):
+    """The `coverage` job is under the gate (#2636, ernst TM-CT1216-16): no `if:`, `continue-on-error`, `name:` or `needs:`, a timeout,
+    the pinned Node, and one gate step that takes no floor from the job text (the floors are in tests/ci/coverage-floor.txt)."""
+    if "coverage" not in jobs:
+        return ["no job with id coverage"]
+    j = jobs["coverage"]
+    f = j["fields"]
+    errs = []
+    for bad in ("if", "continue-on-error", "name", "needs", "strategy", "permissions", "concurrency"):
+        if bad in f:
+            errs.append("the coverage job has `%s:`; the job id is the required context and nothing may skip, soften or rename it (ernst TM-CT1216-16)" % bad)
+    if "timeout-minutes" not in f:
+        errs.append("the coverage job has no timeout-minutes (ernst TM-CT1216-16)")
+    body = "\n".join(j["lines"])
+    if STEP_KEY.search(body) or re.search(r"^\s+continue-on-error:", body, re.M):
+        errs.append("a coverage step has `if:` or `continue-on-error:`; a skipped or soft step leaves coverage green (ernst TM-CT1216-16)")
+    if COV_NODE not in j["steps"]:
+        errs.append("the coverage job does not pin Node 22 with the pinned setup-node (ernst TM-CT1216-15)")
+    gate = [i for i, k in enumerate(j["steps"]) if k == "Coverage floors (PHP dialect and runtime/index/*.mjs)"]
+    if len(gate) != 1:
+        errs.append("the coverage job has %d gate steps, not 1" % len(gate))
+    else:
+        txt = j["step_text"][gate[0]]
+        runs = [l.strip() for l in txt.split("\n") if l.strip().startswith("run:")]
+        if runs != [COV_GATE_RUN]:
+            errs.append("the coverage gate step is not exactly `%s` (no argument, no floor in the job text): %r" % (COV_GATE_RUN, runs))
+        if COV_BASE_ENV not in txt:
+            errs.append("the coverage gate step has no `%s`" % COV_BASE_ENV)
+    if re.search(r"coverage\.php\s+[\"']?[0-9$]", body) or re.search(r"coverage_gate\.py[^\n]*--report", body):
+        errs.append("the coverage job passes a floor to coverage.php or runs the gate with --report: the floor is only in tests/ci/coverage-floor.txt")
+    if "run: python3 -I tests/ci/coverage_gate_test.py" not in body:
+        errs.append("the coverage job does not run tests/ci/coverage_gate_test.py (the planted proofs)")
+    return errs
+
+
 def check(ci_text, others, baseline, nightly=None):
     """others: {file name: text} of the other workflow files. Returns a list of failures."""
     errs = []
@@ -410,6 +451,7 @@ def check(ci_text, others, baseline, nightly=None):
     cov = "\n".join(jobs["coverage"]["lines"]) if "coverage" in jobs else ""
     if "persist-credentials: false" not in cov:
         errs.append("the coverage job checks out with persist credentials; add `with: persist-credentials: false`")
+    errs.extend(coverage_errs(jobs))
     for fname, text in sorted(others.items()):
         if OTHER_GROUP.search(text):
             errs.append("%s has a concurrency group that could equal ci's (ci-pull_request, ci-merge_group, ci-schedule, ci-workflow_dispatch or `group: ci`); pick another group name" % fname)
