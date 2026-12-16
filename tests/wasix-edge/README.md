@@ -35,3 +35,19 @@ Delete the disposable app and check that its managed database was removed.
 
 The smoke covers the PHP engine and the two SQL drivers. WordPress and
 Azure MySQL need their own live tests.
+
+## Persistent volume and release smoke
+
+For a disposable volume test, use [volume.php](volume.php) as the PHP
+router and place a file named `release` with the text `A` in the
+package directory mapped to `/app`. Use `fr-roub1` with a volume
+named `uploads` mounted at `/app/wp-content/uploads`. Add a sensitive
+`PF_PROBE_TOKEN` app setting and keep the token in a private file.
+
+Run `volume-check.py URL A --token-file FILE --receipt HEX --write`,
+using a random 32-character lowercase hexadecimal receipt. Change the
+package's release file to `B` and deploy with `--no-default`. Run the
+same verifier without `--write` on the default URL with `A` and on
+the preview URL with `B`. Activate `B`, then activate `A` again. Read
+the receipt at the default URL after each switch. Delete the disposable
+app and its upload volume after the test.

@@ -68,6 +68,22 @@ def digest(path, algorithm='sha256'):
     return hash_value.hexdigest()
 
 
+def package_digest(package):
+    """Identify the prepared payload independently of the mutable app manifest."""
+    result = hashlib.sha256()
+    for path in sorted(package.rglob('*')):
+        relative = path.relative_to(package).as_posix()
+        if relative == 'app.yaml' or re.fullmatch(r'\.release-[A-Za-z0-9_\-]+\.yaml', relative):
+            continue
+        if path.is_symlink():
+            raise ValueError(f'Unexpected symbolic link in prepared package: {relative}')
+        if path.is_file():
+            result.update(relative.encode())
+            result.update(b'\0')
+            result.update(bytes.fromhex(digest(path)))
+    return result.hexdigest()
+
+
 def copy_engine(engine, target):
     matches = [
         line.split()[0] for line in (engine.parent / 'SHA256SUMS').read_text().splitlines()
@@ -165,7 +181,7 @@ def prepare(args):
     if run.exists():
         raise ValueError('Use a new directory for a new deployment')
     config = {'owner': args.owner, 'name': args.name, 'region': args.region, 'public': args.public,
-              'persistent_uploads': args.persistent_uploads, 'title': args.title}
+              'persistent_uploads': args.persistent_uploads, 'title': args.title, 'release': secrets.token_hex(12)}
     private = {
         'PF_AZ_HOST': database['host'], 'PF_AZ_PORT': str(database['port']),
         'PF_AZ_DATABASE': database['database'], 'PF_AZ_USER': database['user'],
@@ -183,10 +199,12 @@ def prepare(args):
         ready.chmod(0o700)
         (package / 'certs').mkdir()
         (package / 'certs/mysql.pem').write_text(ca)
+        (package / 'control/release').write_text(config['release'] + '\n')
         config['wasm_sha256'] = copy_engine(args.engine, package / 'php.wasm')
         config.update(assemble_wordpress(stage, package, args.woocommerce, args.archives))
         shutil.copyfile(HERE / 'wasmer.toml', package / 'wasmer.toml')
         (package / 'app.yaml').write_text(configuration(config))
+        config['package_sha256'] = package_digest(package)
         save_private(ready / 'deployment.json', config)
         save_private(ready / 'credentials.json', private)
         # mkdir reserves the requested name, so a concurrent prepare cannot replace its contents.

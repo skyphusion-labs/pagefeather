@@ -9,11 +9,13 @@ if ($path === '' || str_contains($path, "\0") || preg_match('~(?:^|/)\.{1,2}(?:/
 }
 
 $token = getenv('PF_PROBE_TOKEN');
+$canonical = parse_url(getenv('PF_ORIGIN') ?: '', PHP_URL_HOST);
+$public_host = $canonical && strcasecmp($_SERVER['HTTP_HOST'] ?? '', $canonical) === 0;
 $operator = $token && hash_equals($token, $_SERVER['HTTP_X_PAGEFEATHER_PROBE'] ?? '');
 $controls = str_starts_with($path, '/_pf/');
 $upload_script = preg_match('~^/wp-content/uploads/.*\.(?:php[0-9]*|phtml|phar)(?:/|$)~i', $path);
 $installer = preg_match('~^/wp-admin/(?:install|setup-config)\.php(?:/|$)~i', $path);
-if (!$token || $installer || $upload_script || (!$operator && ($controls || getenv('PF_PUBLIC_SITE') !== '1'))) {
+if (!$token || $installer || $upload_script || (!$operator && ($controls || !$public_host || getenv('PF_PUBLIC_SITE') !== '1'))) {
     http_response_code(404);
     return true;
 }
@@ -114,6 +116,7 @@ try {
     $woo_version = $woo_active ? get_plugin_data(WP_PLUGIN_DIR . '/woocommerce/woocommerce.php', false, false)['Version'] : null;
     pf_result([
         'php' => PHP_VERSION,
+        'release' => trim(file_get_contents('/pf/release')),
         'wordpress' => get_bloginfo('version'),
         'installed' => (bool) is_blog_installed(),
         'woocommerce' => $woo_version,

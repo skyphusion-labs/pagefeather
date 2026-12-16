@@ -17,6 +17,8 @@ HTTP = build_opener(NoRedirect())
 MCP_URL = 'https://mcp.wasmer.io/mcp'
 ORIGIN = re.compile(r'https://[a-z0-9-]+(?:\.id)?\.wasmer\.app')
 APP_ID = re.compile(r'da_[A-Za-z0-9]+')
+VERSION_ID = re.compile(r'dav_[A-Za-z0-9]+')
+PREVIEW = re.compile(r'https://[a-z0-9-]+\.id\.wasmer\.app')
 
 
 class Wasmer:
@@ -73,6 +75,30 @@ class Wasmer:
     def exists(self, ident):
         return self.call('get_app', {'ident': ident}, absent_ok=True) is not None
 
+    def versions(self, app):
+        response = self.call('list_app_versions', {'ident': app, 'first': 30})
+        try:
+            nodes = json.loads(response['content'][0]['text'])['edges']
+            versions = {}
+            for item in nodes:
+                version = item['node']
+                version_id = version['id']
+                url = version['url'].rstrip('/')
+                active = version['isActive']
+                if not (VERSION_ID.fullmatch(version_id) and PREVIEW.fullmatch(url) and type(active) is bool):
+                    raise ValueError('Unexpected version identifier, preview URL, or active flag')
+                versions[version_id] = {'url': url, 'active': active}
+            if sum(version['active'] for version in versions.values()) != 1:
+                raise ValueError('Wasmer did not expose exactly one active version')
+            return versions
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+            raise RuntimeError('Wasmer returned an unexpected app version list') from None
+
+    def activate(self, version, cwd):
+        if not VERSION_ID.fullmatch(version):
+            raise ValueError('Invalid Wasmer app version identifier')
+        self.cli('app', 'version', 'activate', version, '--format', 'json', cwd=cwd)
+
     def set_secrets(self, app, secrets):
         self.call('set_app_env_vars', {
             'ident': app,
@@ -81,8 +107,11 @@ class Wasmer:
         })
 
     def cli(self, *args, cwd):
-        process = subprocess.run(['wasmer', *args], cwd=cwd, env=self.env,
-                                 capture_output=True, text=True, timeout=600)
+        try:
+            process = subprocess.run(['wasmer', *args], cwd=cwd, env=self.env,
+                                     capture_output=True, text=True, timeout=600)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f'wasmer {" ".join(args[:2])} timed out') from error
         if process.returncode:
             raise RuntimeError(f'wasmer {" ".join(args[:2])} exited {process.returncode}')
         return process.stdout

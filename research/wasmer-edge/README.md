@@ -76,13 +76,47 @@ traffic after WordPress installation passes its health check. The operator route
 web installer entry points stay closed. Guest page caching, cron
 delivery and email delivery are disabled in this research profile.
 
+## Update and rollback
+
+Prepare a new candidate directory with the same owner, app name, site
+settings, Azure credentials, region, and upload volume option. The
+candidate can contain a new WASIX engine or compatible runtime code.
+Prepare a new package after changing any bundled files.
+Updates require the same pinned WordPress and WooCommerce versions.
+Changing those versions needs a separate database migration plan.
+
+```sh
+python3 research/wasmer-edge/deploy-example.py update "$scratch/site" "$scratch/candidate"
+python3 research/wasmer-edge/deploy-example.py rollback "$scratch/site"
+```
+
+Update publishes an inactive preview and checks its release marker,
+WordPress, and MySQL TLS before switching the primary hostname. On
+failure after a switch, it attempts to restore the last verified
+version. Run rollback to recover an interrupted switch. The run
+directory holds the version records, so keep it with the site.
+
+If Azure blocks a preview, run
+`python3 research/wasmer-edge/deploy-example.py egress "$scratch/site" --version VERSION_ID`
+with the version ID printed during update. Fix the firewall and retry
+the same candidate to reuse its staged version. Public sites require
+the operator token when using preview hostnames.
+
+Rollback switches the app code. Database writes and files on the
+upload volume survive both version changes. An older site prepared
+before release markers were added needs a new deployment run before
+using these commands.
+
 ## Media and removal
 
 Prepare with `--persistent-uploads --region fr-roub1` to configure a
 Wasmer volume at the WordPress uploads path. Wasmer currently limits
 volumes to that region. Without a volume, WordPress returns an error for
 media uploads. The Ashburn and Azure smoke used the profile without a
-volume. Export a volume before removing its app.
+volume. A [live Roubaix mount test](../../docs/results.md#wasix-persistent-volume-across-wasmer-releases)
+read the same PHP-written file before and after both a version upgrade
+and a rollback. A local WASIX WordPress test uploaded and served a PNG
+through the same mount path. Export a volume before removing its app.
 
 ```sh
 python3 research/wasmer-edge/deploy-example.py remove "$scratch/site" \

@@ -12,7 +12,8 @@ from pathlib import Path
 from urllib.error import URLError
 
 sys.dont_write_bytecode = True
-from bundle import DbError, REGIONS, digest, prepare, private_json, save_private  # noqa: E402
+from bundle import DbError, REGIONS, digest, package_digest, prepare, private_json, save_private  # noqa: E402
+from releases import Releases  # noqa: E402
 from wasmer import APP_ID, Wasmer, app_request  # noqa: E402
 
 
@@ -51,6 +52,8 @@ def operation(args):
             raise RuntimeError(f'App {identity} already exists outside this run')
         if config['wasm_sha256'] != digest(package / 'php.wasm'):
             raise ValueError('The prepared WASIX artifact changed')
+        if config.get('package_sha256') and config['package_sha256'] != package_digest(package):
+            raise ValueError('The prepared Wasmer package changed')
         provider.cli('deploy', '--non-interactive', '--publish-package', '--no-wait', cwd=package)
         app = saved_app(package)
         if not app:
@@ -73,10 +76,22 @@ def operation(args):
             time.sleep(2)
         raise RuntimeError(f'Wasmer still lists {identity} after deletion')
 
+    def health(url, release):
+        return verify(url, config, credentials, state.get('public', False), release)
+
+    releases = Releases(provider, app, origin, run, state, health)
+    if args.command in ('update', 'rollback'):
+        result = releases.update(args.candidate.resolve()) if args.command == 'update' else releases.rollback()
+        print(json.dumps(result, indent=2))
+        return
+
+    release = state.get('current', {}).get('release', config.get('release'))
     if args.command == 'deploy':
+        if state.get('pending'):
+            raise RuntimeError('An interrupted release change is pending. Run rollback before resuming deploy.')
         if state.get('app') != app or state.get('origin') != origin:
             provider.set_secrets(app, {**credentials, 'PF_ORIGIN': origin, 'PF_PUBLIC_SITE': '0'})
-            state = {'app': app, 'origin': origin, 'public': False}
+            state.update(app=app, origin=origin, public=False)
             save_private(progress, state)
         wait_runtime(origin, credentials, state['public'])
         if args.stage_only:
@@ -84,18 +99,25 @@ def operation(args):
             return
         validate(origin, credentials, 'database')
         validate(origin, credentials, 'install', post=True)
-        status = verify(origin, config, credentials, state['public'])
+        status = health(origin, release)
         if config['public'] and not state['public']:
             provider.set_secrets(app, {'PF_PUBLIC_SITE': '1'})
             state['public'] = True
             save_private(progress, state)
             wait_runtime(origin, credentials, True)
-            status = verify(origin, config, credentials, True)
+            status = health(origin, release)
+        if 'current' not in state:
+            releases.record_initial()
         print(json.dumps(status, indent=2))
         print(f'WordPress administrator credentials are in {run / "credentials.json"}')
     elif args.command == 'check':
-        print(json.dumps(verify(origin, config, credentials, state.get('public', False)), indent=2))
+        print(json.dumps(health(origin, release), indent=2))
     else:
+        if args.version:
+            version = provider.versions(app).get(args.version)
+            if not version:
+                raise ValueError('Wasmer did not list that version under this app')
+            origin = version['url']
         body = validate(origin, credentials, 'egress')
         print(f'Observed Wasmer HTTPS egress IPv4: {body["ip"]}')
 
@@ -124,13 +146,14 @@ def validate(origin, credentials, path, *, post=False):
     return body
 
 
-def verify(origin, config, credentials, public):
+def verify(origin, config, credentials, public, release):
     status = validate(origin, credentials, 'status')
     if not (status.get('installed') is True and status.get('wordpress') == config['wordpress']
             and status.get('woocommerce') == config['woocommerce']
             and status.get('persistent_uploads') is config['persistent_uploads']
-            and status.get('public') is public and status.get('database', {}).get('cipher')):
-        raise RuntimeError('The live WordPress version, plugin state, access, storage, or MySQL TLS does not match')
+            and status.get('public') is public and status.get('database', {}).get('cipher')
+            and (release is None or status.get('release') == release)):
+        raise RuntimeError('The live release, WordPress version, plugin state, access, storage, or MySQL TLS does not match')
     return {'origin': origin, **status}
 
 
@@ -156,8 +179,15 @@ def main():
     deploy = actions.add_parser('deploy', help='Deploy or resume a prepared run')
     deploy.add_argument('run', type=Path)
     deploy.add_argument('--stage-only', action='store_true', help='Stop before connecting to Azure or installing WordPress')
-    for name in ('check', 'egress'):
-        actions.add_parser(name).add_argument('run', type=Path)
+    actions.add_parser('check').add_argument('run', type=Path)
+    egress = actions.add_parser('egress')
+    egress.add_argument('run', type=Path)
+    egress.add_argument('--version', help='Probe a staged version belonging to this app')
+    update = actions.add_parser('update', help='Verify a prepared candidate before activating it')
+    update.add_argument('run', type=Path)
+    update.add_argument('candidate', type=Path)
+    rollback = actions.add_parser('rollback', help='Restore the previous verified version')
+    rollback.add_argument('run', type=Path)
     remove = actions.add_parser('remove', help='Remove the Wasmer app while keeping Azure data')
     remove.add_argument('run', type=Path)
     remove.add_argument('--confirm', required=True, metavar='OWNER/APP')

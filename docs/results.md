@@ -863,3 +863,9 @@ allowed by individual Azure firewall rules for this run.
 | Store API product | n/a | 442 / 521 ms |
 
 [Raw timings and database readback](results-raw/wasix-wordpress-azure-2026-12-15.json)
+
+## WASIX persistent volume across Wasmer releases
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| WASIX Wasmer release and upload volume | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the [volume smoke](../tests/wasix-edge/README.md#persistent-volume-and-release-smoke) on Wasmer CLI 7.6.0 with engine `29856dd9`. Publish a preview with `--no-default`, activate it, and roll back. Repeat the switch with the research release script. | The same 32-byte PHP-written file was readable from the default and preview URLs, after activation, and after rollback. The active version and the PHP response agreed at both switches. The disposable app was absent after deletion and Wasmer reported zero volume storage. The fixture tested the mount itself. |
