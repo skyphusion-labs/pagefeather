@@ -1131,7 +1131,7 @@ lsrun() {  # lsrun <root> <script> <kind>: the real load_sample with the loader 
 echo "pw=${MYSQL_PASSWORD:+SET} db=${MYSQL_DATABASE:-} provider=${HYPERDRIVE_PROVIDER:-} host=${MYSQL_HOST:-} site=$1" > "$BOX_ROOT/loader.env"
 EOT
   chmod +x "$r/pf/tests/fixtures/load-sample-store.sh"
-  { for f in cred mysql_pw mysql_env acct_check stack_env log jobfail load_sample; do fn "$sc" $f; done; } > "$r/ls.src"
+  { for f in cred mysql_pw mysql_env mysql_tier acct_check stack_env log jobfail load_sample; do fn "$sc" $f; done; } > "$r/ls.src"
   cat > "$r/body.sh" <<'EOT'
 ROOT=$BOX_ROOT; PFD=$BOX_ROOT/pf; O=$BOX_ROOT/stage; SITE_KIND=$KIND; SAMPLE_STATUS=""; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788
 . "$BOX_ROOT/ls.src"
@@ -1145,7 +1145,8 @@ ok "kind a: the loader got the site's login (password, database, provider, host)
 ok "kind a: no MYSQL_PASSWORD name is in the job env after the load (MUST 7)" "$([ "$(cat "$R/jobpw")" = 0 ] && echo 0 || echo 1)"
 R=$T/ls-b; lsrun "$R" "$here/box-job.sh" b-dosql
 ok "positive control, b-dosql: the loader gets no database login and no provider" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw= db= provider= host= site=bl1203a' "$R/loader.env" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ls1.sh" '    stack_env && cd "$PFD" && . deploy/wfp/lib.sh && SAMPLE_STORE=$sample' '    stack_env && cd "$PFD" && . deploy/wfp/lib.sh && if [ "$SITE_KIND" != b-dosql ]; then mysql_env WP; fi && SAMPLE_STORE=$sample'
+mutate "$here/box-job.sh" "$T/m/ls0.sh" '( if mysql_tier; then mysql_env WP; fi' '( if false; then mysql_env WP; fi'
+mutate "$T/m/ls0.sh" "$T/m/ls1.sh" 'unset SITE_ORIGIN; fi && SAMPLE_STORE=$sample' 'unset SITE_ORIGIN; fi && if [ "$SITE_KIND" = a ]; then mysql_env WP; fi && SAMPLE_STORE=$sample'
 R=$T/m-ls; lsrun "$R" "$T/m/ls1.sh" a
 ok "MUTANT mysql_env runs after lib.sh (which resets ROOT): the loader gets no password (the test can go red)" "$(grep -q 'pw=SET' "$R/loader.env" && echo 1 || echo 0)"
 wp_kind_a() {  # the real wp_arm_run on kind a with no WP_STORE: the loader runs, the preloaded check does not
@@ -1734,8 +1735,10 @@ def main(a):
     open(r + "/sitedb.calls", "a").write("%s db=%s user=%s adminpw=%s host=%s argvhaspw=%s\n" % (a[0], opt("--database"), opt("--user"), "SET" if os.environ.get("AZ_MYSQL_ADMIN_PASSWORD") else "none", os.environ.get("AZ_MYSQL_HOST", ""), "yes" if any("pwCANARY" in x for x in a) else "no"))
     if a[0] == "create":
         if os.path.exists(r + "/sitedb.fail"):
-            print("site_db: could not finish: mysql exited 1")
-            return 2
+            print("site_db: REFUSED: a rule said no")
+            return 1
+        if os.path.exists(r + "/sitedb.kill"):
+            return 137
         db = "wrongdb" if os.path.exists(r + "/sitedb.wrongdb") else opt("--database")
         fd = os.open(opt("--out"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -1796,21 +1799,23 @@ ok "MUTANT the credential file is not matched to the request: AZD11 goes red (a 
 mutate "$here/box-job.sh" "$T/m/azm5.sh" '|| { jobfail "azure database for arm tag $t was not made"; : > "$ROOT/tier.stop"; return 1; }' '|| { :; }'
 R=$T/m-azm5; azroot "$R"; : > "$R/sitedb.fail"; azrun "$R" "$T/m/azm5.sh"
 ok "MUTANT a failed create does not stop the provision: AZD10 goes red (exit 0, no tier stop)" "$([ "$(cat "$R/prov.rc")" = 0 ] && [ ! -e "$R/tier.stop" ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/azm6.sh" '  az_admin_check || return 1' ''
+mutate "$here/box-job.sh" "$T/m/azm6.sh" '  az_admin_check || return 1   # the pf-mysql* deny and the shape rules at THIS point of use (create and drop); 1 = a refusal, nothing was run' ''
 R=$T/m-azm6; azroot "$R" pf-mysql-2.mysql.database.azure.com; azrun "$R" "$T/m/azm6.sh"
 ok "MUTANT the guard at the point of use removed: AZD12 goes red (site_db.py is called against a pf-mysql* host)" "$([ -s "$R/sitedb.calls" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/azm7.sh" "(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)" "(MYSQL_PASSWORD)"
 ok "MUTANT load_creds loads the admin password again: AZD13 goes red (it is in the job env)" "$([ "$(loadaz "$T/m/azm7.sh" "$ld")" != "0|$AZH" ] && echo 0 || echo 1)"
 
 echo "-- mr1214 azdb: the box waits (bounded) for the firewall rule the lead adds for its IP, before it makes anything"
-waitroot() {  # waitroot <root>: an azroot whose mysql client and timeout are stand-ins in <root>/bin (a counter, the failure knobs, no password in argv)
-  azroot "$1"; mkdir -p "$1/bin"
+waitroot() {  # waitroot <root> [host]: an azroot whose mysql client and timeout are stand-ins in <root>/bin (a counter, the failure knobs, no password in argv)
+  azroot "$1" "${2:-}"; mkdir -p "$1/bin"
   cat > "$1/bin/mysql" <<'EOT'
 #!/bin/bash
 echo "probe pwset=${MYSQL_PWD:+yes} argv=$*" >> "$BOX_ROOT/mysql.probes"
 cat > /dev/null
 n=$(wc -l < "$BOX_ROOT/mysql.probes")
 [ ! -e "$BOX_ROOT/mysql.denied" ] || { echo "ERROR 1045 (28000): Access denied for user" >&2; exit 1; }
+[ ! -e "$BOX_ROOT/mysql.refusedtext" ] || { echo "ERROR 2003 (HY000): Can't connect: refused" >&2; echo ": refused" >&2; exit 1; }
+[ ! -e "$BOX_ROOT/mysql.tls" ] || { echo "ERROR 2026 (HY000): SSL connection error: certificate verify failed" >&2; exit 1; }
 [ ! -e "$BOX_ROOT/mysql.down" ] || { echo "ERROR 2002 (HY000): Can't connect to MySQL server" >&2; exit 1; }
 [ "$n" -gt "$(cat "$BOX_ROOT/mysql.failfirst" 2>/dev/null || echo 0)" ] || { echo "ERROR 9000 (HY000): Client with IP address is not allowed" >&2; exit 1; }
 echo 171
@@ -1839,6 +1844,36 @@ ok "MUTANT the timeout returns success: WAIT2 goes red (a box with no rule goes 
 mutate "$here/box-job.sh" "$T/m/w3.sh" '--ssl-mode=VERIFY_IDENTITY --ssl-ca="$ROOT/azure-ca.pem" -h' '--ssl-mode=PREFERRED --ssl-ca="$ROOT/azure-ca.pem" -h'
 R=$T/m-w-ok; waitroot "$R"; waitrun "$R" "$T/m/w3.sh"
 ok "MUTANT the probe weakens the TLS mode: the VERIFY_IDENTITY assertion of WAIT1 goes red" "$(grep -q -- '--ssl-mode=VERIFY_IDENTITY' "$R/mysql.probes" && echo 1 || echo 0)"
+
+echo "-- mr1214 azdb: ernst SHOULDs (deny at every point of use, a killed create is recorded, a TLS error is named, no core dump)"
+R=$T/azd-kill; azroot "$R"; : > "$R/sitedb.kill"; azrun "$R" "$here/box-job.sh"
+ok "AZD14: a create that dies without a word (exit 137) is recorded and dropped: provision exit 1, one create, finalize drops that pair (a clean refusal, exit 1, is not recorded: AZD10)" "$([ "$(cat "$R/prov.rc")" = 1 ] && [ "$(azcalls "$R" create)" = 1 ] && [ "$(azcalls "$R" drop)" = 1 ] && grep -q '^drop db=bl1203a ' "$R/sitedb.calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azm8.sh" 'if [ $rc != 1 ] || grep -aq' 'if [ $rc = 0 ] || grep -aq'
+R=$T/m-azm8; azroot "$R"; : > "$R/sitedb.kill"; azrun "$R" "$T/m/azm8.sh"
+ok "MUTANT only exit 0 is recorded: AZD14 goes red (the killed create leaves a user and finalize drops nothing)" "$([ "$(azcalls "$R" create)" = 1 ] && [ "$(azcalls "$R" drop)" = 0 ] && echo 0 || echo 1)"
+R=$T/w-pfm; waitroot "$R" pf-mysql-2.mysql.database.azure.com; waitrun "$R" "$here/box-job.sh"
+ok "AZD15: the firewall wait on a pf-mysql* host is refused at once: exit 1, no probe was made (the first use of the admin password), the reason says refused" "$([ "$(cat "$R/wait.rc")" = 1 ] && [ ! -e "$R/mysql.probes" ] && grep -q 'was refused before any login' "$R/wait.why" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azm9.sh" '  az_admin_check || return 97   # the first use of the admin password: the pf-mysql* deny here too; 97 is the refusal code (a client exit is never 97), az_wait_host tells it by the code, never by text' ''
+R=$T/m-w-pfm; waitroot "$R" pf-mysql-2.mysql.database.azure.com; waitrun "$R" "$T/m/azm9.sh"
+ok "MUTANT az_probe has no deny: AZD15 goes red (the admin password is sent to a pf-mysql* host)" "$([ -s "$R/mysql.probes" ] && echo 0 || echo 1)"
+R=$T/azd-pfm-drop; azroot "$R" pf-mysql-2.mysql.database.azure.com; printf 'echo "bl1203a bl1203auabc123" > "$BOX_ROOT/az-made.txt"\n' > "$R/body.sh"; azrun "$R" "$here/box-job.sh"
+ok "AZD16: a drop against a pf-mysql* host is refused at the point of use: finalize exit 21, STILL THERE named, site_db.py never called" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'AZURE DATABASE bl1203a AND USER bl1203auabc123 STILL THERE' "$R/out/job.log" && [ ! -e "$R/sitedb.calls" ] && echo 0 || echo 1)"
+R=$T/m-azd-pfm-drop; azroot "$R" pf-mysql-2.mysql.database.azure.com; printf 'echo "bl1203a bl1203auabc123" > "$BOX_ROOT/az-made.txt"\n' > "$R/body.sh"; azrun "$R" "$T/m/azm6.sh"
+ok "MUTANT az_admin_run has no deny: AZD16 goes red (site_db.py drop runs against a pf-mysql* host)" "$([ "$(azcalls "$R" drop)" = 1 ] && echo 0 || echo 1)"
+R=$T/w-tls; waitroot "$R"; : > "$R/mysql.tls"; waitrun "$R" "$here/box-job.sh"
+ok "WAIT6: a TLS or certificate error ends the wait at once (one probe) and is named as TLS, not as a missing firewall rule" "$([ "$(cat "$R/wait.rc")" = 1 ] && [ "$(probes "$R")" = 1 ] && grep -q 'TLS login' "$R/wait.why" && ! grep -q 'no firewall rule' "$R/wait.why" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/w4.sh" 'case $o in *SSL*|*certificate*|*TLS*)' 'case $o in *SSLx*|*certificatex*|*TLSx*)'
+R=$T/m-w-tls; waitroot "$R"; : > "$R/mysql.tls"; waitrun "$R" "$T/m/w4.sh"
+ok "MUTANT the TLS answer is not told apart: WAIT6 goes red (it keeps probing and ends as no firewall rule)" "$([ "$(probes "$R")" -gt 1 ] && grep -q 'no firewall rule' "$R/wait.why" && echo 0 || echo 1)"
+R=$T/w-rtext; waitroot "$R"; : > "$R/mysql.refusedtext"; waitrun "$R" "$here/box-job.sh"
+ok "WAIT7: a client line that holds the text : refused is NOT the check refusal: the wait goes on to the timeout (3 or more probes) and ends as no firewall rule (the check is told by its return code)" "$([ "$(cat "$R/wait.rc")" = 1 ] && [ "$(probes "$R")" -ge 3 ] && grep -q 'no firewall rule' "$R/wait.why" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/w5.sh" 'if [ $prc = 97 ]; then' 'if [ $prc = 97 ] || case $o in *": refused"*) true;; *) false;; esac; then'
+R=$T/m-w-rtext; waitroot "$R"; : > "$R/mysql.refusedtext"; waitrun "$R" "$T/m/w5.sh"
+ok "MUTANT the refusal is told by its text: WAIT7 goes red (one probe, the wrong reason)" "$([ "$(probes "$R")" = 1 ] && grep -q 'was refused before any login' "$R/wait.why" && echo 0 || echo 1)"
+ulim() { awk '/^ulimit -c 0/{a=NR} /^exec >> "\$RAW"/{b=NR} END{exit !(a && b && a<b)}' "$1"; }
+ok "AZD17: the job sets ulimit -c 0 before its first output redirect (no core file with the admin password in it)" "$(ulim "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/ul.sh" 'ulimit -c 0   # no core dump' ': # no core dump'
+ok "MUTANT ulimit -c 0 removed: AZD17 goes red" "$(ulim "$T/m/ul.sh" && echo 1 || echo 0)"
 
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"

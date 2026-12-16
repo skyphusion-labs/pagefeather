@@ -103,7 +103,7 @@
 #                the job sets HYPERDRIVE_PROVIDER=planetscale (the versions cache is off, no triggers).
 #   azure:       MYSQL_HOST is a <server>.mysql.database.azure.com host. The lead makes one database per arm (<SITE_TAG><x>) and ONE
 #                least-privilege MySQL user per database on the shared server (grants on that database only, TRIGGER included), 1 to 32 of
-#                A-Za-z0-9_. A user named pfadmin, azure_superuser or root is refused: the admin login never rides to a box. TLS is
+#                A-Za-z0-9_. (Superseded by mr1214: the broker hands the box only the admin triple AZ_MYSQL_*, and the job makes the databases and users itself.) TLS is
 #                required (the mysql client checks it, VERIFY_IDENTITY). The job sets HYPERDRIVE_PROVIDER=azure (triggers exist, so the
 #                versions cache stays ON); the preflight and conditions.txt print the provider. For WP_STORE=preloaded the lead loads the
 #                store from the laptop (docs/engineering/sample-store-into-throwaway-mysql.md).
@@ -113,6 +113,7 @@
 # Kind a loads the sample store itself with the mysql client (#1478 is fixed): the MYSQL_PASSWORD_WP login needs DDL rights (a PlanetScale
 # admin role password, short lived). WP_STORE=preloaded still skips the loader on kind a; approach-a has no loader here and needs it.
 set -u
+ulimit -c 0   # no core dump: the admin password of the server is in the memory of the processes of this job
 export HOME=${BOX_HOME:-/root}   # BOX_HOME: the offline preflight (#2546) runs this script on a laptop
 ROOT=${BOX_ROOT:-/root}; OUT=${BOX_OUT:-$ROOT/out}; RAW=$ROOT/job.raw; PFD=$ROOT/pf; C=tests/conformance; S=$PFD/$C
 O=$ROOT/stage   # EVERY job file is written here, never to $OUT (RV-1629b B1); finalize moves files to $OUT only after the scans pass
@@ -133,8 +134,8 @@ TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
 PROD_NAMES="wp-wfp wp-wfp-sites wp-wfp-outbound wp-dispatch"; PROD_STATE_BUCKET=wp-on-cf-tfstate   # the production stack; np1209 deletes these by name on the paid test account too
 DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='^([a-z0-9-]+\.)+connect\.psdb\.cloud$';
-# az1212 #2309: the Azure rules (MYSQL_PROVIDER=azure). The user is a MySQL user the lead made per database (1 to 32 of A-Za-z0-9_); the admin logins never ride to a box.
-AZ_HOST_RE='^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.mysql\.database\.azure\.com$'; AZ_USER_RE='^[A-Za-z0-9_]{1,32}$'; AZ_ADMIN_USERS=" pfadmin azure_superuser root "
+# az1212 #2309: the Azure rules (MYSQL_PROVIDER=azure). The job makes each database and user itself (az_make_db). Only the broker's admin triple rides to the box (creds.env, never the job env or argv).
+AZ_HOST_RE='^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.mysql\.database\.azure\.com$'
 AZ_WAIT_S=${AZ_WAIT_S:-600}; AZ_WAIT_STEP_S=${AZ_WAIT_STEP_S:-10}; AZ_WAIT_TICK_S=${AZ_WAIT_TICK_S:-60}; AZ_WAIT_WHY=""   # a job input (never a secret): the wait for the firewall rule of this box (az_wait_host); the step and tick are test seams
 AZ_PLACEMENT=azure:eastus; AZ_ADMIN_USER_RE='^[A-Za-z][A-Za-z0-9_]{1,31}$'; AZ_PW_MIN=40   # the sprint servers are in eastus (deploy/azure-mysql/variables.tf); the broker holds the admin password to AZ_PW_MIN letters and digits
  PLACEMENT_RE='^(host|smart|(aws|gcp|azure):[a-z0-9-]{2,40})$'; SITE_RE='^[a-z0-9]{3,24}$'; STACK_RE='^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
@@ -230,6 +231,7 @@ az_admin_check() {  # prints one line per refusal of the AZ admin triple in cred
   return $r
 }
 az_admin_run() {  # az_admin_run <site_db.py args...>: ONE site_db.py call; the admin triple is exported in this subshell only, never the job env or argv
+  az_admin_check || return 1   # the pf-mysql* deny and the shape rules at THIS point of use (create and drop); 1 = a refusal, nothing was run
   (
     AZ_MYSQL_HOST=$(cred AZ_MYSQL_HOST); AZ_MYSQL_ADMIN_USER=$(cred AZ_MYSQL_ADMIN_USER); AZ_MYSQL_ADMIN_PASSWORD=$(cred AZ_MYSQL_ADMIN_PASSWORD)
     export AZ_MYSQL_HOST AZ_MYSQL_ADMIN_USER AZ_MYSQL_ADMIN_PASSWORD
@@ -241,17 +243,21 @@ az_ca_file() {  # the vendored Azure CA (the pinned PEM of deploy/azure-mysql, c
   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import site_db; sys.stdout.write(site_db.vendored_ca_pem())' "$PFD/deploy/azure-mysql" > "$ROOT/azure-ca.pem" 2> "$O/az-ca.log" || { AZ_WAIT_WHY="the vendored Azure CA file could not be made"; return 1; }
 }
 az_probe() {  # one TLS login of the admin as the mysql client does it (VERIFY_IDENTITY, the vendored CA), read-only; the password in MYSQL_PWD of this subshell only. Prints the client's error line on failure (never a value)
+  az_admin_check || return 97   # the first use of the admin password: the pf-mysql* deny here too; 97 is the refusal code (a client exit is never 97), az_wait_host tells it by the code, never by text
   (
     MYSQL_PWD=$(cred AZ_MYSQL_ADMIN_PASSWORD); export MYSQL_PWD
     printf 'SELECT @@GLOBAL.max_connections;\n' | timeout 30 mysql --batch --skip-column-names --connect-timeout=10 --ssl-mode=VERIFY_IDENTITY --ssl-ca="$ROOT/azure-ca.pem" -h "$(cred AZ_MYSQL_HOST)" -P 3306 -u "$(cred AZ_MYSQL_ADMIN_USER)" 2>&1
   )
 }
 az_wait_host() {  # the server admits only the Cloudflare ranges until the lead adds a rule for THIS box's IP (named for the box), which happens after the box exists: wait for the first login, bounded by AZ_WAIT_S (600), a progress line every AZ_WAIT_TICK_S; AZ_WAIT_WHY says why on non-zero
-  local h t0 now last o
+  local h t0 now last o prc
   az_box || return 0
   h=$(cred AZ_MYSQL_HOST); t0=$(date +%s); last=$t0
   while :; do
-    if o=$(az_probe); then log "azure host $h admits this box (a TLS login answered after $(( $(date +%s) - t0 )) s)"; return 0; fi
+    o=$(az_probe); prc=$?
+    if [ $prc = 0 ]; then log "azure host $h admits this box (a TLS login answered after $(( $(date +%s) - t0 )) s)"; return 0; fi
+    if [ $prc = 97 ]; then AZ_WAIT_WHY="the admin triple of $h was refused before any login (see the preflight rules)"; return 1; fi
+    case $o in *SSL*|*certificate*|*TLS*) AZ_WAIT_WHY="the TLS login to $h failed on the certificate or the TLS handshake, not on a firewall rule (the client said so; the vendored CA or the host name is wrong)"; return 1;; esac
     case $o in *"Access denied"*) AZ_WAIT_WHY="$h answered but refused the admin login (AZ_MYSQL_ADMIN_USER or AZ_MYSQL_ADMIN_PASSWORD is wrong)"; return 1;; esac
     now=$(date +%s)
     [ $((now - t0)) -lt "$AZ_WAIT_S" ] || { AZ_WAIT_WHY="no firewall rule for this box on $h: no TLS login answered in $AZ_WAIT_S s (the lead adds a rule named for the box after the box exists)"; return 1; }
@@ -262,13 +268,12 @@ az_wait_host() {  # the server admits only the Cloudflare ranges until the lead 
 az_make_db() {  # az_make_db <tag>: one database (the site name) and one random user for the arm, by the product's own site_db.py create; the keys are derived into creds.env. Non-zero = nothing usable
   local t=$1 d u jf rc
   d=$(az_db_name "$t"); jf=$ROOT/az/cred-$t.json
-  az_admin_check || return 1
   u=${d}u$(python3 -I -c 'import secrets; print(secrets.token_hex(3))') || return 1   # the site name and a random tail: the user carries the box's own name (the ownership rule), 3 to 32 of a-z0-9 (a site name is 24 at most)
   mkdir -p "$ROOT/az" && chmod 700 "$ROOT/az" && rm -f "$jf" || return 1
   echo "azure-mysql-database $d user $u (made and dropped by this job, on the exact server of AZ_MYSQL_HOST)" >> "$ROOT/resources.txt"   # names only, BEFORE the create
   az_admin_run create --database "$d" --user "$u" --out "$jf" > "$O/az-db-$t.log" 2>&1; rc=$?
   log "az_db_${t}_exit:$rc"
-  if [ $rc = 0 ] || grep -aq 'LEFT BEHIND' "$O/az-db-$t.log"; then echo "$d $u" >> "$ROOT/az-made.txt"; fi   # the teardown drops what exists
+  if [ $rc != 1 ] || grep -aq 'LEFT BEHIND' "$O/az-db-$t.log"; then echo "$d $u" >> "$ROOT/az-made.txt"; fi   # every exit but a clean refusal (1: nothing changed, create rolled back) leaves a row: a kill (137) or a timeout may have made the user; a row for nothing makes the drop fail its read back, which is exit 21 and a named line
   [ $rc = 0 ] || { rm -f "$jf"; return 1; }
   python3 -I - "$jf" "$ROOT/creds.env" "$ROOT/vals.extra" "$t" "$d" "$u" "$AZ_PLACEMENT" "$(cred AZ_MYSQL_HOST)" > "$O/az-derive-$t.log" 2>&1 <<'PY'
 import json, os, re, sys
@@ -507,11 +512,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
         case "$d" in *"$FORBID_TAG"*) echo "the Azure database name of arm $t carries $FORBID_TAG: refused"; bad=1;; esac
         continue
       fi
-      case $MYSQL_PROVIDER in
-        azure) [[ $u =~ $AZ_USER_RE ]] || { echo "MYSQL_USER_$t is not an Azure MySQL user name (1 to 32 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; }
-          case "$AZ_ADMIN_USERS" in *" $u "*) echo "MYSQL_USER_$t is an admin login name: refused (the admin login never rides to a box; its value is not printed)"; bad=1;; esac ;;
-        *) [[ $u =~ $USER_RE ]] || { echo "MYSQL_USER_$t is not a PlanetScale login name (8 to 64 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; } ;;
-      esac
+      [[ $u =~ $USER_RE ]] || { echo "MYSQL_USER_$t is not a PlanetScale login name (8 to 64 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; }   # azure never gets here: az_box continued above
       [ "$u" != "$d" ] || { echo "MYSQL_USER_$t is the database name: refused (the admin login never rides to a box; its value is not printed)"; bad=1; }
       case "$d $u" in *"$FORBID_TAG"*) echo "a MySQL name for $t contains $FORBID_TAG: refused"; bad=1;; esac
       case " $seen " in *" $d "*|*" $u "*) echo "a MySQL database or user name is used twice ($t)"; bad=1;; esac; seen="$seen $d $u"
