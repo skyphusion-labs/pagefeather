@@ -1719,6 +1719,53 @@ ok "UPG2: the paid-dosql redeploy is VARIANT=b-dosql on the site's own NAME" "$(
 mutate "$here/box-job.sh" "$T/m/upg1.sh" '      approach-a|paid-dosql) deploy_site' '      approach-a) deploy_site'
 D=$T/m-upg; redeploy "$T/m/upg1.sh" "$D" paid-dosql
 ok "MUTANT paid-dosql falls to the default arm again: UPG1 goes red (deploy/wfp/site update runs, deploy.sh does not)" "$(grep -q '^wfp-site update' "$D/calls" && ! grep -q '^deploy.sh ' "$D/calls" && echo 0 || echo 1)"
+echo "-- mr1214 import arm (c15, 2026-12-16): the updates carry CONFORMANCE=on, the Turnstile pair and WOO_ACTIVE=1, and the plain update the recorded secret"
+imparm() {  # imparm <script> <dir>: the real import_arm_run; edges stubbed; deploy/wfp/site is a stand-in that applies the REAL deploy/conformance.sh check, a recorded-secret rule and a woocommerce-in-the-build rule
+  local sc=$1 D=$2
+  mkdir -p "$D/pf/deploy/wfp" "$D/stage" "$D/content/wp-content" "$D/state"
+  printf 'SQL\n' | gzip > "$D/sample-store.sql.gz"
+  cat > "$D/pf/deploy/wfp/site" <<'EOT'
+#!/bin/bash
+cmd=$1; name=$2; st=$BOX_D/state
+echo "$cmd conf=${CONFORMANCE:-} throw=${THROWAWAY:-} secret=${TURNSTILE_SECRET:+SET} woo=${WOO_ACTIVE:-} repl=${REPLACE_INPUTS:-} mu=${IMPORT_MU_PLUGINS:+SET}" >> "$BOX_D/calls"
+case $cmd in
+  import)
+    [ -z "${DRY_RUN:-}" ] || exit 1
+    [ -e "$st/woo" ] || { echo "NOT IN THE BUILD (the site will not look or work the same): plugin woocommerce/woocommerce.php"; exit 1; }
+    exit 0 ;;
+  update)
+    . "$BOX_REPO/deploy/conformance.sh"
+    if [ -e "$st/conf" ] && [ -z "${IMPORT_MU_PLUGINS:-}" ]; then IMPORT_MU_PLUGINS=pf-conformance-throwaway.php; fi   # the recorded inputs
+    ROOT=$BOX_REPO conformance_check "$name" || exit 2
+    if [ -e "$st/secret" ] && [ -z "${TURNSTILE_SECRET:-}" ]; then echo "  settings: a required secret is missing from this run: export it, or drop it on purpose with DROP_SETTINGS" >&2; exit 2; fi
+    [ -n "${IMPORT_MU_PLUGINS:-}" ] && : > "$st/conf"
+    [ "${WOO_ACTIVE:-}" = 1 ] && : > "$st/woo"
+    exit 0 ;;
+esac
+EOT
+  chmod +x "$D/pf/deploy/wfp/site"
+  ( export BOX_D=$D BOX_REPO=$here/../..; ROOT=$D; PFD=$D/pf; O=$D/stage; C=tests/conformance; SITE_WP=bl1203a; SUB=s; TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x00000000000000000000AA TURNSTILE_SECRET=1x0000000000000000000000000000000AA"
+    eval "$(fn "$sc" import_arm_run)"
+    log() { :; }; jobfail() { echo "$*" >> "$D/jobfails"; }; mysql_env() { :; }; stack_env() { :; }; tmo() { shift; "$@"; }
+    site_url() { echo https://bl1203a.s.workers.dev; }
+    addsite() { : > "$D/state/secret"; return 0; }
+    bash() { echo "IMPORT_CONTENT=$D/content/wp-content IMPORT_PLUGINS='wp-mail-logging' IMPORT_MU_PLUGINS='pf-conformance-throwaway.php pf-conformance-gaps.php'"; }
+    curl() { case "$*" in *-w*) printf 200;; *) printf 'HTTP/1.1 200 OK\r\nX-WP-Total: 2609\r\n';; esac; }
+    import_arm_run; echo $? > "$D/rc" ) > "$D/harness.out" 2>&1
+}
+D=$T/imp-ok; imparm "$here/box-job.sh" "$D"
+ok "IMP1: with the fixes every step passes (add, update, import, plain update; no job failure)" "$([ "$(cat "$D/rc")" = 0 ] && [ ! -s "$D/jobfails" ] && grep -q '^update with IMPORT_\* and REPLACE_INPUTS=1: rc 0$' "$D/stage/import-result.txt" && grep -q '^site import: rc 0$' "$D/stage/import-result.txt" && grep -q '^plain update after the import: rc 0$' "$D/stage/import-result.txt" && echo 0 || echo 1)"
+ok "IMP2: the content update carries CONFORMANCE=on, THROWAWAY=1, the Turnstile secret, WOO_ACTIVE=1 and REPLACE_INPUTS=1" "$(grep -q '^update conf=on throw=1 secret=SET woo=1 repl=1 mu=SET$' "$D/calls" && echo 0 || echo 1)"
+ok "IMP3: the plain update carries CONFORMANCE=on, THROWAWAY=1 and the Turnstile secret, and NO WOO_ACTIVE and no REPLACE_INPUTS (the recorded inputs are used)" "$(grep -q '^update conf=on throw=1 secret=SET woo= repl= mu=$' "$D/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/imp1.sh" 'eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1 REPLACE_INPUTS=1;' 'eval "export $line"; export REPLACE_INPUTS=1;'
+D=$T/m-imp1; imparm "$T/m/imp1.sh" "$D"
+ok "MUTANT the update as it was (c15): refused (rc 2), 'needs CONFORMANCE=on', then the import fails too" "$([ -s "$D/jobfails" ] && grep -q '^update with IMPORT_\* and REPLACE_INPUTS=1: rc 2$' "$D/stage/import-result.txt" && grep -q 'needs CONFORMANCE=on' "$D/stage/import-update.log" && grep -q '^site import: rc 1$' "$D/stage/import-result.txt"; echo $?)"
+mutate "$here/box-job.sh" "$T/m/imp2.sh" 'eval "export $TS"; export CONFORMANCE=on THROWAWAY=1; stack_env' 'stack_env'
+D=$T/m-imp2; imparm "$T/m/imp2.sh" "$D"
+ok "MUTANT the plain update as it was (c15): refused (rc 2), the arm fails with the plain-update line" "$(grep -q '^plain update after the import: rc 2$' "$D/stage/import-result.txt" && grep -q 'the plain update after the import exit 2' "$D/jobfails"; echo $?)"
+mutate "$here/box-job.sh" "$T/m/imp3.sh" 'THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1 REPLACE_INPUTS=1;' 'THROWAWAY=1 OBSERVABILITY=1 BUILD=1 REPLACE_INPUTS=1;'
+D=$T/m-imp3; imparm "$T/m/imp3.sh" "$D"
+ok "MUTANT no WOO_ACTIVE=1 on the update: woocommerce is not in the build, the import is refused (rc 1)" "$(grep -q '^site import: rc 1$' "$D/stage/import-result.txt" && grep -q 'NOT IN THE BUILD' "$D/stage/import-run.log"; echo $?)"
 echo "== mr1214 azdb: the box makes its own databases and users (MYSQL_PROVIDER=azure), and finalize drops them"
 AZMADE=MADEpwCANARY0123456789abcdefghijklmnop   # the password the stand-in site_db.py hands back
 azroot() {  # azroot <root> [host]: a box root whose creds.env is the broker's key set, with a stand-in deploy/azure-mysql/site_db.py that logs every call and writes the credential file

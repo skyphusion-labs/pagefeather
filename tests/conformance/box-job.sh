@@ -1152,7 +1152,8 @@ import_arm_run() {  # mr1214, pagefeather#2511: the WfP kind a `site import` rou
   ( mysql_env WP; stack_env && cd "$PFD" && DRY_RUN=1 DUMP=$dump CONTENT=$tgz A_LOAD_VIA=mysql WORK=$ROOT/import-dry tmo 1800 deploy/wfp/site import "$s" ) > "$O/import-dry.log" 2>&1
   dry_rc=$?; echo "dry run: rc $dry_rc (1 is expected on a first run)" >> "$res"; log "arm import dry_rc:$dry_rc"
   # step 3, the #2511 step: the update with the IMPORT_* of the line and REPLACE_INPUTS=1; rc 0 and no "NOT recorded" line
-  ( mysql_env WP; eval "export $line"; export REPLACE_INPUTS=1; stack_env && cd "$PFD" && tmo 3600 deploy/wfp/site update "$s" ) > "$O/import-update.log" 2>&1
+  # The line names pf-conformance-throwaway.php, so deploy/conformance.sh wants CONFORMANCE=on and THROWAWAY=1 and the always-pass Turnstile pair ($TS), and WOO_ACTIVE=1 puts WooCommerce into the build the sample store needs (the site was added with WOO_ACTIVE=0; mr1214 c15, 2026-12-16)
+  ( mysql_env WP; eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1 REPLACE_INPUTS=1; stack_env && cd "$PFD" && tmo 3600 deploy/wfp/site update "$s" ) > "$O/import-update.log" 2>&1
   up_rc=$?; log "arm import update_rc:$up_rc"
   echo "update with IMPORT_* and REPLACE_INPUTS=1: rc $up_rc" >> "$res"
   if grep -aq 'NOT recorded' "$O/import-update.log"; then echo "update: build inputs NOT recorded (the #2511 defect)" >> "$res"; jobfail "arm import: the update did not record its build inputs (#2511)"; else echo "update: no NOT recorded line" >> "$res"; fi
@@ -1169,7 +1170,8 @@ import_arm_run() {  # mr1214, pagefeather#2511: the WfP kind a `site import` rou
   [ "$n" = "$want" ] || jobfail "arm import: Store API products ${n:-none}, want $want"
   [ "$code" = 200 ] || jobfail "arm import: home answered HTTP $code"
   # step 5: a plain update (no inputs) is accepted only when the build inputs of the import were recorded
-  ( mysql_env WP; stack_env && cd "$PFD" && tmo 3600 deploy/wfp/site update "$s" ) > "$O/import-plain-update.log" 2>&1
+  # No inputs and no WOO_ACTIVE (the recorded inputs are used), but the recorded TURNSTILE_SECRET must come again (a required secret, #558) and the recorded mu-plugin names the conformance content
+  ( mysql_env WP; eval "export $TS"; export CONFORMANCE=on THROWAWAY=1; stack_env && cd "$PFD" && tmo 3600 deploy/wfp/site update "$s" ) > "$O/import-plain-update.log" 2>&1
   plain_rc=$?; log "arm import plain_update_rc:$plain_rc"; echo "plain update after the import: rc $plain_rc" >> "$res"
   [ "$plain_rc" = 0 ] || jobfail "arm import: the plain update after the import exit $plain_rc"
   IMPORT_WIN_END=$(date -u +%FT%TZ); log "arm import window end $IMPORT_WIN_END"
