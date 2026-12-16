@@ -30,6 +30,7 @@ import { dirname, join } from 'node:path';
 import {
   buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, upgradeAzureTls, AZURE_SSLMODE, AZ_HOST_RE,
 } from './hyperdrive.mjs';
+import { AZ_NAME_RE, createAzureSiteDb, dropAzureSiteDb } from './azure-site-db.mjs';
 import { SITE_CONNECTION_LIMIT, siteUserCap } from './site-connections.mjs';
 import { cfFetch, opError, cfTokenShapeOk, BAD_TOKEN_SHAPE } from '../provision/cf.mjs';
 import { managedMysqlOrigin, managedMysqlTlsMode, sqlModeOk, providerCaps, providerFromHost, resolveProvider, normalizeHost } from '../provision/provider-caps.mjs';
@@ -66,7 +67,7 @@ export const CONFIG_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;
 // writes a server setting (ernst F7).
 export { AZ_HOST_RE }; // defined in hyperdrive.mjs (one definition, also used by the TLS upgrade host check, pagefeather#2399)
 // The names of the per-site database and user: the same rule as deploy/azure-mysql/site_db.py (no underscore, ernst F5).
-export const AZ_NAME_RE = /^[a-z][a-z0-9]{2,31}$/;
+export { AZ_NAME_RE };
 const AZ_PW_RE = /^[A-Za-z0-9]{32,64}$/;
 const SITE_DB_PY = join(dirname(fileURLToPath(import.meta.url)), '..', 'azure-mysql', 'site_db.py');
 // PlanetScale's anycast "optimized" host: ~27 ms slower per query through
@@ -116,16 +117,16 @@ function requireEnv(env, keys, provider) {
 // #2233: the child gets exactly the `env` its caller passes (an allowlist built in derive.mjs). A call with no `env` is
 // refused, never run: spawn would hand the child the whole environment, the Cloudflare token included.
 export function makeRunner() {
-  return (cmd, args, { cwd, input, env } = {}) => new Promise((resolve, reject) => {
+  return (cmd, args, { cwd, input, env, timeout } = {}) => new Promise((resolve, reject) => {
     if (!env || typeof env !== 'object') { reject(new Error(`run ${cmd}: no env passed; a child gets an explicit allowlisted env, never the inherited one`)); return; }
-    const p = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const p = spawn(cmd, args, { cwd, env, timeout, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     p.stdout.on('data', (d) => { stdout += d; });
     p.stderr.on('data', (d) => { stderr += d; });
     p.on('error', reject);
     p.on('close', (code) => resolve({ code, stdout, stderr }));
-    if (input !== undefined) p.stdin.write(input);
-    p.stdin.end();
+    p.stdin.on('error', (e) => { if (e.code !== 'EPIPE') reject(e); });
+    p.stdin.end(input);
   });
 }
 
@@ -151,8 +152,9 @@ export function azureDatabaseFor(name) {
   return n;
 }
 
-async function requireSiteDb() {
-  try { await stat(SITE_DB_PY); } catch { throw new Error('deploy/azure-mysql/site_db.py is not present; a real azure run needs a clone of the repository (the npm package ships no Python file)'); }
+async function hasPythonSiteDb() {
+  try { return (await stat(SITE_DB_PY)).isFile(); }
+  catch (e) { if (e.code === 'ENOENT') return false; throw e; }
 }
 
 // pagefeather#2428: site_db.py runs the mysql client (or PF_MYSQL_BIN). The check is the same tool entry that tools.json lists,
@@ -163,7 +165,7 @@ async function checkMysqlClient(io) {
   const r = await checkTool({ ...t, cmd: bin }, { run: io.run, env: azDbEnv({ PATH: io.env.PATH, HOME: io.env.HOME }) });
   if (r.level === 'pass') return null;
   const named = bin === t.cmd ? '' : ` (PF_MYSQL_BIN=${bin})`;
-  return { msg: `the mysql client is missing${named}: ${r.msg}; site_db.py needs it`, fix: r.fix };
+  return { msg: `the mysql client is missing${named}: ${r.msg}; Azure onboarding needs it`, fix: r.fix };
 }
 
 // F8 (#2306): the Hyperdrive origin is built from the per-site user that deploy/azure-mysql/site_db.py create made, and from
@@ -188,7 +190,11 @@ async function resolveAzure(io, name, limit) {
   const host = azureHost(env);
   requireEnv(env, ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'], 'azure');
   const database = azureDatabaseFor(name);
-  await requireSiteDb();
+  if (!await hasPythonSiteDb()) {
+    const { user, password } = await createAzureSiteDb({ env, run, host }, database, siteUserCap(limit));
+    log(`azure: created database ${database} and user ${user} on ${host}; the grants, TLS requirement and connection cap were read back.`);
+    return { origin: buildOrigin({ host, database, user, password, port: 3306 }), host, database, user, note: 'Azure MySQL Flexible Server (TLS): one least-privilege user for this site.', nativeAzure: true };
+  }
   const dir = await mkdtemp(join(tmpdir(), 'pf-azdb-'));
   const credFile = join(dir, 'site-credential.json');
   try {
@@ -337,11 +343,15 @@ export async function azureCheck(io) {
   else add('ok', 'the admin login is set (used by site_db.py only, never in the config)');
   if (io.name) { try { add('ok', `database name ${azureDatabaseFor(io.name)}`); } catch (e) { add('fail', e.message); } }
   else add('info', 'no --name given: the database name is not checked');
-  try { await stat(SITE_DB_PY); add('ok', 'deploy/azure-mysql/site_db.py is present'); } catch { add('fail', 'deploy/azure-mysql/site_db.py is not present: azure needs a clone of the repository', 'run it from a clone'); }
+  const pythonDoor = await hasPythonSiteDb();
+  add('info', pythonDoor ? 'the clone uses site_db.py' : 'the npm package uses the MySQL client directly for Azure');
+
   const my = await checkMysqlClient(io);
   if (my) add('fail', my.msg, my.fix); else add('ok', 'the mysql client is installed (site_db.py runs it)');
-  const py = await io.run('python3', ['--version'], { env: azDbEnv({ PATH: env.PATH, HOME: env.HOME }) }).catch(() => ({ code: 1 }));
-  add(py.code === 0 ? 'ok' : 'fail', py.code === 0 ? 'python3 is installed' : 'python3 is not installed', 'install python3');
+  if (pythonDoor) {
+    const py = await io.run('python3', ['--version'], { env: azDbEnv({ PATH: env.PATH, HOME: env.HOME }) }).catch(() => ({ code: 1 }));
+    add(py.code === 0 ? 'ok' : 'fail', py.code === 0 ? 'python3 is installed' : 'python3 is not installed', 'install python3');
+  }
   return { check: true, ok: items.every((i) => i.level !== 'fail'), items };
 }
 
@@ -391,7 +401,7 @@ function planFor(provider, name, env, tlsUpgrade = false) {
     return { ...base, placement: azurePlacement(env), host: azureHost(env), database: azureDatabaseFor(name), user: '(a random name, made by site_db.py create)',
       origin_connection_limit: limit, max_user_connections: siteUserCap(limit),
       admin_login: ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'].every((k) => env[k]) ? 'set (used by site_db.py only; never in the config)' : '(AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD are not set)',
-      note: 'a real Azure create run needs a clone of the repository with deploy/azure-mysql/site_db.py. From the clone, would run site_db.py create (database, user with REQUIRE SSL, grants read back through grants_check.py --azure), then create a Hyperdrive config from that user only (TLS mode VERIFY_IDENTITY with the DigiCert Global Root G2 CA certificate, reused by fingerprint or uploaded), and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
+      note: 'would use the MySQL client to create the database and a user with REQUIRE SSL, and read back the least-privilege grants (the clone uses site_db.py), then create a Hyperdrive config from that user only (TLS mode VERIFY_IDENTITY with the DigiCert Global Root G2 CA certificate, reused by fingerprint or uploaded), and write AZ_DATABASE, AZ_USER and MADE_BY to --out. It sets no server parameter (sql_mode is set once in Terraform)' };
   }
   if (provider === 'aws' || provider === 'gcp') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', tls: provider === 'gcp' && !env.MYSQL_HOST ? '(depends on MYSQL_HOST)' : managedMysqlTlsMode(provider, env.MYSQL_HOST), note: 'requires MYSQL_CA_CERTIFICATE_ID' };
   if (provider === 'external') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', user: env.MYSQL_USER || '(MYSQL_USER)', access: Boolean(env.MYSQL_ACCESS_CLIENT_ID) };
@@ -419,8 +429,11 @@ export async function onboard(provider, io) {
   const azPlacement = provider === 'azure' ? azurePlacement(io.env) : null;
   // #2583: the connection limit of a new Azure config, checked before any request (a reused config is not changed).
   const azLimit = provider === 'azure' && !io.env.HYPERDRIVE_ID ? azureConnectionLimit(io.env) : null;
-  // #2306: a real azure run needs site_db.py. Say so first, before any secret is asked for and before any request.
-  if (provider === 'azure' && !io.dryRun && !io.env.HYPERDRIVE_ID) await requireSiteDb();
+  if (provider === 'azure' && !io.dryRun && !io.env.HYPERDRIVE_ID && !await hasPythonSiteDb()) {
+    requireEnv(io.env, ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'], 'azure');
+    const missing = await checkMysqlClient(io);
+    if (missing) throw new Error(missing.msg);
+  }
 
   // psi1205 (#1745): the pure PlanetScale derivations first (a stop here costs no request): the database name and the
   // placement. An explicit PS_DB_NAME or PLACEMENT wins.
@@ -504,7 +517,7 @@ export async function onboard(provider, io) {
     io.log(`azure: ${ca.reused ? 'reusing' : 'uploaded'} the DigiCert Global Root G2 CA certificate ${ca.id}; the config will use ${AZURE_SSLMODE}`);
   }
   const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : provider === 'azure' ? (x) => resolveAzure(x, name, azLimit) : RESOLVERS[provider];
-  const { origin, host, database, user, note, org, mtls } = provider === 'aws' || provider === 'gcp'
+  const { origin, host, database, user, note, org, mtls, nativeAzure } = provider === 'aws' || provider === 'gcp'
     ? await resolveManagedMysql(io, provider) : await resolver(io);
   const tls = azureTls ?? mtls;
   let cfg;
@@ -516,7 +529,15 @@ export async function onboard(provider, io) {
     // #2583 (ernst S1 on #2597): no config means the database and user just made are of no use, and their cap would stay
     // in the server's sum. Drop them through the remove door (site_db.py drop: verify, drop, read back). A failed drop
     // is logged with the hand command; the config error is thrown in both cases.
-    if (provider === 'azure' && AZ_NAME_RE.test(String(database)) && AZ_NAME_RE.test(String(user))) {
+    if (nativeAzure) {
+      // On a lost response the config could already use the site credential. Keep the pair until it can be inspected.
+      if (e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) {
+        try {
+          await dropAzureSiteDb({ env: io.env, run: io.run, host }, database, user);
+          io.log(`azure: dropped database ${database} and user ${user} after Hyperdrive refused the config. Both read back gone.`);
+        } catch { io.log(`azure: check for database ${database} and user ${user}; the rollback did not read both back gone.`); }
+      } else io.log(`azure: check the Hyperdrive config before removing database ${database} or user ${user}; the create result is uncertain.`);
+    } else if (provider === 'azure' && AZ_NAME_RE.test(String(database)) && AZ_NAME_RE.test(String(user))) {
       const d = await io.run('python3', ['-I', SITE_DB_PY, 'drop', '--database', database, '--user', user], { env: azDbEnv({ ...io.env, AZ_MYSQL_HOST: host }) })
         .catch(() => ({ code: 2 }));
       io.log(d.code === 0

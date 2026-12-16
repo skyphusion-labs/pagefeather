@@ -6,7 +6,7 @@
 // woocommerce in IMPORT_PLUGINS or PLUGINS.
 //   node deploy/provision/tests/page-cache-product-test.mjs
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -113,8 +113,9 @@ ok('server: kind a without the store flag renders nothing', ttlOf(srvAplain.reso
 
 // ---- cli.mjs (the real process, the golden stand-in API, no network) -------
 function cli(extra) {
-  const cap = join(mkdtempSync(join(tmpdir(), 'pf706-')), 'cap.json');
-  const r = spawnSync(process.execPath, ['--import', PRELOAD, 'deploy/provision/cli.mjs', 'add', '--kind', 'wp', 'store'], {
+  const dir = mkdtempSync(join(tmpdir(), 'pf706-'));
+  const cap = join(dir, 'cap.json');
+  const r = spawnSync(process.execPath, ['--import', PRELOAD, 'deploy/provision/cli.mjs', 'add', '--kind', 'wp', 'store', '--admin-file', join(dir, 'admin.json')], {
     cwd: ROOT,
     encoding: 'utf8',
     env: {
@@ -128,6 +129,7 @@ function cli(extra) {
   });
   let calls = null;
   try { calls = JSON.parse(readFileSync(cap, 'utf8')); } catch { calls = null; }
+  rmSync(dir, { recursive: true, force: true });
   const put = calls && calls.find((c) => c.method === 'PUT' && /\/scripts\/site-store$/.test(c.path));
   return { status: r.status, stderr: r.stderr || '', text: put ? ttlOf(put.body.metadata.bindings) : null, put: !!put };
 }

@@ -4,7 +4,7 @@ This page makes one WordPress site on your Cloudflare account with the MySQL opt
 
 You choose the database. There is no default. `worker add --kind a` needs one of two flags and exits 2, before it makes anything, if you give neither or both:
 
-- `--hyperdrive <id>`: your own MySQL, through a Hyperdrive config you already have. We recommend Azure Database for MySQL: make the config with `onboard azure` in a clone ([onboarding](onboarding.md#step-1-choose-a-mysql-provider)). You can also get one from `pagefeather onboard external`, or make it by hand.
+- `--hyperdrive <id>`: your own MySQL, through a Hyperdrive config you already have. We recommend Azure Database for MySQL: make the config with `onboard azure` and the MySQL client ([onboarding](onboarding.md#step-1-choose-a-mysql-provider)). You can also get one from `pagefeather onboard external`, or make it by hand.
 - `--planetscale`: the command makes a PlanetScale database and the Hyperdrive config first. PlanetScale is a supported option: one Cloudflare bill, but slower. It has no triggers, so the object cache versions are off and a page runs about twice the queries ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097); measured 2026-12-12: 31 statements a request on Azure, 62 on PlanetScale, [#2300 pair](https://github.com/skyphusion-labs/pagefeather/issues/2300#issuecomment-7650106841)).
 
 On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For every other way to install, see [Other ways to install](other-ways-to-install.md).

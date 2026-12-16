@@ -44,9 +44,21 @@ function makeCf(init = {}) {
       if (st.filterFail && query) return bad(500, 10001);
       const want = /tags=([^:]+):yes/.exec(query);
       if (want && st.filterOmits) return okJ([]);
+      if (!want && st.listPages) {
+        const page = Number(new URLSearchParams(query).get('page') || 1);
+        const values = (st.listPages[page - 1] || []).filter((id) => st.scripts.has(id));
+        return res(200, { success: true, errors: [], result: values.map((id) => ({ id })),
+          result_info: { page, total_pages: st.listPages.length } });
+      }
       if (!want && st.listHides) return okJ([...st.scripts.keys()].filter((id) => !st.listHides.includes(id)).map((id) => ({ id })));
       return okJ([...st.scripts.entries()].filter(([, s]) => !want || st.filterAll || s.tags.includes(want[1])).map(([id]) => ({ id })));
     }
+    if (method === 'GET' && path === `${A}/pages/projects`) return st.pagesDenied ? bad(403, 10000) : okJ(st.pages || []);
+    if (method === 'GET' && path === `${A}/workers/dispatch/namespaces`) {
+      return okJ(st.dispatch ? [{ namespace_name: 'namespace', script_count: 1 }] : []);
+    }
+    if (method === 'GET' && path === `${A}/workers/dispatch/namespaces/namespace/scripts`) return okJ([{ script: { id: 'foreign' } }]);
+    if (method === 'GET' && path === `${A}/workers/dispatch/namespaces/namespace/scripts/foreign/bindings`) return okJ(st.dispatch);
     // The settings route, as the published API describes it: GET result.tags; PATCH is multipart with ONE part, `settings` (JSON).
     // The plain-script /tags route is NOT in the API: asking for it is a 404 with a code that is not 10007.
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/tags$`).exec(path))) return bad(404, 7003);
@@ -97,6 +109,7 @@ function makeCf(init = {}) {
         return okJ({});
       }
       if (method === 'PUT') {
+        if (st.failUpload && !n.startsWith('pf-plancheck-')) return bad(403, 10000);
         const meta = JSON.parse(await init2.body.get('metadata').text());
         if (n.startsWith('pf-plancheck-')) {
           if (st.plan === 'free') return bad(400, 100328);
@@ -116,7 +129,9 @@ function makeCf(init = {}) {
     if (path === `${A}/r2/buckets` && method === 'POST') {
       const n = JSON.parse(init2.body).name;
       if (st.buckets.has(n)) return bad(409, 10004);
-      st.buckets.add(n); return okJ({ name: n });
+      st.buckets.add(n);
+      if (st.loseBucketResponse) { st.loseBucketResponse = false; return bad(503, 10000); }
+      return okJ({ name: n });
     }
     if ((m = new RegExp(`^${A}/r2/buckets/([^/]+)/objects$`).exec(path))) return okJ({ objects: [] });
     if ((m = new RegExp(`^${A}/r2/buckets/([^/]+)$`).exec(path))) {
@@ -126,6 +141,7 @@ function makeCf(init = {}) {
     }
     if (path === `${A}/storage/kv/namespaces` && method === 'POST') {
       const t = JSON.parse(init2.body).title;
+      if (st.kvCreateDenied) return bad(403, 10000);
       if ([...st.kvs.values()].includes(t)) return bad(409, 10014);
       const id = `kv${String(st.seq++).padStart(30, '0')}`;
       st.kvs.set(id, t); return okJ({ id, title: t });
@@ -994,6 +1010,101 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('published wp without a b-dosql pin refuses before any release downloads or Cloudflare writes',
     refused.code === 2 && /sha256Wp/.test(refused.err) && unpinned.asked.length === 0
     && missing.writes().length === 0, refused.thrown?.message || refused.err);
+}
+
+// Doctor reads Cloudflare and the homepage, with no Cloudflare writes or credentials on the site request.
+{
+  const cf = makeCf({ plan: 'free' });
+  seed(cf, 'blog', [sa.TAG], WP);
+  const seen = [];
+  const extra = {
+    loadBundle: async (kind) => ({ kind, tag: 'v9.9.9' }),
+    siteFetchImpl: async (url, init) => {
+      seen.push({ url, init });
+      return new Response('homepage', { status: 200 });
+    },
+  };
+  const r = await go(['doctor', 'blog'], cf, { extra });
+  const report = r.out ? JSON.parse(r.out) : {};
+  ok('worker doctor reports active version, pinned bundle and public homepage with reads only',
+    r.code === 0 && report.site?.version === 'v1' && report.bundle?.tag === 'v9.9.9'
+    && report.site?.homepageStatus === 200 && report.site?.bindings.some((b) => b.name === 'PHP_RUNTIME')
+    && cf.writes().length === 0 && seen[0]?.url === 'https://blog.acme.workers.dev/'
+    && !seen[0].init.headers && seen[0].init.redirect === 'manual', r.err);
+
+  const before = makeCf();
+  const p = await go(['doctor', '--kind', 'a'], before, { extra });
+  ok('worker doctor preflight checks the requested bundle without a paid-plan probe or a site request',
+    p.code === 0 && JSON.parse(p.out).bundle.kind === 'a' && before.writes().length === 0 && seen.length === 1, p.err);
+
+  const failed = await go(['doctor', 'blog'], cf, { extra: { ...extra, siteFetchImpl: async () => new Response(null, { status: 503 }) } });
+  ok('worker doctor returns nonzero and reports the homepage failure', failed.code === 1 && JSON.parse(failed.out).site.homepageStatus === 503, failed.err);
+}
+
+// A proof of exclusive use includes later account pages, dispatch namespaces and Pages.
+for (const [kind, inventory] of [
+  ['a Worker on page two', { listPages: [['blog'], ['other']] }],
+  ['a dispatch Worker', { dispatch: [{ type: 'r2_bucket', name: 'ALIAS', bucket_name: 'pf-sa-blog-media' }] }],
+  ['a Pages preview', { pages: [{ deployment_configs: { preview: { r2_buckets: { ALIAS: { name: 'pf-sa-blog-media' } } } } }] }],
+  ['an unreadable Pages inventory', { pagesDenied: true }],
+]) {
+  const cf = makeCf(inventory);
+  seed(cf, 'blog', [sa.TAG], WP);
+  if (inventory.listPages) seed(cf, 'other', [], [{ type: 'r2_bucket', name: 'ALIAS', bucket_name: 'pf-sa-blog-media' }]);
+  cf.buckets.add('pf-sa-blog-media');
+  const result = await go(['remove', 'blog', '--delete-data'], cf);
+  ok(`worker remove retains media when sharing is found or unproven in ${kind}`,
+    result.code === 3 && cf.buckets.has('pf-sa-blog-media') && !deletes(cf).some((line) => line.includes('/r2/')), result.err);
+}
+
+// The explicit retry file scopes resource names to a single add and survives a refusal before upload.
+{
+  const stateFile = join(work, 'blog.retry.json');
+  const args = ['add', '--kind', 'wp', 'blog', '--retry-file', stateFile];
+  const cf = makeCf({ loseBucketResponse: true, kvCreateDenied: true });
+  const first = await go(args, cf);
+  const bucket = [...cf.buckets][0];
+  ok('worker add records a retry before R2 creation and accepts its lost reply without adopting the legacy bucket',
+    first.thrown && typeof bucket === 'string' && /^pf-sa-blog-media-[a-f0-9]{20}$/.test(bucket)
+    && existsSync(stateFile) && !cf.scripts.has('blog'), first.err);
+
+  const wrong = await go(['add', '--kind', 'wp', 'another', '--retry-file', stateFile], cf);
+  ok('worker add refuses a retry file for a different site', wrong.code === 2 && /retry file.*different/i.test(wrong.err), wrong.err);
+  cf.kvCreateDenied = false;
+  const second = await go(args, cf);
+  ok('worker add retries using the same R2 bucket and completes once', second.code === 0 && cf.buckets.size === 1
+    && cf.scripts.get('blog')?.bindings.find((b) => b.name === 'MEDIA')?.bucket_name === bucket && !existsSync(stateFile), second.err);
+  const removed = await go(['remove', 'blog', '--delete-data'], cf);
+  ok('worker remove recognizes and cleans up the resources recorded on the resumed Worker',
+    removed.code === 0 && cf.buckets.size === 0 && cf.kvs.size === 0, removed.err);
+}
+
+{
+  const stateFile = join(work, 'upload-started.retry.json');
+  const args = ['add', '--kind', 'wp', 'blog', '--retry-file', stateFile];
+  const locked = makeCf();
+  writeFileSync(stateFile + '.lock', 'held', { mode: 0o600 });
+  const concurrent = await go(args, locked);
+  ok('worker add refuses a retry file used by another invocation before any write',
+    concurrent.code === 2 && /locked/.test(concurrent.err) && locked.writes().length === 0);
+  rmSync(stateFile + '.lock');
+
+  const garbage = 'private-text-from-the-wrong-file';
+  writeFileSync(stateFile, garbage, { mode: 0o600 });
+  const invalid = await go(args, locked);
+  ok('worker add does not echo contents of an invalid retry file',
+    invalid.code === 2 && /not valid JSON/.test(invalid.err) && !invalid.err.includes(garbage) && locked.writes().length === 0);
+  rmSync(stateFile);
+
+  const failed = makeCf({ failUpload: true });
+  const first = await go(args, failed);
+  ok('worker add records upload start even when Cloudflare refuses the operation',
+    first.thrown && existsSync(stateFile + '.upload') && !failed.scripts.has('blog'));
+  failed.failUpload = false;
+  const before = failed.writes().length;
+  const second = await go(args, failed);
+  ok('worker add does not repeat an uncertain Worker upload', second.code === 2
+    && /already reached the Worker upload/.test(second.err) && failed.writes().length === before, second.err);
 }
 
 done();

@@ -25,7 +25,7 @@ for (const [label, mod] of [['provision', m], ['vendored copy', vend]]) {
 
 // ---- #1611: the b-dosql kind. Each path RUNS, and each is red when its line is removed. ----
 const { spawnSync } = await import('node:child_process');
-const { mkdtempSync, readFileSync } = await import('node:fs');
+const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
 const { tmpdir } = await import('node:os');
 const { dirname, join } = await import('node:path');
 const { fileURLToPath } = await import('node:url');
@@ -63,12 +63,14 @@ for (const [label, fn] of [['server-config', buildServerCfg], ['vendored server-
 }
 // The CLI (the real process, the golden stand-in API, no network), kind wp.
 const cli = (extra) => {
-  const cap = join(mkdtempSync(join(tmpdir(), 'pf1611-')), 'cap.json');
-  const r = spawnSync(process.execPath, ['--import', join(ROOT, 'deploy/tests/render-golden/cli-preload.mjs'), 'deploy/provision/cli.mjs', 'add', '--kind', 'wp', 'store'], {
+  const dir = mkdtempSync(join(tmpdir(), 'pf1611-'));
+  const cap = join(dir, 'cap.json');
+  const r = spawnSync(process.execPath, ['--import', join(ROOT, 'deploy/tests/render-golden/cli-preload.mjs'), 'deploy/provision/cli.mjs', 'add', '--kind', 'wp', 'store', '--admin-file', join(dir, 'admin.json')], {
     cwd: ROOT, encoding: 'utf8',
     env: { PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', CLOUDFLARE_API_TOKEN: 'token-test-not-real', WFP_KV_ID: '0123456789abcdef0123456789abcdef', WFP_SAAS_ZONE_ID: 'fedcba9876543210fedcba9876543210', WFP_SUBDOMAIN: 'sub', WP_HOSTNAME: 'store.example.com', SITE_ORIGIN: 'https://store.example.com', BDOSQL_BUNDLE_DIR: join(ROOT, 'deploy/tests/render-golden/bundle'), GOLDEN_CAPTURE: cap, ...extra },
   });
   let calls = null; try { calls = JSON.parse(readFileSync(cap, 'utf8')); } catch { calls = null; }
+  rmSync(dir, { recursive: true, force: true });
   const put = calls && calls.find((c) => c.method === 'PUT' && /\/scripts\/site-store$/.test(c.path));
   return { status: r.status, stderr: r.stderr || '', text: put ? text(put.body.metadata.bindings, 'LAZY_ARENA') : null, put: !!put };
 };
