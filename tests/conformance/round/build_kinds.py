@@ -15,7 +15,11 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import re  # noqa: E402
+import kinds as K  # noqa: E402
 from kinds import Refused, fake_id, TEST_ACCOUNT  # noqa: E402
+
+GROUP_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
 def _index(groups):
@@ -39,9 +43,15 @@ def build(template, account, groups=None, fake_ids=False):
     ids = {} if fake_ids else _index(groups)
     bad, names, out = [], set(), {}
     for k, c in template.items():
+        # MUST 8, 22: the permission names are bound to the code (K.PERMISSIONS). A template file cannot add a name (API Tokens Write would let a box token mint),
+        # and the allow list below is made from the code too, so it limits the template instead of copying it.
+        if k not in K.PERMISSIONS:
+            raise Refused("KIND_KEY_UNKNOWN", "a kind key is not one of the fixed kinds", k)
         c = copy.deepcopy(c)
         cf = c["cf"]
         nm = cf.pop("permission_names")
+        if nm != K.PERMISSIONS[k]:
+            raise Refused("PERMISSIONS_NOT_FIXED", "the permission names of a kind are not the fixed list in code", k)
         pg = []
         for n in nm:
             names.add(n)
@@ -51,13 +61,16 @@ def build(template, account, groups=None, fake_ids=False):
                 v = ids.get(n) or []
                 if len(v) != 1:
                     bad.append(k)
+                elif not isinstance(v[0], str) or GROUP_ID_RE.fullmatch(v[0]) is None:
+                    raise Refused("GROUP_ID_BAD", "a permission group id is not 32 lowercase hex", k)
                 else:
                     pg.append({"id": v[0]})
         cf["policies"] = [{"effect": "allow", "resources": {"com.cloudflare.api.account.%s" % account: "*"}, "permission_groups": pg}]
         out[k] = c
     if bad:
         raise Refused("PERMISSION_NOT_ONCE", "a permission name is not in the groups listing exactly once", sorted(set(bad))[0])
-    return out, {"names": sorted(names)}
+    allow = sorted({n for k in out for n in K.PERMISSIONS[k]})
+    return out, {"names": allow}
 
 
 def main(argv):

@@ -97,9 +97,32 @@ try:
     refuses("a fork sha is refused", "SHA_NOT_ABOVE_FLOOR", S.check_sha, repo, FORK, floor=B)
     check("a floor this clone does not hold makes every sha not above it", S.above_floor(repo, C, FORK) is False)
 
+    # a tag or a branch named origin/main must not shadow the remote-tracking branch (ernst r2766 blocking 1): D is unmerged and stays unmerged
+    check("the default main ref is the FULL name", S.MAIN_REF == "refs/remotes/origin/main")
+    git(repo, "tag", "origin/main", D)
+    check("instrument: the SHORT name origin/main now resolves to the planted tag, so the old default would have said merged", S.is_merged(repo, D, "origin/main") is True)
+    check("a TAG named origin/main on an unmerged commit reads unmerged", S.is_merged(repo, D) is False and S.check_sha(repo, D, floor=B) == "unmerged")
+    git(repo, "tag", "-d", "origin/main")
+    git(repo, "branch", "origin/main", D)
+    check("instrument: the short name resolves to the planted branch too", S.is_merged(repo, D, "origin/main") is True)
+    check("a BRANCH named origin/main on an unmerged commit reads unmerged", S.is_merged(repo, D) is False and S.check_sha(repo, D, floor=B) == "unmerged")
+    git(repo, "branch", "-D", "origin/main")
+    check("control: with the shadows gone a merged sha still reads merged", S.check_sha(repo, C, floor=B) == "merged")
+
+    # first-parent: the commits of a PR that landed by a merge commit are reachable from main but were never the reviewed head
+    git(repo, "merge", "-q", "--no-ff", "side", "-m", "merge side")
+    MC = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-ref", "refs/remotes/origin/main", MC)
+    check("instrument: D is now an ancestor of main", subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", D, MC], env=ENV).returncode == 0)
+    check("a middle commit of a merge-commit landing reads unmerged", S.is_merged(repo, D) is False and S.check_sha(repo, D, floor=B) == "unmerged")
+    check("the merge commit and the first-parent commits read merged", S.check_sha(repo, MC, floor=B) == "merged" and S.check_sha(repo, C, floor=B) == "merged")
+    SQ = commit(repo, "squash landing")   # what the merge queue does: one commit on the line
+    git(repo, "update-ref", "refs/remotes/origin/main", SQ)
+    check("a squash-landed commit (on the first-parent line) reads merged", S.check_sha(repo, SQ, floor=B) == "merged")
+
     # the instrument and the environment
     refuses("a path that is not a git repo is GIT_FAILED, not 'unmerged'", "GIT_FAILED", S.is_merged, os.path.join(T, "nope"), C)
-    refuses("a missing origin/main is MAIN_REF_MISSING, not 'unmerged'", "MAIN_REF_MISSING", S.is_merged, repo, C, "origin/nothere")
+    refuses("a missing origin/main is MAIN_REF_MISSING, not 'unmerged'", "MAIN_REF_MISSING", S.is_merged, repo, C, "refs/remotes/origin/nothere")
     check("no shell was started by the planted path (no 'pwned' file)", not os.path.exists(os.path.join(os.getcwd(), "pwned")) and not os.path.exists(os.path.join(T, "pwned")))
     src = open(os.path.join(HERE, "sha.py")).read()
     check("sha.py never starts a shell", "shell=True" not in src and "os.system" not in src and "Popen" not in src)

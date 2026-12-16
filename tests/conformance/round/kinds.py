@@ -55,7 +55,7 @@ _SAFE_SUBJECT = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 def safe(subject):
     """A job or kind name that looks like one, else "?". Nothing a dispatcher or a box typed reaches a log through here."""
-    return subject if isinstance(subject, str) and _SAFE_SUBJECT.match(subject) else "?"
+    return subject if isinstance(subject, str) and _SAFE_SUBJECT.fullmatch(subject) else "?"
 
 
 class Refused(Exception):
@@ -103,15 +103,23 @@ def fake_id(name):
     return hashlib.sha256(name.encode()).hexdigest()[:32]
 
 
+ARM_SECS_MIN, ARM_SECS_MAX = 1800, 36000   # the range box-job.sh accepts (line 627)
+
+
 def budget(inputs):
-    """The time the token must outlive: the formula of box-job.sh and of check-kinds.py."""
-    arms = inputs.get("ARMS", "wp wc wc-api").split()
-    secs = int(inputs.get("ARM_SECS", "36000"))
+    """The time the token must outlive: the formula of box-job.sh and of check-kinds.py. A bad ARMS or ARM_SECS is a fixed Refused code that never holds the value (MUST 25e)."""
+    a, s = inputs.get("ARMS", "wp wc wc-api"), inputs.get("ARM_SECS", "36000")
+    if not isinstance(a, str):
+        raise Refused("ARMS_BAD", "ARMS is not a string")
+    if not isinstance(s, str) or re.fullmatch(r"[0-9]{1,6}", s) is None or not ARM_SECS_MIN <= int(s) <= ARM_SECS_MAX:
+        raise Refused("ARM_SECS_BAD", "ARM_SECS is not a whole number of seconds from 1800 to 36000")
+    arms, secs = a.split(), int(s)
     return sum(a in SUITE_ARMS for a in arms) * secs + sum(ARM_BOUND_S.get(a, 0) for a in arms if a in ARM_BOUND_S) + INSTALL_S
 
 
 def has_suite_arm(inputs):
-    return any(a in SUITE_ARMS for a in inputs.get("ARMS", "wp wc wc-api").split())
+    a = inputs.get("ARMS", "wp wc wc-api")
+    return isinstance(a, str) and any(x in SUITE_ARMS for x in a.split())
 
 
 def life_for(inputs, mode):

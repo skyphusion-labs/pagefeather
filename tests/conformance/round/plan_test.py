@@ -167,6 +167,26 @@ refuses("an empty template", "TEMPLATE_BAD", BK.build, {}, K.TEST_ACCOUNT, group
 fk = {ln: BK.build(t, K.TEST_ACCOUNT, fake_ids=True)[0] for ln, t in res["kinds"].items()}
 check("fake ids are sha256(name)[:32]", fk["p"]["paid-dosql"]["cf"]["policies"][0]["permission_groups"][0]["id"] == hashlib.sha256(b"Workers Scripts Write").hexdigest()[:32])
 
+for label, tmpl, code in (
+        ("a kind key that is not in the fixed list", dict(res["kinds"]["p"], evil=copy.deepcopy(res["kinds"]["p"]["paid-dosql"])), "KIND_KEY_UNKNOWN"),
+        ("a template with one more permission name (API Tokens Write)", mutated(res["kinds"]["p"], lambda t: t["paid-dosql"]["cf"]["permission_names"].append("API Tokens Write")), "PERMISSIONS_NOT_FIXED"),
+        ("a template with one name fewer", mutated(res["kinds"]["p"], lambda t: t["paid-dosql"]["cf"]["permission_names"].pop()), "PERMISSIONS_NOT_FIXED")):
+    refuses(label, code, BK.build, tmpl, K.TEST_ACCOUNT, groups)
+    refuses(label + " (fake ids too)", code, BK.build, tmpl, K.TEST_ACCOUNT, None, True)
+for gid in (None, "xyz", "A" * 32, "a" * 31, "a" * 33, 12, "a" * 31 + "\n"):
+    refuses("a group id that is not 32 lowercase hex %r" % (gid,), "GROUP_ID_BAD", BK.build, res["kinds"]["p"], K.TEST_ACCOUNT,
+            [dict(g, id=gid) if g["name"] == "Workers Scripts Write" else g for g in groups])
+check("the allow list is made from the code, not from the template", BK.build(res["kinds"]["p"], K.TEST_ACCOUNT, groups)[1]["names"] == sorted({n for k in res["kinds"]["p"] for n in K.PERMISSIONS[k]}))
+
+# ---- bad ARM_SECS and ARMS are fixed refusals, never a raw ValueError that holds the value (MUST 25e) ----
+for v in ("abc", "1e3", "-5", "99999999", "1799", "36001", "", " 1800", "1800\n", 1800, None):
+    e = refuses("ARM_SECS %r" % (v,), "ARM_SECS_BAD", K.budget, {"ARMS": "wp", "ARM_SECS": v})
+    check("the ARM_SECS refusal holds no input value", e is not None and "abc" not in str(e) and "99999999" not in str(e))
+refuses("ARMS that is not a string", "ARMS_BAD", K.budget, {"ARMS": 5})
+refuses("a plan whose ARM_SECS is not a number", "ARM_SECS_BAD", P.validate_plan, mutated(good, lambda p: job(p, "w-kind-a")["inputs"].update(ARM_SECS="abc")))
+check("check_kinds reports a bad ARM_SECS as a problem, not an exception", "ARM_SECS_BAD" in [c for c, _, _ in CK.check(mutated(res["plan"], lambda p: job(p, "w-kind-a")["inputs"].update(ARM_SECS="abc")), res["assign"], built)])
+check("safe() takes a name and nothing with a trailing newline", K.safe("w-kind-a") == "w-kind-a" and K.safe("w-kind-a\n") == "?" and K.safe("a b") == "?" and K.safe(None) == "?")
+
 # ---- check_kinds -----------------------------------------------------------------------------------------------------
 plan, assign = res["plan"], res["assign"]
 check("control: check_kinds is clean on the real ids", CK.check(plan, assign, built) == [])

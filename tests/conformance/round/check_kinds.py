@@ -34,7 +34,11 @@ def check(plan, assign, kinds_by_lane, browser_run_id=K.BROWSER_RUN_WRITE_ID):
             continue
         used[ln].add(kn)
         i = j.get("inputs", {})
-        b = K.budget(i)
+        try:
+            b = K.budget(i)
+        except K.Refused as e:
+            bad.append((e.code, n, e.text))
+            continue
         cf = k.get("cf", {})
         ttl = j.get("token_ttl_s", (plan.get("lanes", {}).get(ln) or {}).get("token_ttl_s"))
         if cf.get("life_s") != ttl:
