@@ -20,6 +20,11 @@ This checks the file the way no single job can check itself:
      steps; the workflow has no path filter and no `concurrency` but the one pull_request-only form (#2632); every job line parses (a trailing
      comment on a job id is fine; anything else that hides a job is a failure).
   8. The `coverage` checkout has `persist-credentials: false`.
+  9. The Terraform zip cache step and the install step are the pinned text (CACHE_LINES, INSTALL_LINES, #2635, ernst
+     TM-CT1216-13): the cache is read back by an exact key, no `restore-keys` in any setup step, and the install step
+     checks the pinned sha256 on every path (cache hit or download) before it unzips.
+ 10. A step key may be in more than one part only if it is a setup or state step a part must repeat (COPY_KEYS); any
+     other step runs in exactly one part, and in no part twice (#2635: the balancer moves steps, it never copies a test).
 
   python3 -I tests/ci/ci_split.py              check the repo (exit 1 on a failure)
   python3 -I tests/ci/ci_split.py --list FILE JOB...   print the step keys of those jobs, in order
@@ -38,8 +43,49 @@ SETUP = (
     "uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
     "run: php -v",
     "uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=22]",
+    "Cache the Terraform zip (#2635)",
     "Install Terraform 1.17.1 (checksum-verified)",
 )
+# A step key a part may repeat: the setup steps, the driver clone, the two npm ci installs and the provider cache pair of the
+# parts that run terraform init. Every other step key is in exactly one part.
+NPM_KEY = "Install the runtime locked dependencies, as the earlier engine steps leave them (#2635)"
+COPY_KEYS = frozenset(SETUP + (
+    "Fetch the SQLite driver",
+    NPM_KEY,
+    "b-dosql Worker dependencies, as locked (for the arena test)",
+    "uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
+    "Warm the Terraform provider cache (bounded retry, #2071)",
+))
+# The two setup steps that carry the Terraform zip (#2635, ernst TM-CT1216-13), pinned line for line (comments and blank lines
+# are skipped). Any edit of them is a change to these constants in the same PR, which is the reviewed act. The cache key holds
+# the pinned sha256 and has no restore-keys; the install step checks that sha256 on a hit and on a download, before the unzip.
+CACHE_LINES = [
+    '      - name: Cache the Terraform zip (#2635)',
+    '        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0',
+    '        with:',
+    '          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip',
+    '          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061',
+]
+INSTALL_LINES = [
+    '      - name: Install Terraform 1.17.1 (checksum-verified)',
+    '        run: |',
+    '          set -euo pipefail',
+    '          ver=1.17.1',
+    '          zip="terraform_${ver}_linux_amd64.zip"',
+    '          src=cache',
+    '          [ -e "$RUNNER_TEMP/$zip" ] || src=download',
+    '          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"',
+    '          if [ "$src" = download ]; then',
+    '            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"',
+    '          fi',
+    '          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then',
+    '            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"',
+    '            exit 1',
+    '          fi',
+    '          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin',
+    '          terraform version',
+]
+
 STEP_KEY = re.compile(r"^( {6}- | {8})(if|continue-on-error):", re.M)
 EXTRA = ("The ci split gate, every part behind the one ci check (#1844)",)
 
@@ -190,7 +236,7 @@ def parse_full(text):
         m = re.match(r"^      - (.*)$", line)
         if m:
             first = m.group(1)
-            step = {"first": first, "key": None}
+            step = {"first": first, "key": None, "lines": [line]}
             mk = re.match(r"^name:\s*(.*)$", first)
             if mk:
                 step["key"] = unquote(mk.group(1))
@@ -204,11 +250,14 @@ def parse_full(text):
                     step["key"] = "run: " + mk.group(1).strip() if mk else "?: " + first
             job["steps"].append(step)
             continue
+        if step is not None:
+            step["lines"].append(line)
         if step is not None and step.get("uses"):
             m = re.match(r"^          (node-version|python-version):\s*(.*)$", line)
             if m:
                 step["key"] += " [%s=%s]" % (m.group(1), unquote(m.group(2)))
     for j in jobs.values():
+        j["step_text"] = ["\n".join(s["lines"]) for s in j["steps"]]
         j["steps"] = [s["key"] for s in j["steps"]]
     return jobs, bad
 
@@ -242,6 +291,28 @@ def ascii_errs(text):
             return ["ci.yml has a byte that is not printable ASCII or LF: 0x%02X at line %d, column %d (byte offset %d); "
                     "only 0x20 to 0x7E and LF are allowed, so a lookalike, a tab, a NUL, a DEL or a BOM cannot hide in the file" % (b, line, col, i)]
     return []
+
+
+def code_lines(text):
+    return [l for l in text.split("\n") if l.strip() and not l.lstrip().startswith("#")]
+
+
+def setup_errs(p, job):
+    """The Terraform zip cache and install steps of one part (#2635, ernst TM-CT1216-13)."""
+    errs = []
+    texts = job["step_text"]
+    for i, k in enumerate(job["steps"]):
+        if (i < len(SETUP) or k in ("Fetch the SQLite driver", NPM_KEY)) and re.search(r"restore-keys\s*:", texts[i]):
+            errs.append("part %s step %d (%r) has restore-keys: a cached setup input is read back by its exact key only, "
+                        "or an older entry another job saved is restored in its place (ernst TM-CT1216-13)" % (p, i + 1, k))
+    if len(texts) >= len(SETUP):
+        if code_lines(texts[3]) != CACHE_LINES:
+            errs.append("part %s: the Terraform zip cache step is not the pinned text in tests/ci/ci_split.py (CACHE_LINES): "
+                        "the action sha, the path, the key or an extra line (if, with, restore-keys) changed" % p)
+        if code_lines(texts[4]) != INSTALL_LINES:
+            errs.append("part %s: the Terraform install step is not the pinned text in tests/ci/ci_split.py (INSTALL_LINES): "
+                        "it must check the pinned sha256 on a cache hit and on a download, before the unzip" % p)
+    return errs
 
 
 def check(ci_text, others, baseline, nightly=None):
@@ -324,6 +395,18 @@ def check(ci_text, others, baseline, nightly=None):
             errs.append("part %s does not open with the setup steps (checkout, php -v, Node 22, Terraform); restore them" % p)
         if "persist-credentials: false" not in "\n".join(jobs[p]["lines"]):
             errs.append("part %s checks out with persist credentials" % p)
+        errs.extend(setup_errs(p, jobs[p]))
+        dup = sorted(k for k in set(jobs[p]["steps"]) if jobs[p]["steps"].count(k) > 1)
+        if dup:
+            errs.append("part %s runs a step twice: %r; a step runs once in a part" % (p, dup[0]))
+    in_parts = {}
+    for p in parts:
+        for k in set(jobs[p]["steps"]):
+            in_parts.setdefault(k, []).append(p)
+    for k, ps in sorted(in_parts.items()):
+        if len(ps) > 1 and k not in COPY_KEYS:
+            errs.append("step %r is in %d parts (%s); only a setup or state step may be repeated (COPY_KEYS in tests/ci/ci_split.py), "
+                        "so a step that was moved must be left in exactly one part" % (k, len(ps), ", ".join(ps)))
     cov = "\n".join(jobs["coverage"]["lines"]) if "coverage" in jobs else ""
     if "persist-credentials: false" not in cov:
         errs.append("the coverage job checks out with persist credentials; add `with: persist-credentials: false`")
