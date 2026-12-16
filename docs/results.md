@@ -1052,6 +1052,10 @@ provider still need verification.
 | Gcore WASI WordPress backup retry | FastEdge PAYG EUR and isolated D1 | 2026-12-16 | n/a | Replace the destination Worker and confirm an empty bridge before retrying the source browser smoke. | The replacement bridge returned 204 at revision 0. The source login request returned 532 before export. |
 | Gcore WASI WordPress content restore to a fresh site | FastEdge PAYG EUR and isolated D1 | 2026-12-16 | n/a | Create the files through WordPress REST, export them, then restore into the new site and read back the result. | Restore saved two files at revision 1. The fresh hostname served the edited post through WordPress home and REST and refused setup replay. Destination login timed out. Independent D1 read-back at revision 2 found the restored post and original PNG and WOFF2 bytes. |
 | Gcore WASI WordPress browser restore repeat | FastEdge PAYG EUR and isolated D1 | 2026-12-16 | n/a | Repeat source creation before checking restored browser downloads. | Source media creation returned 532 before export. All disposable resources from these attempts were removed. |
+| Gcore WASI HTTP socket control | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the standard WASI HTTP control from `socket-probe.sh`. | The app returned 204 and reported the control marker. The app and binary were removed. |
+| Gcore WASI TCP socket creation | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the component that imports and calls `wasi:sockets/tcp-create-socket`. | The app returned 204 and reported `access-denied`. The local FastEdge runner reported the same result. The app and binary were removed. |
+
+[Live FastEdge TCP capability results](results-raw/wasi-gcore-sockets-2026-12-16.json)
 
 [Live FastEdge export and restore results](results-raw/wasi-gcore-backup-2026-12-16.json)
 

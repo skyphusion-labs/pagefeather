@@ -80,6 +80,11 @@ the file download checks. Production file storage, multipart uploads,
 and repeatable browser recovery remain open.
 [Live export and restore results](../../docs/results-raw/wasi-gcore-backup-2026-12-16.json)
 
+The hosted PAYG socket probe got `access-denied` from standard WASI
+TCP socket creation. A direct managed MySQL connection remains
+unverified on this host.
+[Live TCP capability results](../../docs/research/wasi-fastedge-sockets-2026-12-16.md)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and
