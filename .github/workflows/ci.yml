@@ -1364,9 +1364,18 @@ jobs:
         # deploy/bunny/terraform, deploy/bunny/terraform/upstash and tests/ssh-source each hold a *.tftest.hcl that no step ran. Plan only,
         # no credential; the only network use is the provider download. The count of passed runs must be above zero for each root.
         run: bash deploy/tests/tftest-roots-test.sh
+      - name: deploy Terraform locks hold every platform's hashes (issue #1382)
+        # A lock with one platform's h1 hash is rewritten by terraform init on another platform, so the clone is dirty and
+        # every build is stamped -dirty. terraform providers lock for linux and darwin, amd64 and arm64, must add nothing.
+        run: deploy/tests/tf-lock-platforms-test.sh
+      # Node 26 for the research/bunny-edge tests below: Uint8Array.toHex is in Node 25 and later, not in Node 22 (#1867). It is the last setup in this part.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26'
       - name: research/bunny-edge tests (#1867)
         # Each test is named, not globbed: tests/ci/tests_wired.py counts a name, so a new test file turns it red until it is added here.
-        # The node tests import the engine's helpers from runtime/ (fflate, image-size), which the install step above provides, and
+        # Node 26, set just above: the tests use Uint8Array.toHex, which Node 22 lacks (seen in the first run of this PR; the Bunny runtime is Deno, which has it). The part
+        # runs this last, so no other step sees Node 26. The node tests import the engine's helpers from runtime/ (fflate, image-size), which the install step above provides, and
         # mysql.mjs imports runtime/mysql-lean.js, which is an ES module only under the lean loader (as the step that runs mysql-lean-bridge.test.mjs).
         # #2629 stays open for a test that drives the real QStash Receiver; these are the tests that already exist.
         run: |
@@ -1382,10 +1391,6 @@ jobs:
             research/bunny-edge/upstash.test.mjs \
             research/bunny-edge/conformance-auth.test.cjs
           python3 -I research/bunny-edge/deploy-example-test.py
-      - name: deploy Terraform locks hold every platform's hashes (issue #1382)
-        # A lock with one platform's h1 hash is rewritten by terraform init on another platform, so the clone is dirty and
-        # every build is stamped -dirty. terraform providers lock for linux and darwin, amd64 and arm64, must add nothing.
-        run: deploy/tests/tf-lock-platforms-test.sh
   ci-rest-b:
     # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
     # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.
