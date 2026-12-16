@@ -5,7 +5,7 @@
     B=<site origin> ADMIN_PASSWORD=<admin> [EXPECT_DB_VERSION=64486] python3 -I tests/conformance/upgrade-check.py check <before.json> <after.json>
 
 `seed` runs on the site the OLD release built. It logs in through the form, adds content over REST (posts, pages, users, media, and a
-WooCommerce product when WooCommerce answers), then READS BACK what it wrote: the counts of posts, pages, users and media (and products),
+WooCommerce product; a site where WooCommerce does not answer FAILS), then READS BACK what it wrote: the counts of posts, pages, users and media (and products),
 the `db_version` option, the status of the front page and of the product page. Everything goes to <before.json>.
 `check` runs after the NEW release was deployed over that site. It logs in, loads wp-admin (a site whose `db_version` is behind the code
 redirects to wp-admin/upgrade.php; the check follows it and runs step 1, as an administrator's first load does), then reads the same
@@ -16,7 +16,8 @@ things back and compares. It exits 1 and names each failed check:
   db-version         `db_version` after equals EXPECT_DB_VERSION (the code's $wp_db_version; default 64486, WordPress 7.2)
   counts-equal       the post, page, user and media counts (and the product count) after equal the counts before
   front-page         GET / answers 200
-  product-page       the product's permalink answers 200 (only when a product was made; WooCommerce not installed = not run, said so)
+  product-made       (seed) the product was made, status 201; WooCommerce missing FAILS, it is not a skip
+  product-page       the product's permalink answers 200; a before file with no product FAILS
 
 `db_version` is read from wp-admin/options.php (the All Settings page lists the option). If that page does not show it the check
 FAILS as "could not measure"; it never guesses. WHAT THIS CANNOT SEE: it reads through the site, so a database that answers
@@ -189,7 +190,7 @@ def seed(out):
         product = {"id": j.get("id"), "path": urllib.parse.urlsplit(j["permalink"]).path}
         say("product made: id %s path %s" % (product["id"], product["path"]))
     else:
-        say("no product made (wc/v3/products answered %s): WooCommerce is not installed or not reachable; the product page row is not run" % c)
+        check("product-made", False, "wc/v3/products answered %s, not 201: no product, so the product page and the product count cannot be measured" % c)
     st = read_state(o, n)
     check("db-version-read", st["db_version"] is not None, "db_version %s" % st["db_version"] if st["db_version"] is not None else "could not measure: wp-admin/options.php does not show db_version")
     check("counts-read", all(st["counts"][k] is not None for k in ("posts", "pages", "users", "media")), json.dumps(st["counts"], sort_keys=True))
@@ -231,8 +232,8 @@ def check_after(before_path, out):
     check("db-version-moved", a_ver is not None and b_ver is not None and a_ver != b_ver, "before %s, after %s" % (b_ver, a_ver))
     check("db-version", a_ver == expect, "after %s, expected %s%s" % (a_ver, expect, "" if a_ver is not None else " (could not measure: wp-admin/options.php does not show db_version)"))
     bc, ac = before.get("counts", {}), st["counts"]
-    keys = [k for k in ("posts", "pages", "users", "media", "products") if bc.get(k) is not None or ac.get(k) is not None]
-    diff = [k for k in keys if bc.get(k) != ac.get(k) or ac.get(k) is None]
+    keys = ["posts", "pages", "users", "media", "products"]   # a count that is None on either side is could-not-measure: it FAILS
+    diff = [k for k in keys if bc.get(k) is None or ac.get(k) is None or bc.get(k) != ac.get(k)]
     check("counts-equal", bool(keys) and not diff, "before %s, after %s%s" % (json.dumps(bc, sort_keys=True), json.dumps(ac, sort_keys=True), ("; differs or unreadable: " + ",".join(diff)) if diff else ""))
     check("front-page", st["front_page"] == 200, "HTTP %s" % st["front_page"])
     prod = before.get("product")
@@ -240,7 +241,7 @@ def check_after(before_path, out):
         st["product"] = dict(prod, status=status_of(jar(), prod["path"]))
         check("product-page", st["product"]["status"] == 200, "HTTP %s" % st["product"]["status"])
     else:
-        say("product-page: not run (no product was made before the upgrade: WooCommerce was not reachable)")
+        check("product-page", False, "the before file has no product: could not measure, never a pass")
     finish(out, st)
 
 

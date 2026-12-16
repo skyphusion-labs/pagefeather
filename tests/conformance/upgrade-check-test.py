@@ -14,6 +14,7 @@ CHECK = os.path.join(HERE, "upgrade-check.py")
 
 class Site:
     def __init__(self):
+        self.no_woo = False
         self.db, self.code, self.lose, self.product_status, self.hide_db, self.counts = 61833, 64486, 0, 200, False, {"posts": 1, "pages": 1, "users": 1, "media": 0, "products": 0}
 
 
@@ -37,6 +38,8 @@ def handler(site):
             if u.path == "/":
                 if route:
                     key = {"/wp/v2/posts": "posts", "/wp/v2/pages": "pages", "/wp/v2/users": "users", "/wp/v2/media": "media", "/wc/v3/products": "products"}.get(route)
+                    if key == "products" and site.no_woo:
+                        return self.send(404)
                     return self.send(200, b"[]", {"X-WP-Total": str(site.counts[key])}) if key else self.send(404)
                 return self.send(200, b"home")
             if u.path == "/wp-login.php":
@@ -68,6 +71,8 @@ def handler(site):
             if u.path == "/wp-login.php":
                 return self.send(302, b"", {"Location": "/wp-admin/"})
             key = {"/wp/v2/posts": "posts", "/wp/v2/pages": "pages", "/wp/v2/users": "users", "/wp/v2/media": "media", "/wc/v3/products": "products"}.get(route)
+            if key == "products" and site.no_woo:
+                return self.send(404)
             if key:
                 site.counts[key] += 1
                 body = {"id": 7, "permalink": "http://x/product/upgrade-probe/"} if key == "products" else {"id": 1}
@@ -107,6 +112,20 @@ def case(name, mutate, expect_fail=None, env=None):
     print("ok  ", name)
 
 
+def case_no_woo():
+    site = Site()
+    site.no_woo = True
+    with tempfile.TemporaryDirectory() as d:
+        b, a = os.path.join(d, "before.json"), os.path.join(d, "after.json")
+        r = run(site, "seed", b)
+        assert r.returncode == 1 and "FAIL product-made" in r.stdout, "WooCommerce 404: the seed must FAIL product-made: %s %s" % (r.returncode, r.stdout[-500:])
+        site2 = Site()   # a before file with no product and no product count (as a passing seed on a WooCommerce-less site once wrote)
+        json.dump({"counts": {"posts": 1, "pages": 1, "users": 1, "media": 0, "products": None}, "db_version": 61833}, open(b, "w"))
+        r = run(site2, "check", b, a)
+        assert r.returncode == 1 and "FAIL product-page" in r.stdout and "FAIL counts-equal" in r.stdout, "no product in the before file: check must FAIL product-page and counts-equal: %s %s" % (r.returncode, r.stdout[-600:])
+    print("ok   WooCommerce missing is red in the seed and in the check, never a skip")
+
+
 def main():
     case("upgrade runs and every row is equal", lambda s: None)
     case("a db_version that did not move fails", lambda s: setattr(s, "code", 61833), "db-version-moved")
@@ -114,6 +133,7 @@ def main():
     case("a lost row fails", lambda s: setattr(s, "lose", 1), "counts-equal")
     case("a dead product page fails", lambda s: setattr(s, "product_status", 500), "product-page")
     case("an options page that hides db_version is could-not-measure, never a pass", lambda s: setattr(s, "hide_db", True), "db-version")
+    case_no_woo()
     print("all upgrade-check tests passed")
 
 
