@@ -26,7 +26,8 @@ variable "server_ids" {
   }
 
   # Allow list (ernst note 5): each id names one of the five sprint servers, in the subscription given by subscription_id.
-  # A new sprint adds its server names here, in a PR.
+  # A new sprint adds its server names here, in a PR. This is the third copy of the five names (the others: tests/conformance/round/kinds.py
+  # and tests/conformance/broker/parallel.py); a new sprint changes all three.
   validation {
     condition = alltrue([
       for id in var.server_ids :
