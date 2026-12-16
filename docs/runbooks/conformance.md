@@ -105,6 +105,76 @@ Do it in this order. Read back each step.
 4. README: set `run=` on the `conformance:begin` marker, then run `python3 -I tests/ci/readme_conformance.py README.md docs/results.md`. Never edit the block by hand: CI runs `--check`.
 5. Update `docs/guide/limits.md` and the plain words under the README table.
 
+## 11. Conformance credentials (ca1216, #2758 and #2759)
+
+Threat model: #2758, comment 7786039731. Every secret lives in a GitHub ENVIRONMENT, never in a repo or org secret. The repo is public: no value, token id, account id in full or host name goes in this file. Ids stay in the lead's ledger. The lead mints, sets and reads back; a seat writes the code and this table (by-direction authority).
+
+### 11.1 The environments
+
+Set by `deploy/conformance/environments.sh` (run by a repo admin; `--dry-run` prints the bodies and makes no call; the script reads each environment back and exits non-zero on any difference). The payloads are tested by `deploy/tests/conformance-environments-test.sh`.
+
+| Environment | Branch policy | Reviewers | Holds |
+| --- | --- | --- | --- |
+| `conformance` | custom, one policy `main` (type branch) | none | every secret in 11.2 except the App key |
+| `conformance-unmerged` | none, on purpose: it gates unmerged shas, so the reviewers are the whole gate | `skyphusion`, `skyphusion-mackaye`; prevent self review | NO secret. The script reads the secret count back and refuses a non-zero one. |
+| `conformance-pr` | custom, one policy `main` | none | only the GitHub App id and private key |
+
+All three environments set `can_admins_bypass` false (lead ruling): an admin gets no skip of a rule. The script reads it back.
+
+### 11.2 The secrets
+
+"Mint?" means the credential can make other credentials. A GitHub secret name allows letters, digits and `_` only, so the MySQL secrets use the server name in upper case with `_` for `-`.
+
+| Name | Environment | Function | Scope | Mint? | End date rule | Lead reads it back by | Red case |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `CF_MINT_TOKEN` | `conformance` | START mints the per-box token; COLLECT deletes it by id | Account API Tokens Write, account `32ce15b8` only | YES (any permission on that account) | 30 days or less; rotate on the date | `GET /accounts/<32ce>/tokens/<id>`: policies, one account resource, `expires_on` | `GET` of an account other than `32ce15b8` with it answers 403 or 404 |
+| `CF_SWEEP_TOKEN` | `conformance` | COLLECT deletes owned leftovers by name | delete on the resource kinds the planner owns, `32ce15b8` only; no token rights | no | 30 days or less | same `GET` by id | `POST /accounts/<32ce>/tokens` answers 403 |
+| `CF_READ_TOKEN` | `conformance` | the baseline and drift reads | read only, `32ce15b8` only | no | 30 days or less | same `GET` by id | any `PUT`, `POST` or `DELETE` answers 403 |
+| `VULTR_API_KEY` | `conformance` | create and delete `pfbox-*` instances and firewall groups | sub-user ACL `subscriptions`, `subscriptions_view`, `provisioning`, `firewall` (see 11.4) | no | none set by Vultr; rotate at the sprint end | `GET /v2/users` as the owner: the sub-user's `acls` equal those four and nothing else | with the sub-user key, `GET /v2/billing/history`, `/v2/dns/domains` and `/v2/object-storage` answer 401 or 403 (not measured) |
+| `AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1` | `conformance` | admin login of `mr1214p-mysql-1` | that server only | no | new before the first automated run; new after each full round (ernst SHOULD 2) | `gh secret list --env conformance` shows name and date only; `cmp -s` against each `pf-mysql-test` file, exit status only (must be 1) | `cmp -s` on a seeded copy of a live file exits 0 |
+| `AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2` | `conformance` | same, `mr1214p-mysql-2` | same | no | same | same | same |
+| `AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1` | `conformance` | same, `mr1214w-mysql-1` | same | no | same | same | same |
+| `AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2` | `conformance` | same, `mr1214w-mysql-2` | same | no | same | same | same |
+| `AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3` | `conformance` | same, `mr1214w-mysql-3` | same | no | same | same | same |
+| `RESULTS_R2_ACCESS_KEY_ID`, `RESULTS_R2_SECRET_ACCESS_KEY` | `conformance` | the run record and box outputs | object read and write on the one results bucket on `b7fc7545`; nothing else | no | not set by the threat model; recommend 90 days or the sprint end | `GET /user/tokens/<id>` (the S3 key id is the token id): one policy, one bucket resource | a list of `pf-azure-mysql-tfstate` with the pair is refused (status only) |
+| `RUN_RECORD_HMAC_KEY` | `conformance` | signs the run record; COLLECT verifies it | none (no cloud use) | no | per sprint | `gh secret list --env conformance` shows the name and date; the value is never read | a record with one changed byte fails verification (tested in the broker PR) |
+| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | `conformance` | OIDC login. Not secrets: set as secrets only so the public log masks them. No client secret exists. | firewall rules on the sprint servers (11.3) | no | none (no secret to end) | `terraform output` of `deploy/conformance-azure` equals them | an exchange from a job outside the environment fails (AADSTS70021; shown by the START PR) |
+| `GH_APP_ID`, `GH_APP_PRIVATE_KEY` | `conformance-pr` only | open the results PR | the GitHub App on this repo only: contents, pull requests, issues write; NO `workflows`; in no bypass list; never a reviewer | mints 1 h installation tokens | rotate the key at the sprint end | the App page and `gh api /repos/skyphusion-labs/pagefeather/installation` as the App: one repo, the three permissions | the App cannot push a path under `.github/workflows` (GitHub refuses without `workflows`) |
+
+No Cloudflare token on `fabcb25d` is in any secret. No secret in any environment holds a `pf-mysql-test` login.
+
+### 11.3 Azure (OIDC, no secret)
+
+`deploy/conformance-azure/` makes: an app registration with no password and no certificate; ONE federated credential (issuer `https://token.actions.githubusercontent.com`, subject exactly `repo:skyphusion-labs/pagefeather:environment:conformance`, audience `api://AzureADTokenExchange`); a service principal; a custom role with only `flexibleServers/read` and `firewallRules/read|write|delete`; one role assignment per sprint server, by exact id. The variables refuse a subscription or group scope, anything under `rg-pf-mysql-test` or `wpref-rg`, and any server named `pf-mysql-test` (or with the `pf-mysql-` prefix). `deploy/conformance-azure/tests/tf-test.sh` shows each refusal red. The credential runs only in a job that names the environment `conformance`, and that environment accepts `main` only.
+
+### 11.4 Vultr ACLs
+
+Measured by the lead (GET /v2/users, 2026-12-16, lead key): the account has one user, the owner, with these ACL names: `root`, `manage_users`, `subscriptions`, `subscriptions_view`, `provisioning`, `upgrade`, `billing`, `support`, `dns`, `firewall`, `objstore`, `loadbalancer`, `vke`, `abuse`, `alerts`, `activity_logs`, `registry`. The account holds two live instances; one is the live mail host and one is Conrad's personal box. Neither is ever touched.
+
+Plan: one sub-user with API access and these ACLs only: `subscriptions`, `subscriptions_view`, `provisioning`, `firewall`. Grant none of `root`, `manage_users`, `billing`, `dns`, `objstore`, `upgrade`, `support`, `loadbalancer`, `vke`, `abuse`, `alerts`, `activity_logs`, `registry`.
+
+What the API can and cannot split:
+- It splits by area (the ACL names above). That is measured by the lead.
+- `subscriptions` is the ACL that allows destroying an instance. So this key can still destroy ANY instance on the account, the live mail host included. Vultr has no per-instance scope (from the Vultr docs; I did not measure a refusal, and I could not read the API spec: the spec URLs answered 403 on 2026-12-16).
+- Not measured: whether a sub-user key is limited to its ACLs on every endpoint (the lead reads this back: the red cases in 11.2). Not measured: whether `provisioning` without `subscriptions_view` is enough to create a box (the plan keeps both).
+- An IP allow list cannot be the control: runner addresses change.
+- Conrad ruled 2026-12-16: "we're not going to create a second vultr account". So ernst SHOULD 1 is closed. The control for the mail host is the code check of MUST 9 and 17: a Vultr delete is sent only after the label of that instance, read by id just before the delete, is `pfbox-<stem>` for a stem in a verified run record. The broker PR tests it red: a delete by a resident's id is refused.
+
+### 11.5 Lead steps (run in this order; every step ends in a read-back)
+
+Run each in your own shell. Values go from the command that makes them straight into `gh secret set` on stdin; never print or save one. `R=skyphusion-labs/pagefeather`. Check each pipe with `${PIPESTATUS[@]}`, not `$?`. A step that mints or writes in the cloud needs its CR issue first.
+
+1. **Environments.** `deploy/conformance/environments.sh --dry-run`, read the bodies, then `deploy/conformance/environments.sh` as an admin. Expect three `OK` lines and exit 0. Red case: dispatch a workflow that names `conformance` from a scratch branch; GitHub refuses it (do this once START exists).
+2. **Cloudflare tokens (account `32ce15b8` only).** With the account mint token (section 4), for each of the three: look up the permission group ids by name (`GET /accounts/$ACC/tokens/permission_groups`), then `POST /accounts/$ACC/tokens` with a name by function (`pf-conformance-mint`, `pf-conformance-sweep`, `pf-conformance-read`), one policy whose resource is `com.cloudflare.api.account.$ACC`, and `expires_on` 30 days or less ahead (`date -u -v+30d +%Y-%m-%dT%H:%M:%SZ` on macOS). Pipe `jq -r .result.value` into `gh secret set CF_MINT_TOKEN --env conformance --repo $R` (and the same for `CF_SWEEP_TOKEN`, `CF_READ_TOKEN`). Put each token id (not value) in the ledger. Read back: `GET /accounts/$ACC/tokens/<id>` shows status active, the policies, one account resource, `expires_on`. Red: the sweep token answers 403 on `POST /accounts/$ACC/tokens`. The groups for the sweep token are fixed with the COLLECT PR (#2762), which owns the list of resource kinds.
+3. **Vultr.** In the Vultr console or `POST /v2/users` (owner key): make a sub-user with `api_enabled` true and `acls` exactly `["subscriptions","subscriptions_view","provisioning","firewall"]`. Read back `GET /v2/users` as the owner: those four, nothing else. Set its API key with `gh secret set VULTR_API_KEY --env conformance --repo $R` (paste on stdin from the console; do not save it). Red: the sub-user key answers 401 or 403 on billing, DNS and object storage.
+4. **MySQL admin passwords (5).** For each sprint server: make a value of 40 or more letters and digits (`LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 48`) into a mode 600 file in your scratch; set the server's admin password from it (the azure-mysql module's write-only `TF_VAR_admin_password`, or `az mysql flexible-server update`); `gh secret set AZ_MYSQL_ADMIN_PASSWORD_<NAME> --env conformance --repo $R < file`; `cmp -s file <each pf-mysql-test credential file>` must exit 1 (exit status only, no output); then remove the file. Read back: `gh secret list --env conformance` shows the five names.
+5. **R2 key pair (account `b7fc7545`).** With the user mint token (section 4): one token whose only policy is object read and write on the one results bucket (resource `com.cloudflare.edge.r2.bucket.<account>_default_<bucket>`). The S3 access key id is the token id; the secret is the SHA-256 of the value. Set `RESULTS_R2_ACCESS_KEY_ID` and `RESULTS_R2_SECRET_ACCESS_KEY` from those two. Read back: `GET /user/tokens/<id>`. Red: list `pf-azure-mysql-tfstate` with the pair (status only); it must be refused.
+6. **Run record key.** `openssl rand -hex 32 | gh secret set RUN_RECORD_HMAC_KEY --env conformance --repo $R`. Read back: the name and date in `gh secret list --env conformance`.
+7. **Azure principal.** Under a CR issue: set `deploy/conformance-azure/backend.hcl` and a var file from `ca1216.tfvars.example`, `terraform init -backend-config=backend.hcl`, `terraform plan`, read it (one app, one federated credential, one role, one assignment per sprint server), `terraform apply`. Set `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` from `terraform output -raw client_id`, `tenant_id`, `subscription_id` with `gh secret set --env conformance`. Read back: the app has no password and no key credential; the federated credential list holds exactly one entry with the subject above; `az role assignment list --all --assignee <client id>` shows only sprint server scopes. Red (read-only, from the owner login): POST `<pf-mysql-test server id>/providers/Microsoft.Authorization/checkAccess` for the principal and the action `Microsoft.DBforMySQL/flexibleServers/firewallRules/write` must answer `NotAllowed` (not measured by me). The real `AuthorizationFailed` on a firewall write and the AADSTS70021 refusal of a job outside the environment are shown by the START PR (#2761).
+8. **GitHub App.** Create it on the repo only, with contents, pull requests and issues write and no other permission, installed on this repo only; check it is in no ruleset bypass list and is not a reviewer. Set `GH_APP_ID` and `GH_APP_PRIVATE_KEY` with `gh secret set --env conformance-pr --repo $R`. Read back: `conformance-pr` lists exactly those two names; `conformance` lists neither.
+9. **The `pf-mysql-test` baseline (MUST 30e, TM-MR1214 MUST 18).** No workflow step reads it. You read it, with your own Azure login and `curl`, before the first automated run, after it, and at clean-up, and save each read: server id, state, firewall rule names (none names a sprint), database list, and one HTTP status of `ggc.sh` (`curl -s -o /dev/null -w '%{http_code}' https://ggc.sh`). All three reads must be equal. Any difference stops the sprint.
+10. **Dates.** Write each Cloudflare token's end date in the ledger. Rotate each by that date: mint the new one, `gh secret set` over the old, read back, delete the old by id and read 404.
+
 ## Known failures and their causes
 
 | Run | Date | What failed | Cause | Fix |

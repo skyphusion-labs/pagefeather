@@ -12,7 +12,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../lib/retry.sh
 . "$ROOT/deploy/lib/retry.sh"
 PLATFORMS="linux_amd64 linux_arm64 darwin_arm64 darwin_amd64"
-ROOTS="deploy/terraform deploy/mysql deploy/wfp/terraform/shared deploy/wfp/terraform/site"
+ROOTS="deploy/terraform deploy/mysql deploy/conformance-azure deploy/wfp/terraform/shared deploy/wfp/terraform/site"
 # #1389: the test fixtures' roots too. A clone that ran their init is just as dirty for build-id.sh.
 # #1867: the bunny roots run `terraform test` in CI now; their locks must hold the linux hashes (the upstash lock held darwin_arm64 only).
 ROOTS="$ROOTS deploy/bunny/terraform deploy/bunny/terraform/upstash"
