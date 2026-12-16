@@ -341,13 +341,38 @@ def cmd_obs_on(script, ns=None, invocation_logs=False):
     import obs_settings
     desired = {"enabled": True, "head_sampling_rate": 1, "logs": {"enabled": True, "invocation_logs": bool(invocation_logs)}}
     rc = obs_settings.redact_or_off(ns or "-", script, desired)
-    got, live = obs_settings.read_obs(ns or "-", script)
-    ok = bool(got) and bool(live) and live.get("enabled") is True and (live.get("logs") or {}).get("enabled") is True and live.get("redact_query_string") is True
-    if ok and invocation_logs:
-        ok = (live.get("logs") or {}).get("invocation_logs") is True
-    print(json.dumps({"script": script, "logs_on": ok, "invocation_logs": bool(invocation_logs), "redact_or_off_rc": rc}))
+    # #2549 w11: ONE read here said logs_on false right after redact_or_off read back its own PATCH (a WfP user Worker; w10 read the same call clean).
+    # The settings read is eventually consistent, and obs_settings.landed() does not judge invocation_logs, so this reads back with the product's own
+    # delays (readback_delays, 4 tries over about 10 s) and names the field that is still wrong when it gives up.
+    why = "not read"
+    for wait in obs_settings.readback_delays():
+        if wait:
+            time.sleep(wait)
+        got, live = obs_settings.read_obs(ns or "-", script)
+        why = obs_failed_field(got, live, invocation_logs)
+        if why is None:
+            break
+    ok = why is None
+    print(json.dumps({"script": script, "logs_on": ok, "invocation_logs": bool(invocation_logs), "redact_or_off_rc": rc, "failed": why}))
     if not ok:
         sys.exit(3)
+
+
+def obs_failed_field(got, live, invocation_logs):
+    """None when the live settings are what obs-on wants, else the first field that is not (the name only, never a value)."""
+    if not got:
+        return "settings not readable"
+    if not isinstance(live, dict):
+        return "no observability block"
+    if live.get("enabled") is not True:
+        return "observability.enabled"
+    if (live.get("logs") or {}).get("enabled") is not True:
+        return "logs.enabled"
+    if live.get("redact_query_string") is not True:
+        return "redact_query_string"
+    if invocation_logs and (live.get("logs") or {}).get("invocation_logs") is not True:
+        return "logs.invocation_logs"
+    return None
 
 
 def _ns_script_gone(a, ns, script):

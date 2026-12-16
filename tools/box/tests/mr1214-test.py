@@ -918,6 +918,7 @@ if BASH:
     import types as _t
     fake_obs = _t.ModuleType("obs_settings"); fake_obs.redact_or_off = lambda ns, sc, d: 0
     fake_obs.read_obs = lambda ns, sc: (True, {"enabled": True, "logs": {"enabled": True}, "redact_query_string": True})
+    fake_obs.readback_delays = lambda: [0, 0, 0, 0]
     sys.modules["obs_settings"] = fake_obs
     def exits(f, *a):
         try: f(*a); return None
@@ -926,6 +927,19 @@ if BASH:
     check("F1 obs-on: a foreign namespace is refused", exits(lat.cmd_obs_on, "site-mr1214l-wa", "wp-wfp"), "refused: not an owned script name in an owned namespace")
     check("F1 obs-on: a foreign script in an owned namespace is refused", exits(lat.cmd_obs_on, "site-resident", "mr1214l-wa-ns"), "refused: not an owned script name in an owned namespace")
     check("F1 obs-on: a foreign plain Worker is refused", exits(lat.cmd_obs_on, "wp-dispatch"), "refused: not an owned script name")
+    # (3b) #2549 w11: the read-back after redact_or_off is retried with the product's delays, and the field that is still wrong is named
+    full = {"enabled": True, "logs": {"enabled": True, "invocation_logs": True}, "redact_query_string": True}
+    stale = {"enabled": True, "logs": {"enabled": True}, "redact_query_string": True}
+    seq = [stale, stale, full]
+    fake_obs.read_obs = lambda ns, sc: (True, seq.pop(0) if len(seq) > 1 else seq[0])
+    check("w11 obs-on: a stale first read (invocation_logs not yet set) passes on a later read", exits(lat.cmd_obs_on, "site-mr1214l-wa", "mr1214l-wa-ns", True), None)
+    reads = []
+    fake_obs.read_obs = lambda ns, sc: (reads.append(1), (True, stale))[1]
+    check("w11 obs-on: invocation_logs never set exits 3 after every read-back try", (exits(lat.cmd_obs_on, "site-mr1214l-wa", "mr1214l-wa-ns", True), len(reads)), ("3", 4))
+    check("w11 obs-on: the field still wrong is named", lat.obs_failed_field(True, stale, True), "logs.invocation_logs")
+    check("w11 obs-on: unreadable settings are named", lat.obs_failed_field(False, None, True), "settings not readable")
+    check("w11 obs-on: logs off is named", lat.obs_failed_field(True, {"enabled": True, "logs": {"enabled": False}, "redact_query_string": True}, False), "logs.enabled")
+    check("w11 obs-on: the full settings pass (control)", lat.obs_failed_field(True, full, True), None)
     del sys.modules["obs_settings"]
     # (4) the database host before a connection, at the start of a wa-only window, and inside mysql_sql alone
     rc, out, calls, root = run_job2("wa-c100", wacreds().replace(HOST, HOST + "x"))
