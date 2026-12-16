@@ -28,8 +28,8 @@ keys = [b for b in base if b]
 check("the baseline is non-empty and has no duplicate key (its size is not pinned: a baseline edit is the reviewed act)", bool(keys) and len(set(keys)) == len(keys))
 
 
-def red(label, text=None, oth=None, bs=None, want=None, nt=None):
-    errs = cs.check(ci if text is None else text, others if oth is None else oth, base if bs is None else bs, nightly if nt is None else nt)
+def red(label, text=None, oth=None, bs=None, want=None, nt=None, plan=None):
+    errs = cs.check(ci if text is None else text, others if oth is None else oth, base if bs is None else bs, nightly if nt is None else nt, plan)
     check("%s -> red%s" % (label, "" if not want else " (%s)" % want),
           bool(errs) and (want is None or any(want in e for e in errs)))
 
@@ -212,6 +212,63 @@ red("the sha256 check skipped on a cache hit", ci.replace(sha_check, sha_check.r
 red("the sha256 check removed", ci.replace(sha_check, "          if false; then\n", 1), want="not the pinned text")
 red("the unzip before the check", ci.replace('          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin\n', "", 1).replace(sha_check, '          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin\n' + sha_check, 1), want="not the pinned text")
 red("the install step with the zip trusted on a hit", ci.replace('          [ -e "$RUNNER_TEMP/$zip" ] || src=download\n', '          [ -e "$RUNNER_TEMP/$zip" ] || src=download\n          [ "$src" = cache ] && { sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin; exit 0; }\n', 1), want="not the pinned text")
+# the ci-box parts (#2691, TM-CT1216-1, -4, -8): one job per part of PART_PLAN, the same text apart from the part number
+plan = cs.box_plan_parts()
+check("the suite's PART_PLAN is read as parts 1, 2, 3 %s" % plan, plan == ["1", "2", "3"])
+def box_job(k):
+    m = re.search(r"^  %s:\n.*?(?=^  [A-Za-z0-9_-]+:\n)" % cs.box_job_id(k), ci, re.M | re.S)
+    return m.group(0)
+def with_job(k, new):
+    return ci.replace(box_job(k), new, 1)
+b2, b3 = box_job("2"), box_job("3")
+red("a box part whose step arg is another part's (3 runs 2)", with_job("3", b3.replace("cibox-run.sh 3", "cibox-run.sh 2", 1)), want="ci-box3 must name part 3")
+red("a box part whose step name is another part's", with_job("2", b2.replace("part 2 of 3", "part 1 of 3", 1)), want="ci-box2 must name part 2")
+red("a box part with a job-level if (it could skip while another runs)", with_job("2", b2.replace("    runs-on:", "    if: github.event_name == 'schedule'\n    runs-on:", 1)), want="has `if:`")
+red("a box part with a step-level if (it could skip while another runs)", with_job("3", b3.replace("        run: bash tests/ci/cibox-run.sh 3", "        if: false\n        run: bash tests/ci/cibox-run.sh 3", 1)), want="`if:` or `continue-on-error:`")
+red("a box part that does not run the shared script (the step name stays)", with_job("2", b2.replace("bash tests/ci/cibox-run.sh 2", "python3 -I tools/box/tests/box-test.py", 1)), want="must name part 2")
+red("a box part with another event variable (a different decision)", with_job("2", b2.replace("CIBOX_EVENT: ${{ github.event_name }}", "CIBOX_EVENT: pull_request", 1)), want="not the same text as ci-box")
+red("a box part with another base sha (a different decision)", with_job("3", b3.replace("CIBOX_PR_BASE: ${{ github.event.pull_request.base.sha }}", "CIBOX_PR_BASE: ${{ github.sha }}", 1)), want="not the same text as ci-box")
+red("a box part with a shallow checkout (the decision needs the base commit)", with_job("2", b2.replace("          fetch-depth: 0\n", "", 1)), want="not the same text as ci-box")
+red("a box part with an extra env knob", with_job("3", b3.replace("        env:\n", "        env:\n          BOX_PART: '1'\n", 1)), want="not the same text as ci-box")
+red("a box part with a different step (an extra step before the suite)", with_job("2", b2.replace("      - run: php -v\n", "      - run: php -v\n      - run: echo extra\n", 1)), want="not the same text as ci-box")
+# step and job keys in box parts are an exact allowlist; any other spelling is red. Each spelling is planted on ALL THREE parts at once (the parts stay the same text
+# as each other, so the same-text rule cannot see it), at the job level and on the box step.
+def all_parts(fn):
+    out = ci
+    for k in plan:
+        bj = box_job(k)
+        out = out.replace(bj, fn(bj, k), 1)
+    return out
+for spelling in ('"if": false', "if : false", "'continue-on-error': true", "? if\n        : false", "continue-on-error : true", "unknown-key: 1"):
+    red("all box parts with a job key spelled %r" % spelling.replace("\n", " "), all_parts(lambda bj, k: bj.replace("    runs-on:", "    " + spelling.replace("\n", "\n  ").replace("        :", "    :") + "\n    runs-on:", 1)), want="exact allowlist")
+    red("all box parts with a step key spelled %r on the box step" % spelling.replace("\n", " "), all_parts(lambda bj, k: bj.replace("        run: bash tests/ci/cibox-run.sh %s" % k, "        " + spelling + "\n        run: bash tests/ci/cibox-run.sh %s" % k, 1)), want="exact allowlist")
+red("all box parts with a flow-mapping step", all_parts(lambda bj, k: bj.replace("      - run: php -v\n", "      - {if: false, run: php -v}\n", 1)), want="exact allowlist")
+red("all box parts with a step that opens with if", all_parts(lambda bj, k: bj.replace("      - run: php -v\n", "      - if: false\n        run: php -v\n", 1)), want="exact allowlist")
+red("all box parts with a quoted run key", all_parts(lambda bj, k: bj.replace("        run: bash tests/ci/cibox-run.sh %s" % k, "        \"run\": bash tests/ci/cibox-run.sh %s" % k, 1)), want="exact allowlist")
+# the box job text is pinned line for line apart from the part number: a value of the box step (a suffix on the run line, another run value, a forced env value) is red on ALL THREE parts at once
+RUNL = "        run: bash tests/ci/cibox-run.sh %s"
+for what_, fn_ in (("a run line with || :", lambda bj, k: bj.replace(RUNL % k, RUNL % k + " || :", 1)),
+                   ("a run line with || exit 0", lambda bj, k: bj.replace(RUNL % k, RUNL % k + " || exit 0", 1)),
+                   ("a run line sent to the background with &", lambda bj, k: bj.replace(RUNL % k, RUNL % k + " &", 1)),
+                   ("a run line that is true with the script in a trailing comment", lambda bj, k: bj.replace(RUNL % k, "        run: true # bash tests/ci/cibox-run.sh %s" % k, 1)),
+                   ("a run line that only echoes the script", lambda bj, k: bj.replace(RUNL % k, "        run: echo bash tests/ci/cibox-run.sh %s" % k, 1)),
+                   ("a forced CIBOX_EVENT", lambda bj, k: bj.replace("CIBOX_EVENT: ${{ github.event_name }}", "CIBOX_EVENT: pull_request", 1)),
+                   ("a forced CIBOX_PR_BASE", lambda bj, k: bj.replace("CIBOX_PR_BASE: ${{ github.event.pull_request.base.sha }}", "CIBOX_PR_BASE: ${{ github.sha }}", 1)),
+                   ("a forced CIBOX_PR_HEAD", lambda bj, k: bj.replace("CIBOX_PR_HEAD: ${{ github.event.pull_request.head.sha }}", "CIBOX_PR_HEAD: ${{ github.sha }}", 1))):
+    check("%s: the planted text is in the box job" % what_, all_parts(fn_) != ci)
+    red("all box parts with %s" % what_, all_parts(fn_), want="pinned box job text")
+red("a box part dropped (the text of ci-box3 removed)", ci.replace(b3, "", 1), want="the box jobs are")
+red("a box part dropped and no longer needed (the job, its needs entry and its result var removed)",
+    ci.replace(b3, "", 1).replace(", ci-box3", "", 1).replace("      R_CI_BOX3: ${{ needs.ci-box3.result }}\n", "", 1).replace(re.search(r"          if \[ \"\$R_CI_BOX3\" != success \][^\n]*\n", ci).group(0), "", 1), want="the box jobs are")
+red("a fourth box job the plan does not have", ci.replace(b3, b3 + b3.replace("ci-box3", "ci-box4").replace("part 3", "part 4").replace("cibox-run.sh 3", "cibox-run.sh 4"), 1), want="the box jobs are")
+red("a plan with a part the workflow has no job for", None, plan=["1", "2", "3", "4"], want="the box jobs are")
+red("a plan that cannot be read", None, plan=[], want="PART_PLAN could not be read")
+import tempfile
+with tempfile.TemporaryDirectory() as tmp_:
+    os.makedirs(os.path.join(tmp_, "tools", "box", "tests"))
+    for what_, body_ in (("no PART_PLAN line", "x = 1\n"), ("a PART_PLAN that is not a literal", "PART_PLAN = {k: 1 for k in range(3)}\n"), ("a PART_PLAN over two lines", "PART_PLAN = {\n'1': ()}\n")):
+        open(os.path.join(tmp_, cs.BOX_TEST), "w").write(body_)
+        check("PLANTED %s: the plan reads as no parts (so ci_split is red)" % what_, cs.box_plan_parts(tmp_) == [])
 # ---- #2636: the coverage job is under the gate (ernst TM-CT1216-16); each defect is planted in the coverage job only
 cov_at = ci.index("\n  coverage:\n")
 def cov_red(label, old, new, want):

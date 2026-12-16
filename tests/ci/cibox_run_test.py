@@ -16,6 +16,8 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ci_split as cs  # noqa: E402  (box_key_errs: the exact allowlist of step and job keys, shared with the gate)
 SCRIPT = open(os.path.join(ROOT, "tests", "ci", "cibox-run.sh"), encoding="utf-8").read()
 LIST = open(os.path.join(ROOT, "tests", "ci", "cibox-paths.txt"), encoding="utf-8").read()
 CI_YML = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8").read()
@@ -103,7 +105,7 @@ def make_repo(name, script=SCRIPT, lst=LIST, suite_rc=0):
     put(repo, "tests/ci/cibox-run.sh", script)
     if lst is not None:
         put(repo, "tests/ci/cibox-paths.txt", lst)
-    put(repo, "tools/box/tests/box-test.py", "import os, sys\nprint('SUITE-RAN')\nprint('KNOBS=[%s][%s] LC=[%s]' % (os.environ.get('BOX_NO_MUTANTS', ''), os.environ.get('BOX_SUBSUITE', ''), os.environ.get('LC_ALL', 'unset')))\nsys.exit(SUITE_RC)\n".replace("SUITE_RC", str(suite_rc)))
+    put(repo, "tools/box/tests/box-test.py", "import os, sys\nprint('SUITE-RAN')\nprint('KNOBS=[%s][%s] LC=[%s]' % (os.environ.get('BOX_NO_MUTANTS', ''), os.environ.get('BOX_SUBSUITE', ''), os.environ.get('LC_ALL', 'unset')))\nprint('PART=[%s] NPSHARD=[%s]' % (os.environ.get('BOX_PART', ''), os.environ.get('NP_SHARD', '')))\nsys.exit(SUITE_RC)\n".replace("SUITE_RC", str(suite_rc)))
     put(repo, "deploy/wfp/lib.sh", "lib\n")
     put(repo, "tests/conformance/scan.py", "scan\n")
     put(repo, "tools/box/tests/old.py", "a rename needs content that is identical, so git sees the move\n" * 5)
@@ -118,7 +120,7 @@ def sha(repo, ref):
     return git(repo, "rev-parse", ref).stdout.decode().strip()
 
 
-def run(repo, event, base, head, mg=False, extra=None):
+def run(repo, event, base, head, mg=False, extra=None, args=()):
     env = {"PATH": GITENV["PATH"], "HOME": SCRATCH, "TMPDIR": SCRATCH}
     if event is not None:
         env["CIBOX_EVENT"] = event
@@ -128,12 +130,12 @@ def run(repo, event, base, head, mg=False, extra=None):
     if head is not None:
         env[pre + "_HEAD"] = head
     env.update(extra or {})
-    p = subprocess.run(["bash", "tests/ci/cibox-run.sh"], cwd=repo, env=env, capture_output=True)
+    p = subprocess.run(["bash", "tests/ci/cibox-run.sh"] + list(args), cwd=repo, env=env, capture_output=True)
     out = p.stdout.decode("utf-8", "replace")
     return p.returncode, ("SUITE-RAN" in out), out
 
 
-def pr_case(repo, mutate, event="pull_request", mg=False):
+def pr_case(repo, mutate, event="pull_request", mg=False, args=()):
     """Branch from main, apply mutate(repo), commit; run the script for base=main, head=the branch tip."""
     base = sha(repo, "main")
     git(repo, "checkout", "-q", "-b", "b%d" % len(os.listdir(SCRATCH)), base)
@@ -141,7 +143,7 @@ def pr_case(repo, mutate, event="pull_request", mg=False):
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "change")
     head = sha(repo, "HEAD")
-    r = run(repo, event, base, head, mg=mg)
+    r = run(repo, event, base, head, mg=mg, args=args)
     git(repo, "checkout", "-q", "main")
     return r
 
@@ -249,13 +251,34 @@ def cases(script, lst, tag):
     want("a list that names the directory deploy without a slash is refused: a change under it runs the suite", pr_case(r2, lambda r: put(r, "deploy/wfp/lib.sh", "changed\n")), 0, True)
     r2 = make_repo("%s-noslash2" % tag, script, "tools/box/\ntests/conformance\n")
     want("a list that names tests/conformance without a slash is refused: a docs-only change runs the suite", pr_case(r2, lambda r: put(r, "notes/a.txt")), 0, True)
+    # #2691: the part argument. It never changes the decision: every part skips together and runs together, and the suite sees the part it was given.
+    for k in ("1", "2", "3"):
+        want("part %s: a docs-only pull_request skips (same as every other part)" % k, pr_case(repo(), lambda r: put(r, "notes/a.txt", "changed\n"), args=(k,)), 0, False)
+        want("part %s: a change under tools/box runs the suite" % k, pr_case(repo(), lambda r: put(r, "tools/box/box.py"), args=(k,)), 0, True)
+        res = pr_case(repo(), lambda r: put(r, "tools/box/box.py"), args=(k,))
+        out.append(("part %s: the suite sees BOX_PART=%s" % (k, k), "PART=[%s] " % k in res[2]))
+    want("part 2: a docs-only merge_group skips", pr_case(repo(), lambda r: put(r, "notes/a.txt", "changed\n"), "merge_group", True, args=("2",)), 0, False)
+    want("part 3: a docs-only change on schedule runs the suite", pr_case(repo(), lambda r: put(r, "notes/a.txt", "changed\n"), "schedule", args=("3",)), 0, True)
+    res = pr_case(repo(), lambda r: put(r, "tools/box/box.py"))
+    out.append(("no argument: the suite sees no BOX_PART (the whole suite)", "PART=[] " in res[2]))
+    for bad in ("0", "x", "12", "1 2", "$(true)"):
+        want("a part argument %r is refused (exit 2, no suite), on a docs-only pull_request" % bad, pr_case(repo(), lambda r: put(r, "notes/a.txt", "changed\n"), args=(bad,)), 2, False)
+    want("a part argument 'x' is refused (exit 2, no suite) on schedule", pr_case(repo(), lambda r: put(r, "tools/box/box.py"), "schedule", args=("x",)), 2, False)
+    want("two arguments are refused (exit 2, no suite)", pr_case(repo(), lambda r: put(r, "tools/box/box.py"), args=("1", "2")), 2, False)
+    r = repo()
+    git(r, "checkout", "-q", "-b", "partknob", sha(r, "main"))
+    put(r, "tools/box/box.py"); git(r, "add", "-A"); git(r, "commit", "-q", "-m", "k")
+    res = run(r, "schedule", sha(r, "main"), sha(r, "HEAD"), extra={"BOX_PART": "3", "NP_SHARD": "A"})
+    out.append(("a BOX_PART and an NP_SHARD of the caller with no argument are dropped before the suite", "PART=[] NPSHARD=[]" in res[2]))
+    res = run(r, "schedule", sha(r, "main"), sha(r, "HEAD"), extra={"BOX_PART": "3", "NP_SHARD": "A"}, args=("2",))
+    out.append(("a BOX_PART of the caller is replaced by the argument, and its NP_SHARD is dropped", "PART=[2] NPSHARD=[]" in res[2]))
     # the step summary carries the verdict line
     r = repo()
     summ = os.path.join(SCRATCH, "summary-%s" % tag)
     res = pr_case(r, lambda x: put(x, "notes/a.txt", "changed\n"))
     b = sha(r, "main"); h = sha(r, "HEAD")
     run(r, "pull_request", b, b, extra={"GITHUB_STEP_SUMMARY": summ})
-    out.append(("the verdict line is written to the job summary", os.path.exists(summ) and "cibox: event=pull_request" in open(summ).read()))
+    out.append(("the verdict line is written to the job summary", os.path.exists(summ) and "cibox: part=all event=pull_request" in open(summ).read()))
     return out
 
 
@@ -298,7 +321,14 @@ def main():
         ("two dots, not three", [('"$base...$head"', '"$base..$head"')]),
         ("the merge_group variables are not read", [("merge_group) base=${CIBOX_MG_BASE:-}; head=${CIBOX_MG_HEAD:-} ;;", "merge_group) base=${CIBOX_PR_BASE:-}; head=${CIBOX_PR_HEAD:-} ;;")]),
         ("the step hides a red suite (exit 0 after the suite)", [("exec python3 -I tools/box/tests/box-test.py", "python3 -I tools/box/tests/box-test.py; exit 0")]),
-        ("the BOX_* knobs are not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE\n", "")]),
+        ("the BOX_* knobs are not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "")]),
+        ("a BOX_PART of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE NP_SHARD\n")]),
+        ("an NP_SHARD of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART\n")]),
+        ("the part argument is not passed to the suite", [('if [ -n "$part" ]; then export BOX_PART="$part"; fi\n', "")]),
+        ("the part argument is not checked", [('if [ "$#" -gt 1 ] || { [ -n "$part" ] && ! [[ $part =~ ^[1-9]$ ]]; }; then', "if false; then")]),
+        ("a second argument is not refused", [('[ "$#" -gt 1 ] || ', "")]),
+        ("part 3 skips whatever the decision says", [('\ndecide\n[ -z "$tmp" ]', '\ndecide; [ "$part" != 3 ] || verdict=skip\n[ -z "$tmp" ]')]),
+        ("part 2 runs whatever the decision says", [('\ndecide\n[ -z "$tmp" ]', '\ndecide; [ "$part" != 2 ] || verdict=run\n[ -z "$tmp" ]')]),
         ("LC_ALL is not put back", [('if [ -n "$lc_was_set" ]; then export LC_ALL="$lc_was"; else unset LC_ALL; fi\n', "")]),
         ("a directory without its slash is accepted", [('if [[ $line != */ && -d $line ]]; then', "if false; then")]),
         ("the verdict starts at skip", [('verdict=run\nreason="decision not reached"', 'verdict=skip\nreason="decision not reached"')]),
@@ -328,26 +358,43 @@ def main():
     say(type_errs(["tests/ci/ci_split.py/"], ROOT) != [], "PLANTED a file written with a slash is red")
     say(type_errs(["tools/box/nonexistent-zq7/"], ROOT) != [], "PLANTED an entry that is not in the tree is red")
 
-    # the wiring in ci.yml: the box step calls the script, passes the five inputs, and the gate shapes stay (no job or step `if:`)
-    m = re.search(r"      - name: tools/box throwaway box tool \(issue #1327\)\n(.*?)(?=\n  ci-rest-a:)", CI_YML, re.S)
-    step = m.group(1) if m else ""
-    say(bool(m), "the ci-box step is found in ci.yml")
-    say("run: bash tests/ci/cibox-run.sh" in step, "the ci-box step runs bash tests/ci/cibox-run.sh")
-    for var, expr in (("CIBOX_EVENT", "github.event_name"), ("CIBOX_PR_BASE", "github.event.pull_request.base.sha"), ("CIBOX_PR_HEAD", "github.event.pull_request.head.sha"),
-                      ("CIBOX_MG_BASE", "github.event.merge_group.base_sha"), ("CIBOX_MG_HEAD", "github.event.merge_group.head_sha")):
-        say(("          %s: ${{ %s }}" % (var, expr)) in step, "the ci-box step sets %s from %s" % (var, expr))
-    say(not re.search(r"^\s+if:", step, re.M), "the ci-box step has no `if:`")
-    # S2: the step env holds the five CIBOX_ keys and nothing else; no BOX_ knob is named anywhere in ci.yml (a job or workflow env could set one too)
+    # the wiring in ci.yml: every box part (ci-box, ci-box2, ...) calls the script with its number, passes the five inputs, and has no job or step `if:`.
+    # That the parts are the same text as each other, one per part of PART_PLAN, is tests/ci/ci_split.py (rule 11); this checks each part's own wiring.
+    jobs = {}
+    for m in re.finditer(r"^  (ci-box[0-9]*):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n)", CI_YML, re.M | re.S):
+        jobs[m.group(1)] = m.group(2)
+    say(sorted(jobs) == ["ci-box", "ci-box2", "ci-box3"], "ci.yml has the box jobs ci-box, ci-box2 and ci-box3 %s" % sorted(jobs))
     five = sorted(["CIBOX_EVENT", "CIBOX_PR_BASE", "CIBOX_PR_HEAD", "CIBOX_MG_BASE", "CIBOX_MG_HEAD"])
-    say(env_keys(step) == five, "the ci-box step env holds exactly the five CIBOX_ keys %s" % env_keys(step))
-    say(env_keys(step.replace("        env:\n", "        env:\n          BOX_NO_MUTANTS: '1'\n", 1)) != five, "PLANTED BOX_NO_MUTANTS in the step env is red")
-    say(env_keys(step.replace("        env:\n", "        env:\n          BOX_SUBSUITE: core\n", 1)) != five, "PLANTED BOX_SUBSUITE in the step env is red")
-    knob = re.compile(r"^\s+BOX_[A-Z_]+:", re.M)
+    for jid, body in sorted(jobs.items()):
+        k = "1" if jid == "ci-box" else jid[len("ci-box"):]
+        m = re.search(r"      - name: tools/box throwaway box tool, part %s of 3 \(issue #1327\)\n(.*?)(?=\Z)" % k, body, re.S)
+        step = m.group(1) if m else ""
+        say(bool(m), "%s: the box step is found" % jid)
+        say(("        run: bash tests/ci/cibox-run.sh %s\n" % k) in step, "%s: the box step runs bash tests/ci/cibox-run.sh %s" % (jid, k))
+        for var, expr in (("CIBOX_EVENT", "github.event_name"), ("CIBOX_PR_BASE", "github.event.pull_request.base.sha"), ("CIBOX_PR_HEAD", "github.event.pull_request.head.sha"),
+                          ("CIBOX_MG_BASE", "github.event.merge_group.base_sha"), ("CIBOX_MG_HEAD", "github.event.merge_group.head_sha")):
+            say(("          %s: ${{ %s }}" % (var, expr)) in step, "%s: the box step sets %s from %s" % (jid, var, expr))
+        # every key of the job is an exact bare allowlisted key (a bare `if:` regex alone misses "if": and `if :`); the same helper as ci_split rule 11
+        jl = body.split("\n")[1:]
+        say(cs.box_key_errs(jid, jl) == [], "%s: every job and step key is an exact allowlisted bare key %s" % (jid, cs.box_key_errs(jid, jl)[:1]))
+        for sp in ('"if": false', "if : false", "'continue-on-error': true", "? if"):
+            say(cs.box_key_errs(jid, [("        " + sp) if x.startswith("        run: bash tests/ci/cibox-run.sh") else x for x in jl]) != [], "%s: PLANTED a step key spelled %r is red" % (jid, sp))
+            say(cs.box_key_errs(jid, ["    " + sp if x.startswith("    runs-on:") else x for x in jl]) != [], "%s: PLANTED a job key spelled %r is red" % (jid, sp))
+        # S2: the step env holds the five CIBOX_ keys and nothing else
+        say(env_keys(step) == five, "%s: the box step env holds exactly the five CIBOX_ keys %s" % (jid, env_keys(step)))
+        say(env_keys(step.replace("        env:\n", "        env:\n          BOX_NO_MUTANTS: '1'\n", 1)) != five, "%s: PLANTED BOX_NO_MUTANTS in the step env is red" % jid)
+        say(env_keys(step.replace("        env:\n", "        env:\n          BOX_PART: '1'\n", 1)) != five, "%s: PLANTED BOX_PART in the step env is red" % jid)
+        say("fetch-depth: 0" in body, "%s: the checkout fetches the whole history (the decision needs the base commit)" % jid)
+    # no BOX_ knob is named anywhere in ci.yml (a job or workflow env could set one too)
+    knob = re.compile(r"^\s+(?:BOX|NP)_[A-Z_]+:", re.M)
     say(not knob.search(CI_YML), "ci.yml sets no BOX_ variable in any env block")
-    say(bool(knob.search(CI_YML.replace("  ci-box:\n", "  ci-box:\n    env:\n      BOX_NO_MUTANTS: '1'\n", 1))), "PLANTED a job-level BOX_NO_MUTANTS is seen by the same check")
+    say(bool(knob.search(CI_YML.replace("  ci-box2:\n", "  ci-box2:\n    env:\n      BOX_NO_MUTANTS: '1'\n", 1))), "PLANTED a job-level BOX_NO_MUTANTS in ci-box2 is seen by the same check")
+    say(bool(knob.search(CI_YML.replace("  ci-box3:\n", "  ci-box3:\n    env:\n      BOX_PART: '1'\n", 1))), "PLANTED a job-level BOX_PART in ci-box3 is seen by the same check")
     say(bool(knob.search(CI_YML.replace("env:\n  # Same pin", "env:\n  BOX_SUBSUITE: core\n  # Same pin", 1))), "PLANTED a workflow-level BOX_SUBSUITE is seen by the same check")
-    box_job = re.search(r"\n  ci-box:\n(.*?)(?=\n  ci-rest-a:)", CI_YML, re.S).group(1)
-    say("fetch-depth: 0" in box_job, "the ci-box checkout fetches the whole history (the decision needs the base commit)")
+    # the part numbers of ci.yml are the parts of PART_PLAN in the suite (ci_split rule 11 reads the same line)
+    suite = open(os.path.join(ROOT, "tools", "box", "tests", "box-test.py"), encoding="utf-8").read()
+    pm = re.search(r"^PART_PLAN = (\{.*\})$", suite, re.M)
+    say(bool(pm) and sorted(__import__("ast").literal_eval(pm.group(1))) == ["1", "2", "3"], "PART_PLAN of the suite names the parts 1, 2, 3, as the three jobs do")
     say("${{" not in SCRIPT, "the decision script holds no ${{ }} expression")
     say(all(ord(c) < 128 and c not in "\t\r" for c in SCRIPT + LIST), "the script and the list are ASCII")
 

@@ -522,6 +522,36 @@ MUT = (
     ("N-guard-sitemap", "the harness guard of the site map is gone (#2067)", [('guard_account; pg_check_sitemap "$KVID" || {', 'true || {')]),
     ("N-keys", "the creds key list is not enforced", [('case " $want " in *" $k "*) ;; *) echo "creds.env line $n has a key that is not in the fixed list"; return 1 ;; esac', ":")]),
 )
+# ci-box parts (#2691): NP_SHARD names one of these lists and only those mutants run (the control run of the unmutated job runs in every shard); no NP_SHARD runs all of them.
+# box-test.py sets it from its PART_PLAN, and tests/ci/cibox-run.sh drops a caller's value. EXPLICIT lists, so a part is a plain read of this table; the check below proves
+# they are a partition of MUT (each mutant in exactly one shard, no name outside MUT), each defect planted red, and a shard run asserts it ran exactly its list.
+NP_SHARDS = {
+    "A": (
+        "N-prefix", "N-pre-ns", "N-pre-dns", "N-empty", "N-integrity", "N-npx-version", "N-td-rc", "N-redact", "N-pre-fo-unreadable", "N-creds-early",
+        "N-curl-get", "N-readbacks-rc", "N-ps-env-global", "N-clean-env", "N-clean-global", "N-lock-extra", "N-integrity-unfilled", "N-ps-dbcheck",
+        "N-creds2-rm", "N-keep-database", "N-said-db", "N-hd-404", "N-delete-long", "N-delete-short", "N-delete-config", "N-teardown-twice", "N-pre-rs",
+        "N-pre-rs-http", "N-rs-json", "N-rs-kind", "N-guard-account", "N-keys"
+    ),
+    "B": (
+        "N-rs-entry",
+        "N-pre-gate", "N-pre-fo", "N-pre-unreadable", "N-checkout", "N-npm-version", "N-step-stop", "N-creds2-main", "N-pre-zone", "N-pre-dns-unreadable",
+        "N-creds2-keys", "N-ps-gone", "N-onboard-db", "N-clean-dirs", "N-clean-registry", "N-lock-int", "N-lock-count", "N-integrity-hint", "N-db-from-env",
+        "N-remove-rc", "N-said-hd", "N-said-left", "N-jobside-hd", "N-delete-equals", "N-delete-cluster", "N-jobside-db", "N-rs-readback",
+        "N-pre-rs-unreadable", "N-rb-rs-http", "N-rs-success", "N-rs-list", "N-rs-all", "N-guard-sitemap"
+    ),
+}
+def np_partition_errs(names, shards):
+    allv = [n for v in shards.values() for n in v]
+    return (["mutant %s is in no shard" % n for n in names if n not in allv] + ["mutant %s is in %d shards" % (n, allv.count(n)) for n in sorted(set(allv)) if allv.count(n) > 1]
+            + ["shard names %s, which is not in MUT" % n for n in sorted(set(allv)) if n not in names])
+_mn = [m[0] for m in MUT]
+SHARD = None if CHILD else os.environ.get("NP_SHARD")
+if SHARD is not None and SHARD not in NP_SHARDS: print("FAIL NP_SHARD %r is not one of %s" % (SHARD, sorted(NP_SHARDS))); sys.exit(1)
+if not CHILD:
+    check("np shards: every mutant of MUT is in exactly one shard (the union is MUT, no overlap)", np_partition_errs(_mn, NP_SHARDS), [])
+    check("np shards: PLANTED a mutant in no shard is red", np_partition_errs(_mn, {k: tuple(n for n in v if n != _mn[0]) for k, v in NP_SHARDS.items()}) != [], True)
+    check("np shards: PLANTED a mutant in two shards is red", np_partition_errs(_mn, dict(NP_SHARDS, X=(_mn[0],))) != [], True)
+    check("np shards: PLANTED a name that is not in MUT is red", np_partition_errs(_mn, dict(NP_SHARDS, X=("N-ghost",))) != [], True)
 if not os.environ.get("BOX_NO_MUTANTS"):
     import concurrent.futures
     def run_mut(m):
@@ -547,7 +577,10 @@ if not os.environ.get("BOX_NO_MUTANTS"):
         for l in p.stdout.splitlines():
             if l.startswith("RESULT\t"): return json.loads(l[7:])
         return [MUT[i][0], MUT[i][1], "NOT LOADED (the child printed no result: %s)" % p.stderr[-200:], None]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 2)) as ex: results = list(ex.map(child, range(len(MUT))))
+    todo_ = [i for i in range(len(MUT)) if SHARD is None or MUT[i][0] in NP_SHARDS[SHARD]]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 2)) as ex: results = list(ex.map(child, todo_))
+    print("NP DENOMINATOR: %d of %d mutants run (shard %s)" % (len(results), len(MUT), SHARD or "all"), flush=True)
+    check("np shards: this run ran exactly its shard by name (%d mutants)" % len(todo_), sorted(r[0] for r in results), sorted(_mn if SHARD is None else NP_SHARDS[SHARD]))
     for name, desc, verdict, info in results:
         print(fmt(name, desc, verdict, info))
         check("mutation: %s (%s) goes RED" % (name, desc), verdict, "RED")
