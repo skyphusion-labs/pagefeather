@@ -698,7 +698,7 @@ ok "MUTANT the total check removed: 214 tests on wc passes as measured" "$([ "$(
 mutate "$here/box-job.sh" "$T/m/v4.sh" '[ $sm = 0 ] || jobfail "arm $label summarize exit $sm"' '[ $sm = 0 ] || :'
 R=$T/m-v4; v "$R" wc 229 1 0 3 1; vrun "$R" "$T/m/v4.sh" SITE_KIND=a
 ok "MUTANT a failed summarize is not a failure: rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/v5.sh" '  for a in $ARMS; do case $a in serial|cache|import) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done
+mutate "$here/box-job.sh" "$T/m/v5.sh" '  for a in $ARMS; do case $a in serial|cache|import|upgrade) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done
 ' ''
 R=$T/m-v5; v "$R" wc 229 1 0 0 1 "wc wc-api"; vrun "$R" "$T/m/v5.sh" SITE_KIND=a
 ok "MUTANT the requested-arm report check removed: a requested arm with no report ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
@@ -1255,7 +1255,7 @@ done
 mutate "$here/box-job.sh" "$T/m/dct3.sh" '    [ -z "${DB_CLOCK_TICK:-}" ] || export DB_CLOCK_TICK   # pq1210' '    :   # pq1210'
 A=$T/m-dct3; TEST_DCT=on addrun "$T/m/dct3.sh" "$A" approach-a "$GOODG" 200
 ok "MUTANT the export removed: deploy.sh does not see DB_CLOCK_TICK=on (the pass-through test can go red)" "$(grep -q '^dbclock=on$' "$A/dbclock" && echo 1 || echo 0)"
-mutate "$here/box-job.sh" "$T/m/dct4.sh" '  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import; }; } ||' '  want_arm "$arm" ||'
+mutate "$here/box-job.sh" "$T/m/dct4.sh" '  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import || want_arm upgrade; }; } ||' '  want_arm "$arm" ||'
 A=$T/m-dct4; addrun "$T/m/dct4.sh" "$A" approach-a "$GOODG" 200
 ok "(control) the wp site add with ARMS wp is unchanged by the serial clause" "$([ "$(cat "$A/rc1")" = 0 ] && echo 0 || echo 1)"
 
@@ -1435,7 +1435,7 @@ A=$T/m-oc4; TEST_L2=1 addrun "$T/m/oc4.sh" "$A" approach-a "$GOODG" 200
 ok "MUTANT the L2 export removed: deploy.sh does not see OBJECT_CACHE_L2=1" "$(grep -q 'l2=1 ' "$A/ocenv" && echo 1 || echo 0)"
 A=$T/oc-cache; TEST_ARMS=cache addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
 ok "ARMS=cache alone: the wp site IS added (rc 0, deploy.sh ran once) and the wc site is not (rc != 0)" "$([ "$(cat "$A/rc1")" = 0 ] && [ "$(cat "$A/rc2")" != 0 ] && [ "$(grep -c deploy.sh "$A/deploys")" = 1 ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/oc5.sh" '  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import; }; } ||' '  want_arm "$arm" || { [ "$arm" = wp ] && want_arm serial; } ||'
+mutate "$here/box-job.sh" "$T/m/oc5.sh" '  want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import || want_arm upgrade; }; } ||' '  want_arm "$arm" || { [ "$arm" = wp ] && want_arm serial; } ||'
 A=$T/m-oc5; TEST_ARMS=cache addrun "$T/m/oc5.sh" "$A" approach-a "$GOODG" 200
 ok "MUTANT the addsite gate does not know cache: ARMS=cache adds no site (the wp site test can go red)" "$([ "$(cat "$A/rc1")" != 0 ] && [ ! -s "$A/deploys" ] && echo 0 || echo 1)"
 
@@ -1684,6 +1684,29 @@ for bad in trigger-list trigger-name trigger-version; do
   ocrun "oc-m-$bad" "$bad" "$T/ocm/triggers/tests/conformance/oc-evidence.py" SPIKE_TOKEN=TOKoc2154
   ok "MUTANT no trigger validation accepts $bad and fails the rejection assertion" "$([ "$(cat "$T/oc-m-$bad.rc")" = 0 ] && ! oc_rejects "oc-m-$bad" && echo 0 || echo 1)"
 done
+
+echo "-- mr1214 #2547: the upgrade redeploy of a standalone Worker (approach-a, paid-dosql) is deploy.sh, never deploy/wfp/site update"
+redeploy() {  # redeploy <script> <dir> <kind>: the real upgrade_redeploy and deploy_site with the edges stubbed; <dir>/calls says which door ran
+  local sc=$1 D=$2 kind=$3
+  mkdir -p "$D/pf/deploy/wfp" "$D/stage"
+  printf '#!/bin/bash\necho "wfp-site $*" >> "%s/calls"\nexit 0\n' "$D" > "$D/pf/deploy/wfp/site"
+  printf '#!/bin/bash\necho "deploy.sh VARIANT=${VARIANT:-} NAME=${NAME:-}" >> "%s/calls"\nexit 0\n' "$D" > "$D/pf/deploy/deploy.sh"
+  chmod +x "$D/pf/deploy/wfp/site" "$D/pf/deploy/deploy.sh"
+  ( ROOT=$D; PFD=$D/pf; O=$D/stage; C=tests/conformance; SITE_KIND=$kind; TS=""; PF_SHA=$P40; UPGRADE_FROM_SHA=1111111111111111111111111111111111111111
+    STATE_BUCKET_NAME=x-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; MYSQL_PROVIDER=planetscale
+    for f in upgrade_redeploy deploy_site cred mysql_pw mysql_env az_box; do eval "$(fn "$sc" $f)"; done
+    log() { :; }; bash() { echo IMPORT_CONTENT=/x; }
+    cd "$D/pf" && upgrade_redeploy bl1203a WP; echo $? > "$D/rc" ) > "$D/harness.out" 2>&1
+}
+for k in approach-a paid-dosql; do
+  D=$T/upg-$k; redeploy "$here/box-job.sh" "$D" $k
+  ok "UPG1: tier $k redeploys through deploy.sh (rc 0) and never through deploy/wfp/site update" "$([ "$(cat "$D/rc")" = 0 ] && grep -q '^deploy.sh ' "$D/calls" && ! grep -q '^wfp-site' "$D/calls" && echo 0 || echo 1)"
+done
+D=$T/upg-pd2; redeploy "$here/box-job.sh" "$D" paid-dosql
+ok "UPG2: the paid-dosql redeploy is VARIANT=b-dosql on the site's own NAME" "$(grep -q '^deploy.sh VARIANT=b-dosql NAME=bl1203a$' "$D/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/upg1.sh" '      approach-a|paid-dosql) deploy_site' '      approach-a) deploy_site'
+D=$T/m-upg; redeploy "$T/m/upg1.sh" "$D" paid-dosql
+ok "MUTANT paid-dosql falls to the default arm again: UPG1 goes red (deploy/wfp/site update runs, deploy.sh does not)" "$(grep -q '^wfp-site update' "$D/calls" && ! grep -q '^deploy.sh ' "$D/calls" && echo 0 || echo 1)"
 
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
