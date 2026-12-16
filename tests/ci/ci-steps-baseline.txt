@@ -86,6 +86,8 @@ Media move, pull from one bucket and push to another and read back (issue #1750;
 plugin-memory.py never counts a page-cache copy as a fresh runtime (issue #344)
 Gate 2 plugin harness, offline (#426)
 Conformance content and runner, offline (#759)
+Conformance box job, offline (#759)
+Conformance runner, matrix, gaps, seed, routes and broker, offline (#759)
 conformance upload persistence probe against a stub (#759)
 x-wasm-mib leaves only with the spike token (#1271)
 conformance on Cloudflare Browser Run, the CDP preload against a stub (#759)
