@@ -7,6 +7,9 @@
 # suite from the copy, on every event. A read of a file that is not listed finds nothing and fails the suite, so a path the suite
 # needs and this list lacks is a red check, never a silent skip. The converse (a listed path the suite no longer reads) cannot go
 # red; it only costs a suite run, so trim it when you see it.
+# LIMITS of the self-check: a read by an ABSOLUTE path into the checkout (not through the suite's own location) still finds the file
+# and passes; a symlink with an absolute target is refused by the script, but any other way out of the copy is not seen. A read that is
+# guarded by an existence test (the suite skips it when the file is absent) goes unnoticed unless a planted case makes it fail.
 #
 # How the file entries were derived (2026-12-16, #2692): an strace of the whole suite (parts 1, 2 and 3, every phase and mutant)
 #   on a CI runner, from the copy, kept every path opened or stat'ed under it. The suite read 13 of the 714 files of deploy/, 10 of

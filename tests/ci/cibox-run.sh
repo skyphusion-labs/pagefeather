@@ -53,6 +53,10 @@ load_list() {
     if ! [[ $line =~ ^[A-Za-z0-9._/-]+$ ]] || [[ $line == /* || $line == *..* ]]; then
       reason="path list has an entry this script does not accept"; entries=(); return 1
     fi
+    # a spelling the filesystem resolves but the string match below never hits (./x, a//b, a/./b, a/.) would copy the file and still skip a PR that changes only it
+    if [[ $line == . || $line == ./* || $line == *//* || $line == */./* || $line == */. ]]; then reason="path list refuses non-canonical entries"; entries=(); return 1; fi
+    # a trailing-slash entry that exists and is not a directory matches no changed file
+    if [[ $line == */ && -e ${line%/} && ! -d ${line%/} ]]; then reason="path list entry $line has a trailing slash but is not a directory"; entries=(); return 1; fi
     # a directory written without its trailing slash would match only a file of that exact name, so a change under it would skip: refuse the list
     if [[ $line != */ && -d $line ]]; then reason="path list entry $line is a directory written without a trailing slash"; entries=(); return 1; fi
     entries+=("$line")
@@ -117,15 +121,28 @@ if [ -n "$lc_was_set" ]; then export LC_ALL="$lc_was"; else unset LC_ALL; fi
 # nothing and fails the suite, so the list cannot rot: a path the suite needs but the list lacks is a red check, not a silent skip later.
 # An unusable list (missing, odd) runs the suite on the whole tree, as before. A listed path that is not in the tree is skipped here;
 # tests/ci/cibox_run_test.py checks every entry of the real list against the real tree.
-if [ "${#entries[@]}" -eq 0 ]; then load_list || true; fi
+if [ "${#entries[@]}" -eq 0 ]; then
+  if ! load_list; then
+    msg="cibox: the self-check (run from a copy of the listed paths) did NOT run: $reason; the suite runs on the whole tree"
+    echo "$msg"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then { echo; echo "\`$msg\`"; } >> "$GITHUB_STEP_SUMMARY" 2> /dev/null || true; fi
+  fi
+fi
+copy=""
 if [ "${#entries[@]}" -gt 0 ]; then
   copy=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cibox-copy.XXXXXX") || { echo "cibox: FAILED: no temp dir for the copy"; exit 1; }
   for e in "${entries[@]}"; do
     src=${e%/}
     [ -e "$src" ] || continue
-    mkdir -p "$copy/$(dirname "$src")" && cp -R "$src" "$copy/$(dirname "$src")/" || { echo "cibox: FAILED: could not copy $e"; exit 1; }
+    mkdir -p "$copy/$(dirname "$src")" && cp -RP "$src" "$copy/$(dirname "$src")/" || { echo "cibox: FAILED: could not copy $e"; exit 1; }
   done
+  # a symlink with an absolute target would let the suite read outside the copy
+  nabs=$(find "$copy" -type l -exec readlink {} + | grep -c '^/' || true)
+  if [ "${nabs:-0}" -ne 0 ]; then echo "cibox: FAILED: the copy holds $nabs symlink(s) with an absolute target"; rm -rf "$copy"; exit 1; fi
   echo "cibox: running the suite from a copy that holds only the ${#entries[@]} paths of $list: $copy"
   cd "$copy" || exit 1
 fi
-exec python3 -I tools/box/tests/box-test.py
+python3 -I tools/box/tests/box-test.py
+rc=$?
+if [ -n "$copy" ]; then cd "$root" && rm -rf "$copy"; fi   # no exec here, so the copy is removed; the suite's exit code is kept
+exit "$rc"

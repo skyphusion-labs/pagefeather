@@ -293,6 +293,30 @@ def cases(script, lst, tag):
     got = run(r2, "pull_request", b0, sha(r2, "HEAD")) if os.geteuid() != 0 else (1, False, "")
     os.chmod(unreadable, 0o644)
     want("a copy that fails (an unreadable listed file) fails the step and does not run the suite", got, 1, False)
+    # non-canonical spellings of a listed entry: the filesystem resolves each, the string match never hits, so a PR that changes only that file must RUN
+    for spell, target in (("./deploy/wfp/lib.sh", "deploy/wfp/lib.sh"), ("deploy//wfp/lib.sh", "deploy/wfp/lib.sh"), ("deploy/./wfp/lib.sh", "deploy/wfp/lib.sh"),
+                          ("./deploy/wfp/", "deploy/wfp/lib.sh"), ("deploy/./wfp/", "deploy/wfp/lib.sh"), ("deploy/wfp//", "deploy/wfp/lib.sh"), ("deploy/wfp/.", "deploy/wfp/lib.sh")):
+        r2 = make_repo("%s-spell%d" % (tag, n[0] + 1), script, "tools/box/\n" + spell + "\n")
+        n[0] += 1
+        want("a list entry spelled %r is refused: a PR that changes only %s runs the suite" % (spell, target), pr_case(r2, lambda r, t=target: put(r, t, "changed\n")), 0, True)
+    r2 = make_repo("%s-slashfile" % tag, script, "tools/box/\ndeploy/wfp/lib.sh/\n")
+    want("a file entry written with a trailing slash is refused: a change to it runs the suite", pr_case(r2, lambda r: put(r, "deploy/wfp/lib.sh", "changed\n")), 0, True)
+    # an absolute symlink in the copy fails the step
+    r2 = make_repo("%s-abslink" % tag, script, lst)
+    os.symlink("/etc/passwd", os.path.join(r2, "tests", "conformance", "abs-link"))
+    got = pr_case(r2, lambda r: put(r, "tools/box/box.py"))
+    want("PLANTED a symlink with an absolute target inside a listed directory fails the step and does not run the suite", got, 1, False)
+    # the copy is removed after the suite, and the suite's exit code is kept
+    r2 = make_repo("%s-cleanup" % tag, script, lst, suite_rc=7)
+    scratch = os.path.join(SCRATCH, "tmp-%s" % tag); os.makedirs(scratch, exist_ok=True)
+    base_ = sha(r2, "main"); git(r2, "checkout", "-q", "-b", "cl", base_); put(r2, "tools/box/box.py"); git(r2, "add", "-A"); git(r2, "commit", "-q", "-m", "c")
+    got = run(r2, "pull_request", base_, sha(r2, "HEAD"), extra={"RUNNER_TEMP": scratch})
+    out.append(("the copy dir is removed after the suite and the exit code (7) is kept", got[0] == 7 and not [d for d in os.listdir(scratch) if d.startswith("cibox-copy")]))
+    # an unusable list on schedule says the self-check did not run, in the output and in the step summary
+    r2 = make_repo("%s-nocheck" % tag, script, "docs/*\n")
+    summ2 = os.path.join(SCRATCH, "nocheck-%s" % tag)
+    got = run(r2, "schedule", sha(r2, "main"), sha(r2, "main"), extra={"GITHUB_STEP_SUMMARY": summ2})
+    out.append(("an unusable list on schedule prints that the self-check did NOT run, and writes it to the step summary", "did NOT run" in got[2] and os.path.exists(summ2) and "did NOT run" in open(summ2).read()))
     r2 = make_repo("%s-oddlist" % tag, script, "docs/*\n")
     res = pr_case(r2, lambda r: put(r, "notes/a.txt", "changed\n"))
     out.append(("an unusable list runs the suite on the whole tree (no copy)", "SEES notes=True" in res[2]))
@@ -344,7 +368,7 @@ def main():
         ("a directory entry matches nothing", [('if [[ $path == "$e"* ]]; then hit="$path"; break; fi', "if false; then hit=; fi")]),
         ("two dots, not three", [('"$base...$head"', '"$base..$head"')]),
         ("the merge_group variables are not read", [("merge_group) base=${CIBOX_MG_BASE:-}; head=${CIBOX_MG_HEAD:-} ;;", "merge_group) base=${CIBOX_PR_BASE:-}; head=${CIBOX_PR_HEAD:-} ;;")]),
-        ("the step hides a red suite (exit 0 after the suite)", [("exec python3 -I tools/box/tests/box-test.py", "python3 -I tools/box/tests/box-test.py; exit 0")]),
+        ("the step hides a red suite (exit 0 after the suite)", [("python3 -I tools/box/tests/box-test.py\nrc=$?", "python3 -I tools/box/tests/box-test.py; exit 0")]),
         ("the BOX_* knobs are not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "")]),
         ("a BOX_PART of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE NP_SHARD\n")]),
         ("an NP_SHARD of the caller is not dropped", [("unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD\n", "unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART\n")]),
@@ -355,10 +379,16 @@ def main():
         ("part 2 runs whatever the decision says", [('\ndecide\n[ -z "$tmp" ]', '\ndecide; [ "$part" != 2 ] || verdict=run\n[ -z "$tmp" ]')]),
         ("LC_ALL is not put back", [('if [ -n "$lc_was_set" ]; then export LC_ALL="$lc_was"; else unset LC_ALL; fi\n', "")]),
         ("a directory without its slash is accepted", [('if [[ $line != */ && -d $line ]]; then', "if false; then")]),
+        ("non-canonical entries are accepted", [("reason=\"path list refuses non-canonical entries\"; entries=(); return 1", "true")]),
+        ("a trailing-slash entry that is a file is accepted", [("if [[ $line == */ && -e ${line%/} && ! -d ${line%/} ]]; then", "if false; then")]),
+        ("an absolute symlink in the copy is not refused", [('if [ "${nabs:-0}" -ne 0 ]; then', "if false; then")]),
+        ("the copy follows symlinks", [("cp -RP ", "cp -RL ")]),
+        ("the copy dir is left behind", [('if [ -n "$copy" ]; then cd "$root" && rm -rf "$copy"; fi', ":")]),
+        ("no notice when the self-check did not run", [('echo "$msg"\n', "")]),
         ("no copy: the suite runs on the whole tree", [('  cd "$copy" || exit 1\n', "")]),
-        ("the copy holds nothing of a directory entry", [('cp -R "$src" "$copy/$(dirname "$src")/" ||', 'true ||')]),
+        ("the copy holds nothing of a directory entry", [('cp -RP "$src" "$copy/$(dirname "$src")/" ||', 'true ||')]),
         ("a failed copy is not a failure", [('{ echo "cibox: FAILED: could not copy $e"; exit 1; }', "true")]),
-        ("the copy is skipped when the event is not a pull request", [('if [ "${#entries[@]}" -eq 0 ]; then load_list || true; fi\n', "")]),
+        ("the copy is skipped when the event is not a pull request", [("  if ! load_list; then\n", "  if true; then\n")]),
         ("the verdict starts at skip", [('verdict=run\nreason="decision not reached"', 'verdict=skip\nreason="decision not reached"')]),
     ]
     for name, edits in mutants:
