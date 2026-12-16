@@ -65,6 +65,24 @@ load_list() {
   return 0
 }
 
+# Reads a NUL-separated path list. Sets mcount (files) and mhit (the first path that is under a listed path, or is a .gitattributes file at any level:
+# an attributes rule (eol, filter) can change the bytes of a listed file that the diff does not name).
+match_files() {
+  local path e
+  mhit=""; mcount=0
+  while IFS= read -r -d '' path; do
+    mcount=$((mcount + 1))
+    [ -z "$mhit" ] || continue
+    if [[ $path == .gitattributes || $path == */.gitattributes ]]; then mhit="$path"; continue; fi
+    for e in "${entries[@]}"; do
+      if [[ $e == */ ]]; then
+        if [[ $path == "$e"* ]]; then mhit="$path"; break; fi
+      elif [[ $path == "$e" ]]; then mhit="$path"; break
+      fi
+    done
+  done < "$1"
+}
+
 # Sets verdict and reason. It starts at run and changes to skip only at the very end, on positive evidence.
 decide() {
   case "$event" in
@@ -83,20 +101,25 @@ decide() {
     reason="git diff exited $rc: $(head -c 300 "$tmp.err" | tr '\n' ' ')"; rm -f "$tmp.err"; return
   fi
   rm -f "$tmp.err"
-  local path e hit="" n=0
-  while IFS= read -r -d '' path; do
-    n=$((n + 1))
-    [ -z "$hit" ] || continue
-    for e in "${entries[@]}"; do
-      if [[ $e == */ ]]; then
-        if [[ $path == "$e"* ]]; then hit="$path"; break; fi
-      elif [[ $path == "$e" ]]; then hit="$path"; break
-      fi
-    done
-  done < "$tmp"
-  count=$n
-  if [ "$n" -eq 0 ]; then reason="the diff lists no file"; return; fi
+  local hit=""
+  match_files "$tmp"
+  hit=$mhit; count=$mcount
+  if [ "$count" -eq 0 ]; then reason="the diff lists no file"; return; fi
   if [ -n "$hit" ]; then reason="a box path changed: $(printf '%s' "$hit" | LC_ALL=C tr -c '[:print:]' '?')"; return; fi
+  # The suite runs on the MERGE checkout, not on the PR head: a file the base moved into a listed path, edited by the PR at its old path,
+  # changes the listed file in the merge while the PR diff names only the old path. So the merge checkout is compared with its base parent too.
+  if [ "$event" = pull_request ]; then
+    local parents
+    parents=$(git rev-list --parents -n 1 HEAD 2> /dev/null) || { reason="HEAD is not readable as a commit"; return; }
+    set -- $parents
+    if [ "$#" -ne 3 ]; then reason="HEAD is not a two-parent merge checkout"; return; fi
+    git diff --name-only --no-renames -z "HEAD^1" HEAD > "$tmp" 2> "$tmp.err"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then reason="git diff of the merge checkout exited $rc: $(head -c 300 "$tmp.err" | tr '\n' ' ')"; rm -f "$tmp.err"; return; fi
+    rm -f "$tmp.err"
+    match_files "$tmp"
+    if [ -n "$mhit" ]; then reason="a box path changed in the merge checkout: $(printf '%s' "$mhit" | LC_ALL=C tr -c '[:print:]' '?')"; return; fi
+  fi
   verdict=skip
   reason="no changed file is under a path of $list"
 }
@@ -119,13 +142,14 @@ if [ -n "$part" ]; then export BOX_PART="$part"; fi
 if [ -n "$lc_was_set" ]; then export LC_ALL="$lc_was"; else unset LC_ALL; fi
 # The suite runs from a COPY of the tree that holds only the paths of the list (#2692), on every event. A read outside the list then finds
 # nothing and fails the suite, so the list cannot rot: a path the suite needs but the list lacks is a red check, not a silent skip later.
-# An unusable list (missing, odd) runs the suite on the whole tree, as before. A listed path that is not in the tree is skipped here;
+# An unusable list (missing, empty, CRLF, an odd entry) FAILS the step: it never falls back to the whole tree with no self-check. A listed path that is not in the tree is skipped here;
 # tests/ci/cibox_run_test.py checks every entry of the real list against the real tree.
 if [ "${#entries[@]}" -eq 0 ]; then
   if ! load_list; then
-    msg="cibox: the self-check (run from a copy of the listed paths) did NOT run: $reason; the suite runs on the whole tree"
+    msg="cibox: FAILED: the path list is not usable ($reason), so the self-check (the suite from a copy of the listed paths) cannot run"
     echo "$msg"
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then { echo; echo "\`$msg\`"; } >> "$GITHUB_STEP_SUMMARY" 2> /dev/null || true; fi
+    exit 1
   fi
 fi
 copy=""
@@ -141,6 +165,13 @@ if [ "${#entries[@]}" -gt 0 ]; then
   if [ "${nabs:-0}" -ne 0 ]; then echo "cibox: FAILED: the copy holds $nabs symlink(s) with an absolute target"; rm -rf "$copy"; exit 1; fi
   echo "cibox: running the suite from a copy that holds only the ${#entries[@]} paths of $list: $copy"
   cd "$copy" || exit 1
+  # any exported variable that points into the real checkout (GITHUB_WORKSPACE, a path of the runner) is moved onto the copy, or the suite could read the real tree through it
+  for k in $(compgen -e); do
+    case "$k" in PWD|OLDPWD|_|BASH_*) continue ;; esac
+    v=${!k}
+    case "$v" in "$root"|"$root"/*) export "$k=$copy${v#"$root"}" ;; esac
+  done
+  unset OLDPWD
 fi
 python3 -I tools/box/tests/box-test.py
 rc=$?

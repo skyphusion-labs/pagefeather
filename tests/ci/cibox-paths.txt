@@ -7,9 +7,14 @@
 # suite from the copy, on every event. A read of a file that is not listed finds nothing and fails the suite, so a path the suite
 # needs and this list lacks is a red check, never a silent skip. The converse (a listed path the suite no longer reads) cannot go
 # red; it only costs a suite run, so trim it when you see it.
+# A sourced file that is missing from the copy is NOT an error to bash (`. x.sh` prints a message and the checks go on), so the copy run
+#   cannot see it. tests/ci/cibox_run_test.py reads every held shell file and fails when a source target it can resolve (`$WFP/x`, the
+#   file's own directory, `$_pg_root/x`, a literal repo path) exists in the tree and is not on this list; list those files too.
+# A .gitattributes change at any level forces a run, and so does a change that reaches a listed file only through the merge checkout.
 # LIMITS of the self-check: a read by an ABSOLUTE path into the checkout (not through the suite's own location) still finds the file
 # and passes; a symlink with an absolute target is refused by the script, but any other way out of the copy is not seen. A read that is
 # guarded by an existence test (the suite skips it when the file is absent) goes unnoticed unless a planted case makes it fail.
+# A source target built from a variable the check cannot resolve (`$lock`, `$fixture`) is not checked.
 #
 # How the file entries were derived (2026-12-16, #2692): an strace of the whole suite (parts 1, 2 and 3, every phase and mutant)
 #   on a CI runner, from the copy, kept every path opened or stat'ed under it. The suite read 13 of the 714 files of deploy/, 10 of
@@ -27,11 +32,20 @@ tests/load/attrib.py
 # the s2 shell tests, and pc_lib.py, which s2-test.sh imports
 tests/plugins/pc1202-s2/
 tests/plugins/pc_lib.py
+# sourced by pc1202-s2-prep.sh
+tests/fixtures/sample-store.env
 # copied into the mr1214 harness
 tests/prod-guard.sh
 # fake-s3.py, deploy/wfp/lib.sh and the files lib.sh, a-settings.sh and prod-guard.sh source
 deploy/a-settings.sh
 deploy/object-time.sh
+deploy/db-query-timeout.sh
+deploy/fault-inject.sh
+deploy/conformance.sh
+deploy/heap-probe.sh
+deploy/page-cache-ttl.sh
+deploy/lib/lazy-arena.sh
+deploy/lib/live-site.sh
 deploy/lib/cf-api.sh
 deploy/lib/gone-wait.sh
 deploy/lib/memory-reuse.sh
