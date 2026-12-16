@@ -122,9 +122,13 @@ class B4Case(unittest.TestCase):
         b.RECEIPT.update(data=None, inner=None, lanes_bytes=b"")
         b.receipt_files = lambda: dict(RECEIPT_FILES)
 
-    def arm_kinds(self, kinds, jobs=None, hosts=None, job_kinds=None):
-        """Write this lane's kinds.json and a verified receipt whose kinds_sha256 is the hash of those bytes (MUST 21: the broker reads kinds.json only as the bytes the preflight hashed)."""
+    def arm_kinds(self, kinds, jobs=None, hosts=None, job_kinds=None, assign=None):
+        """Write this lane's kinds.json and a verified receipt whose kinds_sha256 is the hash of those bytes (MUST 21: the broker reads kinds.json only as the bytes the preflight hashed).
+        assign.json (the lead's kind name per job, the file gate() reads) defaults to job_kinds, else the first kind for every job; pass assign={} for none. job_kinds is the receipt's SITE_KIND per job and need not name a kind."""
         p = self.lead("kinds.json", kinds)
+        if assign is None:
+            assign = dict(job_kinds) if job_kinds else {j: next(iter(kinds)) for j in (jobs or {"a1": 0})}
+        self.lead("assign.json", assign)
         files = dict(RECEIPT_FILES, kinds_file=open(p, "rb").read())
         b.receipt_files = lambda: dict(files)
         b.RECEIPT["data"] = make_receipt_for(self.lanes, jobs=jobs, files=files, hosts=hosts, job_kinds=job_kinds)
