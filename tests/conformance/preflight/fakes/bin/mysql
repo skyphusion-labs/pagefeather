@@ -1,0 +1,6 @@
+#!/bin/bash
+# preflight fake: the stateful stand-in of the mysql client (deploy/azure-mysql/tests/fake-mysql.py), so site_db.py runs for real against no server.
+[ -n "${FAKE_MYSQL_STATE:-}" ] && [ -f "${PF_PREFLIGHT_TREE:-/nonexistent}/deploy/azure-mysql/tests/fake-mysql.py" ] || { echo "preflight fake mysql: no state dir or no fake-mysql.py in the tree" >&2; exit 1; }
+[ -z "${PF_PREFLIGHT_UNREACHABLE:-}" ] || { echo "ERROR 2002 (HY000): Can't connect to MySQL server (the server firewall has no rule for this box)" >&2; exit 1; }
+mkdir -p "$FAKE_MYSQL_STATE" || exit 1
+exec python3 -I "$PF_PREFLIGHT_TREE/deploy/azure-mysql/tests/fake-mysql.py" "$@"

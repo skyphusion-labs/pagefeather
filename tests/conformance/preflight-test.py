@@ -365,6 +365,25 @@ plan = base(); plan["broker"] = 5
 rc, out, _ = run(plan, "shape2")
 ok("a broker that is a number is refused with a message, no traceback", rc == 1 and "plan" in failed_names(out) and "Traceback" not in out, out[-500:])
 
+print("mr1214 azdb: an azure box gets the broker's real key set (the Azure triple) and makes its own databases and users")
+# the control is the green plan above: the same job with the full triple runs to the end of finalize, makes 3 databases and drops 3
+def az_red(label, creds, name, text):
+    plan = base(); plan["jobs"][0]["creds"] = creds
+    rc, out, _ = run(plan, name, "p-approach-a")
+    ok("%s: exit 1, dry-run is named red, and the reason is named" % label, rc == 1 and "dry-run p-approach-a" in out and any(x.startswith("dry-run") for x in failed_names(out)) and text in out, out[-700:])
+for key in ("AZ_MYSQL_HOST", "AZ_MYSQL_ADMIN_USER", "AZ_MYSQL_ADMIN_PASSWORD"):
+    az_red("a box the broker gave no %s" % key, {key: None}, "az-no-" + key.lower(), "%s is missing" % key)
+az_red("a legacy lead-made database key is still in creds.env", {"MYSQL_USER_WP": "wpusr12345"}, "az-legacy", "derives this key")
+az_red("an Azure host that names a pf-mysql server", {"AZ_MYSQL_HOST": "pf-mysql-2.mysql.database.azure.com"}, "az-pfmysql", "names a pf-mysql server")
+az_red("an admin password under 40 characters", {"AZ_MYSQL_ADMIN_PASSWORD": "shortpassword0123456789"}, "az-shortpw", "AZ_MYSQL_ADMIN_PASSWORD is missing, shorter than 40")
+
+plan = base(); plan["jobs"][0]["mysql_unreachable"] = True
+rc, out, rcpt_fw = run(plan, "az-firewall", "p-approach-a")
+ok("a server that admits no login from this box: dry-run is red, the reason is the named refusal (no firewall rule for this box on <host>), exit 24, NO receipt",
+   rc == 1 and any(x.startswith("dry-run") for x in failed_names(out)) and "no firewall rule for this box on" in out and "exit 24" in out and not os.path.exists(rcpt_fw), out[-700:])
+rc, out, _ = run(base(), "az-firewall-control", "p-approach-a")
+ok("the control: the same plan with the rule in place (the fake answers) is green", rc == 0, out[-500:])
+
 import shutil
 shutil.rmtree(T, ignore_errors=True)
 print("\n%d failing case(s)" % fails)

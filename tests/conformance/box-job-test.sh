@@ -236,7 +236,7 @@ ok "MUTANT the early read counts but registers no value: the values LEAK" "$(lea
 mutate "$here/box-job.sh" "$T/m/nosecadd.sh" '{ addval "$APW"; regname "$1" admin_password; }' '{ regname "$1" admin_password; }'
 R=$T/m-b1noclaim; mkroot "$R" "$here"; mkbody_arm "$R" armnoclaim; run "$R" "$T/m/nosecadd.sh"
 ok "MUTANT site_secrets does not register the password: the password LEAKS" "$(leak "$R/out" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/nolive.sh" 'lv="LIVE SITE LEFT UP:$live' 'lv="x$live'
+mutate "$here/box-job.sh" "$T/m/nolive.sh" 'lv="$lv""LIVE SITE LEFT UP:$live' 'lv="$lv""x$live'
 R=$T/m-b1live; mkroot "$R" "$here"; mkbody_arm "$R" arm; echo 1 > "$R/remove.rc"; run "$R" "$T/m/nolive.sh"
 ok "MUTANT no live-site line: the STOP.txt assertion goes red" "$(grep -q 'LIVE SITE LEFT UP: hbsite' "$R/out/STOP.txt" && echo 1 || echo 0)"
 
@@ -485,7 +485,7 @@ loadcheck() {  # loadcheck <script> <root>: the real load_creds; prints <MYSQL_P
 }
 R=$T/ld; mkroot "$R" "$here"; mysql_creds "$R"
 ok "MUST 7: after load_creds no MYSQL_PASSWORD name is in the env; mysql_pw still reads the value; the public keys did load" "$([ "$(loadcheck "$here/box-job.sh" "$R")" = "0|$MYPW1|us-east.connect.psdb.cloud" ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ld.sh" "grep -vE '^(export )?MYSQL_PASSWORD' \"\$ROOT/creds.env\" > \"\$f\"" 'cat "$ROOT/creds.env" > "$f"'
+mutate "$here/box-job.sh" "$T/m/ld.sh" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)' \"\$ROOT/creds.env\" > \"\$f\"" 'cat "$ROOT/creds.env" > "$f"'
 ok "MUTANT the loader sources the whole creds file: the env holds 3 MYSQL_PASSWORD names (the test can go red)" "$([ "$(loadcheck "$T/m/ld.sh" "$R" | cut -d'|' -f1)" = 3 ] && echo 0 || echo 1)"
 
 echo "-- MUST 6, 7, 14: the add (kind a and approach A): resources first, password in the deploy only, grants guard fails closed"
@@ -751,7 +751,7 @@ ok "m5 positive control: an allowed key with an export prefix, and the three b-d
 mutate "$here/box-job.sh" "$T/m/k1.sh" '*) echo "creds.env key $k is not on the allowlist: refused (the job takes no other key)"; bad=1 ;;' '*) ;;'
 R=$T/m-k-stray; mkroot "$R" "$here"; mysql_creds "$R"; echo 'MYSQL_USER=wpadminFIXTURE' >> "$R/creds.env"; prerun "$R" "$T/m/k1.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded  # gitleaks:allow (a planted fake)
 ok "MUTANT the allowlist has no catch-all: the stray MYSQL_USER key gets through to the first API call (the test can go red)" "$(wentOn "$R")"
-mutate "$here/box-job.sh" "$T/m/k2.sh" 'mysql_tier || { echo "creds.env key $k is not allowed on tier $SITE_KIND (no MySQL): refused"; bad=1; } ;;' ': ;;'
+mutate "$here/box-job.sh" "$T/m/k2.sh" 'mysql_tier || { echo "creds.env key $k is not allowed on tier $SITE_KIND (no MySQL): refused"; bad=1; }' ': '
 R=$T/m-k-bh; mkroot "$R" "$here"; echo 'MYSQL_HOST=wpref-mysql.example.test' >> "$R/creds.env"; prerun "$R" "$T/m/k2.sh"
 ok "MUTANT b-dosql allows the MySQL keys: MYSQL_HOST gets through" "$(wentOn "$R")"
 
@@ -768,7 +768,7 @@ R=$T/m-p-trail; mkroot "$R" "$here"; mysql_creds "$R" 'bl1203a x'; prerun "$R" "
 ok "MUTANT DB_RE without the end anchor: bl1203a x gets through" "$(wentOn "$R")"
 R=$T/pw-aa; mkroot "$R" "$here"; mkaa "$R"; plant_body "$R"; echo 404 > "$R/state.code"; aarun "$R"
 ok "m7, MUST 10 on approach A: the 3 MySQL passwords planted in a stage file (raw, base64, basic, urlsafe): shipped, 0 passwords in out.tgz, out and box.log" "$(mkdir -p "$R/x" && tar -xzf "$R/out/out.tgz" -C "$R/x" && [ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/seed-x.log" ] && ! pwleak "$R/x" "$R/out" "$R/box.log" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/aa-need.sh" 'mysql_need_tags() { if mysql_tier; then arm_tags; fi; }' 'mysql_need_tags() { if [ "$SITE_KIND" = a ]; then arm_tags; fi; }'
+mutate "$here/box-job.sh" "$T/m/aa-need.sh" 'mysql_need_tags() { local t; mysql_tier || return 0; for t in $(arm_tags);' 'mysql_need_tags() { local t; [ "$SITE_KIND" = a ] || return 0; for t in $(arm_tags);'
 R=$T/pw-aa-stop; mkroot "$R" "$here"; mkaa "$R"; grep -v '^MYSQL_PASSWORD_WP=' "$R/creds.env" > "$R/c2" && mv "$R/c2" "$R/creds.env"; plant_body "$R"; echo 404 > "$R/state.code"; aarun "$R"
 ok "m7, MUST 10 on approach A: MYSQL_PASSWORD_WP missing from the creds: the job STOPs (exit >= 20, only STOP.txt, the cause names the key)" "$([ "$(cat "$R/rc")" -ge 20 ] && [ "$(ls "$R/out")" = STOP.txt ] && grep -q 'MYSQL_PASSWORD_WP' "$R/out/STOP.txt" && echo 0 || echo 1)"
 R=$T/m-pw-aa; mkroot "$R" "$here"; mkaa "$R"; grep -v '^MYSQL_PASSWORD_WP=' "$R/creds.env" > "$R/c2" && mv "$R/c2" "$R/creds.env"; plant_body "$R"; echo 404 > "$R/state.code"; aarun "$R" "$T/m/aa-need.sh"
@@ -1010,36 +1010,52 @@ ok "MUTANT HYPERDRIVE_PROVIDER not set: the provider assertion goes red (kind a 
 
 echo "-- az1212 #2309: MYSQL_PROVIDER=azure (the Azure host rule, the user rule, HYPERDRIVE_PROVIDER)"
 AZH=pfaz-test.mysql.database.azure.com
-az_creds() {  # az_creds <root> [WP user] [host]: the MySQL tier keys with an Azure host (and a per-database user)
-  mysql_creds "$1" bl1203a "${2:-wpusr}"; sed -i.bak "s/^MYSQL_HOST=.*/MYSQL_HOST=${3:-$AZH}/" "$1/creds.env"
+AZPW=AZADMINpwCANARY0123456789abcdefghijklmnopqrstuvwxyz   # a planted fake: 51 letters and digits (the broker holds the admin password to 40)
+az_creds() {  # az_creds <root> [unused] [host]: creds.env of an azure box as the BROKER hands it (mr1214): the Azure triple and nothing else; the job makes and derives every MYSQL_* key
+  printf 'AZ_MYSQL_HOST=%s\nAZ_MYSQL_ADMIN_USER=pfadmin\nAZ_MYSQL_ADMIN_PASSWORD=%s\n' "${3:-$AZH}" "$AZPW" >> "$1/creds.env"  # gitleaks:allow (a planted fake)
 }
 R=$T/az-ok; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
 ok "AZ1: an Azure host with a short per-database user passes the preflight with MYSQL_PROVIDER=azure (the run reaches the first API call)" "$(wentOn "$R")"
 ok "AZ2: the preflight prints the provider and that the versions cache is expected ON" "$(grep -q 'MYSQL_PROVIDER=azure: HYPERDRIVE_PROVIDER=azure, the object-cache versions cache is expected ON' "$R/preflight.out" 2>/dev/null && echo 0 || echo 1)"
 R=$T/az-def; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
 ok "AZ3: the same Azure host is refused with the default provider (planetscale)" "$(refused "$R" && grep -q 'not a PlanetScale direct host' "$R/out/STOP.txt" && echo 0 || echo 1)"
-R=$T/az-ps; mkroot "$R" "$here"; mysql_creds "$R" bl1203a wpusr; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+R=$T/az-ps; mkroot "$R" "$here"; mysql_creds "$R" bl1203a wpusr; sed -i.bak -E '/^MYSQL_(DATABASE|USER|PASSWORD)/d' "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
 ok "AZ4: a PlanetScale host is refused with MYSQL_PROVIDER=azure" "$(refused "$R" && grep -q 'not an Azure MySQL host' "$R/out/STOP.txt" && echo 0 || echo 1)"
 R=$T/az-ev; mkroot "$R" "$here"; az_creds "$R" wpusr evil.mysql.database.azure.com.example.test; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
 ok "AZ5: an Azure host rule is anchored (a host that only CONTAINS .mysql.database.azure.com is refused)" "$(refused "$R" && echo 0 || echo 1)"
 R=$T/az-unk; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=vultr
 ok "AZ6: an unknown provider is refused" "$(refused "$R" && grep -q 'MYSQL_PROVIDER must be planetscale or azure' "$R/out/STOP.txt" && echo 0 || echo 1)"
-for adm in pfadmin azure_superuser root; do
-  R=$T/az-adm-$adm; mkroot "$R" "$here"; az_creds "$R" $adm; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
-  ok "AZ7: the admin login name $adm is refused on azure, and its value is not in STOP.txt" "$(refused "$R" && grep -q 'MYSQL_USER_WP is an admin login name' "$R/out/STOP.txt" && ! grep -q "$adm" "$R/out/STOP.txt" && echo 0 || echo 1)"
+for k in AZ_MYSQL_HOST AZ_MYSQL_ADMIN_USER AZ_MYSQL_ADMIN_PASSWORD; do
+  R=$T/az-no-$k; mkroot "$R" "$here"; az_creds "$R"; sed -i.bak "/^$k=/d" "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+  ok "AZ7: a box the broker gave no $k is refused before any API call, and no value is in STOP.txt" "$(refused "$R" && grep -q "$k is missing" "$R/out/STOP.txt" && ! grep -q "$AZPW" "$R/out/STOP.txt" && echo 0 || echo 1)"
 done
-R=$T/az-long; mkroot "$R" "$here"; az_creds "$R" abcdefghijklmnopqrstuvwxyz0123456; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
-ok "AZ8: an Azure user of 33 characters is refused" "$(refused "$R" && grep -q 'not an Azure MySQL user name' "$R/out/STOP.txt" && echo 0 || echo 1)"
-R=$T/az-same; mkroot "$R" "$here"; mysql_creds "$R" bl1203awpdb bl1203awpdb; sed -i.bak "s/^MYSQL_HOST=.*/MYSQL_HOST=$AZH/" "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
-ok "AZ9: an Azure user equal to the database name is still refused" "$(refused "$R" && grep -q 'MYSQL_USER_WP is the database name' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/az-shortpw; mkroot "$R" "$here"; az_creds "$R"; sed -i.bak "s/^AZ_MYSQL_ADMIN_PASSWORD=.*/AZ_MYSQL_ADMIN_PASSWORD=shortpw0123456789/" "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure  # gitleaks:allow (a planted fake)
+ok "AZ8: an admin password under 40 characters is refused, and its value is not in STOP.txt" "$(refused "$R" && grep -q 'AZ_MYSQL_ADMIN_PASSWORD is missing, shorter than 40' "$R/out/STOP.txt" && ! grep -q shortpw0123456789 "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/az-legacy; mkroot "$R" "$here"; az_creds "$R"; echo "MYSQL_USER_WP=wpusr12345" >> "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "AZ9: a lead-made MYSQL_* key in creds.env is refused on azure (the job derives them; two sources would be two truths)" "$(refused "$R" && grep -q 'MYSQL_USER_WP: with MYSQL_PROVIDER=azure the job makes its own' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/az-pfm; mkroot "$R" "$here"; az_creds "$R" x pf-mysql-2.mysql.database.azure.com; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "AZ9b: a pf-mysql* host passes the host shape and is still refused by name (the job-side twin of the broker deny)" "$(refused "$R" && grep -q 'names a pf-mysql server' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/az-onps; mkroot "$R" "$here"; mysql_creds "$R"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
+ok "AZ9c: the Azure triple on a planetscale box is refused" "$(refused "$R" && grep -q 'is for MYSQL_PROVIDER=azure on a MySQL tier only' "$R/out/STOP.txt" && echo 0 || echo 1)"
+R=$T/az-ondos; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" SITE_WP=bl1203a SITE_WC=bl1203b SITE_WCAPI=bl1203c MYSQL_PROVIDER=azure
+ok "AZ9d: the Azure triple on a b-dosql box is refused (no MySQL tier, no database)" "$(refused "$R" && grep -q 'is for MYSQL_PROVIDER=azure on a MySQL tier only' "$R/out/STOP.txt" && echo 0 || echo 1)"
 R=$T/az-ps-short; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=planetscale
 ok "AZ10: planetscale is unchanged: a short user on a PlanetScale host is still refused by the 8 to 64 rule" "$(refused "$R" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/az1.sh" "[[ \$d =~ \$AZ_HOST_RE ]] ||" "true ||"
+mutate "$here/box-job.sh" "$T/m/az1.sh" "[[ \$h =~ \$AZ_HOST_RE ]] ||" "true ||"
 R=$T/m-az1; mkroot "$R" "$here"; az_creds "$R" wpusr wpref-mysql.example.test; prerun "$R" "$T/m/az1.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
 ok "MUTANT the Azure host check removed: a non-Azure host gets through" "$(wentOn "$R")"
-mutate "$here/box-job.sh" "$T/m/az2.sh" 'case "$AZ_ADMIN_USERS" in *" $u "*)' 'case "$AZ_ADMIN_USERS" in *" NOPE_x "*)'
-R=$T/m-az2; mkroot "$R" "$here"; az_creds "$R" pfadmin; prerun "$R" "$T/m/az2.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
-ok "MUTANT the admin-login refusal removed: pfadmin gets through" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/az2.sh" '*pf-mysql*) echo "AZ_MYSQL_HOST names' '*pf-mysqlX*) echo "AZ_MYSQL_HOST names'
+R=$T/m-az2; mkroot "$R" "$here"; az_creds "$R" x pf-mysql-2.mysql.database.azure.com; prerun "$R" "$T/m/az2.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "MUTANT the pf-mysql refusal removed: a pf-mysql-2 host gets through" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/az4.sh" '      azure) az_admin_check || bad=1' '      azure) :'
+R=$T/m-az4; mkroot "$R" "$here"; az_creds "$R"; sed -i.bak "/^AZ_MYSQL_ADMIN_PASSWORD=/d" "$R/creds.env"; prerun "$R" "$T/m/az4.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "MUTANT the triple check removed: a box with no admin password gets through (AZ7 can go red)" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/az5.sh" ';; *) ! az_box || { echo "creds.env key $k: with' ';; *) true || { echo "creds.env key $k: with'
+R=$T/m-az5; mkroot "$R" "$here"; az_creds "$R"; echo "MYSQL_USER_WP=wpusr12345" >> "$R/creds.env"; prerun "$R" "$T/m/az5.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure
+ok "MUTANT the legacy-key refusal removed: a lead-made MYSQL_USER_WP gets through" "$(wentOn "$R")"
+mutate "$here/box-job.sh" "$T/m/az6.sh" 'az_box || { echo "creds.env key $k is for MYSQL_PROVIDER=azure on a MySQL tier only: refused"; bad=1; } ;;' ': ;;'
+R=$T/m-az6; mkroot "$R" "$here"; mysql_creds "$R"; az_creds "$R"; prerun "$R" "$T/m/az6.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded
+ok "MUTANT the Azure-key-on-planetscale refusal removed: the triple on a planetscale box gets through" "$(wentOn "$R")"
 R=$T/pv-az; mkroot "$R" "$here"; mysql_creds "$R"
 envcheck_az() { ( MYSQL_PROVIDER=azure; ROOT=$2; eval "$(fn "$1" cred)"; eval "$(fn "$1" mysql_pw)"; eval "$(fn "$1" mysql_env)"; mysql_env WP; printf '%s|%s' "$HYPERDRIVE_PROVIDER" "${HYPERDRIVE_SQL_MODE:-unset}" ); }
 ok "AZ11: mysql_env exports HYPERDRIVE_PROVIDER=azure for MYSQL_PROVIDER=azure and sets no sql mode" "$([ "$(envcheck_az "$here/box-job.sh" "$R")" = "azure|unset" ] && echo 0 || echo 1)"
@@ -1115,7 +1131,7 @@ lsrun() {  # lsrun <root> <script> <kind>: the real load_sample with the loader 
 echo "pw=${MYSQL_PASSWORD:+SET} db=${MYSQL_DATABASE:-} provider=${HYPERDRIVE_PROVIDER:-} host=${MYSQL_HOST:-} site=$1" > "$BOX_ROOT/loader.env"
 EOT
   chmod +x "$r/pf/tests/fixtures/load-sample-store.sh"
-  { for f in cred mysql_pw mysql_env acct_check stack_env log jobfail load_sample; do fn "$sc" $f; done; } > "$r/ls.src"
+  { for f in cred mysql_pw mysql_env mysql_tier acct_check stack_env log jobfail load_sample; do fn "$sc" $f; done; } > "$r/ls.src"
   cat > "$r/body.sh" <<'EOT'
 ROOT=$BOX_ROOT; PFD=$BOX_ROOT/pf; O=$BOX_ROOT/stage; SITE_KIND=$KIND; SAMPLE_STATUS=""; PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788
 . "$BOX_ROOT/ls.src"
@@ -1129,7 +1145,8 @@ ok "kind a: the loader got the site's login (password, database, provider, host)
 ok "kind a: no MYSQL_PASSWORD name is in the job env after the load (MUST 7)" "$([ "$(cat "$R/jobpw")" = 0 ] && echo 0 || echo 1)"
 R=$T/ls-b; lsrun "$R" "$here/box-job.sh" b-dosql
 ok "positive control, b-dosql: the loader gets no database login and no provider" "$([ "$(cat "$R/lrc")" = 0 ] && grep -q 'pw= db= provider= host= site=bl1203a' "$R/loader.env" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ls1.sh" '( if [ "$SITE_KIND" = a ]; then mysql_env WP; fi; stack_env && cd "$PFD" && . deploy/wfp/lib.sh &&' '( stack_env && cd "$PFD" && . deploy/wfp/lib.sh && if [ "$SITE_KIND" = a ]; then mysql_env WP; fi &&'
+mutate "$here/box-job.sh" "$T/m/ls0.sh" '( if mysql_tier; then mysql_env WP; fi' '( if false; then mysql_env WP; fi'
+mutate "$T/m/ls0.sh" "$T/m/ls1.sh" 'unset SITE_ORIGIN; fi && SAMPLE_STORE=$sample' 'unset SITE_ORIGIN; fi && if [ "$SITE_KIND" = a ]; then mysql_env WP; fi && SAMPLE_STORE=$sample'
 R=$T/m-ls; lsrun "$R" "$T/m/ls1.sh" a
 ok "MUTANT mysql_env runs after lib.sh (which resets ROOT): the loader gets no password (the test can go red)" "$(grep -q 'pw=SET' "$R/loader.env" && echo 1 || echo 0)"
 wp_kind_a() {  # the real wp_arm_run on kind a with no WP_STORE: the loader runs, the preloaded check does not
@@ -1415,11 +1432,6 @@ ok "MUTANT the azure condition of cache removed: planetscale gets through" "$(we
 mutate "$here/box-job.sh" "$T/m/cache2.sh" 'cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;;' 'cache) echo WP;;'
 R=$T/m-cache2; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$T/m/cache2.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded MYSQL_PROVIDER=azure ARMS="serial cache"
 ok "MUTANT cache always adds the WP tag: ARMS=serial cache is refused as a database used twice (the dedupe test can go red)" "$(refused "$R" && grep -q 'used twice' "$R/out/STOP.txt" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/cache3.sh" 'cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;;' 'cache) ;;'
-R=$T/m-cache3; mkroot "$R" "$here"; az_creds "$R"; sed -i.bak '/MYSQL_PASSWORD_WP/d' "$R/creds.env"; prerun "$R" "$T/m/cache3.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded MYSQL_PROVIDER=azure ARMS=cache
-ok "MUTANT cache needs no WP tag: ARMS=cache with no WP password gets through (the need-the-WP-login test can go red)" "$(wentOn "$R")"
-R=$T/p-cache-nopw; mkroot "$R" "$here"; az_creds "$R"; sed -i.bak '/MYSQL_PASSWORD_WP/d' "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded MYSQL_PROVIDER=azure ARMS=cache
-ok "ARMS=cache with no WP database password is refused (the arm needs the wp site login)" "$(refused "$R" && grep -q 'MYSQL_PASSWORD_WP' "$R/out/STOP.txt" && echo 0 || echo 1)"
 
 echo "-- ab1210 (#2153): OBJECT_CACHE_L2 reaches deploy.sh for every site, with THROWAWAY=1; the cache arm adds the wp site; the removed OBJECT_CACHE_SEQLOCK is never exported (#2307)"
 A=$T/oc-def; addrun "$here/box-job.sh" "$A" approach-a "$GOODG" 200
@@ -1707,6 +1719,161 @@ ok "UPG2: the paid-dosql redeploy is VARIANT=b-dosql on the site's own NAME" "$(
 mutate "$here/box-job.sh" "$T/m/upg1.sh" '      approach-a|paid-dosql) deploy_site' '      approach-a) deploy_site'
 D=$T/m-upg; redeploy "$T/m/upg1.sh" "$D" paid-dosql
 ok "MUTANT paid-dosql falls to the default arm again: UPG1 goes red (deploy/wfp/site update runs, deploy.sh does not)" "$(grep -q '^wfp-site update' "$D/calls" && ! grep -q '^deploy.sh ' "$D/calls" && echo 0 || echo 1)"
+echo "== mr1214 azdb: the box makes its own databases and users (MYSQL_PROVIDER=azure), and finalize drops them"
+AZMADE=MADEpwCANARY0123456789abcdefghijklmnop   # the password the stand-in site_db.py hands back
+azroot() {  # azroot <root> [host]: a box root whose creds.env is the broker's key set, with a stand-in deploy/azure-mysql/site_db.py that logs every call and writes the credential file
+  local r=$1; mkroot "$r" "$here"; az_creds "$r" x "${2:-$AZH}"
+  mkdir -p "$r/pf/deploy/azure-mysql"
+  cat > "$r/pf/deploy/azure-mysql/site_db.py" <<'EOT'
+import json, os, sys
+def vendored_ca_pem():
+    return "-----BEGIN CERTIFICATE-----\nZmFrZQ==\n-----END CERTIFICATE-----\n"
+def main(a):
+    r = os.environ["BOX_ROOT"]
+    def opt(n):
+        return a[a.index(n) + 1] if n in a else ""
+    open(r + "/sitedb.calls", "a").write("%s db=%s user=%s adminpw=%s host=%s argvhaspw=%s\n" % (a[0], opt("--database"), opt("--user"), "SET" if os.environ.get("AZ_MYSQL_ADMIN_PASSWORD") else "none", os.environ.get("AZ_MYSQL_HOST", ""), "yes" if any("pwCANARY" in x for x in a) else "no"))
+    if a[0] == "create":
+        if os.path.exists(r + "/sitedb.fail"):
+            print("site_db: REFUSED: a rule said no")
+            return 1
+        if os.path.exists(r + "/sitedb.kill"):
+            return 137
+        db = "wrongdb" if os.path.exists(r + "/sitedb.wrongdb") else opt("--database")
+        fd = os.open(opt("--out"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"host": os.environ["AZ_MYSQL_HOST"], "port": 3306, "database": db, "user": opt("--user"), "password": os.environ["AZMADE"]}, f)
+        print("created database %s" % opt("--database"))
+    elif a[0] == "drop":
+        if os.path.exists(r + "/drop.fail"):
+            print("site_db: could not finish: mysql exited 1")
+            return 2
+        print("dropped")
+    return 0
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+EOT
+  cat > "$r/body.sh" <<'EOT'
+az_provision; echo $? > "$BOX_ROOT/prov.rc"
+echo "the job logged: $AZMADE and $(cred AZ_MYSQL_ADMIN_PASSWORD)"
+EOT
+}
+azrun() { local r=$1 sc=$2; shift 2; run "$r" "$sc" SITE_KIND=approach-a MYSQL_PROVIDER=azure AZMADE=$AZMADE "$@"; }
+azcalls() { grep -c "^$2 " "$1/sitedb.calls" 2>/dev/null || true; }
+R=$T/azd; azroot "$R"; azrun "$R" "$here/box-job.sh"; mkdir "$R/x"; tar -xzf "$R/out/out.tgz" -C "$R/x" 2>/dev/null
+ok "AZD1: provisioning exits 0 and finalize ships (exit 0, out.tgz)" "$([ "$(cat "$R/prov.rc")" = 0 ] && [ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
+ok "AZD2: one create for each of the three arms, on the arm's site name, with the admin password in the child environment (positive control) and never in argv" "$([ "$(azcalls "$R" create)" = 3 ] && grep -q '^create db=bl1203a user=bl1203au[0-9a-f]\{6\} adminpw=SET host=pfaz-test.mysql.database.azure.com argvhaspw=no$' "$R/sitedb.calls" && grep -q '^create db=bl1203b ' "$R/sitedb.calls" && grep -q '^create db=bl1203c ' "$R/sitedb.calls" && echo 0 || echo 1)"
+ok "AZD3: creds.env now holds the derived keys: host, PLACEMENT azure:eastus, and per arm the database, user and the password site_db made" "$(grep -qx 'MYSQL_HOST=pfaz-test.mysql.database.azure.com' "$R/creds.env" && grep -qx 'PLACEMENT=azure:eastus' "$R/creds.env" && grep -qx 'MYSQL_DATABASE_WP=bl1203a' "$R/creds.env" && grep -qE '^MYSQL_USER_WCAPI=bl1203cu[0-9a-f]{6}$' "$R/creds.env" && grep -qx "MYSQL_PASSWORD_WC=$AZMADE" "$R/creds.env" && echo 0 || echo 1)"
+ok "AZD4: finalize dropped every database and user it made, the same pairs, and read each back gone (exit 0 in job.log)" "$([ "$(azcalls "$R" drop)" = 3 ] && [ "$(grep '^create' "$R/sitedb.calls" | awk '{print $2,$3}' | sort)" = "$(grep '^drop' "$R/sitedb.calls" | awk '{print $2,$3}' | sort)" ] && grep -q 'az_drop_bl1203a_exit:0' "$R/out/job.log" && grep -q 'az_drop_bl1203c_exit:0' "$R/out/job.log" && echo 0 || echo 1)"
+ok "AZD5: the job logged both secrets (positive control, in the raw job log) and neither is in out.tgz, /root/out or the box.log" "$(grep -q "$AZMADE" "$R/job.raw" && grep -q "$AZPW" "$R/job.raw" && ! grep -rqa "$AZMADE\\|$AZPW" "$R/x" "$R/out" "$R/box.log" && echo 0 || echo 1)"
+ok "AZD6: resources.txt names the made databases and users before the sites, with no password" "$(grep -q '^azure-mysql-database bl1203a user bl1203au' "$R/x/resources.txt" && ! grep -q "$AZMADE" "$R/x/resources.txt" && echo 0 || echo 1)"
+R=$T/azd-arms; azroot "$R"; azrun "$R" "$here/box-job.sh" ARMS=wc
+ok "AZD7: ARMS=wc makes only the wc database (the arm tags decide), and the wp keys are not derived" "$([ "$(azcalls "$R" create)" = 1 ] && grep -q '^create db=bl1203b ' "$R/sitedb.calls" && ! grep -q '^MYSQL_.*_WP=' "$R/creds.env" && echo 0 || echo 1)"
+R=$T/azd-cache; azroot "$R"; azrun "$R" "$here/box-job.sh" ARMS=cache WP_STORE=preloaded
+ok "AZD8: ARMS=cache alone makes the wp database (the arm runs on the wp login)" "$([ "$(azcalls "$R" create)" = 1 ] && grep -q '^create db=bl1203a ' "$R/sitedb.calls" && grep -q '^MYSQL_PASSWORD_WP=' "$R/creds.env" && echo 0 || echo 1)"
+# the failure paths
+R=$T/azd-dropfail; azroot "$R"; : > "$R/drop.fail"; azrun "$R" "$here/box-job.sh"
+ok "AZD9: a drop that does not read back gone is exit 21, named in job.log, and the run still ships (fail closed, not silent)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'AZURE DATABASE bl1203a AND USER bl1203au[0-9a-f]* STILL THERE' "$R/out/job.log" && [ -s "$R/out/out.tgz" ] && echo 0 || echo 1)"
+R=$T/azd-createfail; azroot "$R"; : > "$R/sitedb.fail"; azrun "$R" "$here/box-job.sh"
+ok "AZD10: a create that fails stops the tier (provision exit 1, tier.stop), derives no key, and finalize drops nothing (nothing was made)" "$([ "$(cat "$R/prov.rc")" = 1 ] && [ -e "$R/tier.stop" ] && ! grep -q '^MYSQL_PASSWORD_WP=' "$R/creds.env" && [ "$(azcalls "$R" drop)" = 0 ] && echo 0 || echo 1)"
+R=$T/azd-wrongdb; azroot "$R"; : > "$R/sitedb.wrongdb"; azrun "$R" "$here/box-job.sh"
+ok "AZD11: a credential file that is not for the requested database is refused (provision exit 1, no key derived, no credential file left), and what was made is still dropped" "$([ "$(cat "$R/prov.rc")" = 1 ] && ! grep -q '^MYSQL_PASSWORD_WP=' "$R/creds.env" && [ ! -e "$R/az/cred-WP.json" ] && [ "$(azcalls "$R" drop)" = 1 ] && echo 0 || echo 1)"
+R=$T/azd-pfm; azroot "$R" pf-mysql-2.mysql.database.azure.com; azrun "$R" "$here/box-job.sh"
+ok "AZD12: a pf-mysql* host is refused at the point of use too (the preflight is not the only guard): provision exit 1, site_db.py never called" "$([ "$(cat "$R/prov.rc")" = 1 ] && [ ! -e "$R/sitedb.calls" ] && echo 0 || echo 1)"
+ld=$T/azd-load; mkroot "$ld" "$here"; az_creds "$ld"
+loadaz() { ( ROOT=$2; eval "$(fn "$1" cred)"; eval "$(fn "$1" load_creds)"; load_creds; printf '%s|%s' "$(env | grep -c '^AZ_MYSQL_ADMIN_PASSWORD=')" "${AZ_MYSQL_HOST:-}" ); }
+ok "AZD13: after load_creds the admin password is in NO job-level env (0 names); the public host did load" "$([ "$(loadaz "$here/box-job.sh" "$ld")" = "0|$AZH" ] && echo 0 || echo 1)"
+# mutants: each removes ONE guard and the matching assertion must go red
+mutate "$here/box-job.sh" "$T/m/azm1.sh" '  az_drop_all || { azl=1; rc=21; }' '  true || { azl=1; rc=21; }'
+R=$T/m-azm1; azroot "$R"; azrun "$R" "$T/m/azm1.sh"
+ok "MUTANT finalize does not drop: AZD4 goes red (0 drops after 3 creates)" "$([ "$(azcalls "$R" drop)" = 0 ] && [ "$(azcalls "$R" create)" = 3 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azm2.sh" '  az_drop_all || { azl=1; rc=21; }' '  az_drop_all || { azl=1; }'
+R=$T/m-azm2; azroot "$R"; : > "$R/drop.fail"; azrun "$R" "$T/m/azm2.sh"
+ok "MUTANT a failed drop no longer sets exit 21: AZD9 goes red (the run exits 0 with a database left)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azm3.sh" '    ! az_box || pwenv+=("AZ_MYSQL_ADMIN_PASSWORD=$(cred AZ_MYSQL_ADMIN_PASSWORD)")' ''
+R=$T/m-azm3; azroot "$R"; azrun "$R" "$T/m/azm3.sh"
+ok "MUTANT the admin password is not given to the scan gather: finalize STOPs (nothing ships but STOP.txt), so the mask list needs it" "$([ "$(ls "$R/out")" = STOP.txt ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azm4.sh" 'if c.get("host") != host or c.get("database") != d or c.get("user") != u:' 'if False:'
+R=$T/m-azm4; azroot "$R"; : > "$R/sitedb.wrongdb"; azrun "$R" "$T/m/azm4.sh"
+ok "MUTANT the credential file is not matched to the request: AZD11 goes red (a key for the wrong database is derived)" "$([ "$(cat "$R/prov.rc")" = 0 ] && grep -q '^MYSQL_PASSWORD_WP=' "$R/creds.env" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azm5.sh" '|| { jobfail "azure database for arm tag $t was not made"; : > "$ROOT/tier.stop"; return 1; }' '|| { :; }'
+R=$T/m-azm5; azroot "$R"; : > "$R/sitedb.fail"; azrun "$R" "$T/m/azm5.sh"
+ok "MUTANT a failed create does not stop the provision: AZD10 goes red (exit 0, no tier stop)" "$([ "$(cat "$R/prov.rc")" = 0 ] && [ ! -e "$R/tier.stop" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azm6.sh" '  az_admin_check || return 1   # the pf-mysql* deny and the shape rules at THIS point of use (create and drop); 1 = a refusal, nothing was run' ''
+R=$T/m-azm6; azroot "$R" pf-mysql-2.mysql.database.azure.com; azrun "$R" "$T/m/azm6.sh"
+ok "MUTANT the guard at the point of use removed: AZD12 goes red (site_db.py is called against a pf-mysql* host)" "$([ -s "$R/sitedb.calls" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azm7.sh" "(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)" "(MYSQL_PASSWORD)"
+ok "MUTANT load_creds loads the admin password again: AZD13 goes red (it is in the job env)" "$([ "$(loadaz "$T/m/azm7.sh" "$ld")" != "0|$AZH" ] && echo 0 || echo 1)"
+
+echo "-- mr1214 azdb: the box waits (bounded) for the firewall rule the lead adds for its IP, before it makes anything"
+waitroot() {  # waitroot <root> [host]: an azroot whose mysql client and timeout are stand-ins in <root>/bin (a counter, the failure knobs, no password in argv)
+  azroot "$1" "${2:-}"; mkdir -p "$1/bin"
+  cat > "$1/bin/mysql" <<'EOT'
+#!/bin/bash
+echo "probe pwset=${MYSQL_PWD:+yes} argv=$*" >> "$BOX_ROOT/mysql.probes"
+cat > /dev/null
+n=$(wc -l < "$BOX_ROOT/mysql.probes")
+[ ! -e "$BOX_ROOT/mysql.denied" ] || { echo "ERROR 1045 (28000): Access denied for user" >&2; exit 1; }
+[ ! -e "$BOX_ROOT/mysql.refusedtext" ] || { echo "ERROR 2003 (HY000): Can't connect: refused" >&2; echo ": refused" >&2; exit 1; }
+[ ! -e "$BOX_ROOT/mysql.tls" ] || { echo "ERROR 2026 (HY000): SSL connection error: certificate verify failed" >&2; exit 1; }
+[ ! -e "$BOX_ROOT/mysql.down" ] || { echo "ERROR 2002 (HY000): Can't connect to MySQL server" >&2; exit 1; }
+[ "$n" -gt "$(cat "$BOX_ROOT/mysql.failfirst" 2>/dev/null || echo 0)" ] || { echo "ERROR 9000 (HY000): Client with IP address is not allowed" >&2; exit 1; }
+echo 171
+EOT
+  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$1/bin/timeout"; chmod +x "$1/bin/mysql" "$1/bin/timeout"
+  cat > "$1/body.sh" <<'EOT'
+az_ca_file; az_wait_host; echo $? > "$BOX_ROOT/wait.rc"; echo "$AZ_WAIT_WHY" > "$BOX_ROOT/wait.why"
+EOT
+}
+waitrun() { local r=$1 sc=$2; shift 2; azrun "$r" "$sc" PATH="$r/bin:$PATH" AZ_WAIT_S=5 AZ_WAIT_STEP_S=1 AZ_WAIT_TICK_S=1 "$@"; }
+probes() { wc -l < "$1/mysql.probes" 2>/dev/null | tr -d ' '; }
+R=$T/w-ok; waitroot "$R"; echo 2 > "$R/mysql.failfirst"; waitrun "$R" "$here/box-job.sh"
+ok "WAIT1: the rule arrives after 2 refused logins: the third probe answers, wait exits 0, a progress line was logged, the admin password was in the client env (positive control) and in no argv" "$([ "$(cat "$R/wait.rc")" = 0 ] && [ "$(probes "$R")" = 3 ] && grep -q 'waiting for the firewall rule of this box on pfaz-test' "$R/out/job.log" && grep -q 'admits this box' "$R/out/job.log" && ! grep -q "$AZPW" "$R/mysql.probes" && [ "$(grep -c 'pwset=yes' "$R/mysql.probes")" = 3 ] && grep -q -- '--ssl-mode=VERIFY_IDENTITY' "$R/mysql.probes" && echo 0 || echo 1)"
+R=$T/w-down; waitroot "$R"; : > "$R/mysql.down"; t0=$(date +%s); waitrun "$R" "$here/box-job.sh"; t1=$(date +%s)
+ok "WAIT2: a host that never answers ends the wait after AZ_WAIT_S (5 s, not forever), exit 1, and the reason names the host: no firewall rule for this box" "$([ "$(cat "$R/wait.rc")" = 1 ] && grep -q 'no firewall rule for this box on pfaz-test.mysql.database.azure.com' "$R/wait.why" && [ $((t1 - t0)) -ge 5 ] && [ $((t1 - t0)) -le 25 ] && [ "$(probes "$R")" -ge 3 ] && echo 0 || echo 1)"
+R=$T/w-denied; waitroot "$R"; : > "$R/mysql.denied"; waitrun "$R" "$here/box-job.sh"
+ok "WAIT3: an answered but refused admin login ends the wait at once (one probe), and says the login is wrong, not that a rule is missing" "$([ "$(cat "$R/wait.rc")" = 1 ] && [ "$(probes "$R")" = 1 ] && grep -q 'refused the admin login' "$R/wait.why" && echo 0 || echo 1)"
+ok "WAIT4: the wait runs before the first Cloudflare call and its failure exits 24 (source order in the job)" "$(awk '/^if ! \{ az_ca_file && az_wait_host; \}; then .*exit 24/{a=NR} /^ver=\$\(cfapi tokens\/verify\)/{b=NR} /^load_creds$/{c=NR} END{exit !(c && a && b && c<a && a<b)}' "$here/box-job.sh" && echo 0 || echo 1)"
+ok "WAIT5: AZ_WAIT_S outside 1 to 1800 is refused in the preflight" "$(R=$T/w-bad; mkroot "$R" "$here"; az_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded MYSQL_PROVIDER=azure AZ_WAIT_S=99999; refused "$R" && grep -q 'AZ_WAIT_S must be' "$R/out/STOP.txt" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/w1.sh" '*"Access denied"*) AZ_WAIT_WHY=' '*"Access dxnied"*) AZ_WAIT_WHY='
+R=$T/m-w-denied; waitroot "$R"; : > "$R/mysql.denied"; waitrun "$R" "$T/m/w1.sh"
+ok "MUTANT the access-denied answer is not told from a closed firewall: WAIT3 goes red (it keeps probing)" "$([ "$(probes "$R")" -gt 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/w2.sh" "after the box exists)\"; return 1; }" "after the box exists)\"; return 0; }"
+R=$T/m-w-down; waitroot "$R"; : > "$R/mysql.down"; waitrun "$R" "$T/m/w2.sh"
+ok "MUTANT the timeout returns success: WAIT2 goes red (a box with no rule goes on to make databases)" "$([ "$(cat "$R/wait.rc")" = 0 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/w3.sh" '--ssl-mode=VERIFY_IDENTITY --ssl-ca="$ROOT/azure-ca.pem" -h' '--ssl-mode=PREFERRED --ssl-ca="$ROOT/azure-ca.pem" -h'
+R=$T/m-w-ok; waitroot "$R"; waitrun "$R" "$T/m/w3.sh"
+ok "MUTANT the probe weakens the TLS mode: the VERIFY_IDENTITY assertion of WAIT1 goes red" "$(grep -q -- '--ssl-mode=VERIFY_IDENTITY' "$R/mysql.probes" && echo 1 || echo 0)"
+
+echo "-- mr1214 azdb: ernst SHOULDs (deny at every point of use, a killed create is recorded, a TLS error is named, no core dump)"
+R=$T/azd-kill; azroot "$R"; : > "$R/sitedb.kill"; azrun "$R" "$here/box-job.sh"
+ok "AZD14: a create that dies without a word (exit 137) is recorded and dropped: provision exit 1, one create, finalize drops that pair (a clean refusal, exit 1, is not recorded: AZD10)" "$([ "$(cat "$R/prov.rc")" = 1 ] && [ "$(azcalls "$R" create)" = 1 ] && [ "$(azcalls "$R" drop)" = 1 ] && grep -q '^drop db=bl1203a ' "$R/sitedb.calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azm8.sh" 'if [ $rc != 1 ] || grep -aq' 'if [ $rc = 0 ] || grep -aq'
+R=$T/m-azm8; azroot "$R"; : > "$R/sitedb.kill"; azrun "$R" "$T/m/azm8.sh"
+ok "MUTANT only exit 0 is recorded: AZD14 goes red (the killed create leaves a user and finalize drops nothing)" "$([ "$(azcalls "$R" create)" = 1 ] && [ "$(azcalls "$R" drop)" = 0 ] && echo 0 || echo 1)"
+R=$T/w-pfm; waitroot "$R" pf-mysql-2.mysql.database.azure.com; waitrun "$R" "$here/box-job.sh"
+ok "AZD15: the firewall wait on a pf-mysql* host is refused at once: exit 1, no probe was made (the first use of the admin password), the reason says refused" "$([ "$(cat "$R/wait.rc")" = 1 ] && [ ! -e "$R/mysql.probes" ] && grep -q 'was refused before any login' "$R/wait.why" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/azm9.sh" '  az_admin_check || return 97   # the first use of the admin password: the pf-mysql* deny here too; 97 is the refusal code (a client exit is never 97), az_wait_host tells it by the code, never by text' ''
+R=$T/m-w-pfm; waitroot "$R" pf-mysql-2.mysql.database.azure.com; waitrun "$R" "$T/m/azm9.sh"
+ok "MUTANT az_probe has no deny: AZD15 goes red (the admin password is sent to a pf-mysql* host)" "$([ -s "$R/mysql.probes" ] && echo 0 || echo 1)"
+R=$T/azd-pfm-drop; azroot "$R" pf-mysql-2.mysql.database.azure.com; printf 'echo "bl1203a bl1203auabc123" > "$BOX_ROOT/az-made.txt"\n' > "$R/body.sh"; azrun "$R" "$here/box-job.sh"
+ok "AZD16: a drop against a pf-mysql* host is refused at the point of use: finalize exit 21, STILL THERE named, site_db.py never called" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'AZURE DATABASE bl1203a AND USER bl1203auabc123 STILL THERE' "$R/out/job.log" && [ ! -e "$R/sitedb.calls" ] && echo 0 || echo 1)"
+R=$T/m-azd-pfm-drop; azroot "$R" pf-mysql-2.mysql.database.azure.com; printf 'echo "bl1203a bl1203auabc123" > "$BOX_ROOT/az-made.txt"\n' > "$R/body.sh"; azrun "$R" "$T/m/azm6.sh"
+ok "MUTANT az_admin_run has no deny: AZD16 goes red (site_db.py drop runs against a pf-mysql* host)" "$([ "$(azcalls "$R" drop)" = 1 ] && echo 0 || echo 1)"
+R=$T/w-tls; waitroot "$R"; : > "$R/mysql.tls"; waitrun "$R" "$here/box-job.sh"
+ok "WAIT6: a TLS or certificate error ends the wait at once (one probe) and is named as TLS, not as a missing firewall rule" "$([ "$(cat "$R/wait.rc")" = 1 ] && [ "$(probes "$R")" = 1 ] && grep -q 'TLS login' "$R/wait.why" && ! grep -q 'no firewall rule' "$R/wait.why" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/w4.sh" 'case $o in *SSL*|*certificate*|*TLS*)' 'case $o in *SSLx*|*certificatex*|*TLSx*)'
+R=$T/m-w-tls; waitroot "$R"; : > "$R/mysql.tls"; waitrun "$R" "$T/m/w4.sh"
+ok "MUTANT the TLS answer is not told apart: WAIT6 goes red (it keeps probing and ends as no firewall rule)" "$([ "$(probes "$R")" -gt 1 ] && grep -q 'no firewall rule' "$R/wait.why" && echo 0 || echo 1)"
+R=$T/w-rtext; waitroot "$R"; : > "$R/mysql.refusedtext"; waitrun "$R" "$here/box-job.sh"
+ok "WAIT7: a client line that holds the text : refused is NOT the check refusal: the wait goes on to the timeout (3 or more probes) and ends as no firewall rule (the check is told by its return code)" "$([ "$(cat "$R/wait.rc")" = 1 ] && [ "$(probes "$R")" -ge 3 ] && grep -q 'no firewall rule' "$R/wait.why" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/w5.sh" 'if [ $prc = 97 ]; then' 'if [ $prc = 97 ] || case $o in *": refused"*) true;; *) false;; esac; then'
+R=$T/m-w-rtext; waitroot "$R"; : > "$R/mysql.refusedtext"; waitrun "$R" "$T/m/w5.sh"
+ok "MUTANT the refusal is told by its text: WAIT7 goes red (one probe, the wrong reason)" "$([ "$(probes "$R")" = 1 ] && grep -q 'was refused before any login' "$R/wait.why" && echo 0 || echo 1)"
+ulim() { awk '/^ulimit -c 0/{a=NR} /^exec >> "\$RAW"/{b=NR} END{exit !(a && b && a<b)}' "$1"; }
+ok "AZD17: the job sets ulimit -c 0 before its first output redirect (no core file with the admin password in it)" "$(ulim "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/ul.sh" 'ulimit -c 0   # no core dump' ': # no core dump'
+ok "MUTANT ulimit -c 0 removed: AZD17 goes red" "$(ulim "$T/m/ul.sh" && echo 1 || echo 0)"
 
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"

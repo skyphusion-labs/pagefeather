@@ -76,9 +76,19 @@
 # CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and BROWSER_RUN_TOKEN; the MySQL tiers add the MySQL keys above and HYPERDRIVE_SQL_MODE.
 # A refused preflight ships its reason in /root/out/STOP.txt (names only, no value) and exits 19, with no clone and no API call.
 # A MySQL site whose add failed or was refused stops the tier and is removed AT ONCE, not at finalize (RV-1685 m1, m4).
-# Exit codes added: 19 the tier preflight refused (before any API call), 23 the stack guard refused (before any site is added), 22 a step failed or an arm has no report or no
+# Exit codes added: 24 (azure: no firewall rule for this box on the host, or the admin login was refused, before any API call), 19 the tier preflight refused (before any API call), 23 the stack guard refused (before any site is added), 22 a step failed or an arm has no report or no
 # expected total (the box then marks FAILED; whatever was measured still ships, redacted).
-# Finalize removes Cloudflare parts only (sites, Hyperdrive configs, KV, state). It never drops a database or user.
+# Finalize removes Cloudflare parts only (sites, Hyperdrive configs, KV, state), and, with MYSQL_PROVIDER=azure, the databases and users THIS job made
+# (below). It never drops a database or user that a lead made.
+# MYSQL_PROVIDER=azure on a MySQL tier: THE BOX MAKES ITS OWN DATABASES AND USERS (mr1214, pagefeather#2548). The broker hands the box three keys only:
+# AZ_MYSQL_HOST (one of the exact sprint servers, never a pf-mysql* host), AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD. The preflight checks them (and refuses any
+# MYSQL_*, PLACEMENT or other Azure key in creds.env: the job derives those). After the clone, az_provision runs the product's own deploy/azure-mysql/site_db.py create,
+# once per arm tag: database = the site name (<SITE_TAG><x>), a random user, a 40 character password made by python secrets, grants read back and judged. The
+# credential file is mode 600 in a private directory; its values go into creds.env (MYSQL_HOST, PLACEMENT=azure:eastus, MYSQL_DATABASE_T, MYSQL_USER_T,
+# MYSQL_PASSWORD_T) and into the mask list, never into a log or argv. The admin password is read by az_make_db and az_drop_all into ONE subshell each, never the job env.
+# WP_STORE=preloaded with azure: no lead can preload a database that does not exist yet, so the job loads the sample store itself into the fresh wp database
+# (tests/fixtures/load-sample-store.sh, SITE_SOURCE=deploy on approach-a, the mysql client with the vendored CA) after the wp site is added.
+# Finalize (az_drop_all) runs site_db.py drop for each made database and user AFTER the sites are removed; a drop that does not read back gone is exit 21 and is named.
 # TEST ACCOUNT ONLY (cf1209, pagefeather#2069). The job never reads deploy/wfp/reference.env (that file is the PRODUCTION account
 # and its stack). The account is CLOUDFLARE_ACCOUNT_ID in creds.env: it must be a listed test account (TEST_ACCOUNT_PREFIXES) and
 # never the production one (PROD_ACCOUNT); both are refused in the preflight, before any API call (exit 19). The WfP tiers (b-dosql, a)
@@ -93,7 +103,7 @@
 #                the job sets HYPERDRIVE_PROVIDER=planetscale (the versions cache is off, no triggers).
 #   azure:       MYSQL_HOST is a <server>.mysql.database.azure.com host. The lead makes one database per arm (<SITE_TAG><x>) and ONE
 #                least-privilege MySQL user per database on the shared server (grants on that database only, TRIGGER included), 1 to 32 of
-#                A-Za-z0-9_. A user named pfadmin, azure_superuser or root is refused: the admin login never rides to a box. TLS is
+#                A-Za-z0-9_. (Superseded by mr1214: the broker hands the box only the admin triple AZ_MYSQL_*, and the job makes the databases and users itself.) TLS is
 #                required (the mysql client checks it, VERIFY_IDENTITY). The job sets HYPERDRIVE_PROVIDER=azure (triggers exist, so the
 #                versions cache stays ON); the preflight and conditions.txt print the provider. For WP_STORE=preloaded the lead loads the
 #                store from the laptop (docs/engineering/sample-store-into-throwaway-mysql.md).
@@ -103,6 +113,7 @@
 # Kind a loads the sample store itself with the mysql client (#1478 is fixed): the MYSQL_PASSWORD_WP login needs DDL rights (a PlanetScale
 # admin role password, short lived). WP_STORE=preloaded still skips the loader on kind a; approach-a has no loader here and needs it.
 set -u
+ulimit -c 0   # no core dump: the admin password of the server is in the memory of the processes of this job
 export HOME=${BOX_HOME:-/root}   # BOX_HOME: the offline preflight (#2546) runs this script on a laptop
 ROOT=${BOX_ROOT:-/root}; OUT=${BOX_OUT:-$ROOT/out}; RAW=$ROOT/job.raw; PFD=$ROOT/pf; C=tests/conformance; S=$PFD/$C
 O=$ROOT/stage   # EVERY job file is written here, never to $OUT (RV-1629b B1); finalize moves files to $OUT only after the scans pass
@@ -123,8 +134,10 @@ TAG_RE='^[a-z]{2}[0-9]{4}[a-z]?$'
 PROD_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2; PROD_SITEMAP_PREFIX=6b50a17e; TEST_ACCOUNT_PREFIXES="32ce15b8 b7fc7545"   # pagefeather#2069
 PROD_NAMES="wp-wfp wp-wfp-sites wp-wfp-outbound wp-dispatch"; PROD_STATE_BUCKET=wp-on-cf-tfstate   # the production stack; np1209 deletes these by name on the paid test account too
 DB_RE="^${SITE_TAG}[a-z0-9_]{1,40}\$"; USER_RE='^[A-Za-z0-9_]{8,64}$'; HOST_RE='^([a-z0-9-]+\.)+connect\.psdb\.cloud$';
-# az1212 #2309: the Azure rules (MYSQL_PROVIDER=azure). The user is a MySQL user the lead made per database (1 to 32 of A-Za-z0-9_); the admin logins never ride to a box.
-AZ_HOST_RE='^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.mysql\.database\.azure\.com$'; AZ_USER_RE='^[A-Za-z0-9_]{1,32}$'; AZ_ADMIN_USERS=" pfadmin azure_superuser root "
+# az1212 #2309: the Azure rules (MYSQL_PROVIDER=azure). The job makes each database and user itself (az_make_db). Only the broker's admin triple rides to the box (creds.env, never the job env or argv).
+AZ_HOST_RE='^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.mysql\.database\.azure\.com$'
+AZ_WAIT_S=${AZ_WAIT_S:-600}; AZ_WAIT_STEP_S=${AZ_WAIT_STEP_S:-10}; AZ_WAIT_TICK_S=${AZ_WAIT_TICK_S:-60}; AZ_WAIT_WHY=""   # a job input (never a secret): the wait for the firewall rule of this box (az_wait_host); the step and tick are test seams
+AZ_PLACEMENT=azure:eastus; AZ_ADMIN_USER_RE='^[A-Za-z][A-Za-z0-9_]{1,31}$'; AZ_PW_MIN=40   # the sprint servers are in eastus (deploy/azure-mysql/variables.tf); the broker holds the admin password to AZ_PW_MIN letters and digits
  PLACEMENT_RE='^(host|smart|(aws|gcp|azure):[a-z0-9-]{2,40})$'; SITE_RE='^[a-z0-9]{3,24}$'; STACK_RE='^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
 case $SITE_KIND in   # PF_TIER_VAL: the tier name vps-run.sh and the exclude lists read (BL1681-ANSWER); SITE_SENSITIVE: the sensitive terraform outputs finalize must read (F7)
   b-dosql)    PF_TIER_VAL=WfP;        SITE_SENSITIVE="admin_password spike_token snapshot_token invoice_token wp_salt" ;;
@@ -189,7 +202,7 @@ tf_out() {  # tf_out <site> <output>: approach A keeps its state in deploy/terra
 cred() { grep -E "^(export )?$1=" "$ROOT/creds.env" 2>/dev/null | head -1 | cut -d= -f2- | sed "s/^['\"]//; s/['\"]\$//"; }
 mysql_pw() { cred "MYSQL_PASSWORD_$1"; }
 load_creds() {  # MUST 7: every creds.env line EXCEPT MYSQL_PASSWORD_* is loaded for the whole job; a password is read by mysql_pw into one deploy subshell only
-  local f=$ROOT/creds.nopw; grep -vE '^(export )?MYSQL_PASSWORD' "$ROOT/creds.env" > "$f"; chmod 600 "$f"
+  local f=$ROOT/creds.nopw; grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)' "$ROOT/creds.env" > "$f"; chmod 600 "$f"
   set -a
   # shellcheck disable=SC1090
   . "$f"
@@ -206,9 +219,111 @@ mysql_env() {  # mysql_env <tag>: exports the site's MySQL settings, the passwor
   export HYPERDRIVE_PROVIDER=${MYSQL_PROVIDER:-planetscale}
   p=$(cred HYPERDRIVE_SQL_MODE); [ -z "$p" ] || export HYPERDRIVE_SQL_MODE=$p
 }
+az_box() { [ "${MYSQL_PROVIDER:-planetscale}" = azure ] && mysql_tier; }   # the azure MySQL tiers: the job makes its own databases and users
+az_db_name() { case $1 in WP) echo "$SITE_WP";; WC) echo "$SITE_WC";; WCAPI) echo "$SITE_WCAPI";; esac; }   # the database of an arm tag is the site name (<SITE_TAG><x>)
+az_admin_check() {  # prints one line per refusal of the AZ admin triple in creds.env; names only, never a value. Used by the preflight AND again where the triple is used
+  local h u w r=0
+  h=$(cred AZ_MYSQL_HOST); u=$(cred AZ_MYSQL_ADMIN_USER); w=$(cred AZ_MYSQL_ADMIN_PASSWORD)
+  [[ $h =~ $AZ_HOST_RE ]] || { echo "AZ_MYSQL_HOST is missing or not an Azure MySQL host (<server>.mysql.database.azure.com): refused"; r=1; }
+  case $(printf %s "$h" | tr "[:upper:]" "[:lower:]") in *pf-mysql*) echo "AZ_MYSQL_HOST names a pf-mysql server (the live reference database is never a conformance server): refused"; r=1;; esac
+  [[ $u =~ $AZ_ADMIN_USER_RE ]] || { echo "AZ_MYSQL_ADMIN_USER is missing or not a plain login name: refused (its value is not printed)"; r=1; }
+  { [[ $w =~ ^[A-Za-z0-9]+$ ]] && [ "${#w}" -ge "$AZ_PW_MIN" ]; } || { echo "AZ_MYSQL_ADMIN_PASSWORD is missing, shorter than $AZ_PW_MIN, or not letters and digits only: refused"; r=1; }
+  return $r
+}
+az_admin_run() {  # az_admin_run <site_db.py args...>: ONE site_db.py call; the admin triple is exported in this subshell only, never the job env or argv
+  az_admin_check || return 1   # the pf-mysql* deny and the shape rules at THIS point of use (create and drop); 1 = a refusal, nothing was run
+  (
+    AZ_MYSQL_HOST=$(cred AZ_MYSQL_HOST); AZ_MYSQL_ADMIN_USER=$(cred AZ_MYSQL_ADMIN_USER); AZ_MYSQL_ADMIN_PASSWORD=$(cred AZ_MYSQL_ADMIN_PASSWORD)
+    export AZ_MYSQL_HOST AZ_MYSQL_ADMIN_USER AZ_MYSQL_ADMIN_PASSWORD
+    exec python3 -I "$PFD/deploy/azure-mysql/site_db.py" "$@"
+  )
+}
+az_ca_file() {  # the vendored Azure CA (the pinned PEM of deploy/azure-mysql, checked by site_db.py) as a file for the mysql client; no-op unless azure on a MySQL tier
+  az_box || return 0
+  python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import site_db; sys.stdout.write(site_db.vendored_ca_pem())' "$PFD/deploy/azure-mysql" > "$ROOT/azure-ca.pem" 2> "$O/az-ca.log" || { AZ_WAIT_WHY="the vendored Azure CA file could not be made"; return 1; }
+}
+az_probe() {  # one TLS login of the admin as the mysql client does it (VERIFY_IDENTITY, the vendored CA), read-only; the password in MYSQL_PWD of this subshell only. Prints the client's error line on failure (never a value)
+  az_admin_check || return 97   # the first use of the admin password: the pf-mysql* deny here too; 97 is the refusal code (a client exit is never 97), az_wait_host tells it by the code, never by text
+  (
+    MYSQL_PWD=$(cred AZ_MYSQL_ADMIN_PASSWORD); export MYSQL_PWD
+    printf 'SELECT @@GLOBAL.max_connections;\n' | timeout 30 mysql --batch --skip-column-names --connect-timeout=10 --ssl-mode=VERIFY_IDENTITY --ssl-ca="$ROOT/azure-ca.pem" -h "$(cred AZ_MYSQL_HOST)" -P 3306 -u "$(cred AZ_MYSQL_ADMIN_USER)" 2>&1
+  )
+}
+az_wait_host() {  # the server admits only the Cloudflare ranges until the lead adds a rule for THIS box's IP (named for the box), which happens after the box exists: wait for the first login, bounded by AZ_WAIT_S (600), a progress line every AZ_WAIT_TICK_S; AZ_WAIT_WHY says why on non-zero
+  local h t0 now last o prc
+  az_box || return 0
+  h=$(cred AZ_MYSQL_HOST); t0=$(date +%s); last=$t0
+  while :; do
+    o=$(az_probe); prc=$?
+    if [ $prc = 0 ]; then log "azure host $h admits this box (a TLS login answered after $(( $(date +%s) - t0 )) s)"; return 0; fi
+    if [ $prc = 97 ]; then AZ_WAIT_WHY="the admin triple of $h was refused before any login (see the preflight rules)"; return 1; fi
+    case $o in *SSL*|*certificate*|*TLS*) AZ_WAIT_WHY="the TLS login to $h failed on the certificate or the TLS handshake, not on a firewall rule (the client said so; the vendored CA or the host name is wrong)"; return 1;; esac
+    case $o in *"Access denied"*) AZ_WAIT_WHY="$h answered but refused the admin login (AZ_MYSQL_ADMIN_USER or AZ_MYSQL_ADMIN_PASSWORD is wrong)"; return 1;; esac
+    now=$(date +%s)
+    [ $((now - t0)) -lt "$AZ_WAIT_S" ] || { AZ_WAIT_WHY="no firewall rule for this box on $h: no TLS login answered in $AZ_WAIT_S s (the lead adds a rule named for the box after the box exists)"; return 1; }
+    if [ $((now - last)) -ge "$AZ_WAIT_TICK_S" ]; then last=$now; log "waiting for the firewall rule of this box on $h: $((now - t0)) of $AZ_WAIT_S s"; fi
+    sleep "$AZ_WAIT_STEP_S"
+  done
+}
+az_make_db() {  # az_make_db <tag>: one database (the site name) and one random user for the arm, by the product's own site_db.py create; the keys are derived into creds.env. Non-zero = nothing usable
+  local t=$1 d u jf rc
+  d=$(az_db_name "$t"); jf=$ROOT/az/cred-$t.json
+  u=${d}u$(python3 -I -c 'import secrets; print(secrets.token_hex(3))') || return 1   # the site name and a random tail: the user carries the box's own name (the ownership rule), 3 to 32 of a-z0-9 (a site name is 24 at most)
+  mkdir -p "$ROOT/az" && chmod 700 "$ROOT/az" && rm -f "$jf" || return 1
+  echo "azure-mysql-database $d user $u (made and dropped by this job, on the exact server of AZ_MYSQL_HOST)" >> "$ROOT/resources.txt"   # names only, BEFORE the create
+  az_admin_run create --database "$d" --user "$u" --out "$jf" > "$O/az-db-$t.log" 2>&1; rc=$?
+  log "az_db_${t}_exit:$rc"
+  if [ $rc != 1 ] || grep -aq 'LEFT BEHIND' "$O/az-db-$t.log"; then echo "$d $u" >> "$ROOT/az-made.txt"; fi   # every exit but a clean refusal (1: nothing changed, create rolled back) leaves a row: a kill (137) or a timeout may have made the user; a row for nothing makes the drop fail its read back, which is exit 21 and a named line
+  [ $rc = 0 ] || { rm -f "$jf"; return 1; }
+  python3 -I - "$jf" "$ROOT/creds.env" "$ROOT/vals.extra" "$t" "$d" "$u" "$AZ_PLACEMENT" "$(cred AZ_MYSQL_HOST)" > "$O/az-derive-$t.log" 2>&1 <<'PY'
+import json, os, re, sys
+jf, creds, vals, t, d, u, placement, host = sys.argv[1:9]
+try:
+    c = json.load(open(jf))
+    if c.get("host") != host or c.get("database") != d or c.get("user") != u:
+        raise ValueError("credential file does not match the request")
+    pw = c.get("password")
+    if not isinstance(pw, str) or not re.fullmatch(r"[A-Za-z0-9]{32,64}", pw):
+        raise ValueError("password shape")
+    with open(vals, "a") as f:            # the mask list FIRST: a value is known to the scrubber before it is used anywhere
+        f.write(pw + "\n")
+    cur = open(creds).read()
+    out = "" if cur.endswith("\n") or not cur else "\n"
+    if not re.search(r"(?m)^MYSQL_HOST=", cur):
+        out += "%s=%s\nPLACEMENT=%s\n" % ("MYSQL_" + "HOST", host, placement)   # the name is not written whole: the preflight reads job text for a literal of it (MUST 17)
+    out += "MYSQL_DATABASE_%s=%s\nMYSQL_USER_%s=%s\nMYSQL_PASSWORD_%s=%s\n" % (t, d, t, u, t, pw)
+    with open(creds, "a") as f:
+        f.write(out)
+    os.unlink(jf)
+except Exception as e:                    # the type only: a message could hold a value
+    print("derive failed: %s" % type(e).__name__)
+    sys.exit(1)
+print("derived MYSQL_DATABASE_%s, MYSQL_USER_%s, MYSQL_PASSWORD_%s from the credential file (no value printed)" % (t, t, t))
+PY
+  rc=$?; rm -f "$jf"
+  log "az_derive_${t}_exit:$rc"
+  [ $rc = 0 ]
+}
+az_provision() {  # the azure tier: the vendored CA file, then one database and user per arm tag; non-zero = stop (what was made is dropped by finalize)
+  local t
+  az_box || return 0
+  rm -f "$ROOT/az-made.txt"
+  for t in $(arm_tags); do az_make_db "$t" || { jobfail "azure database for arm tag $t was not made"; : > "$ROOT/tier.stop"; return 1; }; done
+}
+az_drop_all() {  # finalize: site_db.py drop (DROP USER, DROP DATABASE, read back gone) for every database and user this job made; non-zero = something is LEFT BEHIND (fail closed: the caller says so and exits 21)
+  local d u r bad=0
+  [ -s "$ROOT/az-made.txt" ] || return 0
+  while read -r d u; do
+    [ -n "$d" ] && [ -n "$u" ] || continue
+    r=0; az_admin_run drop --database "$d" --user "$u" > "$O/az-drop-$d.log" 2>&1 || r=$?
+    log "az_drop_${d}_exit:$r"
+    [ $r = 0 ] || { log "AZURE DATABASE $d AND USER $u STILL THERE: the drop did not read back gone (exit $r); drop them by hand with deploy/azure-mysql/site_db.py drop"; bad=1; }
+  done < "$ROOT/az-made.txt"
+  [ $bad = 0 ]
+}
 arm_tags() { local a; for a in $ARMS; do case $a in import|upgrade) echo WP;; wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;; esac; done; }
-mysql_need_tags() { if mysql_tier; then arm_tags; fi; }
-mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; echo "$out"; }
+mysql_need_tags() { local t; mysql_tier || return 0; for t in $(arm_tags); do { ! az_box || [ -n "$(mysql_pw "$t")" ]; } && echo "$t"; done; }   # azure: a password exists once az_make_db derived it
+mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${out:+,}MYSQL_PASSWORD_$t"; done; ! az_box || out="$out${out:+,}AZ_MYSQL_ADMIN_PASSWORD"; echo "$out"; }
 want_arm() { [ -z "$1" ] || case " $ARMS " in *" $1 "*) return 0;; *) return 1;; esac; }
 jobfail() { echo "$*" >> "$ROOT/jobfail.txt"; }
 site_url() { case $SITE_KIND in approach-a|paid-dosql) echo "https://$1.$SUB.workers.dev";; *) echo "https://wp-$1.$SUB.workers.dev";; esac; }
@@ -237,7 +352,7 @@ resources_add() {  # resources_add <site> <tag>: names only, written BEFORE the 
       approach-a) echo "worker $s"; echo "hyperdrive-config $s"; echo "kv-namespace $s-oc"; echo "r2-bucket $s-media"; echo "terraform-state env:/$s/deploy/$s/terraform.tfstate in $STATE_BUCKET_NAME" ;;
       paid-dosql) echo "worker $s"; echo "r2-bucket $s-media"; echo "terraform-state env:/$s/deploy/$s/terraform.tfstate in $STATE_BUCKET_NAME" ;;
     esac
-    [ -z "$t" ] || ! mysql_tier || echo "mysql-database $(cred "MYSQL_DATABASE_$t") user $(cred "MYSQL_USER_$t") (a $([ "${MYSQL_PROVIDER:-planetscale}" = azure ] && echo Azure || echo PlanetScale) database made and dropped by the lead, never by this job)"
+    [ -z "$t" ] || ! mysql_tier || echo "mysql-database $(cred "MYSQL_DATABASE_$t") user $(cred "MYSQL_USER_$t") (a $([ "${MYSQL_PROVIDER:-planetscale}" = azure ] && echo Azure || echo PlanetScale) database made and dropped by $(az_box && echo "this job" || echo "the lead, never by this job"))"
   } >> "$ROOT/resources.txt"
 }
 deploy_site() {  # deploy_site <site> <tag>: the add itself, run INSIDE addsite's subshell; the MySQL password is exported in a nested subshell for this one command (MUST 7)
@@ -308,8 +423,11 @@ creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY
     seen="$seen $k"
     case $k in
       CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|BROWSER_RUN_TOKEN) ;;
+      AZ_MYSQL_HOST|AZ_MYSQL_ADMIN_USER|AZ_MYSQL_ADMIN_PASSWORD)
+        az_box || { echo "creds.env key $k is for MYSQL_PROVIDER=azure on a MySQL tier only: refused"; bad=1; } ;;
       MYSQL_HOST|MYSQL_PORT|PLACEMENT|HYPERDRIVE_SQL_MODE|MYSQL_DATABASE_WP|MYSQL_DATABASE_WC|MYSQL_DATABASE_WCAPI|MYSQL_USER_WP|MYSQL_USER_WC|MYSQL_USER_WCAPI|MYSQL_PASSWORD_WP|MYSQL_PASSWORD_WC|MYSQL_PASSWORD_WCAPI)
-        mysql_tier || { echo "creds.env key $k is not allowed on tier $SITE_KIND (no MySQL): refused"; bad=1; } ;;
+        mysql_tier || { echo "creds.env key $k is not allowed on tier $SITE_KIND (no MySQL): refused"; bad=1; }
+        case $k in HYPERDRIVE_SQL_MODE) ;; *) ! az_box || { echo "creds.env key $k: with MYSQL_PROVIDER=azure the job makes its own databases and users and derives this key from AZ_MYSQL_*: refused"; bad=1; } ;; esac ;;
       *) echo "creds.env key $k is not on the allowlist: refused (the job takes no other key)"; bad=1 ;;
     esac
   done < "$f"
@@ -347,6 +465,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
     [[ $UPGRADE_FROM_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "UPGRADE_FROM_SHA must be a 40-hex commit: refused"; bad=1; }
     [ "$UPGRADE_FROM_SHA" != "$PF_SHA" ] || { echo "UPGRADE_FROM_SHA is PF_SHA: an upgrade from itself proves nothing: refused"; bad=1; }
     [[ $UPGRADE_DB_VERSION =~ ^[1-9][0-9]{4,6}$ ]] || { echo "UPGRADE_DB_VERSION must be a whole number (the code's wp_db_version): refused"; bad=1; } ;; esac
+  { [[ $AZ_WAIT_S =~ ^[0-9]{1,4}$ ]] && [ "$AZ_WAIT_S" -ge 1 ] && [ "$AZ_WAIT_S" -le 1800 ]; } || { echo "AZ_WAIT_S must be a whole number of seconds from 1 to 1800: refused (its value is not printed)"; bad=1; }
   case $DB_CLOCK_TICK in ""|on|off) ;; *) echo "DB_CLOCK_TICK must be unset, on or off: refused"; bad=1;; esac   # pq1210 #2101
   [ -z "$DB_CLOCK_TICK" ] || [ "$SITE_KIND" = approach-a ] || { echo "DB_CLOCK_TICK is for tier approach-a only: refused"; bad=1; }
   case ${OBJECT_CACHE_SEQLOCK:-} in ""|0) ;; *) echo "OBJECT_CACHE_SEQLOCK was removed (skyphusion-labs/pagefeather#2307): unset it: refused"; bad=1;; esac
@@ -373,26 +492,27 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
     if [ "$SITE_KIND" = approach-a ] && [ "$WP_STORE" != preloaded ]; then case " $ARMS " in *" wp "*) echo "tier approach-a has no sample-store loader in this job (the loader reads a deploy/wfp site workspace): ARMS must not name wp unless WP_STORE=preloaded"; bad=1;; esac; fi
     case $MYSQL_PROVIDER in
       planetscale) d=$(cred MYSQL_HOST); [[ $d =~ $HOST_RE ]] || { echo "MYSQL_HOST is missing or not a PlanetScale direct host (<region>.connect.psdb.cloud): refused"; bad=1; } ;;
-      azure) d=$(cred MYSQL_HOST); [[ $d =~ $AZ_HOST_RE ]] || { echo "MYSQL_PROVIDER=azure: MYSQL_HOST is missing or not an Azure MySQL host (<server>.mysql.database.azure.com): refused"; bad=1; }
+      azure) az_admin_check || bad=1
         echo "MYSQL_PROVIDER=azure: HYPERDRIVE_PROVIDER=azure, the object-cache versions cache is expected ON (triggers exist on this backend)" ;;
       *) echo "MYSQL_PROVIDER must be planetscale or azure: refused"; bad=1 ;;
     esac
-    [ -n "$(cred PLACEMENT)" ] || { echo "PLACEMENT (the database region, for example aws:us-east-1) is missing"; bad=1; }
+    az_box || [ -n "$(cred PLACEMENT)" ] || { echo "PLACEMENT (the database region, for example aws:us-east-1) is missing"; bad=1; }
     if [ "$SITE_KIND" = approach-a ]; then   # ab1210 #2152: the rule of deploy/render-conf.sh placement_check, before the paid box (host and smart are valid)
       pl=$(cred PLACEMENT); [ -z "$pl" ] || [[ $pl =~ $PLACEMENT_RE ]] || { echo "PLACEMENT must be host, smart or <aws|gcp|azure>:<region> (render-conf.sh placement_check): refused (its value is not printed)"; bad=1; }
     fi
     for t in $(arm_tags); do
-      d=$(cred "MYSQL_DATABASE_$t"); u=$(cred "MYSQL_USER_$t")
+      if az_box; then d=$(az_db_name "$t"); u=""; else d=$(cred "MYSQL_DATABASE_$t"); u=$(cred "MYSQL_USER_$t"); fi
       expected=EXPECT_DB_$t
       if [ -n "${!expected:-}" ] && [ "$d" != "${!expected}" ]; then
         echo "$expected does not match MYSQL_DATABASE_$t: refused"; bad=1
       fi
       [[ $d =~ $DB_RE ]] || { echo "MYSQL_DATABASE_$t [$d] is not $SITE_TAG<x> of a-z, 0-9, _: refused"; bad=1; }
-      case $MYSQL_PROVIDER in
-        azure) [[ $u =~ $AZ_USER_RE ]] || { echo "MYSQL_USER_$t is not an Azure MySQL user name (1 to 32 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; }
-          case "$AZ_ADMIN_USERS" in *" $u "*) echo "MYSQL_USER_$t is an admin login name: refused (the admin login never rides to a box; its value is not printed)"; bad=1;; esac ;;
-        *) [[ $u =~ $USER_RE ]] || { echo "MYSQL_USER_$t is not a PlanetScale login name (8 to 64 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; } ;;
-      esac
+      if az_box; then   # the job makes the user and the password on the box (az_make_db); only the database name, the site name, is known now
+        case " $seen " in *" $d "*) echo "a MySQL database or user name is used twice (derived $t)"; bad=1;; esac; seen="$seen $d"
+        case "$d" in *"$FORBID_TAG"*) echo "the Azure database name of arm $t carries $FORBID_TAG: refused"; bad=1;; esac
+        continue
+      fi
+      [[ $u =~ $USER_RE ]] || { echo "MYSQL_USER_$t is not a PlanetScale login name (8 to 64 of A-Za-z0-9_): refused (its value is not printed)"; bad=1; }   # azure never gets here: az_box continued above
       [ "$u" != "$d" ] || { echo "MYSQL_USER_$t is the database name: refused (the admin login never rides to a box; its value is not printed)"; bad=1; }
       case "$d $u" in *"$FORBID_TAG"*) echo "a MySQL name for $t contains $FORBID_TAG: refused"; bad=1;; esac
       case " $seen " in *" $d "*|*" $u "*) echo "a MySQL database or user name is used twice ($t)"; bad=1;; esac; seen="$seen $d $u"
@@ -437,7 +557,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
     echo "arm time limit: ARM_SECS=$ARM_SECS s per suite arm (rc1212 #2232)"
     echo "tier: kind=$SITE_KIND PF_TIER=$PF_TIER_VAL arms=$ARMS (b-dosql: WfP; paid-dosql: Paid DO; kind a and approach A: Hyperdrive, BL1681-ANSWER)"
     echo "stack: account $(cred CLOUDFLARE_ACCOUNT_ID | cut -c1-8)... (a test account; the production account is refused) tag=$SITE_TAG namespace=${NAMESPACE:-none} outbound=${OUTBOUND_NAME:-none} sitemap_title=${SITEMAP_TITLE:-none} site_map_id=${STACK_SITEMAP:+${STACK_SITEMAP:0:8}...} state_bucket=$STATE_BUCKET_NAME"
-    ! mysql_tier || echo "database: $MYSQL_PROVIDER, one database per site (made by the lead); HYPERDRIVE_PROVIDER=$MYSQL_PROVIDER, object-cache versions cache expected $([ "$MYSQL_PROVIDER" = azure ] && echo ON || echo OFF); the wp store on kind a: $([ "$WP_STORE" = preloaded ] && echo preloaded || echo 'loaded by the job through the mysql client')"
+    ! mysql_tier || echo "database: $MYSQL_PROVIDER, one database per site ($(az_box && echo 'made and dropped by this job from the AZ admin login, site_db.py' || echo 'made by the lead')); HYPERDRIVE_PROVIDER=$MYSQL_PROVIDER, object-cache versions cache expected $([ "$MYSQL_PROVIDER" = azure ] && echo ON || echo OFF); the wp store on kind a: $({ [ "$WP_STORE" = preloaded ] && ! az_box; } && echo preloaded || echo 'loaded by the job through the mysql client')"
     echo "db_clock_tick: ${DB_CLOCK_TICK:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
     echo "object_cache_l2: ${OBJECT_CACHE_L2:-unset} (approach-a only; exported to deploy.sh for every site this job adds)"
     echo "boot_sql_prefetch: ${BOOT_SQL_PREFETCH:-unset} (approach-a only; exported to deploy.sh for every site this job adds; deploy/ reads it once #2246 lands)"
@@ -476,7 +596,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
 }
 
 finalize() {
-  local rc=$? s stop="" vf=$ROOT/vals.txt msg x="" live="" n
+  local rc=$? s stop="" vf=$ROOT/vals.txt msg x="" live="" azl="" n
   trap - EXIT
   log "finalize start (job rc $rc)"
   for s in $ADDED; do register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; done   # B2: before the removal, whatever step failed
@@ -490,6 +610,7 @@ finalize() {
     local rx=$?; log "site_remove_${s}_exit:$rx"
     [ $rx = 0 ] || { log "SITE $s STILL UP: remove failed; its credential is live"; live="$live $s"; rc=21; }
   done
+  az_drop_all || { azl=1; rc=21; }   # the made databases and users go AFTER the sites that used them; a drop that does not read back gone is exit 21
   if [ -z "$stop" ] && { [ ! -f "$S/scan.py" ] || [ ! -f "$S/redact.py" ]; }; then stop="no scan.py/redact.py at $PFD (PF_SHA must contain them): nothing can be redacted"; fi
   if [ -z "$stop" ]; then
     cp "$RAW" "$O/job.log"; [ ! -f "$ROOT/resources.txt" ] || cp "$ROOT/resources.txt" "$O/resources.txt"
@@ -497,6 +618,7 @@ finalize() {
     local envf=(); local f
     for f in "$ROOT"/creds.env "$ROOT"/seed-*/creds.env; do [ -f "$f" ] && envf+=(--env-file "$f"); done
     local mysql_need pwenv=() t; mysql_need=$(mysql_need_names)
+    ! az_box || pwenv+=("AZ_MYSQL_ADMIN_PASSWORD=$(cred AZ_MYSQL_ADMIN_PASSWORD)")
     for t in $(mysql_need_tags); do pwenv+=("MYSQL_PASSWORD_$t=$(mysql_pw "$t")"); done   # the passwords reach ONLY this gather process (MUST 10); an absent one is a STOP through --need
     env ${pwenv[@]+"${pwenv[@]}"} python3 -I "$S/scan.py" gather --out "$vf" --need CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN${mysql_need:+,$mysql_need} --env CLOUDFLARE_API_TOKEN,BROWSER_RUN_TOKEN,AWS_SECRET_ACCESS_KEY${mysql_need:+,$mysql_need} ${envf[@]+"${envf[@]}"} --lines-file "$ROOT/vals.extra" > "$ROOT/gather.out" 2>&1 \
       || stop="could not gather the secret values: $(tr -d '\n' < "$ROOT/gather.out" | cut -c1-120)"
@@ -519,7 +641,8 @@ finalize() {
   fi
   if [ -n "$stop" ]; then
     local detail="" lv=""; [ ! -f "$O/finalize.log" ] || detail=$(grep -a '^scan: FINDING\|CONTROL FAILED' "$O/finalize.log" | head -20)
-    [ -z "$live" ] || lv="LIVE SITE LEFT UP:$live (site remove failed; its admin password and tokens are live; remove it by hand)"
+    [ -z "$azl" ] || lv="AZURE DATABASE LEFT BEHIND (the drop did not read back gone; see az-drop log lines in job.log; drop it by hand). "
+    [ -z "$live" ] || lv="$lv""LIVE SITE LEFT UP:$live (site remove failed; its admin password and tokens are live; remove it by hand)"
     find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$ROOT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"
     printf 'STOPPED: %s\n%s\n%s\n' "$stop" "$lv" "$detail" > "$OUT/STOP.txt"
     [ -z "$lv" ] || echo "box-job: $lv" >&2
@@ -539,7 +662,9 @@ load_sample() {  # load_sample <site>: the sample store into <site>; returns non
   # $ROOT written after the source pointed at a file that is not there, so the load never ran on the fixture.
   local sample=$ROOT/sample-store.sql.gz
   # kind a (#1478): the loader reads the login from the environment (the password stays in this one subshell, MUST 7); mysql_env runs BEFORE lib.sh, which resets ROOT
-  ( if [ "$SITE_KIND" = a ]; then mysql_env WP; fi; stack_env && cd "$PFD" && . deploy/wfp/lib.sh && if [ "$SITE_KIND" = paid-dosql ]; then export SITE_SOURCE=deploy NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"; unset SITE_ORIGIN; fi && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
+  ( if mysql_tier; then mysql_env WP; fi
+    if [ "$SITE_KIND" = approach-a ]; then export SITE_SOURCE=deploy NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" MYSQL_SSL_CA=$ROOT/azure-ca.pem; fi   # approach A only runs here with MYSQL_PROVIDER=azure (the job made the wp database); the loader reads the deploy.sh state
+    stack_env && cd "$PFD" && . deploy/wfp/lib.sh && if [ "$SITE_KIND" = paid-dosql ]; then export SITE_SOURCE=deploy NAME=$1 DEPLOY_STATE=r2 STATE_BUCKET=$STATE_BUCKET_NAME STATE_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"; unset SITE_ORIGIN; fi && SAMPLE_STORE=$sample tests/fixtures/load-sample-store.sh "$1" ) > $O/sample-store-c.log 2>&1
   local rc=$?
   log "sample_store_c_exit:$rc"
   if [ $rc = 0 ]; then SAMPLE_STATUS="loaded into $1$([ "$SITE_KIND" = a ] && echo ' by the job through the mysql client, kind a, #1478') (exit 0, every readback check passed)"; else SAMPLE_STATUS="NOT loaded into $1 (exit $rc): the arm did not run on it"; jobfail "sample store not loaded into $1 (exit $rc)"; fi
@@ -605,6 +730,7 @@ log "pagefeather HEAD $(git rev-parse HEAD)"
 [ -f "$S/scan.py" ] && [ -f "$S/redact.py" ] && [ -f "$S/token-expiry.py" ] || { log "PF_SHA has no scan.py/redact.py/token-expiry.py: refusing to run a job whose outputs cannot be redacted"; exit 17; }
 load_creds
 stack_env || { log "stack_env refused the account: no API call was made"; exit 23; }   # RV-2072 B1: the account is proven BEFORE any token, verify or API call
+if ! { az_ca_file && az_wait_host; }; then log "azure database host not usable, job FAILED before any API call: ${AZ_WAIT_WHY:-unknown}"; exit 24; fi   # exit 24: the host did not admit this box; nothing was made or added
 printf %s "$BROWSER_RUN_TOKEN" > "$ROOT/br.token"; chmod 600 "$ROOT/br.token"
 export PF_BROWSER=browser-run PF_BROWSER_RUN_ACCOUNT=$CLOUDFLARE_ACCOUNT_ID PF_BROWSER_RUN_TOKEN_FILE=$ROOT/br.token PF_WORKERS=1
 # the token goes to curl by a config file read from a pipe, never in argv (RV-1629 N1)
@@ -780,7 +906,9 @@ wp_site_arms() {  # the arms on the wp site once its store is ready: serial FIRS
 }
 wp_arm_run() {  # the wp arm: the site, then its store (the loader, or a store the lead preloaded into the wp database), then the suite
   if addsite "$SITE_WP" "wp wc"; then
-    if [ "$WP_STORE" = preloaded ]; then   # a MySQL tier has no working loader at v0.3.0; the lead loaded the store on the laptop before the box (BL1203-LEAD, D-K1)
+    if [ "$WP_STORE" = preloaded ] && az_box; then   # azure: the job made the wp database itself, so no lead could preload it; the job loads the store here
+      if load_sample "$SITE_WP"; then wp_site_arms; else log "arm wp: SAMPLE STORE NOT LOADED, STOP (no suite run on an empty store)"; fi
+    elif [ "$WP_STORE" = preloaded ]; then   # a MySQL tier has no working loader at v0.3.0; the lead loaded the store on the laptop before the box (BL1203-LEAD, D-K1)
       SAMPLE_STATUS="store preloaded by the lead into $(cred MYSQL_DATABASE_WP) (no loader ran; this job did not load it)"
       log "arm wp: $SAMPLE_STATUS"
       if preloaded_ready "$SITE_WP"; then wp_site_arms
@@ -830,6 +958,7 @@ import_arm_run() {  # mr1214, pagefeather#2511: the WfP kind a `site import` rou
   [ "$plain_rc" = 0 ] || jobfail "arm import: the plain update after the import exit $plain_rc"
   IMPORT_WIN_END=$(date -u +%FT%TZ); log "arm import window end $IMPORT_WIN_END"
 }
+az_provision || { log "azure databases could not be made: job FAILED (what was made is dropped by finalize)"; exit 22; }   # before any site is added; a no-op unless MYSQL_PROVIDER=azure on a MySQL tier
 if want_arm upgrade; then upgrade_arm_run; job_verdict; exit 0; fi   # mr1214 #2547: the upgrade row runs no suite
 if want_arm import; then import_arm_run; else
 # ---- wp on $SITE_WP (sample store) ----

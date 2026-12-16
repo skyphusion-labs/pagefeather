@@ -396,20 +396,31 @@ def fake_creds(job, lane, inp):
     kind, tag = inp.get("SITE_KIND", "b-dosql"), inp.get("SITE_TAG", "bl1203")
     if kind not in ("b-dosql", "paid-dosql"):   # the two tiers with no MySQL
         azure = inp.get("MYSQL_PROVIDER", "planetscale") == "azure"
-        c["MYSQL_HOST"] = job["mysql_host"] if azure else "fakeregion.connect.psdb.cloud"   # the plan's host of this job (load_plan refused an azure job with none)
-        c["PLACEMENT"] = "aws:us-east-1"
-        for t, k, x in (("WP", "SITE_WP", "a"), ("WC", "SITE_WC", "b"), ("WCAPI", "SITE_WCAPI", "c")):
-            c["MYSQL_DATABASE_" + t] = inp.get(k, tag + x)   # one database per site, named for the site (MUST 17)
-            c["MYSQL_USER_" + t] = inp.get(k, tag + x) + "usr1234"
-            c["MYSQL_PASSWORD_" + t] = "pfpreflightPw%s0123456789" % x
-    c.update(job.get("creds", {}))
+        if azure:
+            # the REAL key set (broker.validate_creds, PUBLIC_KEYS + SECRET_KEYS): the Azure triple and nothing else. The box makes its own databases and users
+            # from it (box-job.sh az_provision) and derives MYSQL_HOST, PLACEMENT and the per-arm MYSQL_* keys; a fake that handed those out hid a box that would refuse
+            c["AZ_MYSQL_HOST"] = job["mysql_host"]
+            c["AZ_MYSQL_ADMIN_USER"] = "pfpreflightadm"
+            c["AZ_MYSQL_ADMIN_PASSWORD"] = "pfpreflightAdminPw" + "0123456789" * 3
+        else:
+            c["MYSQL_HOST"] = "fakeregion.connect.psdb.cloud"
+            c["PLACEMENT"] = "aws:us-east-1"
+            for t, k, x in (("WP", "SITE_WP", "a"), ("WC", "SITE_WC", "b"), ("WCAPI", "SITE_WCAPI", "c")):
+                c["MYSQL_DATABASE_" + t] = inp.get(k, tag + x)   # one database per site, named for the site (MUST 17)
+                c["MYSQL_USER_" + t] = inp.get(k, tag + x) + "usr1234"
+                c["MYSQL_PASSWORD_" + t] = "pfpreflightPw%s0123456789" % x
+    for k, v in job.get("creds", {}).items():
+        if v is None:
+            c.pop(k, None)   # a plan job may take a key AWAY (a box that the broker did not give it)
+        else:
+            c[k] = v
     return c
 
 
 def run_dry(job, lane, plan, text, inp, scratch, tree, fixtures_file):
     """Runs the job text to the end of finalize. Returns a dict: rc, out (name -> text), raw, netlog, budget_logged."""
     root = os.path.join(scratch, "job-" + job["name"])
-    for d in ("out", "home", "tmp"):
+    for d in ("out", "home", "tmp", "mysql-state"):
         os.makedirs(os.path.join(root, d))
     jp = os.path.join(root, "job.sh")
     open(jp, "w").write(text)
@@ -426,6 +437,10 @@ def run_dry(job, lane, plan, text, inp, scratch, tree, fixtures_file):
         "BOX_ROOT": root, "BOX_OUT": os.path.join(root, "out"), "BOX_HOME": os.path.join(root, "home"),
         "PF_SHA": "0123456789abcdef0123456789abcdef01234567",
         "PF_PREFLIGHT_ROOT": root, "PF_PREFLIGHT_TREE": tree, "PF_PREFLIGHT_JOB": jp, "PF_PREFLIGHT_NETLOG": netlog,
+        "FAKE_MYSQL_STATE": os.path.join(root, "mysql-state"),
+        "PF_PREFLIGHT_UNREACHABLE": "1" if job.get("mysql_unreachable") else "",   # a plan job may say: the server's firewall has no rule for this box (the lead adds it after the box exists)
+        "AZ_WAIT_S": "2", "AZ_WAIT_STEP_S": "1", "AZ_WAIT_TICK_S": "1",   # the real wait is 600 s; the dry run must not wait that long (the wait itself runs, with these bounds)
+        "FAKE_MAX_CONNECTIONS": "1365",   # a General Purpose 8 GiB sprint server (three arms at 70 connections each do not fit the 171 of the fake default, a B1ms)
         "PF_PREFLIGHT_FIXTURES": fixtures_file, "PF_PREFLIGHT_TOKEN_TTL": str(job.get("token_ttl_s", lane.get("token_ttl_s", ba.NORMAL_LIFE_S))),
         "SITE_KIND": inp.get("SITE_KIND", "b-dosql"),
     })
@@ -476,6 +491,13 @@ def check_dry_run(res, inp):
         probs.append("exit %d, nothing shipped%s" % (res["rc"], (": " + reason[-1][:300]) if reason else ""))
     elif res["rc"] != 0:
         probs.append("exit %d%s" % (res["rc"], (": " + [l for l in res["raw"].splitlines() if "job FAILED" in l][-1][:300]) if "job FAILED" in res["raw"] else ""))
+    if inp.get("MYSQL_PROVIDER") == "azure" and inp.get("SITE_KIND", "b-dosql") != "b-dosql" and not stop:
+        made = len(re.findall(r"az_db_[A-Z]+_exit:0", res["raw"]))
+        gone = len(re.findall(r"az_drop_[a-z0-9]+_exit:0", res["raw"]))
+        if made < 1 or made != gone or "STILL THERE" in res["raw"]:
+            probs.append("azure databases: %d made and %d dropped and read back gone (the box makes its own, and finalize drops every one)" % (made, gone))
+        if any(a in inp.get("ARMS", "wp wc wc-api").split() for a in ("wp", "serial", "cache")) and not re.search(r"sample store \(wp arm, site \S+\): loaded into", res["out"].get("conditions.txt", "")):
+            probs.append("azure wp arm: conditions.txt does not say the job loaded the sample store (no lead can preload a database the box makes itself)")
     if not stop and res["out"]:
         lost = [f for f in expected_evidence(inp) if not res["out"].get(f, "").strip()]
         if lost:
