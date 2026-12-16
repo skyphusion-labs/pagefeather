@@ -14,8 +14,13 @@ export GRANTS_RETRY_S=0 CALLS="$T/calls" ROOT
 curl() { # the stub: writes STUB_BODY to the -o file, prints STUB_CODE, never prints the token from stdin
   local o="" a; while [ $# -gt 0 ]; do case "$1" in -o) o=$2; shift ;; esac; shift; done
   cat >/dev/null; echo x >> "$CALLS"
+  if [ "$(wc -l < "$CALLS" | tr -d ' ')" -le "${STUB_PRE:-0}" ]; then # the first STUB_PRE calls: the edge has not routed the script yet
+    printf '%s' "$EDGE404" > "$o"; printf 404; return
+  fi
   printf '%s' "$STUB_BODY" > "$o"; printf '%s' "$STUB_CODE"
 }
+EDGE404='<html><body>404 Not Found</body></html>' # the edge's own 404: not the runtime's text
+RT404='/_sqlimport is for variant a only (MySQL through Hyperdrive)'
 FULL='SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, TRIGGER, CREATE TEMPORARY TABLES, LOCK TABLES'
 GOOD_GEN='{"grants":["GRANT USAGE ON *.* TO `u`@`%`","GRANT ALL PRIVILEGES ON `pfsite1`.* TO `u`@`%`"],"database":"pfsite1"}'
 GOOD_AZ='{"grants":["GRANT USAGE ON *.* TO `u`@`%`","GRANT '"$FULL"' ON `pfsite1`.* TO `u`@`%`"],"database":"pfsite1"}'
@@ -25,7 +30,7 @@ STAR_AZ='{"grants":["GRANT '"$FULL"' ON *.* TO `u`@`%`"],"database":"pfsite1"}'
 # chk <lib file> <HYPERDRIVE_PROVIDER or -> <code> <body>: the exit status of pf_grants_guard, and the calls it made
 chk() {
   ( . "$1"; : > "$CALLS"; [ "$2" = - ] && unset HYPERDRIVE_PROVIDER || export HYPERDRIVE_PROVIDER=$2
-    STUB_CODE=$3 STUB_BODY=$4 pf_grants_guard https://x.example tok pfsite1 >/dev/null 2>&1; echo $? )
+    STUB_PRE=${5:-0} STUB_CODE=$3 STUB_BODY=$4 pf_grants_guard https://x.example tok pfsite1 >/dev/null 2>&1; echo $? )
 }
 suite() { # suite <lib>: prints the pass/fail of each case as 1 or 0 on one line each
   local L=$1
@@ -37,15 +42,20 @@ suite() { # suite <lib>: prints the pass/fail of each case as 1 or 0 on one line
   [ "$(chk "$L" azure 200 "$GOOD_GEN")" = 1 ] && echo 1 || echo 0                            # 6 azure: ALL PRIVILEGES is refused
   [ "$(chk "$L" - 200 "$GOPT_AZ")" = 0 ] && echo 1 || echo 0                                           # 7 generic mode is unchanged: this line passes on a non-azure host
   [ "$(chk "$L" - 409 "bulk MySQL import")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 1 ] && echo 1 || echo 0   # 8 409: refused, one try
-  [ "$(chk "$L" - 404 "")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 1 ] && echo 1 || echo 0                    # 9 404: refused, one try
+  [ "$(chk "$L" - 404 "$RT404")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 1 ] && echo 1 || echo 0              # 9 the runtime's own 404: refused, one try
   [ "$(chk "$L" - 200 "<html>")" = 1 ] && echo 1 || echo 0                                   # 10 200 and not JSON: refused
   [ "$(chk "$L" - 000 "")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 3 ] && echo 1 || echo 0                    # 11 a timeout: 3 tries, refused
   [ "$(chk "$L" - 502 "")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 3 ] && echo 1 || echo 0                    # 12 a 502: 3 tries, refused
   [ "$(chk "$L" - 403 "$GOOD_GEN")" = 1 ] && echo 1 || echo 0                                # 13 a 403 that carries a clean body is still refused
+  [ "$(chk "$L" - 200 "$GOOD_GEN" 2)" = 0 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 3 ] && echo 1 || echo 0        # 14 edge 404 twice, then 200 with good grants: passes
+  [ "$(chk "$L" - 200 "$WIDE" 2)" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 3 ] && echo 1 || echo 0            # 15 edge 404 twice, then 200 with wide grants: still refused
+  [ "$(chk "$L" - 404 "$EDGE404")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 6 ] && echo 1 || echo 0           # 16 edge 404 on every try: refused after 6 tries
+  [ "$(chk "$L" - 404 "")" = 1 ] && [ "$(wc -l < "$CALLS" | tr -d ' ')" = 6 ] && echo 1 || echo 0                   # 17 an empty 404 is an edge 404: 6 tries, refused
 }
 NAMES=("generic: a clean answer passes" "generic: a second schema is refused" "azure: the exact allowlist passes" "azure: WITH GRANT OPTION is refused (F6)"
-  "azure: a grant on *.* is refused" "azure: ALL PRIVILEGES is refused" "generic mode is unchanged (no GRANT OPTION rule off Azure)" "409 is refused, one try" "404 is refused, one try"
-  "200 with a body that is not JSON is refused" "a timeout is retried 3 times, then refused" "a 502 is retried 3 times, then refused" "a 403 with a clean body is still refused (the status decides first)")
+  "azure: a grant on *.* is refused" "azure: ALL PRIVILEGES is refused" "generic mode is unchanged (no GRANT OPTION rule off Azure)" "409 is refused, one try" "the runtime own 404 is refused, one try"
+  "200 with a body that is not JSON is refused" "a timeout is retried 3 times, then refused" "a 502 is retried 3 times, then refused" "a 403 with a clean body is still refused (the status decides first)"
+  "an edge 404 twice, then a clean 200: passes (3 calls)" "an edge 404 twice, then wide grants: refused" "an edge 404 on every try: refused after 6 tries" "an empty 404 body is an edge 404: 6 tries, refused")
 i=0
 while read -r r; do ok "${NAMES[$i]}" "$r"; i=$((i + 1)); done < <(suite "$LIB")
 
@@ -64,7 +74,9 @@ PY
 }
 mut "a non-200 passes" 'if [ "$code" != 200 ]; then' 'if false; then'
 mut "azure mode never selected" '[ "${HYPERDRIVE_PROVIDER:-}" != azure ] || mode=(--azure)' ':'
-mut "no retry on a 5xx" 'case "$code" in 5*|000)' 'case "$code" in XX)'
+mut "an edge 404 is not retried" 'try" -lt 6 ]' 'try" -lt 1 ]'
+mut "the runtime own 404 is retried" "grep -qF '/_sqlimport is for variant a only' \"\$f\" ||" 'false ||'
+mut "no retry on a 5xx" '5*|000) [' 'XX) ['
 mut "the guard result is ignored" '< "$f" && rc=0' '< "$f"; rc=0'
 
 # Wiring: deploy.sh runs the guard for variant a, after the origin check and the token, and BEFORE the install.
