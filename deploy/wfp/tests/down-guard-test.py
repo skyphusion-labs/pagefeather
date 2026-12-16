@@ -10,6 +10,7 @@ Each pass row asserts down.sh got past the guard (it reaches the probe step). Th
 WFP_SAAS_ZONE_ID; an unreadable state that passes) go red here; see the PR for the run.
 """
 import http.server
+import importlib.util
 import json
 import os
 import select
@@ -23,6 +24,9 @@ import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WFP = os.path.normpath(os.path.join(HERE, ".."))
+_spec = importlib.util.spec_from_file_location("wr_stub", os.path.join(HERE, "wr_stub.py"))
+wr_stub = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(wr_stub)
 BASE_PATH = os.environ.get("PATH", "/usr/bin:/bin")
 Z1 = "0123456789abcdef0123456789abcdef"
 Z2 = "fedcba9876543210fedcba9876543210"
@@ -69,6 +73,10 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 API = "http://127.0.0.1:%d" % srv.server_address[1]
 T = tempfile.mkdtemp(prefix="down-guard-test.")
 bindir = os.path.join(T, "bin"); os.makedirs(bindir)
+# #2671: down.sh runs from a MIRROR of deploy/ in which deploy/wr, wrangler and npx are a stub, never from the real tree, so the
+# `wrangler delete --name wp-probe --force` it starts right after its probe line is the stub and not an installed Wrangler.
+MIRROR = wr_stub.make_mirror(T)
+DOWN = os.path.join(MIRROR["wfp"], "down.sh")
 calls = os.path.join(T, "tf.log")
 statef = os.path.join(T, "state.json")
 with open(os.path.join(bindir, "terraform"), "w") as f:
@@ -112,18 +120,20 @@ def run(raw, env=None, sites="one", show_fail=False, kill_on=None, timeout=25, c
     open(calls, "w").close()
     run_id = uuid.uuid4().hex
     case_hits = hits[run_id] = []
-    e = {"PATH": bindir + ":" + BASE_PATH, "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "WFP_API": f"{API}/{run_id}",
+    e = {"PATH": MIRROR["bin"] + ":" + bindir + ":" + BASE_PATH, "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "WFP_API": f"{API}/{run_id}",
          "WFP_STATE": "local", "CLOUDFLARE_API_TOKEN": "t", "ACCOUNT_ID": ACC, "BUILD": "0", "GONE_WAIT_S": "1", "SITES": sites}
+    e.update(MIRROR["env"])
     if show_fail:
         e["SHOW_FAIL"] = "1"
     e.update(env or {})
+    wr_stub.require_only_stub(MIRROR, e)  # red, before anything starts, when a real Wrangler could run
     deadline = time.monotonic() + timeout
     output = bytearray()
     marker = kill_on.encode() if kill_on else None
     try:
-        with subprocess.Popen(command or ["bash", os.path.join(WFP, "down.sh")], env=e,
+        with subprocess.Popen(command or ["bash", DOWN], env=e,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              cwd=WFP, start_new_session=True) as p:
+                              cwd=MIRROR["wfp"], start_new_session=True) as p:
             try:
                 while (remaining := deadline - time.monotonic()) > 0:
                     ready, _, _ = select.select([p.stdout], [], [], remaining)
@@ -139,11 +149,12 @@ def run(raw, env=None, sites="one", show_fail=False, kill_on=None, timeout=25, c
             except subprocess.TimeoutExpired:
                 pass
             finally:
-                if p.returncode is None:
-                    try:
-                        os.killpg(p.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                # #2671: the whole process group goes, whether or not down.sh is still running: a child it started (the Wrangler
+                # call, a terraform shim) outlives it otherwise, and then has the run's parent PID 1.
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
     finally:
         # A request already in a server thread belongs to this case alone.
         hits.pop(run_id)

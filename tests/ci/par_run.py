@@ -18,6 +18,12 @@ as a failure named TIMEOUT. The runner prints one line per script as it ends, th
 full log of every failed script, then every failure by name. It exits 1 if any script failed, if the
 list is empty, or if a script was not run.
 
+When a script ends, the runner scans the process table for anything of that script's tree still
+running: a process in the script's process group, or a process that carries the script's marker in
+its environment (PAR_RUN_MARK, which survives a setsid). Each survivor is named (pid and command) in
+the script's log, killed, and the script fails as ORPHAN (#2671): a script that leaves a process
+behind did not clean up after itself, and on a seat that process may outlive the run for hours.
+
   -j N          scripts at once (default: the PAR_JOBS variable, else the core count)
   --timeout S   seconds per script (default: the PAR_TIMEOUT variable, else 900)
   --logs DIR    keep the logs here (default: a new temp directory, removed when all pass)
@@ -37,6 +43,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TAIL_MARK = "--- serial tail"
+GRACE_S = 1.0  # a process the script told to stop may still be exiting when the script ends
 TREE_LOCK = threading.Lock()  # git takes its own lock on a worktree add; one at a time keeps the error out of the log
 
 
@@ -72,6 +79,59 @@ def make_tree(dest, links):
     return ""
 
 
+def ps_table(with_env):
+    """Rows (pid, pgid, stat, text) of every process, or None when ps could not be read. With_env, text ends with the environment."""
+    r = subprocess.run(["ps", "axeww" if with_env else "axww", "-o", "pid=,pgid=,stat=,command="],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    rows = []
+    for line in r.stdout.decode("utf-8", "replace").splitlines():
+        f = line.split(None, 3)
+        if len(f) >= 3 and f[0].isdigit() and f[1].isdigit():
+            rows.append((int(f[0]), int(f[1]), f[2], f[3] if len(f) > 3 else ""))
+    return rows
+
+
+def survivors(pgid, mark):
+    """{pid: command} of what is still running of one script's tree: its process group, or the marker in its environment.
+    Returns None when the process table could not be read (the caller must not read that as 'none')."""
+    plain, env = ps_table(False), ps_table(True)
+    if plain is None or env is None:
+        return None
+    me = os.getpid()
+    found = {}
+    for pid, pg, stat, cmd in plain:
+        if pid != me and pg == pgid and not stat.startswith("Z"):
+            found[pid] = cmd
+    names = {pid: cmd for pid, _, _, cmd in plain}
+    for pid, _, stat, text in env:
+        if pid != me and mark in text and not stat.startswith("Z"):
+            found.setdefault(pid, names.get(pid, text[:160]))
+    return found
+
+
+def reap_survivors(pgid, mark, out):
+    """Name and kill whatever is left of a script's tree. Returns True when something was, or when the scan could not run."""
+    deadline = time.monotonic() + GRACE_S
+    left = survivors(pgid, mark)
+    while left and time.monotonic() < deadline:
+        time.sleep(0.1)
+        left = survivors(pgid, mark)
+    if left is None:
+        out.write(b"\nORPHAN CHECK: the process table could not be read, so this script's tree was not proven empty\n")
+        return True
+    if not left:
+        return False
+    for pid, cmd in sorted(left.items()):
+        out.write(("\nORPHAN: pid %d still running after the script ended: %s\n" % (pid, cmd[:400])).encode("utf-8", "replace"))
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return True
+
+
 def parse(text):
     """([parallel commands], [serial tail commands]) from the list text."""
     par, tail = [], []
@@ -94,6 +154,8 @@ def run_one(idx, cmd, logdir, timeout, private=False, links=()):
     log = os.path.join(logdir, "%03d.log" % idx)
     env = dict(os.environ)
     env["TMPDIR"] = tmp
+    mark = "parrun.%d.%03d.%d" % (os.getpid(), idx, time.time_ns())
+    env["PAR_RUN_MARK"] = mark
     cwd = ROOT
     tree = None
     status = "ok"
@@ -140,12 +202,20 @@ def run_one(idx, cmd, logdir, timeout, private=False, links=()):
             except (ProcessLookupError, PermissionError):
                 pass
             out.write(("\nTIMEOUT: killed after %d s\n" % timeout).encode())
-        else:
-            # Anything the script left running in its group goes too, so no script outlives its slot.
+        # #2671: what the script left running is NAMED, then killed, and the script fails; it is never killed unseen.
+        try:
+            os.killpg(proc.pid, 0)
+            in_group = True
+        except (ProcessLookupError, PermissionError):
+            in_group = False
+        orphaned = reap_survivors(proc.pid, mark, out)
+        if in_group or orphaned:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
+        if orphaned and status != "TIMEOUT":
+            status = "ORPHAN"
     if status == "ok" and rc != 0:
         status = "FAIL"
     secs = time.monotonic() - start

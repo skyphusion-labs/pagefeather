@@ -44,6 +44,25 @@ ok "hang: the script that did not hang passed" "$(has "$T/hang.out" '2 of 2 ran,
 gone=0; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -z "$(pgrep -f 'sleep 4711' 2>/dev/null)" ] && { gone=1; break; }; sleep 0.5; done
 ok "hang: no sleep 4711 left running (the process group was killed)" "$gone"
 
+# 4b. #2671: a script that ends but leaves a process running fails as ORPHAN, the survivor is named (pid and command), and it is killed.
+# Two plants: a child in the script's own process group, and one that left it with setsid (found by the PAR_RUN_MARK in its environment).
+cat > "$T/escape.py" <<'PYEOF'
+import os, time
+if os.fork() == 0:
+    os.setsid()
+    time.sleep(4714)
+PYEOF
+printf '%s\n' "true" "bash -c 'sleep 4713 & exit 0'" "python3 $T/escape.py" > "$T/list"; run orphan -j 3
+ok "orphan: exit 1 (rc $RC)" "$([ "$RC" = 1 ] && echo 1 || echo 0)"
+ok "orphan: the same-group survivor is named by its command and pid" "$(grep -Eq 'ORPHAN: pid [0-9]+ still running after the script ended: sleep 4713' "$T/orphan.out" && echo 1 || echo 0)"
+ok "orphan: the setsid survivor is named too" "$(grep -Eq 'ORPHAN: pid [0-9]+ still running after the script ended: .*escape.py' "$T/orphan.out" && echo 1 || echo 0)"
+ok "orphan: both scripts fail as ORPHAN, the script with no survivor passes" "$(has "$T/orphan.out" '3 of 3 ran, 1 passed, 2 failed')"
+ok "orphan: named in the failure list" "$(has "$T/orphan.out" "par_run FAILED: bash -c 'sleep 4713 & exit 0' [ORPHAN rc=0]")"
+sleep 0.5
+ok "orphan: both survivors were killed" "$([ -z "$(pgrep -f 'sleep 4713' 2>/dev/null)" ] && [ -z "$(pgrep -f 'escape.py' 2>/dev/null)" ] && echo 1 || echo 0)"
+printf '%s\n' "bash -c 'sleep 0.2 & wait; exit 0'" > "$T/list"; run noorphan -j 1
+ok "orphan control: a script that waits for its own child leaves nothing and passes (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
+
 # 5. the serial tail runs after every parallel script, one at a time
 printf '%s\n' "bash -c 'sleep 1; echo p1'" "bash -c 'sleep 1; echo p2'" "--- serial tail" "bash -c 'echo t1'" "bash -c 'echo t2'" > "$T/list"; run tail -j 4
 ok "tail: exit 0 (rc $RC)" "$([ "$RC" = 0 ] && echo 1 || echo 0)"
