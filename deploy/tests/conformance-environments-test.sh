@@ -14,30 +14,34 @@ set +e
 eq() { [ "$2" = "$3" ] && ok "$1" 1 || { echo "   got [$2] want [$3]"; ok "$1" 0; }; }
 
 m=$(body_main | jq -c .)
-eq "main body: custom branch policies, no reviewers" "$m" '{"wait_timer":0,"prevent_self_review":false,"reviewers":[],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+eq "main body: custom branch policies, no reviewers" "$m" '{"wait_timer":0,"prevent_self_review":false,"can_admins_bypass":false,"reviewers":[],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
 u=$(body_unmerged 11 22 | jq -c .)
-eq "unmerged body: two user reviewers, prevent self review" "$u" '{"wait_timer":0,"prevent_self_review":true,"reviewers":[{"type":"User","id":11},{"type":"User","id":22}],"deployment_branch_policy":null}'
+eq "unmerged body: two user reviewers, prevent self review" "$u" '{"wait_timer":0,"prevent_self_review":true,"can_admins_bypass":false,"reviewers":[{"type":"User","id":11},{"type":"User","id":22}],"deployment_branch_policy":null}'
 p=$(body_policy main | jq -c .)
 eq "policy body: main, type branch" "$p" '{"name":"main","type":"branch"}'
 # A hostile value stays data: jq escapes it.
 h=$(body_policy 'a"},{"x":"y' | jq -c '.name')
 eq "policy body: a quote in the name stays inside the string" "$h" '"a\"},{\"x\":\"y"'
 
-good_env='{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[{"type":"branch_policy"}]}'
+good_env='{"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[{"type":"branch_policy"}]}'
 good_pol='{"total_count":1,"branch_policies":[{"id":1,"name":"main","type":"branch"}]}'
 check_env "$good_env" "$good_pol" main >/dev/null; eq "check main: a correct environment passes" "$?" 0
 check_env "$good_env" '{"branch_policies":[{"name":"main","type":"branch"},{"name":"*","type":"branch"}]}' main >/dev/null; eq "check main RED: an extra branch policy" "$?" 1
 check_env "$good_env" '{"branch_policies":[{"name":"main","type":"tag"}]}' main >/dev/null; eq "check main RED: main as a tag policy" "$?" 1
 check_env "$good_env" '{"branch_policies":[]}' main >/dev/null; eq "check main RED: no branch policy" "$?" 1
-check_env '{"deployment_branch_policy":null,"protection_rules":[]}' "$good_pol" main >/dev/null; eq "check main RED: any branch allowed" "$?" 1
-check_env '{"deployment_branch_policy":{"protected_branches":true,"custom_branch_policies":false},"protection_rules":[]}' "$good_pol" main >/dev/null; eq "check main RED: protected branches instead of custom" "$?" 1
-check_env '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[{"type":"required_reviewers","reviewers":[]}]}' "$good_pol" main >/dev/null; eq "check main RED: a reviewer rule on conformance" "$?" 1
+check_env '{"can_admins_bypass":false,"deployment_branch_policy":null,"protection_rules":[]}' "$good_pol" main >/dev/null; eq "check main RED: any branch allowed" "$?" 1
+check_env '{"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":true,"custom_branch_policies":false},"protection_rules":[]}' "$good_pol" main >/dev/null; eq "check main RED: protected branches instead of custom" "$?" 1
+check_env '{"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[{"type":"required_reviewers","reviewers":[]}]}' "$good_pol" main >/dev/null; eq "check main RED: a reviewer rule on conformance" "$?" 1
 
-ue='{"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"type":"User","reviewer":{"login":"skyphusion"}},{"type":"User","reviewer":{"login":"skyphusion-mackaye"}}]}]}'
+ue='{"can_admins_bypass":false,"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"type":"User","reviewer":{"login":"skyphusion"}},{"type":"User","reviewer":{"login":"skyphusion-mackaye"}}]}]}'
 check_env "$ue" '{}' unmerged >/dev/null; eq "check unmerged: the two reviewers with prevent self review pass" "$?" 0
-check_env '{"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"reviewer":{"login":"skyphusion"}}]}]}' '{}' unmerged >/dev/null; eq "check unmerged RED: one reviewer missing" "$?" 1
-check_env '{"protection_rules":[{"type":"required_reviewers","prevent_self_review":false,"reviewers":[{"reviewer":{"login":"skyphusion"}},{"reviewer":{"login":"skyphusion-mackaye"}}]}]}' '{}' unmerged >/dev/null; eq "check unmerged RED: self review allowed" "$?" 1
-check_env '{"protection_rules":[]}' '{}' unmerged >/dev/null; eq "check unmerged RED: no reviewer rule" "$?" 1
+check_env '{"can_admins_bypass":false,"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"reviewer":{"login":"skyphusion"}}]}]}' '{}' unmerged >/dev/null; eq "check unmerged RED: one reviewer missing" "$?" 1
+check_env '{"can_admins_bypass":false,"protection_rules":[{"type":"required_reviewers","prevent_self_review":false,"reviewers":[{"reviewer":{"login":"skyphusion"}},{"reviewer":{"login":"skyphusion-mackaye"}}]}]}' '{}' unmerged >/dev/null; eq "check unmerged RED: self review allowed" "$?" 1
+check_env '{"can_admins_bypass":false,"protection_rules":[]}' '{}' unmerged >/dev/null; eq "check unmerged RED: no reviewer rule" "$?" 1
+check_env "${good_env/false/true}" "$good_pol" main >/dev/null; eq "check main RED: admins can bypass" "$?" 1
+check_env '{"protection_rules":[]}' "$good_pol" main >/dev/null; eq "check main RED: can_admins_bypass absent is not false" "$?" 1
+check_env "${ue/false/true}" '{}' unmerged >/dev/null; eq "check unmerged RED: admins can bypass" "$?" 1
+check_env '{"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"reviewer":{"login":"skyphusion"}},{"reviewer":{"login":"skyphusion-mackaye"}}]}]}' '{}' unmerged >/dev/null; eq "check unmerged RED: a branch policy is set" "$?" 1
 check_no_secrets '{"total_count":0,"secrets":[]}' >/dev/null; eq "no secrets: zero passes" "$?" 0
 check_no_secrets '{"total_count":1}' >/dev/null; eq "no secrets RED: one secret" "$?" 1
 check_no_secrets '{"message":"Not Found"}' >/dev/null; eq "no secrets RED: an unreadable answer is not zero" "$?" 1
@@ -58,7 +62,7 @@ case "$*" in
   "api repos/x/y --jq .id") echo 7 ;;
   "api repos/x/y/environments/conformance-unmerged") cat "$FAKE_UNMERGED" ;;
   "api repos/x/y/environments/"*"/deployment-branch-policies") cat "$FAKE_POLICIES" ;;
-  "api repos/x/y/environments/"*) echo '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[]}' ;;
+  "api repos/x/y/environments/"*) echo '{"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[]}' ;;
   "api repositories/7/environments/conformance-unmerged/secrets") echo '{"total_count":0,"secrets":[]}' ;;
   *) cat >/dev/null 2>&1 </dev/null; true ;;
 esac
@@ -67,8 +71,8 @@ chmod +x "$B/gh"
 export FAKE_LOG="$B/log"
 echo '{"total_count":1,"branch_policies":[{"id":5,"name":"main","type":"branch"}]}' > "$B/pol-good"
 echo '{"total_count":2,"branch_policies":[{"id":5,"name":"main","type":"branch"},{"id":6,"name":"*","type":"branch"}]}' > "$B/pol-bad"
-echo '{"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"reviewer":{"login":"skyphusion"}},{"reviewer":{"login":"skyphusion-mackaye"}}]}]}' > "$B/unmerged-good"
-echo '{"protection_rules":[]}' > "$B/unmerged-bad"
+echo '{"can_admins_bypass":false,"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"reviewer":{"login":"skyphusion"}},{"reviewer":{"login":"skyphusion-mackaye"}}]}]}' > "$B/unmerged-good"
+echo '{"can_admins_bypass":false,"protection_rules":[]}' > "$B/unmerged-bad"
 FAKE_POLICIES="$B/pol-good" FAKE_UNMERGED="$B/unmerged-good" PATH="$B:$PATH" REPO=x/y bash "$ROOT/deploy/conformance/environments.sh" >"$B/out" 2>&1; rc=$?
 eq "real run, state as wanted: exit 0, three OK lines" "$rc:$(grep -c '^OK ' "$B/out")" "0:3"
 eq "real run: a PUT for each of the three environments" "$(grep -c 'api -X PUT repos/x/y/environments/' "$B/log")" 3

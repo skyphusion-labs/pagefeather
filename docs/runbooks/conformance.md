@@ -116,8 +116,10 @@ Set by `deploy/conformance/environments.sh` (run by a repo admin; `--dry-run` pr
 | Environment | Branch policy | Reviewers | Holds |
 | --- | --- | --- | --- |
 | `conformance` | custom, one policy `main` (type branch) | none | every secret in 11.2 except the App key |
-| `conformance-unmerged` | any ref (the reviewers are the gate) | `skyphusion`, `skyphusion-mackaye`; prevent self review | NO secret. The script reads the secret count back and refuses a non-zero one. |
+| `conformance-unmerged` | none, on purpose: it gates unmerged shas, so the reviewers are the whole gate | `skyphusion`, `skyphusion-mackaye`; prevent self review | NO secret. The script reads the secret count back and refuses a non-zero one. |
 | `conformance-pr` | custom, one policy `main` | none | only the GitHub App id and private key |
+
+All three environments set `can_admins_bypass` false (lead ruling): an admin gets no skip of a rule. The script reads it back.
 
 ### 11.2 The secrets
 

@@ -7,9 +7,12 @@
 #
 #   conformance           deployment branch policy: custom, ONE branch policy `main` (type branch); no reviewers.
 #                         Holds the cloud secrets. A dispatch from any other ref is refused by GitHub (MUST 1).
-#   conformance-unmerged  NO secret. Required reviewers `skyphusion` and `skyphusion-mackaye`, prevent self review.
+#   conformance-unmerged  NO branch policy, ON PURPOSE: it gates UNMERGED shas, so any ref may ask and the two reviewers are the
+#                         whole gate (MUST 3). NO secret. Required reviewers `skyphusion` and `skyphusion-mackaye`, prevent self review.
 #                         A PR head runs only through here (MUST 3).
 #   conformance-pr        deployment branch policy: custom, ONE policy `main`. Holds only the GitHub App key (MUST 23).
+#
+# All three set can_admins_bypass false (lead ruling, ca1216): an org or repo admin gets no skip of a rule, and the read-back checks it.
 #
 # --dry-run prints the three bodies and the branch policies and makes NO call (reviewer ids print as 1 and 2: the real
 # run looks the two logins up). Without --dry-run the script exits non-zero when any read-back differs.
@@ -21,14 +24,14 @@ BRANCH=main
 
 # body_main: the environment body for a main-only environment with no reviewer.
 body_main() {
-	jq -n '{wait_timer: 0, prevent_self_review: false, reviewers: [], deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}'
+	jq -n '{wait_timer: 0, prevent_self_review: false, can_admins_bypass: false, reviewers: [], deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}'
 }
 
 # body_unmerged <id1> <id2>...: required reviewers (user ids), prevent self review, any ref (the reviewers are the gate).
 body_unmerged() {
 	local ids
 	ids=$(printf '%s\n' "$@" | jq -R 'tonumber' | jq -s '.')
-	jq -n --argjson ids "$ids" '{wait_timer: 0, prevent_self_review: true, reviewers: ($ids | map({type: "User", id: .})), deployment_branch_policy: null}'
+	jq -n --argjson ids "$ids" '{wait_timer: 0, prevent_self_review: true, can_admins_bypass: false, reviewers: ($ids | map({type: "User", id: .})), deployment_branch_policy: null}'
 }
 
 # body_policy: one branch policy.
@@ -39,6 +42,8 @@ body_policy() {
 # check_env <env json> <policies json> <kind>: print each mismatch, return non-zero on any. kind: main | unmerged
 check_env() {
 	local env=$1 pol=$2 kind=$3 bad=0 line
+	line=$(printf '%s' "$env" | jq -r '.can_admins_bypass')
+	[ "$line" = false ] || { echo "  MISMATCH can_admins_bypass: [$line], want [false]"; bad=1; }
 	if [ "$kind" = main ]; then
 		line=$(printf '%s' "$env" | jq -r '.deployment_branch_policy | if . == null then "none" else "protected=\(.protected_branches) custom=\(.custom_branch_policies)" end')
 		[ "$line" = "protected=false custom=true" ] || { echo "  MISMATCH deployment_branch_policy: [$line], want [protected=false custom=true]"; bad=1; }
@@ -47,6 +52,8 @@ check_env() {
 		line=$(printf '%s' "$env" | jq -r '[.protection_rules[]? | select(.type == "required_reviewers")] | length')
 		[ "$line" = 0 ] || { echo "  MISMATCH required reviewers: $line rule(s), want none"; bad=1; }
 	else
+		line=$(printf '%s' "$env" | jq -r '.deployment_branch_policy | if . == null then "none" else "restricted" end')
+		[ "$line" = none ] || { echo "  MISMATCH unmerged has a branch policy: [$line], want [none] (it gates unmerged shas)"; bad=1; }
 		line=$(printf '%s' "$env" | jq -r '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]? | .reviewer.login] | sort | join(",")')
 		[ "$line" = "skyphusion,skyphusion-mackaye" ] || { echo "  MISMATCH reviewers: [$line], want [skyphusion,skyphusion-mackaye]"; bad=1; }
 		line=$(printf '%s' "$env" | jq -r '[.protection_rules[]? | select(.type == "required_reviewers") | .prevent_self_review] | join(",")')
