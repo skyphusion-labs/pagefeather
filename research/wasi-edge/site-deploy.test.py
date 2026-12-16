@@ -84,6 +84,13 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directo
     partial["resource_changes"][0]["change"]["before"]["id"] = "8"
     rejected(lambda: deploy.lifecycle.destroy_identity(partial, receipt), "outside its ownership receipt")
 
+    with patch.object(deploy.subprocess, "run", return_value=Namespace(returncode=0)) as commands, \
+            patch.object(deploy.lifecycle, "read_plan", return_value={}), \
+            patch.object(deploy.lifecycle, "destroy_identity", return_value=identities):
+        rejected(lambda: deploy.terraform_apply(work, token, expected={"app_id": 2, "binary_id": 7}),
+                 "does not match")
+        assert commands.call_count == 1 and commands.call_args.args[0][-1] == "plan-destroy"
+
     (work / "probe").write_text("b" * 64)
     origin = "https://fixture.fastedge.app"
     with patch.object(deploy.live, "site_login_hash", return_value="test-hash"), \
