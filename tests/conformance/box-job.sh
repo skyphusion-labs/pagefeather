@@ -98,6 +98,10 @@
 # take the stack from job inputs, set at the top of the job script text: NAMESPACE (no default; wp-wfp is refused) and the names below
 # (SITEMAP_TITLE, OUTBOUND_NAME, STATE_BUCKET_NAME, each with its production name refused; deploy/wfp reads them as WFP_SITEMAP_TITLE, WFP_OUTBOUND, WFP_STATE_BUCKET). Before any site is added the job reads
 # the id of the site map the stack resolves to (terraform shared output) and refuses the production site map by id (PROD_SITEMAP_PREFIX),
+# mr1214 #2548: a box the broker named (creds.env carries WFP_STATE_BUCKET) MAKES its own stack before the site map guard: the R2 state bucket <stem>-state
+# (refused when it is the production bucket or not the name of this box; hardened by deploy/wfp/state-bucket.sh, check exit 0), and for a WfP tier the shared
+# pieces by deploy/wfp/up.sh (SITES=none, no purge budget: pf-purge-budget is the lead's resident and must read present, or the job stops before any create). Exit 25
+# when that fails. Finalize removes them AFTER the sites (down.sh scoped to the box, then the bucket emptied and deleted), each read back gone, or exit 21.
 # exit 23. No SaaS zone is used: WFP_ZONE_ID, WFP_SUBDOMAIN, WFP_SAAS_* and WFP_CUSTOM_DOMAIN are unset (phase A, workers.dev).
 # SITE_TAG (default bl1203; ^[a-z]{2}[0-9]{4}[a-z]?$, never pc1202) is the sprint tag: every site name and every MySQL database name carries it.
 # MYSQL tiers (one database per site, made by the lead before the box). MYSQL_PROVIDER (az1212 #2309, a job input set at the top of the job
@@ -322,6 +326,96 @@ az_drop_all() {  # finalize: site_db.py drop (DROP USER, DROP DATABASE, read bac
     log "az_drop_${d}_exit:$r"
     [ $r = 0 ] || { log "AZURE DATABASE $d AND USER $u STILL THERE: the drop did not read back gone (exit $r); drop them by hand with deploy/azure-mysql/site_db.py drop"; bad=1; }
   done < "$ROOT/az-made.txt"
+  [ $bad = 0 ]
+}
+BOX_STEM_RE='^[a-z]{2}[0-9]{4}[a-z]-b[0-9]{2}$'   # the shape of a broker box stem (parallel.STEM_RE): the NAMESPACE of a broker-named box
+cfx() {  # cfx <METHOD> <path under the account> [json body]: ONE Cloudflare API call (mr1214 #2548); prints the body, then the HTTP status alone on the last line (000 = no answer). The token goes to curl by a config pipe, never argv
+  local m=$1 p=$2 d=${3:-}
+  if [ -n "$d" ]; then curl -q -sS -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") -H 'content-type: application/json' -d "$d" -w '\n%{http_code}' "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$p"
+  else curl -q -sS -m 60 -X "$m" -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") -w '\n%{http_code}' "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/$p"; fi
+}
+cfx_code() { cfx "$@" | tail -1; }
+box_named() { [ -n "$(cred WFP_STATE_BUCKET)" ]; }   # the broker named this box's stack (parallel.box_env): the job makes it, and finalize removes it
+box_owned_ok() {  # prints the refusal and returns 1 unless the state bucket is the one this box owns: <box stem>-state, never the production bucket (#2548 MUST 4)
+  local ns; ns=$(cred NAMESPACE)
+  [ "$STATE_BUCKET_NAME" = "$PROD_STATE_BUCKET" ] && { echo "the state bucket is the production one ($PROD_STATE_BUCKET): refused"; return 1; }
+  [[ $ns =~ $BOX_STEM_RE ]] || { echo "NAMESPACE in creds.env is not a box stem: refused (the job makes only a bucket named for its own box)"; return 1; }
+  [ "$STATE_BUCKET_NAME" = "$ns-state" ] || { echo "the state bucket $STATE_BUCKET_NAME is not $ns-state, the name this box owns: refused"; return 1; }
+}
+box_budget_present() { ( stack_env && cd "$PFD" && . deploy/wfp/lib.sh && purge_budget_present ) 2>/dev/null; }   # yes, no or unknown (the product's own read)
+box_bucket_make() {  # the R2 state bucket of this box: read first (404 expected: a bucket this job did not make is never touched), recorded BEFORE the create (MUST 14), created, hardened, and checked
+  local b=$STATE_BUCKET_NAME c why rc
+  why=$(box_owned_ok) || { log "state bucket: $why"; return 1; }
+  c=$(cfx_code GET "r2/buckets/$b")
+  [ "$c" = 404 ] || { log "state bucket $b: the read before the create answered HTTP $c, not 404 (it is there already, or could not be read): REFUSED; this job removes only what it made"; return 1; }
+  echo "bucket $b" >> "$ROOT/box-stack.txt"; echo "r2-bucket $b (the state bucket of this box: made and removed by this job)" >> "$ROOT/resources.txt"
+  c=$(cfx_code POST r2/buckets "{\"name\":\"$b\"}")
+  [ "$c" = 200 ] || { log "state bucket $b: the create answered HTTP $c"; return 1; }
+  ( stack_env && cd "$PFD" && deploy/wfp/state-bucket.sh harden ) > "$O/box-state-bucket.log" 2>&1
+  ( stack_env && cd "$PFD" && deploy/wfp/state-bucket.sh check ) >> "$O/box-state-bucket.log" 2>&1; rc=$?
+  [ $rc = 0 ] || { log "state bucket $b: state-bucket.sh check exit $rc (0 required)"; return 1; }
+  log "state bucket $b made, hardened, check exit 0"
+}
+box_shared_make() {  # the WfP tiers: the shared pieces by the product's own up.sh, with no site and no purge budget (pf-purge-budget is the lead's resident, MUST 12)
+  local rc
+  printf 'shared %s\n' "$NAMESPACE" >> "$ROOT/box-stack.txt"
+  { echo "dispatch-namespace $NAMESPACE"; echo "kv-namespace $SITEMAP_TITLE (the site map)"; echo "worker $OUTBOUND_NAME"; echo "worker ${WFP_PROBE:-wp-probe}"; } >> "$ROOT/resources.txt"
+  ( stack_env && cd "$PFD" && export SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1 && tmo "${BOX_SHARED_TIMEOUT:-2400}" deploy/wfp/up.sh ) > "$O/box-shared-up.log" 2>&1; rc=$?
+  [ $rc = 0 ] || { log "shared pieces: up.sh exit $rc"; return 1; }
+  log "shared pieces made by up.sh (SITES=none, no purge budget)"
+}
+box_stack_make() {  # mr1214 #2548: BEFORE the site map guard and every site. A job the broker did not name makes nothing. Order: the resident check (before ANY create), the bucket, then the shared pieces
+  box_named || return 0
+  if ! standalone; then
+    local p; p=$(box_budget_present) || p=""
+    [ "$p" = yes ] || { log "pf-purge-budget does not read as present on this account (answer: ${p:-none}): REFUSED before any create. It is the lead's resident (deploy it before the baseline, #2548 MUST 12); a box never creates it"; return 1; }
+  fi
+  box_bucket_make || return 1
+  ! standalone || return 0
+  box_shared_make
+}
+box_gone() {  # box_gone <what> <path under the account>: 0 only when the API reads 404; anything else is NOT shown gone
+  local c; c=$(cfx_code GET "$2")
+  [ "$c" = 404 ] && { log "read-back: $1 is gone (HTTP 404)"; return 0; }
+  log "read-back: $1 is NOT shown gone (HTTP $c): STILL THERE or could not be read"; return 1
+}
+box_shared_down() {  # finalize, after the sites: the product's down.sh scoped to this box (no site, no cache probe, the purge budget KEPT), then each name read back gone
+  local rc p bad=0
+  ( stack_env && cd "$PFD" && export SITES='' CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1 && tmo "${BOX_SHARED_TIMEOUT:-2400}" deploy/wfp/down.sh ) > "$O/box-shared-down.log" 2>&1; rc=$?
+  log "box_shared_down_exit:$rc"
+  box_gone "namespace $NAMESPACE" "workers/dispatch/namespaces/$NAMESPACE" || bad=1
+  box_gone "outbound Worker $OUTBOUND_NAME" "workers/scripts/$OUTBOUND_NAME" || bad=1
+  box_gone "probe Worker ${WFP_PROBE:-wp-probe}" "workers/scripts/${WFP_PROBE:-wp-probe}" || bad=1
+  [ -z "${STACK_SITEMAP:-}" ] || box_gone "site map ${STACK_SITEMAP:0:8}..." "storage/kv/namespaces/$STACK_SITEMAP" || bad=1
+  p=$(box_budget_present) || p=""
+  [ "$p" = yes ] || { log "pf-purge-budget no longer reads as present (answer: ${p:-none}): the lead's resident is GONE or unreadable after this box's remove"; bad=1; }
+  [ $bad = 0 ] || log "SHARED PIECES OF $NAMESPACE NOT SHOWN GONE (see box-shared-down.log); remove them by hand with deploy/wfp/down.sh"
+  [ $bad = 0 ]
+}
+box_bucket_drop() {  # empty the state bucket with a temporary credential for that bucket only (the product's r2_temp.py and r2-empty.sh), delete it, read it back gone
+  local b=$1 cf rc=0 i c why
+  why=$(box_owned_ok) || { log "state bucket $b: not removed, $why"; return 1; }
+  c=$(cfx_code GET "r2/buckets/$b")
+  [ "$c" != 404 ] || { log "state bucket $b: not there, nothing to remove"; return 0; }
+  cf=$(mktemp "$ROOT/r2cred.XXXXXX"); chmod 600 "$cf"
+  ( stack_env && cd "$PFD" && python3 -I deploy/wfp/r2_temp.py mint "$b" 3600 "$cf" ) > "$O/box-bucket-empty.log" 2>&1 || { log "state bucket $b: no temporary credential, so it was not emptied"; rm -f "$cf"; return 1; }
+  ( stack_env && cd "$PFD" && R2_CRED_FILE=$cf R2_CRED_REFRESH=$(printf 'python3 -I %q mint %q 3600 %q' "$PFD/deploy/wfp/r2_temp.py" "$b" "$cf") tmo 900 deploy/variants/r2-empty.sh "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" "$b" ) >> "$O/box-bucket-empty.log" 2>&1 || rc=$?
+  rm -f "$cf" "$cf.flock" "$cf.minted"
+  [ $rc = 0 ] || { log "state bucket $b: emptying failed (exit $rc)"; return 1; }
+  c=$(cfx_code DELETE "r2/buckets/$b"); log "box_bucket_delete_${b}_http:$c"
+  for i in 1 2 3 4 5; do box_gone "state bucket $b" "r2/buckets/$b" && return 0; sleep "${BOX_GONE_WAIT_S:-3}"; done
+  log "STATE BUCKET $b STILL THERE: the delete did not read back gone; delete it by hand"; return 1
+}
+box_stack_drop() {  # finalize: what box_stack_make recorded, removed in the reverse order, each read back gone; non-zero = something is LEFT BEHIND (the caller exits 21). A box that made nothing removes nothing
+  local live=$1 bad=0 b ns
+  [ -s "$ROOT/box-stack.txt" ] || return 0
+  b=$(awk '$1=="bucket"{print $2}' "$ROOT/box-stack.txt"); ns=$(awk '$1=="shared"{print $2}' "$ROOT/box-stack.txt")
+  [ -z "$live" ] || { log "BOX STACK KEPT: site(s)$live are still up and use it; nothing of the state bucket or the shared pieces was removed"; return 1; }
+  if [ -n "$ns" ]; then box_shared_down || bad=1; fi
+  if [ -n "$b" ]; then
+    if [ $bad = 1 ]; then log "state bucket $b KEPT: the shared pieces are not gone and their state is in it"
+    else box_bucket_drop "$b" || bad=1; fi
+  fi
   [ $bad = 0 ]
 }
 arm_tags() { local a; for a in $ARMS; do case $a in import|upgrade) echo WP;; wp) echo WP;; wc) echo WC;; wc-api) echo WCAPI;; serial) case " $ARMS " in *" wp "*) ;; *) echo WP;; esac;; cache) case " $ARMS " in *" wp "*|*" serial "*) ;; *) echo WP;; esac;; esac; done; }
@@ -616,7 +710,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
 }
 
 finalize() {
-  local rc=$? s stop="" vf=$ROOT/vals.txt msg x="" live="" azl="" n
+  local rc=$? s stop="" vf=$ROOT/vals.txt msg x="" live="" azl="" bsl="" n
   trap - EXIT
   log "finalize start (job rc $rc)"
   for s in $ADDED; do register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; done   # B2: before the removal, whatever step failed
@@ -631,6 +725,7 @@ finalize() {
     [ $rx = 0 ] || { log "SITE $s STILL UP: remove failed; its credential is live"; live="$live $s"; rc=21; }
   done
   az_drop_all || { azl=1; rc=21; }   # the made databases and users go AFTER the sites that used them; a drop that does not read back gone is exit 21
+  box_stack_drop "$live" || { bsl=1; rc=21; }   # mr1214 #2548: the shared pieces, then the state bucket, AFTER the sites that used them; each read back gone, or exit 21 and named
   if [ -z "$stop" ] && { [ ! -f "$S/scan.py" ] || [ ! -f "$S/redact.py" ]; }; then stop="no scan.py/redact.py at $PFD (PF_SHA must contain them): nothing can be redacted"; fi
   if [ -z "$stop" ]; then
     cp "$RAW" "$O/job.log"; [ ! -f "$ROOT/resources.txt" ] || cp "$ROOT/resources.txt" "$O/resources.txt"
@@ -662,6 +757,7 @@ finalize() {
   if [ -n "$stop" ]; then
     local detail="" lv=""; [ ! -f "$O/finalize.log" ] || detail=$(grep -a '^scan: FINDING\|CONTROL FAILED' "$O/finalize.log" | head -20)
     [ -z "$azl" ] || lv="AZURE DATABASE LEFT BEHIND (the drop did not read back gone; see az-drop log lines in job.log; drop it by hand). "
+    [ -z "$bsl" ] || lv="$lv""BOX STACK LEFT BEHIND (the state bucket or the shared pieces did not read back gone; see box_* lines in job.log; remove them by hand). "
     [ -z "$live" ] || lv="$lv""LIVE SITE LEFT UP:$live (site remove failed; its admin password and tokens are live; remove it by hand)"
     find "$O" -mindepth 1 -delete; find "$OUT" -mindepth 1 -delete; rm -f "$ROOT/out.tgz.tmp"; [ -z "$x" ] || rm -rf "$x"
     printf 'STOPPED: %s\n%s\n%s\n' "$stop" "$lv" "$detail" > "$OUT/STOP.txt"
@@ -769,6 +865,7 @@ printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
 [ $texp != 4 ] || { log "token expires before the run can end: refused (mint a token that outlives $BUDGET s)"; exit 18; }
 AWS_SECRET_ACCESS_KEY=$(printf %s "$CLOUDFLARE_API_TOKEN" | sha256sum | cut -d" " -f1)
 export AWS_ACCESS_KEY_ID=$tid AWS_SECRET_ACCESS_KEY
+box_stack_make || { log "the box stack (the state bucket, and for a WfP tier the shared pieces) could not be made: job FAILED (what was made is removed by finalize)"; exit 25; }   # mr1214 #2548: a broker-named box makes the names the broker gave it; BEFORE the guard below reads the site map
 if ! standalone; then sitemap_guard || exit 23; fi   # BEFORE the first site is added: the production site map is refused by id
 TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x00000000000000000000AA TURNSTILE_SECRET=1x0000000000000000000000000000000AA HTTP_ALLOW_HOSTS=.wordpress.org,.woocommerce.com,.gravatar.com,cldup.com"
 SUB=$(cfapi workers/subdomain | jq -r .result.subdomain)

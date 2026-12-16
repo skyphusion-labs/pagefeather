@@ -1875,6 +1875,194 @@ ok "AZD17: the job sets ulimit -c 0 before its first output redirect (no core fi
 mutate "$here/box-job.sh" "$T/m/ul.sh" 'ulimit -c 0   # no core dump' ': # no core dump'
 ok "MUTANT ulimit -c 0 removed: AZD17 goes red" "$(ulim "$T/m/ul.sh" && echo 1 || echo 0)"
 
+echo "== mr1214 boxstack (#2548): a broker-named box makes its own state bucket and shared pieces, in order, and removes them after its sites"
+BRK="$here/broker"
+bsnames() {  # bsnames <stem>: the creds.env name lines of the REAL producer, parallel.box_env(stem) (the broker's own key set, never an invented one)
+  python3 -I - "$BRK" "$1" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import parallel
+for k, v in sorted(parallel.box_env(sys.argv[2]).items()):
+    print("%s=%s" % (k, v))
+PY
+}
+bsroot() {  # bsroot <root> <budget answer> [stem]: a box root with the broker's creds, a fake curl for the Cloudflare API, and stand-ins with the REAL call shape of state-bucket.sh, up.sh, down.sh, r2_temp.py, r2-empty.sh; every call lands in <root>/order.log
+  local r=$1 ans=$2 stem=${3:-mr1214w-b02}
+  mkroot "$r" "$here"; mkdir -p "$r/bin" "$r/api" "$r/pf/deploy/variants"
+  bsnames "$stem" >> "$r/creds.env"; printf '%s\n' "$ans" > "$r/budget.answer"; : > "$r/order.log"
+  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$r/bin/timeout"; chmod +x "$r/bin/timeout"
+  cat > "$r/bin/curl" <<'EOT'
+#!/usr/bin/env python3
+import json, os, re, sys
+r = os.environ["BOX_ROOT"]; api = r + "/api"
+argv = sys.argv[1:]
+open(r + "/argv.log", "a").write(" ".join(argv) + "\n")
+method, body, cfg, url, i = "GET", "", "", "", 0
+while i < len(argv):
+    a = argv[i]
+    if a in ("-X", "-d", "-K", "-m", "-w", "-H"):
+        v = argv[i + 1]
+        if a == "-X": method = v
+        if a == "-d": body = v
+        if a == "-K": cfg = v
+        i += 2; continue
+    if a.startswith("http"): url = a
+    i += 1
+auth = ""
+if cfg:
+    try: auth = open(cfg).read()
+    except OSError: pass
+m = re.match(r"https://api\.cloudflare\.com/client/v4/accounts/[0-9a-f]{32}/(.*)$", url)
+def out(code, ok=True):
+    sys.stdout.write(json.dumps({"success": ok}) + "\n%d" % code)
+    sys.exit(0)
+if not m:
+    open(r + "/order.log", "a").write("curl unmodelled %s\n" % url); out(404, False)
+p = m.group(1)
+open(r + "/order.log", "a").write("api %s %s auth=%s\n" % (method, p, "ok" if "Bearer " + os.environ.get("CLOUDFLARE_API_TOKEN", "?") in auth else "BAD"))
+b = re.match(r"r2/buckets/([a-z0-9-]+)$", p)
+if p == "r2/buckets" and method == "POST":
+    if os.path.exists(api + "/create.fail"): out(500, False)
+    n = json.loads(body)["name"]
+    if os.path.exists(api + "/bucket." + n): out(409, False)
+    open(api + "/bucket." + n, "w").close(); out(200)
+if b and method == "GET": out(200 if os.path.exists(api + "/bucket." + b.group(1)) else 404, os.path.exists(api + "/bucket." + b.group(1)))
+if b and method == "DELETE":
+    if not os.path.exists(api + "/bucket.nodelete") and os.path.exists(api + "/bucket." + b.group(1)): os.remove(api + "/bucket." + b.group(1))
+    out(200)
+if re.match(r"(workers/dispatch/namespaces/[a-z0-9-]+|workers/scripts/[a-z0-9-]+|storage/kv/namespaces/[0-9a-f]+)$", p) and method == "GET":
+    out(200 if os.path.exists(api + "/shared") else 404, os.path.exists(api + "/shared"))
+open(r + "/order.log", "a").write("curl unmodelled %s %s\n" % (method, p)); out(404, False)
+EOT
+  chmod +x "$r/bin/curl"
+  printf 'purge_budget_present() { cat "$BOX_ROOT/budget.answer" 2>/dev/null || echo unknown; }\n' >> "$r/pf/deploy/wfp/lib.sh"
+  cat > "$r/pf/deploy/wfp/state-bucket.sh" <<'EOT'
+#!/bin/bash
+echo "state-bucket $1 bucket=${STATE_BUCKET:-${WFP_STATE_BUCKET:-}} token=${CLOUDFLARE_API_TOKEN:+SET}" >> "$BOX_ROOT/order.log"
+[ "$1" != check ] || exit "$(cat "$BOX_ROOT/sb.check.rc" 2>/dev/null || echo 0)"
+exit 0
+EOT
+  cat > "$r/pf/deploy/wfp/up.sh" <<'EOT'
+#!/bin/bash
+# the REAL call shape: SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0, the stack names from stack_env, the AWS key for WFP_STATE=r2, the resident flag
+echo "up SITES=$SITES BUILD=$BUILD CHECK=$CHECK CACHE_PROBE=$CACHE_PROBE WFP_STATE=$WFP_STATE RESIDENT=${PURGE_BUDGET_RESIDENT:-} NAMESPACE=$NAMESPACE WFP_OUTBOUND=$WFP_OUTBOUND WFP_SITEMAP_TITLE=$WFP_SITEMAP_TITLE WFP_PROBE=$WFP_PROBE WFP_STATE_BUCKET=$WFP_STATE_BUCKET AWS=${AWS_ACCESS_KEY_ID:+SET}${AWS_SECRET_ACCESS_KEY:+SET} ZONE=${WFP_ZONE_ID:-none} cwd=$(basename "$PWD")" >> "$BOX_ROOT/order.log"
+[ ! -e "$BOX_ROOT/up.fail" ] || exit 1
+: > "$BOX_ROOT/api/shared"; printf %s 9d3c41aa0123456789abcdef01234567 > "$BOX_ROOT/tfvals/kv_namespace_id"
+EOT
+  cat > "$r/pf/deploy/wfp/down.sh" <<'EOT'
+#!/bin/bash
+echo "down SITES=[${SITES-unset}] CACHE_PROBE=${CACHE_PROBE:-} RESIDENT=${PURGE_BUDGET_RESIDENT:-} NAMESPACE=$NAMESPACE WFP_STATE_BUCKET=$WFP_STATE_BUCKET" >> "$BOX_ROOT/order.log"
+[ ! -e "$BOX_ROOT/down.eatbudget" ] || echo no > "$BOX_ROOT/budget.answer"
+[ ! -e "$BOX_ROOT/down.fail" ] || exit 1
+rm -f "$BOX_ROOT/api/shared"
+EOT
+  cat > "$r/pf/deploy/wfp/site" <<'EOT'
+#!/bin/bash
+[ "$1" = remove ] || exit 2
+echo "site remove $2" >> "$BOX_ROOT/order.log"
+EOT
+  printf '#!/usr/bin/env python3\nimport os, sys\nopen(os.environ["BOX_ROOT"] + "/order.log", "a").write("r2_temp %%s\\n" %% " ".join(sys.argv[1:3]))\nopen(sys.argv[4], "w").write("R2_KEY_ID=k\\nR2_SECRET=s\\nR2_SESSION_TOKEN=t\\n")\n' > "$r/pf/deploy/wfp/r2_temp.py"
+  printf '#!/bin/bash\necho "empty $1 $2 cred=$([ -s "${R2_CRED_FILE:-}" ] && echo yes || echo no)" >> "$BOX_ROOT/order.log"\n' > "$r/pf/deploy/variants/r2-empty.sh"
+  chmod +x "$r/pf/deploy/wfp/state-bucket.sh" "$r/pf/deploy/wfp/up.sh" "$r/pf/deploy/wfp/down.sh" "$r/pf/deploy/wfp/site" "$r/pf/deploy/wfp/r2_temp.py" "$r/pf/deploy/variants/r2-empty.sh"
+  cat > "$r/body.sh" <<'EOT'
+broker_names; load_creds; export AWS_ACCESS_KEY_ID=tidAWSkeyid0123 AWS_SECRET_ACCESS_KEY=sekAWSsecretCANARY0123456789  # gitleaks:allow (a planted fake)
+box_stack_make; echo $? > "$BOX_ROOT/make.rc"
+if [ "$(cat "$BOX_ROOT/make.rc")" = 0 ] && ! standalone; then sitemap_guard; echo $? > "$BOX_ROOT/guard.rc"; fi
+[ -z "${BS_SITES:-}" ] || ADDED=" $BS_SITES"
+EOT
+}
+bsrun() { local r=$1 sc=$2; shift 2; run "$r" "$sc" PATH="$r/bin:$PATH" BOX_GONE_WAIT_S=0 "$@"; }
+ordered() {  # ordered <file> <pattern>...: each pattern matches a line AFTER the line the previous one matched (fixed strings)
+  local f=$1 prev=0 p n; shift
+  for p in "$@"; do n=$(tail -n +$((prev + 1)) "$f" 2>/dev/null | grep -nF -m1 -- "$p" | cut -d: -f1); [ -n "$n" ] || return 1; prev=$((prev + n)); done
+}
+nlog() { grep -cF -- "$2" "$1/order.log" 2>/dev/null || true; }
+BSN=mr1214w-b02; BSB=$BSN-state
+# --- (a) and (c): the WfP tier b-dosql, one site: bucket, then shared, then the guard; and finalize the other way round after the site
+R=$T/bs-a; bsroot "$R" yes; BS_SITES=mr1214wb02a bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql BS_SITES=mr1214wb02a
+ok "BS1: the broker's key set is the REAL one (parallel.box_env gives NAMESPACE, WFP_OUTBOUND, WFP_SITEMAP_TITLE, WFP_PROBE, WFP_STATE_BUCKET) and creds.env carries all five" "$([ "$(grep -cE '^(NAMESPACE|WFP_OUTBOUND|WFP_SITEMAP_TITLE|WFP_PROBE|WFP_STATE_BUCKET)=' "$R/creds.env")" = 5 ] && grep -qx "WFP_STATE_BUCKET=$BSB" "$R/creds.env" && echo 0 || echo 1)"
+ok "BS2 (a): the bucket is read (404), created, hardened and checked, THEN the shared pieces are made by up.sh, and the site map guard then read the new id (guard exit 0)" "$(ordered "$R/order.log" "api GET r2/buckets/$BSB" "api POST r2/buckets" "state-bucket harden" "state-bucket check" "up SITES=none" && [ "$(cat "$R/make.rc")" = 0 ] && [ "$(cat "$R/guard.rc")" = 0 ] && grep -q 'site map id 9d3c41aa\.\.\. is not the production one' "$R/job.raw" "$R/out/job.log" 2>/dev/null && echo 0 || echo 1)"
+ok "BS3: up.sh runs with the product's call shape: SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 WFP_STATE=r2, the broker's five names, the AWS key pair, no SaaS zone, the resident flag, in the clone" "$(grep -qF "up SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 WFP_STATE=r2 RESIDENT=1 NAMESPACE=$BSN WFP_OUTBOUND=wp-wfp-$BSN WFP_SITEMAP_TITLE=$BSN WFP_PROBE=wp-wfp-probe-$BSN WFP_STATE_BUCKET=$BSB AWS=SETSET ZONE=none cwd=pf" "$R/order.log" && echo 0 || echo 1)"
+ok "BS4: state-bucket.sh named THIS box's bucket and had the token (positive control); the API token reached curl only by the config pipe: the canary is in no argv, and the fake saw it in the config (auth=ok)" "$(grep -qF "state-bucket harden bucket=$BSB token=SET" "$R/order.log" && ! grep -q "$CF" "$R/argv.log" && grep -q 'auth=ok' "$R/order.log" && ! grep -q 'auth=BAD' "$R/order.log" && echo 0 || echo 1)"
+ok "BS5 (c): finalize removes the site FIRST, then the shared pieces (down.sh scoped to the box: no site, no cache probe, the purge budget kept), then empties the bucket (temporary credential, then r2-empty) and deletes it" "$(ordered "$R/order.log" "site remove mr1214wb02a" "down SITES=[] CACHE_PROBE=0 RESIDENT=1 NAMESPACE=$BSN" "r2_temp mint $BSB" "empty https://32ce15b8c0ffee001122334455667788.r2.cloudflarestorage.com $BSB cred=yes" "api DELETE r2/buckets/$BSB" && echo 0 || echo 1)"
+ok "BS6 (c): every removal read back gone (namespace, outbound, probe, site map: HTTP 404; the bucket: 404), the resident purge budget still reads present, nothing is left, finalize exit 0, and no call names pf-purge-budget" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && [ ! -e "$R/api/bucket.$BSB" ] && grep -q "read-back: state bucket $BSB is gone" "$R/out/job.log" && grep -q "read-back: namespace $BSN is gone" "$R/out/job.log" && ! grep -q 'pf-purge-budget' "$R/order.log" && echo 0 || echo 1)"
+ok "BS7: resources.txt names the bucket and the shared pieces before any create (names only)" "$(mkdir -p "$R/x" && tar -xzf "$R/out/out.tgz" -C "$R/x" && grep -qF "r2-bucket $BSB" "$R/x/resources.txt" && grep -qF "dispatch-namespace $BSN" "$R/x/resources.txt" && echo 0 || echo 1)"
+# --- (b): the resident is absent or unreadable: refused before ANY create
+for ans in no unknown; do
+  R=$T/bs-b-$ans; bsroot "$R" $ans; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+  ok "BS8 (b): pf-purge-budget reads $ans: the make is refused (rc 1) BEFORE any create (no POST, no state-bucket, no up.sh), nothing is recorded, and finalize removes nothing" "$([ "$(cat "$R/make.rc")" = 1 ] && [ "$(nlog "$R" 'api POST')" = 0 ] && [ "$(nlog "$R" 'state-bucket')" = 0 ] && [ "$(nlog "$R" 'up SITES')" = 0 ] && [ ! -e "$R/box-stack.txt" ] && [ "$(nlog "$R" 'api DELETE')" = 0 ] && [ "$(nlog "$R" 'down SITES')" = 0 ] && [ "$(cat "$R/rc")" = 0 ] && grep -q 'pf-purge-budget does not read as present' "$R/box.log" "$R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+done
+# a tier with no shared pieces (paid-dosql) makes the bucket only; the resident is not its business
+R=$T/bs-sa; bsroot "$R" no; bsrun "$R" "$here/box-job.sh" SITE_KIND=paid-dosql
+ok "BS9: paid-dosql (no WfP stack): the bucket is made and removed, up.sh and down.sh never run, and the resident check is not asked" "$([ "$(cat "$R/make.rc")" = 0 ] && ordered "$R/order.log" "api POST r2/buckets" "state-bucket harden" "state-bucket check" "api DELETE r2/buckets/$BSB" && [ "$(nlog "$R" 'up SITES')" = 0 ] && [ "$(nlog "$R" 'down SITES')" = 0 ] && [ ! -e "$R/api/bucket.$BSB" ] && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+# a job the broker did not name makes nothing and removes nothing
+R=$T/bs-nb; bsroot "$R" yes; sed -i.bak -E '/^(NAMESPACE|WFP_OUTBOUND|WFP_SITEMAP_TITLE|WFP_PROBE|WFP_STATE_BUCKET)=/d' "$R/creds.env"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS10: a job with no broker names (no WFP_STATE_BUCKET) makes nothing and removes nothing: no API call, no stand-in call" "$([ "$(cat "$R/make.rc")" = 0 ] && [ ! -s "$R/order.log" ] && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+# --- (d): a name this box does not own is refused, and finalize removes nothing
+bsd() {  # bsd <label> <sed edit of creds.env> [pre-existing bucket]: one refused name
+  local R=$T/bs-d-$1; bsroot "$R" yes; sed -i.bak -E "$2" "$R/creds.env"; [ -z "${3:-}" ] || : > "$R/api/bucket.$3"
+  bsrun "$R" "${BS_SC:-$here/box-job.sh}" SITE_KIND=b-dosql
+  BSD_R=$R
+}
+bsd_ok() { [ "$(cat "$BSD_R/make.rc")" = 1 ] && [ "$(nlog "$BSD_R" 'api POST')" = 0 ] && [ "$(nlog "$BSD_R" 'state-bucket')" = 0 ] && [ "$(nlog "$BSD_R" 'up SITES')" = 0 ] && [ "$(nlog "$BSD_R" 'api DELETE')" = 0 ] && [ ! -e "$BSD_R/box-stack.txt" ]; }
+bsd prod 's/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=wp-on-cf-tfstate/'
+ok "BS11 (d): the PRODUCTION bucket name wp-on-cf-tfstate is refused: no create, no harden, no up, no delete" "$(bsd_ok && grep -q 'production one (wp-on-cf-tfstate)' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+bsd other 's/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=mr1214w-b03-state/'
+ok "BS12 (d): another box's bucket (mr1214w-b03-state under NAMESPACE $BSN) is refused" "$(bsd_ok && grep -q "is not $BSN-state" "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+bsd nostem 's/^NAMESPACE=.*/NAMESPACE=cf1209-wfp/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=cf1209-wfp-state/'
+ok "BS13 (d): a name that is not stem-shaped (cf1209-wfp-state under NAMESPACE cf1209-wfp) is refused" "$(bsd_ok && grep -q 'is not a box stem' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+bsd exists 's/^X=Y//' "$BSB"
+ok "BS14 (d): a bucket that is THERE already is refused (404 expected), never touched, and finalize leaves it alone" "$([ "$(cat "$BSD_R/make.rc")" = 1 ] && [ "$(nlog "$BSD_R" 'api POST')" = 0 ] && [ "$(nlog "$BSD_R" 'api DELETE')" = 0 ] && [ -e "$BSD_R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+# --- failures the finalize must name, not hide
+R=$T/bs-f1; bsroot "$R" yes; : > "$R/down.fail"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS15: a down.sh that fails and leaves the namespace is exit 21 and named (NOT SHOWN GONE), and the state bucket is KEPT (its state is how a retry finds the pieces): no empty, no bucket delete" "$([ "$(cat "$R/rc")" = 21 ] && grep -q "SHARED PIECES OF $BSN NOT SHOWN GONE" "$R/out/job.log" && grep -q "state bucket $BSB KEPT" "$R/out/job.log" && [ "$(nlog "$R" 'empty ')" = 0 ] && [ "$(nlog "$R" 'api DELETE')" = 0 ] && echo 0 || echo 1)"
+R=$T/bs-f2; bsroot "$R" yes; : > "$R/api/bucket.nodelete"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS16: a bucket delete that answers 200 and does not remove it is exit 21 and named (STILL THERE), after the read-backs" "$([ "$(cat "$R/rc")" = 21 ] && grep -q "STATE BUCKET $BSB STILL THERE" "$R/out/job.log" && [ -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+R=$T/bs-f3; bsroot "$R" yes; : > "$R/down.eatbudget"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS17: if the resident purge budget no longer reads present after the box's down, finalize says so and exits 21 (the instrument that would catch a box removing it)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'pf-purge-budget no longer reads as present' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/bs-f4; bsroot "$R" yes; : > "$R/up.fail"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS18: an up.sh that fails stops the make (rc 1), and finalize still removes the bucket this box made (and runs down.sh, which finds nothing to remove)" "$([ "$(cat "$R/make.rc")" = 1 ] && ordered "$R/order.log" "up SITES=none" "down SITES=[]" "api DELETE r2/buckets/$BSB" && [ ! -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+bsorder() { awk '/^box_stack_make \|\| \{ log .* exit 25; \}/{a=NR} /sitemap_guard \|\| exit 23/ && !b{b=NR} /^stack_env \|\| /{c=NR} /^export AWS_ACCESS_KEY_ID=\$tid/{d=NR} END{exit !(a&&b&&c&&d&&c<d&&d<a&&a<b)}' "$1"; }
+ok "BS19: in the job, the make runs after the AWS key is derived and BEFORE the site map guard, and its failure is exit 25" "$(bsorder "$here/box-job.sh" && echo 0 || echo 1)"
+# --- mutants: each removes ONE rule; the matching case must go red
+BM=$T/m; mkdir -p "$BM"
+mutate "$here/box-job.sh" "$BM/bs1.sh" '    [ "$p" = yes ] || { log "pf-purge-budget does not read as present' '    true || { log "pf-purge-budget does not read as present'
+R=$T/m-bs1; bsroot "$R" no; bsrun "$R" "$BM/bs1.sh" SITE_KIND=b-dosql
+ok "MUTANT the resident check removed: BS8 goes red (a box makes the bucket and the shared pieces with no pf-purge-budget on the account)" "$([ "$(nlog "$R" 'api POST')" = 1 ] && [ "$(nlog "$R" 'up SITES')" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs2.sh" '  [ $rc = 0 ] || { log "state bucket $b: state-bucket.sh check exit' '  true || { log "state bucket $b: state-bucket.sh check exit'
+R=$T/m-bs2; bsroot "$R" yes; echo 1 > "$R/sb.check.rc"; bsrun "$R" "$BM/bs2.sh" SITE_KIND=b-dosql
+R2=$T/bs-chk; bsroot "$R2" yes; echo 1 > "$R2/sb.check.rc"; bsrun "$R2" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS20: a state-bucket.sh check that exits 1 stops the make (rc 1, no up.sh)" "$([ "$(cat "$R2/make.rc")" = 1 ] && [ "$(nlog "$R2" 'up SITES')" = 0 ] && echo 0 || echo 1)"
+ok "MUTANT the check exit is not required: BS20 goes red (the shared pieces are made on an unhardened bucket)" "$([ "$(nlog "$R" 'up SITES')" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs3.sh" $'  box_shared_make\n}\nbox_gone()' $'  :\n}\nbox_gone()'
+R=$T/m-bs3; bsroot "$R" yes; bsrun "$R" "$BM/bs3.sh" SITE_KIND=b-dosql
+ok "MUTANT the shared pieces are not made: BS2 goes red (the site map guard cannot read an id: guard exit 1)" "$([ "$(cat "$R/guard.rc")" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs4.sh" $'  box_bucket_make || return 1\n  ! standalone || return 0\n  box_shared_make\n' $'  box_shared_make || return 1\n  box_bucket_make || return 1\n'
+R=$T/m-bs4; bsroot "$R" yes; bsrun "$R" "$BM/bs4.sh" SITE_KIND=b-dosql
+ok "MUTANT the shared pieces first: BS2 goes red (up.sh runs before the bucket exists)" "$(ordered "$R/order.log" "api POST r2/buckets" "up SITES=none" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$BM/bs5.sh" '  box_stack_drop "$live" || { bsl=1; rc=21; }' '  :'
+R=$T/m-bs5; bsroot "$R" yes; bsrun "$R" "$BM/bs5.sh" SITE_KIND=b-dosql
+ok "MUTANT finalize does not remove the box stack: BS5 and BS6 go red (the bucket and the shared pieces are left behind)" "$([ -e "$R/api/shared" ] && [ -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs6.sh" "export SITES='' CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1 && tmo \"\${BOX_SHARED_TIMEOUT:-2400}\" deploy/wfp/down.sh" "export SITES='' CACHE_PROBE=0 && tmo \"\${BOX_SHARED_TIMEOUT:-2400}\" deploy/wfp/down.sh"
+R=$T/m-bs6; bsroot "$R" yes; bsrun "$R" "$BM/bs6.sh" SITE_KIND=b-dosql
+ok "MUTANT down.sh runs without the resident flag: BS5 goes red (down.sh would remove pf-purge-budget when nothing binds it)" "$(grep -q 'down SITES=\[\] CACHE_PROBE=0 RESIDENT= ' "$R/order.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs7.sh" '  for i in 1 2 3 4 5; do box_gone "state bucket $b" "r2/buckets/$b" && return 0;' '  for i in 1 2 3 4 5; do true && return 0;'
+R=$T/m-bs7; bsroot "$R" yes; : > "$R/api/bucket.nodelete"; bsrun "$R" "$BM/bs7.sh" SITE_KIND=b-dosql
+ok "MUTANT the bucket read-back is not read: BS16 goes red (a bucket that is still there passes: rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs8.sh" $'remove them by hand with deploy/wfp/down.sh"\n  [ $bad = 0 ]' $'remove them by hand with deploy/wfp/down.sh"\n  true'
+R=$T/m-bs8; bsroot "$R" yes; : > "$R/down.fail"; bsrun "$R" "$BM/bs8.sh" SITE_KIND=b-dosql
+ok "MUTANT the shared read-back does not decide: BS15 goes red (a failed down.sh with the namespace still there passes: rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/api/shared" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs9.sh" 'box_owned_ok() {  # prints the refusal' 'box_owned_ok() { return 0; }; box_owned_ok_unused() {  # prints the refusal'
+for c in "prod|s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=wp-on-cf-tfstate/" "other|s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=mr1214w-b03-state/" "nostem|s/^NAMESPACE=.*/NAMESPACE=cf1209-wfp/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=cf1209-wfp-state/"; do
+  BS_SC=$BM/bs9.sh bsd "m-${c%%|*}" "${c#*|}"
+  ok "MUTANT the owned-name rule removed: BS11 to BS13 go red for the ${c%%|*} case (a bucket is created under a name this box does not own)" "$([ "$(nlog "$BSD_R" 'api POST')" = 1 ] && echo 0 || echo 1)"
+done
+mutate "$here/box-job.sh" "$BM/bs10.sh" '  [ "$c" = 404 ] || { log "state bucket $b: the read before the create' '  true || { log "state bucket $b: the read before the create'
+BS_SC=$BM/bs10.sh bsd m-exists 's/^X=Y//' "$BSB"
+ok "MUTANT the read before the create removed: BS14 goes red (a POST goes out for a bucket that is there already)" "$([ "$(nlog "$BSD_R" 'api POST')" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs11.sh" $'box_stack_make || { log "the box stack' $'if ! standalone; then sitemap_guard || exit 23; fi\nbox_stack_make || { log "the box stack'
+ok "MUTANT the make moved after the guard: BS19 goes red" "$(bsorder "$BM/bs11.sh" && echo 1 || echo 0)"
+
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
 ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] && [ "$(ls "$R3/out")" = STOP.txt ] && echo 0 || echo 1)"

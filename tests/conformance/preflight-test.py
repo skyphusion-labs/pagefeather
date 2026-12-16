@@ -207,6 +207,29 @@ plan = base(); plan["lanes"]["p"]["account"] = "32ce15b8"
 rc, out, _ = run(plan, "acct8")
 ok("an account in the plan is refused: it comes from lanes.json (MUST 2)", rc == 1 and "plan" in failed_names(out), out[-500:])
 
+print("mr1214 #2548: the box makes and removes the stack the broker named (box-stack), and never touches pf-purge-budget (MUST 4, 12)")
+ok("green control: the box-stack check is ok on both example jobs (the bucket; and for the WfP kind the namespace, site map, outbound and probe; each created and removed)", "ok   box-stack p-approach-a" in green_out and "ok   box-stack w-b-dosql" in green_out, green_out[-800:])
+def job_plan(i):
+    pl = base()
+    pl["jobs"][i]["script"] = "job.sh"
+    inp = pl["jobs"][i].pop("inputs")
+    h = "\n".join("%s='%s'" % kv for kv in sorted(inp.items())) + "\n"
+    return pl, (lambda t: t.split("\n", 1)[0] + "\n" + h + t.split("\n", 1)[1]), pl["jobs"][i]["name"]
+nodrop = text.replace('  box_stack_drop "$live" || { bsl=1; rc=21; }', "  :", 1)
+nomake = text.replace('box_named() { [ -n "$(cred WFP_STATE_BUCKET)" ]; }', "box_named() { return 1; }", 1)
+assert nodrop != text and nomake != text
+for i in (0, 1):
+    pl, mk2, jn = job_plan(i)
+    red_on("%s: the box makes its stack and never removes it" % jn, pl, "box-stack", "bsd%d" % i, only=jn, files={"job.sh": mk2(nodrop)})
+    red_on("%s: nothing makes the stack the broker named (the b02 and b05 defect: the dry run was green)" % jn, pl, "box-stack", "bsm%d" % i, only=jn, files={"job.sh": mk2(nomake)})
+    rc, out, _ = run(pl, "bsc%d" % i, jn, {"job.sh": mk2(text)})
+    ok("%s: control, the unmodified job text is green" % jn, rc == 0 and "ok   box-stack %s" % jn in out, out[-600:])
+FAKES = "tests/conformance/preflight/fakes/overlay/deploy/wfp/"
+sh = tree_copy("pb1", {FAKES + "up.sh": ('echo "up: shared pieces only (SITES=none)"', 'echo "create worker pf-purge-budget" >> "$r/calls.log"\necho "up: shared pieces only (SITES=none)"')})
+red_on("a box that CREATES pf-purge-budget", base(), "box-stack", "pb1", only="w-b-dosql", sh=sh)
+sh = tree_copy("pb2", {FAKES + "down.sh": ('echo "down: every name above', 'echo "delete worker pf-purge-budget" >> "$r/calls.log"\necho "down: every name above')})
+red_on("a box that REMOVES pf-purge-budget", base(), "box-stack", "pb2", only="w-b-dosql", sh=sh)
+
 print("MUST 21 and the guard checks")
 plan = base(); plan["jobs"][1]["inputs"]["NAMESPACE"] = "wp-wfp"
 red_on("a default NAMESPACE (the live stack's name)", plan, "owned-names", "own1", only="w-b-dosql")

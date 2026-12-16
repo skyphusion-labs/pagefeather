@@ -15,6 +15,9 @@
 # stack also makes the */* route, the fallback record and the three WAF rulesets on that zone. Unset (the default), it
 # makes none of them, and the last line says this deploy installed NO WAF (#1889).
 # WFP_CUSTOM_DOMAIN=1 (phase B) needs WFP_SUBDOMAIN and WFP_ZONE_ID. None of these has a default.
+# PURGE_BUDGET_RESIDENT=1 (mr1214 #2548): pf-purge-budget is the lead's resident on this account. Present, it is left as it is; absent, this run STOPS (exit 1)
+# and never deploys it. A conformance box sets it, with SITES=none, to make its shared pieces (tests/conformance/box-job.sh box_shared_make).
+# With SITES=none the build and the engine check are skipped: nothing built is uploaded without a site (a box has no build yet; its sites build themselves).
 # The token needs Workers Scripts, Workers KV, Workers for Platforms and R2
 # edit. No API Tokens permission: the bucket keys are temporary R2 credentials (#273).
 #
@@ -48,10 +51,14 @@ mkdir -p "$GEN"
 
 # #394: the remote packs by default (0 opts out), before the build and every render read them.
 remote_pack_defaults
-[ "${BUILD:-1}" = 0 ] || build_dosql
-# #827: with BUILD=0 the build came from elsewhere; it must be for the engine vendor/ holds now.
-# shellcheck source=../../runtime/engine.sh
-( . "$APP/engine.sh" && engine_build_check "$APP" ) || exit 2
+# mr1214 #2548: with no site (SITES=none) nothing built is uploaded (the outbound Worker, the dispatchers and the probes carry no runtime build), so the
+# build and the engine check are skipped: a box that makes only the shared pieces has no build yet, and its sites build themselves (site add, BUILD=1).
+if [ -n "$SITES" ]; then
+  [ "${BUILD:-1}" = 0 ] || build_dosql
+  # #827: with BUILD=0 the build came from elsewhere; it must be for the engine vendor/ holds now.
+  # shellcheck source=../../runtime/engine.sh
+  ( . "$APP/engine.sh" && engine_build_check "$APP" ) || exit 2
+fi
 
 deploy_outbound() {
   log "outbound Worker $OUTBOUND"
@@ -101,6 +108,8 @@ log "purge budget $PURGE_BUDGET_SCRIPT (one per account, #699)"
 case "$(purge_budget_present)" in
   yes) echo "  present: left as it is" ;;
   no)
+    # mr1214 #2548 (threat model MUST 12): PURGE_BUDGET_RESIDENT=1 says the budget is a resident the lead deploys, never this run: absent is a stop.
+    [ "${PURGE_BUDGET_RESIDENT:-0}" != 1 ] || { echo "  $PURGE_BUDGET_SCRIPT is absent and PURGE_BUDGET_RESIDENT=1: it is the lead's resident, this run does not deploy it. Deploy it first (deploy/purge-budget), then run this again." >&2; exit 1; }
     render_purge_budget > "$GEN/purge-budget.toml"
     wrangler_deploy "$GEN" "$W/purge-budget.log" --config purge-budget.toml || { tail -20 "$W/purge-budget.log"; exit 1; }
     [ "$(purge_budget_present)" = yes ] || { echo "  $PURGE_BUDGET_SCRIPT was deployed but does not read back" >&2; exit 1; }
