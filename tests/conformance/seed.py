@@ -457,6 +457,12 @@ def first_published_link(posts):
 
 
 
+def db_upgrade_pending(body):
+    """True when a wp-admin page is the "Database Update Required" page: WordPress sends every admin GET there while the
+    stored db_version differs from the code's. It links upgrade.php?step=1 and carries no permalink form."""
+    return b"upgrade.php?step=1" in (body or b"")
+
+
 def settings_timezone(settings):
     """Site timezone from /wp/v2/settings. Prefer timezone; accept timezone_string."""
     if not isinstance(settings, dict):
@@ -600,6 +606,15 @@ def main():
     # 1. permalinks /%postname%/
     c, b, _ = req(a, "/wp-admin/options-permalink.php")
     wn = re.search(rb'name="_wpnonce" value="([0-9a-f]+)"', b or b"")
+    if not wn and db_upgrade_pending(b):
+        # A loaded sample store keeps the db_version of the WordPress that dumped it, so every wp-admin GET answers the
+        # "Database Update Required" page (wp-admin/admin.php sends it to upgrade.php) with no permalink form: no nonce,
+        # no POST, plain permalinks, and the WooCommerce page links never end in the slug. An administrator's first load
+        # runs step 1 (as tests/conformance/upgrade-check.py does); so does the seed, then it asks for the form again.
+        uc, _ub, _uh = req(a, "/wp-admin/upgrade.php?step=1&backto=%2Fwp-admin%2F", timeout=600)
+        event("db-upgrade", status=uc)
+        c, b, _ = req(a, "/wp-admin/options-permalink.php")
+        wn = re.search(rb'name="_wpnonce" value="([0-9a-f]+)"', b or b"")
     if wn:
         form = {"_wpnonce": wn.group(1).decode(), "_wp_http_referer": "/wp-admin/options-permalink.php", "selection": "/%postname%/",
                 "permalink_structure": "/%postname%/", "category_base": "", "tag_base": "", "submit": "Save Changes"}

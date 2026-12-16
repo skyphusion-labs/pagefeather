@@ -236,9 +236,16 @@ class Site(BaseHTTPRequestHandler):
             return
         if path in ("/wp-json", "/wp-json/"):
             return self._json(200, {"routes": {"/": {}}, "namespaces": list(st.get("namespaces", ["wp/v2", "wc/v3"]))})
+        if path == "/wp-admin/upgrade.php":
+            st["db_upgraded"] = True
+            return self.reply(200, b"<p>Database update complete</p>", "text/html")
+        if path == "/wp-admin/options-permalink.php" and method == "GET" and st.get("stale_db") and not st.get("db_upgraded"):
+            # wp-admin/admin.php: db_version differs from the code's, so the page is the upgrade prompt, with no form
+            return self.reply(200, b'<a href="upgrade.php?step=1&amp;backto=%2Fwp-admin%2F">Update WordPress Database</a>', "text/html")
         if path == "/wp-admin/options-permalink.php" and method == "GET":
             return self.reply(200, b'<input name="_wpnonce" value="0123456789">', "text/html")
         if path == "/wp-admin/options-permalink.php" and method == "POST":
+            st["permalink_posted"] = True
             return self.reply(200, b"ok", "text/html")
         route, q = self._route()
         if route == "/wc-cleanup/v1/reset":
@@ -825,5 +832,14 @@ p, state, report = run_email_editor_seed({"SEED_RESET_GLOBAL_STYLES": "1", "SEED
 check("#1401 SEED_RESET_GLOBAL_STYLES=1 on a local site with no marker: refused (exit 2), the route never called",
       p.returncode == 2 and "SEED_RESET_GLOBAL_STYLES=1 needs the throwaway marker" in p.stderr and not [r for r in state.get("routes", []) if r[1] == GS],
       (p.returncode, p.stderr[-200:], state.get("routes")))
+# A site whose db_version is older than the build's (a sample store dumped on the previous WordPress): the permalink form is
+# behind the upgrade prompt. The seed runs upgrade.php step 1, asks again, and saves the structure.
+p, state, report = run_email_editor_seed(stale_db=True)
+check("db_version stale: the seed runs upgrade.php step 1 and then POSTs the permalink form",
+      state.get("db_upgraded") is True and state.get("permalink_posted") is True, (p.returncode, state.get("db_upgraded"), state.get("permalink_posted")))
+p, state, report = run_email_editor_seed()
+check("db_version current: no upgrade request, the permalink form is POSTed",
+      not state.get("db_upgraded") and state.get("permalink_posted") is True, (state.get("db_upgraded"), state.get("permalink_posted")))
+check("db_upgrade_pending: the prompt page is, the form page is not", _seed.db_upgrade_pending(b'<a href="upgrade.php?step=1&amp;x">') and not _seed.db_upgrade_pending(b'<input name="_wpnonce" value="01">') and not _seed.db_upgrade_pending(b""))
 print("%d failing" % len(fails))
 sys.exit(1 if fails else 0)
