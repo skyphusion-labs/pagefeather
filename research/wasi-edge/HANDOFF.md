@@ -204,6 +204,15 @@ cart checks. Both returned HTTP 532 at checkout. The original seed
 returned HTTP 532 at checkout once and at catalog on the repeat.
 [FastEdge WooCommerce seed migration results](../../docs/results-raw/wasi-gcore-woo-seed-migrations-2026-12-16.json)
 
+The opt-in deferred fileinfo build preserved the full builtin magic
+database. It matched MIME results for PNG, plain text, separate handles,
+and a custom database. Local checkout used 151 fewer 64 KiB pages.
+Both hosted repeats matched that decrease for the catalog and saved
+cart reads. All four hosted checkouts still returned HTTP 532.
+The alternate allocator used more memory in the local runner and
+exhausted the 128 MiB limit before checkout.
+[FastEdge fileinfo memory and allocator results](../../docs/results-raw/wasi-gcore-woo-fileinfo-memory-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

@@ -1114,6 +1114,10 @@ provider still need verification.
 | Gcore WASI WooCommerce seed migrations, completed | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the same harness with the Action Scheduler and variation gallery migrations completed during staging. | Catalog, add-to-cart, signature rejection and cart read passed. Catalog boot took 664.32 ms, compared with 787.51 ms in the control. Checkout returned 532. |
 | Gcore WASI WooCommerce seed migrations, control repeat | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the original seed again and run the same checkout harness. | Catalog returned 532 before the cart could be created. |
 | Gcore WASI WooCommerce seed migrations, completed repeat | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the migrated seed again and run the same checkout harness. | Catalog, add-to-cart, signature rejection and cart read passed. Checkout returned 532. Provider reads verified removal of the resources from all four runs. |
+| Gcore WASI WooCommerce fileinfo data, stock | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the signed SQLite checkout harness on the migrated store with the stock PHPX fileinfo database. | Catalog used 1,739 Wasm pages and cart read used 1,763. Catalog, cart and signature checks passed. Checkout returned 532. |
+| Gcore WASI WooCommerce fileinfo data, deferred | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the same harness with `WASI_COMPACT_FILEINFO_SOURCE`. | Catalog used 1,588 pages and cart read used 1,612. Both used 151 fewer pages than the control. Catalog, cart and signature checks passed. Checkout returned 532. |
+| Gcore WASI WooCommerce fileinfo data, stock repeat | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the stock test on a fresh app. | Catalog and cart read used the same page counts as the first stock run. Checkout returned 532. |
+| Gcore WASI WooCommerce fileinfo data, deferred repeat | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the deferred test on a fresh app. | Catalog and cart read again used 151 fewer pages. Checkout returned 532. Independent provider reads found all four apps and their resources absent. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1194,3 +1198,5 @@ provider still need verification.
 [FastEdge Azure transaction and lifecycle results](results-raw/wasi-gcore-azure-transaction-2026-12-16.json)
 
 [FastEdge WooCommerce seed migration results](results-raw/wasi-gcore-woo-seed-migrations-2026-12-16.json)
+
+[FastEdge WASI fileinfo memory and allocator results](results-raw/wasi-gcore-woo-fileinfo-memory-2026-12-16.json)

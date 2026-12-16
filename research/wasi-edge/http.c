@@ -1199,7 +1199,13 @@ static void send_woo_stage(pf_http_types_own_response_outparam_t out, const char
     active_woo_snapshot_key = NULL;
     active_guest_headers = NULL;
     if (ok) {
-        send_response(out, 200, "application/json", body->bytes, body->length);
+        pf_http_types_own_fields_t fields = pf_http_types_constructor_fields();
+        append_header(fields, "content-type", "application/json");
+        append_uncached_headers(fields);
+        char pages[16];
+        snprintf(pages, sizeof(pages), "%zu", __builtin_wasm_memory_size(0));
+        append_header(fields, "x-pagefeather-wasm-pages", pages);
+        send_http_response(out, 200, fields, body->bytes, body->length);
     } else {
         uint8_t failure[] = "WooCommerce fixture stage failed\n";
         send_response(out, 502, "text/plain", failure, sizeof(failure) - 1);

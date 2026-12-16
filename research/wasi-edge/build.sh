@@ -74,6 +74,27 @@ python3 "$here/wordpress.py" pack "$WORDPRESS_ARCHIVE" "$out/php-probe.h"
     --out-dir "$out" "$http_wit"
 
 headers="$PHP_WASI_SDK/include/php"
+source_files=("$here/http.c" "$here/sqlite-fixture.c" "$out/proxy.c" "$out/proxy_component_type.o")
+if [ -n "${WASI_COMPACT_FILEINFO_SOURCE:-}" ]; then
+    source_revision=$(git -C "$WASI_COMPACT_FILEINFO_SOURCE" rev-parse HEAD)
+    if [ "$source_revision" != 4dafa96bf68d3b832ec9ebfbd9958980b110edfa ] ||
+        ! git -C "$WASI_COMPACT_FILEINFO_SOURCE" diff --quiet HEAD -- ext/fileinfo; then
+        echo "WASI_COMPACT_FILEINFO_SOURCE must use unmodified fileinfo sources from PHPX 8.5.9" >&2
+        exit 2
+    fi
+    fileinfo="$WASI_COMPACT_FILEINFO_SOURCE/ext/fileinfo"
+    "$WASI_SDK/bin/llvm-ar" p "$PHP_WASI_SDK/lib/libphp.a" apprentice.o > "$out/original-apprentice.o"
+    python3 "$here/compact-fileinfo.py" "$out/original-apprentice.o" "$out/pf-fileinfo-data.h"
+    cp "$fileinfo/libmagic/apprentice.c" "$out/fileinfo-apprentice.c"
+    patch -fs "$out/fileinfo-apprentice.c" "$here/patches/compact-fileinfo.patch"
+    "$WASI_SDK/bin/clang" --target=wasm32-wasip2 -O2 -D_GNU_SOURCE \
+        -fwasm-exceptions -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
+        -I"$out" -I"$fileinfo" -I"$fileinfo/libmagic" -I"$PHP_WASI_SDK/include" \
+        -I"$headers" -I"$headers/main" -I"$headers/Zend" -I"$headers/TSRM" \
+        -c "$out/fileinfo-apprentice.c" -o "$out/fileinfo-apprentice.o"
+    source_files+=("$out/fileinfo-apprentice.o")
+fi
+
 target=wasm32-wasip2
 link_options=(-Wl,--strip-all -o "$out/pagefeather-wasi.wasm")
 if [ -n "$fixture" ]; then
@@ -92,8 +113,7 @@ fi
 "$WASI_SDK/bin/clang" --target="$target" --no-wasm-opt -mexec-model=reactor -O2 \
     "${host_options[@]}" -D_GNU_SOURCE -fwasm-exceptions -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
     -I"$out" -I"$PHP_WASI_SDK/include" -I"$headers" -I"$headers/main" -I"$headers/Zend" -I"$headers/TSRM" \
-    "$here/http.c" "$here/sqlite-fixture.c" "$out/proxy.c" "$out/proxy_component_type.o" \
-    "$PHP_WASI_SDK/lib/libphp.a" -lwasi-emulated-signal -lsetjmp -lunwind -ldl -lm \
+    "${source_files[@]}" "$PHP_WASI_SDK/lib/libphp.a" -lwasi-emulated-signal -lsetjmp -lunwind -ldl -lm \
     "${link_options[@]}"
 
 if [ -n "$fixture" ]; then

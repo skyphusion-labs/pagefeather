@@ -601,6 +601,9 @@ def woo_stage_request(origin, key, results, name, payload=None, *, authenticated
             raise RuntimeError(f'WooCommerce {name} returned HTTP {reply.status}, expected {expected}')
         if not authenticated:
             return None
+        pages = reply.headers.get('X-Pagefeather-Wasm-Pages', '')
+        if pages.isdecimal():
+            record['wasm_pages'] = int(pages)
         proof = json.load(reply)
         if 'snapshot' in proof:
             record['snapshot_bytes'] = len(proof['snapshot'])

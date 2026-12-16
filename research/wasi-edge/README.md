@@ -782,6 +782,21 @@ It bypasses Zend's allocator and its PHP-level memory limit. FastEdge
 still limits Wasm linear memory. Keep the normal allocator for other
 tests unless measuring the same trade-off.
 
+### Load the builtin fileinfo data on first use
+
+Set `WASI_COMPACT_FILEINFO_SOURCE` to the PHP WASI source checkout at
+`4dafa96bf68d3b832ec9ebfbd9958980b110edfa` when running `build.sh`.
+The build checks the source and extracts the original fileinfo
+database from the pinned PHPX 8.5.9 SDK. It compresses every rule
+and links a replacement for the one archive member that loads them.
+The runtime decodes the database when PHP first opens builtin
+fileinfo. The decoded database is shared by fileinfo handles in the
+same Wasm instance.
+
+Completed protected WooCommerce fixture requests report allocated
+linear memory as `X-Pagefeather-Wasm-Pages`. One page is 64 KiB.
+The harness records the page count from successful responses.
+
 ## Local results
 
 On macOS arm64 on December 16, 2026, the ordinary 23,838,193-byte
