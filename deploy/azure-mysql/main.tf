@@ -60,8 +60,9 @@ resource "azurerm_mysql_flexible_server" "this" {
   geo_redundant_backup_enabled = var.geo_redundant_backup
 
   storage {
-    size_gb           = var.storage_gb
-    auto_grow_enabled = true
+    size_gb            = var.storage_gb
+    auto_grow_enabled  = true
+    io_scaling_enabled = var.io_scaling_enabled
   }
 
   dynamic "high_availability" {
