@@ -40,7 +40,7 @@ class DeploymentTest(unittest.TestCase):
 
     def args(self, command='deploy', **overrides):
         options = {'run': self.run, 'command': command, 'token_file': None,
-                   'stage_only': False, 'confirm': '', 'discard_uploads': False, 'wasmer_volume': False}
+                   'stage_only': False, 'confirm': '', 'discard_uploads': False, 'wasmer_volume': False, 'verify_only': False}
         return argparse.Namespace(**(options | overrides))
 
     def record_app(self):
@@ -254,6 +254,64 @@ class DeploymentTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'private staging'):
                 example.operation(self.args('restore-uploads', uploads_dir=self.run / 'recovered'))
         volume.return_value.upload.assert_not_called()
+
+    def test_recovery_blocks_final_deploy_until_uploads_match_this_app(self):
+        self.config['persistent_uploads'] = True
+        bundle.save_private(self.run / 'deployment.json', self.config)
+        self.record_app()
+        recovery = self.run / example.site_transfer.RECOVERY
+        cases = (
+            ({'phase': 'loading'}, 'database restore did not finish'),
+            ({'phase': 'uploads_pending', 'uploads_sha256': 'fixture'}, 'Verify the recovered uploads'),
+            ({'phase': 'ready', 'uploads_sha256': 'fixture', 'app': 'da_other'}, 'Verify the recovered uploads'),
+        )
+        with patch.object(example, 'Wasmer') as provider:
+            for data, reason in cases:
+                with self.subTest(data=data):
+                    bundle.save_private(recovery, data)
+                    with self.assertRaisesRegex(ValueError, reason):
+                        example.operation(self.args())
+        provider.assert_not_called()
+
+    def test_verify_only_records_the_original_uploads_and_deploy_consumes_proof(self):
+        self.config['persistent_uploads'] = True
+        bundle.save_private(self.run / 'deployment.json', self.config)
+        bundle.save_private(self.run / 'progress.json', {'app': self.app, 'origin': self.origin, 'public': False})
+        self.record_app()
+        tree = self.run / 'recovered'
+        tree.mkdir()
+        font = tree / 'proof.woff2'
+        font.write_bytes(b'wOF2')
+        recovery = self.run / example.site_transfer.RECOVERY
+        checksum = example.site_transfer.uploads_digest(tree)
+        bundle.save_private(recovery, {'phase': 'uploads_pending', 'uploads_sha256': checksum})
+        ready = {'installed': True, 'wordpress': '7.2', 'woocommerce': '11.2.1',
+                 'persistent_uploads': True, 'public': False, 'database': {'cipher': 'TLS_AES_256_GCM_SHA384'}}
+        ping = {'php': '8.3.36', 'public': False}
+        with patch.object(example, 'token', return_value='fixture'), patch.object(example, 'Wasmer') as provider, \
+                patch.object(example, 'UploadVolume') as volume, \
+                patch.object(example, 'uploads_volume') as listed_volume, \
+                patch.object(example, 'app_request', side_effect=[(200, ping)] * 2 + [(200, {}), (200, ready), (200, ready)]):
+            provider.return_value.origin.return_value = self.origin
+            volume.return_value.origin = self.origin
+            volume.return_value.volume_id = 'fixture-volume'
+            listed_volume.return_value = {'volume_id': 'replacement-volume'}
+            font.write_bytes(b'alt2')
+            with self.assertRaisesRegex(ValueError, 'differs from the restored backup'):
+                example.operation(self.args('restore-uploads', uploads_dir=tree, verify_only=True))
+            volume.assert_not_called()
+            font.write_bytes(b'wOF2')
+            example.operation(self.args('restore-uploads', uploads_dir=tree, verify_only=True))
+            volume.return_value.verify.assert_called_once_with(tree)
+            volume.return_value.upload.assert_not_called()
+            self.assertEqual(bundle.private_json(recovery), {
+                'phase': 'ready', 'uploads_sha256': checksum, 'app': self.app, 'volume_id': 'fixture-volume',
+            })
+            with self.assertRaisesRegex(ValueError, 'uploads volume changed'):
+                example.operation(self.args())
+            listed_volume.return_value = {'volume_id': 'fixture-volume'}
+            example.operation(self.args())
+        self.assertEqual(bundle.private_json(recovery)['phase'], 'complete')
 
     def test_engine_bundle_requires_the_published_checksum(self):
         checksums = self.engine.with_name('SHA256SUMS')

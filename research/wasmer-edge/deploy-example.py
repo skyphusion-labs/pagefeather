@@ -17,7 +17,7 @@ sys.dont_write_bytecode = True
 from bundle import DbError, REGIONS, digest, package_digest, prepare, private_json, save_private, site_origin  # noqa: E402
 from releases import Releases  # noqa: E402
 import site_transfer  # noqa: E402
-from volume import UploadVolume  # noqa: E402
+from volume import UploadVolume, uploads_volume  # noqa: E402
 from wasmer import APP_ID, Wasmer, app_request  # noqa: E402
 
 
@@ -57,6 +57,13 @@ def operation(args):
     state = private_json(progress) if progress.exists() else {}
     app = saved_app(package)
     identity = f"{config['owner']}/{config['name']}"
+    recovery = site_transfer.recovery_state(run) if args.command == 'deploy' and not args.stage_only else None
+    if recovery and recovery['phase'] != 'complete':
+        if recovery['phase'] == 'loading':
+            raise ValueError('The database restore did not finish. Rerun restore against an empty schema.')
+        if config['persistent_uploads'] and (recovery['phase'] == 'uploads_pending'
+                                             or not app or recovery.get('app') != app):
+            raise ValueError('Verify the recovered uploads for this app with restore-uploads before deploying')
     provider = Wasmer(token(args))
 
     if app is None:
@@ -76,6 +83,10 @@ def operation(args):
         print(f'App {identity} is already absent')
         return
     origin = provider.origin(app, config, package)
+    if recovery and recovery['phase'] == 'ready' and config['persistent_uploads']:
+        current_volume = uploads_volume(provider, app, package)
+        if current_volume['volume_id'] != recovery.get('volume_id'):
+            raise ValueError('The Wasmer uploads volume changed. Verify the replacement with restore-uploads.')
 
     if args.command == 'remove':
         if args.confirm != identity:
@@ -133,6 +144,8 @@ def operation(args):
             status = health(canonical, release)
         if 'current' not in state:
             releases.record_initial()
+        if recovery and recovery['phase'] == 'ready':
+            save_private(run / site_transfer.RECOVERY, {**recovery, 'phase': 'complete'})
         print(json.dumps(status, indent=2))
         print(f'WordPress administrator credentials are in {run / "credentials.json"}')
     elif args.command == 'check':
@@ -166,11 +179,27 @@ def transfer_volume(args, run, package, config, credentials):
     if not (state.get('app') == app and state.get('public') is False
             and state.get('origin') and not state.get('current') and not state.get('pending')):
         raise ValueError('Stage a fresh private destination before restoring uploads')
+    directory = args.uploads_dir.absolute()
+    recovery = site_transfer.recovery_state(run)
+    if recovery:
+        if recovery['phase'] not in ('uploads_pending', 'ready') or not recovery.get('uploads_sha256'):
+            raise ValueError('Finish restoring the site backup before verifying its uploads')
+        if site_transfer.uploads_digest(directory) != recovery['uploads_sha256']:
+            raise ValueError('The upload directory differs from the restored backup')
+        save_private(run / site_transfer.RECOVERY, {**recovery, 'phase': 'uploads_pending'})
     volume = UploadVolume(Wasmer(token(args)), app, config, package)
     if state['origin'] != volume.origin or validate(volume.origin, credentials, 'ping').get('public') is not False:
         raise ValueError('The destination app is not the recorded private staging site')
-    volume.upload(args.uploads_dir.absolute())
-    print('Restored and verified the Wasmer uploads volume.')
+    if args.verify_only:
+        volume.verify(directory)
+    else:
+        volume.upload(directory)
+    if recovery:
+        if site_transfer.uploads_digest(directory) != recovery['uploads_sha256']:
+            raise ValueError('The upload directory changed during verification. Retry with the original files.')
+        save_private(run / site_transfer.RECOVERY,
+                     {**recovery, 'phase': 'ready', 'app': app, 'volume_id': volume.volume_id})
+    print('Verified the Wasmer uploads volume.')
 
 
 def wait_runtime(origin, credentials, public, canonical=None):
@@ -255,6 +284,7 @@ def main():
     upload = actions.add_parser('restore-uploads', help='Copy recovered files into a staged private Wasmer app')
     upload.add_argument('run', type=Path)
     upload.add_argument('uploads_dir', type=Path)
+    upload.add_argument('--verify-only', action='store_true', help='Verify files already copied to the volume')
     remove = actions.add_parser('remove', help='Remove the Wasmer app while keeping Azure data')
     remove.add_argument('run', type=Path)
     remove.add_argument('--confirm', required=True, metavar='OWNER/APP')

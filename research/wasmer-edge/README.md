@@ -157,8 +157,10 @@ For a site prepared without a volume, omit the upload options and skip
 `restore-uploads`.
 Restore verifies the archive before loading MySQL over verified TLS.
 Use a trusted bundle from your own export. The destination must have
-a fresh empty schema. If MySQL stops after loading some tables, retry
-with a new empty schema. The command produces a local upload tree.
+a fresh empty schema. An interrupted database load blocks the final
+deploy. Retry against an empty schema. If some tables were loaded,
+prepare a new run with a fresh schema. The command produces a local
+upload tree.
 Stage the recovery app privately and enable S3 access for its Wasmer
 uploads volume before copying the files. Keep the restored files
 locally until the byte check passes.
@@ -171,8 +173,14 @@ python3 research/wasmer-edge/deploy-example.py restore-uploads "$scratch/recover
 
 You can retry the upload after an interrupted copy. Existing files
 must match the recovered files. A conflicting or extra file stops
-the copy. You can also copy the recovered files with your Wasmer
-volume tools.
+the copy. If you copy the recovered files with your Wasmer volume
+tools, run `restore-uploads` with `--verify-only` afterward.
+
+Keep the run directory through recovery. When the site has a volume,
+the final deploy waits until `restore-uploads` verifies the files from
+the backup on the destination volume. If the volume changes, rerun
+verification. You can still use `--stage-only`
+while the upload is pending.
 
 Run `deploy` and `check` against the recovery run and verify a media
 file and a font. For a private drill, prepare the recovery run without

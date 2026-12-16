@@ -10,21 +10,41 @@ from urllib.parse import urlsplit
 MOUNT = '/app/wp-content/uploads'
 
 
+def upload_files(directory):
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError('Use a local directory containing the recovered uploads')
+    for path in sorted(directory.rglob('*')):
+        mode = path.lstat().st_mode
+        if stat.S_ISREG(mode):
+            yield path
+        elif not stat.S_ISDIR(mode):
+            raise ValueError(f'The upload copy contains a link or special file: {path.name}')
+
+
+def uploads_volume(provider, app, package):
+    volumes = json.loads(provider.cli('app', 'volume', 'list', app, '--format', 'json',
+                                      '--color', 'never', cwd=package))
+    if not isinstance(volumes, list) or any(not isinstance(volume, dict) for volume in volumes):
+        raise ValueError('Wasmer returned an unexpected volume list')
+    matches = [volume for volume in volumes
+               if volume.get('name') == 'uploads' and volume.get('mount_path') == MOUNT]
+    if len(matches) != 1:
+        raise ValueError('Wasmer did not report one volume at the WordPress uploads mount')
+    volume = matches[0]
+    volume_id = volume.get('volume_id')
+    if not isinstance(volume_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,61}[a-z0-9]', volume_id):
+        raise ValueError('Wasmer did not return a usable S3 volume ID')
+    return volume
+
+
 class UploadVolume:
     def __init__(self, provider, app, config, package):
         self.origin = provider.origin(app, config, package)
-        volumes = json.loads(provider.cli('app', 'volume', 'list', app, '--format', 'json',
-                                          '--color', 'never', cwd=package))
-        if not isinstance(volumes, list) or any(not isinstance(volume, dict) for volume in volumes):
-            raise ValueError('Wasmer returned an unexpected volume list')
-        uploads = [volume for volume in volumes
-                   if volume.get('name') == 'uploads' and volume.get('mount_path') == MOUNT]
-        if len(uploads) != 1 or uploads[0].get('s3_enabled') is not True:
+        volume = uploads_volume(provider, app, package)
+        if volume.get('s3_enabled') is not True:
             raise ValueError("Enable S3 access for this app's Wasmer uploads volume")
-        volume_id = uploads[0].get('volume_id')
-        if not isinstance(volume_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,61}[a-z0-9]', volume_id):
-            raise ValueError('Wasmer did not return a usable S3 volume ID')
-        self.remote = 'pfwasmer:' + volume_id
+        self.volume_id = volume['volume_id']
+        self.remote = 'pfwasmer:' + self.volume_id
         records = json.loads(provider.cli('app', 'volume', 'credentials', app, '--format', 'json',
                                           '--color', 'never', cwd=package))
         if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
@@ -72,14 +92,15 @@ class UploadVolume:
         self.rclone('copy', self.remote, str(directory))
         self.rclone('check', '--download', self.remote, str(directory))
 
+    def verify(self, directory):
+        for _ in upload_files(directory):
+            pass
+        self.rclone('check', '--download', str(directory), self.remote)
+
     def upload(self, directory):
-        if directory.is_symlink() or not directory.is_dir():
-            raise ValueError('Use a local directory containing the recovered uploads')
-        for path in directory.rglob('*'):
-            mode = path.lstat().st_mode
-            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
-                raise ValueError(f'The upload copy contains a link or special file: {path.name}')
+        for _ in upload_files(directory):
+            pass
         # Allow retries with files already copied in full, and reject differences before a write.
         self.rclone('check', '--download', '--one-way', self.remote, str(directory))
         self.rclone('copy', '--ignore-existing', str(directory), self.remote)
-        self.rclone('check', '--download', str(directory), self.remote)
+        self.verify(directory)

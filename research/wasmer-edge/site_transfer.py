@@ -1,5 +1,6 @@
 """Use the shared Pagefeather bundle for Wasmer MySQL and upload volume copies."""
 
+import hashlib
 import json
 import os
 import re
@@ -8,8 +9,10 @@ import subprocess
 import tarfile
 import tempfile
 
-from bundle import private_json, site_origin
+from bundle import digest, private_json, save_private, site_origin
+from volume import upload_files
 
+RECOVERY = 'recovery.json'
 IMPORT = Path(__file__).resolve().parents[2] / 'deploy/import'
 RESTORE_MYSQL = r'''
 set -euo pipefail
@@ -106,10 +109,31 @@ def rewrite_origin(database, staging, previous, target):
     return rewritten
 
 
+def recovery_state(run):
+    path = run / RECOVERY
+    if not path.exists() and not path.is_symlink():
+        return None
+    state = private_json(path)
+    if not isinstance(state, dict) or state.get('phase') not in ('loading', 'uploads_pending', 'ready', 'complete'):
+        raise ValueError('The recovery record is invalid')
+    return state
+
+
+def uploads_digest(directory):
+    checksum = hashlib.sha256()
+    for path in upload_files(directory):
+        entry = [path.relative_to(directory).as_posix(), digest(path)]
+        checksum.update(json.dumps(entry).encode('ascii') + b'\n')
+    return checksum.hexdigest()
+
+
 def restore(args, run, config, env):
     output = args.uploads_out.absolute() if args.uploads_out else None
     if config['persistent_uploads'] != (output is not None):
         raise ValueError('Pass --uploads-out for a Wasmer run with a persistent volume')
+    previous = recovery_state(run)
+    if previous is not None and previous['phase'] != 'loading':
+        raise ValueError('This run already has a restored database')
     state = {}
     if (run / 'progress.json').exists():
         state = private_json(run / 'progress.json')
@@ -143,9 +167,11 @@ def restore(args, run, config, env):
         uploads.mkdir(exist_ok=True)
         if output is None and any(uploads.iterdir()):
             raise ValueError('The bundle has files. Prepare the destination with a persistent uploads volume.')
+        manifest = uploads_digest(uploads) if output is not None else None
         if output is not None:
             output.mkdir(mode=0o700)
         try:
+            save_private(run / RECOVERY, {'phase': 'loading'})
             command(['bash', '-c', RESTORE_MYSQL, 'wasmer-mysql-restore', str(IMPORT / 'mysql-login.sh'),
                      str(staging), str(database)], env)
             urls = (staging / 'restored-urls').read_text().splitlines()
@@ -160,6 +186,8 @@ def restore(args, run, config, env):
             if output is not None:
                 output.rmdir()
             raise
+        recovery = {'phase': 'uploads_pending', 'uploads_sha256': manifest} if manifest else {'phase': 'ready'}
+        save_private(run / RECOVERY, recovery)
     if canonical:
         print(f'Restored WordPress data with origin {canonical}.')
     else:
