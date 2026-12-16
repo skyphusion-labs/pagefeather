@@ -1,0 +1,670 @@
+{
+  "date_utc": "2026-12-16",
+  "provider": "Gcore FastEdge PAYG EUR",
+  "vantage": "operator workstation via generated HTTPS hostname",
+  "woff2_source": "wordpress/wp-content/themes/twentytwentythree/assets/fonts/dm-sans/DMSans-Regular.woff2 from the pinned WordPress ZIP",
+  "final_artifact_bytes": 49578904,
+  "live_runs": [
+    {
+      "artifact_sha256": "a72408085cf266ca013994708c5c9161973753c74d342526ff5eb82e2a54c2af",
+      "binary": 11541,
+      "secret_id": 1358,
+      "app": 4826,
+      "durable": {
+        "anonymous_read": {
+          "status": 404,
+          "ms": 90.5
+        },
+        "anonymous_write": {
+          "status": 404,
+          "ms": 93.0
+        },
+        "wrong_key": {
+          "status": 404,
+          "ms": 96.8
+        },
+        "missing_revision": {
+          "status": 428,
+          "ms": 90.9
+        },
+        "weak_revision": {
+          "status": 428,
+          "ms": 84.1
+        },
+        "initial_read": {
+          "status": 200,
+          "ms": 174.9,
+          "data": {
+            "posts": []
+          },
+          "etag": "\"0\"",
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "first_write": {
+          "status": 200,
+          "ms": 609.4,
+          "data": {
+            "saved": true
+          },
+          "etag": null,
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "first_read": {
+          "status": 200,
+          "ms": 457.4,
+          "data": {
+            "posts": [
+              {
+                "id": 4,
+                "title": "Pagefeather durable post",
+                "marker": "e0578f329b33a4f3b04dd62c"
+              }
+            ],
+            "rest_status": 200
+          },
+          "etag": "\"1\"",
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "stale_retry": {
+          "status": 412,
+          "ms": 144.1
+        },
+        "second_write": {
+          "status": 200,
+          "ms": 548.2,
+          "data": {
+            "saved": true
+          },
+          "etag": null,
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "second_read": {
+          "status": 200,
+          "ms": 462.9,
+          "data": {
+            "posts": [
+              {
+                "id": 4,
+                "title": "Pagefeather durable post",
+                "marker": "e0578f329b33a4f3b04dd62c"
+              },
+              {
+                "id": 5,
+                "title": "Pagefeather durable post",
+                "marker": "66130f33e5bb0392a0cbee8d"
+              }
+            ],
+            "rest_status": 200
+          },
+          "etag": "\"2\"",
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "concurrent_write_2": {
+          "status": 200,
+          "ms": 537.0,
+          "data": {
+            "saved": true
+          },
+          "etag": null,
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "concurrent_write_1": {
+          "status": 412,
+          "ms": 537.3
+        },
+        "final_read": {
+          "status": 200,
+          "ms": 465.0,
+          "data": {
+            "posts": [
+              {
+                "id": 4,
+                "title": "Pagefeather durable post",
+                "marker": "e0578f329b33a4f3b04dd62c"
+              },
+              {
+                "id": 5,
+                "title": "Pagefeather durable post",
+                "marker": "66130f33e5bb0392a0cbee8d"
+              },
+              {
+                "id": 6,
+                "title": "Pagefeather durable post",
+                "marker": "cd617664b8b644798c4e8ac3"
+              }
+            ],
+            "rest_status": 200
+          },
+          "etag": "\"3\"",
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "anonymous_final_read": {
+          "status": 404,
+          "ms": 84.8
+        }
+      },
+      "uploads": {
+        "media_anonymous_write": {
+          "status": 404,
+          "ms": 88.4
+        },
+        "media_not_yet_public": {
+          "status": 404,
+          "ms": 414.8
+        },
+        "media_before": {
+          "status": 200,
+          "ms": 433.7,
+          "etag": "\"3\""
+        },
+        "media_upload": {
+          "status": 200,
+          "ms": 554.2
+        },
+        "media_stale_write": {
+          "status": 412,
+          "ms": 150.2
+        },
+        "media_metadata": {
+          "status": 200,
+          "ms": 438.9,
+          "etag": "\"4\"",
+          "id": 7,
+          "size": 70,
+          "media_type": "image/png"
+        },
+        "media_download": {
+          "status": 200,
+          "ms": 395.2,
+          "size": 70,
+          "sha256": "c0d2536314d55e8949f99811e3a8f248ddf873cb1a7e6ef969f325ef05f042d8"
+        },
+        "font_anonymous_write": {
+          "status": 404,
+          "ms": 120.4
+        },
+        "font_not_yet_public": {
+          "status": 404,
+          "ms": 423.0
+        },
+        "font_before": {
+          "status": 200,
+          "ms": 424.4,
+          "etag": "\"4\""
+        },
+        "font_upload": {
+          "status": 502,
+          "ms": 509.6
+        }
+      },
+      "failure": "Upload fixture font_upload returned HTTP 502",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "mode": "initial sideload"
+    },
+    {
+      "artifact_sha256": "cab27273c62d7ba869580be3ceac59383b8330546f18066de4e06ba22f6c8ab9",
+      "binary": 11542,
+      "secret_id": 1359,
+      "app": 4827,
+      "uploads": {
+        "media_metadata": {
+          "status": 200,
+          "ms": 453.0,
+          "etag": "\"4\"",
+          "id": 7,
+          "size": 70,
+          "media_type": "image/png"
+        },
+        "media_download": {
+          "status": 200,
+          "ms": 442.8,
+          "size": 70,
+          "sha256": "c0d2536314d55e8949f99811e3a8f248ddf873cb1a7e6ef969f325ef05f042d8"
+        },
+        "font_anonymous_write": {
+          "status": 404,
+          "ms": 128.1
+        },
+        "font_not_yet_public": {
+          "status": 404,
+          "ms": 429.2
+        },
+        "font_before": {
+          "status": 200,
+          "ms": 439.9,
+          "etag": "\"4\""
+        },
+        "font_upload": {
+          "status": 502,
+          "ms": 460.9
+        }
+      },
+      "failure": "Upload fixture font_upload returned HTTP 502",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "mode": "sideload repeated after media was saved"
+    },
+    {
+      "artifact_sha256": "e00b4620441bcc31d9112fd05fbbb3e90272e0ccf5965054a0f93c67cf20d6d3",
+      "binary": 11543,
+      "secret_id": 1360,
+      "app": 4828,
+      "uploads": {
+        "media_metadata": {
+          "status": 200,
+          "ms": 469.2,
+          "etag": "\"4\"",
+          "id": 7,
+          "size": 70,
+          "media_type": "image/png"
+        },
+        "media_download": {
+          "status": 200,
+          "ms": 430.2,
+          "size": 70,
+          "sha256": "c0d2536314d55e8949f99811e3a8f248ddf873cb1a7e6ef969f325ef05f042d8"
+        },
+        "font_anonymous_write": {
+          "status": 404,
+          "ms": 122.9
+        },
+        "font_not_yet_public": {
+          "status": 404,
+          "ms": 418.0
+        },
+        "font_before": {
+          "status": 200,
+          "ms": 418.0,
+          "etag": "\"4\""
+        },
+        "font_upload": {
+          "status": 200,
+          "ms": 598.7
+        },
+        "font_stale_write": {
+          "status": 412,
+          "ms": 189.0
+        },
+        "font_metadata": {
+          "status": 200,
+          "ms": 427.8,
+          "etag": "\"5\"",
+          "id": 9,
+          "size": 29272,
+          "media_type": "font/woff2"
+        },
+        "font_download": {
+          "status": 200,
+          "ms": 472.1,
+          "size": 29272,
+          "sha256": "2c7afda5836bf01dd13de132b4e1302dd19fefb131ac7d1565c1c636cd228d19"
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        434.2,
+        437.6,
+        421.5,
+        433.7,
+        423.1,
+        444.2,
+        427.7,
+        429.1,
+        424.1,
+        415.8,
+        429.5,
+        425.6
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "mode": "in-memory font validation after redeploy"
+    },
+    {
+      "artifact_sha256": "e00b4620441bcc31d9112fd05fbbb3e90272e0ccf5965054a0f93c67cf20d6d3",
+      "binary": 11544,
+      "secret_id": 1361,
+      "app": 4829,
+      "durable": {
+        "anonymous_read": {
+          "status": 404,
+          "ms": 94.1
+        },
+        "anonymous_write": {
+          "status": 404,
+          "ms": 89.5
+        },
+        "wrong_key": {
+          "status": 404,
+          "ms": 89.2
+        },
+        "missing_revision": {
+          "status": 428,
+          "ms": 90.7
+        },
+        "weak_revision": {
+          "status": 428,
+          "ms": 94.7
+        },
+        "initial_read": {
+          "status": 200,
+          "ms": 207.9,
+          "data": {
+            "posts": []
+          },
+          "etag": "\"0\"",
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "first_write": {
+          "status": 200,
+          "ms": 588.1,
+          "data": {
+            "saved": true
+          },
+          "etag": null,
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "first_read": {
+          "status": 200,
+          "ms": 437.8,
+          "data": {
+            "posts": [
+              {
+                "id": 4,
+                "title": "Pagefeather durable post",
+                "marker": "4eeded70ce7fdb5c0aaa7b9a"
+              }
+            ],
+            "rest_status": 200
+          },
+          "etag": "\"1\"",
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "stale_retry": {
+          "status": 412,
+          "ms": 174.7
+        },
+        "second_write": {
+          "status": 200,
+          "ms": 664.5,
+          "data": {
+            "saved": true
+          },
+          "etag": null,
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "second_read": {
+          "status": 200,
+          "ms": 462.6,
+          "data": {
+            "posts": [
+              {
+                "id": 4,
+                "title": "Pagefeather durable post",
+                "marker": "4eeded70ce7fdb5c0aaa7b9a"
+              },
+              {
+                "id": 5,
+                "title": "Pagefeather durable post",
+                "marker": "a8c40b1da3fd55a355789ea7"
+              }
+            ],
+            "rest_status": 200
+          },
+          "etag": "\"2\"",
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "concurrent_write_2": {
+          "status": 412,
+          "ms": 540.7
+        },
+        "concurrent_write_1": {
+          "status": 200,
+          "ms": 545.0,
+          "data": {
+            "saved": true
+          },
+          "etag": null,
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "final_read": {
+          "status": 200,
+          "ms": 479.6,
+          "data": {
+            "posts": [
+              {
+                "id": 4,
+                "title": "Pagefeather durable post",
+                "marker": "4eeded70ce7fdb5c0aaa7b9a"
+              },
+              {
+                "id": 5,
+                "title": "Pagefeather durable post",
+                "marker": "a8c40b1da3fd55a355789ea7"
+              },
+              {
+                "id": 6,
+                "title": "Pagefeather durable post",
+                "marker": "86b6d9556efed1a5e33fcbaa"
+              }
+            ],
+            "rest_status": 200
+          },
+          "etag": "\"3\"",
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "anonymous_final_read": {
+          "status": 404,
+          "ms": 90.4
+        }
+      },
+      "uploads": {
+        "media_anonymous_write": {
+          "status": 404,
+          "ms": 87.7
+        },
+        "media_not_yet_public": {
+          "status": 404,
+          "ms": 812.1
+        },
+        "media_before": {
+          "status": 200,
+          "ms": 418.2,
+          "etag": "\"3\""
+        },
+        "media_invalid_write": {
+          "status": 422,
+          "ms": 431.9
+        },
+        "media_upload": {
+          "status": 200,
+          "ms": 520.4
+        },
+        "media_stale_write": {
+          "status": 412,
+          "ms": 145.0
+        },
+        "media_metadata": {
+          "status": 200,
+          "ms": 407.8,
+          "etag": "\"4\"",
+          "id": 7,
+          "size": 70,
+          "media_type": "image/png"
+        },
+        "media_download": {
+          "status": 200,
+          "ms": 410.7,
+          "size": 70,
+          "sha256": "c0d2536314d55e8949f99811e3a8f248ddf873cb1a7e6ef969f325ef05f042d8"
+        },
+        "font_anonymous_write": {
+          "status": 404,
+          "ms": 116.6
+        },
+        "font_not_yet_public": {
+          "status": 404,
+          "ms": 443.1
+        },
+        "font_before": {
+          "status": 200,
+          "ms": 476.6,
+          "etag": "\"4\""
+        },
+        "font_invalid_write": {
+          "status": 422,
+          "ms": 406.4
+        },
+        "font_upload": {
+          "status": 200,
+          "ms": 565.5
+        },
+        "font_stale_write": {
+          "status": 412,
+          "ms": 172.6
+        },
+        "font_metadata": {
+          "status": 200,
+          "ms": 435.1,
+          "etag": "\"5\"",
+          "id": 9,
+          "size": 29272,
+          "media_type": "font/woff2"
+        },
+        "font_download": {
+          "status": 200,
+          "ms": 470.6,
+          "size": 29272,
+          "sha256": "2c7afda5836bf01dd13de132b4e1302dd19fefb131ac7d1565c1c636cd228d19"
+        },
+        "media_after_font_write": {
+          "status": 200,
+          "ms": 448.5,
+          "size": 70,
+          "sha256": "c0d2536314d55e8949f99811e3a8f248ddf873cb1a7e6ef969f325ef05f042d8"
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        407.5,
+        443.0,
+        461.3,
+        422.9,
+        406.0,
+        428.4,
+        444.3,
+        419.8,
+        428.8,
+        428.2,
+        427.4,
+        398.9
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "mode": "fresh image and font sequence"
+    }
+  ],
+  "worker_and_database_removals_verified": 2,
+  "resumed_snapshot_restore": {
+    "revision": 5,
+    "snapshot_bytes": 63229,
+    "restored": {
+      "media": {
+        "size": 70,
+        "sha256": "c0d2536314d55e8949f99811e3a8f248ddf873cb1a7e6ef969f325ef05f042d8",
+        "rest_status": 200
+      },
+      "font": {
+        "size": 29272,
+        "sha256": "2c7afda5836bf01dd13de132b4e1302dd19fefb131ac7d1565c1c636cd228d19",
+        "rest_status": 200
+      }
+    }
+  },
+  "fresh_snapshot_restore": {
+    "revision": 5,
+    "snapshot_bytes": 63229,
+    "restored": {
+      "media": {
+        "size": 70,
+        "sha256": "c0d2536314d55e8949f99811e3a8f248ddf873cb1a7e6ef969f325ef05f042d8",
+        "rest_status": 200
+      },
+      "font": {
+        "size": 29272,
+        "sha256": "2c7afda5836bf01dd13de132b4e1302dd19fefb131ac7d1565c1c636cd228d19",
+        "rest_status": 200
+      }
+    }
+  }
+}

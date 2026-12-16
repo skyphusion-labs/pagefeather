@@ -1,5 +1,7 @@
 <?php
-define('WP_HOME', 'http://localhost');
+if (!defined('WP_HOME')) {
+    define('WP_HOME', 'http://localhost');
+}
 define('WP_SITEURL', WP_HOME);
 define('DB_NAME', 'wordpress');
 define('DB_ENGINE', 'sqlite');

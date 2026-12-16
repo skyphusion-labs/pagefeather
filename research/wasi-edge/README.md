@@ -251,6 +251,35 @@ without a new send. The harness also probes TCP on ports 465 and 587
 without authenticating or sending SMTP commands. Remove the Worker,
 database, and SMTP2GO key after the run.
 
+## Verify media and font uploads
+
+The upload fixture uses the durable WordPress bridge with a fresh D1
+database. Give the live harness a PNG and a WOFF2 file under 64 KiB.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/evidence.json" --token-file "$gcore_token" --durable-config "$run/bridge.json" \
+  --uploads "$run/fixture.png" "$run/fixture.woff2"
+```
+
+Use a synthetic image and a font you can redistribute, for example
+the DM Sans Regular WOFF2 in the pinned WordPress release archive.
+The host accepts a raw request body. WordPress checks the PNG through
+`wp_handle_sideload()` and creates a Media Library attachment. The
+fixture checks the WOFF2 header in memory and uses the WordPress
+Font Library REST API to create its family and face. The bridge saves each file's
+bytes in the same revision as its WordPress records. Separate REST
+reads verify the records, and public GET requests retrieve the exact
+bytes. Anonymous writes, invalid payloads, and stale revisions are
+refused. If a run stops after the image write at revision 4,
+`--resume-uploads` checks the saved PNG and continues with the font.
+
+This small fixture stores base64 file data in WordPress SQLite
+options. The combined snapshot must stay below 256 KiB. It uses two
+fixed asset paths, a protected write route, and a virtual temporary
+file. Image editing, derivatives, and a production object storage
+adapter remain open.
+
 ## Exercise the WooCommerce Store API
 
 Pass `--woocommerce "$woocommerce_zip"` when staging the fixture. The
@@ -338,9 +367,17 @@ processed and discarded the sandbox message. The PHP SDK exposed no
 TCP stream transport, so neither the 465 nor the 587 probe opened a
 socket. [Change request #2690](https://github.com/skyphusion-labs/pagefeather/issues/2690)
 
-General WordPress database persistence, Azure MySQL, upload and font
-writes, general cron and plugin jobs, SMTP plugins, guest page
-caching, and a shared object cache still need integration and
-verification. The FastEdge account listed zero
+A live FastEdge deployment saved a PNG and a WOFF2 font and served
+both byte for byte from a later snapshot. The image remained readable
+after the font write. A separate PHP process restored both records and
+files from D1. The final snapshot was 63,229 bytes. A virtual-file
+font sideload returned HTTP 502 on two earlier runs. Checking the font
+in memory before registering it through the Font Library REST API
+passed. [Change request #2693](https://github.com/skyphusion-labs/pagefeather/issues/2693)
+
+General WordPress database persistence, Azure MySQL, production
+media storage, image editing, general cron and plugin jobs, SMTP
+plugins, guest page caching, and a shared object cache still need
+integration and verification. The FastEdge account listed zero
 Edge Storage stores. The account key got HTTP 403 when listing object
 storage.

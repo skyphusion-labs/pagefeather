@@ -20,6 +20,13 @@ struct response_body {
 /* The embed writer is called synchronously on this guest instance. */
 static struct response_body *active_body;
 
+struct upload_context {
+    char origin[256];
+    struct response_body *input;
+};
+
+static const struct upload_context *active_upload;
+
 static const char *active_mail_key;
 static uint16_t mail_reply_status;
 
@@ -60,6 +67,13 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
     zend_first_try {
         if (snapshot) {
             REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SNAPSHOT", (const char *) snapshot->bytes, snapshot->length, 0);
+        }
+        if (active_upload) {
+            REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_ORIGIN", active_upload->origin, strlen(active_upload->origin), 0);
+            if (active_upload->input) {
+                const struct response_body *file = active_upload->input;
+                REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_UPLOAD", (const char *) file->bytes, file->length, 0);
+            }
         }
         if (!active_mail_key || zend_register_functions(NULL, mail_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS) {
             success = zend_eval_stringl(program, length, NULL, "Pagefeather WASI") == SUCCESS
@@ -187,12 +201,8 @@ static const char *durable_authority(void)
     return origin + sizeof("https://") - 1;
 }
 
-static bool read_durable_body(pf_http_types_borrow_incoming_response_t response, struct response_body *output)
+static bool read_http_body(pf_http_types_own_incoming_body_t body, struct response_body *output, size_t limit)
 {
-    pf_http_types_own_incoming_body_t body;
-    if (!pf_http_types_method_incoming_response_consume(response, &body)) {
-        return 0;
-    }
     pf_http_types_own_input_stream_t stream;
     if (!pf_http_types_method_incoming_body_stream(pf_http_types_borrow_incoming_body(body), &stream)) {
         pf_http_types_incoming_body_drop_own(body);
@@ -200,11 +210,11 @@ static bool read_durable_body(pf_http_types_borrow_incoming_response_t response,
     }
 
     bool complete = false;
-    while (output->length < sizeof(output->bytes)) {
+    while (output->length < limit) {
         proxy_list_u8_t chunk;
         pf_io_streams_stream_error_t error;
         if (!pf_io_streams_method_input_stream_blocking_read(
-                pf_io_streams_borrow_input_stream(stream), sizeof(output->bytes) - output->length, &chunk, &error)) {
+                pf_io_streams_borrow_input_stream(stream), limit - output->length, &chunk, &error)) {
             complete = error.tag == PF_IO_STREAMS_STREAM_ERROR_CLOSED;
             pf_io_streams_stream_error_free(&error);
             break;
@@ -218,6 +228,42 @@ static bool read_durable_body(pf_http_types_borrow_incoming_response_t response,
     pf_io_streams_input_stream_drop_own(stream);
     pf_http_types_future_trailers_drop_own(pf_http_types_static_incoming_body_finish(body));
     return complete;
+}
+
+static bool read_durable_body(pf_http_types_borrow_incoming_response_t response, struct response_body *output)
+{
+    pf_http_types_own_incoming_body_t body;
+    return pf_http_types_method_incoming_response_consume(response, &body)
+        && read_http_body(body, output, sizeof(output->bytes));
+}
+
+static bool read_upload(pf_http_types_borrow_incoming_request_t request, struct upload_context *upload, bool write)
+{
+    proxy_string_t authority;
+    if (!pf_http_types_method_incoming_request_authority(request, &authority)) {
+        return false;
+    }
+    const char scheme[] = "https://";
+    bool valid = authority.len > 0 && authority.len < sizeof(upload->origin) - sizeof(scheme) + 1;
+    for (size_t index = 0; valid && index < authority.len; index++) {
+        const uint8_t c = authority.ptr[index];
+        valid = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '.' || c == '-';
+    }
+    if (valid) {
+        memcpy(upload->origin, scheme, sizeof(scheme) - 1);
+        memcpy(upload->origin + sizeof(scheme) - 1, authority.ptr, authority.len);
+        upload->origin[sizeof(scheme) - 1 + authority.len] = '\0';
+    }
+    proxy_string_free(&authority);
+    if (!valid || !write) {
+        return valid;
+    }
+
+    upload->input = calloc(1, sizeof(*upload->input));
+    pf_http_types_own_incoming_body_t body;
+    return upload->input && pf_http_types_method_incoming_request_consume(request, &body)
+        && read_http_body(body, upload->input, 64 * 1024) && upload->input->length > 0;
 }
 
 static uint16_t fetch_bridge(const char *authority, const char key[65], const char *route,
@@ -346,7 +392,10 @@ static void send_mail_response(pf_http_types_own_response_outparam_t out, bool p
     free(body);
 }
 
-enum fixture_route { FIXTURE_NONE, FIXTURE_POSTS, FIXTURE_CRON, FIXTURE_SCHEDULE };
+enum fixture_route {
+    FIXTURE_NONE, FIXTURE_POSTS, FIXTURE_CRON, FIXTURE_SCHEDULE,
+    FIXTURE_MEDIA, FIXTURE_FONT, FIXTURE_PNG, FIXTURE_WOFF2
+};
 
 static void send_durable_response(pf_http_types_own_response_outparam_t out, enum fixture_route route,
                                   bool write, const char key[65], char *expected)
@@ -363,6 +412,8 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, enu
     uint8_t *bytes = failure;
     size_t length = sizeof(failure) - 1;
 
+    bool download = route == FIXTURE_PNG || route == FIXTURE_WOFF2;
+    const char *content_type = "application/json";
     const char *mutation = "$pf_durable_write = true; require '/pf-site/durable.php';";
     const char *read = "$pf_durable_write = false; require '/pf-site/durable.php';";
     if (route == FIXTURE_CRON) {
@@ -370,6 +421,18 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, enu
         read = "$pf_cron_action = 'status'; require '/pf-site/cron.php';";
     } else if (route == FIXTURE_SCHEDULE) {
         mutation = "$pf_cron_action = 'schedule'; require '/pf-site/cron.php';";
+    } else if (route == FIXTURE_MEDIA) {
+        mutation = "$pf_upload_kind = 'media'; $pf_upload_action = 'write'; require '/pf-site/uploads.php';";
+        read = "$pf_upload_kind = 'media'; $pf_upload_action = 'status'; require '/pf-site/uploads.php';";
+    } else if (route == FIXTURE_FONT) {
+        mutation = "$pf_upload_kind = 'font'; $pf_upload_action = 'write'; require '/pf-site/uploads.php';";
+        read = "$pf_upload_kind = 'font'; $pf_upload_action = 'status'; require '/pf-site/uploads.php';";
+    } else if (route == FIXTURE_PNG) {
+        read = "$pf_upload_kind = 'media'; $pf_upload_action = 'download'; require '/pf-site/uploads.php';";
+        content_type = "image/png";
+    } else if (route == FIXTURE_WOFF2) {
+        read = "$pf_upload_kind = 'font'; $pf_upload_action = 'download'; require '/pf-site/uploads.php';";
+        content_type = "font/woff2";
     }
 
     if (authority && snapshot && result) {
@@ -380,7 +443,13 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, enu
                 if (expected && strcmp(expected, revision) != 0) {
                     status = 412;
                 } else if (run_php(result, mutation, strlen(mutation), loaded)) {
-                    if (route != FIXTURE_POSTS && result->length == 4 && memcmp(result->bytes, "null", 4) == 0) {
+                    bool upload_route = route == FIXTURE_MEDIA || route == FIXTURE_FONT;
+                    if (upload_route && result->length >= sizeof("{\"error\":") - 1
+                        && memcmp(result->bytes, "{\"error\":", sizeof("{\"error\":") - 1) == 0) {
+                        status = 422;
+                        bytes = result->bytes;
+                        length = result->length;
+                    } else if (route != FIXTURE_POSTS && result->length == 4 && memcmp(result->bytes, "null", 4) == 0) {
                         status = 204;
                         length = 0;
                     } else {
@@ -402,6 +471,12 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, enu
                 status = 200;
                 bytes = result->bytes;
                 length = result->length;
+            } else if (download) {
+                uint8_t missing[] = "Not found\n";
+                send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);
+                free(result);
+                free(snapshot);
+                return;
             }
         }
     }
@@ -409,8 +484,8 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, enu
         bytes = conflict;
         length = sizeof(conflict) - 1;
     }
-    send_response_with_etag(out, status, status == 200 ? "application/json" : "text/plain",
-                            bytes, length, !write && status == 200 ? revision : NULL);
+    send_response_with_etag(out, status, (status == 200 || status == 422) ? content_type : "text/plain",
+                            bytes, length, !write && !download && status == 200 ? revision : NULL);
     free(result);
     free(snapshot);
 }
@@ -466,6 +541,11 @@ static bool authorized_durable_request(pf_http_types_borrow_incoming_request_t r
     return difference == 0;
 }
 
+static bool matches_route(const proxy_string_t *path, const char *route)
+{
+    return path && path->len == strlen(route) && memcmp(path->ptr, route, path->len) == 0;
+}
+
 void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_request_t request,
                                                pf_http_types_own_response_outparam_t out)
 {
@@ -474,46 +554,44 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     proxy_string_t path;
     pf_http_types_method_incoming_request_method(request_ref, &method);
     bool have_path = pf_http_types_method_incoming_request_path_with_query(request_ref, &path);
+    const proxy_string_t *uri = have_path ? &path : NULL;
     bool is_get = method.tag == PF_HTTP_TYPES_METHOD_GET;
-    bool is_root = have_path && path.len == 1 && path.ptr[0] == '/';
-    const char wordpress_route[] = "/wordpress";
-    const char proof_route[] = "/wordpress/proof";
-    const char outbound_route[] = "/wordpress/outbound";
-    const char durable_route[] = "/wordpress/durable";
-    const char cron_route[] = "/wordpress/cron";
-    const char schedule_route[] = "/wordpress/cron/schedule";
-    const char mail_route[] = "/wordpress/mail";
-    const char smtp_route[] = "/wordpress/mail/probe";
-    bool is_wordpress = have_path && path.len == sizeof(wordpress_route) - 1
-        && memcmp(path.ptr, wordpress_route, sizeof(wordpress_route) - 1) == 0;
-    bool is_proof = have_path && path.len == sizeof(proof_route) - 1
-        && memcmp(path.ptr, proof_route, sizeof(proof_route) - 1) == 0;
-    bool is_outbound = have_path && path.len == sizeof(outbound_route) - 1
-        && memcmp(path.ptr, outbound_route, sizeof(outbound_route) - 1) == 0;
     bool is_post = method.tag == PF_HTTP_TYPES_METHOD_POST;
+    bool is_root = matches_route(uri, "/");
+    bool is_wordpress = matches_route(uri, "/wordpress");
+    bool is_proof = matches_route(uri, "/wordpress/proof");
+    bool is_outbound = matches_route(uri, "/wordpress/outbound");
+    bool is_mail = is_post && matches_route(uri, "/wordpress/mail");
+    bool is_smtp_probe = is_get && matches_route(uri, "/wordpress/mail/probe");
     enum fixture_route route = FIXTURE_NONE;
-    if (have_path && path.len == sizeof(durable_route) - 1
-        && memcmp(path.ptr, durable_route, sizeof(durable_route) - 1) == 0) {
+    if (matches_route(uri, "/wordpress/durable")) {
         route = FIXTURE_POSTS;
-    } else if (have_path && path.len == sizeof(cron_route) - 1
-               && memcmp(path.ptr, cron_route, sizeof(cron_route) - 1) == 0) {
+    } else if (matches_route(uri, "/wordpress/cron")) {
         route = FIXTURE_CRON;
-    } else if (is_post && have_path && path.len == sizeof(schedule_route) - 1
-               && memcmp(path.ptr, schedule_route, sizeof(schedule_route) - 1) == 0) {
+    } else if (is_post && matches_route(uri, "/wordpress/cron/schedule")) {
         route = FIXTURE_SCHEDULE;
+    } else if (matches_route(uri, "/wordpress/uploads/media")) {
+        route = FIXTURE_MEDIA;
+    } else if (matches_route(uri, "/wordpress/uploads/font")) {
+        route = FIXTURE_FONT;
+    } else if (is_get && matches_route(uri, "/wordpress/uploads/content/fixture.png")) {
+        route = FIXTURE_PNG;
+    } else if (is_get && matches_route(uri, "/wordpress/uploads/content/fonts/fixture.woff2")) {
+        route = FIXTURE_WOFF2;
     }
-    bool is_mail = is_post && have_path && path.len == sizeof(mail_route) - 1
-        && memcmp(path.ptr, mail_route, sizeof(mail_route) - 1) == 0;
-    bool is_smtp_probe = is_get && have_path && path.len == sizeof(smtp_route) - 1
-        && memcmp(path.ptr, smtp_route, sizeof(smtp_route) - 1) == 0;
+    bool is_asset = route == FIXTURE_PNG || route == FIXTURE_WOFF2;
+    bool is_upload = route == FIXTURE_MEDIA || route == FIXTURE_FONT || is_asset;
     char durable_key[65];
     bool authorized = (route != FIXTURE_NONE || is_mail || is_smtp_probe) && (is_get || is_post)
-        && read_durable_key(durable_key) && authorized_durable_request(request_ref, durable_key);
+        && read_durable_key(durable_key) && (is_asset || authorized_durable_request(request_ref, durable_key));
     bool durable_access = authorized && route != FIXTURE_NONE;
     char revision[REVISION_SIZE];
     bool needs_precondition = durable_access && is_post && route != FIXTURE_CRON;
     bool has_precondition = !needs_precondition
         || read_revision_header(pf_http_types_method_incoming_request_headers(request_ref), "if-match", revision);
+    struct upload_context upload = {0};
+    bool upload_ready = !is_upload || !durable_access || !has_precondition
+        || read_upload(request_ref, &upload, is_post);
     pf_http_types_method_free(&method);
     if (have_path) {
         proxy_string_free(&path);
@@ -535,9 +613,15 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
         if (!has_precondition) {
             uint8_t required[] = "A strong If-Match revision is required\n";
             send_response(out, 428, "text/plain", required, sizeof(required) - 1);
+        } else if (!upload_ready) {
+            uint8_t invalid[] = "Invalid or oversized fixture upload\n";
+            send_response(out, 400, "text/plain", invalid, sizeof(invalid) - 1);
         } else {
+            active_upload = is_upload ? &upload : NULL;
             send_durable_response(out, route, is_post, durable_key, needs_precondition ? revision : NULL);
+            active_upload = NULL;
         }
+        free(upload.input);
         return;
     }
 

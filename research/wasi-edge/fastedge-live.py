@@ -307,7 +307,76 @@ def verify_mail(origin, bridge, key, results, replay_only=False, sandbox=False):
         raise RuntimeError('The repeat changed the provider receipt')
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False):
+def verify_uploads(origin, key, revision, uploads, results, resume=False):
+    def request(name, path, method, statuses, *, authenticated=True, expected_revision=None, upload=None):
+        headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
+        if authenticated:
+            headers['X-Pagefeather-Probe'] = key
+        if expected_revision is not None:
+            headers['If-Match'] = f'"{expected_revision}"'
+        if upload:
+            headers['Content-Type'] = upload[0]
+        start = time.monotonic()
+        try:
+            response = HTTP.open(Request(origin + path, data=upload[1] if upload else None,
+                                         headers=headers, method=method), timeout=8)
+        except HTTPError as error:
+            response = error
+        with response:
+            record = {'status': response.code, 'ms': round(1000 * (time.monotonic() - start), 1)}
+            results[name] = record
+            if response.code not in statuses:
+                if response.code == 422 and response.headers.get_content_type() == 'application/json':
+                    record['error'] = json.load(response).get('error')
+                raise RuntimeError(f'Upload fixture {name} returned HTTP {response.code}')
+            etag = response.headers.get('ETag')
+            if etag:
+                record['etag'] = etag
+            return record, response.headers.get_content_type(), response.read(64 * 1024)
+
+    paths = {
+        'media': ('image/png', '/wordpress/uploads/content/fixture.png'),
+        'font': ('font/woff2', '/wordpress/uploads/content/fonts/fixture.woff2'),
+    }
+    for index, (kind, (mime, asset_path)) in enumerate(paths.items()):
+        path = '/wordpress/uploads/' + kind
+        payload = uploads[index].read_bytes()
+        if not 0 < len(payload) < 64 * 1024:
+            raise RuntimeError('Upload fixture files must be smaller than 64 KiB')
+        if not (resume and kind == 'media'):
+            request(f'{kind}_anonymous_write', path, 'POST', (404,), authenticated=False, upload=(mime, payload))
+            request(f'{kind}_not_yet_public', asset_path, 'GET', (404,), authenticated=False)
+            record, _, body = request(f'{kind}_before', path, 'GET', (200,))
+            if record.get('etag') != f'"{revision}"' or json.loads(body) != {'asset': None}:
+                raise RuntimeError(f'The {kind} fixture is not empty at the expected revision')
+            request(f'{kind}_invalid_write', path, 'POST', (422,),
+                    expected_revision=revision, upload=(mime, b'INVALID'))
+            _, _, body = request(f'{kind}_upload', path, 'POST', (200, 532),
+                                 expected_revision=revision, upload=(mime, payload))
+            if results[f'{kind}_upload']['status'] == 200 and json.loads(body) != {'saved': True}:
+                raise RuntimeError(f'The {kind} write did not acknowledge the snapshot')
+            request(f'{kind}_stale_write', path, 'POST', (412,), expected_revision=revision, upload=(mime, payload))
+            revision += 1
+        record, _, body = request(f'{kind}_metadata', path, 'GET', (200,))
+        data = json.loads(body)
+        asset = data.get('asset') or {}
+        if (record.get('etag') != f'"{revision}"' or data.get('rest_status') != 200
+                or asset.get('url') != origin + asset_path or asset.get('mime') != mime
+                or asset.get('size') != len(payload) or type(asset.get('id')) is not int):
+            raise RuntimeError(f'WordPress REST did not return the saved {kind} record')
+        record.update(id=asset['id'], size=asset['size'], media_type=mime)
+        record, content_type, body = request(f'{kind}_download', asset_path, 'GET', (200,), authenticated=False)
+        if content_type != mime or body != payload:
+            raise RuntimeError(f'The saved {kind} download does not match the uploaded bytes')
+        record.update(size=len(body), sha256=hashlib.sha256(body).hexdigest())
+
+    record, content_type, body = request('media_after_font_write', paths['media'][1], 'GET', (200,), authenticated=False)
+    if content_type != paths['media'][0] or body != uploads[0].read_bytes():
+        raise RuntimeError('Saving the font changed the existing media download')
+    record.update(size=len(body), sha256=hashlib.sha256(body).hexdigest())
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -366,13 +435,17 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             raise RuntimeError('The deployed app does not match the requested generated origin and binary')
         print(f'App {state["app"]} active at its generated hostname.', flush=True)
         public_ready(origin)
-        if durable:
+        if durable and not resume_uploads:
             state['durable'] = {}
             verify_durable(origin, durable['secret'], state['durable'])
         if cron:
             state['cron'] = {}
             revision = int(state['durable']['final_read']['etag'].strip('"'))
             verify_cron(origin, durable['origin'], durable['secret'], revision, state['cron'])
+        if uploads:
+            state['uploads'] = {}
+            revision = 4 if resume_uploads else int(state['durable']['final_read']['etag'].strip('"'))
+            verify_uploads(origin, durable['secret'], revision, uploads, state['uploads'], resume_uploads)
         if mail:
             state['mail'] = {}
             verify_mail(origin, mail['origin'], mail['secret'], state['mail'],
@@ -419,7 +492,16 @@ def main():
     bridge.add_argument('--mail-config', type=Path, help='Private file with the mail bridge origin and secret')
     parser.add_argument('--cron', action='store_true', help='Verify a configured Worker Cron Trigger')
     parser.add_argument('--mail-replay', action='store_true', help='Verify an existing receipt without a new send')
+    parser.add_argument('--uploads', type=Path, nargs=2, metavar=('PNG', 'WOFF2'),
+                        help='Verify saved WordPress image and font bytes')
+    parser.add_argument('--resume-uploads', action='store_true', help='Resume after the media write at fixture revision 4')
     args = parser.parse_args()
+    if args.resume_uploads and not args.uploads:
+        parser.error('--resume-uploads requires --uploads')
+    if args.uploads and not args.durable_config:
+        parser.error('--uploads requires --durable-config')
+    if args.cron and args.uploads:
+        parser.error('--uploads and --cron use separate fixtures')
     if args.mail_replay and not args.mail_config:
         parser.error('--mail-replay requires --mail-config')
     if args.cron and not args.durable_config:
@@ -432,7 +514,7 @@ def main():
                         or not re.fullmatch(r'[a-f0-9]{64}', config.get('secret', ''))):
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
-            config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay)
+            config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 
