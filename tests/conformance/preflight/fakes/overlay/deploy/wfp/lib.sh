@@ -8,3 +8,4 @@ tfr() {
   esac
   return 0
 }
+purge_budget_present() { echo yes; }   # the lead resident (threat model MUST 12): a box reads it and never makes it
