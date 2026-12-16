@@ -31,8 +31,7 @@ ACCT, RES, ZONE = "32ce15b8" + "0" * 24, "2" * 32, "3" * 32   # fake ids; the ac
 
 def lanes_obj():
     """A lanes.json in the broker's own schema (parallel.parse_lanes reads it): fake ids, lanes p and w on one account, the declared user l, a results account that is no lane."""
-    return {"schema": 1, "run_root": "/abs/run-root", "seat": "seatuser",
-            "paths": {"lead_dir": "/abs/lead", "seat_dir": "/abs/seat", "vultr_key_file": "/abs/vultr.key"},
+    return {"schema": 2, "tag": "mr1214",
             "accounts": {ACCT: {"token_shape": "account", "zone_id": ZONE}},
             "results": {"account": RES, "buckets": {"p": "mr1214p-results", "w": "mr1214w-results"}},
             "lanes": {"p": {"account": ACCT, "prefix": "mr1214p-", "max_boxes": 6, "parallel": 2, "zone": True},

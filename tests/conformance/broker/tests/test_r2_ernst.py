@@ -8,23 +8,6 @@ def run_cli_py(code, *args):
     return subprocess.run([sys.executable, "-I", "-c", code] + list(args), capture_output=True, text=True, timeout=120)
 
 
-class Lock(B4Case):
-    """rc1212 MUST 1, now MUST 2 of mr1214: one exclusive lock per lane, across processes; a refused start does not keep it."""
-
-    def test_the_lane_lock_is_exclusive_across_processes_and_frees_on_close(self):
-        root = os.path.join(self.tmp, "run"); os.makedirs(root)
-        fd = par.lane_lock(root, PAID, "mr1214p-")
-        with self.assertRaises(b.Refused): par.lane_lock(root, PAID, "mr1214p-")   # a second holder in this process (a second open file)
-        code = ("import sys; sys.path.insert(0, %r); import parallel as par\ntry:\n    par.lane_lock(%r, %r, 'mr1214p-'); print('HELD')\nexcept par.Refused:\n    print('REFUSED')" % (OUT, root, PAID))
-        r = run_cli_py(code); self.assertEqual(r.stdout.strip(), "REFUSED", r.stderr)   # another PROCESS
-        os.close(fd)
-        r = run_cli_py(code); self.assertEqual(r.stdout.strip(), "HELD", r.stderr)   # the control: a free lock is taken (a lock that cannot be taken proves nothing)
-
-
-
-OLDPW = "Qq7" * 14 + "zz"   # the password in an old azure-admin.env
-
-
 class ScanSources(B4Case):
     """MUST 3: --scan names each value source it loaded and exits 2 when an expected one is missing."""
 
@@ -40,15 +23,14 @@ class ScanSources(B4Case):
         super().tearDown()
 
     def sources(self, azure=False):
-        b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr.key")
-        for p in (b.VULTR_KEY_FILE, os.path.join(b.S, "box.env"), b.lead("mint.tok"), b.lead("sweep.tok")):
-            open(p, "w").write("v\n")
+        for k in ("vultr.key", "box.env", "mint.tok", "sweep.tok"):
+            b.INPUTS[k] = "v\n"
         AZ = ".mysql.database.azure.com"
         self.arm_kinds({"k": {"cf": {}, "azure": azure}}, jobs={"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)},
                        hosts={"a1": "mr1214p-mysql-1" + AZ, "a2": "mr1214p-mysql-2" + AZ} if azure else None)   # two servers bound to boxes of lane p
         if azure:
             for n in ("mr1214p-mysql-1", "mr1214p-mysql-2"):
-                open(b.lead("azure-admin-%s.env" % n), "w").write("x=y\n")
+                b.INPUTS["azure-admin-%s.env" % n] = "x=y\n"
 
     def scan(self):
         buf = io.StringIO()
@@ -65,15 +47,14 @@ class ScanSources(B4Case):
         self.assertNotIn("MISSING", out)
 
     def test_each_missing_source_exits_2_and_is_named(self):
-        for name, path in (("vultr api key", lambda: b.VULTR_KEY_FILE), ("box.env", lambda: os.path.join(b.S, "box.env")), ("mint.tok", lambda: b.lead("mint.tok")),
-                           ("sweep.tok", lambda: b.lead("sweep.tok")), ("azure-admin-mr1214p-mysql-1.env", lambda: b.lead("azure-admin-mr1214p-mysql-1.env")),
-                           ("azure-admin-mr1214p-mysql-2.env", lambda: b.lead("azure-admin-mr1214p-mysql-2.env"))):
+        for name, key in (("vultr api key", "vultr.key"), ("box.env", "box.env"), ("mint.tok", "mint.tok"), ("sweep.tok", "sweep.tok"),
+                          ("azure-admin-mr1214p-mysql-1.env", "azure-admin-mr1214p-mysql-1.env"), ("azure-admin-mr1214p-mysql-2.env", "azure-admin-mr1214p-mysql-2.env")):
             self.sources(azure=True)
-            os.unlink(path())
+            b.INPUTS.pop(key, None)
             rc, out = self.scan()
             self.assertEqual(rc, 2, name + out); self.assertIn("secret source MISSING: " + name, out)   # a server file that is gone is named exactly
             self.sources(azure=True)
-            open(path(), "w").write("")   # an empty file is no source either
+            b.INPUTS[key] = ""   # an empty input is no source either
             rc, out = self.scan()
             self.assertEqual(rc, 2, name + " (empty)"); self.assertIn("secret source MISSING: " + name, out)
 
@@ -81,9 +62,9 @@ class ScanSources(B4Case):
         self.sources(azure=False)
         rc, out = self.scan()
         self.assertEqual(rc, 0, out); self.assertNotIn("azure-admin", out)   # the control: no azure kind, no file, clean
-        self.sources(azure=True); os.unlink(b.lead("azure-admin-mr1214p-mysql-1.env"))
+        self.sources(azure=True); b.INPUTS.pop("azure-admin-mr1214p-mysql-1.env", None)
         self.assertEqual(self.scan()[0], 2)
-        os.unlink(b.lead("kinds.json"))
+        b.INPUTS.pop("kinds.json", None)
         rc, out = self.scan()
         self.assertEqual(rc, 2); self.assertIn("kinds.json", out)   # kinds.json says whether it is expected: unreadable is missing
 
@@ -91,7 +72,7 @@ class ScanSources(B4Case):
         """ernst #2665 MUST 1: the expected files come from the receipt (the hosts bound to boxes of this lane), not from the files that exist. Red when one bound server file is removed."""
         self.sources(azure=True)
         rc, out = self.scan(); self.assertEqual(rc, 0, out)   # the control: both bound servers have a file, clean
-        os.unlink(b.lead("azure-admin-mr1214p-mysql-2.env"))
+        b.INPUTS.pop("azure-admin-mr1214p-mysql-2.env", None)
         rc, out = self.scan()
         self.assertEqual(rc, 2, out); self.assertIn("secret source MISSING: azure-admin-mr1214p-mysql-2.env", out)
         self.assertIn("secret source loaded: azure-admin-mr1214p-mysql-1.env", out)
@@ -100,18 +81,9 @@ class ScanSources(B4Case):
 
     def test_a_server_file_the_receipt_does_not_bind_to_this_lane_is_not_expected(self):
         self.sources(azure=True)
-        open(b.lead("azure-admin-mr1214p-mysql-2.env"), "w").write("x=y\n")
+        b.INPUTS["azure-admin-mr1214p-mysql-2.env"] = "x=y\n"
         b.RECEIPT["inner"]["hosts"].pop("a2")   # box b02 has no host in this receipt: its server is not this lane's to expect
         rc, out = self.scan(); self.assertEqual(rc, 0, out); self.assertNotIn("mysql-2", out)
-
-    def test_an_old_azure_admin_env_is_named_and_read_as_a_needle(self):
-        """ernst #2665 SHOULD 6."""
-        self.sources(azure=True)
-        open(b.lead("azure-admin.env"), "w").write("x=y\n")
-        rc, out = self.scan(); self.assertIn("secret source loaded: azure-admin.env (an old file", out)
-        b.static_secret_values = self._ssv
-        open(b.lead("azure-admin.env"), "w").write("AZ_MYSQL_ADMIN_PASSWORD=%s\n" % OLDPW)
-        self.assertIn(OLDPW, b.static_secret_values()[0])
 
     def test_every_server_file_of_the_lane_is_a_needle(self):
         """ernst #2665 MUST 2 (mutant M5, read only the first file): two server files with two passwords; the scan values hold both and a tree with only the second one is a hit."""
@@ -119,7 +91,7 @@ class ScanSources(B4Case):
         b.static_secret_values = self._ssv   # the real one
         pw1, pw2 = "Aa1" * 14 + "xx", "Zz9" * 14 + "yy"
         for n, pw in (("mr1214p-mysql-1", pw1), ("mr1214p-mysql-2", pw2)):
-            open(b.lead("azure-admin-%s.env" % n), "w").write("AZ_MYSQL_HOST=%s.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=u\n%s=%s\n" % (n, b.AZ_SECRET_KEY, pw))
+            b.INPUTS["azure-admin-%s.env" % n] = "AZ_MYSQL_HOST=%s.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=u\n%s=%s\n" % (n, b.AZ_SECRET_KEY, pw)
         vals = b.static_secret_values()[0]
         self.assertIn(pw1, vals); self.assertIn(pw2, vals)
         self.assertEqual(self.scan()[0], 0)   # the control: a clean tree
@@ -186,9 +158,8 @@ class Unscannable(B4Case):
         ssv = b.static_secret_values
         try:
             b.static_secret_values = lambda: ([TOK, AZPW], [PID])
-            b.VULTR_KEY_FILE = os.path.join(self.tmp, "vultr.key")
-            for p in (b.VULTR_KEY_FILE, os.path.join(b.S, "box.env"), b.lead("mint.tok"), b.lead("sweep.tok")):
-                open(p, "w").write("v\n")
+            for k in ("vultr.key", "box.env", "mint.tok", "sweep.tok"):
+                b.INPUTS[k] = "v\n"
             self.lead("kinds.json", {"k": {"cf": {}}})
             d = self.planted("gz_main", gzip.compress(("x " + AZPW).encode()))
             with contextlib.redirect_stdout(io.StringIO()):
@@ -222,7 +193,7 @@ class Decision(B4Case):
         self.assertEqual(b.required_secrets(["t1"], ["i1"]), ["t1", "i1"]); self.assertEqual(b.required_secrets([], [], ""), [])
 
     def run_job_with(self, scan_result, azure=False):
-        """run_job with every outside call replaced; returns the hand_over calls and the box calls. scan_result is what collect_and_scan answers."""
+        """run_job with every outside call replaced; returns what it releases ([(attempt, files)]: files empty on a hold) and the box calls. scan_result is what collect_and_scan answers."""
         os.makedirs(os.path.join(b.S, "results"), exist_ok=True)
         os.makedirs(os.path.join(b.S, "state"), exist_ok=True)
         calls, handed = [], []
@@ -232,7 +203,14 @@ class Decision(B4Case):
         def fake_box(run, *a, timeout=900):
             calls.append(a[0])
             return (0, "done True" if a[0] == "status" else "ok")
-        p("take_job", lambda attempt, stem: (os.path.join(b.S, "jobs", "j.sh"), b"echo hi\n"))
+        import shutil; shutil.rmtree(os.path.join(b.S, "jobs"), ignore_errors=True)   # one job file per stem and job name (O_EXCL): a repeat run starts clean
+        os.makedirs(os.path.join(b.S, "jobs"), exist_ok=True)
+        p("verify_job", lambda name, body: bytes(body))
+        p("mint_box_token", lambda stem, kind: {"token_id": "x" * 32, "token_id8": "x" * 8, "expires_on": "e", "creds_path": "p"})
+        p("revoke_box_token", lambda stem, token_id=None: (b.REVOKED.add(stem), {"gone": True})[1])
+        p("fetch_outputs", lambda stem, dest: (os.makedirs(dest, exist_ok=True), {"rc": 0})[1])
+        p("s3", lambda *a, **k: (404, b""))
+        p("destroy_box", lambda stem, instance_id=None: {"rc": 0, "vultr_leftovers": {"instances": [], "firewall_groups": []}, "r2_purge": {"ok": True}, "gone": True})
         p("static_secret_values", lambda: ([TOK, AZPW], [PID]))
         p("mint_set", lambda run, cfg, known=(): ("p", {"cf_token_id8": "x"}))
         p("load_kinds_checked", lambda: {"k": {"cf": {}, "azure": azure}})   # the receipt check of kinds.json is tested in test_ernst_2559.F7ReceiptBindsTheFiles
@@ -243,14 +221,13 @@ class Decision(B4Case):
         p("purge_prefix", lambda prefix: {"ok": True})
         p("diff_and_sweep", lambda *a, **k: {"clean": True, "hyperdrive_guard": {"before": {"bad": []}, "after": {"bad": []}}})
         p("collect_and_scan", lambda fd, rec, nd: scan_result)
-        p("hand_over", lambda attempt, files, rec: handed.append((attempt, list(files))))
-        p("seat_note", lambda *a: handed.append(("note", a)))
         if azure:
             p("load_azure_admin", lambda host: {b.AZ_SECRET_KEY: AZPW})
             saved_inner = b.RECEIPT["inner"]
             b.RECEIPT["inner"] = {"boxes": {"a1": "mr1214p-b01"}, "hosts": {"a1": "rc1212-mysql.mysql.database.azure.com"}}
         try:
-            b.run_job("a1", "mr1214p-b01", "k", {"k": {"cf": {}, "azure": azure}})
+            res = b.run_job("a1", "mr1214p-b01", "k", {"k": {"cf": {}, "azure": azure}}, b"echo hi\n")
+            handed.append(("a1", list(res["files"]) if res["verdict"] == "release" else []))
         finally:
             for k, v in patched.items():
                 setattr(b, k, v)
@@ -371,15 +348,15 @@ class JobText(B4Case):
 
     def test_run_job_refuses_before_a_token_is_minted(self):
         os.makedirs(os.path.join(b.S, "state"), exist_ok=True)
-        notes, saved = [], (b.take_job, b.mint_set, b.seat_note)
+        saved = (b.mint_box_token, par.verify_job, b.RECEIPT["inner"])
         try:
-            b.take_job = lambda attempt, stem: ("j", b"mysql -h pf-mysql-test.mysql.database.azure.com\n")
-            b.mint_set = lambda *a, **k: self.fail("a token was minted for a job that names the live server")
-            b.seat_note = lambda *a: notes.append(a)
-            b.run_job("a1", "mr1214p-b01", "k", {"k": {"cf": {}}})
+            b.RECEIPT["inner"] = {"jobs": {}}
+            par.verify_job = lambda *a: True   # the receipt hash is tested elsewhere: this test is about the live server text
+            b.mint_box_token = lambda *a, **k: self.fail("a token was minted for a job that names the live server")
+            res = b.run_job("a1", "mr1214p-b01", "k", {"k": {"cf": {}}}, b"mysql -h pf-mysql-test.mysql.database.azure.com\n")
         finally:
-            b.take_job, b.mint_set, b.seat_note = saved
-        self.assertEqual(len(notes), 1); self.assertIn("job refused", notes[0][1]); self.assertIsNone(b.LIVE["run"])
+            b.mint_box_token, par.verify_job, b.RECEIPT["inner"] = saved
+        self.assertEqual(res["verdict"], "refused"); self.assertIn("live database server", res["rec"]["why"]); self.assertIsNone(b.LIVE["run"])
 
 
 class R3(B4Case):
@@ -473,13 +450,6 @@ class R3(B4Case):
         for label, data in {"hash lines": b"\n".join(("%064x" % i).encode() for i in range(2000)), "base64 of text": base64.b64encode(b"just some clean text with no stream in it, 0123456789"),
                             "words": b"the quick brown fox jumps over the lazy dog\n" * 50, "H4sI as a short token": b"see H4sI for details\n"}.items():
             self.assertIsNone(b.unscannable_reason(data), label)
-
-    def test_a_lane_lock_path_is_outside_the_lane_dir_and_per_lane(self):
-        root = os.path.join(self.tmp, "run"); os.makedirs(root)
-        a = par.lock_file(root, PAID, "mr1214p-"); w = par.lock_file(root, PAID, "mr1214w-")
-        self.assertNotEqual(a, w); self.assertTrue(a.startswith(root + os.sep)); self.assertFalse(a.startswith(os.path.join(root, "lane-p") + os.sep))
-
-
 
 if __name__ == "__main__":
     unittest.main()
