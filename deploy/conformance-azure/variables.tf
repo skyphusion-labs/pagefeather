@@ -25,6 +25,27 @@ variable "server_ids" {
     error_message = "Each server id is a full flexibleServers resource id (/subscriptions/<id>/resourceGroups/<rg>/providers/Microsoft.DBforMySQL/flexibleServers/<name>). A subscription or resource group scope is refused."
   }
 
+  # Allow list (ernst note 5): each id names one of the five sprint servers, in the subscription given by subscription_id.
+  # A new sprint adds its server names here, in a PR.
+  validation {
+    condition = alltrue([
+      for id in var.server_ids :
+      contains(
+        ["mr1214p-mysql-1", "mr1214p-mysql-2", "mr1214w-mysql-1", "mr1214w-mysql-2", "mr1214w-mysql-3"],
+        lower(element(split("/", id), length(split("/", id)) - 1))
+      )
+    ])
+    error_message = "Each server id must name one of the five sprint servers: mr1214p-mysql-1, mr1214p-mysql-2, mr1214w-mysql-1, mr1214w-mysql-2, mr1214w-mysql-3."
+  }
+
+  validation {
+    condition = alltrue([
+      for id in var.server_ids :
+      startswith(lower(id), lower("/subscriptions/${var.subscription_id}/resourceGroups/"))
+    ])
+    error_message = "Each server id must be in the subscription given by subscription_id."
+  }
+
   validation {
     condition = alltrue([
       for id in var.server_ids :

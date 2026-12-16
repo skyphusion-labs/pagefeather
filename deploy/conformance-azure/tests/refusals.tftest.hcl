@@ -92,3 +92,30 @@ run "bad_subscription_guid_is_refused" {
   }
   expect_failures = [var.subscription_id]
 }
+
+run "server_not_on_the_allow_list_is_refused" {
+  command = plan
+  variables {
+    server_ids = ["/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-sprint-a/providers/Microsoft.DBforMySQL/flexibleServers/some-other-server"]
+  }
+  expect_failures = [var.server_ids]
+}
+
+run "server_in_another_subscription_is_refused" {
+  command = plan
+  variables {
+    server_ids = ["/subscriptions/99999999-2222-3333-4444-555555555555/resourceGroups/rg-sprint-a/providers/Microsoft.DBforMySQL/flexibleServers/mr1214p-mysql-1"]
+  }
+  expect_failures = [var.server_ids]
+}
+
+run "one_server_off_the_list_among_good_is_refused" {
+  command = plan
+  variables {
+    server_ids = [
+      "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-sprint-a/providers/Microsoft.DBforMySQL/flexibleServers/mr1214p-mysql-1",
+      "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-sprint-a/providers/Microsoft.DBforMySQL/flexibleServers/rc1212-mysql",
+    ]
+  }
+  expect_failures = [var.server_ids]
+}
