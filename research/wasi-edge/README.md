@@ -696,6 +696,14 @@ one. The harness keeps the signed payload in memory and records its
 size. Each snapshot applies to the embedded fixture seed of the app
 that signed it.
 
+Set `WASI_SQLITE_SEED_PAGE_DIGESTS=1` when building an embedded binary
+seed fixture to compare SHA-256 digests during snapshot export. The
+build generates the digest table from the same `fixture.sqlite` it
+packs. Export can identify changed blocks without reading and
+decompressing the seed again. The wire format and signature stay the
+same. The checkout control works in a local 128 MiB runner. Hosted
+success still depends on the FastEdge request deadline.
+
 ### Build a compressed WooCommerce fixture
 
 The optional [compression patch](patches/wasi-vfs-compression.patch)

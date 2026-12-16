@@ -1078,6 +1078,13 @@ provider still need verification.
 | Gcore WASI SELECT parse cache, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Enable a request-local cache of validated SELECT parse trees on a disposable app. | The catalog passed. Add-to-cart returned HTTP 533 with internal code 3002. The exit cause is unverified. |
 | Gcore WASI SELECT parse control | FastEdge PAYG EUR | 2026-12-16 | n/a | Apply the same diagnostic artifact with parse caching off. | The catalog returned HTTP 532. |
 | Gcore WASI SELECT parse cache, repeat app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the cache-on deployment with the same artifact. | The catalog returned HTTP 532. The six test apps, binaries and secrets were verified absent after their runs. |
+| WASI WooCommerce read-only opcode cache checkout | local FastEdge Run 0.23.0 arm64, 128 MiB | 2026-12-16 | n/a | Prime 12 files, open the cache read-only, and run the signed page-state checkout smoke. | Catalog, add, and cart passed. Checkout exhausted guest memory while the embedded filesystem decompressed the seed to export changed pages. |
+| WASI WooCommerce seed-page digest checkout | local FastEdge Run 0.23.0 arm64, 128 MiB | 2026-12-16 | n/a | Compare seed-page SHA-256 digests at export and run the unchanged checkout smoke with the stock PHP build and with read-only OPcache. | Both builds passed checkout and an independent request read the same $12.00 on-hold order. A discarded cache file changed a separate fresh-process control from the cached value 22 to the source value 29. |
+| Gcore WASI WooCommerce opcode cache with seed-page digests, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the local checkout candidate with its read-only opcode cache enabled. | Catalog returned 533 with internal status 3002. The provider confirmed the temporary resources were removed. |
+| Gcore WASI WooCommerce opcode cache with seed-page digests, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the same component and checkout smoke on a fresh app. | Catalog returned 533 with internal status 3002. The provider confirmed the temporary resources were removed. |
+| Gcore WASI WooCommerce seed-page digests with stock PHP, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the signed page-state checkout smoke with seed-page digests and stock PHP. | Catalog, add, signature rejection, and cart passed. Checkout timed out with 532 and internal status 3010. |
+| Gcore WASI WooCommerce seed-page digests with stock PHP, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the stock PHP control on a fresh app. | Catalog timed out with 532. |
+| Gcore WASI WooCommerce opt-in seed-page digest build | FastEdge PAYG EUR | 2026-12-16 | n/a | Build with `WASI_SQLITE_SEED_PAGE_DIGESTS=1` and run the checkout smoke on the generated app. | Catalog, add, signature rejection, and cart passed. Checkout timed out with 532. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1142,3 +1149,5 @@ provider still need verification.
 [FastEdge WooCommerce code generation and SQL parse trials](results-raw/wasi-gcore-woo-codegen-2026-12-16.json)
 
 [Fresh Azure MySQL and FastEdge operations raw results](results-raw/wasi-gcore-azure-stack-retest-2026-12-16.json)
+
+[FastEdge WooCommerce opcode and seed-page digest trials](results-raw/wasi-gcore-woo-opcache-digests-2026-12-16.json)

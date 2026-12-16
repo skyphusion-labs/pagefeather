@@ -6,6 +6,10 @@
 #include <Zend/zend_smart_str.h>
 #include <ext/pdo/php_pdo_driver.h>
 #include <sqlite3.h>
+#ifdef PF_WASI_SEED_PAGE_DIGESTS
+#include <openssl/sha.h>
+#include "sqlite-seed-page-digests.h"
+#endif
 
 #define BLOCK_SIZE 4096
 #define IMAGE_LIMIT (8 * 1024 * 1024)
@@ -86,15 +90,28 @@ PHP_FUNCTION(pf_wasi_export_sqlite_delta)
     if (!image || !image_size_valid(length)) {
         RETURN_FALSE;
     }
+#ifndef PF_WASI_SEED_PAGE_DIGESTS
     FILE *seed = fopen(seed_path, "rb");
     if (!seed) {
         RETURN_FALSE;
     }
+#endif
 
     uint32_t size = (uint32_t) length;
     smart_str delta = {0};
     smart_str_appendl(&delta, (const char *) &size, sizeof(size));
     for (uint32_t offset = 0; offset < size; offset += BLOCK_SIZE) {
+#ifdef PF_WASI_SEED_PAGE_DIGESTS
+        size_t page = offset / BLOCK_SIZE;
+        const unsigned char *baseline = page < sizeof(seed_page_digests) / sizeof(seed_page_digests[0])
+            ? seed_page_digests[page] : empty_page_digest;
+        unsigned char digest[SHA256_DIGEST_LENGTH];
+        if (!SHA256(image + offset, BLOCK_SIZE, digest)) {
+            smart_str_free(&delta);
+            RETURN_FALSE;
+        }
+        bool changed = memcmp(baseline, digest, sizeof(digest)) != 0;
+#else
         unsigned char block[BLOCK_SIZE];
         size_t read = fread(block, 1, sizeof(block), seed);
         if (ferror(seed)) {
@@ -103,12 +120,16 @@ PHP_FUNCTION(pf_wasi_export_sqlite_delta)
             RETURN_FALSE;
         }
         memset(block + read, 0, sizeof(block) - read);
-        if (memcmp(block, image + offset, sizeof(block)) != 0) {
+        bool changed = memcmp(block, image + offset, sizeof(block)) != 0;
+#endif
+        if (changed) {
             smart_str_appendl(&delta, (const char *) &offset, sizeof(offset));
-            smart_str_appendl(&delta, (const char *) image + offset, sizeof(block));
+            smart_str_appendl(&delta, (const char *) image + offset, BLOCK_SIZE);
         }
     }
+#ifndef PF_WASI_SEED_PAGE_DIGESTS
     fclose(seed);
+#endif
     RETURN_STR(smart_str_extract(&delta));
 }
 

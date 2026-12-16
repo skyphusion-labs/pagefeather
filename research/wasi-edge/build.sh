@@ -26,6 +26,14 @@ fi
 mkdir -p "$out"
 http_wit=$WASI_HTTP_WIT
 host_options=()
+if [ "${WASI_SQLITE_SEED_PAGE_DIGESTS:-0}" = 1 ]; then
+    if [ -z "$fixture" ]; then
+        echo "WASI_SQLITE_SEED_PAGE_DIGESTS requires an embedded SQLite seed" >&2
+        exit 2
+    fi
+    python3 "$here/seed-page-digests.py" "$fixture/fixture.sqlite" "$out/sqlite-seed-page-digests.h"
+    host_options+=(-DPF_WASI_SEED_PAGE_DIGESTS)
+fi
 if [ -n "${WASI_BUILD_ID:-}" ]; then
     if [[ ! "$WASI_BUILD_ID" =~ ^[0-9a-f]{12}$ ]]; then
         echo "WASI_BUILD_ID must contain 12 lowercase hexadecimal digits" >&2

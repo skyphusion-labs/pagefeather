@@ -144,6 +144,13 @@ restored browser signed in on its third attempt and fetched the
 original PNG. The first two sign-ins returned HTTP 532.
 [Live handoff results](../../docs/results-raw/wasi-gcore-jobs-handoff-2026-12-16.json)
 
+The optional SQLite seed-page digest build completed the local
+WooCommerce flow at 128 MiB. A separate request read back the same
+$12.00 order. The opt-in build also loaded a hosted product, kept
+a cart, and rejected tampered state. Hosted checkout returned 532.
+The full checkout gate remains open.
+[FastEdge WooCommerce seed-page digest results](../../docs/results-raw/wasi-gcore-woo-opcache-digests-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and
