@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, statSync, rmSync, existsSync, writeFileSync, symlinkSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { imp, pkgRoot, harness } from './lib.mjs';
+import { pathToFileURL } from 'node:url';
+import { copyPackage, imp, pkgRoot, harness } from './lib.mjs';
 
 const { ok, done } = harness();
 process.env.CF_RETRY_BASE_S = '0'; // the stand-in answers 5xx on purpose; the retry waits would only slow the suite
@@ -169,13 +170,13 @@ function makeSite(knobs = {}) {
 }
 
 let adminSeq = 0; // every add gets its own admin file in the work folder (the default is the current folder, which a test must not fill)
-async function go(args0, st, { env = baseEnv, extra = {} } = {}) {
+async function go(args0, st, { env = baseEnv, extra = {}, main = sa.main } = {}) {
   const args = args0[0] === 'add' && !args0.some((x) => String(x).startsWith('--admin-file')) ? [...args0, '--admin-file', join(work, `admin-${++adminSeq}.json`)] : args0;
   const o = []; const e = []; const installs = [];
   const site = makeSite();
   const io = { checkFetch: site.fetchImpl, out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, siteFetchImpl: makeSite().fetchImpl, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
   let code; let thrown = null;
-  try { code = await sa.main(args, env, io); } catch (x) { thrown = x; }
+  try { code = await main(args, env, io); } catch (x) { thrown = x; }
   return { code, thrown, out: o.join('\n'), err: e.join('\n'), installs, checks: (extra.checkFetch ? [] : site.seen) };
 }
 const deletes = (st) => st.calls.filter((c) => c.startsWith('DELETE '));
@@ -352,7 +353,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 // kind wp with no bundle: refused by name, nothing made
 {
   const st = makeCf(); const r = await go(['add', '--kind', 'wp', 'blog'], st, { extra: { loadBundle: undefined } });
-  ok('add --kind wp with no BDOSQL_BUNDLE_DIR: refused by name (the pin is #2244), no bucket, no script', r.code === 2 && /pagefeather#2244/.test(r.err) && st.writes().length === 0, `${r.code} ${r.err}`);
+  ok('add --kind wp from a clone with a placeholder pin: refused with the local bundle hint, no writes', r.code === 2 && /placeholder/.test(r.err) && /BDOSQL_BUNDLE_DIR/.test(r.err) && st.writes().length === 0, `${r.code} ${r.err}`);
 }
 
 // an R2 bucket of that name that exists is never adopted
@@ -915,6 +916,84 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const ru = await go(['update', 'bpacks'], su, { env: envB(b7), extra: real });
   const mu = su.scripts.get('bpacks').meta;
   ok('#394 update --kind wp with packs: new jwt, one ASSETS, one OPCACHE_REMOTE, SITE_REMOTE on', ru.code === 0 && mu.assets && mu.assets.jwt === 'SESSION-JWT' && mu.bindings.filter((x) => x.name === 'ASSETS').length === 1 && mu.bindings.filter((x) => x.name === 'OPCACHE_REMOTE').length === 1 && mu.bindings.some((x) => x.name === 'SITE_REMOTE' && x.text === 'on'), `${ru.code} ${ru.err} ${ru.thrown && ru.thrown.message} ${JSON.stringify(mu.bindings && mu.bindings.map((x) => x.name))}`);
+
+  // Exercise the package's real pin path with a stand-in GitHub release.
+  const packageDir = join(work, 'published');
+  copyPackage(pkgRoot, packageDir);
+  const version = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')).version;
+  const pinPath = join(packageDir, 'deploy/provision/bundle-pin.json');
+  const published = await import(pathToFileURL(join(packageDir, 'deploy/provision/standalone.mjs')).href);
+  const { buildManifest } = await imp('deploy/release/bundle-manifest.mjs');
+  const b9 = await makeB();
+  const entry = 'release-wp.js';
+  const files = new Map([[entry, readFileSync(join(b9.modules, 'index.js'))]]);
+  for (const name of ['site.zip', 'opcache.zip']) files.set(name, readFileSync(join(b9.modules, name)));
+  const manifest = await buildManifest([...files].map(([name, bytes]) => ({ name, bytes })), {
+    version, gitSha: 'g', buildId: 'BID', wrangler: '4', wordpress: '7',
+    woocommerce: '11', compatibilityDate: '2026-07-01', mainModule: entry,
+  });
+  for (const name of ['remote-packs-index.json', 'oc-1.zip', 'st-1.zip']) files.set(name, readFileSync(join(b9.release, name)));
+  manifest.assetsIndexSha256 = sha(files.get('remote-packs-index.json'));
+  files.set('manifest.json', Buffer.from(JSON.stringify(manifest)));
+  files.set('SHA256SUMS', Buffer.from([...files].map(([name, bytes]) => sha(bytes) + '  ' + name + '\n').join('')));
+  const pin = { tag: 'v' + version, sha256: sha('approach A sums'), sha256Wp: sha(files.get('SHA256SUMS')) };
+  writeFileSync(pinPath, JSON.stringify(pin));
+
+  function releaseRun(cache, overrides = {}) {
+    const asked = [];
+    const bundleFetchImpl = async (url) => {
+      const asset = new URL(url).pathname.split('/').pop();
+      asked.push(asset);
+      const bytes = overrides[asset] ?? files.get(asset);
+      return bytes ? new Response(bytes) : new Response(null, { status: 404 });
+    };
+    return { asked, opts: {
+      main: published.main, env: { ...baseEnv, XDG_CACHE_HOME: join(work, cache) },
+      extra: { ...real, bundleFetchImpl },
+    } };
+  }
+
+  const valid = releaseRun('valid-wp-cache');
+  const free = makeCf({ plan: 'free' });
+  const added = await go(WPADD, free, valid.opts);
+  const uploaded = free.scripts.get('bpacks');
+  ok('published wp add verifies the unprefixed bundle and uploads its entry point and remote packs on Free',
+    added.code === 0 && valid.asked[0] === 'SHA256SUMS' && valid.asked.every((name) => !name.startsWith('a.'))
+    && uploaded?.meta.main_module === entry && uploaded.mods.includes(entry) && !uploaded.meta.limits
+    && Object.keys(free.sessions?.[0]?.manifest || {}).sort().join() === '/_pf/BID/oc-1.zip,/_pf/BID/st-1.zip',
+    added.thrown?.message || added.err);
+
+  const updating = releaseRun('update-wp-cache');
+  const existing = makeCf({ plan: 'free' });
+  seed(existing, 'bpacks', [sa.TAG], WP);
+  const updated = await go(['update', 'bpacks'], existing, updating.opts);
+  ok('published wp update verifies the unprefixed bundle and uploads new remote packs',
+    updated.code === 0 && updating.asked[0] === 'SHA256SUMS' && existing.sessions?.length === 1
+    && existing.scripts.get('bpacks')?.meta.main_module === entry, updated.thrown?.message || updated.err);
+
+  const tampered = releaseRun('tampered-wp-cache', { 'oc-1.zip': Buffer.from('opcache pack bytez') });
+  const untouched = makeCf({ plan: 'free' });
+  const blocked = await go(WPADD, untouched, tampered.opts);
+  ok('published wp refuses a tampered pack before any Cloudflare writes',
+    /oc-1\.zip.*checksum/.test(blocked.thrown?.message || blocked.err)
+    && tampered.asked.includes('oc-1.zip') && untouched.writes().length === 0, blocked.thrown?.message || blocked.err);
+
+  const override = releaseRun('wp-override-cache');
+  override.opts.env.WP_MAIN = 'local.js';
+  const overrideState = makeCf({ plan: 'free' });
+  const rejected = await go(WPADD, overrideState, override.opts);
+  ok('published wp refuses a local entry point override before downloading or writing',
+    rejected.code === 2 && /WP_MAIN.*require BDOSQL_BUNDLE_DIR/.test(rejected.err)
+    && override.asked.length === 0 && overrideState.writes().length === 0, rejected.err);
+
+  delete pin.sha256Wp;
+  writeFileSync(pinPath, JSON.stringify(pin));
+  const unpinned = releaseRun('unpinned-wp-cache');
+  const missing = makeCf({ plan: 'free' });
+  const refused = await go(WPADD, missing, unpinned.opts);
+  ok('published wp without a b-dosql pin refuses before any release downloads or Cloudflare writes',
+    refused.code === 2 && /sha256Wp/.test(refused.err) && unpinned.asked.length === 0
+    && missing.writes().length === 0, refused.thrown?.message || refused.err);
 }
 
 done();
