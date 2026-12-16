@@ -584,6 +584,17 @@ checkout hit the execution limit, so the hosted workflow did not
 create an order.
 [Change request #2704](https://github.com/skyphusion-labs/pagefeather/issues/2704)
 
+The filesystem profile found 1,582 files loaded across the add-to-cart
+and checkout requests. Leaving all of them uncompressed raised initial
+Wasm memory from 34.375 MiB to 50 MiB. The local FastEdge trace showed
+PHP running out of memory in the catalog request, and the hosted catalog
+also exited. Keeping only selected files raw avoided that failure in
+the 2 MiB trial, but hosted add-to-cart timed out. LZ4 completed the
+full workflow locally. Its hosted catalog returned in 979 ms and its
+add-to-cart request exited. The zlib and mixed-codec variants did not
+complete the hosted workflow. The VFS keeps DEFLATE as the default.
+[Change request #2706](https://github.com/skyphusion-labs/pagefeather/issues/2706)
+
 General WordPress database persistence, Azure MySQL, production
 media storage, image editing, general cron and plugin jobs, SMTP
 plugins, and production page and object caching still need
