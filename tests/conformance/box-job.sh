@@ -158,7 +158,7 @@ standalone() { case $SITE_KIND in approach-a|paid-dosql) return 0;; esac; return
 mysql_tier() { case $SITE_KIND in b-dosql|paid-dosql) return 1;; esac; return 0; }   # every tier but the two b-dosql ones has a MySQL database per site (an unknown tier is refused by TIER_BAD, after the MySQL rules)
 STACK_SITEMAP=""
 export SITE_KIND STATE_BUCKET_NAME
-SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
+SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""; CREDS_LOADED=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
 log() { echo "$(date -u +%FT%TZ) $*"; }
 addval() { printf '%s\n' "$1" >> "$ROOT/vals.extra"; }   # a secret value learned mid-run, masked by value at the end
 regname() { grep -qx "$2" "$ROOT/reg.$1" 2>/dev/null || echo "$2" >> "$ROOT/reg.$1"; }   # regname <site> <output name>: a name only, never a value
@@ -209,6 +209,7 @@ tf_out() {  # tf_out <site> <output>: approach A keeps its state in deploy/terra
 cred() { grep -E "^(export )?$1=" "$ROOT/creds.env" 2>/dev/null | head -1 | cut -d= -f2- | sed "s/^['\"]//; s/['\"]\$//"; }
 mysql_pw() { cred "MYSQL_PASSWORD_$1"; }
 load_creds() {  # MUST 7: every creds.env line EXCEPT MYSQL_PASSWORD_* is loaded for the whole job; a password is read by mysql_pw into one deploy subshell only
+  CREDS_LOADED=1   # set BEFORE the first read: finalize ships no log tail once this is set (the no-clone STOP, below)
   local f=$ROOT/creds.nopw; grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)' "$ROOT/creds.env" > "$f"; chmod 600 "$f"
   set -a
   # shellcheck disable=SC1090
@@ -500,6 +501,14 @@ site_remove() {  # site_remove <site>: ONE exact site name, no glob and no prefi
     *) ( stack_env && cd "$PFD" && tmo "${BOX_REMOVE_TIMEOUT:-900}" deploy/wfp/site remove "$s" ) ;;
   esac
 }
+site_still_up() {  # site_still_up <site>: 0 = live or not shown gone; 1 only when the dispatcher AND the user Worker both read 404. The approach A tiers keep their own state read-back (state_gone), so they are always live here
+  local s=$1 d u
+  case $SITE_KIND in approach-a|paid-dosql) return 0;; esac
+  [ -n "${NAMESPACE:-}" ] || return 0
+  d=$(cfx_code GET "workers/scripts/wp-$s"); u=$(cfx_code GET "workers/dispatch/namespaces/$NAMESPACE/scripts/site-$s")
+  if [ "$d" = 404 ] && [ "$u" = 404 ]; then log "site $s: the remove exited non-zero, but the dispatcher wp-$s and the user Worker site-$s both read 404: not live"; return 1; fi
+  log "site $s: read-back of the dispatcher (HTTP $d) and the user Worker (HTTP $u): not shown gone"; return 0
+}
 failed_site_remove() {  # failed_site_remove <site>: a MySQL site whose add failed or was refused is taken down NOW, not at finalize (RV-1685 m4); the tier is already stopped
   local s=$1 n keep=""
   register_site_values "$s" >> "$O/finalize-values.txt" 2>&1   # its outputs are read for masking BEFORE the remove (RV-1629b B2); a site that never got terraform reads none
@@ -646,7 +655,10 @@ site_secrets() {  # site_secrets <site>: sets APW and STOK for the arm and regis
 register_site_values() {  # register_site_values <site>: prints a line for finalize.log; never prints a value
   local s=$1 n v got=0 miss=""
   for n in $SITE_SENSITIVE; do
-    v=$(tmo 120 bash -c "$(declare -f tf_out); PFD=$PFD; tf_out $s $n" 2>/dev/null) || v=""
+    # tf_out calls standalone: a bash -c that gets only tf_out cannot find it ("command not found"), so approach-a and paid-dosql read the
+    # WfP state branch and every output reads empty (canary c9 and c10, 2026-12-16: "only 2 of 4 sensitive outputs", nothing shipped).
+    # SITE_KIND and STATE_BUCKET_NAME are exported (line 160), so the two functions are enough.
+    v=$(tmo 120 bash -c "$(declare -f tf_out standalone); PFD=$PFD; tf_out $s $n" 2>/dev/null) || v=""
     if [ -n "$v" ]; then addval "$v"; regname "$s" "$n"; got=$((got+1)); else miss="$miss $n"; fi
   done
   echo "site $s: $got sensitive output(s) registered for masking; none read for:${miss:- (none missing)}"
@@ -712,6 +724,7 @@ conditions() {  # T12: what the item 6 row needs to compare with hb1202c; no sec
 finalize() {
   local rc=$? s stop="" vf=$ROOT/vals.txt msg x="" live="" azl="" bsl="" n
   trap - EXIT
+  local rc0=$rc   # the job's own exit code, before the loop below may raise rc to 21
   log "finalize start (job rc $rc)"
   for s in $ADDED; do register_site_values "$s" >> "$O/finalize-values.txt" 2>&1; done   # B2: before the removal, whatever step failed
   for s in $(printf '%s\n' $ADDOK | sort -u); do   # RV-1629c B1: a site that was added must give all 5 values (early or now); fewer is a STOP
@@ -722,11 +735,23 @@ finalize() {
   for s in $ADDED; do   # a site left up keeps its admin password live
     site_remove "$s" > "$O/remove-$s.log" 2>&1
     local rx=$?; log "site_remove_${s}_exit:$rx"
-    [ $rx = 0 ] || { log "SITE $s STILL UP: remove failed; its credential is live"; live="$live $s"; rc=21; }
+    # mr1214 #2548 (canary c8, 2026-12-16): a remove that exits non-zero is NOT proof the site is up. A failed add had already removed every
+    # part itself, so the second remove exited 2 ("no site ...: nothing to remove") and the box stack was KEPT. A site is live only when a
+    # read-back shows it (site_still_up), and a read that fails counts as live.
+    if [ $rx != 0 ] && site_still_up "$s"; then log "SITE $s STILL UP: remove failed; its credential is live"; live="$live $s"; rc=21; fi
   done
   az_drop_all || { azl=1; rc=21; }   # the made databases and users go AFTER the sites that used them; a drop that does not read back gone is exit 21
   box_stack_drop "$live" || { bsl=1; rc=21; }   # mr1214 #2548: the shared pieces, then the state bucket, AFTER the sites that used them; each read back gone, or exit 21 and named
-  if [ -z "$stop" ] && { [ ! -f "$S/scan.py" ] || [ ! -f "$S/redact.py" ]; }; then stop="no scan.py/redact.py at $PFD (PF_SHA must contain them): nothing can be redacted"; fi
+  if [ -z "$stop" ] && { [ ! -f "$S/scan.py" ] || [ ! -f "$S/redact.py" ]; }; then
+    stop="no scan.py/redact.py at $PFD (PF_SHA must contain them): nothing can be redacted"
+    # The job died BEFORE the clone (apt, node, terraform or the clone itself): its own exit code and the last log lines are the
+    # real reason, and they must reach STOP.txt (a canary, 2026-12-16, shipped only the line above and no cause). Safe ONLY because
+    # no credential is loaded before the clone: load_creds runs after the clone (CREDS_LOADED is set as its first act), so $RAW then
+    # holds only log lines, apt and curl stderr, and preflight names. If load_creds ran, ship nothing (the old behaviour).
+    if [ ! -f "$S/scan.py" ] && [ -z "$CREDS_LOADED" ]; then
+      stop="$stop; job exit code $rc0; last log lines: $(tail -n 8 "$RAW" 2>/dev/null | tr '\n' ';' | LC_ALL=C tr -cd '[:print:]' | cut -c1-1500)"
+    fi
+  fi
   if [ -z "$stop" ]; then
     cp "$RAW" "$O/job.log"; [ ! -f "$ROOT/resources.txt" ] || cp "$ROOT/resources.txt" "$O/resources.txt"
     [ -z "${BOX_TEST_PAUSE:-}" ] || { : > "$ROOT/finalize.paused"; sleep 30; }   # test hook: a kill lands here, raw files are in the stage
@@ -835,8 +860,13 @@ tier_preflight > "$ROOT/preflight.out" 2>&1 || {
   printf 'STOPPED: the tier preflight refused the run (exit 19, no API call was made): %s\n' "$why" > "$OUT/STOP.txt"; exit 19; }
 log "tier $SITE_KIND, PF_TIER=$PF_TIER_VAL, arms: $ARMS"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -q && apt-get install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null || { log "apt FAILED"; exit 10; }
-curl -q -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null || { log "node FAILED"; exit 11; }
+# First boot: cloud-init and unattended-upgrades hold the dpkg and apt locks, and a bare apt-get exits 100 on them (canary 2026-12-16,
+# apt FAILED, exit 10). Wait for cloud-init (bounded 600 s), then make EVERY apt-get in this job wait up to 600 s for the lock,
+# including the one the nodesource setup script runs itself, through an apt.conf.d drop-in. Bounded: a lock held longer still fails.
+if command -v cloud-init >/dev/null 2>&1; then timeout 600 cloud-init status --wait >/dev/null 2>&1 || log "cloud-init status --wait did not finish: continuing, apt waits for the lock itself"; fi
+printf 'DPkg::Lock::Timeout "600";\n' > /etc/apt/apt.conf.d/99box-lock-timeout 2>/dev/null || log "could not write the apt lock-timeout drop-in: the -o option on each apt command still applies"
+apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=600 install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null || { log "apt FAILED"; exit 10; }
+curl -q -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null && apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs >/dev/null && npm install -g npm@11 >/dev/null || { log "node FAILED"; exit 11; }
 curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o /tmp/tf.zip https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
 echo "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b  /tmp/tf.zip" | sha256sum -c - || { log "terraform checksum FAILED"; exit 12; }
 unzip -oq /tmp/tf.zip -d /usr/local/bin terraform

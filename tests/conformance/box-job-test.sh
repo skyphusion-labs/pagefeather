@@ -735,7 +735,7 @@ R=$T/p-nopf; mkroot "$R" "$here"; rm -rf "$R/pf"; prerun "$R" "$here/box-job.sh"
 ok "m2: no clone (the real box at this point): exit 19, no API call, /root/out holds only STOP.txt and it names the refusal" "$(refused "$R" && [ "$(ls "$R/out")" = STOP.txt ] && grep -q 'site name bl1203pc1202 contains pc1202' "$R/out/STOP.txt" && grep -q 'exit 19' "$R/out/STOP.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/m2.sh" 'trap - EXIT; find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null' ':'
 R=$T/m-p-nopf; mkroot "$R" "$here"; rm -rf "$R/pf"; prerun "$R" "$T/m/m2.sh" SITE_WP=bl1203pc1202
-ok "MUTANT the finalize trap stays armed (the old path): the run ends exit 20 with the reason 'no scan.py/redact.py', not 19 (the test can go red)" "$([ "$(cat "$R/rc")" = 20 ] && grep -q 'no scan.py' "$R/out/STOP.txt" && ! grep -q 'pc1202' "$R/out/STOP.txt" && echo 0 || echo 1)"
+ok "MUTANT the finalize trap stays armed (the old path): the run ends exit 20 with the reason 'no scan.py/redact.py', not 19 (the test can go red)" "$([ "$(cat "$R/rc")" = 20 ] && grep -q 'no scan.py' "$R/out/STOP.txt" && ! grep -q 'exit 19' "$R/out/STOP.txt" && echo 0 || echo 1)"
 
 echo "-- RV-1685 m5: the creds.env key names are an allowlist; any other key refuses the job"
 R=$T/k-stray; mkroot "$R" "$here"; mysql_creds "$R"; echo 'MYSQL_USER=wpadminFIXTURE' >> "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded  # gitleaks:allow (a planted fake)
@@ -1930,6 +1930,11 @@ if b and method == "GET": out(200 if os.path.exists(api + "/bucket." + b.group(1
 if b and method == "DELETE":
     if not os.path.exists(api + "/bucket.nodelete") and os.path.exists(api + "/bucket." + b.group(1)): os.remove(api + "/bucket." + b.group(1))
     out(200)
+sm = re.match(r"workers/(scripts/wp-|dispatch/namespaces/[a-z0-9-]+/scripts/site-)([a-z0-9]+)$", p)
+if sm and method == "GET":   # one site's dispatcher and user Worker: there only when the test made api/up.<name>; api/read.fail makes the read fail
+    if os.path.exists(api + "/read.fail"): out(500, False)
+    nm = ("wp-" if sm.group(1) == "scripts/wp-" else "site-") + sm.group(2)
+    out(200 if os.path.exists(api + "/up." + nm) else 404, os.path.exists(api + "/up." + nm))
 if re.match(r"(workers/dispatch/namespaces/[a-z0-9-]+|workers/scripts/[a-z0-9-]+|storage/kv/namespaces/[0-9a-f]+)$", p) and method == "GET":
     out(200 if os.path.exists(api + "/shared") else 404, os.path.exists(api + "/shared"))
 open(r + "/order.log", "a").write("curl unmodelled %s %s\n" % (method, p)); out(404, False)
@@ -1960,6 +1965,7 @@ EOT
 #!/bin/bash
 [ "$1" = remove ] || exit 2
 echo "site remove $2" >> "$BOX_ROOT/order.log"
+[ ! -e "$BOX_ROOT/site.rc" ] || exit "$(cat "$BOX_ROOT/site.rc")"
 EOT
   printf '#!/usr/bin/env python3\nimport os, sys\nopen(os.environ["BOX_ROOT"] + "/order.log", "a").write("r2_temp %%s\\n" %% " ".join(sys.argv[1:3]))\nopen(sys.argv[4], "w").write("R2_KEY_ID=k\\nR2_SECRET=s\\nR2_SESSION_TOKEN=t\\n")\n' > "$r/pf/deploy/wfp/r2_temp.py"
   printf '#!/bin/bash\necho "empty $1 $2 cred=$([ -s "${R2_CRED_FILE:-}" ] && echo yes || echo no)" >> "$BOX_ROOT/order.log"\n' > "$r/pf/deploy/variants/r2-empty.sh"
@@ -2066,4 +2072,56 @@ ok "MUTANT the make moved after the guard: BS19 goes red" "$(bsorder "$BM/bs11.s
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
 ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] && [ "$(ls "$R3/out")" = STOP.txt ] && echo 0 || echo 1)"
+echo "== D1 (canary c8): a site remove that exits non-zero is live only when a read-back shows the site"
+d1() {  # d1 <root> <script> [file made under api/ before the run]: one site added, its remove exits 2
+  local r=$1; bsroot "$r" yes; echo 2 > "$r/site.rc"; [ -z "${3:-}" ] || : > "$r/api/$3"
+  bsrun "$r" "$2" SITE_KIND=b-dosql BS_SITES=mr1214wb02a
+}
+R=$T/d1-gone; d1 "$R" "$here/box-job.sh"
+ok "D1: remove exit 2 and both reads 404: the site is not live, the stack IS removed (rc 0, shared pieces and bucket gone, down.sh ran)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && [ ! -e "$R/api/bucket.$BSB" ] && [ "$(nlog "$R" 'down SITES')" = 1 ] && ! grep -q 'STILL UP\|BOX STACK KEPT' "$R/out/job.log" && grep -q 'both read 404' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/d1-disp; d1 "$R" "$here/box-job.sh" up.wp-mr1214wb02a
+ok "D1: remove exit 2 and the dispatcher still reads 200: STILL UP, the stack is KEPT, rc 21 (positive control)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/d1-user; d1 "$R" "$here/box-job.sh" up.site-mr1214wb02a
+ok "D1: remove exit 2 and the user Worker still reads 200: STILL UP, KEPT, rc 21" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/d1-fail; d1 "$R" "$here/box-job.sh" read.fail
+ok "D1: remove exit 2 and the reads FAIL (HTTP 500): counted live (STILL UP, KEPT, rc 21)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d1.sh" 'if [ $rx != 0 ] && site_still_up "$s"; then' 'if [ $rx != 0 ]; then'
+R=$T/d1-mut; d1 "$R" "$BM/d1.sh"
+ok "MUTANT a non-zero remove is live without a read-back: the D1 case goes red (the stack is KEPT, rc 21, shared pieces left)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && echo 0 || echo 1)"
+
+echo "== D3 (canaries c9, c10): register_site_values reads a standalone kind from deploy/terraform, not the WfP branch"
+d3() {  # d3 <root> <script>: approach-a; the WfP tfvals are removed, a fake terraform answers ONLY in deploy/terraform
+  local r=$1; mkroot "$r" "$here"; mkdir -p "$r/bin" "$r/pf/deploy/terraform"; rm -f "$r"/tfvals/*
+  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$r/bin/timeout"
+  printf '#!/bin/bash\ncase "$PWD" in */deploy/terraform) printf "STANDALONE-%%s-VALUE" "$3";; *) exit 1;; esac\n' > "$r/bin/terraform"
+  chmod +x "$r/bin/timeout" "$r/bin/terraform"
+  printf 'site_state() { :; }\n' > "$r/pf/deploy/tf-backend.sh"
+  printf '%s\n' 'ADDED=""' 'load_creds' 'register_site_values hbsite > "$BOX_ROOT/rsv.out" 2>&1' > "$r/body.sh"
+  run "$r" "$2" SITE_KIND=approach-a PATH="$r/bin:$PATH"
+}
+R=$T/d3-ok; d3 "$R" "$here/box-job.sh"
+ok "D3: approach-a: all sensitive outputs read through tf_out in the standalone branch (none missing)" "$(grep -q '4 sensitive output(s) registered' "$R/rsv.out" && grep -q 'none missing' "$R/rsv.out" && grep -q 'STANDALONE-admin_password-VALUE' "$R/vals.extra" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d3.sh" 'declare -f tf_out standalone)' 'declare -f tf_out)'
+R=$T/d3-mut; d3 "$R" "$BM/d3.sh"
+ok "MUTANT standalone dropped from declare -f: the D3 case goes red (0 outputs read, all missing)" "$(grep -q '0 sensitive output(s) registered' "$R/rsv.out" && ! grep -q 'STANDALONE' "$R/vals.extra" && echo 0 || echo 1)"
+
+echo "== a job that dies BEFORE the clone ships its own reason (canary 2026-12-16: STOP.txt said only no scan.py)"
+mkdir -p "$T/empty2"
+NB=$T/nc-pre; mkroot "$NB" "$T/empty2"; printf '%s\n' 'ADDED=""' 'log "apt FAILED"' 'exit 10' > "$NB/body.sh"; run "$NB"
+ok "pre-clone death: exit >= 20, only STOP.txt" "$([ "$(cat "$NB/rc")" -ge 20 ] && [ "$(ls "$NB/out")" = STOP.txt ] && echo 0 || echo 1)"
+ok "pre-clone death: STOP.txt carries the real reason (apt FAILED) and the job exit code 10" "$(grep -q 'apt FAILED' "$NB/out/STOP.txt" && grep -q 'job exit code 10' "$NB/out/STOP.txt" && echo 0 || echo 1)"
+ok "pre-clone death: STOP.txt is one printable line cluster (no control bytes)" "$([ -z "$(LC_ALL=C tr -d '[:print:]\n' < "$NB/out/STOP.txt")" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/nc1.sh" '[ ! -f "$S/scan.py" ] && [ -z "$CREDS_LOADED" ]' 'false'
+NM=$T/nc-m1; mkroot "$NM" "$T/empty2"; cp "$NB/body.sh" "$NM/body.sh"; run "$NM" "$BM/nc1.sh"
+ok "MUTANT the log tail removed: the pre-clone test goes red (STOP.txt no longer names apt FAILED)" "$(grep -q 'apt FAILED' "$NM/out/STOP.txt" && echo 1 || echo 0)"
+NA=$T/nc-post; mkroot "$NA" "$T/empty2"
+printf '%s\n' 'ADDED=""' 'load_creds' 'echo "tok $CLOUDFLARE_API_TOKEN and $BROWSER_RUN_TOKEN"' 'log "after load_creds"' 'exit 10' > "$NA/body.sh"; run "$NA"
+ok "post-load_creds death: STOP, only STOP.txt, no log tail and 0 canaries (the raw log holds the tokens)" "$([ "$(cat "$NA/rc")" -ge 20 ] && [ "$(ls "$NA/out")" = STOP.txt ] && ! grep -q 'last log lines' "$NA/out/STOP.txt" && ! leak "$NA/out" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/nc2.sh" '[ ! -f "$S/scan.py" ] && [ -z "$CREDS_LOADED" ]' '[ ! -f "$S/scan.py" ]'
+NN=$T/nc-m2; mkroot "$NN" "$T/empty2"; cp "$NA/body.sh" "$NN/body.sh"; run "$NN" "$BM/nc2.sh"
+ok "MUTANT the CREDS_LOADED guard removed: the post-load_creds test goes red (the tokens LEAK into STOP.txt)" "$(leak "$NN/out" && echo 0 || echo 1)"
+ok "every apt-get in the pre-clone path waits for the dpkg lock (DPkg::Lock::Timeout)" "$([ -z "$(grep -v '^[[:space:]]*#' "$here/box-job.sh" | grep -o 'apt-get [^|&;]*' | grep -v Lock::Timeout)" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/nc3.sh" '&& apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs' '&& apt-get install -yq nodejs'
+ok "MUTANT the nodesource apt-get loses the lock wait: the apt check goes red" "$([ -z "$(grep -v '^[[:space:]]*#' "$BM/nc3.sh" | grep -o 'apt-get [^|&;]*' | grep -v Lock::Timeout)" ] && echo 1 || echo 0)"
+
 echo "$fails failing case(s)"; [ "$fails" = 0 ]
