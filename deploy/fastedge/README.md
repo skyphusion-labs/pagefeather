@@ -62,3 +62,7 @@ the Terraform state, ownership receipt, and operation log private.
 The CLI covers the tested fixture site. General MySQL administration,
 public checkout, external mail, and custom hostnames remain outside
 this workflow.
+
+The packaged CLI completed [the live SQLite lifecycle test](../../docs/results-raw/wasi-gcore-npm-lifecycle-2026-12-16.json).
+The MySQL CLI configuration check runs in CI. The reviewed Azure
+results come from the underlying fixture tools.
