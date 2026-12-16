@@ -84,7 +84,7 @@ def parse_php(text):
     hit, all_, pct = int(ms[0][0]), int(ms[0][1]), float(ms[0][2])
     if all_ == 0 or hit > all_:
         return None
-    return pct
+    return 100.0 * hit / all_  # from the counts: the printed percent has one decimal
 
 
 def parse_lcov(text):
@@ -124,7 +124,7 @@ def measure_errs(measured, floors):
         v = measured.get(k)
         if v is None:
             errs.append("%s coverage: no number (missing or unparsable output); a missing number is a failure" % k)
-        elif k in floors and round(v, 2) < floors[k]:
+        elif k in floors and v + 1e-9 < floors[k]:
             errs.append("%s coverage %.2f %% is below the floor %.2f %%" % (k, v, floors[k]))
     return errs
 
@@ -213,7 +213,7 @@ def main(argv):
     if jerr:
         errs.append("js coverage: " + jerr)
     for k in KEYS:
-        print("coverage %s: %s" % (k, "%.2f %%" % measured[k] if measured[k] is not None else "NO NUMBER"))
+        print("coverage %s: %s" % (k, "%.4f %%" % measured[k] if measured[k] is not None else "NO NUMBER"))
     if not report_only:
         errs.extend(e for e in measure_errs(measured, floors) if not (jerr and e.startswith("js coverage: no number")))
     for e in errs:
