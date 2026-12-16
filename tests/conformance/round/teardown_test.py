@@ -196,7 +196,7 @@ class Leftovers(unittest.TestCase):
         o.vultr["firewall"].update({UUID(6): "pfbox-%s sentinel" % STEM_W, UUID(7): "office"})
         o.azure[HOST_P] = {STEM_P, "keep-me"}
         o.azure[HOST_W] = {"cq0000w-b01"}
-        r = td.leftovers()
+        r = td.leftovers(only=STEMS)
         self.assertEqual(sorted(k for k in r if k != "ignored"), ["azure_rule:" + STEM_P, "firewall:" + STEM_W, "instance:" + STEM_P])
         self.assertTrue(T.all_gone(r), r)
         self.assertEqual(set(o.vultr["instance"]), {UUID(2), UUID(3), UUID(4), UUID(5)})   # residents, another round, a stem not in the record: all still there
@@ -215,7 +215,66 @@ class Leftovers(unittest.TestCase):
         o, td = mk()
         o.vultr["instance"][UUID(1)] = "pfbox-" + STEM_P
         o.stuck.add(UUID(1))
-        self.assertEqual(T.kept_items(td.leftovers()), ["instance:" + STEM_P])
+        self.assertEqual(T.kept_items(td.leftovers(only=STEMS)), ["instance:" + STEM_P])
+
+
+class Isolation(unittest.TestCase):
+    """Ernst #2777 notes 1 and 2, #2778 findings 1 and 3: an ops call that raises costs one item, never the pass."""
+
+    def test_a_raising_ops_call_keeps_that_item_and_the_next_items_still_run(self):
+        o, td = mk()
+        o.tokens[TID("a")] = STEM_W + "-cf"
+        o.vultr["instance"][UUID(1)] = "pfbox-" + STEM_W
+        o.broken.add("azure_list:" + HOST_P)
+        r = td.box(STEM_P, {})   # lane p: no host in the record, so the list of lane p hosts is read and raises
+        self.assertEqual(r["azure_rule"], "kept:OPS_ERROR")
+        self.assertEqual((r["creds"], r["r2"], r["cf"]), ("gone", "gone", "gone"))   # the items after it still ran
+        r2 = td.box(STEM_W, {})                                                          # and the NEXT box is torn down in the same pass
+        self.assertTrue(T.all_gone(r2), r2)
+        self.assertEqual((o.tokens, o.vultr["instance"]), ({}, {}))
+
+    def test_an_unreadable_vultr_list_keeps_the_instance_and_firewall_items_only(self):
+        o, td = mk()
+        o.broken.add("vultr_list")
+        r = td.box(STEM_P, {"token": None})
+        self.assertEqual((r["instance"], r["firewall"]), ("kept:OPS_ERROR", "kept:OPS_ERROR"))
+        self.assertEqual(r["token"], "gone")
+
+    def test_two_tokens_with_the_name_are_both_deleted_by_the_owned_rule(self):
+        o, td = mk()
+        o.tokens[TID("a")] = STEM_P + "-cf"
+        o.tokens[TID("b")] = STEM_P + "-cf"
+        self.assertEqual(td.box(STEM_P, {})["token"], "gone")
+        self.assertEqual(o.tokens, {})
+
+    def test_an_incomplete_token_list_is_kept_never_read_as_none(self):
+        o, td = mk()
+        o.tokens[TID("a")] = STEM_P + "-cf"
+        o.broken.add("token_list")
+        self.assertEqual(td.box(STEM_P, {})["token"], "kept:OPS_ERROR")
+        self.assertEqual(o.tokens, {TID("a"): STEM_P + "-cf"})
+
+    def test_a_404_on_an_azure_rule_needs_a_readable_host_list_that_lacks_it(self):
+        o, td = mk()
+        o.broken.add("azure_list:" + HOST_P)
+        r = td.box(STEM_P, {"azure_host": HOST_P})
+        self.assertEqual(r["azure_rule"], "kept:OPS_ERROR")   # the GET said 404, but a wrong parent also says 404: not proof
+
+    def test_leftovers_needs_the_stems_named_and_the_empty_set_sweeps_nothing(self):
+        o, td = mk()
+        o.vultr["instance"][UUID(1)] = "pfbox-" + STEM_P
+        with self.assertRaises(TypeError):
+            td.leftovers()
+        td.leftovers(only=[])
+        self.assertEqual(o.deletes(), [])
+
+    def test_the_r2_purge_runs_before_the_creds_read(self):
+        o, td = mk()
+        order = []
+        o.r2_purge = lambda s: order.append("r2") or True
+        o.creds_status = lambda s: order.append("creds") or 404
+        td.box(STEM_P, {})
+        self.assertEqual(order, ["r2", "creds"])
 
 
 class Grammar(unittest.TestCase):
@@ -229,4 +288,4 @@ if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
     print("TEARDOWN TESTS: ran %d" % n)
-    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 20 else 1)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 30 else 1)

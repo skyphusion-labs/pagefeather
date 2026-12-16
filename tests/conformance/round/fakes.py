@@ -28,6 +28,7 @@ class FakeOps:
         self.r2_ok = True
         self.cf_clean = True
         self.unreadable = set()
+        self.broken = set()   # names of raw calls that raise: azure_list:<host>, vultr_list, token_list
 
     def deletes(self):
         return [c for c in self.calls if c[0].endswith("_delete")]
@@ -47,6 +48,8 @@ class FakeOps:
 
     def vultr_list(self, what):
         self.calls.append(("vultr_list", what))
+        if "vultr_list" in self.broken:
+            raise RuntimeError("vultr list unreadable")
         return sorted(self.vultr[what].items())
 
     def azure_get(self, host, rule):
@@ -61,6 +64,8 @@ class FakeOps:
 
     def azure_list(self, host):
         self.calls.append(("azure_list", host))
+        if "azure_list:" + host in self.broken or "azure_list" in self.broken:
+            raise RuntimeError("azure list unreadable")
         return sorted(self.azure.get(host, set()))
 
     def cf_token_get(self, tid):
@@ -75,7 +80,9 @@ class FakeOps:
 
     def cf_token_find(self, name):
         self.calls.append(("cf_token_find", name))
-        return next((i for i, n in sorted(self.tokens.items()) if n == name), None)
+        if "token_list" in self.broken:
+            raise RuntimeError("token list not complete")
+        return [i for i, n in sorted(self.tokens.items()) if n == name]
 
     def cf_sweep(self, stem):
         self.calls.append(("cf_sweep", stem))
