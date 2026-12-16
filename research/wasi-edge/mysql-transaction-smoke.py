@@ -59,11 +59,12 @@ def main():
         title, revision = rows[0].split("\t")
         return bytes.fromhex(title).decode(), revision
 
-    def request(body, authorized=True):
+    def request(body, authorized=True, method="POST"):
         headers = {"Content-Type": "application/json"}
         if authorized:
             headers["X-Pagefeather-Probe"] = secret
-        request = Request(path, data=json.dumps(body).encode(), headers=headers, method="POST")
+        data = json.dumps(body).encode() if method == "POST" else None
+        request = Request(path, data=data, headers=headers, method=method)
         start = time.monotonic()
         try:
             response = live.HTTP.open(request, timeout=15)
@@ -72,14 +73,18 @@ def main():
         with response:
             status = response.status
             cache = response.headers.get("Cache-Control", "")
+            age = response.headers.get("Age", "0")
             build = response.headers.get("X-Pagefeather-Build")
             payload = response.read(8192)
-        return status, cache, build, payload, round((time.monotonic() - start) * 1000)
+        return status, cache, age, build, payload, round((time.monotonic() - start) * 1000)
 
     def check(case, reply, expected_status, outcome=None, revision=None):
-        status, cache, build, payload, wall_ms = reply
-        print(json.dumps({"case": case, "status": status, "wall_ms": wall_ms}), flush=True)
-        if status != expected_status or "no-store" not in cache or build != args.build:
+        status, cache, age, build, payload, wall_ms = reply
+        print(json.dumps({"case": case, "status": status, "wall_ms": wall_ms,
+                          "cache_control": cache or None, "build_matches": build == args.build}), flush=True)
+        # FastEdge can omit Cache-Control on error replies. Check the same POST twice below.
+        cache_ok = "no-store" in cache or (status >= 400 and not cache)
+        if status != expected_status or not cache_ok or age != "0" or build != args.build:
             raise RuntimeError(f"{case} returned HTTP {status} or failed the cache or build check")
         if outcome:
             result = json.loads(payload)
@@ -96,6 +101,7 @@ def main():
     revision = secrets.token_hex(16)
     update = {"postId": args.post_id, "metaId": args.meta_id, "expected": original[1],
               "revision": revision, "title": f"Azure FastEdge's café {revision[:8]}"}
+    check("read_method", request(update, method="GET"), 404)
     check("unauthorized", request(update, authorized=False), 404)
     check("invalid", request({**update, "postId": -1}), 400, "invalid")
     if readback() != original:
@@ -104,6 +110,7 @@ def main():
         check("commit", request(update), 200, "committed", revision)
         if readback() != (update["title"], update["revision"]):
             raise RuntimeError("The independent Azure read missed the committed changes")
+        check("identical_request", request(update), 409, "conflict")
         stale = {**update, "revision": secrets.token_hex(16), "title": "Must roll back"}
         check("stale", request(stale), 409, "conflict")
         if readback() != (update["title"], update["revision"]):

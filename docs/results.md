@@ -1106,6 +1106,10 @@ provider still need verification.
 | Gcore WASI WooCommerce deferred email repository build | FastEdge PAYG EUR | 2026-12-16 | n/a | Stage and build the repository fixture. Run the harness with `--woo-deferred-mail --woo-step-logging off`. | Catalog, cart add, signature rejection, and cart read passed. Checkout returned 532 with internal status 3010. |
 | Gcore WASI WooCommerce deferred email optimized repository build | FastEdge PAYG EUR | 2026-12-16 | n/a | Optimize the same packed core with Binaryen and repeat the repository harness. | Catalog, cart add, signature rejection, and cart read passed. Checkout returned 532 with internal status 3010. Provider reads confirmed removal of the disposable resources from all four deferred-email tests. |
 | Gcore WASI WooCommerce hosted deferred mode control | FastEdge PAYG EUR | 2026-12-16 | n/a | Verify the guest has signed state enabled, order-step logging off, and WooCommerce’s deferred callback attached before checkout. | Catalog reported all three modes. Cart add, signature rejection, and cart read passed. Checkout returned 532. Provider reads verified the temporary app, binary, and secrets were gone. |
+| Gcore WASI Azure transaction, initial check | FastEdge PAYG EUR | 2026-12-16 | 4.107.0 | Apply the Azure and FastEdge plans and run `mysql-transaction-smoke.py`. | Azure installed WordPress over verified TLS. FastEdge returned 404 on the unauthorized request and omitted the cache header, which stopped the check before a write. |
+| Gcore WASI Azure transaction and WordPress read-back | FastEdge PAYG EUR | 2026-12-16 | 4.107.0 | Run `mysql-transaction-smoke.py --check-homepage` against the deployed artifact. | Commit, replay rejection, forced rollback, and competing writes passed. Native Azure read-back matched both rows. Three of five WordPress homepage requests showed the winning title. Two returned 532. |
+| Gcore WASI Azure transaction, FastEdge update | FastEdge PAYG EUR | 2026-12-16 | n/a | Apply the replacement binary to the same app. Check the build header, MySQL marker, and both committed Azure rows. | The first five requests still served the prior build. The replacement later served the marker. Native MySQL found both rows unchanged. |
+| Gcore WASI Azure transaction, FastEdge rollback | FastEdge PAYG EUR | 2026-12-16 | n/a | Reapply the original binary. Check the build header, MySQL marker, and both committed Azure rows. | The original build served the marker after rollout. Native MySQL found both rows unchanged. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1182,3 +1186,5 @@ provider still need verification.
 [FastEdge WooCommerce order callback phase results](results-raw/wasi-gcore-woo-order-phases-2026-12-16.json)
 
 [FastEdge WooCommerce deferred email and checkout results](results-raw/wasi-gcore-woo-deferred-email-2026-12-16.json)
+
+[FastEdge Azure transaction and lifecycle results](results-raw/wasi-gcore-azure-transaction-2026-12-16.json)

@@ -183,6 +183,19 @@ confirmed that the hosted guest registered the deferred WooCommerce
 email callback and used the requested checkout settings.
 [FastEdge WooCommerce deferred mail results](../../docs/results-raw/wasi-gcore-woo-deferred-email-2026-12-16.json)
 
+A fresh Azure Flexible Server accepted a protected transaction from
+the Terraform-managed FastEdge app. The write changed a WordPress
+post title and its revision metadata together. A stale write rolled
+back after trying to change the title. Two competing writes left
+exactly one winner. Native MySQL verified both rows. Three of five
+WordPress homepage requests showed the winning title. Two returned
+HTTP 532. The FastEdge app kept its ID through an update and rollback.
+Both deployed builds served the MySQL marker after rollout and kept
+the Azure rows. General WordPress admin writes still use the
+single-query bridge. MySQL admin, reliable homepage serving, and hosted
+checkout remain open.
+[FastEdge Azure transaction results](../../docs/results-raw/wasi-gcore-azure-transaction-2026-12-16.json)
+
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent
 read-back for durable writes. Keep credentials, fixture exports, and

@@ -1109,5 +1109,8 @@ checksum. It checks access, cache headers, commit, rollback, and
 competing writes. Pass `--check-homepage` to check the winning title in
 five hosted WordPress responses.
 The independent Azure connection checks both rows after each write.
+FastEdge can omit `Cache-Control` on an error response. The smoke
+requires `no-store` on successful writes and repeats the exact
+commit request to verify that the relay rejects its stale revision.
 The route covers one controlled update to a fixture post. WordPress
 admin writes still use the single-statement bridge.
