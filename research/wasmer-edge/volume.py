@@ -8,21 +8,32 @@ import subprocess
 from urllib.parse import urlsplit
 
 MOUNT = '/app/wp-content/uploads'
-REMOTE = 'pfwasmer:uploads'
 
 
 class UploadVolume:
     def __init__(self, provider, app, config, package):
         self.origin = provider.origin(app, config, package)
+        volumes = json.loads(provider.cli('app', 'volume', 'list', app, '--format', 'json',
+                                          '--color', 'never', cwd=package))
+        if not isinstance(volumes, list) or any(not isinstance(volume, dict) for volume in volumes):
+            raise ValueError('Wasmer returned an unexpected volume list')
+        uploads = [volume for volume in volumes
+                   if volume.get('name') == 'uploads' and volume.get('mount_path') == MOUNT]
+        if len(uploads) != 1 or uploads[0].get('s3_enabled') is not True:
+            raise ValueError("Enable S3 access for this app's Wasmer uploads volume")
+        volume_id = uploads[0].get('volume_id')
+        if not isinstance(volume_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,61}[a-z0-9]', volume_id):
+            raise ValueError('Wasmer did not return a usable S3 volume ID')
+        self.remote = 'pfwasmer:' + volume_id
         records = json.loads(provider.cli('app', 'volume', 'credentials', app, '--format', 'json',
                                           '--color', 'never', cwd=package))
         if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
             raise ValueError('Wasmer returned an unexpected volume credential list')
-        uploads = [record for record in records
+        matches = [record for record in records
                    if record.get('app_name') == config['name'] and record.get('volume') == MOUNT]
-        if len(uploads) != 1:
+        if len(matches) != 1:
             raise ValueError("Enable S3 access for this app's Wasmer uploads volume")
-        record = uploads[0]
+        record = matches[0]
         endpoint = record.get('endpoint')
         if not isinstance(endpoint, str) or not re.fullmatch(r'https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?(?:/[a-zA-Z0-9._~/-]*)?', endpoint):
             raise ValueError('Wasmer did not return an HTTPS volume endpoint')
@@ -43,11 +54,14 @@ class UploadVolume:
             RCLONE_CONFIG_PFWASMER_ACCESS_KEY_ID=access,
             RCLONE_CONFIG_PFWASMER_SECRET_ACCESS_KEY=secret,
             RCLONE_CONFIG_PFWASMER_ACL='private',
+            # Wasmer's S3 endpoint returned HTTP 500 for ListObjects on the live volume.
+            RCLONE_CONFIG_PFWASMER_LIST_VERSION='2',
         )
 
     def rclone(self, *args):
         result = subprocess.run(
-            ['rclone', '--config', os.devnull, '--s3-no-check-bucket', *args],
+            # Wasmer returns nested keys in flat listings. Request a recursive listing.
+            ['rclone', '--config', os.devnull, '--s3-no-check-bucket', '--fast-list', *args],
             env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         if result.returncode:
@@ -55,8 +69,8 @@ class UploadVolume:
 
     def download(self, directory):
         directory.mkdir(mode=0o700)
-        self.rclone('copy', REMOTE, str(directory))
-        self.rclone('check', '--download', REMOTE, str(directory))
+        self.rclone('copy', self.remote, str(directory))
+        self.rclone('check', '--download', self.remote, str(directory))
 
     def upload(self, directory):
         if directory.is_symlink() or not directory.is_dir():
@@ -66,6 +80,6 @@ class UploadVolume:
             if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                 raise ValueError(f'The upload copy contains a link or special file: {path.name}')
         # Allow retries with files already copied in full, and reject differences before a write.
-        self.rclone('check', '--download', '--one-way', REMOTE, str(directory))
-        self.rclone('copy', '--ignore-existing', str(directory), REMOTE)
-        self.rclone('check', '--download', str(directory), REMOTE)
+        self.rclone('check', '--download', '--one-way', self.remote, str(directory))
+        self.rclone('copy', '--ignore-existing', str(directory), self.remote)
+        self.rclone('check', '--download', str(directory), self.remote)

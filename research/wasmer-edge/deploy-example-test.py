@@ -9,7 +9,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import bundle
 
@@ -153,15 +153,31 @@ class DeploymentTest(unittest.TestCase):
         record = {'app_name': 'site', 'volume': '/app/wp-content/uploads',
                   'access_key': 'fixture-key', 'secret_key': 'fixture-value',
                   'endpoint': 'https://fixture.wasmer.app'}
-        provider.cli.return_value = json.dumps([{**record, 'volume': '/app/other'}, record])
+        volume_id = 'a234bbee972634297be9d374d57624c18'
+        volumes = json.dumps([
+            {'name': 'uploads', 'mount_path': '/app/wp-content/uploads', 'volume_id': volume_id,
+             's3_enabled': True},
+        ])
+        provider.cli.side_effect = [volumes, json.dumps([{**record, 'volume': '/app/other'}, record])]
         with patch.dict(os.environ, {'RCLONE_CONFIG_PFWASMER_ENDPOINT': 'https://example.test',
                                      'AWS_ENDPOINT_URL': 'https://example.test'}):
             volume = example.UploadVolume(provider, self.app, self.config, self.package)
         self.assertEqual(volume.env['RCLONE_CONFIG_PFWASMER_ENDPOINT'], record['endpoint'])
         self.assertNotIn('AWS_ENDPOINT_URL', volume.env)
-        provider.cli.assert_called_once_with('app', 'volume', 'credentials', self.app, '--format', 'json',
-                                             '--color', 'never', cwd=self.package)
-        provider.cli.return_value = json.dumps([{**record, 'endpoint': 'https://fixture.r2.cloudflarestorage.com./'}])
+        self.assertEqual(volume.env['RCLONE_CONFIG_PFWASMER_LIST_VERSION'], '2')
+        with patch('volume.subprocess.run') as rclone:
+            rclone.return_value.returncode = 0
+            volume.rclone('check', '--download', volume.remote, str(self.run))
+        argv = rclone.call_args.args[0]
+        self.assertIn('--fast-list', argv)
+        self.assertIn('pfwasmer:' + volume_id, argv)
+        self.assertEqual(provider.cli.call_args_list, [
+            call('app', 'volume', 'list', self.app, '--format', 'json', '--color', 'never', cwd=self.package),
+            call('app', 'volume', 'credentials', self.app, '--format', 'json', '--color', 'never', cwd=self.package),
+        ])
+        provider.cli.side_effect = [
+            volumes, json.dumps([{**record, 'endpoint': 'https://fixture.r2.cloudflarestorage.com./'}]),
+        ]
         with self.assertRaisesRegex(ValueError, 'Wasmer volume'):
             example.UploadVolume(provider, self.app, self.config, self.package)
 

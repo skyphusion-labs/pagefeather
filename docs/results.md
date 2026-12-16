@@ -869,3 +869,23 @@ allowed by individual Azure firewall rules for this run.
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
 | WASIX Wasmer release and upload volume | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the [volume smoke](../tests/wasix-edge/README.md#persistent-volume-and-release-smoke) on Wasmer CLI 7.6.0 with engine `29856dd9`. Publish a preview with `--no-default`, activate it, and roll back. Repeat the switch with the research release script. | The same 32-byte PHP-written file was readable from the default and preview URLs, after activation, and after rollback. The active version and the PHP response agreed at both switches. The disposable app was absent after deletion and Wasmer reported zero volume storage. The fixture tested the mount itself. |
+
+## WASIX Wasmer uploads recovery over S3
+
+Use Wasmer CLI 7.6.0 and rclone 1.76.1. Stage the pinned WordPress
+package with WASIX engine `29856dd9` and an uploads volume. The app
+uses its generated hostname and stays private. The drill exercises
+the mounted volume and the PHP HTTP server. It leaves MySQL unused.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer uploads recovery, default listing | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the [volume recovery check](../tests/wasix-edge/README.md#wasmer-s3-uploads-recovery) against CLI commit `20ee82d3`. | Wasmer issued S3 credentials. The restore stopped before upload because the endpoint returned HTTP 500 for ListObjects. |
+| Wasmer uploads recovery, V2 listing | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the volume recovery check with ListObjectsV2 selected. | The upload reached S3, but the byte check missed nested keys. The endpoint returned nested object names with the directory delimiter. |
+| Wasmer uploads recovery, recursive listing by name | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the volume recovery check with ListObjectsV2 and recursive listing, targeting the name `uploads`. | S3 checks and download passed. The PHP server returned 404 for the uploaded image and font. A separate S3 bucket had both files. The mounted volume ID was empty. |
+| Wasmer uploads recovery, recursive listing by ID | Wasmer Free in Roubaix | 2026-12-16 | n/a | Run the volume recovery check with ListObjectsV2 and recursive listing against the volume ID from the app. | Both files matched through S3 and authenticated HTTPS. Without authentication, both returned 404. A retry passed. A conflicting retry stopped before writes. |
+
+Wasmer confirmed the app was absent after deletion. The diagnostic alias
+held no test files before deletion. Its empty bucket returned HTTP 500
+to DeleteBucket.
+
+[File hashes and HTTP results](results-raw/wasix-wasmer-volume-s3-2026-12-16.json)

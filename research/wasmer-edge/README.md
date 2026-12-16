@@ -114,8 +114,8 @@ before backup and keep them paused until the archive is complete.
 For an app with a persistent volume, install rclone and enable
 [S3 access](https://docs.wasmer.io/edge/learn/volumes/#remotely-accessing-volumes)
 for the app's `uploads` volume in Wasmer. The CLI reads credentials
-for that volume on the recorded app. It uses them only for the copy
-and byte check.
+for that volume on the recorded app. It copies to the volume ID that
+Wasmer reports for the WordPress mount and verifies the file bytes.
 
 ```sh
 python3 research/wasmer-edge/deploy-example.py backup "$scratch/site" \

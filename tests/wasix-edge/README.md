@@ -51,3 +51,23 @@ same verifier without `--write` on the default URL with `A` and on
 the preview URL with `B`. Activate `B`, then activate `A` again. Read
 the receipt at the default URL after each switch. Delete the disposable
 app and its upload volume after the test.
+
+## Wasmer S3 uploads recovery
+
+Use a new disposable app named `pf-wasmer-s3-*` in Roubaix. Follow the
+[Wasmer deployment workflow](../../research/wasmer-edge/README.md) up
+to `deploy --stage-only` with persistent uploads. This drill keeps the
+app private and uses synthetic files. The stage-only path leaves the
+database unused.
+
+```sh
+wasmer app volume enable-s3 "$owner/$app" --volume uploads
+python3 tests/wasix-edge/volume-transfer-check.py "$scratch/run" \
+  --token-file "$token_file" --output "$scratch/proof"
+```
+
+The test verifies a nested image and font through S3 and through
+authenticated PHP HTTP requests. It repeats the upload, changes one
+local fixture, and confirms the conflicting retry leaves the remote
+files unchanged. The JSON proof records the file hashes. Remove the
+test app and volume after the drill.
