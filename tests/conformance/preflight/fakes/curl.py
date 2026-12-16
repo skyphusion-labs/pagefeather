@@ -11,7 +11,7 @@ State it reads (all set by tests/conformance/preflight.py):
   PF_PREFLIGHT_PRODUCTS   the product count the fake Store API answers
   PF_PREFLIGHT_NETLOG     where an unmodelled call, or a credential that is not a preflight fake, is recorded
 Fake sites live under $PF_PREFLIGHT_ROOT/fake-state/<site> (made by the fake deploy scripts)."""
-import datetime, json, os, re, sys, urllib.parse
+import datetime, json, os, re, sys, urllib.parse, gzip
 
 ROOT = os.environ.get("PF_PREFLIGHT_ROOT", "")
 NETLOG = os.environ.get("PF_PREFLIGHT_NETLOG", "")
@@ -149,7 +149,7 @@ def main():
         if fx and os.path.exists(fx):
             have = {l.strip() for l in open(fx) if l.strip()}
         if (o["method"] or "GET") == "GET" and bucket_key in have:
-            done(200, b"-- preflight fake sample store --\n")
+            done(200, gzip.compress(b"-- preflight fake sample store --\n"))
         done(404, b"<Error><Code>NoSuchKey</Code></Error>")
     if host.endswith(".workers.dev"):
         site = host.split(".")[0]

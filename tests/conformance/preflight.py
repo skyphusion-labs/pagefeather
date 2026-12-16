@@ -215,10 +215,10 @@ def job_inputs(text):
 
 
 def token_budget(inp):
-    """The time the token must outlive: the formula of box-job.sh (suite arms at ARM_SECS, serial 1800, cache 2700, 7200)."""
+    """The time the token must outlive: the formula of box-job.sh (suite arms at ARM_SECS, serial 1800, cache 2700, import 5400, 7200)."""
     arms = inp.get("ARMS", "wp wc wc-api").split()
     secs = int(inp.get("ARM_SECS", "36000"))
-    return sum(a in SUITE_ARMS for a in arms) * secs + (1800 if "serial" in arms else 0) + (2700 if "cache" in arms else 0) + 7200
+    return sum(a in SUITE_ARMS for a in arms) * secs + (1800 if "serial" in arms else 0) + (2700 if "cache" in arms else 0) + (5400 if "import" in arms else 0) + 7200
 
 
 # ---- static checks ---------------------------------------------------------------------------------------------------
@@ -366,7 +366,7 @@ def fake_creds(job, lane, inp):
     acct = (lane["account"] + "0123456789abcdef0123456789abcdef")[:32]
     c = {"CLOUDFLARE_API_TOKEN": "pfpreflight-token-" + "a" * 20, "CLOUDFLARE_ACCOUNT_ID": acct, "BROWSER_RUN_TOKEN": "pfpreflight-browser-" + "b" * 20}
     kind, tag = inp.get("SITE_KIND", "b-dosql"), inp.get("SITE_TAG", "bl1203")
-    if kind != "b-dosql":
+    if kind not in ("b-dosql", "paid-dosql"):   # the two tiers with no MySQL
         azure = inp.get("MYSQL_PROVIDER", "planetscale") == "azure"
         c["MYSQL_HOST"] = lane.get("mysql_host", par.SPRINT_AZURE_HOST) if azure else "fakeregion.connect.psdb.cloud"
         c["PLACEMENT"] = "aws:us-east-1"
@@ -431,6 +431,8 @@ def expected_evidence(inp):
             need.append("serial.csv.txt")
         elif a == "cache":
             need += ["cache-check.log.txt", "oc-evidence.json"]
+        elif a == "import":
+            need.append("import-result.txt")
     return need
 
 

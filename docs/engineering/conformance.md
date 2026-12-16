@@ -118,6 +118,11 @@ always 1.
   post already trashed by another worker) against 18 of 18 with 1. Run more suites on more sites at once for speed, never
   more workers on one site.
 
+## Two more box-job kinds for sprint mr1214 (Part of #2548)
+
+- `SITE_KIND=paid-dosql` is b-dosql on Workers Paid (the "Paid DO" tier of `vps-run.sh`, `PF_TIER="Paid DO"`): `deploy/deploy.sh VARIANT=b-dosql`, a standalone Worker with the Durable Object SQLite, no MySQL, state in R2 like approach A, no WfP stack names. `SITE_KIND=b-dosql` stays the WfP tier. The rc1212 rows ran only the WfP one (b13); the Paid DO rows of sb1120 (#759) were run by hand. The wp arm loads the sample store with `load-sample-store.sh SITE_SOURCE=deploy`; `WP_STORE=preloaded` is refused. Not run live yet: the first run is the proof.
+- `ARMS=import` (tier `a` only, the only arm of its job) is the WfP kind a `site import` route (`deploy/wfp/README.md` steps 1 to 4) for pagefeather#2511: a plain kind a site, the dry run (rc recorded), `site update` with `IMPORT_*` and `REPLACE_INPUTS=1` (must exit 0 with no "NOT recorded" line), `site import` with `A_LOAD_VIA=mysql`, the Store API product count and the home page, then a plain `site update`. The verdicts are in `import-result.txt`. The source is the sample store dump and the `prepare-content.sh` wp-content, not a stock WordPress site. Its token budget is one 5400 s bound plus 7200 s. Not run live yet.
+
 ## Does a site keep its uploads? (media_probe.py)
 
 The wp suite's only media spec tests a FAILED upload, so it passes with or without durable media (measured on `cf759f`,

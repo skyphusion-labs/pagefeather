@@ -244,7 +244,7 @@ finalize() {
   set +e; set +o pipefail
   log "finalize start (job rc $rc)"
   [ -z "$PROG_PID" ] || kill "$PROG_PID" 2> /dev/null
-  if [ "$rc" = 0 ]; then progress_state - job done; else progress_state - job stopped "job rc $rc at step ${FAILED_STEP:-before the first step}"; fi
+  if [ "$rc" = 0 ]; then progress_state - job "done"; else progress_state - job stopped "job rc $rc at step ${FAILED_STEP:-before the first step}"; fi
   teardown_all
   cp "$RT/findings-prep.txt" "$O/findings-prep.txt" 2> /dev/null || true
   cp "$RAW" "$O/job.log" || true
@@ -460,7 +460,7 @@ fetch_logs() {  # fetch_logs <script> <from_s> <to_s> <file> <budget_s>: the Wor
 }
 
 sweep_join() {  # sweep_join <cfg> <raw> <logf> <from_s>: keep the rows, read the logs of the run once, join. A read that cannot be made is NOT RUN, never a lost row.
-  local cfg=$1 raw=$2 logf=$3 from=$4 room settle budget   # LOGSVC (set in run_cfg): the Workers Logs service, the user script for a WfP cell
+  local cfg=$1 raw=$2 logf=$3 from=$4 room settle budget   # the Workers Logs service is the global set once per cell, never a variable of this function
   cp "$raw" "$O/raw-$cfg.jsonl"   # the rows are shipped whatever the read does
   # the token ends at DEADLINE + 900: the read must end by DEADLINE + 420, so teardown keeps 480 s. settle and budget share the room.
   room=$(( DEADLINE + 420 - $(epoch) ))
