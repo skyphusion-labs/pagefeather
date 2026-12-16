@@ -43,6 +43,24 @@ entries=()
 tmp=""
 trap '[ -z "$tmp" ] || rm -f "$tmp" "$tmp.err"' EXIT
 
+# Reads the list into entries. Sets reason and returns 1 on a list this script does not accept (entries is then empty).
+load_list() {
+  entries=()
+  if [ ! -s "$list" ]; then reason="path list $list is missing or empty"; return 1; fi
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    if ! [[ $line =~ ^[A-Za-z0-9._/-]+$ ]] || [[ $line == /* || $line == *..* ]]; then
+      reason="path list has an entry this script does not accept"; entries=(); return 1
+    fi
+    # a directory written without its trailing slash would match only a file of that exact name, so a change under it would skip: refuse the list
+    if [[ $line != */ && -d $line ]]; then reason="path list entry $line is a directory written without a trailing slash"; entries=(); return 1; fi
+    entries+=("$line")
+  done < "$list"
+  if [ "${#entries[@]}" -eq 0 ]; then reason="path list has no entry"; return 1; fi
+  return 0
+}
+
 # Sets verdict and reason. It starts at run and changes to skip only at the very end, on positive evidence.
 decide() {
   case "$event" in
@@ -53,18 +71,7 @@ decide() {
   if ! [[ $base =~ ^[0-9a-f]{40}$ && $head =~ ^[0-9a-f]{40}$ ]]; then
     reason="no usable base or head sha"; return
   fi
-  if [ ! -s "$list" ]; then reason="path list $list is missing or empty"; return; fi
-  local line
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in ''|'#'*) continue ;; esac
-    if ! [[ $line =~ ^[A-Za-z0-9._/-]+$ ]] || [[ $line == /* || $line == *..* ]]; then
-      reason="path list has an entry this script does not accept"; entries=(); return
-    fi
-    # a directory written without its trailing slash would match only a file of that exact name, so a change under it would skip: refuse the list
-    if [[ $line != */ && -d $line ]]; then reason="path list entry $line is a directory written without a trailing slash"; entries=(); return; fi
-    entries+=("$line")
-  done < "$list"
-  if [ "${#entries[@]}" -eq 0 ]; then reason="path list has no entry"; return; fi
+  load_list || return
   tmp=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cibox.XXXXXX") || { reason="no temp file"; return; }
   git diff --name-only --no-renames -z "$base...$head" > "$tmp" 2> "$tmp.err"
   local rc=$?
@@ -106,4 +113,19 @@ fi
 unset BOX_NO_MUTANTS BOX_SUBSUITE BOX_PART NP_SHARD
 if [ -n "$part" ]; then export BOX_PART="$part"; fi
 if [ -n "$lc_was_set" ]; then export LC_ALL="$lc_was"; else unset LC_ALL; fi
+# The suite runs from a COPY of the tree that holds only the paths of the list (#2692), on every event. A read outside the list then finds
+# nothing and fails the suite, so the list cannot rot: a path the suite needs but the list lacks is a red check, not a silent skip later.
+# An unusable list (missing, odd) runs the suite on the whole tree, as before. A listed path that is not in the tree is skipped here;
+# tests/ci/cibox_run_test.py checks every entry of the real list against the real tree.
+if [ "${#entries[@]}" -eq 0 ]; then load_list || true; fi
+if [ "${#entries[@]}" -gt 0 ]; then
+  copy=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cibox-copy.XXXXXX") || { echo "cibox: FAILED: no temp dir for the copy"; exit 1; }
+  for e in "${entries[@]}"; do
+    src=${e%/}
+    [ -e "$src" ] || continue
+    mkdir -p "$copy/$(dirname "$src")" && cp -R "$src" "$copy/$(dirname "$src")/" || { echo "cibox: FAILED: could not copy $e"; exit 1; }
+  done
+  echo "cibox: running the suite from a copy that holds only the ${#entries[@]} paths of $list: $copy"
+  cd "$copy" || exit 1
+fi
 exec python3 -I tools/box/tests/box-test.py

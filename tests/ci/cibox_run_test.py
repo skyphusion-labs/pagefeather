@@ -97,7 +97,7 @@ def put(repo, rel, body="x\n"):
         f.write(body if isinstance(body, bytes) else body.encode())
 
 
-def make_repo(name, script=SCRIPT, lst=LIST, suite_rc=0):
+def make_repo(name, script=SCRIPT, lst=LIST, suite_rc=0, read=None):
     """A repo with one base commit on main: the script, the list, a stub suite, a docs file, a box file."""
     repo = os.path.join(SCRATCH, name)
     os.makedirs(repo)
@@ -105,7 +105,7 @@ def make_repo(name, script=SCRIPT, lst=LIST, suite_rc=0):
     put(repo, "tests/ci/cibox-run.sh", script)
     if lst is not None:
         put(repo, "tests/ci/cibox-paths.txt", lst)
-    put(repo, "tools/box/tests/box-test.py", "import os, sys\nprint('SUITE-RAN')\nprint('KNOBS=[%s][%s] LC=[%s]' % (os.environ.get('BOX_NO_MUTANTS', ''), os.environ.get('BOX_SUBSUITE', ''), os.environ.get('LC_ALL', 'unset')))\nprint('PART=[%s] NPSHARD=[%s]' % (os.environ.get('BOX_PART', ''), os.environ.get('NP_SHARD', '')))\nsys.exit(SUITE_RC)\n".replace("SUITE_RC", str(suite_rc)))
+    put(repo, "tools/box/tests/box-test.py", "import os, sys\nprint('SUITE-RAN')\nprint('KNOBS=[%s][%s] LC=[%s]' % (os.environ.get('BOX_NO_MUTANTS', ''), os.environ.get('BOX_SUBSUITE', ''), os.environ.get('LC_ALL', 'unset')))\nprint('PART=[%s] NPSHARD=[%s]' % (os.environ.get('BOX_PART', ''), os.environ.get('NP_SHARD', '')))\nprint('SEES notes=%s lib=%s conf=%s' % (os.path.exists('notes/a.txt'), os.path.exists('deploy/wfp/lib.sh'), os.path.exists('tests/conformance/scan.py')))\nif READ: open(READ).read()\nsys.exit(SUITE_RC)\n".replace("SUITE_RC", str(suite_rc)).replace("READ", repr(read) if read else "None"))
     put(repo, "deploy/wfp/lib.sh", "lib\n")
     put(repo, "tests/conformance/scan.py", "scan\n")
     put(repo, "tools/box/tests/old.py", "a rename needs content that is identical, so git sees the move\n" * 5)
@@ -272,6 +272,19 @@ def cases(script, lst, tag):
     out.append(("a BOX_PART and an NP_SHARD of the caller with no argument are dropped before the suite", "PART=[] NPSHARD=[]" in res[2]))
     res = run(r, "schedule", sha(r, "main"), sha(r, "HEAD"), extra={"BOX_PART": "3", "NP_SHARD": "A"}, args=("2",))
     out.append(("a BOX_PART of the caller is replaced by the argument, and its NP_SHARD is dropped", "PART=[2] NPSHARD=[]" in res[2]))
+    # #2692: the suite runs from a copy that holds only the paths of the list, on every event; a read outside the list fails
+    for ev in ("pull_request", "schedule"):
+        res = pr_case(repo(), lambda r: put(r, "tools/box/box.py"), ev)
+        out.append(("%s: the suite runs from a copy that holds the listed paths and not an unlisted file" % ev, "SEES notes=False lib=True conf=True" in res[2]))
+    res = pr_case(repo(), lambda r: put(r, "tools/box/box.py"), "merge_group", True)
+    out.append(("merge_group: the suite runs from the copy", "SEES notes=False lib=True conf=True" in res[2]))
+    r2 = make_repo("%s-readout" % tag, script, lst, read="notes/a.txt")
+    want("PLANTED a suite that reads a file outside the list fails the step (not exit 0)", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 1, True)
+    r2 = make_repo("%s-readin" % tag, script, lst, read="deploy/wfp/lib.sh")
+    want("a suite that reads a listed file passes", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 0, True)
+    r2 = make_repo("%s-oddlist" % tag, script, "docs/*\n")
+    res = pr_case(r2, lambda r: put(r, "notes/a.txt", "changed\n"))
+    out.append(("an unusable list runs the suite on the whole tree (no copy)", "SEES notes=True" in res[2]))
     # the step summary carries the verdict line
     r = repo()
     summ = os.path.join(SCRATCH, "summary-%s" % tag)
@@ -307,8 +320,8 @@ def main():
     RC = 'if [ "$rc" -ne 0 ]; then'
     ZERO = 'if [ "$n" -eq 0 ]; then reason="the diff lists no file"; return; fi'
     SHA = 'if ! [[ $base =~ ^[0-9a-f]{40}$ && $head =~ ^[0-9a-f]{40}$ ]]; then'
-    LST = 'if [ ! -s "$list" ]; then reason="path list $list is missing or empty"; return; fi'
-    NOENT = 'if [ "${#entries[@]}" -eq 0 ]; then reason="path list has no entry"; return; fi'
+    LST = 'if [ ! -s "$list" ]; then reason="path list $list is missing or empty"; return 1; fi'
+    NOENT = 'if [ "${#entries[@]}" -eq 0 ]; then reason="path list has no entry"; return 1; fi'
     mutants = [
         ("no --no-renames", [(GD, GD.replace(" --no-renames", ""))]),
         ("no -z (line output)", [(GD, GD.replace(" -z", ""))]),
@@ -331,6 +344,10 @@ def main():
         ("part 2 runs whatever the decision says", [('\ndecide\n[ -z "$tmp" ]', '\ndecide; [ "$part" != 2 ] || verdict=run\n[ -z "$tmp" ]')]),
         ("LC_ALL is not put back", [('if [ -n "$lc_was_set" ]; then export LC_ALL="$lc_was"; else unset LC_ALL; fi\n', "")]),
         ("a directory without its slash is accepted", [('if [[ $line != */ && -d $line ]]; then', "if false; then")]),
+        ("no copy: the suite runs on the whole tree", [('  cd "$copy" || exit 1\n', "")]),
+        ("the copy holds nothing of a directory entry", [('cp -R "$src" "$copy/$(dirname "$src")/" ||', 'true ||')]),
+        ("a failed copy is not a failure", [('{ echo "cibox: FAILED: could not copy $e"; exit 1; }', "true")]),
+        ("the copy is skipped when the event is not a pull request", [('if [ "${#entries[@]}" -eq 0 ]; then load_list || true; fi\n', "")]),
         ("the verdict starts at skip", [('verdict=run\nreason="decision not reached"', 'verdict=skip\nreason="decision not reached"')]),
     ]
     for name, edits in mutants:
