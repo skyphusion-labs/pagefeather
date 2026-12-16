@@ -2245,7 +2245,7 @@ ok "MUTANT the candidate gate does not stop the run: the D7 c15 stuck case goes 
 echo "-- c15 (p-upgrade-a): the old-release add is retried once, and only on the grants guard 404"
 uoa() {  # uoa <name> <script> <attempt1 log line> <attempt2 rc>: the real upgrade_old_add with addsite, sleep and log stubbed; <dir>/calls records each add and sleep
   local d=$T/uoa-$1 sc=$2; mkdir -p "$d/o"; : > "$d/calls"
-  ( O=$d/o; SITE_WP=s1; PFD_OLD=/old; ADDED=" s1"; L1=$3; R2=$4
+  ( O=$d/o; ROOT=$d; SITE_WP=s1; PFD_OLD=/old; ADDED=" s1"; L1=$3; R2=$4; mysql_tier() { return 1; }
     eval "$(fn "$sc" upgrade_old_add)"
     log() { echo "LOG $*" >> "$d/log"; }; sleep() { echo "sleep $1" >> "$d/calls"; }
     addsite() { local n; n=$(grep -c '^add' "$d/calls"); echo "add $n" >> "$d/calls"
@@ -2265,6 +2265,59 @@ ok "MUTANT the retry fires on any failure: UOA3 goes red (a second add runs afte
 mutate "$here/box-job.sh" "$BM/uoa3.sh" "  if grep -qF 'grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after' \"\$la\" 2>/dev/null; then" "  if false; then"
 uoa mutnone "$BM/uoa3.sh" "$G404" 0
 ok "MUTANT the retry is removed: UOA1 goes red (the 404 failure ends rc 1 with one add)" "$([ "$(cat "$T/uoa-mutnone/rc")" = 1 ] && [ "$(grep -c '^add' "$T/uoa-mutnone/calls")" = 1 ] && echo 0 || echo 1)"
+echo "-- c15 (ernst review 6379340184 F1, F2): the REAL addsite and failed_site_remove under the retry; only deploy.sh, the network and site_remove are stubbed"
+uoar() {  # uoar <dir> <script> <kind> <modes: one per deploy, 404|ok|fail> <remove rc>: upgrade_old_add, addsite, failed_site_remove, deploy_site real
+  local sc=$2 AR=$1 kind=$3 modes=$4 rmrc=${5:-0}
+  mkdir -p "$AR/pf/deploy/wfp" "$AR/stage"; echo "$modes" > "$AR/modes"; : > "$AR/seq"
+  printf 'ACCOUNT_ID=32ce15b8c0ffee001122334455667788\n' > "$AR/pf/deploy/wfp/reference.env"
+  ln -sf "$here/../../deploy/wfp/grants_check.py" "$AR/pf/deploy/wfp/grants_check.py"
+  cat > "$AR/pf/deploy/deploy.sh" <<'STUB'
+#!/bin/bash
+echo x >> "$AR/seq"; n=$(wc -l < "$AR/seq" | tr -d ' ')
+echo "deploy $n" >> "$AR/deploys"
+m=$(awk -v n="$n" '{print $n}' "$AR/modes")
+case $m in
+  404) echo "grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after 1 tries ... REFUSED (fail closed)"; exit 1;;
+  fail) echo "terraform apply FAILED"; exit 1;;
+  *) exit 0;;
+esac
+STUB
+  chmod +x "$AR/pf/deploy/deploy.sh"
+  printf 'CLOUDFLARE_API_TOKEN=x\n' > "$AR/creds.env"; mysql_creds "$AR"; printf '%s' "$GOODG" > "$AR/grants.json"
+  ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; PFD_OLD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; MYSQL_PROVIDER=planetscale; SITE_KIND=$kind; ARMS="wp wc wc-api upgrade"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=; OBJECT_CACHE_L2=; BOOT_SQL_PREFETCH=
+    SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=200; STATE_CODE=200; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
+    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite upgrade_old_add; do eval "$(fn "$sc" $f)"; done
+    log() { echo "LOG $*" >> "$AR/log"; }; sleep() { echo "sleep $1" >> "$AR/calls"; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
+    state_code() { echo "$STATE_CODE"; }; site_remove() { echo "$1" >> "$AR/removes"; return "$REMOVE_RC"; }
+    curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then cat "$AR/grants.json" > "$o"; fi; printf %s "$GRANTS_CODE"; }
+    upgrade_old_add; echo $? > "$AR/rc"; echo "$ADDED" > "$AR/added" ) > "$AR/harness.out" 2>&1
+}
+uoar_ok() {  # the dir holds: rc, number of deploys, the site once or never in ADDED
+  local d=$1; echo "$(cat "$d/rc") $(grep -c '^deploy' "$d/deploys" 2>/dev/null || true) $(tr ' ' '\n' < "$d/added" | grep -cx bl1203a || true) $([ -e "$d/tier.stop" ] && echo stop || echo free) $(grep -c 'site add bl1203a failed' "$d/jobfail.txt" 2>/dev/null || true)"
+}
+A=$T/uoar-pass; uoar "$A" "$here/box-job.sh" approach-a "404 ok" 0
+ok "UOB1: MySQL tier, a 404 line then success: two deploys, rc 0, the site in ADDED once, tier.stop cleared, the failed-add line dropped from jobfail" "$([ "$(uoar_ok "$A")" = "0 2 1 free 0" ] && grep -q bl1203a "$A/removes" && echo 0 || echo 1)"
+A=$T/uoar-twice; uoar "$A" "$here/box-job.sh" approach-a "404 404" 0
+ok "UOB2: a 404 line twice: rc nonzero, two deploys, tier.stop present, jobfail names the site, and the site is out of ADDED only because both removes finished (two removes)" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 2 ] && [ -e "$A/tier.stop" ] && [ "$(grep -c bl1203a "$A/removes")" = 2 ] && ! grep -qw bl1203a "$A/added" && grep -q 'site add bl1203a failed' "$A/jobfail.txt" && echo 0 || echo 1)"
+A=$T/uoar-keep; uoar "$A" "$here/box-job.sh" approach-a "404 ok" 1
+ok "UOB3: the remove after the failed add did not finish: NO second add (one deploy), rc nonzero, tier.stop kept, the site stays in ADDED once for finalize" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 1 ] && [ -e "$A/tier.stop" ] && [ "$(tr ' ' '\n' < "$A/added" | grep -cx bl1203a)" = 1 ] && echo 0 || echo 1)"
+A=$T/uoar-nomysql; uoar "$A" "$here/box-job.sh" paid-dosql "404 ok" 0
+ok "UOB4: a tier with no MySQL (no remove, no tier.stop): the retry deploys again and ADDED still holds the site once" "$([ "$(uoar_ok "$A")" = "0 2 1 free 0" ] && echo 0 || echo 1)"
+A=$T/uoar-other; uoar "$A" "$here/box-job.sh" approach-a "fail ok" 0
+ok "UOB5: a failure that is not the 404: no second add (one deploy), rc nonzero" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 1 ] && echo 0 || echo 1)"
+git -C "$here/../.." show 4ce5e69bcb7d91b594c4e4d4c8ee3e72d84da03f:tests/conformance/box-job.sh > "$BM/uoar-old.sh" 2>/dev/null
+if [ -s "$BM/uoar-old.sh" ]; then
+  A=$T/uoar-oldpass; uoar "$A" "$BM/uoar-old.sh" approach-a "404 ok" 0
+  ok "MUTANT the old 4ce5e69b code: UOB1 goes red (the second add is refused at tier.stop: one deploy, rc nonzero)" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 1 ] && echo 0 || echo 1)"
+  A=$T/uoar-oldkeep; uoar "$A" "$BM/uoar-old.sh" approach-a "404 ok" 1
+  ok "MUTANT the old 4ce5e69b code: UOB3 goes red (the site fell off ADDED by hand although its remove did not finish)" "$(grep -qw bl1203a "$A/added" && echo 1 || echo 0)"
+else ok "the old 4ce5e69b script is readable for the mutant" 1; fi
+mutate "$here/box-job.sh" "$BM/uoar1.sh" '      if mysql_tier; then log "arm upgrade: the site $SITE_WP is still in the added list' '      if false; then log "arm upgrade: the site $SITE_WP is still in the added list'
+A=$T/uoar-m1; uoar "$A" "$BM/uoar1.sh" approach-a "404 ok" 1
+ok "MUTANT the remove read-back gate is removed: UOB3 goes red (a second add runs over a site whose remove did not finish)" "$([ "$(grep -c '^deploy' "$A/deploys")" = 2 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/uoar2.sh" '  case " $ADDED " in *" $s "*) ;; *) ADDED="$ADDED $s";; esac' '  ADDED="$ADDED $s"'
+A=$T/uoar-m2; uoar "$A" "$BM/uoar2.sh" paid-dosql "404 ok" 0
+ok "MUTANT addsite lists the site again on a retry: UOB4 goes red (the site is in ADDED twice)" "$([ "$(tr ' ' '\n' < "$A/added" | grep -cx bl1203a)" = 2 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/d1.sh" 'if site_still_up "$s" || ! grep -qxF "no site $s: nothing to remove" "$O/remove-$s.log" 2>/dev/null; then' 'if true; then'
 R=$T/d1-mut; d1 "$R" "$BM/d1.sh"
 ok "MUTANT a non-zero remove is live without a read-back: the D1 case goes red (the stack is KEPT, rc 21, shared pieces left)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && echo 0 || echo 1)"

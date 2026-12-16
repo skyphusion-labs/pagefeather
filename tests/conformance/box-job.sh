@@ -881,17 +881,28 @@ upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($
   local rc=$?; log "upgrade_deploy_${s}_exit:$rc"
   return $rc
 }
-upgrade_old_add() {  # c15 (p-upgrade-a, 2026-12-16 18:11Z): the old release's grants guard answered HTTP 404 right after the deploy (a workers.dev propagation race; the old release cannot change). Only that exact refusal in the add log earns one more add after 30 s (deploy.sh: run the deploy again to carry on); any other failure, or a second failure, is today's STOP
-  local rc la=$O/add-$SITE_WP.log
+upgrade_old_add() {  # c15 (p-upgrade-a, 2026-12-16 18:11Z): the old release's grants guard answered HTTP 404 right after the deploy (a workers.dev propagation race; the old release cannot change). Only that exact refusal in the add log earns one more add after 30 s (deploy.sh: run the deploy again to carry on); any other failure, or a second failure, is today's STOP. ernst review 6379340184: on a MySQL tier the failed add stopped the tier and removed the site (failed_site_remove), so the retry first needs (F1) the tier.stop THIS add wrote cleared, and only once (F2) the remove is read back as finished: the site is out of ADDED (addsite and failed_site_remove keep that list; it is never hand-edited here). A remove that did not finish means no second add, and finalize removes the site
+  local rc la=$O/add-$SITE_WP.log pre_stop=0 jl
+  if [ -e "$ROOT/tier.stop" ]; then pre_stop=1; fi
   DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc; rc=$?
   [ "$rc" != 0 ] || return 0
   if grep -qF 'grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after' "$la" 2>/dev/null; then
     cp "$la" "$la.attempt1" 2>/dev/null
-    log "arm upgrade: the old-release add (attempt 1) exited $rc on the grants guard 404 (propagation race); waiting 30 s, then the same add once more (first log kept as add-$SITE_WP.log.attempt1)"
+    jl="site add $SITE_WP failed (exit $rc)"
+    log "arm upgrade: the old-release add (attempt 1) exited $rc on the grants guard 404 (propagation race; first log kept as add-$SITE_WP.log.attempt1)"
+    case " $ADDED " in *" $SITE_WP "*)
+      if mysql_tier; then log "arm upgrade: the site $SITE_WP is still in the added list (its remove after the failed add did not finish): no second add; finalize removes it"; return "$rc"; fi ;;
+    esac
+    if [ -e "$ROOT/tier.stop" ]; then
+      [ "$pre_stop" = 0 ] || { log "arm upgrade: tier.stop existed before this add: not cleared, no second add"; return "$rc"; }
+      rm -f "$ROOT/tier.stop"; log "arm upgrade: cleared the tier.stop this add wrote (the site is gone: the remove finished)"
+    fi
+    log "arm upgrade: waiting 30 s, then the same add once more"
     sleep 30
-    ADDED=${ADDED% "$SITE_WP"}
     DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc; rc=$?
     log "arm upgrade: the old-release add (attempt 2) exited $rc"
+    # the first attempt's own failure line stays only if the second one failed too; an add that built the site is not a failed job
+    if [ "$rc" = 0 ] && [ -s "$ROOT/jobfail.txt" ]; then grep -vxF "$jl" "$ROOT/jobfail.txt" > "$ROOT/jobfail.new"; mv "$ROOT/jobfail.new" "$ROOT/jobfail.txt"; fi
   fi
   return "$rc"
 }
@@ -1022,7 +1033,7 @@ addsite() {  # addsite <site> <suite>
   want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import || want_arm upgrade; }; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
   [ ! -e "$ROOT/tier.stop" ] || { log "tier stopped by an earlier refusal: site $s is NOT added"; jobfail "site $s not added: the tier was stopped"; return 1; }
   resources_add "$s" "$t"   # BEFORE the first create of this site (MUST 14): a box that dies leaves the list
-  ADDED="$ADDED $s"
+  case " $ADDED " in *" $s "*) ;; *) ADDED="$ADDED $s";; esac   # once: a retried add of the same site must not list it twice
   if [ -z "${ADD_PLAIN:-}" ]; then   # ADD_PLAIN=1 (the import arm): a site made WITHOUT IMPORT_*, so its recorded build inputs are empty (#2511)
     line=$(set -o pipefail; bash $C/prepare-content.sh "$ROOT/content-$s" $suite | tail -1) || { log "prepare-content FAILED"; return 1; }
     case $line in IMPORT_CONTENT=*) ;; *) log "prepare-content gave no IMPORT_CONTENT= line: refused"; return 1;; esac
