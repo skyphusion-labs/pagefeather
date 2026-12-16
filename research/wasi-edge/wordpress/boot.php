@@ -42,25 +42,17 @@ $proof = [
     'rest_post_title' => $pf_rest_response->get_data()[0]['title']['rendered'] ?? null,
 ];
 if (defined('WC_VERSION')) {
+    require __DIR__ . '/woo-store-api.php';
     $product = wc_get_products(['name' => 'WASI fixture product', 'limit' => 1])[0] ?? null;
     if (!$product instanceof WC_Product) {
         throw new RuntimeException('WooCommerce did not load its seeded product');
     }
     $catalog = rest_do_request(new WP_REST_Request('GET', '/wc/store/v1/products'));
-    $cart = new WP_REST_Request('POST', '/wc/store/v1/cart/add-item');
+    $cart = pf_wasi_woo_add_request($product->get_id());
     $cart->set_header('Nonce', wp_create_nonce('wc_store_api'));
-    $cart->set_body_params(['id' => $product->get_id(), 'quantity' => 1]);
     $added = rest_do_request($cart);
-    $checkout = new WP_REST_Request('POST', '/wc/store/v1/checkout');
+    $checkout = pf_wasi_woo_checkout_request();
     $checkout->set_header('Nonce', wp_create_nonce('wc_store_api'));
-    $checkout->set_body_params([
-        'billing_address' => [
-            'first_name' => 'Test', 'last_name' => 'Fixture', 'address_1' => '100 Example Road',
-            'city' => 'Oakland', 'state' => 'CA', 'postcode' => '94601', 'country' => 'US',
-            'email' => 'fixture@example.invalid', 'phone' => '5105550100',
-        ],
-        'payment_method' => 'bacs',
-    ]);
     $checkout_response = rest_do_request($checkout);
     $order = wc_get_order($checkout_response->get_data()['order_id'] ?? 0);
     if (!$order) {

@@ -895,6 +895,50 @@ static void send_object_cache_proof(pf_http_types_own_response_outparam_t out,
     free(body);
 }
 
+static const char *woo_stage_program(const proxy_string_t *uri, bool is_get, bool is_post)
+{
+    const char *mode = getenv("PF_WASI_WOO_STAGES");
+    if (!mode || strcmp(mode, "1") != 0) {
+        return NULL;
+    }
+    if (is_get && matches_route(uri, "/wordpress/woo/catalog")) {
+        return "$pf_woo_stage = 'catalog'; require '/pf-site/woo-stages.php';";
+    }
+    if (is_post && matches_route(uri, "/wordpress/woo/add")) {
+        return "$pf_woo_stage = 'add'; require '/pf-site/woo-stages.php';";
+    }
+    if (is_post && matches_route(uri, "/wordpress/woo/cart")) {
+        return "$pf_woo_stage = 'cart'; require '/pf-site/woo-stages.php';";
+    }
+    if (is_post && matches_route(uri, "/wordpress/woo/checkout")) {
+        return "$pf_woo_stage = 'checkout'; require '/pf-site/woo-stages.php';";
+    }
+    if (is_post && matches_route(uri, "/wordpress/woo/order")) {
+        return "$pf_woo_stage = 'order'; require '/pf-site/woo-stages.php';";
+    }
+    return NULL;
+}
+
+static void send_woo_stage(pf_http_types_own_response_outparam_t out, const char *program,
+                           const struct upload_context *input)
+{
+    struct response_body *body = calloc(1, sizeof(*body));
+    // Let WooCommerce queue session cookies. The fixture returns the Store API cart token instead.
+    struct guest_headers headers = {0};
+    active_guest_headers = &headers;
+    active_upload = input;
+    bool ok = body && run_php(body, program, strlen(program), NULL);
+    active_upload = NULL;
+    active_guest_headers = NULL;
+    if (ok) {
+        send_response(out, 200, "application/json", body->bytes, body->length);
+    } else {
+        uint8_t failure[] = "WooCommerce fixture stage failed\n";
+        send_response(out, 502, "text/plain", failure, sizeof(failure) - 1);
+    }
+    free(body);
+}
+
 void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_request_t request,
                                                pf_http_types_own_response_outparam_t out)
 {
@@ -907,6 +951,7 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool is_get = method.tag == PF_HTTP_TYPES_METHOD_GET;
     bool is_post = method.tag == PF_HTTP_TYPES_METHOD_POST;
     bool is_root = matches_route(uri, "/");
+    const char *woo_stage = woo_stage_program(uri, is_get, is_post);
     bool query = false;
     enum guest_route guest = is_get ? guest_route(uri, &query) : GUEST_NONE;
     bool bypass_guest = query || (guest != GUEST_NONE && skip_guest_cache(request_ref));
@@ -941,7 +986,7 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool is_asset = route == FIXTURE_PNG || route == FIXTURE_WOFF2;
     bool is_upload = route == FIXTURE_MEDIA || route == FIXTURE_FONT || is_asset;
     char durable_key[65];
-    bool authorized = (route != FIXTURE_NONE || is_object_probe || is_mail || is_smtp_probe || is_guest_purge) && (is_get || is_post)
+    bool authorized = (route != FIXTURE_NONE || woo_stage || is_object_probe || is_mail || is_smtp_probe || is_guest_purge) && (is_get || is_post)
         && read_durable_key(durable_key) && (is_asset || authorized_durable_request(request_ref, durable_key));
     bool durable_access = authorized && route != FIXTURE_NONE;
     char revision[REVISION_SIZE];
@@ -949,8 +994,9 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool has_precondition = !needs_precondition
         || read_revision_header(pf_http_types_method_incoming_request_headers(request_ref), "if-match", revision);
     struct upload_context upload = {0};
-    bool upload_ready = !is_upload || !durable_access || !has_precondition
-        || read_upload(request_ref, &upload, is_post);
+    bool needs_upload = (is_upload && durable_access && has_precondition)
+        || (woo_stage && authorized && is_post);
+    bool upload_ready = !needs_upload || read_upload(request_ref, &upload, is_post);
     pf_http_types_method_free(&method);
     if (have_path) {
         proxy_string_free(&path);
@@ -959,6 +1005,17 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
 
     if (guest != GUEST_NONE) {
         send_guest_page(out, guest, bypass_guest);
+        return;
+    }
+
+    if (authorized && woo_stage) {
+        if (upload_ready) {
+            send_woo_stage(out, woo_stage, is_post ? &upload : NULL);
+        } else {
+            uint8_t invalid[] = "Invalid or oversized WooCommerce input\n";
+            send_response(out, 400, "text/plain", invalid, sizeof(invalid) - 1);
+        }
+        free(upload.input);
         return;
     }
 

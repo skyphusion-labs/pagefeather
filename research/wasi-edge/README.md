@@ -393,6 +393,27 @@ browser scripts because this test exercises the Store API. Run the
 same smoke with `--woocommerce` to require the product, cart,
 checkout, and order results.
 
+### Send separate Store API requests
+
+Build the compressed WooCommerce fixture with FastEdge Secrets Manager.
+Run the staged smoke against a fresh app.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/woo-stages.json" --token-file "$gcore_token" \
+  --woocommerce --system-allocator --woo-stages
+```
+
+The smoke reads the catalog, adds the product, reloads the cart,
+submits bank-transfer checkout, and reads the order back in a fresh
+PHP request. The fixture lets WooCommerce create its guest session.
+The harness carries WooCommerce's Cart-Token and a compressed SQLite
+snapshot between invocations. It keeps both in memory and records
+only sizes, statuses, and the synthetic product and order details.
+These routes require a disposable probe secret. They simulate a
+persisted cart and order by passing snapshot bytes through the test
+client. Each invocation opens a fresh in-memory database.
+
 ### Build a compressed WooCommerce fixture
 
 The optional [compression patch](patches/wasi-vfs-compression.patch)
@@ -552,6 +573,16 @@ The full hosted checkout proof returned HTTP 532 on repeat runs.
 The hosted test proves the homepage. Checkout remains blocked by
 the execution limit of the tested PAYG plan.
 [Change request #2702](https://github.com/skyphusion-labs/pagefeather/issues/2702)
+
+A separate-request run exercised the Store API with the original
+Cart-Token and compressed snapshots. The local 128 MiB FastEdge
+runner restored the cart, submitted the $12.00 bank-transfer checkout,
+and read back the on-hold order in another request. On hosted FastEdge,
+the catalog succeeded on a repeat, and read-only controls loaded a
+cart and order supplied by a native run. Hosted add to cart and
+checkout hit the execution limit, so the hosted workflow did not
+create an order.
+[Change request #2704](https://github.com/skyphusion-labs/pagefeather/issues/2704)
 
 General WordPress database persistence, Azure MySQL, production
 media storage, image editing, general cron and plugin jobs, SMTP

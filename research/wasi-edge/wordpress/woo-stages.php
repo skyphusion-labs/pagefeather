@@ -1,0 +1,85 @@
+<?php
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
+require __DIR__ . '/request.php';
+require __DIR__ . '/snapshot.php';
+require __DIR__ . '/woo-store-api.php';
+
+$pf_woo_input = defined('PF_WASI_UPLOAD') ? json_decode(PF_WASI_UPLOAD, true, 8, JSON_THROW_ON_ERROR) : [];
+if (!is_array($pf_woo_input)) {
+    throw new RuntimeException('Invalid WooCommerce fixture input');
+}
+if (in_array($pf_woo_stage, ['cart', 'checkout', 'order'], true)) {
+    $snapshot = base64_decode($pf_woo_input['snapshot'] ?? '', true);
+    $decoded = $snapshot === false ? false : gzdecode($snapshot, 512 * 1024);
+    if ($decoded === false) {
+        throw new RuntimeException('Invalid WooCommerce fixture snapshot');
+    }
+    define('PF_WASI_SNAPSHOT', $decoded);
+}
+$pf_woo_route = match ($pf_woo_stage) {
+    'catalog' => '/wc/store/v1/products',
+    'add' => '/wc/store/v1/cart/add-item',
+    'cart' => '/wc/store/v1/cart',
+    'checkout' => '/wc/store/v1/checkout',
+    'order' => '',
+};
+if ($pf_woo_route !== '') {
+    $_GET['rest_route'] = $pf_woo_route;
+    $_SERVER['REQUEST_URI'] = '/?rest_route=' . $pf_woo_route;
+    if (in_array($pf_woo_stage, ['add', 'checkout'], true)) {
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+    }
+}
+if (in_array($pf_woo_stage, ['cart', 'checkout'], true)) {
+    $pf_woo_token = $pf_woo_input['cart_token'] ?? '';
+    if (!is_string($pf_woo_token) || !preg_match('/^[A-Za-z0-9_.-]{1,2048}$/D', $pf_woo_token)) {
+        throw new RuntimeException('Invalid WooCommerce cart token');
+    }
+    $_SERVER['HTTP_CART_TOKEN'] = $pf_woo_token;
+}
+
+require __DIR__ . '/wordpress/wp-load.php';
+add_filter('pre_wp_mail', '__return_true');
+
+if ($pf_woo_stage === 'order') {
+    $order = wc_get_order((int) ($pf_woo_input['order_id'] ?? 0));
+    echo wp_json_encode(['status' => $order ? 200 : 404, 'order' => $order ? pf_wasi_woo_order_details($order) : null], JSON_THROW_ON_ERROR);
+    return;
+}
+
+$request = match ($pf_woo_stage) {
+    'add' => pf_wasi_woo_add_request((int) ($pf_woo_input['product_id'] ?? 0)),
+    'checkout' => pf_wasi_woo_checkout_request(),
+    default => new WP_REST_Request('GET', $pf_woo_route),
+};
+if ($pf_woo_stage === 'add') {
+    $request->set_header('Nonce', wp_create_nonce('wc_store_api'));
+} elseif (isset($pf_woo_token)) {
+    $request->set_header('Cart-Token', $pf_woo_token);
+}
+
+$response = rest_do_request($request);
+$data = $response->get_data();
+$proof = ['status' => $response->get_status()];
+if ($proof['status'] >= 400) {
+    $proof['error'] = $data['code'] ?? 'unknown';
+} elseif ($pf_woo_stage === 'catalog') {
+    $proof['product'] = $data[0]['name'] ?? null;
+    $proof['product_id'] = $data[0]['id'] ?? null;
+} elseif ($pf_woo_stage === 'add' || $pf_woo_stage === 'cart') {
+    $proof['item_count'] = $data['items_count'] ?? null;
+    $proof['product_ids'] = array_column($data['items'] ?? [], 'id');
+    if ($pf_woo_stage === 'add') {
+        $proof['cart_token'] = $response->get_headers()['Cart-Token'] ?? null;
+        WC()->session->save_data();
+    }
+} elseif ($pf_woo_stage === 'checkout') {
+    $order = wc_get_order($data['order_id'] ?? 0);
+    $proof['order'] = $order ? pf_wasi_woo_order_details($order) : null;
+}
+if (in_array($pf_woo_stage, ['add', 'checkout'], true) && $proof['status'] < 400) {
+    $proof['snapshot'] = base64_encode(gzencode(pf_wasi_export_snapshot($GLOBALS['@pdo']), 1));
+}
+
+echo wp_json_encode($proof, JSON_THROW_ON_ERROR);

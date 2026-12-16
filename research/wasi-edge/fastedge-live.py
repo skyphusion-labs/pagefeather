@@ -572,7 +572,69 @@ def verify_object_cache(origin, peer, key, results):
         raise RuntimeError('The first app did not rebuild the flushed stylesheet')
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False):
+def woo_stage_request(origin, key, results, name, payload=None, *, authenticated=True):
+    path = 'catalog' if name == 'anonymous' else name
+    headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0', 'Content-Type': 'application/json'}
+    if authenticated:
+        headers['X-Pagefeather-Probe'] = key
+    data = None if payload is None else json.dumps(payload).encode('utf-8')
+    probe = Request(origin + '/wordpress/woo/' + path, headers=headers, data=data)
+    started = time.monotonic()
+    try:
+        reply = HTTP.open(probe, timeout=12)
+    except HTTPError as error:
+        reply = error
+    with reply:
+        record = {
+            'http_status': reply.status,
+            'ms': round((time.monotonic() - started) * 1000, 1),
+            'internal_status': reply.headers.get('X-CDN-Internal-Status'),
+        }
+        results[name] = record
+        expected = 200 if authenticated else 404
+        if reply.status != expected:
+            raise RuntimeError(f'WooCommerce {name} returned HTTP {reply.status}, expected {expected}')
+        if not authenticated:
+            return None
+        proof = json.load(reply)
+        if 'snapshot' in proof:
+            record['snapshot_bytes'] = len(proof['snapshot'])
+        record.update({field: proof[field] for field in ('status', 'error', 'product', 'product_id',
+                       'item_count', 'product_ids', 'order') if field in proof})
+        return proof
+
+def verify_woo_stages(origin, key, results):
+    def request(name, payload=None, *, authenticated=True):
+        return woo_stage_request(origin, key, results, name, payload, authenticated=authenticated)
+
+    request('anonymous', authenticated=False)
+    catalog = request('catalog')
+    product = catalog.get('product_id')
+    if catalog.get('status') != 200 or catalog.get('product') != 'WASI fixture product' or not product:
+        raise RuntimeError('The WooCommerce catalog did not contain the seeded product')
+
+    added = request('add', {'product_id': product})
+    if (added.get('status') != 201 or added.get('item_count') != 1 or added.get('product_ids') != [product]
+            or not added.get('cart_token') or not added.get('snapshot')):
+        raise RuntimeError('The WooCommerce add request did not save the cart')
+    state = {field: added[field] for field in ('cart_token', 'snapshot')}
+    cart = request('cart', state)
+    if cart.get('status') != 200 or cart.get('item_count') != 1 or cart.get('product_ids') != [product]:
+        raise RuntimeError('The next WooCommerce request did not restore the cart')
+
+    checkout = request('checkout', state)
+    order = checkout.get('order') or {}
+    expected = {'order_status': 'on-hold', 'order_total': '12.00', 'payment_method': 'bacs',
+                'item_count': 1, 'product_ids': [product]}
+    if (checkout.get('status') != 200 or not checkout.get('snapshot') or not order.get('order_id')
+            or any(order.get(field) != value for field, value in expected.items())):
+        raise RuntimeError('The WooCommerce checkout did not save the expected order')
+    restored = request('order', {'order_id': order['order_id'], 'snapshot': checkout['snapshot']})
+    if restored.get('status') != 200 or restored.get('order') != order:
+        raise RuntimeError('The saved WooCommerce order was not restored by a separate request')
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -593,7 +655,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
     with runfile.open('x') as stream:
         json.dump(state, stream)
     bridge = durable or mail or object_cache
-    app_key = bridge['secret'] if bridge else (secrets.token_hex(32) if guest_cache else None)
+    app_key = bridge['secret'] if bridge else (secrets.token_hex(32) if guest_cache or woo_stages else None)
     binary_path = None
     app_path = None
     peer_path = None
@@ -630,6 +692,9 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         if system_allocator:
             app_params.setdefault('env', {})['USE_ZEND_ALLOC'] = '0'
             state['allocator'] = 'system'
+        if woo_stages:
+            app_params.setdefault('env', {})['PF_WASI_WOO_STAGES'] = '1'
+            app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
         app = client.call('/apps', 'POST', app_params)
         app_path = f'/apps/{resource_id(app)}'
         origin = app['url'].rstrip('/')
@@ -676,7 +741,11 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             public_ready(peer_origin)
             state['object_cache'] = {}
             verify_object_cache(origin, peer_origin, app_key, state['object_cache'])
-        state['wordpress'] = verify(origin, True, woocommerce)
+        if woo_stages:
+            state['woo_stages'] = {}
+            verify_woo_stages(origin, app_key, state['woo_stages'])
+        else:
+            state['wordpress'] = verify(origin, True, woocommerce)
         write_state()
         state['homepage_request_ms'] = measure_home(origin)
         try:
@@ -724,8 +793,11 @@ def main():
     parser.add_argument('--resume-uploads', action='store_true', help='Resume after the media write at fixture revision 4')
     parser.add_argument('--guest-cache', action='store_true', help='Verify guest cache safety and expiry')
     parser.add_argument('--cache-revisions', action='store_true', help='Verify cache invalidation after WordPress writes')
+    parser.add_argument('--woo-stages', action='store_true', help='Exercise the Store API over separate requests')
     parser.add_argument('--system-allocator', action='store_true', help='Use the system allocator for the WooCommerce fixture')
     args = parser.parse_args()
+    if args.woo_stages and (not args.woocommerce or args.durable_config or args.object_cache_config or args.mail_config or args.guest_cache):
+        parser.error('--woo-stages requires --woocommerce and its own run')
     if args.system_allocator and not args.woocommerce:
         parser.error('--system-allocator requires --woocommerce')
     if args.object_cache_config and args.guest_cache:
@@ -751,7 +823,7 @@ def main():
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
-            config if args.object_cache_config else None, args.system_allocator)
+            config if args.object_cache_config else None, args.system_allocator, args.woo_stages)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 
