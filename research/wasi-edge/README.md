@@ -969,7 +969,13 @@ state contains the FastEdge secret ID.
    [Azure MySQL configuration](../../deploy/azure-mysql/) and the
    published Cloudflare IPv4 ranges. Add the operator's IPv4 address
    for fixture setup and remove it with the disposable server.
-   A scratch copy with local Terraform state keeps the test isolated.
+   Prepare a private copy with local Terraform state using
+   `python3 research/wasi-edge/azure-prepare.py "$azure_run" --operator-ip "$operator_ip"`.
+   The command creates a fresh resource group name and copies the
+   same provider lock used by the main Azure configuration.
+   Supply `TF_VAR_admin_password` and the Azure subscription for
+   `terraform -chdir="$azure_run" init`. Save and review the plan
+   before applying it.
 2. Create an empty `wordpress` schema and a schema-scoped MySQL user
    with `REQUIRE SSL`. Install the pinned WordPress with native PHP
    and mysqli into that schema. Use the fixture theme and no active
@@ -987,6 +993,19 @@ state contains the FastEdge secret ID.
    With default placement, three hosted WordPress requests timed out.
    With regional placement, four of five returned a full page. One
    request returned HTTP 502. The runtime still has a request deadline.
+
+   Copy [the relay configuration](mysql-relay.example.toml) to
+   your private run directory. Set `main` to the absolute path of
+   `mysql-worker.mjs`. Set a unique Worker name and the ID of the
+   Hyperdrive binding created for this fixture. Set `placement.region`
+   to the region nearest the database. Use the repo's pinned Wrangler
+   for the deployment. The secrets file contains only
+   `PF_DURABLE_SECRET`.
+
+   ```bash
+   deploy/wr deploy --config "$relay_config" --dry-run --outdir "$relay_bundle"
+   deploy/wr deploy --config "$relay_config" --secrets-file "$relay_secrets"
+   ```
 4. Stage the pinned fixture with `wordpress.py stage --mysql-bridge`
    and the existing `--binary-seed` option. Warm the
    native WordPress fixture by requesting its homepage. Run
@@ -1058,10 +1077,14 @@ MySQL still need their own implementation and verification.
 ### Check an Azure MySQL transaction
 
 Use a disposable WordPress schema with the `wp_` prefix and InnoDB
-tables. Keep the schema unchanged while testing. Add one
-`_pf_wasi_revision` postmeta row to the synthetic post. Set its value to
-a random 32-character lowercase hex string. Record the post ID and the
-metadata row ID.
+tables. Keep the schema unchanged while testing. Configure a native
+copy of the pinned WordPress with the fixture theme and verified MySQL
+TLS, then run the following command. It installs the fixture, creates
+one revision metadata row and prints the post and metadata row IDs.
+
+```bash
+php research/wasi-edge/mysql-fixture-install.php "$native_wordpress_dir"
+```
 
 Set `PF_MYSQL_TRANSACTION_FIXTURE=1` on both the FastEdge app and the
 relay Worker. Disable Hyperdrive query caching for this run. The
@@ -1082,7 +1105,9 @@ python3 research/wasi-edge/mysql-transaction-smoke.py \
 ```
 
 The smoke ties the served build to Terraform and the FastEdge binary
-checksum. It checks access, cache headers, commit, and rollback.
+checksum. It checks access, cache headers, commit, rollback, and
+competing writes. Pass `--check-homepage` to check the winning title in
+five hosted WordPress responses.
 The independent Azure connection checks both rows after each write.
 The route covers one controlled update to a fixture post. WordPress
 admin writes still use the single-statement bridge.

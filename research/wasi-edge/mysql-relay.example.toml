@@ -1,0 +1,15 @@
+name = "pf-wasi-db-example"
+main = "mysql-worker.mjs"
+compatibility_date = "2026-12-15"
+workers_dev = true
+preview_urls = false
+
+[placement]
+region = "azure:eastus"
+
+[vars]
+PF_MYSQL_TRANSACTION_FIXTURE = "0"
+
+[[hyperdrive]]
+binding = "MYSQL"
+id = "00000000000000000000000000000000"
