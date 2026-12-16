@@ -2305,13 +2305,12 @@ A=$T/uoar-nomysql; uoar "$A" "$here/box-job.sh" paid-dosql "404 ok" 0
 ok "UOB4: a tier with no MySQL (no remove, no tier.stop): the retry deploys again and ADDED still holds the site once" "$([ "$(uoar_ok "$A")" = "0 2 1 free 0" ] && echo 0 || echo 1)"
 A=$T/uoar-other; uoar "$A" "$here/box-job.sh" approach-a "fail ok" 0
 ok "UOB5: a failure that is not the 404: no second add (one deploy), rc nonzero" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 1 ] && echo 0 || echo 1)"
-git -C "$here/../.." show 4ce5e69bcb7d91b594c4e4d4c8ee3e72d84da03f:tests/conformance/box-job.sh > "$BM/uoar-old.sh" 2>/dev/null
-if [ -s "$BM/uoar-old.sh" ]; then
-  A=$T/uoar-oldpass; uoar "$A" "$BM/uoar-old.sh" approach-a "404 ok" 0
-  ok "MUTANT the old 4ce5e69b code: UOB1 goes red (the second add is refused at tier.stop: one deploy, rc nonzero)" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 1 ] && echo 0 || echo 1)"
-  A=$T/uoar-oldkeep; uoar "$A" "$BM/uoar-old.sh" approach-a "404 ok" 1
-  ok "MUTANT the old 4ce5e69b code: UOB3 goes red (the site fell off ADDED by hand although its remove did not finish)" "$(grep -qw bl1203a "$A/added" && echo 1 || echo 0)"
-else ok "the old 4ce5e69b script is readable for the mutant" 1; fi
+mutate "$here/box-job.sh" "$BM/uoar0.sh" '      rm -f "$ROOT/tier.stop"; log "arm upgrade: cleared' '      log "arm upgrade: cleared'
+A=$T/uoar-oldpass; uoar "$A" "$BM/uoar0.sh" approach-a "404 ok" 0
+ok "MUTANT the tier.stop is not cleared (F1 as first pushed): UOB1 goes red (the second add is refused at tier.stop: one deploy, rc nonzero)" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/uoar0b.sh" '      if mysql_tier; then log "arm upgrade: the site $SITE_WP is still in the added list (its remove after the failed add did not finish): no second add; finalize removes it"; return "$rc"; fi ;;' '      if mysql_tier; then ADDED=${ADDED% "$SITE_WP"}; return "$rc"; fi ;;'
+A=$T/uoar-oldkeep; uoar "$A" "$BM/uoar0b.sh" approach-a "404 ok" 1
+ok "MUTANT the site is hand-dropped from ADDED while its remove did not finish (F2 as first pushed): UOB3 goes red (the site fell off the finalize list)" "$(grep -qw bl1203a "$A/added" && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$BM/uoar1.sh" '      if mysql_tier; then log "arm upgrade: the site $SITE_WP is still in the added list' '      if false; then log "arm upgrade: the site $SITE_WP is still in the added list'
 A=$T/uoar-m1; uoar "$A" "$BM/uoar1.sh" approach-a "404 ok" 1
 ok "MUTANT the remove read-back gate is removed: UOB3 goes red (a second add runs over a site whose remove did not finish)" "$([ "$(grep -c '^deploy' "$A/deploys")" = 2 ] && echo 0 || echo 1)"

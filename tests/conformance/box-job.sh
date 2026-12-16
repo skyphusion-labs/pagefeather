@@ -902,7 +902,7 @@ upgrade_old_add() {  # c15 (p-upgrade-a, 2026-12-16 18:11Z): the old release's g
     DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc; rc=$?
     log "arm upgrade: the old-release add (attempt 2) exited $rc"
     # the first attempt's own failure line stays only if the second one failed too; an add that built the site is not a failed job
-    if [ "$rc" = 0 ] && [ -s "$ROOT/jobfail.txt" ]; then grep -vxF "$jl" "$ROOT/jobfail.txt" > "$ROOT/jobfail.new"; mv "$ROOT/jobfail.new" "$ROOT/jobfail.txt"; fi
+    if [ "$rc" = 0 ] && [ -s "$ROOT/jobfail.txt" ]; then grep -vxF "$jl" "$ROOT/jobfail.txt" > "$ROOT/jobfail.new"; [ $? -le 1 ] && mv "$ROOT/jobfail.new" "$ROOT/jobfail.txt"; fi   # grep 1 = no line left; 2 or a failed write keeps the whole file
   fi
   return "$rc"
 }
