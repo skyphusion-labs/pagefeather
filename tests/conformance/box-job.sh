@@ -395,7 +395,7 @@ try: d = json.loads(os.environ["B"])
 except ValueError: print("BAD"); sys.exit()
 r = d.get("result") if isinstance(d, dict) else None
 if not isinstance(r, list): print("BAD"); sys.exit()
-if any(isinstance(x, dict) and x.get("title") == sys.argv[1] for x in r): print("FOUND"); sys.exit()
+if any(isinstance(e, dict) and e.get("title") == sys.argv[1] for e in r): print("FOUND"); sys.exit()
 ri = d.get("result_info") or {}
 print("NONE %d" % (ri.get("total_pages") or 1) if isinstance(ri.get("total_pages") or 1, int) else "BAD")' "$t") || res=BAD
     case $res in
@@ -423,7 +423,7 @@ box_shared_down() {  # finalize, after the sites: the product's down.sh scoped t
   [ $bad = 0 ]
 }
 box_bucket_drop() {  # empty the state bucket with a temporary credential for that bucket only (the product's r2_temp.py and r2-empty.sh), delete it, read it back gone
-  local b=$1 cf rc=0 i c why
+  local b=$1 cf rc=0 c why
   why=$(box_owned_ok) || { log "state bucket $b: not removed, $why"; return 1; }
   c=$(cfx_code GET "r2/buckets/$b")
   [ "$c" != 404 ] || { log "state bucket $b: not there, nothing to remove"; return 0; }
@@ -433,7 +433,7 @@ box_bucket_drop() {  # empty the state bucket with a temporary credential for th
   rm -f "$cf" "$cf.flock" "$cf.minted"
   [ $rc = 0 ] || { log "state bucket $b: emptying failed (exit $rc)"; return 1; }
   c=$(cfx_code DELETE "r2/buckets/$b"); log "box_bucket_delete_${b}_http:$c"
-  for i in 1 2 3 4 5; do box_gone "state bucket $b" "r2/buckets/$b" && return 0; sleep "${BOX_GONE_WAIT_S:-3}"; done
+  for _ in 1 2 3 4 5; do box_gone "state bucket $b" "r2/buckets/$b" && return 0; sleep "${BOX_GONE_WAIT_S:-3}"; done
   log "STATE BUCKET $b STILL THERE: the delete did not read back gone; delete it by hand"; return 1
 }
 box_stack_drop() {  # finalize: what box_stack_make recorded, removed in the reverse order, each read back gone; non-zero = something is LEFT BEHIND (the caller exits 21). A box that made nothing removes nothing
@@ -540,10 +540,10 @@ def rd(s):
     b, _, c = s.rpartition("\n")
     try: return c.strip(), json.loads(b)
     except ValueError: return c.strip(), None
-def ids(x): return {x.get("id"), (x.get("script") or {}).get("id")} if isinstance(x, dict) else set()
+def ids(e): return {e.get("id"), (e.get("script") or {}).get("id")} if isinstance(e, dict) else set()
 lc, l = rd(os.environ["L"]); oc, o = rd(os.environ["O"])
 if lc != "200" or not isinstance(l, dict) or not isinstance(l.get("result"), list): print("unknown")
-elif any(name in ids(x) for x in l["result"]): print("present")
+elif any(name in ids(e) for e in l["result"]): print("present")
 elif oc == "404": print("gone")
 elif oc == "200" and isinstance(o, dict) and isinstance(o.get("result"), dict): print("present" if name in ids(o["result"]) else "gone")
 else: print("unknown")' "$1" 2>/dev/null || echo unknown
@@ -921,7 +921,7 @@ export DEBIAN_FRONTEND=noninteractive
 if command -v cloud-init >/dev/null 2>&1; then timeout 600 cloud-init status --wait >/dev/null 2>&1 || log "cloud-init status --wait did not finish: continuing, apt waits for the lock itself"; fi
 printf 'DPkg::Lock::Timeout "600";\n' > /etc/apt/apt.conf.d/99box-lock-timeout 2>/dev/null || log "could not write the apt lock-timeout drop-in: the -o option on each apt command still applies"
 apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=600 install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null || { log "apt FAILED"; exit 10; }
-node_install() {  # D7 (canary c13, 2026-12-16): the old "curl | bash" form let a failed curl feed bash nothing (exit 0), the nodesource repo was never added, Ubuntu's own nodejs (no npm) installed and npm was missing. Fetch to a file, run it only if curl exited 0, then require node v24 and npm
+node_install() {  # D7 (canary c13, 2026-12-16): the old piped fetch-and-run form let a failed fetch feed bash nothing (exit 0), the nodesource repo was never added, Ubuntu's own nodejs (no npm) installed and npm was missing. Fetch to a file, run it only if the fetch exited 0, then require node v24 and npm
   local s v; s=$(mktemp)
   curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$s" https://deb.nodesource.com/setup_24.x || { log "node FAILED: the nodesource setup script could not be fetched (curl)"; rm -f "$s"; return 11; }
   bash "$s" >/dev/null || { log "node FAILED: the nodesource setup script exited non-zero"; rm -f "$s"; return 11; }

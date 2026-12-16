@@ -2065,7 +2065,7 @@ ok "MUTANT finalize does not remove the box stack: BS5 and BS6 go red (the bucke
 mutate "$here/box-job.sh" "$BM/bs6.sh" "export SITES='' CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1 && tmo \"\${BOX_SHARED_TIMEOUT:-2400}\" deploy/wfp/down.sh" "export SITES='' CACHE_PROBE=0 && tmo \"\${BOX_SHARED_TIMEOUT:-2400}\" deploy/wfp/down.sh"
 R=$T/m-bs6; bsroot "$R" yes; bsrun "$R" "$BM/bs6.sh" SITE_KIND=b-dosql
 ok "MUTANT down.sh runs without the resident flag: BS5 goes red (down.sh would remove pf-purge-budget when nothing binds it)" "$(grep -q 'down SITES=\[\] CACHE_PROBE=0 RESIDENT= ' "$R/order.log" && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$BM/bs7.sh" '  for i in 1 2 3 4 5; do box_gone "state bucket $b" "r2/buckets/$b" && return 0;' '  for i in 1 2 3 4 5; do true && return 0;'
+mutate "$here/box-job.sh" "$BM/bs7.sh" '  for _ in 1 2 3 4 5; do box_gone "state bucket $b" "r2/buckets/$b" && return 0;' '  for _ in 1 2 3 4 5; do true && return 0;'
 R=$T/m-bs7; bsroot "$R" yes; : > "$R/api/bucket.nodelete"; bsrun "$R" "$BM/bs7.sh" SITE_KIND=b-dosql
 ok "MUTANT the bucket read-back is not read: BS16 goes red (a bucket that is still there passes: rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/bs8.sh" $'remove them by hand with deploy/wfp/down.sh"\n  [ $bad = 0 ]' $'remove them by hand with deploy/wfp/down.sh"\n  true'
@@ -2153,7 +2153,7 @@ nodecase() {  # nodecase <name> <curl rc> <node version or none> <npm: yes|no> [
 nodecase ok 0 v24.1.0 yes
 ok "D7: curl ok, node v24, npm there: node_install returns 0 and runs apt-get and npm" "$([ "$(cat "$T/node-ok/rc")" = 0 ] && grep -q apt-get "$T/node-ok/calls" && grep -q npm "$T/node-ok/calls" && echo 0 || echo 1)"
 nodecase curlfail 22 v24.1.0 yes
-ok "D7: the setup script cannot be fetched (curl 22): node_install returns 11, names the fetch, and apt-get never runs (the old pipe let bash exit 0 and installed Ubuntu's nodejs)" "$([ "$(cat "$T/node-curlfail/rc")" = 11 ] && grep -q 'could not be fetched' "$T/node-curlfail/log" && ! grep -q apt-get "$T/node-curlfail/calls" && echo 0 || echo 1)"
+ok "D7: the setup script cannot be fetched (fetch exit 22): node_install returns 11, names the fetch, and apt-get never runs (the old piped fetch let bash exit 0 and installed Ubuntu's nodejs)" "$([ "$(cat "$T/node-curlfail/rc")" = 11 ] && grep -q 'could not be fetched' "$T/node-curlfail/log" && ! grep -q apt-get "$T/node-curlfail/calls" && echo 0 || echo 1)"
 nodecase old 0 v18.19.1 yes
 ok "D7: node reads v18 after the install: returns 11 and names the version" "$([ "$(cat "$T/node-old/rc")" = 11 ] && grep -q 'reads \[v18.19.1\], not v24.x' "$T/node-old/log" && echo 0 || echo 1)"
 nodecase nonpm 0 v24.1.0 no
