@@ -1,14 +1,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <stdio.h>
 #include <unistd.h>
 #include <string.h>
 #include <strings.h>
 
 #include <sapi/embed/php_embed.h>
-#include <ext/pdo/php_pdo_driver.h>
-#include <sqlite3.h>
 
 #include "proxy.h"
 #include "php-probe.h"
@@ -81,6 +78,7 @@ struct upload_context {
 static const struct upload_context *active_upload;
 
 static const char *active_object_cache_key;
+static const char *active_woo_snapshot_key;
 static const char *active_mail_key;
 static uint16_t mail_reply_status;
 
@@ -102,59 +100,8 @@ static const zend_function_entry mail_functions[] = {
     PHP_FE_END
 };
 
-extern const pdo_driver_t pdo_sqlite_driver;
-
-PHP_FUNCTION(pf_wasi_load_sqlite_seed)
-{
-    zval *connection;
-    ZEND_PARSE_PARAMETERS_START(1, 1)
-        Z_PARAM_OBJECT_OF_CLASS(connection, php_pdo_get_dbh_ce())
-    ZEND_PARSE_PARAMETERS_END();
-
-    pdo_dbh_t *handle = Z_PDO_DBH_P(connection);
-    if (!handle || handle->driver != &pdo_sqlite_driver || !handle->driver_data
-        || handle->is_persistent || !handle->data_source || strcmp(handle->data_source, ":memory:") != 0) {
-        RETURN_FALSE;
-    }
-    // PHP 8.5 PDO SQLite puts the sqlite3 handle first in pdo_sqlite_db_handle.
-    sqlite3 *db;
-    memcpy(&db, handle->driver_data, sizeof(db));
-    if (!db || !sqlite3_get_autocommit(db) || sqlite3_next_stmt(db, NULL)) {
-        RETURN_FALSE;
-    }
-
-    FILE *seed = fopen("/pf-site/fixture.sqlite", "rb");
-    if (!seed) {
-        RETURN_FALSE;
-    }
-    long length = fseek(seed, 0, SEEK_END) == 0 ? ftell(seed) : -1;
-    if (length < 100 || length > 8 * 1024 * 1024 || fseek(seed, 0, SEEK_SET) != 0) {
-        fclose(seed);
-        RETURN_FALSE;
-    }
-
-    unsigned char *bytes = sqlite3_malloc64((sqlite3_uint64) length);
-    bool loaded = bytes && fread(bytes, 1, (size_t) length, seed) == (size_t) length;
-    fclose(seed);
-    if (!loaded || memcmp(bytes, "SQLite format 3", sizeof("SQLite format 3")) != 0
-        || bytes[18] != 1 || bytes[19] != 1) {
-        sqlite3_free(bytes);
-        RETURN_FALSE;
-    }
-
-    // SQLite takes ownership of the buffer on success and on error with FREEONCLOSE.
-    int result = sqlite3_deserialize(db, "main", bytes, length, length,
-                                    SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_RESIZEABLE);
-    RETURN_BOOL(result == SQLITE_OK);
-}
-
-ZEND_BEGIN_ARG_INFO_EX(sqlite_seed_args, 0, 0, 1)
-    ZEND_ARG_OBJ_INFO(0, connection, PDO, 0)
-ZEND_END_ARG_INFO()
-static const zend_function_entry sqlite_seed_functions[] = {
-    PHP_FE(pf_wasi_load_sqlite_seed, sqlite_seed_args)
-    PHP_FE_END
-};
+extern const zend_function_entry pf_wasi_sqlite_seed_functions[];
+extern const zend_function_entry pf_wasi_sqlite_state_functions[];
 
 static size_t append_php_output(const char *bytes, size_t length)
 {
@@ -199,14 +146,19 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
                 REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_UPLOAD", (const char *) file->bytes, file->length, 0);
             }
         }
+        if (active_woo_snapshot_key) {
+            REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_WOO_SNAPSHOT_KEY", active_woo_snapshot_key, 64, 0);
+        }
+        bool state_ready = !active_woo_snapshot_key
+            || zend_register_functions(NULL, pf_wasi_sqlite_state_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
         bool mail_ready = !active_mail_key
             || zend_register_functions(NULL, mail_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
         bool object_cache_ready = !active_object_cache_key
             || zend_register_functions(NULL, object_cache_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
         const char *seed = getenv("PF_WASI_BINARY_SEED");
         bool seed_ready = !seed || strcmp(seed, "1") != 0
-            || zend_register_functions(NULL, sqlite_seed_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
-        if (mail_ready && object_cache_ready && seed_ready) {
+            || zend_register_functions(NULL, pf_wasi_sqlite_seed_functions, EG(function_table), MODULE_TEMPORARY) == SUCCESS;
+        if (mail_ready && object_cache_ready && seed_ready && state_ready) {
             success = zend_eval_stringl(program, length, NULL, "Pagefeather WASI") == SUCCESS
                 && EG(exception) == NULL;
         }
@@ -378,7 +330,7 @@ static bool read_bridge_body(pf_http_types_borrow_incoming_response_t response, 
         && read_http_body(body, output, sizeof(output->bytes));
 }
 
-static bool read_upload(pf_http_types_borrow_incoming_request_t request, struct upload_context *upload, bool write)
+static bool read_upload(pf_http_types_borrow_incoming_request_t request, struct upload_context *upload, bool write, size_t limit)
 {
     proxy_string_t authority;
     if (!pf_http_types_method_incoming_request_authority(request, &authority)) {
@@ -404,7 +356,7 @@ static bool read_upload(pf_http_types_borrow_incoming_request_t request, struct 
     upload->input = calloc(1, sizeof(*upload->input));
     pf_http_types_own_incoming_body_t body;
     return upload->input && pf_http_types_method_incoming_request_consume(request, &body)
-        && read_http_body(body, upload->input, 64 * 1024) && upload->input->length > 0;
+        && read_http_body(body, upload->input, limit) && upload->input->length > 0;
 }
 
 static uint16_t fetch_bridge(const char *authority, const char key[65], const char *route, uint8_t method_tag,
@@ -663,10 +615,10 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, enu
     free(snapshot);
 }
 
-static bool read_durable_key(char key[65])
+static bool read_fixture_secret(const char *binding, char key[65])
 {
 #ifdef PF_FASTEDGE_SECRET
-    proxy_string_t name = { (uint8_t *) "PF_DURABLE_SECRET", sizeof("PF_DURABLE_SECRET") - 1 };
+    proxy_string_t name = { (uint8_t *) binding, strlen(binding) };
     proxy_option_string_t secret;
     gcore_fastedge_secret_error_t error;
     if (!gcore_fastedge_secret_get(&name, &secret, &error)) {
@@ -685,7 +637,7 @@ static bool read_durable_key(char key[65])
         return false;
     }
 #else
-    const char *secret = getenv("PF_DURABLE_SECRET");
+    const char *secret = getenv(binding);
     if (!secret || strlen(secret) != 64) {
         return false;
     }
@@ -693,6 +645,11 @@ static bool read_durable_key(char key[65])
 #endif
     key[64] = '\0';
     return strspn(key, "0123456789abcdef") == 64;
+}
+
+static bool read_durable_key(char key[65])
+{
+    return read_fixture_secret("PF_DURABLE_SECRET", key);
 }
 
 static bool authorized_durable_request(pf_http_types_borrow_incoming_request_t request,
@@ -980,15 +937,17 @@ static const char *woo_stage_program(const proxy_string_t *uri, bool is_get, boo
 }
 
 static void send_woo_stage(pf_http_types_own_response_outparam_t out, const char *program,
-                           const struct upload_context *input)
+                           const struct upload_context *input, const char *snapshot_key)
 {
     struct response_body *body = calloc(1, sizeof(*body));
     // Let WooCommerce queue session cookies. The fixture returns the Store API cart token instead.
     struct guest_headers headers = {0};
     active_guest_headers = &headers;
     active_upload = input;
+    active_woo_snapshot_key = snapshot_key;
     bool ok = body && run_php(body, program, strlen(program), NULL);
     active_upload = NULL;
+    active_woo_snapshot_key = NULL;
     active_guest_headers = NULL;
     if (ok) {
         send_response(out, 200, "application/json", body->bytes, body->length);
@@ -1056,7 +1015,12 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     struct upload_context upload = {0};
     bool needs_upload = (is_upload && durable_access && has_precondition)
         || (woo_stage && authorized && is_post);
-    bool upload_ready = !needs_upload || read_upload(request_ref, &upload, is_post);
+    const char *woo_state = woo_stage && authorized ? getenv("PF_WASI_WOO_BINARY_STATE") : NULL;
+    bool signing = woo_state && strcmp(woo_state, "1") == 0;
+    char snapshot_key[65];
+    bool signing_ready = !signing || read_fixture_secret("PF_WASI_WOO_SNAPSHOT_SECRET", snapshot_key);
+    size_t upload_limit = signing ? 192 * 1024 : 64 * 1024;
+    bool upload_ready = !needs_upload || (signing_ready && read_upload(request_ref, &upload, is_post, upload_limit));
     pf_http_types_method_free(&method);
     if (have_path) {
         proxy_string_free(&path);
@@ -1069,8 +1033,11 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     }
 
     if (authorized && woo_stage) {
-        if (upload_ready) {
-            send_woo_stage(out, woo_stage, is_post ? &upload : NULL);
+        if (!signing_ready) {
+            uint8_t failure[] = "WooCommerce fixture signing unavailable\n";
+            send_response(out, 503, "text/plain", failure, sizeof(failure) - 1);
+        } else if (upload_ready) {
+            send_woo_stage(out, woo_stage, is_post ? &upload : NULL, signing ? snapshot_key : NULL);
         } else {
             uint8_t invalid[] = "Invalid or oversized WooCommerce input\n";
             send_response(out, 400, "text/plain", invalid, sizeof(invalid) - 1);

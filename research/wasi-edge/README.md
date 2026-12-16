@@ -434,11 +434,30 @@ requests. The seed measurement ends before restoring any saved cart
 or order. Mode selection fails the request if the selected image
 cannot load.
 
-The binary loader opens only the embedded `fixture.sqlite` image.
+The binary seed loader opens the embedded `fixture.sqlite` image.
 It uses the PDO SQLite handle layout from the pinned PHP 8.5 SDK.
 Each request owns a writable SQLite memory buffer and releases it
 when the connection closes. The staged Store API still carries and
 restores the existing logical snapshots between requests.
+
+### Compare signed SQLite page snapshots with logical snapshots
+
+Add `--binary-state` to the binary-seed command to carry SQLite pages
+between the cart, checkout, and order requests. The snapshot contains
+the database length and the 4 KiB blocks changed from the embedded
+seed. The fixture compresses those blocks and signs the encoded data
+before returning it to the harness. A separate, app-scoped signing
+secret stays with the app. The probe credential only grants access to
+the test routes. The harness changes one signature character to check
+rejection before sending the unchanged snapshot.
+
+Compare both modes with the same artifact. Without `--binary-state`,
+the fixture exports and restores the existing logical snapshot.
+Each completed request records database initialization time, snapshot
+decode time if it received a snapshot, and export time if it returned
+one. The harness keeps the signed payload in memory and records its
+size. Each snapshot applies to the embedded fixture seed of the app
+that signed it.
 
 ### Build a compressed WooCommerce fixture
 
@@ -629,6 +648,16 @@ also returned one successful hosted add-to-cart control. Hosted
 checkout still timed out in both modes and with WooCommerce's
 order-step debug logging disabled.
 [Change request #2707](https://github.com/skyphusion-labs/pagefeather/issues/2707)
+
+Signed page snapshots saved and restored a hosted cart and rejected
+a changed signature. The successful cart reads took 3.49 ms to
+initialize and restore SQLite with pages, compared with 6.91 ms
+with logical rows on the same artifact. The local runner completed
+checkout and independently restored the on-hold order with both
+formats. The local checkout page snapshot used 37,112 encoded bytes,
+compared with 26,436 for rows. Hosted checkout still returned HTTP
+532 with either format and with checkout debug logging disabled.
+[Change request #2708](https://github.com/skyphusion-labs/pagefeather/issues/2708)
 
 General WordPress database persistence, Azure MySQL, production
 media storage, image editing, general cron and plugin jobs, SMTP

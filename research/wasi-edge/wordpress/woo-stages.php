@@ -9,13 +9,26 @@ $pf_woo_input = defined('PF_WASI_UPLOAD') ? json_decode(PF_WASI_UPLOAD, true, 8,
 if (!is_array($pf_woo_input)) {
     throw new RuntimeException('Invalid WooCommerce fixture input');
 }
+$pf_woo_binary_state = defined('PF_WASI_WOO_SNAPSHOT_KEY');
+$pf_woo_decode_ms = null;
 if (in_array($pf_woo_stage, ['cart', 'checkout', 'order'], true)) {
-    $snapshot = base64_decode($pf_woo_input['snapshot'] ?? '', true);
-    $decoded = $snapshot === false ? false : gzdecode($snapshot, 512 * 1024);
+    $pf_woo_decode_started = hrtime(true);
+    $snapshot = $pf_woo_input['snapshot'] ?? '';
+    if ($pf_woo_binary_state) {
+        $signature = $pf_woo_input['snapshot_signature'] ?? null;
+        if (!is_string($snapshot) || !is_string($signature)
+            || !hash_equals(hash_hmac('sha256', "pagefeather-sqlite-pages-v1\0" . $snapshot, PF_WASI_WOO_SNAPSHOT_KEY), $signature)) {
+            echo json_encode(['status' => 422, 'error' => 'invalid_snapshot_signature'], JSON_THROW_ON_ERROR);
+            return;
+        }
+    }
+    $compressed = is_string($snapshot) ? base64_decode($snapshot, true) : false;
+    $decoded = $compressed === false ? false : gzdecode($compressed, $pf_woo_binary_state ? 9 * 1024 * 1024 : 512 * 1024);
     if ($decoded === false) {
         throw new RuntimeException('Invalid WooCommerce fixture snapshot');
     }
-    define('PF_WASI_SNAPSHOT', $decoded);
+    define($pf_woo_binary_state ? 'PF_WASI_SQLITE_DELTA' : 'PF_WASI_SNAPSHOT', $decoded);
+    $pf_woo_decode_ms = round((hrtime(true) - $pf_woo_decode_started) / 1e6, 2);
 }
 $pf_woo_route = match ($pf_woo_stage) {
     'catalog' => '/wc/store/v1/products',
@@ -44,7 +57,10 @@ $pf_woo_boot_started = hrtime(true);
 require __DIR__ . '/wordpress/wp-load.php';
 $pf_woo_boot = [
     'seed_mode' => function_exists('pf_wasi_load_sqlite_seed') ? 'binary' : 'sql',
+    'state_mode' => $pf_woo_binary_state ? 'pages' : 'rows',
     'seed_ms' => round(PF_WASI_SEED_NS / 1e6, 2),
+    'database_ms' => round(PF_WASI_DATABASE_NS / 1e6, 2),
+    'state_decode_ms' => $pf_woo_decode_ms,
     'boot_ms' => round((hrtime(true) - $pf_woo_boot_started) / 1e6, 2),
 ];
 add_filter('pre_wp_mail', '__return_true');
@@ -86,7 +102,18 @@ if ($proof['status'] >= 400) {
     $proof['order'] = $order ? pf_wasi_woo_order_details($order) : null;
 }
 if (in_array($pf_woo_stage, ['add', 'checkout'], true) && $proof['status'] < 400) {
-    $proof['snapshot'] = base64_encode(gzencode(pf_wasi_export_snapshot($GLOBALS['@pdo']), 1));
+    $pf_woo_state_started = hrtime(true);
+    $state = $pf_woo_binary_state
+        ? pf_wasi_export_sqlite_delta($GLOBALS['@pdo'])
+        : pf_wasi_export_snapshot($GLOBALS['@pdo']);
+    if ($state === false) {
+        throw new RuntimeException('The WooCommerce fixture could not export the SQLite state');
+    }
+    $proof['snapshot'] = base64_encode(gzencode($state, 1));
+    if ($pf_woo_binary_state) {
+        $proof['snapshot_signature'] = hash_hmac('sha256', "pagefeather-sqlite-pages-v1\0" . $proof['snapshot'], PF_WASI_WOO_SNAPSHOT_KEY);
+    }
+    $proof['state_export_ms'] = round((hrtime(true) - $pf_woo_state_started) / 1e6, 2);
 }
 
 echo wp_json_encode($proof, JSON_THROW_ON_ERROR);

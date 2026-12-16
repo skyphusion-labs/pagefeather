@@ -77,7 +77,7 @@ fi
 "$WASI_SDK/bin/clang" --target="$target" --no-wasm-opt -mexec-model=reactor -O2 \
     "${host_options[@]}" -D_GNU_SOURCE -fwasm-exceptions -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
     -I"$out" -I"$PHP_WASI_SDK/include" -I"$headers" -I"$headers/main" -I"$headers/Zend" -I"$headers/TSRM" \
-    "$here/http.c" "$out/proxy.c" "$out/proxy_component_type.o" \
+    "$here/http.c" "$here/sqlite-fixture.c" "$out/proxy.c" "$out/proxy_component_type.o" \
     "$PHP_WASI_SDK/lib/libphp.a" -lwasi-emulated-signal -lsetjmp -lunwind -ldl -lm \
     "${link_options[@]}"
 

@@ -573,7 +573,7 @@ def verify_object_cache(origin, peer, key, results):
 
 
 def woo_stage_request(origin, key, results, name, payload=None, *, authenticated=True):
-    path = 'catalog' if name == 'anonymous' else name
+    path = {'anonymous': 'catalog', 'tampered': 'cart'}.get(name, name)
     headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0', 'Content-Type': 'application/json'}
     if authenticated:
         headers['X-Pagefeather-Probe'] = key
@@ -600,10 +600,10 @@ def woo_stage_request(origin, key, results, name, payload=None, *, authenticated
         if 'snapshot' in proof:
             record['snapshot_bytes'] = len(proof['snapshot'])
         record.update({field: proof[field] for field in ('status', 'error', 'product', 'product_id',
-                       'item_count', 'product_ids', 'order', 'seed_mode', 'seed_ms', 'boot_ms') if field in proof})
+                       'item_count', 'product_ids', 'order', 'seed_mode', 'seed_ms', 'boot_ms', 'state_mode', 'state_export_ms', 'database_ms', 'state_decode_ms') if field in proof})
         return proof
 
-def verify_woo_stages(origin, key, results):
+def verify_woo_stages(origin, key, results, binary_state=False):
     def request(name, payload=None, *, authenticated=True):
         return woo_stage_request(origin, key, results, name, payload, authenticated=authenticated)
 
@@ -618,6 +618,15 @@ def verify_woo_stages(origin, key, results):
             or not added.get('cart_token') or not added.get('snapshot')):
         raise RuntimeError('The WooCommerce add request did not save the cart')
     state = {field: added[field] for field in ('cart_token', 'snapshot')}
+    if binary_state:
+        signature = added.get('snapshot_signature')
+        if not signature:
+            raise RuntimeError('The WooCommerce page snapshot was unsigned')
+        state['snapshot_signature'] = signature
+        wrong = ('1' if signature[0] == '0' else '0') + signature[1:]
+        rejected = request('tampered', {**state, 'snapshot_signature': wrong})
+        if rejected.get('status') != 422 or rejected.get('error') != 'invalid_snapshot_signature':
+            raise RuntimeError('The WooCommerce fixture accepted a changed snapshot signature')
     cart = request('cart', state)
     if cart.get('status') != 200 or cart.get('item_count') != 1 or cart.get('product_ids') != [product]:
         raise RuntimeError('The next WooCommerce request did not restore the cart')
@@ -629,12 +638,15 @@ def verify_woo_stages(origin, key, results):
     if (checkout.get('status') != 200 or not checkout.get('snapshot') or not order.get('order_id')
             or any(order.get(field) != value for field, value in expected.items())):
         raise RuntimeError('The WooCommerce checkout did not save the expected order')
-    restored = request('order', {'order_id': order['order_id'], 'snapshot': checkout['snapshot']})
+    order_state = {'order_id': order['order_id'], 'snapshot': checkout['snapshot']}
+    if binary_state:
+        order_state['snapshot_signature'] = checkout.get('snapshot_signature')
+    restored = request('order', order_state)
     if restored.get('status') != 200 or restored.get('order') != order:
         raise RuntimeError('The saved WooCommerce order was not restored by a separate request')
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False):
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False, object_cache=None, system_allocator=False, woo_stages=False, binary_seed=False, binary_state=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -660,6 +672,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
     app_path = None
     peer_path = None
     secret_path = None
+    signing_path = None
     try:
         binary = resource_id(client.call('/binaries/raw', 'POST', binary_data))
         if binary in initial:
@@ -694,6 +707,15 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             state['allocator'] = 'system'
         if binary_seed:
             app_params.setdefault('env', {})['PF_WASI_BINARY_SEED'] = '1'
+        if binary_state:
+            slot = {'slot': int(time.time()) - 60, 'value': secrets.token_hex(32)}
+            signing_secret = client.call('/secrets', 'POST', {'name': name + '-state', 'secret_slots': [slot]})
+            signing_id = resource_id(signing_secret)
+            signing_path = f'/secrets/{signing_id}'
+            state['signing_secret_id'] = signing_id
+            write_state()
+            app_params['secrets']['PF_WASI_WOO_SNAPSHOT_SECRET'] = {'id': signing_id}
+            app_params.setdefault('env', {})['PF_WASI_WOO_BINARY_STATE'] = '1'
         if woo_stages:
             app_params.setdefault('env', {})['PF_WASI_WOO_STAGES'] = '1'
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
@@ -745,11 +767,14 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             verify_object_cache(origin, peer_origin, app_key, state['object_cache'])
         if woo_stages:
             state['woo_stages'] = {}
-            verify_woo_stages(origin, app_key, state['woo_stages'])
+            verify_woo_stages(origin, app_key, state['woo_stages'], binary_state)
             seed_mode = 'binary' if binary_seed else 'sql'
-            if any(row.get('seed_mode', 'sql') != seed_mode
-                   for name, row in state['woo_stages'].items() if name != 'anonymous'):
-                raise RuntimeError(f'The WooCommerce fixture did not load the {seed_mode} seed')
+            state_mode = 'pages' if binary_state else 'rows'
+            for name, row in state['woo_stages'].items():
+                if name in ('anonymous', 'tampered'):
+                    continue
+                if row.get('seed_mode', 'sql') != seed_mode or row.get('state_mode', 'rows') != state_mode:
+                    raise RuntimeError(f'The WooCommerce fixture did not use the {seed_mode} seed and {state_mode} state')
         else:
             state['wordpress'] = verify(origin, True, woocommerce)
         write_state()
@@ -767,11 +792,12 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         raise
     finally:
         cleanup_errors = []
-        for resource, path in (('peer', peer_path), ('app', app_path), ('binary', binary_path), ('secret', secret_path)):
+        for resource, path in (('peer', peer_path), ('app', app_path), ('binary', binary_path),
+                               ('secret', secret_path), ('signing_secret', signing_path)):
             if path is None:
                 continue
             try:
-                client.delete_verified(path, force=resource == 'secret')
+                client.delete_verified(path, force=resource in ('secret', 'signing_secret'))
                 state[resource + '_removed'] = True
             except (OSError, ValueError, RuntimeError) as error:
                 cleanup_errors.append(str(error))
@@ -802,7 +828,10 @@ def main():
     parser.add_argument('--woo-stages', action='store_true', help='Exercise the Store API over separate requests')
     parser.add_argument('--system-allocator', action='store_true', help='Use the system allocator for the WooCommerce fixture')
     parser.add_argument('--binary-seed', action='store_true', help='Load the staged SQLite image instead of replaying SQL')
+    parser.add_argument('--binary-state', action='store_true', help='Carry signed SQLite page snapshots between requests')
     args = parser.parse_args()
+    if args.binary_state and not args.binary_seed:
+        parser.error('--binary-state requires --binary-seed')
     if args.binary_seed and not args.woo_stages:
         parser.error('--binary-seed requires --woo-stages')
     if args.woo_stages and (not args.woocommerce or args.durable_config or args.object_cache_config or args.mail_config or args.guest_cache):
@@ -832,7 +861,7 @@ def main():
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
             config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions,
-            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed)
+            config if args.object_cache_config else None, args.system_allocator, args.woo_stages, args.binary_seed, args.binary_state)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 
