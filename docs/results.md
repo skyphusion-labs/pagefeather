@@ -960,3 +960,13 @@ provider still need verification.
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
 | Wasmer plugin lifecycle fixture | Wasmer Free in Roubaix with managed MySQL | 2026-12-16 | n/a | Stage a private WordPress site, copy checksum-pinned plugin ZIPs to its Wasmer upload volume, and run `tests/wasix-edge/plugin-lifecycle-check.py check`. | The ZIP hashes and extraction calls passed. The Classic Editor 1.7.0, Contact Form 7 6.2.6, and WordPress Importer 0.9.7 entry files were missing at the expected path after extraction. All three installs returned HTTP 502 at `plugin_lookup`. Activation and deactivation did not run. |
+
+### Standard WASI on Gcore FastEdge
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Gcore WASI request-time install | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the self-contained WordPress fixture with `research/wasi-edge/fastedge-live.py`. Check it over its generated HTTPS hostname. | PHP and SQLite returned the expected result. The WordPress proof returned HTTP 500. The test app and binary were removed. |
+| Gcore WASI seeded WordPress | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the fixture with its build-time SQLite seed. Check the homepage, REST posts and request controls. Read 12 homepages with four concurrent clients. | WordPress 7.2 served the 20,838-byte homepage and the posts proof. All 12 homepages passed. Median was 447.7 ms and the slowest request was 470.3 ms. The app and binary were removed. |
+| Gcore WASI outbound HTTPS | FastEdge PAYG EUR | 2026-12-16 | n/a | Deploy the seeded fixture with `/wordpress/outbound` and repeat the homepage and REST checks. Read WordPress.org through PHP's HTTPS stream. | The probe verified the origin content. PHP exposed PDO SQLite and no GD. All 12 concurrent homepage requests passed. The app and binary were removed. |
+
+[Artifact checksums and raw timings](results-raw/wasi-gcore-wordpress-2026-12-16.json)

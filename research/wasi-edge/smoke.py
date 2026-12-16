@@ -16,7 +16,15 @@ sys.dont_write_bytecode = True
 from wordpress import runtime_pin
 
 
-def verify(origin, have_wordpress):
+
+def checked_request(url):
+    try:
+        return urlopen(url, timeout=10)
+    except HTTPError as error:
+        with error:
+            raise RuntimeError(f'{url} returned HTTP {error.code}: {error.read(180)!r}') from None
+
+def verify(origin, have_wordpress, woocommerce=False):
     for _ in range(80):
         try:
             reply = urlopen(origin + '/', timeout=30)
@@ -63,22 +71,32 @@ def verify(origin, have_wordpress):
                     raise
         return
 
-    with urlopen(origin + '/wordpress/proof', timeout=10) as response:
+    with checked_request(origin + '/wordpress/proof') as response:
         proof = json.load(response)
-        if response.status != 200 or proof != {
+        expected_wordpress = {
             'wordpress': wp, 'title': 'Pagefeather WASI fixture', 'post_count': 1,
             'first_post': 'Hello world!', 'init_count': 1, 'database': ':memory:',
             'rest_status': 200, 'rest_post_title': 'Hello world!',
-        }:
+        }
+        if woocommerce:
+            expected_wordpress['woocommerce'] = {
+                'version': runtime_pin('WOO_VERSION'), 'store_status': 200,
+                'store_product': 'WASI fixture product', 'cart_status': 201, 'cart_items': 1,
+                'checkout_status': 200, 'order_total': '12.00',
+                'order_status': 'on-hold', 'payment_method': 'bacs',
+            }
+        if response.status != 200 or proof != expected_wordpress:
             raise RuntimeError(f'Unexpected WordPress installation or REST result: {proof}')
-    with urlopen(origin + '/wordpress', timeout=10) as response:
+    with checked_request(origin + '/wordpress') as response:
         html = response.read()
         if (response.status != 200 or response.headers.get_content_type() != 'text/html'
                 or len(html) <= 4096 or not html.startswith(b'<!doctype html>')
                 or b'<title>Pagefeather WASI fixture</title>' not in html
                 or b'<h1>Hello world!</h1>' not in html or not html.rstrip().endswith(b'</html>')):
             raise RuntimeError(f'Unexpected WordPress page ({len(html)} bytes): {html[:512]!r}')
-    print(json.dumps({**proof, 'homepage_bytes': len(html)}))
+    report = {**proof, 'homepage_bytes': len(html)}
+    print(json.dumps(report))
+    return report
 
 
 def main():
@@ -89,6 +107,7 @@ def main():
     filesystem = parser.add_mutually_exclusive_group()
     filesystem.add_argument('--site', type=Path, help='Private WordPress fixture directory mounted in Spin')
     filesystem.add_argument('--embedded-site', action='store_true', help='The component contains the fixture filesystem')
+    parser.add_argument('--woocommerce', action='store_true', help='Verify the seeded WooCommerce fixture')
     args = parser.parse_args()
     if args.site and args.host != 'spin':
         parser.error('--site requires the Spin local host')
@@ -125,7 +144,7 @@ source = "site.wasm"
         with (work / 'host.log').open('w+') as log, subprocess.Popen(
                 command, cwd=work, stdout=log, stderr=log) as server:
             try:
-                verify('http://' + address, bool(args.site or args.embedded_site))
+                verify('http://' + address, bool(args.site or args.embedded_site), args.woocommerce)
             except (OSError, RuntimeError, ValueError):
                 log.seek(0)
                 print(log.read()[-4000:])
@@ -133,7 +152,11 @@ source = "site.wasm"
             finally:
                 if server.poll() is None:
                     server.terminate()
-                    server.wait(timeout=10)
+                    try:
+                        server.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
+                        server.wait(timeout=5)
 
 
 if __name__ == '__main__':

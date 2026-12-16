@@ -111,10 +111,13 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool is_root = have_path && path.len == 1 && path.ptr[0] == '/';
     const char wordpress_route[] = "/wordpress";
     const char proof_route[] = "/wordpress/proof";
+    const char outbound_route[] = "/wordpress/outbound";
     bool is_wordpress = have_path && path.len == sizeof(wordpress_route) - 1
         && memcmp(path.ptr, wordpress_route, sizeof(wordpress_route) - 1) == 0;
     bool is_proof = have_path && path.len == sizeof(proof_route) - 1
         && memcmp(path.ptr, proof_route, sizeof(proof_route) - 1) == 0;
+    bool is_outbound = have_path && path.len == sizeof(outbound_route) - 1
+        && memcmp(path.ptr, outbound_route, sizeof(outbound_route) - 1) == 0;
     pf_http_types_method_free(&method);
     if (have_path) {
         proxy_string_free(&path);
@@ -122,12 +125,12 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     pf_http_types_incoming_request_drop_own(request);
 
     uint8_t unavailable[] = "Not found\n";
-    if (!is_get || (!is_root && !is_wordpress && !is_proof)) {
+    if (!is_get || (!is_root && !is_wordpress && !is_proof && !is_outbound)) {
         send_response(out, 404, "text/plain", unavailable, sizeof(unavailable) - 1);
         return;
     }
 
-    if ((is_wordpress || is_proof) && access("/pf-site/boot.php", R_OK) != 0) {
+    if (!is_root && access("/pf-site/boot.php", R_OK) != 0) {
         uint8_t no_mount[] = "WordPress fixture volume unavailable\n";
         send_response(out, 503, "text/plain", no_mount, sizeof(no_mount) - 1);
         return;
@@ -136,7 +139,15 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     struct response_body *body = calloc(1, sizeof(*body));
     const char wordpress_page[] = "$pf_wasi_render_page = true; require '/pf-site/boot.php';";
     const char wordpress_proof[] = "$pf_wasi_render_page = false; require '/pf-site/boot.php';";
-    const char *program = is_root ? php_probe : (is_wordpress ? wordpress_page : wordpress_proof);
+    const char outbound[] = "require '/pf-site/outbound.php';";
+    const char *program = php_probe;
+    if (is_wordpress) {
+        program = wordpress_page;
+    } else if (is_proof) {
+        program = wordpress_proof;
+    } else if (is_outbound) {
+        program = outbound;
+    }
     if (!body || !run_php(body, program, strlen(program))) {
         free(body);
         uint8_t failure[] = "PHP execution failed\n";

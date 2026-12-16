@@ -9,11 +9,12 @@ through a WordPress filter.
 
 The component uses a PHP 8.5.9 SDK to test the host interface. Spin
 can mount a staged WordPress fixture at `/pf-site`. Each request
-installs a fresh WordPress 7.2 site in SQLite, runs the main query,
+loads a build-time WordPress seed into SQLite, runs the main query,
 and serves either the theme-rendered homepage or a proof that queries
 the WordPress posts REST route. Pagefeather's pinned PHP build, durable
 databases, and writable media remain open. These tests require no
-provider credentials or conformance bucket.
+provider credentials or conformance bucket. The hosted smoke uses a separate
+FastEdge API key and a disposable app.
 
 ## Build and verify
 
@@ -47,9 +48,10 @@ and a 128 MiB memory limit. The test does not measure peak memory.
 Use a clean checkout of the SQLite Integration pinned by
 `runtime/build.sh`. The stage command builds a separate fixture
 directory. It includes the same SQLite driver as the Pagefeather
-build and a small classic theme. The schema installer uses WordPress's
-existing connection so SQLite keeps the schema and data together in
-the same in-memory database.
+build and a small classic theme. Staging uses local PHP with PDO SQLite
+to install the synthetic site and export its database. The seed has
+no usable login password. The component reloads the seed into a new
+in-memory database on every request.
 
 ```sh
 python3 research/wasi-edge/wordpress.py stage "$wordpress_zip" "$site" \
@@ -62,7 +64,7 @@ The mounted smoke checks the title and first post in the rendered
 homepage and in the REST response. The WASI HTTP adapter writes the
 page in chunks of at most 4096 bytes, the standard's limit for one
 blocking stream write. The mount holds the code and theme. The
-database starts empty on each request.
+database has the same initial contents on each request.
 
 ## Build a self-contained component
 
@@ -93,6 +95,30 @@ python3 research/wasi-edge/smoke.py spin "$out/pagefeather-wordpress.wasm" \
   --runner "$spin" --embedded-site
 ```
 
+## Test a disposable hosted FastEdge app
+
+The live script is for this synthetic site fixture. It verifies the
+uploaded binary by its checksum, uses the generated hostname, and
+deletes the app and binary after the test. The output JSON records
+what it created and what it verified. Use a new private file path and
+an active PAYG account within its included requests.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/evidence.json" --token-file "$gcore_token"
+```
+
+## Exercise the WooCommerce Store API
+
+Pass `--woocommerce "$woocommerce_zip"` when staging the fixture. The
+build checks the ZIP against the runtime pin. This test enables bank
+transfer and seeds a virtual product. The proof uses valid Store API
+nonces to add it to the cart and submit a synthetic checkout.
+Transactional mail stays inside the fixture. The package omits WooCommerce
+browser scripts because this test exercises the Store API. Run the
+same smoke with `--woocommerce` to require the product, cart,
+checkout, and order results.
+
 ## Local results
 
 On macOS arm64 on December 16, 2026, the ordinary 23,838,193-byte
@@ -113,3 +139,25 @@ FastEdge Run returned HTTP 530 because a core module defined two function
 tables and the pooling allocator permits one per module. Spin returned
 HTTP 500 because the composed HTTP handler had a resource type mismatch.
 Packing at the core stage avoided both failures.
+
+## Hosted results
+
+On December 16, 2026 the hosted FastEdge PHP and SQLite control passed.
+WordPress initially returned HTTP 500. Moving the synthetic install
+to build time let the homepage and posts REST check pass. Twelve
+requests from a workstation with four concurrent clients had a median
+of 447.7 ms. A second hosted run verified WordPress.org content through
+PHP's HTTPS stream. The hosted PHP build exposed PDO SQLite and no GD.
+All three disposable apps and their binaries were removed.
+[Measured runs](../../docs/results.md#standard-wasi-on-gcore-fastedge)
+
+The WooCommerce 11.2.1 fixture listed its product, added it to the cart,
+and completed a $12.00 bank-transfer checkout with order status
+`on-hold` in local Spin. The FastEdge local runner ran out of memory
+at 128 MiB while loading WooCommerce. The smaller browser-asset-free
+fixture hit the same limit, so WooCommerce was kept out of the hosted
+run. Its SQLite data stays within one request.
+
+Azure MySQL, durable SQLite, upload and font writes, cron, SMTP, guest
+caching, and a shared object cache still need integration and
+verification. The fixture has no zone, media backend, or mail delivery.

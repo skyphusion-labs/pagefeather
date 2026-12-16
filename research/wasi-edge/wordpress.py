@@ -6,7 +6,9 @@ import hashlib
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
+import tempfile
 from zipfile import ZipFile
 
 
@@ -42,7 +44,7 @@ def pack(archive, output):
         header.write('    0,\n};\n')
 
 
-def stage(archive, sqlite_checkout, output):
+def stage(archive, sqlite_checkout, output, woo_archive):
     def git(*args):
         return subprocess.check_output(['git', '-C', str(sqlite_checkout), *args], text=True).strip()
 
@@ -53,6 +55,11 @@ def stage(archive, sqlite_checkout, output):
         files.extractall(output)
     site = output / 'wordpress'
     plugin = site / 'wp-content/plugins/sqlite-database-integration'
+    if woo_archive:
+        if hashlib.sha256(woo_archive.read_bytes()).hexdigest() != runtime_pin('WOO_SHA256'):
+            raise ValueError('WooCommerce archive does not match the runtime pin')
+        with ZipFile(woo_archive) as files:
+            files.extractall(plugin.parent)
     shutil.copytree(sqlite_checkout / 'packages/plugin-sqlite-database-integration', plugin)
     shutil.copyfile(plugin / 'db.copy', site / 'wp-content/db.php')
 
@@ -74,8 +81,32 @@ def stage(archive, sqlite_checkout, output):
     for name in ('index.php', 'style.css'):
         shutil.copyfile(fixture / name, theme / name)
     shutil.copyfile(fixture / 'wp-config.php', site / 'wp-config.php')
-    shutil.copyfile(fixture / 'boot.php', output / 'boot.php')
+    for name in ('request.php', 'boot.php', 'outbound.php'):
+        shutil.copyfile(fixture / name, output / name)
+
+    with tempfile.TemporaryDirectory(prefix='pf-wasi-seed-') as temporary:
+        seed = Path(temporary) / 'fixture.sqlite'
+        subprocess.run(['php', str(fixture / 'seed.php'), str(site.resolve()), str(seed)],
+                       check=True, stdout=subprocess.DEVNULL)
+        with sqlite3.connect(seed) as database:
+            statements = '\n'.join(database.iterdump()) + '\n'
+    (output / 'fixture.sql').write_text(statements)
+    driver = plugin / 'wp-includes/sqlite/class-wp-sqlite-db.php'
+    text = driver.read_text()
+    normal = '\t\t\t$dbh     = new WP_MySQL_On_SQLite('
+    if text.count(normal) != 1:
+        raise ValueError('The SQLite seed connection patch did not apply')
+    seeded = (fixture / 'seed-connection.php').read_text().removeprefix('<?php\n')
+    driver.write_text(text.replace(normal, seeded + normal, 1))
     subprocess.run(['bash', str(RUNTIME / 'prune-php-tree.sh'), str(site)], check=True)
+    if woo_archive:
+        # This fixture exposes the Store API and a PHP theme. Browser bundles
+        # belong in a separate static deployment and consume guest memory if packed here.
+        assets = plugin.parent / 'woocommerce/assets'
+        for asset in assets.rglob('*.js'):
+            asset.unlink()
+        for log in (site / 'wp-content/uploads/wc-logs').glob('*.log'):
+            log.unlink()
 
 
 def main():
@@ -86,6 +117,7 @@ def main():
     for command in (pack_probe, stage_site):
         command.add_argument('archive', type=Path)
         command.add_argument('output', type=Path)
+    stage_site.add_argument('--woocommerce', type=Path, help='The WooCommerce ZIP pinned by the runtime')
     stage_site.add_argument('--sqlite-checkout', type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -93,7 +125,7 @@ def main():
         if args.command == 'pack':
             pack(args.archive, args.output)
         else:
-            stage(args.archive, args.sqlite_checkout, args.output)
+            stage(args.archive, args.sqlite_checkout, args.output, args.woocommerce)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

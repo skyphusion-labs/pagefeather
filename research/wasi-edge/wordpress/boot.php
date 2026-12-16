@@ -1,22 +1,10 @@
 <?php
-// This private fixture runs a fresh site in a new database on every request.
-$_SERVER['REQUEST_METHOD'] = 'GET';
-$_SERVER['REQUEST_URI'] = '/';
-$_SERVER['HTTP_HOST'] = 'localhost';
-$_SERVER['SERVER_NAME'] = 'localhost';
-$_SERVER['SERVER_PORT'] = '80';
-$_SERVER['SCRIPT_NAME'] = '/index.php';
-$_SERVER['PHP_SELF'] = '/index.php';
-
-define('WP_INSTALLING', true);
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
+require __DIR__ . '/request.php';
 define('WP_USE_THEMES', true);
-require '/pf-site/wordpress/wp-load.php';
+require __DIR__ . '/wordpress/wp-load.php';
 add_filter('pre_wp_mail', '__return_true');
-require ABSPATH . 'wp-admin/includes/upgrade.php';
-wp_install('Pagefeather WASI fixture', 'fixture', 'fixture@example.invalid', false, '', wp_generate_password(32));
-wp_installing(false);
-// Bootstrap ran before the installer set the theme options.
-wp_set_template_globals();
 wp();
 
 if ($pf_wasi_render_page) {
@@ -25,7 +13,7 @@ if ($pf_wasi_render_page) {
 }
 
 $pf_rest_response = rest_do_request(new WP_REST_Request('GET', '/wp/v2/posts'));
-echo wp_json_encode([
+$proof = [
     'wordpress' => get_bloginfo('version'),
     'title' => get_bloginfo('name'),
     'post_count' => count($wp_query->posts),
@@ -34,4 +22,42 @@ echo wp_json_encode([
     'database' => DB_PATH,
     'rest_status' => $pf_rest_response->get_status(),
     'rest_post_title' => $pf_rest_response->get_data()[0]['title']['rendered'] ?? null,
-], JSON_THROW_ON_ERROR);
+];
+if (defined('WC_VERSION')) {
+    $product = wc_get_products(['name' => 'WASI fixture product', 'limit' => 1])[0] ?? null;
+    if (!$product instanceof WC_Product) {
+        throw new RuntimeException('WooCommerce did not load its seeded product');
+    }
+    $catalog = rest_do_request(new WP_REST_Request('GET', '/wc/store/v1/products'));
+    $cart = new WP_REST_Request('POST', '/wc/store/v1/cart/add-item');
+    $cart->set_header('Nonce', wp_create_nonce('wc_store_api'));
+    $cart->set_body_params(['id' => $product->get_id(), 'quantity' => 1]);
+    $added = rest_do_request($cart);
+    $checkout = new WP_REST_Request('POST', '/wc/store/v1/checkout');
+    $checkout->set_header('Nonce', wp_create_nonce('wc_store_api'));
+    $checkout->set_body_params([
+        'billing_address' => [
+            'first_name' => 'Test', 'last_name' => 'Fixture', 'address_1' => '100 Example Road',
+            'city' => 'Oakland', 'state' => 'CA', 'postcode' => '94601', 'country' => 'US',
+            'email' => 'fixture@example.invalid', 'phone' => '5105550100',
+        ],
+        'payment_method' => 'bacs',
+    ]);
+    $checkout_response = rest_do_request($checkout);
+    $order = wc_get_order($checkout_response->get_data()['order_id'] ?? 0);
+    if (!$order) {
+        throw new RuntimeException($checkout_response->get_data()['message'] ?? 'Checkout did not create an order');
+    }
+    $proof['woocommerce'] = [
+        'version' => WC_VERSION,
+        'store_status' => $catalog->get_status(),
+        'store_product' => $catalog->get_data()[0]['name'] ?? null,
+        'cart_status' => $added->get_status(),
+        'cart_items' => $added->get_data()['items_count'] ?? null,
+        'checkout_status' => $checkout_response->get_status(),
+        'order_total' => $order->get_total(),
+        'order_status' => $order->get_status(),
+        'payment_method' => $order->get_payment_method(),
+    ];
+}
+echo wp_json_encode($proof, JSON_THROW_ON_ERROR);
