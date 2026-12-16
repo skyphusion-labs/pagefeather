@@ -148,6 +148,28 @@ def closure_pair(arm, subscription, groups=None):
     return arm_get, arm_delete
 
 
+def close_rule_confirmed(arm, subscription, host, stem, groups=None, sleep=time.sleep, quiet=12, polls=60, gap=10):
+    """MUST 14, ernst r2780-1 finding 3: remove the rule named by the stem WITHOUT trusting a 404 read. An accepted PUT (202) can finish after the poll gave up, so a 404 now proves nothing.
+    Send the DELETE by name, then read the rule `quiet` times in a row (`gap` seconds apart); a read of 200 sends the DELETE again and starts the count over. True only when the rule read 404
+    `quiet` times running. How long Azure takes to finish a PUT is NOT measured (the first canary measures it); `quiet` x `gap` is a guess that errs long. Any other answer is not gone.
+    The caller has already passed the stem and server through the ownership checks; `rule_url` checks them again."""
+    url = rule_url(subscription, host, stem, groups)
+    arm.call("DELETE", url)
+    clean = 0
+    for _ in range(polls):
+        c, d = arm.call("GET", url)
+        if c == 404:
+            clean += 1
+            if clean >= quiet:
+                return True
+        else:
+            clean = 0
+            if c == 200 and isinstance(d, dict) and d.get("name") == stem:
+                arm.call("DELETE", url)
+        sleep(gap)
+    return False
+
+
 def oidc_exchange(env, transport=urllib_transport):
     """The GitHub OIDC to Azure exchange (no azure/login action). env: ACTIONS_ID_TOKEN_REQUEST_URL and _TOKEN (set by GitHub for a job with id-token: write), AZURE_TENANT_ID, AZURE_CLIENT_ID.
     Returns the ARM bearer token. The ID token and the ARM token are never printed. A failure is a fixed code, never the answer's text."""

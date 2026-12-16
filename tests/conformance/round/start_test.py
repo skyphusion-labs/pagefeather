@@ -69,6 +69,7 @@ class World:
         self.d1_tables = opt.get("d1_tables", 4)
         self.extra_instances = list(opt.get("extra_instances", []))
         self.created = []
+        self.pending, self.arm_gets = {}, 0     # an ARM rule that is accepted (202) and appears only after `late_rule` reads
 
     # --- Cloudflare
     def groups(self):
@@ -201,7 +202,8 @@ class World:
         key = url.split("?")[0].split("/", 4)[4] if url.count("/") >= 4 else ""
         if method == "PUT":
             if headers.get("if-none-match") == "*" and key in self.r2:
-                return 412, b""
+                if not self.opt.get("ignore_inm"):
+                    return 412, b""
             self.r2[key] = body
             return 200, b""
         if method == "GET" and "list-type=2" in url:
@@ -219,14 +221,26 @@ class World:
         self.calls += 1
         name = url.split("/firewallRules/")[1].split("?")[0]
         if method == "PUT":
+            if self.opt.get("late_rule"):
+                self.pending[name] = json.loads(body)["properties"]
+                return 202, b"{}"
             self.rules[name] = json.loads(body)["properties"]
             return 201, b"{}"
         if method == "GET":
+            self.arm_gets += 1
+            if name in self.pending and self.arm_gets >= self.opt["late_rule"]:
+                self.rules[name] = self.pending.pop(name)
             return (200, json.dumps({"name": name, "properties": self.rules[name]}).encode()) if name in self.rules else (404, b"{}")
         if method == "DELETE":
-            self.rules.pop(name, None)
-            return 200, b""
+            if not self.opt.get("stuck_rule"):
+                self.rules.pop(name, None)
+            return 204, b""
         return 405, b""
+
+    def settle(self):
+        """Azure finishes every accepted PUT, later than anyone looked."""
+        self.rules.update(self.pending)
+        self.pending.clear()
 
     def oidc_transport(self, method, url, headers, body):
         self.calls += 1
@@ -257,7 +271,7 @@ def reset_broker():
 
 def env_for(kinds, **over):
     e = dict(SECRETS)
-    e.update(START_SHA=SHA, START_MODE="canary", START_KINDS=kinds, START_TAG=TAG, START_RUN_ID=RUN, START_MERGED="unmerged",
+    e.update(START_SHA=SHA, START_MODE="canary", START_KINDS=kinds, START_TAG=TAG, START_RUN_ID=RUN, START_MERGED="unmerged", START_OUTCOME="failure",
              ACTIONS_ID_TOKEN_REQUEST_URL="https://token.example.invalid/x?a=1", ACTIONS_ID_TOKEN_REQUEST_TOKEN="req-token-value")
     e.update(over)
     return e
@@ -329,7 +343,10 @@ if isinstance(res, dict):
     check("the public log holds no token value, secret, base64 of either, 32-hex id or uuid (MUST 25)", public_log_clean(log, vals))
     check("every minted token value was masked, in its base64 forms too, before it could be used", all(("::add-mask::" + v) in log and ("::add-mask::" + base64.b64encode(v.encode()).decode()) in log for v in [t["value"] for t in w.tokens.values()]))
     first_mask = min(log.index("::add-mask::" + t["value"]) for t in w.tokens.values())
-    check("no state line of the round comes before the first mask of a minted value", "run %s: record written" % RUN in log[:first_mask] or True)
+    first_use = {t["value"]: log.index(t["value"]) for t in w.tokens.values() if t["value"] in log}
+    check("no minted value appears in the public log before (or outside) its own ::add-mask:: line", all(i == log.index("::add-mask::" + v) + len("::add-mask::") for v, i in first_use.items()))
+    bad_log = "x " + [t["value"] for t in w.tokens.values()][0] + "\n::add-mask::" + [t["value"] for t in w.tokens.values()][0] + "\n"
+    check("control: the same reading goes red on a log that prints a value before its mask", bad_log.index([t["value"] for t in w.tokens.values()][0]) != bad_log.index("::add-mask::" + [t["value"] for t in w.tokens.values()][0]) + len("::add-mask::"))
     check("the record never holds a token value", not any(t["value"].encode() in w.r2[k] for t in w.tokens.values() for k in w.r2))
     check("no presigned/box key starts with the record prefix", not any(k.startswith(R.RECORD_PREFIX) for k in w.box_objs))
     check("the broker's own log did not reach stdout", "TOKEN" not in log and "create rc" not in log)
@@ -467,6 +484,129 @@ forged[40] ^= 1
 w.r2[key] = bytes(forged)
 res, log, ctx = run(w, env_for("p-approach-a"), fn=T.cleanup_cli)
 check("cleanup on a record that fails its MAC is refused and acts on nothing", isinstance(res, T.Stop) and res.code == "RECORD_MAC")
+
+# ============ 6b. cleanup after a GOOD start leaves the round alone (ernst r2780-1 finding 1) ================================================
+w = World()
+res, log, ctx = run(w, env_for("p-approach-a"))
+check("control: the start for the cleanup test finished (%s)" % (res if isinstance(res, T.Stop) else "ok"), isinstance(res, dict))
+res, log, ctx = run(w, env_for("p-approach-a", START_OUTCOME="success"), fn=T.cleanup_cli)
+rec = record_of(w)
+check("a good START, then the always() cleanup: the instance, the token and the rule are all still there, the stem still reads released, the record is open, the lock is held",
+      res == 0 and len(w.instances) == 1 and sum(1 for t in w.tokens.values() if t["alive"]) == 1 and list(w.rules) == ["cq7k2mp-b01"] and states(rec)["cq7k2mp-b01"] == "released"
+      and rec["state"] == "open" and w.r2[R.LOCK_KEY] == RUN.encode())
+res, log, ctx = run(w, env_for("p-approach-a", START_OUTCOME="failure"), fn=T.cleanup_cli)
+check("control: the same cleanup after a START that did NOT succeed does tear the boxes down (the guard is the outcome, not a broken cleanup)",
+      res == 0 and not w.instances and not any(t["alive"] for t in w.tokens.values()) and not w.rules and states(record_of(w))["cq7k2mp-b01"] == "kept")
+w = World()
+run(w, env_for("p-approach-a"))
+e = env_for("p-approach-a")
+e.pop("START_OUTCOME")
+n = w.calls
+res, log, ctx = run(w, e, fn=T.cleanup_cli)
+check("a cleanup with no outcome refuses OUTCOME_BAD and touches nothing", isinstance(res, T.Stop) and res.code == "OUTCOME_BAD" and w.calls == n and len(w.instances) == 1)
+res, log, ctx = run(w, env_for("p-approach-a", START_OUTCOME="whatever"), fn=T.cleanup_cli)
+check("a cleanup with an outcome outside the four GitHub words refuses OUTCOME_BAD", isinstance(res, T.Stop) and res.code == "OUTCOME_BAD" and len(w.instances) == 1)
+
+# ============ 6c. a firewall rule Azure makes late is removed (ernst r2780-1 finding 3) ======================================================
+w = World(late_rule=15)
+res, log, _ = run(w, env_for("p-approach-a"))
+check("control: the rule was accepted and did not read back in the poll", isinstance(res, T.Stop) and res.code == "FW_READBACK_MISSING")
+w.settle()
+rec = record_of(w)
+check("a rule that appears AFTER the poll and after the teardown's first read is deleted too: no rule is left on the server", not w.rules and not w.pending)
+check("the stem closes only because the rule read 404 for the whole quiet window", states(rec)["cq7k2mp-b01"] == "torn_down" and rec["state"] == "closed")
+w = World(late_rule=15, stuck_rule=True)
+res, log, _ = run(w, env_for("p-approach-a"))
+w.settle()
+rec = record_of(w)
+check("a rule that cannot be confirmed gone is NOT torn_down: the stem is kept, the record stays open and holds the lock for COLLECT", states(rec)["cq7k2mp-b01"] == "kept" and rec["state"] == "open" and w.r2[R.LOCK_KEY] == RUN.encode()
+      and list(w.rules) == ["cq7k2mp-b01"])
+w = World()
+run(w, env_for("p-approach-a"))
+w.rules.clear()
+res, log, _ = run(w, env_for("p-approach-a", START_OUTCOME="failure"), fn=T.cleanup_cli)
+check("control: a rule that is plainly absent still tears down (the quiet window passes)", res == 0 and states(record_of(w))["cq7k2mp-b01"] == "kept" and not w.instances)
+
+# ============ 6d. the round lock proves itself (ernst r2780-1 finding 4) ======================================================================
+class Store:
+    """A two-method store with chosen faults."""
+
+    def __init__(self, first=True, second=False, body=None):
+        self.puts, self.first, self.second, self.body, self.dels = 0, first, second, body, []
+
+    def put_if_absent(self, key, body):
+        self.puts += 1
+        return self.first if self.puts == 1 else self.second
+
+    def get(self, key):
+        return 200, (RUN.encode() if self.body is None else self.body)
+
+    def delete(self, key):
+        self.dels.append(key)
+
+    def exists(self, key):
+        return False
+
+
+def proves(store):
+    store.put_if_absent(R.LOCK_KEY, RUN.encode())     # the acquire, which the proof follows
+    try:
+        T.prove_lock(store, RUN)
+        return True
+    except T.Refused as e:
+        return e.code
+check("control: an honest lock proves itself", proves(Store()) is True)
+check("a second put_if_absent that answers True is refused LOCK_NOT_SELF_PROVING", proves(Store(second=True)) == "LOCK_NOT_SELF_PROVING")
+check("a lock that reads another run id is refused LOCK_NOT_SELF_PROVING", proves(Store(body=b"run000000000000")) == "LOCK_NOT_SELF_PROVING")
+check("a lock that reads 404 or an error is refused", proves(type("S", (Store,), {"get": lambda self, k: (404, b"")})()) == "LOCK_NOT_SELF_PROVING")
+def probes(store):
+    try:
+        T.prove_conditional_put(store, RUN)
+        return True
+    except T.Refused as e:
+        return e.code
+check("control: an honest probe passes and deletes its probe key", probes(Store(first=True, second=False)) is True)
+check("the probe: a second create that answers True is refused before the lock is touched", probes(Store(first=True, second=True)) == "LOCK_NOT_SELF_PROVING")
+check("the probe: a first create that answers False is refused", probes(Store(first=False)) == "LOCK_NOT_SELF_PROVING")
+w = World(ignore_inm=True)
+w.r2[R.LOCK_KEY] = b"run000000000000"
+res, log, _ = run(w, env_for("p-paid-dosql"))
+check("an R2 that answers 200 to If-None-Match on an existing key: START refuses LOCK_NOT_SELF_PROVING, the other run's lock is NOT overwritten, nothing is minted",
+      isinstance(res, T.Stop) and res.code == "LOCK_NOT_SELF_PROVING" and w.r2[R.LOCK_KEY] == b"run000000000000" and not w.tokens and not w.instances and not any(k.startswith("run/" + RUN) for k in w.r2))
+w = World(ignore_inm=True)
+res, log, _ = run(w, env_for("p-paid-dosql"))
+check("the same R2 with a FREE lock: the post-check refuses (a second create read True) and the lock this run took is released", isinstance(res, T.Stop) and res.code == "LOCK_NOT_SELF_PROVING" and R.LOCK_KEY not in w.r2 and not w.tokens)
+
+# ============ 6e. one exception of any kind prints a fixed code, never a traceback (ernst N2) ============================================
+import contextlib
+gh_out = os.path.join(TMP, "gh_output")
+saved_env = os.environ.get("GITHUB_OUTPUT")
+os.environ["GITHUB_OUTPUT"] = gh_out
+orig_cleanup = T.cleanup_cli
+T.cleanup_cli = lambda ctx: (_ for _ in ()).throw(RuntimeError("LEAKME-secret-text"))
+buf = io.StringIO()
+try:
+    with contextlib.redirect_stdout(buf):
+        rc = T.main(["cleanup"], env_for("p-paid-dosql"))
+finally:
+    T.cleanup_cli = orig_cleanup
+    if saved_env is None:
+        os.environ.pop("GITHUB_OUTPUT")
+    else:
+        os.environ["GITHUB_OUTPUT"] = saved_env
+check("an exception that is not a Stop: exit 1, one REFUSED line with INTERNAL_ERROR, no exception text, no traceback", rc == 1 and "INTERNAL_ERROR" in buf.getvalue()
+      and "LEAKME" not in buf.getvalue() and "Traceback" not in buf.getvalue() and "LEAKME" not in open(gh_out).read() and "refusal_code=INTERNAL_ERROR" in open(gh_out).read())
+
+# ============ 6f. a resource group that is not set refuses before any cloud call (ernst N3) ===============================================
+srv = K.AZURE_SERVERS[0]
+keep = FW.AZURE_RESOURCE_GROUPS[srv]
+FW.AZURE_RESOURCE_GROUPS[srv] = None
+try:
+    w = World()
+    res, log, _ = run(w, env_for("p-approach-a"))
+finally:
+    FW.AZURE_RESOURCE_GROUPS[srv] = keep
+check("FW_RG_UNSET is found in the preflight: zero requests, nothing minted, no lock taken", isinstance(res, T.Stop) and res.code == "FW_RG_UNSET" and w.calls == 0 and not w.r2 and not w.tokens)
 
 # ============ 8. the source ====================================================================================================
 src = "".join(open(os.path.join(HERE, f)).read() for f in ("start.py", "logsafe.py", "fw.py", "store.py"))

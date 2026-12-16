@@ -285,6 +285,9 @@ def teardown_stem(ctx, arm, sub, jobs, e):
             g, d = FW.closure_pair(arm, sub)
             r = b.owned_azure_rule_delete(stem, b.par.host_server(host), stem, g, d)
             ok = bool(r.get("gone")) and ok
+            if r.get("delete") is None and e["state"] not in ("planned", "minted"):
+                # The broker read 404 and sent no DELETE. For a stem that reached its box that read proves nothing: an accepted PUT may finish later (ernst r2780-1 finding 3).
+                ok = FW.close_rule_confirmed(arm, sub, host, stem, sleep=ctx.sleep) and ok
     sw = b.vultr_sweep(stem, True)
     ok = ok and not sw["left"]
     dz = b.destroy_box(stem, e.get("instance_id") or instance_id_of(stem))
@@ -336,6 +339,27 @@ def teardown_round(ctx, run_id, secrets, store, key, arm, sub, rec=None, recorde
     return "open"
 
 
+# ---- the round lock proves itself (MUST 26; ernst r2780-1 finding 4) ----------------------------------------------------------
+def prove_conditional_put(store, run_id):
+    """Before the lock is touched: a key of this run is created, a second create of it must answer False (the `If-None-Match: *` header is honored with this signer), and the key is deleted.
+    An R2 that answers True twice would let this run overwrite another run's lock; here that is found on a key nobody else uses."""
+    probe = "%s%s/probe" % (R.RECORD_PREFIX, run_id)
+    first = store.put_if_absent(probe, run_id.encode("ascii"))
+    second = store.put_if_absent(probe, run_id.encode("ascii")) if first is True else None
+    if first is True:
+        store.delete(probe)
+    if first is not True or second is not False:
+        raise Refused("LOCK_NOT_SELF_PROVING", "the store did not honor a conditional create on a probe key")
+
+
+def prove_lock(store, run_id):
+    """After acquire_lock: a second create of the lock key must answer False and a GET must read this run id. Anything else is a refusal before the record is written."""
+    again = store.put_if_absent(R.LOCK_KEY, run_id.encode("ascii"))
+    c, body = store.get(R.LOCK_KEY)
+    if again is not False or c != 200 or body != run_id.encode("ascii"):
+        raise Refused("LOCK_NOT_SELF_PROVING", "the round lock did not prove itself")
+
+
 # ---- the gate job ------------------------------------------------------------------------------------------------------------
 def gate(env, repo, out, new_tag=None, new_run=None):
     """First job, no secret, no environment (MUST 3, 4, 5). The sha is data: it is judged against the clone and never run. Returns the outputs."""
@@ -364,6 +388,10 @@ def run_start(ctx):
             out.refuse(stop.step, stop.code)
             _teardown_after(ctx, st, out)
             raise
+        except Exception:
+            out.refuse("internal", "INTERNAL_ERROR")      # a fixed code, never the exception (MUST 25e)
+            _teardown_after(ctx, st, out)
+            raise Stop("internal", "INTERNAL_ERROR")
     finally:
         b.cf, b.log = saved_cf, saved_log
 
@@ -403,6 +431,9 @@ def _run(ctx, st):
     plan, assign, tag = result["plan"], result["assign"], inp["tag"]
     jobs = {j["box"]: j for j in plan["jobs"]}
     rendered = guard("render", ctx.render_fn, plan)
+    for j in plan["jobs"]:       # the resource group of every Azure server, before the OIDC login, the lock or any mint (ernst r2780-1 N3)
+        if j.get("mysql_host"):
+            guard("firewall", FW.rule_url, secrets["AZURE_SUBSCRIPTION_ID"], j["mysql_host"], j["box"])
     if any(j.get("mysql_host") for j in plan["jobs"]):
         env = dict(ctx.env, **{n: secrets[n] for n in AZURE_NAMES})
         token = guard("oidc", FW.oidc_exchange, env, ctx.oidc_transport)
@@ -415,7 +446,9 @@ def _run(ctx, st):
     store = guard("store", ST.RecordStore, "https://%s.r2.cloudflarestorage.com" % c["results_account"], c["results_bucket"], secrets["RESULTS_R2_ACCESS_KEY_ID"],
                   secrets["RESULTS_R2_SECRET_ACCESS_KEY"], ctx.r2_transport)
     st["store"] = store
+    guard("lock", prove_conditional_put, store, inp["run_id"])                    # MUST 26: the header works, proven on a key of this run, BEFORE the lock is touched
     guard("lock", R.acquire_lock, store, inp["run_id"])                           # MUST 26
+    guard("lock", prove_lock, store, inp["run_id"])                               # and the lock reads back as ours, before any record
     now = int(ctx.now())
     stems = P.all_stems(tag, result["meta"]["kinds"])      # primaries, then the spares COLLECT may use (rollins #2762)
     deadline = now + max(j["token_ttl_s"] for j in plan["jobs"]) + DEADLINE_SLACK_S
@@ -545,17 +578,28 @@ def main(argv, env):
         print("usage: start.py gate|start|cleanup")
         return 2
     except Stop as s:
-        if mode == "gate":
+        if mode != "start":      # run_start printed its own refusal
             out.refuse(s.step, s.code)
         _gh_output(refusal_code=s.code, refusal_step=s.step, refusal_detail=s.detail or "")
+        return 1
+    except Exception:
+        out.refuse("internal", "INTERNAL_ERROR")      # never a traceback in the public log (MUST 25e)
+        _gh_output(refusal_code="INTERNAL_ERROR", refusal_step="internal", refusal_detail="")
         return 1
 
 
 def cleanup_cli(ctx):
-    """The always() step: tear down this run's leftovers by run id. A run that START already cleaned reads closed and exits 0."""
+    """The always() step: tear down this run's leftovers by run id. A run that START already cleaned reads closed and exits 0. A START that SUCCEEDED left an open round on purpose (its boxes are
+    released for the box jobs and COLLECT ends them): this step does nothing then (ernst r2780-1 finding 1). The workflow passes `steps.start.outcome`; anything else refuses."""
     out = ctx.out
     if not ctx.env.get("START_RUN_ID") or R.RUN_ID_RE.fullmatch(ctx.env["START_RUN_ID"]) is None:
         raise Stop("cleanup", "RUN_ID_BAD")
+    outcome = ctx.env.get("START_OUTCOME")
+    if outcome not in ("success", "failure", "cancelled", "skipped"):
+        raise Stop("cleanup", "OUTCOME_BAD")
+    if outcome == "success":
+        out.say("cleanup: START finished, the round stays open for COLLECT")
+        return 0
     secrets = load_secrets(ctx)
     c = ctx.consts if ctx.consts is not None else BC.CONSTANTS
     if not c.get("results_account") or not c.get("results_bucket"):

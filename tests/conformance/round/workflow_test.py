@@ -72,6 +72,11 @@ def problems(text):
         bad.append("start-checks-out-the-sha-under-test")
     if "if: ${{ always() }}" not in J.get("start", "") or "start.py cleanup" not in J.get("start", ""):
         bad.append("no-always-cleanup-step")
+    st = J.get("start", "")
+    if not re.search(r"uses: actions/checkout@[0-9a-f]{40}[^\n]*\n\s+with:\n(?:\s+[a-z-]+: .*\n)*?\s+fetch-depth: 0\b", st):
+        bad.append("start-checkout-shallow")
+    if not re.search(r"START_OUTCOME: \$\{\{ steps\.start\.outcome \}\}", st):
+        bad.append("cleanup-not-given-the-start-outcome")
     if not re.search(r"group: conformance-round\n\s+cancel-in-progress: false", body):
         bad.append("concurrency")
     if re.search(r"set -x|curl -v|ACTIONS_STEP_DEBUG|--verbose", text):
@@ -95,6 +100,8 @@ mutations = {
     "no-always-cleanup-step": ("if: ${{ always() }}\n        env:", "if: ${{ success() }}\n        env:"),
     "concurrency": ("cancel-in-progress: false", "cancel-in-progress: true"),
     "tracing": ("run: python3 -I tests/conformance/round/start.py cleanup", "run: set -x; python3 -I tests/conformance/round/start.py cleanup"),
+    "start-checkout-shallow": ("          fetch-depth: 0     # check_sha reads the floor commit and the first-parent line of main: a depth 1 clone refuses every merged sha\n          persist-credentials: false\n      - name: START", "          persist-credentials: false\n      - name: START"),
+    "cleanup-not-given-the-start-outcome": ("START_OUTCOME: ${{ steps.start.outcome }}", "START_OUTCOME: success"),
     "no-timeout-gate": ("    timeout-minutes: 10\n", ""),
 }
 for rule, (a, b) in mutations.items():

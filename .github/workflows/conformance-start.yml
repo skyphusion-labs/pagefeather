@@ -79,6 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0   # the dispatched ref (main only, by the environment): START's own code, never the sha under test
         with:
+          fetch-depth: 0     # check_sha reads the floor commit and the first-parent line of main: a depth 1 clone refuses every merged sha
           persist-credentials: false
       - name: START (pins first, then every cloud call)
         id: start
@@ -107,6 +108,7 @@ jobs:
       - name: cleanup of what this run made, whatever happened above
         if: ${{ always() }}
         env:
+          START_OUTCOME: ${{ steps.start.outcome }}     # a START that succeeded leaves its round open: the cleanup then does nothing
           START_SHA: ${{ inputs.sha }}
           START_MODE: ${{ inputs.mode }}
           START_KINDS: ${{ inputs.kinds }}
