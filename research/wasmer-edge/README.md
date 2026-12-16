@@ -110,15 +110,22 @@ using these commands.
 ## Backup and restore
 
 Install the MySQL `mysql` and `mysqldump` clients. Pause site writes
-before making the volume copy and keep them paused through backup.
-Copy the volume to a private local directory with your Wasmer volume
-tools. Use the directory whose top level matches the on-site uploads
-directory. Keep its relative paths, including the `fonts/` directory.
+before backup and keep them paused until the archive is complete.
+For an app with a persistent volume, install rclone and enable
+[S3 access](https://docs.wasmer.io/edge/learn/volumes/#remotely-accessing-volumes)
+for the app's `uploads` volume in Wasmer. The CLI reads credentials
+for that volume on the recorded app. It uses them only for the copy
+and byte check.
 
 ```sh
 python3 research/wasmer-edge/deploy-example.py backup "$scratch/site" \
-  "$scratch/site.tar.gz" --uploads-dir "$scratch/volume-copy"
+  "$scratch/site.tar.gz" --wasmer-volume
 ```
+
+If you already have a private local copy of the Wasmer volume, use
+`--uploads-dir "$scratch/volume-copy"` in place of `--wasmer-volume`.
+The top level of that directory must match the site's uploads
+directory, including the relative path to `fonts/`.
 
 The private archive uses the [Pagefeather transfer format](../../deploy/import/README.md).
 It contains the WordPress MySQL tables and the upload tree. Keep it in
@@ -136,23 +143,38 @@ python3 research/wasmer-edge/deploy-example.py restore "$scratch/recovery" \
   "$scratch/site.tar.gz" --uploads-out "$scratch/recovered-uploads"
 ```
 
-Omit both upload options for a site prepared without a volume.
+For a site prepared without a volume, omit the upload options and skip
+`restore-uploads`.
 Restore verifies the archive before loading MySQL over verified TLS.
 Use a trusted bundle from your own export. The destination must have
 a fresh empty schema. If MySQL stops after loading some tables, retry
 with a new empty schema. The command produces a local upload tree.
-Copy its contents into the destination Wasmer volume while the app
-is staged and private. Then run `deploy` and `check` against the
-recovery run and verify a media file and a font. For a private recovery
-drill, prepare the recovery run without `--public`.
-Sign in with an administrator account from the source database.
+Stage the recovery app privately and enable S3 access for its Wasmer
+uploads volume before copying the files. Keep the restored files
+locally until the byte check passes.
+
+```sh
+python3 research/wasmer-edge/deploy-example.py deploy "$scratch/recovery" --stage-only
+python3 research/wasmer-edge/deploy-example.py restore-uploads "$scratch/recovery" \
+  "$scratch/recovered-uploads"
+```
+
+You can retry the upload after an interrupted copy. Existing files
+must match the recovered files. A conflicting or extra file stops
+the copy. You can also copy the recovered files with your Wasmer
+volume tools.
+
+Run `deploy` and `check` against the recovery run and verify a media
+file and a font. For a private drill, prepare the recovery run without
+`--public`. Sign in with an administrator account from the source
+database.
 
 For a changed hostname, migrate the stored WordPress URLs with a
-serialization-aware search and replace before running the final
-`deploy`. This workflow accepts MySQL archives with uploads only.
-It does not migrate SQLite, package custom plugins or themes, or
-connect to object storage. Volumes without an existing local copy
-still need a separate Wasmer copy step.
+serialization-aware search and replace before the final `deploy`.
+Wasmer restore accepts MySQL archives with uploads only. Keep custom
+plugins and themes in the prepared package. The remote copy uses the
+Wasmer uploads volume. It reads the full upload tree again to verify
+the bytes.
 
 ## Media and removal
 

@@ -40,7 +40,7 @@ class DeploymentTest(unittest.TestCase):
 
     def args(self, command='deploy', **overrides):
         options = {'run': self.run, 'command': command, 'token_file': None,
-                   'stage_only': False, 'confirm': '', 'discard_uploads': False}
+                   'stage_only': False, 'confirm': '', 'discard_uploads': False, 'wasmer_volume': False}
         return argparse.Namespace(**(options | overrides))
 
     def record_app(self):
@@ -147,6 +147,60 @@ class DeploymentTest(unittest.TestCase):
             example.operation(self.args('backup', output=output, uploads_dir=volume))
         provider.assert_not_called()
         command.assert_called_once()
+
+    def test_volume_credentials_are_selected_by_mount_and_reject_r2(self):
+        provider = Mock()
+        record = {'app_name': 'site', 'volume': '/app/wp-content/uploads',
+                  'access_key': 'fixture-key', 'secret_key': 'fixture-value',
+                  'endpoint': 'https://fixture.wasmer.app'}
+        provider.cli.return_value = json.dumps([{**record, 'volume': '/app/other'}, record])
+        with patch.dict(os.environ, {'RCLONE_CONFIG_PFWASMER_ENDPOINT': 'https://example.test',
+                                     'AWS_ENDPOINT_URL': 'https://example.test'}):
+            volume = example.UploadVolume(provider, self.app, self.config, self.package)
+        self.assertEqual(volume.env['RCLONE_CONFIG_PFWASMER_ENDPOINT'], record['endpoint'])
+        self.assertNotIn('AWS_ENDPOINT_URL', volume.env)
+        provider.cli.assert_called_once_with('app', 'volume', 'credentials', self.app, '--format', 'json',
+                                             '--color', 'never', cwd=self.package)
+        provider.cli.return_value = json.dumps([{**record, 'endpoint': 'https://fixture.r2.cloudflarestorage.com./'}])
+        with self.assertRaisesRegex(ValueError, 'Wasmer volume'):
+            example.UploadVolume(provider, self.app, self.config, self.package)
+
+    def test_backup_downloads_volume_before_calling_the_shared_exporter(self):
+        self.record_app()
+        self.config['persistent_uploads'] = True
+        bundle.save_private(self.run / 'deployment.json', self.config)
+        output = self.run / 'backup.tar.gz'
+
+        def download(directory):
+            directory.mkdir()
+            (directory / 'font.woff2').write_bytes(b'wOF2')
+
+        def backup(args, config, env):
+            self.assertEqual((args.uploads_dir / 'font.woff2').read_bytes(), b'wOF2')
+            self.assertEqual(args.output, output)
+
+        with patch.object(example, 'token', return_value='fixture'), patch.object(example, 'Wasmer'), \
+                patch.object(example, 'UploadVolume') as volume, \
+                patch.object(example.site_transfer, 'mysql_environment', return_value={}), \
+                patch.object(example.site_transfer, 'backup', side_effect=backup) as export:
+            volume.return_value.download.side_effect = download
+            example.operation(self.args('backup', output=output, wasmer_volume=True))
+            download_path = volume.return_value.download.call_args.args[0]
+        export.assert_called_once()
+        self.assertFalse(download_path.exists())
+
+    def test_upload_refuses_a_destination_that_is_public_live(self):
+        self.record_app()
+        self.config['persistent_uploads'] = True
+        bundle.save_private(self.run / 'deployment.json', self.config)
+        bundle.save_private(self.run / 'progress.json', {'app': self.app, 'origin': self.origin, 'public': False})
+        with patch.object(example, 'token', return_value='fixture'), patch.object(example, 'Wasmer'), \
+                patch.object(example, 'UploadVolume') as volume, \
+                patch.object(example, 'app_request', return_value=(200, {'public': True})):
+            volume.return_value.origin = self.origin
+            with self.assertRaisesRegex(ValueError, 'private staging'):
+                example.operation(self.args('restore-uploads', uploads_dir=self.run / 'recovered'))
+        volume.return_value.upload.assert_not_called()
 
     def test_engine_bundle_requires_the_published_checksum(self):
         checksums = self.engine.with_name('SHA256SUMS')

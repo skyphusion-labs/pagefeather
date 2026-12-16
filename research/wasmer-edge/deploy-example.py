@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 from urllib.error import URLError
@@ -16,6 +17,7 @@ sys.dont_write_bytecode = True
 from bundle import DbError, REGIONS, digest, package_digest, prepare, private_json, save_private  # noqa: E402
 from releases import Releases  # noqa: E402
 import site_transfer  # noqa: E402
+from volume import UploadVolume  # noqa: E402
 from wasmer import APP_ID, Wasmer, app_request  # noqa: E402
 
 
@@ -41,6 +43,9 @@ def operation(args):
     package = run / 'package'
     config = private_json(run / 'deployment.json')
     credentials = private_json(run / 'credentials.json')
+    if args.command == 'restore-uploads' or (args.command == 'backup' and args.wasmer_volume):
+        transfer_volume(args, run, package, config, credentials)
+        return
     if args.command in ('backup', 'restore'):
         env = site_transfer.mysql_environment(run, credentials)
         if args.command == 'backup':
@@ -131,6 +136,32 @@ def operation(args):
         print(f'Observed Wasmer HTTPS egress IPv4: {body["ip"]}')
 
 
+def transfer_volume(args, run, package, config, credentials):
+    app = saved_app(package)
+    if not app or not config['persistent_uploads']:
+        raise ValueError('Stage the app with persistent uploads before transferring the Wasmer volume')
+    if args.command == 'backup':
+        if args.output.exists() or args.output.is_symlink():
+            raise ValueError('Use a new backup archive path')
+        volume = UploadVolume(Wasmer(token(args)), app, config, package)
+        with tempfile.TemporaryDirectory(prefix='pf-wasmer-volume-') as scratch:
+            args.uploads_dir = Path(scratch) / 'uploads'
+            volume.download(args.uploads_dir)
+            site_transfer.backup(args, config, site_transfer.mysql_environment(run, credentials))
+        return
+
+    progress = run / 'progress.json'
+    state = private_json(progress) if progress.exists() else {}
+    if not (state.get('app') == app and state.get('public') is False
+            and state.get('origin') and not state.get('current') and not state.get('pending')):
+        raise ValueError('Stage a fresh private destination before restoring uploads')
+    volume = UploadVolume(Wasmer(token(args)), app, config, package)
+    if state['origin'] != volume.origin or validate(volume.origin, credentials, 'ping').get('public') is not False:
+        raise ValueError('The destination app is not the recorded private staging site')
+    volume.upload(args.uploads_dir.absolute())
+    print('Restored and verified the Wasmer uploads volume.')
+
+
 def wait_runtime(origin, credentials, public):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
@@ -197,14 +228,19 @@ def main():
     update.add_argument('candidate', type=Path)
     rollback = actions.add_parser('rollback', help='Restore the previous verified version')
     rollback.add_argument('run', type=Path)
-    backup = actions.add_parser('backup', help='Export MySQL and a local volume copy to a portable bundle')
+    backup = actions.add_parser('backup', help='Export MySQL and uploads to a portable bundle')
     backup.add_argument('run', type=Path)
     backup.add_argument('output', type=Path)
-    backup.add_argument('--uploads-dir', type=Path)
+    source = backup.add_mutually_exclusive_group()
+    source.add_argument('--uploads-dir', type=Path)
+    source.add_argument('--wasmer-volume', action='store_true', help='Copy the existing Wasmer volume over S3')
     restore = actions.add_parser('restore', help='Restore a portable bundle into a fresh schema and local directory')
     restore.add_argument('run', type=Path)
     restore.add_argument('bundle', type=Path)
     restore.add_argument('--uploads-out', type=Path)
+    upload = actions.add_parser('restore-uploads', help='Copy recovered files into a staged private Wasmer app')
+    upload.add_argument('run', type=Path)
+    upload.add_argument('uploads_dir', type=Path)
     remove = actions.add_parser('remove', help='Remove the Wasmer app while keeping Azure data')
     remove.add_argument('run', type=Path)
     remove.add_argument('--confirm', required=True, metavar='OWNER/APP')
