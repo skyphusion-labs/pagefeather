@@ -61,6 +61,7 @@ case "$*" in
   "api users/skyphusion-mackaye --jq .id") echo 22 ;;
   "api repos/x/y --jq .id") echo 7 ;;
   "api repos/x/y/environments/conformance-unmerged") cat "$FAKE_UNMERGED" ;;
+  "api repos/x/y/environments/conformance-unmerged/deployment-branch-policies") echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;   # GitHub answers 404 here when the environment has no branch policy (measured 2026-12-16)
   "api repos/x/y/environments/"*"/deployment-branch-policies") cat "$FAKE_POLICIES" ;;
   "api repos/x/y/environments/"*) echo '{"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true},"protection_rules":[]}' ;;
   "api repositories/7/environments/conformance-unmerged/secrets") echo '{"total_count":0,"secrets":[]}' ;;
