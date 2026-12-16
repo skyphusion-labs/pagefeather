@@ -250,6 +250,22 @@ covers the stored database and uploaded PNG and WOFF2 files. The
 runtime build provides WordPress core and the staged theme and plugin
 files for the restored site.
 
+For a site with scheduled mail, use the site jobs Worker at both ends
+and apply [the handoff schema](site-jobs-handoff.sql) in each D1
+database. Add `--handoff-site-jobs` to the export command. This freezes
+WordPress writes and new mail claims on the source. If a send is still
+in flight, retry the export after the receipt settles. A stale claim
+becomes `unknown` and needs provider reconciliation.
+
+Use a handoff bundle with one fresh destination, with its scheduler
+disabled until restore verification finishes. The transfer stores mail
+receipts and retry state in the bundled SQLite file. The destination
+commits the snapshot and outbox in one transaction, retains previously
+submitted receipts, and can resume eligible retries. The source stays
+read-only. Retire it after verifying the destination. Keep the
+handoff bundle private, and use a new handoff from the current site
+for a later migration.
+
 ## Exercise scheduled publication on the test site
 
 Set `PF_WASI_SITE_CRON=1` on the disposable bridge Worker. Add the
@@ -384,7 +400,8 @@ Use the public SQLite fixture and the FastEdge Terraform module.
 The app sets `PF_WASI_SITE_JOBS=1` alongside the regular site and
 SQLite seed settings. Use [the site jobs Worker](site-jobs-worker.mjs)
 as the snapshot bridge and use an isolated D1 database. Create the
-`fixture` table and apply [the outbox schema](site-jobs.sql).
+`fixture` table and apply [the outbox schema](site-jobs.sql) and
+[the handoff schema](site-jobs-handoff.sql).
 
 Before enabling the minute Cron Trigger, set
 `PF_WASI_SITE_JOBS_ORIGIN` to the generated FastEdge HTTPS origin.
@@ -416,10 +433,9 @@ submitting a replacement. The fixture sends one fixed text message to
 the configured recipient for each job. It supports eight intents per
 disposable site and handles one allowlisted mail hook. General plugin
 jobs, arbitrary recipients and attachments require a separate
-implementation. Keep the scheduler disabled on restored snapshots
-until the outbox is reconciled. The transfer bundle carries the
-WordPress intent, and the delivery receipt lives in D1 outside the
-bundle. Remove the Cron Trigger, bridge, database, FastEdge
+implementation. For a move to a fresh bridge, follow the
+[site jobs handoff instructions](#export-and-restore-a-test-site).
+Remove the Cron Trigger, bridge, database, FastEdge
 app and temporary provider key after the test.
 
 ## Verify one WordPress mail delivery

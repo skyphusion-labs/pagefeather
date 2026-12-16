@@ -1,0 +1,220 @@
+{
+  "date_utc": "2026-12-16",
+  "plan": "FastEdge PAYG EUR, two isolated D1 databases, and SMTP2GO sandbox",
+  "change_request": 2731,
+  "method": "Terraform created two independent FastEdge sites. A protected test harness called the scheduler against each deployed relay.",
+  "source_and_destination": {
+    "source": {
+      "artifact_sha256": "4b54fc0eed741177770a8690843bf0e8f38b886737dd69a8db3f3a611b53c59e",
+      "gcore_app_removed": true,
+      "binary_removed": true,
+      "fastedge_secret_removed": true,
+      "cloudflare_worker_removed": true,
+      "d1_database_removed": true
+    },
+    "destination": {
+      "artifact_sha256": "4b54fc0eed741177770a8690843bf0e8f38b886737dd69a8db3f3a611b53c59e",
+      "gcore_app_removed": true,
+      "binary_removed": true,
+      "fastedge_secret_removed": true,
+      "cloudflare_worker_removed": true,
+      "d1_database_removed": true
+    }
+  },
+  "export": {
+    "revision": 7,
+    "files": 1,
+    "mail_receipts": 2,
+    "source_frozen": true
+  },
+  "restore": {
+    "revision": 1,
+    "files": 1,
+    "mail_receipts": 2
+  },
+  "https_checks": {
+    "ready_/site/": {
+      "status": 200,
+      "ms": 779,
+      "etag": null,
+      "build": "17009daec955"
+    },
+    "source_setup": {
+      "status": 201,
+      "ms": 698,
+      "etag": null,
+      "build": "17009daec955"
+    },
+    "source_post": {
+      "status": 201,
+      "ms": 1016,
+      "etag": null,
+      "build": "17009daec955"
+    },
+    "source_png": {
+      "status": 201,
+      "ms": 887,
+      "etag": null,
+      "build": "17009daec955"
+    },
+    "asset_read_source": {
+      "status": 200,
+      "ms": 186,
+      "etag": null,
+      "build": null
+    },
+    "schedule_completed": {
+      "status": 202,
+      "ms": 661,
+      "etag": null,
+      "build": "17009daec955"
+    },
+    "tick_completed": {
+      "status": 204,
+      "ms": 1832,
+      "etag": null,
+      "build": null
+    },
+    "source_completed": {
+      "status": 200,
+      "ms": 110,
+      "etag": null,
+      "build": null
+    },
+    "schedule_pending": {
+      "status": 202,
+      "ms": 816,
+      "etag": null,
+      "build": "17009daec955"
+    },
+    "tick_pending": {
+      "status": 204,
+      "ms": 1020,
+      "etag": null,
+      "build": null
+    },
+    "source_pending": {
+      "status": 200,
+      "ms": 96,
+      "etag": null,
+      "build": null
+    },
+    "source_frozen_tick": {
+      "status": 204,
+      "ms": 115,
+      "etag": null,
+      "build": null
+    },
+    "source_frozen_write": {
+      "status": 502,
+      "ms": 691,
+      "etag": null,
+      "build": "17009daec955"
+    },
+    "frozen_source_completed": {
+      "status": 200,
+      "ms": 115,
+      "etag": null,
+      "build": null
+    },
+    "frozen_source_pending": {
+      "status": 200,
+      "ms": 106,
+      "etag": null,
+      "build": null
+    },
+    "asset_read_target": {
+      "status": 200,
+      "ms": 108,
+      "etag": null,
+      "build": null
+    },
+    "target_media_list": {
+      "status": 200,
+      "ms": 531,
+      "etag": null,
+      "build": "17009daec955"
+    },
+    "restored_completed": {
+      "status": 200,
+      "ms": 87,
+      "etag": null,
+      "build": null
+    },
+    "restored_pending": {
+      "status": 200,
+      "ms": 92,
+      "etag": null,
+      "build": null
+    },
+    "target_run": {
+      "status": 204,
+      "ms": 935,
+      "etag": null,
+      "build": null
+    },
+    "target_run_replay": {
+      "status": 204,
+      "ms": 859,
+      "etag": null,
+      "build": null
+    },
+    "after_replay_completed": {
+      "status": 200,
+      "ms": 123,
+      "etag": null,
+      "build": null
+    },
+    "after_replay_pending": {
+      "status": 200,
+      "ms": 105,
+      "etag": null,
+      "build": null
+    }
+  },
+  "media": {
+    "png_sha256": "c0d2536314d55e8949f99811e3a8f248ddf873cb1a7e6ef969f325ef05f042d8",
+    "size": 70
+  },
+  "receipt_replay": {
+    "completed_receipt_unchanged": true,
+    "completed_attempts": 1,
+    "retry_attempts": 2,
+    "retry_simulated_acceptance": true
+  },
+  "provider": {
+    "sandbox": true,
+    "unique_completed_receipts": 1,
+    "delivery_events": 0,
+    "pending_job_actual_provider_events": 0,
+    "matches_original_mail_receipt": true
+  },
+  "restored_browser": {
+    "login_attempts": [
+      {
+        "status": 532,
+        "cache_control": null
+      },
+      {
+        "status": 532,
+        "cache_control": null
+      },
+      {
+        "status": 302,
+        "cache_control": "no-store"
+      }
+    ],
+    "guest_download_status": 404,
+    "browser_download_status": 200,
+    "bytes_match": true,
+    "dashboard_status": 200,
+    "dashboard_no_store": true
+  },
+  "destination_overwrite_refused": true,
+  "provider_key_removed": true,
+  "test_limits": [
+    "Source completed one real sandbox submission and injected HTTP 429 for a separate pending mail job.",
+    "Destination exercised continued retries for the pending job with a simulated provider acceptance.",
+    "The test transferred one PNG. Earlier tests verified WOFF2 with the ordinary transfer bundle."
+  ]
+}

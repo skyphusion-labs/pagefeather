@@ -117,9 +117,20 @@ later tick submitted the message once to the SMTP2GO sandbox, and the
 provider recorded the same email ID as D1. The FastEdge update retained
 the pending WordPress job. The rollback retained the submitted receipt
 and did not advance the snapshot revision. The same site passed guest
-cache and public REST controls. Arbitrary plugin hooks, production
-mail, and transferring the outbox with a site restore remain open.
+cache and public REST controls. Arbitrary plugin hooks and production
+mail remain open.
 [Live scheduled mail results](../../docs/results-raw/wasi-gcore-site-jobs-2026-12-16.json)
+
+A live job handoff froze the source at revision 7 and transferred
+two mail receipts with one PNG and its WordPress metadata. A fresh
+FastEdge hostname served the restored post and the PNG reference.
+An independent D1 read matched the original bytes. The submitted
+SMTP2GO sandbox message stayed at one attempt. A pending job resumed
+at attempt two and reached the simulated provider. A duplicate tick
+did not change either receipt. The source remained read-only. The
+restored browser signed in on its third attempt and fetched the
+original PNG. The first two sign-ins returned HTTP 532.
+[Live handoff results](../../docs/results-raw/wasi-gcore-jobs-handoff-2026-12-16.json)
 
 Use a separate live change request for each disposable deployment.
 Record the artifact checksum, platform limits, and an independent

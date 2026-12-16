@@ -18,6 +18,9 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 IMPORT = Path(__file__).resolve().parents[2] / 'deploy' / 'import'
 SNAPSHOT_LIMIT = 256 * 1024 - 1
 ASSET_LIMIT = 64 * 1024
+TRANSFER_LIMIT = 2 * SNAPSHOT_LIMIT + 128 * 1024
+HANDOFF_ROUTE = '/fixture/site-jobs/handoff'
+HANDOFF_TABLE = 'pagefeather_wasi_handoff'
 BRIDGE_ORIGIN = re.compile(r'https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev')
 ATTACHMENT = re.compile(r'(?:[0-9]{4}/[0-9]{2}/)?([a-f0-9]{64})\.png')
 FONT = re.compile(r'([a-f0-9]{64})\.woff2')
@@ -41,14 +44,14 @@ class Bridge:
         self.authorization = 'Bearer ' + secret
         self.http = build_opener(ProxyHandler({}), NoRedirect())
 
-    def request(self, route, statuses, *, data=None, revision=None, limit=SNAPSHOT_LIMIT):
+    def request(self, route, statuses, *, data=None, revision=None, limit=SNAPSHOT_LIMIT, method=None):
         headers = {'Authorization': self.authorization, 'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
         if data is not None:
             headers['Content-Type'] = 'application/octet-stream'
         if revision is not None:
             headers['If-Match'] = f'"{revision}"'
         try:
-            reply = self.http.open(Request(self.origin + route, headers=headers, data=data), timeout=10)
+            reply = self.http.open(Request(self.origin + route, headers=headers, data=data, method=method), timeout=10)
         except HTTPError as error:
             reply = error
         with reply:
@@ -108,8 +111,28 @@ def import_tool(script, *arguments):
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
 
 
-def export_site(bridge, seed, bundle):
-    content, revision = bridge.request('/fixture', {200})
+def has_site_jobs(snapshot):
+    for _, name, value, *_ in snapshot.get('wp_options', []):
+        if name.startswith('pagefeather_wasi_mail_') or name == 'cron' and 'pagefeather_wasi_send_fixture' in value:
+            return True
+    return False
+
+
+def export_site(bridge, seed, bundle, *, handoff=False):
+    if bundle.exists():
+        raise FileExistsError('The transfer bundle path already exists')
+    receipts = None
+    if handoff:
+        content, revision = bridge.request(HANDOFF_ROUTE, {200}, method='POST', limit=TRANSFER_LIMIT)
+        payload = json.loads(content)
+        snapshot, receipts = json.loads(payload['snapshot']), payload['receipts']
+        if not isinstance(receipts, list):
+            raise ValueError('Invalid mail ledger from the site jobs bridge')
+    else:
+        content, revision = bridge.request('/fixture', {200})
+        snapshot = json.loads(content)
+        if has_site_jobs(snapshot):
+            raise ValueError('Export of this site requires --handoff-site-jobs to preserve its mail receipts')
     if not isinstance(revision, str) or not re.fullmatch(r'"[1-9][0-9]{0,8}"', revision):
         raise ValueError('Site backup did not receive a saved snapshot revision')
     with tempfile.TemporaryDirectory(prefix='pf-wasi-export-') as directory:
@@ -117,8 +140,12 @@ def export_site(bridge, seed, bundle):
         database_path = work / 'site.sqlite'
         shutil.copyfile(seed, database_path)
         with sqlite3.connect(database_path) as database:
-            install_rows(database, json.loads(content))
+            install_rows(database, snapshot)
             paths = asset_paths(database)
+            if receipts is not None:
+                with database:
+                    database.execute(f'CREATE TABLE {HANDOFF_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1), receipts TEXT NOT NULL)')
+                    database.execute(f'INSERT INTO {HANDOFF_TABLE} VALUES (1, ?)', (json.dumps(receipts),))
         archive = work / 'wp-content.tar.gz'
         with tarfile.open(archive, 'w:gz') as tar:
             for path, digest in sorted(paths.items()):
@@ -129,7 +156,10 @@ def export_site(bridge, seed, bundle):
                 info.mode = 0o600
                 tar.addfile(info, io.BytesIO(file_data))
         import_tool('transfer-bundle.py', 'pack', '--sqlite', database_path, '--content', archive, '--out', bundle)
-    return {'revision': int(revision.strip('"')), 'files': len(paths)}
+    result = {'revision': int(revision.strip('"')), 'files': len(paths)}
+    if receipts is not None:
+        result.update(mail_receipts=len(receipts), source_frozen=True)
+    return result
 
 
 def staged_assets(archive, paths):
@@ -165,6 +195,17 @@ def restore_site(bridge, seed, bundle, source, destination):
                    fixture.execute(f'PRAGMA table_info({identifier(name)})').fetchall() for name in tables):
                 raise ValueError('Backup columns do not match the staged WordPress schema')
             paths = asset_paths(database)
+            ledger = database.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", (HANDOFF_TABLE,)).fetchone()
+            receipts = None
+            if ledger:
+                rows = database.execute(f'SELECT id, receipts FROM {HANDOFF_TABLE} LIMIT 2').fetchall()
+                if len(rows) != 1 or rows[0][0] != 1:
+                    raise ValueError('Invalid site jobs handoff table')
+                receipts = json.loads(rows[0][1])
+                if not isinstance(receipts, list) or len(receipts) > 8:
+                    raise ValueError('Invalid site jobs handoff receipts')
+            elif has_site_jobs(snapshot):
+                raise ValueError('The site jobs bundle is missing its mail receipts. Export the source again with --handoff-site-jobs')
         assets = staged_assets(work / 'wp-content.tar.gz', paths)
         payload = json.dumps(snapshot, ensure_ascii=False, separators=(',', ':')).encode()
         if len(payload) > SNAPSHOT_LIMIT:
@@ -174,11 +215,25 @@ def restore_site(bridge, seed, bundle, source, destination):
             raise RuntimeError('Restore needs a fresh WordPress bridge')
         for path, data in assets.items():
             bridge.request('/fixture/asset/' + paths[path], {201, 204}, data=data)
-        bridge.request('/fixture', {201}, data=payload, revision=0)
+        if receipts is None:
+            bridge.request('/fixture', {201}, data=payload, revision=0)
+        else:
+            transfer = json.dumps({'snapshot': payload.decode(), 'receipts': receipts}, ensure_ascii=False).encode()
+            if len(transfer) > TRANSFER_LIMIT:
+                raise ValueError('The site jobs handoff exceeds the fixture limit')
+            bridge.request(HANDOFF_ROUTE, {201}, data=transfer, revision=0, method='PUT')
+            for row in receipts:
+                raw, _ = bridge.request('/fixture/site-jobs/' + row['id'], {200})
+                expected = {field: row[field] for field in ('state', 'attempts', 'provider_status', 'email_id')}
+                if json.loads(raw) != expected:
+                    raise RuntimeError('The restored mail receipt differs from the handoff bundle')
         verified, revision = bridge.request('/fixture', {200})
         if verified != payload or revision != '"1"':
             raise RuntimeError('WordPress did not restore the expected snapshot')
-    return {'revision': 1, 'files': len(paths)}
+    result = {'revision': 1, 'files': len(paths)}
+    if receipts is not None:
+        result['mail_receipts'] = len(receipts)
+    return result
 
 
 def main():
@@ -190,6 +245,7 @@ def main():
         command.add_argument('--bridge', type=Path, required=True)
         command.add_argument('--seed', type=Path, required=True)
         command.add_argument('--bundle', type=Path, required=True)
+    export.add_argument('--handoff-site-jobs', action='store_true', help='Freeze the source and include its site jobs outbox')
     restore.add_argument('--source-origin', required=True)
     restore.add_argument('--destination-origin', required=True)
     args = parser.parse_args()
@@ -198,7 +254,7 @@ def main():
             raise ValueError('The staged WordPress SQLite seed is missing')
         bridge = Bridge(args.bridge)
         if args.operation == 'export':
-            result = export_site(bridge, args.seed, args.bundle)
+            result = export_site(bridge, args.seed, args.bundle, handoff=args.handoff_site_jobs)
         else:
             result = restore_site(bridge, args.seed, args.bundle, args.source_origin, args.destination_origin)
         print(json.dumps(result))
