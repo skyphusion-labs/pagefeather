@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""The fixed facts of a conformance round (#2761, epic #2758 item 4): the 9 kinds, their permissions, token life, Azure hosts and box caps.
+
+Everything here is code, not an input (ernst TM-CA1216 MUST 26): a dispatcher chooses a sha, a mode and a subset of these 9 names, and nothing else.
+Ported from the mr1214 lead kit (gen.py, check-kinds.py). Stdlib only; runs under `python3 -I`.
+
+Refusals are `Refused` with a FIXED code and fixed text. A refusal never echoes an input value (MUST 25e, MUST 5): a code in a job summary is safe,
+an exception string that holds a dispatcher value is not.
+"""
+import collections
+import hashlib
+import re
+
+TEST_ACCOUNT = "32ce15b8adb82f5a85b67d6c46b28177"   # the one Cloudflare test account (the repo holds it already, tests/*/terraform/main.tf)
+
+TAG_RE = re.compile(r"^cq[a-z0-9]{4}$")                      # the round tag the lead ruled: 6 characters, as mr1214 was
+STEM_RE = re.compile(r"^cq[a-z0-9]{4}[pw]-b[0-9]{2}$")       # a box stem: <tag><lane>-b<NN>, 11 characters, as mr1214p-b01 was
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+LANES = ("p", "w")
+MODES = ("canary", "round")
+
+TOKEN_CAP_S = 24 * 3600     # MUST 22: a box token lives 24 h at most
+MARGIN_S = 3600             # life is the arm budget plus this margin (check-kinds.py: budget <= life <= budget + 3600)
+SUITE_ARMS = ("wp", "wc", "wc-api")
+ARM_BOUND_S = {"serial": 1800, "cache": 2700, "import": 5400, "upgrade": 3600}   # the box-job.sh budget formula, per named arm
+INSTALL_S = 7200            # installs, adds and the finalize (box-job.sh BUDGET)
+
+# ARM_SECS of a suite arm, per mode. A round gives each suite arm 14400 s (the mr1214 value). The canary gives 1800 s, the smallest value box-job.sh accepts
+# (line 627: ARM_SECS must be 1800 to 36000, refused below). The canary keeps EVERY arm of the job (serial, wp, wc, wc-api, import, upgrade), so each arm
+# still starts and runs; only the three suite arms are cut at 1800 s (the lead's arm_cut_only treats that as a pass). Import and upgrade arms have their own
+# fixed bounds and no ARM_SECS, so they run as they are.
+ARM_SECS = {"round": 14400, "canary": 1800}
+
+# Caps (MUST 26): boxes per round are the planned boxes plus retries, one automatic re-run per box, and never more than these numbers.
+RERUNS_PER_BOX = 1
+RETRIES_PER_LANE = 2                   # the re-runs a lane may spend in one round (mr1214 plan: retries 2 per lane)
+LANE_BOX_CAP = {"p": 8, "w": 8}        # planned plus retries, per lane (mr1214 lanes.json max_boxes)
+GLOBAL_BOX_CAP = 16                    # planned plus retries, whole round
+OTHER_USERS_HYPERDRIVE = 4             # a baseline fact of the test account (mr1214 plan); START overwrites it from its own baseline read
+
+# MUST 17, 30: the database host is bound per job from this fixed set, never from a record or an input. The five servers are the sprint servers made for
+# mr1214; the NAMES keep the mr1214 prefix (a server is not renamed with the round tag).
+AZURE_DOMAIN = ".mysql.database.azure.com"
+AZURE_SERVERS = ("mr1214p-mysql-1", "mr1214p-mysql-2", "mr1214w-mysql-1", "mr1214w-mysql-2", "mr1214w-mysql-3")
+AZURE_HOSTS = frozenset(s + AZURE_DOMAIN for s in AZURE_SERVERS)
+LIVE_HOST_MARK = "pf-mysql"            # pf-mysql-test is the live ggc.sh database; the deny wins over the set and is checked first
+
+FIXTURE_OBJECTS = ["wp-test-fixtures/sample-store/20261112-e84daed3e686.sql.gz"]
+
+BROWSER_RUN_WRITE = "Browser Run Write"
+BROWSER_RUN_WRITE_ID = "adddda876faa4a0590f1b23a038976e4"   # from the account permission groups (lead kit, read 2026-12-16)
+
+_SAFE_SUBJECT = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def safe(subject):
+    """A job or kind name that looks like one, else "?". Nothing a dispatcher or a box typed reaches a log through here."""
+    return subject if isinstance(subject, str) and _SAFE_SUBJECT.match(subject) else "?"
+
+
+class Refused(Exception):
+    """A refusal with a fixed code and fixed text. `subject` is kept only when it looks like a fixed name (a job or kind name), else it reads "?"."""
+
+    def __init__(self, code, text, subject=None):
+        self.code, self.text = code, text
+        self.subject = None if subject is None else safe(subject)
+        Exception.__init__(self, "%s: %s%s" % (code, text, (" [%s]" % self.subject) if self.subject else ""))
+
+
+Kind = collections.namedtuple("Kind", "name lane n site_kind arms row kindkey server extra doc")
+_PRE = (("WP_STORE", "preloaded"),)
+FIXED = (
+    Kind("p-approach-a", "p", 1, "approach-a", "serial wp wc wc-api", "conf", "approach-a-az", "mr1214p-mysql-1", _PRE, "deploy/README.md:130"),
+    Kind("p-paid-dosql", "p", 2, "paid-dosql", "wp wc wc-api", "conf", "paid-dosql", None, (), "docs/guide/start-here.md:58"),
+    Kind("p-upgrade-a", "p", 3, "approach-a", "upgrade", "upg", "approach-a-az-upg", "mr1214p-mysql-2", (), "deploy/README.md:130"),
+    Kind("p-upgrade-paid-dosql", "p", 4, "paid-dosql", "upgrade", "upg", "paid-dosql-upg", None, (), "docs/guide/start-here.md:58"),
+    Kind("w-kind-a", "w", 1, "a", "wp wc wc-api", "conf", "kind-a-az", "mr1214w-mysql-1", _PRE, "deploy/wfp/README.md:80"),
+    Kind("w-b-dosql", "w", 2, "b-dosql", "wp wc wc-api", "conf", "b-dosql", None, (), "deploy/wfp/README.md:80"),
+    Kind("w-site-import", "w", 3, "a", "import", "imp", "kind-a-az-imp", "mr1214w-mysql-2", (), "deploy/wfp/README.md:80"),
+    Kind("w-upgrade-kind-a", "w", 4, "a", "upgrade", "upg", "kind-a-az-upg", "mr1214w-mysql-3", (), "deploy/wfp/README.md:80"),
+    Kind("w-upgrade-b-dosql", "w", 5, "b-dosql", "upgrade", "upg", "b-dosql-upg", None, (), "deploy/wfp/README.md:80"),
+)
+KIND_NAMES = tuple(k.name for k in FIXED)
+BY_NAME = {k.name: k for k in FIXED}
+
+_AZ = ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Hyperdrive Write", "Account: SSL and Certificates Write",
+       "Account Settings Read", "Vectorize Write"]
+_WFP = ["Workers Scripts Write", "Workers KV Storage Write", "Workers R2 Storage Write", "Vectorize Write", "Workers AI Read", "Account Settings Read"]
+_PAID = ["Workers Scripts Write", "Workers R2 Storage Write", "Account Settings Read"]
+_KA = _WFP + ["Hyperdrive Write", "Account: SSL and Certificates Write"]
+# The permission NAMES of each kind. A kind whose job runs a suite arm carries Browser Run Write (box-job.sh drives Browser Run with the box token).
+PERMISSIONS = {
+    "approach-a-az": _AZ + [BROWSER_RUN_WRITE], "approach-a-az-upg": list(_AZ),
+    "paid-dosql": _PAID + [BROWSER_RUN_WRITE], "paid-dosql-upg": list(_PAID),
+    "kind-a-az": _KA + [BROWSER_RUN_WRITE], "kind-a-az-upg": list(_KA), "kind-a-az-imp": list(_KA),
+    "b-dosql": _WFP + [BROWSER_RUN_WRITE], "b-dosql-upg": list(_WFP),
+}
+KINDKEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")   # the broker's kind-name grammar
+
+
+def fake_id(name):
+    """OFFLINE tests only: the id build_kinds gives a permission name under fake_ids. Not a mintable id."""
+    return hashlib.sha256(name.encode()).hexdigest()[:32]
+
+
+def budget(inputs):
+    """The time the token must outlive: the formula of box-job.sh and of check-kinds.py."""
+    arms = inputs.get("ARMS", "wp wc wc-api").split()
+    secs = int(inputs.get("ARM_SECS", "36000"))
+    return sum(a in SUITE_ARMS for a in arms) * secs + sum(ARM_BOUND_S.get(a, 0) for a in arms if a in ARM_BOUND_S) + INSTALL_S
+
+
+def has_suite_arm(inputs):
+    return any(a in SUITE_ARMS for a in inputs.get("ARMS", "wp wc wc-api").split())
+
+
+def life_for(inputs, mode):
+    """(life_s, reason) for a job: the arm budget plus MARGIN_S, refused over TOKEN_CAP_S (MUST 22)."""
+    b = budget(inputs)
+    life = b + MARGIN_S
+    if life > TOKEN_CAP_S:
+        raise Refused("LIFE_OVER_CAP", "the arm budget plus margin is over the 24 h token cap")
+    reason = ("%s mode, arms '%s': budget %d s by the box-job.sh formula (suite arms x ARM_SECS %s, serial 1800, cache 2700, import 5400, upgrade 3600, plus %d s of installs and finalize) "
+              "plus %d s margin, one box for the row" % (mode, inputs.get("ARMS", ""), b, inputs.get("ARM_SECS", "unset"), INSTALL_S, MARGIN_S))
+    return life, reason
+
+
+def life_problems(life_s, b, reason):
+    """The token-life rules both the planner and check-kinds apply. Returns a list of (code, text)."""
+    out = []
+    if not isinstance(life_s, int) or isinstance(life_s, bool):
+        return [("LIFE_NOT_INT", "life is not a whole number of seconds")]
+    if life_s > TOKEN_CAP_S:
+        out.append(("LIFE_OVER_CAP", "life is over the 24 h cap"))
+    if life_s < b:
+        out.append(("LIFE_BELOW_BUDGET", "life is below the arm budget"))
+    if life_s > b + MARGIN_S:
+        out.append(("LIFE_ABOVE_MARGIN", "life is above budget plus the margin"))
+    if not reason:
+        out.append(("LIFE_NO_REASON", "life has no reason"))
+    return out
+
+
+def host_denied(host):
+    return not isinstance(host, str) or LIVE_HOST_MARK in host.lower()
+
+
+def host_ok(host):
+    """One of the five exact sprint hosts. The deny of pf-mysql* wins first; no pattern, no case folding."""
+    return isinstance(host, str) and not host_denied(host) and host in AZURE_HOSTS
+
+
+def check_caps(planned, retries=None, lane_cap=None, global_cap=None):
+    """MUST 26. planned: {lane: boxes}; retries: {lane: re-runs}. Raises Refused CAP_EXCEEDED when planned plus retries is over a cap, or a lane's retries are
+    more than its planned boxes allow (one automatic re-run per box). The caps are code constants; the arguments exist so a test can lower them."""
+    retries = {ln: RETRIES_PER_LANE for ln in planned} if retries is None else retries
+    lane_cap = LANE_BOX_CAP if lane_cap is None else lane_cap
+    global_cap = GLOBAL_BOX_CAP if global_cap is None else global_cap
+    total = 0
+    for ln in sorted(planned):
+        n, r = planned[ln], retries.get(ln, 0)
+        if ln not in lane_cap or not isinstance(n, int) or not isinstance(r, int) or n < 0 or r < 0:
+            raise Refused("CAP_BAD_LANE", "a lane is unknown or its box count is not a whole number")
+        if r > n * RERUNS_PER_BOX:
+            raise Refused("CAP_RETRIES", "a lane has more re-runs than one per box")
+        if n + r > lane_cap[ln]:
+            raise Refused("CAP_EXCEEDED", "planned boxes plus retries are over the lane cap", ln)
+        total += n + r
+    if total > global_cap:
+        raise Refused("CAP_EXCEEDED", "planned boxes plus retries are over the round cap")
+    return total
