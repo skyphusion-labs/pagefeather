@@ -143,15 +143,23 @@ class Must3Stem(B4Case):
         def fake(req, timeout=0):
             calls.append(req.full_url)
             if "instances" in req.full_url:
-                return R({"instances": [{"label": "mr1214p-b01"}, {"label": "mr1214p-b010"}, {"label": "mr1214p-b02"}, {"label": "mr1214w-b01"}, {"label": "other"}]})
-            return R({"firewall_groups": [{"description": "mr1214p-b01 sentinel"}, {"description": "mr1214p-b010 sentinel"}, {"description": "mr1214p-b02 sentinel"}]})
+                # the labels box.py really writes (pfbox-<run>), plus one bare stem (still counted) and other lanes and names (never counted)
+                return R({"instances": [{"label": "pfbox-mr1214p-b01"}, {"label": "pfbox-mr1214p-b010"}, {"label": "mr1214p-b02"}, {"label": "pfbox-mr1214w-b01"}, {"label": "other"}, {"label": "pfbox-other"}]})
+            return R({"firewall_groups": [{"description": "pfbox-mr1214p-b01 sentinel"}, {"description": "pfbox-mr1214p-b010 sentinel"}, {"description": "mr1214p-b02 sentinel"}]})
         b.VULTR_KEY_FILE = os.path.join(self.tmp, "vk"); open(b.VULTR_KEY_FILE, "w").write("vultr-key-0123456789abcdef\n")
         saved = b.urllib.request.urlopen; b.urllib.request.urlopen = fake
         try:
-            self.assertEqual(b.vultr_leftovers("mr1214p-b01"), {"instances": ["mr1214p-b01"], "firewall_groups": ["mr1214p-b01 sentinel"]})
-            self.assertEqual(sorted(b.vultr_leftovers()["instances"]), ["mr1214p-b01", "mr1214p-b010", "mr1214p-b02"])   # no stem: the lane
+            self.assertEqual(b.vultr_leftovers("mr1214p-b01"), {"instances": ["pfbox-mr1214p-b01"], "firewall_groups": ["pfbox-mr1214p-b01 sentinel"]})
+            self.assertEqual(b.vultr_leftovers("mr1214p-b02"), {"instances": ["mr1214p-b02"], "firewall_groups": ["mr1214p-b02 sentinel"]})   # a bare stem is still a leftover
+            self.assertEqual(sorted(b.vultr_leftovers()["instances"]), ["mr1214p-b02", "pfbox-mr1214p-b01", "pfbox-mr1214p-b010"])   # no stem: the lane
         finally:
             b.urllib.request.urlopen = saved
+
+    def test_the_leftover_label_is_the_one_box_py_writes(self):
+        # #2548 lead 17: the fake above once used bare stems while box.py labels "pfbox-<run>", so the real check never matched. Read box.py itself.
+        src = open(os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(b.__file__)), "..", "..", "..", "tools", "box", "box.py"))).read()
+        self.assertIn('create(api, "%s" + run,' % b.BOX_LABEL_PREFIX, src)
+        self.assertIn('{"description": label + " sentinel"}', src)
 
     def test_box_state_is_per_box(self):
         results = {}

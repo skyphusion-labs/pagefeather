@@ -485,6 +485,13 @@ jobs:
       - name: Every engine test is named in a workflow (#1010)
         # A *-test.php or *.test.mjs under runtime/tests/ that no workflow names fails this step.
         run: bash tests/ci/engine-tests-wired-test.sh
+      - name: Every test file in the repo is run by a workflow or is on the allowlist (#1867)
+        # tests/ci/tests_wired.py walks every directory for the test file kinds it lists (TEST_PATTERNS), and fails on one that no
+        # workflow, and no runner a workflow runs, names. An exception is one exact path with a reason in tests/ci/tests-wired-allowlist.txt.
+        # Its test plants an orphan and a glob entry, and shows both red.
+        run: |
+          python3 -I tests/ci/tests_wired_test.py
+          python3 -I tests/ci/tests_wired.py
       - name: Engine tests read the engine source through one helper (#1994)
         # The engine is split into runtime/index/*.mjs (sp1209, #1320). engineSrc() (engine-src.mjs, with engine-src.sh and
         # engine-src.php) returns runtime/index.js and then each module in sorted order. The guard fails on a test that reads
@@ -1018,6 +1025,9 @@ jobs:
       - name: load.py ERRLOG keeps every failed request's headers, session values redacted
         # A stub answers every checkout 503 with diagnostic and session headers; ERRLOG must keep the first, never the second.
         run: python3 -I tests/load/errlog-stub-test.py
+      - name: load.py against a stub Store API, no add-item or checkout without a Nonce, no 401 counted (issue #40)
+        # tests/load/stub-test.py: no site. Wired by #1867; no workflow ran it before.
+        run: python3 -I tests/load/stub-test.py
       - name: load test 1102 counter counts 5xx only (issue #394)
         run: python3 tests/load/is1102-test.py
       - name: page-stale probe measures old stock on a cached page, with its controls (#628)
@@ -1350,10 +1360,37 @@ jobs:
       - name: c1 boot log watch tests
         # deploy/variants/c1.sh c1_up_watch and c1-bootwatch.py (issue #103) against a fake site and bucket: no log, a stalled log, an old log.
         run: deploy/variants/tests/c1-bootwatch-test.sh
+      - name: terraform test of the bunny and ssh-source roots, providers mocked (#1867)
+        # deploy/bunny/terraform, deploy/bunny/terraform/upstash and tests/ssh-source each hold a *.tftest.hcl that no step ran. Plan only,
+        # no credential; the only network use is the provider download. The count of passed runs must be above zero for each root.
+        run: bash deploy/tests/tftest-roots-test.sh
       - name: deploy Terraform locks hold every platform's hashes (issue #1382)
         # A lock with one platform's h1 hash is rewritten by terraform init on another platform, so the clone is dirty and
         # every build is stamped -dirty. terraform providers lock for linux and darwin, amd64 and arm64, must add nothing.
         run: deploy/tests/tf-lock-platforms-test.sh
+      # Node 26 for the research/bunny-edge tests below: Uint8Array.toHex is in Node 25 and later, not in Node 22 (#1867). It is the last setup in this part.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26'
+      - name: research/bunny-edge tests (#1867)
+        # Each test is named, not globbed: tests/ci/tests_wired.py counts a name, so a new test file turns it red until it is added here.
+        # Node 26, set just above: the tests use Uint8Array.toHex, which Node 22 lacks (seen in the first run of this PR; the Bunny runtime is Deno, which has it). The part
+        # runs this last, so no other step sees Node 26. The node tests import the engine's helpers from runtime/ (fflate, image-size), which the install step above provides, and
+        # mysql.mjs imports runtime/mysql-lean.js, which is an ES module only under the lean loader (as the step that runs mysql-lean-bridge.test.mjs).
+        # #2629 stays open for a test that drives the real QStash Receiver; these are the tests that already exist.
+        run: |
+          node --import ./runtime/tests/fixtures/lean/register.mjs --test \
+            research/bunny-edge/background-jobs.test.mjs \
+            research/bunny-edge/bunny-images.test.mjs \
+            research/bunny-edge/bunny-storage.test.mjs \
+            research/bunny-edge/cache-policy.test.mjs \
+            research/bunny-edge/cron-tick.test.mjs \
+            research/bunny-edge/guest-cache.test.mjs \
+            research/bunny-edge/mysql.test.mjs \
+            research/bunny-edge/public-assets.test.mjs \
+            research/bunny-edge/upstash.test.mjs \
+            research/bunny-edge/conformance-auth.test.cjs
+          python3 research/bunny-edge/deploy-example-test.py
   ci-rest-b:
     # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
     # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.
@@ -2004,11 +2041,17 @@ jobs:
           [ "$bad" = 0 ] || exit 1
           echo "every part succeeded"
   coverage:
+    # The coverage gate (#2636, ernst TM-CT1216-14..16): no `if:`, no `continue-on-error`, no `name:` (the job id is the required
+    # context), a timeout, no path filter. tests/ci/ci_split.py fails on each. The floors live in tests/ci/coverage-floor.txt, not here.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
       - name: Install pcov
         run: |
           # ubuntu-latest moved to 26.04, which has no php8.3-pcov. Install pcov for the
@@ -2023,5 +2066,13 @@ jobs:
         run: |
           git clone -q https://github.com/WordPress/sqlite-database-integration runtime/build/cache/sqlite-database-integration
           git -C runtime/build/cache/sqlite-database-integration checkout -q "$SQLITE_DI_REF"
-      - name: Dialect coverage
-        run: php -d pcov.enabled=1 runtime/tests/coverage.php 0
+      - name: Install the runtime locked dependencies (the JS tests import fflate)
+        run: npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
+      - name: The coverage gate proves itself red (planted defects)
+        run: python3 -I tests/ci/coverage_gate_test.py
+      - name: Coverage floors (PHP dialect and runtime/index/*.mjs)
+        # Measures both, fails below the floor in tests/ci/coverage-floor.txt, on a floor lower than the base commit's, or on a
+        # number that is missing or unparsable. BASE_SHA is the pull request or merge group base, never PR-controlled text.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: python3 -I tests/ci/coverage_gate.py

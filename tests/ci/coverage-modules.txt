@@ -1,0 +1,23 @@
+# The pinned denominator of the JS coverage (#2636, ernst TM-CT1216-15): exactly the runtime/index/*.mjs files on disk.
+# tests/ci/coverage_gate.py fails on a module that is on disk and not here, and on a line here that is not on disk.
+# An add or a remove is a reviewed line. A module not in the coverage report counts its lines as found and none as hit.
+runtime/index/alarm-driver.mjs
+runtime/index/boot.mjs
+runtime/index/cron.mjs
+runtime/index/db-bridge.mjs
+runtime/index/email.mjs
+runtime/index/http-op.mjs
+runtime/index/lazy-fs.mjs
+runtime/index/memory-diagnostics.mjs
+runtime/index/object-cache.mjs
+runtime/index/object-purge.mjs
+runtime/index/object-request.mjs
+runtime/index/object-transport.mjs
+runtime/index/packs.mjs
+runtime/index/page-cache.mjs
+runtime/index/php-message.mjs
+runtime/index/php-request.mjs
+runtime/index/pure.mjs
+runtime/index/r2-ops.mjs
+runtime/index/runtime-life.mjs
+runtime/index/service-ops.mjs

@@ -1,0 +1,19 @@
+# Test files that no workflow runs, each with the reason (#1867). Checked by tests/ci/tests_wired.py.
+# Format: one line `exact/repo/path | reason`. An exact tracked file only: a glob, a directory, a missing file, a file that
+# is wired already, a duplicate, or a reason under 20 characters fails the check. A new test file is never covered by an entry
+# that exists; each exception is made on purpose, in a PR, with its reason.
+#
+# The retired c1 container (#214). These three run INSIDE a built c1 image, as root, with nginx and php-fpm in it. CI builds no c1 image, and
+# the path is retired, so building one only to run them is not worth the minutes. Their header says "Operator-run check".
+research/c1-woo-container/tests/nginx-route-test.sh | runs inside the built c1 image as root (retired path, #214); CI builds no c1 image
+research/c1-woo-container/tests/stderr-socket-test.pl | runs inside the built c1 image as root (retired path, #214); CI builds no c1 image
+research/c1-woo-container/tests/warm-image-test.sh | runs inside the built c1 image as root (retired path, #214); CI builds no c1 image
+#
+# Test-only mu-plugins, not tests. Each is copied into a built tree by its harness (research/http/http_bridge_check.py,
+# research/tx/tx_check.py), and both harnesses need a built WordPress tree on a live engine. They are research harnesses (docs/research/approach-b.md).
+research/http/test-http-route.php | a test-only mu-plugin (a fixture) that research/http/http_bridge_check.py copies into a built tree; not a test
+research/tx/test-tx-route.php | a test-only mu-plugin (a fixture) that research/tx/tx_check.py copies into a built tree; not a test
+#
+# A teardown, not a test: it DELETES what tests/a2/probe.sh made on a live Cloudflare account (the Worker wp-a2-probe, two Hyperdrive
+# configs and a token) and needs CLOUDFLARE_API_TOKEN. CI has no such credential and must never run a destroy.
+tests/a2/destroy-probe.sh | live teardown of the approach A probe on a Cloudflare account; needs CLOUDFLARE_API_TOKEN and destroys resources

@@ -14,6 +14,8 @@ ROOT=$(cd "$HERE/../.." && pwd)
 PLATFORMS="linux_amd64 linux_arm64 darwin_arm64 darwin_amd64"
 ROOTS="deploy/terraform deploy/mysql deploy/wfp/terraform/shared deploy/wfp/terraform/site"
 # #1389: the test fixtures' roots too. A clone that ran their init is just as dirty for build-id.sh.
+# #1867: the bunny roots run `terraform test` in CI now; their locks must hold the linux hashes (the upstash lock held darwin_arm64 only).
+ROOTS="$ROOTS deploy/bunny/terraform deploy/bunny/terraform/upstash"
 ROOTS="$ROOTS tests/a/terraform tests/a2/terraform tests/do/terraform tests/fixtures/terraform tests/ssh-source tests/wfp/terraform"
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
