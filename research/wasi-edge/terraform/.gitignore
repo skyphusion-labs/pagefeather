@@ -6,3 +6,4 @@
 *.tfplan
 fastedge-binary-ownership.json
 fastedge-binary-ownership.tmp
+.fastedge-ownership-*
