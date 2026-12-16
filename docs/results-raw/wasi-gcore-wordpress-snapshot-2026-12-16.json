@@ -1,0 +1,228 @@
+{
+  "date_utc": "2026-12-16",
+  "provider": "Gcore FastEdge PAYG EUR",
+  "vantage": "operator workstation via generated HTTPS hostname",
+  "artifact_bytes": 49560584,
+  "homepage_concurrent_clients": 4,
+  "live_runs": [
+    {
+      "artifact_sha256": "25349c6895fbe38fd8b70d9c7d3e1c982f83cf5af7176197eec3c039a2661a91",
+      "binary": 11530,
+      "secret_id": 1347,
+      "app": 4817,
+      "durable": {
+        "anonymous_read": {
+          "status": 404,
+          "ms": 98.8
+        },
+        "anonymous_write": {
+          "status": 404,
+          "ms": 98.2
+        },
+        "wrong_key": {
+          "status": 404,
+          "ms": 91.7
+        },
+        "initial_read": {
+          "status": 200,
+          "ms": 170.9,
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "write": {
+          "status": 200,
+          "ms": 545.3,
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "independent_read": {
+          "status": 200,
+          "ms": 585.0,
+          "post": {
+            "id": 4,
+            "title": "Pagefeather durable post",
+            "marker": "d569ee7d0555f1bc30f17d86"
+          },
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "repeat_write": {
+          "status": 409,
+          "ms": 525.7
+        },
+        "read_after_conflict": {
+          "status": 200,
+          "ms": 451.0,
+          "post": {
+            "id": 4,
+            "title": "Pagefeather durable post",
+            "marker": "d569ee7d0555f1bc30f17d86"
+          },
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "anonymous_after_write": {
+          "status": 404,
+          "ms": 98.2
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        445.5,
+        445.1,
+        455.6,
+        459.2,
+        436.0,
+        447.4,
+        425.7,
+        429.1,
+        464.1,
+        415.1,
+        460.4,
+        456.3
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "worker_removed": true,
+      "d1_database_removed": true,
+      "homepage_median_ms": 446.4
+    },
+    {
+      "artifact_sha256": "25349c6895fbe38fd8b70d9c7d3e1c982f83cf5af7176197eec3c039a2661a91",
+      "binary": 11531,
+      "secret_id": 1348,
+      "app": 4818,
+      "durable": {
+        "anonymous_read": {
+          "status": 404,
+          "ms": 90.1
+        },
+        "anonymous_write": {
+          "status": 404,
+          "ms": 94.9
+        },
+        "wrong_key": {
+          "status": 404,
+          "ms": 94.9
+        },
+        "initial_read": {
+          "status": 200,
+          "ms": 186.5,
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "write": {
+          "status": 200,
+          "ms": 561.8,
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "independent_read": {
+          "status": 200,
+          "ms": 471.2,
+          "post": {
+            "id": 4,
+            "title": "Pagefeather durable post",
+            "marker": "6c2d567efcad45342aed92bf"
+          },
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "repeat_write": {
+          "status": 409,
+          "ms": 501.7
+        },
+        "read_after_conflict": {
+          "status": 200,
+          "ms": 460.0,
+          "post": {
+            "id": 4,
+            "title": "Pagefeather durable post",
+            "marker": "6c2d567efcad45342aed92bf"
+          },
+          "cache_control": [
+            "no-store"
+          ]
+        },
+        "anonymous_after_write": {
+          "status": 404,
+          "ms": 90.3
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        445.9,
+        461.3,
+        455.4,
+        457.7,
+        440.7,
+        431.0,
+        438.0,
+        439.0,
+        420.0,
+        478.2,
+        419.5,
+        435.4
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "worker_removed": true,
+      "d1_database_removed": true,
+      "homepage_median_ms": 439.9
+    }
+  ],
+  "independent_snapshot_verification": {
+    "worker_status": 200,
+    "bytes": 20995,
+    "wordpress_tables": 12,
+    "database_post_and_metadata_verified": true,
+    "separate_native_php_rest_restore": true
+  }
+}

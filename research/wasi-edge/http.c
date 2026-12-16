@@ -30,7 +30,8 @@ static size_t append_php_output(const char *bytes, size_t length)
     return length;
 }
 
-static bool run_php(struct response_body *body, const char *program, size_t length)
+static bool run_php(struct response_body *body, const char *program, size_t length,
+                    const struct response_body *snapshot)
 {
     char name[] = "pagefeather-wasi";
     char *argv[] = { name, NULL };
@@ -43,6 +44,9 @@ static bool run_php(struct response_body *body, const char *program, size_t leng
 
     volatile bool success = false;
     zend_first_try {
+        if (snapshot) {
+            REGISTER_MAIN_STRINGL_CONSTANT("PF_WASI_SNAPSHOT", (const char *) snapshot->bytes, snapshot->length, 0);
+        }
         success = zend_eval_stringl(program, length, NULL, "Pagefeather WASI") == SUCCESS
             && EG(exception) == NULL;
     } zend_catch {
@@ -63,6 +67,37 @@ static void append_header(pf_http_types_own_fields_t headers, const char *key, c
     }
 }
 
+static bool write_http_body(pf_http_types_own_outgoing_body_t body, uint8_t *bytes, size_t length)
+{
+    pf_http_types_own_output_stream_t stream;
+    if (!pf_http_types_method_outgoing_body_write(pf_http_types_borrow_outgoing_body(body), &stream)) {
+        pf_http_types_outgoing_body_drop_own(body);
+        return false;
+    }
+    bool written = true;
+    pf_io_streams_borrow_output_stream_t output = pf_io_streams_borrow_output_stream(stream);
+    // WASI limits each blocking write to 4096 bytes.
+    for (size_t offset = 0; offset < length;) {
+        size_t remaining = length - offset;
+        size_t count = remaining > 4096 ? 4096 : remaining;
+        proxy_list_u8_t data = { bytes + offset, count };
+        pf_io_streams_stream_error_t error;
+        if (!pf_io_streams_method_output_stream_blocking_write_and_flush(output, &data, &error)) {
+            pf_io_streams_stream_error_free(&error);
+            written = false;
+            break;
+        }
+        offset += count;
+    }
+    pf_io_streams_output_stream_drop_own(stream);
+    pf_http_types_error_code_t error;
+    bool finished = pf_http_types_static_outgoing_body_finish(body, NULL, &error);
+    if (!finished) {
+        pf_http_types_error_code_free(&error);
+    }
+    return written && finished;
+}
+
 static void send_response(pf_http_types_own_response_outparam_t out, uint16_t status,
                           const char *content_type, uint8_t *bytes, size_t length)
 {
@@ -81,27 +116,7 @@ static void send_response(pf_http_types_own_response_outparam_t out, uint16_t st
         return;
     }
 
-    pf_http_types_own_output_stream_t stream;
-    if (pf_http_types_method_outgoing_body_write(pf_http_types_borrow_outgoing_body(body), &stream)) {
-        // WASI limits each blocking write to at most 4096 bytes.
-        pf_io_streams_borrow_output_stream_t output = pf_io_streams_borrow_output_stream(stream);
-        for (size_t offset = 0; offset < length;) {
-            size_t remaining = length - offset;
-            size_t count = remaining > 4096 ? 4096 : remaining;
-            proxy_list_u8_t data = { bytes + offset, count };
-            pf_io_streams_stream_error_t error;
-            if (!pf_io_streams_method_output_stream_blocking_write_and_flush(output, &data, &error)) {
-                pf_io_streams_stream_error_free(&error);
-                break;
-            }
-            offset += count;
-        }
-        pf_io_streams_output_stream_drop_own(stream);
-    }
-    pf_http_types_error_code_t error;
-    if (!pf_http_types_static_outgoing_body_finish(body, NULL, &error)) {
-        pf_http_types_error_code_free(&error);
-    }
+    write_http_body(body, bytes, length);
 }
 
 static const char *durable_authority(void)
@@ -123,7 +138,7 @@ static const char *durable_authority(void)
     return origin + sizeof("https://") - 1;
 }
 
-static size_t read_durable_body(pf_http_types_borrow_incoming_response_t response, uint8_t bytes[64])
+static bool read_durable_body(pf_http_types_borrow_incoming_response_t response, struct response_body *output)
 {
     pf_http_types_own_incoming_body_t body;
     if (!pf_http_types_method_incoming_response_consume(response, &body)) {
@@ -135,30 +150,29 @@ static size_t read_durable_body(pf_http_types_borrow_incoming_response_t respons
         return 0;
     }
 
-    size_t length = 0;
-    while (length < 64) {
+    bool complete = false;
+    while (output->length < sizeof(output->bytes)) {
         proxy_list_u8_t chunk;
         pf_io_streams_stream_error_t error;
         if (!pf_io_streams_method_input_stream_blocking_read(
-                pf_io_streams_borrow_input_stream(stream), 64 - length, &chunk, &error)) {
-            if (error.tag != PF_IO_STREAMS_STREAM_ERROR_CLOSED) {
-                length = 0;
-            }
+                pf_io_streams_borrow_input_stream(stream), sizeof(output->bytes) - output->length, &chunk, &error)) {
+            complete = error.tag == PF_IO_STREAMS_STREAM_ERROR_CLOSED;
             pf_io_streams_stream_error_free(&error);
             break;
         }
         if (chunk.len != 0) {
-            memcpy(bytes + length, chunk.ptr, chunk.len);
-            length += chunk.len;
+            memcpy(output->bytes + output->length, chunk.ptr, chunk.len);
+            output->length += chunk.len;
         }
         proxy_list_u8_free(&chunk);
     }
     pf_io_streams_input_stream_drop_own(stream);
     pf_http_types_future_trailers_drop_own(pf_http_types_static_incoming_body_finish(body));
-    return length;
+    return complete;
 }
 
-static size_t fetch_durable_fixture(const char *authority, bool write, const char key[65], uint8_t bytes[64])
+static uint16_t fetch_durable_fixture(const char *authority, const char key[65],
+                                      struct response_body *upload, struct response_body *download)
 {
     char authorization[sizeof("Bearer ") + 64];
     memcpy(authorization, "Bearer ", sizeof("Bearer ") - 1);
@@ -167,9 +181,12 @@ static size_t fetch_durable_fixture(const char *authority, bool write, const cha
     pf_http_types_own_fields_t headers = pf_http_types_constructor_fields();
     append_header(headers, "authorization", authorization);
     append_header(headers, "user-agent", "Pagefeather-WASI-fixture/1.0");
+    if (upload) {
+        append_header(headers, "content-type", "application/json");
+    }
     pf_http_types_own_outgoing_request_t request = pf_http_types_constructor_outgoing_request(headers);
     pf_http_types_borrow_outgoing_request_t ref = pf_http_types_borrow_outgoing_request(request);
-    pf_http_types_method_t method = { .tag = write ? PF_HTTP_TYPES_METHOD_POST : PF_HTTP_TYPES_METHOD_GET };
+    pf_http_types_method_t method = { .tag = upload ? PF_HTTP_TYPES_METHOD_POST : PF_HTTP_TYPES_METHOD_GET };
     pf_http_types_scheme_t scheme = { .tag = PF_HTTP_TYPES_SCHEME_HTTPS };
     proxy_string_t host = { (uint8_t *) authority, strlen(authority) };
     proxy_string_t path = { (uint8_t *) "/fixture", sizeof("/fixture") - 1 };
@@ -181,6 +198,11 @@ static size_t fetch_durable_fixture(const char *authority, bool write, const cha
         return 0;
     }
 
+    pf_http_types_own_outgoing_body_t request_body;
+    if (upload && !pf_http_types_method_outgoing_request_body(ref, &request_body)) {
+        pf_http_types_outgoing_request_drop_own(request);
+        return 0;
+    }
     pf_http_types_own_request_options_t options = pf_http_types_constructor_request_options();
     pf_http_types_borrow_request_options_t opts = pf_http_types_borrow_request_options(options);
     pf_http_types_duration_t limit = 700000000;
@@ -191,6 +213,13 @@ static size_t fetch_durable_fixture(const char *authority, bool write, const cha
     pf_http_types_error_code_t error;
     if (!pf_http_outgoing_handle(request, &options, &future, &error)) {
         pf_http_types_error_code_free(&error);
+        if (upload) {
+            pf_http_types_outgoing_body_drop_own(request_body);
+        }
+        return 0;
+    }
+    if (upload && !write_http_body(request_body, upload->bytes, upload->length)) {
+        pf_http_types_future_incoming_response_drop_own(future);
         return 0;
     }
     pf_http_types_borrow_future_incoming_response_t future_ref = pf_http_types_borrow_future_incoming_response(future);
@@ -207,26 +236,57 @@ static size_t fetch_durable_fixture(const char *authority, bool write, const cha
     }
     pf_http_types_own_incoming_response_t response = result.val.ok.val.ok;
     pf_http_types_borrow_incoming_response_t response_ref = pf_http_types_borrow_incoming_response(response);
-    size_t length = pf_http_types_method_incoming_response_status(response_ref) == 200
-        ? read_durable_body(response_ref, bytes) : 0;
+    uint16_t status = pf_http_types_method_incoming_response_status(response_ref);
+    if (status == 200 && download && !read_durable_body(response_ref, download)) {
+        status = 0;
+    }
     pf_http_types_incoming_response_drop_own(response);
-    return length;
+    return status;
 }
 
 static void send_durable_response(pf_http_types_own_response_outparam_t out, bool write, const char key[65])
 {
-    uint8_t bytes[64];
     const char *authority = durable_authority();
-    size_t length = authority ? fetch_durable_fixture(authority, write, key, bytes) : 0;
-    const char empty[] = "{\"title\":null}";
-    const char saved[] = "{\"title\":\"Pagefeather edge write\"}";
-    if ((length == sizeof(saved) - 1 && memcmp(bytes, saved, length) == 0)
-        || (!write && length == sizeof(empty) - 1 && memcmp(bytes, empty, length) == 0)) {
-        send_response(out, 200, "application/json", bytes, length);
-    } else {
-        uint8_t error[] = "Durable fixture unavailable\n";
-        send_response(out, 502, "text/plain", error, sizeof(error) - 1);
+    struct response_body *snapshot = calloc(1, sizeof(*snapshot));
+    struct response_body *result = calloc(1, sizeof(*result));
+    uint16_t status = 502;
+    uint8_t failure[] = "Durable fixture unavailable\n";
+    uint8_t conflict[] = "Durable fixture already exists\n";
+    uint8_t empty[] = "{\"post\":null}";
+    uint8_t saved[] = "{\"saved\":true}";
+    uint8_t *bytes = failure;
+    size_t length = sizeof(failure) - 1;
+
+    const char create[] = "$pf_durable_write = true; require '/pf-site/durable.php';";
+    const char read[] = "$pf_durable_write = false; require '/pf-site/durable.php';";
+    if (authority && snapshot && result) {
+        if (write && run_php(snapshot, create, sizeof(create) - 1, NULL)) {
+            uint16_t reply = fetch_durable_fixture(authority, key, snapshot, NULL);
+            if (reply == 201) {
+                status = 200;
+                bytes = saved;
+                length = sizeof(saved) - 1;
+            } else if (reply == 409) {
+                status = 409;
+                bytes = conflict;
+                length = sizeof(conflict) - 1;
+            }
+        } else if (!write) {
+            uint16_t reply = fetch_durable_fixture(authority, key, NULL, snapshot);
+            if (reply == 204) {
+                status = 200;
+                bytes = empty;
+                length = sizeof(empty) - 1;
+            } else if (reply == 200 && run_php(result, read, sizeof(read) - 1, snapshot)) {
+                status = 200;
+                bytes = result->bytes;
+                length = result->length;
+            }
+        }
     }
+    send_response(out, status, status == 200 ? "application/json" : "text/plain", bytes, length);
+    free(result);
+    free(snapshot);
 }
 
 static bool read_durable_key(char key[65])
@@ -341,7 +401,7 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     } else if (is_outbound) {
         program = outbound;
     }
-    if (!body || !run_php(body, program, strlen(program))) {
+    if (!body || !run_php(body, program, strlen(program), NULL)) {
         free(body);
         uint8_t failure[] = "PHP execution failed\n";
         send_response(out, 500, "text/plain", failure, sizeof(failure) - 1);

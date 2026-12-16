@@ -111,17 +111,19 @@ def measure_home(origin):
         return list(pool.map(sample, range(12)))
 
 def verify_durable(origin, key, results):
-    marker = 'Pagefeather edge write'
     checks = [
-        ('anonymous_read', 'GET', None, 404, None),
-        ('anonymous_write', 'POST', None, 404, None),
-        ('wrong_key', 'GET', key[:-1] + ('0' if key[-1] != '0' else '1'), 404, None),
-        ('initial_read', 'GET', key, 200, None),
-        ('write', 'POST', key, 200, marker),
-        ('independent_read', 'GET', key, 200, marker),
-        ('anonymous_after_write', 'GET', None, 404, None),
+        ('anonymous_read', 'GET', None, 404),
+        ('anonymous_write', 'POST', None, 404),
+        ('wrong_key', 'GET', key[:-1] + ('0' if key[-1] != '0' else '1'), 404),
+        ('initial_read', 'GET', key, 200),
+        ('write', 'POST', key, 200),
+        ('independent_read', 'GET', key, 200),
+        ('repeat_write', 'POST', key, 409),
+        ('read_after_conflict', 'GET', key, 200),
+        ('anonymous_after_write', 'GET', None, 404),
     ]
-    for name, method, secret, expected_status, title in checks:
+    saved = None
+    for name, method, secret, expected_status in checks:
         headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
         if secret:
             headers['X-Pagefeather-Probe'] = secret
@@ -136,8 +138,22 @@ def verify_durable(origin, key, results):
             if response.code != expected_status:
                 raise RuntimeError(f'Durable fixture {name} returned HTTP {response.code}')
             if expected_status == 200:
-                if json.load(response) != {'title': title}:
-                    raise RuntimeError(f'Durable fixture {name} returned unexpected data')
+                data = json.load(response)
+                if name == 'initial_read' and data != {'post': None}:
+                    raise RuntimeError('Durable WordPress fixture was not empty')
+                if name == 'write' and data != {'saved': True}:
+                    raise RuntimeError('Durable WordPress write did not acknowledge the snapshot')
+                if name in ('independent_read', 'read_after_conflict'):
+                    post = data.get('post') or {}
+                    if (post.get('title') != 'Pagefeather durable post'
+                            or type(post.get('id')) is not int or post['id'] <= 0
+                            or not re.fullmatch(r'[a-f0-9]{24}', post.get('marker', ''))
+                            or data.get('rest_status') != 200):
+                        raise RuntimeError('The restored WordPress post did not pass the REST check')
+                    if saved is not None and post != saved:
+                        raise RuntimeError('The repeated write changed the committed WordPress post')
+                    saved = post
+                    results[name]['post'] = post
                 cache_control = response.headers.get_all('Cache-Control', [])
                 results[name]['cache_control'] = cache_control
                 directives = {value.strip().lower() for field in cache_control for value in field.split(',')}

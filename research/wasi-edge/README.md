@@ -112,9 +112,18 @@ python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
 
 The fixture has a protected `/wordpress/durable` route. This route uses
 standard WASI HTTP directly because the PHP SDK's stream wrapper only
-makes GET requests and does not forward custom headers. The test sends
-one fixed write and reads it in a separate request. The WordPress
-homepage and REST route still use their request-local database.
+makes GET requests and does not forward custom headers. WordPress
+creates a synthetic post with `wp_insert_post()` and adds a random
+value in post metadata. The fixture exports the rows from its WordPress
+tables as JSON and stores them in D1. A separate request restores those
+rows before WordPress loads and reads the post through the WordPress
+REST API.
+
+This fixture accepts one snapshot smaller than 256 KiB. It requires
+the same seeded schema on both requests, and the snapshot contains the
+synthetic site's existing rows as well as the new post. A repeated
+write receives HTTP 409 and leaves the first snapshot in place.
+The normal homepage and REST probe still use request-local SQLite.
 
 To reproduce the test, deploy [durable-worker.mjs](durable-worker.mjs)
 on a disposable Worker. Use a generated `pf-wasi-db-<12 hex digits>`
@@ -122,7 +131,7 @@ name on workers.dev. Bind an empty D1 database as `FIXTURE_DB` and
 create its fixture table.
 
 ```sql
-CREATE TABLE fixture (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+CREATE TABLE fixture (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL);
 ```
 
 Create a random 64-character lowercase hex value in the Worker's
@@ -141,10 +150,10 @@ python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
   "$run/evidence.json" --token-file "$gcore_token" --durable-config "$run/bridge.json"
 ```
 
-The probe checks anonymous GET and POST, a wrong key, an empty row,
-a write, and a second read. It requires `Cache-Control: no-store` on
-successful responses and checks that an anonymous read fails again
-after the write. Delete the
+The probe checks anonymous GET and POST, a wrong key, the empty
+fixture, the write, the REST response after restore, and an unchanged
+post after a rejected repeat write. It requires
+`Cache-Control: no-store` on successful responses. Delete the
 disposable Worker and D1 database after the run.
 
 ## Exercise the WooCommerce Store API
@@ -205,8 +214,14 @@ wrong key returned 404. The public responses carried
 `Cache-Control: no-store`. Bunny returned HTTP 403 when the test tried
 to create its database. [Change request #2682](https://github.com/skyphusion-labs/pagefeather/issues/2682)
 
-WordPress database persistence, Azure MySQL, upload and font writes,
-cron, SMTP, guest page caching, and a shared object cache still need
-integration and verification. The FastEdge account listed zero Edge
-Storage stores. The account key got HTTP 403 when listing object
+A later FastEdge run created a WordPress post and saved the fixture's
+SQLite rows in D1. A separate request restored those rows and read the
+post through the WordPress REST API. On the second run, a direct
+restore returned that run's saved post ID and metadata. The snapshot
+covers the seeded schema and accepts one write per disposable database. [Change request #2684](https://github.com/skyphusion-labs/pagefeather/issues/2684)
+
+General WordPress database persistence, Azure MySQL, upload and font
+writes, cron, SMTP, guest page caching, and a shared object cache still
+need integration and verification. The FastEdge account listed zero
+Edge Storage stores. The account key got HTTP 403 when listing object
 storage.
