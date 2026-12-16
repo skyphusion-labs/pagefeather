@@ -5,17 +5,23 @@ export default {
   async fetch(request, env) {
     const method = request.method;
     const path = new URL(request.url).pathname;
-    if (!['/fixture', '/fixture/cron'].includes(path) || !['GET', 'POST'].includes(method)) {
+    const methods = path === '/fixture' ? ['GET', 'HEAD', 'POST']
+      : path === '/fixture/cron' ? ['GET', 'POST'] : [];
+    if (!methods.includes(method)) {
       return new Response(null, { status: 404, headers });
     }
     const input = request.headers.get('authorization') ?? '';
     const a = new TextEncoder().encode(input);
     const b = new TextEncoder().encode('Bearer ' + env.PF_DURABLE_SECRET);
-    if (a.length !== b.length || !crypto.subtle.timingSafeEqual(a, b)) {
+    if (!env.PF_DURABLE_SECRET || a.length !== b.length || !crypto.subtle.timingSafeEqual(a, b)) {
       return new Response(null, { status: 404, headers });
     }
     if (path === '/fixture/cron') {
       return cronConfiguration(request, env.FIXTURE_DB);
+    }
+    if (method === 'HEAD') {
+      const row = await env.FIXTURE_DB.prepare('SELECT revision FROM fixture WHERE id = 1').first();
+      return new Response(null, { status: 204, headers: { ...headers, ETag: `"${row?.revision ?? 0}"` } });
     }
     if (method === 'GET') {
       const row = await env.FIXTURE_DB.prepare('SELECT snapshot, revision FROM fixture WHERE id = 1').first();

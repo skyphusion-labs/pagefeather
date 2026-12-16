@@ -2,6 +2,9 @@
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 require __DIR__ . '/request.php';
+if (defined('PF_WASI_SNAPSHOT')) {
+    require __DIR__ . '/snapshot.php';
+}
 define('WP_USE_THEMES', true);
 require __DIR__ . '/wordpress/wp-load.php';
 add_filter('pre_wp_mail', '__return_true');

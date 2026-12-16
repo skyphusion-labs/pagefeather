@@ -1,0 +1,485 @@
+{
+  "date_utc": "2026-12-16",
+  "plan": "FastEdge PAYG EUR",
+  "change_request": 2700,
+  "vantage": "HTTPS from the workstation to each generated FastEdge hostname",
+  "command": "python3 research/wasi-edge/fastedge-live.py <wasm> <results> --durable-config <private-bridge-config> --cache-revisions",
+  "final_wasm_bytes": 49587029,
+  "bridge_head_regression": {
+    "previous_worker_authorized_status": 404,
+    "new_worker_authorized_status": 204,
+    "new_worker_anonymous_status": 404,
+    "new_worker_empty_revision": 0,
+    "new_worker_head_body_bytes": 0
+  },
+  "runs": [
+    {
+      "artifact_sha256": "5c60998fce9254337d0fb15a0f056a966b68e736bf6b1f1e46d4444f425e9d3c",
+      "binary": 11547,
+      "app": 4832,
+      "cache_revisions": {
+        "empty_cache": {
+          "status": 200,
+          "ms": 738.1,
+          "state": "MISS",
+          "revision": "\"0\"",
+          "posts": 0,
+          "body_sha256": "5d4cdc6362dc644970a09a699e1405e8b9f1d26e9cc6d3046cd8146ca39b9282"
+        },
+        "warm_before_publish": {
+          "status": 200,
+          "ms": 259.1,
+          "state": "HIT",
+          "revision": "\"0\"",
+          "posts": 0,
+          "body_sha256": "5d4cdc6362dc644970a09a699e1405e8b9f1d26e9cc6d3046cd8146ca39b9282"
+        },
+        "publish_post": {
+          "status": 200,
+          "ms": 711.0
+        },
+        "first_guest_after_publish": {
+          "status": 200,
+          "ms": 674.9,
+          "state": "MISS",
+          "revision": "\"1\"",
+          "posts": 1,
+          "body_sha256": "45e6d986aea6d99bda9870a151114b9535bd7d2b56990fcee6bb19fced3c189d"
+        },
+        "warm_after_publish": {
+          "status": 200,
+          "ms": 227.1,
+          "state": "HIT",
+          "revision": "\"1\"",
+          "posts": 1,
+          "body_sha256": "45e6d986aea6d99bda9870a151114b9535bd7d2b56990fcee6bb19fced3c189d"
+        },
+        "stale_publish": {
+          "status": 412,
+          "ms": 256.5
+        },
+        "guest_after_stale_write": {
+          "status": 200,
+          "ms": 277.2,
+          "state": "HIT",
+          "revision": "\"1\"",
+          "posts": 1,
+          "body_sha256": "45e6d986aea6d99bda9870a151114b9535bd7d2b56990fcee6bb19fced3c189d"
+        },
+        "concurrent_publish_1": {
+          "status": 412,
+          "ms": 700.8
+        },
+        "concurrent_publish_2": {
+          "status": 200,
+          "ms": 708.9
+        },
+        "guest_after_concurrent_publish": {
+          "status": 200,
+          "ms": 722.4,
+          "state": "MISS",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "d9f82b7e5418f7bfbf2cb403207460c8a299a7bd0294e49cc029ed0da109754b"
+        },
+        "logged_in_bypass_current_content": {
+          "status": 200,
+          "ms": 641.0,
+          "state": "BYPASS",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "42f5c03e0405985e920361b1394bc6f587cedc81fe175da851127c572b100c7c"
+        },
+        "warm_after_cookie_bypass": {
+          "status": 200,
+          "ms": 375.6,
+          "state": "HIT",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "d9f82b7e5418f7bfbf2cb403207460c8a299a7bd0294e49cc029ed0da109754b"
+        },
+        "purge_current_revision": {
+          "status": 204,
+          "ms": 294.5
+        },
+        "guest_after_purge": {
+          "status": 200,
+          "ms": 930.5,
+          "state": "MISS",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "d3262bab8edcd5090ac7a49a4c00834824607c35901069ebc41e5e2517bd9034"
+        },
+        "independent_snapshot": {
+          "revision": 2,
+          "head_without_body": true,
+          "snapshot_bytes": 21416,
+          "published_posts": 2
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        497.1,
+        514.1,
+        508.6,
+        504.5,
+        605.0,
+        588.8,
+        573.1,
+        597.8,
+        625.1,
+        681.4,
+        660.8,
+        664.0
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "bridge_removed": true,
+      "database_removed": true,
+      "cache_key": "route and revision"
+    },
+    {
+      "artifact_sha256": "53d375609720d75a287d25d38897bc5985db39a937743725b3662c82be88a6ef",
+      "binary": 11548,
+      "app": 4833,
+      "cache_revisions": {
+        "empty_cache": {
+          "status": 200,
+          "ms": 864.0,
+          "state": "MISS",
+          "revision": "\"0\"",
+          "posts": 0,
+          "body_sha256": "39b201c1784d5da18c19c146e6746636ec424471fafe8e4089d9e6c4488d84a9"
+        },
+        "warm_before_publish": {
+          "status": 200,
+          "ms": 309.1,
+          "state": "HIT",
+          "revision": "\"0\"",
+          "posts": 0,
+          "body_sha256": "39b201c1784d5da18c19c146e6746636ec424471fafe8e4089d9e6c4488d84a9"
+        },
+        "publish_post": {
+          "status": 200,
+          "ms": 698.1
+        },
+        "first_guest_after_publish": {
+          "status": 200,
+          "ms": 657.6,
+          "state": "MISS",
+          "revision": "\"1\"",
+          "posts": 1,
+          "body_sha256": "350e8a2c3200874ce30e614f2034ad4c0f7827523248c2f890c9f2f4c0202f98"
+        },
+        "warm_after_publish": {
+          "status": 200,
+          "ms": 165.1,
+          "state": "HIT",
+          "revision": "\"1\"",
+          "posts": 1,
+          "body_sha256": "350e8a2c3200874ce30e614f2034ad4c0f7827523248c2f890c9f2f4c0202f98"
+        },
+        "stale_publish": {
+          "status": 412,
+          "ms": 149.8
+        },
+        "guest_after_stale_write": {
+          "status": 200,
+          "ms": 189.0,
+          "state": "HIT",
+          "revision": "\"1\"",
+          "posts": 1,
+          "body_sha256": "350e8a2c3200874ce30e614f2034ad4c0f7827523248c2f890c9f2f4c0202f98"
+        },
+        "concurrent_publish_2": {
+          "status": 200,
+          "ms": 551.5
+        },
+        "concurrent_publish_1": {
+          "status": 412,
+          "ms": 551.6
+        },
+        "guest_after_concurrent_publish": {
+          "status": 200,
+          "ms": 523.1,
+          "state": "MISS",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "6a9bc0dab0df297369a6718c43692343cdf9629baa71d9b8821a7f0916332987"
+        },
+        "logged_in_bypass_current_content": {
+          "status": 200,
+          "ms": 597.3,
+          "state": "BYPASS",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "4fc4e9cad5eee4e4c63081055e0aacd2f611c339047fc17599af040e8d35dca8"
+        },
+        "warm_after_cookie_bypass": {
+          "status": 200,
+          "ms": 313.9,
+          "state": "HIT",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "6a9bc0dab0df297369a6718c43692343cdf9629baa71d9b8821a7f0916332987"
+        },
+        "purge_current_revision": {
+          "status": 204,
+          "ms": 307.8
+        },
+        "guest_after_purge": {
+          "status": 200,
+          "ms": 632.6,
+          "state": "MISS",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "3e07d5e5459bcf7c38fb0b2b17d3dd5b5f10294cad6ffbd41be38aa89e97c640"
+        },
+        "independent_snapshot": {
+          "revision": 2,
+          "head_without_body": true,
+          "snapshot_bytes": 21416,
+          "published_posts": 2
+        }
+      },
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "bridge_removed": true,
+      "database_removed": true,
+      "cache_key": "route, bridge hostname, and revision",
+      "outage_probe": "The API still reported the route enabled after the disable request, so this run did not establish an outage."
+    },
+    {
+      "artifact_sha256": "53d375609720d75a287d25d38897bc5985db39a937743725b3662c82be88a6ef",
+      "binary": 11549,
+      "app": 4834,
+      "cache_revisions": {
+        "empty_cache": {
+          "status": 200,
+          "ms": 605.4,
+          "state": "MISS",
+          "revision": "\"0\"",
+          "posts": 0,
+          "body_sha256": "5714bb98a94ddbfc30ccb2ad08cc403b9035fe89755b0377cc1865b83770a626"
+        },
+        "warm_before_publish": {
+          "status": 200,
+          "ms": 190.4,
+          "state": "HIT",
+          "revision": "\"0\"",
+          "posts": 0,
+          "body_sha256": "5714bb98a94ddbfc30ccb2ad08cc403b9035fe89755b0377cc1865b83770a626"
+        },
+        "publish_post": {
+          "status": 200,
+          "ms": 577.1
+        },
+        "first_guest_after_publish": {
+          "status": 200,
+          "ms": 536.4,
+          "state": "MISS",
+          "revision": "\"1\"",
+          "posts": 1,
+          "body_sha256": "127352775130a55b741535f6f6c72792c829941f136022b062eab82efb999b7d"
+        },
+        "warm_after_publish": {
+          "status": 200,
+          "ms": 227.5,
+          "state": "HIT",
+          "revision": "\"1\"",
+          "posts": 1,
+          "body_sha256": "127352775130a55b741535f6f6c72792c829941f136022b062eab82efb999b7d"
+        },
+        "stale_publish": {
+          "status": 412,
+          "ms": 159.4
+        },
+        "guest_after_stale_write": {
+          "status": 200,
+          "ms": 170.8,
+          "state": "HIT",
+          "revision": "\"1\"",
+          "posts": 1,
+          "body_sha256": "127352775130a55b741535f6f6c72792c829941f136022b062eab82efb999b7d"
+        },
+        "concurrent_publish_2": {
+          "status": 412,
+          "ms": 534.1
+        },
+        "concurrent_publish_1": {
+          "status": 200,
+          "ms": 547.0
+        },
+        "guest_after_concurrent_publish": {
+          "status": 200,
+          "ms": 527.2,
+          "state": "MISS",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "99b11af0a3e8926a2c1704e196e0710d1689fdbfe2185be547f8dc10aa8f9728"
+        },
+        "logged_in_bypass_current_content": {
+          "status": 200,
+          "ms": 448.0,
+          "state": "BYPASS",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "0a09c9167f079626d83e8d40df114e7f8b390acf1d94e0aeccc66fbc4e2ba66a"
+        },
+        "warm_after_cookie_bypass": {
+          "status": 200,
+          "ms": 167.1,
+          "state": "HIT",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "99b11af0a3e8926a2c1704e196e0710d1689fdbfe2185be547f8dc10aa8f9728"
+        },
+        "purge_current_revision": {
+          "status": 204,
+          "ms": 163.3
+        },
+        "guest_after_purge": {
+          "status": 200,
+          "ms": 548.5,
+          "state": "MISS",
+          "revision": "\"2\"",
+          "posts": 2,
+          "body_sha256": "e1994eb34b3dc5781144b996d7ca679faab5552cc69823369f0311b7f89b5502"
+        },
+        "independent_snapshot": {
+          "revision": 2,
+          "head_without_body": true,
+          "snapshot_bytes": 21416,
+          "published_posts": 2
+        }
+      },
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "bridge_removed": true,
+      "database_removed": true,
+      "cache_key": "route, bridge hostname, and revision",
+      "outage_probe": "A warm guest route returned HTTP 503 after Worker removal. The response had no Cache-Control header, which failed the check."
+    },
+    {
+      "artifact_sha256": "53d375609720d75a287d25d38897bc5985db39a937743725b3662c82be88a6ef",
+      "binary": 11550,
+      "app": 4835,
+      "cache_revisions": {
+        "empty_cache": {
+          "status": 200,
+          "ms": 750.7,
+          "state": "MISS",
+          "revision": "\"0\"",
+          "posts": 0,
+          "body_sha256": "d3de6d02cd5ea10241d3bd94ed65e791a8d19b4dd27f84c87a98e8d5829c6f79"
+        },
+        "warm_before_publish": {
+          "status": 200,
+          "ms": 221.6,
+          "state": "HIT",
+          "revision": "\"0\"",
+          "posts": 0,
+          "body_sha256": "d3de6d02cd5ea10241d3bd94ed65e791a8d19b4dd27f84c87a98e8d5829c6f79"
+        },
+        "publish_post": {
+          "status": 502,
+          "ms": 131.4
+        }
+      },
+      "failure": "The first WordPress publish did not commit",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "bridge_removed": true,
+      "database_removed": true,
+      "cache_key": "route, bridge hostname, and revision",
+      "outage_probe": "The run stopped before the outage check because the first WordPress publish check failed."
+    },
+    {
+      "artifact_sha256": "53d375609720d75a287d25d38897bc5985db39a937743725b3662c82be88a6ef",
+      "binary": 11551,
+      "app": 4836,
+      "cache_revisions": {
+        "warm_bytes": 20886,
+        "outage_response": {
+          "cache_control": null,
+          "age": null,
+          "pagefeather_body": true,
+          "body_bytes": 32
+        },
+        "revision_endpoint_outage": {
+          "statuses": [
+            200,
+            200,
+            503
+          ],
+          "elapsed_ms": 1617.9,
+          "warm_before_outage": true,
+          "stale_page_returned_after_error": false
+        }
+      },
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        450.2,
+        452.9,
+        448.1,
+        447.8,
+        453.4,
+        444.8,
+        452.2,
+        441.3,
+        433.4,
+        442.7,
+        435.6,
+        445.6
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      },
+      "checks": "passed",
+      "app_removed": true,
+      "binary_removed": true,
+      "secret_removed": true,
+      "bridge_removed": true,
+      "database_removed": true,
+      "cache_key": "route, bridge hostname, and revision"
+    }
+  ]
+}

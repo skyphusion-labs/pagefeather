@@ -188,7 +188,7 @@ static bool write_http_body(pf_http_types_own_outgoing_body_t body, uint8_t *byt
 
 static void send_response_with_etag(pf_http_types_own_response_outparam_t out, uint16_t status,
                                     const char *content_type, uint8_t *bytes, size_t length,
-                                    const char *etag, const char *cache_state, const char *cookie)
+                                    const char *etag, const char *cache_state, const char *cookie, const char *revision)
 {
     pf_http_types_own_fields_t headers = pf_http_types_constructor_fields();
     append_header(headers, "content-type", content_type);
@@ -201,6 +201,9 @@ static void send_response_with_etag(pf_http_types_own_response_outparam_t out, u
     }
     if (cookie && *cookie) {
         append_header(headers, "set-cookie", cookie);
+    }
+    if (revision) {
+        append_header(headers, "x-pagefeather-snapshot-revision", revision);
     }
     pf_http_types_own_outgoing_response_t response = pf_http_types_constructor_outgoing_response(headers);
     pf_http_types_borrow_outgoing_response_t response_ref = pf_http_types_borrow_outgoing_response(response);
@@ -220,7 +223,7 @@ static void send_response_with_etag(pf_http_types_own_response_outparam_t out, u
 static void send_response(pf_http_types_own_response_outparam_t out, uint16_t status,
                           const char *content_type, uint8_t *bytes, size_t length)
 {
-    send_response_with_etag(out, status, content_type, bytes, length, NULL, NULL, NULL);
+    send_response_with_etag(out, status, content_type, bytes, length, NULL, NULL, NULL, NULL);
 }
 
 static bool read_revision_header(pf_http_types_own_fields_t headers, const char *key, char revision[REVISION_SIZE])
@@ -259,7 +262,7 @@ static const char *durable_authority(void)
     }
     const char *subdomain = run_id + 13;
     size_t length = strspn(subdomain, "abcdefghijklmnopqrstuvwxyz0123456789-");
-    if (length == 0 || strcmp(subdomain + length, ".workers.dev") != 0) {
+    if (length == 0 || length > 63 || strcmp(subdomain + length, ".workers.dev") != 0) {
         return NULL;
     }
     return origin + sizeof("https://") - 1;
@@ -330,7 +333,7 @@ static bool read_upload(pf_http_types_borrow_incoming_request_t request, struct 
         && read_http_body(body, upload->input, 64 * 1024) && upload->input->length > 0;
 }
 
-static uint16_t fetch_bridge(const char *authority, const char key[65], const char *route,
+static uint16_t fetch_bridge(const char *authority, const char key[65], const char *route, uint8_t method_tag,
                              struct response_body *upload, struct response_body *download,
                              char *revision)
 {
@@ -349,7 +352,7 @@ static uint16_t fetch_bridge(const char *authority, const char key[65], const ch
     }
     pf_http_types_own_outgoing_request_t request = pf_http_types_constructor_outgoing_request(headers);
     pf_http_types_borrow_outgoing_request_t ref = pf_http_types_borrow_outgoing_request(request);
-    pf_http_types_method_t method = { .tag = upload ? PF_HTTP_TYPES_METHOD_POST : PF_HTTP_TYPES_METHOD_GET };
+    pf_http_types_method_t method = { .tag = method_tag };
     pf_http_types_scheme_t scheme = { .tag = PF_HTTP_TYPES_SCHEME_HTTPS };
     proxy_string_t host = { (uint8_t *) authority, strlen(authority) };
     proxy_string_t path = { (uint8_t *) route, strlen(route) };
@@ -402,7 +405,8 @@ static uint16_t fetch_bridge(const char *authority, const char key[65], const ch
     uint16_t status = pf_http_types_method_incoming_response_status(response_ref);
     if (!upload && revision && (status == 200 || status == 204)) {
         if (!read_revision_header(pf_http_types_method_incoming_response_headers(response_ref), "etag", revision)
-            || (status == 200 && !read_durable_body(response_ref, download))) {
+            || (status == 200 && method_tag != PF_HTTP_TYPES_METHOD_HEAD
+                && (!download || !read_durable_body(response_ref, download)))) {
             status = 0;
         }
     }
@@ -428,7 +432,7 @@ PHP_FUNCTION(pf_wasi_send_fixture_mail)
     }
     memcpy(upload->bytes, message, length);
     upload->length = length;
-    mail_reply_status = fetch_bridge(authority, active_mail_key, "/fixture/mail", upload, NULL, NULL);
+    mail_reply_status = fetch_bridge(authority, active_mail_key, "/fixture/mail", PF_HTTP_TYPES_METHOD_POST, upload, NULL, NULL);
     free(upload);
     RETURN_LONG(mail_reply_status);
 }
@@ -500,7 +504,7 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, enu
     }
 
     if (authority && snapshot && result) {
-        uint16_t current = fetch_bridge(authority, key, "/fixture", NULL, snapshot, revision);
+        uint16_t current = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_GET, NULL, snapshot, revision);
         if (current == 200 || current == 204) {
             const struct response_body *loaded = current == 200 ? snapshot : NULL;
             if (write) {
@@ -517,7 +521,7 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, enu
                         status = 204;
                         length = 0;
                     } else {
-                        uint16_t reply = fetch_bridge(authority, key, "/fixture", result, NULL, revision);
+                        uint16_t reply = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_POST, result, NULL, revision);
                         if (reply == 201 || reply == 204) {
                             status = 200;
                             bytes = saved;
@@ -549,7 +553,7 @@ static void send_durable_response(pf_http_types_own_response_outparam_t out, enu
         length = sizeof(conflict) - 1;
     }
     send_response_with_etag(out, status, (status == 200 || status == 422) ? content_type : "text/plain",
-                            bytes, length, !write && !download && status == 200 ? revision : NULL, NULL, NULL);
+                            bytes, length, !write && !download && status == 200 ? revision : NULL, NULL, NULL, NULL);
     free(result);
     free(snapshot);
 }
@@ -690,11 +694,59 @@ static bool store_guest(const char *slot, struct response_body *body)
 }
 
 static const char guest_public_slot[] = "pf-wasi-guest-v1/public";
+#define GUEST_SLOT_SIZE 160
+
+struct guest_source {
+    const char *authority;
+    char key[65];
+    char revision[REVISION_SIZE];
+};
+
+static bool versioned_guest_cache(void)
+{
+    const char *mode = getenv("PF_WASI_GUEST_REVISIONS");
+    return mode && strcmp(mode, "1") == 0;
+}
+
+static bool open_guest_source(struct guest_source *source)
+{
+    source->authority = durable_authority();
+    return source->authority && read_durable_key(source->key);
+}
+
+static bool read_guest_revision(struct guest_source *source)
+{
+    return fetch_bridge(source->authority, source->key, "/fixture", PF_HTTP_TYPES_METHOD_HEAD,
+                        NULL, NULL, source->revision) == 204;
+}
+
+static void guest_slot(char slot[GUEST_SLOT_SIZE], const char *base, const struct guest_source *source)
+{
+    if (source) {
+        snprintf(slot, GUEST_SLOT_SIZE, "%s/%s/%s", base, source->authority, source->revision);
+    } else {
+        snprintf(slot, GUEST_SLOT_SIZE, "%s", base);
+    }
+}
+
+static void send_guest_unavailable(pf_http_types_own_response_outparam_t out)
+{
+    uint8_t failure[] = "Guest cache fixture unavailable\n";
+    send_response(out, 503, "text/plain", failure, sizeof(failure) - 1);
+}
 
 static void purge_guest_page(pf_http_types_own_response_outparam_t out)
 {
 #ifdef PF_FASTEDGE_CACHE
-    proxy_string_t key = { (uint8_t *) guest_public_slot, sizeof(guest_public_slot) - 1 };
+    struct guest_source source;
+    bool versioned = versioned_guest_cache();
+    if (versioned && (!open_guest_source(&source) || !read_guest_revision(&source))) {
+        send_guest_unavailable(out);
+        return;
+    }
+    char slot[GUEST_SLOT_SIZE];
+    guest_slot(slot, guest_public_slot, versioned ? &source : NULL);
+    proxy_string_t key = { (uint8_t *) slot, strlen(slot) };
     gcore_fastedge_cache_sync_error_t error;
     if (gcore_fastedge_cache_sync_delete(&key, &error)) {
         send_response(out, 204, "text/plain", NULL, 0);
@@ -702,8 +754,7 @@ static void purge_guest_page(pf_http_types_own_response_outparam_t out)
     }
     gcore_fastedge_cache_sync_error_free(&error);
 #endif
-    uint8_t failure[] = "Guest cache purge unavailable\n";
-    send_response(out, 503, "text/plain", failure, sizeof(failure) - 1);
+    send_guest_unavailable(out);
 }
 
 static void send_guest_page(pf_http_types_own_response_outparam_t out, enum guest_route route, bool skip)
@@ -720,34 +771,64 @@ static void send_guest_page(pf_http_types_own_response_outparam_t out, enum gues
         [GUEST_COOKIE] = "$pf_wasi_cache_mode = 'cookie'; $pf_wasi_render_page = true; require '/pf-site/boot.php';",
         [GUEST_VARY] = "$pf_wasi_cache_mode = 'vary'; $pf_wasi_render_page = true; require '/pf-site/boot.php';",
     };
-    struct response_body *body = calloc(1, sizeof(*body));
-    const char *type = "text/html; charset=utf-8";
-    if (body) {
-        enum cache_lookup lookup = skip ? CACHE_MISS : lookup_guest(slots[route], body);
-        if (lookup == CACHE_HIT) {
-            send_response_with_etag(out, 200, type, body->bytes, body->length, NULL, "HIT", NULL);
-            free(body);
-            return;
-        }
+    struct guest_source source;
+    bool versioned = route == GUEST_PUBLIC && versioned_guest_cache();
+    if (versioned && (!open_guest_source(&source) || (!skip && !read_guest_revision(&source)))) {
+        send_guest_unavailable(out);
+        return;
+    }
 
-        struct guest_headers policy = {0};
-        active_guest_headers = &policy;
-        const char *program = programs[route];
-        bool rendered = run_php(body, program, strlen(program), NULL);
-        active_guest_headers = NULL;
-        if (rendered && policy.status >= 200 && policy.status <= 599) {
-            const char *state = "BYPASS";
-            if (!skip && policy.cacheable) {
-                state = lookup == CACHE_MISS && store_guest(slots[route], body) ? "MISS" : "UNAVAILABLE";
-            }
-            send_response_with_etag(out, policy.status, type, body->bytes, body->length, NULL, state, policy.cookie);
+    struct response_body *body = calloc(1, sizeof(*body));
+    struct response_body *snapshot = NULL;
+    const struct response_body *loaded = NULL;
+    const char *type = "text/html; charset=utf-8";
+    const char *revision = versioned ? source.revision : NULL;
+    char slot[GUEST_SLOT_SIZE];
+    enum cache_lookup lookup = CACHE_MISS;
+
+    if (!body) goto unavailable;
+    if (!skip) {
+        guest_slot(slot, slots[route], versioned ? &source : NULL);
+        lookup = lookup_guest(slot, body);
+        if (lookup == CACHE_HIT) {
+            send_response_with_etag(out, 200, type, body->bytes, body->length, NULL, "HIT", NULL, revision);
             free(body);
             return;
         }
     }
+
+    if (versioned) {
+        snapshot = calloc(1, sizeof(*snapshot));
+        if (!snapshot) goto unavailable;
+        uint16_t current = fetch_bridge(source.authority, source.key, "/fixture", PF_HTTP_TYPES_METHOD_GET,
+                                        NULL, snapshot, source.revision);
+        if (current != 200 && current != 204) goto unavailable;
+        loaded = current == 200 ? snapshot : NULL;
+        // The snapshot and its revision come from the same read. A save between
+        // the probe and this read must never fill the preceding revision's slot.
+        guest_slot(slot, slots[route], versioned ? &source : NULL);
+    }
+
+    struct guest_headers policy = {0};
+    active_guest_headers = &policy;
+    const char *program = programs[route];
+    bool rendered = run_php(body, program, strlen(program), loaded);
+    active_guest_headers = NULL;
+    if (!rendered || policy.status < 200 || policy.status > 599) goto unavailable;
+
+    const char *state = "BYPASS";
+    if (!skip && policy.cacheable) {
+        state = lookup == CACHE_MISS && store_guest(slot, body) ? "MISS" : "UNAVAILABLE";
+    }
+    send_response_with_etag(out, policy.status, type, body->bytes, body->length, NULL, state, policy.cookie, revision);
+    free(snapshot);
     free(body);
-    uint8_t failure[] = "Guest cache fixture unavailable\n";
-    send_response(out, 502, "text/plain", failure, sizeof(failure) - 1);
+    return;
+
+unavailable:
+    free(snapshot);
+    free(body);
+    send_guest_unavailable(out);
 }
 
 void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_request_t request,

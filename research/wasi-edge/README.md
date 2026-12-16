@@ -307,8 +307,36 @@ login and cart cookies bypass the cache, and that private,
 cookie-setting, and varying responses render on every request.
 It checks expiry and an authenticated purge of the fixture's public
 page. This fixture has one fixed guest page and uses a synthetic
-theme. Connecting the cache to live WordPress content changes
-and real store variants remains open.
+theme. Real store variants remain open.
+
+### Verify cache invalidation after publishing
+
+Run the durable bridge with a fresh D1 database. Build the FastEdge
+fixture with both its secret and cache interfaces, then use
+`--cache-revisions` with the private bridge configuration.
+
+```sh
+python3 research/wasi-edge/fastedge-live.py "$out/pagefeather-wordpress.wasm" \
+  "$run/evidence.json" --token-file "$gcore_token" \
+  --durable-config "$run/bridge.json" --cache-revisions
+```
+
+For this test, the public guest page reads the committed snapshot.
+FastEdge asks the bridge for the revision with an authenticated
+HEAD request. The bridge reads the primary D1 database and returns
+the revision without the snapshot body. FastEdge uses the bridge
+hostname and revision in the native cache key. On a miss, it fetches
+the snapshot and uses the revision from that same response. A write
+that commits between those two reads cannot put newer content in the
+older cache entry. A failed revision check returns HTTP 503.
+
+The test warms the guest page before publishing and checks for new
+content before its old entry expires. A stale write keeps the existing
+page cached. A second publish also changes the revision, and a login
+cookie bypasses caching while still reading the saved content.
+The primary read adds one HTTPS request to a cache hit.
+See the [D1 read replication documentation](https://developers.cloudflare.com/d1/best-practices/read-replication/)
+for the database read behavior.
 
 ## Exercise the WooCommerce Store API
 
@@ -413,9 +441,19 @@ protected purge each forced a new render. The fixture used FastEdge's
 native cache with a 10-second lifetime.
 [Change request #2698](https://github.com/skyphusion-labs/pagefeather/issues/2698)
 
+The revision cache fixture served a new guest page immediately after
+publishing, within the prior entry's 10-second lifetime. In one run,
+it rendered the new page in 657.6 ms and served the next hit in
+165.1 ms from the same workstation. A stale write left
+the current cache entry in place. Two concurrent writes advanced the
+snapshot once. After the bridge went offline, the warm route returned
+HTTP 503 with no old page content. FastEdge delivered the fixture's
+error body and omitted its Cache-Control header.
+[Change request #2700](https://github.com/skyphusion-labs/pagefeather/issues/2700)
+
 General WordPress database persistence, Azure MySQL, production
 media storage, image editing, general cron and plugin jobs, SMTP
-plugins, cache invalidation on WordPress content changes, and a shared
-object cache still need integration and verification. The FastEdge account listed zero
+plugins, production page-cache integration, and a shared object
+cache still need integration and verification. The FastEdge account listed zero
 Edge Storage stores. The account key got HTTP 403 when listing object
 storage.

@@ -461,7 +461,76 @@ def verify_guest_cache(origin, results, purge_key=None):
             raise RuntimeError('The authorized purge did not refresh the page before expiry')
 
 
-def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False):
+def verify_cache_revisions(origin, key, results):
+    guest = origin + '/wordpress/cache'
+    durable = origin + '/wordpress/durable'
+
+    def request(name, url, method='GET', headers=None):
+        start = time.monotonic()
+        try:
+            response = HTTP.open(Request(url, method=method, headers=headers or {}), timeout=8)
+        except HTTPError as error:
+            response = error
+        with response:
+            record = {'status': response.code, 'ms': round(1000 * (time.monotonic() - start), 1)}
+            results[name] = record
+            return record, response.headers, response.read()
+
+    def read(name, revision, expected, *, headers=None):
+        record, response, body = request(name, guest, headers=headers)
+        render = re.search(rb'<!-- pf-wasi-render:([a-f0-9]{24}) -->', body)
+        record.update(state=response.get('X-Pagefeather-Guest-Cache'),
+                      revision=response.get('X-Pagefeather-Snapshot-Revision'),
+                      posts=body.count(b'<h1>Pagefeather durable post</h1>'),
+                      body_sha256=hashlib.sha256(body).hexdigest())
+        if (record['status'] != 200 or record['state'] != expected or record['revision'] != f'"{revision}"'
+                or record['posts'] != revision or not render
+                or not re.search(r'(?:^|,)\s*no-store(?:\s*,|$)', response.get('Cache-Control', ''))):
+            raise RuntimeError(f'Versioned guest cache {name} returned unexpected state: {record}')
+        return record['body_sha256']
+
+    def write(name, version):
+        record, _, _ = request(name, durable, 'POST', {'X-Pagefeather-Probe': key, 'If-Match': f'"{version}"'})
+        return record['status']
+
+    initial = read('empty_cache', 0, 'MISS')
+    warmed_at = time.monotonic()
+    if read('warm_before_publish', 0, 'HIT') != initial:
+        raise RuntimeError('The initial guest page was not reused')
+    if write('publish_post', 0) != 200:
+        raise RuntimeError('The first WordPress publish did not commit')
+    published = read('first_guest_after_publish', 1, 'MISS')
+    if published == initial or time.monotonic() - warmed_at >= 10:
+        raise RuntimeError('Could not verify content invalidation before the previous entry expired')
+    warmed_at = time.monotonic()
+    if read('warm_after_publish', 1, 'HIT') != published:
+        raise RuntimeError('The updated WordPress page was not cached')
+    if write('stale_publish', 0) != 412 or read('guest_after_stale_write', 1, 'HIT') != published:
+        raise RuntimeError('A stale write affected the published guest page')
+
+    barrier = Barrier(2, timeout=5)
+
+    def compete(index):
+        barrier.wait()
+        return write(f'concurrent_publish_{index}', 1)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        writes = sorted(pool.map(compete, (1, 2)))
+    if writes != [200, 412]:
+        raise RuntimeError('Expected one concurrent WordPress publish to win')
+    next_page = read('guest_after_concurrent_publish', 2, 'MISS')
+    if next_page == published or time.monotonic() - warmed_at >= 10:
+        raise RuntimeError('Could not verify concurrent invalidation before the previous entry expired')
+    if read('logged_in_bypass_current_content', 2, 'BYPASS', headers={'Cookie':'wordpress_logged_in_fixture=sample'}) == next_page:
+        raise RuntimeError('A login cookie reused the cached page')
+    if read('warm_after_cookie_bypass', 2, 'HIT') != next_page:
+        raise RuntimeError('A bypass changed the current cached revision')
+    purge, _, _ = request('purge_current_revision', guest + '/purge', 'POST', {'X-Pagefeather-Probe':key})
+    if purge['status'] != 204 or read('guest_after_purge', 2, 'MISS') == next_page:
+        raise RuntimeError('The current cache revision did not purge')
+
+
+def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=None, mail_replay=False, uploads=None, resume_uploads=False, guest_cache=False, cache_revisions=False):
     account = client.call('/me')
     if not (account.get('plan', '').startswith('PAYG') and account.get('status') == 1
             and account.get('monthly_consumption', 3000000) < 2999900):
@@ -511,6 +580,8 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         if bridge:
             app_params['env'] = {'PF_DURABLE_ORIGIN': bridge['origin']}
             app_params['rsp_headers'] = {'cache-control': 'private, no-store'}
+            if cache_revisions:
+                app_params['env']['PF_WASI_GUEST_REVISIONS'] = '1'
         app = client.call('/apps', 'POST', app_params)
         app_path = f'/apps/{resource_id(app)}'
         origin = app['url'].rstrip('/')
@@ -522,7 +593,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             raise RuntimeError('The deployed app does not match the requested generated origin and binary')
         print(f'App {state["app"]} active at its generated hostname.', flush=True)
         public_ready(origin)
-        if durable and not resume_uploads:
+        if durable and not (resume_uploads or cache_revisions):
             state['durable'] = {}
             verify_durable(origin, durable['secret'], state['durable'])
         if cron:
@@ -540,6 +611,9 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         if guest_cache:
             state['guest_cache'] = {}
             verify_guest_cache(origin, state['guest_cache'], app_key)
+        if cache_revisions:
+            state['cache_revisions'] = {}
+            verify_cache_revisions(origin, app_key, state['cache_revisions'])
         state['wordpress'] = verify(origin, True, woocommerce)
         write_state()
         state['homepage_request_ms'] = measure_home(origin)
@@ -586,7 +660,10 @@ def main():
                         help='Verify saved WordPress image and font bytes')
     parser.add_argument('--resume-uploads', action='store_true', help='Resume after the media write at fixture revision 4')
     parser.add_argument('--guest-cache', action='store_true', help='Verify guest cache safety and expiry')
+    parser.add_argument('--cache-revisions', action='store_true', help='Verify cache invalidation after WordPress writes')
     args = parser.parse_args()
+    if args.cache_revisions and (not args.durable_config or args.cron or args.uploads or args.guest_cache):
+        parser.error('--cache-revisions requires its own --durable-config run')
     if args.resume_uploads and not args.uploads:
         parser.error('--resume-uploads requires --uploads')
     if args.uploads and not args.durable_config:
@@ -605,7 +682,7 @@ def main():
                         or not re.fullmatch(r'[a-f0-9]{64}', config.get('secret', ''))):
             raise ValueError('Invalid bridge fixture config')
         run(FastEdge(args.token_file), args.artifact, args.runfile, args.woocommerce,
-            config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache)
+            config if args.durable_config else None, args.cron, config if args.mail_config else None, args.mail_replay, args.uploads, args.resume_uploads, args.guest_cache, args.cache_revisions)
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 
