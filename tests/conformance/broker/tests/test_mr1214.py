@@ -500,6 +500,83 @@ class Must17and20cHost(B4Case):
                   "rc1212-mysq.mysql.database.azure.com", "RC1212-MYSQL.mysql.database.azure.com", "rc1212-mysql.mysql.database.azure.com:3306", "other.mysql.database.azure.com", "", None, 5):
             self.assertFalse(par.host_ok(h), h)
 
+    SIX = ("rc1212-mysql", "mr1214p-mysql-1", "mr1214p-mysql-2", "mr1214w-mysql-1", "mr1214w-mysql-2", "mr1214w-mysql-3")
+    AZ = ".mysql.database.azure.com"
+
+    def test_the_six_real_hosts_are_green(self):
+        self.assertEqual(sorted(par.SPRINT_AZURE_HOSTS), sorted(n + self.AZ for n in self.SIX))   # the exact set, no more
+        for n in self.SIX:
+            self.assertTrue(par.host_ok(n + self.AZ), n); self.assertEqual(par.host_server(n + self.AZ), n)
+        self.assertTrue(par.check_hosts({"mr1214p-b01": "mr1214p-mysql-1" + self.AZ, "mr1214p-b03": "mr1214p-mysql-2" + self.AZ, "mr1214w-b01": "mr1214w-mysql-1" + self.AZ,
+                                          "mr1214w-b03": "mr1214w-mysql-2" + self.AZ, "mr1214w-b04": "mr1214w-mysql-3" + self.AZ, "mr1214l-b01": "rc1212-mysql" + self.AZ}))   # six boxes, six servers
+
+    def test_a_lookalike_host_is_red(self):
+        for h in ("mr1214p-mysql-1.mysql.database.azure.com.evil.com", "pf-mysql-test.mysql.database.azure.com", "PF-MYSQL-TEST.mysql.database.azure.com", "pf-mysql-2.mysql.database.azure.com",
+                  "rg-pf-mysql-test", "pf-mysql-test", "pf%2Dmysql%2Dtest.mysql.database.azure.com", "MR1214P-MYSQL-1.MYSQL.DATABASE.AZURE.COM", "Mr1214p-mysql-1.mysql.database.azure.com",
+                  "mr1214p-mysql-1.mysql.database.azure.com.", "mr1214p-mysql-1.mysql.database.azure.com ", " mr1214p-mysql-1.mysql.database.azure.com", "mr1214p-mysql-1.mysql.database.azure.com\n",
+                  "mr1214p-mysql-1.mysql.database.azure.com:3306", "xmr1214p-mysql-1.mysql.database.azure.com", "mr1214p-mysql-3.mysql.database.azure.com", "mr1214w-mysql-4.mysql.database.azure.com",
+                  "mr1214p-mysql-1.mysql.database.azure.comx", "mr1214p-mysql-1.mysql.database.windows.net", "mr1214p-mysql-.mysql.database.azure.com", "mr1214-mysql-1.mysql.database.azure.com", "", None, 5):
+            self.assertFalse(par.host_ok(h), repr(h))
+            with self.assertRaises(b.Refused, msg=repr(h)): par.check_hosts({"mr1214p-b01": h})
+
+    def test_the_deny_of_pf_mysql_wins_over_the_set(self):
+        live, other = "pf-mysql-test" + self.AZ, "pf-mysql-2" + self.AZ
+        saved = par.SPRINT_AZURE_HOSTS
+        par.SPRINT_AZURE_HOSTS = frozenset(saved | {live, other, "PF-MYSQL-TEST" + self.AZ})   # the control: the names are IN the set, and are still refused
+        try:
+            for h in (live, other, "PF-MYSQL-TEST" + self.AZ):
+                self.assertIn(h, par.SPRINT_AZURE_HOSTS); self.assertTrue(par.host_denied(h)); self.assertFalse(par.host_ok(h), h)
+                with self.assertRaises(b.Refused): par.check_hosts({"mr1214p-b01": h})
+                with self.assertRaises(b.Refused): par.host_server(h)
+            self.assertTrue(par.host_ok("mr1214p-mysql-1" + self.AZ))
+        finally:
+            par.SPRINT_AZURE_HOSTS = saved
+
+    def test_two_boxes_on_one_host_are_red_unless_the_plan_marks_it_shareable(self):
+        h, h2 = "mr1214w-mysql-1" + self.AZ, "mr1214w-mysql-2" + self.AZ
+        with self.assertRaises(b.Refused): par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h})
+        with self.assertRaises(b.Refused): par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h}, [h2])   # sharing another host does not share this one
+        self.assertTrue(par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h}, [h]))
+        self.assertTrue(par.check_hosts({"mr1214w-b01": h, "mr1214w-b02": h2}))
+        for bad in (["pf-mysql-test" + self.AZ], ["other" + self.AZ], "mr1214w-mysql-1", [None]):
+            with self.assertRaises(b.Refused, msg=repr(bad)): par.check_hosts({"mr1214w-b01": h}, bad)
+
+    def test_a_lane_may_use_only_its_own_servers(self):
+        """ernst #2665 SHOULD 5: lane p only mr1214p-*, lane w only mr1214w-*, rc1212-mysql the latency lane l only. An explicit map, no pattern."""
+        want = {"rc1212-mysql": "l", "mr1214p-mysql-1": "p", "mr1214p-mysql-2": "p", "mr1214w-mysql-1": "w", "mr1214w-mysql-2": "w", "mr1214w-mysql-3": "w"}
+        for n, lane in want.items():
+            self.assertTrue(par.check_hosts({"mr1214%s-b01" % lane: n + self.AZ}), n)   # the control: its own lane is green
+            for other in "plw":
+                if other != lane:
+                    with self.assertRaises(b.Refused, msg="%s on lane %s" % (n, other)): par.check_hosts({"mr1214%s-b01" % other: n + self.AZ})
+        # the same through the receipt the broker verifies: a lane p box bound to a lane w server
+        jobs = {"a1": ("mr1214p-b01", JOB_BODY)}
+        with self.assertRaises(b.Refused): par.verify_receipt(make_receipt_for(self.lanes, jobs=jobs, hosts={"a1": "mr1214w-mysql-1" + self.AZ}), self.lanes, "p", RECEIPT_FILES)
+        self.assertTrue(par.verify_receipt(make_receipt_for(self.lanes, jobs=jobs, hosts={"a1": "mr1214p-mysql-1" + self.AZ}), self.lanes, "p", RECEIPT_FILES))
+
+    def test_a_box_with_no_host_is_red(self):
+        for none in (None, ""):
+            with self.assertRaises(b.Refused): par.check_hosts({"mr1214w-b01": none})
+        with self.assertRaises(b.Refused): par.host_for_box({"boxes": {"a1": "mr1214p-b01"}, "hosts": {}}, "mr1214p-b01")
+        with self.assertRaises(b.Refused): par.host_for_box({"boxes": {"a1": "mr1214p-b01"}, "hosts": {"a1": "other" + self.AZ}}, "mr1214p-b01")
+        with self.assertRaises(b.Refused): par.host_for_box({"boxes": {"a1": "mr1214p-b01"}, "hosts": {"a1": "mr1214p-mysql-1" + self.AZ}}, "mr1214p-b02")   # a box the receipt does not name
+        self.assertEqual(par.host_for_box({"boxes": {"a1": "mr1214p-b01"}, "hosts": {"a1": "mr1214p-mysql-1" + self.AZ}}, "mr1214p-b01"), "mr1214p-mysql-1" + self.AZ)
+
+    def test_the_receipt_carries_the_host_per_job_and_the_broker_checks_it(self):
+        jobs = {"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)}
+        h1, h2 = "mr1214p-mysql-1" + self.AZ, "mr1214p-mysql-2" + self.AZ
+        def verify(**kw):
+            return par.verify_receipt(make_receipt_for(self.lanes, jobs=jobs, **kw), self.lanes, "p", RECEIPT_FILES)
+        self.assertTrue(verify(hosts={"a1": h1, "a2": h2}))   # the control: two boxes, two servers, green
+        self.assertTrue(verify(hosts={"a1": h1}))              # a box with no azure kind has no host
+        self.assertTrue(verify(hosts={"a1": h1, "a2": h1}, shared=[h1]))
+        for label, kw in (("two boxes on one host", dict(hosts={"a1": h1, "a2": h1})), ("a lookalike host", dict(hosts={"a1": h1 + ".evil.com"})), ("the live server", dict(hosts={"a1": "pf-mysql-test" + self.AZ})),
+                          ("a host for a job that is not in the receipt", dict(hosts={"zz": h1})), ("shared_hosts naming a host outside the set", dict(hosts={"a1": h1}, shared=["x" + self.AZ])),
+                          ("an empty host", dict(hosts={"a1": ""}))):
+            with self.assertRaises(b.Refused, msg=label): verify(**kw)
+        for mut in (lambda r: r.pop("hosts"), lambda r: r.pop("shared_hosts"), lambda r: r.__setitem__("hosts", [])):
+            with self.assertRaises(b.Refused): par.verify_receipt(make_receipt_for(self.lanes, jobs=jobs, mutate=mut), self.lanes, "p", RECEIPT_FILES)
+
     def test_the_live_server_is_seen_in_every_form(self):
         for enc in ("pf-mysql-test", "rg-pf-mysql-test", "PF-MYSQL-TEST", "%70f-mysql-test", "pf%2Dmysql%2Dtest", "70662d6d7973716c2d74657374", "cGYtbXlzcWwtdGVzdA==", "cGYtbXlzcWwtdGVzdA", "x pf-mysql-test y"):
             self.assertTrue(par.live_server_ref(enc), enc)

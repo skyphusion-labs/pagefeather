@@ -1,6 +1,7 @@
 """preflight(): everything is read before the first box. Offline; the Cloudflare, Vultr and receipt inputs are mocked."""
 import json, os, unittest
 from _h import b, par, B4Case, FakeCF, ok, state, routes_for, make_receipt_for, H, PAID, FREE, JOB_BODY
+AZPW = "Aa1" * 14 + "xx"   # a valid Azure admin password: 40 or more letters and digits
 
 
 class Preflight(B4Case):
@@ -47,6 +48,59 @@ class Preflight(B4Case):
             self.assertEqual(b.JOB_ACCT, PAID); self.assertNotEqual(b.RESULTS_ACCT, b.JOB_ACCT)
             self.assertFalse([c for c in b.cf.calls if c[1] != "GET"])   # a preflight deletes nothing
             self.assertIsNotNone(b.RECEIPT["inner"])
+
+    AZ = ".mysql.database.azure.com"
+
+    def arm_azure(self, jobs, hosts, files=("mr1214p-mysql-1",), job_kinds=None):
+        """An armed world whose kinds.json has an azure kind k1 and a plain kind k2, a receipt that binds hosts to jobs, and a valid server file for each name in files."""
+        self.arm()
+        self.kinds["k1"]["azure"] = True
+        self.kinds["k2"] = {"cf": self.kinds["k1"]["cf"], "doc": "kind-doc:2"}
+        self.arm_kinds(self.kinds, jobs=jobs, hosts=hosts, job_kinds=job_kinds or {j: "k1" for j in jobs})
+        for n in ("mr1214p-mysql-1", "mr1214p-mysql-2"):   # a re-arm starts from no server file
+            if os.path.exists(b.lead("azure-admin-%s.env" % n)):
+                os.unlink(b.lead("azure-admin-%s.env" % n))
+        for n in files:
+            open(b.lead("azure-admin-%s.env" % n), "w").write("AZ_MYSQL_HOST=%s%s\nAZ_MYSQL_ADMIN_USER=u%s\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % (n, self.AZ, n.replace("-", ""), AZPW))
+
+    def test_an_azure_job_with_a_host_and_its_file_starts(self):
+        """The control of the four tests below: the good world passes, so a refusal there is the defect under test and nothing else."""
+        self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})
+        self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])
+
+    def test_a_host_bound_in_the_receipt_with_no_server_file_refuses_the_start(self):
+        """ernst #2665 SHOULD 3 (mutant M9, the loop that loads the server files replaced by pass): every host of the lane needs its own file, the second one too."""
+        jobs = {"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)}
+        hosts = {"a1": "mr1214p-mysql-1" + self.AZ, "a2": "mr1214p-mysql-2" + self.AZ}
+        self.arm_azure(jobs, hosts, files=("mr1214p-mysql-1",))
+        self.assertIn("azure-admin-mr1214p-mysql-2.env", self.refuses("the second server has no file"))
+        self.arm_azure(jobs, hosts, files=("mr1214p-mysql-2",))
+        self.assertIn("azure-admin-mr1214p-mysql-1.env", self.refuses("the first server has no file"))
+        self.arm_azure(jobs, hosts, files=("mr1214p-mysql-1", "mr1214p-mysql-2"))
+        self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])   # the control: both files, green
+
+    def test_an_azure_job_with_no_host_refuses_at_the_start_not_at_the_mint(self):
+        """ernst #2665 SHOULD 4: a mint refusal halts every lane on the account, so the start refuses. A host on a job whose kind is not azure refuses too."""
+        jobs = {"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214p-b02", JOB_BODY)}
+        self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ})   # a2 is azure (k1) and has no host
+        self.assertIn("mr1214p-b02", self.refuses("an azure job with no host"))
+        self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ, "a2": "mr1214p-mysql-2" + self.AZ}, files=("mr1214p-mysql-1", "mr1214p-mysql-2"), job_kinds={"a1": "k1", "a2": "k2"})
+        self.assertIn("not azure", self.refuses("a host on a job of a plain kind"))
+        self.arm_azure(jobs, {"a1": "mr1214p-mysql-1" + self.AZ}, job_kinds={"a1": "k1", "a2": "k2"})
+        self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])   # the control: one azure job with its host, one plain job without
+
+    def test_an_azure_job_of_another_lane_does_not_need_a_host_in_this_lane(self):
+        self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY), "a2": ("mr1214w-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})   # a2 is lane w's: its host is lane w's check
+        self.assertEqual(sorted(self.run_pf()), ["k1", "k2"])
+
+    def test_an_old_azure_admin_env_in_the_lane_dir_refuses_the_start(self):
+        """ernst #2665 SHOULD 6: the rc1212 single file is no longer read, so a copy left behind is refused loudly, with or without an azure kind."""
+        self.arm_azure({"a1": ("mr1214p-b01", JOB_BODY)}, {"a1": "mr1214p-mysql-1" + self.AZ})
+        open(b.lead("azure-admin.env"), "w").write("AZ_MYSQL_ADMIN_PASSWORD=%s\n" % AZPW)
+        self.assertIn("azure-admin.env", self.refuses("an old single file"))
+        self.arm()
+        open(b.lead("azure-admin.env"), "w").write("x=y\n")
+        self.assertIn("azure-admin.env", self.refuses("an old single file, no azure kind"))
 
     def test_no_receipt_no_start(self):
         """MUST 21: a missing receipt refuses the start; so does one that is not a pass, or changed."""

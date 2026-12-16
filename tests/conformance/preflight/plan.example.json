@@ -3,13 +3,11 @@
   "lanes": {
     "p": {
       "token_ttl_s": 54000,
-      "retries": 1,
-      "mysql_host": "rc1212-mysql.mysql.database.azure.com"
+      "retries": 1
     },
     "w": {
       "token_ttl_s": 54000,
-      "retries": 1,
-      "mysql_host": "rc1212-mysql.mysql.database.azure.com"
+      "retries": 1
     }
   },
   "broker": {
@@ -27,12 +25,14 @@
       "wp-test-fixtures/sample-store/20261112-e84daed3e686.sql.gz"
     ]
   },
+  "shared_hosts": [],
   "forbidden_names": [],
   "jobs": [
     {
       "name": "p-approach-a",
       "lane": "p",
       "box": "mr1214p-b01",
+      "mysql_host": "mr1214p-mysql-1.mysql.database.azure.com",
       "token_life_reason": "three suite arms at 14400 s, one box for the whole row",
       "inputs": {
         "SITE_KIND": "approach-a",

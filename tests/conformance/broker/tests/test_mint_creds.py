@@ -258,10 +258,10 @@ class CredsRefusals(B4Case):
             self.assertTrue(b.validate_creds(kv, (), True), pw)
         # the lead file: a quoted value loads as a refusal, not as a needle that is not the value
         for pw in ('"' + AZPW + '"', "'" + AZPW + "'"):
-            self.lead("azure-admin.env", "AZ_MYSQL_HOST=rc1212-mysql.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=rc1212admin\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % pw)
-            with self.assertRaises(b.Refused, msg=pw): b.load_azure_admin()
-        self.lead("azure-admin.env", "AZ_MYSQL_HOST=rc1212-mysql.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=rc1212admin\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % AZPW)
-        self.assertEqual(b.load_azure_admin()["AZ_MYSQL_ADMIN_PASSWORD"], AZPW)
+            self.lead(AZF, "AZ_MYSQL_HOST=rc1212-mysql.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=rc1212admin\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % pw)
+            with self.assertRaises(b.Refused, msg=pw): b.load_azure_admin(RCH)
+        self.lead(AZF, "AZ_MYSQL_HOST=rc1212-mysql.mysql.database.azure.com\nAZ_MYSQL_ADMIN_USER=rc1212admin\nAZ_MYSQL_ADMIN_PASSWORD=%s\n" % AZPW)
+        self.assertEqual(b.load_azure_admin(RCH)["AZ_MYSQL_ADMIN_PASSWORD"], AZPW)
 
     def test_host_must_be_the_exact_sprint_host(self):
         kv = self.good(); kv["AZ_MYSQL_HOST"] = "rc1212-mysql.mysql.database.azure.com"; self.assertTrue(b.validate_creds(kv, (), True))
@@ -270,6 +270,8 @@ class CredsRefusals(B4Case):
                   "rc1212-mysql.mysql.database.azure.com\n", "", "rc1212-mysql.mysql.database.windows.net", "rc1212_x.mysql.database.azure.com"):
             self.refuse({"AZ_MYSQL_HOST": h})
         self.assertTrue(par.host_ok("rc1212-mysql.mysql.database.azure.com")); self.assertFalse(par.host_ok("rc1212-mysql.mysql.database.azure.com "))
+        for h in sorted(par.SPRINT_AZURE_HOSTS):
+            kv = self.good(); kv["AZ_MYSQL_HOST"] = h; self.assertTrue(b.validate_creds(kv, (), True), h)
 
 
     def test_azure_keys_only_for_an_azure_kind(self):
@@ -300,26 +302,39 @@ class CredsRefusals(B4Case):
             with self.assertRaises(b.Refused, msg=label): b.validate_kinds_static({"k": k})
 
 
+AZF, RCH = "azure-admin-rc1212-mysql.env", "rc1212-mysql.mysql.database.azure.com"
+
+
 class AzureMint(B4Case):
+    def setUp(self):
+        super().setUp()
+        self._inner = b.RECEIPT["inner"]
+        b.RECEIPT["inner"] = {"boxes": {"a1": "mr1214p-b01", "a2": "mr1214p-b03"}, "hosts": {"a1": RCH}}   # the plan bound a host to box b01 only: b03 has none
+        self.addCleanup(lambda: b.RECEIPT.__setitem__("inner", self._inner))
     def setup_azure(self, **over):
         kv = {"AZ_MYSQL_HOST": "rc1212-mysql.mysql.database.azure.com", "AZ_MYSQL_ADMIN_USER": "rc1212admin", "AZ_MYSQL_ADMIN_PASSWORD": AZPW}
         kv.update(over)
-        self.lead("azure-admin.env", "".join("%s=%s\n" % kv_ for kv_ in kv.items()))
+        self.lead(AZF, "".join("%s=%s\n" % kv_ for kv_ in kv.items()))
 
     def test_azure_admin_file_is_checked_before_any_mint(self):
         minted = []
         saved = b.mint_cf
         b.mint_cf = lambda *a, **k: minted.append(1) or ("id", "val", "exp")
         try:
-            for over in ({"AZ_MYSQL_HOST": LIVE}, {"AZ_MYSQL_ADMIN_PASSWORD": "short"}, {"AZ_MYSQL_HOST": "other.mysql.database.azure.com"}, {"AZ_MYSQL_ADMIN_USER": "rg-pf-mysql-test"}):
+            for over in ({"AZ_MYSQL_HOST": LIVE}, {"AZ_MYSQL_ADMIN_PASSWORD": "short"}, {"AZ_MYSQL_HOST": "other.mysql.database.azure.com"}, {"AZ_MYSQL_ADMIN_USER": "rg-pf-mysql-test"},
+                         {"AZ_MYSQL_HOST": "mr1214p-mysql-1.mysql.database.azure.com"}):   # the last: a sprint host, but not the host the plan bound to this box
                 self.setup_azure(**over)
                 b.new_live_tokens("mr1214p-b01")
                 with self.assertRaises(b.Refused, msg=over): b.mint_set("mr1214p-b01", {"cf": pol("g1"), "azure": True})
             self.assertEqual(minted, [])   # no token is made for an azure kind with a bad azure-admin.env
             self.setup_azure(ARM_CLIENT_SECRET="x")
-            with self.assertRaises(b.Refused): b.load_azure_admin()
-            os.unlink(b.lead("azure-admin.env"))
-            with self.assertRaises(b.Refused): b.load_azure_admin()
+            with self.assertRaises(b.Refused): b.load_azure_admin(RCH)
+            os.unlink(b.lead(AZF))
+            with self.assertRaises(b.Refused): b.load_azure_admin(RCH)
+            self.setup_azure()
+            b.new_live_tokens("mr1214p-b03")
+            with self.assertRaises(b.Refused): b.mint_set("mr1214p-b03", {"cf": pol("g1"), "azure": True})   # a box with no host in the receipt gets no Azure key and no token
+            self.assertEqual(minted, [])
         finally:
             b.mint_cf = saved
 
@@ -352,7 +367,7 @@ class AzureMint(B4Case):
         for form in b.value_forms(AZPW):
             self.assertGreater(b.scan(b"x " + form + b" y", nd), 0, form[:12])
         self.assertGreater(b.scan(hashlib_hex(AZPW).encode(), nd), 0)   # an R2 secret is the sha256 of a token: the same holds for this value
-        os.unlink(b.lead("azure-admin.env"))
+        os.unlink(b.lead(AZF))
         vals2, _ = b.static_secret_values()
         self.assertNotIn(AZPW, vals2)
 

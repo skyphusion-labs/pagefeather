@@ -86,7 +86,8 @@ rc1 = json.load(open(rcpt)) if os.path.exists(rcpt) else {}
 for k in ("jobs", "kinds", "lanes", "caps", "broker_path", "boxes", "broker_sha256", "lanes_file_sha256", "kinds_sha256"):
     ok("receipt carries %s" % k, k in rc1.get("receipt", {}))
 r1 = rc1.get("receipt", {})
-ok("receipt_format is 2", r1.get("receipt_format") == 2)
+ok("receipt_format is 3", r1.get("receipt_format") == 3)
+ok("receipt carries the host per job (p-approach-a on mr1214p-mysql-1) and no shared host", r1.get("hosts") == {"p-approach-a": "mr1214p-mysql-1.mysql.database.azure.com"} and r1.get("shared_hosts") == [], str(r1.get("hosts")))
 ok("broker_sha256 names broker.py and parallel.py", {"broker.py", "parallel.py"} <= set(r1.get("broker_sha256", {})))
 ok("kinds_sha256 has one hash per lane", sorted(r1.get("kinds_sha256", {})) == ["p", "w"])
 
@@ -273,13 +274,55 @@ jb["inputs"].update({"SITE_WP": "mr1214pb1a", "SITE_WC": "mr1214pb1b", "SITE_WCA
 rc, out, rcpt8 = run(plan, "selfcheck", only=None)
 ok("a box the broker refuses: the self-check alone is red, exit 1, NO receipt (main runs broker-accepts-receipt before the write)",
    rc == 1 and failed_names(out) == ["broker-accepts-receipt"] and "the broker would refuse the receipt for lane p" in out and not os.path.exists(rcpt8), "%s\n%s" % (failed_names(out), out[-700:]))
-# finding 2: the plan does not pick the sprint host
-plan = base(); plan["lanes"]["p"]["mysql_host"] = "other-server.mysql.database.azure.com"
+# finding 2 and CR #2659: the host is bound per JOB; the plan does not pick it freely (the broker's exact set, imported)
+AZ = ".mysql.database.azure.com"
+SIX = ["rc1212-mysql", "mr1214p-mysql-1", "mr1214p-mysql-2", "mr1214w-mysql-1", "mr1214w-mysql-2", "mr1214w-mysql-3"]
+hostdir = os.path.join(T, "hostset"); os.makedirs(hostdir)
+for fn, body in LEAD_FILES.items():
+    os.makedirs(os.path.dirname(os.path.join(hostdir, fn)), exist_ok=True); open(os.path.join(hostdir, fn), "w").write(body)
+def host_probs(pl):
+    json.dump(pl, open(os.path.join(hostdir, "plan.json"), "w"))
+    return pf.load_plan(os.path.join(hostdir, "plan.json"))[1]
+def az_job(i, host, lane="p"):
+    j = copy.deepcopy(base()["jobs"][0]); j.update(name="j%d" % i, lane=lane, box="mr1214%s-b%02d" % (lane, i)); j["inputs"]["MYSQL_PROVIDER"] = "azure"
+    if host is not None:
+        j["mysql_host"] = host
+    return j
+plan = base(); plan["jobs"] = [az_job(i, n + AZ, n[6]) for i, n in enumerate(SIX[1:], 1)]   # each of the five plan servers on its own lane's box
+ok("GREEN: the five plan hosts, one per box, each on its own lane, load with no problem", host_probs(plan) == [], str(host_probs(plan)))
+plan = base(); plan["jobs"] = [az_job(1, "mr1214w-mysql-1" + AZ, "p")]
+ok("RED: a lane p box on a lane w server is refused in the plan (the lane is bound to its servers)", any("hosts:" in x for x in host_probs(plan)), str(host_probs(plan)))
+plan = base(); plan["jobs"][0]["mysql_host"] = "rc1212-mysql" + AZ
+ok("RED: rc1212-mysql on a plan lane box is refused (it is the latency lane l's, which no plan job runs)", any("hosts:" in x for x in host_probs(plan)), str(host_probs(plan)))
+for label, h in (("a pattern lookalike (a suffix)", "mr1214p-mysql-1" + AZ + ".evil.com"), ("pf-mysql-test", "pf-mysql-test" + AZ), ("pf-mysql-test in upper case", "PF-MYSQL-TEST" + AZ),
+                 ("a pf-mysql-* name that is not the live one", "pf-mysql-2" + AZ), ("a sprint host in upper case", "MR1214P-MYSQL-1" + AZ), ("a sprint host with a trailing dot", "mr1214p-mysql-1" + AZ + "."),
+                 ("a sprint host with a trailing space", "mr1214p-mysql-1" + AZ + " "), ("a server the set does not hold", "mr1214p-mysql-3" + AZ), ("an empty host", "")):
+    plan = base(); plan["jobs"][0]["mysql_host"] = h
+    pr = host_probs(plan)
+    ok("RED: %s is refused in the plan (parallel.check_hosts)" % label, any("hosts:" in x for x in pr), str(pr))
+plan = base(); plan["jobs"][0]["mysql_host"] = "mr1214p-mysql-1" + AZ + ".evil.com"
 rc, out, rcpt9 = run(plan, "host1")
-ok("a lane mysql_host that is not the sprint host is refused (parallel.host_ok), NO receipt", rc == 1 and "plan" in failed_names(out) and "sprint host" in out and not os.path.exists(rcpt9), out[-500:])
-plan = base(); plan["lanes"]["p"]["mysql_host"] = "pf-mysql-test.mysql.database.azure.com"
-rc, out, _ = run(plan, "host2")
-ok("the live server as the lane host is refused", rc == 1 and "plan" in failed_names(out), out[-500:])
+ok("a lookalike host: the run is red at the plan check, exit 1, NO receipt", rc == 1 and "plan" in failed_names(out) and "exact sprint hosts" in out and not os.path.exists(rcpt9), out[-500:])
+plan = base(); plan["jobs"][0]["mysql_host"] = "pf-mysql-test" + AZ
+rc, out, rcpt10 = run(plan, "host2")
+ok("pf-mysql-test as a job host: the run is red at the plan check, exit 1, NO receipt", rc == 1 and "plan" in failed_names(out) and "denied" in out and not os.path.exists(rcpt10), out[-500:])
+plan = base(); del plan["jobs"][0]["mysql_host"]
+pr = host_probs(plan)
+ok("RED: an azure box with no host is refused", any("names no mysql_host" in x for x in pr) and any("no database host" in x for x in pr), str(pr))
+plan = base(); plan["lanes"]["p"]["mysql_host"] = "mr1214p-mysql-1" + AZ
+pr = host_probs(plan)
+ok("RED: a lane mysql_host is refused (the host belongs to the job)", any("mysql_host" in x and "lane p" in x for x in pr), str(pr))
+plan = base(); plan["jobs"] = [az_job(1, "mr1214p-mysql-1" + AZ), az_job(2, "mr1214p-mysql-1" + AZ)]
+pr = host_probs(plan)
+ok("RED: two boxes on one host are refused unless the plan marks it shareable", any("shareable" in x for x in pr), str(pr))
+plan["shared_hosts"] = ["mr1214p-mysql-1" + AZ]
+ok("GREEN: the same two boxes load when the plan marks the host in shared_hosts", host_probs(plan) == [], str(host_probs(plan)))
+plan["shared_hosts"] = ["mr1214p-mysql-2" + AZ]
+ok("RED: sharing another host does not share this one", any("shareable" in x for x in host_probs(plan)))
+plan["shared_hosts"] = ["pf-mysql-test" + AZ]
+ok("RED: pf-mysql-test cannot be marked shareable", any("shared_hosts" in x for x in host_probs(plan)))
+plan = base(); plan["jobs"][1]["mysql_host"] = "mr1214w-mysql-1" + AZ
+ok("RED: a host on a job that does not use Azure is refused", any("does not use MYSQL_PROVIDER=azure" in x for x in host_probs(plan)))
 # finding 3: the resident Hyperdrive count is required and shrinks the room
 plan = base(); del plan["broker"]["other_users_hyperdrive"]
 rc, out, _ = run(plan, "hd0")

@@ -51,7 +51,7 @@ The ids above are fake. The account of a lane is data: two lanes may share an ac
 the production account (`FORBIDDEN_ACCOUNT_PREFIXES`) until a written decision lifts it. `zone: true` is the one lane whose boxes may use the zone (serial zone kinds only).
 
 Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every lane on it); per lane, `lane-<letter>/{mint.tok, sweep.tok, kinds.json, perm_allow.json}`, and
-`azure-admin.env` for an azure kind. Each lane also has its own `run_root/lane-<letter>` state dir.
+`azure-admin-<server>.env` for an azure kind (one per sprint server of the lane; an old `azure-admin.env` in the lane dir refuses the start). Each lane also has its own `run_root/lane-<letter>` state dir.
 
 ## What the broker does (summary)
 
@@ -74,7 +74,9 @@ Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every
 * The parallel caps on an account (the declared users included) fit in the FREE Hyperdrive configs: 25 minus the configs the lead's baseline holds (checked at the preflight, MUST 9).
 * Results sit on the results account, which is in no lane and holds no box token (MUST 8). A presign is limited to `box/<lane prefix>*` of the lane's own bucket.
 * Box tokens are account tokens named `<stem>-cf`, 3 h at most, up to 24 h only for a kind that states `life_reason` (MUST 14); a token is gone only when its own verify reads 401.
-* The database host is the one exact sprint host `rc1212-mysql.mysql.database.azure.com`; the live server name is refused in every form (MUST 17, 20c).
+* The database host is one of six exact sprint hosts (`parallel.SPRINT_AZURE_HOSTS`), bound per job and per lane (`mr1214p-mysql-N` for lane p only, `mr1214w-mysql-N` for lane w only, `rc1212-mysql` for the latency lane l only); the live server name is refused in every form (MUST 17, 20c).
+* At the start, every job of the lane whose kind is azure must have a host in the receipt, and a host on a job of another kind is refused. An azure kind in `kinds.json` with no azure job this round refuses the start (drop the kind or add the job).
+* `--scan P --lanes PATH --lane LETTER --receipt PATH` expects the `azure-admin-<server>.env` of every host the receipt binds to a box of the lane: a missing file is a MISSING line and exit 2.
 * No Free-account logic, no tfstate guard, no PlanetScale (the helper functions are still in `broker.py` as dead code, parked on #1805).
 
 ## The preflight receipt (MUST 21)
@@ -82,7 +84,7 @@ Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every
 `tests/conformance/preflight.sh` (#2546, rollins) writes a receipt only on a full pass: `{"receipt": {...}, "digest", "checks", "failed": 0, "caps", "created_utc", "result": "pass"}`.
 `digest` is the sha256 of the canonical JSON (`sort_keys`, separators `,` and `:`) of `receipt`. The broker refuses to start unless `parallel.verify_receipt` passes:
 
-* the wrapper says pass, zero failures, and the digest is the digest of its `receipt`; the keys are exactly `parallel.RECEIPT_KEYS`; `receipt_format` is 2;
+* the wrapper says pass, zero failures, and the digest is the digest of its `receipt`; the keys are exactly `parallel.RECEIPT_KEYS`; `receipt_format` is 3;
 * every job has a sha256, a box and a kind; no two jobs have one box; every box is a stem of a lane in `lanes.json`;
 * every lane the receipt names is in `lanes.json` with the same account and prefix, and this broker's lane is one of them; `lanes_sha256` and `caps_sha256` are the hashes of the receipt's own
   `lanes` and `caps`;

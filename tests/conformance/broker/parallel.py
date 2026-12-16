@@ -33,7 +33,11 @@ PREFIX_RE = re.compile(r"^mr1214[a-z]-$")            # a lane prefix: the letter
 STEM_RE = re.compile(r"^(mr1214[a-z]-)b(\d\d)$")      # a box stem: lane prefix + run id (MUST 3)
 ACCOUNT_RE = re.compile(r"^[0-9a-f]{32}$")
 LIVE_SERVER = "pf-mysql-test"
-SPRINT_AZURE_HOST = "rc1212-mysql.mysql.database.azure.com"   # the exact string (MUST 17); a host with one more character is refused
+AZURE_DOMAIN = ".mysql.database.azure.com"
+SPRINT_HOST_PREFIX = {n + AZURE_DOMAIN: p for n, p in (("rc1212-mysql", "mr1214l-"), ("mr1214p-mysql-1", "mr1214p-"), ("mr1214p-mysql-2", "mr1214p-"),
+                                                       ("mr1214w-mysql-1", "mr1214w-"), ("mr1214w-mysql-2", "mr1214w-"), ("mr1214w-mysql-3", "mr1214w-"))}   # host -> the one lane prefix that may use it (an explicit map, no pattern; rc1212-mysql is the latency lane l's)
+SPRINT_AZURE_HOSTS = frozenset(SPRINT_HOST_PREFIX)   # the EXACT set (MUST 17): no suffix, no pattern; a host with one more character is refused. CR #2659
+DENY_HOST_MARK = "pf-mysql"                            # an explicit deny that WINS over the set: pf-mysql-test and any pf-mysql-* name (MUST 17, 18, 20)
 FORBIDDEN_ACCOUNT_PREFIXES = ("fabcb25d",)             # production: no lane there without Conrad's written decision on #2548 (MUST 10); that decision is a code change
 BOX_LIFE_CAP_S = 3 * 3600                              # MUST 14: a normal box token lives 3 h or less
 LIFE_HARD_CAP_S = 24 * 3600                            # a row that states why may have up to 24 h
@@ -264,9 +268,46 @@ def live_server_ref(s):
     return isinstance(s, str) and any(LIVE_SERVER in v.lower() for v in _variants(s))
 
 
+def host_denied(host):
+    """The explicit deny (MUST 17, 18, 20): a host that holds pf-mysql in any case, or the live server name after any decoder live_server_ref knows. It is checked BEFORE the set and wins over it."""
+    return not isinstance(host, str) or DENY_HOST_MARK in host.lower() or live_server_ref(host)
+
+
 def host_ok(host):
-    """MUST 17: the exact sprint database host, not a pattern. One more character is refused."""
-    return isinstance(host, str) and host == SPRINT_AZURE_HOST
+    """MUST 17: one of the exact sprint database hosts (SPRINT_AZURE_HOSTS), never a pattern, never case-folded, never with a trailing dot or a space. The deny of pf-mysql* wins first."""
+    return isinstance(host, str) and not host_denied(host) and host in SPRINT_AZURE_HOSTS
+
+
+def host_server(host):
+    """The server name of an accepted host (the file name part of its azure-admin-<server>.env). Raises Refused for a host that is not host_ok."""
+    if not host_ok(host):
+        raise Refused("not a sprint database host: %r" % (host,))
+    return host[:-len(AZURE_DOMAIN)]
+
+
+def check_hosts(assign, shared=()):
+    """The host of each box, bound per JOB. assign: {job or box: host}. Raises Refused for a box with no host, a host that is not host_ok (the deny of pf-mysql* first), and two boxes on one
+    host unless that host is in shared (the plan marks it shareable; a shared host must itself be host_ok). One MySQL server per box that runs at once (Conrad, 2026-12-15).
+    The lane is bound to the server too (SPRINT_HOST_PREFIX): a box of lane p may use only mr1214p-mysql-N, w only mr1214w-mysql-N, and rc1212-mysql is for the latency lane l only."""
+    if not isinstance(assign, dict):
+        raise Refused("the box hosts are not an object")
+    if not isinstance(shared, (list, tuple, set, frozenset)) or not all(host_ok(h) for h in shared):
+        raise Refused("shared_hosts must be a list of sprint database hosts")
+    seen = {}
+    for box, host in sorted(assign.items()):
+        if host is None or host == "":
+            raise Refused("box %s has no database host: each box names its own (MUST 17)" % box)
+        if host_denied(host):
+            raise Refused("box %s: database host %r is denied (pf-mysql* is never a sprint host; MUST 17, 18, 20)" % (box, host))
+        if not host_ok(host):
+            raise Refused("box %s: database host %r is not one of the %d exact sprint hosts (MUST 17)" % (box, host, len(SPRINT_AZURE_HOSTS)))
+        m = STEM_RE.fullmatch(box) if isinstance(box, str) else None   # a box that is no stem is refused where the stems are checked (verify_receipt, the plan grammar), not here
+        if m is not None and SPRINT_HOST_PREFIX.get(host) != m.group(1):
+            raise Refused("box %s: database host %r belongs to lane prefix %s, not to this box (the lane is bound to its servers, MUST 17)" % (box, host, SPRINT_HOST_PREFIX.get(host)))
+        if host in seen and host not in shared:
+            raise Refused("boxes %s and %s are on one database host %s and the plan does not mark it shareable" % (seen[host], box, host))
+        seen.setdefault(host, box)
+    return True
 
 
 # ---------- the token life (MUST 14) ----------
@@ -707,10 +748,10 @@ def receipt_digest(receipt):
     return _sha(canonical(receipt).encode())
 
 
-RECEIPT_FORMAT = 2
+RECEIPT_FORMAT = 3
 RECEIPT_KEYS = ("receipt_format", "round", "jobs", "boxes", "kinds", "lanes", "caps", "broker_path", "lanes_sha256", "caps_sha256", "fixtures_sha256", "rules", "rules_sha256",
                 "preflight_sha256", "box_job_sha256",
-                "broker_sha256", "lanes_file_sha256", "kinds_sha256")   # the keys of the preflight receipt (#2552), receipt_format 2: format 1 plus the three hashes MUST 21 names
+                "broker_sha256", "lanes_file_sha256", "kinds_sha256", "hosts", "shared_hosts")   # the keys of the preflight receipt (#2552), receipt_format 3: format 2 plus the database host of each job and the hosts the plan marks shareable (CR #2659)
 FILE_HASHES = ("rules_sha256", "preflight_sha256", "box_job_sha256")   # the receipt hashes of three files in this tree that the broker recomputes from the bytes it is handed
 # receipt_format 2 (ernst #2559 finding 7, MUST 21): the receipt also binds
 #   broker_sha256      {file name: sha256} of EVERY *.py file of the broker directory (broker.py, parallel.py, ...): a changed, added or removed file refuses the start
@@ -737,7 +778,7 @@ def _box_number(stem):
 def verify_receipt(wrapper, lanes, lane_name, file_bytes):
     """The broker's start check (MUST 21). Raises Refused unless ALL hold:
       * the wrapper says pass with zero failures, and its digest is the digest of its receipt (canonical JSON, as the preflight made it);
-      * the receipt has exactly RECEIPT_KEYS and receipt_format 2 (RECEIPT_FORMAT);
+      * the receipt has exactly RECEIPT_KEYS and the receipt_format of RECEIPT_FORMAT;
       * every job has a sha256, a box and a kind, and no two jobs have one box (a run id is single-use); every box is a stem of some lane in lanes.json;
       * every lane the receipt names is in lanes.json with the SAME account and prefix, and this broker's lane is one of them;
       * lanes_sha256 and caps_sha256 are the hashes of the receipt's own lanes and caps;
@@ -781,6 +822,10 @@ def verify_receipt(wrapper, lanes, lane_name, file_bytes):
     lc = (caps.get("lanes") or {}).get(lane_name) if isinstance(caps, dict) and isinstance(caps.get("lanes"), dict) else None
     if not isinstance(lc, dict) or lc.get("max_boxes") != ln.max_boxes or lc.get("parallel") != ln.parallel:
         raise Refused("the receipt caps for lane %s are not the caps lanes.json installs (max_boxes %d, parallel %d)" % (lane_name, ln.max_boxes, ln.parallel))
+    hosts, shared = r["hosts"], r["shared_hosts"]
+    if not isinstance(hosts, dict) or not set(hosts) <= set(jobs) or not isinstance(shared, list):
+        raise Refused("the receipt hosts must be an object naming only receipt jobs, and shared_hosts a list")
+    check_hosts({boxes[j]: h for j, h in hosts.items()}, shared)   # every box with a host: exact set, deny first, one host per box unless shareable
     mine_boxes = [s for s in boxes.values() if s.startswith(ln.prefix)]
     retries = rl[lane_name].get("retries", 0)
     if not isinstance(retries, int) or isinstance(retries, bool) or retries < 0:
@@ -844,3 +889,15 @@ def verify_job(receipt, attempt, body):
     if _sha(body) != want:
         raise Refused("job %s changed after the preflight receipt" % attempt)
     return True
+
+
+def host_for_box(receipt, stem):
+    """The database host the plan bound to this box (the receipt's hosts, by job, by box). Raises Refused when the box has none or the host fails host_ok (a box with no host gets no Azure key)."""
+    boxes, hosts = receipt.get("boxes") or {}, receipt.get("hosts") or {}
+    for job, s in boxes.items():
+        if s == stem:
+            h = hosts.get(job)
+            if not h or not host_ok(h):
+                raise Refused("box %s has no sprint database host in the preflight receipt (MUST 17)" % stem)
+            return h
+    raise Refused("box %s is not in the preflight receipt" % stem)
