@@ -881,13 +881,38 @@ upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($
   local rc=$?; log "upgrade_deploy_${s}_exit:$rc"
   return $rc
 }
+upgrade_old_add() {  # c15 (p-upgrade-a, 2026-12-16 18:11Z): the old release's grants guard answered HTTP 404 right after the deploy (a workers.dev propagation race; the old release cannot change). Only that exact refusal in the add log earns one more add after 30 s (deploy.sh: run the deploy again to carry on); any other failure, or a second failure, is today's STOP. ernst review 6379340184: on a MySQL tier the failed add stopped the tier and removed the site (failed_site_remove), so the retry first needs (F1) the tier.stop THIS add wrote cleared, and only once (F2) the remove is read back as finished: the site is out of ADDED (addsite and failed_site_remove keep that list; it is never hand-edited here). A remove that did not finish means no second add, and finalize removes the site
+  local rc la=$O/add-$SITE_WP.log pre_stop=0 jl
+  if [ -e "$ROOT/tier.stop" ]; then pre_stop=1; fi
+  DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc; rc=$?
+  [ "$rc" != 0 ] || return 0
+  if grep -qF 'grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after' "$la" 2>/dev/null; then
+    cp "$la" "$la.attempt1" 2>/dev/null
+    jl="site add $SITE_WP failed (exit $rc)"
+    log "arm upgrade: the old-release add (attempt 1) exited $rc on the grants guard 404 (propagation race; first log kept as add-$SITE_WP.log.attempt1)"
+    case " $ADDED " in *" $SITE_WP "*)
+      if mysql_tier; then log "arm upgrade: the site $SITE_WP is still in the added list (its remove after the failed add did not finish): no second add; finalize removes it"; return "$rc"; fi ;;
+    esac
+    if [ -e "$ROOT/tier.stop" ]; then
+      [ "$pre_stop" = 0 ] || { log "arm upgrade: tier.stop existed before this add: not cleared, no second add"; return "$rc"; }
+      rm -f "$ROOT/tier.stop"; log "arm upgrade: cleared the tier.stop this add wrote (the site is gone: the remove finished)"
+    fi
+    log "arm upgrade: waiting 30 s, then the same add once more"
+    sleep 30
+    DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc; rc=$?
+    log "arm upgrade: the old-release add (attempt 2) exited $rc"
+    # the first attempt's own failure line stays only if the second one failed too; an add that built the site is not a failed job
+    if [ "$rc" = 0 ] && [ -s "$ROOT/jobfail.txt" ]; then grep -vxF "$jl" "$ROOT/jobfail.txt" > "$ROOT/jobfail.new"; [ $? -le 1 ] && mv "$ROOT/jobfail.new" "$ROOT/jobfail.txt"; fi   # grep 1 = no line left; 2 or a failed write keeps the whole file
+  fi
+  return "$rc"
+}
 upgrade_arm_run() {  # mr1214 #2547: the old release builds the site, content goes in, the release under test is deployed over it, upgrade-check.py reads it back; non-zero = it failed, and the job fails
   local APW STOK base rc t=WP
   base=$(site_url "$SITE_WP")
   UPG_WIN_START=$(date -u +%FT%TZ); log "arm upgrade window start $UPG_WIN_START (site $SITE_WP, $UPGRADE_FROM_SHA -> $PF_SHA)"
   git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD_OLD" && ( cd "$PFD_OLD" && git checkout -q "$UPGRADE_FROM_SHA" ) || { log "arm upgrade: clone of the old release FAILED"; jobfail "arm upgrade: old clone failed"; return 1; }
   [ "$(git -C "$PFD_OLD" rev-parse HEAD)" = "$UPGRADE_FROM_SHA" ] || { log "arm upgrade: the old clone is not at $UPGRADE_FROM_SHA"; jobfail "arm upgrade: old clone is not at UPGRADE_FROM_SHA"; return 1; }
-  DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc || { log "arm upgrade: the old release did not build the site, STOP"; return 1; }
+  upgrade_old_add || { log "arm upgrade: the old release did not build the site, STOP"; return 1; }
   site_secrets "$SITE_WP"
   ( ADMIN_PASSWORD="$APW" B="$base"; export ADMIN_PASSWORD B; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py seed "$O/upgrade-before.json" ) > "$O/upgrade-seed.log" 2>&1
   rc=$?; log "arm upgrade_seed_exit:$rc"
@@ -920,12 +945,47 @@ export DEBIAN_FRONTEND=noninteractive
 # including the one the nodesource setup script runs itself, through an apt.conf.d drop-in. Bounded: a lock held longer still fails.
 if command -v cloud-init >/dev/null 2>&1; then timeout 600 cloud-init status --wait >/dev/null 2>&1 || log "cloud-init status --wait did not finish: continuing, apt waits for the lock itself"; fi
 printf 'DPkg::Lock::Timeout "600";\n' > /etc/apt/apt.conf.d/99box-lock-timeout 2>/dev/null || log "could not write the apt lock-timeout drop-in: the -o option on each apt command still applies"
-apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=600 install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client >/dev/null || { log "apt FAILED"; exit 10; }
-node_install() {  # D7 (canary c13, 2026-12-16): the old piped fetch-and-run form let a failed fetch feed bash nothing (exit 0), the nodesource repo was never added, Ubuntu's own nodejs (no npm) installed and npm was missing. Fetch to a file, run it only if the fetch exited 0, then require node v24 and npm
-  local s v; s=$(mktemp)
+apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=600 install -yq git python3 curl unzip ca-certificates jq php-cli composer zip php-sqlite3 php-mbstring php-xml php-curl php-zip php-gd php-intl php-bcmath php-mysql mysql-client psmisc >/dev/null || { log "apt FAILED"; exit 10; }
+node_install() {  # D7 (canary c13, 2026-12-16): the old piped fetch-and-run form let a failed fetch feed bash nothing (exit 0), the nodesource repo was never added, Ubuntu's own nodejs (no npm) installed and npm was missing. Fetch to a file, run it only if the fetch exited 0, then require node v24 and npm. Candidate gate (canary c15, 2026-12-16 18:07Z, box mr1214w-b05): the setup script exited 0 although its own index update could not reach the nodesource repo, apt kept Ubuntu's 18.19.1 as the candidate and the install read v18. Before the install, require the apt candidate of nodejs to be 24.x from deb.nodesource.com; if not, re-run the apt index update (4 tries, 15 s apart), then the setup script once more, then stop with the candidate and the update result named
+  local s v nc_cand nc_pol nc_try nc_rc nc_ok nc_src nc_sd nc_s nc_f nc_w; s=$(mktemp); nc_rc=none; nc_ok=0
   curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$s" https://deb.nodesource.com/setup_24.x || { log "node FAILED: the nodesource setup script could not be fetched (curl)"; rm -f "$s"; return 11; }
-  bash "$s" >/dev/null || { log "node FAILED: the nodesource setup script exited non-zero"; rm -f "$s"; return 11; }
+  # canary c18 (2026-12-16): the setup script printed "Unable to acquire the dpkg frontend lock" yet exited 0 and wrote no nodesource source file, so four index updates found nothing. Wait (bounded, 600 s) until no process holds the dpkg or apt lock, run the setup script, and treat "no nodesource.* source file after it" as the setup failing: run it again at once (3 runs) instead of spending index updates
+  nc_sd=${NODESOURCE_SRC_DIR:-/etc/apt/sources.list.d}; nc_s=0; nc_f=0
+  command -v fuser >/dev/null 2>&1 || log "node: fuser is not installed (psmisc): the dpkg lock is not asked before the setup script; the apt lock timeout and the source-file check still apply"
+  while [ "$nc_s" -lt 3 ]; do
+    nc_s=$((nc_s + 1)); nc_w=0
+    while [ "$nc_w" -lt 40 ] && command -v fuser >/dev/null 2>&1 && fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1; do nc_w=$((nc_w + 1)); sleep 15; done
+    [ "$nc_w" = 0 ] || log "node: a process held the dpkg or apt lock; waited $nc_w x 15 s before setup run $nc_s"
+    bash "$s" >/dev/null; nc_src=$?
+    [ "$nc_src" = 0 ] || { log "node FAILED: the nodesource setup script exited non-zero ($nc_src)"; rm -f "$s"; return 11; }
+    if ls "$nc_sd"/nodesource.* >/dev/null 2>&1; then nc_f=1; break; fi
+    log "node: the setup script exited 0 but wrote no nodesource source file (run $nc_s of 3): running it again"
+    sleep 15
+  done
+  [ "$nc_f" = 1 ] || { log "node FAILED: the nodesource setup script exited 0 three times and left no nodesource source file in $nc_sd"; rm -f "$s"; return 11; }
+  nc_try=0
+  while :; do
+    nc_pol=$(apt-cache policy nodejs 2>/dev/null) || nc_pol=""
+    nc_cand=$(printf '%s\n' "$nc_pol" | awk '/Candidate:/ { print $2; exit }')
+    case $nc_cand in 24.*) grep -q 'deb\.nodesource\.com' <<<"$nc_pol" && { nc_ok=1; break; } ;; esac
+    if [ "$nc_try" -ge 4 ]; then break; fi
+    if [ "$nc_try" = 0 ]; then
+      log "node: evidence: setup script exit $nc_src; nodesource source files [$(ls /etc/apt/sources.list.d/nodesource.* 2>&1 | tr '\n' ' ')]; policy lines [$(printf '%s\n' "$nc_pol" | grep -E 'Candidate|Installed|Packages' | tr '\n' ';')]"
+    fi
+    nc_try=$((nc_try + 1))
+    log "node: the apt candidate for nodejs is [${nc_cand:-none}], not 24.x from deb.nodesource.com: index update try $nc_try of 4"
+    sleep 15
+    apt-get -o DPkg::Lock::Timeout=600 update -q >/dev/null 2>&1; nc_rc=$?
+  done
+  if [ "$nc_ok" != 1 ]; then
+    log "node: the candidate is still [${nc_cand:-none}] after 4 index update tries (last rc $nc_rc): running the setup script once more"
+    bash "$s" >/dev/null 2>&1 || log "node: the second setup run exited non-zero"
+    nc_pol=$(apt-cache policy nodejs 2>/dev/null) || nc_pol=""
+    nc_cand=$(printf '%s\n' "$nc_pol" | awk '/Candidate:/ { print $2; exit }')
+    case $nc_cand in 24.*) grep -q 'deb\.nodesource\.com' <<<"$nc_pol" && nc_ok=1 ;; esac
+  fi
   rm -f "$s"
+  [ "$nc_ok" = 1 ] || { log "node FAILED: the apt candidate for nodejs is [${nc_cand:-none}], not 24.x from deb.nodesource.com, after 4 index update tries (last rc $nc_rc) and a second setup run; nodejs was not installed"; return 11; }
   apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs >/dev/null || { log "node FAILED: the nodejs package install"; return 11; }
   v=$(node --version 2>/dev/null) || v=""
   case $v in v24.*) ;; *) log "node FAILED: node --version reads [${v:-none}], not v24.x"; return 11 ;; esac
@@ -985,7 +1045,7 @@ addsite() {  # addsite <site> <suite>
   want_arm "$arm" || { [ "$arm" = wp ] && { want_arm serial || want_arm cache || want_arm import || want_arm upgrade; }; } || { log "arm $arm is not in ARMS: site $s is not added"; return 1; }
   [ ! -e "$ROOT/tier.stop" ] || { log "tier stopped by an earlier refusal: site $s is NOT added"; jobfail "site $s not added: the tier was stopped"; return 1; }
   resources_add "$s" "$t"   # BEFORE the first create of this site (MUST 14): a box that dies leaves the list
-  ADDED="$ADDED $s"
+  case " $ADDED " in *" $s "*) ;; *) ADDED="$ADDED $s";; esac   # once: a retried add of the same site must not list it twice
   if [ -z "${ADD_PLAIN:-}" ]; then   # ADD_PLAIN=1 (the import arm): a site made WITHOUT IMPORT_*, so its recorded build inputs are empty (#2511)
     line=$(set -o pipefail; bash $C/prepare-content.sh "$ROOT/content-$s" $suite | tail -1) || { log "prepare-content FAILED"; return 1; }
     case $line in IMPORT_CONTENT=*) ;; *) log "prepare-content gave no IMPORT_CONTENT= line: refused"; return 1;; esac

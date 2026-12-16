@@ -254,6 +254,10 @@ print("no network, no credentials")
 text2 = text.replace("set -u\n", "set -u\ncurl -q -s https://example.invalid/x >/dev/null\n", 1)
 plan = base(); plan["jobs"][0]["script"] = "job.sh"; del plan["jobs"][0]["inputs"]
 red_on("a call the fakes do not model", plan, "no-network", "net", files={"job.sh": mk(text2)})
+text3 = text.replace("set -u\n", "set -u\nexport NODESOURCE_SRC_DIR=/nonexistent/pf-nodesource\n", 1)   # the fake setup script cannot write there: the node_install source-file check (c18) must stop the job
+plan = base(); plan["jobs"][0]["script"] = "job.sh"; del plan["jobs"][0]["inputs"]
+rc, out, _ = run(plan, "nsrc", "p-approach-a", {"job.sh": mk(text3)})
+ok("c18: a setup script that leaves no nodesource source file stops the dry run (exit 1); the green control above writes it under the job root", rc == 1 and "PREFLIGHT PASSED" not in out, out[-600:])
 tokenenv = subprocess.run(["bash", SH, "--plan", os.path.join(T, "green", "plan.json"), "--only", "p-approach-a", "--receipt", os.path.join(T, "g2.json")],
                           capture_output=True, text=True, env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "CLOUDFLARE_API_TOKEN": "REAL-LOOKING-TOKEN-0123456789", "GH_TOKEN": "x"})
 ok("a token in the caller's environment never reaches the job (still green, 0 real calls)", tokenenv.returncode == 0 and "REAL-LOOKING" not in tokenenv.stdout, tokenenv.stdout[-500:])

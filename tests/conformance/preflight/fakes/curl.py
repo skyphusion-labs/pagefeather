@@ -166,7 +166,9 @@ def main():
             done(200 if here else 404, b'{"success":true}' if here else b'{"success":false}')
         netlog("unmodelled Cloudflare API path: " + path)
         done(404, b"{}")
-    if host in ("deb.nodesource.com", "releases.hashicorp.com"):
+    if host == "deb.nodesource.com":   # the fake setup script writes the source file the real one writes (box-job.sh checks it), under the job's own NODESOURCE_SRC_DIR, never under /etc
+        done(200, b'[ -z "$NODESOURCE_SRC_DIR" ] || { mkdir -p "$NODESOURCE_SRC_DIR" && : > "$NODESOURCE_SRC_DIR/nodesource.list"; }\n')
+    if host == "releases.hashicorp.com":
         done(200, b"true\n")
     if host.endswith(".r2.cloudflarestorage.com"):
         bucket_key = path.lstrip("/")
