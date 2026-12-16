@@ -34,6 +34,10 @@ require getenv('TEST_CACHE_PLUGIN');
 if ($_SERVER['REQUEST_URI'] === '/cookie-response/') {
     setcookie('sample', 'private');
 }
+if ($_SERVER['REQUEST_URI'] === '/unlisted-public/') {
+    header('Expires: Wed, 01 Jan 2031 00:00:00 GMT');
+    header('Cache-Control: public, max-age=3600');
+}
 if ($_SERVER['REQUEST_URI'] === '/private-response/') {
     header('Cache-Control: private, no-store');
 }
@@ -67,14 +71,14 @@ echo 'guest fixture';
                     ('/', {'Authorization': 'Basic test'}),
                     ('/', {'X-Pagefeather-Probe': 'fixture'}),
                     ('/?add-to-cart=1', {}), ('/cart/', {}), ('/pay/', {}), ('/members/', {}),
-                    ('/cookie-response/', {}), ('/private-response/', {}),
+                    ('/cookie-response/', {}), ('/private-response/', {}), ('/unlisted-public/', {}),
                 ]:
                     headers, _ = check(path, request_headers)
-                    assert 's-maxage' not in headers.get('Cache-Control', ''), (path, headers)
+                    assert headers['Cache-Control'] == 'private, no-store' and not headers.get('Expires'), (path, headers)
             finally:
                 process.terminate()
                 process.wait(timeout=5)
-    print('Guest HTML cache header and nine bypass checks passed.')
+    print('Guest HTML cache header and ten bypass checks passed.')
 
 
 if __name__ == '__main__':

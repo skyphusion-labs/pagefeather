@@ -913,3 +913,11 @@ nameservers and the public resolver returned NXDOMAIN. The Wasmer
 domain binding and the disposable app were removed.
 
 [HTTPS and cleanup results](results-raw/wasix-wasmer-custom-domain-2026-12-16.json)
+
+## WASIX Wasmer-managed MySQL over TLS
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| WASIX Wasmer-managed MySQL TLS | Wasmer Free in Roubaix | 2026-12-16 | n/a | Deploy the WASIX engine from `29856dd9` with Wasmer CLI 7.6.0 and an app-scoped MySQL capability. In three uncached PHP requests verify the TLS cipher and read a synthetic row from the app's database. | MySQL 8.4.11 returned 323 on all three requests using TLS_AES_256_GCM_SHA384. The disposable probe used TLS with chain verification off because Wasmer documents a private CA. This did not run the WordPress installer. The probe app was removed. |
+
+[Wasmer-managed database connection details](https://docs.wasmer.io/edge/learn/databases/#connect-to-your-database)

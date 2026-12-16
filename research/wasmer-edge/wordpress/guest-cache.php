@@ -40,6 +40,7 @@ function pf_cache_guest_html(): void {
             $html_response = $html_response || stripos($header, 'Content-Type: text/html') === 0;
         }
         if ($html_response) {
+            $GLOBALS['pf_cache_guest_html_shared'] = true;
             header('Cache-Control: public, max-age=0, s-maxage=30, must-revalidate');
             header('Vary: X-Pagefeather-Probe', false);
             header('Content-Length: ' . strlen($html));
@@ -48,4 +49,12 @@ function pf_cache_guest_html(): void {
     }, 0, PHP_OUTPUT_HANDLER_CLEANABLE | PHP_OUTPUT_HANDLER_REMOVABLE);
 }
 
-add_action('template_redirect', 'pf_cache_guest_html', 0);
+if (getenv('PF_CACHE_PATHS')) {
+    header_register_callback(static function (): void {
+        if (empty($GLOBALS['pf_cache_guest_html_shared'])) {
+            header_remove('Expires');
+            header('Cache-Control: private, no-store');
+        }
+    });
+    add_action('template_redirect', 'pf_cache_guest_html', 0);
+}
