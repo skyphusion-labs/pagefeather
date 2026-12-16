@@ -1,0 +1,15 @@
+# Copy to backend.hcl (git ignores it). Then:  terraform init -backend-config=backend.hcl
+# The R2 key pair is read from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, never from this file.
+# Key: conformance-azure/<sprint>.tfstate. Never share a key with deploy/azure-mysql.
+# The state holds ids and names only. No password or certificate exists in this module.
+bucket                      = "pf-azure-mysql-tfstate"
+key                         = "conformance-azure/ca1216.tfstate"
+region                      = "auto"
+endpoints                   = { s3 = "https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com" }
+use_path_style              = true
+use_lockfile                = true
+skip_s3_checksum            = true
+skip_credentials_validation = true
+skip_metadata_api_check     = true
+skip_region_validation      = true
+skip_requesting_account_id  = true
