@@ -130,7 +130,7 @@ export default {
 
 export async function runSiteJobs(env, now, deliver = sendFixture, fetcher = fetch) {
   const origin = env.PF_WASI_SITE_JOBS_ORIGIN;
-  if (!originFormat.test(origin ?? '') || !env.PF_DURABLE_SECRET
+  if (!originFormat.test(origin ?? '') || !/^[a-f0-9]{64}$/.test(env.PF_CRON_SECRET ?? '')
       || !env.PF_MAIL_API_KEY || !env.PF_MAIL_FROM || !env.PF_MAIL_TO || !env.PF_MAIL_SUBJECT) {
     throw new Error('Configure the disposable site and scoped mail sender before enabling its scheduler');
   }
@@ -143,7 +143,7 @@ export async function runSiteJobs(env, now, deliver = sendFixture, fetcher = fet
       headers: {
         'Content-Type': 'application/json',
         'User-Agent': 'Pagefeather-WASI-fixture/1.0',
-        'X-Pagefeather-Probe': env.PF_DURABLE_SECRET,
+        'X-Pagefeather-Cron': env.PF_CRON_SECRET,
       },
       redirect: 'manual',
       signal: AbortSignal.timeout(3000),

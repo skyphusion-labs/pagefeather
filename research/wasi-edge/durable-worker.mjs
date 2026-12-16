@@ -77,7 +77,8 @@ export default {
     const asset = /^\/fixture\/asset\/([0-9a-f]{64})$/.exec(path);
     const assetCommit = /^\/fixture\/commit\/([0-9a-f]{64})$/.exec(path);
     const siteCron = path === '/fixture/site-cron' && env.PF_WASI_SITE_CRON === '1';
-    const methods = path === '/fixture' ? ['GET', 'HEAD', 'POST']
+    const loginBudget = path === '/fixture/login-budget';
+    const methods = loginBudget ? ['POST'] : path === '/fixture' ? ['GET', 'HEAD', 'POST']
       : assetCommit ? ['POST']
         : path === '/fixture/cron' || asset || siteCron ? ['GET', 'POST'] : [];
     if (!methods.includes(method)) {
@@ -88,6 +89,15 @@ export default {
     const b = new TextEncoder().encode('Bearer ' + env.PF_DURABLE_SECRET);
     if (!env.PF_DURABLE_SECRET || a.length !== b.length || !crypto.subtle.timingSafeEqual(a, b)) {
       return new Response(null, { status: 404, headers });
+    }
+    if (loginBudget) {
+      const window = Math.floor(Date.now() / 60000);
+      const row = await env.FIXTURE_DB.prepare(`INSERT INTO site_login_budget (id, window, attempts) VALUES (1, ?, 1)
+        ON CONFLICT (id) DO UPDATE SET window = excluded.window,
+          attempts = CASE WHEN site_login_budget.window = excluded.window THEN attempts + 1 ELSE 1 END
+        WHERE site_login_budget.window != excluded.window OR attempts < 30
+        RETURNING attempts`).bind(window).first();
+      return new Response(null, { status: row ? 204 : 429, headers });
     }
     if (siteCron) return siteCronConfiguration(request, env.FIXTURE_DB);
     if (asset) return siteAsset(request, env.FIXTURE_DB, asset[1]);
@@ -119,6 +129,7 @@ export default {
     return new Response(null, { status: row ? (revision === 0 ? 201 : 204) : 412, headers });
   },
   async scheduled(controller, env) {
+    if (!/^[a-f0-9]{64}$/.test(env.PF_CRON_SECRET ?? '')) return;
     if (env.PF_WASI_SITE_CRON === '1') return publishDueSitePost(controller, env);
     const db = env.FIXTURE_DB;
     const target = await db.prepare('SELECT origin FROM cron_fixture WHERE id = 1 AND attempts < 18 AND published_at IS NULL').first();
@@ -126,7 +137,7 @@ export default {
     const url = target.origin + '/wordpress/cron';
     const options = {
       headers: {
-        'X-Pagefeather-Probe': env.PF_DURABLE_SECRET,
+        'X-Pagefeather-Cron': env.PF_CRON_SECRET,
         'User-Agent': 'Pagefeather-WASI-fixture/1.0',
       },
       redirect: 'manual',
@@ -209,7 +220,7 @@ async function publishDueSitePost(controller, env) {
     const tick = await fetch(job.origin + '/site/wp-cron.php', {
       method: 'POST',
       body: '{}',
-      headers: { ...requestHeaders, 'X-Pagefeather-Probe': env.PF_DURABLE_SECRET, 'Content-Type': 'application/json' },
+      headers: { ...requestHeaders, 'X-Pagefeather-Cron': env.PF_CRON_SECRET, 'Content-Type': 'application/json' },
       redirect: 'manual',
     });
     status = tick.status;

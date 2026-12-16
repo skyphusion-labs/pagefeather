@@ -15,9 +15,15 @@ function resultRows(result) {
   }));
 }
 
+// The bridge serves the fixture homepage and fixed transaction endpoint.
+function fixtureSelect(sql, limit) {
+  return typeof sql === 'string' && sql.length <= limit && /^\s*SELECT\s/i.test(sql)
+    && !/[;\x00]|\/\*|--|#|\b(?:SLEEP|BENCHMARK|GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS|LOAD_FILE)\s*\(|\b(?:INTO|FOR\s+(?:UPDATE|SHARE)|LOCK\s+IN)\b|:=/i.test(sql);
+}
+
 async function fixtureReadBatch(reads, config) {
   if (!Array.isArray(reads) || !reads.length || reads.length > 32
-    || reads.some(sql => typeof sql !== 'string' || !/^\s*SELECT\s/i.test(sql) || sql.length > 4096)
+    || reads.some(sql => !fixtureSelect(sql, 4096))
     || /^\s*SELECT\s+FOUND_ROWS\(/i.test(reads[0])) {
     return new Response(null, { status: 400, headers });
   }
@@ -95,11 +101,8 @@ export default {
       return fixtureReadBatch(input.readBatch, env.MYSQL);
     }
     const sql = input?.mysql;
-    if (typeof sql !== 'string' || !sql.length || sql.length > 65536) {
-      return Response.json({ ok: false, error: 'Invalid query request' }, { status: 400, headers });
-    }
-    if (/^\s*(?:BEGIN\b|START\s+TRANSACTION\b|COMMIT\b|ROLLBACK\b|SET\s+(?:SESSION\s+)?AUTOCOMMIT\b|CREATE\s+TEMPORARY\b)/i.test(sql)) {
-      return Response.json({ ok: false, error: 'The fixture bridge runs one independent statement per request' }, { headers });
+    if (!fixtureSelect(sql, 65536)) {
+      return Response.json({ ok: false, error: 'Only fixture reads are accepted on this route' }, { status: 400, headers });
     }
 
     let connection;

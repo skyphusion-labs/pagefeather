@@ -969,9 +969,18 @@ static bool authorized_fixture_header(pf_http_types_borrow_incoming_request_t re
     return difference == 0;
 }
 
-static bool authorized_durable_request(pf_http_types_borrow_incoming_request_t request, const char key[65])
+static bool authorized_probe(pf_http_types_borrow_incoming_request_t request)
 {
-    return authorized_fixture_header(request, "x-pagefeather-probe", key);
+    char key[65];
+    return read_fixture_secret("PF_PROBE_SECRET", key)
+        && authorized_fixture_header(request, "x-pagefeather-probe", key);
+}
+
+static bool authorized_cron(pf_http_types_borrow_incoming_request_t request)
+{
+    char key[65];
+    return read_fixture_secret("PF_CRON_SECRET", key)
+        && authorized_fixture_header(request, "x-pagefeather-cron", key);
 }
 
 static bool matches_route(const proxy_string_t *path, const char *route)
@@ -1297,6 +1306,8 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
         return NULL;
     }
 
+    if (uri->len > 2048 || memchr(uri->ptr, 0, uri->len)) return NULL;
+
     if (method == PF_HTTP_TYPES_METHOD_GET
         && (matches_route(uri, "/site/") || has_path_prefix(uri, "/site/?"))) return "GET";
     if (method == PF_HTTP_TYPES_METHOD_POST
@@ -1308,7 +1319,6 @@ static const char *site_method(const proxy_string_t *uri, uint8_t method)
     }
     if (method == PF_HTTP_TYPES_METHOD_GET
         && (matches_route(uri, "/site/wp-admin/") || matches_route(uri, "/site/wp-admin/index.php"))) return "GET";
-    if (uri->len > 2048 || memchr(uri->ptr, 0, uri->len)) return NULL;
     if (has_path_prefix(uri, "/site/wp-content/uploads/") && method == PF_HTTP_TYPES_METHOD_GET) return "GET";
     if (!has_path_prefix(uri, "/site/wp-json/wp/v2/posts")
         && !has_path_prefix(uri, "/site/wp-json/wp/v2/media")
@@ -1386,7 +1396,7 @@ static void send_site_asset(pf_http_types_borrow_incoming_request_t request, con
             snprintf(bearer, sizeof(bearer), "Bearer %s", key);
             signed_request = authorized_fixture_header(request, "authorization", bearer);
         } else {
-            signed_request = public_site_enabled() || authorized_durable_request(request, key);
+            signed_request = public_site_enabled() || authorized_probe(request);
         }
     }
     if (!signed_request) {
@@ -1481,9 +1491,10 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     char key[65];
     const char *authority = durable_authority();
     bool cron = matches_route(uri, "/site/wp-cron.php");
-    bool need_probe = cron || matches_route(uri, "/site/setup")
-        || matches_route(uri, "/site/fixture-job") || !public_site_enabled();
-    if (!read_durable_key(key) || (need_probe && !authorized_durable_request(request, key))) {
+    bool scheduled = cron || matches_route(uri, "/site/fixture-job");
+    bool need_probe = matches_route(uri, "/site/setup") || !public_site_enabled();
+    bool allowed = scheduled ? authorized_cron(request) : !need_probe || authorized_probe(request);
+    if (!read_durable_key(key) || !allowed) {
         uint8_t missing[] = "Not found\n";
         send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);
         return;
@@ -1518,6 +1529,18 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
     }
     if (!authority || !snapshot || !body || (write && !changed)) goto finish;
 
+    if (site.authorization[0] || (write && matches_route(uri, "/site/wp-login.php"))) {
+        uint16_t budget = fetch_bridge(authority, key, "/fixture/login-budget", PF_HTTP_TYPES_METHOD_POST,
+                                        body, NULL, NULL);
+        if (budget != 204) {
+            if (budget == 429) {
+                uint8_t limited[] = "Authentication rate limit reached\n";
+                send_response(out, 429, "text/plain", limited, sizeof(limited) - 1);
+                goto release;
+            }
+            goto finish;
+        }
+    }
     uint16_t current = fetch_bridge(authority, key, "/fixture", PF_HTTP_TYPES_METHOD_GET, NULL, snapshot, revision);
     if (current != 200 && current != 204) goto finish;
     if (use_cache && site_home_cache_slot(slot, input.origin, authority, revision)) {
@@ -1567,6 +1590,7 @@ finish:
     if (body && bytes == body->bytes) {
         pf_http_types_own_fields_t fields = pf_http_types_constructor_fields();
         append_header(fields, "content-type", type);
+        append_header(fields, "x-content-type-options", "nosniff");
         append_uncached_headers(fields);
         if (cache_state) append_header(fields, "x-pagefeather-guest-cache", cache_state);
         if (site.location[0]) append_header(fields, "location", site.location);
@@ -1590,7 +1614,7 @@ static void send_mysql_transaction(pf_http_types_borrow_incoming_request_t reque
 {
     char key[65];
     const char *authority = durable_authority();
-    if (!authority || !read_durable_key(key) || !authorized_durable_request(request, key)) {
+    if (!authority || !read_durable_key(key) || !authorized_probe(request)) {
         uint8_t missing[] = "Not found\n";
         send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);
         return;
@@ -1624,7 +1648,7 @@ static void send_mysql_probe(pf_http_types_borrow_incoming_request_t request, bo
 {
     char key[65];
     struct upload_context input = {0};
-    if (!read_durable_key(key) || !authorized_durable_request(request, key)
+    if (!read_durable_key(key) || !authorized_probe(request)
         || !read_upload(request, &input, false, 0)) {
         uint8_t missing[] = "Not found\n";
         send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);
@@ -1732,8 +1756,11 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     bool is_asset = route == FIXTURE_PNG || route == FIXTURE_WOFF2;
     bool is_upload = route == FIXTURE_MEDIA || route == FIXTURE_FONT || is_asset;
     char durable_key[65];
-    bool authorized = (route != FIXTURE_NONE || woo_stage || is_object_probe || is_mail || is_smtp_probe || is_guest_purge) && (is_get || is_post)
-        && read_durable_key(durable_key) && (is_asset || authorized_durable_request(request_ref, durable_key));
+    bool permitted = is_asset || (route == FIXTURE_CRON
+        ? authorized_cron(request_ref) : authorized_probe(request_ref));
+    bool needs_bridge = route != FIXTURE_NONE || is_object_probe || is_mail || is_smtp_probe;
+    bool authorized = (needs_bridge || woo_stage || is_guest_purge || is_proof || is_outbound)
+        && (is_get || is_post) && permitted && (!needs_bridge || read_durable_key(durable_key));
     bool durable_access = authorized && route != FIXTURE_NONE;
     char revision[REVISION_SIZE];
     bool needs_precondition = durable_access && is_post && route != FIXTURE_CRON;
@@ -1789,7 +1816,7 @@ void exports_wasi_http_incoming_handler_handle(pf_http_types_own_incoming_reques
     }
 
     uint8_t unavailable[] = "Not found\n";
-    if (!durable_access && (!is_get || (!is_root && !is_wordpress && !is_proof && !is_outbound))) {
+    if (!durable_access && (!is_get || (!is_root && !is_wordpress && !(authorized && (is_proof || is_outbound))))) {
         send_response(out, 404, "text/plain", unavailable, sizeof(unavailable) - 1);
         return;
     }

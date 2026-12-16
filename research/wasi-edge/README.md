@@ -169,6 +169,10 @@ Add this table to the disposable D1 database used by the site bridge.
 CREATE TABLE site_asset (digest TEXT PRIMARY KEY, content BLOB NOT NULL) STRICT;
 ```
 
+Apply [site-login-budget.sql](site-login-budget.sql) to the dedicated D1
+binding. It allows 30 login or Authorization requests per minute for
+the fixture. This shared budget can delay legitimate login attempts.
+
 Add `--site-media "$run/fixture.png"` to the browser smoke command.
 The test sends the raw PNG body to WordPress's media REST endpoint
 with an application password. WordPress creates the attachment and
@@ -338,8 +342,12 @@ an empty database.
 Create a random 64-character lowercase hex value in the Worker's
 secret store as `PF_DURABLE_SECRET`. Make a private JSON file with
 `origin` set to the generated HTTPS origin and `secret` set to the same
-temporary value. The live harness copies that value into FastEdge
-Secrets Manager for the app and removes it with the app and binary.
+temporary value. The live harness binds that value in FastEdge Secrets Manager and
+creates an independent `PF_PROBE_SECRET` for inbound probe requests.
+For scheduled tests, set a third secret as `PF_CRON_SECRET` on the
+Worker, and pass the same value as `cron_secret` in the private JSON
+file. Scheduler requests use `X-Pagefeather-Cron`. Keep all three values
+distinct. Apply the equivalent bindings when replacing an older build.
 
 Repeat the embedded build with `FASTEDGE_SECRET_WIT` set to the path of
 [FastEdge's secret.wit](https://github.com/G-Core/FastEdge-lib/blob/64eec56597565f1de1db6f826443b4e1b2c294ba/crates/reactor/wit/secret.wit).
@@ -413,7 +421,7 @@ activity without delivering a message.
 
 Set up WordPress through `/site/setup`. Then POST a JSON object
 with an `id` of 32 lowercase hexadecimal characters to
-`/site/fixture-job` with the private probe header. A new job returns
+`/site/fixture-job` with the scheduler credential. A new job returns
 202. An attempt with the same ID returns 409. A request without the
 probe header returns 404.
 
@@ -703,9 +711,11 @@ between the cart, checkout, and order requests. The snapshot contains
 the database length and the 4 KiB blocks changed from the embedded
 seed. The fixture compresses those blocks and signs the encoded data
 before returning it to the harness. A separate, app-scoped signing
-secret stays with the app. The probe credential only grants access to
-the test routes. The harness changes one signature character to check
-rejection before sending the unchanged snapshot.
+secret stays with the app. The harness gates the fixture behind a probe
+credential and verifies rejection of a modified signature. Binary
+state can be replayed, and logical state has no signature. Keep
+both modes inside the protected smoke. Before client use, bind the
+stage, seed digest, expiry and a counter into the verified state.
 
 Compare both modes with the same artifact. Without `--binary-state`,
 the fixture exports and restores the existing logical snapshot.
@@ -1072,7 +1082,8 @@ state contains the FastEdge secret ID.
    `disposable.auto.tfvars.json`. Set `PF_WASI_MYSQL=1` and
    `PF_DURABLE_ORIGIN` in `environment`. Bind `PF_DURABLE_SECRET`
    through `secret_ids` using the ID of the corresponding FastEdge
-   Secrets Manager entry. For a combined fixture enable the normal
+   Secrets Manager entry. Bind a distinct `PF_PROBE_SECRET` through
+   `secret_ids` for protected MySQL checks. For a combined fixture enable the normal
    SQLite site settings `PF_WASI_SITE=1`, `PF_WASI_PUBLIC_SITE=1` and
    `PF_WASI_BINARY_SEED=1` as well.
 6. Run `terraform init`, save a rollout plan, and review it before applying.
@@ -1127,15 +1138,17 @@ state contains the FastEdge secret ID.
    user in MySQL, then bind the relay to the restored schema. Run the
    combined check with the restored schema name as `--mysql-database`.
 9. Use the same lifecycle command with `plan-destroy`. Review the plan
-   and use `destroy` to apply it. The script checks that the app and
-   current binary are gone through the FastEdge API. Remove the
+   and use `destroy` to apply it. The script checks its binary ownership receipt before deleting and
+   verifies absence through the FastEdge API. It refuses an artifact
+   that matches a binary already in the account. Remove the
    disposable secret, relay Worker, Hyperdrive binding, any fixture
    D1 database, and Azure fixture. Verify their absence.
 
 The homepage experiment groups a captured set of reads over four
 connections. The groups can see different database snapshots. The
-fixture assumes a quiescent database during a render. Ordinary MySQL
-calls use one statement per HTTP request. Transactions across
+fixture assumes a quiescent database during a render. The ordinary MySQL route accepts fixture SELECT statements. The
+transaction route runs a fixed post update. Keep the relay credential
+private and the database account scoped to the fixture schema. Transactions across
 requests, binary writes, WordPress admin and checkout on MySQL still
 need their own implementation and verification.
 

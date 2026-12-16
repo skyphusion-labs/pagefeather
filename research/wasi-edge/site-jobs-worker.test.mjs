@@ -43,7 +43,7 @@ function fixture() {
   };
   const env = {
     FIXTURE_DB, PF_WASI_SITE_JOBS_ORIGIN: 'https://pagefeather-wasi-000000000000.fastedge.app',
-    PF_DURABLE_SECRET: 'local', PF_MAIL_API_KEY: 'local', PF_MAIL_FROM: 'local', PF_MAIL_TO: 'local',
+    PF_DURABLE_SECRET: 'local', PF_CRON_SECRET: 'a'.repeat(64), PF_MAIL_API_KEY: 'local', PF_MAIL_FROM: 'local', PF_MAIL_TO: 'local',
     PF_MAIL_SUBJECT: 'fixture',
   };
   const commit = (...ids) => db.prepare('INSERT INTO fixture (id, snapshot) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET snapshot = excluded.snapshot').run(JSON.stringify({

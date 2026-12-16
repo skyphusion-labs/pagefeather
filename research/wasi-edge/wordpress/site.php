@@ -23,6 +23,8 @@ $_SERVER['SCRIPT_NAME'] = $pf_site_admin ? '/site/wp-admin/index.php' : ($pf_sit
 $_SERVER['PHP_SELF'] = $_SERVER['SCRIPT_NAME'];
 $_SERVER['QUERY_STRING'] = $pf_site_query ?? '';
 parse_str($_SERVER['QUERY_STRING'], $_GET);
+// The router admits the supported REST paths explicitly.
+unset($_GET['rest_route']);
 $_COOKIE = [];
 foreach (explode(';', PF_WASI_SITE_COOKIE) as $pf_cookie) {
     [$pf_cookie_name, $pf_cookie_value] = array_pad(explode('=', trim($pf_cookie), 2), 2, '');

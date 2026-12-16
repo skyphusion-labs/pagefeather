@@ -196,17 +196,19 @@ def verify_durable(origin, key, results):
     request('anonymous_final_read', 'GET', (404,), credential=None)
 
 
-def verify_cron(origin, bridge, key, previous_revision, results):
+def verify_cron(origin, bridge, bridge_secret, key, cron_key, previous_revision, results):
     tick = origin + '/wordpress/cron'
     scheduler = bridge + '/fixture/cron'
 
     def request(name, url, method, status, *, authenticated=True, revision=None, data=None, decode=False):
         headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
         if authenticated:
-            if url.startswith(origin + '/'):
+            if url == tick:
+                headers['X-Pagefeather-Cron'] = cron_key
+            elif url.startswith(origin + '/'):
                 headers['X-Pagefeather-Probe'] = key
             else:
-                headers['Authorization'] = 'Bearer ' + key
+                headers['Authorization'] = 'Bearer ' + bridge_secret
         if revision is not None:
             headers['If-Match'] = f'"{revision}"'
         start = time.monotonic()
@@ -259,14 +261,14 @@ def verify_cron(origin, bridge, key, previous_revision, results):
         raise RuntimeError('A repeated WordPress cron tick changed the published post')
 
 
-def verify_mail(origin, bridge, key, results, replay_only=False, sandbox=False):
+def verify_mail(origin, bridge, bridge_secret, key, results, replay_only=False, sandbox=False):
     def request(name, url, method, expected, *, authorized=True, decode=True):
         headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
         if authorized:
             if url.startswith(origin + '/'):
                 headers['X-Pagefeather-Probe'] = key
             else:
-                headers['Authorization'] = 'Bearer ' + key
+                headers['Authorization'] = 'Bearer ' + bridge_secret
         start = time.monotonic()
         try:
             response = HTTP.open(Request(url, headers=headers, method=method), timeout=10)
@@ -977,7 +979,7 @@ def verify_site_cache(origin, site_data, results):
 def verify_site_cron(origin, bridge, auth, results):
     title = 'Pagefeather scheduled publication'
     request_headers = {'User-Agent': 'Pagefeather-WASI-fixture/1.0'}
-    probe = {**request_headers, 'X-Pagefeather-Probe': bridge['secret']}
+    probe = {**request_headers, 'X-Pagefeather-Cron': bridge['cron_secret']}
     relay = {**request_headers, 'Authorization': 'Bearer ' + bridge['secret']}
 
     def request(url, expected, headers, data=None, method=None):
@@ -1121,11 +1123,15 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
     with runfile.open('x') as stream:
         json.dump(state, stream)
     bridge = durable or mail or object_cache
-    app_key = bridge['secret'] if bridge else (secrets.token_hex(32) if guest_cache or woo_stages else None)
+    app_key = secrets.token_hex(32)
+    cron_key = durable.get('cron_secret') if durable and (cron or site_cron) else None
+    if (cron or site_cron) and (not isinstance(cron_key, str) or not re.fullmatch(r'[0-9a-f]{64}', cron_key)
+                                or secrets.compare_digest(cron_key, durable['secret'])):
+        raise ValueError('Scheduled tests need a distinct bridge cron_secret')
     binary_path = None
     app_path = None
     peer_path = None
-    secret_path = None
+    key_paths = {}
     signing_path = None
     assets_app_path = None
     assets_binary_path = None
@@ -1144,14 +1150,20 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         print(f'Binary {binary} compiled and matched the uploaded artifact.', flush=True)
 
         app_params = {'binary': binary, 'name': name, 'status': 1}
-        if app_key:
-            slot = {'slot': int(time.time()) - 60, 'value': app_key}
-            secret = client.call('/secrets', 'POST', {'name': name, 'secret_slots': [slot]})
+        key_values = {'PF_PROBE_SECRET': app_key}
+        if bridge:
+            key_values['PF_DURABLE_SECRET'] = bridge['secret']
+        if cron_key:
+            key_values['PF_CRON_SECRET'] = cron_key
+        app_params['secrets'] = {}
+        for key_name, key_value in key_values.items():
+            slot = {'slot': int(time.time()) - 60, 'value': key_value}
+            secret = client.call('/secrets', 'POST', {'name': f'{name}-{key_name.lower()}', 'secret_slots': [slot]})
             secret_id = resource_id(secret)
-            secret_path = f'/secrets/{secret_id}'
-            state['secret_id'] = secret_id
+            key_paths[key_name] = f'/secrets/{secret_id}'
+            state[key_name.lower() + '_id'] = secret_id
             write_state()
-            app_params['secrets'] = {'PF_DURABLE_SECRET': {'id': secret_id}}
+            app_params['secrets'][key_name] = {'id': secret_id}
         if bridge:
             app_params['env'] = {'PF_DURABLE_ORIGIN': bridge['origin']}
             if not site:
@@ -1209,7 +1221,7 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
             asset_name = 'pagefeather-wasi-' + secrets.token_hex(6)
             sidecar = client.call('/apps', 'POST', {
                 'binary': asset_binary, 'name': asset_name, 'status': 1,
-                'env': {'PF_WASI_SITE': '1', 'PF_WASI_ASSETS_ONLY': '1'}, 'secrets': app_params['secrets'],
+                'env': {'PF_WASI_SITE': '1', 'PF_WASI_ASSETS_ONLY': '1'}, 'secrets': {'PF_DURABLE_SECRET': app_params['secrets']['PF_DURABLE_SECRET']},
             })
             assets_app_path = f'/apps/{resource_id(sidecar)}'
             asset_origin = sidecar['url'].rstrip('/')
@@ -1233,18 +1245,18 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         public_ready(origin)
         if durable and not (resume_uploads or cache_revisions or site):
             state['durable'] = {}
-            verify_durable(origin, durable['secret'], state['durable'])
+            verify_durable(origin, app_key, state['durable'])
         if cron:
             state['cron'] = {}
             revision = int(state['durable']['final_read']['etag'].strip('"'))
-            verify_cron(origin, durable['origin'], durable['secret'], revision, state['cron'])
+            verify_cron(origin, durable['origin'], durable['secret'], app_key, cron_key, revision, state['cron'])
         if uploads:
             state['uploads'] = {}
             revision = 4 if resume_uploads else int(state['durable']['final_read']['etag'].strip('"'))
-            verify_uploads(origin, durable['secret'], revision, uploads, state['uploads'], resume_uploads)
+            verify_uploads(origin, app_key, revision, uploads, state['uploads'], resume_uploads)
         if mail:
             state['mail'] = {}
-            verify_mail(origin, mail['origin'], mail['secret'], state['mail'],
+            verify_mail(origin, mail['origin'], mail['secret'], app_key, state['mail'],
                         replay_only=mail_replay, sandbox=mail.get('sandbox') is True)
         if guest_cache:
             state['guest_cache'] = {}
@@ -1317,11 +1329,11 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
                 if row.get('seed_mode', 'sql') != seed_mode or row.get('state_mode', 'rows') != state_mode:
                     raise RuntimeError(f'The WooCommerce fixture did not use the {seed_mode} seed and {state_mode} state')
         else:
-            state['wordpress'] = verify(origin, True, woocommerce)
+            state['wordpress'] = verify(origin, True, woocommerce, probe=app_key)
         write_state()
         state['homepage_request_ms'] = measure_home(origin)
         try:
-            with checked_request(origin + '/wordpress/outbound') as response:
+            with checked_request(origin + '/wordpress/outbound', probe=app_key) as response:
                 state['outbound'] = json.load(response)
         except (OSError, ValueError, RuntimeError) as error:
             state['outbound'] = {'failure': str(error)}
@@ -1335,11 +1347,11 @@ def run(client, artifact, runfile, woocommerce, durable=None, cron=False, mail=N
         cleanup_errors = []
         for resource, path in (('peer', peer_path), ('app', app_path), ('assets_app', assets_app_path),
                                ('binary', binary_path), ('assets_binary', assets_binary_path),
-                               ('replacement_binary', replacement_path), ('secret', secret_path), ('signing_secret', signing_path)):
+                               ('replacement_binary', replacement_path), ('signing_secret', signing_path), *key_paths.items()):
             if path is None:
                 continue
             try:
-                client.delete_verified(path, force=resource in ('secret', 'signing_secret'))
+                client.delete_verified(path, force=resource in key_paths or resource == 'signing_secret')
                 state[resource + '_removed'] = True
             except (OSError, ValueError, RuntimeError) as error:
                 cleanup_errors.append(str(error))

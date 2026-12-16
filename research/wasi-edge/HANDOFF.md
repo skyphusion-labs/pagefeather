@@ -9,7 +9,7 @@ Pagefeather's supported deployments use Cloudflare primitives.
 | Area | Experimental scope and limits |
 | --- | --- |
 | WordPress | The hosted SQLite fixture has served the public homepage, browser assets, login, admin and posts REST routes. Some invocations hit the FastEdge deadline. |
-| Database | SQLite persists signed snapshots through an isolated D1 binding. The Azure MySQL fixture uses an HTTPS relay and Hyperdrive. MySQL administration and transactions across runtime requests remain open. |
+| Database | SQLite persists JSON snapshots through an isolated D1 binding. Snapshots and backups contain password hashes and WordPress signing salts. Bundle checksums detect corruption. Restore only trusted bundles. The Azure MySQL fixture uses an HTTPS relay and Hyperdrive. MySQL administration and transactions across runtime requests remain open. |
 | WooCommerce | The protected SQLite fixture has passed catalog, cart, synthetic bank-transfer checkout, order read-back and one deferred email action. The email calls were intercepted. MySQL checkout remains open. |
 | Media | The SQLite research fixture has stored a PNG and a WOFF2 font through raw REST uploads up to 64 KiB. Browser multipart uploads and a production file store remain open. |
 | Cache | The public WordPress fixture passed guest cache invalidation and private request bypass. Live WooCommerce cache rules remain open. |

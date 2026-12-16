@@ -202,7 +202,9 @@ def restore_site(bridge, seed, bundle, source, destination):
                 if len(rows) != 1 or rows[0][0] != 1:
                     raise ValueError('Invalid site jobs handoff table')
                 receipts = json.loads(rows[0][1])
-                if not isinstance(receipts, list) or len(receipts) > 8:
+                if (not isinstance(receipts, list) or len(receipts) > 8
+                        or any(not isinstance(row, dict) or not {'id', 'state', 'attempts', 'provider_status', 'email_id'} <= row.keys()
+                               or not isinstance(row['id'], str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', row['id']) for row in receipts)):
                     raise ValueError('Invalid site jobs handoff receipts')
             elif has_site_jobs(snapshot):
                 raise ValueError('The site jobs bundle is missing its mail receipts. Export the source again with --handoff-site-jobs')

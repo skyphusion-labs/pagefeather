@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import secrets
 import shutil
 import socket
 import subprocess
@@ -17,14 +18,15 @@ from wordpress import runtime_pin
 
 
 
-def checked_request(url):
+def checked_request(url, probe=None):
     try:
-        return urlopen(url, timeout=10)
+        headers = {'X-Pagefeather-Probe': probe} if probe else {}
+        return urlopen(Request(url, headers=headers), timeout=10)
     except HTTPError as error:
         with error:
             raise RuntimeError(f'{url} returned HTTP {error.code}: {error.read(180)!r}') from None
 
-def verify(origin, have_wordpress, woocommerce=False):
+def verify(origin, have_wordpress, woocommerce=False, *, probe=None):
     for _ in range(80):
         try:
             reply = urlopen(origin + '/', timeout=30)
@@ -51,7 +53,7 @@ def verify(origin, have_wordpress, woocommerce=False):
 
     check(reply)
     check(urlopen(origin + '/', timeout=5))
-    for path, method in (('/missing', 'GET'), ('/', 'POST')):
+    for path, method in (('/missing', 'GET'), ('/', 'POST'), ('/wordpress/proof', 'GET'), ('/wordpress/outbound', 'GET')):
         try:
             with urlopen(Request(origin + path, method=method), timeout=5) as response:
                 raise RuntimeError(f'{method} {path} unexpectedly returned HTTP {response.status}')
@@ -71,7 +73,7 @@ def verify(origin, have_wordpress, woocommerce=False):
                     raise
         return
 
-    with checked_request(origin + '/wordpress/proof') as response:
+    with checked_request(origin + '/wordpress/proof', probe=probe) as response:
         proof = json.load(response)
         expected_wordpress = {
             'wordpress': wp, 'title': 'Pagefeather WASI fixture', 'post_count': 1,
@@ -121,11 +123,13 @@ def main():
         port = listener.getsockname()[1]
     address = f'127.0.0.1:{port}'
 
+    probe = secrets.token_hex(32)
     with tempfile.TemporaryDirectory(prefix='pf-wasi-smoke-') as directory:
         work = Path(directory)
         if args.host == 'fastedge':
             command = [str(runner), 'http', '--port', str(port), '--wasm', str(artifact),
                        '--wasi-http', 'true', '--max-duration', '1000', '-m', str(128 * 1024 * 1024)]
+            command.extend(['--env', 'PF_PROBE_SECRET=' + probe])
             if args.system_allocator:
                 command.extend(['--env', 'USE_ZEND_ALLOC=0'])
         else:
@@ -143,13 +147,14 @@ source = "site.wasm"
             if args.site:
                 shutil.copytree(args.site.resolve(strict=True), work / 'wordpress-site')
                 manifest += 'files = [{ source = "wordpress-site", destination = "/pf-site" }]\n'
+            manifest += f'environment = {{ PF_PROBE_SECRET = "{probe}" }}\n'
             (work / 'spin.toml').write_text(manifest)
             command = [str(runner), 'up', '--listen', address]
 
         with (work / 'host.log').open('w+') as log, subprocess.Popen(
                 command, cwd=work, stdout=log, stderr=log) as server:
             try:
-                verify('http://' + address, bool(args.site or args.embedded_site), args.woocommerce)
+                verify('http://' + address, bool(args.site or args.embedded_site), args.woocommerce, probe=probe)
             except (OSError, RuntimeError, ValueError):
                 log.seek(0)
                 print(log.read()[-4000:])

@@ -70,6 +70,42 @@ def active(directory, api, name):
     return outputs
 
 
+def inventory(api, collection):
+    rows = {}
+    for offset in range(10000):
+        page = api.call(f"/{collection}?limit=1&offset={offset}")[collection]
+        if not page:
+            return rows
+        for row in page:
+            resource = int(row["id"])
+            if resource in rows:
+                raise ValueError(f"Cannot verify complete FastEdge {collection} inventory")
+            rows[resource] = row
+        if len(page) != 1:
+            raise ValueError(f"FastEdge did not honor the {collection} inventory page size")
+    raise ValueError(f"Cannot verify complete FastEdge {collection} inventory")
+
+
+def verify_binary_ownership(api, receipt, previous, actions, artifact):
+    binary_action = actions.get("gcore_fastedge_binary.runtime", [])
+    if previous:
+        expected = {key: int(previous[key]) for key in ("app_id", "binary_id")}
+        if not receipt.is_file() or json.loads(receipt.read_text()) != expected:
+            raise ValueError("This run has no ownership receipt for its current FastEdge binary")
+        if "delete" in binary_action:
+            for app_id, app in inventory(api, "apps").items():
+                if app_id != expected["app_id"] and app.get("binary") == expected["binary_id"]:
+                    raise ValueError("The FastEdge binary is in use by another app")
+    if "create" not in binary_action:
+        return None
+    initial = inventory(api, "binaries")
+    with artifact.open("rb") as stream:
+        checksum = hashlib.file_digest(stream, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
+    if any(row["checksum"].lower() == checksum for row in initial.values()):
+        raise ValueError("The artifact matches an existing FastEdge binary. Build with a new WASI_BUILD_ID.")
+    return initial
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "plan-destroy", "apply", "destroy"))
@@ -92,12 +128,15 @@ def main():
         return
 
     document = read_plan(directory, plan)
-    name, _ = inspect(document, operation)
+    name, actions = inspect(document, operation)
+    artifact = None
     if not destroy:
         artifact = verify_artifact(directory, document)
     previous = active(directory, api, name)
     if destroy and not previous:
         raise ValueError("No disposable deployment is present in Terraform state")
+    receipt = directory / "fastedge-binary-ownership.json"
+    initial = verify_binary_ownership(api, receipt, previous, actions, artifact)
     terraform(directory, "apply", "-input=false", str(plan))
     if destroy:
         if terraform(directory, "state", "list", capture=True).strip():
@@ -107,12 +146,19 @@ def main():
         print(json.dumps(checks))
         if not all(checks.values()):
             raise ValueError("FastEdge still reports a destroyed resource")
+        receipt.unlink()
         return
 
     check = import_module("terraform-check")
     _, deployment = check.read_live_deployment(directory, artifact, api)
     if previous and int(previous["app_id"]) != deployment["app_id"]:
         raise ValueError("The deployment did not preserve the FastEdge app identity")
+    if initial is not None and deployment["binary_id"] in initial:
+        raise ValueError("FastEdge reused an existing binary. Terraform cleanup remains disabled for this state.")
+    temporary = receipt.with_suffix(".tmp")
+    with temporary.open("x") as stream:
+        json.dump({key: deployment[key] for key in ("app_id", "binary_id")}, stream)
+    temporary.replace(receipt)
     print(json.dumps(deployment))
 
 

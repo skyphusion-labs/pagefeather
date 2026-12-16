@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import worker from './durable-worker.mjs';
 
@@ -9,6 +10,7 @@ if (!crypto.subtle.timingSafeEqual) {
 const database = new DatabaseSync(':memory:');
 database.exec(`CREATE TABLE fixture (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL, revision INTEGER NOT NULL);
 CREATE TABLE site_asset (digest TEXT PRIMARY KEY, content BLOB NOT NULL) STRICT;`);
+database.exec(readFileSync(new URL('./site-login-budget.sql', import.meta.url), 'utf8'));
 const fixture = {
   prepare(query) {
     return {
@@ -87,3 +89,16 @@ assert.equal((await send(rejected.download)).status, 404);
 assert.equal((await send('/fixture')).headers.get('etag'), '"3"');
 
 console.log('D1 SQL passed the initial commit, stale rejection, concurrent writes, and compatibility controls');
+
+assert.equal((await send('/fixture/login-budget', 'POST', '', undefined, false)).status, 404);
+const frozenNow = Date.now;
+try {
+  Date.now = () => 60_000;
+  const attempts = await Promise.all(Array.from({ length: 34 }, () => send('/fixture/login-budget', 'POST', '')));
+  assert.equal(attempts.filter(reply => reply.status === 204).length, 30);
+  assert.equal(attempts.filter(reply => reply.status === 429).length, 4);
+  Date.now = () => 120_000;
+  assert.equal((await send('/fixture/login-budget', 'POST', '')).status, 204);
+} finally {
+  Date.now = frozenNow;
+}

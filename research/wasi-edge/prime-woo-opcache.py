@@ -35,7 +35,7 @@ def main():
         port = listener.getsockname()[1]
     key = secrets.token_hex(32)
     config = {
-        "PF_DURABLE_SECRET": key,
+        "PF_PROBE_SECRET": key,
         "PF_WASI_WOO_SNAPSHOT_SECRET": secrets.token_hex(32),
         "PF_WASI_WOO_STAGES": "1",
         "PF_WASI_BINARY_SEED": "1",
