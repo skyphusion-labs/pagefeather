@@ -1,7 +1,7 @@
 """Local tests for preparing and operating a Wasmer deployment."""
 
 import argparse
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
 import io
@@ -17,6 +17,7 @@ from urllib.error import URLError
 
 import bundle
 import diagnostics
+import firewall
 
 spec = importlib.util.spec_from_file_location('deploy_example', Path(__file__).with_name('deploy-example.py'))
 example = importlib.util.module_from_spec(spec)
@@ -182,6 +183,41 @@ class DeploymentTest(unittest.TestCase):
                   'persistent_uploads': False, 'public': False, 'database': {'cipher': 'TLS_AES_256_GCM_SHA384'},
                   'origin_matches': False}
         self.assertEqual(diagnostics.wordpress_checks(status, self.config, False, None), ['stored_origin'])
+
+    def test_firewall_plan_includes_preview_and_preserves_existing_addresses(self):
+        self.record_app()
+        provider = Mock()
+        provider.origin.return_value = self.origin
+        provider.versions.return_value = {'dav_fixture': {'url': 'https://preview.id.wasmer.app', 'active': False}}
+        existing = self.run / 'firewall.tfvars.json'
+        existing.write_text(json.dumps({'additional_firewall_ipv4': ['8.8.8.8']}))
+        responses = [
+            (200, {'ip': '1.1.1.1'}), (200, {'ip': '1.1.1.1'}), (200, {'database': {'cipher': 'cipher'}}),
+            (200, {'ip': '9.9.9.9'}), (200, {'ip': '9.9.9.9'}),
+            (502, {'error': 'mysqli_sql_exception', 'client_ip': '1.0.0.1'}),
+        ]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(example, 'Wasmer', return_value=provider), patch.object(example, 'token', return_value='fixture'), \
+                patch.object(firewall, 'app_request', side_effect=responses) as probe, \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            example.operation(self.args('firewall-plan', samples=2, version=['dav_fixture'], existing=existing))
+        self.assertEqual(json.loads(stdout.getvalue()), {'additional_firewall_ipv4': ['1.0.0.1', '1.1.1.1', '8.8.8.8', '9.9.9.9']})
+        self.assertIn('Azure reported denied client IPv4 1.0.0.1', stderr.getvalue())
+        self.assertEqual([call.args[0] for call in probe.call_args_list],
+                         [self.origin] * 3 + ['https://preview.id.wasmer.app'] * 3)
+        provider.cli.assert_not_called()
+        provider.set_secrets.assert_not_called()
+
+    def test_firewall_plan_refuses_special_addresses_before_printing_rules(self):
+        self.record_app()
+        provider = Mock()
+        provider.origin.return_value = self.origin
+        stdout = io.StringIO()
+        with patch.object(example, 'Wasmer', return_value=provider), patch.object(example, 'token', return_value='fixture'), \
+                patch.object(firewall, 'app_request', return_value=(200, {'ip': '0.0.0.0'})), redirect_stdout(stdout):
+            with self.assertRaisesRegex(ValueError, 'public IPv4'):
+                example.operation(self.args('firewall-plan', samples=1, version=[], existing=None))
+        self.assertEqual(stdout.getvalue(), '')
 
     def test_existing_unrelated_app_is_refused(self):
         provider = Mock()

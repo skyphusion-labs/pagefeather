@@ -16,6 +16,7 @@ from urllib.error import URLError
 sys.dont_write_bytecode = True
 from bundle import DbError, REGIONS, digest, package_digest, prepare, private_json, save_private, site_origin  # noqa: E402
 from diagnostics import diagnose, wordpress_checks  # noqa: E402
+from firewall import plan as firewall_plan  # noqa: E402
 from releases import Releases  # noqa: E402
 import site_transfer  # noqa: E402
 from volume import UploadVolume, uploads_volume  # noqa: E402
@@ -88,6 +89,9 @@ def operation(args):
         print(f'App {identity} is already absent')
         return
     origin = provider.origin(app, config, package)
+    if args.command == 'firewall-plan':
+        print(json.dumps(firewall_plan(provider, app, origin, credentials, args), indent=2))
+        return
     if recovery and recovery['phase'] == 'ready' and config['persistent_uploads']:
         current_volume = uploads_volume(provider, app, package)
         if current_volume['volume_id'] != recovery.get('volume_id'):
@@ -269,6 +273,12 @@ def main():
     egress = actions.add_parser('egress')
     egress.add_argument('run', type=Path)
     egress.add_argument('--version', help='Probe a staged version belonging to this app')
+    firewall = actions.add_parser('firewall-plan', help='Collect observed IPv4 addresses for Azure Terraform review')
+    firewall.add_argument('run', type=Path)
+    firewall.add_argument('--version', action='append', default=[], help='Include a preview version of this app')
+    firewall.add_argument('--samples', type=int, choices=range(1, 11), default=3,
+                          metavar='1-10', help='HTTPS requests per hostname (default: 3)')
+    firewall.add_argument('--existing', type=Path, help='Keep the IPv4 addresses from an existing Terraform JSON fragment')
     update = actions.add_parser('update', help='Verify a prepared candidate before activating it')
     update.add_argument('run', type=Path)
     update.add_argument('candidate', type=Path)

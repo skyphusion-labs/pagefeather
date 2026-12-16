@@ -10,7 +10,11 @@ locals {
     for c in data.cloudflare_ip_ranges.this.ipv4_cidrs :
     "cf-${replace(replace(c, ".", "_"), "/", "-")}" => { start = cidrhost(c, 0), end = cidrhost(c, -1) }
   }
-  firewall_rules = var.firewall_open_all ? { allow-all = { start = "0.0.0.0", end = "255.255.255.255" } } : local.cf_rules
+  additional_rules = {
+    for ip in var.additional_firewall_ipv4 :
+    "additional-${replace(ip, ".", "-")}" => { start = ip, end = ip }
+  }
+  firewall_rules = var.firewall_open_all ? { allow-all = { start = "0.0.0.0", end = "255.255.255.255" } } : merge(local.cf_rules, local.additional_rules)
 
   # Server parameters the runtime needs.
   parameters = merge({
@@ -73,6 +77,11 @@ resource "azurerm_mysql_flexible_server" "this" {
     precondition {
       condition     = var.firewall_open_all || length(local.cf_rules) > 0
       error_message = "The Cloudflare IPv4 range list is empty. Refusing to configure a server without its firewall allowlist."
+    }
+
+    precondition {
+      condition     = !var.firewall_open_all || length(var.additional_firewall_ipv4) == 0
+      error_message = "Use additional_firewall_ipv4 with the allowlist, without firewall_open_all."
     }
 
     # Azure picks the zones; a plan must not try to move them back.

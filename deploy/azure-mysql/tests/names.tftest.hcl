@@ -80,3 +80,46 @@ run "max_connections_341_on_test_none_on_prod" {
     error_message = "test.tfvars sets max_connections 341 (CR #2612); prod.tfvars sets none."
   }
 }
+
+run "additional_addresses_keep_cloudflare_rules" {
+  command = plan
+
+  variables {
+    additional_firewall_ipv4 = ["1.1.1.1", "9.9.9.9", "1.1.1.1"]
+  }
+
+  assert {
+    condition     = length(azurerm_mysql_flexible_server_firewall_rule.this) == 4
+    error_message = "The two unique additional addresses must keep both Cloudflare rules."
+  }
+
+  assert {
+    condition = alltrue([
+      for ip in var.additional_firewall_ipv4 :
+      azurerm_mysql_flexible_server_firewall_rule.this["additional-${replace(ip, ".", "-")}"].start_ip_address == ip
+      && azurerm_mysql_flexible_server_firewall_rule.this["additional-${replace(ip, ".", "-")}"].end_ip_address == ip
+    ])
+    error_message = "The start and end of each additional rule must be the same individual address."
+  }
+}
+
+run "allow_azure_services_sentinel_is_refused" {
+  command = plan
+
+  variables {
+    additional_firewall_ipv4 = ["0.0.0.0"]
+  }
+
+  expect_failures = [var.additional_firewall_ipv4]
+}
+
+run "additional_addresses_cannot_be_combined_with_open_all" {
+  command = plan
+
+  variables {
+    firewall_open_all        = true
+    additional_firewall_ipv4 = ["1.1.1.1"]
+  }
+
+  expect_failures = [azurerm_mysql_flexible_server.this]
+}
