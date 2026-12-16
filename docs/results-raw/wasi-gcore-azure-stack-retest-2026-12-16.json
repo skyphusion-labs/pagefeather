@@ -1,0 +1,785 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2734,
+  "source_commit": "06c44921",
+  "vantage": "Operator laptop over HTTPS to a generated FastEdge hostname, with native MySQL and direct D1 read-back",
+  "fastedge_plan": "PAYG EUR",
+  "terraform_version": "1.17.3",
+  "gcore_provider": "0.37.3",
+  "azurerm_provider": "4.81.0",
+  "cloudflare_provider": "5.30.0",
+  "azure": {
+    "region": "eastus",
+    "sku": "B_Standard_B1ms",
+    "server_version": "8.0.46-azure",
+    "verified_tls_cipher": "TLS_AES_128_GCM_SHA256",
+    "resources_applied": 22,
+    "firewall_rules": 16,
+    "wordpress_installed": true,
+    "sql_write_read_back": true,
+    "backup_restored_to_fresh_schema": true,
+    "restore_user_and_post_verified": true,
+    "second_dump_clean_and_matched": true
+  },
+  "relay": {
+    "adapter": "Hyperdrive",
+    "upstream_tls": "VERIFY_IDENTITY",
+    "worker_placement": "azure:eastus",
+    "observed_placement": "remote-IAD",
+    "batch_queries": 17,
+    "direct_batch_timings_ms": [
+      263,
+      270,
+      277,
+      268
+    ],
+    "unauthenticated_query_rejected": true,
+    "cross_request_transaction_rejected": true
+  },
+  "before_targeted_placement": [
+    {
+      "php_control": 200,
+      "mysql_private": 404,
+      "mysql_bridge": 200,
+      "mysql_wordpress": 532,
+      "sqlite_wordpress": 200
+    },
+    {
+      "php_control": 200,
+      "mysql_private": 404,
+      "mysql_bridge": 502,
+      "mysql_wordpress": 532,
+      "sqlite_wordpress": 200
+    },
+    {
+      "php_control": 200,
+      "mysql_private": 404,
+      "mysql_bridge": 200,
+      "mysql_wordpress": 532,
+      "sqlite_wordpress": 200
+    }
+  ],
+  "live_attempts_after_targeted_placement": {
+    "check-azure-write-1": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11665,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 116.6,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 100.3,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 193.1,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 991.0,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 897.4,
+          "build": "7851f3138616",
+          "cache": "MISS",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-initial-1": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11665,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 218.9,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 194.1,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 376.6,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 1140.5,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 845.6,
+          "build": "7851f3138616",
+          "cache": "MISS",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-placed-1": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11665,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 128.5,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 109.0,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 299.1,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 844.6,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 695.2,
+          "build": "7851f3138616",
+          "cache": "MISS",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-placed-2": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11665,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 199.4,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 333.0,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 570.3,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 502,
+          "ms": 880.3,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 835.8,
+          "build": "7851f3138616",
+          "cache": "MISS",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-placed-3": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11665,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 247.2,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 93.9,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 502.0,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 1247.7,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 336.3,
+          "build": "7851f3138616",
+          "cache": "HIT",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-placed-4": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11665,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 127.2,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 97.3,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 276.9,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 905.5,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 706.8,
+          "build": "7851f3138616",
+          "cache": "MISS",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-placed-5": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11665,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 117.8,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 91.4,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 227.2,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 1035.8,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 247.1,
+          "build": "7851f3138616",
+          "cache": "HIT",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-restore-1": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11667,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 106.4,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 98.0,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 500.9,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 532,
+          "ms": 1178.8,
+          "build": null,
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 708.4,
+          "build": "7851f3138616",
+          "cache": "MISS",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-restore-2": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11667,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 115.3,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 89.9,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 537.8,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 502,
+          "ms": 803.8,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 360.7,
+          "build": "7851f3138616",
+          "cache": "HIT",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-restore-3": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11667,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 106.3,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 85.8,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 370.1,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 532,
+          "ms": 1106.6,
+          "build": null,
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 785.1,
+          "build": "7851f3138616",
+          "cache": "MISS",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-restore-4": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11667,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 113.5,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 114.4,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 284.1,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 948.9,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 365.7,
+          "build": "7851f3138616",
+          "cache": "HIT",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-rollback-1": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11667,
+        "sha256": "19e25dfdfb554d6c4ab2f63f1e263fb9bfcfe04fdd172c4985faa69ce249c724"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 149.8,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 118.7,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 336.7,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 680.9,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 726.2,
+          "build": "7851f3138616",
+          "cache": "MISS",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-update-1": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11666,
+        "sha256": "7a8045cc20aea341bf2fbeb27727af3b87b640238b8e668cc4dceca256c6b633"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 106.5,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": false
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 88.5,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 212.1,
+          "build": "7851f3138616",
+          "cache": null,
+          "no_store": true,
+          "passed": false
+        },
+        "mysql_wordpress": {
+          "status": 532,
+          "ms": 1176.9,
+          "build": null,
+          "cache": null,
+          "no_store": false,
+          "passed": false
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 765.6,
+          "build": "5ec97d8a4c7c",
+          "cache": "MISS",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    },
+    "check-update-2": {
+      "deployment": {
+        "app_id": 4942,
+        "binary_id": 11666,
+        "sha256": "7a8045cc20aea341bf2fbeb27727af3b87b640238b8e668cc4dceca256c6b633"
+      },
+      "checks": {
+        "php_control": {
+          "status": 200,
+          "ms": 103.0,
+          "build": "5ec97d8a4c7c",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_private": {
+          "status": 404,
+          "ms": 88.1,
+          "build": "5ec97d8a4c7c",
+          "cache": null,
+          "no_store": false,
+          "passed": true
+        },
+        "mysql_bridge": {
+          "status": 200,
+          "ms": 286.0,
+          "build": "5ec97d8a4c7c",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "mysql_wordpress": {
+          "status": 200,
+          "ms": 808.4,
+          "build": "5ec97d8a4c7c",
+          "cache": null,
+          "no_store": true,
+          "passed": true
+        },
+        "sqlite_wordpress": {
+          "status": 200,
+          "ms": 314.7,
+          "build": "5ec97d8a4c7c",
+          "cache": "HIT",
+          "no_store": true,
+          "passed": true
+        }
+      }
+    }
+  },
+  "negative_artifact_control": "Supplying the replacement component before its apply exited nonzero.",
+  "sqlite_independent_readback": {
+    "revision": 1,
+    "post_found": true
+  },
+  "sqlite_cache": {
+    "guest": {
+      "status": 200,
+      "cache": "MISS",
+      "build": "7851f3138616"
+    },
+    "repeat": {
+      "status": 200,
+      "cache": "HIT",
+      "build": "7851f3138616"
+    },
+    "cart": {
+      "status": 200,
+      "cache": "BYPASS",
+      "build": "7851f3138616"
+    }
+  },
+  "cleanup": {
+    "azure_group_absent": true,
+    "azure_managed_state_empty": true,
+    "fastedge_app_and_binaries_absent": 4,
+    "fastedge_secret_absent": true,
+    "cloudflare": {
+      "worker_absent": true,
+      "d1_absent": true,
+      "source_hyperdrive_absent": true,
+      "restored_hyperdrive_absent": true
+    }
+  },
+  "shared_conformance_bucket_used": false
+}

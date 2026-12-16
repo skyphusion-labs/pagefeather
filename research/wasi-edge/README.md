@@ -942,6 +942,11 @@ state contains the FastEdge secret ID.
    `FIXTURE_DB` D1 binding to run the SQLite fixture through the same
    bridge. Use the `fixture` and `site_asset` schema from the public
    WordPress fixture. The Worker uses the checked-in MySQL client.
+   For the East US fixture, set Worker placement to `azure:eastus`
+   using the [regional placement configuration](https://developers.cloudflare.com/workers/configuration/placement/).
+   With default placement, three hosted WordPress requests timed out.
+   With regional placement, four of five returned a full page. One
+   request returned HTTP 502. The runtime still has a request deadline.
 4. Stage the pinned fixture with `wordpress.py stage --mysql-bridge`
    and the existing `--binary-seed` option. Warm the
    native WordPress fixture by requesting its homepage. Run
@@ -968,13 +973,37 @@ state contains the FastEdge secret ID.
    must return the MySQL database name, version and prefixed marker.
    `/wordpress/mysql/site` must return the synthetic WordPress post
    inside a complete HTML document. A request without the header must
-   return 404.
+   return 404. For the combined fixture, run the check below after each
+   apply. The probe file contains only the private probe key.
+
+   ```bash
+   python3 research/wasi-edge/terraform-check.py \
+     --tf-dir "$fastedge_state_dir" --artifact "$component_path" \
+     --token-file "$fastedge_token_file" --probe-file "$probe_key_file" \
+     --build "$build_id" --mysql-database wordpress \
+     --mysql-marker "$marker" --mysql-title "$mysql_post_title" \
+     --sqlite-title "$sqlite_post_title"
+   ```
+
+   The check compares the applied SHA-256 and provider binary checksum
+   with the local artifact. It checks the build header on PHP, Azure
+   MySQL, and SQLite responses. Each request reports its status and
+   time. A failed check exits nonzero.
 7. For an update, change the artifact path and review the plan.
    The module updates the same app and replaces its binary. For a
    rollback, plan and apply again with the saved previous artifact.
    Check the build header and a persisted post after each switch.
    Keep prior artifacts available for this operation.
-8. Review and apply a destroy plan in the disposable state. Verify
+8. To exercise an Azure restore, dump the disposable WordPress schema
+   over TLS with `mysqldump --single-transaction --no-tablespaces
+   --set-gtid-purged=OFF`. Keep the client options and dump private.
+   The fixture account can dump its schema. If your client supports
+   masking policies, set `--skip-masking-policies` to skip the
+   server-wide policy query. Restore the dump into an empty schema
+   with a separate TLS user. Check the expected post and WordPress
+   user in MySQL, then bind the relay to the restored schema. Run the
+   combined check with the restored schema name as `--mysql-database`.
+9. Review and apply a destroy plan in the disposable state. Verify
    the FastEdge app and binaries are gone through the API, then
    remove the disposable secret. Remove the relay Worker, Hyperdrive
    binding, D1 database and Azure fixture. Verify their absence.

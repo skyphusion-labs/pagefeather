@@ -109,6 +109,18 @@ transaction fidelity, WooCommerce checkout and a fresh hosted
 install remain open before CLI integration.
 [Live Azure MySQL and Terraform results](../../docs/results-raw/wasi-gcore-azure-mysql-2026-12-16.json)
 
+A second Terraform run provisioned a fresh Azure server and installed
+WordPress over verified TLS. Targeted relay placement near East US
+improved the MySQL homepage from zero of three successful attempts
+to four of five. A write through the relay was confirmed over native
+MySQL. The same FastEdge app passed update and rollback with both
+database fixtures. A logical dump restored the WordPress user and post
+to an empty Azure schema. The restored homepage passed on its fourth
+attempt. D1 read-back and guest cache controls passed with the MySQL
+fixture active. The MySQL homepage still has intermittent failures.
+The deployment and check cover the protected fixture routes.
+[Fresh Azure MySQL and FastEdge operations results](../../docs/results-raw/wasi-gcore-azure-stack-retest-2026-12-16.json)
+
 The jobs-enabled public site accepted a protected scheduled mail
 fixture and refused duplicate registration. Its live scheduler
 removed the WordPress event and committed its mail intent in D1
