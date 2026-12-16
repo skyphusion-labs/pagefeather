@@ -231,6 +231,12 @@ with internal status 3020 in all three hosted runs.
 The same packed component completed the mail job locally at 134,217,728
 bytes. The local runner reproduced the hosted error at 128,000,000 bytes.
 The trace showed a failed memory allocation during VFS decompression.
-The SQLite fixture uses signed snapshots and a synthetic bank transfer.
+A second build used the known file size to allocate a decompression
+buffer once and packed the archive at deflate level 6. On hosted PAYG,
+the same fixture completed checkout, order read-back, and the deferred
+email action with zero source compilations and two intercepted mail
+calls. This fixture uses signed SQLite snapshots and a synthetic bank
+transfer. General WooCommerce use, external mail delivery, and MySQL
+checkout remain outside this result.
 
 [FastEdge WooCommerce file OPcache results](../../docs/results-raw/wasi-gcore-woo-opcache-2026-12-16.json)

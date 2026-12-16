@@ -31,7 +31,7 @@ index 8b66257..9494bc8 100644
 @@ -16,0 +17 @@ wasi = "0.11.0"
 +miniz_oxide = "=0.8.9"
 diff --git a/src/embed/linked_storage.rs b/src/embed/linked_storage.rs
-index 396a004..7a0e6f0 100644
+index 396a004..7ec5c97 100644
 --- a/src/embed/linked_storage.rs
 +++ b/src/embed/linked_storage.rs
 @@ -5,0 +6 @@ use std::{
@@ -44,7 +44,7 @@ index 396a004..7a0e6f0 100644
 +    }
 +}
 +
-@@ -38,2 +46,15 @@ impl NodeFileBody for InnerNode {
+@@ -38,2 +46,23 @@ impl NodeFileBody for InnerNode {
 -    fn content(&self) -> &[u8] {
 -        unsafe { std::slice::from_raw_parts(std::mem::transmute(self.dir_or_file), self.count) }
 +    fn len(&self) -> usize {
@@ -58,15 +58,23 @@ index 396a004..7a0e6f0 100644
 +        if stored.len() == length {
 +            return Ok(Cow::Borrowed(stored));
 +        }
-+        match miniz_oxide::inflate::decompress_to_vec_with_limit(stored, length) {
-+            Ok(data) if data.len() == length => Ok(Cow::Owned(data)),
-+            _ => Err(wasi::ERRNO_IO),
++        // The packed inode already tells us its decoded size. Reserve once
++        // to avoid retaining both the old and new buffer during growth.
++        let mut data = Vec::new();
++        data.try_reserve_exact(length).map_err(|_| wasi::ERRNO_NOMEM)?;
++        data.resize(length, 0);
++        let size = miniz_oxide::inflate::decompress_slice_iter_to_slice(
++            &mut data, std::iter::once(stored), false, false,
++        ).map_err(|_| wasi::ERRNO_IO)?;
++        if size != length {
++            return Err(wasi::ERRNO_IO);
 +        }
-@@ -160,2 +181,8 @@ impl Storage for LinkedStorage {
++        Ok(Cow::Owned(data))
+@@ -160,2 +189,8 @@ impl Storage for LinkedStorage {
 -            let content_len = content.len();
 -            let content = Box::new(content);
 +            let length: u32 = content.len().try_into().expect("file exceeds 4 GiB");
-+            let packed = miniz_oxide::deflate::compress_to_vec(&content, 1);
++            let packed = miniz_oxide::deflate::compress_to_vec(&content, 6);
 +            let payload = if packed.len() < content.len() { packed } else { content };
 +            let mut stored = Vec::with_capacity(4 + payload.len());
 +            stored.extend_from_slice(&length.to_le_bytes());
