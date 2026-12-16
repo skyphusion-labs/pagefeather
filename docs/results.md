@@ -1092,6 +1092,7 @@ provider still need verification.
 | Gcore WASI WooCommerce SQLite order tables, first app | FastEdge PAYG EUR | 2026-12-16 | n/a | Run the signed checkout harness on the WooCommerce order-table fixture. | Catalog, add, signature rejection, and cart passed. Checkout returned 532 with internal status 3010. |
 | Gcore WASI WooCommerce SQLite order tables, second app | FastEdge PAYG EUR | 2026-12-16 | n/a | Repeat the same order-table artifact on a fresh app. | Catalog, add, signature rejection, and cart passed. Checkout returned 532 with internal status 3010. |
 | Gcore WASI WooCommerce SQLite order tables, repository fixture | FastEdge PAYG EUR | 2026-12-16 | n/a | Build the seed with `--woocommerce-hpos` and run the same checkout harness. | Catalog, add, signature rejection, and cart passed. Checkout returned 532 with internal status 3010. Provider reads found no remaining disposable apps, binaries, or secrets from the three tests. |
+| WASI WooCommerce address preparation with order tables | local FastEdge Run 0.23.0 arm64, 128 MiB | 2026-12-16 | n/a | Compare direct checkout on the same artifact against a cart customer update followed by checkout. Test an ordinary checkout PUT as a separate control. | The cart update saved the address without creating an order. Both POST checkouts saved and restored the same $12.00 order. Dispatch took 901.35 ms directly and 888.71 ms after preparation. The extra preparation request took 122.44 ms in dispatch alone. The PUT control did not save the billing address. |
 
 [Live public WordPress cache results](results-raw/wasi-gcore-public-cache-2026-12-16.json)
 
@@ -1162,3 +1163,5 @@ provider still need verification.
 [FastEdge WooCommerce Store API route context results](results-raw/wasi-gcore-woo-route-context-2026-12-16.json)
 
 [FastEdge WooCommerce SQLite order-table results](results-raw/wasi-gcore-woo-hpos-2026-12-16.json)
+
+[Local WooCommerce customer preparation results](results-raw/wasi-gcore-woo-customer-prep-2026-12-16.json)
