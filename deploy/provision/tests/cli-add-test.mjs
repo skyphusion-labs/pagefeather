@@ -466,6 +466,34 @@ async function runWith(api, tf, over = {}) {
   ok('1802 check on and failing: the password appears exactly once in all output', typeof pw === 'string' && pw.length >= 12 && count(all, pw) === 1);
   ok('1802 check on and failing: the hint reads the token from its file', /SPIKE_TOKEN="\$\(cat '/.test(errText) && errText.includes(tf));
 }
+// #2827: the CLI's authenticated post-install probe must stay on the site host.
+{
+  const api = fakeApi();
+  const tf = join(dir, 'redirect.token');
+  const requested = [];
+  const target = 'https://unrelated.example/landing';
+  const checkFetch = async (url, init = {}) => {
+    requested.push({ url, headers: new Headers(init.headers) });
+    if (!new Headers(init.headers).has('x-spike-token')) return new Response('ready');
+    // Model fetch following Location when the caller does not explicitly stop it.
+    if (init.redirect !== 'manual') {
+      requested.push({ url: target, headers: new Headers(init.headers) });
+      return new Response('redirect destination', { headers: { 'x-d1-failures': '0' } });
+    }
+    return new Response(null, { status: 302, headers: { location: target } });
+  };
+  const output = [];
+  const r = await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf), env({ POST_CHECK: '1', POST_CHECK_WAIT_S: '0', WOO_ACTIVE: '0' }),
+    { out: () => {}, err: (m) => output.push(m), provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 }, checkFetch, checkClock: { sleep: async () => {}, retryMs: 0 } });
+  const token = readFileSync(tf, 'utf8').trim();
+  const operator = requested.filter((q) => q.headers.get('x-spike-token') === token);
+  ok('2827 CLI: the authenticated probe stays on the installed site host', operator.length > 0 &&
+    requested.every((q) => new URL(q.url).hostname === 'atest.skyphusionwp.dev'));
+  const log = output.join('\n');
+  ok('2827 CLI: a cross-host redirect fails the check and identifies its host without printing the token',
+    r.exitCode === 1 && r.check.ok === false && !r.check.pending &&
+    /post-install check FAILED/.test(log) && log.includes('unrelated.example') && !log.includes(token));
+}
 rmSync(dir, { recursive: true, force: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
