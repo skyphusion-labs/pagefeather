@@ -118,16 +118,19 @@ def _props(d):
     return (p.get("startIpAddress"), p.get("endIpAddress")) if isinstance(p, dict) else (None, None)
 
 
-def open_rule(arm, subscription, host, stem, ip, groups=None, sleep=time.sleep, polls=12):
+def open_rule(arm, subscription, host, stem, ip, groups=None, sleep=time.sleep, polls=12, *, clock=time.monotonic, on_ready=None):
     """MUST 14: PUT the one-address rule named by the stem, then read it back until it answers 200 with start == end == ip. Raises Refused; on a refusal after the PUT the caller closes the rule."""
     ip = validate_ip(ip)
     url = rule_url(subscription, host, stem, groups)
+    started = clock()
     c, _ = arm.call("PUT", url, {"properties": {"startIpAddress": ip, "endIpAddress": ip}})
     if c not in (200, 201, 202):
         raise Refused("FW_PUT_FAILED", "the firewall rule was not accepted")
     for _ in range(polls):
         c, d = arm.call("GET", url)
         if c == 200:
+            if on_ready is not None:
+                on_ready(int(clock() - started))
             if _props(d) != (ip, ip) or d.get("name") != stem:
                 raise Refused("FW_READBACK_DIFFERS", "the firewall rule read back is not the one address that was set")
             return True
@@ -148,26 +151,36 @@ def closure_pair(arm, subscription, groups=None):
     return arm_get, arm_delete
 
 
-def close_rule_confirmed(arm, subscription, host, stem, groups=None, sleep=time.sleep, quiet=12, polls=60, gap=10):
-    """MUST 14, ernst r2780-1 finding 3: remove the rule named by the stem WITHOUT trusting a 404 read. An accepted PUT (202) can finish after the poll gave up, so a 404 now proves nothing.
-    Send the DELETE by name, then read the rule `quiet` times in a row (`gap` seconds apart); a read of 200 sends the DELETE again and starts the count over. True only when the rule read 404
-    `quiet` times running. How long Azure takes to finish a PUT is NOT measured (the first canary measures it); `quiet` x `gap` is a guess that errs long. Any other answer is not gone.
-    The caller has already passed the stem and server through the ownership checks; `rule_url` checks them again."""
-    url = rule_url(subscription, host, stem, groups)
-    arm.call("DELETE", url)
-    clean = 0
+def close_rule_confirmed(arm, subscription, host, stem, groups=None, sleep=time.sleep, **options):
+    """Confirm the close of a single rule."""
+    return close_rules_confirmed(arm, subscription, {stem: host}, groups, sleep, **options)[stem]
+
+
+def close_rules_confirmed(arm, subscription, hosts, groups=None, sleep=time.sleep, quiet=12, polls=60, gap=10):
+    """Confirm each owned rule is gone (MUST 14). An accepted PUT can finish after an initial 404.
+
+    Send every DELETE first. Share the sleep between rounds of reads and track consecutive 404s per stem.
+    A matching 200 sends another DELETE. Any non-404 resets that stem's count.
+    """
+    urls = {stem: rule_url(subscription, host, stem, groups) for stem, host in hosts.items()}
+    clean = dict.fromkeys(urls, 0)
+    for url in urls.values():
+        arm.call("DELETE", url)
     for _ in range(polls):
-        c, d = arm.call("GET", url)
-        if c == 404:
-            clean += 1
-            if clean >= quiet:
-                return True
-        else:
-            clean = 0
-            if c == 200 and isinstance(d, dict) and d.get("name") == stem:
-                arm.call("DELETE", url)
+        for stem, url in urls.items():
+            if clean[stem] >= quiet:
+                continue
+            c, d = arm.call("GET", url)
+            if c == 404:
+                clean[stem] += 1
+            else:
+                clean[stem] = 0
+                if c == 200 and isinstance(d, dict) and d.get("name") == stem:
+                    arm.call("DELETE", url)
+        if all(count >= quiet for count in clean.values()):
+            break
         sleep(gap)
-    return False
+    return {stem: count >= quiet for stem, count in clean.items()}
 
 
 def oidc_exchange(env, transport=urllib_transport):

@@ -70,6 +70,12 @@ class World:
         self.extra_instances = list(opt.get("extra_instances", []))
         self.created = []
         self.pending, self.arm_gets = {}, 0     # an ARM rule that is accepted (202) and appears only after `late_rule` reads
+        self.arm_calls, self.sleeps = [], []
+        self.elapsed = 0
+
+    def sleep(self, secs):
+        self.sleeps.append(secs)
+        self.elapsed += secs
 
     # --- Cloudflare
     def groups(self):
@@ -202,7 +208,9 @@ class World:
         key = url.split("?")[0].split("/", 4)[4] if url.count("/") >= 4 else ""
         if method == "PUT":
             if headers.get("if-none-match") == "*" and key in self.r2:
-                if not self.opt.get("ignore_inm"):
+                if key == R.RECORD_PREFIX + RUN + "/probe" and self.opt.get("fail_second_probe"):
+                    return 503, b""
+                if not (self.opt.get("ignore_inm") or (key == R.LOCK_KEY and self.opt.get("ignore_lock_inm"))):
                     return 412, b""
             self.r2[key] = body
             return 200, b""
@@ -220,7 +228,9 @@ class World:
     def arm_transport(self, method, url, headers, body):
         self.calls += 1
         name = url.split("/firewallRules/")[1].split("?")[0]
+        self.arm_calls.append((method, name))
         if method == "PUT":
+            self.elapsed += self.opt.get("put_secs", 0)
             if self.opt.get("late_rule"):
                 self.pending[name] = json.loads(body)["properties"]
                 return 202, b"{}"
@@ -280,7 +290,7 @@ def env_for(kinds, **over):
 def make_ctx(world, env, out, workers=1):
     reset_broker()
     root = tempfile.mkdtemp(prefix="run-", dir=TMP)
-    return T.Ctx(env, out, consts=CONSTS, run_root=root, r2_transport=world.r2_transport, arm_transport=world.arm_transport, oidc_transport=world.oidc_transport, sleep=lambda s: None,
+    return T.Ctx(env, out, consts=CONSTS, run_root=root, r2_transport=world.r2_transport, arm_transport=world.arm_transport, oidc_transport=world.oidc_transport, sleep=world.sleep,
                  workers=workers, preflight_fn=memo(T.run_preflight, "pf"), render_fn=memo(T.RN.render_jobs, "rd"), pins_path=PINS)
 
 
@@ -360,6 +370,15 @@ if isinstance(res, dict):
     check("one firewall rule, named by the stem, one address, the address of the instance read by id (MUST 14)", list(w.rules) == ["cq7k2mp-b01"] and w.rules["cq7k2mp-b01"] == {"startIpAddress": ip, "endIpAddress": ip})
     check("the ARM token was masked", re.search(r"::add-mask::ARMTOKEN", log) is not None and public_log_clean(log, ["ARMTOKENzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", SECRETS["AZURE_SUBSCRIPTION_ID"]]))
     check("the MySQL password never reached the log", public_log_clean(log, [az("1")]))
+
+w = World(late_rule=3, put_secs=2.75)
+def start_with_clock(ctx):
+    ctx.monotonic = lambda: w.elapsed
+    return T.run_start(ctx)
+
+res, log, _ = run(w, env_for("p-approach-a"), fn=start_with_clock)
+check("START logs the whole seconds from PUT to the first 200",
+      isinstance(res, dict) and [line for line in log.splitlines() if "FW_RULE_READY" in line] == ["FW_RULE_READY secs=12 box=p-b01"])
 
 # ============ 3. refusals before any cloud call: every secret pin ===========================================================
 bad_calls = []
@@ -527,6 +546,20 @@ w.rules.clear()
 res, log, _ = run(w, env_for("p-approach-a", START_OUTCOME="failure"), fn=T.cleanup_cli)
 check("control: a rule that is plainly absent still tears down (the quiet window passes)", res == 0 and states(record_of(w))["cq7k2mp-b01"] == "kept" and not w.instances)
 
+w = World()
+e = env_for("p-approach-a,p-upgrade-a")
+started, _, _ = run(w, e)
+stems = sorted(w.rules)
+w.rules.clear()
+w.arm_calls.clear()
+w.sleeps.clear()
+res, _, _ = run(w, e, fn=T.cleanup_cli)
+rule_calls = [call for call in w.arm_calls if call[1] in stems]
+check("START cleanup shares one quiet wait and reads back each Azure stem",
+      isinstance(started, dict) and res == 0 and len(stems) == 2 and w.sleeps == [10] * 11
+      and rule_calls[:4] == [("GET", stem) for stem in stems] + [("DELETE", stem) for stem in stems]
+      and all(rule_calls.count(("GET", stem)) == 13 for stem in stems))
+
 # ============ 6d. the round lock proves itself (ernst r2780-1 finding 4) ======================================================================
 class Store:
     """A two-method store with chosen faults."""
@@ -575,7 +608,15 @@ check("an R2 that answers 200 to If-None-Match on an existing key: START refuses
       isinstance(res, T.Stop) and res.code == "LOCK_NOT_SELF_PROVING" and w.r2[R.LOCK_KEY] == b"run000000000000" and not w.tokens and not w.instances and not any(k.startswith("run/" + RUN) for k in w.r2))
 w = World(ignore_inm=True)
 res, log, _ = run(w, env_for("p-paid-dosql"))
-check("the same R2 with a FREE lock: the post-check refuses (a second create read True) and the lock this run took is released", isinstance(res, T.Stop) and res.code == "LOCK_NOT_SELF_PROVING" and R.LOCK_KEY not in w.r2 and not w.tokens)
+check("the same R2 with a free lock refuses on the probe", isinstance(res, T.Stop) and res.code == "LOCK_NOT_SELF_PROVING" and not w.r2 and not w.tokens)
+w = World(ignore_lock_inm=True)
+res, _, _ = run(w, env_for("p-paid-dosql"))
+check("START refuses a lock that allows the second create before writing the record",
+      isinstance(res, T.Stop) and res.step == "lock" and res.code == "LOCK_NOT_SELF_PROVING" and not w.r2 and not w.tokens)
+w = World(fail_second_probe=True)
+res, _, _ = run(w, env_for("p-paid-dosql"))
+check("START deletes its probe when the second create raises",
+      isinstance(res, T.Stop) and res.step == "lock" and res.code == "STORE_LOCK_UNREADABLE" and not w.r2 and not w.tokens)
 
 # ============ 6e. one exception of any kind prints a fixed code, never a traceback (ernst N2) ============================================
 import contextlib

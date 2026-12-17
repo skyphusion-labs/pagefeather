@@ -225,6 +225,8 @@ Dispatch `conformance-start` (`workflow_dispatch` only) with `sha`, `mode` (`can
 
 Never dispatch START while a round is open. Reject or cancel a waiting unmerged START at once. GitHub keeps one pending run per concurrency group. A newer run can cancel a queued COLLECT. Re-dispatch COLLECT if this happens. The 15-minute schedule also runs it again.
 
+In the `conformance-start` workflow run, open the `start` job and expand the `START (pins first, then every cloud call)` step. Search its log for `FW_RULE_READY`. Each line gives the whole seconds from sending one Azure firewall rule PUT to the first HTTP 200 read of that rule, with only its lane and box index.
+
 Order inside `start`: pins of every secret (before any cloud call), plan and render, Azure OIDC, round lock, write-ahead signed record of every stem (spares included), the account baseline read and signed at `run/<run_id>/baseline.json`, the real offline preflight, then per box: mint, create, firewall rule, release. A final `always()` step runs `start.py cleanup` with `START_OUTCOME` (the outcome of the START step): after a START that SUCCEEDED it does nothing (the round stays open for COLLECT); after a START that failed, was cancelled or was killed it tears down what this run made (token by name, Azure rule, Vultr box, R2 box objects) and closes the record only when every stem reads torn_down. A stem that reached `released` ends `kept` (Cloudflare leftovers need COLLECT's sweep token; START holds none), the record stays open and COLLECT sweeps it.
 
 Refusal codes (a step and a code, never a value):

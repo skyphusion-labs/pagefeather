@@ -71,6 +71,7 @@ class Ctx:
     def __init__(self, env, out, consts=None, run_root=None, r2_transport=None, arm_transport=None, oidc_transport=None, sleep=time.sleep, now=time.time, workers=None,
                  preflight_fn=None, render_fn=None, pins_path=None, repo=None):
         self.env, self.out, self.consts, self.sleep, self.now = env, out, consts, sleep, now
+        self.monotonic = time.monotonic
         self.run_root = run_root or tempfile.mkdtemp(prefix="pf-round-")
         self.r2_transport = r2_transport or ST.urllib_transport
         self.arm_transport = arm_transport or FW.urllib_transport
@@ -268,8 +269,8 @@ def token_ids_by_name(stem):
     return [i for k, i in v["items"].items() if k.split("#dup")[0] == stem + "-cf"]
 
 
-def teardown_stem(ctx, arm, sub, jobs, e):
-    """One stem, in order: end the token (by id, read 404), the Azure rule (the stem's own name), the box (label grammar), its R2 objects. Returns True only when every item reads gone."""
+def teardown_stem(arm, sub, e, pending_rules):
+    """Tear down the token, Azure rule, box and R2 objects. Queue any Azure rule that needs a quiet window."""
     stem, ok = e["stem"], True
     ids = set(token_ids_by_name(stem))
     if e.get("token_id"):
@@ -287,7 +288,7 @@ def teardown_stem(ctx, arm, sub, jobs, e):
             ok = bool(r.get("gone")) and ok
             if r.get("delete") is None and e["state"] not in ("planned", "minted"):
                 # The broker read 404 and sent no DELETE. For a stem that reached its box that read proves nothing: an accepted PUT may finish later (ernst r2780-1 finding 3).
-                ok = FW.close_rule_confirmed(arm, sub, host, stem, sleep=ctx.sleep) and ok
+                pending_rules[stem] = host
     sw = b.vultr_sweep(stem, True)
     ok = ok and not sw["left"]
     dz = b.destroy_box(stem, e.get("instance_id") or instance_id_of(stem))
@@ -310,8 +311,7 @@ def teardown_round(ctx, run_id, secrets, store, key, arm, sub, rec=None, recorde
         return "closed"
     rc = recorder or Recorder(store, key, rec)
     live = [e for e in rc.rec["stems"] if e["state"] != "torn_down"]
-    plan = P.plan_matches_record(rc.rec)
-    jobs = {j["box"]: j for j in plan["plan"]["jobs"]}
+    P.plan_matches_record(rc.rec)
     tag = rc.rec["stems"][0]["stem"][:6]
     # The baseline is written BEFORE the first mint, so its absence proves nothing was minted. With it present a `planned` stem may still own a token (START died between the mint and its record
     # update, MUST 19), so EVERY stem is swept by NAME, whatever the record says.
@@ -319,15 +319,27 @@ def teardown_round(ctx, run_id, secrets, store, key, arm, sub, rec=None, recorde
     if c == 200:
         baseline = guard("teardown", RD.open_baseline, run_id, data, key)
         allow = json.dumps({"names": sorted({n for k in K.PERMISSIONS.values() for n in k})})
-        for lane in sorted({lane_of(e["stem"]) for e in live}):
-            inputs = start_inputs(secrets, ctx.consts)
-            inputs.update({"baseline.json": json.dumps(baseline), "perm_allow.json": allow})
-            guard("teardown", b.configure_round, lane, tag, inputs, ctx.run_root, ctx.consts)
-            guard("teardown", b.load_round_state)
-            for e in [x for x in live if lane_of(x["stem"]) == lane]:
-                gone = guard("teardown", teardown_stem, ctx, arm, sub, jobs, rc.entry(e["stem"]))
-                reached = rc.entry(e["stem"])["state"] in ("released", "ended")
-                rc.update(e["stem"], "torn_down" if (gone and not reached) else "kept")
+        pending_rules, pending_states = {}, {}
+        try:
+            for lane in sorted({lane_of(e["stem"]) for e in live}):
+                inputs = start_inputs(secrets, ctx.consts)
+                inputs.update({"baseline.json": json.dumps(baseline), "perm_allow.json": allow})
+                guard("teardown", b.configure_round, lane, tag, inputs, ctx.run_root, ctx.consts)
+                guard("teardown", b.load_round_state)
+                for e in [x for x in live if lane_of(x["stem"]) == lane]:
+                    stem = e["stem"]
+                    gone = guard("teardown", teardown_stem, arm, sub, e, pending_rules)
+                    can_finish = gone and e["state"] not in ("released", "ended")
+                    if stem in pending_rules:
+                        pending_states[stem] = can_finish
+                    else:
+                        rc.update(stem, "torn_down" if can_finish else "kept")
+        finally:
+            if pending_rules:
+                closed = guard("teardown", FW.close_rules_confirmed, arm, sub, pending_rules, sleep=ctx.sleep)
+        if pending_states:
+            for stem, can_finish in pending_states.items():
+                rc.update(stem, "torn_down" if can_finish and closed[stem] else "kept")
     elif c != 404:
         raise Stop("teardown", "BASELINE_DOC_UNREADABLE")
     for e in [x for x in rc.rec["stems"] if x["state"] == "planned"]:
@@ -345,9 +357,12 @@ def prove_conditional_put(store, run_id):
     An R2 that answers True twice would let this run overwrite another run's lock; here that is found on a key nobody else uses."""
     probe = "%s%s/probe" % (R.RECORD_PREFIX, run_id)
     first = store.put_if_absent(probe, run_id.encode("ascii"))
-    second = store.put_if_absent(probe, run_id.encode("ascii")) if first is True else None
+    second = None
     if first is True:
-        store.delete(probe)
+        try:
+            second = store.put_if_absent(probe, run_id.encode("ascii"))
+        finally:
+            store.delete(probe)
     if first is not True or second is not False:
         raise Refused("LOCK_NOT_SELF_PROVING", "the store did not honor a conditional create on a probe key")
 
@@ -456,7 +471,7 @@ def _run(ctx, st):
     rc = Recorder(store, st["key"], rec)
     st["recorder"] = rc
     guard("record", rc.write_first)                                                # MUST 19: every stem, before the first mint
-    out.say("run %s: record written, %d stems" % (inp["run_id"], len(stems)))
+    out.say("Run record written, %d stems" % len(stems))
 
     inputs = start_inputs(secrets, ctx.consts)
     lanes = sorted({j["lane"] for j in plan["jobs"]})
@@ -491,7 +506,7 @@ def _run(ctx, st):
             code, _ = b.s3("GET", R.assert_box_key("box/%s/creds.env" % j["box"], j["box"]))
             if code != 404:
                 raise Stop("creds", "CREDS_KEY_LEFT")
-    out.say("START done: run %s, %d boxes released, deadline %d" % (inp["run_id"], len(stems), rc.rec["deadline"]))
+    out.say("START done: %d boxes released, deadline %d" % (len(plan["jobs"]), rc.rec["deadline"]))
     return {"run_id": inp["run_id"], "stems": [s for s, _ in stems], "deadline": rc.rec["deadline"]}
 
 
@@ -513,7 +528,10 @@ def start_one_box(ctx, st, rc, job, assign, rendered, abort=None):
     rc.update(stem, "created", instance_id=iid)
     if job.get("mysql_host"):
         ip = guard("firewall", box_ip, ctx, stem, iid)
-        guard("firewall", FW.open_rule, st["arm"], st["sub"], job["mysql_host"], stem, ip, None, ctx.sleep)
+        def log_ready(secs):
+            ctx.out.say("FW_RULE_READY secs=%d box=%s" % (secs, stem[6:]))
+
+        guard("firewall", FW.open_rule, st["arm"], st["sub"], job["mysql_host"], stem, ip, sleep=ctx.sleep, clock=ctx.monotonic, on_ready=log_ready)
     if abort.is_set():
         return None
     rc.update(stem, "released")      # written BEFORE the release: from here on the box may read its creds, so a failure leaves the stem kept (COLLECT sweeps), never torn_down unproven
