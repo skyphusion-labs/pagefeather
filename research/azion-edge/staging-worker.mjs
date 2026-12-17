@@ -9,6 +9,22 @@ const privateHeaders = { 'cache-control': 'private, no-store' };
 const originPattern = /^https:\/\/[a-z0-9-]+\.azion\.run$/;
 const cacheKey = /^theme_json\0[0-9a-f]{32}\0[^\0]{1,512}$/u;
 
+const mediaPath = /^(?:uploads|staging)\/[A-Za-z0-9._ /-]*$/;
+const mediaFields = new Map([
+	['list', ['prefix']],
+	['copy', ['from', 'to']],
+	['get', ['key']],
+	['head', ['key']],
+	['put', ['key']],
+	['delete', ['key']],
+]);
+
+function scopedMedia(op) {
+	const fields = mediaFields.get(op?.op);
+	return fields && fields.every(name => typeof op[name] === 'string' &&
+		mediaPath.test(op[name]) && !op[name].split('/').includes('..'));
+}
+
 function stagingResponse(response) {
 	const headers = new Headers(response.headers);
 	const transport = headers.get('x-pagefeather-wp-cookies');
@@ -85,13 +101,15 @@ export class StagingState extends DurableObject {
 		let authenticated = false;
 		let active = false;
 		let count = 0;
-		const deadline = setTimeout(() => server.close(1008), 180000);
+		let deadline = setTimeout(() => server.close(1008), 3000);
 		server.addEventListener('close', () => clearTimeout(deadline));
 		server.addEventListener('message', async ({ data }) => {
 			if (typeof data !== 'string' || data.length > 262144 || active || ++count > 120) return server.close(1008);
 			if (!authenticated) {
 				if (!matches(data, this.env.PF_ORIGIN_TOKEN)) return server.close(1008);
 				authenticated = true;
+				clearTimeout(deadline);
+				deadline = setTimeout(() => server.close(1008), 180000);
 				server.send('ready');
 				return;
 			}
@@ -99,9 +117,7 @@ export class StagingState extends DurableObject {
 			try {
 				const { kind, payload } = JSON.parse(data);
 				if (kind === 'media' && this.env.MEDIA) {
-					const key = /^(?:uploads|staging)\/[A-Za-z0-9._ /-]*$/;
-					const fields = ['key', 'from', 'to', 'prefix'].filter(name => Object.hasOwn(payload, name));
-					if (!fields.length || fields.some(name => !key.test(payload[name]) || payload[name].split('/').includes('..'))) {
+					if (!scopedMedia(payload)) {
 						server.send('{"ok":false}');
 						return;
 					}

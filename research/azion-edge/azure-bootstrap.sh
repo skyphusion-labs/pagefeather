@@ -18,14 +18,14 @@ fi
 : "${AZ_MYSQL_ADMIN_USER:?Set the Azure staging admin login}"
 : "${AZ_MYSQL_ADMIN_PASSWORD:?Set the Azure staging admin password}"
 export AZ_MYSQL_HOST="$server.mysql.database.azure.com"
-database=$(python3 - "$directory/site.json" <<'PY'
+database=$(python3 -I - "$directory/site.json" <<'PY'
 import json,re,sys
 config=json.load(open(sys.argv[1]))
 assert config['backend']=='mysql' and re.fullmatch(r'[a-z][a-z0-9]{2,31}',config['database'])
 print(config['database'])
 PY
 )
-database_user=$(python3 - "$directory/site.json" <<'PY'
+database_user=$(python3 -I - "$directory/site.json" <<'PY'
 import json,re,sys
 config=json.load(open(sys.argv[1]))
 user=config.get('database_user',config['database'][:28]+'site')
@@ -35,47 +35,88 @@ PY
 )
 rule="pf-azion-bootstrap-$(openssl rand -hex 5)"
 ip=$(curl -q -4 -fSs --max-time 15 https://api.ipify.org)
-python3 - "$ip" <<'PY'
+python3 -I - "$ip" <<'PY'
 import ipaddress,sys
 assert ipaddress.IPv4Address(sys.argv[1]).is_global
 PY
+rule_count() {
+  az mysql flexible-server firewall-rule list --resource-group "$group" --name "$server" \
+    --query "length([?name=='$rule'])" -o tsv
+}
+remove_rule() {
+  az mysql flexible-server firewall-rule delete --resource-group "$group" --name "$server" \
+    --rule-name "$rule" --yes --only-show-errors -o none
+}
+lock_is_set() {
+  python3 -I -c 'import json,sys; sys.exit(json.load(sys.stdin).get("level") != "CanNotDelete")'
+}
+restore_lock() {
+  local attempt
+  for attempt in 1 2 3 4; do
+    az rest --method put --url "$lock" --body "{\"properties\":$lock_record}" --only-show-errors -o none || true
+    if az rest --method get --url "$lock" --query properties -o json | lock_is_set; then
+      return 0
+    fi
+    if [ "$attempt" -lt 4 ]; then sleep "$((attempt * 2))"; fi
+  done
+  echo "Could not restore and verify pf-mysql-no-delete on $group/$server. Restore the CanNotDelete lock now." >&2
+  return 1
+}
 cleanup() {
-  rc=$?
+  local rc=$? scope lock lock_record live
   trap - EXIT
-  if ! az mysql flexible-server firewall-rule delete --resource-group "$group" --name "$server" \
-      --rule-name "$rule" --yes --only-show-errors -o none; then
-    scope=$(az mysql flexible-server show --resource-group "$group" --name "$server" --query id -o tsv)
-    lock="https://management.azure.com${scope}/providers/Microsoft.Authorization/locks/pf-mysql-no-delete?api-version=2016-09-01"
-    lock_record=$(az rest --method get --url "$lock" --query properties -o json)
-    if ! python3 -c 'import json,sys; assert json.load(sys.stdin)["level"]=="CanNotDelete"' <<< "$lock_record"; then
-      echo "Could not verify the staging deletion lock. The temporary rule is $rule." >&2
+  trap '' INT TERM
+  if ! live=$(rule_count); then
+    echo "Could not determine whether the temporary Azure firewall rule remains: $rule" >&2
+    exit 1
+  fi
+  if [ "$live" = 0 ]; then exit "$rc"; fi
+  if ! remove_rule; then
+    if ! scope=$(az mysql flexible-server show --resource-group "$group" --name "$server" --query id -o tsv) ||
+        [[ ! "$scope" =~ ^/subscriptions/[^/]+/resourceGroups/"$group"/providers/Microsoft.DBforMySQL/flexibleServers/"$server"$ ]]; then
+      echo "Could not verify the Azure server scope. The temporary rule is $rule." >&2
       exit 1
     fi
-    az rest --method delete --url "$lock" --only-show-errors -o none
-    removed=0
-    az mysql flexible-server firewall-rule delete --resource-group "$group" --name "$server" \
-      --rule-name "$rule" --yes --only-show-errors -o none || removed=$?
-    az rest --method put --url "$lock" --body "{\"properties\":$lock_record}" --only-show-errors -o none
-    if [ "$removed" != 0 ]; then echo "The temporary rule still needs removal: $rule" >&2; exit 1; fi
+    lock="https://management.azure.com${scope}/providers/Microsoft.Authorization/locks/pf-mysql-no-delete?api-version=2016-09-01"
+    if ! lock_record=$(az rest --method get --url "$lock" --query properties -o json) ||
+        ! lock_is_set <<< "$lock_record"; then
+      echo "Could not verify pf-mysql-no-delete before removing $rule." >&2
+      exit 1
+    fi
+    if az rest --method delete --url "$lock" --only-show-errors -o none; then
+      remove_rule || true
+    fi
+    # A failed or interrupted delete response can still mean the lock was removed.
+    restore_lock || exit 1
   fi
-  live=$(az mysql flexible-server firewall-rule list --resource-group "$group" --name "$server" \
-    --query "length([?name=='$rule'])" -o tsv)
-  if [ "$live" != 0 ]; then echo "The temporary Azure firewall rule remains" >&2; exit 1; fi
+  if ! live=$(rule_count) || [ "$live" != 0 ]; then
+    echo "Could not verify removal of the temporary Azure firewall rule: $rule" >&2
+    exit 1
+  fi
   echo "Temporary Azure firewall rule removed and verified."
   exit "$rc"
 }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 az mysql flexible-server firewall-rule create --resource-group "$group" --name "$server" \
   --rule-name "$rule" --start-ip-address "$ip" --end-ip-address "$ip" --only-show-errors -o none
-trap cleanup EXIT
-for attempt in 1 2 3 4; do
-  if nc -G 5 -z "$AZ_MYSQL_HOST" 3306; then break; fi
-  sleep 5
-done
-nc -G 5 -z "$AZ_MYSQL_HOST" 3306
+python3 -I - "$AZ_MYSQL_HOST" <<'PYTHON'
+import socket, sys, time
+
+for attempt in range(4):
+    try:
+        with socket.create_connection((sys.argv[1], 3306), timeout=5):
+            break
+    except OSError:
+        if attempt == 3:
+            raise
+        time.sleep(5)
+PYTHON
 if [ ! -f "$directory/database.json" ]; then
   python3 -I "$repo/deploy/azure-mysql/site_db.py" create --database "$database" --user "$database_user" \
     --max-connections 30 --out "$directory/database.json"
 fi
 unset AZ_MYSQL_ADMIN_PASSWORD
-python3 "$here/staging-seed.py" "$directory" "$archives/mysql.zip" \
+python3 -I "$here/staging-seed.py" "$directory" "$archives/mysql.zip" \
   --woocommerce "$archives/woo-fast.zip" --mysql "$directory/database.json"

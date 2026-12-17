@@ -8,9 +8,11 @@ import secrets
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from staging import HERE, read_json, secure_json
 
 

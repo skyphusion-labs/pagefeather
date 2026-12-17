@@ -106,3 +106,26 @@ Use the Azure backup workflow for the managed MySQL site.
 Keep the `staging.json` and `azion.json` records with the stack. They identify
 the Workers, Azion workload and its revision. The secrets stay in a separate
 mode 600 file. The Azure server uses the independent Terraform state key.
+
+## Remove a staging site
+
+Take a SQLite snapshot or verify an Azure MySQL backup before removing a
+site whose data you need. Use the private site record to identify its
+resources. Remove them in this order.
+
+1. Remove that gateway Worker's cron trigger and verify its schedule is
+   empty. Remove the generated gateway after the last verification request.
+2. Run `python3 research/azion-edge/probe.py AZION_TOKEN_FILE "$site/azion.json" --cleanup-only`
+   to remove its owned Azion workload, deployment, application, and function.
+3. Remove the recorded operations and database Workers for that site. Check
+   that their Durable Object namespaces and bindings have been removed. Empty
+   and delete that site's media bucket only after you have kept any uploads
+   you need. Remove the asset Worker when no site uses its archives.
+4. For MySQL, delete the recorded Hyperdrive binding after the database Worker
+   is gone. Inspect a destroy plan using the site's isolated Azure Terraform
+   state. Remove the dedicated server through that state. Keep any retained
+   backup or export under the site's retention policy. Verify the expected
+   resource names are absent in each control plane.
+
+The dedicated Azure server is billed while it runs. Cloudflare and Azion
+usage also continues while schedules, Workers, storage, and workloads remain.

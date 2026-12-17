@@ -1539,6 +1539,10 @@ jobs:
             research/wasi-edge/site-jobs-worker.test.mjs
           python3 research/wasi-edge/site-backup.test.py
           python3 research/wasi-edge/site-deploy.test.py
+      - name: Azion staging guard tests
+        run: |
+          node --test research/azion-edge/staging-worker.test.mjs
+          python3 -I research/azion-edge/azure-bootstrap.test.py
   ci-rest-b:
     # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
     # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.

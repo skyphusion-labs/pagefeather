@@ -241,6 +241,7 @@ deploy Terraform locks hold every platform's hashes (issue #1382)
 uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=26]
 research/bunny-edge tests (#1867)
 research/wasi-edge tests
+Azion staging guard tests
 tools/box throwaway box tool, part 1 of 3 (issue #1327)
 tools/box throwaway box tool, part 2 of 3 (issue #1327)
 tools/box throwaway box tool, part 3 of 3 (issue #1327)
