@@ -46,6 +46,8 @@ import argparse, datetime, json, os, re, shlex, shutil, socket, subprocess, sys,
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 FAKES = os.path.join(HERE, "preflight", "fakes")
+sys.path.insert(0, HERE)
+from preflight_checks import CHECK_KINDS
 sys.path.insert(0, os.path.join(HERE, "preflight"))
 import broker_adapter as ba   # the one file that holds the preflight's own rules (TM-MR1214 MUST 21)
 sys.path.insert(0, os.path.join(HERE, "broker"))
@@ -974,7 +976,7 @@ def finish(rep):
     if bad:
         print("PREFLIGHT FAILED: %d of %d check(s) failed. No window opens until it exits 0. No receipt is written." % (len(bad), len(rep.rows)))
         for _, n, d in bad:
-            print("  - %s" % n)
+            print("  - %s" % (n if n.partition(" ")[0] in CHECK_KINDS else "unlisted"))
         return 1
     print("PREFLIGHT PASSED: %d check(s). What it cannot see is listed in the head of tests/conformance/preflight.py." % len(rep.rows))
     return 0

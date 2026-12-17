@@ -93,6 +93,33 @@ def red_on(label, plan, check, name, only="p-approach-a", files=None, sh=None):
     ok("%s: %s is named red" % (label, check), any(x.startswith(check) for x in f), "failed: %s" % f)
 
 
+def skip_lines_match(real, fake, job):
+    def skip_line(source):
+        return re.search(r'\[ "\$\{POST_CHECK:-1\}" = 0 \]; then echo "site \$[^"\n]+?: ([^"\n]+)"', source)
+
+    real_line, fake_line = skip_line(real), skip_line(fake)
+    grep = re.search(r"grep -aq '([^']+)' \"\$O/import-update\.log\"", job)
+    return bool(real_line and fake_line and grep
+                and real_line[1] == fake_line[1] and grep[1] in real_line[1] and grep[1] in fake_line[1])
+
+
+repo = os.path.dirname(os.path.dirname(HERE))
+with open(os.path.join(repo, "deploy", "wfp", "site")) as f:
+    real_site = f.read()
+with open(os.path.join(HERE, "preflight", "fakes", "overlay", "deploy", "wfp", "site")) as f:
+    fake_site = f.read()
+with open(os.path.join(HERE, "box-job.sh")) as f:
+    box_job = f.read()
+ok("the real and fake POST_CHECK=0 skip lines match and contain the import arm's grep pattern",
+   skip_lines_match(real_site, fake_site, box_job))
+drifted_fake = fake_site.replace("SKIPPED (POST_CHECK=0)", "SKIPPED (post check disabled)")
+ok("changing the fake skip line turns the drift guard red",
+   drifted_fake != fake_site and not skip_lines_match(real_site, drifted_fake, box_job))
+drifted_grep = box_job.replace("grep -aq 'the post-install check is SKIPPED'", "grep -aq 'the check was skipped'")
+ok("changing the import arm grep pattern turns the drift guard red",
+   drifted_grep != box_job and not skip_lines_match(real_site, fake_site, drifted_grep))
+
+
 print("green control")
 rc, out, rcpt = run(base(), "green")
 green_out = out

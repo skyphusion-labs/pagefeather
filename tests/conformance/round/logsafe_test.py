@@ -4,6 +4,7 @@ import base64
 import io
 import os
 import sys
+import tempfile
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -61,6 +62,20 @@ check("a refusal is a step and a code", s.getvalue() == "REFUSED step=pins code=
 s = io.StringIO()
 L.Out(stream=s, summary_path=None).refuse("bad step!", "lower and a secret")
 check("a malformed step or code never reaches the log as given", s.getvalue() == "REFUSED step=unknown code=UNCODED\n")
+s = io.StringIO()
+with tempfile.TemporaryDirectory() as d:
+    summary = os.path.join(d, "summary")
+    out = L.Out(stream=s, summary_path=summary)
+    out.refuse("preflight", "PREFLIGHT_FAILED", "dry-run w-site-import")
+    for invalid in ("dry-run invalid!", "dry-run\nother", "dry-run two jobs", "UPPER_CASE"):
+        out.refuse("preflight", "PREFLIGHT_FAILED", invalid)
+    with open(summary) as f:
+        summary_lines = f.read().splitlines()
+    check("only fullmatch detail reaches the refusal log and summary",
+          s.getvalue().splitlines() == ["REFUSED step=preflight code=PREFLIGHT_FAILED detail=dry-run w-site-import"]
+          + ["REFUSED step=preflight code=PREFLIGHT_FAILED"] * 4
+          and "detail dry-run w-site-import" in summary_lines[0]
+          and all("detail" not in line for line in summary_lines[1:]))
 s = io.StringIO()
 o = L.Out(stream=s, summary_path=None)
 w = L.masking_cf(lambda tok, m, p, b=None: (200, {"result": {"id": "i", "value": "NEWVALUE" + "q" * 20}}), o)
