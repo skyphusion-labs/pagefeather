@@ -1,0 +1,152 @@
+# Conformance round START (#2761, epic #2758; ernst TM-CA1216). Dispatch only: pins, plan, round lock, write-ahead signed run record, baseline, mint, box, firewall, release.
+# COLLECT (#2762) is a separate scheduled workflow that acts only on the HMAC-verified record this one writes.
+# Layout is the threat model: `gate` holds NO secret and NO environment; `approve` holds the reviewers gate of an unmerged sha; `start` holds every secret and is the ONLY job with id-token.
+# Inputs reach a script only through env (never interpolated into a run: line). Every action is pinned by sha. Nothing here reads vars.* (MUST 31: constants are in the repo).
+name: conformance-start
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 40-hex commit sha to run the round on (a merged main commit, or an unmerged one that the conformance-unmerged reviewers approve)
+        required: true
+        type: string
+      mode:
+        description: canary or full
+        required: true
+        default: canary
+        type: choice
+        options: [canary, full]
+      kinds:
+        description: comma list of kinds, or empty for the mode default
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: conformance-round
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      merged: ${{ steps.gate.outputs.merged }}
+      tag: ${{ steps.gate.outputs.tag }}
+      run_id: ${{ steps.gate.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: sha gate, plan check, tag and run id (no secret, no network but git)
+        id: gate
+        env:
+          START_SHA: ${{ inputs.sha }}
+          START_MODE: ${{ inputs.mode }}
+          START_KINDS: ${{ inputs.kinds }}
+        run: python3 -I tests/conformance/round/start.py gate
+
+  approve:
+    needs: gate
+    if: needs.gate.outputs.merged == 'unmerged'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1440
+    environment: conformance-unmerged
+    permissions: {}
+    steps:
+      - name: an unmerged sha waits here for a reviewer
+        run: echo "approved by the conformance-unmerged reviewers"
+
+  start:
+    needs: [gate, approve]
+    if: ${{ !cancelled() && needs.gate.result == 'success' && (needs.approve.result == 'success' || needs.approve.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: conformance
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      refusal_code: ${{ steps.start.outputs.refusal_code }}
+      refusal_step: ${{ steps.start.outputs.refusal_step }}
+      refusal_detail: ${{ steps.start.outputs.refusal_detail }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0   # the dispatched ref (main only, by the environment): START's own code, never the sha under test
+        with:
+          fetch-depth: 0     # check_sha reads the floor commit and the first-parent line of main: a depth 1 clone refuses every merged sha
+          persist-credentials: false
+      - name: START (pins first, then every cloud call)
+        id: start
+        env:
+          START_SHA: ${{ inputs.sha }}
+          START_MODE: ${{ inputs.mode }}
+          START_KINDS: ${{ inputs.kinds }}
+          START_TAG: ${{ needs.gate.outputs.tag }}
+          START_RUN_ID: ${{ needs.gate.outputs.run_id }}
+          START_MERGED: ${{ needs.gate.outputs.merged }}
+          CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}
+          CF_READ_TOKEN: ${{ secrets.CF_READ_TOKEN }}
+          VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
+          RESULTS_R2_ACCESS_KEY_ID: ${{ secrets.RESULTS_R2_ACCESS_KEY_ID }}
+          RESULTS_R2_SECRET_ACCESS_KEY: ${{ secrets.RESULTS_R2_SECRET_ACCESS_KEY }}
+          RUN_RECORD_HMAC_KEY: ${{ secrets.RUN_RECORD_HMAC_KEY }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3 }}
+        run: python3 -I tests/conformance/round/start.py start
+      - name: cleanup of what this run made, whatever happened above
+        if: ${{ always() }}
+        env:
+          START_OUTCOME: ${{ steps.start.outcome }}     # a START that succeeded leaves its round open: the cleanup then does nothing
+          START_SHA: ${{ inputs.sha }}
+          START_MODE: ${{ inputs.mode }}
+          START_KINDS: ${{ inputs.kinds }}
+          START_TAG: ${{ needs.gate.outputs.tag }}
+          START_RUN_ID: ${{ needs.gate.outputs.run_id }}
+          START_MERGED: ${{ needs.gate.outputs.merged }}
+          CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}
+          CF_READ_TOKEN: ${{ secrets.CF_READ_TOKEN }}
+          VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
+          RESULTS_R2_ACCESS_KEY_ID: ${{ secrets.RESULTS_R2_ACCESS_KEY_ID }}
+          RESULTS_R2_SECRET_ACCESS_KEY: ${{ secrets.RESULTS_R2_SECRET_ACCESS_KEY }}
+          RUN_RECORD_HMAC_KEY: ${{ secrets.RUN_RECORD_HMAC_KEY }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3 }}
+        run: python3 -I tests/conformance/round/start.py cleanup
+
+  notify:
+    needs: start
+    if: ${{ always() && needs.start.outputs.refusal_code != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: open an issue naming the refusal (names only, never a value)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REFUSAL_CODE: ${{ needs.start.outputs.refusal_code }}
+          REFUSAL_STEP: ${{ needs.start.outputs.refusal_step }}
+          REFUSAL_DETAIL: ${{ needs.start.outputs.refusal_detail }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          printf 'START refused: step %s, code %s, detail %s.\n\nRun: %s\n\nNames only; the run log holds no value.\n' "$REFUSAL_STEP" "$REFUSAL_CODE" "$REFUSAL_DETAIL" "$RUN_URL" > "$RUNNER_TEMP/body.md"
+          gh issue create --title "conformance START refused: $REFUSAL_CODE" --body-file "$RUNNER_TEMP/body.md"

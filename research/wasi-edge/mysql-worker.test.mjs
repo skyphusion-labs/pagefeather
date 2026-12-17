@@ -13,11 +13,23 @@ for (const query of ['SET autocommit = 0', '/* comment */ SELECT 1', 'SELECT SLE
   assert.equal((await send({ mysql: query })).status, 400);
   assert.equal((await send({ readBatch: [query] })).status, 400);
 }
+for (const query of [
+  'SELECT café',
+  'SELECT `café`',
+  'SELECT "café"(1)',
+  'SELECT 1 OR`SLEEP`(0)',
+  'SELECT 1 OR"SLEEP"(0)',
+  'SELECT 1 AND`BENCHMARK`(1,1)',
+]) {
+  assert.equal((await send({ mysql: query })).status, 400, query);
+  assert.equal((await send({ readBatch: [query] })).status, 400, query);
+}
+
 const read = await send({ mysql: 'SELECT 1' });
 assert.equal(read.status, 200);
 assert.deepEqual(await read.json(), { ok: false, error: 'MySQL query failed', errno: 2000 });
 
-for (const query of ["SELECT 'put into; # --'", "SELECT 'quoted ''into'' here'", 'SELECT "into; # --"']) {
+for (const query of ["SELECT 'put into; # --'", "SELECT 'quoted ''into'' here'", 'SELECT "into; # --"', "SELECT 'café'", 'SELECT "café"']) {
   assert.equal((await send({ mysql: query })).status, 200);
 }
 for (const query of ['SELECT WAIT_FOR_EXECUTED_GTID_SET(1)', 'SELECT `SLEEP`(1)', "SELECT 'open"]) {

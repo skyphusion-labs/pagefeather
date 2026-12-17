@@ -20,8 +20,8 @@ login budget tables. For MySQL, prepare the database and relay with
 The MySQL fixture needs the native WordPress install, control row, and
 captured homepage read profile from that runbook.
 
-Create a private JSON file with the relay's generated `origin` and
-the bridge bearer as `secret`. For MySQL, add the expected
+Create a private JSON file up to 64 KiB with the relay's generated
+`origin` and the bridge bearer as `secret`. For MySQL, add the expected
 `database`, `marker`, and WordPress post `title` in the same file.
 Keep both files outside the checkout, owned by your account, with mode 600. The CLI puts
 app credentials in FastEdge Secrets Manager. Each probe uses a
@@ -63,8 +63,11 @@ npx pagefeather fastedge remove "$run" --source "$checkout" --gcore-token-file "
 
 Remove deletes the app, its verified binary, and the CLI-created
 FastEdge secrets with no application bindings. The operator owns the
-relay and database. Keep
-the Terraform state, ownership receipt, and operation log private.
+relay and database. After a rollout is interrupted, `fastedge remove`
+can report a binary mismatch. Run `fastedge check` with the same run
+directory to verify the live deployment and refresh its recorded IDs.
+Then retry `fastedge remove`. Keep the Terraform state, ownership
+receipt, and operation log private.
 The CLI covers the tested fixture site. General MySQL administration,
 public checkout, external mail, and custom hostnames remain outside
 this workflow.

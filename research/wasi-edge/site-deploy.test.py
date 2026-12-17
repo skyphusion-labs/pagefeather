@@ -4,7 +4,10 @@ from argparse import Namespace
 from importlib import import_module
 from io import BytesIO
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError, URLError
@@ -65,6 +68,28 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directo
     token.chmod(0o600)
     assert deploy.live.FastEdge(token).token == "local-test-value"
 
+    fifo = work / "token.fifo"
+    os.mkfifo(fifo, 0o600)
+    result = subprocess.run([sys.executable, str(deploy.source / "site-deploy.py"), "check", str(work),
+                             "--gcore-token-file", str(fifo)], capture_output=True, text=True, timeout=5)
+    assert result.returncode == 1 and "private Gcore API key file" in result.stderr, result.stderr
+
+    config = work / "bridge.json"
+    config.write_text(json.dumps({"origin": "https://pf-wasi-db-123456789012.fixture.workers.dev",
+                                  "secret": "a" * 64}))
+    config.chmod(0o600)
+    private_info = config.stat()
+    config.chmod(0o644)
+    with patch.object(Path, "stat", return_value=private_info):
+        rejected(lambda: deploy.bridge_settings(config, "sqlite"), "private bridge config file")
+
+    config.chmod(0o600)
+    config_bytes = config.read_bytes().ljust(64 * 1024)
+    config.write_bytes(config_bytes)
+    assert deploy.bridge_settings(config, "sqlite")["secret"] == "a" * 64
+    config.write_bytes(config_bytes + b" ")
+    rejected(lambda: deploy.bridge_settings(config, "sqlite"), "64 KiB")
+
     state = {"name": "pagefeather-wasi-123456789012", "secret_ids": {"PF_PROBE_SECRET": None}}
     secret_name = deploy.secret_name(state, "PF_PROBE_SECRET")
     api = Mock()
@@ -97,6 +122,13 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directo
             patch.object(deploy.lifecycle, "destroy_identity", return_value=identities):
         rejected(lambda: deploy.terraform_apply(work, token, expected={"app_id": 2, "binary_id": 7}),
                  "does not match")
+        assert commands.call_count == 1 and commands.call_args.args[0][-1] == "plan-destroy"
+
+    with patch.object(deploy.subprocess, "run", return_value=Namespace(returncode=0)) as commands, \
+            patch.object(deploy.lifecycle, "read_plan", return_value={}), \
+            patch.object(deploy.lifecycle, "destroy_identity", return_value=identities):
+        rejected(lambda: deploy.terraform_apply(work, token, expected={"app_id": 5, "binary_id": 6}),
+                 "fastedge check")
         assert commands.call_count == 1 and commands.call_args.args[0][-1] == "plan-destroy"
 
     (work / "probe").write_text("b" * 64)

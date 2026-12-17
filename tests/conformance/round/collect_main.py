@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""The two entry points of the COLLECT workflow (#2762; ernst TM-CA1216 MUST 23, 24, 25, 31).
+
+  collect_main.py cloud --out DIR     job `collect` (environment conformance): checks EVERY secret against its pin before the first network call, runs one pass, writes DIR/out.json
+  collect_main.py pr --in DIR         job `results-pr` (environment conformance-pr, no cloud secret): re-validates out.json as data, opens the issues, writes the rows and opens the PR
+
+A pin mismatch or an absent secret is a fixed code and the secret NAME (MUST 31.3): no cloud call, a refusal artifact, an issue that says a round may be open. No decision value comes from the
+environment (MUST 31.4): the account ids, endpoint, bucket and Azure ids are constants of config.py. Nothing printed holds a value, an id past 8 characters or an API answer (MUST 25).
+Stdlib only; runs under `python3 -I`.
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
+import collect as CO  # noqa: E402
+import results as R  # noqa: E402
+
+GH_APP_ID = None   # a small public number, a CONSTANT here, not a secret (ernst MUST 31.5); None refuses by name until a reviewed PR sets it
+CLOUD_SECRETS = ("CF_MINT_TOKEN", "CF_SWEEP_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY",
+                 "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
+                 "AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1", "AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1",
+                 "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3")
+PR_SECRETS = ("GH_APP_PRIVATE_KEY",)
+ALL_SECRET_NAMES = CLOUD_SECRETS + PR_SECRETS
+
+
+def refusal(code, name=""):
+    """The artifact of a refused run: fixed text, the code and the NAME only (MUST 31.3). It says a round may be open and what still holds."""
+    body = ("COLLECT refused to run: %s%s.\nNo cloud call was made. A round may be open: its tokens end at their dates (24 h at most), and the outside alert on the record deadline "
+            "(skyphusion-monitor) and the named lead duty in the runbook still hold.\n" % (code, (" " + name) if name else ""))
+    return {"status": "pin_refused", "tag": "?", "codes": [code], "rows": [],
+            "issues": [{"title": "conformance COLLECT refused: secret check", "code": code, "body": body}], "closed": False}
+
+
+def write_out(out, d):
+    R.validate_out(d)
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "out.json"), "w") as f:
+        json.dump(d, f, sort_keys=True)
+
+
+def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_path=None):
+    """Returns the exit code. `make_ops` and `make_store` are TEST SEAMS; the workflow passes none."""
+    import time
+    import pins
+    from parallel import Refused as PRefused
+    environ = os.environ if environ is None else environ
+    try:
+        sec = pins.load_secrets(CLOUD_SECRETS, environ, pins_path)   # BEFORE any network call, in the process that uses the values (MUST 31.2)
+    except PRefused as e:
+        code, _, name = str(e).partition(" ")
+        code = code.rstrip(":")
+        write_out(out_dir, refusal(code, name[:64]))
+        print("COLLECT REFUSED %s %s" % (code, name[:64]))
+        return 0
+    try:
+        store = make_store(sec) if make_store else _store(sec)
+        ops = make_ops(sec) if make_ops else _ops(sec, store)
+        out = CO.run_collect(store, ops, int(now if now is not None else time.time()))
+    except Exception as e:   # a code from our own fixed set, never str(e): an API exception string can hold a value (MUST 25e)
+        code = getattr(e, "code", None) or e.__class__.__name__.upper()
+        code = code if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= 40 else "COLLECT_ERROR"
+        write_out(out_dir, {"status": "record_bad", "tag": "?", "codes": [code], "rows": [], "closed": False,
+                            "issues": [{"title": "conformance COLLECT stopped", "code": code, "body": "COLLECT stopped with code %s. A round may be open; teardown is retried by the next scheduled run.\n" % code}]})
+        print("COLLECT STOPPED %s" % code)
+        return 1
+    write_out(out_dir, out)
+    print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
+    return 1 if "LEFTOVERS_PAST_DEADLINE" in out["codes"] else 0   # the artifact is written first, so the issue still posts; the run itself is red (ernst #2778 finding 1)
+
+
+def _store(sec):
+    import collect_io as IO
+    import r2
+    import config
+    c = config.CONSTANTS
+    return IO.RoundStore(r2.R2("https://%s.r2.cloudflarestorage.com" % c["results_account"], c["results_bucket"], sec["RESULTS_R2_ACCESS_KEY_ID"], sec["RESULTS_R2_SECRET_ACCESS_KEY"]),
+                         sec["RUN_RECORD_HMAC_KEY"])
+
+
+def _ops(sec, store):
+    import broker
+    import collect_io as IO
+    loaded = store.load()
+    if loaded is None:
+        return None   # run_collect exits before it uses ops
+    rec, _cs = loaded
+    tag = rec["stems"][0]["stem"][:6]
+    inputs = broker.inputs_from_env({n: sec[n] for n in CLOUD_SECRETS})
+    inputs.update(_plan_inputs(store, rec))
+    arm = IO.ArmClient(IO.oidc_arm_token(os.environ, sec["AZURE_TENANT_ID"], sec["AZURE_CLIENT_ID"]), sec["AZURE_SUBSCRIPTION_ID"])
+    root = os.environ.get("RUNNER_TEMP") or "/tmp"
+    ops = IO.BrokerOps(broker, tag, inputs, os.path.join(root, "pf-collect"), arm)
+    ops.arm = arm
+    return ops.prime()
+
+
+def _plan_inputs(store, rec):
+    """baseline.json and perm_allow.json: the plan data the broker reads. The baseline is the record's (MUST 21); START writes it sealed under run/<run_id>/baseline.json (contract with #2761)."""
+    import kinds as K
+    try:
+        import rundoc   # START's module (#2761): the one writer and reader of the sealed baseline, so the bytes cannot diverge
+    except ImportError:
+        raise CO.RecordBad("BASELINE_READER_MISSING")
+    raw = store.r2.get(rundoc.baseline_key(rec["run_id"]))
+    if raw[0] != 200:
+        raise CO.RecordBad("BASELINE_MISSING")
+    try:
+        base = rundoc.open_baseline(rec["run_id"], raw[1], store.key)
+    except Exception:
+        raise CO.RecordBad("BASELINE_BAD")
+    names = sorted({n for v in K.PERMISSIONS.values() for n in v})
+    return {"baseline.json": json.dumps(base, sort_keys=True), "perm_allow.json": json.dumps({"names": names})}
+
+
+def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results.md", pins_path=None):
+    """The results-pr job. Returns the exit code. `api` is a TEST SEAM; the real one signs an App JWT."""
+    import pins
+    from parallel import Refused as PRefused
+    environ = os.environ if environ is None else environ
+    with open(os.path.join(in_dir, "out.json")) as f:
+        out = R.validate_out(json.load(f))   # the artifact is data (MUST 23)
+    try:
+        key = pins.load_secrets(PR_SECRETS, environ, pins_path)["GH_APP_PRIVATE_KEY"]
+    except PRefused as e:
+        code, _, name = str(e).partition(" ")
+        code = code.rstrip(":")
+        print("PR JOB REFUSED %s %s" % (code, name[:64]))
+        return 1
+    if GH_APP_ID is None and api is None:
+        print("PR JOB REFUSED APP_ID_NOT_SET")
+        return 1
+    api = api or _app_api(GH_APP_ID, key)
+    seen = set()
+    for i in out["issues"]:
+        if i["title"] in seen:   # the search index lags by seconds: two issues of one title in one artifact are posted once (ernst #2778 note 4)
+            continue
+        seen.add(i["title"])
+        print("issue", R.open_issue(api, i))
+    if out["closed"] and out["rows"]:
+        files = {}
+        new_results = R.apply_rows(open(results).read(), out["rows"])
+        files["docs/results.md"] = new_results
+        files["README.md"] = R.apply_readme(open(readme).read(), new_results)
+        print("pr", R.open_pr(api, out, files))
+    return 0
+
+
+def _app_api(app_id, pem):
+    import app_auth
+    return app_auth.installation_api(app_id, pem, R.REPO)
+
+
+def flag(in_dir):
+    """`work=yes` or `work=no`: fixed words, never a box value. Yes when the artifact holds an issue, or a closed round with rows (the PR job has something to do)."""
+    try:
+        with open(os.path.join(in_dir, "out.json")) as f:
+            out = R.validate_out(json.load(f))
+    except (OSError, ValueError):
+        print("work=no")
+        return 0
+    print("work=%s" % ("yes" if out["issues"] or (out["closed"] and out["rows"]) else "no"))
+    return 0
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if len(a) == 3 and a[0] == "flag" and a[1] == "--in":
+        sys.exit(flag(a[2]))
+    if len(a) == 3 and a[0] == "cloud" and a[1] == "--out":
+        sys.exit(cloud(a[2]))
+    if len(a) == 3 and a[0] == "pr" and a[1] == "--in":
+        sys.exit(pr(a[2]))
+    print("usage: collect_main.py cloud --out DIR | pr --in DIR")
+    sys.exit(2)
