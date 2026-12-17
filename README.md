@@ -4,11 +4,24 @@
   <img src="site/assets/logo.svg" alt="Pagefeather" width="96" height="96">
 </p>
 
-**WordPress and WooCommerce on Cloudflare, in your own Cloudflare account.**
+**A multi-edge framework for WordPress and WooCommerce, in your own accounts.**
 
-You build WordPress sites and you are tired of looking after a server. Pagefeather runs WordPress on Cloudflare Workers instead. Your wp-admin, plugins and themes work the way you expect. You keep your own Cloudflare account. There is no hosted Pagefeather service, and nothing here sells you one.
+You build WordPress sites and you are tired of looking after a server. Pagefeather runs WordPress on edge platforms instead. It builds PHP as WebAssembly and gives each platform a thin host layer: the request path, the database, media, cache, cron and mail. Your wp-admin, plugins and themes work the way you expect. You keep your own accounts, data and bills. There is no hosted Pagefeather service, and nothing here sells you one.
 
-## Install: one start for your plan
+## Where it runs
+
+| Platform | Status | Start |
+| --- | --- | --- |
+| **Cloudflare Workers** | Supported. Released (0.5.0), and measured against stock WordPress with the official test suites. | [Install on Cloudflare](#install-on-cloudflare-the-supported-path) |
+| **Bunny.net Edge Scripting** | Experimental, on `main` | [Guide](deploy/bunny/README.md) |
+| **Wasmer Edge (WASIX)** | Experimental, on `main` | [Guide](research/wasmer-edge/README.md) |
+| **Gcore FastEdge (standard WASI)** | Experimental, on `main` | [CLI](deploy/fastedge/README.md) |
+| **Azion Functions** | Experimental, on `main` | [CLI](deploy/azion/README.md) |
+| **Deno (local)** | Lab, on `main` | [Guide](runtime/deno/README.md) |
+
+Cloudflare is the reference target: every claim on it has a conformance run and a results row. The other platforms are [experimental](#experimental-other-edge-platforms): use test data only. A platform leaves experimental the way Cloudflare did, with conformance against stock, a stranger run from the docs alone, and a results row for every claim.
+
+## Install on Cloudflare (the supported path)
 
 Pick the plan your Cloudflare account is on. Each start page states its plan, its monthly cost, its measured limits and how to remove the site.
 
@@ -21,7 +34,7 @@ Coming from cPanel or a LAMP host? Read [From a LAMP host](docs/guide/from-lamp.
 
 This is pre-alpha. Some parts are measured and solid, some are still being built, and the [known limitations](docs/guide/limits.md) page says which is which. Please read it before you build.
 
-## Two ways to run a site
+## Two ways to run a site on Cloudflare
 
 | | Workers Free | Workers Paid ($5 a month) |
 | --- | --- | --- |
@@ -34,7 +47,7 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 
 ## Does it behave like real WordPress?
 
-We run the official WordPress and WooCommerce test suites against every way of running a site, and against stock WordPress with the same versions. The goal is to match stock. CI builds this table from the [measured results](docs/results.md), so it cannot drift.
+We run the official WordPress and WooCommerce test suites against every supported way of running a site on Cloudflare, and against stock WordPress with the same versions. The goal is to match stock. CI builds this table from the [measured results](docs/results.md), so it cannot drift.
 
 <!-- conformance:begin run=#2068:stock,rc1212-b11,rc1212-b12,rc1212-b13 -->
 | Tier | Plan | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |
@@ -57,7 +70,7 @@ In plain words:
 
 The test classes, every failing test and the per-tier notes are on the [limits](docs/guide/limits.md) page and in the [results](docs/results.md). How to run these tests again: the [conformance runbook](docs/runbooks/conformance.md).
 
-## What to expect
+## What to expect on Cloudflare
 
 - **Fast public pages.** Pages for logged-out visitors come from Cloudflare's cache and often never run PHP ([evidence](docs/research/load-152.md)).
 - **Slower admin and checkout.** wp-admin, cart, checkout and logged-in pages run PHP every time. The first request after a quiet spell can take 3 to 9 seconds more ([#1169](https://github.com/skyphusion-labs/pagefeather/issues/1169)).
@@ -67,21 +80,21 @@ Live examples: [pagefeather.dev](https://pagefeather.dev) (WordPress, built-in d
 
 ## Why not a container?
 
-Pagefeather runs PHP as WebAssembly inside Workers, not in a container. We expect that to cost less when the site is idle and to scale without planning. That is our goal, not a measured result yet ([#1562](https://github.com/skyphusion-labs/pagefeather/issues/1562)), so we claim no win over containers. The supported paths run on Cloudflare only, on purpose. Other edge platforms are experimental; see the next section.
+Pagefeather runs PHP as WebAssembly inside Workers, not in a container. We expect that to cost less when the site is idle and to scale without planning. That is our goal, not a measured result yet ([#1562](https://github.com/skyphusion-labs/pagefeather/issues/1562)), so we claim no win over containers. The same engine also runs on other edge platforms, each with its own host layer; see the next section.
 
 ## Experimental: other edge platforms
 
-Use a source checkout for these experimental paths. Use a throwaway account and test data. Do not run a real site or a real shop on them. Each one runs WordPress in the account you own, with no hosted Pagefeather service.
+Each experimental platform runs the same WordPress on a different host layer. Use a source checkout, a throwaway account and test data. Do not run a real site or a real shop on them. Each one runs WordPress in accounts you own, with no hosted Pagefeather service. None is in a release, and no conformance suite has run on any of them yet. Some still lean on Cloudflare pieces (a D1 bridge, a Workers gateway, Hyperdrive); the table says where.
 
 | Platform | What it runs | Measured so far | What is not done |
 | --- | --- | --- | --- |
-| **Bunny.net Edge Scripting** | The Pagefeather engine in an Edge Script. Bunny Database (SQLite) or your own MySQL over verified TLS. Bunny Storage for media. Optional Upstash Redis and QStash. Install with `deploy-example.py` or an experimental `pagefeather bunny` npm command. [Guide](deploy/bunny/README.md). | WordPress browser suite at `c59f6ce6`: 17 of 22 on Azure MySQL, 7 of 22 on Bunny Database. On Azure MySQL, 7 of 7 test checkouts saved an order. Backup, restore and a custom hostname passed ([rows](docs/results.md#automated-bunny-edge-deployment)). | WooCommerce and Gutenberg suites not run. SQLite checkout timed out 4 of 7 times, so treat it as a test only. MySQL reach from every Bunny location is not verified. |
-| **Wasmer Edge (WASIX)** | A WASIX build of the engine ([engine/wasix](engine/wasix/README.md)) with native PHP MySQL to Azure over verified TLS. [Guide](research/wasmer-edge/README.md). | WordPress 7.2 installed, and a WooCommerce Store API checkout made an order. Anonymous home page p50 450 ms with WordPress, 667 ms with WooCommerce active ([rows](docs/results.md#wasix-wordpress-and-woocommerce-on-azure-mysql)). | It uses PHP's development HTTP server; a supported path needs a production HTTP host. Media uploads need a volume, which Wasmer offers in one region only. No conformance suite run. |
-| **Gcore FastEdge (standard WASI)** | WordPress built as a standard WASI HTTP component on a PHP 8.5 SDK (not the pinned engine). SQLite is loaded from a snapshot each request, and writes persist through an HTTPS bridge to a D1 database in your Cloudflare account. [Guide](research/wasi-edge/README.md), [readiness](research/wasi-edge/HANDOFF.md). | Home page 12 of 12 at concurrency four, median 448 ms. A post write and a separate REST read passed, and a stale write returned 412. Login and the dashboard worked with separate asset and runtime apps ([rows](docs/results.md#standard-wasi-on-gcore-fastedge)). | WooCommerce checkout fails on hosted FastEdge (HTTP 532, execution and memory limits); it passed only in local runners. One app with the full browser bundle exceeded the plan's memory limit. There is no CLI path yet ([#2710](https://github.com/skyphusion-labs/pagefeather/issues/2710)). |
-| **Azion Functions** | Private WordPress and WooCommerce staging on a generated Cloudflare gateway. PDO SQLite snapshots or a dedicated Azure MySQL schema through Hyperdrive. [Experimental CLI](deploy/azion/README.md) and [staging runbook](research/azion-edge/STAGING.md). | Both backends passed admin, publishing, checkout, media, object cache, scheduled cron, and mail capture. A SQLite restore preserved the source snapshot and an existing order. [Measured results](docs/results.md#persistent-azion-staging). | SQLite snapshots are capped at 1,900,000 bytes. New cart writes on the restored site returned HTTP 503. Use the Azure workflow for MySQL recovery. |
-| **Deno (local)** | One WordPress site on a loopback address with the pinned engine and a local SQLite database. [Guide](runtime/deno/README.md). | Boot and first home page median 662 ms on macOS arm64 ([benchmark](research/deno-opcache/README.md)). | Local only. No scheduled jobs, mail or WooCommerce. It is the base the Bunny path builds on, not a host. |
+| **Bunny.net Edge Scripting** | The Pagefeather engine in an Edge Script. Bunny Database (SQLite) or your own MySQL over verified TLS. Bunny Storage for media. Optional Upstash Redis and QStash. Install with `deploy-example.py` or the experimental `pagefeather bunny` command. [Guide](deploy/bunny/README.md). | WordPress browser suite at `c59f6ce6`: 17 of 22 on Azure MySQL, 7 of 22 on Bunny Database. On Azure MySQL, 7 of 7 test checkouts saved an order. Backup, restore and a custom hostname passed ([rows](docs/results.md#automated-bunny-edge-deployment)). | WooCommerce and Gutenberg suites not run. SQLite checkout timed out 4 of 7 times, so treat it as a test only. MySQL reach from every Bunny location is not verified. |
+| **Wasmer Edge (WASIX)** | A WASIX build of the engine ([engine/wasix](engine/wasix/README.md)) with native PHP MySQL: Wasmer-managed MySQL, or Azure over verified TLS. Media on a Wasmer volume. Staged releases, rollback, custom hostnames and a full-site transfer. [Guide](research/wasmer-edge/README.md). | On Azure: WordPress 7.2 installed and a Store API checkout made an order; home page p50 450 ms ([rows](docs/results.md#wasix-wordpress-and-woocommerce-on-azure-mysql)). On managed MySQL: a checkout, media and thumbnails survived release, rollback and a restore to a fresh app; home page median 916 to 970 ms ([rows](docs/results.md#wasix-wasmer-storefront-and-recovery)). | It uses PHP's development HTTP server; a supported path needs a production HTTP host. Volumes are in one region. Managed MySQL TLS runs with chain checks off (a private CA). Plugin installs in the lifecycle check returned 502 ([rows](docs/results.md#wasmer-plugin-lifecycle)). Wasmer to Azure from Roubaix timed out. |
+| **Gcore FastEdge (standard WASI)** | WordPress built as a standard WASI HTTP component on a PHP 8.5 SDK (not the pinned engine). SQLite is loaded from a snapshot each request, and writes persist through an HTTPS bridge to a D1 database in your Cloudflare account; `--kind mysql` uses Azure MySQL through a relay. The experimental `pagefeather fastedge` command adds, checks, updates, rolls back and removes a fixture. [CLI](deploy/fastedge/README.md), [research](research/wasi-edge/README.md). | Home page 12 of 12 at concurrency four, median 448 ms. A post write and a separate REST read passed, and a stale write returned 412. Login and the dashboard worked with separate asset and runtime apps ([rows](docs/results.md#standard-wasi-on-gcore-fastedge)). | WooCommerce checkout fails on hosted FastEdge (HTTP 532, execution and memory limits); it passed only in local runners. One app with the full browser bundle exceeded the plan's memory limit. The command needs a prebuilt component and a relay you set up ([#2710](https://github.com/skyphusion-labs/pagefeather/issues/2710)). |
+| **Azion Functions** | Private WordPress and WooCommerce staging behind a generated Cloudflare Workers gateway. SQLite snapshots, or a dedicated Azure MySQL schema through Hyperdrive. The experimental `pagefeather azion` command covers setup, add, update, check, backup, restore, rollback and remove. [CLI](deploy/azion/README.md), [staging runbook](research/azion-edge/STAGING.md). | From a packed npm tarball, both backends passed admin, publishing, WooCommerce checkout, media, object cache, scheduled cron and mail. Rollback served the earlier revision, and a SQLite backup restored into a new site with its order ([rows](docs/results.md#persistent-azion-staging)). | SQLite snapshots are capped at 1,900,000 bytes. On a restored SQLite site, a new cart write returned HTTP 503. First seed and first dashboard requests sometimes needed a retry. Use the Azure workflow for MySQL recovery. |
+| **Deno (local)** | One WordPress site on a loopback address with the pinned engine and a local SQLite database. [Guide](runtime/deno/README.md). | Boot and first home page median 662 ms on macOS arm64 ([benchmark](research/deno-opcache/README.md)). | Local only. No scheduled jobs, mail or WooCommerce. It is the lab the Bunny path grew from, not a host. |
 
-## Cost
+## Cost on Cloudflare
 
 - One site on Workers Paid: $5 a month.
 - Many sites on Workers for Platforms: $30 a month for two or more sites.
@@ -94,7 +107,7 @@ Full figures: [cost](docs/guide/cost.md).
 - [Guide](docs/guide/README.md): install, log in, day-to-day work, limits, cost.
 - [Engineering](docs/engineering/README.md): how it works, conformance, measured results, IaC.
 - [Docs map](docs/README.md) and the [deploy reference](deploy/README.md).
-- Experimental edge platforms, not in a release: [Bunny.net](deploy/bunny/README.md), [Wasmer Edge](research/wasmer-edge/README.md), [Gcore FastEdge](research/wasi-edge/README.md), [Azion Functions](deploy/azion/README.md), and [local Deno](runtime/deno/README.md). Each guide states its measured limits.
+- Experimental edge platforms, not in a release: [Bunny.net](deploy/bunny/README.md), [Wasmer Edge](research/wasmer-edge/README.md), [Gcore FastEdge](deploy/fastedge/README.md), [Azion Functions](deploy/azion/README.md), and [local Deno](runtime/deno/README.md). Each guide states its measured limits. Experimental platforms bill through their own providers.
 
 If you use an engine mirror, keep logins out of `LEAN_BASE_URL` and `PF_ENGINE_BASE_URL`. Use a public base URL. See [engine download settings](deploy/README.md#engine-download-settings).
 
