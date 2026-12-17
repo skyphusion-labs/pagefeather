@@ -32,6 +32,17 @@ management port and keeps the database subnets private.
 Its optional edge source parameters are for disposable connection controls.
 Keep any addresses observed during diagnosis in the test evidence.
 
+Use `router.json` for a native MySQL fixture. If the test uses Hyperdrive,
+generate the template with its current IPv4 ranges before creating the
+CloudFormation change set.
+
+```sh
+python3 research/aurora-edge/render-router.py --output "$scratch/router-hyperdrive.json"
+```
+
+The renderer leaves the previous output in place if the feed cannot be read
+or validated.
+
 ## Provider egress sources
 
 Run `python3 deploy/lib/edge_egress.py SOURCE` from the repository root to
