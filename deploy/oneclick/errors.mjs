@@ -4,6 +4,7 @@
 // exception), so the user sees only "Something went wrong" and a short random
 // reference; the reference and the real error go to console.error, which is in
 // Workers Logs. The reference joins the two.
+import { searchIndexCleanupMessage } from './vendor/provision/provision.mjs';
 import { BadRequest } from './vendor/provision/server-config.mjs';
 
 export function newRef() {
@@ -17,7 +18,8 @@ export function shown(e, where = 'request') {
   if (e instanceof BadRequest) return { status: 400, message: e.message };
   const ref = newRef();
   console.error(`pagefeather ${where} failed, reference ${ref}:`, (e && e.stack) || e);
-  return { status: 500, message: `Something went wrong (reference ${ref}).` };
+  const indexCleanup = searchIndexCleanupMessage(e);
+  return { status: 500, message: `Something went wrong (reference ${ref}).${indexCleanup ? ' ' + indexCleanup : ''}` };
 }
 
 // Log a detail that is not shown (for example a failed WooCommerce activation),

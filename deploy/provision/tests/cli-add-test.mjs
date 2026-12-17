@@ -53,6 +53,26 @@ ok('--token-file parses on add', parseArgs(['add', '--kind', 'a', 'x', '--hyperd
 ok('--token-file with no path is refused', await rej(() => parseArgs(['add', '--kind', 'a', 'x', '--hyperdrive', 'h', '--token-file'])) !== null);
 ok('--token-file is refused on remove (an unknown flag)', await rej(() => parseArgs(['remove', 'x', '--token-file', '/tmp/t'])) !== null);
 
+// A failed upload and denied cleanup must name the index on stderr.
+{
+  const api = fakeApi();
+  const index = 'wp-wfp-atest-search';
+  const fetchImpl = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    if ((method === 'DELETE' && url.endsWith('/vectorize/v2/indexes/' + index))
+        || (method === 'PUT' && url.endsWith('/scripts/site-atest'))) {
+      return { ok: false, status: 403, text: async () => '{"success":false}' };
+    }
+    return api.fetchImpl(url, init);
+  };
+  const errors = [];
+  const failure = await rej(() => addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl }, parsedFor(), env(), {
+    out: () => {}, err: (line) => errors.push(line),
+    provisionOverrides: { resourceCreateOps: [{ name: 'vectorize-search', op: async () => ({ index, created: true }) }] },
+  }));
+  ok('failed site add names the index that cleanup left behind', failure && errors.some((line) => line.includes(index)));
+}
+
 // good install
 {
   const api = fakeApi();
