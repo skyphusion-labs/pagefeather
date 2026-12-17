@@ -1,4 +1,7 @@
 import base64, json, os, re, unittest, urllib.parse
+import sys
+from unittest.mock import patch
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _h import b, par, mk, B4Case, FakeCF, ok, H, PAID, FREE, OUT
 
 TOK = "cf-box-token-AbCdEf0123456789-ZyXwVu9876543210"
@@ -356,6 +359,29 @@ class AzureMint(B4Case):
             with self.assertRaises(b.Refused): b.mint_set("mr1214p-b03", {"cf": pol("g1"), "azure": True, "ps": {"access": ["create_databases"]}})
         finally:
             b.mint_cf = saved
+
+    def test_collect_scans_azure_outputs_without_a_start_receipt(self):
+        with patch.object(sys, "path", [os.path.join(os.path.dirname(OUT), "round")] + sys.path):
+            from collect_io import BrokerOps
+
+        stem = "mr1214p-b01"
+        self.setup_azure()
+        self.lead("vultr.key", "vultr-key-0123456789abcdef-xxxxxxxx\n")
+        b.RECEIPT["inner"] = None
+        ops = BrokerOps(b, self.TAG, {}, self.tmp, arm=None)
+        ops.cur = "p"   # B4Case already configured this lane with the fake inputs
+        ops.mark_revoked(stem)
+
+        def fetch(stem, cmd, name, dest):
+            with open(os.path.join(dest, "box.log"), "wb") as f:
+                f.write(b"fine\n")
+            return 0, ""
+
+        with patch.object(b, "box", fetch):
+            result = ops.fetch_scan(stem, "approach-a-az", RCH)
+        self.assertEqual((result["decision"], result["hits"]), ("release", 0))
+        with self.assertRaisesRegex(b.Refused, "needs a host or a verified receipt"):
+            b.scan_outputs(self.tmp, stem, True)
 
     def test_azure_password_is_a_scan_value_in_every_form(self):
         self.setup_azure()

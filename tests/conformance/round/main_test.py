@@ -615,7 +615,7 @@ class FakeBroker:
         open(os.path.join(dest, "STOP.txt"), "w").write("S")
         return {"rc": 0}
 
-    def scan_outputs(self, dest, stem, azure):
+    def scan_outputs(self, dest, stem, *, azure, azure_host):
         return {"decision": "release", "hits": 0, "patterns": {}}
 
 
@@ -670,7 +670,7 @@ class Ops(unittest.TestCase):
                 self.assertTrue(b.lane == "w")
                 teardown = CO.T.Teardown(ops, [stem])
                 observed = {}
-                teardown._try(observed, method, lambda: getattr(ops, method)(stem))
+                teardown._try(observed, stem, method, lambda: getattr(ops, method)(stem))
                 self.assertTrue(observed.get(method) == expected)
 
     def test_raw_calls_map_to_the_broker_and_each_lane_is_configured_once(self):
@@ -697,9 +697,9 @@ class Ops(unittest.TestCase):
         root = tempfile.mkdtemp()
         ops = IO.BrokerOps(b, "cq7k2m", {}, root, arm=None)
         with self.assertRaises(AssertionError):
-            ops.fetch_scan("cq7k2mp-b01", "approach-a-az", True)
+            ops.fetch_scan("cq7k2mp-b01", "approach-a-az", "mr1214p-mysql-1.mysql.database.azure.com")
         ops.mark_revoked("cq7k2mp-b01")
-        r = ops.fetch_scan("cq7k2mp-b01", "approach-a-az", True)
+        r = ops.fetch_scan("cq7k2mp-b01", "approach-a-az", "mr1214p-mysql-1.mysql.database.azure.com")
         self.assertEqual((r["decision"], r["files"]), ("release", {"STOP.txt": b"S"}))
         self.assertEqual(os.listdir(root), [])
 

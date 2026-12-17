@@ -343,8 +343,8 @@ class DuplicateRows(unittest.TestCase):   # ernst #2777 note 1, #2778 finding 4
     def test_try_never_replaces_a_kept_item_by_gone(self):
         o, td = mk()
         out = {}
-        td._try(out, "x", lambda: T._kept("R2_NOT_EMPTY"))
-        td._try(out, "x", lambda: "gone")
+        td._try(out, STEM_P, "x", lambda: T._kept("R2_NOT_EMPTY"))
+        td._try(out, STEM_P, "x", lambda: "gone")
         self.assertTrue(out == {"x": "kept:R2_NOT_EMPTY"})
 
     def test_try_records_only_fixed_exception_codes(self):
@@ -361,7 +361,7 @@ class DuplicateRows(unittest.TestCase):   # ernst #2777 note 1, #2778 finding 4
                     raise exc
 
                 out = {}
-                td._try(out, "r2", fail)
+                td._try(out, STEM_P, "r2", fail)
                 self.assertTrue(out == {"r2": "kept:" + expected})
 
 

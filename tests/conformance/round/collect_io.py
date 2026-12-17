@@ -4,7 +4,7 @@
   RoundStore(r2, key)        load / save / release_lock over `run/` with the record.py rules (HMAC, check_advance, replay)
   ArmClient(token, sub)      get, delete and list firewall rules of the five fixed sprint servers (ARM; the resource group is `rg-<server>`)
   oidc_arm_token(env, tenant, client)   the OIDC exchange with curl-grade urllib, no third-party action in the job that holds cloud secrets (MUST 7)
-  BrokerOps(broker, ...)     ops.td for Teardown plus box_status and fetch_scan; the broker module is passed in so a test passes a fake
+  BrokerOps(broker, ...)     ops.td for Teardown plus box_status and fetch_scan(stem, kindkey, azure_host); the broker module is passed in so a test passes a fake
 
 Policy lives in teardown.py. Nothing here decides what may be deleted, and nothing prints an answer body or a url. Stdlib only.
 """
@@ -287,13 +287,13 @@ class BrokerOps:
         self.lane(stem)
         self.b.REVOKED.add(stem)
 
-    def fetch_scan(self, stem, kindkey, azure):
+    def fetch_scan(self, stem, kindkey, azure_host):
         self.lane(stem)
         dest = tempfile.mkdtemp(prefix="pf-collect-", dir=self.run_root)
         out = os.path.join(dest, "out")
         try:
             self.b.fetch_outputs(stem, out)
-            r = self.b.scan_outputs(out, stem, bool(azure))
+            r = self.b.scan_outputs(out, stem, azure=bool(azure_host), azure_host=azure_host or None)
             files = _read_members(out) if r["decision"] == "release" else {}
             return {"decision": r["decision"], "hits": r.get("hits", 0), "patterns": r.get("patterns", {}), "files": files}
         finally:
