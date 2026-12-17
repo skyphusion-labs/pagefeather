@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import unittest
+from textwrap import indent
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -16,7 +17,8 @@ import collect_main as M  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 PATH = os.path.join(ROOT, ".github", "workflows", "conformance-collect.yml")
 PINS = os.path.join(HERE, "secret_pins.json")
-GROUP = "conformance-round"      # the one group COLLECT shares with START (#2761)
+CONCURRENCY = "concurrency:\n  group: conformance-round\n  cancel-in-progress: false\n"
+JOB_CONCURRENCY = indent(CONCURRENCY, "    ")
 ENVS = {"collect": "conformance", "results-pr": "conformance-pr"}
 JOB_SECRETS = {"collect": set(M.CLOUD_SECRETS), "results-pr": set(M.PR_SECRETS)}
 SHA_USE = re.compile(r"^\s*(?:-\s*)?uses:\s*[\w.-]+/[\w./-]+@[0-9a-f]{40}(\s+#.*)?\s*$")
@@ -73,9 +75,8 @@ def check(text, pins=None):
         p.append("SCHEDULE: not every 15 minutes")
     if top.get("permissions", [""])[0].replace(" ", "") != "permissions:{}":
         p.append("PERMISSIONS: the top level is not {}")
-    cg = "\n".join(top.get("concurrency", []))
-    if "group: %s" % GROUP not in cg or "cancel-in-progress: false" not in cg:
-        p.append("CONCURRENCY: not the START group with cancel-in-progress false")
+    if "concurrency" in top:
+        p.append("CONCURRENCY: present at the top level")
     if set(jobs) != set(ENVS):
         p.append("JOBS: not exactly collect and results-pr")
     for j, lines in jobs.items():
@@ -94,6 +95,11 @@ def check(text, pins=None):
         used = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", body))
         if used != JOB_SECRETS.get(j, set()):
             p.append("SECRETS: %s uses a different set than its pins cover" % j)
+        if used or re.search(r"^    environment:", body, re.M):
+            if not re.search(r"^" + re.escape(JOB_CONCURRENCY.rstrip()) + r"$", body, re.M):
+                p.append("CONCURRENCY: %s must use conformance-round with cancel-in-progress false" % j)
+        elif re.search(r"^    concurrency\s*:", body, re.M):
+            p.append("CONCURRENCY: %s has no secrets" % j)
     for ln in text.split("\n"):
         if re.match(r"^\s*(?:-\s*)?uses:", ln) and not SHA_USE.match(ln):
             p.append("PIN: an action is not pinned by a full sha")
@@ -149,8 +155,7 @@ class Workflow(unittest.TestCase):
                  ("  schedule:\n", "  pull_request_target:\n  schedule:\n", "TRIGGERS"),
                  ('"*/15 * * * *"', '"*/5 * * * *"', "SCHEDULE"),
                  ("permissions: {}\n\njobs:", "permissions: read-all\n\njobs:", "PERMISSIONS"),
-                 ("cancel-in-progress: false", "cancel-in-progress: true", "CONCURRENCY"),
-                 ("group: conformance-round", "group: other", "CONCURRENCY"),
+                 ("\njobs:\n", "\n" + CONCURRENCY + "\njobs:\n", "CONCURRENCY: present at the top level"),
                  ("    environment: conformance\n", "", "ENVIRONMENT"),
                  ("environment: conformance-pr", "environment: conformance", "ENVIRONMENT"),
                  ("    timeout-minutes: 45\n", "", "TIMEOUT"),
@@ -161,6 +166,17 @@ class Workflow(unittest.TestCase):
                  ("          CF_SWEEP_TOKEN: ${{ secrets.CF_SWEEP_TOKEN }}\n", "          CF_SWEEP_TOKEN: ${{ vars.CF_SWEEP_TOKEN }}\n", "VARS"),
                  ("          GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}\n", "          GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}\n          CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}\n", "SECRETS"),
                  ("          CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}\n", "          CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}\n          NEW_KEY: ${{ secrets.NEW_UNPINNED_KEY }}\n", "SECRETS")]
+        for job, environment in ENVS.items():
+            heading = "    environment: " + environment + "\n"
+            original = heading + JOB_CONCURRENCY
+            code = "CONCURRENCY: " + job + " must use"
+            cases.extend([
+                (original, heading, code),
+                (original, original.replace("conformance-round", "other"), code),
+                (original, original.replace("false", "true"), code),
+            ])
+        cases.append(("\njobs:\n", "\njobs:\n  gate:\n" + JOB_CONCURRENCY
+                      + "    runs-on: ubuntu-latest\n", "CONCURRENCY: gate has no secrets"))
         for a, b, code in cases:
             got = self.mutate(a, b)
             self.assertTrue(any(x.startswith(code) for x in got), (code, a[:40], got))

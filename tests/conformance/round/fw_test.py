@@ -72,8 +72,10 @@ for r in ("allow-office", "mr1214p-b01", "cq7k2mp-b1", STEM + "x", STEM.upper(),
     refuses("rule name %r is refused" % (r,), "FW_RULE_NOT_STEM", F.rule_url, SUB, HOST, r, RG)
 for s in ("", None, "not-a-guid", "AAAAAAAA-2222-3333-4444-555555555555", SUB + "x", SUB + "/../x"):
     refuses("subscription %r is refused" % (s,), "FW_SUBSCRIPTION_BAD", F.rule_url, s, HOST, STEM, RG)
-refuses("an unset resource group refuses by name", "FW_RG_UNSET", F.rule_url, SUB, HOST, STEM)
-check("the shipped table has every sprint server and none is set yet", set(F.AZURE_RESOURCE_GROUPS) == set(F.AZURE_SERVERS) and all(v is None for v in F.AZURE_RESOURCE_GROUPS.values()))
+refuses("an unset resource group refuses by name", "FW_RG_UNSET", F.rule_url, SUB, HOST, STEM, dict(RG, **{"mr1214p-mysql-1": None}))
+check("the shipped table has every sprint server, each in its own rg-<server> (measured 2026-12-17)", set(F.AZURE_RESOURCE_GROUPS) == set(F.AZURE_SERVERS) and all(F.AZURE_RESOURCE_GROUPS[s] == "rg-" + s for s in F.AZURE_SERVERS))
+for s_ in F.AZURE_SERVERS:
+    check("the shipped group of %s passes the group rules" % s_, F.rule_url(SUB, s_ + F.AZURE_DOMAIN, STEM).count("/resourceGroups/rg-%s/" % s_) == 1)
 for rg in ("rg-pf-mysql-test", "RG-PF-MYSQL-TEST", "wpref-rg", "WPREF-RG", "a/b", "a b", "", "-x"):
     refuses("resource group %r is refused" % (rg,), "FW_RG_BAD", F.rule_url, SUB, HOST, STEM, dict(RG, **{"mr1214p-mysql-1": rg}))
 
@@ -116,6 +118,25 @@ try:
         check("a resident rule name is refused by the owned delete", "allow-office" in fa.rules)
 finally:
     b.PREFIX, b.SPRINT = saved
+
+fa = FakeArm()
+closed = F.close_rule_confirmed(F.Arm("tok", fa), SUB, HOST, STEM, RG, sleep=lambda s: None, quiet=2)
+check("confirmed close sends a DELETE before its first read", closed and [call[0] for call in fa.calls] == ["DELETE", "GET", "GET"])
+
+reads = iter([404, 200, 404, 404])
+methods = []
+
+
+def late_rule(method, url, headers, body):
+    methods.append(method)
+    if method == "GET":
+        return next(reads), json.dumps({"name": STEM}).encode()
+    return 204, b""
+
+
+closed = F.close_rule_confirmed(F.Arm("tok", late_rule), SUB, HOST, STEM, RG, sleep=lambda s: None, quiet=2)
+check("confirmed close restarts the quiet count when a late rule appears",
+      closed and methods.count("GET") == 4 and methods[-3:] == ["DELETE", "GET", "GET"])
 
 # ---- the OIDC exchange -----------------------------------------------------------------------------------------------
 TEN, CLI = "aaaaaaaa-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002"
