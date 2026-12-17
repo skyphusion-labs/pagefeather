@@ -15,13 +15,13 @@ LANE_ACCOUNT_PREFIX = "32ce15b8"        # the Cloudflare TEST account: a round i
 LANE_CAPS = {"p": (12, 3), "w": (12, 3)}   # lane -> (max_boxes, parallel): the caps are code, not inputs (MUST 26)
 ZONE_LANE = "p"                         # the one lane that may hold a zone resource (parallel.parse_lanes: one zone lane per zone)
 
-# The ids of the round. JOB_ACCOUNT is the test account the repo already names (tools/box/tests/prebox-test.py). The other three are not in the repo yet: None until the lead's PR sets them.
+# The ids of the round. JOB_ACCOUNT is the test account the repo already names (tools/box/tests/prebox-test.py). results_account, results_bucket and azure_admin_user were set by the lead's ca1216 follow-up PR; zone_id stays None (no zone resource).
 CONSTANTS = {
     "job_account": "32ce15b8adb82f5a85b67d6c46b28177",   # serves both lanes
-    "results_account": None,                              # the account that holds the results bucket; in no lane
-    "results_bucket": None,                               # one bucket name for both lanes (the prefix of an object is the lane's stem)
+    "results_account": "b7fc7545ad31c86bc8da95d772581621",  # the free test account: holds the results bucket; in no lane
+    "results_bucket": "pf-conformance-results",             # one bucket name for both lanes (the prefix of an object is the lane's stem)
     "zone_id": None,                                      # optional: the zone of the zone lane; None means no zone resource is allowed
-    "azure_admin_user": None,                             # the MySQL admin login of the five sprint servers (a login name, not a secret); None until set
+    "azure_admin_user": "pfadmin",                        # the MySQL admin login of the five sprint servers (a login name, not a secret; az mysql flexible-server list, 2026-12-17)
 }
 # the workflow secret names (GitHub secret names cannot hold "-"); each one has a pin (pins.py, MUST 31). A server password is AZ_MYSQL_ADMIN_PASSWORD_<HOST, upper case, "-" to "_">.
 SECRET_NAMES = {"mint.tok": "CF_MINT_TOKEN", "sweep.tok": "CF_SWEEP_TOKEN", "vultr.key": "VULTR_API_KEY",
