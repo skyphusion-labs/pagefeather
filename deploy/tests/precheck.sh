@@ -61,7 +61,7 @@ check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links.py .
 check "README conformance table matches docs/results.md (#1541)" python3 -I tests/ci/readme_conformance_test.py
 check "README conformance table matches docs/results.md (#1541)" python3 -I tests/ci/readme_conformance.py --check README.md docs/results.md
 check "The ci split gate, every part behind the one ci check (#1844)" python3 -I tests/ci/ci_split_test.py
-check "The ci split gate, every part behind the one ci check (#1844)" python3 -I tests/ci/cibox_run_test.py
+check "The cibox-run mutants, every box path decision proven by a planted defect (#2692, #2812)" python3 -I tests/ci/cibox_run_test.py
 check "deploy/tests/precheck.sh lists only checks that are ci steps (#1845)" python3 -I tests/ci/precheck_wired.py
 check "Cloudflare API calls go through one retrying helper (#2078)" python3 -I deploy/tests/cf-api-audit.py --self-test
 check "Cloudflare API calls go through one retrying helper (#2078)" python3 -I deploy/tests/cf-api-audit.py

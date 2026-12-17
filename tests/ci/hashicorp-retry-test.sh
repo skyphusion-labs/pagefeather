@@ -27,7 +27,7 @@ for f in .github/workflows/ci.yml tests/plugins/pc1202-s2/pc1202-s2-prep.sh test
   check "$f: every Terraform zip curl ($total) has the retry flags" "$good" "$total"
   check "$f: every Terraform zip curl is followed by a sha256sum -c" "$(grep -A2 'releases.hashicorp.com/terraform' "$ROOT/$f" | grep -c 'sha256sum -c')" "$total"
 done
-check "ci.yml has 12 Terraform zip curls (one per part)" "$(grep -c 'releases.hashicorp.com/terraform' "$CI_YML")" 12
+check "ci.yml has 13 Terraform zip curls (one per part)" "$(grep -c 'releases.hashicorp.com/terraform' "$CI_YML")" 13
 check "the HashiCorp apt key curl has the retry flags" "$(grep 'apt.releases.hashicorp.com/gpg' "$ROOT/tools/box/jobs/fr1208-proof/prep.sh" | grep -c -e "$FLAGS")" 1
 check "no curl to releases.hashicorp.com anywhere else in the repo (sh, yml, py, md excluded)" \
   "$(git -C "$ROOT" grep -lI 'releases.hashicorp.com/terraform' -- ':!*.md' ':!tests/ci/hashicorp-retry-test.sh' ':!tests/ci/ci_split.py' | sort | tr '\n' ' ')" \
@@ -38,7 +38,7 @@ ci = open(sys.argv[1]).read(); warm = open(sys.argv[2]).read()
 def job(name):
     m = re.search(r"^  %s:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n)" % name, ci, re.S | re.M)
     return m.group(1)
-for j in ("ci-rest-a", "ci-rest-a2", "ci-rest-a3", "ci-rest-a4", "ci-rest-a5", "ci-rest-b", "ci-rest-b2"):
+for j in ("ci-rest-a", "ci-rest-a2", "ci-rest-a3", "ci-rest-a4", "ci-rest-a5", "ci-rest-a6", "ci-rest-b", "ci-rest-b2"):
     b = job(j)
     for k, v in (("TF_REGISTRY_CLIENT_TIMEOUT", '"60"'), ("TF_REGISTRY_DISCOVERY_RETRY", '"6"'), ("TF_PROVIDER_DOWNLOAD_RETRY", '"6"')):
         print("%s sets %s=%s: %s" % (j, k, v, "yes" if re.search(r"^      %s: %s$" % (k, v), b, re.M) else "no"))
@@ -54,7 +54,7 @@ for j in ("ci-rest-b", "ci-rest-b2"):
     print("%s: the cache key hashes exactly the locks of the warmed roots: %s" % (j, "yes" if locks == sorted(r + "/.terraform.lock.hcl" for r in roots) else "no (%s vs %s)" % (locks, roots)))
 PY
 while IFS= read -r l; do check "${l%: *}" "${l##*: }" yes; done < "$T/static.out"
-[ "$(wc -l < "$T/static.out" | tr -d ' ')" = 27 ] || check "the static probe printed its 27 lines" bad ok
+[ "$(wc -l < "$T/static.out" | tr -d ' ')" = 30 ] || check "the static probe printed its 30 lines" bad ok
 
 # The first CI run failed because the mirror rc sat in ~/.terraform.d, which terraform loads by itself (every *.tfrc there), so the
 # warm step's registry path used the mirror too. The warm script now refuses such a path.
@@ -77,12 +77,12 @@ for i, l in enumerate(lines):
                 break
             body.append(l2[10:])
         out.append("\n".join(body).rstrip() + "\n")
-assert len(out) == 12, len(out)
-assert len(set(out)) == 1, "the twelve install steps differ"
+assert len(out) == 13, len(out)
+assert len(set(out)) == 1, "the thirteen install steps differ"
 open(sys.argv[2], "w").write(out[0])
-print("12 install steps read from ci.yml, byte-identical")
+print("13 install steps read from ci.yml, byte-identical")
 PY
-check "the twelve install steps are one script" "$?" 0
+check "the thirteen install steps are one script" "$?" 0
 grep -q 'sha256sum -c' "$T/step.sh"; check "the shipped step verifies the sha256" "$?" 0
 printf 'not a real zip, only bytes\n' > "$T/good.zip"
 printf 'bytes the pinned sha256 does not match\n' > "$T/bad.zip"

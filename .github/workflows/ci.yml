@@ -411,7 +411,6 @@ jobs:
         # The test plants each defect on a copy and demands a failure.
         run: |
           python3 -I tests/ci/ci_split_test.py
-          python3 -I tests/ci/cibox_run_test.py
           python3 -I tests/ci/ci_balance_test.py
       - name: HashiCorp downloads retry, and a bad sha256 still fails after the retries (#2071)
         # tests/ci/hashicorp-retry-test.sh runs the shipped "Install Terraform" step against a local server that answers 503 twice:
@@ -1564,6 +1563,59 @@ jobs:
           node --test research/azion-edge/staging-worker.test.mjs
           python3 -I research/azion-edge/azure-bootstrap.test.py
           python3 -I research/azion-edge/staging-lifecycle.test.py
+  ci-rest-a6:
+    # The cibox-run mutants (#2812): tests/ci/cibox_run_test.py, a CPU-bound pool of planted-defect runs, was 683 s on Azure runners inside ci-rest-a. Alone in its part it is the part, and ci-rest-a is back to about 6 min.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # #2071: registry.terraform.io is slow and sometimes silent; terraform's own default is 10 s and one retry ("failed after 2 attempts").
+      # These are terraform's documented knobs: a 60 s client timeout, 6 retries for discovery and registry calls, 6 for provider downloads.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "6"
+      TF_PROVIDER_DOWNLOAD_RETRY: "6"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # ubuntu-latest ships PHP 8.3. Third-party actions are not on the org allowlist.
+      - run: php -v
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Cache the Terraform zip (#2635)
+        # A hit leaves the zip in place and the install step skips only the download. The key holds the pinned sha256 and there is NO
+        # restore-keys, but a key proves nothing about the bytes (any step of any job can save under any key), so the install step
+        # checks the zip against its pinned sha256 on every path, hit or miss, before it unzips (ernst TM-CT1216-13). tests/ci/ci_split.py pins this step.
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/terraform_1.17.1_linux_amd64.zip
+          key: terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+      - name: Install Terraform 1.17.1 (checksum-verified)
+        # Not hashicorp/setup-terraform: the org allowlist refuses it (run 43196743912), and the
+        # lead ruled against widening the allowlist for one job (#336). Same pattern as ggc ci.yml.
+        # The sha256 is HashiCorp's own SHA256SUMS line for this zip; a mismatch stops the job here.
+        # Early on purpose: custom-domain-test.sh and tf-clean-test.sh skip their terraform half
+        # when terraform is not on PATH, so an install after them leaves those halves unrun.
+        run: |
+          set -euo pipefail
+          ver=1.17.1
+          zip="terraform_${ver}_linux_amd64.zip"
+          src=cache
+          [ -e "$RUNNER_TEMP/$zip" ] || src=download
+          echo "terraform ${ver} zip: from the ${src}; its sha256 is checked next, on either path"
+          if [ "$src" = download ]; then
+            curl -q -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 120 -o "$RUNNER_TEMP/$zip" "https://releases.hashicorp.com/terraform/${ver}/${zip}"
+          fi
+          if ! echo "4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061  $RUNNER_TEMP/$zip" | sha256sum -c -; then
+            echo "::error::terraform ${ver} zip sha256 mismatch; refusing to install it (zip from the ${src}; for a cache hit, delete the entry: gh cache delete terraform-zip-1.17.1-linux-amd64-4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061)"
+            exit 1
+          fi
+          sudo unzip -o -q "$RUNNER_TEMP/$zip" -d /usr/local/bin
+          terraform version
+      - name: The cibox-run mutants, every box path decision proven by a planted defect (#2692, #2812)
+        # tests/ci/cibox_run_test.py plants a defect in each cibox-run path decision and demands a failure. It sets its own git env
+        # (no auto maintenance, no auto gc: #2744), so the step carries none. Moved out of the ci split gate step of ci-rest-a, unchanged.
+        run: python3 -I tests/ci/cibox_run_test.py
   ci-rest-b:
     # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
     # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.
@@ -2181,7 +2233,7 @@ jobs:
     # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or
     # skipped part still runs this job; each result is compared to success by name, so only a part that succeeded is green.
     # Any change to this job or its `needs` is a security review (ernst, TM-CI1207).
-    needs: [ci-doctor, ci-plugins, ci-box, ci-box2, ci-box3, ci-rest-a, ci-rest-a2, ci-rest-a3, ci-rest-a4, ci-rest-a5, ci-rest-b, ci-rest-b2]
+    needs: [ci-doctor, ci-plugins, ci-box, ci-box2, ci-box3, ci-rest-a, ci-rest-a2, ci-rest-a3, ci-rest-a4, ci-rest-a5, ci-rest-a6, ci-rest-b, ci-rest-b2]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2197,6 +2249,7 @@ jobs:
       R_CI_REST_A3: ${{ needs.ci-rest-a3.result }}
       R_CI_REST_A4: ${{ needs.ci-rest-a4.result }}
       R_CI_REST_A5: ${{ needs.ci-rest-a5.result }}
+      R_CI_REST_A6: ${{ needs.ci-rest-a6.result }}
       R_CI_REST_B: ${{ needs.ci-rest-b.result }}
       R_CI_REST_B2: ${{ needs.ci-rest-b2.result }}
     steps:
@@ -2214,6 +2267,7 @@ jobs:
           if [ "$R_CI_REST_A3" != success ]; then echo "::error::ci-rest-a3 result: ${R_CI_REST_A3}"; bad=1; fi
           if [ "$R_CI_REST_A4" != success ]; then echo "::error::ci-rest-a4 result: ${R_CI_REST_A4}"; bad=1; fi
           if [ "$R_CI_REST_A5" != success ]; then echo "::error::ci-rest-a5 result: ${R_CI_REST_A5}"; bad=1; fi
+          if [ "$R_CI_REST_A6" != success ]; then echo "::error::ci-rest-a6 result: ${R_CI_REST_A6}"; bad=1; fi
           if [ "$R_CI_REST_B" != success ]; then echo "::error::ci-rest-b result: ${R_CI_REST_B}"; bad=1; fi
           if [ "$R_CI_REST_B2" != success ]; then echo "::error::ci-rest-b2 result: ${R_CI_REST_B2}"; bad=1; fi
           [ "$bad" = 0 ] || exit 1
