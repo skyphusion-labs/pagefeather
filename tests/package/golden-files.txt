@@ -1,5 +1,6 @@
 LICENSE
 README.md
+bin/cloudflare-auth.mjs
 bin/pagefeather.mjs
 bin/shell.mjs
 deploy/azion/cli.mjs

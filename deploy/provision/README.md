@@ -264,6 +264,15 @@ bucket (see `HARDENING.md`, bundle source).
 
 The same code runs as one command, with no clone: `npx pagefeather <command>`. Run it from the repository folder as `node bin/pagefeather.mjs <command>`.
 
+- The standalone browser sign-in pilot uses the installed Wrangler CLI. Run `pagefeather auth login --profile work` in a terminal,
+  then `pagefeather auth status --profile work` to check the selected account. If the session can see several accounts,
+  set `CLOUDFLARE_ACCOUNT_ID` to the one you want. The status command only reads account information.
+- Run `pagefeather worker --profile work list` or `pagefeather worker --profile work add --kind wp <name>` to use that session.
+  Use a Wrangler version with named profiles, the `auth token` command and OS credential storage, such as 4.107.0.
+  Pagefeather requires that storage for interactive login and disables Wrangler telemetry and disk logs for these commands.
+  The profile lives in Wrangler on your machine. Pagefeather reads the access token into memory for each run.
+  Use your existing API token for unattended runs and Workers for Platforms.
+
 - `pagefeather wfp site add|remove|update|hostname|list ...` is `deploy/provision/cli.mjs`.
 - `pagefeather onboard planetscale|external ...` is `deploy/onboard/onboard.mjs`. `azure` and `vultr` are refused through the package: `azure` defaults to a reference host that is not yours, and `vultr` runs Terraform from a folder the package does not ship. Use a clone for those.
 - `pagefeather --version` and `--help`.

@@ -63,6 +63,11 @@ export const WFP_SUBCOMMANDS = {
 };
 
 export const SUBCOMMANDS = {
+  auth: {
+    about: 'sign in to Cloudflare from this machine or check a local Wrangler session',
+    usage: async () => (await import('./cloudflare-auth.mjs')).AUTH_USAGE,
+    run: async (argv, env, io) => (await import('./cloudflare-auth.mjs')).authMain(argv, env, io),
+  },
   azion: {
     about: 'operate a private experimental Azion site with MySQL or SQLite',
     usage: async () => (await import('../deploy/azion/cli.mjs')).USAGE,
@@ -98,7 +103,11 @@ export const SUBCOMMANDS = {
   worker: {
     about: 'add, remove, update, list and check sites that are each their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)',
     usage: async () => (await import('../deploy/provision/standalone.mjs')).USAGE,
-    run: async (argv, env, io) => (await import('../deploy/provision/standalone.mjs')).main(argv, env, io), // 0 done, 2 refused, 3 something left behind
+    run: async (argv, env, io) => {
+      const worker = await import('../deploy/provision/standalone.mjs');
+      if (argv[0] === '--profile') return (await import('./cloudflare-auth.mjs')).workerWithProfile(argv, env, io, worker);
+      return worker.main(argv, env, io);
+    },
   },
   // The 0.4.x spelling, kept for one MINOR: one stderr line, then the same function as `wfp <name>`.
   ...Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])),
