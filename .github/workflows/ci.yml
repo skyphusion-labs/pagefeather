@@ -1518,6 +1518,15 @@ jobs:
         # A lock with one platform's h1 hash is rewritten by terraform init on another platform, so the clone is dirty and
         # every build is stamped -dirty. terraform providers lock for linux and darwin, amd64 and arm64, must add nothing.
         run: deploy/tests/tf-lock-platforms-test.sh
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version-file: deploy/azion/provider/go.mod
+          cache-dependency-path: deploy/azion/provider/go.sum
+      - name: Azion v6 Terraform provider tests
+        run: |
+          cd deploy/azion/provider
+          go vet ./...
+          go test -count=1 ./...
       # Node 26 for the research/bunny-edge tests below: Uint8Array.toHex is in Node 25 and later, not in Node 22 (#1867). It is the last setup in this part.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -1550,6 +1559,10 @@ jobs:
             research/wasi-edge/site-jobs-worker.test.mjs
           python3 research/wasi-edge/site-backup.test.py
           python3 research/wasi-edge/site-deploy.test.py
+      - name: Azion staging guard tests
+        run: |
+          node --test research/azion-edge/staging-worker.test.mjs
+          python3 -I research/azion-edge/azure-bootstrap.test.py
   ci-rest-b:
     # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
     # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.

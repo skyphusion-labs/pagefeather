@@ -137,15 +137,10 @@ class Lifecycle:
         deployment = self.create("deployment", {
             "name": name, "binding_policy": "STRICT", "deployment_policy": environment["deployment_policy"],
         })
-        deployment_path = f"{ROOTS['deployment']}/{deployment['id']}"
-        release = self.api(deployment_path + "/releases", "POST", {"resources": [
+        self.activate_release([
             {"resource_type": "application", "resource_id": app["id"], "version_id": app["version_id"]},
             {"resource_type": "function", "resource_id": function["id"], "version_id": function["version_id"]},
-        ]}, (201, 202))
-        release_path = deployment_path + "/releases/" + release["id"]
-        self.build(release_path, "state")
-        self.api(release_path + "/activate", "POST", {}, (200, 202))
-        self.wait_state(release_path, "traffic_role")
+        ])
         workload = self.create("workload", {"name": name, "bindings": [
             {"environment_id": environment["id"], "deployment_id": deployment["id"]},
         ]})
@@ -153,6 +148,32 @@ class Lifecycle:
         if not re.fullmatch(r"[a-z0-9-]+\.azion\.run", domain):
             raise RuntimeError("Expected an Azion-generated azion.run domain")
         return domain
+
+    def activate_release(self, resources):
+        deployment_path = f"{ROOTS['deployment']}/{self.state['ids']['deployment']}"
+        release = self.api(deployment_path + "/releases", "POST", {"resources": resources}, (201, 202))
+        release_path = deployment_path + "/releases/" + release["id"]
+        self.build(release_path, "state")
+        self.api(release_path + "/activate", "POST", {}, (200, 202))
+        self.wait_state(release_path, "traffic_role")
+        return release["id"]
+
+    def redeploy(self, source):
+        ids = self.state["ids"]
+        for kind, root in ROOTS.items():
+            if self.api(f"{root}/{ids[kind]}").get("name") != self.state["name"]:
+                raise RuntimeError(f"Cannot verify ownership of the existing {kind}")
+        deployments = f"{ROOTS['deployment']}/{ids['deployment']}/releases"
+        active, = [release for release in self.api(deployments)["results"] if release["traffic_role"] == "ACTIVE"]
+        application, = [item for item in active["resources"] if item["resource_type"] == "application"]
+        function, = [item for item in active["resources"] if item["resource_type"] == "function"]
+        if application["resource_id"] != ids["application"] or function["resource_id"] != ids["function"]:
+            raise RuntimeError("The active release refers to other resources")
+        path = f"{ROOTS['function']}/{ids['function']}"
+        draft = self.api(path, "PATCH", {"code": source}, (200, 202))
+        self.build(path + "/versions/" + draft["version_id"])
+        function["version_id"] = draft["version_id"]
+        return self.activate_release([application, function])
 
     def cleanup(self):
         errors = []

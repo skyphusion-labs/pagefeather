@@ -1,6 +1,6 @@
 import { loadPHPRuntime, PHP, PHPRequestHandler, setPhpIniEntries, __private__dont__use } from '@php-wasm/universal';
 import { mountLazyZip, createLfs } from '../../runtime/index/lazy-fs.mjs';
-import { newStats } from '../../runtime/index/pure.mjs';
+import { b64encode, newStats } from '../../runtime/index/pure.mjs';
 import { refuseSocketsDecorator } from '../../runtime/runtime-guards.mjs';
 import { installPhpSelf } from '../../runtime/php-self.mjs';
 import { boundedRequestBody } from '../../runtime/deno/request-body.mjs';
@@ -8,7 +8,9 @@ import { phpSourcePath, strictIsFile } from '../../runtime/php-source-guard.mjs'
 import { authorized, headers } from './probe.mjs';
 import { init } from 'pagefeather-probe-loader';
 import { config } from 'pagefeather-probe-config';
-import { openMysql } from './mysql-session.mjs';
+import { openMysql, openRelay } from './mysql-session.mjs';
+import stagingPlugin from './staging-ops.php';
+import cronProgram from '../bunny-edge/cron-run.php';
 
 const root = '/wordpress';
 const sqlitePath = '/tmp/azion-wordpress.sqlite';
@@ -18,6 +20,9 @@ const fixture = {
 	sqlDatabase: 'PROBE_SQL_DATABASE',
 	sqlRelay: 'PROBE_SQL_RELAY',
 	woo: 'PROBE_WOO_MODE',
+	staging: 'PROBE_STAGE_BASE',
+	services: 'PROBE_STAGE_SERVICES',
+	media: 'PROBE_STAGE_MEDIA',
 };
 const sqlEndpoint = 'https://api.azion.com/v6/workspace/sql/databases/';
 
@@ -77,7 +82,7 @@ async function pinnedSite() {
 	return bytes;
 }
 
-async function boot(module, site, origin, siteSecret, snapshot, woo, mysqlDatabase) {
+async function boot(module, site, origin, siteSecret, snapshot, woo, mysqlDatabase, staging) {
 	const id = await loadPHPRuntime({ init: (_host, settings) => init('WEB', settings) }, {
 		ENV: { USE_ZEND_ALLOC: '0' },
 		websocket: { decorator: refuseSocketsDecorator() },
@@ -107,14 +112,17 @@ async function boot(module, site, origin, siteSecret, snapshot, woo, mysqlDataba
 			php.writeFile(root + '/wp-content/db.php',
 				php.readFileAsBuffer(root + '/wp-content/plugins/sqlite-database-integration/db.copy'));
 		}
+		if (staging) php.writeFile(root + '/wp-content/mu-plugins/pagefeather-azion-staging.php', stagingPlugin);
 		php.writeFile(root + '/wp-runtime.php', `<?php
 define( 'WP_HOME', '${origin}' );
 define( 'WP_SITEURL', '${origin}' );
-${mysqlDatabase ? `define( 'DB_NAME', '${mysqlDatabase}' );` : `define( 'FQDB', '${sqlitePath}' );`}
+${mysqlDatabase ? `define( 'DB_NAME', '${mysqlDatabase}' );` : `define( 'FQDB', '${sqlitePath}' );\ndefine( 'SQLITE_JOURNAL_MODE', 'DELETE' );`}
 define( 'WP_DEBUG', false );
 define( 'DISALLOW_FILE_MODS', true );
 define( 'WP_HTTP_BLOCK_EXTERNAL', true );
 define( 'SKYPHUSION_HTTP_BRIDGE_OFF', true );
+${staging ? "define( 'DISABLE_WP_CRON', true );\ndefine( 'SKYPHUSION_ASYNC_EMAIL', true );\ndefine( 'JS_OBJECT_CACHE', true );\ndefine( 'JS_OBJECT_CACHE_PERSIST_GROUPS', '' );\ndefine( 'JS_THEME_JSON_CACHE', true );" : ''}
+${staging && fixture.media === '1' ? "define( 'R2_UPLOADS', true );\nif ( ! function_exists( 'skyphusion_worker_call' ) ) { function skyphusion_worker_call( $message ) { return post_message_to_js( $message ); } }" : ''}
 foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT' ) as $key ) {
 	define( $key, hash( 'sha256', '${siteSecret}:' . $key ) );
 }
@@ -152,10 +160,16 @@ export default {
 		if (url.pathname === '/_proof/ready' && request.method === 'GET') return json({ ready: true });
 		if (phpSourcePath(url.pathname)) return new Response('Not found', { status: 404, headers });
 		const probeToken = request.headers.get('x-probe-token');
+		const staging = /^https:\/\/[a-z0-9.-]+\.workers\.dev$/.test(fixture.staging) ? fixture.staging : '';
+		const services = /^https:\/\/[a-z0-9.-]+\.workers\.dev$/.test(fixture.services) ? fixture.services : staging;
+		const origin = staging || url.origin;
 		const siteSecret = await digest(new TextEncoder().encode('WordPress fixture ' + probeToken));
 		let phase = 'read';
 		let php;
 		let mysql;
+		let opsRelay;
+		let serviceFailure;
+		const cronHooks = new Set();
 		try {
 			const mysqlDatabase = fixture.mysqlDatabase || env.PF_MYSQL_DATABASE;
 			const sqlRelay = fixture.sqlRelay;
@@ -187,12 +201,64 @@ export default {
 			phase = 'compile';
 			const [module, site] = await Promise.all([pinnedWasm(), pinnedSite()]);
 			phase = 'boot';
-			const runtime = await boot(module, site, url.origin, siteSecret, snapshot, woo, mysqlDatabase);
+			const runtime = await boot(module, site, origin, siteSecret, snapshot, woo, mysqlDatabase, staging);
 			php = runtime.php;
-			if (mysql) php.onMessage(mysql.message);
+			if (staging) {
+				const endpoint = new URL(services + '/__pf/session');
+				endpoint.protocol = 'wss:';
+				try { opsRelay = await openRelay(endpoint, probeToken); }
+				catch { serviceFailure = 'connect'; }
+			}
+			if (mysql || staging) php.onMessage(async (raw) => {
+				const message = JSON.parse(raw);
+				if (mysql && typeof message.mysql === 'string') return mysql.message(raw);
+				if (!staging) return '{}';
+				if (typeof message.cronHook === 'string') cronHooks.add(message.cronHook);
+				const service = async (path, data) => {
+					if (!opsRelay) throw new Error('Staging relay is unavailable');
+					return JSON.parse(await opsRelay.message(JSON.stringify({ kind: path, payload: data })));
+				};
+				if (message.oc) {
+					const themeKey = (key) => typeof key === 'string' && /^theme_json\0[0-9a-f]{32}\0/.test(key);
+					const op = message.oc;
+					if (op.op === 'get' && !op.k?.some?.(themeKey)) return '{"v":[]}';
+					if (op.op === 'set' && !themeKey(op.k)) return '{}';
+					if (op.op === 'del' && !op.k?.some?.(themeKey)) return '{"n":0}';
+					if (op.op === 'flush_group' && op.g !== 'theme_json\0') return '{"ok":true}';
+					if (!['get', 'set', 'del', 'flush', 'flush_group'].includes(op.op)) return '{}';
+					try { return JSON.stringify(await service('cache', message.oc)); }
+					catch (error) { serviceFailure ??= error.name; return '{}'; }
+				}
+				if (message.email) {
+					const key = await digest(new TextEncoder().encode(message.email.subject + '\0' + message.email.message));
+					try { return JSON.stringify({ ok: (await service('mail', { digest: key })).captured === true }); }
+					catch { return '{"ok":false,"error":"capture unavailable"}'; }
+				}
+				if (fixture.media === '1' && message.r2) {
+					try { return JSON.stringify(await service('media', message.r2)); }
+					catch (error) { serviceFailure ??= error.name; return '{"ok":false}'; }
+				}
+				return '{}';
+			});
 			let response;
 			phase = 'php';
-			if (request.method === 'POST' && url.pathname === '/_proof/publish') {
+			const ops = staging && /^\/_proof\/ops\/([a-f0-9]{24})$/.exec(url.pathname);
+			const media = staging && fixture.media === '1' && /^\/_proof\/media\/([a-f0-9]{24})$/.exec(url.pathname);
+			if (staging && url.pathname === '/_proof/cron' && request.method === 'POST') {
+				const result = await php.run({ code: cronProgram });
+				const tick = /PAGEFEATHER_CRON:(\d+):(\d+)/.exec(result.text);
+				if (!tick) throw new Error('WordPress cron did not finish');
+				response = json({ events: Number(tick[1]), actions: Number(tick[2]), hooks: [...cronHooks] });
+			} else if (media && request.method === 'POST') {
+				const result = await php.run({ code: `<?php require '/wordpress/wp-load.php';
+$result = wp_upload_bits( 'azion-staging-${media[1]}.txt', null, '${media[1]}' );
+echo wp_json_encode( array( 'url' => $result['url'] ?? '', 'saved' => empty( $result['error'] ) ) );` });
+				response = json(JSON.parse(result.text));
+			} else if (ops && ['GET', 'POST'].includes(request.method)) {
+				const result = await php.run({ code: `<?php require '/wordpress/wp-load.php';
+echo wp_json_encode( pf_azion_ops_fixture( '${ops[1]}', ${request.method === 'POST' ? 'true' : 'false'} ) );` });
+				response = json(JSON.parse(result.text));
+			} else if (request.method === 'POST' && url.pathname === '/_proof/publish') {
 				response = json(JSON.parse((await php.run({ code: publish })).text));
 			} else if (request.method === 'GET' && url.pathname === '/_proof/woo' && woo) {
 				const result = await php.run({ code: `<?php require '/wordpress/wp-load.php';
@@ -212,11 +278,18 @@ echo wp_json_encode( $order ? array(
 			} else {
 				const incoming = Object.fromEntries(request.headers);
 				delete incoming['x-probe-token'];
+				delete incoming.host;
 				const body = await boundedRequestBody(request, url);
 				if (body === null) return json({ phase: 'request body limit' }, 413);
-				const result = await runtime.handler.request({ url: url.href, method: request.method, headers: incoming, body });
+				const target = new URL(url.href);
+				if (staging) target.host = new URL(staging).host;
+				const result = await runtime.handler.request({ url: target.href, method: request.method, headers: incoming, body });
 				const responseHeaders = new Headers(headers);
 				for (const [name, values] of Object.entries(result.headers)) {
+					if (staging && name.toLowerCase() === 'set-cookie') {
+						responseHeaders.set('x-pagefeather-wp-cookies', b64encode(new TextEncoder().encode(JSON.stringify(values))));
+						continue;
+					}
 					for (const value of values) responseHeaders.append(name, value);
 				}
 				responseHeaders.set('cache-control', 'private, no-store');
@@ -224,6 +297,7 @@ echo wp_json_encode( $order ? array(
 					status: result.httpStatusCode, headers: responseHeaders,
 				});
 			}
+			if (staging && serviceFailure) response.headers.set('x-pagefeather-service-error', serviceFailure);
 			if (mysql) return response;
 			phase = 'commit';
 			const updated = php.readFileAsBuffer(sqlitePath);
@@ -248,6 +322,7 @@ echo wp_json_encode( $order ? array(
 			return json({ phase, error: message }, 500);
 		} finally {
 			mysql?.close();
+			opsRelay?.close();
 			php?.exit();
 		}
 	},
