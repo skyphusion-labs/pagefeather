@@ -53,10 +53,22 @@ def problems(text):
             bad.append("expression-outside-env")
     if re.search(r"run:.*\$\{\{", body):
         bad.append("expression-in-run-line")
-    jobs = re.split(r"^  ([a-z_]+):\n", body.split("\njobs:\n", 1)[1] if "\njobs:\n" in body else "", flags=re.M)
+    jobs = re.split(r"^  ([a-z_-]+):\n", body.split("\njobs:\n", 1)[1] if "\njobs:\n" in body else "", flags=re.M)
     J = {jobs[i]: jobs[i + 1] for i in range(1, len(jobs) - 1, 2)}
-    if set(J) != {"gate", "approve", "start", "notify"}:
-        bad.append("jobs-not-gate-approve-start-notify")
+    if set(J) != {"gate", "approve", "start", "notify", "kick-collect"} or list(J)[-1:] != ["kick-collect"]:
+        bad.append("jobs-or-kick-collect-order")
+    kick = J.get("kick-collect", "")
+    if not re.search(r"^    needs: start\n    if: needs\.start\.result == 'success'$", kick, re.M):
+        bad.append("kick-collect-start-success")
+    if not re.search(r"^    permissions:\n      actions: write\n    steps:$", kick, re.M) or "id-token:" in kick:
+        bad.append("kick-collect-permissions")
+    if re.search(r"environment:|secrets\.|uses:", kick):
+        bad.append("kick-collect-isolation")
+    if not re.search(r'^          GH_TOKEN: \$\{\{ github\.token \}\}\n          GH_REPO: \$\{\{ github\.repository \}\}\n'
+                     r'        run: gh api --silent --method POST "repos/\$GH_REPO/actions/workflows/conformance-collect\.yml/dispatches" -f ref=main$', kick, re.M):
+        bad.append("kick-collect-dispatch")
+    if re.search(r"run:[\s\S]*\$\{\{", kick):
+        bad.append("kick-collect-expression-in-run")
     for n, t in J.items():
         if "timeout-minutes:" not in t:
             bad.append("no-timeout-" + n)
@@ -84,7 +96,7 @@ def problems(text):
         bad.append("top-level-concurrency")
     if not re.search(r"^" + re.escape(JOB_CONCURRENCY), st, re.M):
         bad.append("start-concurrency")
-    for n in ("gate", "approve", "notify"):
+    for n in ("gate", "approve", "notify", "kick-collect"):
         if re.search(r"^    concurrency\s*:", J.get(n, ""), re.M):
             bad.append(n + "-concurrency")
     if re.search(r"set -x|curl -v|ACTIONS_STEP_DEBUG|--verbose", text):
@@ -113,15 +125,22 @@ mutations = {
     "start-checkout-shallow": ("          fetch-depth: 0     # check_sha reads the floor commit and the first-parent line of main: a depth 1 clone refuses every merged sha\n          persist-credentials: false\n      - name: START", "          persist-credentials: false\n      - name: START"),
     "cleanup-not-given-the-start-outcome": ("START_OUTCOME: ${{ steps.start.outcome }}", "START_OUTCOME: success"),
     "no-timeout-gate": ("    timeout-minutes: 10\n", ""),
+    "kick-collect-start-success": ("needs.start.result == 'success'", "always()"),
+    "kick-collect-permissions": ("      actions: write\n", "      actions: write\n      id-token: write\n"),
+    "kick-collect-dispatch": ("-f ref=main", "-f ref=other"),
+    "kick-collect-expression-in-run": ("repos/$GH_REPO/actions/", "repos/${{ github.repository }}/actions/"),
 }
-concurrency_mutations = [
+job_mutations = [
     ("start-concurrency", "group: conformance-round", "group: other"),
     ("start-concurrency", "cancel-in-progress: false", "cancel-in-progress: true"),
 ]
-for job in ("gate", "approve", "notify"):
+for job in ("gate", "approve", "notify", "kick-collect"):
     heading = "  " + job + ":\n"
-    concurrency_mutations.append((job + "-concurrency", heading, heading + JOB_CONCURRENCY))
-for rule, a, b in [(rule, a, b) for rule, (a, b) in mutations.items()] + concurrency_mutations:
+    job_mutations.append((job + "-concurrency", heading, heading + JOB_CONCURRENCY))
+for line in ("    environment: conformance\n", "    env:\n      EXTRA: ${{ secrets.OTHER }}\n"):
+    job_mutations.append(("kick-collect-isolation", "  kick-collect:\n", "  kick-collect:\n" + line))
+job_mutations.append(("kick-collect-dispatch", "conformance-collect.yml/dispatches", "conformance-start.yml/dispatches"))
+for rule, a, b in [(rule, a, b) for rule, (a, b) in mutations.items()] + job_mutations:
     ok = a in text
     check("mutation %s: the needle exists in the workflow" % rule, ok)
     if ok:

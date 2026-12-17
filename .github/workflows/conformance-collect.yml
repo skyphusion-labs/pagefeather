@@ -1,5 +1,5 @@
 # COLLECT: the second half of a conformance round (#2762, epic #2758 item 5; ernst threat model TM-CA1216, comment 7786039731).
-# START (#2761) makes the boxes and a signed run record in R2 and exits. This workflow, every 15 minutes and on dispatch, takes the one open round
+# START (#2761) makes the boxes and a signed run record in R2 and dispatches COLLECT. Each COLLECT takes the one open round
 # a step further: for each ended box it deletes the box token by id and reads 404, THEN fetches, scans, scores, classifies and tears the box down
 # with read-back; at the deadline it removes box, rule and token without reading the box. When every box has ended it hands the rows to a second job
 # that holds NO cloud secret and opens the results PR with a GitHub App. It never approves, enables auto-merge or merges.
@@ -12,6 +12,8 @@
 #   MUST 25      no set -x, no curl -v, artifacts keep 7 days or less, the artifact holds rows and fixed text only
 #   MUST 26      each secret-holding job holds conformance-round with cancel-in-progress false. Every job has a timeout.
 #                A START waiting in approve for an unmerged sha leaves the group free for COLLECT teardown.
+#   MUST 5, 6, 7, 25, 26: again sends a workflow_dispatch with the built-in token and repo through env (#2850).
+#                It uses a fixed yes/no output, prints no response body, and waits outside the group. The cron is a fallback.
 name: conformance-collect
 
 on:
@@ -34,6 +36,7 @@ jobs:
       id-token: write
     outputs:
       work: ${{ steps.flag.outputs.work }}
+      again: ${{ steps.flag.outputs.again }}
     steps:
       - name: Check out main
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -56,7 +59,7 @@ jobs:
           AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2 }}
           AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3 }}
         run: python3 -I tests/conformance/round/collect_main.py cloud --out "$RUNNER_TEMP/collect-out"
-      - name: Decide whether the PR job has work
+      - name: Decide whether to post results or dispatch another pass
         id: flag
         if: ${{ always() }}
         run: python3 -I tests/conformance/round/collect_main.py flag --in "$RUNNER_TEMP/collect-out" >> "$GITHUB_OUTPUT"
@@ -94,3 +97,19 @@ jobs:
         env:
           GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
         run: python3 -I tests/conformance/round/collect_main.py pr --in "$RUNNER_TEMP/collect-in"
+
+  again:
+    needs: collect
+    if: needs.collect.outputs.again == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    permissions:
+      actions: write
+    steps:
+      - name: Wait 13 minutes
+        run: sleep 780
+      - name: Dispatch COLLECT on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh api --silent --method POST "repos/$GH_REPO/actions/workflows/conformance-collect.yml/dispatches" -f ref=main
