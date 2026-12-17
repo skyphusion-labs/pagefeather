@@ -7,7 +7,7 @@ from _h import b, par, B4Case, OUT
 
 import config, pins
 
-STEM = "mr1214p-b01"
+STEM = "cq7k2mp-b01"
 VID = "0a1b2c3d-0000-4000-8000-0123456789ab"
 CONSTS = {"job_account": "32ce15b8" + "a" * 24, "results_account": "b7fc7545" + "b" * 24, "zone_id": "c" * 32, "results_bucket": "pf-conf-results"}
 
@@ -29,7 +29,73 @@ class NoLaptopInTheLibrary(unittest.TestCase):
             self.assertTrue(self.hits("x.py", open(os.path.join(OUT, "broker.py")).read() + "\n" + plant), plant)
 
 
+class DeleteGrammar(B4Case):
+    def test_retired_stems_cannot_be_deleted_with_box_or_lane_scope(self):
+        baseline = {"names": {"scripts": {"resident"}}, "ids": {}}
+        for prefix in ("mr1214p-", "cq7k2ml-"):
+            stem = prefix + "b01"
+            for scope in (par.Scope(prefix, stem), par.Scope(prefix)):
+                with self.assertRaisesRegex(b.Refused, "owned grammar"):
+                    par.check_delete(scope, baseline, "scripts", stem + "-x")
+        for scope in (par.Scope("cq7k2mp-", "cq7k2mp-b01"), par.Scope("cq7k2mp-")):
+            par.check_delete(scope, baseline, "scripts", "cq7k2mp-b01-x")
+        with self.assertRaises(b.Refused):
+            par.check_baseline_clean(["mr1214p-b01-x"], [])
+
+
+    def test_legacy_box_cleanup_refuses_before_any_provider_call(self):
+        stem = "mr1214p-b01"
+        for cleanup in (
+            lambda: b.revoke_box_token(stem),
+            lambda: b.owned_vultr_delete(stem, VID),
+            lambda: b.owned_azure_rule_delete(stem, "unused", stem, None, None),
+            lambda: b.destroy_box(stem),
+            lambda: b.purge_prefix("box/" + stem + "/"),
+        ):
+            with self.assertRaisesRegex(b.Refused, "owned grammar"):
+                cleanup()
+
+
+class RevokeByName(B4Case):
+    TAG = "cq7k2m"
+
+    def test_broker_fetch_gate_requires_a_complete_readback_by_name(self):
+        own = "a" * 32
+        base = "b" * 32
+        ids = ["c" * 32, "d" * 32]
+        live = dict.fromkeys(ids, STEM + "-cf")
+        live[base] = "resident"
+        b.OWN_IDS, b.BASE_TOKEN_IDS = {own}, {base}
+        self.lead("mint.tok", "fixture-mint-token")
+        calls = []
+
+        def cf(tok, method, path, body=None):
+            if "?" in path:
+                calls.append("list")
+                rows = [{"name": name, "id": tid} for tid, name in live.items()]
+                if "readback" in calls:
+                    rows.append({"name": STEM + "-cf", "id": ids[1]})
+                return 200, {"result": rows, "result_info": {"total_pages": 1}}
+            tid = path.rsplit("/", 1)[1]
+            if method == "DELETE":
+                del live[tid]
+                if tid == ids[1]:
+                    calls.append("readback")
+                return 204, {}
+            return (200, {"result": {"name": live[tid]}}) if tid in live else (404, {})
+
+        b.cf = cf
+        self.assertFalse(b.revoke_box_token(STEM, ids[0])["gone"])
+        self.assertNotIn(STEM, b.REVOKED)
+        self.assertEqual(calls, ["list", "readback", "list"])
+        self.assertEqual(list(live.values()), ["resident"])
+        calls.clear()
+        self.assertTrue(b.revoke_box_token(STEM)["gone"])
+        self.assertIn(STEM, b.REVOKED)
+
+
 class OwnedVultrDelete(B4Case):
+    TAG = "cq7k2m"
     def setUp(self):
         super().setUp()
         self.calls = []
@@ -50,7 +116,7 @@ class OwnedVultrDelete(B4Case):
         b.vultr_api = f
 
     def test_a_resident_label_is_never_sent_a_delete(self):
-        for label in ("postern-mail", "my-temp", "pfbox-mr1214p-b02", "pfbox-mr1214p-b011", "pfbox-" + STEM + "x", ""):
+        for label in ("postern-mail", "my-temp", "pfbox-cq7k2mp-b02", "pfbox-cq7k2mp-b011", "pfbox-" + STEM + "x", ""):
             self.calls.clear(); self.api(label)
             with self.assertRaises(b.Refused, msg=label): b.owned_vultr_delete(STEM, VID)
             self.assertNotIn("DELETE", [c[0] for c in self.calls], label)
@@ -74,6 +140,7 @@ class OwnedVultrDelete(B4Case):
 
 
 class OwnedAzureRuleDelete(B4Case):
+    TAG = "cq7k2m"
     HOST = "mr1214p-mysql-1"
 
     def arms(self, name):
@@ -87,7 +154,7 @@ class OwnedAzureRuleDelete(B4Case):
         return get, delete, st
 
     def test_a_rule_name_that_is_not_the_stem_is_refused(self):
-        for rule in ("allow-office", "mr1214p-b02", STEM + "x", "x" + STEM, STEM.upper(), ""):
+        for rule in ("allow-office", "cq7k2mp-b02", STEM + "x", "x" + STEM, STEM.upper(), ""):
             get, delete, st = self.arms(rule)
             with self.assertRaises(b.Refused, msg=rule): b.owned_azure_rule_delete(STEM, self.HOST, rule, get, delete)
             self.assertEqual(st["deleted"], [], rule)
@@ -105,6 +172,7 @@ class OwnedAzureRuleDelete(B4Case):
 
 
 class FetchWaitsForTheRevoke(B4Case):
+    TAG = "cq7k2m"
     def test_fetch_is_refused_until_the_token_is_revoked_and_read_404(self):
         b.REVOKED.clear()
         with self.assertRaises(b.Refused): b.fetch_outputs(STEM, os.path.join(self.tmp, "dest"))
@@ -136,6 +204,7 @@ class LogsCutIds(unittest.TestCase):
 
 
 class DestroyLog(B4Case):
+    TAG = "cq7k2m"
     def test_destroy_live_logs_the_rc_and_never_the_box_output(self):
         buf = io.StringIO()
         with patch.object(b, "box", lambda *a, **k: (1, "SECRETTAIL-output-of-box-py")), patch.object(b, "end_box_tokens", lambda *a, **k: None), \

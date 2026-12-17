@@ -7,12 +7,11 @@ A constant that is None is NOT YET SET in the repo: lanes_obj refuses it by NAME
 """
 import re, secrets as _secrets
 import parallel as par
-from parallel import Refused
+from parallel import LANE_CAPS, PARALLEL_BOX_CAP, Refused
 
 BOX_PLAN = "vhf-3c-8gb"                 # Vultr high frequency, 3 vCPU, 8 GB; fixed here, never an input (TM-CA1216 MUST 26)
 BOX_REGION = "lax"                      # the Vultr region; fixed here
 LANE_ACCOUNT_PREFIX = "32ce15b8"        # the Cloudflare TEST account: a round is refused on any other account (production is par.FORBIDDEN_ACCOUNT_PREFIXES)
-LANE_CAPS = {"p": (12, 3), "w": (12, 3)}   # lane -> (max_boxes, parallel): the caps are code, not inputs (MUST 26)
 ZONE_LANE = "p"                         # the one lane that may hold a zone resource (parallel.parse_lanes: one zone lane per zone)
 
 # The ids of the round. JOB_ACCOUNT is the test account the repo already names (tools/box/tests/prebox-test.py). results_account, results_bucket and azure_admin_user were set by the lead's ca1216 follow-up PR; zone_id stays None (no zone resource).
@@ -30,7 +29,7 @@ SECRET_NAMES = {"mint.tok": "CF_MINT_TOKEN", "sweep.tok": "CF_SWEEP_TOKEN", "vul
 
 def round_hosts():
     """The five sprint servers a round may use (the lane-bound ones; the old rc1212 server is not one)."""
-    return sorted(h for h, ln in par.SPRINT_HOST_LANE.items() if ln in par.LANE_LETTERS)
+    return sorted(par.SPRINT_AZURE_HOSTS)
 
 
 def azure_secret_name(server):

@@ -11,7 +11,7 @@
 ops.fetch_scan(stem, kindkey, azure) -> {"decision","files","hits","patterns"}, ops.start_box(stem, view) -> {"token_id","instance_id"} for the one re-run.
 
 Stem states are the record's: planned, minted, created (START died), released (the box runs), ended, kept, torn_down. Per box: past the round deadline the box, rule and token
-are removed WITHOUT reading the box (MUST 27); an ended box has its token deleted by id and read 404 BEFORE any output is fetched (MUST 18), then fetch, scan (a hit holds the outputs
+are removed WITHOUT reading the box (MUST 27); an ended box has its tokens revoked and the name read absent BEFORE any output is fetched (MUST 18), then fetch, scan (a hit holds the outputs
 in R2; family names and counts only, MUST 25), classify and score, and teardown item by item with read-back (MUST 29). A box START never finished (COLLECT only runs while START
 does not: one concurrency group, MUST 26) is swept by name (MUST 19). A transient end gets ONE re-run on a spare stem the record holds (MUST 26). The round closes only when every
 stem is torn_down and the final LISTING finds nothing of ours; one KEPT item past the retry limit holds it and opens an issue.
@@ -52,9 +52,9 @@ def views(rec):
     record needs no more than START wrote. Raises RecordBad(PLAN_REFUSED)."""
     tag = rec["stems"][0]["stem"][:6]
     try:
-        r = P.make_plan(tag, rec["sha"], rec["mode"], rec["kinds"])
-    except K.Refused:
-        raise RecordBad("PLAN_REFUSED")
+        r = P.plan_matches_record(rec)
+    except K.Refused as e:
+        raise RecordBad(e.code) from None
     jobs = {j["name"]: j for j in r["plan"]["jobs"]}
     out = {}
     for e in rec["stems"]:
@@ -164,7 +164,7 @@ def _one_failed(e, c, stem, out):
 
 
 def _end_box(stem, e, c, v, status, td, ops):
-    """Revoke, fetch, scan, classify. A token not proven 404 stops the box here: nothing is fetched (MUST 18)."""
+    """Revoke, fetch, scan, classify. A token name not proven absent stops the box here: nothing is fetched (MUST 18)."""
     try:
         td.revoke(stem, e.get("token_id"))
     except T.Kept as k:
@@ -172,7 +172,7 @@ def _end_box(stem, e, c, v, status, td, ops):
         c["teardown"] = {"token": "kept:" + k.code}
         return
     if hasattr(ops, "mark_revoked"):
-        ops.mark_revoked(stem)   # the fetch gate of the broker takes the 404 read of this process (MUST 18)
+        ops.mark_revoked(stem)   # the fetch gate of the broker takes the list read-back from this process (MUST 18)
     r = ops.fetch_scan(stem, v["kindkey"], bool(v["azure_host"]))
     c["end"] = C.classify_end({"scan": r["decision"], "status": status, "kind": v["site_kind"], "arm_secs": v["arm_secs"], "arms": v["arms"], "files": r.get("files") or {}})
     if r["decision"] != "release":

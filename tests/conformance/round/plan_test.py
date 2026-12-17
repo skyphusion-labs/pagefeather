@@ -22,6 +22,8 @@ import kinds as K  # noqa: E402
 import plan as P  # noqa: E402
 import render as R  # noqa: E402
 from kinds import Refused  # noqa: E402
+import config as BC  # noqa: E402
+import parallel as BP  # noqa: E402
 
 FAILS = []
 SHA = "a" * 40
@@ -57,6 +59,19 @@ def job(plan, name):
 check("the 9 kinds are a fixed list in code, in the lead's order", K.KIND_NAMES == ("p-approach-a", "p-paid-dosql", "p-upgrade-a", "p-upgrade-paid-dosql", "w-kind-a", "w-b-dosql",
                                                                                       "w-site-import", "w-upgrade-kind-a", "w-upgrade-b-dosql"))
 check("every kind has permission names and a kind key in the broker grammar", all(k.kindkey in K.PERMISSIONS and K.KINDKEY_RE.fullmatch(k.kindkey) for k in K.FIXED))
+tf = os.path.join(HERE, "../../../deploy/conformance-azure/variables.tf")
+with open(tf) as f:
+    servers = re.search(r'contains\(\s*(\[[^\]]*\])', f.read())
+tf_servers = json.loads(servers.group(1)) if servers else []
+check("Terraform, planner and broker authorize the same five sprint servers",
+      len(tf_servers) == 5 and set(tf_servers) == set(K.AZURE_SERVERS)
+      and set(BC.round_hosts()) == K.AZURE_HOSTS
+      and {h for h, lane in BP.SPRINT_HOST_LANE.items() if lane in K.LANES} == K.AZURE_HOSTS)
+caps = BC.lanes_obj(TAG, {"job_account": K.TEST_ACCOUNT, "results_account": "b" * 32,
+                         "results_bucket": "fixture-results"})["lanes"]
+check("broker and planner share caps of eight per lane, sixteen per round and three parallel",
+      {lane: cfg["max_boxes"] for lane, cfg in caps.items()} == K.LANE_BOX_CAP == {"p": 8, "w": 8}
+      and K.GLOBAL_BOX_CAP == 16 and all(cfg["parallel"] == 3 for cfg in caps.values()))
 check("the host set is the five fixed servers, none of them pf-mysql*", len(K.AZURE_HOSTS) == 5 and not any(K.LIVE_HOST_MARK in h for h in K.AZURE_HOSTS))
 
 # ---- the green plans -------------------------------------------------------------------------------------------------

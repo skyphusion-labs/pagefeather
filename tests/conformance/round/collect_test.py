@@ -51,6 +51,14 @@ class Verify(unittest.TestCase):
         self.assertEqual(run(st, ops)["status"], "record_bad")
         self.assertEqual(ops.log, [])
 
+    def test_signed_stems_must_match_the_rebuilt_plan(self):
+        st, ops, rec = F.build()
+        rec["stems"].reverse()
+        st.rec_bytes = F.REC.seal(rec, st.key)
+        result = run(st, ops)
+        self.assertEqual(result["codes"], ["PLAN_RECORD_MISMATCH"])
+        self.assertEqual(ops.log, [])
+
     def test_a_forged_collect_state_is_refused(self):
         st, ops, rec = F.build()
         st.cs_bytes = b'{"mac":"00","state":{"v":1}}'
@@ -158,7 +166,9 @@ class Classes(unittest.TestCase):
         self.assertEqual((o["rows"], [i["code"] for i in o["issues"]]), ([], ["TRANSIENT_REPEAT"]))
 
     def test_a_transient_with_no_spare_stem_is_a_defect_with_a_code(self):
-        st, ops, rec = F.build(spares=False)
+        st, ops, rec = F.build()
+        rec["stems"][1]["state"] = "torn_down"
+        st.rec_bytes = F.REC.seal(rec, st.key)
         ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("apt failed", 10)
         o = run(st, ops)
         self.assertEqual(ops.started, [])

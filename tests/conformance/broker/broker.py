@@ -155,7 +155,7 @@ class _PerBox:
 LIVE = _PerBox()
 OWN_IDS = set()   # ids of mint.tok and sweep.tok (preflight); delete_obj never deletes them
 BASE_TOKEN_IDS = set()   # the lead's Cloudflare baseline token ids (preflight); cf_token_confirm_gone never deletes them (r2 SHOULD 6)
-BASE_PS_IDS = set()      # the lead's PlanetScale baseline token ids (preflight); ps_token_delete_confirm never deletes them
+BASE_PS_IDS = set()      # the lead's PlanetScale baseline token ids (preflight); used by the retired token inventory
 GROUPS = None     # {permission group id: {"name", "scopes"}}, read in preflight
 ALLOW = None      # the lead's permission-name allow list, read in preflight
 
@@ -255,7 +255,6 @@ D1_INFO_PATH = "/accounts/%s/d1/database/%s"            # result.num_tables
 PS_TOKENS_PATH = "/organizations/%s/service-tokens"
 PS_ACCESS_PATH = "/organizations/%s/service-tokens/%s/access"
 PS_END_KEY = "expires_at"                                # key of the end time in the service-token read-back
-PS_PROBE_DB = "mr1214-probe"                              # unused this sprint
 
 
 ID_IN_LOG = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{8})(?:[0-9A-Fa-f]{24,}|-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(?![0-9A-Fa-f])")   # hex lookarounds, not \b: \b does not cut next to _ and a letter after the id
@@ -345,7 +344,10 @@ def lane_azure_hosts():
 
 def azure_admin_names():
     """The azure-admin-<server>.env inputs that are present: exactly the names of the host set, never a glob."""
-    return [n for n in (azure_admin_name(h) for h in sorted(par.SPRINT_AZURE_HOSTS)) if inp_has(n)]
+    hosts = par.SPRINT_AZURE_HOSTS
+    if SPRINT == par.SPRINT:
+        hosts = hosts | {par.LEGACY_LATENCY_HOST}
+    return [n for n in (azure_admin_name(h) for h in sorted(hosts)) if inp_has(n)]
 
 
 # ---------- HTTP ----------
@@ -788,10 +790,9 @@ def delete_obj(tok, kind, name, oid, scope, baseline):
         raise Refused("refused to delete %s %r: no baseline" % (kind, name))
     par.check_delete(scope, baseline, kind, name, oid, read_name=lambda k, i: _read_name(tok, k, i), own_ids=OWN_IDS, results_buckets=(RESULTS_BUCKET,))
     if kind == "tokens":
-        p = token_path(JOB_TOKEN_SHAPE, "item", JOB_ACCT, str(oid))
-        dc, _ = cf(tok, "DELETE", p)
-        rc, _ = cf(tok, "GET", p)
-        return {"delete": dc, "read_back": rc, "gone": rc == 404}
+        stem = name[:-len("-cf")]
+        gone, codes = revoke_cf_by_name(stem, tok, oid)
+        return {"delete": codes["delete"], "read_back": codes["get"], "gone": gone}
     dp, rp, key = DEL_PATHS[kind]
     k = q(name if key == "name" else str(oid))
     dc, _ = cf(tok, "DELETE", dp % (JOB_ACCT, k))
@@ -893,84 +894,6 @@ def ps_admin_id(cred):
     if ":" not in cred or not cred.split(":", 1)[0]:
         raise Refused("pscale-admin.tok is not <id>:<token>")
     return cred.split(":", 1)[0]
-
-
-def ps_token_delete_confirm(cred, tid, why):
-    """Delete one PlanetScale service token and confirm it from the ADMIN side (MUST 1): the DELETE answered 2xx or 404, GET of the token answers 404, and the id
-    is not in the admin's service-token list (which must read whole). The token's own use is never the judge: a live token with little access reads 403 too."""
-    if tid == ps_admin_id(cred):
-        raise Refused("refused to delete the admin service token")
-    if not BASE_PS_IDS or tid in BASE_PS_IDS:
-        raise Refused("refused to delete a PlanetScale token that is, or may be, in the lead's baseline")
-    item = (PS_TOKENS_PATH % q(PS_ORG)) + "/" + q(tid)
-    c = g = 0; absent = False; done = False
-    for _t in range(3):
-        c, _x = ps(cred, "DELETE", item)
-        for _u in range(6):
-            g, _x = ps(cred, "GET", item)
-            _lc, ids, lt = ps_token_list(cred)
-            absent = ids is not None and not lt and tid not in ids
-            if (200 <= c < 300 or c == 404) and g == 404 and absent:
-                done = True; break
-            SLEEP(5)
-        if done:
-            break
-    log("pscale token %s delete (%s): DELETE %d, GET %d, absent from the admin list %s" % (tid[:8], why, c, g, absent))
-    if not done:
-        log("TOKEN NOT CONFIRMED DELETED: pscale token id %s; delete it by hand" % tid[:8])
-    return done
-
-
-def ps_positive_control(cred):
-    """A list that was never seen to return a row is 'could not measure', not 'clean' (MUST 4). The lead makes a database named rc1212-probe with the admin
-    cred; the broker must list it, delete it, and read 404. Returns (ok, why)."""
-    c, names, trunc = ps_list(cred)
-    if names is None or trunc:
-        return False, "database list unreadable (code %s)" % c
-    if PS_PROBE_DB not in names:
-        return False, "the database list did not show %s: could not measure (the lead creates it with the admin cred before the start)" % PS_PROBE_DB
-    dp = "/organizations/%s/databases/%s" % (q(PS_ORG), q(PS_PROBE_DB))
-    dc, _ = ps(cred, "DELETE", dp)
-    gc, _ = ps(cred, "GET", dp)
-    c2, names2, trunc2 = ps_list(cred)
-    if gc != 404 or names2 is None or trunc2 or PS_PROBE_DB in names2:
-        return False, "the probe database was not confirmed deleted (DELETE %s, GET %s)" % (dc, gc)
-    return True, "ok"
-
-
-def ps_diff_and_sweep(sweep=True, lb=None):
-    """The job's PlanetScale database is deleted after each box and read back gone (rc1212* only); the org's service-token list is diffed against the lead's
-    baseline ids: an id the broker made, or named rc1212*, is deleted and confirmed from the admin side; any other new id is left and the diff is not clean (r2 SHOULD 1)."""
-    cred = readtok("pscale-admin.tok"); admin = ps_admin_id(cred)
-    lb = lb or load_lead_baselines()
-    c, names, trunc = ps_list(cred)
-    rep = ps_compare(c, names, trunc, lb["ps_databases"])
-    rep["deleted"] = {}
-    tc, rows, ttr = ps_token_rows(cred)
-    own = own_ps_ids()
-    trep = ps_tokens_compare(tc, list(rows) if rows is not None else None, ttr, lb["ps_tokens"], admin, own, rows)
-    for i in trep["left"]:
-        log("PLANETSCALE TOKEN LEFT (not made by the broker, not named %s*): id %s name %r; NOT deleted; the lead reads it by hand" % (SPRINT, i, (rows or {}).get(i)))
-    rep["tokens"] = trep; rep["tokens_deleted"] = {}
-    if not sweep:
-        rep["clean"] = not (rep["unreadable"] or rep["left"] or rep["to_delete"] or trep["unreadable"] or trep["left"] or trep["to_delete"] or trep["missing"])
-        return rep
-    for n in list(rep["to_delete"]):
-        dc, _ = ps(cred, "DELETE", "/organizations/%s/databases/%s" % (q(PS_ORG), q(n)))
-        gc, _ = ps(cred, "GET", "/organizations/%s/databases/%s" % (q(PS_ORG), q(n)))
-        rep["deleted"][n] = {"delete": dc, "read_back": gc, "gone": gc == 404}
-    for i in list(trep["to_delete"]):
-        rep["tokens_deleted"][i] = ps_token_delete_confirm(cred, i, "diff sweep")
-    c2, names2, trunc2 = ps_list(cred)
-    after = ps_compare(c2, names2, trunc2, lb["ps_databases"])
-    tc2, rows2, ttr2 = ps_token_rows(cred)
-    after_t = ps_tokens_compare(tc2, list(rows2) if rows2 is not None else None, ttr2, lb["ps_tokens"], admin, own_ps_ids(), rows2)
-    rep["after"], rep["after_tokens"] = after, after_t
-    rep["clean"] = not rep["unreadable"] and not rep["left"] and not trep["unreadable"] and not trep["left"] and not trep["missing"] \
-        and not after["unreadable"] and not after["to_delete"] and not after["left"] \
-        and not after_t["unreadable"] and not after_t["to_delete"] and not after_t["left"] and not after_t["missing"] \
-        and all(v["gone"] for v in rep["deleted"].values()) and all(rep["tokens_deleted"].values())
-    return rep
 
 
 def _jload(name):
@@ -1601,6 +1524,41 @@ def cf_token_confirm_gone(mint, tid, value):
     return False, c, (v if value else i), {"delete": c, "verify": v if value else None, "get": i}
 
 
+def revoke_cf_by_name(stem, mint, token_id=None, value=None):
+    """Delete exact-name matches and prove absence with a fresh complete list."""
+    _delete_stem_of_lane(stem)
+    name = stem + "-cf"
+    base = token_path(JOB_TOKEN_SHAPE, "mint", JOB_ACCT)
+
+    def find():
+        return par.token_ids_by_name(lambda page: cf(mint, "GET", "%s?page=%d&per_page=50" % (base, page)), name)
+
+    ids = find()
+    if token_id is not None and token_id not in ids:
+        ids.append(token_id)
+    if not OWN_IDS or not BASE_TOKEN_IDS or any(
+            not isinstance(tid, str) or not TOKEN_ID_RE.fullmatch(tid) or tid in OWN_IDS or tid in BASE_TOKEN_IDS
+            for tid in ids):
+        raise Refused("refused to delete an invalid or protected token id")
+    ok = True
+    codes = {"delete": None, "verify": None, "get": None}
+    for tid in ids:
+        code, data = cf(mint, "GET", token_path(JOB_TOKEN_SHAPE, "item", JOB_ACCT, tid))
+        result = data.get("result") if isinstance(data, dict) else None
+        if code == 404:
+            if tid == token_id and value:
+                verify, _ = cf(value, "GET", token_path(JOB_TOKEN_SHAPE, "verify", JOB_ACCT))
+                ok = verify == 401 and ok
+                codes = {"delete": None, "verify": verify, "get": code}
+            continue
+        if code != 200 or not isinstance(result, dict) or result.get("name") != name:
+            raise Refused("the token name could not be confirmed by id")
+        gone, _, _, codes = cf_token_confirm_gone(mint, tid, value if tid == token_id else None)
+        ok = gone and ok
+    remaining = find()
+    return ok and not remaining, codes
+
+
 def end_box_tokens(why):
     """End of a box (or any exit path): delete the box's tokens, confirm, remove the creds file, mark tokens.json deleted. Idempotent. Cloudflare: the mint cred
     deletes and the token's own use reads 401 (or the mint cred reads 404 with no value). PlanetScale: the ADMIN cred confirms (MUST 1). Not confirmed: HALT."""
@@ -1620,27 +1578,18 @@ def _end_box_tokens(why):
             log("TOKEN DELETE: mint cred unreadable (%s): cf token %s is deleted by hand" % (type(ex).__name__, t["cf"]["id"][:8])); mint = None; ok = False
         if mint:
             try:
-                gone, c, v, codes = cf_token_confirm_gone(mint, t["cf"]["id"], t["cf"].get("value"))
+                gone, codes = revoke_cf_by_name(t["run"], mint, t["cf"]["id"], t["cf"].get("value"))
             except Refused as ex:
-                log("TOKEN DELETE REFUSED:", str(ex)); gone, c, v, codes = False, 0, 0, {"delete": 0, "verify": None, "get": 0}
+                log("TOKEN DELETE REFUSED:", str(ex)); gone, codes = False, {"delete": 0, "verify": None, "get": 0}
             st = dict(codes, token_id8=t["cf"]["id"][:8], gone=gone, why=str(why)[:120])   # MUST 15 (ernst #2559 finding 12): the three statuses go in the box record
             LIVE["token_status"] = (LIVE.get("token_status") or []) + [st]
-            log("cf token %s delete (%s): DELETE %d, verify %s, GET by id %s, gone %s" % (t["cf"]["id"][:8], why, codes["delete"], codes["verify"], codes["get"], gone))
+            log("cf token %s delete (%s): DELETE %s, verify %s, GET by id %s, gone %s" % (t["cf"]["id"][:8], why, codes["delete"], codes["verify"], codes["get"], gone))
             if not gone:
                 ok = False
                 log("TOKEN NOT CONFIRMED DELETED: cf token id %s; delete it by hand" % t["cf"]["id"][:8])
     if t.get("ps"):
-        try:
-            cred = readtok("pscale-admin.tok")
-        except Exception as ex:
-            log("TOKEN DELETE: pscale admin cred unreadable (%s): the lead deletes pscale token %s by hand" % (type(ex).__name__, t["ps"]["id"])); cred = None; ok = False
-        if cred:
-            try:
-                gone = ps_token_delete_confirm(cred, t["ps"]["id"], why)
-            except Refused as ex:
-                log("TOKEN DELETE REFUSED:", str(ex)); gone = False
-            if not gone:
-                ok = False
+        log("TOKEN DELETE REFUSED: retired PlanetScale token requires manual review")
+        ok = False
     if ok:
         mark_tokens_deleted(t["run"], LIVE.get("token_status"))
         if LIVE.get("creds"):
@@ -2103,9 +2052,12 @@ def s3_list(prefix):
 
 
 def purge_prefix(prefix):
+    if not isinstance(prefix, str) or not prefix.startswith("box/") or not prefix.endswith("/"):
+        raise Refused("refused to purge a prefix outside the owned grammar")
+    _delete_stem_of_lane(prefix[4:-1])
     keys = s3_list(prefix)
-    if keys is None:
-        return {"ok": False, "why": "list unreadable"}
+    if keys is None or any(not k.startswith(prefix) for k in keys):
+        return {"ok": False, "why": "list unreadable or outside the owned prefix"}
     dels = {k: s3("DELETE", k)[0] for k in keys}
     left = s3_list(prefix)
     return {"ok": left == [], "deleted": len(dels), "left": left}
@@ -2139,7 +2091,7 @@ def destroy_live(why):
     """One box's exit path (the caller is that box, or runs as it via LIVE.using): destroy the box, then end its tokens."""
     run = LIVE["run"]
     try:
-        if run:
+        if isinstance(run, str) and par.OWNED_STEM_RE.fullmatch(run) and PREFIX is not None and run.startswith(PREFIX):
             sd = os.path.join(S, "state", run)
             if os.path.exists(os.path.join(sd, "ids.json")):  # no `destroyed` test (box.py writes it before the delete)
                 rc, out = box(run, "destroy", run)
@@ -2443,7 +2395,7 @@ def job_body_refusal(body):
     return None
 
 
-REVOKED = set()   # stems whose box token was deleted AND read 404 by id in THIS process: fetch_outputs refuses any other (TM-CA1216 MUST 18)
+REVOKED = set()   # stems whose exact token name was absent on a fresh list in THIS process: fetch_outputs refuses any other (TM-CA1216 MUST 18)
 
 
 def _stem_of_lane(stem):
@@ -2453,6 +2405,12 @@ def _stem_of_lane(stem):
     if SPRINT != par.SPRINT and not par.OWNED_STEM_RE.fullmatch(stem):
         raise Refused("stem %r is outside the owned grammar" % (stem[:24],))
     return stem
+
+
+def _delete_stem_of_lane(stem):
+    if not isinstance(stem, str) or not par.OWNED_STEM_RE.fullmatch(stem):
+        raise Refused("refused to delete: stem is outside the owned grammar")
+    return _stem_of_lane(stem)
 
 
 def load_round_state():
@@ -2544,38 +2502,29 @@ TOKEN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 def revoke_box_token(stem, token_id=None):
-    """STEP (TM-CA1216 MUST 18): delete this box's token BY ID and read GET by id 404, with no token value needed (the value is not known to COLLECT). The id read from a run record is checked first: 32 hex, not the
-    broker's own token, not a baseline token, and its NAME read by id now is exactly <stem>-cf (MUST 17); an id whose name is another name is never deleted. A token already gone (404) is gone.
-    Only after this returns gone may fetch_outputs run. Returns {"gone", "delete", "get", "token_id8"}."""
-    _stem_of_lane(stem)
-    with LIVE.using(LIVE.state(stem)):
-        LIVE["run"] = stem
-        if token_id is not None:
-            if not isinstance(token_id, str) or not TOKEN_ID_RE.fullmatch(token_id):
-                raise Refused("the token id is not 32 hex")
-            if token_id in OWN_IDS or token_id in BASE_TOKEN_IDS or not OWN_IDS or not BASE_TOKEN_IDS:
-                raise Refused("refused to delete a Cloudflare token that is, or may be, the broker's own or a baseline token (run load_round_state first)")
-            c, d = cf(readtok("mint.tok"), "GET", token_path(JOB_TOKEN_SHAPE, "item", JOB_ACCT, token_id))
-            if c == 200:
-                nm = (d.get("result") or {}).get("name") if isinstance(d, dict) else None
-                if nm != stem + "-cf":
-                    raise Refused("refused to delete token %s: its name is not %s-cf" % (token_id[:8], stem))
-            elif c != 404:
-                raise Refused("the token %s cannot be read (code %s): not deleted" % (token_id[:8], c))
-            LIVE["tokens"] = {"run": stem, "cf": {"id": token_id, "value": None}, "ps": None}
-        ok = end_box_tokens("revoke by id")
-        st = (LIVE.get("token_status") or [{}])[-1]
-        if ok and st.get("get") == 404:
+    """MUST 18. Revoke exact-name matches and open the fetch gate only after read-back."""
+    _delete_stem_of_lane(stem)
+    with LIVE.using(LIVE.state(stem)), LIVE.lock():
+        REVOKED.discard(stem)
+        tokens = LIVE.get("tokens")
+        if tokens and tokens.get("cf") and token_id in (None, tokens["cf"]["id"]):
+            ok = end_box_tokens("revoke by name")
+            codes = (LIVE.get("token_status") or [{}])[-1]
+            token_id8 = codes.get("token_id8", "")
+        else:
+            ok, codes = revoke_cf_by_name(stem, readtok("mint.tok"), token_id)
+            token_id8 = token_id[:8] if token_id else ""
+        if ok:
             REVOKED.add(stem)
-        return {"gone": bool(ok and st.get("get") == 404), "delete": st.get("delete"), "get": st.get("get"), "token_id8": (st.get("token_id8") or "")}
+        return {"gone": ok, "delete": codes.get("delete"), "get": codes.get("get"), "token_id8": token_id8}
 
 
 def fetch_outputs(stem, dest):
-    """STEP: box.py fetch into the new directory `dest`. Refused unless THIS process deleted the box token by id and read it 404 (revoke_box_token): nothing is fetched while a token that code on the box could have
+    """STEP: box.py fetch into the new directory `dest`. Refused unless THIS process proved the token name absent in the account list: nothing is fetched while a token that code on the box could have
     leaked is alive (MUST 18). Returns {"rc"}."""
     _stem_of_lane(stem)
     if stem not in REVOKED:
-        raise Refused("fetch refused: the box token of %s is not revoked and read 404 in this process (MUST 18)" % stem)
+        raise Refused("fetch refused: the token name for %s has not been proven absent in this process (MUST 18)" % stem)
     with LIVE.using(LIVE.state(stem)):
         os.makedirs(dest)   # new; fails if it exists
         rc, _out = box(stem, "fetch", stem, dest)
@@ -2609,7 +2558,7 @@ def destroy_box(stem, instance_id=None):
     """STEP: destroy the box and read it gone. With the state of box.py (START's process) it runs box.py destroy (instance, firewall and creds objects read back). Without (COLLECT, a fresh process) it deletes
     the instance by the id of the run record through owned_vultr_delete (label must be exactly pfbox-<stem>) and the firewall group by the same grammar. Then the Vultr leftover list for this stem and the purge of
     box/<stem>/ in R2. Any item not proven gone halts the account. Returns {"rc", "vultr_leftovers", "r2_purge", "gone"}."""
-    _stem_of_lane(stem)
+    _delete_stem_of_lane(stem)
     with LIVE.using(LIVE.state(stem)):
         sd = os.path.join(S, "state", stem)
         if os.path.exists(os.path.join(sd, "ids.json")):
@@ -2665,7 +2614,7 @@ def vultr_list(path, key):
 def owned_vultr_delete(stem, vid, what="instance"):
     """Delete ONE Vultr instance (or firewall group) after the owned check: the id is a uuid; the label (firewall: description) read BY ID just now is exactly `pfbox-<stem>` (firewall: `pfbox-<stem> sentinel`)
     for a stem of this lane (parallel.vultr_owned); then DELETE and a GET that must read 404. postern-mail, my-temp and any resident fail the label check and are never sent a DELETE."""
-    _stem_of_lane(stem)
+    _delete_stem_of_lane(stem)
     if what not in ("instance", "firewall"):
         raise Refused("unknown Vultr kind")
     if not isinstance(vid, str) or not VULTR_ID_RE.fullmatch(vid):
@@ -2686,7 +2635,7 @@ def owned_azure_rule_delete(stem, server, rule_name, arm_get, arm_delete):
     """Delete ONE Azure MySQL firewall rule after the owned check: the server is one of the exact sprint servers (parallel.SPRINT_AZURE_HOSTS; the deny of pf-mysql* first) and bound to this stem's lane, and the rule
     name equals the stem exactly. arm_get(server, rule_name) -> (status, {"name":...,"start","end"} or {}) and arm_delete(server, rule_name) -> status are the caller's (the broker holds no ARM credential).
     The rule is read by name just before the DELETE and again after: it must read 404. Returns {"delete", "get", "gone"}."""
-    _stem_of_lane(stem)
+    _delete_stem_of_lane(stem)
     host = server if str(server).endswith(par.AZURE_DOMAIN) else str(server) + par.AZURE_DOMAIN
     if not par.host_ok(host) or par.SPRINT_HOST_LANE.get(host) != stem[len(PREFIX) - 2]:
         raise Refused("the Azure server is not a sprint server of this box's lane")
@@ -2705,7 +2654,7 @@ def owned_azure_rule_delete(stem, server, rule_name, arm_get, arm_delete):
 def owned_delete(kind, name, oid, stem):
     """Delete ONE Cloudflare object of this lane's account by the one rule (parallel.check_delete): the stem is in the grammar, the name is owned by it, not in the baseline, the name read by id just before the DELETE
     is the name, never the broker's own token. kind "tokens" uses the mint token, every other kind the sweep token. Needs load_round_state(). Returns {"delete", "read_back", "gone"}."""
-    _stem_of_lane(stem)
+    _delete_stem_of_lane(stem)
     if LEAD_BASE["cache"] is None:
         load_round_state()
     return delete_obj(readtok("mint.tok") if kind == "tokens" else readtok("sweep.tok"), kind, name, oid, scope=scope_for(stem), baseline=LEAD_BASE["cache"])
@@ -2719,7 +2668,7 @@ def vultr_sweep(stem=None, delete=True):
         for row in vultr_list(path, key):
             name = row.get(lab) or ""
             m = par.vultr_stem(name, what)
-            if m is None or not m.startswith(PREFIX) or (stem is not None and m != stem):
+            if m is None or not par.OWNED_STEM_RE.fullmatch(m) or not m.startswith(PREFIX) or (stem is not None and m != stem):
                 ignored += 1
                 continue
             found.append("%s %s" % (what, name))
@@ -2741,7 +2690,7 @@ def sweep_by_grammar(stem=None, delete=True):
 
 def run_job(attempt, stem, kind, kinds, job_body, dest=None, wait=None):
     """One box, start to end, in ONE process, from the steps (tests and a local canary; START and COLLECT call the steps in two processes). Same order as the steps' contract: mint, create, release, wait for the
-    marker, revoke the token (read 404), fetch, destroy, sweep, scan. Returns {"verdict": "release"|"hold"|"refused"|"halted", "rec", "files"}. Raises nothing for a refused job."""
+    marker, revoke the token by name and prove absence, fetch, destroy, sweep, scan. Returns {"verdict": "release"|"hold"|"refused"|"halted", "rec", "files"}. Raises nothing for a refused job."""
     run = stem
     cfg = kinds[kind]
     rec = {"attempt": attempt, "run": run, "kind": kind, "plan": BOX_PLAN, "region": BOX_REGION, "lane": JOB, "job_account": JOB_ACCT[:8], "names": par.box_env(stem)}
@@ -3198,12 +3147,12 @@ def selftest(quiet=False):
         mg = {"expires_on": iso(now + 3600), "policies": cfgs("g2")["policies"]}
         red("results: the same read-back on the job account passes", check_minted(mg, gg, now, cfgs("g2")["policies"]) is None)
         _bv = {"names": {"scripts": {"resident"}}, "ids": {}}
-        _sc1 = par.Scope(PREFIX, "mr1214p-b01", ())
+        _sc1 = par.Scope("cq7k2mp-", "cq7k2mp-b01", ())
         raises("results: delete_obj never deletes the results bucket", lambda: delete_obj("t", "r2", RESULTS_BUCKET, RESULTS_BUCKET, _sc1, _bv))
-        raises("delete: delete_obj with no scope", lambda: delete_obj("t", "scripts", "mr1214p-b01-x", None, None, _bv))
-        raises("delete: delete_obj with no baseline", lambda: delete_obj("t", "scripts", "mr1214p-b01-x", None, _sc1, None))
-        raises("delete: delete_obj with an empty baseline", lambda: delete_obj("t", "scripts", "mr1214p-b01-x", None, _sc1, {"names": {}, "ids": {}}))
-        raises("delete: an owned name that is in the baseline", lambda: par.check_delete(_sc1, {"names": {"scripts": {"mr1214p-b01-x"}}, "ids": {}}, "scripts", "mr1214p-b01-x"))
+        raises("delete: delete_obj with no scope", lambda: delete_obj("t", "scripts", "cq7k2mp-b01-x", None, None, _bv))
+        raises("delete: delete_obj with no baseline", lambda: delete_obj("t", "scripts", "cq7k2mp-b01-x", None, _sc1, None))
+        raises("delete: delete_obj with an empty baseline", lambda: delete_obj("t", "scripts", "cq7k2mp-b01-x", None, _sc1, {"names": {}, "ids": {}}))
+        raises("delete: an owned name that is in the baseline", lambda: par.check_delete(_sc1, {"names": {"scripts": {"cq7k2mp-b01-x"}}, "ids": {}}, "scripts", "cq7k2mp-b01-x"))
         # the zone: lane p has one, lane w has none (MUST 9)
         zone_pol = {"policies": [{"effect": "allow", "resources": {"com.cloudflare.api.account.zone.%s" % ZONE_ID: "*"}, "permission_groups": [{"id": "g3"}]}]}
         gz = {"g3": {"name": "Zone Read", "scopes": [ZONE_SCOPE]}}
@@ -3334,19 +3283,19 @@ def selftest(quiet=False):
         red("owned: the stem's six shapes", all(par.owned("mr1214p-b07", n) for n in ("mr1214p-b07", "mr1214p-b07-x", "site-mr1214p-b07-a", "wp-mr1214p-b07", "wp-wfp-mr1214p-b07", "wp-wfp-probe-mr1214p-b07", "pf-sa-mr1214p-b07-m")))
         red("owned: a sibling box, another lane, a longer run id and a resident are not", not any(par.owned("mr1214p-b07", n) for n in ("mr1214p-b08", "mr1214w-b07", "mr1214p-b070", "postern", "wp-dispatch", "pf-purge-budget")))
         base_ = {"names": {"scripts": {"resident"}}, "ids": {"kv": {"a" * 32}}}
-        sc_ = scope_for("mr1214p-b07")
+        sc_ = par.Scope("cq7k2mp-", "cq7k2mp-b07")
         raises("delete: a resident Worker", lambda: par.check_delete(sc_, base_, "scripts", "resident"))
-        raises("delete: a sibling box", lambda: par.check_delete(sc_, base_, "scripts", "mr1214p-b08"))
+        raises("delete: a sibling box", lambda: par.check_delete(sc_, base_, "scripts", "cq7k2mp-b08"))
         raises("delete: pf-purge-budget", lambda: par.check_delete(sc_, base_, "scripts", "pf-purge-budget"))
-        raises("delete: a zone", lambda: par.check_delete(sc_, base_, "zones", "mr1214p-b07"))
-        red("delete: an owned Worker passes", par.check_delete(sc_, base_, "scripts", "mr1214p-b07-w") is None)
-        red("owned: the hyphenless shapes the job gives, and not a longer run id", par.owned("mr1214p-b07", "mr1214pb07a") and par.owned("mr1214p-b07", "wp-mr1214pb07a-x") and not par.owned("mr1214p-b07", "mr1214pb070") and not par.owned("mr1214p-b07", "wp-mr1214pb070"))
+        raises("delete: a zone", lambda: par.check_delete(sc_, base_, "zones", "cq7k2mp-b07"))
+        red("delete: an owned Worker passes", par.check_delete(sc_, base_, "scripts", "cq7k2mp-b07-w") is None)
+        red("owned: the hyphenless shapes the job gives, and not a longer run id", par.owned("cq7k2mp-b07", "cq7k2mpb07a") and par.owned("cq7k2mp-b07", "wp-cq7k2mpb07a-x") and not par.owned("cq7k2mp-b07", "cq7k2mpb070") and not par.owned("cq7k2mp-b07", "wp-cq7k2mpb070"))
         hd_id = "h" * 32
-        raises("delete: an id whose name read by id now is another name", lambda: par.check_delete(sc_, base_, "hyperdrive", "wp-wfp-mr1214p-b07-hd", hd_id, read_name=lambda k, i: "other"))
-        red("delete: an id whose name read by id is the name passes", par.check_delete(sc_, base_, "hyperdrive", "wp-wfp-mr1214p-b07-hd", hd_id, read_name=lambda k, i: "wp-wfp-mr1214p-b07-hd") is None)
-        raises("delete: a results bucket", lambda: par.check_delete(sc_, base_, "r2", "mr1214p-b07-results", results_buckets=("mr1214p-b07-results",)))
-        raises("delete: the broker's own token", lambda: par.check_delete(sc_, base_, "tokens", "mr1214p-b07-cf", "t" * 32, own_ids={"t" * 32}))   # gitleaks:allow (a fake test value)
-        raises("delete: a token when the broker's own ids are not known", lambda: par.check_delete(sc_, base_, "tokens", "mr1214p-b07-cf", "t" * 32, own_ids=()))   # gitleaks:allow (a fake test value)
+        raises("delete: an id whose name read by id now is another name", lambda: par.check_delete(sc_, base_, "hyperdrive", "wp-wfp-cq7k2mp-b07-hd", hd_id, read_name=lambda k, i: "other"))
+        red("delete: an id whose name read by id is the name passes", par.check_delete(sc_, base_, "hyperdrive", "wp-wfp-cq7k2mp-b07-hd", hd_id, read_name=lambda k, i: "wp-wfp-cq7k2mp-b07-hd") is None)
+        raises("delete: a results bucket", lambda: par.check_delete(sc_, base_, "r2", "cq7k2mp-b07-results", results_buckets=("cq7k2mp-b07-results",)))
+        raises("delete: the broker's own token", lambda: par.check_delete(sc_, base_, "tokens", "cq7k2mp-b07-cf", "t" * 32, own_ids={"t" * 32}))   # gitleaks:allow (a fake test value)
+        raises("delete: a token when the broker's own ids are not known", lambda: par.check_delete(sc_, base_, "tokens", "cq7k2mp-b07-cf", "t" * 32, own_ids=()))   # gitleaks:allow (a fake test value)
         # MUST 7: the halt file stops every lane of the account
         par.write_halt(rr_, JOB_ACCT, "selftest halt")
         raises("halt: a mint after the account's halt file", lambda: par.check_not_halted(rr_, JOB_ACCT))

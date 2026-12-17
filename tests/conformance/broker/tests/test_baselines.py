@@ -366,6 +366,9 @@ class SubscriptionsAndTokens(DiffCase):
 
 
 class SweepAndGuard(B4Case):
+    TAG = "cq7k2m"
+    STEM = "cq7k2mp-b01"
+
     def setup_sweep(self):
         api, lb = self.lead_set()
         b.OWN_IDS = {"own-mint", "own-sweep"}
@@ -393,31 +396,31 @@ class SweepAndGuard(B4Case):
 
     def test_a_box_hyperdrive_config_is_swept_after_a_name_reread_by_id(self):
         api, lb = self.setup_sweep()
-        r, item = self.hd_routes(api, True, "wp-wfp-mr1214p-b01-hd", "rc1212-mysql.mysql.database.azure.com")
-        rep, fc = self.run_diff(r, True, stem=STEM)
+        r, item = self.hd_routes(api, True, "wp-wfp-cq7k2mp-b01-hd", "rc1212-mysql.mysql.database.azure.com")
+        rep, fc = self.run_diff(r, True, stem=self.STEM)
         self.assertTrue(rep["clean"], rep)
-        self.assertEqual(rep["deleted"], {"hyperdrive wp-wfp-mr1214p-b01-hd": {"delete": 200, "read_back": 404, "gone": True}})
+        self.assertEqual(rep["deleted"], {"hyperdrive wp-wfp-cq7k2mp-b01-hd": {"delete": 200, "read_back": 404, "gone": True}})
         seq = [(c[1], c[2]) for c in fc.calls if c[2] == item]
         self.assertEqual(seq[:2], [("GET", item), ("DELETE", item)])   # MUST 5: read by id, then delete
         # a read-back that still answers 200 is not clean
-        r2, item = self.hd_routes(api, True, "wp-wfp-mr1214p-b01-hd", "rc1212-mysql.mysql.database.azure.com")
-        r2[("GET", item)] = ok({"id": H("1"), "name": "wp-wfp-mr1214p-b01-hd"})
-        r2[("GET", b.list_path("hyperdrive"))] = ok(api["hyperdrive"] + [{"id": H("1"), "name": "wp-wfp-mr1214p-b01-hd", "origin": {"host": "h"}}])
-        rep2, _ = self.run_diff(r2, True, stem=STEM)
+        r2, item = self.hd_routes(api, True, "wp-wfp-cq7k2mp-b01-hd", "rc1212-mysql.mysql.database.azure.com")
+        r2[("GET", item)] = ok({"id": H("1"), "name": "wp-wfp-cq7k2mp-b01-hd"})
+        r2[("GET", b.list_path("hyperdrive"))] = ok(api["hyperdrive"] + [{"id": H("1"), "name": "wp-wfp-cq7k2mp-b01-hd", "origin": {"host": "h"}}])
+        rep2, _ = self.run_diff(r2, True, stem=self.STEM)
         self.assertFalse(rep2["clean"])
 
     def test_a_sibling_boxs_config_is_not_swept(self):
         """MUST 3: with box b02 live, the sweep of b01 leaves b02's config alone."""
         api, lb = self.setup_sweep()
-        r, item = self.hd_routes(api, True, "wp-wfp-mr1214p-b02-hd", "h")
-        rep, fc = self.run_diff(r, True, stem=STEM)
+        r, item = self.hd_routes(api, True, "wp-wfp-cq7k2mp-b02-hd", "h")
+        rep, fc = self.run_diff(r, True, stem=self.STEM)
         self.assertFalse([c for c in fc.calls if c[1] == "DELETE"])
         self.assertFalse(rep["to_delete"].get("hyperdrive"))
 
     def test_guard_halts_on_the_live_server_host_even_when_swept(self):
         api, lb = self.setup_sweep()
-        r, item = self.hd_routes(api, True, "wp-wfp-mr1214p-b01-hd", "pf-mysql-test.mysql.database.azure.com")
-        rep, _ = self.run_diff(r, True, stem=STEM)
+        r, item = self.hd_routes(api, True, "wp-wfp-cq7k2mp-b01-hd", "pf-mysql-test.mysql.database.azure.com")
+        rep, _ = self.run_diff(r, True, stem=self.STEM)
         self.assertFalse(rep["clean"]); self.assertEqual(rep["hyperdrive_guard"]["before"]["bad"], [H("1")[:8]]); self.assertEqual(rep["hyperdrive_guard"]["after"]["bad"], [])
         # a config that is NOT a lane name and points at the live server: left, not swept, halts
         r = routes_for(api, PAID, None)
@@ -432,10 +435,10 @@ class SweepAndGuard(B4Case):
         b.halt_all = lambda why, account=True: order.append(("halt", why))
         try:
             bad = {"hyperdrive_guard": {"before": {"bad": ["abcd1234"], "unreadable": False}, "after": {"bad": [], "unreadable": False}}}
-            self.assertTrue(b.guard_halt(bad, STEM))
+            self.assertTrue(b.guard_halt(bad, self.STEM))
             self.assertEqual([o[0] for o in order], ["halt"]); self.assertIn("pf-mysql-test", order[0][1])
             order.clear()
-            self.assertFalse(b.guard_halt({"hyperdrive_guard": {"before": {"bad": [], "unreadable": False}, "after": {"bad": [], "unreadable": False}}}, STEM))
+            self.assertFalse(b.guard_halt({"hyperdrive_guard": {"before": {"bad": [], "unreadable": False}, "after": {"bad": [], "unreadable": False}}}, self.STEM))
             self.assertFalse(order)
         finally:
             b.end_box_tokens, b.halt_all = saved
@@ -450,13 +453,13 @@ class SweepAndGuard(B4Case):
     def test_delete_obj_refusals(self):
         b.OWN_IDS = {"own"}
         b.cf = FakeCF({})
-        sc = par.Scope(b.PREFIX, STEM, ())
-        for kind, name, oid in (("r2", b.RESULTS_BUCKET, "x"), ("r2", "resbucket", "x"), ("scripts", "mr1214p-b01-x#dup2", "x"), ("tokens", "mr1214p-lead-key", H("1")),   # gitleaks:allow (a fake test value)
-                                ("tokens", "mr1214p-b01-cf", "own"), ("zones", "mr1214pz", "x"), ("hyperdrive", "other", "x"), ("scripts", "mr1214p-b02-x", "x")):
+        sc = par.Scope(b.PREFIX, self.STEM, ())
+        for kind, name, oid in (("r2", b.RESULTS_BUCKET, "x"), ("r2", "resbucket", "x"), ("scripts", "cq7k2mp-b01-x#dup2", "x"), ("tokens", "cq7k2mp-lead-key", H("1")),   # gitleaks:allow (a fake test value)
+                                ("tokens", "cq7k2mp-b01-cf", "own"), ("zones", "mr1214pz", "x"), ("hyperdrive", "other", "x"), ("scripts", "cq7k2mp-b02-x", "x")):
             with self.assertRaises(b.Refused, msg=(kind, name)):
                 b.delete_obj("t", kind, name, oid, sc, BV)
         b.OWN_IDS = set()
-        with self.assertRaises(b.Refused): b.delete_obj("t", "tokens", "mr1214p-b01-cf", H("1"), sc, BV)   # own ids unknown: refuse
+        with self.assertRaises(b.Refused): b.delete_obj("t", "tokens", "cq7k2mp-b01-cf", H("1"), sc, BV)   # own ids unknown: refuse
 
 
 if __name__ == "__main__":

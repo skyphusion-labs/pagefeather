@@ -31,7 +31,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from kinds import Refused, KIND_NAMES, MODES, STEM_RE, SHA_RE  # noqa: E402
+from kinds import GLOBAL_BOX_CAP, Refused, KIND_NAMES, MODES, STEM_RE, SHA_RE  # noqa: E402
 
 SCHEMA_VERSION = 1
 RECORD_DOMAIN = b"pf-conformance-record-v1"
@@ -139,8 +139,8 @@ def validate_record(rec):
     if not _is_int(rec["created"]) or not _is_int(rec["deadline"]) or rec["created"] <= 0 or not 0 < rec["deadline"] - rec["created"] <= MAX_ROUND_S:
         raise Refused("DEADLINE_BAD", "the deadline is not within 48 h after the creation time")
     stems = rec["stems"]
-    if not isinstance(stems, list) or not stems or len(stems) > 16:
-        raise Refused("STEMS_BAD", "the stems are not a list of 1 to 16")
+    if not isinstance(stems, list) or not stems or len(stems) > GLOBAL_BOX_CAP:
+        raise Refused("STEMS_BAD", "the stem list must have 1 to %d entries" % GLOBAL_BOX_CAP)
     seen = set()
     for e in stems:
         if not isinstance(e, dict) or not {"stem", "kind", "state"} <= set(e) or not set(e) <= _STEM_KEYS:
