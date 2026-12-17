@@ -113,13 +113,13 @@ class Teardown:
         self._own(stem)
         if not isinstance(tid, str) or TOKEN_ID.fullmatch(tid) is None or tid in self.protected:
             raise Kept("TOKEN_ID_REFUSED")
-        c, name = self.ops.cf_token_get(tid)
+        c, name = self.ops.cf_token_get(stem, tid)
         if c == 404:
             return "gone"
         if c != 200 or name != stem + "-cf":
             raise Kept("TOKEN_NAME_REFUSED")
-        self.ops.cf_token_delete(tid)
-        c2, _ = self.ops.cf_token_get(tid)
+        self.ops.cf_token_delete(stem, tid)
+        c2, _ = self.ops.cf_token_get(stem, tid)
         if c2 != 404:
             raise Kept("TOKEN_NOT_GONE")
         return "gone"

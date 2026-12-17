@@ -68,11 +68,11 @@ class FakeOps:
             raise RuntimeError("azure list unreadable")
         return sorted(self.azure.get(host, set()))
 
-    def cf_token_get(self, tid):
+    def cf_token_get(self, stem, tid):
         self.calls.append(("cf_token_get", tid))
         return (200, self.tokens[tid]) if tid in self.tokens else (404, None)
 
-    def cf_token_delete(self, tid):
+    def cf_token_delete(self, stem, tid):
         self.calls.append(("cf_token_delete", tid))
         if tid not in self.stuck:
             self.tokens.pop(tid, None)
