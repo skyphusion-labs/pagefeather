@@ -4,6 +4,8 @@ Use these private fixtures to check the Pagefeather PHP runtime on Azion.
 Start with the [runtime gate](README.md). Build the WordPress archive with
 `WOO=0`. Use the SQLite build for PDO SQLite or `ENGINE=a` for MySQL.
 The fixture loads the pinned WooCommerce archive when you pass `--woo`.
+For persistent staging and the npm lifecycle, use the
+[staging runbook](STAGING.md).
 
 Serve the site archive from a temporary static asset deployment. Use
 [the Wrangler example](assets.example.toml) with the site archive in its
