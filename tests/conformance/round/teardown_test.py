@@ -277,6 +277,33 @@ class Isolation(unittest.TestCase):
         self.assertEqual(order, ["r2", "creds"])
 
 
+class DuplicateRows(unittest.TestCase):   # ernst #2777 note 1, #2778 finding 4
+    def test_two_rows_of_one_label_never_let_gone_replace_kept(self):
+        o, td = mk()
+        o.vultr["instance"].update({UUID(1): "pfbox-" + STEM_P, UUID(2): "pfbox-" + STEM_P})
+        o.stuck.add(UUID(1))   # the first row survives its delete, the second is deleted
+        r = td.leftovers(only=STEMS)
+        self.assertEqual(sorted(k for k in r if k != "ignored"), ["instance:" + STEM_P, "instance:" + STEM_P + "#2"])
+        self.assertEqual(T.kept_items(r), ["instance:" + STEM_P])
+        self.assertFalse(T.all_gone(r))
+
+    def test_one_rule_name_on_two_hosts_keeps_two_results(self):
+        o, td = mk()
+        o.azure[HOST_P] = {STEM_P}
+        o.azure["mr1214p-mysql-2.mysql.database.azure.com"] = {STEM_P}
+        o.stuck.add((HOST_P, STEM_P))
+        r = td.leftovers(only=STEMS)
+        self.assertEqual(len([k for k in r if k != "ignored"]), 2)
+        self.assertEqual(len(T.kept_items(r)), 1)
+
+    def test_try_never_replaces_a_kept_item_by_gone(self):
+        o, td = mk()
+        out = {}
+        td._try(out, "x", lambda: T._kept("A"))
+        td._try(out, "x", lambda: "gone")
+        self.assertEqual(out, {"x": "kept:A"})
+
+
 class Grammar(unittest.TestCase):
     def test_a_record_stem_outside_the_grammar_is_refused_at_construction(self):
         for bad in ("postern-mail", "cq7k2mp-b1", "CQ7K2MP-B01", "cq7k2mx-b01"):
@@ -288,4 +315,4 @@ if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
     print("TEARDOWN TESTS: ran %d" % n)
-    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 30 else 1)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 34 else 1)

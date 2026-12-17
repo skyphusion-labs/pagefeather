@@ -122,11 +122,14 @@ class Teardown:
         """One item costs one item: a Kept, or ANY exception an ops call raises (an unreadable list, a transport error), is `kept:<CODE>` and the next item runs (MUST 27, 29).
         The exception text is never kept: it can hold an API answer."""
         try:
-            out[item] = fn()
+            res = fn()
         except Kept as e:
-            out[item] = "kept:" + e.code
+            res = "kept:" + e.code
         except Exception:
-            out[item] = "kept:OPS_ERROR"
+            res = "kept:OPS_ERROR"
+        if res == "gone" and out.get(item, "gone") != "gone":
+            return   # a kept result is never replaced by gone (ernst #2777 note 1, #2778 finding 4)
+        out[item] = res
 
     def box(self, stem, ids):
         """Every item of one box, each read back. `ids` is the record's {"token": id, "instance": id, "firewall": id, "azure_host": host}; a missing id is looked
@@ -197,7 +200,11 @@ class Teardown:
     def leftovers(self, only):
         """Lists Vultr and every sprint Azure host. A label or rule name in the owned grammar AND naming a stem of the open record is deleted by the owned rule;
         everything else (the residents, another round's names) is counted as ignored and never sent a DELETE."""
-        out, ignored = {}, 0
+        out, ignored, seen = {}, 0, {}
+
+        def key(base):   # one key per ROW: two rows of one label (or one rule name on two hosts) never share a result
+            seen[base] = seen.get(base, 0) + 1
+            return base if seen[base] == 1 else "%s#%d" % (base, seen[base])
         scope = self.stems & frozenset(only)   # `only` is required: the empty set sweeps nothing, and a caller must name the stems that are not running. a RUNNING box owns a live instance: the caller names only the stems whose box START never finished
         for what in ("instance", "firewall"):
             for rid, label in self.ops.vultr_list(what):
@@ -205,11 +212,11 @@ class Teardown:
                 if m is None or m.group(1) not in scope or bool(m.group(2)) != (what == "firewall"):
                     ignored += 1
                     continue
-                self._try(out, "%s:%s" % (what, m.group(1)), lambda r=rid, s=m.group(1), w=what: self.owned_vultr(s, r, w))
+                self._try(out, key("%s:%s" % (what, m.group(1))), lambda r=rid, s=m.group(1), w=what: self.owned_vultr(s, r, w))
         for host in sorted(K.AZURE_HOSTS):
             for name in self.ops.azure_list(host):
                 if name in scope and azure_server_for(name, host):
-                    self._try(out, "azure_rule:%s" % name, lambda h=host, n=name: self.owned_azure_rule(n, h, n))
+                    self._try(out, key("azure_rule:%s" % name), lambda h=host, n=name: self.owned_azure_rule(n, h, n))
                 else:
                     ignored += 1
         out["ignored"] = ignored
