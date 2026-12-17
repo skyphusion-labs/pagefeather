@@ -32,22 +32,13 @@ const ONBOARD_USAGE = `usage: pagefeather onboard <${ONBOARD_PROVIDERS.join('|')
   + 'The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.\n'
   + 'vultr is not available through the package: it needs a clone of the repository (deploy/onboard).';
 
-// The note goes to stderr, through the same scrub as every other line (the io.err the dispatcher passes). stdout is unchanged.
-export const aliasNote = (k) => `note: "pagefeather ${k}" is now "pagefeather wfp ${k}"; the bare form is removed in ${REMOVE_IN}`;
-const aliasOf = (k, v) => ({
-  about: `${v.about} (alias of "wfp ${k}", removed in ${REMOVE_IN})`,
-  usage: v.usage,
-  run: async (argv, env, io) => { io.err(aliasNote(k)); return v.run(argv, env, io); },
-});
-
 // name -> { about, usage(): text, run(argv, env): promise }. One line each.
 // WFP_SUBCOMMANDS are the commands that work with the dispatch Worker (Workers for Platforms). They are nested under
-// `pagefeather wfp` (pagefeather#2234, design #2183). The bare spelling stays for one MINOR as an alias (REMOVE_IN).
-export const REMOVE_IN = '0.6.0';
+// `pagefeather wfp` (pagefeather#2234, design #2183). The bare spelling was retired in 0.6.0.
 export const WFP_SUBCOMMANDS = {
   site: {
     about: 'add, remove, update, hostname and list sites (a SaaS-zone site)',
-    usage: async () => { const m = await import('../deploy/provision/cli.mjs'); try { m.parseArgs([]); } catch (e) { return e.message; } return 'usage: pagefeather site <add|remove|update|hostname|list> ...'; },
+    usage: async () => { const m = await import('../deploy/provision/cli.mjs'); try { m.parseArgs([]); } catch (e) { return e.message; } return 'usage: pagefeather wfp site <add|remove|update|hostname|list> ...'; },
     run: async (argv, env) => (await import('../deploy/provision/cli.mjs')).main(argv, env),
   },
   setup: {
@@ -100,8 +91,7 @@ export const SUBCOMMANDS = {
     usage: async () => (await import('../deploy/provision/standalone.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/standalone.mjs')).main(argv, env, io), // 0 done, 2 refused, 3 something left behind
   },
-  // The 0.4.x spelling, kept for one MINOR: one stderr line, then the same function as `wfp <name>`.
-  ...Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])),
+
 };
 
 export const version = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -144,6 +134,7 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     if (cmd === '--version' || cmd === '-v') { out(version()); return 0; }
     if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(helpText(subcommands)); return cmd ? 0 : 1; }
     let sub = subcommands[cmd];
+    if (!sub && Object.hasOwn(WFP_SUBCOMMANDS, cmd)) throw new Error(`use "pagefeather wfp ${cmd}" for this Workers for Platforms command.`);
     if (!sub) throw new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`);
     // A group (wfp) takes its own subcommand. The argv guard above already ran, so a secret never reaches this echo.
     if (sub.subcommands) {

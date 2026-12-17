@@ -25,12 +25,17 @@ check "npx file:<tarball> --version prints VERSION" "$want" "$out"
 out=$(npx --yes "$spec" --help 2>"$work/err"); rc=$?
 check "npx file:<tarball> --help exits 0" 0 "$rc"
 case "$out" in *"site"*"onboard"*) echo "PASS --help lists site and onboard";; *) echo "FAIL --help lists site and onboard: $out"; fail=1;; esac
-out=$(npx --yes "$spec" site 2>&1 >/dev/null); rc=$?
-check "npx file:<tarball> site exits 1 (the usage, never silence with exit 0)" 1 "$rc"
+out=$(npx --yes "$spec" wfp site 2>&1 >/dev/null); rc=$?
+check "npx file:<tarball> wfp site exits 1 (the usage, never silence with exit 0)" 1 "$rc"
 case "$out" in *"usage: site add"*) echo "PASS site prints its usage";; *) echo "FAIL site prints its usage: $out"; fail=1;; esac
-out=$(npx --yes "$spec" site --help 2>&1); rc=$?
-check "npx file:<tarball> site --help exits 0" 0 "$rc"
+out=$(npx --yes "$spec" wfp site --help 2>&1); rc=$?
+check "npx file:<tarball> wfp site --help exits 0" 0 "$rc"
 case "$out" in *"site add"*) echo "PASS site --help prints the usage";; *) echo "FAIL site --help: $out"; fail=1;; esac
+for cmd in site setup teardown; do
+  out=$(npx --yes "$spec" "$cmd" --help 2>&1); rc=$?
+  check "npx refuses bare $cmd" 1 "$rc"
+  case "$out" in *"pagefeather wfp $cmd"*) echo "PASS bare $cmd points to wfp";; *) echo "FAIL bare $cmd did not point to wfp"; fail=1;; esac
+done
 out=$(npx --yes "$spec" onboard --help 2>&1); rc=$?
 check "npx file:<tarball> onboard --help exits 0" 0 "$rc"
 # Azure onboarding from npm needs an explicit server and its admin login.

@@ -34,7 +34,7 @@ const go = async (argv, env = {}, subcommands) => {
   ok('no arguments prints the help and exits 1', (await go([])).code === 1);
   const u = await go(['frobnicate']);
   ok('an unknown command exits 1 and names the commands', u.code === 1 && /unknown command/.test(u.err) && /onboard/.test(u.err));
-  const sh = await go(['site', '--help']);
+  const sh = await go(['wfp', 'site', '--help']);
   ok('site --help prints the site usage and exits 0', sh.code === 0 && /site add/.test(sh.out), sh.out);
   const oh = await go(['onboard', '--help']);
   ok('onboard --help names azure, external and planetscale as providers, not vultr', oh.code === 0 && /<azure\|external\|planetscale>/.test(oh.out) && !/vultr\|/.test(oh.out) && !/\|vultr/.test(oh.out), oh.out);
@@ -167,7 +167,7 @@ const go = async (argv, env = {}, subcommands) => {
   const ex = await go(['third'], env0, subs);
   ok('an error exitCode is the bin exit code', ex.code === 3 && /error: plain/.test(ex.err));
   // The real cli.mjs path: an unknown flag that is the token text is echoed by parseArgs; the scrub removes it.
-  const real = await go(['site', 'add', '--kind', 'wp', 'x', '--tokval'], { CLOUDFLARE_API_TOKEN: 'tokval' });
+  const real = await go(['wfp', 'site', 'add', '--kind', 'wp', 'x', '--tokval'], { CLOUDFLARE_API_TOKEN: 'tokval' });
   ok('through the real site code, a parse error that echoes the token is scrubbed', real.code === 1 && /unknown flag/.test(real.err) && !/--tokval/.test(real.err) && /\[hidden\]/.test(real.err), real.err);
 }
 
@@ -191,10 +191,10 @@ const go = async (argv, env = {}, subcommands) => {
 // Nothing is written inside the package folder
 {
   const before = snapshot(pkgRoot);
-  await go(['--version']); await go(['--help']); await go(['site', '--help']); await go(['onboard', 'azure']);
+  await go(['--version']); await go(['--help']); await go(['wfp', 'site', '--help']); await go(['onboard', 'azure']);
   await go(['onboard', 'planetscale', '--name', 'shop-db', '--dry-run'], {});
   await go(['site', 'add', '--kind', 'wp', 'x', '--bad'], env0);
-  const bin = spawnSync(process.execPath, [join(pkgRoot, 'bin', 'pagefeather.mjs'), 'site', '--help'], { encoding: 'utf8' });
+  const bin = spawnSync(process.execPath, [join(pkgRoot, 'bin', 'pagefeather.mjs'), 'wfp', 'site', '--help'], { encoding: 'utf8' });
   ok('the bin as a process: site --help exits 0', bin.status === 0 && /site add/.test(bin.stdout), bin.stderr);
   ok('the package folder is byte for byte as it was after the commands ran', snapshot(pkgRoot) === before);
 }
@@ -263,19 +263,19 @@ const go = async (argv, env = {}, subcommands) => {
   const h = await go(['--help']);
   ok('--help lists setup and teardown', /\bsetup\b/.test(h.out) && /\bteardown\b/.test(h.out), h.out);
   for (const c of ['setup', 'teardown']) {
-    const u = await go([c, '--help']);
+    const u = await go(['wfp', c, '--help']);
     ok(`${c} --help prints the usage, exit 0`, u.code === 0 && /--zone-name/.test(u.out) && /WFP_SAAS_ZONE_ID/.test(u.out), u.out);
   }
   const errs = []; const realErr = console.error; console.error = (...a) => errs.push(a.join(' '));
-  let r; try { r = await go(['setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: TOKEN }); } finally { console.error = realErr; }
+  let r; try { r = await go(['wfp', 'setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: TOKEN }); } finally { console.error = realErr; }
   ok('a refusal of setup maps through as exit code 2, and the token is in no output', r.code === 2 && !(r.err + errs.join('\n')).includes(TOKEN) && /REFUSED/.test(r.err), `${r.code} ${r.err}`);
-  const t = await go(['teardown'], { CLOUDFLARE_API_TOKEN: TOKEN }).catch((e) => ({ code: 99, err: String(e) }));
+  const t = await go(['wfp', 'teardown'], { CLOUDFLARE_API_TOKEN: TOKEN }).catch((e) => ({ code: 99, err: String(e) }));
   ok('teardown with no --zone-name is a refusal, exit 2', t.code === 2, `${t.code} ${t.err}`);
   for (const c of ['setup', 'teardown']) {
-    const g = await go([c, '--zone-name', TOKEN], { CLOUDFLARE_API_TOKEN: TOKEN });
+    const g = await go(['wfp', c, '--zone-name', TOKEN], { CLOUDFLARE_API_TOKEN: TOKEN });
     ok(`${c}: a secret on the command line is refused before anything runs (exit 1), and is in no output`, g.code === 1 && /secret value is on the command line/.test(g.err) && !g.err.includes(TOKEN) && !g.out.includes(TOKEN), g.err);
     const k = 'cfut_' + 'k'.repeat(30);
-    const g2 = await go([c, '--zone-name', k], {});
+    const g2 = await go(['wfp', c, '--zone-name', k], {});
     ok(`${c}: a key shaped value on argv is refused`, g2.code === 1 && !g2.err.includes(k), g2.err);
   }
   const boom = (m) => ({ about: 'x', usage: async () => '', run: async () => { throw new Error(m); } });
@@ -283,7 +283,7 @@ const go = async (argv, env = {}, subcommands) => {
     const s = await go([c, 'x'], env0, { [c]: boom(`failed with ${TOKEN} then ${PSID}`) });
     ok(`the one catch scrubs a ${c} error`, s.code === 1 && !s.err.includes(TOKEN) && !s.err.includes(PSID) && /\[hidden\]/.test(s.err), s.err);
   }
-  const tc = await go(['setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: 'a bad token' }).catch((e) => ({ code: 99, err: String(e) }));
+  const tc = await go(['wfp', 'setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: 'a bad token' }).catch((e) => ({ code: 99, err: String(e) }));
   ok('a malformed token through the real setup is a refusal (exit 2), not a crash', tc.code === 2, `${tc.code} ${tc.err}`);
 }
 
@@ -301,18 +301,18 @@ const go = async (argv, env = {}, subcommands) => {
     try { const r = await go(argv, env); return { ...r, all: [r.out, r.err, errs.join('\n')].join('\n') }; } finally { globalThis.fetch = realFetch; console.error = realErr; }
   };
   const Z = ['--zone-name', 'saas.example'];
-  const a = await via(['setup', ...Z], makeAccount(), leak(/\/workers\/routes$/));
+  const a = await via(['wfp', 'setup', ...Z], makeAccount(), leak(/\/workers\/routes$/));
   ok('a refusal that echoes the token (a list read) exits 2 and the token is in no output', a.code === 2 && !a.all.includes(tok) && /\[hidden\]/.test(a.all) && /REFUSED/.test(a.all), a.code + ' ' + a.all);
-  const b = await via(['setup', ...Z], makeAccount(), leak(/\/workers\/scripts\/wp-wfp-outbound$/, 'PUT'));
+  const b = await via(['wfp', 'setup', ...Z], makeAccount(), leak(/\/workers\/scripts\/wp-wfp-outbound$/, 'PUT'));
   ok('a write that fails with the token in the message exits 1 and the token is in no output', b.code === 1 && !b.all.includes(tok) && /\[hidden\]/.test(b.all), b.code + ' ' + b.all);
-  const c = await via(['setup', ...Z], makeAccount(), (st) => { const f = st.fetchImpl; st.fetchImpl = async (u, i) => (String(u).endsWith('/accounts/' + ACCT) ? reply(200, { success: true, errors: [], result: { id: ACCT, name: 'acct ' + tok } }) : f(u, i)); });
+  const c = await via(['wfp', 'setup', ...Z], makeAccount(), (st) => { const f = st.fetchImpl; st.fetchImpl = async (u, i) => (String(u).endsWith('/accounts/' + ACCT) ? reply(200, { success: true, errors: [], result: { id: ACCT, name: 'acct ' + tok } }) : f(u, i)); });
   ok('a success line that holds the token (the account name) is scrubbed', c.code === 0 && !c.all.includes(tok) && /\[hidden\]/.test(c.all), c.code + ' ' + c.all);
-  const d = await via(['teardown', ...Z, '--yes'], makeAccount(), leak(/kv\/namespaces\?/));
+  const d = await via(['wfp', 'teardown', ...Z, '--yes'], makeAccount(), leak(/kv\/namespaces\?/));
   ok('a teardown refusal that echoes the token is scrubbed', d.code === 2 && !d.all.includes(tok), d.code + ' ' + d.all);
   const mkLeft = (st) => { st.ns = { namespace_name: 'wp-wfp' }; st.kv = [{ id: 'e'.repeat(32), title: 'wp-wfp-sites' }]; st.kvKeys = { ['e'.repeat(32)]: [] }; st.scripts = { 'wp-wfp-outbound': { tags: ['pagefeather-setup'], meta: {}, sub: {} } }; };
-  const e3 = await via(['teardown', ...Z, '--yes'], makeAccount(), mkLeft);
+  const e3 = await via(['wfp', 'teardown', ...Z, '--yes'], makeAccount(), mkLeft);
   ok('teardown --yes that leaves the namespace behind: exit 3 through the bin', e3.code === 3 && !/teardown done/.test(e3.all), e3.code + ' ' + e3.all);
-  const e0 = await via(['teardown', ...Z], makeAccount(), mkLeft);
+  const e0 = await via(['wfp', 'teardown', ...Z], makeAccount(), mkLeft);
   ok('the dry run of the same state: exit 0', e0.code === 0, e0.code + ' ' + e0.all);
 }
 
@@ -502,30 +502,24 @@ const go = async (argv, env = {}, subcommands) => {
   ok('leading or embedded whitespace, non-ASCII and empty tokens are refused', !cfTokenShapeOk(' tok\r\n') && !cfTokenShapeOk('\ttok') && !cfTokenShapeOk('a b') && !cfTokenShapeOk('\ftok') && !cfTokenShapeOk('\u00a0tok') && !cfTokenShapeOk('') && !cfTokenShapeOk(' \t ') && !cfTokenShapeOk('to\nk') && !cfTokenShapeOk(null));
 }
 
-// pagefeather#2234 (design #2183): the WfP commands live under `wfp`; the bare 0.4.x spelling is an alias for one MINOR
+// #2923: bare WfP commands give migration guidance before dispatch.
 {
   const calls = [];
   const spy = async (argv, env, io) => { calls.push(argv.join(' ')); io.out('ran ' + argv.join(' ')); return 0; };
   const saved = Object.fromEntries(Object.entries(shell.WFP_SUBCOMMANDS).map(([k, v]) => [k, v.run]));
   for (const v of Object.values(shell.WFP_SUBCOMMANDS)) v.run = spy;
   try {
-    const NOTE = (k) => `note: "pagefeather ${k}" is now "pagefeather wfp ${k}"; the bare form is removed in 0.6.0`;
     for (const k of ['site', 'setup', 'teardown']) {
       calls.length = 0;
-      const bare = await go([k, 'list'], {});
+      for (const args of [['list'], ['--help']]) {
+        const bare = await go([k, ...args], {});
+        ok(`bare ${k} is refused before dispatch with its replacement`, bare.code === 1 && bare.out === '' && bare.err.includes(`pagefeather wfp ${k}`) && calls.length === 0);
+      }
       const nested = await go(['wfp', k, 'list'], {});
-      ok(`wfp ${k} runs the same function as bare ${k} (one call each, same argv)`, calls.length === 2 && calls[0] === `list` && calls[1] === `list`, calls.join('|'));
-      ok(`bare ${k}: the notice is one stderr line, exactly the design text`, bare.err === NOTE(k), bare.err);
-      ok(`bare ${k}: stdout and exit code equal the wfp spelling`, bare.out === nested.out && bare.out === 'ran list' && bare.code === nested.code && bare.code === 0, `${bare.out} | ${nested.out}`);
-      ok(`wfp ${k} prints no notice`, nested.err === '', nested.err);
+      ok(`wfp ${k} dispatches once`, nested.code === 0 && nested.out === 'ran list' && nested.err === '' && calls.join() === 'list');
     }
-    const bareHelp = await go(['site', '--help']);
-    ok('bare site --help prints the usage with no notice', bareHelp.code === 0 && bareHelp.err === '' && /site add/.test(bareHelp.out), bareHelp.err);
     const nestedHelp = await go(['wfp', 'site', '--help']);
-    ok('wfp site --help prints the same usage as site --help', nestedHelp.code === 0 && nestedHelp.out === bareHelp.out && nestedHelp.err === '');
-    // The notice goes through the scrub: a secret in the environment that equals a piece of the note is hidden there too.
-    const sc = await go(['site', 'list'], { CLOUDFLARE_API_TOKEN: 'is now "pagefeather wfp site"' });
-    ok('the alias notice goes through the scrub (the same io.err as every line)', /\[hidden\]/.test(sc.err) && !sc.err.includes('is now "pagefeather wfp site"'), sc.err);
+    ok('wfp site --help prints the nested usage', nestedHelp.code === 0 && /site add/.test(nestedHelp.out) && nestedHelp.err === '');
     // The argv guard is first, before the group is looked at, so a key never reaches the unknown-command echo or the spy.
     calls.length = 0;
     const KEY = 'cfut_' + 'A1b2C3d4E5'.repeat(3);
@@ -535,7 +529,7 @@ const go = async (argv, env = {}, subcommands) => {
     }
   } finally { for (const [k, v] of Object.entries(saved)) shell.WFP_SUBCOMMANDS[k].run = v; }
   const top = await go(['--help']);
-  ok('--help lists the wfp group first and marks the bare commands as aliases removed in 0.6.0', top.code === 0 && /^\s+wfp\s/m.test(top.out) && (top.out.match(/alias of "wfp (site|setup|teardown)", removed in 0\.6\.0/g) || []).length === 3, top.out);
+  ok('--help lists wfp and omits the retired commands', top.code === 0 && /^\s+wfp\s/m.test(top.out) && !/^\s+(site|setup|teardown)\s/m.test(top.out), top.out);
   const gh = await go(['wfp', '--help']);
   ok('wfp --help lists site, setup and teardown and exits 0', gh.code === 0 && /^\s+site\s/m.test(gh.out) && /^\s+setup\s/m.test(gh.out) && /^\s+teardown\s/m.test(gh.out) && /usage: pagefeather wfp/.test(gh.out), gh.out);
   const g0 = await go(['wfp']);
