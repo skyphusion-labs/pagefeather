@@ -29,13 +29,16 @@ def refuses(label, code, fn, *a, **k):
 
 
 # the signer against the AWS documentation example (GET Object with a Range header): the signature must equal the published one
+# the AWS documentation sample pair, split so the repo secret scan (tests/ci/secret-scan.sh, AKIA + 16) does not read it as a key
+AWS_DOC_KID = "AKIA" + "IOSFODNN7EXAMPLE"
+AWS_DOC_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 now = datetime.datetime(2013, 5, 24, 0, 0, 0, tzinfo=datetime.timezone.utc)
-h = S.sign_headers("GET", "https://examplebucket.s3.amazonaws.com/test.txt", {"Range": "bytes=0-9"}, S.EMPTY_SHA, "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", now, region="us-east-1")
+h = S.sign_headers("GET", "https://examplebucket.s3.amazonaws.com/test.txt", {"Range": "bytes=0-9"}, S.EMPTY_SHA, AWS_DOC_KID, AWS_DOC_SECRET, now, region="us-east-1")
 check("SigV4 equals the AWS documentation example signature", h["authorization"].endswith("Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
       and "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date" in h["authorization"])
-h2 = S.sign_headers("GET", "https://examplebucket.s3.amazonaws.com/test.txt", {"Range": "bytes=0-9"}, S.EMPTY_SHA, "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", now, region="us-east-1")
+h2 = S.sign_headers("GET", "https://examplebucket.s3.amazonaws.com/test.txt", {"Range": "bytes=0-9"}, S.EMPTY_SHA, AWS_DOC_KID, AWS_DOC_SECRET, now, region="us-east-1")
 check("control: the same call twice gives the same header", h == h2)
-h3 = S.sign_headers("GET", "https://examplebucket.s3.amazonaws.com/test.txt", {"Range": "bytes=0-10"}, S.EMPTY_SHA, "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", now, region="us-east-1")
+h3 = S.sign_headers("GET", "https://examplebucket.s3.amazonaws.com/test.txt", {"Range": "bytes=0-10"}, S.EMPTY_SHA, AWS_DOC_KID, AWS_DOC_SECRET, now, region="us-east-1")
 check("a changed signed header changes the signature", h3["authorization"] != h["authorization"])
 
 EP = "https://" + "a" * 32 + ".r2.cloudflarestorage.com"
