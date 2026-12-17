@@ -961,6 +961,16 @@ provider still need verification.
 | --- | --- | --- | --- | --- | --- |
 | Wasmer plugin lifecycle fixture | Wasmer Free in Roubaix with managed MySQL | 2026-12-16 | n/a | Stage a private WordPress site, copy checksum-pinned plugin ZIPs to its Wasmer upload volume, and run `tests/wasix-edge/plugin-lifecycle-check.py check`. | The ZIP hashes and extraction calls passed. The Classic Editor 1.7.0, Contact Form 7 6.2.6, and WordPress Importer 0.9.7 entry files were missing at the expected path after extraction. All three installs returned HTTP 502 at `plugin_lookup`. Activation and deactivation did not run. |
 
+### Wasmer packed npm preview
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer npm private WordPress lifecycle | Wasmer Free in Roubaix with managed MySQL | 2026-12-17 | n/a | With Wasmer CLI 7.6.0, use `npx --offline --yes file:<candidate-tarball> wasmer add`, `check`, `resume`, `check --diagnose`, and `remove` from an empty directory on macOS. Serve the local WASIX candidate at the release asset request and verify its pinned digest. | WordPress 7.2 installed at the expected origin. MySQL 8.4.11 used TLS_AES_256_GCM_SHA384. Resume kept the app ID and release marker. The probe returned HTTP 200 with authentication and 404 without it. Wasmer no longer listed the app or its database after removal. |
+
+The test used candidate commit `16061ae039e63c89cbba3396bfeabc6542e17e27`.
+The artifact digests and cleanup readback are in
+[#2852](https://github.com/skyphusion-labs/pagefeather/issues/2852).
+
 ### Standard WASI on Gcore FastEdge
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
