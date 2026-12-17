@@ -7,7 +7,8 @@ import { CF_API, cfFetch, cfTokenShapeOk } from '../deploy/provision/cf.mjs';
 import { resolveAccount } from '../deploy/provision/preflight.mjs';
 import { scrubError, scrubText } from '../deploy/provision/scrub.mjs';
 
-const WORKER_PROFILE_USAGE = 'Browser session: worker --profile <name> list | worker --profile <name> add --kind wp <name>';
+const WORKER_PROFILE_USAGE = 'Browser session: worker --profile <profile> list | worker --profile <profile> add --kind wp <name>\n'
+  + '                 worker --profile <profile> add --kind a <name> --hyperdrive <id> --placement <region|none>';
 export const AUTH_USAGE = 'usage: pagefeather auth <login|status> [--profile <name>]\n'
   + 'Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.\n'
   + 'Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.\n'
@@ -143,14 +144,21 @@ export async function authMain(argv, env, io) {
 export async function workerWithProfile(argv, env, io, worker) {
   const [, profile, ...args] = argv;
   validateProfile(profile);
-  try {
-    const command = worker.parseArgs(args);
-    if (command.verb !== 'list' && !(command.verb === 'add' && command.kind === 'wp')) refuse(WORKER_PROFILE_USAGE);
-  } catch (error) {
-    if (error.exitCode) throw error;
-    refuse(error.message);
-  }
-  return withSession(profile, env, io, (session, streams) => {
+  let command;
+  try { command = worker.parseArgs(args); }
+  catch (error) { refuse(error.message); }
+  const attaching = command.verb === 'add' && command.kind === 'a' && Boolean(command.hyperdrive);
+  const standaloneSqlite = command.verb === 'add' && command.kind === 'wp';
+  if (!attaching && !standaloneSqlite && command.verb !== 'list') refuse(WORKER_PROFILE_USAGE);
+  return withSession(profile, env, io, async (session, streams) => {
+    if (attaching) {
+      const path = `/accounts/${session.CLOUDFLARE_ACCOUNT_ID}/hyperdrive/configs/${command.hyperdrive}`;
+      const config = await cfFetch(session.CLOUDFLARE_API_TOKEN, 'GET', path, { fetchImpl: streams.fetchImpl });
+      if (!config.ok || config.result?.id !== command.hyperdrive) {
+        refuse(`Cloudflare could not confirm Hyperdrive configuration ${command.hyperdrive} in the selected account (HTTP ${config.status}).`);
+      }
+      if (config.result.origin?.scheme !== 'mysql') refuse('The existing Hyperdrive configuration must point to MySQL.');
+    }
     streams.err(`Cloudflare account ${session.CLOUDFLARE_ACCOUNT_ID} (Wrangler profile ${profile})`);
     return worker.main(args, session, streams);
   });
