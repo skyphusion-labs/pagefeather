@@ -16,3 +16,9 @@ provider from its deployed runtime. Record the connection path separately
 from a provider's WordPress tests. The Data API check does not prove native
 MySQL connectivity or WordPress support. Delete the stack when the run ends
 and verify that its resources are gone.
+
+The optional relay template is for a hosted connectivity probe. It accepts
+only fixed insert and select requests on the fixture table. Pass a digest of
+the bearer header and an expiry timestamp when creating the relay. Keep the
+bearer outside source control. The Lambda role can make Data API calls
+against only this cluster, using only the cluster's managed secret.
