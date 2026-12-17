@@ -16,6 +16,7 @@ import start as T  # noqa: E402
 WF = os.path.join(HERE, "..", "..", "..", ".github", "workflows", "conformance-start.yml")
 CONCURRENCY = "concurrency:\n  group: conformance-round\n  cancel-in-progress: false\n"
 JOB_CONCURRENCY = indent(CONCURRENCY, "    ")
+KICK_CONDITION = "!cancelled() && needs.start.result == 'success'"
 FAILS = []
 
 
@@ -58,7 +59,7 @@ def problems(text):
     if set(J) != {"gate", "approve", "start", "notify", "kick-collect"} or list(J)[-1:] != ["kick-collect"]:
         bad.append("jobs-or-kick-collect-order")
     kick = J.get("kick-collect", "")
-    if not re.search(r"^    needs: start\n    if: needs\.start\.result == 'success'$", kick, re.M):
+    if not re.search(r"^" + re.escape("    needs: start\n    if: ${{ " + KICK_CONDITION + " }}") + r"$", kick, re.M):
         bad.append("kick-collect-start-success")
     if not re.search(r"^    permissions:\n      actions: write\n    steps:$", kick, re.M) or "id-token:" in kick:
         bad.append("kick-collect-permissions")
@@ -72,6 +73,9 @@ def problems(text):
     for n, t in J.items():
         if "timeout-minutes:" not in t:
             bad.append("no-timeout-" + n)
+        condition = re.search(r"^    if:(.*)$", t, re.M)
+        if n not in ("gate", "approve") and condition and not re.search(r"!cancelled\(\)|\balways\(\)", condition.group(1)):
+            bad.append("status-function-missing-" + n)
     idt = [n for n, t in J.items() if "id-token: write" in t]
     if idt != ["start"]:
         bad.append("id-token-not-only-on-start")
@@ -133,6 +137,8 @@ mutations = {
 job_mutations = [
     ("start-concurrency", "group: conformance-round", "group: other"),
     ("start-concurrency", "cancel-in-progress: false", "cancel-in-progress: true"),
+    ("kick-collect-start-success", KICK_CONDITION, "needs.start.result == 'success'"),
+    ("status-function-missing-kick-collect", KICK_CONDITION, "needs.start.result == 'success'"),
 ]
 for job in ("gate", "approve", "notify", "kick-collect"):
     heading = "  " + job + ":\n"
