@@ -26,6 +26,9 @@ GCORE_IPS = "https://api.gcore.com/cdn/public-ip-list"
 AZION_SHIELD = "https://api.azion.com/v6/workspace/network_lists/origin_shield"
 SOURCES = ("bunny-cdn", "cloudflare-hyperdrive", "gcore-cdn", "azion-origin-shield")
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+# Cloudflare publishes IPv4 ranges broader than /24. Bunny's IPv4 feed lists individual addresses.
+MIN_PREFIX_LENGTH = {4: 12, 6: 24}
+BUNNY_IPV4_MIN_PREFIX = 24
 
 
 def download(url, token=None):
@@ -57,19 +60,28 @@ def read_token(path):
     return token
 
 
-def networks(values, version):
+def networks(values, version, *, minimum_prefix=None):
     if not isinstance(values, list) or not values:
         raise ValueError(f"The provider returned an empty or invalid IPv{version} feed")
+    minimum = MIN_PREFIX_LENGTH[version] if minimum_prefix is None else minimum_prefix
     result = []
     for value in values:
         if not isinstance(value, str):
             raise ValueError("Address feed entries must be strings")
         network = ipaddress.ip_network(value)
-        if (network.version != version or not network.is_global or not network.prefixlen
-                or network.network_address.is_multicast or network.broadcast_address.is_multicast):
-            raise ValueError(f"The provider returned an unexpected or nonpublic IPv{version} prefix")
+        if network.version != version:
+            raise ValueError(f"The provider returned an unexpected address family for IPv{version}")
+        if network.prefixlen < minimum:
+            raise ValueError(f"The provider returned an IPv{version} prefix that is too broad. Use /{minimum} or narrower")
+        if not network.is_global or network.network_address.is_multicast or network.broadcast_address.is_multicast:
+            raise ValueError(f"The provider returned a nonpublic IPv{version} prefix")
         result.append(network)
-    return [str(network) for network in ipaddress.collapse_addresses(result)]
+    collapsed = list(ipaddress.collapse_addresses(result))
+    if any(network.prefixlen < minimum for network in collapsed):
+        raise ValueError(
+            f"Combining IPv{version} entries would produce a prefix that is too broad. Use /{minimum} or narrower"
+        )
+    return [str(network) for network in collapsed]
 
 
 def azion_items(token, read_feed):
@@ -105,7 +117,13 @@ def published_prefixes(source, versions=(4, 6), *, token=None, read_feed=downloa
         if source != "azion-origin-shield" or not token:
             raise ValueError("Choose a documented source and supply the required credentials")
         values = azion_items(token, read_feed)
-    return {f"ipv{version}": networks(values[version], version) for version in versions}
+    return {
+        f"ipv{version}": networks(
+            values[version], version,
+            minimum_prefix=BUNNY_IPV4_MIN_PREFIX if source == "bunny-cdn" and version == 4 else None,
+        )
+        for version in versions
+    }
 
 
 def write_result(path, content):

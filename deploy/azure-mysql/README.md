@@ -40,8 +40,10 @@ The server has a public endpoint, with TLS required, a generated admin password 
 
 From the repository root, save the [Bunny CDN IPv4 feed](https://bunny.net/docs/cdn/ip-addresses.md)
 as a Terraform variable file. The script combines prefixes only when the
-combined range covers exactly the published addresses. It leaves the previous
-file in place if the download or validation fails.
+combined range covers exactly the published addresses. Bunny IPv4 prefixes
+must be /24 or narrower before and after combining. The Terraform module
+applies the same bound. The script leaves the previous file in place if
+the download or validation fails.
 
 ```sh
 python3 deploy/lib/edge_egress.py bunny-cdn --format azure-mysql-tfvars \

@@ -160,13 +160,14 @@ variable "bunny_ipv4_cidrs" {
     condition = alltrue([
       for prefix in var.bunny_ipv4_cidrs : try(
         cidrnetmask(prefix) != "0.0.0.0"
+        && tonumber(split("/", prefix)[1]) >= 24
         && cidrhost(prefix, 0) == split("/", prefix)[0]
         && cidrhost(prefix, 0) != "0.0.0.0"
         && cidrhost(prefix, -1) != "255.255.255.255",
         false
       )
     ])
-    error_message = "Use canonical IPv4 CIDRs and exclude the Azure-wide wildcard and broadcast addresses."
+    error_message = "Use canonical IPv4 CIDRs from /24 to /32 and exclude 0.0.0.0 and 255.255.255.255."
   }
   validation {
     condition     = !var.firewall_open_all || length(var.bunny_ipv4_cidrs) == 0

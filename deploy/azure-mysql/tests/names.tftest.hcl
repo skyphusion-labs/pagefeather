@@ -190,16 +190,56 @@ run "bunny_prefixes_refuse_wildcard_and_ipv6" {
   expect_failures = [var.bunny_ipv4_cidrs]
 }
 
+run "bunny_prefixes_refuse_a_slash_two" {
+  command = plan
+
+  variables {
+    bunny_ipv4_cidrs = ["64.0.0.0/2"]
+  }
+
+  expect_failures = [var.bunny_ipv4_cidrs]
+}
+
+run "bunny_prefixes_refuse_a_slash_five" {
+  command = plan
+
+  variables {
+    bunny_ipv4_cidrs = ["8.0.0.0/5"]
+  }
+
+  expect_failures = [var.bunny_ipv4_cidrs]
+}
+
+run "bunny_prefixes_refuse_two_halves" {
+  command = plan
+
+  variables {
+    bunny_ipv4_cidrs = ["0.0.0.0/1", "128.0.0.0/1"]
+  }
+
+  expect_failures = [var.bunny_ipv4_cidrs]
+}
+
+run "bunny_prefixes_refuse_a_slash_twenty_three" {
+  command = plan
+
+  variables {
+    bunny_ipv4_cidrs = ["8.8.8.0/23"]
+  }
+
+  expect_failures = [var.bunny_ipv4_cidrs]
+}
+
 run "bunny_can_plan_without_cloudflare" {
   command = plan
 
   variables {
     firewall_cloudflare = false
-    bunny_ipv4_cidrs    = ["198.51.100.8/30"]
+    bunny_ipv4_cidrs    = ["198.51.100.0/24"]
   }
 
   assert {
-    condition     = length(data.cloudflare_ip_ranges.this) == 0 && toset(keys(azurerm_mysql_flexible_server_firewall_rule.this)) == toset(["bunny-range-198_51_100_8-30"])
+    condition     = length(data.cloudflare_ip_ranges.this) == 0 && toset(keys(azurerm_mysql_flexible_server_firewall_rule.this)) == toset(["bunny-range-198_51_100_0-24"])
     error_message = "A Bunny-only plan needs exactly the supplied range and no Cloudflare data lookup."
   }
 }

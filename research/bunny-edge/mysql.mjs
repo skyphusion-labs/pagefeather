@@ -1,6 +1,6 @@
 import { boundedQuery } from '../../runtime/connector.mjs';
 import { LeanMysql } from '../../runtime/mysql-lean.js';
-import { b64encode } from '../../runtime/index/pure.mjs';
+import { b64encode } from '../../runtime/base64.mjs';
 import { parseMessage } from '../../runtime/runtime-guards.mjs';
 
 const decoder = new TextDecoder();

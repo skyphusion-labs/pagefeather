@@ -37,6 +37,32 @@ class PublishedEgressTests(unittest.TestCase):
             with self.subTest(items=items), self.assertRaises(ValueError):
                 edge_egress.networks(items, 4)
 
+    def test_refuses_excessively_broad_ipv4_feeds(self):
+        for items in (["64.0.0.0/2"], ["8.0.0.0/5"], ["1.0.0.0/8"],
+                      ["0.0.0.0/1", "128.0.0.0/1"]):
+            with self.subTest(items=items), self.assertRaisesRegex(ValueError, "too broad"):
+                edge_egress.networks(items, 4)
+
+    def test_refuses_excessively_broad_ipv6_feeds(self):
+        with self.assertRaisesRegex(ValueError, "too broad"):
+            edge_egress.networks(["2000::/3"], 6)
+
+    def test_refuses_collapsing_two_allowed_blocks_into_a_broader_rule(self):
+        for version, items in ((4, ["8.0.0.0/12", "8.16.0.0/12"]),
+                               (6, ["2606::/24", "2606:100::/24"])):
+            with self.subTest(items=items):
+                for item in items:
+                    self.assertEqual(edge_egress.networks([item], version), [item])
+                with self.assertRaisesRegex(ValueError, "too broad"):
+                    edge_egress.networks(items, version)
+
+    def test_bunny_rejects_broad_input_and_collapsed_ranges(self):
+        self.assertEqual(published_prefixes("bunny-cdn", (4,), read_feed=lambda _: "8.8.8.0/24"),
+                         {"ipv4": ["8.8.8.0/24"]})
+        for feed in ("8.8.8.0/23", "8.8.8.0/24\n8.8.9.0/24"):
+            with self.subTest(feed=feed), self.assertRaisesRegex(ValueError, "too broad"):
+                published_prefixes("bunny-cdn", (4,), read_feed=lambda _: feed)
+
     def test_cloudflare_uses_the_retry_helper_without_credentials(self):
         payload = b'{"success":true,"result":{"ipv4_cidrs":["8.8.8.0/24"],"ipv6_cidrs":[]}}'
         with patch.object(edge_egress.cf_retry, "urlopen", return_value=io.BytesIO(payload)) as retry:
