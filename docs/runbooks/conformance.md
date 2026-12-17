@@ -204,6 +204,7 @@ Duty until `skyphusion-monitor` alerts on an open record past its deadline plus 
 | deadline passed | `collect.run_collect` | `DEADLINE` | teardown without reading the box; row "deadline" |
 | START killed mid-run | stems in planned/minted/created | `START_KILLED` | sweep by name; issue |
 | bad record or state | `record.py`, `cstate.py` | `RECORD_MAC`, `RECORD_REPLAY`, `MULTI_OPEN`, ... | reported, never acted on |
+| lock release failed after close | lock read, delete or read-back failed | `LOCK_RELEASE_FAILED` | keeps the closing pass's rows and opens an issue with the step and code. A later pass releases a lock still owned by the closed round, verifies it is gone and emits zero rows. |
 
 Scoring is a port written from `box-job.sh` (what it writes to `conditions.txt` and when it calls a total a MISMATCH): the lead diffed it against the kit (`canary.py`, lead 19's rule) and its three missing guards and the exit 124 evidence are in. The kit counts tests from `run-<arm>.log`; COLLECT reads the report stats instead (at least one expected, unexpected or flaky test).
 

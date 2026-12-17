@@ -133,6 +133,30 @@ class Pr(unittest.TestCase):
         self.assertEqual([c[1].rsplit("/", 1)[1] for c in api.calls if c[0] == "POST"], ["issues", "refs", "pulls"])
         self.assertIn("pr 4242", log)
 
+    def test_lock_recovery_does_not_publish_the_rows_twice(self):
+        from results_test import FakeApi
+        st, r, ops = Store().seeded(mode="round")
+        ops.status["cq7k2mp-b01"], ops.outputs["cq7k2mp-b01"] = "done", F.good_output()
+        delete = r.delete
+        r.delete = lambda k: 500
+        api = FakeApi()
+
+        def recovery_ops(sec):
+            self.assertIsNone(M._ops(sec, st))
+            return ops
+
+        for expected_rows in (3, 0):
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = M.cloud(os.path.join(self.d, "in"), environ=VALUES, now=F.NOW, pins_path=self.pf,
+                             make_store=lambda sec: st, make_ops=(lambda sec: ops) if expected_rows else recovery_ops)
+            self.assertEqual(rc, 0)
+            with open(os.path.join(self.d, "in", "out.json")) as f:
+                self.assertEqual(len(json.load(f)["rows"]), expected_rows)
+            self.assertEqual(self.go(api=api)[0], 0)
+            r.delete = delete
+        self.assertFalse(REC.LOCK_KEY in r.o)
+        self.assertEqual([c[1].rsplit("/", 1)[1] for c in api.calls if c[0] == "POST"], ["issues", "refs", "pulls"])
+
     def test_a_replaced_app_key_makes_no_api_call(self):
         from results_test import FakeApi
         api = FakeApi()
@@ -282,6 +306,53 @@ class Store(unittest.TestCase):
         st.release_lock(F.RUN)
         self.assertNotIn(REC.LOCK_KEY, r.o)
 
+    def test_lock_read_500_at_close_keeps_rows(self):
+        st, r, ops = self.seeded()
+        stem = "cq7k2mp-b01"
+        ops.status[stem], ops.outputs[stem] = "done", F.good_output()
+        get = r.get
+        r.get = lambda k: (500, b"") if k == REC.LOCK_KEY else get(k)
+        out = CO.run_collect(st, ops, F.NOW)
+        self.assertEqual((out["status"], out["closed"], len(out["rows"])), ("closed", True, 3))
+        self.assertEqual(out["codes"], ["LOCK_RELEASE_FAILED"])
+        self.assertIn(REC.LOCK_KEY, r.o)
+
+    def test_lock_delete_500_at_close_is_reported_even_if_the_delete_took_effect(self):
+        st, r, ops = self.seeded(state="torn_down")
+        delete = r.delete
+
+        def fail(key):
+            delete(key)
+            return 500
+
+        r.delete = fail
+        self.assertEqual(CO.run_collect(st, ops, F.NOW)["codes"], ["LOCK_RELEASE_FAILED"])
+
+    def test_next_pass_releases_the_closed_round_lock_and_reads_it_gone(self):
+        st, r, ops = self.seeded(state="torn_down")
+        CO.run_collect(st, ops, F.NOW)
+        r.o[REC.LOCK_KEY] = F.RUN.encode()
+        exists, readback = r.exists, []
+
+        def observe(key):
+            readback.append(exists(key))
+            return readback[-1]
+
+        r.exists = observe
+        out = CO.run_collect(st, None, F.NOW)
+        self.assertEqual((out["status"], out["codes"]), ("closed", []))
+        self.assertFalse(REC.LOCK_KEY in r.o)
+        self.assertEqual(readback, [False])
+
+    def test_closed_round_recovery_leaves_another_runs_lock_alone(self):
+        st, r, ops = self.seeded(state="torn_down")
+        other = b"run0000000000ff"
+        r.o[REC.LOCK_KEY] = other
+        self.assertEqual(CO.run_collect(st, ops, F.NOW)["codes"], ["LOCK_RELEASE_FAILED"])
+        self.assertTrue(r.o.get(REC.LOCK_KEY) == other)
+        out = CO.run_collect(st, None, F.NOW)
+        self.assertEqual((out["status"], out["codes"]), ("no_round", []))
+        self.assertTrue(r.o.get(REC.LOCK_KEY) == other)
 
     def test_a_collect_state_that_cannot_be_read_is_never_taken_as_empty(self):   # ernst #2778 finding 4
         st, r, ops = self.seeded()

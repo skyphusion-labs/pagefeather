@@ -87,6 +87,22 @@ class Order(unittest.TestCase):
         self.assertEqual(ops.td.azure["mr1214p-mysql-1.mysql.database.azure.com"], set())
         R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
 
+    def test_a_raised_lock_release_keeps_rows_and_reports_only_step_and_code(self):
+        st, ops = self.good()
+
+        def fail(run_id):
+            raise RuntimeError("untrusted response text")
+
+        st.release_lock = fail
+        o = run(st, ops)
+        self.assertEqual((o["status"], o["closed"], len(o["rows"])), ("closed", True, 3))
+        self.assertEqual(o["codes"], ["LOCK_RELEASE_FAILED"])
+        self.assertEqual(o["issues"], [{
+            "title": "conformance COLLECT release_lock failed",
+            "code": "LOCK_RELEASE_FAILED",
+            "body": "Step release_lock. Code LOCK_RELEASE_FAILED.\n",
+        }])
+
     def test_the_box_token_is_deleted_and_read_404_before_any_output_is_fetched(self):   # MUST 18
         st, ops = self.good()
         run(st, ops)

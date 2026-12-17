@@ -85,8 +85,8 @@ def _ops(sec, store):
     import broker
     import collect_io as IO
     loaded = store.load()
-    if loaded is None:
-        return None   # run_collect exits before it uses ops
+    if loaded is None or loaded[0]["state"] == "closed":
+        return None   # run_collect needs no box operations
     rec, _cs = loaded
     tag = rec["stems"][0]["stem"][:6]
     inputs = broker.inputs_from_env({n: sec[n] for n in CLOUD_SECRETS})
