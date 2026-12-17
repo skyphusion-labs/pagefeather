@@ -11,6 +11,50 @@ deployment path is experimental and under development. It uses PHP's
 development HTTP server. Any supported deployment needs a production
 HTTP host.
 
+## Try the npm preview
+
+Use a Pagefeather release that lists the `wasmer` command. Install Node.js
+22 or later, Wasmer CLI 7.6 or later, Python 3, curl, and tar on macOS or
+Linux. Set `WASMER_TOKEN` from your secret store. Choose a new app name
+under your Wasmer account and run these commands from an empty folder.
+Replace `<version>` with the same release version in every command.
+
+```sh
+npx pagefeather@<version> wasmer add ./my-run \
+  --owner my-account --name my-app --admin-email me@example.com --managed-mysql
+npx pagefeather@<version> wasmer check ./my-run
+```
+
+This command creates a private site in Roubaix. The site requires the
+`X-Pagefeather-Probe` header. The run directory holds the probe token and
+WordPress administrator credentials in a private `credentials.json`
+file. Keep the run directory private and retain it for later commands.
+Add `--woocommerce` for WooCommerce or `--persistent-uploads` for an
+uploads volume. Use `--prepare-only` to assemble the run locally without
+creating the app or using a token.
+
+Managed MySQL uses encrypted connections with certificate-chain
+verification disabled. This preview uses PHP's development HTTP server.
+The [Wasmer research handoff](HANDOFF.md) lists the remaining checks.
+
+If a deploy stops after preparing the run, resume with
+`npx pagefeather@<version> wasmer resume ./my-run`. Use `check --diagnose`
+to see which deployment steps passed. If Wasmer has an app with that name
+and the run has no app ID, the command stops. Check the app in your
+Wasmer account before continuing.
+
+To clean up a disposable site, use the exact owner and app name:
+
+```sh
+npx pagefeather@<version> wasmer remove ./my-run \
+  --confirm my-account/my-app --discard-database
+```
+
+Removal deletes the app and its managed database. If you added a
+persistent uploads volume, export any data you need and add
+`--discard-uploads`. The command checks that Wasmer no longer lists
+the app. It keeps the local run directory.
+
 ## Prepare an Azure database
 
 Use an Azure MySQL Flexible Server you manage. The

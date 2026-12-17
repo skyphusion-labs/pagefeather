@@ -79,6 +79,16 @@ class DeploymentTest(unittest.TestCase):
         self.assertTrue(http.call_args_list[3].kwargs['post'])
         self.assertNotIn('fixture-value', self.yaml.read_text())
 
+    def test_npm_command_cannot_use_a_different_or_public_run(self):
+        matching = {'npm_release': 'v0.5.0', 'managed_mysql': True, 'public': False, 'region': 'fr-roub1'}
+        for different in ({'npm_release': 'v0.4.0'}, {'public': True}, {'managed_mysql': False}, {'region': 'us-ashburn'}):
+            with self.subTest(different=different):
+                bundle.save_private(self.run / 'deployment.json', self.config | matching | different)
+                with patch.object(example, 'Wasmer') as provider:
+                    with self.assertRaisesRegex(ValueError, 'same Pagefeather version'):
+                        example.operation(self.args('check', require_npm_release='v0.5.0'))
+                    provider.assert_not_called()
+
     def test_public_access_is_enabled_after_private_install(self):
         self.config['public'] = True
         bundle.save_private(self.run / 'deployment.json', self.config)

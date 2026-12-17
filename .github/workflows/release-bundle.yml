@@ -10,9 +10,8 @@ name: release-bundle
 #   publish  (release published, or a manual run for an existing tag; contents: write): build
 #            the tagged commit, upload the assets, then download them again and verify them.
 # The release procedure (VERSION bump PR, tag on its merge commit, publish) is docs/engineering/releasing.md.
-# After the upload and its verify, the publish job attests a.SHA256SUMS and SHA256SUMS (the npm package's trust anchors: #2006 for
-# approach A, #2244 for the b-dosql bundle) and starts npm-publish.yml ON THE TAG REF. That workflow verifies both attestations
-# before it pins the digests, so a release asset swapped after this job built it is never pinned.
+# After verifying the upload, the publish job attests both Worker sums files and the WASIX operator.
+# npm-publish.yml runs on the tag ref and verifies the attestations before it pins the digests.
 on:
   pull_request:
     paths:
@@ -88,8 +87,8 @@ jobs:
     runs-on: ubuntu-latest
     # Worst case, #2044: ~8.5 min of builds, ~7 min of pauses (205 files x 2s plus the uploads), the full backoff of 6 passes
     # (60+120+240+480+960 s = 31 min), the re-uploads and lists in each pass, then download, verify and attest: about 60 min.
-    # 100 keeps the 6 passes and leaves a margin.
-    timeout-minutes: 100
+    # Allow time for the WASIX build and the 6 upload passes.
+    timeout-minutes: 150
     permissions:
       contents: write
       # Attest a.SHA256SUMS and SHA256SUMS (id-token, attestations) and start npm-publish.yml on the tag (actions); this job only (#2006, #2244).
@@ -135,10 +134,16 @@ jobs:
         run: VERSION_TAG="$TAG" deploy/release/build-bundle.sh "$RUNNER_TEMP/bundle"
       - name: Build and package the approach-A bundle (#431)
         run: VERSION_TAG="$TAG" BUNDLE_ENGINE=a deploy/release/build-bundle.sh "$RUNNER_TEMP/bundle-a"
-      - name: Upload the assets (both bundles, one file at a time, paced; #2044)
+      - name: Build and package the WASIX operator
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y autoconf bison build-essential cpio pkg-config re2c
+          bash deploy/release/build-wasix-release.sh "$RUNNER_TEMP/wasix-tools" "$RUNNER_TEMP/wasix-build" "$RUNNER_TEMP/wasix-release"
+      - name: Upload the assets (one file at a time, paced; #2044)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash deploy/release/upload-assets.sh "$TAG" "$RUNNER_TEMP"/bundle/release/* "$RUNNER_TEMP"/bundle-a/release/*
+        run: bash deploy/release/upload-assets.sh "$TAG" "$RUNNER_TEMP"/bundle/release/* "$RUNNER_TEMP"/bundle-a/release/* "$RUNNER_TEMP"/wasix-release/wasix.operator.tar.gz
       - name: Download them again and verify what was published
         env:
           GH_TOKEN: ${{ github.token }}
@@ -159,7 +164,8 @@ jobs:
           for f in NOTICE SOURCE LICENSES.tar.gz a.NOTICE a.SOURCE a.LICENSES.tar.gz; do
             [ -f "$d/$f" ] || { echo "::error::published release is missing $f (#584)"; exit 1; }
           done
-          echo "published and verified: $TAG (b-dosql and approach-A)"
+          cmp "$RUNNER_TEMP/wasix-release/wasix.operator.tar.gz" "$d/wasix.operator.tar.gz"
+          echo "published and verified: $TAG (b-dosql, approach A and WASIX)"
       - name: Attest a.SHA256SUMS (the npm package pins its digest, #2006)
         # Subject: the file just downloaded and verified above, not a rebuilt copy.
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -172,6 +178,11 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/published/SHA256SUMS
+          create-storage-record: false
+      - name: Attest the WASIX operator for the npm package
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/published/wasix.operator.tar.gz
           create-storage-record: false
       - name: Start npm-publish.yml on the tag ref (no workflow_run, no input)
         env:

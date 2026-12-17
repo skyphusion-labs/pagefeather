@@ -4,6 +4,13 @@ on:
     paths:
       - ".github/workflows/wasix-smoke.yml"
       - "engine/wasix/**"
+      - "deploy/release/build-wasix-release.sh"
+      - "deploy/release/package-wasix-operator.sh"
+      - "deploy/wasmer/**"
+      - "deploy/azure-mysql/site_db.py"
+      - "deploy/onboard/azure-ca.mjs"
+      - "deploy/wfp/grants_check.py"
+      - "runtime/build.sh"
       - "engine/UPSTREAM"
       - "engine/fileinfo/**"
       - "engine/opcache/**"
@@ -22,6 +29,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
       - name: Install build dependencies
         run: |
           sudo apt-get update -q
@@ -29,22 +39,19 @@ jobs:
       - name: Build and verify the pinned WASIX engine
         run: |
           set -euo pipefail
-          tools="$RUNNER_TEMP/wasix-tools"
           output="$RUNNER_TEMP/wasix-build"
-          bash engine/wasix/install-linux-toolchain.sh "$tools"
-          export PATH="$tools/bin:$tools/binaryen/bin:$tools/wasmer/bin:$PATH"
-          export WASIXCC_LLVM_LOCATION="$tools/llvm" WASIXCC_SYSROOT_PREFIX="$tools/sysroots"
-          export WASIXCC_BINARYEN_LOCATION="$tools/binaryen" PF_WASIX_BUILD_JOBS=4
-          bash engine/wasix/build.sh "$output"
-          bash engine/wasix/verify.sh "$output/php.wasm"
+          bash deploy/release/build-wasix-release.sh "$RUNNER_TEMP/wasix-tools" "$output" "$RUNNER_TEMP/wasix-release"
+          export PATH="$RUNNER_TEMP/wasix-tools/wasmer/bin:$PATH"
           python3 tests/wasix-edge/staged-package-smoke.py "$output/php.wasm"
           python3 tests/wasix-edge/cache-policy-test.py
           python3 research/wasmer-edge/deploy-example-test.py
           python3 research/wasmer-edge/releases-test.py
+          bash tests/wasix-edge/npm-prepare-smoke.sh "$RUNNER_TEMP/wasix-release/wasix.operator.tar.gz"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pagefeather-wasix-linux
           path: |
             ${{ runner.temp }}/wasix-build/php.wasm
             ${{ runner.temp }}/wasix-build/SHA256SUMS
+            ${{ runner.temp }}/wasix-release/wasix.operator.tar.gz
           if-no-files-found: error

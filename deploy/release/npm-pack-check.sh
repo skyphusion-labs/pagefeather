@@ -37,6 +37,10 @@ tar -xzOf "$tgz" package/deploy/provision/bundle-pin.json | cmp - deploy/provisi
 echo "$pin" | node -e '
   const p = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const v = process.argv[1];
+  if (!/^[0-9a-f]{64}$/.test(p.sha256Wasmer || "")) {
+    console.error("npm-pack-check: the pin in the tarball has no WASIX operator digest");
+    process.exit(1);
+  }
   if (p.tag !== "v" + v || !/^[0-9a-f]{64}$/.test(p.sha256 || "")) { console.error("npm-pack-check: the pin in the tarball is a placeholder or names " + p.tag + ", not v" + v); process.exit(1); }
 ' "$version" >&2
 

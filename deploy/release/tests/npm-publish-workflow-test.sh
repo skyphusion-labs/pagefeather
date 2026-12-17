@@ -50,7 +50,8 @@ body "$npm" | grep -qE '^  pull_request:'; ok "the dry path is on pull_request" 
 
 has "$rpub" 'uses: actions/attest-build-provenance@[0-9a-f]{40}' && has "$rpub" 'subject-path: .*/published/a\.SHA256SUMS'; ok "release-bundle attests the downloaded a.SHA256SUMS" $?
 has "$rpub" 'subject-path: .*/published/SHA256SUMS$'; ok "release-bundle attests the downloaded SHA256SUMS (the b-dosql bundle, #2244)" $?
-[ "$(grep -c 'uses: actions/attest-build-provenance@' "$rb")" = 2 ]; ok "release-bundle makes exactly two attestations, one per sums file" $?
+[ "$(grep -c 'uses: actions/attest-build-provenance@' "$rb")" = 3 ]; ok "release-bundle attests both sums files and the WASIX operator" $?
+has "$rpub" 'subject-path: .*/published/wasix\.operator\.tar\.gz$' && has "$pub" 'npm-pin\.sh .*--wasix "\$RUNNER_TEMP/wasix\.operator\.tar\.gz"'; ok "the published WASIX operator is attested and passed to the pin verifier" $?
 has "$rpub" 'gh workflow run npm-publish\.yml --ref "refs/tags/\$TAG"$' && ! has "$rpub" 'workflow run npm-publish\.yml.*(-f|--field|--raw-field)'; ok "release-bundle dispatches npm-publish.yml on the QUALIFIED tag ref with no input" $?
 has "$rpub" "ref: \\$\\{\\{ format\\('refs/tags/\\{0\\}'"; ok "release-bundle checks out refs/tags/<tag>, never a bare name a branch could take" $?
 ! has "$rpub" 'git cat-file -e "\$TAG:'; ok "release-bundle reads the tag by its qualified name only" $?

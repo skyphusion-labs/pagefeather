@@ -95,6 +95,11 @@ export const SUBCOMMANDS = {
       return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
     },
   },
+  wasmer: {
+    about: 'operate a private experimental Wasmer Edge site',
+    usage: async () => (await import('../deploy/wasmer/cli.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/wasmer/cli.mjs')).main(argv, env, io),
+  },
   worker: {
     about: 'add, remove, update, list and check sites that are each their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)',
     usage: async () => (await import('../deploy/provision/standalone.mjs')).USAGE,
