@@ -145,7 +145,9 @@ No Cloudflare token on `fabcb25d` is in any secret. No secret in any environment
 
 ### 11.3 Azure (OIDC, no secret)
 
-`deploy/conformance-azure/` makes: an app registration with no password and no certificate; ONE federated credential (issuer `https://token.actions.githubusercontent.com`, subject exactly `repo:skyphusion-labs/pagefeather:environment:conformance`, audience `api://AzureADTokenExchange`); a service principal; a custom role with only `flexibleServers/read` and `firewallRules/read|write|delete`; one role assignment per sprint server, by exact id. The variables refuse a subscription or group scope, anything under `rg-pf-mysql-test` or `wpref-rg`, and any server named `pf-mysql-test` (or with the `pf-mysql-` prefix). `deploy/conformance-azure/tests/tf-test.sh` shows each refusal red. The credential runs only in a job that names the environment `conformance`, and that environment accepts `main` only.
+`deploy/conformance-azure/` makes: an app registration with no password and no certificate; ONE federated credential (issuer `https://token.actions.githubusercontent.com`, subject exactly `repo:skyphusion-labs@292604280/pagefeather@1444877808:environment:conformance`, audience `api://AzureADTokenExchange`); a service principal; a custom role with only `flexibleServers/read` and `firewallRules/read|write|delete`; one role assignment per sprint server, by exact id. The variables refuse a subscription or group scope, anything under `rg-pf-mysql-test` or `wpref-rg`, and any server named `pf-mysql-test` (or with the `pf-mysql-` prefix). `deploy/conformance-azure/tests/tf-test.sh` shows each refusal red. The credential runs only in a job that names the environment `conformance`, and that environment accepts `main` only.
+
+The repo sets `use_immutable_subject` to `true` (read it back with `gh api repos/skyphusion-labs/pagefeather/actions/oidc/customization/sub`), and Azure will refuse every exchange (`OIDC_EXCHANGE_REFUSED`) if that setting changes without a matching update to the federated credential.
 
 ### 11.4 Vultr ACLs
 
@@ -238,6 +240,8 @@ Refusal codes (a step and a code, never a value):
 | `FLOOR_UNPINNED`, `SHA_NOT_MERGED`, `SHA_NOT_ABOVE_FLOOR` | the sha gate | lead pins `FLOOR_SHA` in `sha.py`; use a main commit |
 | `PIN_ABSENT`, `PIN_MISMATCH` (detail: the secret NAME) | a secret is missing or is not the pinned value | lead re-pins from `secret_pins.json` or fixes the secret; nothing was called |
 | `CONFIG_UNSET` | a `config.CONSTANTS` value or a `fw.AZURE_RESOURCE_GROUPS` row is not set | lead sets it in code |
+| `OIDC_EXCHANGE_REFUSED` | Azure refused the token exchange | first check whether the federated credential subject matches the GitHub subject in section 11.3 |
+| `OIDC_NO_ID_TOKEN` | GitHub returned no ID token | check that the START job uses the `conformance` environment and has `id-token: write` |
 | `LOCK_NOT_SELF_PROVING` | R2 did not honor a conditional create (a probe key, or the lock key read back) | nothing was written to the record; the lock this run took is released; check the R2 key and the signer |
 | `OUTCOME_BAD`, `INTERNAL_ERROR` | the cleanup got no valid START outcome; or an exception that is not a refusal (the log shows only this code) | read the run's step result; the record, not the log, says what is live |
 | `ROUND_OPEN` | the lock is held | a round is open; COLLECT closes it, or the lead reads the record, sweeps, and releases the lock |

@@ -4,10 +4,11 @@
 data "azurerm_client_config" "current" {}
 
 locals {
-  # The subject is fixed here on purpose: it is not a variable. A branch, a pull request or a wildcard subject is a
-  # different string, so a run outside the environment `conformance` (branch policy main only) gets no token (MUST 12).
+  # Pin GitHub's immutable subject with the owner and repo IDs. A renamed repo or a repo re-created
+  # under the same name cannot match this subject. Only the conformance environment can exchange it (MUST 12).
+  # Read the repo's subject settings with gh api repos/skyphusion-labs/pagefeather/actions/oidc/customization/sub.
+  oidc_subject  = "repo:skyphusion-labs@292604280/pagefeather@1444877808:environment:conformance"
   oidc_issuer   = "https://token.actions.githubusercontent.com"
-  oidc_subject  = "repo:skyphusion-labs/pagefeather:environment:conformance"
   oidc_audience = "api://AzureADTokenExchange"
 }
 
