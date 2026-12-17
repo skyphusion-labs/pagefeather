@@ -1363,3 +1363,24 @@ a Lambda Function URL and the RDS Data API. See the
 | FastEdge WordPress MySQL fixture over Bunny relay and direct PlanetScale | Gcore FastEdge, Bunny Edge Scripting and PlanetScale Vitess | 2026-12-17 | n/a | Apply FastEdge build `9c283b1be978` with the external Bunny HTTPS relay on a separate PlanetScale development branch. Run the transaction smoke and a separate homepage check. | The WordPress MySQL probe returned 200 and round-tripped binary `00ff80c32800`. The commit returned 200 and was read back. The identical-request case returned HTTP 532 with Gcore internal status 3010. Three separate homepage attempts returned 532. |
 | Wasmer direct PlanetScale, first database probe | Wasmer Edge and PlanetScale Vitess | 2026-12-17 | n/a | Run the external MySQL deployment against the direct regional endpoint with a trusted CA. | The hosted database probe returned 502 because the installer expected a nonempty `Ssl_cipher` field. An independent session with `VERIFY_IDENTITY` passed and returned a blank cipher field. The provider refused a plaintext probe. |
 | Wasmer WordPress and WooCommerce over direct PlanetScale | Wasmer Edge and PlanetScale Vitess | 2026-12-17 | n/a | Deploy release `605b117595a62f46fefb9d1b` using the verified direct endpoint. Run hosted publish, separate post read, bank transfer checkout and separate order read. | Install verified Vitess TLS and activated WooCommerce 11.2.1. Publish returned 201. Post read, checkout, and order read returned 200. A separate hostname-verified MySQL connection confirmed post 11 `publish` and order 12 `wc-on-hold`, payment `bacs`. A wrong-CA control failed certificate verification. No VM or Hyperdrive served the requests. |
+
+## Preliminary Azure MySQL checkout cache measurements (#2869)
+
+One standalone Approach A WooCommerce 11.2.1 store used Azure MySQL B1ms in East US and one Hyperdrive config with query caching disabled. The Worker used base `6e0a6ff14fe4c` and a temporary backend adapter. Both runs used the same five synthetic virtual products, cached only `theme_json`, and bypassed the HTML cache. Versioned options were off. Requests entered Cloudflare at DTW.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Azure checkout cache, KV first | Workers Paid | 2026-12-17 | 4.107.0 | `bash bench.sh kv` (temporary Store API driver) | Four cash-on-delivery checkouts passed order read-back. Cart through checkout median 6.01 s. Storefront persistent cache hits 59 of 62. |
+| Azure checkout cache, Redis second | Workers Paid | 2026-12-17 | 4.107.0 | `bash bench.sh redis` (same driver) | Four cash-on-delivery checkouts passed order read-back. Cart through checkout median 4.64 s. Storefront persistent cache hits 64 of 66. |
+
+| Median time | KV | Upstash Redis |
+| --- | ---: | ---: |
+| Before checkout submission, including cart fetch and add item | 2.34 s | 1.52 s |
+| Checkout submission | 3.45 s | 3.07 s |
+| Full cart through checkout | 6.01 s | 4.64 s |
+
+Checkout submission used a median of 224 SQL statements in each run. The first KV checkout used 313 statements. Each later checkout used 224. Direct Hyperdrive query batch medians were 5 to 6 ms in both runs. On the sequential storefront requests, persistent reads including misses averaged 29.5 ms in KV and 58.4 ms in Redis.
+
+This was one sequential pass per backend, with four checkouts each. The first checkout had a different SQL workload, and PHP boot counts varied between runs. Cache hit totals cover storefront reads. The checkout driver recorded elapsed time and SQL totals. A later load test can alternate backend order, match warm-up, time each cart step, and capture cache results on those requests.
+
+The temporary site and its cloud resources were removed after measurement. The sample file preserves the checkout breakdown and storefront observations. [Preliminary Azure checkout samples](results-raw/azure-checkout-cache-2026-12-17.json)
