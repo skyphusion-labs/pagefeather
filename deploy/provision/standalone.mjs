@@ -773,7 +773,9 @@ async function listCmd(ctx, io) {
   const mine = [];
   for (const id of dedupe(ids)) {
     const settings = await call(ctx, 'GET', settingsPath(ctx, encodeURIComponent(id)));
-    const tags = tagsOf(settings);
+    if (settings.ok && settings.json?.success !== false && settings.result && typeof settings.result === 'object'
+        && !Array.isArray(settings.result) && settings.result.tags == null) continue;
+    const tags = settings.json?.success === false ? null : tagsOf(settings);
     if (!tags) throw new Error(`worker list: could not read ${id}'s tags from its settings (${why(settings)})`);
     if (tags.includes(TAG)) mine.push(id);
   }
