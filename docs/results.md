@@ -1313,3 +1313,23 @@ See the [raw results](results-raw/aurora-edge-2026-12-17.json) and
 | Aurora Bunny probe | Bunny Edge Scripting | 2026-12-17 | n/a | `python3 -u providers.py bunny` against the disposable Edge Script and relay on `f5aa6c40`. | Write returned HTTP 201. A separate read returned HTTP 200 and the expected row. An absent marker returned HTTP 404. |
 | Aurora FastEdge probe | Gcore FastEdge | 2026-12-17 | n/a | `python3 -u providers.py fastedge` against the disposable WASI HTTP component and relay on `f5aa6c40`. | Write returned HTTP 201. A separate read returned HTTP 200 and the expected row. An absent marker returned HTTP 404. |
 | Aurora Wasmer probe | Wasmer Edge | 2026-12-17 | n/a | `python3 -u providers.py wasmer` against the disposable WASIX PHP app and relay on `f5aa6c40`. | Write returned HTTP 201. A separate read returned HTTP 200 and the expected row. An absent marker returned HTTP 404. |
+
+## Hosted WordPress and WooCommerce on private Aurora MySQL
+
+The database used Aurora MySQL 3.10.6 in `us-east-1`. The WordPress sites
+used the MySQL wire protocol through a disposable AWS TLS router. The
+operator verified TLS 1.3 with the pinned test CA. A second client using
+the wrong CA failed. The site user could not read `mysql.user`.
+A separate Data API query checked the database effects.
+See the [raw results](results-raw/aurora-wordpress-2026-12-17.json) and
+[change request #2854](https://github.com/skyphusion-labs/pagefeather/issues/2854).
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Azion admin startup | Azion Functions, Cloudflare Workers and Hyperdrive, Aurora Serverless v2 | 2026-12-17 | 4.107.0 | Run `staging.py verify-admin` on revision `8820e723f4f9db92`, release `A949UW1A`. | HTTP 500 with `TimeoutError`. A later admin login and dashboard check passed on the same revision. |
+| Azion WordPress and WooCommerce | Azion Functions, Cloudflare Workers and Hyperdrive, Aurora Serverless v2 | 2026-12-17 | 4.107.0 | Run `staging.py verify-site` on revision `8820e723f4f9db92`, release `A949UW1A`. | Published a post and read it in a separate request. Completed an offline checkout and read the order in a separate request. Aurora returned post 13 `publish` and order 14 `wc-on-hold` with one line item and payment method `bacs`. |
+| Wasmer first native install | Wasmer Edge and Aurora Serverless v2 | 2026-12-17 | n/a | Stage the WordPress fixture with `deploy-example.py` at `f8fc41f4` using `--mysql-config` and `--ca-file`. Run the hosted installer. | HTTP 502 with `mysqli_sql_exception` 2002. |
+| Wasmer WordPress and WooCommerce | Wasmer Edge and Aurora Serverless v2 | 2026-12-17 | n/a | Use the native MySQL installer from `f8fc41f4`, release `fa8e2b93666fdd674579564c`. Run post publish, separate read, cart add, checkout and authenticated order read against the hosted fixture. | Publish returned 201 and the separate read 200. Cart add returned 201. Checkout and order read returned 200. Aurora returned post 11 `publish` and order 12 `wc-on-hold` with payment method `bacs`. The router admitted a temporary test source. |
+| Bunny WordPress publish and Store API | Bunny Edge Scripting and Aurora Serverless v2 | 2026-12-17 | n/a | Run the authenticated publish and Store API cart checks on the disposable WordPress bundle. See the raw results for the script and engine hashes. | Publish returned 503. On retry the product and cart reads returned 200. Add to cart returned 503. The tester did not reach checkout. Aurora returned zero fixture posts and zero orders for this run. |
+| FastEdge warm MySQL WordPress fixture | Gcore FastEdge, Cloudflare Workers and Hyperdrive, Aurora Serverless v2 | 2026-12-17 | 4.107.0 | Run `mysql-transaction-smoke.py` on build `05eeef7489c3` with the transaction fixture enabled. | The authenticated invalid transaction case expected 400 and received 404. The fixture title remained unchanged in Aurora. |
+| FastEdge baseline MySQL WordPress fixture | Gcore FastEdge, Cloudflare Workers and Hyperdrive, Aurora Serverless v2 | 2026-12-17 | 4.107.0 | Repeat `mysql-transaction-smoke.py` on baseline build `0a4675e22891`. | The authenticated invalid transaction case again expected 400 and received 404. The fixture title remained unchanged in Aurora. The experimental MySQL adapter has no WooCommerce checkout path. |

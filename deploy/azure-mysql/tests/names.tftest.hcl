@@ -156,3 +156,50 @@ run "additional_addresses_cannot_be_combined_with_open_all" {
 
   expect_failures = [azurerm_mysql_flexible_server.this]
 }
+
+run "published_bunny_prefixes_preserve_exact_endpoints" {
+  command = plan
+
+  variables {
+    bunny_ipv4_cidrs = ["198.51.100.8/30", "198.51.100.20/32"]
+  }
+
+  assert {
+    condition     = length(azurerm_mysql_flexible_server_firewall_rule.this) == 4
+    error_message = "The two Bunny ranges add two rules and preserve the two Cloudflare rules."
+  }
+
+  assert {
+    condition     = azurerm_mysql_flexible_server_firewall_rule.this["bunny-range-198_51_100_8-30"].start_ip_address == "198.51.100.8" && azurerm_mysql_flexible_server_firewall_rule.this["bunny-range-198_51_100_8-30"].end_ip_address == "198.51.100.11"
+    error_message = "The /30 rule must include exactly four addresses."
+  }
+
+  assert {
+    condition     = azurerm_mysql_flexible_server_firewall_rule.this["bunny-range-198_51_100_20-32"].start_ip_address == "198.51.100.20" && azurerm_mysql_flexible_server_firewall_rule.this["bunny-range-198_51_100_20-32"].end_ip_address == "198.51.100.20"
+    error_message = "The /32 rule must include exactly one address."
+  }
+}
+
+run "bunny_prefixes_refuse_wildcard_and_ipv6" {
+  command = plan
+
+  variables {
+    bunny_ipv4_cidrs = ["0.0.0.0/0", "2001:db8::/32"]
+  }
+
+  expect_failures = [var.bunny_ipv4_cidrs]
+}
+
+run "bunny_can_plan_without_cloudflare" {
+  command = plan
+
+  variables {
+    firewall_cloudflare = false
+    bunny_ipv4_cidrs    = ["198.51.100.8/30"]
+  }
+
+  assert {
+    condition     = length(data.cloudflare_ip_ranges.this) == 0 && toset(keys(azurerm_mysql_flexible_server_firewall_rule.this)) == toset(["bunny-range-198_51_100_8-30"])
+    error_message = "A Bunny-only plan needs exactly the supplied range and no Cloudflare data lookup."
+  }
+}

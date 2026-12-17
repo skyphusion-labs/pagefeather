@@ -14,6 +14,7 @@ H=$(mktemp -d "${TMPDIR:-/tmp}/azure-mysql-tf-test.XXXXXX") && export HOME="$H" 
 fails=0
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 tf_init "$PWD" -input=false -backend=false >/dev/null 2>&1; ok "terraform init -backend=false" "$([ $? = 0 ] && echo 1 || echo 0)"
+python3 -I "$HERE/edge-egress-test.py"; ok "provider egress contracts" "$([ $? = 0 ] && echo 1 || echo 0)"
 terraform validate -no-color >/dev/null 2>&1; ok "terraform validate" "$([ $? = 0 ] && echo 1 || echo 0)"
 terraform fmt -check -recursive >/dev/null 2>&1; ok "terraform fmt -check" "$([ $? = 0 ] && echo 1 || echo 0)"
 run_tests() { # <test file> <tfvars>

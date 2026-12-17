@@ -125,28 +125,20 @@ plan before depending on these options.
 
 ## Collect Azure firewall addresses
 
-`firewall-plan` samples HTTPS egress at the generated hostname and
-any preview versions you name. It also includes a client IPv4 when
-the MySQL server reports that it denied that address. Standard output
-is a Terraform JSON fragment. Use `--existing` to retain addresses
-from the previous fragment.
+`firewall-plan` is an egress diagnostic for test sites. It samples HTTPS
+egress at the generated hostname and any preview versions you name. It also
+reports a client IPv4 address if the MySQL server reports a refusal.
 
 ```sh
 python3 research/wasmer-edge/deploy-example.py firewall-plan "$scratch/site" \
-  --version "$preview_version" > "$scratch/wasmer-egress.tfvars.json"
+  --version "$preview_version"
 ```
 
-Omit `--version` when you only have the primary app. Pass the fragment
-as an extra `-var-file` to the [Azure MySQL Terraform module](../../deploy/azure-mysql/README.md).
-Review the plan before applying it. The module adds an individual rule
-for each address and still counts the Cloudflare rules against the
-same rule limit.
-
-These are observations from the sampled requests. Wasmer's published
-[region list](https://docs.wasmer.io/edge/learn/regions/) does not
-provide a stable outbound CIDR list. HTTPS and MySQL can take different
-network paths. Check the MySQL connection after applying any firewall
-change, including from a preview before activating it.
+Omit `--version` when you only have the primary app. Keep the output with the
+test evidence. A production allowlist needs a documented egress range for
+the MySQL connection path. Wasmer's published
+[region list](https://docs.wasmer.io/edge/learn/regions/) gives available
+regions. HTTPS and MySQL can take different network paths.
 
 ## Diagnose a staged or deployed site
 

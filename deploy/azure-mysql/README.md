@@ -29,12 +29,37 @@ This directory makes ONE Azure Database for MySQL flexible server for ONE enviro
 The server has a public endpoint, with TLS required, a generated admin password and a firewall. A managed database has no shell and no OS for us to patch, so the estate rule for boxes (a tunnel behind Access) does not apply. Port 3306 is the product interface, as it is for PlanetScale.
 
 - **Default firewall:** only Cloudflare's published IPv4 ranges, read from the `cloudflare_ip_ranges` data source on each plan (never a hand list). Hyperdrive connects from those ranges. This is noise control, not authentication: every Cloudflare customer sends from the same ranges, so a stolen password works from a free Cloudflare account. It stops internet scanners, a connection flood, and a stolen password used from a host outside Cloudflare.
-- **Bunny sites:** Set `bunny_ipv4_addresses` to the exact addresses that serve the site and receive its scheduled jobs. Check each address against the [published Bunny IPv4 feed](https://api.bunny.net/system/edgeserverlist/plain). Terraform adds one exact rule per address to the shared firewall limit. Confirm the database probe and provider delivery from each serving region after applying. See the [Bunny operator guide](../bunny/README.md#check-update-and-roll-back).
-- Set `additional_firewall_ipv4` to add individual source addresses to the Cloudflare allowlist. The module creates one rule per address with matching start and end values. Supply the complete list of extra addresses you want to keep. The Wasmer [firewall planner](../../research/wasmer-edge/README.md#collect-azure-firewall-addresses) can generate a separate Terraform variable file. Use additional addresses with the allowlist mode.
+- **Bunny sites:** Use the published feed workflow below. Existing plans can still set `bunny_ipv4_addresses` to individual addresses from the feed.
+- Set `additional_firewall_ipv4` to keep individual addresses assigned to your own stable egress. The module creates one rule per address with matching start and end values. Supply the complete list of extra addresses you want to keep.
 - **Switch:** `firewall_open_all = true` makes one rule for `0.0.0.0` to `255.255.255.255` instead. Use it only if Hyperdrive fails under the allowlist on the test environment, and record the result. #2084 said Hyperdrive has no fixed IP range; the Hyperdrive docs say it connects from the published ranges. That is to be proven on the test environment (Hyperdrive connects, a laptop is refused). It is not measured yet.
 - **Never** the Azure rule `0.0.0.0` to `0.0.0.0` ("allow Azure services"): Microsoft states it admits other customers' subscriptions.
 - **Rule limit:** Azure allows at most **500** IP firewall rules per flexible server, and rules are IPv4 only (Microsoft Learn, "Public Network Access Overview", read 2026-12-12). The list is 15 rules today. A plan fails above `firewall_rule_limit` (default 480), so 20 rules stay free for the temporary operator and box rules. If Cloudflare ever publishes more than 480 ranges, the plan fails: that is the signal to decide, not to raise the limit blind.
 - Rule changes can take up to 5 minutes to take effect (same page).
+
+### Plan a Bunny allowlist from the provider feed
+
+From the repository root, save the [Bunny CDN IPv4 feed](https://bunny.net/docs/cdn/ip-addresses.md)
+as a Terraform variable file. The script combines prefixes only when the
+combined range covers exactly the published addresses. It leaves the previous
+file in place if the download or validation fails.
+
+```sh
+python3 deploy/lib/edge_egress.py bunny-cdn --format azure-mysql-tfvars \
+  --output "$scratch/bunny-ipv4.tfvars.json"
+terraform -chdir=deploy/azure-mysql plan -var-file="$site_tfvars" \
+  -var-file="$scratch/bunny-ipv4.tfvars.json" -var='firewall_cloudflare=false'
+```
+
+Use absolute paths for both variable files. Set `firewall_cloudflare=false`
+in the site's saved variable file to keep the server independent of
+Hyperdrive. Keep the default when the server also serves Hyperdrive clients.
+Refresh the feed before planning a firewall change. Review added and removed
+ranges before applying it.
+
+Bunny documents this feed for CDN requests to origins. Native Edge Scripting
+MySQL egress still needs its own documented network contract. For an
+experimental Bunny site, verify the database probe and scheduled job from
+each serving region. See the [Bunny operator guide](../bunny/README.md#check-azure-firewall-drift).
 
 ### Admin access (no standing rule)
 
@@ -110,6 +135,7 @@ The server forces TLS (`require_secure_transport=ON`, TLS 1.2 and 1.3 only). Hyp
 
 - **Defender for Cloud** for MySQL is off. It detects, it does not block, and it costs money (not priced here). State the price for `prod` in the CR.
 - **A storage alert** is not made here. A full disk makes the server read-only for every site. It needs an action group, which is a decision for the CR.
+
 
 ## Per-site database and user (child C, #2305)
 

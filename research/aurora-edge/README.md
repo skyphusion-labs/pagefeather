@@ -29,3 +29,23 @@ listed source addresses. It requires client TLS and verifies the Aurora
 writer's certificate. It prints the public test CA on the EC2 console
 for the operator to pin in each client. The template adds no inbound
 management port and keeps the database subnets private.
+Its optional edge source parameters are for disposable connection controls.
+Keep any addresses observed during diagnosis in the test evidence.
+
+## Provider egress sources
+
+Run `python3 deploy/lib/edge_egress.py SOURCE` from the repository root to
+fetch a published list as JSON. Choose the source for the service that actually
+makes the connection. These APIs are live and can change their lists.
+
+| Source | Documented traffic |
+| --- | --- |
+| `bunny-cdn` | Bunny CDN requests to origins. See [Edge server IP addresses](https://bunny.net/docs/cdn/ip-addresses.md). |
+| `cloudflare-hyperdrive` | Hyperdrive connections to external databases. See [Hyperdrive firewall and networking configuration](https://developers.cloudflare.com/hyperdrive/configuration/firewall-and-networking-configuration/). This is the database hop in the current Azion and FastEdge MySQL examples. |
+| `azion-origin-shield` | Azion HTTP connectors using Origin Shield. See the [Origin Shield v6 API guide](https://www.azion.com/en/documentation/platform/connectors/origin-shield/origin-ip-acl-and-hmac/v6/). Pass `--azion-token-file` with a private token file. |
+| `gcore-cdn` | Gcore CDN and Edge Proxy traffic to origins. See [Gcore Edge Proxy setup](https://github.com/G-Core/product-documentation/blob/main/edge-proxy/setup-and-configuration.mdx). |
+
+For direct Wasmer or FastEdge MySQL, use an egress route with a documented
+address contract before provisioning a durable allowlist. The published
+[Wasmer configuration](https://docs.wasmer.io/edge/configuration/) gives app
+and region settings. The Gcore CDN feed covers the CDN and Edge Proxy.
