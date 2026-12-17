@@ -154,7 +154,9 @@ for label, mut, want in (
     ("the final exit 1 changed to exit 0", chk[:chk.rindex("exit 1")] + "exit 0" + chk[chk.rindex("exit 1") + 6:], "sha256"),
     ("a second job with contents write", chk + "  other:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: write\n    steps:\n      - run: true\n", "sha256"),
     ("a pull_request_target trigger", chk.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request_target:\n", 1), "sha256"),
-    ("the query losing status=completed", chk.replace("&status=completed", "", 1), "sha256"),
+    ("the query regaining the status filter", chk.replace("&per_page=10", "&status=completed&per_page=10", 1), "sha256"),
+    ("the jq dropping the event and branch select", chk.replace(" and .event == \"schedule\" and .head_branch == \"main\"", "", 1), "sha256"),
+    ("the jq no longer selecting a completed run", chk.replace("select(.status == \"completed\" and", "select(true and", 1), "sha256"),
     ("the issue lookup losing the author filter", chk.replace(" --author app/github-actions", "", 1), "sha256"),
 ):
     check("%s -> red (%s)" % (label, want), any(want in e for e in cs.nightly_errs(mut)))
