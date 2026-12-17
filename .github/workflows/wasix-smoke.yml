@@ -8,6 +8,7 @@ on:
       - "deploy/release/package-wasix-operator.sh"
       - "deploy/wasmer/**"
       - "deploy/azure-mysql/site_db.py"
+      - "deploy/lib/mysql_connection.py"
       - "deploy/onboard/azure-ca.mjs"
       - "deploy/wfp/grants_check.py"
       - "runtime/build.sh"
