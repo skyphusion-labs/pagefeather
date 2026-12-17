@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import shutil
 from unittest.mock import patch
 
@@ -666,6 +667,58 @@ for row, expected in (
     check("preflight failure detail is %s for %r" % (expected, row),
           rc == 1 and buf.getvalue() == "REFUSED step=preflight code=PREFLIGHT_FAILED detail=%s\n" % expected
           and outputs == ["refusal_code=PREFLIGHT_FAILED", "refusal_step=preflight", "refusal_detail=" + expected])
+
+# The first create refusal reaches all three public destinations.
+def check_create_refusal(parallel, first_box):
+    w = World()
+    original_box = w.box
+    original_start_one = T.start_one_box
+    both_creating = threading.Barrier(2, timeout=10)
+    returns = []
+    lane_abort = None
+
+    def start_one(ctx, st, rec, job, assign, rendered, abort):
+        nonlocal lane_abort
+        lane_abort = abort
+        return original_start_one(ctx, st, rec, job, assign, rendered, abort)
+
+    def box(run, *args, timeout=900):
+        if args[0] != "create":
+            return original_box(run, *args, timeout=timeout)
+        if parallel:
+            # The first job returns after the second job's refusal sets abort.
+            both_creating.wait()
+            if run[6:] != first_box and not lane_abort.wait(10):
+                raise RuntimeError("first create did not stop the lane")
+        returns.append(run[6:])
+        return 1, "instance create: HTTP %s (the firewall is deleted)" % (429 if run[6:] == first_box else 503)
+
+    w.box = box
+    with tempfile.TemporaryDirectory(dir=TMP) as root:
+        summary, output = (os.path.join(root, name) for name in ("summary", "output"))
+
+        def start_cli(ctx):
+            ctx.out.summary_path = summary
+            with patch.object(T, "Ctx", return_value=ctx), patch.object(T, "start_one_box", start_one):
+                return T.main(["start"], {})
+
+        kinds = "p-paid-dosql,p-upgrade-paid-dosql" if parallel else "p-paid-dosql"
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": output}):
+            rc, log, _ = run(w, env_for(kinds), workers=2 if parallel else 1, fn=start_cli)
+        with open(summary) as f:
+            summary_text = f.read()
+        with open(output) as f:
+            output_lines = f.read().splitlines()
+    detail = "instance-http-429 " + first_box
+    check("create refusal for %s reaches the log, summary and step output" % first_box,
+          rc == 1 and [line for line in log.splitlines() if line.startswith("REFUSED ")] ==
+          ["REFUSED step=create code=BOX_CREATE_FAILED detail=" + detail]
+          and "code BOX_CREATE_FAILED, detail " + detail + "." in summary_text
+          and output_lines == ["refusal_code=BOX_CREATE_FAILED", "refusal_step=create", "refusal_detail=" + detail]
+          and (not parallel or returns == ["p-b04", "p-b02"]))
+
+check_create_refusal(False, "p-b02")
+check_create_refusal(True, "p-b04")
 
 # ============ 6f. a resource group that is not set refuses before any cloud call (ernst N3) ===============================================
 srv = K.AZURE_SERVERS[0]

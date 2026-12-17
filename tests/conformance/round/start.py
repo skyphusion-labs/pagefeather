@@ -517,6 +517,7 @@ def start_one_box(ctx, st, rc, job, assign, rendered, abort=None):
     """Mint, create, open the Azure rule and release ONE box (the lane of its stem must be configured, `st["arm"]` set for an azure kind). Updates the record after each step.
     COLLECT calls this for its one automatic re-run, with the spare stem as job["box"]. Returns {"token_id", "instance_id"}. Raises Stop."""
     stem = job["box"]
+    short_box = stem[6:]
     abort = abort or threading.Event()
     m = guard("mint", b.mint_box_token, stem, assign[job["name"]])
     rc.update(stem, "minted", token_id=m["token_id"])
@@ -524,7 +525,8 @@ def start_one_box(ctx, st, rc, job, assign, rendered, abort=None):
         return None
     cr = guard("create", b.create_box, stem, rendered[job["name"]][0].encode(), job["name"])
     if cr["rc"] != 0:
-        raise Stop("create", "BOX_CREATE_FAILED")
+        detail = "%s %s" % (cr.get("why", "unlisted"), short_box)
+        raise Stop("create", "BOX_CREATE_FAILED", detail=detail if LS.DETAIL_RE.fullmatch(detail) else "unlisted")
     iid = instance_id_of(stem)
     if iid is None:
         raise Stop("create", "BOX_NO_INSTANCE_ID")
@@ -532,7 +534,7 @@ def start_one_box(ctx, st, rc, job, assign, rendered, abort=None):
     if job.get("mysql_host"):
         ip = guard("firewall", box_ip, ctx, stem, iid)
         def log_ready(secs):
-            ctx.out.say("FW_RULE_READY secs=%d box=%s" % (secs, stem[6:]))
+            ctx.out.say("FW_RULE_READY secs=%d box=%s" % (secs, short_box))
 
         guard("firewall", FW.open_rule, st["arm"], st["sub"], job["mysql_host"], stem, ip, sleep=ctx.sleep, clock=ctx.monotonic, on_ready=log_ready)
     if abort.is_set():

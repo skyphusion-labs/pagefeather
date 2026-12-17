@@ -1,0 +1,89 @@
+"""Offline checks for the public create refusal codes."""
+import ast
+import hashlib
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _h import b
+
+
+BOX_SOURCE = Path(__file__).resolve().parents[4] / "tools" / "box" / "box.py"
+BOX_TREE = ast.parse(BOX_SOURCE.read_text())
+BOX_STRINGS = {node.value for node in ast.walk(BOX_TREE)
+               if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+INSTANCE_HTTP = "instance create: HTTP %s (the firewall is deleted)"
+FAKE_TOKEN = "fixture_" + "Zx" * 20
+FAKE_HOST = "fixture." + "invalid"
+TRACEBACK = "Traceback (most recent call last):\n"
+
+
+class CreateWhy(unittest.TestCase):
+    def test_box_messages(self):
+        ipv6 = "the box %s an IPv6 address (%s); it is destroyed (ok=%s) and the run stops"
+        cases = (
+            (1, "plan-not-offered", "plan %s is not offered in %s now (GET /plans: %s); read /regions/%s/availability before concluding why", ("fixture-plan", "region", 200, "region")),
+            (1, "firewall-http-503", "firewall create: HTTP %s", (503,)),
+            (1, "sentinel-readback", "the sentinel rule did not read back; the firewall is deleted and no box was made", ()),
+            (1, "instance-http-429", INSTANCE_HTTP, (429,)),
+            (1, "ipv6-present", ipv6, ("has", "v6_main_ip set", True)),
+            (1, "ipv6-no-readback", ipv6, ("did not report", "no read-back", False)),
+            (2, "prebox", 'pre-box check refused the create: %s. Nothing was created. (A bypass is --no-prebox "<reason>": logged, never silent.)', ("fixture reason",)),
+            (3, "r2-key-not-active", "the R2 key is not active: HEAD %s/keyprobe still reads %s after the wait (it must read 404): nothing was created, the run name is unused", ("box/fixture", 403)),
+            (3, "run-name-used", "run name %s was used before (markers present or unreadable: %s): pick a new name, nothing was created", ("fixture", "started")),
+            (2, "ids-exists", "run %s already has an ids.json in %s: refused (a second create would lose the first box's ids and reuse its urls)", ("fixture", "/fixture")),
+            (3, "r2-results-write", "R2 results key could not pass the write check (%s). No Vultr resources were created.", (FAKE_HOST,)),
+            (1, "startup-unreadable", "startup marker unreadable after %d seconds: destroying %s", (600, "fixture")),
+            (1, "startup-unreadable", "teardown was not confirmed. Run box.py destroy %s and check both IDs.", ("fixture",)),
+            (2, "bad-input", "run must be letters, digits and dashes", ()),
+            (2, "bad-input", "run name %s does not contain %s (BOX_RUN_MUST_CONTAIN): refused", ("fixture", "tag")),
+            (2, "bad-input", '--no-prebox needs a reason: --no-prebox "<why>": refused, nothing created', ()),
+            (2, "bad-input", "BOX_R2_KEY_WAIT_S must be from 0 to 600 seconds: refused, nothing created", ()),
+            (2, "bad-input", "--creds-late needs --untrusted <file>", ()),
+            (2, "bad-input", "--creds2 needs --creds-late (the second release comes after build-done and creds-read)", ()),
+            (2, "bad-input", "BOX_STARTED_WAIT_S must be from 0 to 3600 seconds: refused, nothing created", ()),
+            (2, "bad-input", "BOX_BUILD_TIMEOUT_S must be from 60 to 21600 seconds: refused, nothing created", ()),
+            (2, "bad-input", "BOX_JOB_TIMEOUT_S is not a whole number of seconds, 60 or more: refused, nothing created", ()),
+            (2, "bad-input", "the creds2 url life is %d s, past the 12 h cap (%d s): lower BOX_BUILD_TIMEOUT_S or BOX_JOB_TIMEOUT_S; refused, nothing created", (50000, 43200)),
+            (2, "bad-input", "BOX_OUTPUTS token %r is not a plain file name ([A-Za-z0-9._-]+, no .., at most one trailing ?): refused, nothing created", ("out.tgz??",)),
+            (2, "bad-input", "the job script names out.tgz, so BOX_OUTPUTS must list out.tgz as a REQUIRED output (no trailing ?): refused, nothing created", ()),
+            (2, "bad-input", "out.tgz is the required output of the conformance job and cannot be optional (out.tgz?): refused, nothing created", ()),
+        )
+        for i, (rc, code, fmt, args) in enumerate(cases):
+            with self.subTest(case=i, code=code):
+                self.assertTrue(fmt in BOX_STRINGS, "box.py message changed")
+                self.assertTrue(b.create_why(rc, fmt % args) == code, "wrong create code")
+
+    def test_usage(self):
+        self.assertEqual(b.create_why(2, ast.get_docstring(BOX_TREE, clean=False)), "bad-input")
+
+    def test_timeout_crash_and_unlisted(self):
+        message = "a creds value is in the user-data (refused; the creds go only by the presigned GET)"
+        self.assertIn(message, BOX_STRINGS)
+        self.assertEqual(b.create_why(124, "timeout"), "timeout")
+        self.assertEqual(b.create_why(1, TRACEBACK + "SecretInUserData: " + message), "secret-in-user-data")
+        self.assertTrue(b.create_why(1, TRACEBACK + "RuntimeError: " + FAKE_TOKEN) == "crash")
+        for status in ("42", "4290", "429-" + FAKE_TOKEN, "４２９"):
+            self.assertTrue(b.create_why(1, INSTANCE_HTTP % status) == "unlisted")
+            self.assertTrue(b.create_why(1, "firewall create: HTTP %s" % status) == "unlisted")
+        self.assertTrue(b.create_why(2, FAKE_TOKEN + " " + FAKE_HOST) == "unlisted")
+        self.assertEqual(b.create_why(1, "prefix " + INSTANCE_HTTP % 429), "unlisted")
+
+    def test_create_box_returns_code_and_logs_only_rc(self):
+        stem, body = "cq7k2mp-b02", b"echo fixture\n"
+        out = "note: " + FAKE_TOKEN + " " + FAKE_HOST + "\n" + INSTANCE_HTTP % 429
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "jobs").mkdir()
+            with patch.object(b, "S", root), patch.object(b, "_stem_of_lane"), patch.object(b, "refuse_if_halted"), \
+                 patch.object(b, "verify_job", return_value=body), patch.object(b, "box", return_value=(1, out)), patch.object(b, "log") as log:
+                result = b.create_box(stem, body)
+        self.assertTrue(result == {"rc": 1, "job_sha256": hashlib.sha256(body).hexdigest(), "why": "instance-http-429"})
+        self.assertTrue(log.call_args_list == [((stem, "create rc", 1), {})])
+
+
+if __name__ == "__main__":
+    unittest.main()
