@@ -20,8 +20,8 @@ run "the_one_federated_credential_is_exact" {
     error_message = "Issuer is the GitHub Actions OIDC issuer."
   }
   assert {
-    condition     = azuread_application_federated_identity_credential.conformance.subject == "repo:skyphusion-labs/pagefeather:environment:conformance"
-    error_message = "Subject is exactly the environment form for conformance (MUST 12)."
+    condition     = azuread_application_federated_identity_credential.conformance.subject == "repo:skyphusion-labs@292604280/pagefeather@1444877808:environment:conformance"
+    error_message = "Subject is exactly the immutable environment form for conformance (MUST 12)."
   }
   assert {
     condition     = azuread_application_federated_identity_credential.conformance.audiences == tolist(["api://AzureADTokenExchange"])
