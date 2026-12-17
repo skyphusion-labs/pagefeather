@@ -25,11 +25,12 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def request(url, *, method="GET", headers=None, payload=None):
-    body = json.dumps(payload).encode() if payload is not None else None
+def request(url, *, method="GET", headers=None, payload=None, timeout=None):
+    body = payload if isinstance(payload, bytes) else json.dumps(payload).encode() if payload is not None else None
     req = Request(url, data=body, headers=headers or {}, method=method)
     try:
-        response = build_opener(NoRedirect()).open(req, timeout=15)
+        timeout = timeout or (120 if body and len(body) > 1048576 else 15)
+        response = build_opener(NoRedirect()).open(req, timeout=timeout)
     except HTTPError as error:
         response = error
     with response:
@@ -80,7 +81,17 @@ class Lifecycle:
         return result.get("data", result)
 
     def create(self, key, payload):
-        result = self.api(ROOTS[key], "POST", payload, (201, 202))
+        try:
+            result = self.api(ROOTS[key], "POST", payload, (201, 202))
+        except TimeoutError:
+            # The server may have persisted the resource before our connection timed out.
+            root = ROOTS[key]
+            def read_created():
+                matches = [item for item in self.api(root)["results"] if item["name"] == self.state["name"]]
+                if len(matches) > 1:
+                    raise RuntimeError(f"More than one resource has the fixture name at {root}")
+                return self.api(f"{root}/{matches[0]['id']}") if matches else None
+            result = poll(f"creation of {key} after upload timeout", read_created, seconds=45)
         self.state["ids"][key] = result["id"]
         self.save()
         return result
@@ -100,12 +111,13 @@ class Lifecycle:
         self.api(path + "/build", "POST", payload, (200, 202))
         return self.wait_state(path, field)
 
-    def deploy(self, source):
+    def deploy(self, source, environment=None):
         if self.state["ids"]:
             raise RuntimeError("Ledger already has resource IDs. Clean up before starting another probe.")
         name = self.state["name"]
-        environments = self.api("/environments")["results"]
-        production, = [env for env in environments if env["name"] == "Production"]
+        if environment is None:
+            environments = self.api("/environments")["results"]
+            environment, = [env for env in environments if env["name"] == "Production"]
         function = self.create("function", {"name": name, "code": source})
         function_version = f"{ROOTS['function']}/{function['id']}/versions/{function['version_id']}"
         self.build(function_version)
@@ -123,7 +135,7 @@ class Lifecycle:
         }, (201, 202))
         self.build(app_version)
         deployment = self.create("deployment", {
-            "name": name, "binding_policy": "STRICT", "deployment_policy": production["deployment_policy"],
+            "name": name, "binding_policy": "STRICT", "deployment_policy": environment["deployment_policy"],
         })
         deployment_path = f"{ROOTS['deployment']}/{deployment['id']}"
         release = self.api(deployment_path + "/releases", "POST", {"resources": [
@@ -135,7 +147,7 @@ class Lifecycle:
         self.api(release_path + "/activate", "POST", {}, (200, 202))
         self.wait_state(release_path, "traffic_role")
         workload = self.create("workload", {"name": name, "bindings": [
-            {"environment_id": production["id"], "deployment_id": deployment["id"]},
+            {"environment_id": environment["id"], "deployment_id": deployment["id"]},
         ]})
         domain = workload["bindings"][0]["domains"][0]["domain"]
         if not re.fullmatch(r"[a-z0-9-]+\.azion\.run", domain):
