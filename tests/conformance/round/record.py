@@ -47,9 +47,10 @@ TOKEN_ID_RE = re.compile(r"^[0-9a-f]{32}$")                                     
 INSTANCE_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")   # a Vultr instance id (uuid)
 
 ROUND_STATES = ("open", "closed")
-# Per-stem states, in the order a stem moves through them. `kept` is a teardown item not yet proven gone (MUST 29); only `torn_down` proves it gone, and only an all-torn_down record may close.
+# Per-stem states, in the order a stem moves through them. `kept` is a teardown item not yet proven gone (MUST 29); only `torn_down` proves it gone, and only an all-torn_down record may close. A stem may go from `planned` straight to `torn_down` (a stop before any mint: nothing was made, so nothing is left), and a record of such stems closes.
 STEM_STATES = ("planned", "minted", "created", "released", "ended", "kept", "torn_down")
 _RANK = {s: i for i, s in enumerate(STEM_STATES)}
+BOX_PART_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 MAX_BOX_KEY = 512                         # a presigned box key is at most this long
 MAX_ROUND_S = 48 * 3600                   # a record's deadline is at most this far past its creation (token life is 24 h at most, MUST 22; this leaves the COLLECT slack)
 
@@ -92,9 +93,10 @@ def box_key_ok(key, stem=None):
     parts = key[len(BOX_PREFIX):].split("/")
     if len(parts) < 2 or STEM_RE.fullmatch(parts[0]) is None or (stem is not None and parts[0] != stem):
         return False
-    if len(key) > MAX_BOX_KEY or any(c in key for c in "?#\n\r\\"):
+    if len(key) > MAX_BOX_KEY:
         return False
-    return all(p not in ("", ".", "..") for p in parts[1:])
+    # ALLOW-LIST (ernst r2776 note 4): letters, digits, dot, underscore, hyphen. No %, space, tab, &, =, ?, #, backslash, control or bidi character can be in a presigned key, so there is nothing to encode
+    return all(p not in ("", ".", "..") and BOX_PART_RE.fullmatch(p) is not None for p in parts[1:])
 
 
 def assert_box_key(key, stem=None):
@@ -281,6 +283,12 @@ def write_record(store, key, rec, prev=None):
     return data
 
 
+def _must_be_absent(store, k):
+    c, _ = store.get(k)
+    if c != 404:
+        raise Refused("RECORD_LIST_SHORT", "an object the list did not show reads present (or unreadable): the list is not the whole history")
+
+
 def read_record(store, key, run_id):
     """THE read path. Lists the history objects of `run_id`; None when there are none. The counters must be 1..N with no gap (a deleted object is a refusal, not a rollback). EVERY object is
     fetched and verified (MAC, schema, this run id, counter equals its key) and each step is checked by `check_advance`, then the newest is returned. A substituted, copied-in or
@@ -288,6 +296,7 @@ def read_record(store, key, run_id):
     check_run_id(run_id)
     counters = sorted(n for n in (history_counter(k, run_id) for k in store.list_keys(history_prefix(run_id))) if n is not None)
     if not counters:
+        _must_be_absent(store, history_key(run_id, 1))      # a list that hides object 1 must not read as "no round" (ernst r2776 note 1)
         return None
     if counters != list(range(1, len(counters) + 1)):
         raise Refused("RECORD_HISTORY_GAP", "the history counters are not 1 to N")
@@ -305,6 +314,8 @@ def read_record(store, key, run_id):
         else:
             check_advance(prev, rec)
         prev = rec
+    if counters[-1] < 999999:
+        _must_be_absent(store, history_key(run_id, counters[-1] + 1))   # a list that hides the NEWEST object must not read as the older state
     return prev
 
 

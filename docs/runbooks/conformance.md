@@ -219,6 +219,33 @@ Codes of the COLLECT pass itself (ernst #2778 review; every one is a fixed word,
 - A kind with no suite arm gets the `done, the box job exited 0` row only for a `done` end whose exit code was read as 0; every other end is an issue.
 - Spare stems never used end `torn_down` (the record has no `failed` state).
 
+### 11.6 START (ca1216, #2761)
+
+Dispatch `conformance-start` (`workflow_dispatch` only) with `sha`, `mode` (`canary` or `full`) and optional `kinds`. Jobs: `gate` (no secret, no environment: sha gate, plan check, tag, run id), `approve` (environment `conformance-unmerged`, only for a sha that is not on main), `start` (environment `conformance`: every secret, the only job with `id-token`), `notify` (opens an issue with step and code, names only). The workflow holds the concurrency group `conformance-round` for its whole run. START's own code is the dispatched ref (main), never the sha under test.
+
+Order inside `start`: pins of every secret (before any cloud call), plan and render, Azure OIDC, round lock, write-ahead signed record of every stem (spares included), the account baseline read and signed at `run/<run_id>/baseline.json`, the real offline preflight, then per box: mint, create, firewall rule, release. A final `always()` step runs `start.py cleanup` with `START_OUTCOME` (the outcome of the START step): after a START that SUCCEEDED it does nothing (the round stays open for COLLECT); after a START that failed, was cancelled or was killed it tears down what this run made (token by name, Azure rule, Vultr box, R2 box objects) and closes the record only when every stem reads torn_down. A stem that reached `released` ends `kept` (Cloudflare leftovers need COLLECT's sweep token; START holds none), the record stays open and COLLECT sweeps it.
+
+Refusal codes (a step and a code, never a value):
+
+| Code | Meaning | Next step |
+| --- | --- | --- |
+| `PF_SHA_MISSING` | the `sha` input is empty | dispatch with a sha |
+| `FLOOR_UNPINNED`, `SHA_NOT_MERGED`, `SHA_NOT_ABOVE_FLOOR` | the sha gate | lead pins `FLOOR_SHA` in `sha.py`; use a main commit |
+| `PIN_ABSENT`, `PIN_MISMATCH` (detail: the secret NAME) | a secret is missing or is not the pinned value | lead re-pins from `secret_pins.json` or fixes the secret; nothing was called |
+| `CONFIG_UNSET` | a `config.CONSTANTS` value or a `fw.AZURE_RESOURCE_GROUPS` row is not set | lead sets it in code |
+| `LOCK_NOT_SELF_PROVING` | R2 did not honor a conditional create (a probe key, or the lock key read back) | nothing was written to the record; the lock this run took is released; check the R2 key and the signer |
+| `OUTCOME_BAD`, `INTERNAL_ERROR` | the cleanup got no valid START outcome; or an exception that is not a refusal (the log shows only this code) | read the run's step result; the record, not the log, says what is live |
+| `ROUND_OPEN` | the lock is held | a round is open; COLLECT closes it, or the lead reads the record, sweeps, and releases the lock |
+| `VULTR_LEFTOVERS`, `VULTR_OVER_CAP` | a stem-shaped Vultr box exists, or live `pfbox-` boxes are over 16 | COLLECT sweeps; residents (`postern-mail`, `my-temp`) are never counted |
+| `D1_ZERO_TABLES`, `D1_UNREADABLE` | a D1 database reads 0 tables, or cannot be read (#2763) | rerun; a database that reads empty is not trusted as a baseline |
+| `BASELINE_STEM_NAME`, `BASELINE_UNREADABLE`, `HYPERDRIVE_GUARD`, `R2_UNREADABLE` | the account baseline refuses | name only; fix the account, never edit the baseline |
+| `FW_IP_BAD`, `FW_RG_UNSET`, `FW_READBACK_*` | the box address is not a global IPv4, or the rule did not read back as one address | `FW_RG_UNSET` is found before any cloud call. A rule that was accepted and did not read back is deleted by name and read 404 for a quiet window; if it cannot be confirmed gone the stem stays `kept` and the record open for COLLECT |
+| `CREDS_NOT_RELEASED`, `BOX_NO_CREDS_READ` | the box did not read its creds | stem kept, record open, COLLECT sweeps |
+| `RECORD_*`, `PLAN_RECORD_MISMATCH` | a record in R2 failed its MAC, run binding, chain or plan rebuild | never acted on; the lead reads R2 by hand |
+
+What fakes cannot show (checked by the first canary round): the R2 conditional PUT answer, the ARM firewall calls, the GitHub OIDC exchange, and Vultr API shapes.
+
+
 ## Known failures and their causes
 
 | Run | Date | What failed | Cause | Fix |

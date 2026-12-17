@@ -348,6 +348,33 @@ for s in names:
         check("box/<stem>/%s of a planned job is not under the record prefix" % rest, R.box_key_ok("box/%s/%s" % (s, rest)) and not ("box/%s/%s" % (s, rest)).startswith(R.RECORD_PREFIX))
 
 
+# ---- ernst r2776 approval notes: the list is not trusted alone, box keys are an allow-list ------------------------------------
+class Hidden(HStore):
+    """A store whose list hides some keys (R2 list lag or truncation) while get still sees them."""
+    def __init__(self, hide=()):
+        HStore.__init__(self)
+        self.hide = set(hide)
+
+    def list_keys(self, prefix):
+        return [k for k in HStore.list_keys(self, prefix) if k not in self.hide]
+
+
+hh = Hidden()
+R.write_record(hh, KEY, p1)
+R.write_record(hh, KEY, p2, p1)
+hh.hide = {R.history_key(RUN, 2)}
+refuses("a list that hides the NEWEST object is refused, not read as the older state", "RECORD_LIST_SHORT", R.read_record, hh, KEY, RUN)
+hh.hide = {R.history_key(RUN, 1), R.history_key(RUN, 2)}
+refuses("a list that hides EVERY object is refused, not read as no round", "RECORD_LIST_SHORT", R.read_record, hh, KEY, RUN)
+check("control: a whole list reads the newest", R.read_record(HStore(), KEY, RUN) is None)
+pre = copy.deepcopy(p1)
+done0 = step(pre, state="closed", stem_states={0: "torn_down", 1: "torn_down", 2: "torn_down"})
+check("a pre-mint stop (planned straight to torn_down, then close) is allowed", R.check_advance(pre, done0)["state"] == "closed")
+for badkey in ("box/cq7k2mp-b01/a b", "box/cq7k2mp-b01/a\tb", "box/cq7k2mp-b01/%2e%2e/x", "box/cq7k2mp-b01/%2E%2E", "box/cq7k2mp-b01/a%0ab", "box/cq7k2mp-b01/a&b", "box/cq7k2mp-b01/a=b",
+            "box/cq7k2mp-b01/a\u202eb", "box/cq7k2mp-b01/a\u200fb", "box/cq7k2mp-b01/\u00e9", "box/cq7k2mp-b01/a;b"):
+    check("the allow-list refuses %r" % badkey, not R.box_key_ok(badkey))
+check("control: creds.env and a nested name pass", R.box_key_ok("box/cq7k2mp-b01/creds.env") and R.box_key_ok("box/cq7k2mp-b01/out/run-1_a.json", "cq7k2mp-b01"))
+
 # ---- the lock (MUST 26) ----------------------------------------------------------------------------------------------
 class Store(HStore):
     def __init__(self, stuck=False):
