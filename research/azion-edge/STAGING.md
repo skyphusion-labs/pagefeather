@@ -6,7 +6,7 @@ key and a WordPress administrator login. The Worker forwards authenticated
 requests to the Azion origin. PHP runs inside Azion.
 
 See the [experimental npm command](../../deploy/azion/README.md) for
-checking, updating, rolling back, and backing up a prepared staging run.
+preparing, checking, updating, rolling back, and restoring a private staging run.
 
 The [Azure definition](../../deploy/azure-mysql/azion-staging.tfvars) creates a
 dedicated East US MySQL Flexible Server with the Cloudflare IPv4 allowlist,

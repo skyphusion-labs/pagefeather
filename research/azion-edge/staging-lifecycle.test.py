@@ -1,8 +1,11 @@
 """Exercise release recovery with no Cloudflare or Azion requests."""
 
+from contextlib import closing
 from email.message import Message
 import json
+import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 import subprocess
 import sys
 import tempfile
@@ -55,6 +58,95 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
                 self.assertEqual(result.stdout.splitlines()[:expected], [f"fixture_{i}" for i in range(1, expected + 1)])
                 self.assertIn(f"PAGEFEATHER_CRON:{expected}:0", result.stdout)
                 self.assertNotIn(f"fixture_{expected + 1}", result.stdout)
+
+    def test_restore_prepares_a_fresh_database_and_preserves_the_source(self):
+        self.site.state = {}
+        self.site.state_file.unlink()
+        snapshot = self.path / "original.sqlite"
+        with closing(sqlite3.connect(snapshot)) as db, db:
+            db.execute("CREATE TABLE wp_users (user_login)")
+            db.execute("INSERT INTO wp_users VALUES ('stageadmin')")
+            db.execute("CREATE TABLE wp_options (option_name, option_value)")
+            db.execute("INSERT INTO wp_options VALUES ('active_plugins', ?)", ('a:1:{i:0;s:27:"woocommerce/woocommerce.php";}',))
+        login = self.path / "original.json"
+        login.write_text(json.dumps({"url": "https://source.invalid", "password": "fixture-password"}))
+        login.chmod(0o600)
+        args = SimpleNamespace(snapshot=snapshot, login_file=login, mysql_config=None)
+        with patch.object(self.site, "build_bundle", return_value=b"bundle"), patch.object(self.site, "cloudflare") as remote:
+            self.site.setup(args)
+        remote.assert_not_called()
+        self.assertEqual((self.path / "seed.sqlite").read_bytes(), snapshot.read_bytes())
+        self.assertEqual(json.loads((self.path / "seed-config.json").read_text()),
+                         {"url": self.site.gateway, "password": "fixture-password"})
+        self.assertEqual((self.path / "bundle/site.mjs").read_bytes(), b"bundle")
+        self.assertEqual((self.path / "seed.sqlite").stat().st_mode & 0o777, 0o600)
+
+    def test_native_mysql_setup_reuses_the_schema_seed_installer(self):
+        self.site.state_file.unlink()
+        self.site.backend = "mysql"
+        config = self.path / "mysql.json"
+        config.write_text("{}")
+        config.chmod(0o600)
+        args = SimpleNamespace(snapshot=None, mysql_config=config, wordpress_archive=self.path / "wordpress.zip",
+                               woocommerce_archive=self.path / "woo.zip")
+        with patch.object(self.site, "build_bundle", return_value=b"bundle"), patch("staging.subprocess.run") as run:
+            self.site.setup(args)
+        command = run.call_args.args[0]
+        self.assertEqual(Path(command[2]).name, "staging-seed.py")
+        self.assertEqual(command[3:], [str(self.path.resolve()), str(args.wordpress_archive), "--woocommerce",
+                                       str(args.woocommerce_archive), "--mysql", str(config)])
+        self.assertFalse((self.path / "seed.sqlite").exists())
+        self.assertEqual((self.path / "bundle/site.mjs").read_bytes(), b"bundle")
+
+    def test_restore_refuses_live_sites_before_building(self):
+        with patch.object(self.site, "build_bundle") as build:
+            with self.assertRaisesRegex(RuntimeError, "fresh"):
+                self.site.setup(SimpleNamespace())
+        build.assert_not_called()
+
+    def test_archive_backups_keep_distinct_revisions_and_refuse_to_replace_an_output(self):
+        archive = self.path / "archive"
+        archive.mkdir(mode=0o700)
+        source = self.path / "source.sqlite"
+        with closing(sqlite3.connect(source)) as db, db:
+            db.execute("CREATE TABLE fixture (id)")
+        image = source.read_bytes()
+        self.site.save(snapshot_worker=self.site.name + "-db", snapshot_seeded=True)
+        with patch("staging.request", side_effect=[
+            (200, {"etag": "3"}, image),
+            (200, {"etag": "4"}, image),
+            (200, {"etag": "4"}, image),
+        ]):
+            self.site.backup_sqlite(None, archive)
+            self.site.backup_sqlite(None, archive)
+            with self.assertRaises(FileExistsError):
+                self.site.backup_sqlite(source)
+        copies = list(archive.glob("*.sqlite"))
+        self.assertEqual(len(copies), 2)
+        self.assertEqual({copy.name.rsplit("-", 1)[-1] for copy in copies}, {"r3.sqlite", "r4.sqlite"})
+        self.assertTrue(all(copy.read_bytes() == image and copy.stat().st_mode & 0o777 == 0o600 for copy in copies))
+        self.assertEqual(source.read_bytes(), image)
+
+    def test_backup_history_requires_a_recent_valid_site_snapshot(self):
+        archive = self.path / "archive"
+        archive.mkdir(mode=0o700)
+        backup = archive / f"{self.site.name}-19700101T001640.000000Z-r3.sqlite"
+        other = archive / "unrelated-site-20261217T000000.000000Z-r3.sqlite"
+        backup.write_bytes(b"invalid")
+        with patch("staging.time.time", return_value=1100):
+            with self.assertRaisesRegex(RuntimeError, "integrity"):
+                self.site.verify_backup_age(archive, 1)
+        backup.unlink()
+        with closing(sqlite3.connect(other)) as db, db:
+            db.execute("CREATE TABLE fixture (id)")
+        with self.assertRaisesRegex(RuntimeError, "No backup"):
+            self.site.verify_backup_age(archive, 1)
+        other.rename(backup)
+        with patch("staging.time.time", return_value=5000):
+            with self.assertRaisesRegex(RuntimeError, "older"):
+                self.site.verify_backup_age(archive, 1)
+        with patch("staging.time.time", return_value=1100):
+            self.site.verify_backup_age(archive, 1)
 
     def test_add_refuses_an_unrecognized_bundle_before_provisioning(self):
         self.site.state.clear()
@@ -169,6 +261,7 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
         (self.path / "seed.sqlite").write_bytes(seed)
         url = "https://snapshot.example.invalid"
         with patch("staging.request", side_effect=[
+            (500, {}, b""),
             (404, {}, b""), (404, {}, b""),
             (404, {}, b""), (204, {}, b""),
             (200, {"etag": "1"}, seed),

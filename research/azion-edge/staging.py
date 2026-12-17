@@ -2,6 +2,8 @@
 """Create or verify one persistent, private Pagefeather staging site."""
 
 import argparse
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 from http.cookies import SimpleCookie
@@ -14,6 +16,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.error import URLError
 from urllib.parse import urlencode, urlsplit
@@ -25,6 +28,7 @@ from site_checks import available_read, configure_source, run_site
 HERE = Path(__file__).resolve().parent
 WRANGLER = HERE.parents[1] / "deploy" / "wr"
 CF_API = "https://api.cloudflare.com/client/v4/accounts/"
+SNAPSHOT_LIMIT = 1_900_000
 
 
 def secure_json(path, value):
@@ -37,6 +41,42 @@ def secure_json(path, value):
 
 def read_json(path):
     return json.loads(path.read_text())
+
+
+def private_directory(directory):
+    metadata = directory.stat()
+    if not directory.is_dir() or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+        raise ValueError("Use a directory owned by your account with mode 700")
+
+
+def publish_file(output, data, *, replace=False):
+    staging = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=output.parent, prefix=".pagefeather-", delete=False) as handle:
+            staging = Path(handle.name)
+            handle.write(data)
+        if replace:
+            staging.replace(output)
+        else:
+            os.link(staging, output)
+    finally:
+        if staging is not None:
+            staging.unlink(missing_ok=True)
+
+
+@contextmanager
+def snapshot_database(image):
+    if (len(image) > SNAPSHOT_LIMIT or not image.startswith(b"SQLite format 3\0")
+            or image[18:20] != b"\x01\x01"):
+        raise RuntimeError("The snapshot failed standalone SQLite integrity verification")
+    with closing(sqlite3.connect(":memory:")) as db:
+        try:
+            db.deserialize(image)
+            if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise RuntimeError("The snapshot failed the SQLite integrity check")
+        except sqlite3.DatabaseError as error:
+            raise RuntimeError("The snapshot failed the SQLite integrity check") from error
+        yield db
 
 
 class Staging:
@@ -74,6 +114,75 @@ class Staging:
     def save(self, **fields):
         self.state.update(fields)
         secure_json(self.state_file, self.state)
+
+    def build_bundle(self, args):
+        if not args.wordpress_archive.is_file():
+            raise ValueError("Supply a WordPress archive from the Azion fixture build")
+        if args.woocommerce_archive and (not self.spec["woocommerce"] or not args.woocommerce_archive.is_file()):
+            raise ValueError("Supply a WooCommerce archive only for a WooCommerce run")
+        if args.woocommerce_url and not args.woocommerce_archive:
+            raise ValueError("A WooCommerce URL requires its local archive for checksum verification")
+        for url in (args.site_url, args.woocommerce_url):
+            if url:
+                parts = urlsplit(url)
+                if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
+                    raise ValueError("Asset URLs must be direct HTTPS URLs without credentials")
+        env = os.environ.copy()
+        env.pop("PF_AZION_WOO_ARCHIVE", None)
+        env.pop("PF_AZION_WOO_URL", None)
+        if args.woocommerce_url:
+            env.update(PF_AZION_WOO_ARCHIVE=str(args.woocommerce_archive), PF_AZION_WOO_URL=args.woocommerce_url)
+        with tempfile.TemporaryDirectory(prefix=".azion-build-", dir=self.directory) as scratch:
+            command = ["bash", str(HERE / "bundle-site.sh"), str(args.wordpress_archive), scratch]
+            if args.site_url:
+                command.append(args.site_url)
+            subprocess.run(command, env=env, check=True)
+            return (Path(scratch) / "site.mjs").read_bytes()
+
+    def setup(self, args):
+        if self.state_file.exists() or (self.directory / "azion.json").exists():
+            raise RuntimeError("Setup and restore require a fresh run. Build and update an existing release instead.")
+        if args.snapshot:
+            if self.backend != "sqlite" or args.mysql_config or not args.login_file:
+                raise ValueError("Restore requires a fresh SQLite run and the source login file")
+            with args.snapshot.open("rb") as source:
+                image = source.read(SNAPSHOT_LIMIT + 1)
+            with snapshot_database(image) as db:
+                try:
+                    admin = db.execute("SELECT 1 FROM wp_users WHERE user_login = 'stageadmin'").fetchone()
+                    plugins = db.execute("SELECT option_value FROM wp_options WHERE option_name = 'active_plugins'").fetchone()
+                except sqlite3.DatabaseError as error:
+                    raise ValueError("The backup does not contain the staging WordPress tables") from error
+                woo = bool(plugins and isinstance(plugins[0], str) and '"woocommerce/woocommerce.php"' in plugins[0])
+                if not admin or woo != self.spec["woocommerce"]:
+                    raise ValueError("The backup must have the staging login and match the WooCommerce setting")
+            password = json.loads(read_private(args.login_file))["password"]
+            if not isinstance(password, str) or not password:
+                raise ValueError("The source login file must contain the existing staging password")
+        else:
+            if bool(args.mysql_config) != (self.backend == "mysql"):
+                raise ValueError("A native MySQL seed requires --mysql-config for the dedicated schema")
+            if args.mysql_config:
+                read_private(args.mysql_config)
+            if self.spec["woocommerce"] and not args.woocommerce_archive:
+                raise ValueError("Setting up WooCommerce requires its local archive")
+
+        bundle = self.build_bundle(args)
+        if args.snapshot:
+            publish_file(self.directory / "seed.sqlite", image, replace=True)
+            secure_json(self.directory / "seed-config.json", {"url": self.gateway, "password": password})
+        else:
+            command = [sys.executable, "-I", str(HERE / "staging-seed.py"),
+                       str(self.directory), str(args.wordpress_archive)]
+            if args.woocommerce_archive:
+                command.extend(["--woocommerce", str(args.woocommerce_archive)])
+            if args.mysql_config:
+                command.extend(["--mysql", str(args.mysql_config)])
+            subprocess.run(command, check=True)
+        output = self.directory / "bundle" / "site.mjs"
+        output.parent.mkdir(mode=0o700, exist_ok=True)
+        publish_file(output, bundle, replace=True)
+        print("Prepared the private Azion run for add.", flush=True)
 
     def cloudflare(self, path, method="GET", payload=None):
         token = os.environ["CLOUDFLARE_API_TOKEN"]
@@ -200,7 +309,8 @@ class Staging:
     def prepare_snapshot(self, relay_url):
         seed = None if self.state.get("snapshot_seeded") else (self.directory / "seed.sqlite").read_bytes()
         headers = {"x-probe-token": self.secrets["origin"], "user-agent": "Pagefeather staging/1.0"}
-        transient = (404, 502, 503, 504)
+        # A new Durable Object can return HTTP 500 before its binding is ready.
+        transient = (404, 500, 502, 503, 504)
         sent = False
 
         def sync():
@@ -489,33 +599,61 @@ class Staging:
             raise RuntimeError("The provider did not confirm submission. Inspect the mail receipt before any retry.")
         print("Mail provider accepted the one authorized staging message.", flush=True)
 
-    def backup_sqlite(self, output):
+    def backup_sqlite(self, output, archive=None):
         if self.backend != "sqlite":
             raise ValueError("Use the Azure backup workflow for the managed MySQL site")
+        if (output is None) == (archive is None):
+            raise ValueError("Supply exactly one backup destination")
+        if archive is not None:
+            private_directory(archive)
         if self.state.get("snapshot_worker") != self.name + "-db" or not self.state.get("snapshot_seeded"):
             raise RuntimeError("No owned staging snapshot was recorded")
         url = "https://" + self.name + "-db" + self.suffix + "/snapshot/" + self.secrets["snapshot"]
         code, headers, image = request(url, headers={
             "x-probe-token": self.secrets["origin"], "user-agent": "Pagefeather staging/1.0",
         }, timeout=30)
-        if code != 200 or image[18:20] != b"\x01\x01":
-            raise RuntimeError("The snapshot did not return a standalone SQLite file")
-        with sqlite3.connect(":memory:") as db:
-            db.deserialize(image)
-            if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
-                raise RuntimeError("The snapshot failed the SQLite integrity check")
-        with os.fdopen(os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
-            stream.write(image)
-        print(json.dumps({"revision": headers["etag"], "bytes": len(image), "sha256": hashlib.sha256(image).hexdigest()}))
+        revision = headers.get("etag", "")
+        if code != 200 or not re.fullmatch(r"[1-9][0-9]{0,8}", revision):
+            raise RuntimeError("The snapshot did not return a standalone SQLite file and revision")
+        with snapshot_database(image):
+            if archive is not None:
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+                output = archive / f"{self.name}-{stamp}-r{revision}.sqlite"
+            publish_file(output, image)
+        print(json.dumps({"revision": revision, "bytes": len(image), "sha256": hashlib.sha256(image).hexdigest(),
+                          "output": str(output)}))
+
+    def verify_backup_age(self, archive, max_hours):
+        if self.backend != "sqlite" or not 0 < max_hours <= 8760:
+            raise ValueError("Backup freshness requires SQLite and a positive age of at most 8760 hours")
+        private_directory(archive)
+        filename = re.compile(re.escape(self.name) + r"-([0-9]{8}T[0-9]{6}\.[0-9]{6}Z)-r[1-9][0-9]{0,8}\.sqlite")
+        candidates = [entry for entry in archive.iterdir() if filename.fullmatch(entry.name)
+                      and not entry.is_symlink() and entry.is_file()]
+        if not candidates:
+            raise RuntimeError("No backup for the recorded staging site was found in the archive")
+        latest = max(candidates, key=lambda entry: entry.name)
+        captured = datetime.strptime(filename.fullmatch(latest.name)[1], "%Y%m%dT%H%M%S.%fZ").replace(tzinfo=timezone.utc)
+        age = time.time() - captured.timestamp()
+        if age > max_hours * 3600:
+            raise RuntimeError(f"The latest staging backup is older than the {max_hours:g}-hour limit")
+        if age < -60:
+            raise RuntimeError("The latest staging backup has a future capture time")
+        with latest.open("rb") as handle, snapshot_database(handle.read(SNAPSHOT_LIMIT + 1)):
+            print("A recent SQLite backup passed integrity verification.", flush=True)
 
 
-def credential(path):
+def read_private(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
         metadata = os.fstat(stream.fileno())
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
                 or metadata.st_mode & 0o077 or not 1 <= metadata.st_size <= 16384):
-            raise ValueError("Use an owner-only file containing a single provider token")
-        value = stream.read(16384).strip()
+            raise ValueError("Use an owner-only file containing the requested credentials")
+        return stream.read(16384)
+
+
+def credential(path):
+    value = read_private(path).strip()
     if not value.isascii() or not re.fullmatch(r"[^\s]+", value):
         raise ValueError("Use an owner-only file containing a single provider token")
     return value
@@ -525,7 +663,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=(
         "up", "release", "status", "rollback", "remove", "verify", "verify-site", "verify-ops",
-        "verify-admin", "deliver-proof", "backup-sqlite",
+        "verify-admin", "deliver-proof", "backup-sqlite", "setup", "build",
     ))
     parser.add_argument("directory", type=Path)
     parser.add_argument("--token-file", type=Path)
@@ -534,7 +672,24 @@ def main():
     parser.add_argument("--keep-data", action="store_true")
     parser.add_argument("--marker")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--archive-dir", type=Path)
+    parser.add_argument("--backup-max-age-hours", type=float)
+    parser.add_argument("--wordpress-archive", type=Path)
+    parser.add_argument("--site-url")
+    parser.add_argument("--woocommerce-archive", type=Path)
+    parser.add_argument("--woocommerce-url")
+    parser.add_argument("--mysql-config", type=Path)
+    parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--login-file", type=Path)
     args = parser.parse_args()
+    if args.action in ("setup", "build") and args.wordpress_archive is None:
+        parser.error(f"{args.action} requires --wordpress-archive")
+    if args.action == "build" and args.output is None:
+        parser.error("build requires --output")
+    if bool(args.snapshot) != bool(args.login_file):
+        parser.error("restore requires both --snapshot and --login-file")
+    if args.action == "verify" and bool(args.archive_dir) != (args.backup_max_age_hours is not None):
+        parser.error("backup freshness requires both --archive-dir and --backup-max-age-hours")
     if args.action in ("up", "release", "rollback", "remove"):
         if args.token_file is None:
             parser.error(f"{args.action} requires --token-file")
@@ -545,21 +700,25 @@ def main():
         os.environ["CLOUDFLARE_API_TOKEN"] = credential(args.cloudflare_token_file)
 
     directory = args.directory.resolve(strict=True)
-    metadata = directory.stat()
-    if not directory.is_dir() or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
-        raise ValueError("Use a staging directory owned by your account with mode 700")
+    private_directory(directory)
     lock = directory / ".staging.lock"
     with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise RuntimeError("Another operation is using this staging directory") from error
-        run(args, Staging(directory, create=args.action == "up"))
+        run(args, Staging(directory, create=args.action in ("up", "setup", "build")))
 
 
 def run(args, site):
     if args.action in ("up", "release"):
         site.up(args.token_file, refresh=args.action == "release", bundle=args.bundle)
+    elif args.action == "setup":
+        site.setup(args)
+    elif args.action == "build":
+        if os.path.lexists(args.output):
+            raise FileExistsError("Choose a new path for the built bundle")
+        publish_file(args.output, site.build_bundle(args))
     elif args.action == "status":
         site.status()
     elif args.action == "rollback":
@@ -571,11 +730,11 @@ def run(args, site):
     elif args.action == "verify-admin":
         site.verify_admin()
     elif args.action == "backup-sqlite":
-        if args.output is None:
-            raise ValueError("backup-sqlite requires --output")
-        site.backup_sqlite(args.output)
+        site.backup_sqlite(args.output, args.archive_dir)
     else:
         if args.action == "verify":
+            if args.archive_dir is not None:
+                site.verify_backup_age(args.archive_dir, args.backup_max_age_hours)
             site.status()
             site.verify_admin()
         if args.action in ("verify", "verify-site"):
@@ -587,5 +746,5 @@ def run(args, site):
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, RuntimeError, ValueError, KeyError) as error:
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))
