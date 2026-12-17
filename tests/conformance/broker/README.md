@@ -11,12 +11,11 @@ for parallel boxes. What changed is listed under "Diff from the R6 base".
 Since #2760 the broker is a LIBRARY, not a laptop process. The seat hand-over (`seat`, `take_job`, `hand_over`, `seat_note`), the `fcntl` lane lock, the long-lived run loop, `--lanes`, the
 lead directory and `lanes.json` are gone. No `sudo`, no `stat -f`, no laptop path (a test greps for each). Two GitHub Actions workflows import it: START (#2761) and COLLECT (#2762).
 
-* Config is fixed: `config.py` holds the plan, region, lane letters (`p`, `w`), caps and the account prefix (the test account only). The account ids, the results bucket, the zone, the Azure hosts and the region are repo constants too (MUST 31.4):
+* Config is fixed: `config.py` holds the plan, region and the account prefix (the test account only). `parallel.py` defines the lanes and caps. The account ids, the results bucket, the zone, the Azure hosts and the region are repo constants too (MUST 31.4):
   no decision value comes from the environment, and a constant not yet set (None) refuses by name. The round tag (`cq` plus 4 of `[a-z0-9]`, made by START) is an argument, never read from a run record. Owned stem grammar: `^cq[a-z0-9]{4}[pw]-b[0-9]{2}$`.
 * Secrets and plan data are passed in as the `inputs` dict of `configure_round(lane, tag, inputs, run_root, env)`: `mint.tok sweep.tok vultr.key box.env kinds.json perm_allow.json baseline.json
   assign.json mode.json receipt`, plus `azure-admin-<server>.env` per host. The workflow maps its secrets to these keys; the library reads no file of a lead.
-* Steps (each pure, each with its refusals): `verify_job`, `mint_box_token`, `create_box`, `release_creds`, `revoke_box_token` (by id, GET must read 404), `fetch_outputs` (refused until the revoke
-  read 404 in this process), `scan_outputs`, `sweep_by_grammar`, `owned_delete`, `owned_vultr_delete` (label must be `pfbox-<stem>`), `owned_azure_rule_delete` (rule name must equal the stem),
+* Steps (each pure, each with its refusals): `verify_job`, `mint_box_token`, `create_box`, `release_creds`, `revoke_box_token` (list by exact name, delete by verified id, then list again), `fetch_outputs` (requires proof in this process that the token name is absent), `scan_outputs`, `sweep_by_grammar`, `owned_delete`, `owned_vultr_delete` (label must be `pfbox-<stem>`), `owned_azure_rule_delete` (rule name must equal the stem),
   `destroy_box`. `run_job` composes them in one process.
 * Secrets are checked against pinned hashes (MUST 31): `pins.load_secret(NAME)` is the one entry point that reads a secret from the environment. The pin is
   `sha256("pf-conformance-pin-v1" NUL NAME NUL value)` in `tests/conformance/round/secret_pins.json` ({NAME: [pin, ...]}, at most 2 per name). A missing, empty or unpinned value is refused with a

@@ -58,12 +58,14 @@ class F2NoBoxShapeIsClassD(B4Case):
 
 class F4DeleteGateFailsClosed(B4Case):
     """Finding 4 (MUST 5, 3): delete_obj had a lane-wide default scope and an empty default baseline; the baseline rule of check_delete had no red case (mutant D3b)."""
+    TAG = "cq7k2m"
+    STEM = "cq7k2mp-b01"
     KINDS = (("scripts", STEM + "-x"), ("d1", STEM + "-db"), ("r2", STEM + "-bk"), ("kv", STEM + "-kv"), ("hyperdrive", "wp-wfp-" + STEM + "-hd"),
              ("dispatch", STEM), ("queues", STEM + "-q"), ("tokens", STEM + "-cf"))
 
     def setUp(self):
         super().setUp()
-        self.sc = par.Scope(b.PREFIX, STEM, self.lanes.others(b.PREFIX))
+        self.sc = par.Scope(b.PREFIX, self.STEM, self.lanes.others(b.PREFIX))
         self.read = lambda k, i: dict(self.KINDS)[k]   # the name read by id is the same name: that check passes
 
     def gate(self, kind, name, base):
@@ -84,16 +86,16 @@ class F4DeleteGateFailsClosed(B4Case):
                 self.assertFalse([c for c in fc.calls if c[1] == "DELETE"], (kind, label))
 
     def test_delete_obj_refuses_with_no_scope_no_baseline_or_an_empty_baseline(self):
-        b.LIVE.bind("mr1214p-b02")   # ernst's red case: a box is live and no baseline is loaded
+        b.LIVE.bind("cq7k2mp-b02")   # ernst's red case: a box is live and no baseline is loaded
         try:
-            fc = FakeCF({("DELETE", b.DEL_PATHS["scripts"][0] % (PAID, "mr1214p-b02-x")): ok({})}); b.cf = fc
-            for label, args in (("no scope", (None, BV)), ("no baseline", (par.Scope(b.PREFIX, "mr1214p-b02", ()), None)),
-                                ("an empty baseline", (par.Scope(b.PREFIX, "mr1214p-b02", ()), {"names": {}, "ids": {}})),
+            fc = FakeCF({("DELETE", b.DEL_PATHS["scripts"][0] % (PAID, "cq7k2mp-b02-x")): ok({})}); b.cf = fc
+            for label, args in (("no scope", (None, BV)), ("no baseline", (par.Scope(b.PREFIX, "cq7k2mp-b02", ()), None)),
+                                ("an empty baseline", (par.Scope(b.PREFIX, "cq7k2mp-b02", ()), {"names": {}, "ids": {}})),
                                 ("a lane-wide scope while a box is live", (par.Scope(b.PREFIX, None, ()), BV))):
                 with self.assertRaises(b.Refused, msg=label):
-                    b.delete_obj("sweep", "scripts", "mr1214p-b02-x", None, *args)
+                    b.delete_obj("sweep", "scripts", "cq7k2mp-b02-x", None, *args)
             with self.assertRaises(TypeError):
-                b.delete_obj("sweep", "scripts", "mr1214p-b02-x", None)   # no default at all: the arguments are required
+                b.delete_obj("sweep", "scripts", "cq7k2mp-b02-x", None)   # no default at all: the arguments are required
             self.assertFalse([c for c in fc.calls if c[1] == "DELETE"])
         finally:
             b.LIVE.unbind()
@@ -101,9 +103,9 @@ class F4DeleteGateFailsClosed(B4Case):
     def test_check_delete_refuses_no_scope_and_an_empty_or_malformed_baseline(self):
         for base in (None, {}, {"names": {}, "ids": {}}, {"names": [], "ids": {}}):
             with self.assertRaises(b.Refused, msg=base):
-                par.check_delete(self.sc, base, "scripts", STEM + "-x")
+                par.check_delete(self.sc, base, "scripts", self.STEM + "-x")
         with self.assertRaises(b.Refused):
-            par.check_delete(None, BV, "scripts", STEM + "-x")
+            par.check_delete(None, BV, "scripts", self.STEM + "-x")
 
 
 class F6OneZoneLanePerZone(B4Case):
@@ -156,6 +158,8 @@ class TokWorld:
             return 200, {"success": True, "result": {"id": tid, "value": val, "name": body["name"]}}
         if (method, path) == ("GET", base + "/verify"):
             return (200, {"success": True, "result": {"status": "active"}}) if tok in self.alive.values() else (401, {})
+        if method == "GET" and path.startswith(base + "?"):
+            return ok([{"id": tid, "name": self.made[tid]["name"]} for tid in self.alive], result_info={"total_pages": 1})
         if path.startswith(base + "/"):
             tid = path[len(base) + 1:]
             if method == "DELETE":
@@ -166,7 +170,7 @@ class TokWorld:
                 if self.on_item:
                     self.on_item()
                 m = self.made[tid]
-                return ok({"id": tid, "expires_on": m["expires_on"], "policies": [dict(p, permission_groups=[{"id": "g1", "name": "Workers Scripts Write"}]) for p in m["policies"]]})
+                return ok({"id": tid, "name": m["name"], "expires_on": m["expires_on"], "policies": [dict(p, permission_groups=[{"id": "g1", "name": "Workers Scripts Write"}]) for p in m["policies"]]})
         return 404, {}
 
     def posts(self):
@@ -178,7 +182,8 @@ class TokWorld:
 
 class MintCase(B4Case):
     """A box (mr1214p-b02) bound to this thread, the lead's mint cred, and the fake token API."""
-    STEM_B = "mr1214p-b02"
+    TAG = "cq7k2m"
+    STEM_B = "cq7k2mp-b02"
 
     def setUp(self):
         super().setUp()
@@ -324,7 +329,7 @@ class RunJobCase(MintCase):
             return 0, "ok"
         b.box = box
         self.kinds = {"k": {"cf": self.cfg, "doc": "kind-doc:1"}}
-        self.arm_kinds(self.kinds)
+        self.arm_kinds(self.kinds, jobs={"a1": (self.STEM_B, b"echo hi\n")})
         for d in ("state", "results", "creds", "jobs"):
             os.makedirs(os.path.join(b.S, d), exist_ok=True)
 

@@ -100,6 +100,7 @@ def make_receipt_for(lanes, jobs=None, retries=0, mutate=None, files=None, hosts
 
 
 class B4Case(unittest.TestCase):
+    TAG = "mr1214"
     KEYS = ("S", "LOG", "INPUTS", "SPRINT", "JOB", "JOB_ACCT", "RESULTS_ACCT", "JOB_TOKEN_SHAPE", "ACCT_KEY", "OWN_IDS", "BASE_TOKEN_IDS", "BASE_PS_IDS", "SLEEP", "cf", "ps",
             "GROUPS", "ALLOW", "RESULTS_BUCKET", "LANES", "LANE", "PREFIX", "ZONE_ID", "RUN_ROOT", "MAX_BOXES", "PARALLEL")
 
@@ -107,7 +108,7 @@ class B4Case(unittest.TestCase):
         warnings.simplefilter("ignore", ResourceWarning)   # the runner resets filters per test; v3 style json.load(open(...)) is not a defect under test
         self.tmp = tempfile.mkdtemp(prefix="mr1214-test-")
         self._saved = {k: getattr(b, k) for k in self.KEYS}
-        self.lanes_obj = b.synthetic_lanes_obj()
+        self.lanes_obj = b.synthetic_lanes_obj(tag=self.TAG)
         self.lanes = par.parse_lanes(self.lanes_obj)
         b.configure_lane(self.lanes, "p", {}, os.path.join(self.tmp, "run"))
         b.S, b.LOG = self.tmp, os.path.join(self.tmp, "log")

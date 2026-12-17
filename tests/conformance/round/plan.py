@@ -194,6 +194,10 @@ def all_stems(tag, names):
     return [(stem_of(tag, K.BY_NAME[n].lane, K.BY_NAME[n].n), n) for n in names] + spare_stems(tag, names)
 
 
+def plan_stems_bytes(stems):
+    return json.dumps(stems, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
 def plan_matches_record(rec):
     """Owed by ernst #2766 note 3: a plan (or its stems) read back from R2 counts only after it is REBUILT from the inputs and compared. The record is verified by its MAC first (record.open_signed);
     this rebuilds the plan from the record's own sha, mode, kinds and the tag its stems carry, and requires the same stems in the same order with the same kinds. Raises Refused PLAN_RECORD_MISMATCH."""
@@ -204,7 +208,7 @@ def plan_matches_record(rec):
         raise Refused("PLAN_RECORD_MISMATCH", "the record does not rebuild into a plan")
     want = all_stems(tag, r["meta"]["kinds"])
     got = [(e["stem"], e["kind"]) for e in rec["stems"]]
-    if want != got:
+    if plan_stems_bytes(want) != plan_stems_bytes(got):
         raise Refused("PLAN_RECORD_MISMATCH", "the stems of the record are not the stems of the plan rebuilt from its inputs")
     return r
 

@@ -24,14 +24,15 @@ sys.path.insert(0, HERE)
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
 import kinds as K  # noqa: E402
+import plan as P  # noqa: E402
 import record as REC  # noqa: E402
 from kinds import Refused  # noqa: E402
+import parallel as BP  # noqa: E402
 
 ARM_API = "2023-12-30"
 ARM_HOST = "https://management.azure.com"
 MEMBERS = ("conditions.txt", "job.log")        # the only members read from out.tgz, after the scan released the outputs
 MEMBER_MAX = 2 * 1024 * 1024
-PER_PAGE, MAX_PAGES = 50, 40
 
 
 class RoundStore:
@@ -68,6 +69,10 @@ class RoundStore:
         if not opened:
             return None
         rec = opened[0]
+        try:
+            P.plan_matches_record(rec)
+        except Refused as e:
+            raise CO.RecordBad(e.code) from None
         raw = self._read_cstate(CS.key_for(rec["run_id"]))
         try:
             cs = CS.open_signed(raw, self.key, rec["run_id"]) if raw else CS.empty(rec["run_id"], "")
@@ -232,20 +237,13 @@ class BrokerOps:
         return self.b.cf(self.b.readtok("mint.tok"), "DELETE", self._tp("item", tid))[0]
 
     def cf_token_find(self, name):
-        """EVERY id whose token name is `name`, after reading EVERY page. [] only means none after a complete list; a page that is not 200, a list without paging info, or more than
-        MAX_PAGES pages RAISES (teardown keeps the item). The caller deletes each id through the owned rule (ernst #2778 finding 3; MUST 18, 19)."""
-        ids, page = [], 1
-        while True:
-            c, d = self.b.cf(self.b.readtok("mint.tok"), "GET", "%s?page=%d&per_page=%d" % (self._tp("mint"), page, PER_PAGE))
-            info = d.get("result_info") if isinstance(d, dict) else None
-            if c != 200 or not isinstance(d, dict) or not isinstance(d.get("result"), list) or not isinstance(info, dict) or not isinstance(info.get("total_pages"), int):
-                raise Refused("TOKEN_LIST_UNREADABLE", "the token list could not be read")
-            ids += [x.get("id") for x in d["result"] if isinstance(x, dict) and x.get("name") == name and isinstance(x.get("id"), str)]
-            if page >= info["total_pages"]:
-                return ids
-            page += 1
-            if page > MAX_PAGES:
-                raise Refused("TOKEN_LIST_UNREADABLE", "the token list is longer than the page cap")
+        """Return every match or raise if any page cannot be read."""
+        mint = self.b.readtok("mint.tok")
+        base = self._tp("mint")
+        try:
+            return BP.token_ids_by_name(lambda page: self.b.cf(mint, "GET", "%s?page=%d&per_page=50" % (base, page)), name)
+        except BP.Refused:
+            raise Refused("TOKEN_LIST_UNREADABLE", "the token list could not be read") from None
 
     def cf_sweep(self, stem):
         return {"clean": bool(self.b.diff_and_sweep(sweep=True, stem=stem).get("clean"))}
@@ -262,7 +260,7 @@ class BrokerOps:
         return self.b.box_status(stem)
 
     def mark_revoked(self, stem):
-        """The revoke of this process is teardown.Teardown.revoke, which read the token 404: the broker's fetch gate takes that word for the stem (MUST 18)."""
+        """The revoke of this process is teardown.Teardown.revoke, which proved the token name absent from the list before opening the fetch gate (MUST 18)."""
         self.lane(stem)
         self.b.REVOKED.add(stem)
 

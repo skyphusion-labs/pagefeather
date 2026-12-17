@@ -117,7 +117,7 @@ class World:
             pol = [{"effect": "allow", "resources": {"com.cloudflare.api.account.x": "*"}, "permission_groups": [{"id": "g"}]}]
             rows = [{"id": "a" * 32, "name": "lead-mint", "policies": pol, "expires_on": None}, {"id": "b" * 32, "name": "lead-read", "policies": pol}]
             rows += [{"id": t["id"], "name": t["name"], "policies": t["policies"], "expires_on": t["expires_on"]} for t in self.tokens.values() if t["alive"]]
-            return ok(rows)
+            return ok(rows, result_info={"total_pages": 1})
         lists = {base + "/workers/scripts": [dict(id=s, modified_on="2026-01-01T00:00:00Z", etag="e") for s in self.scripts] or [{"id": "resident", "modified_on": "2026-01-01T00:00:00Z", "etag": "e1"}],
                  base + "/storage/kv/namespaces": [{"id": "c" * 32, "title": "kvres"}], base + "/hyperdrive/configs": [{"id": "d" * 32, "name": "hdres", "origin": {"host": self.opt.get("hd_host", "ok.example.com")}}],
                  base + "/r2/buckets": {"buckets": [{"name": "resbucket"}]}, base + "/d1/database": [{"uuid": "d1-uuid-0001", "name": "resdb"}],
