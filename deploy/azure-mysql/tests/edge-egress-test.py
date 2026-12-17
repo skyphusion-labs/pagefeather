@@ -27,7 +27,7 @@ class PublishedEgressTests(unittest.TestCase):
             args = ["edge_egress.py", "bunny-cdn", "--format", "azure-mysql-tfvars", "--output", str(output)]
             with patch.object(sys, "argv", args), patch.object(
                 edge_egress, "published_prefixes",
-                side_effect=lambda source, versions: published_prefixes(source, versions, fetch=fetch),
+                side_effect=lambda source, versions: published_prefixes(source, versions, read_feed=fetch),
             ):
                 edge_egress.main()
             self.assertEqual(json.loads(output.read_text()), {"bunny_ipv4_cidrs": ["8.8.8.8/31", "8.8.8.10/32"]})
@@ -37,6 +37,16 @@ class PublishedEgressTests(unittest.TestCase):
             with self.subTest(items=items), self.assertRaises(ValueError):
                 edge_egress.networks(items, 4)
 
+    def test_cloudflare_uses_the_retry_helper_without_credentials(self):
+        payload = b'{"success":true,"result":{"ipv4_cidrs":["8.8.8.0/24"],"ipv6_cidrs":[]}}'
+        with patch.object(edge_egress.cf_retry, "urlopen", return_value=io.BytesIO(payload)) as retry:
+            self.assertEqual(edge_egress.published_prefixes("cloudflare-hyperdrive", (4,)),
+                             {"ipv4": ["8.8.8.0/24"]})
+        request, = retry.call_args.args
+        self.assertEqual(request.full_url, edge_egress.CLOUDFLARE_IPS)
+        self.assertIsNone(request.get_header("Authorization"))
+        self.assertEqual(retry.call_args.kwargs["opener"], edge_egress.urlopen_no_redirect)
+
     def test_azion_split_families(self):
         def fetch(url, token):
             self.assertEqual(url, edge_egress.AZION_SHIELD)
@@ -44,7 +54,7 @@ class PublishedEgressTests(unittest.TestCase):
             return json.dumps({"data": {"ip_addresses": ["8.8.8.0/24", "2606:4700::/32"]}})
 
         self.assertEqual(
-            edge_egress.published_prefixes("azion-origin-shield", token="fixture-token", fetch=fetch),
+            edge_egress.published_prefixes("azion-origin-shield", token="fixture-token", read_feed=fetch),
             {"ipv4": ["8.8.8.0/24"], "ipv6": ["2606:4700::/32"]},
         )
 
@@ -54,7 +64,7 @@ class PublishedEgressTests(unittest.TestCase):
             raise HTTPError(url, 403, "Forbidden", {}, body)
 
         with self.assertRaisesRegex(ValueError, "Origin Shield subscription"):
-            edge_egress.published_prefixes("azion-origin-shield", token="fixture-token", fetch=fetch)
+            edge_egress.published_prefixes("azion-origin-shield", token="fixture-token", read_feed=fetch)
 
 
 if __name__ == "__main__":

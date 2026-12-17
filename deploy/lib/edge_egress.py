@@ -8,9 +8,16 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tempfile
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import cf_retry
+from http_no_redirect import urlopen_no_redirect
 
 BUNNY_IPV4 = "https://api.bunny.net/system/edgeserverlist/plain"
 BUNNY_IPV6 = "https://api.bunny.net/system/edgeserverlist/ipv6/plain"
@@ -21,16 +28,16 @@ SOURCES = ("bunny-cdn", "cloudflare-hyperdrive", "gcore-cdn", "azion-origin-shie
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        return None
-
-
 def download(url, token=None):
     headers = {"Accept": "application/json, text/plain"}
     if token is not None:
         headers["Authorization"] = "Token " + token
-    with build_opener(NoRedirect()).open(Request(url, headers=headers), timeout=20) as reply:
+    request = Request(url, headers=headers)
+    if url == CLOUDFLARE_IPS:
+        response = cf_retry.urlopen(request, timeout=20, opener=urlopen_no_redirect)
+    else:
+        response = urlopen_no_redirect(request, timeout=20)
+    with response as reply:
         data = reply.read(MAX_RESPONSE_BYTES + 1)
     if len(data) > MAX_RESPONSE_BYTES:
         raise ValueError("The address feed exceeded the response size limit")
@@ -65,9 +72,9 @@ def networks(values, version):
     return [str(network) for network in ipaddress.collapse_addresses(result)]
 
 
-def azion_items(token, fetch):
+def azion_items(token, read_feed):
     try:
-        payload = json.loads(fetch(AZION_SHIELD, token))
+        payload = json.loads(read_feed(AZION_SHIELD, token))
     except HTTPError as error:
         if error.code != 403:
             raise
@@ -82,22 +89,22 @@ def azion_items(token, fetch):
     return {4: [item for item in items if ":" not in item], 6: [item for item in items if ":" in item]}
 
 
-def published_prefixes(source, versions=(4, 6), *, token=None, fetch=download):
+def published_prefixes(source, versions=(4, 6), *, token=None, read_feed=download):
     if source == "bunny-cdn":
         feeds = {4: BUNNY_IPV4, 6: BUNNY_IPV6}
-        values = {version: fetch(feeds[version]).split() for version in versions}
+        values = {version: read_feed(feeds[version]).split() for version in versions}
     elif source == "cloudflare-hyperdrive":
-        payload = json.loads(fetch(CLOUDFLARE_IPS))
+        payload = json.loads(read_feed(CLOUDFLARE_IPS))
         if payload["success"] is not True:
             raise ValueError("Cloudflare did not return its IPv4 and IPv6 lists")
         values = {4: payload["result"]["ipv4_cidrs"], 6: payload["result"]["ipv6_cidrs"]}
     elif source == "gcore-cdn":
-        data = json.loads(fetch(GCORE_IPS))
+        data = json.loads(read_feed(GCORE_IPS))
         values = {4: data["addresses"], 6: data["addresses_v6"]}
     else:
         if source != "azion-origin-shield" or not token:
             raise ValueError("Choose a documented source and supply the required credentials")
-        values = azion_items(token, fetch)
+        values = azion_items(token, read_feed)
     return {f"ipv{version}": networks(values[version], version) for version in versions}
 
 
