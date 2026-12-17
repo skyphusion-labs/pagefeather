@@ -1228,6 +1228,19 @@ provider still need verification.
 
 [FastEdge Azure MySQL read guard results](results-raw/wasi-gcore-azure-read-guard-2026-12-16.json)
 
+## Persistent Azion staging
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Dedicated Azion staging MySQL infrastructure | Azure Database for MySQL and Cloudflare Hyperdrive | 2026-12-17 | 4.107.0 | Apply `deploy/azure-mysql/azion-staging.tfvars` with isolated state. Create the staged schema user and check the Hyperdrive binding. | Azure applied 22 creates with zero changes and deletions. The B1ms server had 15 firewall rules after bootstrap, no operator rule remaining, verified MySQL TLS, and disabled Hyperdrive query caching. |
+| Persistent SQLite staging site | Azion hosted and Cloudflare Workers | 2026-12-17 | 4.107.0 | Run `staging.py verify-site` and `verify-admin` on revision `46f249f54f9d5493`, then `backup-sqlite`. | Post publish and independent readback passed. Checkout and order readback passed. WordPress issued an admin session. Media bytes matched in a separate read. Snapshot revision 54 passed SQLite integrity verification. |
+| Persistent SQLite cron and mail handoff | Azion hosted, Cloudflare Workers, and SMTP2GO | 2026-12-17 | 4.107.0 | Run `staging.py verify-ops` with rollback journaling on revision `052f4ab4e5afd668`. Then run `deliver-proof` with a scoped send credential. | The cache value survived a new request. A WordPress event persisted its completion and a separate lookup found the captured mail. The mail provider recorded one delivered test message. The send credential and Worker secret bindings were removed. |
+| Persistent managed MySQL staging site | Azion hosted, Azure Database for MySQL, and Cloudflare Workers | 2026-12-17 | 4.107.0 | Run `staging.py verify-site` and `verify-admin` on revision `e99aca1fb9bc843e`. | Post publish, independent readback, checkout and order readback passed. WordPress issued an admin session. Media bytes matched in a separate read. |
+| Persistent managed MySQL initial cron check | Azion hosted, Azure Database for MySQL, and Cloudflare Workers | 2026-12-17 | 4.107.0 | Run `staging-loop.sh` on the initial managed MySQL deployment. | The cross-request cache check passed. The six-minute wait for the WordPress event and captured mail expired. Cloudflare scheduler logs identified an unsupported redirect mode in the scheduled fetch. |
+| Persistent managed MySQL cron and mail handoff recheck | Azion hosted, Azure Database for MySQL, and Cloudflare Workers | 2026-12-17 | 4.107.0 | Run `staging.py verify-ops` for a completed WordPress event on revision `e99aca1fb9bc843e`. | The WordPress event's completion and mail handoff persisted in MySQL. The separate operations Worker confirmed its mail receipt and the cache value survived a separate request. Manual ticks drove the WordPress runner in this check. |
+| Persistent managed MySQL scheduled cron | Azion hosted, Azure Database for MySQL, and Cloudflare Workers | 2026-12-17 | 4.107.0 | Run `staging.py verify-ops` with the redirect fix on gateway version `2b9673bb-5eef-4c56-bc48-bceed9dd72ab` and Azion revision `6041f01ffa1538f3`. | The scheduled Worker completed without an exception. The queued WordPress event persisted and the mail receipt and cross-request cache hit passed. The same Azion revision also passed admin, site, checkout, and media checks. |
+| Persistent SQLite scheduled cron | Azion hosted and Cloudflare Workers | 2026-12-17 | 4.107.0 | Run `staging.py verify-ops` with the redirect fix on gateway version `ba55f9ee-7384-4404-a06d-45dd1a497280` and Azion revision `46f249f54f9d5493`. | The scheduled Worker completed without an exception after older eligible jobs drained. The new WordPress event persisted in the snapshot, and separate mail receipt and object-cache readback passed. |
+
 ## Azion Functions hosted probe
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |

@@ -17,6 +17,7 @@ python3 - "$archive" "$output/site-config.mjs" "$LEAN_BASE_URL/$LEAN_WASM_ASSET"
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 archive, output, wasm_url, wasm_hash, site_url = sys.argv[1:]
@@ -30,6 +31,13 @@ config = {
     "wooUrl": "https://downloads.wordpress.org/plugin/woocommerce.11.2.1.zip",
     "wooHash": "5317434cb381b5fdc7c1dd6ee258324f08c390976aaf8d1199f2a0e9a3ab8586",
 }
+woo_archive = os.environ.get("PF_AZION_WOO_ARCHIVE")
+woo_url = os.environ.get("PF_AZION_WOO_URL")
+if woo_archive or woo_url:
+    if not woo_archive or not woo_url or not woo_url.startswith("https://"):
+        raise SystemExit("Set both the WooCommerce archive and its HTTPS URL")
+    config["wooUrl"] = woo_url
+    config["wooHash"] = hashlib.sha256(Path(woo_archive).read_bytes()).hexdigest()
 Path(output).write_text("export const config = " + json.dumps(config) + ";\n")
 PY
 cat > "$output/node-only.mjs" <<'NODE_ONLY'
