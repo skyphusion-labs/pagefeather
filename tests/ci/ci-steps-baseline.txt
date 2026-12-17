@@ -238,6 +238,8 @@ c1 rollout wait tests
 c1 boot log watch tests
 terraform test of the bunny and ssh-source roots, providers mocked (#1867)
 deploy Terraform locks hold every platform's hashes (issue #1382)
+uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5
+Azion v6 Terraform provider tests
 uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=26]
 research/bunny-edge tests (#1867)
 research/wasi-edge tests
