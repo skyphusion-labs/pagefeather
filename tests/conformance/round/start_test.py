@@ -6,6 +6,7 @@ running the real box-job.sh dry run against its own fakes). Fake: Cloudflare, Vu
 path; the first canary round is the real check (stated in the PR).
 """
 import base64
+import contextlib
 import io
 import json
 import os
@@ -13,6 +14,7 @@ import re
 import sys
 import tempfile
 import shutil
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -619,7 +621,6 @@ check("START deletes its probe when the second create raises",
       isinstance(res, T.Stop) and res.step == "lock" and res.code == "STORE_LOCK_UNREADABLE" and not w.r2 and not w.tokens)
 
 # ============ 6e. one exception of any kind prints a fixed code, never a traceback (ernst N2) ============================================
-import contextlib
 gh_out = os.path.join(TMP, "gh_output")
 saved_env = os.environ.get("GITHUB_OUTPUT")
 os.environ["GITHUB_OUTPUT"] = gh_out
@@ -637,6 +638,34 @@ finally:
         os.environ["GITHUB_OUTPUT"] = saved_env
 check("an exception that is not a Stop: exit 1, one REFUSED line with INTERNAL_ERROR, no exception text, no traceback", rc == 1 and "INTERNAL_ERROR" in buf.getvalue()
       and "LEAKME" not in buf.getvalue() and "Traceback" not in buf.getvalue() and "LEAKME" not in open(gh_out).read() and "refusal_code=INTERNAL_ERROR" in open(gh_out).read())
+
+# A failed child report reaches the START log and the step output as a fixed check name.
+preflight_plan = T.P.make_plan(TAG, SHA, "canary", "w-site-import")["plan"]
+for row, expected in (
+    ("dry-run w-site-import", "dry-run w-site-import"),
+    ("plan", "plan"),
+    ("other-check w-site-import", "unlisted"),
+    ("dry-run p-paid-dosql", "unlisted"),
+    ("dry-run w-site-import!", "unlisted"),
+    (None, "unlisted"),
+):
+    report = "FAIL dry-run w-site-import: report-value\n"
+    if row is not None:
+        report += "\nPREFLIGHT FAILED: 2 of 139 check(s) failed.\n  - %s\n  - plan\n" % row
+    child = T.subprocess.CompletedProcess([], 1, stdout=report, stderr="")
+    buf = io.StringIO()
+    with tempfile.TemporaryDirectory(dir=TMP) as root:
+        output = os.path.join(root, "output")
+        ctx = T.Ctx({}, LS.Out(stream=buf, summary_path=""), run_root=root)
+        with patch.object(T, "Ctx", return_value=ctx), patch.object(T.subprocess, "run", return_value=child), patch.object(
+            T, "_run", side_effect=lambda ctx, st: T.run_preflight(preflight_plan, b"", {}, root)
+        ), patch.dict(os.environ, {"GITHUB_OUTPUT": output}), contextlib.redirect_stdout(buf):
+            rc = T.main(["start"], {})
+        with open(output) as f:
+            outputs = f.read().splitlines()
+    check("preflight failure detail is %s for %r" % (expected, row),
+          rc == 1 and buf.getvalue() == "REFUSED step=preflight code=PREFLIGHT_FAILED detail=%s\n" % expected
+          and outputs == ["refusal_code=PREFLIGHT_FAILED", "refusal_step=preflight", "refusal_detail=" + expected])
 
 # ============ 6f. a resource group that is not set refuses before any cloud call (ernst N3) ===============================================
 srv = K.AZURE_SERVERS[0]

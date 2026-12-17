@@ -4,7 +4,7 @@
   mask_forms(v)        the forms GitHub does not mask by itself: the value, its base64 (standard, urlsafe, with and without padding) and its percent-encoding. (GitHub masks the exact value only.)
   Out.mask(*values)    prints `::add-mask::<form>` for each form BEFORE the value is used for anything else (25a). A value of fewer than 6 characters is refused (a short mask hides other text).
   Out.say(text)        one log line; ids cut to 8 characters (25c), text cut and stripped to printable ASCII, workflow commands (`::`) and `@` and backticks and `#` removed.
-  Out.refuse(step, code)   the ONE way a refusal reaches the log and the job summary: a step name and a fixed code, never an exception string (25e).
+  Out.refuse(step, code, detail=None)   the ONE way a refusal reaches the log and the job summary: a step name, fixed code and optional detail, never an exception string (25e).
   masking_cf(cf, out)  wraps broker.cf: the answer of a token CREATE (POST .../tokens) is masked the moment it returns, before the broker stores or uses its `value`.
 
 No shell tracing, no response dump and no verbose curl exist in START: a test greps the source for each.
@@ -18,6 +18,7 @@ import urllib.parse
 ID_RUN = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{8})(?:[0-9A-Fa-f]{24,}|-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(?![0-9A-Fa-f])")
 CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,47}$")
 STEP_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,39}$")
+DETAIL_RE = re.compile(r"[a-z0-9-]+( [a-z0-9-]+)?")
 MIN_MASK = 6
 
 
@@ -68,11 +69,14 @@ class Out:
     def say(self, text):
         self._w(clean(text))
 
-    def refuse(self, step, code):
+    def refuse(self, step, code, detail=None):
         step = step if isinstance(step, str) and STEP_RE.fullmatch(step) else "unknown"
         code = code if isinstance(code, str) and CODE_RE.fullmatch(code) else "UNCODED"
-        self._w("REFUSED step=%s code=%s" % (step, code))
-        self.summary("START refused at step `%s`, code `%s`. Nothing it made is left, or the round is open and COLLECT sweeps it." % (step, code))
+        if not isinstance(detail, str) or not DETAIL_RE.fullmatch(detail):
+            detail = None
+        self._w("REFUSED step=%s code=%s" % (step, code) + (" detail=" + detail if detail else ""))
+        suffix = ", detail `%s`" % detail if detail else ""
+        self.summary("START refused at step `%s`, code `%s`%s. Nothing it made is left, or the round is open and COLLECT sweeps it." % (step, code, suffix))
 
     def summary(self, text):
         if not self.summary_path:

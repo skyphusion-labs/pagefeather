@@ -1,12 +1,16 @@
 #!/bin/bash
 # preflight fake of deploy/wfp/site: add and remove only touch a marker under the job root.
 st=${PF_PREFLIGHT_ROOT:?}/fake-state; mkdir -p "$st"
+post_check() {
+  if [ "${POST_CHECK:-1}" = 0 ]; then echo "site $1: the post-install check is SKIPPED (POST_CHECK=0)"; fi
+}
 case "${1:-}" in
   add) [ -n "${2:-}" ] || exit 2
-    { echo "create site $2"; }   # the shared pieces and the state bucket are made by the box before any site (up.sh, state-bucket), never by site add >> "$PF_PREFLIGHT_ROOT/calls.log"
-    : > "$st/$2"; printf '%s' "${MYSQL_DATABASE:-}" > "$st/db-$2"; echo "build id fake"; exit 0 ;;
+    # The box makes the shared pieces and state bucket before any site.
+    echo "create site $2" >> "$PF_PREFLIGHT_ROOT/calls.log"
+    : > "$st/$2"; printf '%s' "${MYSQL_DATABASE:-}" > "$st/db-$2"; echo "build id fake"; post_check "$2"; exit 0 ;;
   update) [ -n "${2:-}" ] && [ -e "$st/$2" ] || { echo "no site ${2:-} (run site add first)" >&2; exit 2; }
-    echo "update site $2" >> "$PF_PREFLIGHT_ROOT/calls.log"; echo "site $2: updated"; echo "build id fake"; exit 0 ;;
+    echo "update site $2" >> "$PF_PREFLIGHT_ROOT/calls.log"; echo "site $2: updated"; echo "build id fake"; post_check "$2"; exit 0 ;;
   import) [ -n "${2:-}" ] || exit 2; [ -e "$st/$2" ] || exit 2; echo "import into site $2" >> "$PF_PREFLIGHT_ROOT/calls.log"
     if [ -n "${DRY_RUN:-}" ]; then echo "NOT IN THE BUILD (preflight fake of the first dry run)"; exit 1; fi
     [ -s "${DUMP:-}" ] && [ -s "${CONTENT:-}" ] || { echo "site import: no DUMP or CONTENT file"; exit 2; }; echo "site import $2: done"; exit 0 ;;

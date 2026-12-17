@@ -29,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BROKER_DIR = os.path.join(os.path.dirname(HERE), "broker")
 sys.path.insert(0, HERE)
 sys.path.insert(0, BROKER_DIR)
+sys.path.insert(0, os.path.dirname(HERE))
 import kinds as K  # noqa: E402
 from kinds import Refused  # noqa: E402
 import plan as P  # noqa: E402
@@ -45,6 +46,7 @@ import render as RN  # noqa: E402
 import broker as b  # noqa: E402
 import config as BC  # noqa: E402
 import pins  # noqa: E402
+from preflight_checks import CHECK_KINDS  # noqa: E402
 
 SECRET_NAMES = ["CF_MINT_TOKEN", "CF_READ_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY",
                 "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"] + [BC.azure_secret_name(s) for s in K.AZURE_SERVERS]
@@ -174,6 +176,20 @@ def load_record(store, key, run_id):
 
 
 # ---- the offline preflight -------------------------------------------------------------------------------------------------
+def preflight_detail(report, plan):
+    # Read only the first bullet in the final failure summary.
+    _, _, summary = ("\n" + report).rpartition("\nPREFLIGHT FAILED: ")
+    _, _, bullets = summary.partition("\n")
+    first, _, _ = bullets.partition("\n")
+    if first.startswith("  - "):
+        name = first[4:]
+        kind, space, job = name.partition(" ")
+        if (LS.DETAIL_RE.fullmatch(name) and kind in CHECK_KINDS
+                and (not space or any(job == entry["name"] for entry in plan["jobs"]))):
+            return name
+    return "unlisted"
+
+
 def run_preflight(plan, lanes_bytes, kinds_bytes, run_root):
     """The real preflight (tests/conformance/preflight.py) in a child process with a SCRUBBED environment: no secret reaches it. Returns the receipt dict it wrote. kinds_bytes: {lane: bytes}."""
     d = os.path.join(run_root, "preflight-plan")
@@ -198,7 +214,7 @@ def run_preflight(plan, lanes_bytes, kinds_bytes, run_root):
     with open(os.path.join(d, "report.txt"), "w") as f:     # kept in the private run root, never echoed
         f.write(r.stdout[-20000:] + r.stderr[-5000:])
     if r.returncode != 0 or not os.path.isfile(rp):
-        raise Stop("preflight", "PREFLIGHT_FAILED")   # the report is not echoed: a job text can hold a name
+        raise Stop("preflight", "PREFLIGHT_FAILED", detail=preflight_detail(r.stdout, plan))
     try:
         return json.load(open(rp))
     except (OSError, ValueError):
@@ -387,7 +403,7 @@ def run_start(ctx):
         try:
             return _run(ctx, st)
         except Stop as stop:
-            out.refuse(stop.step, stop.code)
+            out.refuse(stop.step, stop.code, stop.detail)
             _teardown_after(ctx, st, out)
             raise
         except Exception:
@@ -558,7 +574,11 @@ def _gh_output(**kv):
     path = os.environ.get("GITHUB_OUTPUT")
     if not path:
         return
-    ok = {"merged": r"(merged|unmerged)", "tag": K.TAG_RE.pattern, "run_id": R.RUN_ID_RE.pattern, "refusal_code": LS.CODE_RE.pattern, "refusal_detail": r"[A-Z][A-Z0-9_]{1,63}", "refusal_step": LS.STEP_RE.pattern}
+    ok = {
+        "merged": r"(merged|unmerged)", "tag": K.TAG_RE.pattern, "run_id": R.RUN_ID_RE.pattern,
+        "refusal_code": LS.CODE_RE.pattern, "refusal_step": LS.STEP_RE.pattern,
+        "refusal_detail": r"(?:[A-Z][A-Z0-9_]{1,63}|" + LS.DETAIL_RE.pattern + ")",
+    }
     with open(path, "a") as f:
         for k, v in kv.items():
             if k in ok and isinstance(v, str) and re.fullmatch(ok[k], v):   # only a fixed grammar reaches the output file
@@ -584,7 +604,7 @@ def main(argv, env):
         return 2
     except Stop as s:
         if mode != "start":      # run_start printed its own refusal
-            out.refuse(s.step, s.code)
+            out.refuse(s.step, s.code, s.detail)
         _gh_output(refusal_code=s.code, refusal_step=s.step, refusal_detail=s.detail or "")
         return 1
     except Exception:
