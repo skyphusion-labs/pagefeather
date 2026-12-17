@@ -2,8 +2,8 @@
 
 This research path packages WordPress and optional WooCommerce with the
 [Pagefeather WASIX engine](../../engine/wasix/README.md). It uses native
-PHP MySQL with certificate and hostname verification against Azure
-Database for MySQL. The generated Wasmer hostname serves the site.
+PHP MySQL with certificate and hostname verification for an external
+database. The generated Wasmer hostname serves the site.
 
 The [live engine and Azure results](../../docs/results.md#wasix-wordpress-and-woocommerce-on-azure-mysql)
 cover a WordPress install and a WooCommerce Store API checkout. This
@@ -30,6 +30,29 @@ user, server, and firewall under your control. The default CA is the
 repo's pinned Azure root. Supply your Azure CA bundle with `--ca-file`
 if the server uses a different documented chain.
 
+## Use an existing MySQL database
+
+Create an empty schema and a TLS-only user scoped to it. Save the connection
+as an owner-only JSON file with `host`, `port`, `database`, `user`, and
+`password`. Set `host` to the DNS name in the server certificate and `port`
+to an integer. Provide the PEM bundle that trusts that endpoint.
+
+Pass `--mysql-config "$scratch/mysql.json" --mysql-ca "$scratch/mysql-ca.pem"`
+to `prepare`. These are the same connection options as the
+[Bunny deployment](../../deploy/bunny/README.md#choose-a-deployment-path).
+The existing `--ca-file` spelling also works. The deployer connects to your
+managed endpoint and leaves the database under your control. For the Aurora
+research run, see the
+[disposable Aurora setup](../aurora-edge/README.md).
+
+For PlanetScale, use the direct regional endpoint and a trusted public CA.
+A Cloudflare-billed database uses the same direct connection file. The
+[Cloudflare billing signature](https://developers.cloudflare.com/api/hyperdrive/methods/create-database-signature/)
+authorizes database creation. It is separate from the site's MySQL transport.
+PlanetScale requires TLS. Its Vitess session leaves the cipher field blank,
+so the Wasmer probe records its managed TLS mode when the verified connection
+uses a PlanetScale regional hostname.
+
 ## Try Wasmer-managed MySQL
 
 For a disposable experiment, replace `--azure-credentials` with
@@ -37,7 +60,7 @@ For a disposable experiment, replace `--azure-credentials` with
 database credentials when it deploys the app. The managed option
 requires TLS, with certificate chain verification disabled for
 Wasmer's private CA. For certificate and hostname verification,
-use the Azure path. [Wasmer database connection details](https://docs.wasmer.io/edge/learn/databases/#connect-to-your-database)
+use an external MySQL endpoint. [Wasmer database connection details](https://docs.wasmer.io/edge/learn/databases/#connect-to-your-database)
 
 Stage the app before running backup or restore. The workstation
 needs network access to the managed database endpoint. The transfer
@@ -68,11 +91,9 @@ python3 research/wasmer-edge/deploy-example.py egress "$scratch/site"
 ```
 
 Stage-only deploys the runtime and saves the app secrets. It leaves
-WordPress uninstalled so you can configure the Azure firewall first.
-Allow the observed Wasmer source addresses as individual rules. The
-egress command samples one outbound HTTPS request. The live test saw
-two addresses across deployments. Check the MySQL connection before
-relying on an observed address.
+WordPress uninstalled so you can confirm the database network path before
+installing. The egress command samples an outbound HTTPS request for
+diagnostics. Use a documented access path for the database connection.
 
 ```sh
 python3 research/wasmer-edge/deploy-example.py deploy "$scratch/site"
@@ -125,28 +146,26 @@ plan before depending on these options.
 
 ## Collect Azure firewall addresses
 
-`firewall-plan` samples HTTPS egress at the generated hostname and
-any preview versions you name. It also includes a client IPv4 when
-the MySQL server reports that it denied that address. Standard output
-is a Terraform JSON fragment. Use `--existing` to retain addresses
-from the previous fragment.
+`firewall-plan` is an egress diagnostic for test sites. It samples HTTPS
+egress at the generated hostname and any preview versions you name. It also
+reports a client IPv4 address if the MySQL server reports a refusal.
 
 ```sh
 python3 research/wasmer-edge/deploy-example.py firewall-plan "$scratch/site" \
-  --version "$preview_version" > "$scratch/wasmer-egress.tfvars.json"
+  --version "$preview_version"
 ```
 
-Omit `--version` when you only have the primary app. Pass the fragment
-as an extra `-var-file` to the [Azure MySQL Terraform module](../../deploy/azure-mysql/README.md).
-Review the plan before applying it. The module adds an individual rule
-for each address and still counts the Cloudflare rules against the
-same rule limit.
+Omit `--version` when you only have the primary app. Keep the output with the
+test evidence. A production allowlist needs a documented egress range for
+the MySQL connection path. Wasmer's published
+[region list](https://docs.wasmer.io/edge/learn/regions/) gives available
+regions. HTTPS and MySQL can take different network paths.
 
-These are observations from the sampled requests. Wasmer's published
-[region list](https://docs.wasmer.io/edge/learn/regions/) does not
-provide a stable outbound CIDR list. HTTPS and MySQL can take different
-network paths. Check the MySQL connection after applying any firewall
-change, including from a preview before activating it.
+The [disposable Aurora test](../aurora-edge/README.md#public-mysql-ingress-for-wasmer-and-fastedge-tests)
+uses a public IPv4 rule on the TLS router as an exception to our standard
+practice of using stable, documented source ranges. Wasmer does not publish
+ranges for direct MySQL egress. The exception includes flow logging and a
+private Aurora writer.
 
 ## Diagnose a staged or deployed site
 
@@ -156,7 +175,7 @@ python3 research/wasmer-edge/deploy-example.py check "$scratch/site" --diagnose
 
 This read-only command returns JSON and exits nonzero when a check
 fails. It checks the generated and custom hostnames, the authenticated
-PHP runtime, and the Azure MySQL TLS connection. If MySQL is available,
+PHP runtime, and the MySQL TLS connection. If MySQL is available,
 it reports whether WordPress is installed and whether the live
 versions and stored site origin match. It also reports the Wasmer
 uploads volume and any unfinished recovery or release switch.

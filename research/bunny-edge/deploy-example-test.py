@@ -278,6 +278,25 @@ class ExampleTest(unittest.TestCase):
                   self.assertRaises(ValueError)):
                 example.check_external_mysql(credentials, ca)
 
+    def test_planetscale_preflight_reads_the_vitess_keyspace_scope(self):
+        config = self.directory / 'planet.json'
+        ca = self.directory / 'ca.pem'
+        config.write_text(json.dumps({
+            'host': 'us-east.connect.psdb.cloud', 'port': 3306, 'database': 'my-store',
+            'user': 'fixture-user', 'password': 'fixture-password',
+        }))
+        config.chmod(0o600)
+        ca.write_text('-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n')
+        row = example.external_mysql_config(config, ca)
+        simulated_grants = 'my-store\t0\nGRANT ALL PRIVILEGES ON *.* TO vt_app@localhost'
+        with patch.object(example, 'command', side_effect=[
+                simulated_grants, '8.0.30-Vitess\ninformation_schema\nmy-store']):
+            example.check_external_mysql(row, ca)
+        with patch.object(example, 'command', side_effect=[
+                simulated_grants, '8.0.30-Vitess\ninformation_schema\nmy-store\nother-store']):
+            with self.assertRaisesRegex(ValueError, 'one accessible site database'):
+                example.check_external_mysql(row, ca)
+
     def test_optimizer_config_requires_a_private_complete_credential_file(self):
         config = self.directory / 'optimizer.json'
         values = {

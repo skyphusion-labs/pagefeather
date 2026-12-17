@@ -27,6 +27,8 @@ lifecycle = import_module("terraform-lifecycle")
 live = check.live
 source = Path(__file__).resolve().parent
 key_pattern = re.compile(r"[a-f0-9]{64}")
+worker_origin = re.compile(r"https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev")
+mysql_origin = re.compile(r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
 def write_json(path, value):
@@ -62,11 +64,14 @@ def bridge_settings(path, kind):
     if len(data) > limit:
         raise ValueError("The bridge config file exceeds 64 KiB")
     config = json.loads(data)
-    if (not isinstance(config, dict)
-            or not isinstance(config.get("origin"), str) or not isinstance(config.get("secret"), str)
-            or not re.fullmatch(r"https://pf-wasi-db-[a-f0-9]{12}\.[a-z0-9-]+\.workers\.dev", config.get("origin", ""))
-            or not key_pattern.fullmatch(config.get("secret", ""))):
-        raise ValueError("The bridge needs a generated workers.dev origin and a 64-digit hexadecimal secret")
+    if not isinstance(config, dict) or not isinstance(config.get("origin"), str):
+        raise ValueError("Supply a bridge HTTPS origin")
+    origin = config["origin"]
+    allowed = worker_origin if kind == "sqlite" else mysql_origin
+    if len(origin) > len("https://") + 253 or not allowed.fullmatch(origin):
+        raise ValueError("Supply a bare HTTPS origin for the chosen bridge")
+    if not isinstance(config.get("secret"), str) or not key_pattern.fullmatch(config["secret"]):
+        raise ValueError("The bridge needs a 64-digit hexadecimal secret")
     if kind == "mysql" and not all(isinstance(config.get(field), str) and config[field]
                                    for field in ("database", "marker", "title")):
         raise ValueError("A MySQL bridge config needs its database, marker and WordPress post title")
@@ -262,9 +267,10 @@ def add(run, api, token, args):
         state["secret_ids"][key] = live.resource_id(secret)
         write_json(run / "site.json", state)
     mode = "PF_WASI_SITE" if args.kind == "sqlite" else "PF_WASI_MYSQL"
+    origin_env = "PF_DURABLE_ORIGIN" if worker_origin.fullmatch(config["origin"]) else "PF_MYSQL_ORIGIN"
     write_json(scope / "deployment.auto.tfvars.json", {
         "name": state["name"], "artifact": str(run / version["path"]), "secret_ids": state["secret_ids"],
-        "environment": {mode: "1", "PF_WASI_BINARY_SEED": "1", "PF_DURABLE_ORIGIN": config["origin"]},
+        "environment": {mode: "1", "PF_WASI_BINARY_SEED": "1", origin_env: config["origin"]},
     })
     terraform_apply(run, token, version)
     origin = health(run, api, state, wait=True)

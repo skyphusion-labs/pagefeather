@@ -196,9 +196,12 @@ off the public asset pull zone.
 For MySQL, create a dedicated resource group and an empty schema. Give a
 site user access to that schema only. The fixture needs SELECT, INSERT,
 UPDATE, DELETE, CREATE, DROP, ALTER, and INDEX. Require TLS. Configure the
-Azure firewall for the installing workstation and the Bunny addresses used
-by the site. Check observed egress against the published address feed.
-Log the time each Azure firewall change takes to become effective. [Bunny IPv4 feed](https://api.bunny.net/system/edgeserverlist/plain) and [Azure firewall rules](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-networking-public)
+Azure firewall for the installing workstation. Use the
+[provider feed plan](../../deploy/azure-mysql/README.md#plan-a-bunny-allowlist-from-the-provider-feed)
+for the Bunny CDN ranges used in the fixture. Keep addresses observed in
+test requests with the test evidence. Log the time each Azure firewall
+change takes to become effective.
+[Azure firewall rules](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-networking-public)
 
 For the SQLite arm, create a fresh Bunny Database and a short-lived
 full-access token. Use the database's `/v2/pipeline` endpoint.

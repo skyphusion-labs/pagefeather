@@ -128,6 +128,12 @@ variable "firewall_open_all" {
   default     = false
 }
 
+variable "firewall_cloudflare" {
+  description = "Include Cloudflare's published Hyperdrive IPv4 ranges. Disable this for a server that has no Hyperdrive clients."
+  type        = bool
+  default     = true
+}
+
 variable "bunny_ipv4_addresses" {
   description = "Exact published Bunny egress IPv4 addresses used by the site and its QStash delivery region. Each address adds one Azure firewall rule."
   type        = set(string)
@@ -145,8 +151,32 @@ variable "bunny_ipv4_addresses" {
   }
 }
 
+variable "bunny_ipv4_cidrs" {
+  description = "Losslessly combined Bunny CDN IPv4 prefixes from the provider feed. Each prefix adds one Azure firewall rule."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for prefix in var.bunny_ipv4_cidrs : try(
+        cidrnetmask(prefix) != "0.0.0.0"
+        && tonumber(split("/", prefix)[1]) >= 24
+        && cidrhost(prefix, 0) == split("/", prefix)[0]
+        && cidrhost(prefix, 0) != "0.0.0.0"
+        && cidrhost(prefix, -1) != "255.255.255.255",
+        false
+      )
+    ])
+    error_message = "Use canonical IPv4 CIDRs from /24 to /32 and exclude 0.0.0.0 and 255.255.255.255."
+  }
+  validation {
+    condition     = !var.firewall_open_all || length(var.bunny_ipv4_cidrs) == 0
+    error_message = "Set firewall_open_all to false before configuring Bunny firewall ranges."
+  }
+}
+
 variable "additional_firewall_ipv4" {
-  description = "Extra individual IPv4 source addresses added to the Cloudflare allowlist."
+  description = "Extra individual IPv4 source addresses added to the firewall allowlist."
   type        = set(string)
   default     = []
 

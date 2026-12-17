@@ -1,0 +1,209 @@
+{
+  "date_utc": "2026-12-17",
+  "change_request": 2854,
+  "database": {
+    "region": "us-east-1",
+    "engine": "Aurora MySQL 3.10.6 Serverless v2",
+    "writer_public": false,
+    "router_ingress": "0.0.0.0/0 for TCP 3306 only",
+    "router_flow_log": {
+      "configuration": "ALL",
+      "delivery": "SUCCESS",
+      "accepted_mysql_entries_observed": true
+    },
+    "router_instance_status_before_vm_free_tests": "terminated"
+  },
+  "bunny": {
+    "wordpress": "7.2",
+    "script_input_sha256": "a0c83981ac6fa2edf3368b030c87e61ac08eca11e628bfb85fc0d14adedf61fc",
+    "http": {
+      "publish": 201,
+      "post_read": 200,
+      "cart_add": 201,
+      "checkout": 200,
+      "order_read": 200
+    },
+    "aurora_post": {
+      "id": 13,
+      "status": "publish"
+    },
+    "aurora_order": {
+      "id": 14,
+      "status": "wc-on-hold",
+      "payment": "bacs"
+    }
+  },
+  "wasmer": {
+    "release": "62c2b85da527d940cbee6928",
+    "engine_sha256": "7b02f16be3f222be39346deb04cc5b603a82554380fcefd256bd63e9f66e3796",
+    "wordpress": "7.2",
+    "woocommerce": "11.2.1",
+    "tls_cipher": "TLS_AES_256_GCM_SHA384",
+    "http": {
+      "publish": 201,
+      "post_read": 200,
+      "cart_add": 201,
+      "checkout": 200,
+      "order_read": 200
+    },
+    "aurora_post": {
+      "id": 11,
+      "status": "publish"
+    },
+    "aurora_order": {
+      "id": 12,
+      "status": "wc-on-hold",
+      "payment": "bacs"
+    }
+  },
+  "fastedge": {
+    "first_build": "6f66dd0ec78c",
+    "first_sha256": "fdbb36e736d1f6e2f3173ae7db52deee3dced6ec5c3cd87813aa8dda6f46c6af",
+    "revised_build": "5ac7868a6199",
+    "revised_sha256": "9d9bd0a3816219b53b7c483bb970377234c8fd670cb0dad82bc37aa27f9f4948",
+    "bunny_relay_direct_control": {
+      "invalid": 400,
+      "commit": 200,
+      "revision_readback_matches": true
+    },
+    "bunny_relay_first_build_commit_http": [
+      502,
+      502
+    ],
+    "bunny_relay_revised_build": {
+      "commit_http": 532,
+      "database_state": "committed"
+    },
+    "lambda_relay_direct_control": {
+      "wrong_bearer": 404,
+      "schema_read": 200
+    },
+    "lambda_relay_multi_statement": {
+      "commit": 200,
+      "identical": 409,
+      "stale": 409,
+      "competing": [
+        200,
+        532
+      ]
+    },
+    "lambda_relay_atomic_first": {
+      "invalid": 532
+    },
+    "lambda_relay_atomic_second": {
+      "invalid": 400,
+      "commit": 532,
+      "database_state": "committed"
+    },
+    "lambda_relay_atomic_third": {
+      "read_method": 404,
+      "unauthorized": 404,
+      "invalid": 400,
+      "commit": 200,
+      "identical": 409,
+      "stale": 409,
+      "competing": [
+        200,
+        409
+      ],
+      "independent_winner_readback": true,
+      "homepage": [
+        502,
+        502,
+        502,
+        502,
+        502
+      ]
+    },
+    "lambda_relay_php_authority_retry": {
+      "build": "8c7065c7fdde",
+      "sha256": "7ee2ecb2642b628c257dae7db52deee3dced6ec5c3cd87813aa8dda6f46c6af",
+      "transactions": [
+        200,
+        409,
+        409,
+        200,
+        409
+      ],
+      "independent_winner_readback": true,
+      "homepage": [
+        502,
+        502,
+        502,
+        502,
+        502
+      ]
+    }
+  },
+  "planetscale": {
+    "create": "Rejected at payment verification",
+    "database_present_after_attempt": false,
+    "cloudflare_billed_create": {
+      "confirmed": true,
+      "direct_tls": true,
+      "plaintext_refused": true,
+      "requires_hyperdrive": false
+    },
+    "bunny": {
+      "publish_http": 201,
+      "post_read_http": 200,
+      "checkout_http": 200,
+      "order_read_http": 200,
+      "post_id": 13,
+      "order_id": 14,
+      "order_status": "wc-on-hold",
+      "payment": "bacs",
+      "vm_required": false
+    },
+    "fastedge": {
+      "build": "9c283b1be978",
+      "artifact_sha256": "c3ff44d6393a30def7bc9a49a846a7262f872c5d87b04f234e80899b469aad9d",
+      "sql_probe_http": 200,
+      "sql_binary_hex": "00ff80c32800",
+      "commit_http": 200,
+      "independent_commit_readback": true,
+      "identical_request_http": 532,
+      "identical_request_internal_status": "3010",
+      "homepage": [
+        532,
+        532,
+        532
+      ],
+      "vm_required": false
+    },
+    "wasmer": {
+      "first_probe_http": 502,
+      "verified_mysql_session_cipher_field": "",
+      "release": "605b117595a62f46fefb9d1b",
+      "wordpress": "7.2",
+      "woocommerce": "11.2.1",
+      "tls_verification": "planetscale-required",
+      "operator_wrong_ca_mysql_errno": 2026,
+      "publish_http": 201,
+      "post_read_http": 200,
+      "checkout_http": 200,
+      "order_read_http": 200,
+      "post_id": 11,
+      "order_id": 12,
+      "order_status": "wc-on-hold",
+      "payment": "bacs",
+      "vm_required": false
+    }
+  },
+  "cleanup": {
+    "aws_checked_utc": "2026-12-17T13:53:11Z",
+    "router_stack": "DELETE_COMPLETE",
+    "data_api_relay_stack": "DELETE_COMPLETE",
+    "aurora_stack": "DELETE_COMPLETE",
+    "aurora_clusters": 0,
+    "aurora_writers": 0,
+    "cluster_snapshots": 0,
+    "instance_snapshots": 0,
+    "relay_secret": "absent",
+    "planetscale_test_database": "absent",
+    "bunny_sites_and_relays": "deleted",
+    "fastedge_apps_and_binaries": "absent",
+    "fastedge_test_secrets": "absent",
+    "wasmer_test_sites": "removed or matching unused-host control"
+  }
+}

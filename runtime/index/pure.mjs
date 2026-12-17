@@ -1,5 +1,8 @@
 import { inflateSync } from 'fflate';
+import { b64encode } from './base64.mjs';
 import { shedAnswer } from '../start-by.mjs';
+
+export { b64encode };
 
 // The WordPress table prefix of this site (php/wp-config.php reads WP_TABLE_PREFIX from PHP_ENV).
 export function tablePrefix(env) {
@@ -183,11 +186,6 @@ export function disposeRpc(r) {
 	} catch {
 		// a failed dispose never fails the purge
 	}
-}
-export function b64encode(bytes) {
-	let s = '';
-	for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-	return btoa(s);
 }
 export function b64decode(str) {
 	const s = atob(str);

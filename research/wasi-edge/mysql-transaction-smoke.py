@@ -24,7 +24,9 @@ def main():
     parser.add_argument("--probe-file", type=Path, required=True)
     parser.add_argument("--build", required=True)
     parser.add_argument("--check-homepage", action="store_true")
-    parser.add_argument("mysql_defaults", type=Path, help="MySQL client config with verified TLS")
+    parser.add_argument("--aurora-data-api", action="store_true",
+                        help="Read independently through the Data API using the connection JSON")
+    parser.add_argument("connection", type=Path, help="MySQL client defaults file or Data API connection JSON")
     parser.add_argument("post_id", type=int)
     parser.add_argument("meta_id", type=int)
     args = parser.parse_args()
@@ -40,13 +42,27 @@ def main():
     print(json.dumps({"deployment": deployment}), flush=True)
     path = origin + "/wordpress/mysql/transaction"
 
-    def query(sql):
-        output = subprocess.check_output(
-            ["mysql", f"--defaults-extra-file={args.mysql_defaults.resolve()}",
-             "--batch", "--skip-column-names", "--connect-timeout=6", "-e", sql],
-            text=True,
-        )
-        return output.rstrip("\n").splitlines()
+    if args.aurora_data_api:
+        import boto3
+
+        settings = json.loads(args.connection.read_text())
+        if set(settings) != {"region", "resourceArn", "secretArn", "database"}:
+            parser.error("Supply a Data API region, cluster ARN, secret ARN and database")
+        region = settings.pop("region")
+        data_api = boto3.client("rds-data", region_name=region)
+
+        def query(sql):
+            reply = data_api.execute_statement(sql=sql, **settings)
+            return ["\t".join(str(next(iter(field.values()))) for field in record)
+                    for record in reply["records"]]
+    else:
+        def query(sql):
+            output = subprocess.check_output(
+                ["mysql", f"--defaults-extra-file={args.connection.resolve()}",
+                 "--batch", "--skip-column-names", "--connect-timeout=6", "-e", sql],
+                text=True,
+            )
+            return output.rstrip("\n").splitlines()
 
     def readback():
         rows = query(
@@ -55,7 +71,7 @@ def main():
             "AND m.meta_key='_pf_wasi_revision'",
         )
         if len(rows) != 1:
-            raise RuntimeError("The independent Azure fixture read did not find one row")
+            raise RuntimeError("The independent MySQL fixture read did not find one row")
         title, revision = rows[0].split("\t")
         return bytes.fromhex(title).decode(), revision
 
@@ -75,13 +91,15 @@ def main():
             cache = response.headers.get("Cache-Control", "")
             age = response.headers.get("Age", "0")
             build = response.headers.get("X-Pagefeather-Build")
+            internal_status = response.headers.get("X-CDN-Internal-Status")
             payload = response.read(8192)
-        return status, cache, age, build, payload, round((time.monotonic() - start) * 1000)
+        return status, cache, age, build, payload, round((time.monotonic() - start) * 1000), internal_status
 
     def check(case, reply, expected_status, outcome=None, revision=None):
-        status, cache, age, build, payload, wall_ms = reply
+        status, cache, age, build, payload, wall_ms, internal_status = reply
         print(json.dumps({"case": case, "status": status, "wall_ms": wall_ms,
-                          "cache_control": cache or None, "build_matches": build == args.build}), flush=True)
+                          "cache_control": cache or None, "build_matches": build == args.build,
+                          "internal_status": internal_status}), flush=True)
         # FastEdge can omit Cache-Control on error replies. Check the same POST twice below.
         cache_ok = "no-store" in cache or (status >= 400 and not cache)
         if status != expected_status or not cache_ok or age != "0" or build != args.build:
@@ -100,7 +118,7 @@ def main():
     original = readback()
     revision = secrets.token_hex(16)
     update = {"postId": args.post_id, "metaId": args.meta_id, "expected": original[1],
-              "revision": revision, "title": f"Azure FastEdge's café {revision[:8]}"}
+              "revision": revision, "title": f"FastEdge's café {revision[:8]}"}
     check("read_method", request(update, method="GET"), 404)
     check("unauthorized", request(update, authorized=False), 404)
     check("invalid", request({**update, "postId": -1}), 400, "invalid")
@@ -109,7 +127,7 @@ def main():
     try:
         check("commit", request(update), 200, "committed", revision)
         if readback() != (update["title"], update["revision"]):
-            raise RuntimeError("The independent Azure read missed the committed changes")
+            raise RuntimeError("The independent MySQL read missed the committed changes")
         check("identical_request", request(update), 409, "conflict")
         stale = {**update, "revision": secrets.token_hex(16), "title": "Must roll back"}
         check("stale", request(stale), 409, "conflict")
@@ -125,7 +143,7 @@ def main():
     for _ in range(2):
         candidate = secrets.token_hex(16)
         racers.append({**update, "expected": revision, "revision": candidate,
-                       "title": f"Azure FastEdge race {candidate[:8]}"})
+                       "title": f"FastEdge race {candidate[:8]}"})
     with ThreadPoolExecutor(max_workers=2) as pool:
         replies = list(pool.map(request, racers))
     ordered = sorted(zip(replies, racers), key=lambda pair: pair[0][0])
@@ -133,7 +151,7 @@ def main():
     check("competing_commit", winner_reply, 200, "committed", winner["revision"])
     check("competing_conflict", loser_reply, 409, "conflict")
     if readback() != (winner["title"], winner["revision"]):
-        raise RuntimeError("The independent Azure read missed the competing write winner")
+        raise RuntimeError("The independent MySQL read missed the competing write winner")
     print(json.dumps({"independent_competing_write": True}), flush=True)
 
     if args.check_homepage:

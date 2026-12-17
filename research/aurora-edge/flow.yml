@@ -1,0 +1,49 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Temporary rejected traffic logs for the CR 2854 router subnet only
+Parameters:
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+Resources:
+  RouterRejectLog:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/pagefeather/test/${AWS::StackName}'
+      RetentionInDays: 1
+  FlowLogRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: vpc-flow-logs.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: RouterRejectLogWrite
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+                Resource: !GetAtt RouterRejectLog.Arn
+              - Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: '*'
+  RouterRejects:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceType: Subnet
+      ResourceId: !Ref SubnetId
+      TrafficType: REJECT
+      LogDestinationType: cloud-watch-logs
+      LogGroupName: !Ref RouterRejectLog
+      DeliverLogsPermissionArn: !GetAtt FlowLogRole.Arn
+      MaxAggregationInterval: 60
+      LogFormat: '${srcaddr} ${dstport} ${tcp-flags} ${start} ${end} ${action} ${log-status}'
+Outputs:
+  LogGroupName:
+    Value: !Ref RouterRejectLog

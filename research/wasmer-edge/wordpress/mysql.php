@@ -26,10 +26,16 @@ function pf_mysql(): mysqli {
 function pf_azure_check(): array {
     $db = pf_mysql();
     $version = $db->query('SELECT VERSION()')->fetch_row()[0];
-    $cipher = $db->query("SHOW SESSION STATUS LIKE 'Ssl_cipher'")->fetch_row()[1];
+    $cipher = $db->query("SHOW SESSION STATUS LIKE 'Ssl_cipher'")->fetch_row()[1] ?? null;
     $db->close();
-    if (!$cipher) {
-        throw new RuntimeException('MySQL TLS is required');
+    if ($cipher) {
+        return ['version' => $version, 'cipher' => $cipher];
     }
-    return ['version' => $version, 'cipher' => $cipher];
+    // PlanetScale requires TLS at its verified endpoints and Vitess leaves Ssl_cipher empty.
+    $host = pf_db_value('HOST', 'DB_HOST');
+    if (getenv('PF_MANAGED_MYSQL') !== '1' && str_ends_with($version, '-Vitess')
+        && preg_match('/^[a-z0-9-]+\.connect\.psdb\.cloud$/D', $host)) {
+        return ['version' => $version, 'cipher' => null, 'tls_verification' => 'planetscale-required'];
+    }
+    throw new RuntimeException('MySQL TLS is required');
 }

@@ -1,0 +1,456 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Disposable TLS-verified connector for Pagefeather CR 2854",
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id"
+    },
+    "ConnectorGroup": {
+      "Type": "AWS::EC2::SecurityGroup::Id"
+    },
+    "AvailabilityZone": {
+      "Type": "AWS::EC2::AvailabilityZone::Name"
+    },
+    "ImageId": {
+      "Type": "AWS::EC2::Image::Id"
+    },
+    "WriterHost": {
+      "Type": "String",
+      "AllowedPattern": "[a-z0-9-]+\\.cluster-[a-z0-9-]+\\.us-east-1\\.rds\\.amazonaws\\.com"
+    },
+    "OperatorCidr": {
+      "Type": "String",
+      "AllowedPattern": "([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource1": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource2": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource3": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource4": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "PublicMysqlIngress": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Open the disposable MySQL router to IPv4 clients and record VPC flow logs."
+    }
+  },
+  "Conditions": {
+    "HasEdgeSource1": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource1"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource2": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource2"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource3": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource3"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource4": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource4"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "UsePublicMysqlIngress": {
+      "Fn::Equals": [
+        {
+          "Ref": "PublicMysqlIngress"
+        },
+        "true"
+      ]
+    }
+  },
+  "Resources": {
+    "InternetGateway": {
+      "Type": "AWS::EC2::InternetGateway",
+      "Properties": {}
+    },
+    "GatewayAttachment": {
+      "Type": "AWS::EC2::VPCGatewayAttachment",
+      "Properties": {
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "InternetGatewayId": {
+          "Ref": "InternetGateway"
+        }
+      }
+    },
+    "RouterSubnet": {
+      "Type": "AWS::EC2::Subnet",
+      "Properties": {
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "AvailabilityZone": {
+          "Ref": "AvailabilityZone"
+        },
+        "CidrBlock": "10.172.0.128/26"
+      }
+    },
+    "RouteTable": {
+      "Type": "AWS::EC2::RouteTable",
+      "Properties": {
+        "VpcId": {
+          "Ref": "VpcId"
+        }
+      }
+    },
+    "PublicRoute": {
+      "Type": "AWS::EC2::Route",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "RouteTable"
+        },
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": {
+          "Ref": "InternetGateway"
+        }
+      },
+      "DependsOn": "GatewayAttachment"
+    },
+    "SubnetRoute": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "RouterSubnet"
+        },
+        "RouteTableId": {
+          "Ref": "RouteTable"
+        }
+      }
+    },
+    "IngressGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "GroupDescription": "Verified TLS to the disposable MySQL router",
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 3306,
+            "ToPort": 3306,
+            "CidrIp": {
+              "Ref": "OperatorCidr"
+            }
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource1",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource1"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource2",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource2"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource3",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource3"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource4",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource4"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Router": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {
+          "Ref": "ImageId"
+        },
+        "InstanceType": "t3.micro",
+        "CreditSpecification": {
+          "CPUCredits": "standard"
+        },
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpPutResponseHopLimit": 1
+        },
+        "NetworkInterfaces": [
+          {
+            "AssociatePublicIpAddress": true,
+            "DeleteOnTermination": true,
+            "DeviceIndex": "0",
+            "SubnetId": {
+              "Ref": "RouterSubnet"
+            },
+            "GroupSet": [
+              {
+                "Ref": "IngressGroup"
+              },
+              {
+                "Ref": "ConnectorGroup"
+              }
+            ]
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": "#!/bin/bash\nset -euo pipefail\numask 077\nexec >/dev/console 2>&1\necho 'Pagefeather MySQL Router initialization started'\nrouter_dir=/etc/mysqlrouter\nwork=$(mktemp -d)\ntrap 'rm -rf \"$work\"' EXIT\ncurl -qfsSL --retry 3 https://repo.mysql.com/RPM-GPG-KEY-mysql-2025 > \"$work/signing.asc\"\ncurl -qfsSL --retry 3 https://repo.mysql.com/yum/mysql-tools-8.4-community/el/9/x86_64/mysql-router-community-8.4.9-1.el9.x86_64.rpm > \"$work/router.rpm\"\nprintf '%s\\n' \"a4bcd9f16a53cc763f87b9955dbcdced33c7aa90296b157eb6ceef0f156f4327  $work/signing.asc\" \"7ec2ac0bb508a31eaab4f91262b7fb3285ede59897e7b0df901c6084a3b55aa6  $work/router.rpm\" | sha256sum -c\nrpm --import \"$work/signing.asc\"\nrpm --checksig \"$work/router.rpm\"\ndnf -y install \"$work/router.rpm\"\ntoken=$(curl -qfsS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)\nhostname=$(curl -qfsS -H \"X-aws-ec2-metadata-token: $token\" http://169.254.169.254/latest/meta-data/public-hostname)\ncase \"$hostname\" in ec2-*.compute-1.amazonaws.com) ;; *) printf 'Unexpected instance public hostname\\n'; exit 1;; esac\ncurl -qfsSL --retry 3 https://truststore.pki.rds.amazonaws.com/us-east-1/us-east-1-bundle.pem > \"$router_dir/aurora-ca.pem\"\nopenssl req -new -newkey rsa:2048 -nodes -x509 -days 2 -subj '/CN=Pagefeather disposable MySQL Router CA' \\\n  -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' \\\n  -keyout \"$work/ca.key\" -out \"$router_dir/router-ca.pem\" 2>/dev/null\nopenssl req -new -newkey rsa:2048 -nodes -subj \"/CN=$hostname\" \\\n  -keyout \"$router_dir/router.key\" -out \"$work/router.csr\" 2>/dev/null\nprintf 'subjectAltName=DNS:%s\\nbasicConstraints=critical,CA:FALSE\\nextendedKeyUsage=serverAuth\\n' \"$hostname\" > \"$work/leaf-extensions\"\nopenssl x509 -req -in \"$work/router.csr\" -CA \"$router_dir/router-ca.pem\" -CAkey \"$work/ca.key\" -CAcreateserial \\\n  -days 2 -extfile \"$work/leaf-extensions\" -out \"$router_dir/router.pem\"\ncat > \"$router_dir/mysqlrouter.conf\" <<'CONF'\n[DEFAULT]\nuser=mysqlrouter\nlogging_folder=/var/log/mysqlrouter\nruntime_folder=/run/mysqlrouter\n\n[routing:aurora]\nbind_address=0.0.0.0\nbind_port=3306\ndestinations=${WriterHost}:3306\nrouting_strategy=first-available\nprotocol=classic\nclient_ssl_mode=REQUIRED\nclient_ssl_cert=/etc/mysqlrouter/router.pem\nclient_ssl_key=/etc/mysqlrouter/router.key\nserver_ssl_mode=REQUIRED\nserver_ssl_verify=VERIFY_IDENTITY\nserver_ssl_ca=/etc/mysqlrouter/aurora-ca.pem\nCONF\nchgrp mysqlrouter \"$router_dir/mysqlrouter.conf\" \"$router_dir/router.key\" \"$router_dir/router.pem\" \"$router_dir/aurora-ca.pem\"\nchmod 0640 \"$router_dir/mysqlrouter.conf\" \"$router_dir/router.key\" \"$router_dir/router.pem\" \"$router_dir/aurora-ca.pem\"\nsystemctl enable --now mysqlrouter\necho \"PF_AURORA_ROUTER_HOST=$hostname\"\ncat \"$router_dir/router-ca.pem\"\necho 'PF_AURORA_ROUTER_READY'\n"
+          }
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "pagefeather-aurora-wordpress-router-cr2854"
+          }
+        ]
+      },
+      "DependsOn": [
+        "PublicRoute",
+        "SubnetRoute"
+      ]
+    },
+    "RouterFlowLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Condition": "UsePublicMysqlIngress",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/pagefeather/test/${AWS::StackName}/mysql-flow"
+        },
+        "RetentionInDays": 1
+      }
+    },
+    "RouterFlowLogRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "UsePublicMysqlIngress",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "vpc-flow-logs.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc-flow-log/*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "RouterFlowLogWrite",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogGroup",
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents",
+                    "logs:DescribeLogStreams"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "RouterFlowLogGroup",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "logs:DescribeLogGroups",
+                  "Resource": "*"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "RouterFlowLog": {
+      "Type": "AWS::EC2::FlowLog",
+      "Condition": "UsePublicMysqlIngress",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Diagnose routes from providers that lack public MySQL egress ranges.",
+          "must": [
+            "Capture accepted and rejected traffic on the dedicated router subnet."
+          ]
+        }
+      },
+      "Properties": {
+        "ResourceType": "Subnet",
+        "ResourceId": {
+          "Ref": "RouterSubnet"
+        },
+        "TrafficType": "ALL",
+        "LogDestinationType": "cloud-watch-logs",
+        "LogGroupName": {
+          "Ref": "RouterFlowLogGroup"
+        },
+        "DeliverLogsPermissionArn": {
+          "Fn::GetAtt": [
+            "RouterFlowLogRole",
+            "Arn"
+          ]
+        },
+        "MaxAggregationInterval": 60,
+        "LogFormat": "${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${tcp-flags} ${start} ${end} ${action} ${log-status}"
+      }
+    },
+    "PublicMysqlIngressRule": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Condition": "UsePublicMysqlIngress",
+      "DependsOn": "RouterFlowLog",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Allow a disposable client connection when the provider has no published egress allowlist.",
+          "must": [
+            "Apply only to the router security group.",
+            "Create the flow log before opening port 3306."
+          ]
+        }
+      },
+      "Properties": {
+        "GroupId": {
+          "Ref": "IngressGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 3306,
+        "ToPort": 3306,
+        "CidrIp": "0.0.0.0/0"
+      }
+    }
+  },
+  "Outputs": {
+    "RouterId": {
+      "Value": {
+        "Ref": "Router"
+      }
+    },
+    "RouterHost": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Router",
+          "PublicDnsName"
+        ]
+      }
+    },
+    "IngressGroup": {
+      "Value": {
+        "Ref": "IngressGroup"
+      }
+    },
+    "RouterFlowLogGroup": {
+      "Condition": "UsePublicMysqlIngress",
+      "Value": {
+        "Ref": "RouterFlowLogGroup"
+      }
+    }
+  }
+}

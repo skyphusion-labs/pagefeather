@@ -2,6 +2,7 @@
 # tests/ci/coverage_gate.py fails on a module that is on disk and not here, and on a line here that is not on disk.
 # An add or a remove is a reviewed line. A module not in the coverage report counts its lines as found and none as hit.
 runtime/index/alarm-driver.mjs
+runtime/index/base64.mjs
 runtime/index/boot.mjs
 runtime/index/cron.mjs
 runtime/index/db-bridge.mjs
