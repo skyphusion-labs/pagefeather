@@ -1295,3 +1295,21 @@ All rows used the [local probe](../research/bdosql-plugin-store/README.md) on ba
 | WooCommerce raw SQLite with repacked assets | Azion hosted and Cloudflare Workers | 2026-12-17 | 4.107.0 | Run the raw snapshot fixture with `--woo`, probe revision `e3cdb1fe41ec89f1`. Use `python3 -I research/azion-edge/repack-woo.py ORIGINAL_ZIP REPACKED_ZIP` and the [fixture bundle command](../research/azion-edge/SITE.md#sqlite). It stores 2,348 PHP files without compression and verifies all file contents against the pinned archive. | WordPress publish and readback passed. Store API add, separate cart read, checkout, and separate order readback passed. The order ID, fixture product, and bank transfer matched. |
 | Terraform provider creates, updates, and removes a site | Azion hosted | 2026-12-17 | n/a | Terraform 1.17.3 with the local `azionv6_site` provider. Apply HTML control, change source SHA, apply again, refresh, and destroy. | The generated hostname returned both expected HTML revisions. The workload ID and hostname stayed fixed, the release ID changed, and both refresh plans found no drift. Functions, Applications, Deployments and Workloads returned HTTP 404 after destroy. |
 | Reviewed Terraform provider and generated Function name | Azion hosted | 2026-12-17 | n/a | Terraform 1.17.3 with the provider at `20962df1`. Apply two HTML revisions, refresh, and destroy. | Both expected revisions were served at the same hostname. The generated Function name stayed fixed and the release ID changed. Refresh found no drift. The workload, application, Function, and deployment returned HTTP 404 after destroy. |
+
+## Private Aurora MySQL hosted edge probes
+
+Disposable fixtures used a Lambda HTTPS relay and the RDS Data API in
+`us-east-1`. Aurora MySQL 3.10.6 had one private Serverless v2 writer.
+The probes exercised fixture inserts and reads. WordPress, WooCommerce
+and the native MySQL transport were outside this run.
+See the [raw results](results-raw/aurora-edge-2026-12-17.json) and
+[change request #2854](https://github.com/skyphusion-labs/pagefeather/issues/2854).
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Aurora Data API control | Aurora MySQL Serverless v2 | 2026-12-17 | n/a | Run RDS Data API `ExecuteStatement` for an insert, a matching select and an absent marker. | One row inserted and read back. The absent marker returned zero rows. |
+| Aurora relay deployment with reserved concurrency | Lambda on demand | 2026-12-17 | n/a | Apply the relay change set with a concurrency reservation of one on `6ef3e5b5`. | Lambda returned HTTP 400 because the reservation would reduce the account's unreserved concurrency below 10. CloudFormation rolled back the stack. |
+| Aurora Azion probe | Azion Functions | 2026-12-17 | n/a | `python3 -u providers.py azion` against the disposable Functions workload and relay on `f5aa6c40`. | Write returned HTTP 201. A separate read returned HTTP 200 and the expected row. An absent marker returned HTTP 404. |
+| Aurora Bunny probe | Bunny Edge Scripting | 2026-12-17 | n/a | `python3 -u providers.py bunny` against the disposable Edge Script and relay on `f5aa6c40`. | Write returned HTTP 201. A separate read returned HTTP 200 and the expected row. An absent marker returned HTTP 404. |
+| Aurora FastEdge probe | Gcore FastEdge | 2026-12-17 | n/a | `python3 -u providers.py fastedge` against the disposable WASI HTTP component and relay on `f5aa6c40`. | Write returned HTTP 201. A separate read returned HTTP 200 and the expected row. An absent marker returned HTTP 404. |
+| Aurora Wasmer probe | Wasmer Edge | 2026-12-17 | n/a | `python3 -u providers.py wasmer` against the disposable WASIX PHP app and relay on `f5aa6c40`. | Write returned HTTP 201. A separate read returned HTTP 200 and the expected row. An absent marker returned HTTP 404. |

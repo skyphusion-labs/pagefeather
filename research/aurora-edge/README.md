@@ -22,3 +22,10 @@ only fixed insert and select requests on the fixture table. Pass a digest of
 the bearer header and an expiry timestamp when creating the relay. Keep the
 bearer outside source control. The Lambda role can make Data API calls
 against only this cluster, using only the cluster's managed secret.
+
+The router template connects the test WordPress deployments to the private
+writer over the MySQL wire protocol. Its public listener is limited to the
+listed source addresses. It requires client TLS and verifies the Aurora
+writer's certificate. It prints the public test CA on the EC2 console
+for the operator to pin in each client. The template adds no inbound
+management port and keeps the database subnets private.

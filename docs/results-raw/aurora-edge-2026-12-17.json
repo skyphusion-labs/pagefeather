@@ -1,0 +1,86 @@
+{
+  "date_utc": "2026-12-17",
+  "change_request": 2854,
+  "iac_commit": "f5aa6c40122d460ee67e42e83f0f5037abdd6887",
+  "region": "us-east-1",
+  "aurora_version": "3.10.6",
+  "publicly_accessible": false,
+  "path": "Hosted provider HTTPS to Lambda Function URL to RDS Data API to private Aurora MySQL",
+  "direct_data_api_control": {
+    "write_count": 1,
+    "read_back_verified": true,
+    "absent_row_count": 0
+  },
+  "relay_attempts": [
+    {
+      "reserved_concurrency": 1,
+      "result": "ROLLBACK_COMPLETE",
+      "reason": "Lambda rejected a reservation that would reduce the unreserved pool below 10."
+    },
+    {
+      "reserved_concurrency": "account pool",
+      "result": "CREATE_COMPLETE",
+      "unauthorized_status": 404
+    }
+  ],
+  "hosted": [
+    {
+      "provider": "azion",
+      "write_status": 201,
+      "read_status": 200,
+      "missing_row_status": 404,
+      "aurora_version": "3.10.6",
+      "plan": "Azion Functions",
+      "fixture_sha256": "67ef799d3cce574afcb05a53fe34f624f8d77a39177c70ec22a75a640b0ace4f",
+      "fixture_absence_verified": true,
+      "deployment_wait_and_probe_seconds": 225.79
+    },
+    {
+      "provider": "bunny",
+      "write_status": 201,
+      "read_status": 200,
+      "missing_row_status": 404,
+      "aurora_version": "3.10.6",
+      "plan": "Bunny Edge Scripting",
+      "fixture_sha256": "e97bcaedc6cd14b91705e0ca42b6ddab9b657663aa845e08176261eae0f0bf17",
+      "fixture_absence_verified": true,
+      "deployment_wait_and_probe_seconds": 279.35
+    },
+    {
+      "provider": "fastedge",
+      "write_status": 201,
+      "read_status": 200,
+      "missing_row_status": 404,
+      "aurora_version": "3.10.6",
+      "plan": "Gcore FastEdge",
+      "fixture_sha256": "7add7f6773600e3d68692c6bcea1b70040605b2d0cefcdc7a922f73a7d2147e3",
+      "fixture_absence_verified": true,
+      "deployment_wait_and_probe_seconds": 274.2
+    },
+    {
+      "provider": "wasmer",
+      "write_status": 201,
+      "read_status": 200,
+      "missing_row_status": 404,
+      "aurora_version": "3.10.6",
+      "plan": "Wasmer Edge",
+      "fixture_sha256": "69b5a3eb7d8839e981cd1310ea8c601acd3ebbefc8abf70b780652bcb92b0f7a",
+      "fixture_absence_verified": true,
+      "deployment_wait_and_probe_seconds": 261.25
+    }
+  ],
+  "database_readback": {
+    "matched_hosted_rows": 4,
+    "control_row_present": true
+  },
+  "wasmer_native_loader_control": {
+    "azure_hostname": "accepted",
+    "aurora_writer_hostname": "rejected",
+    "error": "Invalid Azure MySQL site connection"
+  },
+  "not_exercised": [
+    "native MySQL transport",
+    "WordPress and WooCommerce",
+    "production or staging lifecycle"
+  ]
+}
