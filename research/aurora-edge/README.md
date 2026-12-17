@@ -24,7 +24,7 @@ bearer outside source control. The Lambda role can make Data API calls
 against only this cluster, using only the cluster's managed secret.
 
 The router template connects the test WordPress deployments to the private
-writer over the MySQL wire protocol. Its public listener is limited to the
+writer over the MySQL wire protocol. By default, its public listener accepts only the
 listed source addresses. It requires client TLS and verifies the Aurora
 writer's certificate. It prints the public test CA on the EC2 console
 for the operator to pin in each client. The template adds no inbound
@@ -56,7 +56,27 @@ makes the connection. These APIs are live and can change their lists.
 | `azion-origin-shield` | Azion HTTP connectors using Origin Shield. See the [Origin Shield v6 API guide](https://www.azion.com/en/documentation/platform/connectors/origin-shield/origin-ip-acl-and-hmac/v6/). Pass `--azion-token-file` with a private token file. |
 | `gcore-cdn` | Gcore CDN and Edge Proxy traffic to origins. See [Gcore Edge Proxy setup](https://github.com/G-Core/product-documentation/blob/main/edge-proxy/setup-and-configuration.mdx). |
 
-For direct Wasmer or FastEdge MySQL, use an egress route with a documented
-address contract before provisioning a durable allowlist. The published
-[Wasmer configuration](https://docs.wasmer.io/edge/configuration/) gives app
-and region settings. The Gcore CDN feed covers the CDN and Edge Proxy.
+## Public MySQL ingress for Wasmer and FastEdge tests
+
+Our standard practice is to restrict database ingress to documented, stable
+egress ranges. This disposable test is an exception because Wasmer and Gcore
+FastEdge do not publish IP ranges for direct MySQL egress. Wasmer publishes [app and region settings](https://docs.wasmer.io/edge/configuration/).
+Gcore's published ranges cover CDN and Edge Proxy origin traffic.
+
+For a disposable direct MySQL test on either provider, set
+`PublicMysqlIngress=true` on the router stack and acknowledge `CAPABILITY_IAM`
+when creating the change set. This opens IPv4 TCP port 3306 on the
+router to `0.0.0.0/0`. The Aurora writer remains private. Use a dedicated test
+database user and verify the router hostname and pinned CA from the app.
+
+The stack creates a [VPC flow log](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-flowlog.html)
+before adding the rule. The log captures accepted and rejected network
+traffic on the router subnet. The `RouterFlowLogGroup` output identifies the
+CloudWatch log group, which has one-day retention. Use the source and
+destination ports to find the MySQL connection. Flow records contain
+connection metadata. A separate application request and database readback
+confirm whether MySQL authentication and the write succeeded. Delete the
+router stack after the run.
+
+The current FastEdge MySQL stack uses Hyperdrive. Keep its published
+allowlist when Hyperdrive makes the database connection.

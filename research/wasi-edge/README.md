@@ -1020,6 +1020,14 @@ keeps both optimizations off.
 
 ## Experimental Azure MySQL and Terraform
 
+For a direct FastEdge connection, the
+[disposable Aurora test](../aurora-edge/README.md#public-mysql-ingress-for-wasmer-and-fastedge-tests)
+allows public IPv4 access to its TLS router and logs the connections.
+This is an exception to our usual source allowlist. Gcore publishes CDN
+and Edge Proxy origin ranges and provides no public ranges for direct
+FastEdge MySQL egress. When the deployed stack uses Hyperdrive, use the
+documented Hyperdrive ranges for that database connection.
+
 FastEdge PAYG denied standard WASI TCP socket creation. The MySQL
 experiment uses a private HTTPS request from FastEdge to a Worker.
 The Worker uses Hyperdrive with Azure TLS identity verification and a

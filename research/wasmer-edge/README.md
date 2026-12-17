@@ -140,6 +140,12 @@ the MySQL connection path. Wasmer's published
 [region list](https://docs.wasmer.io/edge/learn/regions/) gives available
 regions. HTTPS and MySQL can take different network paths.
 
+The [disposable Aurora test](../aurora-edge/README.md#public-mysql-ingress-for-wasmer-and-fastedge-tests)
+uses a public IPv4 rule on the TLS router as an exception to our standard
+practice of using stable, documented source ranges. Wasmer does not publish
+ranges for direct MySQL egress. The exception includes flow logging and a
+private Aurora writer.
+
 ## Diagnose a staged or deployed site
 
 ```sh

@@ -41,6 +41,15 @@
       "Type": "String",
       "Default": "",
       "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "PublicMysqlIngress": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Open the disposable MySQL router to IPv4 clients and record VPC flow logs."
     }
   },
   "Conditions": {
@@ -90,6 +99,14 @@
             ""
           ]
         }
+      ]
+    },
+    "UsePublicMysqlIngress": {
+      "Fn::Equals": [
+        {
+          "Ref": "PublicMysqlIngress"
+        },
+        "true"
       ]
     }
   },
@@ -284,6 +301,130 @@
         "PublicRoute",
         "SubnetRoute"
       ]
+    },
+    "RouterFlowLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Condition": "UsePublicMysqlIngress",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/pagefeather/test/${AWS::StackName}/mysql-flow"
+        },
+        "RetentionInDays": 1
+      }
+    },
+    "RouterFlowLogRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "UsePublicMysqlIngress",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "vpc-flow-logs.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc-flow-log/*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "RouterFlowLogWrite",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogGroup",
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents",
+                    "logs:DescribeLogStreams"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "RouterFlowLogGroup",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "logs:DescribeLogGroups",
+                  "Resource": "*"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "RouterFlowLog": {
+      "Type": "AWS::EC2::FlowLog",
+      "Condition": "UsePublicMysqlIngress",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Diagnose routes from providers that lack public MySQL egress ranges.",
+          "must": [
+            "Capture accepted and rejected traffic on the dedicated router subnet."
+          ]
+        }
+      },
+      "Properties": {
+        "ResourceType": "Subnet",
+        "ResourceId": {
+          "Ref": "RouterSubnet"
+        },
+        "TrafficType": "ALL",
+        "LogDestinationType": "cloud-watch-logs",
+        "LogGroupName": {
+          "Ref": "RouterFlowLogGroup"
+        },
+        "DeliverLogsPermissionArn": {
+          "Fn::GetAtt": [
+            "RouterFlowLogRole",
+            "Arn"
+          ]
+        },
+        "MaxAggregationInterval": 60,
+        "LogFormat": "${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${tcp-flags} ${start} ${end} ${action} ${log-status}"
+      }
+    },
+    "PublicMysqlIngressRule": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Condition": "UsePublicMysqlIngress",
+      "DependsOn": "RouterFlowLog",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Allow a disposable client connection when the provider has no published egress allowlist.",
+          "must": [
+            "Apply only to the router security group.",
+            "Create the flow log before opening port 3306."
+          ]
+        }
+      },
+      "Properties": {
+        "GroupId": {
+          "Ref": "IngressGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 3306,
+        "ToPort": 3306,
+        "CidrIp": "0.0.0.0/0"
+      }
     }
   },
   "Outputs": {
@@ -303,6 +444,12 @@
     "IngressGroup": {
       "Value": {
         "Ref": "IngressGroup"
+      }
+    },
+    "RouterFlowLogGroup": {
+      "Condition": "UsePublicMysqlIngress",
+      "Value": {
+        "Ref": "RouterFlowLogGroup"
       }
     }
   }
