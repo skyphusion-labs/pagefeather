@@ -52,20 +52,33 @@ class RoundStore:
         raise CO.RecordBad("CSTATE_UNREADABLE")
 
     def load(self):
-        """The one open round, verified, or None. EVERY run under run/ is read through record.read_record (the whole history chain verified: MAC, run id, counter, each step): a record
-        that fails is RecordBad even if it is not the open one (a forged record must be seen)."""
+        """Load the verified open round, or the verified closed round that still owns the lock.
+        Verify every history chain under run/ before selecting a round."""
         ids = sorted({m.group(1) for k in self.list_keys(REC.RECORD_PREFIX) for m in [re.fullmatch(r"run/(run[0-9a-f]{12})/h/[^/]+", k)] if m})
         opened = []
+        closed = {}
         for rid in ids:
             try:
                 rec = REC.read_record(self, self.key, rid)
             except Refused as e:
                 raise CO.RecordBad(e.code)
-            if rec is not None and rec["state"] == "open":
-                opened.append(rec)
+            if rec is not None:
+                if rec["state"] == "open":
+                    opened.append(rec)
+                else:
+                    closed[rid.encode("ascii")] = rec
         if len(opened) > 1:
             raise CO.RecordBad("MULTI_OPEN")
         if not opened:
+            if closed:
+                try:
+                    status, owner = self.get(REC.LOCK_KEY)
+                except Exception:
+                    raise CO.RecordBad("LOCK_UNREADABLE") from None
+                if status == 200 and owner in closed:
+                    return closed[owner], None
+                if status not in (200, 404):
+                    raise CO.RecordBad("LOCK_UNREADABLE")
             return None
         rec = opened[0]
         raw = self._read_cstate(CS.key_for(rec["run_id"]))
@@ -108,7 +121,8 @@ class RoundStore:
 
     # the two methods record.release_lock needs
     def delete(self, key):
-        self.r2.delete(key)
+        if self.r2.delete(key) not in (200, 204, 404):
+            raise Refused("STORE_DELETE_FAILED", "a record delete was not accepted")
 
     def exists(self, key):
         return self.r2.exists(key)

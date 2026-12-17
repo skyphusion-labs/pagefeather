@@ -4,7 +4,7 @@
   run_collect(store, ops, now) -> {"status", "tag", "codes", "rows", "issues", "closed"}      one pass over the one open round; idempotent; a crash leaves state the next pass resumes
 
 `store` (see collect_io.RoundStore, and the FakeStore of collect_test.py):
-  store.load()        -> (record, cstate) or None when no round is open; raises RecordBad(code) when the signed record or state fails verification (MUST 15)
+  store.load()        -> (record, cstate) for an open round, (record, None) for a closed round with its lock held, or None; raises RecordBad(code) on refusal
   store.save(r, cs)   -> check_advance, seal and write both (the counter up by one)
   store.release_lock()-> delete the round lock and read it gone, once the record is closed
 `ops` holds every outside effect (the CI run uses fakes): ops.td (the raw calls teardown.Teardown needs), ops.box_status(stem) -> "done"|"FAILED"|"running",
@@ -79,6 +79,15 @@ def _issue(out, tag, title, code, line=""):
     out["issues"].append({"title": title, "code": code, "body": body})
 
 
+def _release_lock(store, run_id, out):
+    try:
+        store.release_lock(run_id)
+    except Exception:
+        out["codes"].append("LOCK_RELEASE_FAILED")
+        out["issues"].append({"title": "conformance COLLECT release_lock failed", "code": "LOCK_RELEASE_FAILED",
+                              "body": "Step release_lock. Code LOCK_RELEASE_FAILED.\n"})
+
+
 def run_collect(store, ops, now):
     out = {"status": "no_round", "tag": "?", "codes": [], "rows": [], "issues": [], "closed": False}
     try:
@@ -93,6 +102,7 @@ def run_collect(store, ops, now):
     rec0, cs0 = loaded
     if rec0["state"] == "closed":
         out["status"] = "closed"
+        _release_lock(store, rec0["run_id"], out)
         return out
     rec, cs = copy.deepcopy(rec0), copy.deepcopy(cs0)
     try:
@@ -121,7 +131,7 @@ def run_collect(store, ops, now):
         rec["counter"] += 1
         store.save(rec, cs)
     if rec["state"] == "closed":
-        store.release_lock(rec["run_id"])
+        _release_lock(store, rec["run_id"], out)
     return out
 
 
