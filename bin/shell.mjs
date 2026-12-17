@@ -63,6 +63,11 @@ export const WFP_SUBCOMMANDS = {
 };
 
 export const SUBCOMMANDS = {
+  azion: {
+    about: 'operate a private experimental Azion site with MySQL or SQLite',
+    usage: async () => (await import('../deploy/azion/cli.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/azion/cli.mjs')).main(argv, env, io),
+  },
   wfp: { about: 'Workers for Platforms: setup, teardown and site (pagefeather wfp --help)', subcommands: WFP_SUBCOMMANDS },
   bunny: {
     about: 'add or remove an experimental Bunny Edge site with MySQL or SQLite',

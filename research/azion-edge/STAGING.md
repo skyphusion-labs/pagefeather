@@ -5,6 +5,9 @@ Worker hostname for private browser access. Each site has a separate staging
 key and a WordPress administrator login. The Worker forwards authenticated
 requests to the Azion origin. PHP runs inside Azion.
 
+See the [experimental npm command](../../deploy/azion/README.md) for
+checking, updating, rolling back, and backing up a prepared staging run.
+
 The [Azure definition](../../deploy/azure-mysql/azion-staging.tfvars) creates a
 dedicated East US MySQL Flexible Server with the Cloudflare IPv4 allowlist,
 TLS, seven days of backups, and a deletion lock. The site uses a schema-level
@@ -15,8 +18,9 @@ The current snapshot limit is 1,900,000 bytes.
 Each site has an operations Worker for its theme object cache and private mail
 receipts. The object cache follows the [salted theme cache](../bunny-edge/redis-cache.mjs)
 experiment. WordPress scheduled jobs use the [bounded cron runner](../bunny-edge/cron-run.php)
-and a Cloudflare schedule every two minutes. Each tick runs up to one standard
-WordPress event and two Action Scheduler actions. A queue of older jobs can
+and a Cloudflare schedule every two minutes. Each tick runs up to four standard
+WordPress events and two Action Scheduler actions. It stops starting work
+after ten seconds. A queue of older jobs can
 delay newly scheduled events. The mail handoff uses the
 [site jobs and email approach](../wasi-edge/HANDOFF.md) with a staging capture.
 The optional delivery proof sends one synthetic message and keeps its provider

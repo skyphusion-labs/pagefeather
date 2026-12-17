@@ -21,6 +21,7 @@
   "files": [
     "bin/pagefeather.mjs",
     "bin/shell.mjs",
+    "deploy/azion/cli.mjs",
     "deploy/bunny/cli.mjs",
     "deploy/fastedge/cli.mjs",
     "deploy/onboard/azure-ca.mjs",

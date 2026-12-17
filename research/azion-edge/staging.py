@@ -2,6 +2,7 @@
 """Create or verify one persistent, private Pagefeather staging site."""
 
 import argparse
+import fcntl
 import hashlib
 from http.cookies import SimpleCookie
 import json
@@ -10,13 +11,16 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
+from urllib.error import URLError
 from urllib.parse import urlencode, urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from probe import Lifecycle, poll, request
-from site_checks import configure_source, run_site
+from site_checks import available_read, configure_source, run_site
 
 HERE = Path(__file__).resolve().parent
 WRANGLER = HERE.parents[1] / "deploy" / "wr"
@@ -36,7 +40,7 @@ def read_json(path):
 
 
 class Staging:
-    def __init__(self, directory):
+    def __init__(self, directory, *, create=True):
         self.directory = directory.resolve()
         self.spec = read_json(self.directory / "site.json")
         self.state_file = self.directory / "staging.json"
@@ -53,6 +57,8 @@ class Staging:
         self.suffix = "." + worker_subdomain + ".workers.dev"
         self.gateway = "https://" + self.name + self.suffix
         self.services = "https://" + self.name + "-ops" + self.suffix
+        if not self.secret_file.exists() and not create:
+            raise RuntimeError("The private staging run has no secrets record")
         self.secrets = read_json(self.secret_file) if self.secret_file.exists() else {
             "access": secrets.token_hex(32), "origin": secrets.token_hex(32), "snapshot": secrets.token_hex(12),
         }
@@ -73,7 +79,7 @@ class Staging:
         token = os.environ["CLOUDFLARE_API_TOKEN"]
         status, _, raw = request(f"{CF_API}{self.account}{path}", method=method, payload=payload,
                                  headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-        return status, json.loads(raw)
+        return status, json.loads(raw) if raw else {}
 
     def cf_path(self, name):
         return self.cloudflare(f"/workers/scripts/{name}/settings")
@@ -126,11 +132,18 @@ class Staging:
             raise RuntimeError(f"Deployed {role} Worker was missing on readback")
         self.save(ready_workers=sorted(set(self.state.get("ready_workers", [])) | {role}))
 
-    def up(self, token_file, refresh=False):
+    def up(self, token_file, refresh=False, bundle=None):
+        if self.state.get("removed") or self.state.get("removing"):
+            raise RuntimeError("Use a fresh staging directory after removal")
         if (not refresh and "revision" in self.state and "domain" in self.state
                 and {"gateway_worker", "ops_worker"} <= set(self.state.get("ready_workers", []))):
-            print(self.gateway)
+            self.status()
             return
+        bundle = bundle or self.directory / "bundle" / "site.mjs"
+        bundle = bundle.read_text()
+        required = ("PROBE_AUTH_DIGEST", "PROBE_REVISION", "PROBE_STAGE_BASE", "PROBE_STAGE_SERVICES")
+        if any(marker not in bundle for marker in required):
+            raise ValueError("Use the bundle from the trusted Azion staging build")
         transport = None
         relay_url = ""
         origin_token = self.secrets["origin"]
@@ -147,17 +160,7 @@ class Staging:
                 "[[migrations]]", 'tag = "v1"', 'new_sqlite_classes = ["Snapshot"]',
             ], {"PF_SQLITE_RELAY_TOKEN": origin_token})
             relay_url = "https://" + name + self.suffix + "/snapshot/" + self.secrets["snapshot"]
-            headers = {"x-probe-token": origin_token, "user-agent": "Pagefeather staging/1.0"}
-            status, _, _ = request(relay_url, headers=headers)
-            if status == 404 and not self.state.get("snapshot_seeded"):
-                seed = (self.directory / "seed.sqlite").read_bytes()
-                status, _, _ = request(relay_url, method="PUT", payload=seed,
-                                       headers={**headers, "if-match": "0"})
-                if status != 204:
-                    raise RuntimeError(f"Snapshot seed returned HTTP {status}")
-            elif status != 200:
-                raise RuntimeError(f"Existing snapshot read returned HTTP {status}")
-            self.save(snapshot_seeded=True)
+            self.prepare_snapshot(relay_url)
         else:
             name = self.name + "-db"
             database = self.spec["database"]
@@ -170,16 +173,21 @@ class Staging:
             transport = {"database": database, "relayUrl": "wss://" + name + self.suffix + "/mysql"}
 
         site = Lifecycle(token_file, self.directory / "azion.json")
-        bundle = self.directory / "bundle" / "site.mjs"
-        source, revision = configure_source(bundle.read_text(), origin_token, self.spec["woocommerce"],
+        source, revision = configure_source(bundle, origin_token, self.spec["woocommerce"],
                                             mysql=transport, relay_url=relay_url, staging=self.gateway, services=self.services,
                                             media=bool(media))
         if "domain" not in self.state:
-            domain = site.deploy(source)
-            self.save(domain=domain, revision=revision)
-        elif revision != self.state["revision"]:
-            release = site.redeploy(source)
-            self.save(revision=revision, release=release)
+            if site.state["ids"]:
+                domain = site.owned_domain()
+                self.check_origin(domain, revision)
+            else:
+                domain = site.deploy(source)
+                self.check_origin(domain, revision)
+            self.save(domain=domain, revision=revision, release=site.active_release_id())
+        elif revision != self.state["revision"] or self.state.get("pending_release"):
+            self.update_origin(site, source, revision)
+        if "gateway_worker" not in self.state:
+            self.save(schedule_requested_at=int(time.time()))
         self.worker("gateway_worker", self.name, "staging-worker.mjs", [
             "[[durable_objects.bindings]]", 'name = "PF_STATE"', 'class_name = "StagingState"',
             "[[migrations]]", 'tag = "v1"', 'new_sqlite_classes = ["StagingState"]',
@@ -187,14 +195,179 @@ class Staging:
             *media,
         ], {"PF_ORIGIN_TOKEN": origin_token, "PF_STAGE_KEY": self.secrets["access"]},
             {"PF_ORIGIN": "https://" + self.state["domain"]}, refresh)
-        print(self.gateway)
+        self.status()
+
+    def prepare_snapshot(self, relay_url):
+        seed = None if self.state.get("snapshot_seeded") else (self.directory / "seed.sqlite").read_bytes()
+        headers = {"x-probe-token": self.secrets["origin"], "user-agent": "Pagefeather staging/1.0"}
+        transient = (404, 502, 503, 504)
+        sent = False
+
+        def sync():
+            nonlocal sent
+            try:
+                status, response_headers, image = request(relay_url, headers=headers)
+                if status == 200:
+                    if not re.fullmatch(r"[1-9][0-9]*", response_headers.get("etag", "")):
+                        raise RuntimeError("The snapshot did not return a numeric revision")
+                    if seed is not None and image != seed:
+                        raise RuntimeError("The existing snapshot does not match the original seed")
+                    return True
+                if status not in transient:
+                    raise RuntimeError(f"Snapshot read returned HTTP {status}")
+                if status == 404 and seed is not None and not sent:
+                    status, _, _ = request(relay_url, method="PUT", payload=seed,
+                                           headers={**headers, "if-match": "0"})
+                    if status == 204:
+                        sent = True
+                    elif status not in (*transient, 409, 412):
+                        raise RuntimeError(f"Snapshot seed returned HTTP {status}")
+            except (TimeoutError, URLError):
+                return False
+            return False
+
+        poll("snapshot Worker and verified seed", sync, seconds=120, interval=4)
+        if seed is not None:
+            self.save(snapshot_seeded=True)
+
+    def check_origin(self, domain, revision):
+        def ready():
+            try:
+                code, headers, _ = request("https://" + domain + "/_proof/ready", headers={
+                    "x-probe-token": self.secrets["origin"], "user-agent": "Pagefeather staging/1.0",
+                })
+            except (TimeoutError, URLError):
+                return False
+            return code == 200 and headers.get("x-pagefeather-probe") == revision
+        poll("owned Azion origin revision", ready, seconds=240, interval=10)
+        code, _, _ = available_read("Azion origin authentication", lambda: request(
+            "https://" + domain + "/_proof/ready", headers={"user-agent": "Pagefeather staging/1.0"},
+        ))
+        if code != 404:
+            raise RuntimeError(f"The Azion origin returned HTTP {code} without its probe credential")
+
+    def status(self):
+        if self.state.get("removed") or self.state.get("removing") or not self.state.get("revision"):
+            raise RuntimeError("The staging gateway has no live release recorded")
+        if self.state.get("pending_release"):
+            raise RuntimeError("The staging release is pending. Retry update or run rollback.")
+        self.wait_ready()
+        self.wait_private_gateway()
+        print(json.dumps({"url": self.gateway, "backend": self.backend, "revision": self.state["revision"],
+                          "release": self.state.get("release")}), flush=True)
+
+    def wait_private_gateway(self):
+        def challenged():
+            try:
+                status, _, _ = request(self.gateway + "/", headers={"user-agent": "Pagefeather staging/1.0"})
+            except (TimeoutError, URLError):
+                return False
+            if status == 401:
+                return True
+            if status in (404, 502, 503, 504):
+                return False
+            raise RuntimeError(f"The private gateway returned HTTP {status} to an unauthenticated request")
+
+        poll("gateway authentication challenge", challenged, seconds=90, interval=3)
+
+    def current_release(self, lifecycle):
+        active = lifecycle.active_release_id()
+        if self.state.get("release") not in (None, active):
+            raise RuntimeError("The active release differs from the staging record")
+        self.wait_ready()
+        return {"release": active, "revision": self.state["revision"]}
+
+    def begin_rollout(self, previous, target, action):
+        self.save(pending_release={"from": previous, "to": target, "action": action})
+
+    def finish_rollout(self, lifecycle):
+        pending = self.state["pending_release"]
+        previous, target = pending["from"], pending["to"]
+        active = lifecycle.active_release_id()
+        if active == previous["release"] and active != target["release"]:
+            lifecycle.activate_owned_release(target["release"])
+        elif active != target["release"]:
+            raise RuntimeError("The active release differs from both recorded rollout releases")
+        self.wait_ready(revision=target["revision"])
+        self.check_origin(self.state["domain"], target["revision"])
+        self.save(**target, previous_release=previous, pending_release=None)
+
+    def update_origin(self, lifecycle, source, revision):
+        pending = self.state.get("pending_release")
+        if pending:
+            if pending["action"] != "update" or pending["to"]["revision"] != revision:
+                raise RuntimeError("Finish the pending release operation before starting a different update")
+        else:
+            previous = self.current_release(lifecycle)
+            draft = lifecycle.redeploy(source, expected=previous["release"], prepare_only=True)
+            self.begin_rollout(previous, {"release": draft, "revision": revision}, "update")
+        self.finish_rollout(lifecycle)
+
+    def rollback(self, token_file):
+        if self.state.get("removed") or self.state.get("removing"):
+            raise RuntimeError("The site is being removed")
+        ledger = self.directory / "azion.json"
+        if not ledger.is_file():
+            raise RuntimeError("No Azion deployment ledger is present")
+        lifecycle = Lifecycle(token_file, ledger)
+        pending = self.state.get("pending_release")
+        if pending and pending["action"] == "update":
+            active = lifecycle.active_release_id()
+            if active == pending["from"]["release"]:
+                self.wait_ready(revision=pending["from"]["revision"])
+                self.save(**pending["from"], pending_release=None)
+                self.status()
+                return
+            if active != pending["to"]["release"]:
+                raise RuntimeError("The active release differs from both recorded rollout releases")
+            self.begin_rollout(pending["to"], pending["from"], "rollback")
+        elif not pending:
+            previous = self.state.get("previous_release")
+            if not previous:
+                raise RuntimeError("No previous verified staging release is recorded")
+            self.begin_rollout(self.current_release(lifecycle), previous, "rollback")
+        self.finish_rollout(lifecycle)
+        self.status()
+
+    def remove(self, token_file):
+        ledger = self.directory / "azion.json"
+        lifecycle = Lifecycle(token_file, ledger) if ledger.is_file() else None
+        gateway = self.state.get("gateway_worker")
+        if gateway is not None and gateway != self.name:
+            raise RuntimeError("The gateway name differs from the staging record")
+        if gateway and not self.state.get("removing") and not self.state.get("removed"):
+            if lifecycle is None or lifecycle.owned_domain() != self.state.get("domain"):
+                raise RuntimeError("The owned Azion workload does not match the recorded gateway")
+        if gateway:
+            status, settings = self.cf_path(self.name)
+            if status == 200:
+                origin = "https://" + self.state["domain"]
+                bindings = settings.get("result", {}).get("bindings", [])
+                if not any(row.get("name") == "PF_ORIGIN" and row.get("type") == "plain_text"
+                           and row.get("text") == origin for row in bindings):
+                    raise RuntimeError("The gateway binding does not match the owned Azion origin")
+                self.save(removing=True)
+                code, _ = self.cloudflare(f"/workers/scripts/{self.name}", method="DELETE")
+                if code not in (200, 204, 404):
+                    raise RuntimeError(f"The gateway removal returned HTTP {code}")
+                poll("gateway removal", lambda: self.cf_path(self.name)[0] == 404, seconds=90)
+            elif status != 404:
+                raise RuntimeError(f"The gateway ownership lookup returned HTTP {status}")
+        self.save(removing=True)
+        if lifecycle is not None:
+            lifecycle.cleanup()
+        self.save(removed=True, removing=False)
+        print("Removed the owned gateway and Azion workload. Data services and backups are retained.")
 
     def verify_site(self):
         origin = "https://" + self.state["domain"]
         headers = {"x-stage-key": self.secrets["access"], "user-agent": "Pagefeather staging/1.0"}
-        status, _, _ = request(self.gateway + "/", headers={"user-agent": headers["user-agent"]})
-        if status != 401 or request(origin + "/_proof/ready")[0] != 404:
-            raise RuntimeError("The unauthenticated gateway or direct origin was exposed")
+        self.wait_private_gateway()
+        code, _, _ = available_read("Azion origin authentication", lambda: request(
+            origin + "/_proof/ready", headers={"user-agent": headers["user-agent"]},
+        ))
+        if code != 404:
+            raise RuntimeError("The direct origin was exposed")
         run_site(self.gateway.removeprefix("https://"), self.secrets["access"], self.state["revision"],
                  self.spec["woocommerce"], access_header="x-stage-key")
         if self.spec.get("media") is True:
@@ -224,7 +397,7 @@ class Staging:
                 jar.load(value)
             return "; ".join(f"{name}={cookie.value}" for name, cookie in jar.items())
 
-        status, headers, body = request(path, headers=access, timeout=60)
+        status, headers, body = available_read("WordPress login form", lambda: request(path, headers=access, timeout=60))
         if status != 200 or not cookie_header(headers) or b'id="loginform"' not in body:
             raise RuntimeError(f"WordPress login form or test cookie was missing, HTTP {status}")
         form = urlencode({"log": "stageadmin", "pwd": password, "testcookie": "1",
@@ -235,12 +408,19 @@ class Staging:
         session = cookie_header(headers)
         if status not in (302, 303) or "wordpress_logged_in_" not in session:
             raise RuntimeError(f"WordPress did not issue an admin session, HTTP {status}")
-        status, _, body = request(self.gateway + "/wp-admin/index.php", headers={
-            **access, "cookie": session,
-        }, timeout=60)
+        status, _, body = available_read("WordPress dashboard", lambda: request(
+            self.gateway + "/wp-admin/index.php", headers={**access, "cookie": session}, timeout=60,
+        ))
         if status != 200 or b'id="wpadminbar"' not in body:
             raise RuntimeError(f"The new session could not read the WordPress dashboard, HTTP {status}")
         print("WordPress admin login and dashboard readback passed.", flush=True)
+
+    def cron_wait_seconds(self, now):
+        requested = self.state.get("schedule_requested_at")
+        if not self.state.get("last_verified_mail_digest") and isinstance(requested, int):
+            # Allow the scheduler's 15-minute propagation window plus two ticks.
+            return max(360, min(1140, requested + 1140 - now))
+        return 360
 
     def verify_ops(self, marker):
         headers = {"x-stage-key": self.secrets["access"], "user-agent": "Pagefeather staging/1.0"}
@@ -261,7 +441,7 @@ class Staging:
         cache = poll("cross-request object cache", read_ops, seconds=45, interval=3).get("cache") is True
         print("Object cache readback passed." if cache else "Object cache value was absent.", flush=True)
         snapshot = poll("scheduled cron and capture", lambda: (row := read_ops()) and row.get("ran") and row,
-                        seconds=360, interval=15)
+                        seconds=self.cron_wait_seconds(int(time.time())), interval=15)
         if snapshot.get("mail") is not True:
             raise RuntimeError("The scheduled WordPress event did not hand mail to capture")
         digest = hashlib.sha256(("Pagefeather staging " + marker + "\0" + marker).encode()).hexdigest()
@@ -275,10 +455,16 @@ class Staging:
         if not cache:
             raise RuntimeError("The staged object-cache value was absent in a separate request")
 
-    def wait_ready(self, headers):
+    def wait_ready(self, headers=None, *, revision=None):
+        headers = headers or {"x-stage-key": self.secrets["access"], "user-agent": "Pagefeather staging/1.0"}
+        revision = revision or self.state["revision"]
+
         def ready():
-            status, response_headers, _ = request(self.gateway + "/_proof/ready", headers=headers)
-            return status == 200 and response_headers.get("x-pagefeather-probe") == self.state["revision"]
+            try:
+                status, response_headers, _ = request(self.gateway + "/_proof/ready", headers=headers)
+            except (TimeoutError, URLError):
+                return False
+            return status == 200 and response_headers.get("x-pagefeather-probe") == revision
 
         poll("active staging revision", ready, seconds=240, interval=10)
 
@@ -323,30 +509,75 @@ class Staging:
         print(json.dumps({"revision": headers["etag"], "bytes": len(image), "sha256": hashlib.sha256(image).hexdigest()}))
 
 
+def credential(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+        metadata = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
+                or metadata.st_mode & 0o077 or not 1 <= metadata.st_size <= 16384):
+            raise ValueError("Use an owner-only file containing a single provider token")
+        value = stream.read(16384).strip()
+    if not value.isascii() or not re.fullmatch(r"[^\s]+", value):
+        raise ValueError("Use an owner-only file containing a single provider token")
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=(
-        "up", "release", "verify", "verify-site", "verify-ops", "verify-admin", "deliver-proof", "backup-sqlite",
+        "up", "release", "status", "rollback", "remove", "verify", "verify-site", "verify-ops",
+        "verify-admin", "deliver-proof", "backup-sqlite",
     ))
     parser.add_argument("directory", type=Path)
     parser.add_argument("--token-file", type=Path)
+    parser.add_argument("--cloudflare-token-file", type=Path)
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--keep-data", action="store_true")
     parser.add_argument("--marker")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    site = Staging(args.directory)
-    if args.action in ("up", "release"):
+    if args.action in ("up", "release", "rollback", "remove"):
         if args.token_file is None:
-            parser.error("up requires --token-file")
-        site.up(args.token_file, refresh=args.action == "release")
+            parser.error(f"{args.action} requires --token-file")
+        if args.action == "remove" and not args.keep_data:
+            parser.error("remove requires --keep-data")
+        credential(args.token_file)
+    if args.cloudflare_token_file is not None:
+        os.environ["CLOUDFLARE_API_TOKEN"] = credential(args.cloudflare_token_file)
+
+    directory = args.directory.resolve(strict=True)
+    metadata = directory.stat()
+    if not directory.is_dir() or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+        raise ValueError("Use a staging directory owned by your account with mode 700")
+    lock = directory / ".staging.lock"
+    with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("Another operation is using this staging directory") from error
+        run(args, Staging(directory, create=args.action == "up"))
+
+
+def run(args, site):
+    if args.action in ("up", "release"):
+        site.up(args.token_file, refresh=args.action == "release", bundle=args.bundle)
+    elif args.action == "status":
+        site.status()
+    elif args.action == "rollback":
+        site.rollback(args.token_file)
+    elif args.action == "remove":
+        site.remove(args.token_file)
     elif args.action == "deliver-proof":
         site.deliver_proof()
     elif args.action == "verify-admin":
         site.verify_admin()
     elif args.action == "backup-sqlite":
         if args.output is None:
-            parser.error("backup-sqlite requires --output")
+            raise ValueError("backup-sqlite requires --output")
         site.backup_sqlite(args.output)
     else:
+        if args.action == "verify":
+            site.status()
+            site.verify_admin()
         if args.action in ("verify", "verify-site"):
             site.verify_site()
         if args.action in ("verify", "verify-ops"):

@@ -65,6 +65,34 @@ const go = async (argv, env = {}, subcommands) => {
   }
 }
 
+{
+  const help = await go(['azion', '--help']);
+  ok('Azion help lists rollback and data retention', help.code === 0 && /rollback/.test(help.out) && /--keep-data/.test(help.out));
+  const checkout = mkdtempSync(join(tmpdir(), 'pf-azion-package-'));
+  try {
+    const source = join(checkout, 'research/azion-edge');
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, 'staging.py'),
+      'import json, os, sys; print(json.dumps({"args": sys.argv[1:], "azion": os.getenv("AZION_API_TOKEN"), "cf": os.getenv("CLOUDFLARE_API_TOKEN"), "isolated": sys.flags.isolated}))');
+    const run = join(checkout, 'run');
+    const base = ['azion', 'remove', run, '--source', checkout, '--azion-token-file', join(checkout, 'azion-key'),
+      '--cloudflare-token-file', join(checkout, 'cf-key')];
+    const env = { ...env0, PATH: process.env.PATH, AZION_API_TOKEN: 'fixture-host-token' };
+    const refused = await go(base, env);
+    ok('Azion remove refuses before running without data retention', refused.code === 2 && refused.out === '');
+    const accepted = await go([...base, '--keep-data'], env);
+    const payload = accepted.code === 0 ? JSON.parse(accepted.out) : {};
+    ok('Azion runs Python in isolation with credential file paths and a filtered environment',
+      accepted.code === 0 && payload.isolated === 1 && !payload.azion && !payload.cf &&
+      payload.args.join('|') === ['remove', run, '--token-file', join(checkout, 'azion-key'),
+        '--cloudflare-token-file', join(checkout, 'cf-key'), '--keep-data'].join('|'), accepted.err);
+    const duplicate = await go([...base, '--keep-data', '--keep-data'], env);
+    ok('Azion rejects duplicate flags before spawning', duplicate.code === 2 && duplicate.out === '');
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
+}
+
 // TM-NP1209-23: onboard takes azure, external and planetscale; vultr is refused by name (#2306 adds azure)
 {
   for (const p of ['vultr']) {

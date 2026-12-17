@@ -1,0 +1,229 @@
+"""Exercise release recovery with no Cloudflare or Azion requests."""
+
+from email.message import Message
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from probe import Lifecycle
+from staging import Staging
+
+
+class ReleaseRecovery(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name)
+        (self.path / "site.json").write_text(json.dumps({
+            "name": "pf-azion-test", "backend": "sqlite", "account_id": "a" * 32,
+            "workers_subdomain": "example", "woocommerce": True,
+        }))
+        self.site = Staging(self.path)
+        self.old = {"release": "R1", "revision": "1" * 16}
+        self.new = {"release": "R2", "revision": "2" * 16}
+        self.site.save(**self.old, domain="fixture.azion.run")
+        self.site.wait_ready = Mock()
+        self.site.check_origin = Mock()
+        self.control = Mock()
+        self.control.active_release_id.return_value = self.old["release"]
+
+    def test_cron_runner_limits_batches_and_keeps_the_bunny_default(self):
+        source = (Path(__file__).resolve().parents[1] / "bunny-edge" / "cron-run.php").read_text()
+        program = source.replace("require '/wordpress/wp-load.php';", "", 1).removeprefix("<?php")
+        fixture = r'''<?php
+function post_message_to_js( $data ) {}
+function wp_json_encode( $data ) { return json_encode( $data ); }
+function wp_get_ready_cron_jobs() {
+    $hooks = array( 'action_scheduler_run_queue' => array( array( 'args' => array() ) ) );
+    foreach ( range( 1, 6 ) as $event ) {
+        $hooks["fixture_$event"] = array( array( 'args' => array( $event ) ) );
+    }
+    return array( 1 => $hooks );
+}
+function wp_unschedule_event( ...$event ) { return true; }
+function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
+'''
+        for mode, expected in (("", 1), ("define( 'PAGEFEATHER_CRON_MAX_EVENTS', 4 );", 4)):
+            with self.subTest(expected=expected):
+                result = subprocess.run(["php"], input=fixture + mode + program, text=True,
+                                        check=True, capture_output=True)
+                self.assertEqual(result.stdout.splitlines()[:expected], [f"fixture_{i}" for i in range(1, expected + 1)])
+                self.assertIn(f"PAGEFEATHER_CRON:{expected}:0", result.stdout)
+                self.assertNotIn(f"fixture_{expected + 1}", result.stdout)
+
+    def test_add_refuses_an_unrecognized_bundle_before_provisioning(self):
+        self.site.state.clear()
+        bundle = self.path / "other.mjs"
+        bundle.write_text("export default {}")
+        with patch.object(self.site, "cloudflare") as remote:
+            with self.assertRaisesRegex(ValueError, "trusted Azion staging build"):
+                self.site.up(Path("fixture"), bundle=bundle)
+        remote.assert_not_called()
+
+    def test_create_recovers_owned_id_without_repeating_the_post(self):
+        token = self.path / "probe.token"
+        token.write_text("test")
+        control = Lifecycle(token, self.path / "azion.json")
+        name = control.state["name"]
+        control.api = Mock(side_effect=[
+            TimeoutError(),
+            {"results": [{"name": name + "-other", "id": 7}, {"name": name, "id": 8}]},
+            {"id": 8, "name": name},
+        ])
+        self.assertEqual(control.create("function", {"name": name})["id"], 8)
+        self.assertEqual(json.loads(control.ledger.read_text())["ids"], {"function": 8})
+        self.assertEqual(control.api.call_count, 3)
+        self.assertIn("name=" + name, control.api.call_args_list[1].args[0])
+        self.assertEqual(control.api.call_args.args[0], "/workspace/functions/8")
+
+    def test_active_release_lookup_filters_out_inactive_release_pages(self):
+        token = self.path / "probe.token"
+        token.write_text("test")
+        control = Lifecycle(token, self.path / "azion.json")
+        control.state["ids"] = {"application": 1, "function": 2}
+        control.api = Mock(return_value={"results": [{"id": "R2", "traffic_role": "ACTIVE", "resources": [
+            {"resource_type": "application", "resource_id": 1, "version_id": "V1"},
+            {"resource_type": "function", "resource_id": 2, "version_id": "V2"},
+        ]}]})
+        self.assertEqual(control.active_release("/deployments/3/releases")["id"], "R2")
+        control.api.assert_called_once_with("/deployments/3/releases?traffic_role=active")
+
+    def test_release_is_recorded_before_activation_and_verified_before_commit(self):
+        self.site.begin_rollout(self.old, self.new, "update")
+        def activate(release):
+            self.assertEqual(json.loads(self.site.state_file.read_text())["pending_release"]["to"], self.new)
+            self.assertEqual(self.site.state["release"], self.old["release"])
+            self.assertEqual(release, self.new["release"])
+        self.control.activate_owned_release.side_effect = activate
+        self.site.finish_rollout(self.control)
+        self.site.wait_ready.assert_called_once_with(revision=self.new["revision"])
+        self.assertEqual(self.site.state["release"], self.new["release"])
+        self.assertEqual(self.site.state["previous_release"], self.old)
+        self.assertIsNone(self.site.state["pending_release"])
+
+    def test_retry_reconciles_an_activation_with_a_lost_response(self):
+        self.site.begin_rollout(self.old, self.new, "update")
+        self.control.active_release_id.return_value = self.new["release"]
+        self.site.finish_rollout(self.control)
+        self.control.activate_owned_release.assert_not_called()
+        self.assertEqual(self.site.state["revision"], self.new["revision"])
+
+    def test_failed_readback_keeps_both_release_ids_for_recovery(self):
+        self.site.begin_rollout(self.old, self.new, "update")
+        self.site.wait_ready.side_effect = RuntimeError("no edge readback")
+        with self.assertRaisesRegex(RuntimeError, "no edge readback"):
+            self.site.finish_rollout(self.control)
+        self.assertEqual(self.site.state["release"], self.old["release"])
+        self.assertEqual(self.site.state["pending_release"]["to"], self.new)
+
+    def test_refuses_to_replace_an_unrecorded_active_release(self):
+        self.site.begin_rollout(self.old, self.new, "update")
+        self.control.active_release_id.return_value = "other"
+        with self.assertRaisesRegex(RuntimeError, "active release"):
+            self.site.finish_rollout(self.control)
+        self.control.activate_owned_release.assert_not_called()
+
+    def test_only_the_new_schedule_gets_a_bootstrap_wait_budget(self):
+        self.site.save(schedule_requested_at=1000)
+        self.assertEqual(self.site.cron_wait_seconds(1100), 1040)
+        self.assertEqual(self.site.cron_wait_seconds(2200), 360)
+        self.site.save(last_verified_mail_digest="verified")
+        self.assertEqual(self.site.cron_wait_seconds(1100), 360)
+
+    def test_private_gateway_retries_an_edge_that_has_not_seen_the_worker(self):
+        with patch("probe.time.sleep"), patch("staging.request", side_effect=[
+            (404, {}, b""), (401, {}, b""),
+        ]) as http:
+            self.site.wait_private_gateway()
+        self.assertEqual(http.call_count, 2)
+
+    def test_private_gateway_refuses_an_unauthenticated_success(self):
+        with patch("staging.request", return_value=(200, {}, b"")) as http:
+            with self.assertRaisesRegex(RuntimeError, "unauthenticated"):
+                self.site.wait_private_gateway()
+        self.assertEqual(http.call_count, 1)
+
+    def test_dashboard_retry_reuses_the_existing_session(self):
+        form = Message()
+        form["Set-Cookie"] = "wordpress_test_cookie=1; Path=/"
+        login = Message()
+        login["Set-Cookie"] = "wordpress_logged_in_fixture=2; Path=/"
+        (self.path / "seed-config.json").write_text('{"password":"fixture-password"}')
+        with patch.object(self.site, "wait_ready"), patch("probe.time.sleep"), patch("staging.request", side_effect=[
+            (200, form, b'id="loginform"'),
+            (302, login, b""),
+            (503, {}, b""),
+            (200, {}, b'id="wpadminbar"'),
+        ]) as http:
+            self.site.verify_admin()
+        self.assertEqual(sum(call.kwargs.get("method") == "POST" for call in http.call_args_list), 1)
+        self.assertEqual(http.call_args_list[-2].kwargs["headers"], http.call_args_list[-1].kwargs["headers"])
+
+    def test_snapshot_seed_retries_until_the_new_worker_is_reachable(self):
+        seed = b"fixture"
+        (self.path / "seed.sqlite").write_bytes(seed)
+        url = "https://snapshot.example.invalid"
+        with patch("staging.request", side_effect=[
+            (404, {}, b""), (404, {}, b""),
+            (404, {}, b""), (204, {}, b""),
+            (200, {"etag": "1"}, seed),
+        ]) as http, patch("probe.time.sleep"):
+            self.site.prepare_snapshot(url)
+        self.assertTrue(self.site.state["snapshot_seeded"])
+        puts = [call for call in http.call_args_list if call.kwargs.get("method") == "PUT"]
+        self.assertEqual(len(puts), 2)
+        self.assertTrue(all(call.kwargs["headers"]["if-match"] == "0" for call in puts))
+
+    def test_snapshot_seed_cannot_adopt_different_existing_bytes(self):
+        (self.path / "seed.sqlite").write_bytes(b"fixture")
+        with patch("staging.request", return_value=(200, {"etag": "1"}, b"other")) as http:
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                self.site.prepare_snapshot("https://snapshot.example.invalid")
+        self.assertFalse(self.site.state.get("snapshot_seeded"))
+        self.assertEqual(http.call_count, 1)
+
+
+    def test_remove_refuses_an_unowned_gateway_before_writing_state(self):
+        (self.path / "azion.json").write_text("{}")
+        domain = "owned.azion.run"
+        self.site.save(domain=domain, gateway_worker=self.site.name)
+        self.site.cf_path = Mock(return_value=(200, {"result": {"bindings": [{
+            "name": "PF_ORIGIN", "type": "plain_text", "text": "https://someone-else.azion.run",
+        }]}}))
+        self.site.cloudflare = Mock()
+        with patch("staging.Lifecycle") as lifecycle:
+            lifecycle.return_value.owned_domain.return_value = domain
+            with self.assertRaisesRegex(RuntimeError, "gateway binding"):
+                self.site.remove(Path("fixture-token"))
+            lifecycle.return_value.cleanup.assert_not_called()
+        self.site.cloudflare.assert_not_called()
+        self.assertFalse(self.site.state.get("removing"))
+
+    def test_remove_checks_for_absence_and_keeps_data_workers(self):
+        (self.path / "azion.json").write_text("{}")
+        domain = "owned.azion.run"
+        snapshot = self.site.name + "-db"
+        self.site.save(domain=domain, gateway_worker=self.site.name, snapshot_worker=snapshot)
+        self.site.cf_path = Mock(side_effect=[
+            (200, {"result": {"bindings": [{
+                "name": "PF_ORIGIN", "type": "plain_text", "text": "https://" + domain,
+            }]}}),
+            (404, {}),
+        ])
+        self.site.cloudflare = Mock(return_value=(204, {}))
+        with patch("staging.Lifecycle") as lifecycle:
+            lifecycle.return_value.owned_domain.return_value = domain
+            self.site.remove(Path("fixture-token"))
+            lifecycle.return_value.cleanup.assert_called_once()
+        self.site.cloudflare.assert_called_once_with("/workers/scripts/" + self.site.name, method="DELETE")
+        self.assertEqual(self.site.state["snapshot_worker"], snapshot)
+        self.assertTrue(self.site.state["removed"])
+
+
+if __name__ == "__main__":
+    unittest.main()
