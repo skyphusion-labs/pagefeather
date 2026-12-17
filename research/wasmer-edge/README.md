@@ -41,8 +41,11 @@ Pass `--mysql-config "$scratch/mysql.json" --mysql-ca "$scratch/mysql-ca.pem"`
 to `prepare`. These are the same connection options as the
 [Bunny deployment](../../deploy/bunny/README.md#choose-a-deployment-path).
 The existing `--ca-file` spelling also works. The deployer connects to your
-managed endpoint and leaves the database under your control. For the Aurora
-research run, see the
+managed endpoint and leaves the database under your control. Install the
+MySQL client on the deployment workstation and allow it to reach the
+database. Before sending the connection to Wasmer, the deployer checks the
+login over verified TLS and requires WordPress install privileges on the
+site schema. For the Aurora research run, see the
 [disposable Aurora setup](../aurora-edge/README.md).
 
 For PlanetScale, use the direct regional endpoint and a trusted public CA.
@@ -51,7 +54,9 @@ A Cloudflare-billed database uses the same direct connection file. The
 authorizes database creation. It is separate from the site's MySQL transport.
 PlanetScale requires TLS. Its Vitess session leaves the cipher field blank,
 so the Wasmer probe records its managed TLS mode when the verified connection
-uses a PlanetScale regional hostname.
+uses a PlanetScale regional hostname. The preflight verifies the single
+accessible keyspace. Use an Admin password for the site branch and allow
+direct schema changes during installation.
 
 ## Try Wasmer-managed MySQL
 

@@ -229,6 +229,8 @@ def prepare(args):
               'persistent_uploads': args.persistent_uploads, 'title': args.title, 'release': secrets.token_hex(12)}
     if args.managed_mysql:
         config['managed_mysql'] = True
+    if external is not None:
+        config['external_mysql'] = True
     if args.cache_path:
         if not args.public or any(not re.fullmatch(r'/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]*', path)
                                   for path in args.cache_path):
