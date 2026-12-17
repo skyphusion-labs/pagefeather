@@ -156,7 +156,8 @@ jobs:
 
   kick-collect:
     needs: start
-    if: needs.start.result == 'success'
+    # A merged SHA skips start's ancestor approve, so kick-collect needs a status function to avoid being skipped too (#2863).
+    if: ${{ !cancelled() && needs.start.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
