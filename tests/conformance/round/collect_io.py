@@ -243,15 +243,21 @@ class BrokerOps:
     def _tp(self, what, tid=""):
         return self.b.token_path(self.b.JOB_TOKEN_SHAPE, what, self.b.JOB_ACCT, tid)
 
-    def cf_token_get(self, tid):
+    def cf_token_get(self, stem, tid):
+        self.lane(stem)
         c, d = self.b.cf(self.b.readtok("mint.tok"), "GET", self._tp("item", tid))
         return c, ((d.get("result") or {}).get("name") if c == 200 and isinstance(d, dict) else None)
 
-    def cf_token_delete(self, tid):
+    def cf_token_delete(self, stem, tid):
+        self.lane(stem)
         return self.b.cf(self.b.readtok("mint.tok"), "DELETE", self._tp("item", tid))[0]
 
     def cf_token_find(self, name):
         """Return every match or raise if any page cannot be read."""
+        stem, suffix, tail = name.partition("-cf")
+        if not suffix or tail or not K.STEM_RE.fullmatch(stem):
+            raise Refused("TOKEN_NAME_REFUSED", "the token name is outside the box grammar")
+        self.lane(stem)
         mint = self.b.readtok("mint.tok")
         base = self._tp("mint")
         try:
@@ -260,12 +266,15 @@ class BrokerOps:
             raise Refused("TOKEN_LIST_UNREADABLE", "the token list could not be read") from None
 
     def cf_sweep(self, stem):
+        self.lane(stem)
         return {"clean": bool(self.b.diff_and_sweep(sweep=True, stem=stem).get("clean"))}
 
     def creds_status(self, stem):
+        self.lane(stem)
         return self.b.s3("GET", "box/%s/creds.env" % stem)[0]
 
     def r2_purge(self, stem):
+        self.lane(stem)
         return bool(self.b.purge_prefix("box/%s/" % stem).get("ok"))
 
     # ---- the box ----
@@ -293,6 +302,7 @@ class BrokerOps:
     def start_box(self, stem, view):
         if self._start is None:
             raise Refused("RERUN_NOT_WIRED", "the re-run needs the START box helper")
+        self.lane(stem)
         return self._start(stem, view)
 
 
