@@ -966,8 +966,12 @@ provider still need verification.
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
 | Wasmer npm private WordPress lifecycle | Wasmer Free in Roubaix with managed MySQL | 2026-12-17 | n/a | With Wasmer CLI 7.6.0, use `npx --offline --yes file:<candidate-tarball> wasmer add`, `check`, `resume`, `check --diagnose`, and `remove` from an empty directory on macOS. Serve the local WASIX candidate at the release asset request and verify its pinned digest. | WordPress 7.2 installed at the expected origin. MySQL 8.4.11 used TLS_AES_256_GCM_SHA384. Resume kept the app ID and release marker. The probe returned HTTP 200 with authentication and 404 without it. Wasmer no longer listed the app or its database after removal. |
+| Wasmer npm release and backup | Wasmer Free in Roubaix with managed MySQL | 2026-12-17 | n/a | With Wasmer CLI 7.6.0 and packed candidate `66d84fbb`, install from an empty directory, then run `wasmer update`, `check`, `rollback`, and `backup`. | The candidate activated after its preview passed. Rollback restored the original release on the same app. The MySQL export passed. Wasmer no longer listed the disposable source app or its database after removal. |
+| Wasmer npm recovery | Wasmer Free in Roubaix with a fresh managed MySQL database | 2026-12-17 | n/a | With the same candidate, prepare a new app, run `resume --stage-only`, `restore --from-origin`, `resume`, and `check`. | WordPress 7.2 served the new private origin and reported TLS to MySQL 8.4.11. Wasmer no longer listed the disposable recovery app or its database after removal. |
 
-The test used candidate commit `16061ae039e63c89cbba3396bfeabc6542e17e27`.
+The install, update, and recovery CLI candidate is recorded with its
+artifact digests in [#2874](https://github.com/skyphusion-labs/pagefeather/issues/2874).
+The earlier lifecycle test used candidate commit `16061ae039e63c89cbba3396bfeabc6542e17e27`.
 The artifact digests and cleanup readback are in
 [#2852](https://github.com/skyphusion-labs/pagefeather/issues/2852).
 

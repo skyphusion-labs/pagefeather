@@ -63,8 +63,8 @@ To recover, prepare a new run, stage it with `resume --stage-only`, and
 use `wasmer restore ./new-run ./site.tar.gz`. Pass `--from-origin` if the
 hostname changed. For a run with uploads, pass `--uploads-out` on
 restore, then copy that directory into the new volume with
-`wasmer restore-uploads`. Finish with `wasmer resume ./new-run`.
-See [backup and restore](#backup-and-restore) for the recovery checks.
+`wasmer restore-uploads`. Finish with `wasmer resume ./new-run`. Sign in with the administrator
+credentials from the source site. See [backup and restore](#backup-and-restore) for the recovery checks.
 
 To clean up a disposable site, use the exact owner and app name:
 
