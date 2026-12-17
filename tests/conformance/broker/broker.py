@@ -2589,7 +2589,7 @@ def fetch_outputs(stem, dest):
         return {"rc": rc}
 
 
-def scan_outputs(dest, stem, azure=False, extra_secrets=(), rec=None):
+def scan_outputs(dest, stem, azure=False, extra_secrets=(), rec=None, *, azure_host=None):
     """STEP: the secret scan of every output in `dest` (box.log, STOP.txt, every member of out_out.tgz): the long-lived values and every pattern family, with the positive control first. Returns {"decision"
     ("release"|"hold"), "why", "files", "hits", "patterns", "control_ok"}: hits are counts, patterns family names and counts, never bytes. A failed control or any hit holds everything (R2 ernst MUST 5)."""
     _stem_of_lane(stem)
@@ -2597,7 +2597,13 @@ def scan_outputs(dest, stem, azure=False, extra_secrets=(), rec=None):
     with LIVE.using(LIVE.state(stem)):
         sec, ids = secrets(list(extra_secrets) + list(LIVE["tokvals"]), LIVE["tokids"])
         nd = needles(sec, ids)
-        az = load_azure_admin(par.host_for_box(RECEIPT["inner"], stem))[AZ_SECRET_KEY] if azure else None
+        az = None
+        if azure:
+            if azure_host is None:
+                if RECEIPT["inner"] is None:
+                    raise Refused("Azure output scan needs a host or a verified receipt")
+                azure_host = par.host_for_box(RECEIPT["inner"], stem)
+            az = load_azure_admin(azure_host)[AZ_SECRET_KEY]
         req = required_secrets(list(extra_secrets) + list(LIVE["tokvals"]), LIVE["tokids"], az)
         if not control_ok(sec, nd, ids, required=req):
             halt_all("scan control failed")
