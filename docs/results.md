@@ -1241,3 +1241,12 @@ All rows used the [local probe](../research/bdosql-plugin-store/README.md) on ba
 | Plugin store Classic Editor lifecycle | local | 2026-12-16 | 4.107.0 | `bash research/bdosql-plugin-store/run.sh directory` | Install and activation succeeded. The plugin stayed active after one process restart and stayed deleted after another. |
 | Plugin store Yoast SEO | local | 2026-12-16 | 4.107.0 | `PF_PLUGIN_SLUG=wordpress-seo PF_PLUGIN_ENTRY=wordpress-seo/wp-seo bash research/bdosql-plugin-store/run.sh directory 'CODE_LOCK:off PLUGIN_SQLITE_PROBE:on'` | Yoast SEO 29.1 installed. SQLite held 15,960,719 plugin bytes. Activation returned HTTP 500, `expression-depth`, and the WordPress options still listed it as active. |
 | Plugin store Yoast SEO control | local | 2026-12-16 | 4.107.0 | `PF_PLUGIN_SLUG=wordpress-seo PF_PLUGIN_ENTRY=wordpress-seo/wp-seo bash research/bdosql-plugin-store/run.sh directory 'CODE_LOCK:off'` | Install returned 201. Activation returned the same HTTP 500 and `expression-depth` with the probe disabled. See [#1714](https://github.com/skyphusion-labs/pagefeather/issues/1714). |
+
+## Azion Functions hosted probe
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Azion Wasm and HTML control | Azion hosted | 2026-12-17 | n/a | `python3 -I research/azion-edge/probe.py TOKEN_FILE LEDGER` on API v6. | Synchronous Wasm returned 42, JSPI returned 43, and HTML was served as `text/html`. Verified teardown. |
+| Azion pinned engine, first attempt | Azion hosted | 2026-12-17 | n/a | Run the `jspi` engine probe on the deployment code at `16bddcfc`. | HTTP 500 with `ReferenceError: File is not defined` in Functions logs. Verified teardown. |
+| Azion pinned engine with File shim | Azion hosted | 2026-12-17 | n/a | Build the `jspi` bundle and run the engine probe with the File shim. | The pinned 12,143,255-byte Wasm passed its SHA-256 check and returned `8.3.36:echo-ok`. Verified teardown. |
+| Azion SQLite transaction and snapshot control | Azion hosted SQL Database | 2026-12-17 | n/a | `python3 research/azion-edge/sql-probe.py TOKEN_FILE`. | Read-back passed, and rollback worked inside one batch. Standalone `BEGIN IMMEDIATE` returned 422. The following standalone insert survived a rollback on another call. Snapshot compare-and-swap accepted one matching revision and refused a stale revision. Verified teardown. |
