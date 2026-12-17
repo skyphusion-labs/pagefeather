@@ -2460,8 +2460,56 @@ def mint_box_token(stem, kind):
         return {"token_id": tid, "token_id8": tid[:8], "expires_on": meta["cf_expires_on"], "creds_path": path}
 
 
+# Match the lines emitted by tools/box/box.py. Only the HTTP rules capture a value.
+CREATE_REASONS = tuple(
+    (rc, re.compile(pattern, re.MULTILINE | re.ASCII), code)
+    for rc, pattern, code in (
+        (1, r"^plan .+ is not offered in .+ now \(GET /plans: .+\); read /regions/.+/availability before concluding why$", "plan-not-offered"),
+        (1, r"^firewall create: HTTP (\d{3})$", r"firewall-http-\1"),
+        (1, r"^the sentinel rule did not read back; the firewall is deleted and no box was made$", "sentinel-readback"),
+        (1, r"^instance create: HTTP (\d{3}) \(the firewall is deleted\)$", r"instance-http-\1"),
+        (1, r"^the box has an IPv6 address \(v6_main_ip set\); it is destroyed \(ok=(?:True|False)\) and the run stops$", "ipv6-present"),
+        (1, r"^the box did not report an IPv6 address \(no read-back\); it is destroyed \(ok=(?:True|False)\) and the run stops$", "ipv6-no-readback"),
+        (2, r'^pre-box check refused the create: .+\. Nothing was created\. \(A bypass is --no-prebox "<reason>": logged, never silent\.\)$', "prebox"),
+        (3, r"^the R2 key is not active: HEAD .+/keyprobe still reads .+ after the wait \(it must read 404\): nothing was created, the run name is unused$", "r2-key-not-active"),
+        (3, r"^run name .+ was used before \(markers present or unreadable: .+\): pick a new name, nothing was created$", "run-name-used"),
+        (2, r"^run .+ already has an ids\.json in .+: refused \(a second create would lose the first box's ids and reuse its urls\)$", "ids-exists"),
+        (3, r"^R2 results key could not pass the write check \(.+\)\. No Vultr resources were created\.$", "r2-results-write"),
+        (1, r"^(?:startup marker unreadable after \d+ seconds: destroying \S+|teardown was not confirmed\. Run box\.py destroy \S+ and check both IDs\.)$", "startup-unreadable"),
+        (2, r"^A throwaway Vultr box for a heavy job, with a one-shot creds handoff \(#1327\)\. Stdlib only\.$", "bad-input"),
+        (2, r"^run must be letters, digits and dashes$", "bad-input"),
+        (2, r"^run name .+ does not contain .+ \(BOX_RUN_MUST_CONTAIN\): refused$", "bad-input"),
+        (2, r'^--no-prebox needs a reason: --no-prebox "<why>": refused, nothing created$', "bad-input"),
+        (2, r"^BOX_R2_KEY_WAIT_S must be from 0 to 600 seconds: refused, nothing created$", "bad-input"),
+        (2, r"^--creds-late needs --untrusted <file>$", "bad-input"),
+        (2, r"^--creds2 needs --creds-late \(the second release comes after build-done and creds-read\)$", "bad-input"),
+        (2, r"^BOX_STARTED_WAIT_S must be from 0 to 3600 seconds: refused, nothing created$", "bad-input"),
+        (2, r"^BOX_BUILD_TIMEOUT_S must be from 60 to 21600 seconds: refused, nothing created$", "bad-input"),
+        (2, r"^BOX_JOB_TIMEOUT_S is not a whole number of seconds, 60 or more: refused, nothing created$", "bad-input"),
+        (2, r"^the creds2 url life is \d+ s, past the 12 h cap \(\d+ s\): lower BOX_BUILD_TIMEOUT_S or BOX_JOB_TIMEOUT_S; refused, nothing created$", "bad-input"),
+        (2, r"^BOX_OUTPUTS token .+ is not a plain file name \(\[A-Za-z0-9\._-\]\+, no \.\., at most one trailing \?\): refused, nothing created$", "bad-input"),
+        (2, r"^the job script names out\.tgz, so BOX_OUTPUTS must list out\.tgz as a REQUIRED output \(no trailing \?\): refused, nothing created$", "bad-input"),
+        (2, r"^out\.tgz is the required output of the conformance job and cannot be optional \(out\.tgz\?\): refused, nothing created$", "bad-input"),
+        (1, r"^SecretInUserData: a creds value is in the user-data \(refused; the creds go only by the presigned GET\)$", "secret-in-user-data"),
+        (1, r"^Traceback \(most recent call last\):$", "crash"),
+    )
+)
+
+
+def create_why(rc, out):
+    """Return the public code for a box.py create failure."""
+    if rc == 124:
+        return "timeout"
+    for expected_rc, pattern, code in CREATE_REASONS:
+        if rc == expected_rc:
+            match = pattern.search(out)
+            if match:
+                return match.expand(code)
+    return "unlisted"
+
+
 def create_box(stem, job_body, job_name=None):
-    """STEP: verify the job text against the receipt (verify_job), then box.py create (label pfbox-<stem>, plan and region fixed here). Returns {"rc", "job_sha256"}. A halted account creates nothing."""
+    """STEP: verify the job text against the receipt, then box.py create. Returns rc, job_sha256 and why (None on success). A halted account creates nothing."""
     _stem_of_lane(stem)
     with LIVE.using(LIVE.state(stem)):
         LIVE["run"] = stem
@@ -2471,9 +2519,9 @@ def create_box(stem, job_body, job_name=None):
         fd = os.open(job, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(body)
-        rc, _out = box(stem, "create", stem, job, "--creds")
+        rc, out = box(stem, "create", stem, job, "--creds")
         log(stem, "create rc", rc)
-        return {"rc": rc, "job_sha256": hashlib.sha256(body).hexdigest()}
+        return {"rc": rc, "job_sha256": hashlib.sha256(body).hexdigest(), "why": create_why(rc, out) if rc else None}
 
 
 def release_creds(stem, keep_values=False):
