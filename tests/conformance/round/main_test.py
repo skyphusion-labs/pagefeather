@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import unittest
 import urllib.parse
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -102,6 +103,32 @@ class Cloud(unittest.TestCase):
         self.assertEqual((rc, out["status"], out["closed"], len(out["rows"])), (0, "closed", True, 3))
         no_secret_in(self, log + json.dumps(out))
 
+    def test_each_kept_pass_logs_one_line_per_box_until_cleanup(self):
+        stem = "cq7k2mp-b01"
+        st, ops, rec = F.build()
+        ops.status[stem], ops.outputs[stem] = "done", F.good_output()
+        ops.td.r2_ok = False
+        for _ in range(2):
+            rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
+            self.assertEqual((rc, out["status"]), (0, "open"))
+            lines = [line for line in log.splitlines() if line.startswith("COLLECT kept")]
+            self.assertTrue(lines == ["COLLECT kept %s r2=R2_NOT_EMPTY" % stem])
+            self.assertLessEqual(len(lines[0]), 300)
+
+        cs = st.cstate()
+        cs["boxes"][stem]["teardown"]["r2"] = "kept:UNKNOWN"
+        st.cs_bytes = CO.CS.seal(cs, st.key)
+        with patch.object(CO.T.Teardown, "box", side_effect=RuntimeError):
+            rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
+        self.assertEqual((rc, out["status"]), (0, "open"))
+        lines = [line for line in log.splitlines() if line.startswith("COLLECT kept")]
+        self.assertTrue(lines == ["COLLECT kept %s r2=OTHER" % stem])
+
+        ops.td.r2_ok = True
+        rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
+        self.assertEqual((rc, out["status"]), (0, "closed"))
+        self.assertFalse("COLLECT kept" in log)
+
     def test_the_workflow_secret_names_are_the_pinned_set(self):
         self.assertEqual(len(set(M.ALL_SECRET_NAMES)), len(M.ALL_SECRET_NAMES))
         self.assertEqual(set(VALUES) - set(M.ALL_SECRET_NAMES), set())
@@ -190,7 +217,7 @@ class CloudExit(unittest.TestCase):
         out = {"status": "open", "tag": "cq7k2m", "codes": ["LEFTOVERS", "LEFTOVERS_PAST_DEADLINE"], "rows": [], "closed": False,
                "issues": [{"title": "conformance round holds: final listing KEPT", "code": "LEFTOVERS_PAST_DEADLINE", "body": "b"}]}
         real = M.CO.run_collect
-        M.CO.run_collect = lambda store, ops, now: out
+        M.CO.run_collect = lambda store, ops, now, *, log_kept=None: out
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):

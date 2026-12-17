@@ -25,6 +25,16 @@ VULTR_ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 TOKEN_ID = re.compile(r"^[0-9a-f]{32}$")
 LABEL_RE = re.compile(r"^pfbox-(cq[a-z0-9]{4}[pw]-b[0-9]{2})( sentinel)?$")
 ITEMS = ("token", "instance", "firewall", "azure_rule", "creds", "r2", "cf")
+KEPT_CODES = frozenset({
+    "AZURE_HOST_REFUSED", "AZURE_NOT_GONE", "AZURE_RULE_REFUSED", "AZURE_RULE_UNPROVEN",
+    "AZURE_RULE_UNREADABLE", "CF_NOT_CLEAN", "CREDS_PRESENT", "OPS_ERROR", "R2_NOT_EMPTY",
+    "STEM_NOT_OWNED", "TOKEN_ID_REFUSED", "TOKEN_LIST_UNREADABLE", "TOKEN_NAME_REFUSED",
+    "TOKEN_NOT_GONE", "VULTR_ID_BAD", "VULTR_LABEL_REFUSED", "VULTR_NOT_GONE",
+})
+
+
+def kept_code(code, fallback):
+    return code if isinstance(code, str) and code in KEPT_CODES else fallback
 
 
 def _kept(code):
@@ -123,8 +133,8 @@ class Teardown:
         The exception text is never kept: it can hold an API answer."""
         try:
             res = fn()
-        except Kept as e:
-            res = "kept:" + e.code
+        except (Kept, K.Refused) as e:
+            res = "kept:" + kept_code(e.code, "OPS_ERROR")
         except Exception:
             res = "kept:OPS_ERROR"
         if res == "gone" and out.get(item, "gone") != "gone":
