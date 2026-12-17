@@ -155,14 +155,20 @@ def _app_api(app_id, pem):
 
 
 def flag(in_dir):
-    """`work=yes` or `work=no`: fixed words, never a box value. Yes when the artifact holds an issue, or a closed round with rows (the PR job has something to do)."""
+    """Emit fixed yes/no words for the PR and dispatch jobs (MUST 25)."""
     try:
         with open(os.path.join(in_dir, "out.json")) as f:
             out = R.validate_out(json.load(f))
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError):
         print("work=no")
+        print("again=no")
         return 0
     print("work=%s" % ("yes" if out["issues"] or (out["closed"] and out["rows"]) else "no"))
+    # run_collect sets status "open" only after the record verified (collect.run_collect). A verified open round always needs another pass,
+    # even if cloud exits 1 for LEFTOVERS_PAST_DEADLINE. The again job uses always() so it can dispatch after that failure.
+    # Every other status (no_round, closed, record_bad, pin_refused) ends the chain: a refusal cannot close a round, and the cron and the MUST 28 alert cover it (#2850).
+    again = out["status"] == "open" and not out["closed"]
+    print("again=%s" % ("yes" if again else "no"))
     return 0
 
 

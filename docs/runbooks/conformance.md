@@ -182,7 +182,9 @@ Run each in your own shell. One way to set every secret (ernst #2771): `umask 07
 
 ## 12. COLLECT: what the workflow does and each failure class (#2762, #2763)
 
-`.github/workflows/conformance-collect.yml` runs every 15 minutes and on dispatch. With no open round it exits in seconds. Job `collect` (environment `conformance`) runs `tests/conformance/round/collect_main.py cloud`. Job `results-pr` (environment `conformance-pr`, no cloud secret) runs `... pr` on the artifact `collect-out` (7 days) and opens the issues and the PR through the GitHub App. It never approves, enables auto-merge or merges. Each secret-holding job holds the shared group `conformance-round` with `cancel-in-progress: false`. A START waiting in `approve` for an unmerged sha leaves the group free for COLLECT teardown.
+START dispatches `.github/workflows/conformance-collect.yml` on `main`. If a pass verifies an open round and leaves it open without error, job `again` waits 13 minutes and dispatches COLLECT on `main` with `GITHUB_TOKEN`. The wait leaves `conformance-round` free. A closed or missing round, refusal or error ends the dispatch chain. Manual dispatch still works. The 15-minute cron is a fallback. GitHub ran COLLECT only once in about 10 hours, and daily cron runs were about 10.5 hours late (#2850).
+
+With no open round COLLECT exits in seconds. Job `collect` (environment `conformance`) runs `tests/conformance/round/collect_main.py cloud`. Job `results-pr` (environment `conformance-pr`, no cloud secret) runs `... pr` on the artifact `collect-out` (7 days) and opens the issues and the PR through the GitHub App. It never approves, enables auto-merge or merges. Each secret-holding job holds the shared group `conformance-round` with `cancel-in-progress: false`. A START waiting in `approve` for an unmerged sha leaves the group free for COLLECT teardown.
 
 Order per box: past the round deadline the box, rule and token are removed without reading the box (row "deadline"); else the box token is deleted by id and read 404 BEFORE any output is fetched; fetch; scan (values and pattern families, with the positive control); classify and score; teardown with read-back. A box START never finished is swept by name. A transient end gets ONE re-run on a spare stem. The round closes only when every stem is torn down and a final listing by the stem grammar finds nothing of ours.
 
@@ -226,7 +228,9 @@ Codes of the COLLECT pass itself (ernst #2778 review; every one is a fixed word,
 
 Dispatch `conformance-start` (`workflow_dispatch` only) with `sha`, `mode` (`canary` or `full`) and optional `kinds`. Job `gate` checks the sha and plan and sets the tag and run id. It has no secret or environment. Job `approve` waits in the `conformance-unmerged` environment for a sha that is not on main. Job `start` uses every START secret in the `conformance` environment and is the only START job with `id-token`. Job `notify` opens an issue with the step and code names. Each secret-holding job holds the shared group `conformance-round` with `cancel-in-progress: false`. A START waiting in `approve` for an unmerged sha leaves the group free for COLLECT teardown. START runs its own code from the dispatched ref (main).
 
-Never dispatch START while a round is open. Reject or cancel a waiting unmerged START at once. GitHub keeps one pending run per concurrency group. A newer run can cancel a queued COLLECT. Re-dispatch COLLECT if this happens. The 15-minute schedule also runs it again.
+After `start` succeeds, `kick-collect` dispatches COLLECT on `main` with `GITHUB_TOKEN`. This starts the dispatch chain described in section 12. The 15-minute cron is a fallback because GitHub's scheduled runs were hours late in this repo (#2850).
+
+Never dispatch START while a round is open. Reject or cancel a waiting unmerged START at once. GitHub keeps one pending run per concurrency group. A newer run can cancel a queued COLLECT. Re-dispatch COLLECT if this happens.
 
 In the `conformance-start` workflow run, open the `start` job and expand the `START (pins first, then every cloud call)` step. Search its log for `FW_RULE_READY`. Each line gives the whole seconds from sending one Azure firewall rule PUT to the first HTTP 200 read of that rule, with only its lane and box index.
 

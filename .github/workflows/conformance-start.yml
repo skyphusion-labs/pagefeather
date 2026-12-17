@@ -1,9 +1,11 @@
 # Conformance round START (#2761, epic #2758; ernst TM-CA1216). Dispatch only: pins, plan, round lock, write-ahead signed run record, baseline, mint, box, firewall, release.
-# COLLECT (#2762) is a separate scheduled workflow that acts only on the HMAC-verified record this one writes.
+# START dispatches COLLECT (#2762, #2850), which acts only on the HMAC-verified record this one writes.
 # Layout is the threat model: `gate` holds NO secret and NO environment; `approve` holds the reviewers gate of an unmerged sha; `start` holds every secret and is the ONLY job with id-token.
 # Inputs reach a script only through env (never interpolated into a run: line). Every action is pinned by sha. Nothing here reads vars.* (MUST 31: constants are in the repo).
 # MUST 26: Each secret-holding job holds conformance-round with cancel-in-progress false.
 # A START waiting in approve for an unmerged sha leaves the group free for COLLECT teardown.
+# MUST 5, 6, 7, 25, 26: kick-collect sends a workflow_dispatch with the built-in token and repo through env.
+# It has only actions: write, prints no response body, and needs no environment, checkout or concurrency group.
 name: conformance-start
 
 on:
@@ -151,3 +153,17 @@ jobs:
         run: |
           printf 'START refused: step %s, code %s, detail %s.\n\nRun: %s\n\nNames only; the run log holds no value.\n' "$REFUSAL_STEP" "$REFUSAL_CODE" "$REFUSAL_DETAIL" "$RUN_URL" > "$RUNNER_TEMP/body.md"
           gh issue create --title "conformance START refused: $REFUSAL_CODE" --body-file "$RUNNER_TEMP/body.md"
+
+  kick-collect:
+    needs: start
+    if: needs.start.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch COLLECT on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh api --silent --method POST "repos/$GH_REPO/actions/workflows/conformance-collect.yml/dispatches" -f ref=main

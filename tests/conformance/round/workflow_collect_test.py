@@ -7,6 +7,10 @@ import os
 import re
 import sys
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from textwrap import indent
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -77,11 +81,11 @@ def check(text, pins=None):
         p.append("PERMISSIONS: the top level is not {}")
     if "concurrency" in top:
         p.append("CONCURRENCY: present at the top level")
-    if set(jobs) != set(ENVS):
-        p.append("JOBS: not exactly collect and results-pr")
+    if set(jobs) != set(ENVS) | {"again"} or list(jobs)[-1:] != ["again"]:
+        p.append("JOBS: expected collect and results-pr with again last")
     for j, lines in jobs.items():
         body = "\n".join(lines)
-        if not re.search(r"^    environment: %s$" % re.escape(ENVS.get(j, "?")), body, re.M):
+        if j in ENVS and not re.search(r"^    environment: %s$" % re.escape(ENVS[j]), body, re.M):
             p.append("ENVIRONMENT: %s is not in %s" % (j, ENVS.get(j)))
         if "    timeout-minutes:" not in body:
             p.append("TIMEOUT: %s has none" % j)
@@ -90,8 +94,11 @@ def check(text, pins=None):
             p.append("PERMISSIONS: %s has none of its own" % j)
         else:
             got = dict(re.findall(r"^\s+([a-z-]+):\s*(\w+)", perm.group(1), re.M))
-            if got.get("contents") != "read" or set(got) - {"contents", "id-token"} or ("id-token" in got) != (j == "collect"):
-                p.append("PERMISSIONS: %s asks for more than contents read (id-token only on collect)" % j)
+            expected = {"actions": "write"} if j == "again" else {"contents": "read"}
+            if j == "collect":
+                expected["id-token"] = "write"
+            if got != expected:
+                p.append("PERMISSIONS: %s does not have its exact permissions" % j)
         used = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", body))
         if used != JOB_SECRETS.get(j, set()):
             p.append("SECRETS: %s uses a different set than its pins cover" % j)
@@ -100,6 +107,19 @@ def check(text, pins=None):
                 p.append("CONCURRENCY: %s must use conformance-round with cancel-in-progress false" % j)
         elif re.search(r"^    concurrency\s*:", body, re.M):
             p.append("CONCURRENCY: %s has no secrets" % j)
+    again = "\n".join(jobs.get("again", []))
+    if re.search(r"environment:|secrets\.|uses:|id-token:", again):
+        p.append("ISOLATION: again has an environment, secret, action or id-token")
+    if not re.search(r"^    needs: collect\n    if: \$\{\{ always\(\) && needs\.collect\.outputs\.again == 'yes' \}\}$", again, re.M):
+        p.append("AGAIN: must depend on collect and require always() with again=yes")
+    if "      again: ${{ steps.flag.outputs.again }}" not in jobs.get("collect", []):
+        p.append("OUTPUT: collect must expose the flag step's again word")
+    if not re.search(r'^          GH_TOKEN: \$\{\{ github\.token \}\}\n          GH_REPO: \$\{\{ github\.repository \}\}\n'
+                     r'        run: gh api --silent --method POST "repos/\$GH_REPO/actions/workflows/conformance-collect\.yml/dispatches" -f ref=main$', again, re.M):
+        p.append("DISPATCH: again must dispatch conformance-collect.yml on main")
+    timeout = re.search(r"^    timeout-minutes: (\d+)$", again, re.M)
+    if not timeout or int(timeout.group(1)) <= 13 or run_blocks(jobs.get("again", []))[:1] != ["sleep 780"]:
+        p.append("WAIT: again must sleep 13 minutes with time left to dispatch")
     for ln in text.split("\n"):
         if re.match(r"^\s*(?:-\s*)?uses:", ln) and not SHA_USE.match(ln):
             p.append("PIN: an action is not pinned by a full sha")
@@ -140,7 +160,8 @@ class Workflow(unittest.TestCase):
         if not os.path.exists(PINS):
             print("NOTE: secret_pins.json is not in the repo yet: pins are a lead step; the workflow refuses without it")
             return
-        self.assertEqual(check(text(), pins=json.load(open(PINS))), [])
+        with open(PINS) as f:
+            self.assertEqual(check(text(), pins=json.load(f)), [])
 
     def test_a_pin_missing_for_a_secret_goes_red(self):
         self.assertTrue(any(x.startswith("PINS:") for x in check(text(), pins={n: ["0" * 64] for n in M.ALL_SECRET_NAMES if n != "VULTR_API_KEY"})))
@@ -177,6 +198,20 @@ class Workflow(unittest.TestCase):
             ])
         cases.append(("\njobs:\n", "\njobs:\n  gate:\n" + JOB_CONCURRENCY
                       + "    runs-on: ubuntu-latest\n", "CONCURRENCY: gate has no secrets"))
+        cases.extend([
+            ("      actions: write\n", "      actions: write\n      id-token: write\n", "PERMISSIONS: again"),
+            ("  again:\n", "  again:\n    environment: conformance\n", "ISOLATION"),
+            ("  again:\n", "  again:\n    env:\n      EXTRA: ${{ secrets.OTHER }}\n", "ISOLATION"),
+            ("  again:\n", "  again:\n" + JOB_CONCURRENCY, "CONCURRENCY: again"),
+            ("repos/$GH_REPO/actions/", "repos/${{ github.repository }}/actions/", "INJECTION"),
+            ("conformance-collect.yml/dispatches", "conformance-start.yml/dispatches", "DISPATCH"),
+            ("-f ref=main", "-f ref=other", "DISPATCH"),
+            ("needs.collect.outputs.again == 'yes'", "always()", "AGAIN"),
+            ("    if: ${{ always() && needs.collect.outputs.again == 'yes' }}\n",
+             "    if: needs.collect.outputs.again == 'yes'\n", "AGAIN"),
+            ("      again: ${{ steps.flag.outputs.again }}\n", "", "OUTPUT"),
+            ("sleep 780", "sleep 0", "WAIT"),
+        ])
         for a, b, code in cases:
             got = self.mutate(a, b)
             self.assertTrue(any(x.startswith(code) for x in got), (code, a[:40], got))
@@ -188,6 +223,31 @@ class Workflow(unittest.TestCase):
     def test_no_job_logs_or_writes_the_environment(self):
         got = self.mutate('collect_main.py cloud --out "$RUNNER_TEMP/collect-out"', 'collect_main.py cloud --out "$RUNNER_TEMP/collect-out" && set -x')
         self.assertTrue(any(x.startswith("LOG") for x in got))
+
+    def test_again_output(self):
+        for status, closed, codes, work, again in (
+            ("open", False, [], "no", "yes"),
+            ("open", False, ["RERUN"], "no", "yes"),
+            ("open", False, ["OPS_ERROR"], "no", "yes"),  # a transient pass error: the next pass retries it
+            ("open", False, ["LEFTOVERS"], "no", "yes"),
+            ("open", False, ["LEFTOVERS", "LEFTOVERS_PAST_DEADLINE"], "yes", "yes"),
+            ("open", False, ["RERUN"], "yes", "yes"),     # a per-box issue does not end the round
+            ("no_round", False, [], "no", "no"),
+            ("closed", False, [], "no", "no"),  # Already closed when read.
+            ("closed", True, [], "no", "no"),
+            ("pin_refused", False, ["PIN_MISMATCH"], "yes", "no"),
+            ("record_bad", False, ["COLLECT_ERROR"], "yes", "no"),
+            (None, False, [], "no", "no"),  # No artifact from a failed pass.
+        ):
+            with self.subTest(status=status, closed=closed, codes=codes), TemporaryDirectory() as d:
+                if status is not None:
+                    issues = [{"title": "COLLECT stopped", "code": codes[0], "body": "Stopped."}] if work == "yes" else []
+                    Path(d, "out.json").write_text(json.dumps(dict(status=status, closed=closed, codes=codes,
+                                                                   tag="?", rows=[], issues=issues)))
+                output = StringIO()
+                with redirect_stdout(output):
+                    self.assertEqual(M.flag(d), 0)
+                self.assertEqual(output.getvalue(), "work=%s\nagain=%s\n" % (work, again))
 
 
 if __name__ == "__main__":
