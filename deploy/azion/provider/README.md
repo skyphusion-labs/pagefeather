@@ -44,3 +44,10 @@ resources. The state records IDs, names and the source digest. The provider
 reads the token from its process environment.
 
 Run `go test ./...` to check identifier encoding, ownership and error handling.
+
+The provider generates a distinct Function name for each
+create. It keeps that name in state. If Azion accepts the Function creation
+but the response is lost, the provider looks for an exact match before
+continuing. If it cannot establish the result, the diagnostic names the
+Function to inspect. State from earlier builds still uses its original
+Function name.

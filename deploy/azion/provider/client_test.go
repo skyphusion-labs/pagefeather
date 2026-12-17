@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -55,5 +56,68 @@ func TestProviderErrorOmitsEchoedSource(t *testing.T) {
 	_, err := c.request(context.Background(), "POST", "/workspace/functions", nil)
 	if err == nil || !strings.Contains(err.Error(), "10105") || strings.Contains(err.Error(), "echoed fixture source") {
 		t.Fatalf("unexpected provider error: %v", err)
+	}
+}
+
+func TestCreateRecoversFunctionWhenResponseIsLost(t *testing.T) {
+	var mu sync.Mutex
+	var name string
+	var posts, deletes int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case req.URL.Path == "/environments":
+			_, _ = w.Write([]byte(`{"results":[{"id":"e1","name":"production","deployment_policy":"single_version"}]}`))
+		case req.Method == "POST" && req.URL.Path == functions:
+			var body map[string]string
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				t.Error(err)
+				return
+			}
+			name = body["name"]
+			posts++
+			// The control plane accepted the create, but the client never sees the response.
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+		case req.Method == "GET" && req.URL.Path == functions:
+			if req.URL.Query().Get("name") != name {
+				t.Error("lookup did not use the generated Function name")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{
+				{"id": 14, "name": name + "-other", "version_id": 1},
+				{"id": 15, "name": name, "version_id": 1},
+			}})
+		case req.Method == "GET" && req.URL.Path == functions+"/15" && deletes == 0:
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": 15, "name": name}})
+		case req.Method == "DELETE" && req.URL.Path == functions+"/15":
+			deletes++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	r := siteResource{api: &client{base: server.URL, token: "unit-fixture", http: server.Client()}}
+	state := siteModel{Name: types.StringValue("pf-fixture"), Environment: types.StringValue("production")}
+	if err := r.create(context.Background(), &state, "code"); err == nil {
+		t.Fatal("the stub did not refuse the build")
+	}
+	mu.Lock()
+	seenPosts, seenName := posts, name
+	mu.Unlock()
+	if seenPosts != 1 || state.Function.ValueString() != "15" || seenName == state.Name.ValueString() {
+		t.Fatalf("lost Function create was not recovered: posts=%d, id=%v, name=%q", seenPosts, state.Function, seenName)
+	}
+	err := r.cleanup(context.Background(), state)
+	mu.Lock()
+	seenDeletes := deletes
+	mu.Unlock()
+	if err != nil || seenDeletes != 1 {
+		t.Fatalf("cleanup of recovered Function: %v, deletes=%d", err, seenDeletes)
 	}
 }

@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -34,6 +38,7 @@ type siteModel struct {
 	SourceHash         types.String `tfsdk:"source_sha256"`
 	Domain             types.String `tfsdk:"domain"`
 	Function           types.String `tfsdk:"function_id"`
+	FunctionName       types.String `tfsdk:"function_name"`
 	FunctionVersion    types.String `tfsdk:"function_version"`
 	Application        types.String `tfsdk:"application_id"`
 	ApplicationVersion types.String `tfsdk:"application_version"`
@@ -58,6 +63,7 @@ func (*siteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *r
 			"id":                  stable,
 			"domain":              stable,
 			"function_id":         stable,
+			"function_name":       stable,
 			"function_version":    schema.StringAttribute{Computed: true},
 			"application_id":      stable,
 			"application_version": stable,
@@ -161,20 +167,83 @@ func generatedDomain(item record, deployment string) (string, error) {
 	return "", errors.New("the expected Azion-generated workload domain is absent")
 }
 
+// A generated name identifies this specific Function create, including when the
+// POST succeeded but its response was lost. A list filter can return partial
+// matches, so only an exact and unambiguous match can populate the owned ID.
+func (r *siteResource) recoverFunction(ctx context.Context, name string) (record, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+	defer cancel()
+	path := functions + "?page_size=100&name=" + url.QueryEscape(name)
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		var page struct {
+			Results []record `json:"results"`
+			Pages   int      `json:"total_pages"`
+		}
+		raw, err := r.api.request(ctx, "GET", path, nil)
+		if err == nil {
+			if err := json.Unmarshal(raw, &page); err != nil || page.Pages > 1 {
+				return record{}, errors.New("Function create recovery did not return one valid page")
+			}
+			var found record
+			for _, row := range page.Results {
+				if row.Name != name {
+					continue
+				}
+				if found.ID != "" || !identifier.MatchString(string(row.ID)) {
+					return record{}, errors.New("Function create recovery returned an ambiguous or invalid ID")
+				}
+				found = row
+			}
+			if found.ID != "" {
+				return found, nil
+			}
+		} else {
+			var status httpError
+			if errors.As(err, &status) && status.status < 500 && status.status != http.StatusTooManyRequests {
+				return record{}, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return record{}, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (r *siteResource) createFunction(ctx context.Context, s *siteModel, code string) (record, error) {
+	name := s.Name.ValueString() + "-" + strings.ToLower(rand.Text())
+	s.FunctionName = types.StringValue(name)
+	item, err := r.api.item(ctx, "POST", functions, object{"name": name, "code": code})
+	if err != nil || item.ID == "" {
+		var status httpError
+		if errors.As(err, &status) && status.status < 500 && status.status != http.StatusRequestTimeout {
+			return record{}, err
+		}
+		item, err = r.recoverFunction(ctx, name)
+		if err != nil {
+			return record{}, fmt.Errorf("could not determine whether Function %s was created: %w", name, err)
+		}
+	}
+	s.Function = types.StringValue(string(item.ID))
+	s.FunctionVersion = types.StringValue(string(item.Version))
+	if !identifier.MatchString(string(item.ID)) || !identifier.MatchString(string(item.Version)) {
+		return record{}, errors.New("invalid function create response")
+	}
+	return item, nil
+}
+
 func (r *siteResource) create(ctx context.Context, s *siteModel, code string) error {
 	name := s.Name.ValueString()
 	env, err := r.environment(ctx, s.Environment.ValueString())
 	if err != nil {
 		return err
 	}
-	function, err := r.api.item(ctx, "POST", functions, object{"name": name, "code": code})
+	function, err := r.createFunction(ctx, s, code)
 	if err != nil {
 		return err
-	}
-	s.Function = types.StringValue(string(function.ID))
-	s.FunctionVersion = types.StringValue(string(function.Version))
-	if function.ID == "" || function.Version == "" {
-		return errors.New("invalid function create response")
 	}
 	if err := r.api.build(ctx, functions+"/"+string(function.ID)+"/versions/"+string(function.Version), false); err != nil {
 		return err
@@ -237,10 +306,17 @@ func (r *siteResource) create(ctx context.Context, s *siteModel, code string) er
 type ownedResource struct {
 	collection string
 	id         types.String
+	name       string
 }
 
 func owned(s siteModel) []ownedResource {
-	return []ownedResource{{workloads, s.ID}, {deployments, s.Deployment}, {applications, s.Application}, {functions, s.Function}}
+	name := s.Name.ValueString()
+	functionName := s.FunctionName.ValueString()
+	if functionName == "" {
+		functionName = name
+	}
+	return []ownedResource{{workloads, s.ID, name}, {deployments, s.Deployment, name},
+		{applications, s.Application, name}, {functions, s.Function, functionName}}
 }
 
 func (r *siteResource) ownership(ctx context.Context, s siteModel) (record, error) {
@@ -253,7 +329,7 @@ func (r *siteResource) ownership(ctx context.Context, s siteModel) (record, erro
 		if err != nil {
 			return workload, err
 		}
-		if item.Name != s.Name.ValueString() {
+		if item.Name != entry.name {
 			return workload, errors.New("resource name differs from Terraform state")
 		}
 		if entry.collection == workloads {
@@ -279,7 +355,7 @@ func (r *siteResource) cleanup(ctx context.Context, s siteModel) error {
 		if err != nil {
 			return err
 		}
-		if item.Name != s.Name.ValueString() {
+		if item.Name != entry.name {
 			return fmt.Errorf("refusing to delete %s owned by a different name", path)
 		}
 		if _, err := r.api.request(ctx, "DELETE", path, nil); err != nil && !notFound(err) {
