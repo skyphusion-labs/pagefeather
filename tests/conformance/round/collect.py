@@ -79,6 +79,17 @@ def _issue(out, tag, title, code, line=""):
     out["issues"].append({"title": title, "code": code, "body": body})
 
 
+def _kept_details(stem, result):
+    if K.STEM_RE.fullmatch(stem) is None:
+        return []
+    details = []
+    for item in sorted(CS.ITEM_KEYS):
+        value = result.get(item, "")
+        if isinstance(value, str) and value.startswith("kept:"):
+            details.append((item, T.kept_code(value[5:], "OTHER")))
+    return details
+
+
 def _release_lock(store, run_id, out):
     try:
         store.release_lock(run_id)
@@ -88,7 +99,7 @@ def _release_lock(store, run_id, out):
                               "body": "Step release_lock. Code LOCK_RELEASE_FAILED.\n"})
 
 
-def run_collect(store, ops, now):
+def run_collect(store, ops, now, *, log_kept=None):
     out = {"status": "no_round", "tag": "?", "codes": [], "rows": [], "issues": [], "closed": False}
     try:
         loaded = store.load()
@@ -132,6 +143,12 @@ def run_collect(store, ops, now):
         store.save(rec, cs)
     if rec["state"] == "closed":
         _release_lock(store, rec["run_id"], out)
+    if log_kept is not None:
+        for stem in sorted(ent):
+            if ent[stem]["state"] == "kept" and K.STEM_RE.fullmatch(stem):
+                details = _kept_details(stem, cs["boxes"][stem]["teardown"])
+                line = " ".join(["COLLECT kept", stem] + ["%s=%s" % pair for pair in details])
+                log_kept(line[:300])
     return out
 
 
@@ -179,7 +196,7 @@ def _end_box(stem, e, c, v, status, td, ops):
         td.revoke(stem, e.get("token_id"))
     except T.Kept as k:
         c["end"] = {"end": "defect", "code": "REVOKE_NOT_PROVEN", "line": "", "arms": {}, "rc": None}
-        c["teardown"] = {"token": "kept:" + k.code}
+        c["teardown"] = {"token": "kept:" + T.kept_code(k.code, "OPS_ERROR")}
         return
     if hasattr(ops, "mark_revoked"):
         ops.mark_revoked(stem)   # the fetch gate of the broker takes the list read-back from this process (MUST 18)
@@ -197,9 +214,10 @@ def _teardown(stem, e, c, v, td, tag, out):
         return
     e["state"] = "kept"
     c["kept_tries"] = min(c["kept_tries"] + 1, 99)
-    if c["kept_tries"] > T.RETRY_LIMIT and not c["issue_opened"]:   # MUST 29: hold the round; an issue names the items (names only), once
+    if c["kept_tries"] > T.RETRY_LIMIT and not c["issue_opened"]:   # MUST 29: hold the round and report the kept items once
         c["issue_opened"] = True
-        _issue(out, tag, "conformance round holds: items KEPT", "KEPT_PAST_LIMIT", "; ".join("%s %s" % (stem, k) for k in T.kept_items(res)))
+        lines = ["%s %s %s" % (stem, item, code) for item, code in _kept_details(stem, res)]
+        _issue(out, tag, "conformance round holds: items KEPT", "KEPT_PAST_LIMIT", "\n".join(lines))
 
 
 def _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag):

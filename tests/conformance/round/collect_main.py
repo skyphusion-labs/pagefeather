@@ -56,10 +56,11 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
         write_out(out_dir, refusal(code, name[:64]))
         print("COLLECT REFUSED %s %s" % (code, name[:64]))
         return 0
+    kept_lines = []
     try:
         store = make_store(sec) if make_store else _store(sec)
         ops = make_ops(sec) if make_ops else _ops(sec, store)
-        out = CO.run_collect(store, ops, int(now if now is not None else time.time()))
+        out = CO.run_collect(store, ops, int(now if now is not None else time.time()), log_kept=kept_lines.append)
     except Exception as e:   # a code from our own fixed set, never str(e): an API exception string can hold a value (MUST 25e)
         code = getattr(e, "code", None) or e.__class__.__name__.upper()
         code = code if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= 40 else "COLLECT_ERROR"
@@ -69,6 +70,8 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
         return 1
     write_out(out_dir, out)
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
+    for line in kept_lines:
+        print(line)
     return 1 if "LEFTOVERS_PAST_DEADLINE" in out["codes"] else 0   # the artifact is written first, so the issue still posts; the run itself is red (ernst #2778 finding 1)
 
 

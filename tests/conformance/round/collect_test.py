@@ -254,19 +254,36 @@ class Classes(unittest.TestCase):
         st, ops, rec = F.build()
         ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
         ops.td.creds = 200   # the creds key never reads 404
+        ops.td.r2_ok = False
         issues = []
         for n in range(T.RETRY_LIMIT + 3):
             o = run(st, ops)
             issues += o["issues"]
             self.assertEqual((o["status"], o["rows"]), ("open", []))
         self.assertEqual([i["code"] for i in issues], ["KEPT_PAST_LIMIT"])   # once
-        self.assertIn("creds", issues[0]["body"])
+        self.assertTrue("%s creds CREDS_PRESENT\n%s r2 R2_NOT_EMPTY\n" % (STEM, STEM) in issues[0]["body"])
         self.assertTrue(st.cstate()["hold"])
         self.assertEqual(st.record()["stems"][0]["state"], "kept")
         ops.td.creds = 404   # the next pass proves it gone
+        ops.td.r2_ok = True
         o = run(st, ops)
         self.assertTrue(o["closed"])
         self.assertFalse(st.cstate()["hold"])
+
+    def test_kept_details_allow_only_fixed_stems_items_and_codes(self):
+        result = {
+            "r2": "kept:R2_NOT_EMPTY",
+            "creds": "kept:UNKNOWN",
+            "cf": "kept:CF_NOT_CLEAN\n",
+            "token": "kept:TOKEN_NOT_GONE::",
+            "instance": "gone",
+            "r2\n": "kept:R2_NOT_EMPTY",
+            "token:extra": "kept:TOKEN_NOT_GONE",
+        }
+        self.assertTrue(CO._kept_details(STEM, result) == [
+            ("cf", "OTHER"), ("creds", "OTHER"), ("r2", "R2_NOT_EMPTY"), ("token", "OTHER"),
+        ])
+        self.assertFalse(CO._kept_details(STEM + "\n", result))
 
     def test_the_final_listing_deletes_an_owned_leftover_and_a_resident_stays(self):
         st, ops, rec = F.build()
