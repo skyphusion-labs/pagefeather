@@ -119,6 +119,25 @@ try:
 finally:
     b.PREFIX, b.SPRINT = saved
 
+fa = FakeArm()
+closed = F.close_rule_confirmed(F.Arm("tok", fa), SUB, HOST, STEM, RG, sleep=lambda s: None, quiet=2)
+check("confirmed close sends a DELETE before its first read", closed and [call[0] for call in fa.calls] == ["DELETE", "GET", "GET"])
+
+reads = iter([404, 200, 404, 404])
+methods = []
+
+
+def late_rule(method, url, headers, body):
+    methods.append(method)
+    if method == "GET":
+        return next(reads), json.dumps({"name": STEM}).encode()
+    return 204, b""
+
+
+closed = F.close_rule_confirmed(F.Arm("tok", late_rule), SUB, HOST, STEM, RG, sleep=lambda s: None, quiet=2)
+check("confirmed close restarts the quiet count when a late rule appears",
+      closed and methods.count("GET") == 4 and methods[-3:] == ["DELETE", "GET", "GET"])
+
 # ---- the OIDC exchange -----------------------------------------------------------------------------------------------
 TEN, CLI = "aaaaaaaa-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002"
 OENV = {"ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.example.invalid/x?a=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req-secret", "AZURE_TENANT_ID": TEN, "AZURE_CLIENT_ID": CLI}
