@@ -53,3 +53,23 @@ Azion runtime does not expose low-level TCP sockets. The existing
 for MySQL.
 [Azion SQL Database](https://www.azion.com/en/documentation/products/store/sql-database/)
 [Azion Runtime](https://www.azion.com/en/documentation/devtools/runtime/how-it-works/)
+
+## Hosted capability and SQL results
+
+On 2026-12-17 UTC, the capability control returned 42 for synchronous Wasm
+and 43 for a call using JSPI. The workload returned HTML as
+`text/html; charset=utf-8`. The first PHP deployment failed on module load
+because the runtime did not define `File`. With the `File` shim, the same
+pinned PHP 8.3.36 Wasm verified its SHA-256 digest and returned
+`8.3.36:echo-ok`. The harness removed and verified all probe resources.
+
+Azion SQL read back a committed row in three separate queries. A single batch
+accepted `BEGIN IMMEDIATE`, an insert, and `ROLLBACK`. A fresh read confirmed
+the batch had rolled back. A standalone `BEGIN IMMEDIATE` returned HTTP 422
+with code 14005. The next standalone insert committed and a later rollback
+reported no active transaction. The snapshot compare-and-swap control
+returned revision 2 for the matching write, no row for the stale write, and
+revision 2 for the primary read. The two disposable databases were removed.
+
+The WordPress and WooCommerce fixture work is tracked in
+[#2795](https://github.com/skyphusion-labs/pagefeather/issues/2795).

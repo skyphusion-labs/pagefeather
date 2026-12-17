@@ -1227,3 +1227,12 @@ provider still need verification.
 [FastEdge npm lifecycle results](results-raw/wasi-gcore-npm-lifecycle-2026-12-16.json)
 
 [FastEdge Azure MySQL read guard results](results-raw/wasi-gcore-azure-read-guard-2026-12-16.json)
+
+## Azion Functions hosted probe
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Azion Wasm and HTML control | Azion hosted | 2026-12-17 | n/a | `python3 -I research/azion-edge/probe.py TOKEN_FILE LEDGER` on API v6. | Synchronous Wasm returned 42, JSPI returned 43, and HTML was served as `text/html`. Verified teardown. |
+| Azion pinned engine, first attempt | Azion hosted | 2026-12-17 | n/a | Run the `jspi` engine probe on the deployment code at `16bddcfc`. | HTTP 500 with `ReferenceError: File is not defined` in Functions logs. Verified teardown. |
+| Azion pinned engine with File shim | Azion hosted | 2026-12-17 | n/a | Build the `jspi` bundle and run the engine probe with the File shim. | The pinned 12,143,255-byte Wasm passed its SHA-256 check and returned `8.3.36:echo-ok`. Verified teardown. |
+| Azion SQLite transaction and snapshot control | Azion hosted SQL Database | 2026-12-17 | n/a | `python3 research/azion-edge/sql-probe.py TOKEN_FILE`. | Read-back passed, and rollback worked inside one batch. Standalone `BEGIN IMMEDIATE` returned 422. The following standalone insert survived a rollback on another call. Snapshot compare-and-swap accepted one matching revision and refused a stale revision. Verified teardown. |

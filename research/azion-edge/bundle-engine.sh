@@ -45,6 +45,7 @@ NODE_ONLY
 
 npm_config_cache="$output/npm-cache" npm exec --yes --package=esbuild@0.28.2 -- esbuild \
   "$output/engine-probe.mjs" --bundle --format=esm --platform=browser --minify \
+  "--banner:js=$(cat research/azion-edge/web-file.js)" \
   --log-override:duplicate-object-key=silent \
   "--alias:worker_threads=$output/node-only.mjs" "--alias:events=$output/node-only.mjs" \
   "--alias:@php-wasm/universal=$root/runtime/node_modules/@php-wasm/universal/index.js" \
