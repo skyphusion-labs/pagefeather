@@ -2,6 +2,8 @@
 
 Each row is one deploy and one test run.
 
+The [KV checkout cache driver](../research/checkout-cache/README.md#run-kv) and [Redis checkout cache driver](../research/checkout-cache/README.md#run-redis) used the same [experimental runtime patch](../research/checkout-cache/adapter.patch) for the Azure MySQL comparison.
+
 A row with plan `local` ran in local workerd through `wrangler dev`. It is not a plan result and does not change a README cell.
 
 Some rows are corrected by a later row. The `A (lean MySQL client, #218)` row (2026-11-09) concludes that approach A cannot run WooCommerce without a container; the `A (lazy MEMFS nodes, #218)` and `A (12/12, the full stack, #218)` rows (2026-11-09) correct that, and approach A runs WooCommerce 12 of 12. The earlier rows stay as the record.
