@@ -28,7 +28,7 @@ const bad = (status, code) => res(status, { success: false, errors: [{ code, mes
 // scripts: name -> { tags, bindings, meta }. Knobs on st: missCode (the code of a settings 404), listHides (names the plain list omits), tagsNull (names whose settings answer tags null), breakOnDelete (a deleted Worker's settings read answers 500), doShared (names whose DELETE without force is 403 code 10064), plan ('paid'|'free'|'weird'), listFail, tagsFail (the settings read), dropTags (an upload drops the tags), tagStuck (a PATCH is ignored), patchDrops (a PATCH empties the tags), filterOmits (the list filter hides marked Workers), filterAll (the list filter shows every Worker),
 // deleteStuck, probeDeleteFail, untag { name, afterReads }, subdomain.
 function makeCf(init = {}) {
-  const st = { calls: [], scripts: new Map(), buckets: new Set(), kvs: new Map(), plan: 'paid', subdomain: 'acme', seq: 1, tagReads: {}, ...init };
+  const st = { calls: [], scripts: new Map(), reservations: new Map(), buckets: new Set(), kvs: new Map(), plan: 'paid', subdomain: 'acme', seq: 1, tagReads: {}, ...init };
   st.writes = () => st.calls.filter((c) => !c.startsWith('GET '));
   st.fetchImpl = async (url, init2 = {}) => {
     st.urls = (st.urls || []).concat(String(url));
@@ -39,6 +39,18 @@ function makeCf(init = {}) {
     st.calls.push(`${method} ${full}`);
     const A = `/accounts/${ACCT}`;
     let m;
+    if (path === `${A}/workers/workers`) {
+      if (method === 'GET') {
+        return okJ([{ name: 'some-other-worker', id: 'e'.repeat(32), tags: [] }, ...st.reservations.values()]);
+      }
+      if (method === 'POST') {
+        const { name, tags } = JSON.parse(init2.body);
+        if (st.reservations.has(name) || st.scripts.has(name)) return bad(409, 10040);
+        const worker = { name, tags, id: 'a'.repeat(32) };
+        st.reservations.set(name, worker);
+        return st.loseClaimResponse ? bad(500, 10000) : okJ(worker);
+      }
+    }
     if (path === `${A}/workers/scripts` && method === 'GET') {
       if (st.listFail && !query) return bad(500, 10001);
       if (st.filterFail && query) return bad(500, 10001);
@@ -67,7 +79,7 @@ function makeCf(init = {}) {
       if (method === 'GET') {
         if (st.tagsFail || (st.brokenSettings && st.brokenSettings.has(n))) return bad(500, 10001);
         (st.setTimes = st.setTimes || {})[n] = (st.setTimes[n] || []).concat(clock.t);
-        if (!s) return nf(st.missCode || 10007);
+        if (!s) return nf(st.reservations.has(n) ? 10222 : st.missCode || 10007);
         if (st.tagsNull && st.tagsNull.includes(n)) return okJ({ tags: null });
         st.tagReads[n] = (st.tagReads[n] || 0) + 1;
         if (st.untag && st.untag.name === n && st.tagReads[n] > st.untag.afterReads) s.tags = s.tags.filter((t) => t !== sa.TAG);
@@ -1110,6 +1122,50 @@ for (const [kind, inventory] of [
   const second = await go(args, failed);
   ok('worker add does not repeat an uncertain Worker upload', second.code === 2
     && /already reached the Worker upload/.test(second.err) && failed.writes().length === before, second.err);
+}
+
+// #2900: a lost install response leaves the original credentials and deployment.
+{
+  const retry = join(work, 'resume.retry.json');
+  const admin = join(work, 'resume.admin.json');
+  const token = join(work, 'resume.token');
+  const args = ['add', '--kind', 'wp', 'blog', '--retry-file', retry, '--admin-file', admin, '--token-file', token];
+  const cf = makeCf();
+  const first = await go(args, cf, { extra: { install: async () => { throw Error('lost install response'); } } });
+  ok('resume fixture reached install and kept the original credential files', first.thrown && existsSync(admin) && existsSync(token));
+  const before = cf.writes().length;
+  const password = JSON.parse(readFileSync(admin, 'utf8')).password;
+  const originalId = cf.reservations.get('blog').id;
+  cf.reservations.get('blog').id = 'd'.repeat(32);
+  const wrongId = await go([...args, '--resume'], cf);
+  ok('resume refuses a Worker whose immutable ID changed even though its attempt tag matches',
+    wrongId.code === 2 && cf.writes().length === before);
+  cf.reservations.get('blog').id = originalId;
+  const resumed = await go([...args, '--resume'], cf, { extra: { install: async ({ adminPassword, spikeToken }) => {
+    if (adminPassword !== password || spikeToken !== readFileSync(token, 'utf8').trim()) throw Error('replaced credentials');
+    return { already: true };
+  } } });
+  ok('resume verifies the existing install and does not re-upload or create storage',
+    resumed.code === 0 && !existsSync(retry) && existsSync(admin) &&
+    cf.writes().slice(before).every((call) => call.endsWith('/subdomain')) &&
+    !resumed.out.includes(password) && !resumed.err.includes(password));
+}
+
+{
+  const cf = makeCf({ loseClaimResponse: true, kvCreateDenied: true });
+  const args = (suffix) => ['add', '--kind', 'wp', 'blog', '--retry-file', join(work, `claim-${suffix}.json`),
+    '--token-file', join(work, `claim-${suffix}.token`), '--admin-file', join(work, `claim-${suffix}.admin.json`)];
+  const first = await go(args('owner'), cf);
+  ok('resume records the immutable reservation when Cloudflare loses its reply',
+    first.thrown && cf.reservations.size === 1 && cf.buckets.size === 1 && !cf.scripts.size);
+  const writes = cf.writes().length;
+  const conflict = await go(args('other'), cf);
+  ok('resume refuses a conflicting reservation before it creates storage',
+    conflict.code === 2 && cf.writes().length === writes);
+  cf.kvCreateDenied = false;
+  const done = await go(args('owner'), cf);
+  ok('resume continues the saved reservation after storage setup stops',
+    done.code === 0 && cf.reservations.size === 1 && cf.buckets.size === 1 && cf.scripts.has('blog'));
 }
 
 // A successful install must keep its admin file even if retry cleanup cannot finish.

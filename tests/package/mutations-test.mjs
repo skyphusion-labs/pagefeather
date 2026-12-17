@@ -99,7 +99,7 @@ mutant('the old main guard (url equals file://argv1)', 'main-guard-test.mjs', [[
 const SA = 'standalone-test.mjs';
 const SF = 'deploy/provision/standalone.mjs';
 mutant('worker: the name rule is not applied in parseArgs (R6)', SA, [[SF, "  checkName(o.name);\n  if (verb === 'add') {", "  if (verb === 'add') {"]]);
-mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (own.state !== 'absent') {\n    refuse(`worker add:", "  if (false) {\n    refuse(`worker add:"]]);
+mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (!claimed && own.state !== 'absent') {\n    refuse(`worker add:", "  if (false) {\n    refuse(`worker add:"]]);
 mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);", "const isAbsentRead = (r) => !r.ok;"]]);
 mutant('worker wp loads the approach-A pin instead of its own', SA, [[SF, 'fetchReleaseBundle({ kind, env, fetchImpl:', 'fetchReleaseBundle({ env, fetchImpl:']]);
 mutant('worker remove never follows the next inventory page', SA, [[SF, 'if (morePages) {', 'if (false) {']]);
@@ -199,5 +199,10 @@ mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worke
 mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kind === 'a' || kind === 'wp' ? remotePackConfig", "kind === 'a' ? remotePackConfig"]]);
 mutant('worker: kind wp reads the a. prefixed packs (pagefeather#394, ernst 1)', SA, [[SF, "loadLocalPacks(packsEnv, [''])", "loadLocalPacks(packsEnv)"]]);
 mutant('worker: the pack sha256 check is off (pagefeather#394, ernst 2)', SA, [['deploy/provision/remote-packs.mjs', 'if (h !== f.sha256)', 'if (false && h !== f.sha256)']]);
+
+mutant('worker resume ignores the saved immutable Worker ID', SA, [[SF,
+  '(id && worker.id !== id)', 'false']]);
+mutant('worker resume accepts another reservation', SA, [[SF,
+  "!worker.tags.includes(retryTagPrefix + retry.nonce)", 'false']]);
 
 done();
