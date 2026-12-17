@@ -5,6 +5,18 @@ export async function openMysql(env) {
 		endpoint.pathname !== '/mysql' || endpoint.search || endpoint.hash || endpoint.username || endpoint.password ||
 		!/^[a-f0-9]{64}$/.test(secret ?? '')) throw new Error('Invalid MySQL relay configuration');
 
+	const relay = await openRelay(endpoint, secret);
+	return {
+		async message(raw) {
+			const parsed = JSON.parse(raw);
+			if (typeof parsed.mysql !== 'string') return '{}';
+			return relay.message(parsed.mysql);
+		},
+		close: relay.close,
+	};
+}
+
+export async function openRelay(endpoint, secret) {
 	const socket = new WebSocket(endpoint.href);
 	function call(send) {
 		return new Promise((resolve, reject) => {
@@ -32,14 +44,7 @@ export async function openMysql(env) {
 	try {
 		const ready = await call(() => socket.addEventListener('open', () => socket.send(secret), { once: true }));
 		if (ready !== 'ready') throw new Error('MySQL relay did not authenticate');
-		return {
-			async message(raw) {
-				const parsed = JSON.parse(raw);
-				if (typeof parsed.mysql !== 'string') return '{}';
-				return call(() => socket.send(parsed.mysql));
-			},
-			close,
-		};
+		return { message: (raw) => call(() => socket.send(raw)), close };
 	} catch (error) {
 		close();
 		throw error;
