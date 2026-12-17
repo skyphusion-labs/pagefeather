@@ -65,6 +65,66 @@ const go = async (argv, env = {}, subcommands) => {
   }
 }
 
+{
+  const help = await go(['azion', '--help']);
+  ok('Azion help lists setup, restore, rollback and data retention', help.code === 0 &&
+    /setup/.test(help.out) && /restore/.test(help.out) && /rollback/.test(help.out) && /--keep-data/.test(help.out));
+  const checkout = mkdtempSync(join(tmpdir(), 'pf-azion-package-'));
+  try {
+    const source = join(checkout, 'research/azion-edge');
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, 'staging.py'),
+      'import json, os, sys; print(json.dumps({"args": sys.argv[1:], "azion": os.getenv("AZION_API_TOKEN"), "cf": os.getenv("CLOUDFLARE_API_TOKEN"), "isolated": sys.flags.isolated}))');
+    const run = join(checkout, 'run');
+    const base = ['azion', 'remove', run, '--source', checkout, '--azion-token-file', join(checkout, 'azion-key'),
+      '--cloudflare-token-file', join(checkout, 'cf-key')];
+    const env = { ...env0, PATH: process.env.PATH, AZION_API_TOKEN: 'fixture-host-token' };
+    const refused = await go(base, env);
+    ok('Azion remove refuses before running without data retention', refused.code === 2 && refused.out === '');
+    const accepted = await go([...base, '--keep-data'], env);
+    const payload = accepted.code === 0 ? JSON.parse(accepted.out) : {};
+    ok('Azion runs Python in isolation with credential file paths and a filtered environment',
+      accepted.code === 0 && payload.isolated === 1 && !payload.azion && !payload.cf &&
+      payload.args.join('|') === ['remove', run, '--token-file', join(checkout, 'azion-key'),
+        '--cloudflare-token-file', join(checkout, 'cf-key'), '--keep-data'].join('|'), accepted.err);
+    const withSource = (command, args) => go(['azion', command, run, '--source', checkout, ...args], env);
+    const wordpress = join(checkout, 'wordpress.zip');
+    const bundle = join(checkout, 'build.mjs');
+    const image = join(checkout, 'backup.sqlite');
+    const login = join(checkout, 'login.json');
+    const archive = join(checkout, 'archive');
+    const direct = 'https://assets.example.com/wordpress.zip';
+    const cases = [
+      ['setup', ['--wordpress-archive', wordpress, '--site-url', direct],
+        ['setup', run, '--wordpress-archive', wordpress, '--site-url', direct]],
+      ['build', ['--wordpress-archive', wordpress, '--out', bundle],
+        ['build', run, '--output', bundle, '--wordpress-archive', wordpress]],
+      ['restore', ['--wordpress-archive', wordpress, '--snapshot', image, '--login-file', login],
+        ['setup', run, '--wordpress-archive', wordpress, '--snapshot', image, '--login-file', login]],
+      ['backup', ['--archive-dir', archive], ['backup-sqlite', run, '--archive-dir', archive]],
+      ['check', ['--archive-dir', archive, '--backup-max-age-hours', '2.5'],
+        ['verify', run, '--archive-dir', archive, '--backup-max-age-hours', '2.5']],
+    ];
+    for (const [command, args, expected] of cases) {
+      const r = await withSource(command, args);
+      ok(`Azion ${command} forwards lifecycle inputs`, r.code === 0 &&
+        JSON.stringify(JSON.parse(r.out).args) === JSON.stringify(expected), r.err);
+    }
+    for (const [command, args] of [
+      ['restore', ['--wordpress-archive', wordpress, '--snapshot', image]],
+      ['backup', ['--out', image, '--archive-dir', archive]],
+      ['check', ['--archive-dir', archive]],
+    ]) {
+      const r = await withSource(command, args);
+      ok(`Azion ${command} rejects incomplete or conflicting inputs before spawning`, r.code === 2 && r.out === '');
+    }
+    const duplicate = await go([...base, '--keep-data', '--keep-data'], env);
+    ok('Azion rejects duplicate flags before spawning', duplicate.code === 2 && duplicate.out === '');
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
+}
+
 // TM-NP1209-23: onboard takes azure, external and planetscale; vultr is refused by name (#2306 adds azure)
 {
   for (const p of ['vultr']) {

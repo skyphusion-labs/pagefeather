@@ -9,11 +9,12 @@ This page is the map. The repository holds a framework you run on your own Cloud
 | **WordPress / LAMP** | Install a site, log in, day-2 work, plain limits and cost | [Guide](guide/README.md) |
 | **Engineering** | Workers, Durable Objects, Hyperdrive, conformance, measured results, IaC | [Engineering](engineering/README.md) |
 
-Four experimental edge paths are on `main` and not in a release. The
+The experimental edge guides use a source checkout. The
 [Bunny deployment guide](../deploy/bunny/README.md) covers Bunny.net Edge Scripting.
 The [Wasmer Edge guide](../research/wasmer-edge/README.md) covers the WASIX engine on
 Wasmer. The [standard WASI guide](../research/wasi-edge/README.md) covers Gcore
-FastEdge. The [local Deno runtime](../runtime/deno/README.md) runs one site on a loopback
+FastEdge. The [Azion CLI guide](../deploy/azion/README.md) covers private WordPress
+and WooCommerce staging with SQLite or managed MySQL. The [local Deno runtime](../runtime/deno/README.md) runs one site on a loopback
 address. Each guide states its measured limits.
 
 Friendly never means selling. Each capability states its limit next to it. Measured figures link to [results.md](results.md) or the evidence page they came from.

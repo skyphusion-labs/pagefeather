@@ -26,6 +26,24 @@ def configure_source(template, token, woo, mysql=None, relay_url="", database_id
     return template.replace("PROBE_AUTH_DIGEST", digest).replace("PROBE_REVISION", revision), revision
 
 
+def available_read(label, read):
+    attempts = 0
+
+    def available():
+        nonlocal attempts
+        attempts += 1
+        try:
+            response = read()
+        except (TimeoutError, URLError):
+            return False
+        return response if response[0] not in (502, 503, 504) else False
+
+    response = poll(label, available, seconds=45, interval=3)
+    if attempts > 1:
+        print(json.dumps({"step": label, "read_attempts": attempts}), flush=True)
+    return response
+
+
 def run_site(domain, token, revision, woo, mysql_mode=False, access_header="x-probe-token"):
     root = "https://" + domain
     base_headers = {access_header: token, "user-agent": "Pagefeather staging/1.0"}
@@ -39,7 +57,10 @@ def run_site(domain, token, revision, woo, mysql_mode=False, access_header="x-pr
     def expect(label, path, method="GET", payload=None, headers=None, statuses=(200,)):
         if mysql_mode:
             time.sleep(1.5)  # The serialized local runner reconnects after each request.
-        status, outgoing, raw = send(path, method, payload, headers)
+        if method == "GET":
+            status, outgoing, raw = available_read(label, lambda: send(path, method, payload, headers))
+        else:
+            status, outgoing, raw = send(path, method, payload, headers)
         if status not in statuses or outgoing.get("x-pagefeather-probe") != revision:
             phase = None
             try:

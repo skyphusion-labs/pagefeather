@@ -121,7 +121,7 @@ define( 'WP_DEBUG', false );
 define( 'DISALLOW_FILE_MODS', true );
 define( 'WP_HTTP_BLOCK_EXTERNAL', true );
 define( 'SKYPHUSION_HTTP_BRIDGE_OFF', true );
-${staging ? "define( 'DISABLE_WP_CRON', true );\ndefine( 'SKYPHUSION_ASYNC_EMAIL', true );\ndefine( 'JS_OBJECT_CACHE', true );\ndefine( 'JS_OBJECT_CACHE_PERSIST_GROUPS', '' );\ndefine( 'JS_THEME_JSON_CACHE', true );" : ''}
+${staging ? "define( 'DISABLE_WP_CRON', true );\ndefine( 'PAGEFEATHER_CRON_MAX_EVENTS', 4 );\ndefine( 'SKYPHUSION_ASYNC_EMAIL', true );\ndefine( 'JS_OBJECT_CACHE', true );\ndefine( 'JS_OBJECT_CACHE_PERSIST_GROUPS', '' );\ndefine( 'JS_THEME_JSON_CACHE', true );" : ''}
 ${staging && fixture.media === '1' ? "define( 'R2_UPLOADS', true );\nif ( ! function_exists( 'skyphusion_worker_call' ) ) { function skyphusion_worker_call( $message ) { return post_message_to_js( $message ); } }" : ''}
 foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT' ) as $key ) {
 	define( $key, hash( 'sha256', '${siteSecret}:' . $key ) );

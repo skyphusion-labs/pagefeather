@@ -7,9 +7,13 @@ hostname. [Change request #2788](https://github.com/skyphusion-labs/pagefeather/
 The script creates a Function, Application, Deployment, and Workload for one
 probe. It builds explicit versions, activates a Release, polls until the
 matching artifact responds, and removes the resources in reverse order. It
-checks removal through the provider API. The account uses Azion API v6,
-which the Azion Terraform provider does not support.
-[Azion deploy model](https://www.azion.com/en/documentation/fundamentals/deploy-model/)
+checks removal through the provider API. It uses the
+[Azion API v6 deploy model](https://www.azion.com/en/documentation/fundamentals/deploy-model/).
+
+For a persistent private stack, use the [staging runbook](STAGING.md) and
+[experimental npm CLI](../../deploy/azion/README.md). The checkout also
+includes a [local Terraform provider](../../deploy/azion/provider/README.md)
+for the Azion application and workload resources.
 
 ## Run the runtime gate
 

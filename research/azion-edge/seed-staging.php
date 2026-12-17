@@ -28,6 +28,16 @@ if ( isset( $config['sqlite'] ) ) {
 		define( $constant, $config['mysql'][ $key ] );
 	}
 }
+if ( 'install' === $argv[3] ) {
+	// The archive repairs rewrite rules on wp_loaded. The options table does
+	// not exist yet. Its wp_install hook sets the rules after creation.
+	$GLOBALS['wp_filter']['muplugins_loaded'][0][] = array(
+		'function'      => static function () {
+			remove_action( 'wp_loaded', 'skyphusion_permalinks_repair' );
+		},
+		'accepted_args' => 0,
+	);
+}
 require $root . '/wp-load.php';
 require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 add_filter( 'pre_wp_mail', '__return_true' );
