@@ -111,7 +111,7 @@ function makeCf(init = {}) {
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/subdomain$`).exec(path))) return okJ({ enabled: true });
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/deployments$`).exec(path))) {
       if (!st.scripts.has(m[1])) return nf(10007);
-      return okJ({ deployments: [{ created_on: '2026-12-11T00:00:00Z', versions: [{ version_id: 'v1', percentage: 100 }] }] });
+      return okJ({ deployments: [{ id: 'deployment-1', created_on: '2026-12-11T00:00:00Z', versions: [{ version_id: 'v1', percentage: 100 }] }] });
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v1$`).exec(path))) {
       if (st.unreadable && st.unreadable.includes(m[1])) return bad(500, 10001);
@@ -345,6 +345,43 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     foreign.code === 2 && cannotRead.code === 2 && st.writes().length === 0 && unreadable.writes().length === 0);
 }
 
+
+// ---- #2899: resolve a site from account records and read visitor health without credentials.
+{
+  const st = makeCf();
+  seed(st, 'blog', [sa.TAG], [{ ...WP[0], namespace_id: 'sqlite-namespace' }, ...WP.slice(1)]);
+  seed(st, 'store', [sa.TAG], A);
+  seed(st, 'blog-other', [], WP);
+  const observed = [];
+  const extra = { siteFetchImpl: async (url, init) => {
+    observed.push({ url, init });
+    return new Response('homepage', { status: url.includes('blog.') ? 200 : 503 });
+  } };
+  const wp = await go(['status', 'blog'], st, { extra });
+  const a = await go(['status', 'store'], st, { extra });
+  const blog = wp.out ? JSON.parse(wp.out) : {};
+  const store = a.out ? JSON.parse(a.out) : {};
+  ok('status finds SQLite and the active version and deployment using only the account and site name',
+    wp.code === 0 && blog.site.accountId === ACCT && blog.site.name === 'blog' && blog.database.namespaceId === 'sqlite-namespace'
+      && blog.deployment.id === 'deployment-1' && blog.deployment.versionId === 'v1'
+      && blog.health.state === 'healthy' && blog.backup.state === 'unrecorded', wp.err);
+  ok('status finds the bound Hyperdrive and reports an unhealthy homepage',
+    a.code === 1 && store.database.hyperdriveId === HD && store.health.state === 'unhealthy'
+      && store.health.httpStatus === 503, a.err);
+  ok('status makes no writes and sends no Cloudflare credentials to the homepage',
+    wp.code === 0 && st.writes().length === 0 && observed.length === 2 && observed.every(({ init }) => !init.headers && init.redirect === 'manual')
+      && !(wp.out + a.out).includes(TOKEN));
+  const absent = await go(['status', 'missing'], st, { extra });
+  const unowned = await go(['status', 'blog-other'], st, { extra });
+  const unreadable = makeCf({ tagsFail: true });
+  seed(unreadable, 'blog', [sa.TAG], WP);
+  const unknown = await go(['status', 'blog'], unreadable, { extra });
+  ok('status distinguishes a missing Worker, an unmarked Worker, and unreadable ownership',
+    absent.code === 2 && absent.out && JSON.parse(absent.out).state === 'absent'
+      && unowned.code === 2 && unowned.out && JSON.parse(unowned.out).state === 'unowned'
+      && unknown.code === 3 && unknown.out && JSON.parse(unknown.out).state === 'unreadable'
+      && observed.length === 2 && unreadable.writes().length === 0, [absent.err, unowned.err, unknown.err].join(' '));
+}
 // ---- R6: the name rule, before the first request, for every verb
 {
   for (const n of ['../x', 'a/b', 'Upper', 'a'.repeat(31), '-x', 'x-', 'www', 'site-x', 'a b']) {

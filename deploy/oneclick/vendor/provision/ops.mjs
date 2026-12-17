@@ -314,7 +314,7 @@ export async function activeWorkerVersion(ctx, name, op) {
   if (!ver.ok) throw opError(`${op} versions`, name, ver);
   const bindings = ver.result?.resources?.bindings;
   if (!Array.isArray(bindings)) throw new Error(`${op}(${name}): the active version did not return a binding list`);
-  return { id: v.version_id, bindings };
+  return { id: v.version_id, bindings, deploymentId: latest.id || null, deployedAt: latest.created_on };
 }
 
 export async function enableWorkersDevSubdomain(ctx, name) {

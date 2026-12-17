@@ -83,6 +83,7 @@ export const USAGE = 'usage: pagefeather worker add <name>   (built-in SQLite wi
   + '       pagefeather worker remove-status <name> --report <file>\n'
   + '       pagefeather worker preview <add|update|remove> [operation arguments] [--json]\n'
   + '       pagefeather worker list\n'
+  + '       pagefeather worker status <name>\n'
   + '       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]\n'
   + '       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]\n'
   + '       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]\n'
@@ -112,13 +113,13 @@ export function parseArgs(argv) {
   const preview = rest[0] === 'preview';
   if (preview) rest.shift();
   const verb = rest.shift();
-  const verbs = preview ? ['add', 'update', 'remove'] : ['add', 'remove', 'update', 'list', 'doctor', 'remove-status', 'backup', 'restore', 'rollback'];
+  const verbs = preview ? ['add', 'update', 'remove'] : ['add', 'remove', 'update', 'list', 'status', 'doctor', 'remove-status', 'backup', 'restore', 'rollback'];
   if (!verbs.includes(verb)) refuse(USAGE);
   const o = { verb, preview, json: false, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '', planetscale: false };
   const switches = { backup: ['--writes-paused'], restore: ['--keep-source'], rollback: ['--keep-data'], doctor: ['--backup'] }[verb] || [];
   const fields = { '--token-file': 'tokenFile', '--out': 'backupOut', '--from': 'backupFrom', '--version': 'version',
     '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--admin-file': 'adminFile', '--retry-file': 'retryFile', '--report': 'report' };
-  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file', '--retry-file'], update: ['--placement'], remove: ['--report'], 'remove-status': ['--report'], list: [], doctor: ['--kind'], backup: ['--out', '--token-file'],
+  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file', '--retry-file'], update: ['--placement'], remove: ['--report'], 'remove-status': ['--report'], list: [], status: [], doctor: ['--kind'], backup: ['--out', '--token-file'],
     restore: ['--from', '--token-file', '--hyperdrive', '--placement'], rollback: ['--version'] }[verb];
   for (let i = 0; i < rest.length; i++) {
     let a = rest[i]; let val;
@@ -956,6 +957,46 @@ async function updateCmd(ctx, a, env, io) {
   return 0;
 }
 
+async function readHomepage(url, io) {
+  try {
+    const response = await (io.siteFetchImpl || globalThis.fetch)(url, {
+      redirect: 'manual', signal: AbortSignal.timeout(15000),
+    });
+    await response.body?.cancel();
+    return response.status;
+  } catch { return null; }
+}
+
+async function statusCmd(ctx, a, io) {
+  const site = { accountId: ctx.acct, name: a.name };
+  const report = (state, details, code) => {
+    io.out(JSON.stringify({ state, site, ...details }, null, 2));
+    return code;
+  };
+  const own = await ownership(ctx, a.name);
+  if (own.state === 'absent') return report('absent', {}, EXIT_REFUSED);
+  if (own.state === 'foreign') return report('unowned', {}, EXIT_REFUSED);
+  if (own.state !== 'ours') return report('unreadable', { reason: own.note }, EXIT_INCOMPLETE);
+
+  let active;
+  try { active = await activeWorkerVersion(ctx, a.name, 'worker status'); }
+  catch (e) { return report('unreadable', { reason: e.message }, EXIT_INCOMPLETE); }
+  const kind = active.bindings.every((b) => typeof b?.type === 'string') ? kindOf(active.bindings) : null;
+  if (!kind) return report('unreadable', { reason: 'The active bindings do not identify a standalone database.' }, EXIT_INCOMPLETE);
+  const database = kind === 'wp'
+    ? { type: 'durable-object-sqlite', className: 'PhpRuntime',
+      namespaceId: active.bindings.find((b) => b.type === 'durable_object_namespace' && b.class_name === 'PhpRuntime').namespace_id || null }
+    : { type: 'mysql-hyperdrive', hyperdriveId: active.bindings.find((b) => b.type === 'hyperdrive').id || null };
+  const deployment = { id: active.deploymentId, versionId: active.id, createdAt: active.deployedAt };
+  let url = null;
+  try { url = `https://${a.name}.${await readSubdomain(ctx)}.workers.dev/`; } catch { /* the report shows unknown health */ }
+  const httpStatus = url ? await readHomepage(url, io) : null;
+  const health = { state: httpStatus === null ? 'unreachable' : httpStatus >= 200 && httpStatus < 300 ? 'healthy' : 'unhealthy', httpStatus };
+  return report('present', {
+    edge: { provider: 'cloudflare', url }, database, deployment, health, backup: { state: 'unrecorded' },
+  }, health.state === 'healthy' ? 0 : health.state === 'unreachable' ? EXIT_INCOMPLETE : 1);
+}
+
 // Doctor uses the same account and bundle readers as the write commands. It only contacts the public homepage.
 async function doctorCmd(ctx, a, env, io) {
   const subdomain = await readSubdomain(ctx);
@@ -968,14 +1009,7 @@ async function doctorCmd(ctx, a, env, io) {
     kind = kindOf(version.bindings);
     if (!kind || (a.kind && a.kind !== kind)) refuse('worker doctor: the deployed bindings do not match the requested site kind.');
     const url = `https://${a.name}.${subdomain}.workers.dev/`;
-    let homepageStatus = null;
-    try {
-      const response = await (io.siteFetchImpl || globalThis.fetch)(url, {
-        redirect: 'manual', signal: AbortSignal.timeout(15000),
-      });
-      homepageStatus = response.status;
-      await response.body?.cancel();
-    } catch { /* the report shows that the public homepage could not be read */ }
+    const homepageStatus = await readHomepage(url, io);
     healthy = homepageStatus >= 200 && homepageStatus < 300;
     site = {
       url, version: version.id, homepageStatus,
@@ -1432,6 +1466,7 @@ export async function main(argv, env = process.env, io = {}) {
     if (a.verb === 'update') return await updateCmd(ctx, a, env, full);
     if (a.verb === 'remove') return await removeCmd(ctx, a, full);
     if (a.verb === 'remove-status') return await removeStatus(ctx, a, full);
+    if (a.verb === 'status') return await statusCmd(ctx, a, full);
     if (a['--backup'] || ['backup', 'restore', 'rollback'].includes(a.verb)) return await recoverCmd(ctx, a, env, full);
     if (a.verb === 'doctor') return await doctorCmd(ctx, a, env, full);
     return await listCmd(ctx, full);
