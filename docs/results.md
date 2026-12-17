@@ -1384,3 +1384,11 @@ Checkout submission used a median of 224 SQL statements in each run. The first K
 This was one sequential pass per backend, with four checkouts each. The first checkout had a different SQL workload, and PHP boot counts varied between runs. Cache hit totals cover storefront reads. The checkout driver recorded elapsed time and SQL totals. A later load test can alternate backend order, match warm-up, time each cart step, and capture cache results on those requests.
 
 The temporary site and its cloud resources were removed after measurement. The sample file preserves the checkout breakdown and storefront observations. [Preliminary Azure checkout samples](results-raw/azure-checkout-cache-2026-12-17.json)
+
+## Packed npm browser sign-in and standalone SQLite (#2891)
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #2891 browser pilot | Paid | 2026-12-17 | 4.107.0 | `pagefeather auth login --profile <pilot>`, `auth status --profile <pilot>`, `worker --profile <pilot> list`, `worker --profile <pilot> add --kind wp pf-cli-2891-zb0zs --admin-file pilot.admin.json --token-file pilot.token --retry-file pilot.retry.json` | Passed on macOS and Node 26.15.0. Cloudflare browser consent and profile reuse worked. The packed CLI at `1a6786aac3ebda8e99f62a7731932c479cdeae8c` used the published 0.5.0 bundle pin. Tarball SHA-256 `37a0c4ece11c82b4d007f759fa355d76519073449d4145caa53ad958a29200ea`. An independent `GET /wp-json/` on workers.dev returned HTTP 200, the expected title, and the `wp/v2` namespace. Worker version `c2032ce8-bbb9-47eb-a865-506b3f0298ed`. |
+
+The packed `worker remove --delete-data` command removed the Worker and returned exit 3. Its sharing check kept the R2 bucket and KV namespace. The Cloudflare API removed the two test resources by their recorded names and IDs. Separate reads confirmed the Worker, bucket and KV namespace returned 404. The account's Durable Object namespace list still contained other namespaces and omitted the pilot namespace. The public site returned HTTP 404 after removal.
