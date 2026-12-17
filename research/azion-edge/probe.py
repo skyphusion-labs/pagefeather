@@ -29,7 +29,8 @@ def request(url, *, method="GET", headers=None, payload=None):
     body = json.dumps(payload).encode() if payload is not None else None
     req = Request(url, data=body, headers=headers or {}, method=method)
     try:
-        response = build_opener(NoRedirect()).open(req, timeout=15)
+        timeout = 120 if body and len(body) > 1048576 else 15
+        response = build_opener(NoRedirect()).open(req, timeout=timeout)
     except HTTPError as error:
         response = error
     with response:
@@ -80,7 +81,17 @@ class Lifecycle:
         return result.get("data", result)
 
     def create(self, key, payload):
-        result = self.api(ROOTS[key], "POST", payload, (201, 202))
+        try:
+            result = self.api(ROOTS[key], "POST", payload, (201, 202))
+        except TimeoutError:
+            # The server may have persisted the resource before our connection timed out.
+            root = ROOTS[key]
+            def read_created():
+                matches = [item for item in self.api(root)["results"] if item["name"] == self.state["name"]]
+                if len(matches) > 1:
+                    raise RuntimeError(f"More than one resource has the fixture name at {root}")
+                return self.api(f"{root}/{matches[0]['id']}") if matches else None
+            result = poll(f"creation of {key} after upload timeout", read_created, seconds=45)
         self.state["ids"][key] = result["id"]
         self.save()
         return result

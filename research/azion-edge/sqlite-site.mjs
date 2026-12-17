@@ -8,6 +8,7 @@ import { phpSourcePath, strictIsFile } from '../../runtime/php-source-guard.mjs'
 import { authorized, headers } from './probe.mjs';
 import { init } from 'pagefeather-probe-loader';
 import { config } from 'pagefeather-probe-config';
+import { openMysql } from './mysql-session.mjs';
 
 const root = '/wordpress';
 const sqlitePath = '/tmp/azion-wordpress.sqlite';
@@ -59,7 +60,7 @@ async function pinnedWasm() {
 	return WebAssembly.compile(bytes);
 }
 
-async function boot(module, origin, siteSecret, snapshot, woo) {
+async function boot(module, origin, siteSecret, snapshot, woo, mysqlDatabase) {
 	const id = await loadPHPRuntime({ init: (_host, settings) => init('WEB', settings) }, {
 		ENV: { USE_ZEND_ALLOC: '0' },
 		websocket: { decorator: refuseSocketsDecorator() },
@@ -86,12 +87,14 @@ async function boot(module, origin, siteSecret, snapshot, woo) {
 			if (await digest(plugin) !== config.wooHash) throw new Error('Wrong WooCommerce archive digest');
 			mountLazyZip(fs, root + '/wp-content/plugins', plugin, lfs, stats);
 		}
-		php.writeFile(root + '/wp-content/db.php',
-			php.readFileAsBuffer(root + '/wp-content/plugins/sqlite-database-integration/db.copy'));
+		if (!mysqlDatabase) {
+			php.writeFile(root + '/wp-content/db.php',
+				php.readFileAsBuffer(root + '/wp-content/plugins/sqlite-database-integration/db.copy'));
+		}
 		php.writeFile(root + '/wp-runtime.php', `<?php
 define( 'WP_HOME', '${origin}' );
 define( 'WP_SITEURL', '${origin}' );
-define( 'FQDB', '${sqlitePath}' );
+${mysqlDatabase ? `define( 'DB_NAME', '${mysqlDatabase}' );` : `define( 'FQDB', '${sqlitePath}' );`}
 define( 'WP_DEBUG', false );
 define( 'DISALLOW_FILE_MODS', true );
 define( 'WP_HTTP_BLOCK_EXTERNAL', true );
@@ -101,7 +104,7 @@ foreach ( array( 'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'A
 }
 unset( $key );
 `);
-		if (snapshot.length) php.writeFile(sqlitePath, snapshot);
+		if (snapshot?.length) php.writeFile(sqlitePath, snapshot);
 		php.isFile = strictIsFile(fs, php.isFile.bind(php));
 		const handler = new PHPRequestHandler({
 			php, documentRoot: root, absoluteUrl: origin, cookieStore: false,
@@ -135,17 +138,29 @@ export default {
 		const siteSecret = await digest(new TextEncoder().encode('WordPress fixture ' + request.headers.get('x-probe-token')));
 		let phase = 'read';
 		let php;
+		let mysql;
 		try {
-			// Route the snapshot read to the primary. A replica can lag a just-committed write.
-			const [[revision, stored]] = await database(env, 'UPDATE pf_snapshot SET revision=revision WHERE id=1 RETURNING revision, hex(bytes)');
-			if (!Number.isSafeInteger(revision)) throw new Error('Invalid snapshot revision');
-			const snapshot = stored ? await transform(unhex(stored), new DecompressionStream('gzip')) : new Uint8Array();
-			if (!snapshot.length) return json({ phase: 'site setup required' }, 409);
+			const mysqlDatabase = env.PF_MYSQL_DATABASE;
+			let revision;
+			let snapshot;
+			if (mysqlDatabase) {
+				if (!/^[a-z][a-z0-9]{2,31}$/.test(mysqlDatabase)) throw new Error('Invalid MySQL database');
+				phase = 'connect';
+				mysql = await openMysql(env);
+			} else {
+				// Route the snapshot read to the primary. A replica can lag a just-committed write.
+				let stored;
+				[[revision, stored]] = await database(env, 'UPDATE pf_snapshot SET revision=revision WHERE id=1 RETURNING revision, hex(bytes)');
+				if (!Number.isSafeInteger(revision)) throw new Error('Invalid snapshot revision');
+				snapshot = stored ? await transform(unhex(stored), new DecompressionStream('gzip')) : new Uint8Array();
+				if (!snapshot.length) return json({ phase: 'site setup required' }, 409);
+			}
 			phase = 'compile';
 			const module = await pinnedWasm();
 			phase = 'boot';
-			const runtime = await boot(module, url.origin, siteSecret, snapshot, env.PF_WOO === '1');
+			const runtime = await boot(module, url.origin, siteSecret, snapshot, env.PF_WOO === '1', mysqlDatabase);
 			php = runtime.php;
+			if (mysql) php.onMessage(mysql.message);
 			let response;
 			phase = 'php';
 if (request.method === 'POST' && url.pathname === '/_proof/publish') {
@@ -180,6 +195,7 @@ echo wp_json_encode( $order ? array(
 					status: result.httpStatusCode, headers: responseHeaders,
 				});
 			}
+			if (mysql) return response;
 			phase = 'commit';
 			const updated = php.readFileAsBuffer(sqlitePath);
 			if (await digest(updated) !== await digest(snapshot)) {
@@ -192,6 +208,7 @@ echo wp_json_encode( $order ? array(
 			console.error('Pagefeather fixture phase:', phase, error.name);
 			return json({ phase, error: error.name }, 500);
 		} finally {
+			mysql?.close();
 			php?.exit();
 		}
 	},

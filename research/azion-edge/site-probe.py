@@ -140,7 +140,8 @@ def main():
     parser.add_argument("token_file", type=Path)
     parser.add_argument("ledger", type=Path)
     parser.add_argument("site_bundle", type=Path)
-    parser.add_argument("--sql-token-file", required=True, type=Path)
+    parser.add_argument("--sql-token-file", type=Path)
+    parser.add_argument("--mysql-config", type=Path)
     parser.add_argument("--seed", type=Path)
     parser.add_argument("--woo", action="store_true")
     parser.add_argument("--cleanup-only", action="store_true")
@@ -151,17 +152,23 @@ def main():
         return
     if site.state["ids"] or site.state.get("database") or site.state.get("variables"):
         raise RuntimeError("Recover the earlier fixture using --cleanup-only")
-    if args.seed is None:
-        parser.error("--seed is required for a new site")
+    if not args.mysql_config and (args.seed is None or args.sql_token_file is None):
+        parser.error("SQLite needs --seed and --sql-token-file")
     template = args.site_bundle.read_text()
     revision = hashlib.sha256(template.encode()).hexdigest()[:16]
     token = secrets.token_hex(32)
     digest = hashlib.sha256(token.encode()).hexdigest()
     source = template.replace("PROBE_AUTH_DIGEST", digest).replace("PROBE_REVISION", revision)
     try:
-        database_id = site.setup_sql(args.seed.read_bytes())
-        site.variables = {"PF_SQL_ID": str(database_id), "PF_SQL_TOKEN": args.sql_token_file.read_text().strip(),
-                          "PF_WOO": "1" if args.woo else "0"}
+        if args.mysql_config:
+            mysql = json.loads(args.mysql_config.read_text())
+            site.variables = {"PF_MYSQL_DATABASE": mysql["database"],
+                              "PF_MYSQL_RELAY_URL": mysql["relayUrl"],
+                              "PF_MYSQL_RELAY_TOKEN": mysql["relayToken"]}
+        else:
+            database_id = site.setup_sql(args.seed.read_bytes())
+            site.variables = {"PF_SQL_ID": str(database_id), "PF_SQL_TOKEN": args.sql_token_file.read_text().strip()}
+        site.variables["PF_WOO"] = "1" if args.woo else "0"
         domain = site.deploy(source)
         print(json.dumps({"revision": revision, "woo": args.woo}), flush=True)
         run_site(domain, token, revision, args.woo)
