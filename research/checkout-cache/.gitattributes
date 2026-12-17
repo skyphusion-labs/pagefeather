@@ -1,0 +1,2 @@
+# A unified diff prefixes context with a space, including tab-indented lines.
+adapter.patch whitespace=-space-before-tab

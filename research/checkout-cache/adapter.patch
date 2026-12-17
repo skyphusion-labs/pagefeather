@@ -1,0 +1,135 @@
+diff --git a/runtime/index/db-bridge.mjs b/runtime/index/db-bridge.mjs
+index f3932454..38ea0175 100644
+--- a/runtime/index/db-bridge.mjs
++++ b/runtime/index/db-bridge.mjs
+@@ -95,7 +95,7 @@ export async function dropOptionsGroup(getEnv, oc) {
+ 	// #954: the options group holds alloptions, which carries active_plugins. Drop the Map now.
+ 	// Drop L2 too, so a new isolate does not read a list a commit point already published.
+ 	for (const k of [...oc.objectCache.keys()]) if (ocGroupOf(k) === 'options') objectCacheDrop(k, oc);
+-	if (!ocL2On(getEnv())) return;
++	if (!getEnv().OC_KV || !ocL2On(getEnv())) return;
+ 	const prefix = 'oc:' + encodeURIComponent('options\u0000');
+ 	let cursor;
+ 	try {
+diff --git a/runtime/index/object-cache.mjs b/runtime/index/object-cache.mjs
+index c56197da..d0822633 100644
+--- a/runtime/index/object-cache.mjs
++++ b/runtime/index/object-cache.mjs
+@@ -12,6 +12,7 @@
+ // oc.ocCtx is the current request ctx. index.js sets it at the start of handleInner; outbound HTTP (selfFetchFromCache,
+ // httpHop, httpOp) READS it for the self-fetch recursion guard (inObject, overflowed), so it stays on the one oc object.
+ import { createL2Writer } from '../oc-l2-writer.mjs';
++import { redisObjectCacheCommand } from './redis-object-cache.mjs';
+ import { OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap } from '../object-cache-cap.mjs';
+ import { isVersionedKey, l1ExpFor } from '../oc-l1.mjs';
+ import { ocGroupOf, ocKvKey, ocL2Allowed } from './pure.mjs';
+@@ -63,10 +64,22 @@ export function ocCount(k, field, stats) { const g = ocGroupOf(k) + "." + field;
+ // #500: one KV writer per isolate: skip an unchanged PUT, at most one PUT per key per second (the
+ // latest value), a cap per request, and 429s counted (oc-l2-writer.mjs). Made on first use.
+ export function ocL2Writer(oc, getEnv) {
+-	if (!oc.ocL2W) oc.ocL2W = createL2Writer({ put: (k, v, ttl) => getEnv().OC_KV.put(k, v, { expirationTtl: ttl }), del: (k) => getEnv().OC_KV.delete(k) });
++	if (!oc.ocL2W) {
++		const redis = getEnv().OBJECT_CACHE_BACKEND === 'redis';
++		const put = redis
++			? (k, v, ttl) => redisObjectCacheCommand(getEnv(), ['SET', k, v, 'EX', ttl])
++			: (k, v, ttl) => getEnv().OC_KV.put(k, v, { expirationTtl: ttl });
++		const del = redis
++			? (k) => redisObjectCacheCommand(getEnv(), ['DEL', k])
++			: (k) => getEnv().OC_KV.delete(k);
++		oc.ocL2W = createL2Writer({ put, del });
++	}
+ 	return oc.ocL2W;
+ }
+-export function ocL2On(env) { return !!(env && env.OBJECT_CACHE_L2 === 'on' && env.OC_KV); }
++export function ocL2On(env) { if (!env || env.OBJECT_CACHE_L2 !== 'on') return false;
++	return env.OBJECT_CACHE_BACKEND === 'redis'
++		? Boolean(env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN)
++		: Boolean(env.OC_KV); }
+ export function ocTtlMs(env) { const t = Math.max(0, Math.min(3600, parseInt(env && env.OBJECT_CACHE_TTL, 10) || 10)); return t * 1000; }
+ export function ocStore(k, v, exp, oc) {
+ 	const n = k.length + v.length;
+@@ -107,7 +120,18 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
+ 			if (l2all && ocL2Allowed(k)) { // #2646: identity groups never read KV
+ 				let kv = null;
+ 				const tl2 = Date.now();
+-				try { kv = await getEnv().OC_KV.get(ocKvKey(k)); } catch { kv = null; }
++				try {
++					const env = getEnv();
++					kv = env.OBJECT_CACHE_BACKEND === 'redis'
++						? await redisObjectCacheCommand(env, ['GET', ocKvKey(k)])
++						: await env.OC_KV.get(ocKvKey(k));
++				} catch (error) {
++					kv = null;
++					if (getEnv().OBJECT_CACHE_BACKEND === 'redis') {
++						const message = String(error?.message);
++						stats.l2RedisError = /^(Invalid Upstash endpoint|Upstash (?:fetch (?:binding|timeout|network)|HTTP \d{3}|command failed))$/.test(message) ? message : 'Upstash internal error';
++					}
++				}
+ 				stats.l2N++;
+ 				stats.l2Ms += Date.now() - tl2;
+ 				if (kv != null) {
+diff --git a/runtime/index/php-request.mjs b/runtime/index/php-request.mjs
+index d1989c33..a75c5a63 100644
+--- a/runtime/index/php-request.mjs
++++ b/runtime/index/php-request.mjs
+@@ -377,6 +377,8 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody,
+ 			const { php, handler, bootMs } = await rt.bootPromise;
+ 			const bootWaitMs = Date.now() - tBoot;
+ 			const wasm0 = php[__private__dont__use].HEAPU8.length;
++			stats.l2RedisError = undefined;
++			if (spikeOk && req.headers.get('x-pf-test-clear-local-cache') === '1') objectCacheClear(oc);
+ 			ocReqBegin(oc); // #766
+ 			// #1039: at the start of a media upload, sweep stale markers (once per 10 minutes per site) so a dead
+ 			// upload's name is free before this upload picks one. Marking itself is armed later, around handler.request.
+@@ -670,6 +672,17 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody,
+ 				out.set('x-db-rows', `read=${stats.rowsRead - start.rowsRead} written=${stats.rowsWritten - start.rowsWritten}`);
+ 			}
+ 			if (Object.keys(ocTables).length || Object.keys(ocGroupStats).length) out.set('x-oc-stats', JSON.stringify({ dbN: d.calls, dbMs: d.ms, tables: ocTables, groups: ocGroupStats, ocKeys: oc.objectCache.size, ocKiB: Math.round(oc.objectCacheBytes / 1024), ...(oc.ocL2W ? { l2w: { ...oc.ocL2W.counts } } : {}) })); // l2w: this isolate's KV write outcomes so far (#500)
++			if (spikeOk) {
++				out.set('x-pf-test-cache', JSON.stringify({
++					backend: env.OBJECT_CACHE_BACKEND || (env.OBJECT_CACHE_L2 === 'on' ? 'kv' : 'off'),
++					error: stats.l2RedisError,
++					colo: req.cf?.colo,
++					iso: ISOLATE_ID,
++					reads: stats.l2N - start.l2N,
++					hits: stats.l2Hits - start.l2Hits,
++					ms: stats.l2Ms - start.l2Ms,
++				}));
++			}
+ 			out.set('x-d1-calls', String(d.calls));
+ 			out.set('x-d1-ms', String(d.ms));
+ 			out.set('x-d1-failures', String(d.failures.length));
+diff --git a/runtime/index/redis-object-cache.mjs b/runtime/index/redis-object-cache.mjs
+new file mode 100644
+index 00000000..53394ee3
+--- /dev/null
++++ b/runtime/index/redis-object-cache.mjs
+@@ -0,0 +1,28 @@
++// Temporary Vitess benchmark backend. The existing object-cache bridge controls
++// which WordPress groups can reach persistent storage.
++export async function redisObjectCacheCommand(env, command, send = (url, init) => globalThis.fetch(url, init)) {
++	const url = new URL(env.UPSTASH_REDIS_REST_URL);
++	if (url.protocol !== 'https:' || !url.hostname.endsWith('.upstash.io') || url.pathname !== '/') {
++		throw new Error('Invalid Upstash endpoint');
++	}
++	let response;
++	try {
++		response = await send(url.href, {
++			method: 'POST',
++			headers: {
++				Authorization: 'Bearer ' + env.UPSTASH_REDIS_REST_TOKEN,
++				'Content-Type': 'application/json',
++			},
++			body: JSON.stringify(command),
++			redirect: 'manual',
++			signal: AbortSignal.timeout(1500),
++		});
++	} catch (error) {
++		const kind = /illegal invocation/i.test(error.message) ? "binding" : error.name === "TimeoutError" ? "timeout" : "network";
++		throw new Error("Upstash fetch " + kind);
++	}
++	if (!response.ok) throw new Error('Upstash HTTP ' + response.status);
++	const payload = await response.json();
++	if (payload.error || !Object.hasOwn(payload, 'result')) throw new Error('Upstash command failed');
++	return payload.result;
++}
