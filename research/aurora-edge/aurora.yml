@@ -1,0 +1,100 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Disposable private Aurora MySQL writer for Pagefeather edge integration tests
+Parameters:
+  FirstAvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+  SecondAvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+Resources:
+  TestVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.172.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+  FirstDatabaseSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref TestVpc
+      AvailabilityZone: !Ref FirstAvailabilityZone
+      CidrBlock: 10.172.0.0/26
+    Metadata:
+      Purpose: Private database subnet without an internet route
+  SecondDatabaseSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref TestVpc
+      AvailabilityZone: !Ref SecondAvailabilityZone
+      CidrBlock: 10.172.0.64/26
+  DatabaseSubnets:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Isolated Pagefeather test subnets
+      SubnetIds: [!Ref FirstDatabaseSubnet, !Ref SecondDatabaseSubnet]
+  ConnectorSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Dedicated egress identity for a test database connector
+      VpcId: !Ref TestVpc
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: MySQL ingress only from the dedicated test connector
+      VpcId: !Ref TestVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref ConnectorSecurityGroup
+  Cluster:
+    Type: AWS::RDS::DBCluster
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: aurora-mysql
+      EngineVersion: 8.0.mysql_aurora.3.10.6
+      EngineMode: provisioned
+      MasterUsername: lab_admin
+      ManageMasterUserPassword: true
+      DatabaseName: pfauroralab
+      DBSubnetGroupName: !Ref DatabaseSubnets
+      VpcSecurityGroupIds: [!Ref DatabaseSecurityGroup]
+      StorageEncrypted: true
+      BackupRetentionPeriod: 1
+      EnableHttpEndpoint: true
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: 0
+        MaxCapacity: 2
+        SecondsUntilAutoPause: 300
+      Tags:
+        - Key: created_by
+          Value: aurora-skill
+        - Key: generation_model
+          Value: unknown
+  Writer:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Engine: aurora-mysql
+      DBClusterIdentifier: !Ref Cluster
+      DBInstanceClass: db.serverless
+      PubliclyAccessible: false
+      Tags:
+        - Key: created_by
+          Value: aurora-skill
+        - Key: generation_model
+          Value: unknown
+Outputs:
+  ClusterIdentifier:
+    Value: !Ref Cluster
+  ClusterArn:
+    Value: !GetAtt Cluster.DBClusterArn
+  WriterHost:
+    Value: !GetAtt Cluster.Endpoint.Address
+  ManagedSecretArn:
+    Value: !GetAtt Cluster.MasterUserSecret.SecretArn
+  TestVpcId:
+    Value: !Ref TestVpc
+  ConnectorGroup:
+    Value: !Ref ConnectorSecurityGroup
