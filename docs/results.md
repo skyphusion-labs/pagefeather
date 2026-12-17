@@ -827,6 +827,14 @@ Of 19 tests with matching Playwright suite and test titles, 16 passed on the rel
 
 Both comparison Workers returned HTTP 404 after teardown. The temporary Hyperdrive configuration, KV namespaces, R2 buckets, Azure database and user, and firewall rules were gone on read-back. The scoped Cloudflare API token was revoked. The shared Azure server remained Ready.
 
+## Standalone npm status and preview (#2899)
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #2899 standalone SQLite | Workers Paid | 2026-12-17 | 4.107.0 | Deploy with the packed browser pilot at `1a6786aa` and the published v0.5.0 bundle pin. From clean directories on Node 26.15.0 run `worker status pf-cli-stat-zb0zs` and `worker preview remove pf-cli-stat-zb0zs --delete-data --json`. Read `GET /wp-json/` separately. | Status reported HTTP 200, the SQLite namespace and version `e16d35a2-d829-40f7-9df5-d9e5e75869c5`. The preview reported SQLite deletion and R2 and KV retention when sharing could not be ruled out. The CLI removal matched the preview. Explicit cleanup removed the two test storage resources, and independent reads confirmed all test resources absent. The public REST index reported the expected title and returned 404 on a cache-busted request after cleanup. |
+
+The status artifact at `8a4e440a` had SHA-256 `06e925df1175cd26e07b7ba09165d5e10d9473df8dae12b1422743dc0311a4e9`. The preview artifact at `a647d335` had SHA-256 `96f5b2739c7366efa641f78f3375a33dfcb5b15829edb5166a2c47d5a65bc66b`.
+
 ## WordPress plugin SMTP
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
