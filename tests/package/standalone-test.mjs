@@ -1323,4 +1323,182 @@ for (const part of ['record', 'upload marker', 'missing record']) {
   }
 }
 
+// #2901: recovery uses the owned site's database and media, and keeps data during Worker rollback.
+{
+  const tokenFile = join(work, 'recovery.token');
+  writeFileSync(tokenFile, 'site-recovery-fixture-token\n', { mode: 0o600 });
+  const archive = join(work, 'recovery-backup');
+  const cf = makeCf();
+  seed(cf, 'blog', [sa.TAG], WP);
+  const fetchImpl = cf.fetchImpl;
+  const binary = Buffer.from([0, 1, 255]);
+  const media = new Map([['pf-sa-blog-media', new Map([['uploads/dog.txt', binary]])]]);
+  const getBucket = (bucket) => {
+    if (!media.has(bucket)) media.set(bucket, new Map());
+    return media.get(bucket);
+  };
+  let wrongBinding = false;
+  const metadata = [
+    { sql: 'CREATE TABLE wp_posts (ID INTEGER)' },
+    { sql: 'CREATE TABLE wp_options (ID INTEGER)' },
+    { sql: 'CREATE TABLE wp_users (ID INTEGER)' },
+    { sql: 'INSERT INTO "wp_posts" ("ID") VALUES (?)', params: [1] },
+    { end: true, rows: 1 },
+  ].map((line) => JSON.stringify(line)).join('\n') + '\n';
+  let selected = 'v1';
+  cf.fetchImpl = async (url, init) => {
+    const urlPath = new URL(url).pathname;
+    if (urlPath.endsWith('/deployments')) {
+      if (init.method === 'POST') {
+        selected = JSON.parse(init.body).versions[0].version_id;
+        cf.calls.push('POST deployment');
+        return new Response(JSON.stringify({ success: true }));
+      }
+      return new Response(JSON.stringify({ result: { deployments: [{ created_on: '2026-12-17T00:00:00Z', versions: [{ version_id: selected, percentage: 100 }] }] } }));
+    }
+    if (urlPath.includes('/versions/')) {
+      const bindings = wrongBinding && !urlPath.endsWith('/v1')
+        ? [{ ...WP[0], class_name: 'AnotherRuntime' }, ...WP.slice(1)] : WP;
+      return Response.json({ result: { resources: { bindings } } });
+    }
+    const match = urlPath.match(/\/r2\/buckets\/([^/]+)\/objects(?:\/(.*))?$/);
+    if (!match) return fetchImpl(url, init);
+    const objects = getBucket(match[1]);
+    const key = match[2];
+    if (!key) {
+      const prefix = new URL(url).searchParams.get('prefix');
+      return Response.json({ success: true, result: [...objects].filter(([name]) => name.startsWith(prefix))
+        .map(([name, data]) => ({ key: name, size: data.length, etag: 'fixture', http_metadata: { contentType: 'text/plain' } })) });
+    }
+    if (init.method === 'PUT') {
+      objects.set(key, Buffer.from(init.body));
+      cf.calls.push('PUT ' + key);
+      return Response.json({ success: true });
+    }
+    return objects.has(key) ? new Response(objects.get(key), { headers: { etag: key.startsWith('_snapshots/') ? 'W/"fixture"' : '"fixture"' } }) : new Response(null, { status: 404 });
+  };
+  const pub = async (url, init) => {
+    if (new URL(url).pathname === '/_dbcounts') return Response.json({ rows: { wp_posts: 1, wp_options: 0, wp_users: 0 } });
+    if (init.headers['x-spike-token'] !== 'site-recovery-fixture-token') return new Response(null, { status: 403 });
+    return new Response(metadata);
+  };
+  const backup = await go(['backup', 'blog', '--out', archive, '--token-file', tokenFile, '--writes-paused'], cf, { extra: { siteFetchImpl: pub } });
+  ok('backup stores and verifies one data export and one binary upload for an owned Worker',
+    backup.code === 0 && backup.out && JSON.parse(backup.out).objects === 1
+      && existsSync(join(archive, 'manifest.json')) && !backup.out.includes('site-recovery-fixture-token'), backup.thrown?.message || backup.err);
+
+  const refused = await go(['restore', 'blog', '--from', archive, '--token-file', join(work, 'restore-new.token'), '--keep-source'], cf);
+  ok('restore refuses to overwrite an existing Worker', refused.code === 2 && !existsSync(join(work, 'restore-new.token')), refused.thrown?.message || refused.err);
+
+  const inspect = await go(['doctor', 'blog', '--backup'], cf);
+  ok('inspection reads the provider backup record from the owned media bucket',
+    inspect.code === 0 && JSON.parse(inspect.out).backup.state === 'verified', inspect.thrown?.message || inspect.err);
+  const copied = join(archive, 'media-00000000');
+  writeFileSync(copied, Buffer.from([0, 2, 255]));
+  const before = cf.writes().length;
+  const damaged = await go(['restore', 'target', '--from', archive, '--token-file', join(work, 'restore-new.token'), '--keep-source'], cf);
+  ok('restore checks changed media before the first provider write',
+    /did not match/.test(damaged.thrown?.message || '') && cf.writes().length === before);
+  writeFileSync(copied, binary);
+  const requests = [];
+  const targetFetch = async (url, init) => {
+    requests.push([url, init.method]);
+    if (url.endsWith('/_dbcounts')) {
+      return Response.json({ rows: requests.some((r) => r[1] === 'POST') ? { wp_posts: 1, wp_options: 0, wp_users: 0 } : {} });
+    }
+    return Response.json({ ok: init.body === metadata });
+  };
+  const restored = await go(['restore', 'target', '--from', archive, '--token-file', join(work, 'restore-new.token'), '--keep-source'],
+    cf, { extra: { siteFetchImpl: targetFetch } });
+  ok('restore imports only into the newly provisioned site and verifies binary media',
+    restored.code === 0 && restored.installs.length === 0 && requests.some(([url, method]) => url.endsWith('/_dbimport') && method === 'POST')
+      && getBucket('pf-sa-target-media').get('uploads/dog.txt')?.equals(binary) && getBucket('pf-sa-blog-media').get('uploads/dog.txt').equals(binary),
+    restored.thrown?.message || restored.err);
+  const retired = await go(['backup', 'blog', '--out', join(work, 'bad-backup'), '--token-file', tokenFile, '--writes-paused'],
+    cf, { extra: { siteFetchImpl: async (url) => url.endsWith('/_dbcounts') ? pub(url, {}) : new Response(metadata.split('{"end"')[0]) } });
+  ok('backup refuses a truncated SQLite export',
+    /SQLite backup is incomplete/.test(retired.thrown?.message || '') && !existsSync(join(work, 'bad-backup', 'manifest.json')));
+
+  const prior = '12345678-1234-1234-1234-1234567890ab';
+  wrongBinding = true;
+  const unsafe = await go(['rollback', 'blog', '--version', prior, '--keep-data'], cf);
+  ok('rollback rejects a prior version that changes the database binding', selected === 'v1'
+    && /changes resource bindings/.test(unsafe.thrown?.message || unsafe.err));
+  wrongBinding = false;
+  const rollback = await go(['rollback', 'blog', '--version', prior, '--keep-data'], cf);
+  ok('rollback deploys the requested version without touching data',
+    rollback.code === 0 && selected === prior && JSON.parse(rollback.out).data === 'retained', rollback.err);
+}
+
+// A native MySQL client fixture checks the direct-provider boundary and fresh-schema guard.
+{
+  const { withRecoveryMysql } = await imp('deploy/provision/recovery-mysql.mjs');
+  const mysqlBin = join(work, 'mysql-bin');
+  const loaded = join(work, 'mysql-loaded');
+  const wildcardGrant = join(work, 'mysql-wildcard-grant');
+  mkdirSync(mysqlBin);
+  const fixturePassword = 'fixture-mysql-password';
+  const code = String.raw`#!${process.execPath}
+const fs = require('node:fs');
+const [,exe,...args] = process.argv;
+const paths = require('node:path');
+const password = ${JSON.stringify(fixturePassword)};
+const loaded = ${JSON.stringify(loaded)};
+const wildcardGrant = ${JSON.stringify(wildcardGrant)};
+const optionPath = args[0].split('=')[1];
+const options = fs.readFileSync(optionPath, 'utf8');
+if ((fs.statSync(optionPath).mode & 0o077) || !options.includes('password="' + password + '"')
+  || !options.includes('ssl-mode=VERIFY_IDENTITY') || args.some(x => x.includes(password))
+  || process.env.MYSQL_PASSWORD || process.env.CLOUDFLARE_API_TOKEN) process.exit(91);
+const current = args.at(-1);
+if (paths.basename(exe) === 'mysqldump') {
+  process.stdout.write('CREATE TABLE wp_posts (ID int);\n-- Dump completed on 2026-12-17\n');
+} else {
+  const sql = args[args.indexOf('--execute') + 1];
+  if (args.includes('--binary-mode')) {
+    if (!args.includes('--one-database') || !args.includes('--local-infile=0') || current !== 'dest_db') process.exit(92);
+    if (!fs.readFileSync(0, 'utf8').includes('CREATE TABLE wp_posts')) process.exit(93);
+    fs.writeFileSync(loaded, 'yes');
+  } else if (sql === 'SHOW FULL TABLES') {
+    if (current === 'source_db' || fs.existsSync(loaded)) process.stdout.write('wp_options\tBASE TABLE\nwp_posts\tBASE TABLE\nwp_users\tBASE TABLE\n');
+  } else if (sql === 'SHOW GRANTS FOR CURRENT_USER') {
+    const dbGrant = fs.existsSync(wildcardGrant) ? current : current.replaceAll('_', String.fromCharCode(92) + '_');
+    process.stdout.write('GRANT USAGE ON *.* TO fixture\nGRANT ALL PRIVILEGES ON \`' + dbGrant + '\`.* TO fixture\n');
+  } else if (sql === 'SELECT @@GLOBAL.partial_revokes') {
+    process.stdout.write('0\n');
+  } else if (sql.startsWith('SELECT COUNT(*)')) {
+    process.stdout.write('1\n');
+  } else process.exit(94);
+}
+`;
+  for (const name of ['mysql', 'mysqldump']) writeFileSync(join(mysqlBin, name), code, { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = mysqlBin + ':' + before;
+  try {
+    const destination = 'd'.repeat(32);
+    const ctx = { acct: ACCT, token: TOKEN, fetchImpl: async (url) => {
+      const id = url.split('/').at(-1);
+      const database = id === HD ? 'source_db' : 'dest_db';
+      return Response.json({ success: true, result: { id, origin: { scheme: 'mysql', host: 'mysql.example.test', database } } });
+    } };
+    const nativeEnv = { MYSQL_HOST: 'mysql.example.test', MYSQL_DATABASE: 'source_db',
+      MYSQL_USER: 'fixture', MYSQL_PASSWORD: fixturePassword, MYSQL_SSL_CA: join(work, 'fixture-ca.pem') };
+    const dump = await withRecoveryMysql(ctx, HD, nativeEnv, (mysql) => mysql.dump());
+    const { data, ...record } = dump;
+    const sameOrigin = await withRecoveryMysql(ctx, HD, nativeEnv, (mysql) => mysql.checkTarget(record)).catch((e) => e);
+    ok('MySQL recovery rejects the backup source as a restore target', /different database/.test(sameOrigin?.message || ''));
+    const targetEnv = { ...nativeEnv, MYSQL_DATABASE: 'dest_db' };
+    writeFileSync(wildcardGrant, 'yes');
+    const unscoped = await withRecoveryMysql(ctx, destination, targetEnv, (mysql) => mysql.checkTarget(record)).catch((e) => e);
+    ok('MySQL recovery refuses a grant with a wildcard database name', /grants are limited/.test(unscoped?.message || ''));
+    rmSync(wildcardGrant);
+    await withRecoveryMysql(ctx, destination, targetEnv, (mysql) => mysql.restore(data, record));
+    ok('MySQL recovery verifies source and restored table counts with scoped client credentials',
+      dump.counts.wp_posts === 1 && existsSync(loaded));
+    const existing = await withRecoveryMysql(ctx, destination, { ...nativeEnv, MYSQL_DATABASE: 'dest_db' },
+      (mysql) => mysql.checkTarget(record)).catch((e) => e);
+    ok('MySQL recovery rejects a nonempty target schema', /fresh, empty database/.test(existing?.message || ''));
+  } finally { process.env.PATH = before; }
+}
+
 done();

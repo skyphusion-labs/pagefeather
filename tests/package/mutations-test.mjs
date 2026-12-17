@@ -180,7 +180,7 @@ mutant('worker update: the cache metadata is sent for kind a only (#2285)', SA, 
 mutant('worker: the mark repair drops the approach A Pages exports', SA, [[SF, "{ tags: [...new Set([...cur, ...expected])], exports }", "{ tags: [...new Set([...cur, ...expected])] }"]]);
 mutant('worker update: the mark is not read back after upload', SA, [[SF, '  await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags); // an upload that drops the tags would orphan the site from remove', '  // mutant skips the read-back']]);
 mutant('worker update: a failed repair PATCH is accepted', SA, [[SF, '    if (!patch.ok) throw new Error(`tagWorker', '    if (!patch.ok) return; if (false) throw new Error(`tagWorker']]);
-mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);\n    await enableWorkersDevSubdomain", "    await enableWorkersDevSubdomain"]]);
+mutant('worker add: the mark is not read back after the upload', SA, [[SF, "    await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);\n    if (!a.recovery || a.kind === 'wp') await enableWorkersDevSubdomain", "    if (!a.recovery || a.kind === 'wp') await enableWorkersDevSubdomain"]]);
 // the admin password never reaches stdout or stderr; it goes to a new 0600 file
 mutant('worker add: the admin password is printed in the JSON on stdout', SA, [[SF, "admin: { user: 'admin', passwordFile: a.adminFile }", "admin: { user: 'admin', password: adminPassword, passwordFile: a.adminFile }"]]);
 // pagefeather#2576: the admin login probe and the already-installed gate
@@ -224,5 +224,14 @@ mutant('worker remove-status accepts a bad resource id (pagefeather#2929)', SA, 
   "!/^[a-z0-9][a-z0-9-]{0,62}$/.test(item.id) ||", "false ||"]]);
 mutant('worker remove-status accepts more than two resources (pagefeather#2929)', SA, [[SF,
   "report.resources.length > 2 ||", "false ||"]]);
+
+// #2901: the restore checksum and resource ownership guards fail closed.
+const recovery = 'deploy/provision/worker-recovery.mjs';
+mutant('worker restore accepts media with a different digest', SA, [[recovery,
+  'data.length !== info.bytes || sha(data) !== info.sha256', 'data.length !== info.bytes']]);
+mutant('worker rollback accepts a different resource binding', SA, [[recovery,
+  'if (resourceBindings(candidate.result.resources.bindings) !== resourceBindings(active.bindings)) {', 'if (false) {']]);
+mutant('worker restore accepts MySQL wildcard grants', SA, [['deploy/provision/recovery-mysql.mjs',
+  'const scopes = new Set([literal]);', 'const scopes = new Set([literal, config.database]);']]);
 
 done();

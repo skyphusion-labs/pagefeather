@@ -109,7 +109,7 @@ export const SUBCOMMANDS = {
     run: async (argv, env, io) => (await import('../deploy/provision/preflight-command.mjs')).main(argv, env, io),
   },
   worker: {
-    about: 'add, remove, update, list and check sites that are each their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)',
+    about: 'add, inspect, back up, restore, update, roll back and remove sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)',
     usage: async () => (await import('../deploy/provision/standalone.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/standalone.mjs')).main(argv, env, io), // 0 done, 2 refused, 3 something left behind
   },

@@ -703,14 +703,25 @@ export async function installWordPress({
 // installed before (#722 made the var a default). The same transport as installWordPress. A status read first: a
 // complete table is never re-installed (install drops and re-makes the triggers). Otherwise install, then read back.
 // Returns { complete, installed, versioned?, reason? }. Throws on a transport or HTTP failure.
-export async function ensureCacheVersions({ dispatcher, scriptName, hostname, spikeToken, fetchImpl = fetch }) {
+export async function ensureCacheVersions({
+  dispatcher, scriptName, hostname, spikeToken, fetchImpl = fetch,
+  statusRetries = 0, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
   if (!spikeToken) throw new Error('ensureCacheVersions: no SPIKE_TOKEN');
   const viaDispatch = Boolean(dispatcher && scriptName && typeof dispatcher.get === 'function');
   const headers = { 'x-spike-token': spikeToken };
+  const request = (method, op) => viaDispatch
+    ? dispatcher.get(scriptName).fetch(new Request(`https://internal/_ocversions?op=${op}`, { method, headers }))
+    : fetchImpl(`https://${hostname}/_ocversions?op=${op}`, { method, headers, redirect: 'manual' });
   const call = async (method, op) => {
-    const res = viaDispatch
-      ? await dispatcher.get(scriptName).fetch(new Request(`https://internal/_ocversions?op=${op}`, { method, headers }))
-      : await fetchImpl(`https://${hostname}/_ocversions?op=${op}`, { method, headers, redirect: 'manual' });
+    let res = await request(method, op);
+    // The workers.dev route and the new Worker can take time to answer.
+    // Read readiness again without repeating the installation write.
+    for (let attempt = 0; op === 'status' && attempt < statusRetries && (res.status === 404 || res.status >= 500); attempt++) {
+      await res.body?.cancel();
+      await sleep(2_000);
+      res = await request(method, op);
+    }
     if (res.status >= 300 && res.status < 400) throw new Error(`/_ocversions?op=${op}: HTTP ${res.status}, a redirect; it is never followed`);
     if (!res.ok) throw new Error(`/_ocversions?op=${op}: HTTP ${res.status}`);
     return res.json();
