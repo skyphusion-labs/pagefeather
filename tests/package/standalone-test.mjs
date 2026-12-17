@@ -145,6 +145,9 @@ function makeCf(init = {}) {
     }
     if (path === `${A}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature` && method === 'POST') return okJ({ account_id: ACCT, timestamp: 1, signature: 'SIG' });
     if (path === `${A}/hyperdrive/configs` && method === 'POST') { if (st.hdFail) return bad(500, 10001); return okJ({ id: 'e'.repeat(32), name: 'x' }); }
+    if (path === `${A}/hyperdrive/configs/${HD}` && method === 'GET') {
+      return st.hyperdrive ? okJ(st.hyperdrive) : nf(10100);
+    }
     if (path === `${A}/workers/subdomain`) return st.subdomain ? okJ({ subdomain: st.subdomain }) : nf(10007);
     if (path === `${A}/r2/buckets` && method === 'POST') {
       const n = JSON.parse(init2.body).name;
@@ -226,6 +229,70 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   let refused = false;
   try { sa.parseArgs(['add', 'my-blog', '--hyperdrive', HD]); } catch (e) { refused = e.message.includes('--kind a'); }
   ok('a MySQL target never silently selects SQLite', refused);
+}
+
+// ---- #2898: preview uses the operation's checks without any provider or local writes.
+{
+  const secret = 'preview-credential-must-stay-hidden';
+  const hyperdrive = { id: HD, origin: { scheme: 'mysql', host: 'db.example.test', password: secret, user: 'hidden-user' } };
+  const st = makeCf({ hyperdrive });
+  const adminFile = join(work, 'preview.admin.json');
+  const retryFile = join(work, 'preview.retry.json');
+  const add = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none',
+    '--admin-file', adminFile, '--retry-file', retryFile, '--json'], st, { env: { ...baseEnv, MYSQL_PASSWORD: secret } });
+  const plan = add.out ? JSON.parse(add.out) : {};
+  ok('preview add verifies existing MySQL and marks Paid and write permissions unverified',
+    add.code === 0 && plan.edge.accountId === ACCT && plan.database.id === HD && plan.database.host === 'db.example.test'
+      && plan.checks.workersPaid === 'unverified' && plan.checks.writePermissions === 'unverified'
+      && st.calls.some((c) => c.endsWith('/hyperdrive/configs/' + HD)) && st.writes().length === 0, add.err);
+  ok('preview keeps credentials out of output and creates no local files',
+    add.code === 0 && ![secret, TOKEN, 'hidden-user'].some((v) => (add.out + add.err).includes(v))
+      && !existsSync(adminFile) && !existsSync(retryFile) && !existsSync(retryFile + '.lock'));
+
+  const wp = await go(['preview', 'add', '--kind', 'wp', 'blog'], st);
+  ok('human preview identifies the SQLite database, R2 and KV',
+    wp.code === 0 && ['SQLite', 'pf-sa-blog-media', 'pf-sa-blog-oc'].every((v) => wp.out.includes(v))
+      && st.writes().length === 0, wp.err);
+  const occupied = makeCf({ buckets: new Set(['pf-sa-blog-media']) });
+  const collision = await go(['preview', 'add', '--kind', 'wp', 'blog', '--json'], occupied);
+  ok('preview refuses an existing bucket and makes no writes', collision.code === 2 && /already exists/.test(collision.err)
+    && occupied.writes().length === 0, collision.err);
+  const missing = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], makeCf());
+  ok('preview refuses a missing or wrong-account Hyperdrive configuration',
+    missing.code === 2 && /Hyperdrive/.test(missing.err), missing.err);
+  const postgres = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'],
+    makeCf({ hyperdrive: { id: HD, origin: { scheme: 'postgres' } } }));
+  ok('preview refuses a PostgreSQL Hyperdrive config', postgres.code === 2 && /MySQL/.test(postgres.err), postgres.err);
+  const unsupported = await go(['preview', 'add', '--kind', 'a', 'mystore', '--planetscale'], st);
+  ok('preview refuses automatic PlanetScale provisioning', unsupported.code === 2 && /existing Hyperdrive/.test(unsupported.err), unsupported.err);
+
+  seed(st, 'mystore', [sa.TAG], A);
+  seed(st, 'blog', [sa.TAG], WP);
+  const update = await go(['preview', 'update', 'mystore', '--placement', 'azure:westus2', '--json'], st);
+  const updated = update.out ? JSON.parse(update.out) : {};
+  ok('preview update keeps the existing Hyperdrive and reports placement and media',
+    update.code === 0 && updated.placement === 'azure:westus2' && updated.database.id === HD
+      && updated.resources.some((r) => r.id === 'pf-sa-mystore-media' && r.action === 'retain'), update.err);
+
+  seed(st, 'other', [], WP);
+  const remove = await go(['preview', 'remove', 'blog', '--delete-data', '--json'], st);
+  const removed = remove.out ? JSON.parse(remove.out) : {};
+  ok('preview remove reports deletion of SQLite and retains shared media',
+    remove.code === 0 && removed.database.action === 'delete'
+      && removed.resources.some((r) => r.id === 'pf-sa-blog-media' && r.action === 'retain'), remove.err);
+  const retained = await go(['preview', 'remove', 'mystore', '--json'], st);
+  ok('preview remove of Approach A retains MySQL, Hyperdrive and media',
+    retained.code === 0 && JSON.parse(retained.out).database.action === 'retain'
+      && JSON.parse(retained.out).resources.some((r) => r.id === 'pf-sa-mystore-media' && r.action === 'retain'), retained.err);
+  const refused = await go(['preview', 'remove', 'blog'], st);
+  ok('preview remove requires --delete-data for SQLite', refused.code === 2 && /--delete-data/.test(refused.err), refused.err);
+  seed(st, 'unowned', [], WP);
+  const foreign = await go(['preview', 'update', 'unowned'], st);
+  const unreadable = makeCf({ tagsFail: true });
+  seed(unreadable, 'blog', [sa.TAG], WP);
+  const cannotRead = await go(['preview', 'remove', 'blog', '--delete-data'], unreadable);
+  ok('preview rejects foreign or unreadable ownership and makes no writes',
+    foreign.code === 2 && cannotRead.code === 2 && st.writes().length === 0 && unreadable.writes().length === 0);
 }
 
 // ---- R6: the name rule, before the first request, for every verb
@@ -1129,6 +1196,15 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('published wp update verifies the unprefixed bundle and uploads new remote packs',
     updated.code === 0 && updating.asked[0] === 'SHA256SUMS' && existing.sessions?.length === 1
     && existing.scripts.get('bpacks')?.meta.main_module === entry, updated.thrown?.message || updated.err);
+
+  const previewing = releaseRun('preview-wp-cache');
+  const previewState = makeCf();
+  const preview = await go(['preview', 'add', '--kind', 'wp', 'bpacks', '--admin-file', join(work, 'dry.admin.json'), '--json'],
+    previewState, previewing.opts);
+  ok('preview verifies the pinned bundle and plans remote packs without a cache or provider writes',
+    preview.code === 0 && previewing.asked[0] === 'SHA256SUMS' && !existsSync(previewing.opts.env.XDG_CACHE_HOME)
+      && previewState.writes().length === 0 && JSON.parse(preview.out).resources.some((r) => r.type === 'Worker pack assets'),
+    preview.thrown?.message || preview.err);
 
   const tampered = releaseRun('tampered-wp-cache', { 'oc-1.zip': Buffer.from('opcache pack bytez') });
   const untouched = makeCf({ plan: 'free' });

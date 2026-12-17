@@ -227,8 +227,9 @@ export function parseSums(buf, kind = 'a') {
 // Returns { tag, version, mainModule, modules: [{ name, content, type }], packs, cacheDir, downloaded, cached }.
 // content is the verified buffer. packs is the pack set (local-packs.mjs shape) or null.
 // opts: env (XDG_CACHE_HOME, and the refusals), fetchImpl, root, pinPath, log, limits (code only; no env reaches the pin or URL),
+// cache: false verifies the bundle in memory without touching the local cache.
 // kind ('a' by default, or 'wp' for the b-dosql bundle; anything else is refused before any request).
-export async function fetchReleaseBundle({ env = process.env, fetchImpl = globalThis.fetch, root = ROOT, pinPath = PIN_PATH, log = (m) => console.error(m), limits: lim, kind = 'a' } = {}) {
+export async function fetchReleaseBundle({ env = process.env, fetchImpl = globalThis.fetch, root = ROOT, pinPath = PIN_PATH, log = (m) => console.error(m), limits: lim, kind = 'a', cache = true } = {}) {
   const limits = { ...LIMITS, ...(lim || {}) };
   const k = kindOf(kind);
   const SUMS = `${k.prefix}SHA256SUMS`, MANIFEST = `${k.prefix}manifest.json`, INDEX = `${k.prefix}remote-packs-index.json`;
@@ -240,7 +241,7 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
   const pin = await loadPin(pinPath, version, kind);
   const { tag } = pin;
   if (typeof fetchImpl !== 'function') throw refuse('no fetch is available');
-  const dir = await openCache(env, tag);
+  const dir = cache ? await openCache(env, tag) : null;
   let downloaded = 0, cached = 0, total = 0;
   try {
     const got = new Map(); // name -> verified Buffer
@@ -248,7 +249,7 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
     // the sums file, whose digest check the caller makes against the pin.
     const take = async (name, cap, wantHex, wantSize) => {
       if (total + (wantSize ?? 0) > limits.totalBytes) throw refuse('the bundle is larger than the total allowed');
-      let buf = await cacheRead(dir, name, cap);
+      let buf = dir ? await cacheRead(dir, name, cap) : null;
       const hit = buf !== null;
       if (hit) cached++;
       else { buf = await download(fetchImpl, tag, name, cap, limits); downloaded++; }
@@ -256,7 +257,7 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
       if (total > limits.totalBytes) throw refuse('the bundle is larger than the total allowed');
       if (wantSize !== undefined && buf.length !== wantSize) throw refuse(`${name}: ${buf.length} bytes, expected ${wantSize}`);
       if (sha256(buf) !== wantHex) throw refuse(`${name} does not match its checksum${name === SUMS ? ' pinned in this package' : ''}${hit ? ' (the cached copy was changed)' : ''}`);
-      if (!hit) await cacheWrite(dir, name, buf, log);
+      if (dir && !hit) await cacheWrite(dir, name, buf, log);
       got.set(name, buf);
       return buf;
     };
@@ -304,7 +305,7 @@ export async function fetchReleaseBundle({ env = process.env, fetchImpl = global
     return { kind, tag, version, mainModule: manifest.mainModule, modules, packs, cacheDir: dir, downloaded, cached };
   } catch (e) {
     // Nothing partial is trusted later: the folder goes, then the caller stops.
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
     throw e;
   }
 }
