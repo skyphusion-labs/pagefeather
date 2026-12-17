@@ -2,6 +2,8 @@
 # COLLECT (#2762) is a separate scheduled workflow that acts only on the HMAC-verified record this one writes.
 # Layout is the threat model: `gate` holds NO secret and NO environment; `approve` holds the reviewers gate of an unmerged sha; `start` holds every secret and is the ONLY job with id-token.
 # Inputs reach a script only through env (never interpolated into a run: line). Every action is pinned by sha. Nothing here reads vars.* (MUST 31: constants are in the repo).
+# MUST 26: Each secret-holding job holds conformance-round with cancel-in-progress false.
+# A START waiting in approve for an unmerged sha leaves the group free for COLLECT teardown.
 name: conformance-start
 
 on:
@@ -24,10 +26,6 @@ on:
         type: string
 
 permissions: {}
-
-concurrency:
-  group: conformance-round
-  cancel-in-progress: false
 
 jobs:
   gate:
@@ -69,6 +67,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment: conformance
+    concurrency:
+      group: conformance-round
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write

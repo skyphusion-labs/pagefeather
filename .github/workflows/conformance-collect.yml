@@ -10,17 +10,14 @@
 #   MUST 7       permissions {} at the top, a minimum per job, id-token only on the job that talks to Azure, every action pinned by commit sha
 #   MUST 5       no ${{ }} inside a run block: every value reaches code through env: and is matched there
 #   MUST 25      no set -x, no curl -v, artifacts keep 7 days or less, the artifact holds rows and fixed text only
-#   MUST 26      one concurrency group with START, cancel-in-progress false, a timeout on every job
+#   MUST 26      each secret-holding job holds conformance-round with cancel-in-progress false. Every job has a timeout.
+#                A START waiting in approve for an unmerged sha leaves the group free for COLLECT teardown.
 name: conformance-collect
 
 on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
-
-concurrency:
-  group: conformance-round
-  cancel-in-progress: false
 
 permissions: {}
 
@@ -29,6 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: conformance
+    concurrency:
+      group: conformance-round
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -75,6 +75,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: conformance-pr
+    concurrency:
+      group: conformance-round
+      cancel-in-progress: false
     permissions:
       contents: read
     steps:
