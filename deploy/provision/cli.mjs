@@ -30,7 +30,7 @@ import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.
 import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
-import { preflightAdd, resolveAccount, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
+import { preflightAdd, resolveAccount, resolveSiteMap, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
 import { loadLocalPacks } from './local-packs.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
 import { planDataTeardown, executeDataTeardown, plannedLeft, leftLines, leftWords } from './data-teardown.mjs';
@@ -118,7 +118,11 @@ export function operatorSiteRefusal(cmd, name, env) {
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === 'hostname') return parseHostnameArgs(rest);
-  if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
+  if (cmd === 'list') {
+    if (rest.length) throw new Error('usage: site list');
+    return { cmd };
+  }
+  if (!['add', 'remove', 'update'].includes(cmd)) {
     throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
   }
   let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, keepDatabase = false, compatDate, compatFlags, tokenFile, adminFile;
@@ -991,7 +995,13 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   if (parsed.cmd === 'hostname') { if (parsed.sub === 'add') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); } await hostnameCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'remove') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await removeCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'update') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await updateCommand(ctx, parsed, env); return; }
-  if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
+  if (parsed.cmd === 'list') {
+    const map = await resolveSiteMap(ctx, env);
+    if (map.stop) throw new Error(map.stop);
+    const hosts = await listSites(ctx, { kvId: map.value });
+    console.log(JSON.stringify([...new Set(hosts)].sort()));
+    return;
+  }
   // #1777: every missing setting is found, and every refusal made, before the first thing is created (#1776).
   env = (await preflightAdd(ctx, parsed, env, { bundle: fetched })).env;
   await effective(env);
