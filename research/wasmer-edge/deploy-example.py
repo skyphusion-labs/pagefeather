@@ -46,9 +46,10 @@ def operation(args):
     config = private_json(run / 'deployment.json')
     npm_release = getattr(args, 'require_npm_release', None)
     if npm_release and (
-            config.get('npm_release') != npm_release or config.get('public') is not False
-            or config.get('managed_mysql') is not True or config.get('region') != 'fr-roub1'):
+            config.get('npm_release') != npm_release or config.get('public') is not False):
         raise ValueError('Use the same Pagefeather version that prepared this private Wasmer npm run')
+    if npm_release and args.command == 'remove' and args.discard_database != bool(config.get('managed_mysql')):
+        raise ValueError('Use --discard-database for managed MySQL or --keep-data for external MySQL')
     credentials = private_json(run / 'credentials.json')
     if args.command == 'restore-uploads' or (args.command == 'backup' and args.wasmer_volume):
         transfer_volume(args, run, package, config, credentials)

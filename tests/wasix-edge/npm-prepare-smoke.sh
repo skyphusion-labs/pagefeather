@@ -54,3 +54,47 @@ assert.ok(fs.existsSync(run + '/package/wordpress/wp-includes/class-wpdb.php'));
 assert.ok(!fs.existsSync(run + '/progress.json'));
 JS
 echo 'PASS the packed CLI assembled a private managed MySQL run from an empty directory'
+
+printf '%s\n' '{"host":"mysql.example.com","port":3306,"database":"fixture","user":"fixture","password":"local-placeholder"}' > mysql.json
+chmod 600 mysql.json
+npx --offline --yes "$spec" wasmer add 'external run' --owner smoke --name external \
+  --admin-email smoke@example.com --mysql-config mysql.json --mysql-ca 'private run/package/certs/mysql.pem' --prepare-only
+node - <<'JS'
+const assert = require('node:assert/strict');
+const config = require('./external run/deployment.json');
+assert.equal(config.public, false);
+assert.ok(!config.managed_mysql);
+const credentials = require('./external run/credentials.json');
+assert.equal(credentials.PF_AZ_HOST, 'mysql.example.com');
+assert.ok(!credentials.PF_MANAGED_MYSQL);
+JS
+echo 'PASS the packed CLI prepared external MySQL from a private connection file'
+
+mkdir "$work/mysql-bin"
+cat > "$work/mysql-bin/mysql" <<'SH'
+#!/bin/bash
+set -eu
+case "$1" in --defaults-file=*) ;; *) exit 1 ;; esac
+grep -Fq 'ssl-mode=VERIFY_IDENTITY' "${1#*=}"
+case "$*" in
+  *"WHERE Table_type"*) printf 'wp_options\tBASE TABLE\n' ;;
+  *"SHOW FULL TABLES"*) ;;
+  *"--binary-mode"*) cat > "$(dirname "$0")/restored.sql" ;;
+  *"SELECT option_value"*) printf '%s\n' 'https://smoke.wasmer.app' 'https://smoke.wasmer.app' ;;
+  *) exit 1 ;;
+esac
+SH
+cat > "$work/mysql-bin/mysqldump" <<'SH'
+#!/bin/bash
+set -eu
+[[ "$*" == *'-- fixture wp_options' ]]
+printf '%s\n' 'CREATE TABLE wp_options (option_value text);' \
+  "INSERT INTO wp_options VALUES ('https://smoke.wasmer.app');"
+SH
+chmod +x "$work/mysql-bin/mysql" "$work/mysql-bin/mysqldump"
+export PATH="$work/mysql-bin:$PATH"
+npx --offline --yes "$spec" wasmer backup 'external run' --out 'site bundle.tar.gz'
+npx --offline --yes "$spec" wasmer restore 'external run' 'site bundle.tar.gz'
+grep -Fq 'CREATE TABLE wp_options' "$work/mysql-bin/restored.sql"
+node -e 'require("node:assert/strict").equal(require("./external run/recovery.json").phase, "ready")'
+echo 'PASS the packed CLI backed up and restored through the shared MySQL tools'

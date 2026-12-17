@@ -17,7 +17,7 @@ Use a Pagefeather release that lists the `wasmer` command. Install Node.js
 22 or later, Wasmer CLI 7.6 or later, Python 3, curl, and tar on macOS or
 Linux. Set `WASMER_TOKEN` from your secret store. Choose a new app name
 under your Wasmer account and run these commands from an empty folder.
-Replace `<version>` with the same release version in every command.
+Replace `<version>` with the npm release that prepared your run.
 
 ```sh
 npx pagefeather@<version> wasmer add ./my-run \
@@ -34,14 +34,36 @@ uploads volume. Use `--prepare-only` to assemble the run locally without
 creating the app or using a token.
 
 Managed MySQL uses encrypted connections with certificate-chain
-verification disabled. This preview uses PHP's development HTTP server.
-The [Wasmer research handoff](HANDOFF.md) lists the remaining checks.
+verification disabled. For [external MySQL](#use-an-existing-mysql-database),
+pass `--mysql-config ./mysql.json --mysql-ca ./mysql-ca.pem`. The external
+host must be reachable from the app. This path verifies the database
+hostname and certificate and accepts the `--region` option. Managed
+MySQL and persistent uploads require Roubaix. This preview uses PHP's
+development HTTP server. The [research handoff](HANDOFF.md) lists the
+remaining checks.
 
-If a deploy stops after preparing the run, resume with
-`npx pagefeather@<version> wasmer resume ./my-run`. Use `check --diagnose`
-to see which deployment steps passed. If Wasmer has an app with that name
-and the run has no app ID, the command stops. Check the app in your
-Wasmer account before continuing.
+If a deploy stops after preparing the run, use `wasmer resume ./my-run`.
+Pass `--stage-only` to provision the private app before installing
+WordPress. Use `check --diagnose` to see which deployment steps passed.
+If Wasmer has an app with that name and the run has no app ID, the
+command stops. Check the app in your Wasmer account before continuing.
+
+Prepare an update candidate with `add --prepare-only`, the same owner,
+app name, database, site settings, and WordPress and WooCommerce versions.
+Use the installed run's CLI version to check the preview and activate it
+with `wasmer update ./my-run ./candidate`. Use `wasmer rollback ./my-run`
+to restore the previous verified release.
+
+Pause writes before running `wasmer backup ./my-run --out ./site.tar.gz`.
+The workstation needs the MySQL clients and network access to the database.
+For a persistent volume, pass `--uploads-dir` with a local copy or use
+`--wasmer-volume` with S3 enabled on the volume and `rclone` installed.
+To recover, prepare a new run, stage it with `resume --stage-only`, and
+use `wasmer restore ./new-run ./site.tar.gz`. Pass `--from-origin` if the
+hostname changed. For a run with uploads, pass `--uploads-out` on
+restore, then copy that directory into the new volume with
+`wasmer restore-uploads`. Finish with `wasmer resume ./new-run`.
+See [backup and restore](#backup-and-restore) for the recovery checks.
 
 To clean up a disposable site, use the exact owner and app name:
 
@@ -50,7 +72,8 @@ npx pagefeather@<version> wasmer remove ./my-run \
   --confirm my-account/my-app --discard-database
 ```
 
-Removal deletes the app and its managed database. If you added a
+Use `--discard-database` for managed MySQL and `--keep-data` for external
+MySQL. The external database and user stay in place. If you added a
 persistent uploads volume, export any data you need and add
 `--discard-uploads`. The command checks that Wasmer no longer lists
 the app. It keeps the local run directory.

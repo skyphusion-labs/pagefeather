@@ -15,6 +15,8 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/pf-wasix-package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 for file in \
   LICENSE \
+  deploy/export.sh deploy/import/mysql-login.sh \
+  deploy/import/{cancel-emails,check-statement,mysql-prepare,search-replace,transfer-bundle,untar}.py \
   deploy/azure-mysql/site_db.py deploy/lib/mysql_connection.py deploy/onboard/azure-ca.mjs deploy/wfp/grants_check.py \
   research/wasmer-edge/{bundle,deploy-example,diagnostics,firewall,releases,site_transfer,volume,wasmer}.py \
   research/wasmer-edge/{README.md,wasmer.toml} \

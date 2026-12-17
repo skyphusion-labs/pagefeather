@@ -81,12 +81,24 @@ class DeploymentTest(unittest.TestCase):
 
     def test_npm_command_cannot_use_a_different_or_public_run(self):
         matching = {'npm_release': 'v0.5.0', 'managed_mysql': True, 'public': False, 'region': 'fr-roub1'}
-        for different in ({'npm_release': 'v0.4.0'}, {'public': True}, {'managed_mysql': False}, {'region': 'us-ashburn'}):
+        for different in ({'npm_release': 'v0.4.0'}, {'public': True}):
             with self.subTest(different=different):
                 bundle.save_private(self.run / 'deployment.json', self.config | matching | different)
                 with patch.object(example, 'Wasmer') as provider:
                     with self.assertRaisesRegex(ValueError, 'same Pagefeather version'):
                         example.operation(self.args('check', require_npm_release='v0.5.0'))
+                    provider.assert_not_called()
+
+    def test_npm_remove_checks_the_database_ownership_acknowledgement(self):
+        for managed in (False, True):
+            with self.subTest(managed=managed):
+                bundle.save_private(self.run / 'deployment.json', self.config | {
+                    'npm_release': 'v0.5.0', 'managed_mysql': managed,
+                })
+                with patch.object(example, 'Wasmer') as provider:
+                    with self.assertRaisesRegex(ValueError, 'managed MySQL or --keep-data'):
+                        example.operation(self.args('remove', require_npm_release='v0.5.0',
+                                                    discard_database=not managed))
                     provider.assert_not_called()
 
     def test_public_access_is_enabled_after_private_install(self):
