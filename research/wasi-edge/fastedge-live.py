@@ -35,7 +35,7 @@ API = 'https://api.gcore.com/fastedge/v1'
 
 class FastEdge:
     def __init__(self, token_file):
-        with token_file.open() as stream:
+        with os.fdopen(os.open(token_file, os.O_RDONLY | os.O_NONBLOCK)) as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise ValueError("Use a private Gcore API key file owned by your account")

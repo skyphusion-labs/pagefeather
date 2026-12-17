@@ -178,6 +178,74 @@ Run each in your own shell. One way to set every secret (ernst #2771): `umask 07
     `python3 -I -c 'import sys,hashlib;n=sys.argv[1].encode();v=sys.stdin.buffer.read();print(hashlib.sha256(b"pf-conformance-pin-v1\0"+n+b"\0"+v).hexdigest())' NAME < valuefile`
     where `valuefile` is the mode 600 file with no line end. The pin is ALWAYS over the value with no line end, because `gh secret set` cuts one. Red run: the pin of the same dummy value written with `printf '%s\n'` differs from the pin of the value written with `printf %s` (measured 2026-12-16; run it once with a dummy). Once START exists, one dispatch with a wrong pin must refuse with `PIN_MISMATCH` and the secret name. `GH_APP_PRIVATE_KEY` is many lines: its pin is over the PEM text WITHOUT its last line end. #2768 has the same helper as `python3 -I tests/conformance/broker/pins.py NAME < valuefile`; use that one once it merges. Only the NAME is on the command line. Record the digests in `tests/conformance/round/secret_pins.json`; #2768 fixes its format, `{NAME: [pin, ...]}` with at most 2 pins per name. Two pins per name are allowed, current and next. Rotation order: a PR with both pins, merge it; set the secret; read a green run; a PR removes the old pin. No decision value comes from GitHub: account ids, the R2 endpoint and bucket, hosts, region and the App id are constants in the repo, and the workflows use no `vars.*`. A mismatch or an absent secret means no cloud call and an issue that names the secret (never the value or the hash).
 
+## 12. COLLECT: what the workflow does and each failure class (#2762, #2763)
+
+`.github/workflows/conformance-collect.yml` runs every 15 minutes and on dispatch, in the same concurrency group as START (`conformance-round`, no cancel). With no open round it exits in seconds. Job `collect` (environment `conformance`) runs `tests/conformance/round/collect_main.py cloud`; job `results-pr` (environment `conformance-pr`, no cloud secret) runs `... pr` on the artifact `collect-out` (7 days) and opens the issues and the PR through the GitHub App. It never approves, enables auto-merge or merges.
+
+Order per box: past the round deadline the box, rule and token are removed without reading the box (row "deadline"); else the box token is deleted by id and read 404 BEFORE any output is fetched; fetch; scan (values and pattern families, with the positive control); classify and score; teardown with read-back. A box START never finished is swept by name. A transient end gets ONE re-run on a spare stem. The round closes only when every stem is torn down and a final listing by the stem grammar finds nothing of ours.
+
+Secrets: each is checked against its pin in `tests/conformance/round/secret_pins.json` (pin = sha256 of `pf-conformance-pin-v1`, NUL, NAME, NUL, value; `python3 -I tests/conformance/broker/pins.py NAME < value`) before any network call. A mismatch or an absent secret writes a refusal artifact (code and NAME), opens an issue that says a round may be open, and makes no cloud call. `GH_APP_ID` is public and is the constant `GH_APP_ID` in `collect_main.py` (a PR sets it); it is not a secret (supersedes the `GH_APP_ID` row of 11.2, ernst MUST 31.5). The App key pin is checked in the `results-pr` job.
+
+Duty until `skyphusion-monitor` alerts on an open record past its deadline plus one hour (MUST 28, not built here): when a round is open, the lead reads the round deadline and checks the next COLLECT run happened.
+
+| Class (#2763) | Detected by | Code | Handling |
+|---|---|---|---|
+| PF_SHA missing | `plan.py` | `PF_SHA_MISSING` | START refuses (START PR) |
+| D1 baseline reads 0 tables | START baseline | (START) | START refuses |
+| node v18 on the box | `classify.py` text and exit 11 | `NODE_V18`, `NODE_INSTALL` | defect: issue, no row |
+| v0.5.0 grants 404 | `classify.py`, nothing measured | `GRANTS_404` | transient: one re-run |
+| arm cut | `classify.arm_cut_only`, fail closed: a missed total, duration within 120 s of ARM_SECS, at least one test run, `arm <a>_run_exit:124 end` in job.log, exactly one `job FAILED:` line whose items are all cut items, no non-zero seed or prepare exit, no KEPT, STILL UP, LEFT BEHIND, NOT removed or not shown gone | `ARM_CUT` | row "NOT RUN, arm cut" for that arm |
+| early transient death | exit codes 10, 12, 13, 14, 15, 24, 25 with no arm measured | `APT_LOCK`, `TF_DOWNLOAD`, `CLONE`, `TOKEN_VERIFY`, `FIXTURE_PRESIGN`, `AZURE_HOST_WAIT`, `BOX_STACK` | one re-run on a spare stem; a second is `TRANSIENT_REPEAT`; no spare `NO_SPARE_STEM`; no time `RERUN_NO_TIME`; not wired `RERUN_NOT_WIRED` (defects) |
+| other defect | exit 19, 20, 21, 22, 23 or measured failure | `PREFLIGHT_REFUSED`, `SITE_STILL_UP`, `JOB_FAILED`, `BOX_JOB`, `MEASURED_FAILURE`, `UNCLASSIFIED` | issue with the cause, no row |
+| KEPT or LEFT BEHIND | `teardown.py` read-back and the final listing | `kept:<CODE>`, `LEFTOVERS` | retried each run; past 3 tries the round holds and one issue names the items (`KEPT_PAST_LIMIT`) |
+| scan hit | broker `scan_outputs` | `SCAN_HIT` | outputs stay in R2; family names and counts only; issue |
+| token not proven 404 | `teardown.revoke` | `REVOKE_NOT_PROVEN` | nothing fetched; box KEPT |
+| D1 unreadable | broker sweep read | `CF_NOT_CLEAN` | KEPT |
+| deadline passed | `collect.run_collect` | `DEADLINE` | teardown without reading the box; row "deadline" |
+| START killed mid-run | stems in planned/minted/created | `START_KILLED` | sweep by name; issue |
+| bad record or state | `record.py`, `cstate.py` | `RECORD_MAC`, `RECORD_REPLAY`, `MULTI_OPEN`, ... | reported, never acted on |
+
+Scoring is a port written from `box-job.sh` (what it writes to `conditions.txt` and when it calls a total a MISMATCH): the lead diffed it against the kit (`canary.py`, lead 19's rule) and its three missing guards and the exit 124 evidence are in. The kit counts tests from `run-<arm>.log`; COLLECT reads the report stats instead (at least one expected, unexpected or flaky test).
+
+Limits: the fakes prove the decision path, not the shipped artifact; the first canary is the real check. The collect state is signed but has no history keys, so an old signed state put back is not detected (the record's replay check is).
+
+Codes of the COLLECT pass itself (ernst #2778 review; every one is a fixed word, never an API text):
+
+- `OPS_ERROR`: one call for one box raised (an unreadable list, a transport error). That item is KEPT (`kept:OPS_ERROR`), the other boxes are still torn down in the same pass, the next pass tries again. It never stops the pass, also past the deadline.
+- `RERUN_NOT_WIRED`, `RERUN_START_FAILED`: the one re-run could not start; the transient end becomes a defect with that code and the pass goes on.
+- `CSTATE_UNREADABLE`: `run/<id>/collect.json` answered anything but 200 or 404. COLLECT refuses and saves nothing; only a 404 means no state yet.
+- `TOKEN_LIST_UNREADABLE`: the Cloudflare token list was not complete (a page not 200, no paging info, or past the page cap). The token item is KEPT; "no token of that name" is read only after every page.
+- `API_ISSUE_SEARCH`: the open-issue search failed; the PR job goes red and posts nothing. An open issue with the same title is never opened again. The title is the dedup key, so a new code under a fixed title (for example `conformance COLLECT refused a run record or state`) is not posted while the old issue stays open: close it to see the next code. A final listing that stays unreadable or holds a kept item past the deadline opens `conformance round holds: final listing KEPT` and the run goes red.
+- A kind with no suite arm gets the `done, the box job exited 0` row only for a `done` end whose exit code was read as 0; every other end is an issue.
+- Spare stems never used end `torn_down` (the record has no `failed` state).
+
+### 11.6 START (ca1216, #2761)
+
+Dispatch `conformance-start` (`workflow_dispatch` only) with `sha`, `mode` (`canary` or `full`) and optional `kinds`. Jobs: `gate` (no secret, no environment: sha gate, plan check, tag, run id), `approve` (environment `conformance-unmerged`, only for a sha that is not on main), `start` (environment `conformance`: every secret, the only job with `id-token`), `notify` (opens an issue with step and code, names only). The workflow holds the concurrency group `conformance-round` for its whole run. START's own code is the dispatched ref (main), never the sha under test.
+
+Order inside `start`: pins of every secret (before any cloud call), plan and render, Azure OIDC, round lock, write-ahead signed record of every stem (spares included), the account baseline read and signed at `run/<run_id>/baseline.json`, the real offline preflight, then per box: mint, create, firewall rule, release. A final `always()` step runs `start.py cleanup` with `START_OUTCOME` (the outcome of the START step): after a START that SUCCEEDED it does nothing (the round stays open for COLLECT); after a START that failed, was cancelled or was killed it tears down what this run made (token by name, Azure rule, Vultr box, R2 box objects) and closes the record only when every stem reads torn_down. A stem that reached `released` ends `kept` (Cloudflare leftovers need COLLECT's sweep token; START holds none), the record stays open and COLLECT sweeps it.
+
+Refusal codes (a step and a code, never a value):
+
+| Code | Meaning | Next step |
+| --- | --- | --- |
+| `PF_SHA_MISSING` | the `sha` input is empty | dispatch with a sha |
+| `FLOOR_UNPINNED`, `SHA_NOT_MERGED`, `SHA_NOT_ABOVE_FLOOR` | the sha gate | lead pins `FLOOR_SHA` in `sha.py`; use a main commit |
+| `PIN_ABSENT`, `PIN_MISMATCH` (detail: the secret NAME) | a secret is missing or is not the pinned value | lead re-pins from `secret_pins.json` or fixes the secret; nothing was called |
+| `CONFIG_UNSET` | a `config.CONSTANTS` value or a `fw.AZURE_RESOURCE_GROUPS` row is not set | lead sets it in code |
+| `LOCK_NOT_SELF_PROVING` | R2 did not honor a conditional create (a probe key, or the lock key read back) | nothing was written to the record; the lock this run took is released; check the R2 key and the signer |
+| `OUTCOME_BAD`, `INTERNAL_ERROR` | the cleanup got no valid START outcome; or an exception that is not a refusal (the log shows only this code) | read the run's step result; the record, not the log, says what is live |
+| `ROUND_OPEN` | the lock is held | a round is open; COLLECT closes it, or the lead reads the record, sweeps, and releases the lock |
+| `VULTR_LEFTOVERS`, `VULTR_OVER_CAP` | a stem-shaped Vultr box exists, or live `pfbox-` boxes are over 16 | COLLECT sweeps; residents (`postern-mail`, `my-temp`) are never counted |
+| `D1_ZERO_TABLES`, `D1_UNREADABLE` | a D1 database reads 0 tables, or cannot be read (#2763) | rerun; a database that reads empty is not trusted as a baseline |
+| `BASELINE_STEM_NAME`, `BASELINE_UNREADABLE`, `HYPERDRIVE_GUARD`, `R2_UNREADABLE` | the account baseline refuses | name only; fix the account, never edit the baseline |
+| `FW_IP_BAD`, `FW_RG_UNSET`, `FW_READBACK_*` | the box address is not a global IPv4, or the rule did not read back as one address | `FW_RG_UNSET` is found before any cloud call. A rule that was accepted and did not read back is deleted by name and read 404 for a quiet window; if it cannot be confirmed gone the stem stays `kept` and the record open for COLLECT |
+| `CREDS_NOT_RELEASED`, `BOX_NO_CREDS_READ` | the box did not read its creds | stem kept, record open, COLLECT sweeps |
+| `RECORD_*`, `PLAN_RECORD_MISMATCH` | a record in R2 failed its MAC, run binding, chain or plan rebuild | never acted on; the lead reads R2 by hand |
+
+What fakes cannot show (checked by the first canary round): the R2 conditional PUT answer, the ARM firewall calls, the GitHub OIDC exchange, and Vultr API shapes.
+
+
 ## Known failures and their causes
 
 | Run | Date | What failed | Cause | Fix |
