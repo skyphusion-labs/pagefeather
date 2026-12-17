@@ -991,7 +991,7 @@ async function statusCmd(ctx, a, io) {
   let url = null;
   try { url = `https://${a.name}.${await readSubdomain(ctx)}.workers.dev/`; } catch { /* the report shows unknown health */ }
   const httpStatus = url ? await readHomepage(url, io) : null;
-  const health = { state: httpStatus === null ? 'unreachable' : httpStatus >= 200 && httpStatus < 300 ? 'healthy' : 'unhealthy', httpStatus };
+  const health = { check: 'public-homepage', state: httpStatus === null ? 'unreachable' : httpStatus >= 200 && httpStatus < 300 ? 'healthy' : 'unhealthy', httpStatus };
   return report('present', {
     edge: { provider: 'cloudflare', url }, database, deployment, health, backup: { state: 'unrecorded' },
   }, health.state === 'healthy' ? 0 : health.state === 'unreachable' ? EXIT_INCOMPLETE : 1);

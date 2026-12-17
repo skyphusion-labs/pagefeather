@@ -364,7 +364,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('status finds SQLite and the active version and deployment using only the account and site name',
     wp.code === 0 && blog.site.accountId === ACCT && blog.site.name === 'blog' && blog.database.namespaceId === 'sqlite-namespace'
       && blog.deployment.id === 'deployment-1' && blog.deployment.versionId === 'v1'
-      && blog.health.state === 'healthy' && blog.backup.state === 'unrecorded', wp.err);
+      && blog.health.check === 'public-homepage' && blog.health.state === 'healthy' && blog.backup.state === 'unrecorded', wp.err);
   ok('status finds the bound Hyperdrive and reports an unhealthy homepage',
     a.code === 1 && store.database.hyperdriveId === HD && store.health.state === 'unhealthy'
       && store.health.httpStatus === 503, a.err);
