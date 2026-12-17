@@ -1,7 +1,8 @@
 """Exercise release recovery with no Cloudflare or Azion requests."""
 
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from email.message import Message
+from io import StringIO
 import json
 import sqlite3
 from pathlib import Path
@@ -80,6 +81,38 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
                          {"url": self.site.gateway, "password": "fixture-password"})
         self.assertEqual((self.path / "bundle/site.mjs").read_bytes(), b"bundle")
         self.assertEqual((self.path / "seed.sqlite").stat().st_mode & 0o777, 0o600)
+
+    def test_restore_requires_real_wordpress_tables(self):
+        self.site.state = {}
+        self.site.state_file.unlink()
+        login = self.path / "original.json"
+        login.write_text('{"password": "fixture-password"}')
+        login.chmod(0o600)
+        for view in ("wp_users", "wp_options"):
+            with self.subTest(view=view):
+                snapshot = self.path / (view + ".sqlite")
+                with closing(sqlite3.connect(snapshot)) as db, db:
+                    if view == "wp_users":
+                        db.execute("CREATE VIEW wp_users AS SELECT 'stageadmin' AS user_login")
+                        db.execute("CREATE TABLE wp_options (option_name, option_value)")
+                        db.execute("INSERT INTO wp_options VALUES ('active_plugins', 'woocommerce/woocommerce.php')")
+                    else:
+                        db.execute("CREATE TABLE wp_users (user_login)")
+                        db.execute("INSERT INTO wp_users VALUES ('stageadmin')")
+                        db.execute("CREATE VIEW wp_options AS WITH plugins(name, value) AS "
+                                   "(VALUES ('active_plugins', 'woocommerce/woocommerce.php')) "
+                                   "SELECT name AS option_name, value AS option_value FROM plugins")
+                args = SimpleNamespace(snapshot=snapshot, login_file=login, mysql_config=None)
+                with patch.object(self.site, "build_bundle") as build:
+                    with self.assertRaisesRegex(ValueError, "must contain WordPress tables"):
+                        self.site.setup(args)
+                build.assert_not_called()
+                self.assertFalse((self.path / "seed.sqlite").exists())
+
+    def test_remove_without_a_deployment_reports_no_workload(self):
+        with redirect_stdout(StringIO()) as output:
+            self.site.remove(Path("fixture-token"))
+        self.assertIn("No gateway or Azion workload was deployed", output.getvalue())
 
     def test_native_mysql_setup_reuses_the_schema_seed_installer(self):
         self.site.state_file.unlink()
