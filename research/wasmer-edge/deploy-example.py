@@ -272,6 +272,7 @@ def main():
     build.add_argument('--name', required=True)
     database = build.add_mutually_exclusive_group(required=True)
     database.add_argument('--azure-credentials', type=Path)
+    database.add_argument('--mysql-config', type=Path, help='External MySQL credentials JSON. Requires --ca-file.')
     database.add_argument('--managed-mysql', action='store_true', help='Use Wasmer-managed MySQL with encrypted transport')
     build.add_argument('--ca-file', type=Path)
     build.add_argument('--archives', type=Path, help='Local copies of the pinned WordPress and WooCommerce ZIPs')

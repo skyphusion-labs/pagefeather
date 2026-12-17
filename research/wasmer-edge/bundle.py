@@ -21,6 +21,7 @@ sys.dont_write_bytecode = True
 from site_db import DbError, HOST_RE, vendored_ca_pem  # noqa: E402
 
 NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+MYSQL_DNS = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}')
 MYSQL_NAME = re.compile(r'[A-Za-z0-9_]{1,64}')
 REGIONS = ('us-ashburn', 'us-losa1', 'us-hillsboro', 'fr-roub1', 'de-falkenstein')
 OPCACHE_ARGS = ['-n', '-d', 'opcache.enable_cli=1', '-d', 'display_errors=0', '-d', 'log_errors=1']
@@ -47,16 +48,20 @@ def save_private(path, data):
             temporary.unlink(missing_ok=True)
 
 
-def load_database(path):
+def load_database(path, *, external=False):
     row = private_json(path)
     if not isinstance(row, dict) or set(row) != {'host', 'port', 'user', 'password', 'database'}:
+        if external:
+            raise ValueError('External MySQL credentials need host, port, user, password and database')
         raise ValueError('Use the site credential JSON from deploy/azure-mysql/site_db.py')
+    kind = 'external' if external else 'Azure'
+    host_pattern = MYSQL_DNS if external else HOST_RE
     if not all(isinstance(row[key], str) for key in ('host', 'database', 'user', 'password')):
-        raise ValueError('Invalid Azure MySQL credentials')
-    if not (HOST_RE.fullmatch(row['host']) and MYSQL_NAME.fullmatch(row['database'])
-            and MYSQL_NAME.fullmatch(row['user']) and row['port'] == 3306 and row['password']
-            and '\x00' not in row['password']):
-        raise ValueError('Invalid Azure MySQL site connection')
+        raise ValueError(f'Invalid {kind} MySQL credentials')
+    if not (len(row['host']) <= 253 and host_pattern.fullmatch(row['host']) and MYSQL_NAME.fullmatch(row['database'])
+            and MYSQL_NAME.fullmatch(row['user']) and type(row['port']) is int and row['port'] == 3306
+            and row['password'] and '\x00' not in row['password']):
+        raise ValueError(f'Invalid {kind} MySQL site connection')
     return row
 
 
@@ -204,10 +209,14 @@ def prepare(args):
         raise ValueError('Supply a WordPress title from 1 to 120 characters')
     if args.managed_mysql and (args.region != 'fr-roub1' or args.ca_file):
         raise ValueError('Wasmer-managed MySQL requires fr-roub1 and does not accept an Azure CA file')
-    database = None if args.managed_mysql else load_database(args.azure_credentials)
+    external = getattr(args, 'mysql_config', None)
+    if external is not None and args.ca_file is None:
+        raise ValueError('External MySQL requires --ca-file for TLS hostname verification')
+    database = None if args.managed_mysql else load_database(
+        external if external is not None else args.azure_credentials, external=external is not None)
     ca = args.ca_file.read_text() if args.ca_file else vendored_ca_pem()
     if not re.fullmatch(r'\s*(?:-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+', ca):
-        raise ValueError('Use a public PEM certificate bundle as the Azure MySQL CA file')
+        raise ValueError('Use a public PEM certificate bundle as the MySQL CA file')
     ssl.create_default_context(cadata=ca)
 
     run = args.run.resolve()
