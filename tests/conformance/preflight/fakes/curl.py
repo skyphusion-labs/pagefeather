@@ -28,7 +28,7 @@ def netlog(msg):
 
 
 def parse(argv):
-    o = {"urls": [], "headers": [], "out": None, "write": None, "head": False, "dump": None, "method": None, "config": None}
+    o = {"urls": [], "headers": [], "out": None, "write": None, "head": False, "dump": None, "method": None, "config": None, "data": None}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -80,6 +80,8 @@ def apply(o, c, v):
         o["method"] = v
     elif c == "D":
         o["dump"] = v
+    elif c == "d":
+        o["data"] = v
 
 
 def reply(o, code, body=b"", headers=None):
@@ -96,7 +98,7 @@ def reply(o, code, body=b"", headers=None):
     if o["dump"] == "-" or (o["head"] and not o["out"]):
         sys.stdout.write(head)
     if o["write"]:
-        sys.stdout.write(o["write"].replace("%{http_code}", "%03d" % code))
+        sys.stdout.write(o["write"].replace("\\n", "\n").replace("%{http_code}", "%03d" % code))   # curl reads \n in a -w format as a newline
     sys.stdout.flush()
 
 
@@ -134,9 +136,39 @@ def main():
             done(200, json.dumps({"success": True, "result": res}).encode())
         if path.endswith("/workers/subdomain"):
             done(200, b'{"success":true,"result":{"subdomain":"pfpreflight"}}')
+        # mr1214 #2548: the box's own state bucket and shared stack (box-job.sh box_stack_make and box_stack_drop). State is a marker under the job root; every
+        # create and delete is recorded in calls.log for the owned-names and box-stack checks.
+        am = re.match(r"^/client/v4/accounts/[0-9a-f]+/(.*)$", path)
+        ap = am.group(1) if am else ""
+        method = o["method"] or "GET"
+        stk = os.path.join(ROOT, "fake-stack")
+        os.makedirs(stk, exist_ok=True)
+        bm = re.match(r"^r2/buckets/([a-z0-9-]+)$", ap)
+        if ap == "r2/buckets" and method == "POST":
+            name = json.loads(o["data"] or "{}").get("name", "")
+            if not name or os.path.exists(os.path.join(stk, "bucket-" + name)):
+                done(409, b'{"success":false}')
+            open(os.path.join(stk, "bucket-" + name), "w").close()
+            with open(os.path.join(ROOT, "calls.log"), "a") as f:
+                f.write("create r2-bucket %s\n" % name)
+            done(200, b'{"success":true}')
+        if bm and method == "GET":
+            here = os.path.exists(os.path.join(stk, "bucket-" + bm.group(1)))
+            done(200 if here else 404, b'{"success":true}' if here else b'{"success":false}')
+        if bm and method == "DELETE":
+            if os.path.exists(os.path.join(stk, "bucket-" + bm.group(1))):
+                os.remove(os.path.join(stk, "bucket-" + bm.group(1)))
+                with open(os.path.join(ROOT, "calls.log"), "a") as f:
+                    f.write("delete r2-bucket %s\n" % bm.group(1))
+            done(200, b'{"success":true}')
+        if method == "GET" and re.match(r"^(workers/dispatch/namespaces/[a-z0-9-]+|workers/scripts/[a-z0-9-]+|storage/kv/namespaces/[0-9a-f]+)$", ap):
+            here = os.path.exists(os.path.join(stk, "shared"))
+            done(200 if here else 404, b'{"success":true}' if here else b'{"success":false}')
         netlog("unmodelled Cloudflare API path: " + path)
         done(404, b"{}")
-    if host in ("deb.nodesource.com", "releases.hashicorp.com"):
+    if host == "deb.nodesource.com":   # the fake setup script writes the source file the real one writes (box-job.sh checks it), under the job's own NODESOURCE_SRC_DIR, never under /etc
+        done(200, b'[ -z "$NODESOURCE_SRC_DIR" ] || { mkdir -p "$NODESOURCE_SRC_DIR" && : > "$NODESOURCE_SRC_DIR/nodesource.list"; }\n')
+    if host == "releases.hashicorp.com":
         done(200, b"true\n")
     if host.endswith(".r2.cloudflarestorage.com"):
         bucket_key = path.lstrip("/")

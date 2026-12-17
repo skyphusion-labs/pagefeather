@@ -483,6 +483,7 @@ jobs:
           bash deploy/tests/page-cache-ttl-test.sh
           bash deploy/tests/conformance-test.sh
           bash deploy/tests/conformance-marker-test.sh
+          bash deploy/tests/conformance-environments-test.sh
           bash deploy/tests/opcache-store-test.sh
           bash deploy/tests/pdf-invoice-wiring-test.sh
           bash deploy/tests/frames-default-test.sh
@@ -932,6 +933,14 @@ jobs:
           python3 -I tests/conformance/broker/run_tests.py
           python3 -I tests/conformance/broker/broker.py --selftest
           python3 -I tests/conformance/preflight-test.py
+          python3 -I tests/conformance/round/plan_test.py
+          python3 -I tests/conformance/round/sha_test.py
+          python3 -I tests/conformance/round/teardown_test.py
+          python3 -I tests/conformance/round/classify_test.py
+          python3 -I tests/conformance/round/collect_test.py
+          python3 -I tests/conformance/round/results_test.py
+          python3 -I tests/conformance/round/main_test.py
+          python3 -I tests/conformance/round/workflow_collect_test.py
       - name: conformance upload persistence probe against a stub (#759)
         run: python3 -I tests/conformance/media_probe_test.py
       - name: x-wasm-mib leaves only with the spike token (#1271)
@@ -1526,6 +1535,15 @@ jobs:
             research/bunny-edge/upstash.test.mjs \
             research/bunny-edge/conformance-auth.test.cjs
           python3 research/bunny-edge/deploy-example-test.py
+      - name: research/wasi-edge tests
+        run: |
+          node --import ./runtime/tests/fixtures/lean/register.mjs --test \
+            research/wasi-edge/durable-worker.test.mjs \
+            research/wasi-edge/mysql-transaction.test.mjs \
+            research/wasi-edge/mysql-worker.test.mjs \
+            research/wasi-edge/site-jobs-worker.test.mjs
+          python3 research/wasi-edge/site-backup.test.py
+          python3 research/wasi-edge/site-deploy.test.py
   ci-rest-b:
     # Steps 1 to 20 of the old ci-rest-b: the loaders, rulesets and the WfP reference tests (386 s median), with the Terraform provider cache (#2635).
     # About 8.0 min (step medians, as above). The old ci-rest-b took 13 to 14 min.
@@ -1533,7 +1551,7 @@ jobs:
     timeout-minutes: 60
     services:
       mysql:
-        image: mysql:8.4
+        image: public.ecr.aws/docker/library/mysql:8.4
         env:
           # Public fixture password for this disposable service.
           MYSQL_ROOT_PASSWORD: isolation-fixture
@@ -1596,7 +1614,7 @@ jobs:
         with:
           path: ~/.terraform.d/plugin-cache
           # The locks of the roots deploy/tests/tf-warm-cache.sh warms (tests/ci/hashicorp-retry-test.sh checks the two lists agree).
-          key: tf-providers-${{ runner.os }}-${{ hashFiles('deploy/terraform/.terraform.lock.hcl', 'deploy/azure-mysql/.terraform.lock.hcl', 'deploy/wfp/terraform/shared/.terraform.lock.hcl', 'deploy/wfp/terraform/site/.terraform.lock.hcl', 'tests/fixtures/terraform/.terraform.lock.hcl') }}
+          key: tf-providers-${{ runner.os }}-${{ hashFiles('deploy/terraform/.terraform.lock.hcl', 'deploy/azure-mysql/.terraform.lock.hcl', 'deploy/conformance-azure/.terraform.lock.hcl', 'deploy/wfp/terraform/shared/.terraform.lock.hcl', 'deploy/wfp/terraform/site/.terraform.lock.hcl', 'tests/fixtures/terraform/.terraform.lock.hcl') }}
           restore-keys: tf-providers-${{ runner.os }}-
       - name: Warm the Terraform provider cache (bounded retry, #2071)
         # One `terraform init -backend=false -lockfile=readonly` per locked root, in a copy. A cache hit reads the mirror and makes no
@@ -1747,6 +1765,7 @@ jobs:
           bash deploy/wfp/tests/obs-full-live-test.sh
           bash deploy/wfp/tests/fault-early-test.sh
           bash deploy/wfp/tests/sites-none-test.sh
+          bash deploy/wfp/tests/purge-resident-test.sh
           # #1976: wp-dispatch is deployed before the SaaS route (once), down removes the route, then the Worker; six mutants red.
           bash deploy/wfp/tests/saas-dispatcher-order-test.sh
           # #1976 (Ernst B1, N1): a pre-#1889 state (un-indexed SaaS addresses) with real terraform: stage 1 skipped, moves settled before down.
@@ -1816,6 +1835,7 @@ jobs:
           python3 -I deploy/wfp/tests/grants-check-test.py
           bash deploy/wfp/tests/grants-flow-test.sh
           bash deploy/azure-mysql/tests/tf-test.sh
+          bash deploy/conformance-azure/tests/tf-test.sh
           python3 -I deploy/wfp/tests/bindings-render-test.py
           python3 deploy/wfp/tests/cross-test.py
           deploy/wfp/tests/probe-entry-test.sh
@@ -1836,7 +1856,7 @@ jobs:
     timeout-minutes: 60
     services:
       mysql:
-        image: mysql:8.4
+        image: public.ecr.aws/docker/library/mysql:8.4
         env:
           # Public fixture password for this disposable service.
           MYSQL_ROOT_PASSWORD: isolation-fixture
@@ -1899,7 +1919,7 @@ jobs:
         with:
           path: ~/.terraform.d/plugin-cache
           # The locks of the roots deploy/tests/tf-warm-cache.sh warms (tests/ci/hashicorp-retry-test.sh checks the two lists agree).
-          key: tf-providers-${{ runner.os }}-${{ hashFiles('deploy/terraform/.terraform.lock.hcl', 'deploy/azure-mysql/.terraform.lock.hcl', 'deploy/wfp/terraform/shared/.terraform.lock.hcl', 'deploy/wfp/terraform/site/.terraform.lock.hcl', 'tests/fixtures/terraform/.terraform.lock.hcl') }}
+          key: tf-providers-${{ runner.os }}-${{ hashFiles('deploy/terraform/.terraform.lock.hcl', 'deploy/azure-mysql/.terraform.lock.hcl', 'deploy/conformance-azure/.terraform.lock.hcl', 'deploy/wfp/terraform/shared/.terraform.lock.hcl', 'deploy/wfp/terraform/site/.terraform.lock.hcl', 'tests/fixtures/terraform/.terraform.lock.hcl') }}
           restore-keys: tf-providers-${{ runner.os }}-
       - name: Warm the Terraform provider cache (bounded retry, #2071)
         # One `terraform init -backend=false -lockfile=readonly` per locked root, in a copy. A cache hit reads the mirror and makes no

@@ -1,0 +1,607 @@
+{
+  "date_utc": "2026-12-16",
+  "plan": "FastEdge PAYG EUR",
+  "change_request": 2728,
+  "method": "Laptop to generated FastEdge HTTPS hostname. A scoped Worker Hyperdrive binding reached a temporary Azure Flexible Server in East US.",
+  "providers": {
+    "terraform": "1.17.3",
+    "gcore": "0.37.3",
+    "azurerm": "4.81.0",
+    "cloudflare": "5.30.0"
+  },
+  "control": {
+    "artifact_sha256": "8c451e6b6054dbae1398970ef17133104b71a8576f9845f1297ce14815609ca8",
+    "control_status": 204
+  },
+  "azure": {
+    "sku": "B_Standard_B1ms",
+    "firewall_rules": 16,
+    "cloudflare_ipv4_rules": 15,
+    "operator_ipv4_rules": 1,
+    "mysql_version": "8.0.46-azure",
+    "native_tls": "TLSv1.3",
+    "hyperdrive_tls": "VERIFY_IDENTITY",
+    "native_wordpress_install_and_post_read_back": true,
+    "terraform_created_resources": 22
+  },
+  "one_https_request_per_statement": {
+    "sha256": "17e4d42ece558fdfa85628a7bc6433b3ea76273932331997a0da3e97a9c0d443",
+    "checks": {
+      "relay_query": {
+        "status": 200,
+        "ms": 230,
+        "bytes": 121,
+        "build": null,
+        "cache": null
+      },
+      "relay_unauthorized": {
+        "status": 404,
+        "ms": 88,
+        "bytes": 0,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_sql_1": {
+        "status": 200,
+        "ms": 500,
+        "bytes": 95,
+        "build": "11d2f99cc874",
+        "cache": null
+      },
+      "fastedge_sql_positive": true,
+      "fastedge_sql_unauthorized": {
+        "status": 404,
+        "ms": 96,
+        "bytes": 10,
+        "build": "11d2f99cc874",
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_1": {
+        "status": 532,
+        "ms": 1204,
+        "bytes": 27,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_2": {
+        "status": 532,
+        "ms": 1194,
+        "bytes": 27,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_3": {
+        "status": 532,
+        "ms": 1165,
+        "bytes": 27,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_4": {
+        "status": 532,
+        "ms": 1216,
+        "bytes": 27,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_5": {
+        "status": 532,
+        "ms": 1193,
+        "bytes": 27,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_sqlite_home_1": {
+        "status": 200,
+        "ms": 961,
+        "bytes": 21073,
+        "build": "11d2f99cc874",
+        "cache": "BYPASS"
+      },
+      "fastedge_sqlite_home_positive": true,
+      "fastedge_sqlite_home_2": {
+        "status": 200,
+        "ms": 557,
+        "bytes": 21073,
+        "build": "11d2f99cc874",
+        "cache": "BYPASS"
+      },
+      "fastedge_sqlite_home_3": {
+        "status": 200,
+        "ms": 586,
+        "bytes": 21073,
+        "build": "11d2f99cc874",
+        "cache": "BYPASS"
+      }
+    }
+  },
+  "serial_read_batch_default_sql_mode": {
+    "observations": {
+      "sha256": "d2990efb8b92dd5df18050b0412c4fb849923939b5fba2f7801dd0163da896a0",
+      "checks": {
+        "relay_query": {
+          "status": 200,
+          "ms": 145,
+          "bytes": 121,
+          "build": null,
+          "cache": null
+        },
+        "relay_unauthorized": {
+          "status": 404,
+          "ms": 77,
+          "bytes": 0,
+          "build": null,
+          "cache": null
+        },
+        "fastedge_sql_1": {
+          "status": 200,
+          "ms": 211,
+          "bytes": 95,
+          "build": "9c8340f4bbc2",
+          "cache": null
+        },
+        "fastedge_sql_positive": true,
+        "fastedge_sql_unauthorized": {
+          "status": 404,
+          "ms": 86,
+          "bytes": 10,
+          "build": "9c8340f4bbc2",
+          "cache": null
+        },
+        "fastedge_mysql_wordpress_1": {
+          "status": 200,
+          "ms": 462,
+          "bytes": 34,
+          "build": "9c8340f4bbc2",
+          "cache": null,
+          "html": false,
+          "database_error": false
+        },
+        "fastedge_mysql_wordpress_2": {
+          "status": 200,
+          "ms": 544,
+          "bytes": 34,
+          "build": "9c8340f4bbc2",
+          "cache": null,
+          "html": false,
+          "database_error": false
+        },
+        "fastedge_mysql_wordpress_3": {
+          "status": 200,
+          "ms": 594,
+          "bytes": 34,
+          "build": "9c8340f4bbc2",
+          "cache": null,
+          "html": false,
+          "database_error": false
+        },
+        "fastedge_mysql_wordpress_4": {
+          "status": 200,
+          "ms": 629,
+          "bytes": 34,
+          "build": "9c8340f4bbc2",
+          "cache": null,
+          "html": false,
+          "database_error": false
+        },
+        "fastedge_mysql_wordpress_5": {
+          "status": 200,
+          "ms": 437,
+          "bytes": 34,
+          "build": "9c8340f4bbc2",
+          "cache": null,
+          "html": false,
+          "database_error": false
+        },
+        "fastedge_sqlite_home_1": {
+          "status": 200,
+          "ms": 661,
+          "bytes": 21073,
+          "build": "9c8340f4bbc2",
+          "cache": "BYPASS"
+        },
+        "fastedge_sqlite_home_positive": true,
+        "fastedge_sqlite_home_2": {
+          "status": 200,
+          "ms": 659,
+          "bytes": 21073,
+          "build": "9c8340f4bbc2",
+          "cache": "BYPASS"
+        },
+        "fastedge_sqlite_home_3": {
+          "status": 200,
+          "ms": 656,
+          "bytes": 21073,
+          "build": "9c8340f4bbc2",
+          "cache": "BYPASS"
+        }
+      }
+    },
+    "direct_worker_mysql_errno": 3065
+  },
+  "serial_read_batch_with_sql_mode_hint": {
+    "sha256": "d2990efb8b92dd5df18050b0412c4fb849923939b5fba2f7801dd0163da896a0",
+    "checks": {
+      "relay_query": {
+        "status": 200,
+        "ms": 152,
+        "bytes": 121,
+        "build": null,
+        "cache": null
+      },
+      "relay_unauthorized": {
+        "status": 404,
+        "ms": 157,
+        "bytes": 0,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_sql_1": {
+        "status": 200,
+        "ms": 235,
+        "bytes": 95,
+        "build": "9c8340f4bbc2",
+        "cache": null
+      },
+      "fastedge_sql_positive": true,
+      "fastedge_sql_unauthorized": {
+        "status": 404,
+        "ms": 95,
+        "bytes": 10,
+        "build": "9c8340f4bbc2",
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_1": {
+        "status": 532,
+        "ms": 1218,
+        "bytes": 27,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_2": {
+        "status": 200,
+        "ms": 795,
+        "bytes": 34,
+        "build": "9c8340f4bbc2",
+        "cache": null,
+        "html": false,
+        "database_error": false
+      },
+      "fastedge_mysql_wordpress_3": {
+        "status": 532,
+        "ms": 1138,
+        "bytes": 27,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_4": {
+        "status": 532,
+        "ms": 1266,
+        "bytes": 27,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_5": {
+        "status": 200,
+        "ms": 941,
+        "bytes": 34,
+        "build": "9c8340f4bbc2",
+        "cache": null,
+        "html": false,
+        "database_error": false
+      },
+      "fastedge_sqlite_home_1": {
+        "status": 200,
+        "ms": 575,
+        "bytes": 21099,
+        "build": "9c8340f4bbc2",
+        "cache": "BYPASS"
+      },
+      "fastedge_sqlite_home_2": {
+        "status": 200,
+        "ms": 615,
+        "bytes": 21099,
+        "build": "9c8340f4bbc2",
+        "cache": "BYPASS"
+      },
+      "fastedge_sqlite_home_3": {
+        "status": 200,
+        "ms": 608,
+        "bytes": 21099,
+        "build": "9c8340f4bbc2",
+        "cache": "BYPASS"
+      }
+    }
+  },
+  "parallel_read_batch_initial": {
+    "sha256": "d2990efb8b92dd5df18050b0412c4fb849923939b5fba2f7801dd0163da896a0",
+    "checks": {
+      "relay_query": {
+        "status": 200,
+        "ms": 188,
+        "bytes": 121,
+        "build": null,
+        "cache": null
+      },
+      "relay_unauthorized": {
+        "status": 404,
+        "ms": 88,
+        "bytes": 0,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_sql_1": {
+        "status": 200,
+        "ms": 589,
+        "bytes": 95,
+        "build": "9c8340f4bbc2",
+        "cache": null
+      },
+      "fastedge_sql_positive": true,
+      "fastedge_sql_unauthorized": {
+        "status": 404,
+        "ms": 94,
+        "bytes": 10,
+        "build": "9c8340f4bbc2",
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_1": {
+        "status": 200,
+        "ms": 1006,
+        "bytes": 21188,
+        "build": "9c8340f4bbc2",
+        "cache": null
+      },
+      "fastedge_mysql_full_wordpress": true,
+      "fastedge_sqlite_home_1": {
+        "status": 200,
+        "ms": 618,
+        "bytes": 21099,
+        "build": "9c8340f4bbc2",
+        "cache": "BYPASS"
+      },
+      "fastedge_sqlite_home_positive": true,
+      "fastedge_sqlite_home_2": {
+        "status": 200,
+        "ms": 868,
+        "bytes": 21099,
+        "build": "9c8340f4bbc2",
+        "cache": "BYPASS"
+      },
+      "fastedge_sqlite_home_3": {
+        "status": 200,
+        "ms": 781,
+        "bytes": 21099,
+        "build": "9c8340f4bbc2",
+        "cache": "BYPASS"
+      }
+    }
+  },
+  "parallel_read_batch_repeats": {
+    "original_1": {
+      "status": 200,
+      "ms": 956,
+      "bytes": 21188,
+      "build": "9c8340f4bbc2",
+      "cache": null,
+      "full_page_with_title": true
+    },
+    "original_2": {
+      "status": 200,
+      "ms": 1345,
+      "bytes": 21188,
+      "build": "9c8340f4bbc2",
+      "cache": null,
+      "full_page_with_title": true
+    },
+    "original_3": {
+      "status": 200,
+      "ms": 872,
+      "bytes": 21188,
+      "build": "9c8340f4bbc2",
+      "cache": null,
+      "full_page_with_title": true
+    },
+    "original_4": {
+      "status": 200,
+      "ms": 844,
+      "bytes": 21188,
+      "build": "9c8340f4bbc2",
+      "cache": null,
+      "full_page_with_title": true
+    },
+    "updated_1": {
+      "status": 200,
+      "ms": 1024,
+      "bytes": 21195,
+      "build": "9c8340f4bbc2",
+      "cache": null,
+      "full_page_with_title": true
+    },
+    "updated_2": {
+      "status": 200,
+      "ms": 999,
+      "bytes": 21195,
+      "build": "9c8340f4bbc2",
+      "cache": null,
+      "full_page_with_title": true
+    },
+    "updated_3": {
+      "status": 200,
+      "ms": 1006,
+      "bytes": 21195,
+      "build": "9c8340f4bbc2",
+      "cache": null,
+      "full_page_with_title": true
+    },
+    "updated_4": {
+      "status": 200,
+      "ms": 779,
+      "bytes": 21195,
+      "build": "9c8340f4bbc2",
+      "cache": null,
+      "full_page_with_title": true
+    }
+  },
+  "tracked_source_update": {
+    "sha256": "ff868491cb364b5aad6bfd585e1c1f3395aafe8a9d55023294ff4b74fe0a1c2d",
+    "checks": {
+      "relay_query": {
+        "status": 200,
+        "ms": 130,
+        "bytes": 121,
+        "build": null,
+        "cache": null
+      },
+      "relay_unauthorized": {
+        "status": 404,
+        "ms": 148,
+        "bytes": 0,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_sql_1": {
+        "status": 200,
+        "ms": 236,
+        "bytes": 95,
+        "build": "ae1da487c320",
+        "cache": null
+      },
+      "fastedge_sql_positive": true,
+      "fastedge_sql_unauthorized": {
+        "status": 404,
+        "ms": 101,
+        "bytes": 10,
+        "build": "ae1da487c320",
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_1": {
+        "status": 200,
+        "ms": 924,
+        "bytes": 21195,
+        "build": "ae1da487c320",
+        "cache": null
+      },
+      "fastedge_mysql_full_wordpress": true,
+      "fastedge_sqlite_home_1": {
+        "status": 200,
+        "ms": 717,
+        "bytes": 21099,
+        "build": "ae1da487c320",
+        "cache": "BYPASS"
+      },
+      "fastedge_sqlite_home_positive": true,
+      "fastedge_sqlite_home_2": {
+        "status": 200,
+        "ms": 627,
+        "bytes": 21099,
+        "build": "ae1da487c320",
+        "cache": "BYPASS"
+      },
+      "fastedge_sqlite_home_3": {
+        "status": 200,
+        "ms": 666,
+        "bytes": 21099,
+        "build": "ae1da487c320",
+        "cache": "BYPASS"
+      }
+    }
+  },
+  "rollback_to_previous_artifact": {
+    "sha256": "d2990efb8b92dd5df18050b0412c4fb849923939b5fba2f7801dd0163da896a0",
+    "checks": {
+      "relay_query": {
+        "status": 200,
+        "ms": 116,
+        "bytes": 121,
+        "build": null,
+        "cache": null
+      },
+      "relay_unauthorized": {
+        "status": 404,
+        "ms": 159,
+        "bytes": 0,
+        "build": null,
+        "cache": null
+      },
+      "fastedge_sql_1": {
+        "status": 200,
+        "ms": 337,
+        "bytes": 95,
+        "build": "9c8340f4bbc2",
+        "cache": null
+      },
+      "fastedge_sql_positive": true,
+      "fastedge_sql_unauthorized": {
+        "status": 404,
+        "ms": 100,
+        "bytes": 10,
+        "build": "9c8340f4bbc2",
+        "cache": null
+      },
+      "fastedge_mysql_wordpress_1": {
+        "status": 200,
+        "ms": 973,
+        "bytes": 21195,
+        "build": "9c8340f4bbc2",
+        "cache": null
+      },
+      "fastedge_mysql_full_wordpress": true,
+      "fastedge_sqlite_home_1": {
+        "status": 200,
+        "ms": 708,
+        "bytes": 21099,
+        "build": "9c8340f4bbc2",
+        "cache": "BYPASS"
+      },
+      "fastedge_sqlite_home_positive": true,
+      "fastedge_sqlite_home_2": {
+        "status": 200,
+        "ms": 655,
+        "bytes": 21099,
+        "build": "9c8340f4bbc2",
+        "cache": "BYPASS"
+      },
+      "fastedge_sqlite_home_3": {
+        "status": 200,
+        "ms": 649,
+        "bytes": 21099,
+        "build": "9c8340f4bbc2",
+        "cache": "BYPASS"
+      }
+    }
+  },
+  "sqlite_snapshot_edit_after_update": {
+    "status": 200,
+    "build": "ae1da487c320",
+    "edit_retained": true
+  },
+  "sqlite_snapshot_edit_after_rollback": {
+    "status": 200,
+    "build": "9c8340f4bbc2",
+    "edit_retained": true
+  },
+  "same_fastedge_app_and_hostname": true,
+  "sqlite_site_setup_http_status": 532,
+  "sqlite_revision_after_setup_timeout_and_operator_edit": 2,
+  "scope": [
+    "Protected MySQL homepage on an operator-installed WordPress fixture with a captured startup read profile.",
+    "The repeat run included four pages after an independent Azure edit. It did not run application writes on MySQL.",
+    "Same FastEdge app served the public SQLite fixture. Combined artifact responses bypassed the guest cache. Earlier isolated guest-cache verification is a separate result.",
+    "The batch uses four separate read-only transactions, so there is no shared snapshot across groups.",
+    "No WordPress or WooCommerce conformance run was made."
+  ],
+  "teardown": {
+    "apps_removed": 2,
+    "binaries_removed": 5,
+    "secret_removed": true,
+    "azure_group_removed": true,
+    "terraform_azure_managed_resources_remaining": 0,
+    "verified_firewall_rule_count_before_teardown": 16,
+    "gcore_terraform_destroy_applied": true,
+    "relay_worker_removed": true,
+    "hyperdrive_removed": true,
+    "d1_removed": true,
+    "azure_method": "Reviewed a scoped Terraform destroy plan, deleted the disposable Azure group in one Azure operation, and refreshed Terraform state."
+  }
+}

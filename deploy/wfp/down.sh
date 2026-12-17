@@ -6,6 +6,8 @@
 #   CLOUDFLARE_API_TOKEN=... ./deploy/wfp/down.sh
 # SITES defaults to every site there is (deploy/wfp/site list: the Terraform
 # workspaces), so the sites that site add and site remove left are removed too.
+# PURGE_BUDGET_RESIDENT=1 (mr1214 #2548): the account's pf-purge-budget is the lead's resident and is KEPT, bound or not. CACHE_PROBE=0: no cache probe was
+# made, so wp-cacheprobe and wp-cacheprobe-direct (account-wide names) are not removed. A conformance box sets both, with SITES='' (no site), in box_shared_down.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 need_account
@@ -90,6 +92,9 @@ gone "dispatcher $WFP_PROBE" "/workers/scripts/$WFP_PROBE"
 api DELETE "/storage/kv/namespaces/$KV_ID/values/$WFP_PROBE.$SUB.workers.dev" > /dev/null || true
 gone "probe entry" "/storage/kv/namespaces/$KV_ID/values/$WFP_PROBE.$SUB.workers.dev"
 
+# mr1214 #2548: CACHE_PROBE=0 (the same switch up.sh reads) says this deployment made no cache probe, so none is removed: wp-cacheprobe and
+# wp-cacheprobe-direct are account-wide names, not this box's. Unset or 1 is the old behaviour.
+if [ "${CACHE_PROBE:-1}" = 1 ]; then
 log "cache probe (if any)"
 for w in wp-cacheprobe wp-cacheprobe-direct; do
   (cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name "$w" --force) > /dev/null 2>&1 || true
@@ -99,6 +104,7 @@ api DELETE "/workers/dispatch/namespaces/$NAMESPACE/scripts/site-cacheprobe?forc
 ns_gone site-cacheprobe site-cacheprobe
 api DELETE "/storage/kv/namespaces/$KV_ID/values/wp-cacheprobe.$SUB.workers.dev" > /dev/null || true
 gone "cache probe entry" "/storage/kv/namespaces/$KV_ID/values/wp-cacheprobe.$SUB.workers.dev"
+else echo "cache probe: CACHE_PROBE=0, none was made, none is removed"; fi
 
 log "outbound Worker $OUTBOUND"
 (cd "$ROOT/deploy" && "$ROOT/deploy/wr" delete --name "$OUTBOUND" --force) > /dev/null 2>&1 || true
@@ -111,7 +117,10 @@ gone "site map $KV_ID" "/storage/kv/namespaces/$KV_ID"
 # #699 part B: the account's purge budget goes only when NOTHING binds it: no site in any namespace, no deploy.sh site.
 # Checked by reading every script's bindings (binders.py), never assumed. Kept otherwise, and the reason is printed.
 log "purge budget $PURGE_BUDGET_SCRIPT (one per account, #699)"
-if [ "$(purge_budget_present)" = no ]; then
+if [ "${PURGE_BUDGET_RESIDENT:-0}" = 1 ]; then
+  # mr1214 #2548 (threat model MUST 12): the budget is the lead's resident on this account; a box's down never removes it, bound or not.
+  echo "  KEPT: PURGE_BUDGET_RESIDENT=1, the account's resident is never removed by this run"
+elif [ "$(purge_budget_present)" = no ]; then
   echo "  not there"
 else
   set +e; binders=$(python3 -I "$ROOT/deploy/purge-budget/binders.py"); brc=$?; set -e

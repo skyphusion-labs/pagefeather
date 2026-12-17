@@ -1,0 +1,275 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2741,
+  "runtime_source_commit": "d1dd8a35fd70a1390d9c68a3b3c4c40948851f0b",
+  "operator_tools_commit": "c39acfe6d0230cba16a5f4af39d3e78e298b545d",
+  "vantage": "Operator laptop over HTTPS to a generated FastEdge hostname and over verified TLS directly to Azure MySQL",
+  "plan": "FastEdge PAYG EUR",
+  "terraform": {
+    "version": "1.17.3",
+    "gcore_provider": "0.37.3",
+    "azurerm_provider": "4.81.0",
+    "azure_resources_applied": 22,
+    "fastedge_resources_applied": 3,
+    "generated_local_backend_plan_creates": 22
+  },
+  "wrangler": "4.107.0",
+  "azure": {
+    "region": "eastus",
+    "sku": "B_Standard_B1ms",
+    "server": "8.0.46-azure",
+    "tls_cipher": "TLS_AES_128_GCM_SHA256",
+    "firewall_rules": 16,
+    "fresh_wordpress_install": true,
+    "two_innodb_tables": true
+  },
+  "relay": {
+    "adapter": "Cache-disabled Hyperdrive",
+    "tls_mode": "VERIFY_IDENTITY",
+    "placement": "azure:eastus"
+  },
+  "deployment": {
+    "app_id": 4965,
+    "binary_id": 11689,
+    "sha256": "5851ae2039c02df09bdb5c6d9e75e7964d4647ff8fbc2fd35df9a137ae355c8b"
+  },
+  "initial_transaction_attempt": {
+    "responses": [
+      {
+        "case": "unauthorized",
+        "status": 404,
+        "wall_ms": 450
+      }
+    ],
+    "result": "FastEdge omitted Cache-Control on the 404, so the original harness stopped before attempting a write"
+  },
+  "transaction_smoke": [
+    {
+      "case": "read_method",
+      "status": 404,
+      "wall_ms": 95,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "unauthorized",
+      "status": 404,
+      "wall_ms": 89,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "invalid",
+      "status": 400,
+      "wall_ms": 265,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "commit",
+      "status": 200,
+      "wall_ms": 494,
+      "cache_control": "no-store",
+      "build_matches": true
+    },
+    {
+      "case": "identical_request",
+      "status": 409,
+      "wall_ms": 317,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "case": "stale",
+      "status": 409,
+      "wall_ms": 405,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "independent_commit_and_rollback": true
+    },
+    {
+      "case": "competing_commit",
+      "status": 200,
+      "wall_ms": 275,
+      "cache_control": "no-store",
+      "build_matches": true
+    },
+    {
+      "case": "competing_conflict",
+      "status": 409,
+      "wall_ms": 599,
+      "cache_control": null,
+      "build_matches": true
+    },
+    {
+      "independent_competing_write": true
+    }
+  ],
+  "homepage_attempts": [
+    {
+      "homepage_attempt": 1,
+      "passed": false,
+      "status": 532,
+      "ms": 1166.7,
+      "build": null,
+      "cache": null,
+      "no_store": false
+    },
+    {
+      "homepage_attempt": 2,
+      "passed": false,
+      "status": 532,
+      "ms": 1185.1,
+      "build": null,
+      "cache": null,
+      "no_store": false
+    },
+    {
+      "homepage_attempt": 3,
+      "passed": true,
+      "status": 200,
+      "ms": 894.5,
+      "build": "785e03b9930b",
+      "cache": null,
+      "no_store": true
+    },
+    {
+      "homepage_attempt": 4,
+      "passed": true,
+      "status": 200,
+      "ms": 959.2,
+      "build": "785e03b9930b",
+      "cache": null,
+      "no_store": true
+    },
+    {
+      "homepage_attempt": 5,
+      "passed": true,
+      "status": 200,
+      "ms": 742.1,
+      "build": "785e03b9930b",
+      "cache": null,
+      "no_store": true
+    }
+  ],
+  "first_update_readback": [
+    {
+      "deployment": {
+        "app_id": 4965,
+        "binary_id": 11690,
+        "sha256": "589b92fd72fa0312c2bc162c398fc8f0dce5803b83fd41258709f81dce1be37a"
+      },
+      "build": "b72e097161a6"
+    },
+    {
+      "attempt": 1,
+      "passed": false,
+      "status": 200,
+      "ms": 380.0,
+      "build": "785e03b9930b",
+      "cache": null,
+      "no_store": true
+    },
+    {
+      "attempt": 2,
+      "passed": false,
+      "status": 200,
+      "ms": 582.4,
+      "build": "785e03b9930b",
+      "cache": null,
+      "no_store": true
+    },
+    {
+      "attempt": 3,
+      "passed": false,
+      "status": 200,
+      "ms": 427.1,
+      "build": "785e03b9930b",
+      "cache": null,
+      "no_store": true
+    },
+    {
+      "attempt": 4,
+      "passed": false,
+      "status": 200,
+      "ms": 254.5,
+      "build": "785e03b9930b",
+      "cache": null,
+      "no_store": true
+    },
+    {
+      "attempt": 5,
+      "passed": false,
+      "status": 200,
+      "ms": 266.1,
+      "build": "785e03b9930b",
+      "cache": null,
+      "no_store": true
+    }
+  ],
+  "update": [
+    {
+      "deployment": {
+        "app_id": 4965,
+        "binary_id": 11690,
+        "sha256": "589b92fd72fa0312c2bc162c398fc8f0dce5803b83fd41258709f81dce1be37a"
+      },
+      "build": "b72e097161a6"
+    },
+    {
+      "attempt": 1,
+      "passed": true,
+      "status": 200,
+      "ms": 263.8,
+      "build": "b72e097161a6",
+      "cache": null,
+      "no_store": true
+    }
+  ],
+  "rollback": [
+    {
+      "deployment": {
+        "app_id": 4965,
+        "binary_id": 11691,
+        "sha256": "5851ae2039c02df09bdb5c6d9e75e7964d4647ff8fbc2fd35df9a137ae355c8b"
+      },
+      "build": "785e03b9930b"
+    },
+    {
+      "attempt": 1,
+      "passed": false,
+      "status": 200,
+      "ms": 593.7,
+      "build": "b72e097161a6",
+      "cache": null,
+      "no_store": true
+    },
+    {
+      "attempt": 2,
+      "passed": true,
+      "status": 200,
+      "ms": 217.4,
+      "build": "785e03b9930b",
+      "cache": null,
+      "no_store": true
+    }
+  ],
+  "update_and_rollback_preserved_both_rows": true,
+  "teardown": {
+    "fastedge_provider_absence": {
+      "app": true,
+      "binary": true,
+      "prior_binary_11689": true,
+      "prior_binary_11690": true,
+      "prior_binary_11691": true,
+      "secret": true
+    },
+    "cloudflare_provider_absence": {
+      "worker": true,
+      "app": true
+    },
+    "azure_group_absent_and_state_reconciled": true
+  }
+}

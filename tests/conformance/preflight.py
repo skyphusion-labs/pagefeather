@@ -24,6 +24,7 @@ only after it exits 0. Per job it runs these checks (the name of each is what th
   token-budget         the job's time budget fits the token the broker will mint AND MUST 7's 24 h cap (#2450; the b09 defect)
   fixtures             every fixture object the job names is in the fixture inventory (the b10 defect)
   lane-prefix          every resource name the job creates starts with its lane prefix
+  box-stack            the box makes and removes its state bucket (and, on a WfP kind, the shared pieces) and never touches pf-purge-budget (#2548 MUST 4, 12)
   no-pf-mysql-test     no job, plan or credential names `pf-mysql-test` (the live ggc.sh database) or a forbidden name
   broker-caps          the broker's box caps (global and per lane) cover the planned boxes plus retries (the b14 defect: the
                        cap counts the HIGHEST reserved box number, not how many boxes ran)
@@ -484,6 +485,7 @@ def run_dry(job, lane, plan, text, inp, scratch, tree, fixtures_file):
     env = scrubbed_env({
         "PATH": os.pathsep.join([os.path.join(FAKES, "bin"), py, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
         "HOME": os.path.join(root, "home"), "TMPDIR": os.path.join(root, "tmp"),
+        "NODESOURCE_SRC_DIR": os.path.join(root, "nodesource-src"),   # node_install reads the apt source dir for the nodesource file; the fake setup script writes it HERE, never into the real /etc/apt
         "BOX_ROOT": root, "BOX_OUT": os.path.join(root, "out"), "BOX_HOME": os.path.join(root, "home"),
         "PF_SHA": "0123456789abcdef0123456789abcdef01234567",
         "PF_PREFLIGHT_ROOT": root, "PF_PREFLIGHT_TREE": tree, "PF_PREFLIGHT_JOB": jp, "PF_PREFLIGHT_NETLOG": netlog,
@@ -625,6 +627,40 @@ def created_names(inp, res, job):
         except OSError:
             pass
     return names
+
+
+def check_box_stack(job, res, inp):
+    """mr1214 #2548, MUST 4 and 12: a broker-named box MAKES the names the broker gave it (the state bucket; for a WfP kind also the namespace, the site map, the outbound
+    Worker and the probe) and REMOVES every one, each by a recorded create and delete call (the fakes write calls.log). pf-purge-budget is the lead's resident: no create and
+    no delete call may name it. This is what the b02 and b05 boxes lacked: nothing made the names, and the dry run could not tell."""
+    if not res:
+        return []
+    probs, calls = [], []
+    try:
+        for line in open(os.path.join(res["root"], "calls.log")):
+            f = line.split()
+            if len(f) >= 3 and f[0] in ("create", "delete"):
+                calls.append((f[0], f[1], f[2]))
+    except OSError:
+        pass
+    try:
+        env = par.box_env(job["box"])
+    except Exception:
+        return []   # a box that is no stem is refused by the plan grammar and the creds-contract check
+    want = [("r2-bucket", env["WFP_STATE_BUCKET"])]
+    if inp.get("SITE_KIND", "b-dosql") not in ("approach-a", "paid-dosql"):
+        want += [("namespace", env["NAMESPACE"]), ("kv-namespace", env["WFP_SITEMAP_TITLE"]), ("worker", env["WFP_OUTBOUND"]), ("worker", env["WFP_PROBE"])]
+    for kind, name in want:
+        if ("create", kind, name) not in calls:
+            probs.append("the box never created its %s %s (nothing else makes it)" % (kind, name))
+        elif ("delete", kind, name) not in calls:
+            probs.append("the box created its %s %s and never removed it" % (kind, name))
+        elif calls.index(("create", kind, name)) > calls.index(("delete", kind, name)):
+            probs.append("the box removed its %s %s before it created it" % (kind, name))
+    for c in calls:
+        if c[2] == "pf-purge-budget":
+            probs.append("%s %s pf-purge-budget: it is the lead's resident account singleton (MUST 12), a box never creates or removes it" % (c[0], c[1]))
+    return probs
 
 
 def check_owned(names, stem):
@@ -899,6 +935,7 @@ def main(argv=None):
             names = fixture_names(job, text)
             rep.check("fixtures %s" % n, check_fixtures(names, inv, res), "%d fixture object(s) present" % len(names))
             created = created_names(inp, res, job)
+            rep.check("box-stack %s" % n, check_box_stack(job, res, inp), "the state bucket%s made and removed by the box, no pf-purge-budget call" % ("" if inp.get("SITE_KIND", "b-dosql") in ("approach-a", "paid-dosql") else ", the shared pieces"))
             rep.check("owned-names %s" % n, check_owned(created, job["box"]), "%d name(s), every one owned by box %s" % (len(created), job["box"]))
             rep.check("lane-prefix %s" % n, ["%s %s does not start with the lane prefix %s" % (k, nm, lane["prefix"]) for k, nm in created if not (nm.startswith(lane["prefix"]) or nm.startswith(lane["prefix"].rstrip("-")) or any(nm.startswith(b + lane["prefix"].rstrip("-")) or nm.startswith(b + lane["prefix"]) for b in ba.OWNED_BASES))], "every name carries %s" % lane["prefix"])
             rep.check("no-pf-mysql-test %s" % n, check_forbidden(job, text, plan, res, forbidden, lane), "no forbidden name (%s), the sprint database host only" % ", ".join(forbidden))

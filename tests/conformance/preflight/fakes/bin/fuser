@@ -1,0 +1,3 @@
+#!/bin/bash
+# preflight fake: no process holds a dpkg or apt lock in a dry run.
+exit 1

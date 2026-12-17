@@ -1,0 +1,118 @@
+"""Exercise the MySQL CLI configuration without cloud credentials."""
+
+from argparse import Namespace
+from importlib import import_module
+from io import BytesIO
+import json
+from pathlib import Path
+import tempfile
+from unittest.mock import MagicMock, Mock, patch
+from urllib.error import HTTPError, URLError
+
+deploy = import_module("site-deploy")
+
+with tempfile.TemporaryDirectory(prefix="pf-fastedge-cli-test-") as directory:
+    work = Path(directory)
+    run = work / "run"
+    with deploy.workspace(run, create=True):
+        assert (run / ".gitignore").read_text() == "*\n"
+    artifact = work / "fixture.wasm"
+    artifact.write_bytes(b"\0asm\r\0\x01\0")
+    config = work / "bridge.json"
+    config.write_text(json.dumps({"origin": "https://pf-wasi-db-123456789012.fixture.workers.dev",
+                                  "secret": "a" * 64, "database": "wordpress", "marker": "test marker",
+                                  "title": "Test fixture"}))
+    config.chmod(0o600)
+    args = Namespace(kind="mysql", artifact=artifact, build="f" * 12, bridge_config=config, wordpress=None)
+    api = Mock()
+    api.call.side_effect = [{"id": 1}, {"id": 2}]
+    with patch.object(deploy.subprocess, "run"), patch.object(deploy, "terraform_apply") as apply, \
+            patch.object(deploy, "health") as health, patch.object(deploy, "setup_sqlite") as setup:
+        deploy.add(run, api, work / "token-file", args)
+    settings = json.loads((run / "terraform/deployment.auto.tfvars.json").read_text())
+    assert settings["environment"]["PF_WASI_MYSQL"] == "1"
+    assert "PF_WASI_SITE" not in settings["environment"]
+    assert settings["secret_ids"] == {"PF_DURABLE_SECRET": 1, "PF_PROBE_SECRET": 2}
+    bridge, probe = [item.args[2]["secret_slots"][0]["value"] for item in api.call.call_args_list]
+    assert bridge == "a" * 64 and probe != bridge
+    assert json.loads((run / "site.json").read_text())["mysql"] == {
+        "database": "wordpress", "marker": "test marker", "title": "Test fixture",
+    }
+    assert apply.call_count == health.call_count == 1 and setup.call_count == 0
+
+print("FastEdge MySQL add configures the Azure fixture checks and separate secrets")
+
+# Failure paths must leave enough durable state for a safe retry.
+def rejected(action, fragment):
+    try:
+        action()
+    except (ValueError, URLError) as error:
+        assert fragment in str(error), str(error)
+    else:
+        raise AssertionError(f"Expected refusal: {fragment}")
+
+
+with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directory:
+    work = Path(directory)
+    first = {"path": "digest.wasm", "build": "a" * 12}
+    assert deploy.recorded_version([first], first) == first
+    rejected(lambda: deploy.recorded_version([first], {**first, "build": "b" * 12}), "different build ID")
+
+    token = work / "token"
+    token.write_text("local-test-value\n")
+    token.chmod(0o644)
+    rejected(lambda: deploy.live.FastEdge(token), "private Gcore API key file")
+    token.chmod(0o600)
+    assert deploy.live.FastEdge(token).token == "local-test-value"
+
+    state = {"name": "pagefeather-wasi-123456789012", "secret_ids": {"PF_PROBE_SECRET": None}}
+    secret_name = deploy.secret_name(state, "PF_PROBE_SECRET")
+    api = Mock()
+    api.call.side_effect = [{"count": 1, "secrets": [{"id": 17, "name": secret_name}]}, {"name": secret_name, "app_count": 0, "secret_slots": [{"slot": 123}]}]
+    with patch.object(deploy.subprocess, "run", return_value=Namespace(returncode=0, stdout="", stderr="")):
+        deploy.remove(work, api, token, state)
+    api.delete_verified.assert_called_once_with("/secrets/17", force=True)
+    assert not json.loads((work / "site.json").read_text())["secret_ids"]
+
+    state["secret_ids"]["PF_PROBE_SECRET"] = 17
+    api.reset_mock(side_effect=True)
+    api.call.return_value = {"name": secret_name, "app_count": 1, "secret_slots": [{"slot": 123}]}
+    with patch.object(deploy.subprocess, "run", return_value=Namespace(returncode=0, stdout="", stderr="")):
+        rejected(lambda: deploy.remove(work, api, token, state), "still in use")
+    api.delete_verified.assert_not_called()
+    assert state["secret_ids"]["PF_PROBE_SECRET"] == 17
+
+    receipt = work / "fastedge-binary-ownership.json"
+    receipt.with_suffix(".tmp").write_text("interrupted earlier write")
+    identities = {"app_id": 5, "binary_id": 7}
+    deploy.lifecycle.write_ownership(receipt, identities)
+    partial = {"resource_changes": [{"address": "gcore_fastedge_binary.runtime",
+               "change": {"actions": ["delete"], "before": {"id": "7"}}}]}
+    assert deploy.lifecycle.destroy_identity(partial, receipt) == identities
+    partial["resource_changes"][0]["change"]["before"]["id"] = "8"
+    rejected(lambda: deploy.lifecycle.destroy_identity(partial, receipt), "outside its ownership receipt")
+
+    with patch.object(deploy.subprocess, "run", return_value=Namespace(returncode=0)) as commands, \
+            patch.object(deploy.lifecycle, "read_plan", return_value={}), \
+            patch.object(deploy.lifecycle, "destroy_identity", return_value=identities):
+        rejected(lambda: deploy.terraform_apply(work, token, expected={"app_id": 2, "binary_id": 7}),
+                 "does not match")
+        assert commands.call_count == 1 and commands.call_args.args[0][-1] == "plan-destroy"
+
+    (work / "probe").write_text("b" * 64)
+    origin = "https://fixture.fastedge.app"
+    with patch.object(deploy.live, "site_login_hash", return_value="test-hash"), \
+            patch.object(deploy.live.HTTP, "open", side_effect=URLError("response lost")):
+        rejected(lambda: deploy.setup_sqlite(work, origin, work), "response lost")
+    pending = json.loads((work / "owner.json").read_text())
+    assert len(pending["pending_password"]) == 24 and "password" not in pending
+    conflict = HTTPError(origin + "/site/setup", 409, "Already initialized", {}, BytesIO(b"{}"))
+    with patch.object(deploy.live, "site_login_hash", return_value="another-test-hash"), \
+            patch.object(deploy.live.HTTP, "open", side_effect=[conflict, MagicMock(
+                __enter__=Mock(return_value=Namespace(status=200, read=lambda: b"[]"))
+            )]) as http:
+        deploy.setup_sqlite(work, origin, work)
+    assert json.loads((work / "owner.json").read_text())["password"] == pending["pending_password"]
+    assert http.call_args_list[1].args[0].get_header("Authorization").startswith("Basic ")
+
+print("Stable build IDs, private tokens, lost responses and destroy ownership passed")

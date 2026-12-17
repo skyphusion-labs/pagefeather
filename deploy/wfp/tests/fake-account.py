@@ -71,6 +71,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.send(200, {"success": True, "result": {"script": {"id": "site-" + n}}})
             return self.send(404, {"success": False})
         if p == "/hyperdrive/configs":
+            if s.get("hd_list_status", 200) != 200:   # mr1214: a token with no Hyperdrive Read answers the list 403
+                return self.send(s["hd_list_status"], {"success": False})
             r = [{"id": v["hyperdrive"], "name": "wp-wfp-" + n} for n, v in sites.items() if v.get("hyperdrive")]
             return self.send(200, {"success": True, "result": r, "result_info": {"page": 1, "per_page": 100, "count": len(r), "total_count": len(r), "total_pages": 1}})
         if p.startswith("/hyperdrive/configs/"):

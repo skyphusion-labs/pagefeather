@@ -6,7 +6,7 @@ Pure means: no network, no credential, no global state, no side effect at import
 
 The stable API (a change to a name or a signature here is a change to the preflight):
   Refused                                   the one refusal exception
-  parse_lanes(obj) / load_lanes(path)       the strict lanes.json schema -> Lanes
+  parse_lanes(obj)                          the strict lanes schema 2 (config.py builds it in process) -> Lanes
   Lanes.lane(name) -> Lane, .declared(name), .all_prefixes(), .others(prefix), .account_ids(), .results
   Scope(prefix, stem=None, declared=())     what a sweep may judge: one box (stem) or the whole lane (stem None, only when no box of the lane is live)
   Scope.owns(name), Scope.is_declared_other(name), Scope.token_owned(name)
@@ -21,22 +21,27 @@ The stable API (a change to a name or a signature here is a change to the prefli
   check_caps(lanes, lane_name, planned, retries) -> dict; check_hyperdrive_room(lanes, lane_name, resident) -> free   (MUST 9)
   exclusive_begin / exclusive_end / check_no_exclusive; check_declared_idle(record, lanes, account, now, life_s)   the c1 row (MUST 9)
   claim_run(state_dir, prefix, n) / claim_stem(state_dir, prefix, stem) -> stem   single-use run id by exclusive create (MUST 3)
-  lane_lock(run_root, account, prefix) -> fd; other_locks_held(run_root, account, own_prefix) -> [names]   (MUST 2, 9)
   write_halt / read_halt / check_not_halted   the per-account halt file (MUST 7)
   make_receipt(rcpt) / verify_receipt(wrapper, lanes, lane, file_bytes) / stem_for(receipt, attempt, prefix) / verify_job(receipt, attempt, body)   the preflight receipt (MUST 21)
-  read_lanes(path) -> (Lanes, bytes); check_kinds_bytes(receipt, lane, data)   receipt_format 2: the lanes file and kinds.json bytes the receipt hashed
+  lanes_bytes(obj) -> bytes; check_kinds_bytes(receipt, lane, data)   the canonical lanes bytes and the kinds.json bytes the receipt hashed
 """
-import base64, datetime, fcntl, hashlib, json, os, re, urllib.parse
+import base64, datetime, hashlib, json, os, re, urllib.parse
 
 SPRINT = "mr1214"
-PREFIX_RE = re.compile(r"^mr1214[a-z]-$")            # a lane prefix: the letter is the lane, the dash ends it (MUST 2)
-STEM_RE = re.compile(r"^(mr1214[a-z]-)b(\d\d)$")      # a box stem: lane prefix + run id (MUST 3)
+# The round tag (lead ruling, ca1216): an automated round names everything `cq` + 4 chars [a-z0-9] (made by START), then the lane letter and `-b<NN>`: cq7k2mp-b01. The mr1214 form is the retired sprint
+# tag; the pure grammar functions still read it (their fixtures are old), but config.py fixes the lanes of a live round to the cq form, so no configured lane can own an mr1214 name.
+TAG_PAT = r"(?:mr1214|cq[a-z0-9]{4})"
+TAG_RE = re.compile(r"^cq[a-z0-9]{4}$")                       # the per-run tag of an automated round
+PREFIX_RE = re.compile(r"^" + TAG_PAT + r"[a-z]-$")          # a lane prefix: the tag, the letter that is the lane, the dash ends it (MUST 2)
+STEM_RE = re.compile(r"^(" + TAG_PAT + r"[a-z]-)b(\d\d)$")   # a box stem: lane prefix + run id (MUST 3)
+OWNED_STEM_RE = re.compile(r"^cq[a-z0-9]{4}[pw]-b[0-9]{2}$")  # the stem grammar of a live round (fixed config, lead ruling ca1216)
+LANE_LETTERS = ("p", "w")                                      # the lanes of a live round
 ACCOUNT_RE = re.compile(r"^[0-9a-f]{32}$")
 LIVE_SERVER = "pf-mysql-test"
 AZURE_DOMAIN = ".mysql.database.azure.com"
-SPRINT_HOST_PREFIX = {n + AZURE_DOMAIN: p for n, p in (("rc1212-mysql", "mr1214l-"), ("mr1214p-mysql-1", "mr1214p-"), ("mr1214p-mysql-2", "mr1214p-"),
-                                                       ("mr1214w-mysql-1", "mr1214w-"), ("mr1214w-mysql-2", "mr1214w-"), ("mr1214w-mysql-3", "mr1214w-"))}   # host -> the one lane prefix that may use it (an explicit map, no pattern; rc1212-mysql is the latency lane l's)
-SPRINT_AZURE_HOSTS = frozenset(SPRINT_HOST_PREFIX)   # the EXACT set (MUST 17): no suffix, no pattern; a host with one more character is refused. CR #2659
+SPRINT_HOST_LANE = {n + AZURE_DOMAIN: p for n, p in (("rc1212-mysql", "l"), ("mr1214p-mysql-1", "p"), ("mr1214p-mysql-2", "p"),
+                                                     ("mr1214w-mysql-1", "w"), ("mr1214w-mysql-2", "w"), ("mr1214w-mysql-3", "w"))}   # host -> the one lane letter that may use it (an explicit map, no pattern; rc1212-mysql is the latency lane l's)
+SPRINT_AZURE_HOSTS = frozenset(SPRINT_HOST_LANE)   # the EXACT set (MUST 17): no suffix, no pattern; a host with one more character is refused. CR #2659
 DENY_HOST_MARK = "pf-mysql"                            # an explicit deny that WINS over the set: pf-mysql-test and any pf-mysql-* name (MUST 17, 18, 20)
 FORBIDDEN_ACCOUNT_PREFIXES = ("fabcb25d",)             # production: no lane there without Conrad's written decision on #2548 (MUST 10); that decision is a code change
 BOX_LIFE_CAP_S = 3 * 3600                              # MUST 14: a normal box token lives 3 h or less
@@ -100,10 +105,10 @@ def prefix_shaped(prefix, name):
 
 
 def mr1214_shaped(name):
-    """A name of any mr1214 shape: a lane prefix (hyphen or not) after one of the six leads."""
+    """A name of any round-tag shape (mr1214 or cq<4>): a lane prefix (hyphen or not) after one of the six leads."""
     if not isinstance(name, str):
         return False
-    return any(re.match(r"^" + re.escape(lead) + r"mr1214[a-z](?:-|b\d\d)", name) for lead in LEADS)
+    return any(re.match(r"^" + re.escape(lead) + TAG_PAT + r"[a-z](?:-|b\d\d)", name) for lead in LEADS)
 
 
 
@@ -144,7 +149,7 @@ class Scope:
 
     def __init__(self, prefix, stem=None, declared=()):
         if not isinstance(prefix, str) or not PREFIX_RE.fullmatch(prefix):
-            raise Refused("lane prefix %r does not match mr1214[a-z]-" % (prefix,))
+            raise Refused("lane prefix %r does not match <tag><letter>-" % (prefix,))
         if stem is not None:
             m = STEM_RE.fullmatch(stem) if isinstance(stem, str) else None
             if not m or m.group(1) != prefix:
@@ -235,6 +240,35 @@ def check_delete(scope, baseline, kind, name, oid=None, read_name=None, own_ids=
             raise Refused("refused to delete %s %s: the name read by id is not %r" % (kind, str(oid)[:8], name))
 
 
+# ---------- the owned check of the other clouds (TM-CA1216 MUST 17) ----------
+VULTR_LABEL_PREFIX = "pfbox-"   # tools/box/box.py: the instance is `pfbox-<run>`, its firewall group `pfbox-<run> sentinel`
+
+
+def vultr_stem(name, what="instance"):
+    """The stem a Vultr label names, or None. An instance label is exactly `pfbox-<stem>`, a firewall group description exactly `pfbox-<stem> sentinel`; anything else (postern-mail, my-temp, a label
+    with one more character) is None. The stem must be in the box grammar."""
+    if not isinstance(name, str) or what not in ("instance", "firewall"):
+        return None
+    if not name.startswith(VULTR_LABEL_PREFIX):
+        return None
+    rest = name[len(VULTR_LABEL_PREFIX):]
+    if what == "firewall":
+        if not rest.endswith(" sentinel"):
+            return None
+        rest = rest[:-len(" sentinel")]
+    return rest if STEM_RE.fullmatch(rest) else None
+
+
+def vultr_owned(stem, name, what="instance"):
+    """True only when the label read by id IS this box's label, exactly."""
+    return isinstance(stem, str) and STEM_RE.fullmatch(stem) is not None and vultr_stem(name, what) == stem
+
+
+def azure_rule_owned(stem, rule_name):
+    """True only when an Azure firewall rule's name equals the box stem, exactly (the rule START makes is named by the stem: one address, one box)."""
+    return isinstance(stem, str) and isinstance(rule_name, str) and STEM_RE.fullmatch(stem) is not None and rule_name == stem
+
+
 # ---------- the live server (MUST 3 of rc1212, MUST 17, 20 c) ----------
 _B64RUN = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
 
@@ -288,7 +322,7 @@ def host_server(host):
 def check_hosts(assign, shared=()):
     """The host of each box, bound per JOB. assign: {job or box: host}. Raises Refused for a box with no host, a host that is not host_ok (the deny of pf-mysql* first), and two boxes on one
     host unless that host is in shared (the plan marks it shareable; a shared host must itself be host_ok). One MySQL server per box that runs at once (Conrad, 2026-12-15).
-    The lane is bound to the server too (SPRINT_HOST_PREFIX): a box of lane p may use only mr1214p-mysql-N, w only mr1214w-mysql-N, and rc1212-mysql is for the latency lane l only."""
+    The lane is bound to the server too (SPRINT_HOST_LANE): a box of lane p may use only mr1214p-mysql-N, w only mr1214w-mysql-N, and rc1212-mysql is for the latency lane l only."""
     if not isinstance(assign, dict):
         raise Refused("the box hosts are not an object")
     if not isinstance(shared, (list, tuple, set, frozenset)) or not all(host_ok(h) for h in shared):
@@ -302,8 +336,8 @@ def check_hosts(assign, shared=()):
         if not host_ok(host):
             raise Refused("box %s: database host %r is not one of the %d exact sprint hosts (MUST 17)" % (box, host, len(SPRINT_AZURE_HOSTS)))
         m = STEM_RE.fullmatch(box) if isinstance(box, str) else None   # a box that is no stem is refused where the stems are checked (verify_receipt, the plan grammar), not here
-        if m is not None and SPRINT_HOST_PREFIX.get(host) != m.group(1):
-            raise Refused("box %s: database host %r belongs to lane prefix %s, not to this box (the lane is bound to its servers, MUST 17)" % (box, host, SPRINT_HOST_PREFIX.get(host)))
+        if m is not None and SPRINT_HOST_LANE.get(host) != m.group(1)[-2]:
+            raise Refused("box %s: database host %r belongs to lane %s, not to this box (the lane is bound to its servers, MUST 17)" % (box, host, SPRINT_HOST_LANE.get(host)))
         if host in seen and host not in shared:
             raise Refused("boxes %s and %s are on one database host %s and the plan does not mark it shareable" % (seen[host], box, host))
         seen.setdefault(host, box)
@@ -329,8 +363,7 @@ class Lane:
 class Lanes:
     def __init__(self, raw, lanes, declared, accounts):
         self.raw, self._lanes, self._declared, self.accounts = raw, lanes, declared, accounts
-        self.run_root, self.seat = raw["run_root"], raw["seat"]
-        self.paths, self.results = raw["paths"], raw["results"]
+        self.tag, self.results = raw["tag"], raw["results"]
 
     def lane(self, name):
         if name not in self._lanes:
@@ -365,14 +398,14 @@ class Lanes:
         return sorted(l.name for l in self._lanes.values() if l.account == account)
 
 
-_TOP = {"schema", "run_root", "seat", "paths", "accounts", "results", "lanes", "declared"}
-_PATHS = {"lead_dir", "seat_dir", "vultr_key_file"}
+_TOP = {"schema", "tag", "accounts", "results", "lanes", "declared"}
+_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,62}$")
 
 
 def _abs(v, what):
     if not isinstance(v, str) or not os.path.isabs(v) or ".." in v.split(os.sep) or v != os.path.normpath(v):
         raise Refused("%s must be a normalised absolute path" % what)
-    return v
+    return v   # kept for halt_path and the run root of a round: the run root is an argument of the round, never a lanes field
 
 
 def _int(v, what, lo=1, hi=99):
@@ -382,30 +415,26 @@ def _int(v, what, lo=1, hi=99):
 
 
 def parse_lanes(obj):
-    """The strict lanes.json schema. Every refusal of MUST 2 and MUST 8 and MUST 10 is here, and the broker takes no lane from anywhere else:
-    {"schema": 1, "run_root": "/abs", "seat": "name", "paths": {"lead_dir","seat_dir","vultr_key_file"},
+    """The strict lanes schema 2 (config.lanes_obj builds it in process; nothing is read from outside the repo and the environment). Every refusal of MUST 2, 8 and 10 is here:
+    {"schema": 2, "tag": "cqXXXX" | "mr1214",
      "accounts": {"<32hex>": {"token_shape": "account", "zone_id": "<32hex>"|null}},
-     "results": {"account": "<32hex>", "buckets": {"<lane letter>": "mr1214<letter>-results"}},
-     "lanes": {"<letter>": {"account", "prefix": "mr1214<letter>-", "max_boxes", "parallel", "zone": bool}},
-     "declared": {"<name>": {"account", "prefix": "mr1214<letter>-", "parallel", "owner": "#2549"}}}"""
+     "results": {"account": "<32hex>", "buckets": {"<lane letter>": "<bucket name>"}},
+     "lanes": {"<letter>": {"account", "prefix": "<tag><letter>-", "max_boxes", "parallel", "zone": bool}},
+     "declared": {"<name>": {"account", "prefix": "<tag><letter>-", "parallel", "owner": "#2549"}}}
+    A tag of the cq form (a live round) allows the lane letters of LANE_LETTERS only."""
     if not isinstance(obj, dict) or set(obj) != _TOP:
-        raise Refused("lanes.json keys must be exactly %s" % sorted(_TOP))
-    if obj["schema"] != 1 or isinstance(obj["schema"], bool):
-        raise Refused("lanes.json schema must be 1")
-    _abs(obj["run_root"], "run_root")
-    if not isinstance(obj["seat"], str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", obj["seat"]):
-        raise Refused("seat is not a plain unix name")
-    p = obj["paths"]
-    if not isinstance(p, dict) or set(p) != _PATHS:
-        raise Refused("paths must be exactly %s" % sorted(_PATHS))
-    for k, v in p.items():
-        _abs(v, "paths." + k)
+        raise Refused("lanes keys must be exactly %s" % sorted(_TOP))
+    if obj["schema"] != 2 or isinstance(obj["schema"], bool):
+        raise Refused("lanes schema must be 2")
+    tag = obj["tag"]
+    if not isinstance(tag, str) or not (tag == SPRINT or TAG_RE.fullmatch(tag)):
+        raise Refused("the round tag %r is not cq + 4 of [a-z0-9]" % (tag,))
     accts = obj["accounts"]
     if not isinstance(accts, dict) or not accts:
         raise Refused("accounts is empty")
     for a, spec in accts.items():
         if not isinstance(a, str) or not ACCOUNT_RE.fullmatch(a):
-            raise Refused("account id %r is not 32 hex" % (a,))
+            raise Refused("account id %r is not 32 hex" % (a[:8] if isinstance(a, str) else a,))
         if any(a.startswith(x) for x in FORBIDDEN_ACCOUNT_PREFIXES):
             raise Refused("account %s is production: no lane or declared user there without Conrad's written decision on #2548 (MUST 10)" % a[:8])
         if not isinstance(spec, dict) or set(spec) != {"token_shape", "zone_id"} or spec["token_shape"] != "account":
@@ -420,10 +449,15 @@ def parse_lanes(obj):
     lanes_raw, decl_raw = obj["lanes"], obj["declared"]
     if not isinstance(lanes_raw, dict) or not lanes_raw or not isinstance(decl_raw, dict):
         raise Refused("lanes must be a non-empty object and declared an object")
+    bk = res["buckets"]
+    if not isinstance(bk, dict) or set(bk) != set(lanes_raw) or not all(isinstance(v, str) and _BUCKET_RE.fullmatch(v) for v in bk.values()):
+        raise Refused("results.buckets must name exactly one bucket per lane (MUST 8)")
     lanes, declared, prefixes, zone_lane = {}, {}, [], {}
     for name, spec in lanes_raw.items():
         if not isinstance(name, str) or not re.fullmatch(r"[a-z]", name):
             raise Refused("lane name %r is not one letter" % (name,))
+        if tag != SPRINT and name not in LANE_LETTERS:
+            raise Refused("lane %s: a live round has the lanes %s only" % (name, ", ".join(LANE_LETTERS)))
         if not isinstance(spec, dict) or set(spec) != {"account", "prefix", "max_boxes", "parallel", "zone"}:
             raise Refused("lane %s keys must be account, prefix, max_boxes, parallel, zone" % name)
         if not isinstance(spec["zone"], bool):
@@ -436,13 +470,13 @@ def parse_lanes(obj):
                 raise Refused("lanes %s and %s are both zone lanes on zone %s: at most one zone lane per zone (MUST 9)" % (zone_lane[zid], name, zid[:8]))
             zone_lane[zid] = name
         if spec["account"] not in accts:
-            raise Refused("lane %s is on an account that is not in lanes.json (MUST 10)" % name)
+            raise Refused("lane %s is on an account that is not in the lanes (MUST 10)" % name)
         if spec["account"] == res["account"]:
             raise Refused("lane %s is on the results account (MUST 8)" % name)
         pre = spec["prefix"]
-        if not isinstance(pre, str) or not PREFIX_RE.fullmatch(pre) or pre != "mr1214%s-" % name:
-            raise Refused("lane %s prefix %r must be mr1214%s-" % (name, pre, name))
-        lanes[name] = Lane(name, spec["account"], pre, _int(spec["max_boxes"], "max_boxes"), _int(spec["parallel"], "parallel", 1, 25), "mr1214%s-results" % name, spec["zone"])
+        if not isinstance(pre, str) or not PREFIX_RE.fullmatch(pre) or pre != "%s%s-" % (tag, name):
+            raise Refused("lane %s prefix %r must be %s%s-" % (name, pre, tag, name))
+        lanes[name] = Lane(name, spec["account"], pre, _int(spec["max_boxes"], "max_boxes"), _int(spec["parallel"], "parallel", 1, 25), bk[name], spec["zone"])
         prefixes.append(pre)
     for name, spec in decl_raw.items():
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
@@ -453,7 +487,7 @@ def parse_lanes(obj):
             raise Refused("declared %s is on an account that is not a lane account" % name)
         pre = spec["prefix"]
         if not isinstance(pre, str) or not PREFIX_RE.fullmatch(pre):
-            raise Refused("declared %s prefix %r does not match mr1214[a-z]-" % (name, pre))
+            raise Refused("declared %s prefix %r does not match <tag><letter>-" % (name, pre))
         if not isinstance(spec["owner"], str) or not spec["owner"].strip():
             raise Refused("declared %s names no owner" % name)
         _int(spec["parallel"], "parallel", 0, 25)
@@ -463,107 +497,33 @@ def parse_lanes(obj):
         for b in prefixes[i + 1:]:
             if a.startswith(b) or b.startswith(a):
                 raise Refused("prefixes %s and %s: one starts with the other (MUST 2)" % (a, b))
-    bk = res["buckets"]
-    if not isinstance(bk, dict) or set(bk) != set(lanes) or any(bk[n] != lanes[n].results_bucket for n in lanes):
-        raise Refused("results.buckets must name exactly one bucket per lane: mr1214<letter>-results (MUST 8)")
     return Lanes(obj, lanes, declared, accts)
 
 
+def lanes_bytes(obj):
+    """The bytes the receipt hashes for the lanes (MUST 21): the canonical JSON of the lanes object the round was configured with."""
+    return canonical(obj).encode()
+
+
 def read_lanes(path):
-    """Read lanes.json ONCE from an absolute path: (Lanes, the bytes parsed). Strict JSON (a duplicate key is refused); a file that is not a regular file is refused. The receipt check
-    hashes the same bytes that were parsed (MUST 21), so a file changed between the parse and the hash cannot pass."""
-    _abs(path, "lanes.json path")
-    if not os.path.isfile(path) or os.path.islink(path):
-        raise Refused("lanes.json is not a regular file")
-
-    def pairs(items):
-        d = {}
-        for k, v in items:
-            if k in d:
-                raise Refused("lanes.json repeats the key %r" % k)
-            d[k] = v
-        return d
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-        obj = json.loads(data.decode("utf-8"), object_pairs_hook=pairs)
-    except (OSError, ValueError) as ex:
-        raise Refused("lanes.json unreadable: %s" % type(ex).__name__)
-    return parse_lanes(obj), data
-
-
-def load_lanes(path):
-    return read_lanes(path)[0]
+    """For the PLAN-time tools only (preflight.py, make_lead_baselines.py): parse a schema 2 lanes file and return (Lanes, canonical bytes). The broker never reads a lanes file (MUST 17): its lanes come from
+    config.py; the canonical bytes here are the same bytes config.lanes returns for the same object, so the receipt hash agrees whichever side built the lanes."""
+    with open(path, "rb") as fh:
+        try:
+            obj = json.loads(fh.read().decode("utf-8"))
+        except ValueError as ex:
+            raise Refused("the lanes file is not valid JSON: %s" % ex)
+    return parse_lanes(obj), lanes_bytes(obj)
 
 
 # ---------- locks, run ids, the halt file (MUST 2, 3, 7, 9) ----------
-def _under(root, path):
-    r, p = os.path.realpath(root), os.path.realpath(path)
-    return p == r or p.startswith(r + os.sep)
-
-
-def lock_file(run_root, account, prefix):
-    """The one lock file of a lane: <run_root>/locks/<account8>-<prefix>lock. The prefix is validated, so no separator or dot-dot reaches the path."""
-    _abs(run_root, "run_root")
-    if not ACCOUNT_RE.fullmatch(account or "") or not PREFIX_RE.fullmatch(prefix or ""):
-        raise Refused("lock needs an account id and a lane prefix")
-    return os.path.join(run_root, "locks", "%s-%slock" % (account[:8], prefix))
-
-
-def lane_lock(run_root, account, prefix):
-    """MUST 2: take the lane's flock (non-blocking) on THE lane's lock file, lock_file(run_root, account, prefix): there is no path parameter, so no caller can name a second lock file
-    for the same lane (ernst #2559 finding 8). A locks dir that resolves outside the pinned run root (a link), or a lock already held (another process, same lane), is refused. The
-    caller keeps the fd for the life of the process; a crash frees it."""
-    p = lock_file(run_root, account, prefix)
-    os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
-    if not _under(run_root, os.path.dirname(p)) or os.path.realpath(os.path.dirname(p)) != os.path.join(os.path.realpath(run_root), "locks"):
-        raise Refused("the lock file is not the lane's file under the pinned run root")
-    fd = os.open(p, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
-        raise Refused("another process holds the lock of lane %s on account %s: one broker per lane" % (prefix, account[:8]))
-    os.ftruncate(fd, 0)
-    os.write(fd, ("%d\n" % os.getpid()).encode())
-    return fd
-
-
-def other_locks_held(run_root, account, own_prefix):
-    """Lane locks on this account that another process holds right now (tested by trying the flock). [] when none. An unreadable locks dir is reported, never read as empty."""
-    d = os.path.join(run_root, "locks")
-    if not os.path.isdir(d):
-        return []
-    out = []
-    try:
-        names = sorted(os.listdir(d))
-    except OSError:
-        return ["locks dir unreadable"]
-    for nm in names:
-        if not nm.startswith(account[:8] + "-") or nm == os.path.basename(lock_file(run_root, account, own_prefix)):
-            continue
-        try:
-            fd = os.open(os.path.join(d, nm), os.O_RDWR | os.O_NOFOLLOW)
-        except OSError:
-            out.append(nm + " unreadable"); continue
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            out.append(nm)
-        finally:
-            os.close(fd)
-    return out
-
-
 def exclusive_dir(run_root, account):
     return os.path.join(run_root, "exclusive", account[:8])
 
 
 def exclusive_begin(run_root, account, prefix):
     """MUST 9, the c1 row: it holds the account alone. Writes this lane's marker FIRST, then reads the other markers and the other lane locks, and removes its own marker on a refusal
-    (ernst #2559 finding 9 b): of two lanes that begin at once, at least one sees the other. Refused while another lane lock is held (a running lane) or another lane's c1 marker
-    exists. Every other lane refuses to mint while the marker exists (check_no_exclusive). Call it under the lane lock; exclusive_end removes it. #2549 holds no lane lock, so this
+    (ernst #2559 finding 9 b): of two lanes that begin at once, at least one sees the other. Refused while another lane's c1 marker exists (one round at a time is the R2 round lock of START, MUST 26). Every other lane refuses to mint while the marker exists (check_no_exclusive). exclusive_end removes it. #2549 holds no lane lock, so this
     cannot see a #2549 run: the broker also requires the lead's record that every declared user is idle (check_declared_idle)."""
     d = exclusive_dir(run_root, account)
     os.makedirs(d, mode=0o700, exist_ok=True)
@@ -576,9 +536,6 @@ def exclusive_begin(run_root, account, prefix):
         others = [n for n in os.listdir(d) if n != prefix]
         if others:
             raise Refused("another lane holds the account exclusively: %s" % ", ".join(others))
-        held = other_locks_held(run_root, account, prefix)
-        if held:
-            raise Refused("an exclusive (c1) row needs the account alone: other lane locks are held: %s" % ", ".join(held))
     except BaseException:
         exclusive_end(run_root, account, prefix)
         raise
@@ -637,7 +594,7 @@ def check_no_exclusive(run_root, account, own_prefix):
 
 
 def claim_stem(state_dir, prefix, stem):
-    """MUST 3: the stem the plan gave the job is claimed by an exclusive create and is single-use. It must be a box stem of THIS lane. Call it under the lane lock."""
+    """MUST 3: the stem the plan gave the job is claimed by an exclusive create and is single-use. It must be a box stem of THIS lane. """
     m = STEM_RE.fullmatch(stem) if isinstance(stem, str) else None
     if not PREFIX_RE.fullmatch(prefix or "") or not m or m.group(1) != prefix:
         raise Refused("%r is not a box stem of lane %r" % (stem, prefix))
@@ -650,7 +607,7 @@ def claim_stem(state_dir, prefix, stem):
 
 
 def claim_run(state_dir, prefix, n):
-    """MUST 3: the run id is made by an exclusive create and is single-use. Returns the stem (prefix + b + NN). Refuses a used id. Call it under the lane lock."""
+    """MUST 3: the run id is made by an exclusive create and is single-use. Returns the stem (prefix + b + NN). Refuses a used id. """
     if not PREFIX_RE.fullmatch(prefix or "") or not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= 99:
         raise Refused("run id %r for %r is out of range" % (n, prefix))
     stem = "%sb%02d" % (prefix, n)

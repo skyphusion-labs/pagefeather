@@ -1,0 +1,22 @@
+# tests/conformance/round
+
+The planning code of the conformance START workflow (#2761, epic #2758 item 4). Python 3 standard library only, run with `python3 -I`. No network, no credential, no cloud call.
+
+| File | What it does |
+| --- | --- |
+| `kinds.py` | The 9 kinds as a fixed list, their permission names, the five Azure hosts, token life rules (MUST 22) and the box caps (MUST 26). `Refused` carries a fixed code. |
+| `plan.py` | `make_plan(tag, sha, mode, kinds)` and `validate_plan(plan)`. Inputs are matched in code (MUST 5). `PLAN_TAG PLAN_SHA PLAN_MODE [PLAN_KINDS] python3 -I plan.py --out DIR` is the command line (environment only). |
+| `sha.py` | The sha gate as pure functions (MUST 3): 40 hex, `is_merged`, `above_floor`, `check_sha`. `FLOOR_SHA` is a placeholder until the lead pins it; until then every `check_sha` refuses `FLOOR_UNPINNED`. |
+| `build_kinds.py` | Permission names to group ids; a name the listing does not hold exactly once is a refusal and nothing is written. |
+| `check_kinds.py` | Token life against the arm budget, Browser Run Write, Azure kind against `mysql_host`. |
+| `render.py` | The job text of every planned job through `preflight.build_text` (in a child process, because importing preflight blocks the network), plus a sha256 per job and a receipt check. |
+| `collect.py` | `run_collect(store, ops, now)`: one COLLECT pass (verify, deadline, revoke before fetch, scan, classify, teardown, one re-run, close). `classify.py` scoring and ends; `cstate.py` COLLECT's signed state; `results.py` rows, artifact schema and the results PR; `collect_io.py`, `r2.py`, `app_auth.py` the outside world; `collect_main.py` the two job entry points; `rfakes.py` the round fakes. Failure classes: runbook section 12. |
+| `teardown.py` | COLLECT's owned-delete rule (#2762): a Vultr DELETE only after the label read by id just before is `pfbox-<stem>` of a stem in the verified record; an Azure rule only when its name is the stem on one of the five fixed hosts of the stem's lane; a box token by id with its name `<stem>-cf`. Every item is read back; one not proven gone is KEPT. Leftovers are found by LISTING with the grammar. `fakes.py` is the fake the tests drive it with. |
+
+Stem grammar: `^cq[a-z0-9]{4}[pw]-b[0-9]{2}$` (for example `cq7k2mp-b01`).
+
+Token life is the arm budget (the `box-job.sh` formula) plus 3600 s, at most 24 h. A round gives each suite arm 14400 s. The canary gives 1800 s, the smallest value `box-job.sh` accepts (line 627), and keeps every arm of every job.
+
+Limits, stated: the fixed host set and caps are copies of `broker/parallel.py` values, not read from it (the broker is being refactored in parallel); a drift between them is not tested here. `box-job.sh` still refuses a `SITE_TAG` that is not 2 letters, 4 digits and an optional letter, so a `cq` tag needs that rule widened in the box code before a real box runs. The rendered text of a job is about 117 KB, under the broker `MAX_JOB_BYTES` (262144); the preflight, not this package, checks that.
+
+Tests: `plan_test.py`, `sha_test.py` and `teardown_test.py`, wired in `.github/workflows/ci.yml` next to `preflight-test.py`.

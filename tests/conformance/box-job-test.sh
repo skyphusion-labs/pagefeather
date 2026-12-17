@@ -735,7 +735,7 @@ R=$T/p-nopf; mkroot "$R" "$here"; rm -rf "$R/pf"; prerun "$R" "$here/box-job.sh"
 ok "m2: no clone (the real box at this point): exit 19, no API call, /root/out holds only STOP.txt and it names the refusal" "$(refused "$R" && [ "$(ls "$R/out")" = STOP.txt ] && grep -q 'site name bl1203pc1202 contains pc1202' "$R/out/STOP.txt" && grep -q 'exit 19' "$R/out/STOP.txt" && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/m2.sh" 'trap - EXIT; find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null' ':'
 R=$T/m-p-nopf; mkroot "$R" "$here"; rm -rf "$R/pf"; prerun "$R" "$T/m/m2.sh" SITE_WP=bl1203pc1202
-ok "MUTANT the finalize trap stays armed (the old path): the run ends exit 20 with the reason 'no scan.py/redact.py', not 19 (the test can go red)" "$([ "$(cat "$R/rc")" = 20 ] && grep -q 'no scan.py' "$R/out/STOP.txt" && ! grep -q 'pc1202' "$R/out/STOP.txt" && echo 0 || echo 1)"
+ok "MUTANT the finalize trap stays armed (the old path): the run ends exit 20 with the reason 'no scan.py/redact.py', not 19 (the test can go red)" "$([ "$(cat "$R/rc")" = 20 ] && grep -q 'no scan.py' "$R/out/STOP.txt" && ! grep -q 'exit 19' "$R/out/STOP.txt" && echo 0 || echo 1)"
 
 echo "-- RV-1685 m5: the creds.env key names are an allowlist; any other key refuses the job"
 R=$T/k-stray; mkroot "$R" "$here"; mysql_creds "$R"; echo 'MYSQL_USER=wpadminFIXTURE' >> "$R/creds.env"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=a WP_STORE=preloaded  # gitleaks:allow (a planted fake)
@@ -967,11 +967,16 @@ echo "-- SITE_TAG is an input with a strict pattern (default bl1203); pc1202 sta
 R=$T/t-ok; mkroot "$R" "$here"; mysql_creds "$R" cf1209a; sed -i.bak 's/bl1203b/cf1209b/; s/bl1203c/cf1209c/' "$R/creds.env"
 prerun "$R" "$here/box-job.sh" SITE_TAG=cf1209 SITE_WP=cf1209a SITE_WC=cf1209b SITE_WCAPI=cf1209c SITE_KIND=a WP_STORE=preloaded
 ok "SITE_TAG=cf1209 with cf1209 site and database names passes the preflight (reaches apt-get)" "$(wentOn "$R")"
+for t in cq7k2mp cq7k2mw; do   # the automated round tag (#2761): accepted with its own site and database names
+  R=$T/t-cq-$t; mkroot "$R" "$here"; mysql_creds "$R" "${t}a"; sed -i.bak "s/bl1203b/${t}b/; s/bl1203c/${t}c/" "$R/creds.env"
+  prerun "$R" "$here/box-job.sh" SITE_TAG=$t SITE_WP=${t}a SITE_WC=${t}b SITE_WCAPI=${t}c SITE_KIND=a WP_STORE=preloaded
+  ok "SITE_TAG=$t (the automated round form) passes the preflight (reaches apt-get)" "$(wentOn "$R")"
+done
 R=$T/t-def; mkroot "$R" "$here"; prerun "$R" "$here/box-job.sh"
 ok "the default tag is unchanged: with no SITE_TAG the default site names (bl1203a, b, c) pass the preflight" "$([ -s "$R/apicalls" ] && grep -q 'tier b-dosql' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/t-dbold; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" SITE_TAG=cf1209 SITE_WP=cf1209a SITE_WC=cf1209b SITE_WCAPI=cf1209c SITE_KIND=a WP_STORE=preloaded
 ok "SITE_TAG=cf1209 with bl1203 database names is refused (the tag is in the database-name guard)" "$(refused "$R" && grep -q 'MYSQL_DATABASE_WP' "$R/out/STOP.txt" && echo 0 || echo 1)"
-for t in pc1202 BL1203 bl12033 b1203 'bl1203;x' ''; do
+for t in pc1202 BL1203 bl12033 b1203 'bl1203;x' cq7k2mpx CQ7K2MP cq7k-mp cq7 cq7k2m cq7k2ml ''; do
   R=$T/t-bad-$t; mkroot "$R" "$here"; prerun "$R" "$here/box-job.sh" SITE_TAG="$t"
   case "$t" in "") exp=0;; *) exp=1;; esac
   if [ -z "$t" ]; then ok "an empty SITE_TAG (the shell default) is the bl1203 default" "$(wentOn "$R")"; else ok "SITE_TAG=[$t] is refused before any API call" "$(refused "$R" && grep -q 'SITE_TAG' "$R/out/STOP.txt" && echo 0 || echo 1)"; fi
@@ -1719,6 +1724,59 @@ ok "UPG2: the paid-dosql redeploy is VARIANT=b-dosql on the site's own NAME" "$(
 mutate "$here/box-job.sh" "$T/m/upg1.sh" '      approach-a|paid-dosql) deploy_site' '      approach-a) deploy_site'
 D=$T/m-upg; redeploy "$T/m/upg1.sh" "$D" paid-dosql
 ok "MUTANT paid-dosql falls to the default arm again: UPG1 goes red (deploy/wfp/site update runs, deploy.sh does not)" "$(grep -q '^wfp-site update' "$D/calls" && ! grep -q '^deploy.sh ' "$D/calls" && echo 0 || echo 1)"
+echo "-- mr1214 import arm (c15, 2026-12-16): the updates carry CONFORMANCE=on, the Turnstile pair and WOO_ACTIVE=1, and the plain update the recorded secret"
+imparm() {  # imparm <script> <dir>: the real import_arm_run; edges stubbed; deploy/wfp/site is a stand-in that applies the REAL deploy/conformance.sh check, a recorded-secret rule and a woocommerce-in-the-build rule
+  local sc=$1 D=$2
+  mkdir -p "$D/pf/deploy/wfp" "$D/stage" "$D/content/wp-content" "$D/state"
+  printf 'SQL\n' | gzip > "$D/sample-store.sql.gz"
+  cat > "$D/pf/deploy/wfp/site" <<'EOT'
+#!/bin/bash
+cmd=$1; name=$2; st=$BOX_D/state
+echo "$cmd conf=${CONFORMANCE:-} throw=${THROWAWAY:-} secret=${TURNSTILE_SECRET:+SET} woo=${WOO_ACTIVE:-} repl=${REPLACE_INPUTS:-} mu=${IMPORT_MU_PLUGINS:+SET} pc=${POST_CHECK:-}" >> "$BOX_D/calls"
+case $cmd in
+  import)
+    [ -z "${DRY_RUN:-}" ] || exit 1
+    [ -e "$st/woo" ] || { echo "NOT IN THE BUILD (the site will not look or work the same): plugin woocommerce/woocommerce.php"; exit 1; }
+    : > "$st/imported"; exit 0 ;;
+  update)
+    . "$BOX_REPO/deploy/conformance.sh"
+    if [ -e "$st/conf" ] && [ -z "${IMPORT_MU_PLUGINS:-}" ]; then IMPORT_MU_PLUGINS=pf-conformance-throwaway.php; fi   # the recorded inputs
+    ROOT=$BOX_REPO conformance_check "$name" || exit 2
+    if [ -e "$st/secret" ] && [ -z "${TURNSTILE_SECRET:-}" ]; then echo "  settings: a required secret is missing from this run: export it, or drop it on purpose with DROP_SETTINGS" >&2; exit 2; fi
+    [ -n "${IMPORT_MU_PLUGINS:-}" ] && : > "$st/conf"
+    [ "${WOO_ACTIVE:-}" = 1 ] && : > "$st/woo"
+    if [ "${POST_CHECK:-1}" = 0 ]; then echo "site $name: the post-install check is SKIPPED (POST_CHECK=0)"
+    elif [ ! -e "$st/imported" ]; then echo "FAIL product page: GET /wp-json/wc/store/v1/products answered [404] (WooCommerce is on); no product page to check"; echo "site $name: UPDATED, but the post-install check FAILED" >&2; exit 1; fi
+    exit 0 ;;
+esac
+EOT
+  chmod +x "$D/pf/deploy/wfp/site"
+  ( export BOX_D=$D BOX_REPO=$here/../..; ROOT=$D; PFD=$D/pf; O=$D/stage; C=tests/conformance; SITE_WP=bl1203a; SUB=s; TS="TURNSTILE_LOGIN=off TURNSTILE_LOSTPASSWORD=off TURNSTILE_SITEKEY=1x00000000000000000000AA TURNSTILE_SECRET=1x0000000000000000000000000000000AA"
+    eval "$(fn "$sc" import_arm_run)"
+    log() { :; }; jobfail() { echo "$*" >> "$D/jobfails"; }; mysql_env() { :; }; stack_env() { :; }; tmo() { shift; "$@"; }
+    site_url() { echo https://bl1203a.s.workers.dev; }
+    addsite() { : > "$D/state/secret"; return 0; }
+    bash() { echo "IMPORT_CONTENT=$D/content/wp-content IMPORT_PLUGINS='wp-mail-logging' IMPORT_MU_PLUGINS='pf-conformance-throwaway.php pf-conformance-gaps.php'"; }
+    curl() { case "$*" in *-w*) printf 200;; *) printf 'HTTP/1.1 200 OK\r\nX-WP-Total: 2609\r\n';; esac; }
+    import_arm_run; echo $? > "$D/rc" ) > "$D/harness.out" 2>&1
+}
+D=$T/imp-ok; imparm "$here/box-job.sh" "$D"
+ok "IMP1: with the fixes every step passes (add, update, import, plain update; no job failure)" "$([ "$(cat "$D/rc")" = 0 ] && [ ! -s "$D/jobfails" ] && grep -q '^update with IMPORT_\* and REPLACE_INPUTS=1: rc 0$' "$D/stage/import-result.txt" && grep -q '^site import: rc 0$' "$D/stage/import-result.txt" && grep -q '^plain update after the import: rc 0$' "$D/stage/import-result.txt" && echo 0 || echo 1)"
+ok "IMP2: the content update carries CONFORMANCE=on, THROWAWAY=1, the Turnstile secret, WOO_ACTIVE=1 and REPLACE_INPUTS=1" "$(grep -q '^update conf=on throw=1 secret=SET woo=1 repl=1 mu=SET pc=0$' "$D/calls" && echo 0 || echo 1)"
+ok "IMP3: the plain update carries CONFORMANCE=on, THROWAWAY=1 and the Turnstile secret, and NO WOO_ACTIVE and no REPLACE_INPUTS (the recorded inputs are used)" "$(grep -q '^update conf=on throw=1 secret=SET woo= repl= mu= pc=$' "$D/calls" && echo 0 || echo 1)"
+ok "IMP4: the skip of the post-install check is recorded in import-result.txt, and the plain update after the import ran the check (no skip line in its log)" "$(grep -q '^update: post-install check SKIPPED on purpose' "$D/stage/import-result.txt" && ! grep -q SKIPPED "$D/stage/import-plain-update.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/imp1.sh" 'eval "export $line $TS"; export CONFORMANCE=on THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1 REPLACE_INPUTS=1 POST_CHECK=0;' 'eval "export $line"; export REPLACE_INPUTS=1;'
+D=$T/m-imp1; imparm "$T/m/imp1.sh" "$D"
+ok "MUTANT the update as it was (c15): refused (rc 2), 'needs CONFORMANCE=on', then the import fails too" "$([ -s "$D/jobfails" ] && grep -q '^update with IMPORT_\* and REPLACE_INPUTS=1: rc 2$' "$D/stage/import-result.txt" && grep -q 'needs CONFORMANCE=on' "$D/stage/import-update.log" && grep -q '^site import: rc 1$' "$D/stage/import-result.txt"; echo $?)"
+mutate "$here/box-job.sh" "$T/m/imp4.sh" ' REPLACE_INPUTS=1 POST_CHECK=0;' ' REPLACE_INPUTS=1;'
+D=$T/m-imp4; imparm "$T/m/imp4.sh" "$D"
+ok "MUTANT no POST_CHECK=0 on the content update (c16): its post-install check fails (rc 1, 404), the skip line is missing and the arm fails" "$(grep -q '^update with IMPORT_\* and REPLACE_INPUTS=1: rc 1$' "$D/stage/import-result.txt" && grep -q 'post-install check FAILED' "$D/stage/import-update.log" && grep -q 'skip line was not printed' "$D/jobfails"; echo $?)"
+mutate "$here/box-job.sh" "$T/m/imp2.sh" 'eval "export $TS"; export CONFORMANCE=on THROWAWAY=1; stack_env' 'stack_env'
+D=$T/m-imp2; imparm "$T/m/imp2.sh" "$D"
+ok "MUTANT the plain update as it was (c15): refused (rc 2), the arm fails with the plain-update line" "$(grep -q '^plain update after the import: rc 2$' "$D/stage/import-result.txt" && grep -q 'the plain update after the import exit 2' "$D/jobfails"; echo $?)"
+mutate "$here/box-job.sh" "$T/m/imp3.sh" 'THROWAWAY=1 OBSERVABILITY=1 BUILD=1 WOO_ACTIVE=1 REPLACE_INPUTS=1 POST_CHECK=0;' 'THROWAWAY=1 OBSERVABILITY=1 BUILD=1 REPLACE_INPUTS=1 POST_CHECK=0;'
+D=$T/m-imp3; imparm "$T/m/imp3.sh" "$D"
+ok "MUTANT no WOO_ACTIVE=1 on the update: woocommerce is not in the build, the import is refused (rc 1)" "$(grep -q '^site import: rc 1$' "$D/stage/import-result.txt" && grep -q 'NOT IN THE BUILD' "$D/stage/import-run.log"; echo $?)"
 echo "== mr1214 azdb: the box makes its own databases and users (MYSQL_PROVIDER=azure), and finalize drops them"
 AZMADE=MADEpwCANARY0123456789abcdefghijklmnop   # the password the stand-in site_db.py hands back
 azroot() {  # azroot <root> [host]: a box root whose creds.env is the broker's key set, with a stand-in deploy/azure-mysql/site_db.py that logs every call and writes the credential file
@@ -1875,7 +1933,463 @@ ok "AZD17: the job sets ulimit -c 0 before its first output redirect (no core fi
 mutate "$here/box-job.sh" "$T/m/ul.sh" 'ulimit -c 0   # no core dump' ': # no core dump'
 ok "MUTANT ulimit -c 0 removed: AZD17 goes red" "$(ulim "$T/m/ul.sh" && echo 1 || echo 0)"
 
+echo "== mr1214 boxstack (#2548): a broker-named box makes its own state bucket and shared pieces, in order, and removes them after its sites"
+BRK="$here/broker"
+bsnames() {  # bsnames <stem>: the creds.env name lines of the REAL producer, parallel.box_env(stem) (the broker's own key set, never an invented one)
+  python3 -I - "$BRK" "$1" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import parallel
+for k, v in sorted(parallel.box_env(sys.argv[2]).items()):
+    print("%s=%s" % (k, v))
+PY
+}
+bsroot() {  # bsroot <root> <budget answer> [stem]: a box root with the broker's creds, a fake curl for the Cloudflare API, and stand-ins with the REAL call shape of state-bucket.sh, up.sh, down.sh, r2_temp.py, r2-empty.sh; every call lands in <root>/order.log
+  local r=$1 ans=$2 stem=${3:-mr1214w-b02}
+  mkroot "$r" "$here"; mkdir -p "$r/bin" "$r/api" "$r/pf/deploy/variants"
+  bsnames "$stem" >> "$r/creds.env"; printf '%s\n' "$ans" > "$r/budget.answer"; : > "$r/order.log"
+  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$r/bin/timeout"; chmod +x "$r/bin/timeout"
+  cat > "$r/bin/curl" <<'EOT'
+#!/usr/bin/env python3
+import json, os, re, sys
+r = os.environ["BOX_ROOT"]; api = r + "/api"
+argv = sys.argv[1:]
+open(r + "/argv.log", "a").write(" ".join(argv) + "\n")
+method, body, cfg, url, i = "GET", "", "", "", 0
+while i < len(argv):
+    a = argv[i]
+    if a in ("-X", "-d", "-K", "-m", "-w", "-H"):
+        v = argv[i + 1]
+        if a == "-X": method = v
+        if a == "-d": body = v
+        if a == "-K": cfg = v
+        i += 2; continue
+    if a.startswith("http"): url = a
+    i += 1
+auth = ""
+if cfg:
+    try: auth = open(cfg).read()
+    except OSError: pass
+m = re.match(r"https://api\.cloudflare\.com/client/v4/accounts/[0-9a-f]{32}/(.*)$", url)
+def out(code, ok=True):
+    sys.stdout.write(json.dumps({"success": ok}) + "\n%d" % code)
+    sys.exit(0)
+if not m:
+    open(r + "/order.log", "a").write("curl unmodelled %s\n" % url); out(404, False)
+p = m.group(1)
+open(r + "/order.log", "a").write("api %s %s auth=%s\n" % (method, p, "ok" if "Bearer " + os.environ.get("CLOUDFLARE_API_TOKEN", "?") in auth else "BAD"))
+b = re.match(r"r2/buckets/([a-z0-9-]+)$", p)
+if p == "r2/buckets" and method == "POST":
+    if os.path.exists(api + "/create.fail"): out(500, False)
+    n = json.loads(body)["name"]
+    if os.path.exists(api + "/bucket." + n): out(409, False)
+    open(api + "/bucket." + n, "w").close(); out(200)
+if b and method == "GET": out(200 if os.path.exists(api + "/bucket." + b.group(1)) else 404, os.path.exists(api + "/bucket." + b.group(1)))
+if b and method == "DELETE":
+    if not os.path.exists(api + "/bucket.nodelete") and os.path.exists(api + "/bucket." + b.group(1)): os.remove(api + "/bucket." + b.group(1))
+    out(200)
+km = re.match(r"storage/kv/namespaces\?per_page=100&page=([0-9]+)$", p)
+if km and method == "GET":   # the KV namespace list: one namespace titled by the file api/kvns (the title is its content) when the test left one; api/kvlist.fail makes it fail
+    if os.path.exists(api + "/kvlist.fail"): out(500, False)
+    res = [{"id": "9d3c41aa0123456789abcdef01234567", "title": open(api + "/kvns").read()}] if os.path.exists(api + "/kvns") else []
+    sys.stdout.write(json.dumps({"success": True, "result": res, "result_info": {"page": 1, "total_pages": 1}}) + "\n200"); sys.exit(0)
+lm = re.match(r"workers/dispatch/namespaces/[a-z0-9-]+/scripts\?per_page=1000$", p)
+if lm and method == "GET":   # the namespace script list: the user Workers the test made (api/up.site-<name>); api/read.fail makes it fail
+    if os.path.exists(api + "/read.fail"): out(500, False)
+    sys.stdout.write(json.dumps({"success": True, "result": [{"id": f[3:]} for f in sorted(os.listdir(api)) if f.startswith("up.site-")]}) + "\n200"); sys.exit(0)
+sm = re.match(r"workers/(scripts/wp-|dispatch/namespaces/[a-z0-9-]+/scripts/site-)([a-z0-9]+)$", p)
+if sm and method == "GET":   # one site's dispatcher and user Worker: there only when the test made api/up.<name>; api/read.fail makes the read fail
+    if os.path.exists(api + "/read.fail"): out(500, False)
+    if sm.group(1) != "scripts/wp-" and os.path.exists(api + "/ghost") and not os.path.exists(api + "/up.site-" + sm.group(2)):   # canary c11: the API answers 200 with an EMPTY record for a script that is not there
+        sys.stdout.write(json.dumps({"success": True, "result": {}}) + "\n200"); sys.exit(0)
+    nm = ("wp-" if sm.group(1) == "scripts/wp-" else "site-") + sm.group(2)
+    out(200 if os.path.exists(api + "/up." + nm) else 404, os.path.exists(api + "/up." + nm))
+if re.match(r"(workers/dispatch/namespaces/[a-z0-9-]+|workers/scripts/[a-z0-9-]+|storage/kv/namespaces/[0-9a-f]+)$", p) and method == "GET":
+    out(200 if os.path.exists(api + "/shared") else 404, os.path.exists(api + "/shared"))
+open(r + "/order.log", "a").write("curl unmodelled %s %s\n" % (method, p)); out(404, False)
+EOT
+  chmod +x "$r/bin/curl"
+  printf 'purge_budget_present() { cat "$BOX_ROOT/budget.answer" 2>/dev/null || echo unknown; }\n' >> "$r/pf/deploy/wfp/lib.sh"
+  cat > "$r/pf/deploy/wfp/state-bucket.sh" <<'EOT'
+#!/bin/bash
+echo "state-bucket $1 bucket=${STATE_BUCKET:-${WFP_STATE_BUCKET:-}} token=${CLOUDFLARE_API_TOKEN:+SET}" >> "$BOX_ROOT/order.log"
+[ "$1" != check ] || exit "$(cat "$BOX_ROOT/sb.check.rc" 2>/dev/null || echo 0)"
+exit 0
+EOT
+  cat > "$r/pf/deploy/wfp/up.sh" <<'EOT'
+#!/bin/bash
+# the REAL call shape: SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0, the stack names from stack_env, the AWS key for WFP_STATE=r2, the resident flag
+echo "up SITES=$SITES BUILD=$BUILD CHECK=$CHECK CACHE_PROBE=$CACHE_PROBE WFP_STATE=$WFP_STATE RESIDENT=${PURGE_BUDGET_RESIDENT:-} NAMESPACE=$NAMESPACE WFP_OUTBOUND=$WFP_OUTBOUND WFP_SITEMAP_TITLE=$WFP_SITEMAP_TITLE WFP_PROBE=$WFP_PROBE WFP_STATE_BUCKET=$WFP_STATE_BUCKET AWS=${AWS_ACCESS_KEY_ID:+SET}${AWS_SECRET_ACCESS_KEY:+SET} ZONE=${WFP_ZONE_ID:-none} cwd=$(basename "$PWD")" >> "$BOX_ROOT/order.log"
+[ ! -e "$BOX_ROOT/up.kvleft" ] || printf %s "$WFP_SITEMAP_TITLE" > "$BOX_ROOT/api/kvns"
+[ ! -e "$BOX_ROOT/up.fail" ] || exit 1
+: > "$BOX_ROOT/api/shared"; printf %s 9d3c41aa0123456789abcdef01234567 > "$BOX_ROOT/tfvals/kv_namespace_id"
+EOT
+  cat > "$r/pf/deploy/wfp/down.sh" <<'EOT'
+#!/bin/bash
+echo "down SITES=[${SITES-unset}] CACHE_PROBE=${CACHE_PROBE:-} RESIDENT=${PURGE_BUDGET_RESIDENT:-} NAMESPACE=$NAMESPACE WFP_STATE_BUCKET=$WFP_STATE_BUCKET" >> "$BOX_ROOT/order.log"
+[ ! -e "$BOX_ROOT/down.eatbudget" ] || echo no > "$BOX_ROOT/budget.answer"
+[ ! -e "$BOX_ROOT/down.fail" ] || exit 1
+rm -f "$BOX_ROOT/api/shared"
+EOT
+  cat > "$r/pf/deploy/wfp/site" <<'EOT'
+#!/bin/bash
+[ "$1" = remove ] || exit 2
+echo "site remove $2 KIND=${KIND:-unset}" >> "$BOX_ROOT/order.log"
+[ ! -e "$BOX_ROOT/site.nosite" ] || echo "no site $2: nothing to remove" >&2
+[ ! -e "$BOX_ROOT/site.rc" ] || exit "$(cat "$BOX_ROOT/site.rc")"
+EOT
+  printf '#!/usr/bin/env python3\nimport os, sys\nopen(os.environ["BOX_ROOT"] + "/order.log", "a").write("r2_temp %%s\\n" %% " ".join(sys.argv[1:3]))\nopen(sys.argv[4], "w").write("R2_KEY_ID=k\\nR2_SECRET=s\\nR2_SESSION_TOKEN=t\\n")\n' > "$r/pf/deploy/wfp/r2_temp.py"
+  printf '#!/bin/bash\necho "empty $1 $2 cred=$([ -s "${R2_CRED_FILE:-}" ] && echo yes || echo no)" >> "$BOX_ROOT/order.log"\n' > "$r/pf/deploy/variants/r2-empty.sh"
+  chmod +x "$r/pf/deploy/wfp/state-bucket.sh" "$r/pf/deploy/wfp/up.sh" "$r/pf/deploy/wfp/down.sh" "$r/pf/deploy/wfp/site" "$r/pf/deploy/wfp/r2_temp.py" "$r/pf/deploy/variants/r2-empty.sh"
+  cat > "$r/body.sh" <<'EOT'
+broker_names; load_creds; export AWS_ACCESS_KEY_ID=tidAWSkeyid0123 AWS_SECRET_ACCESS_KEY=sekAWSsecretCANARY0123456789  # gitleaks:allow (a planted fake)
+box_stack_make; echo $? > "$BOX_ROOT/make.rc"
+if [ "$(cat "$BOX_ROOT/make.rc")" = 0 ] && ! standalone; then sitemap_guard; echo $? > "$BOX_ROOT/guard.rc"; fi
+[ -z "${BS_SITES:-}" ] || ADDED=" $BS_SITES"
+EOT
+}
+bsrun() { local r=$1 sc=$2; shift 2; run "$r" "$sc" PATH="$r/bin:$PATH" BOX_GONE_WAIT_S=0 "$@"; }
+ordered() {  # ordered <file> <pattern>...: each pattern matches a line AFTER the line the previous one matched (fixed strings)
+  local f=$1 prev=0 p n; shift
+  for p in "$@"; do n=$(tail -n +$((prev + 1)) "$f" 2>/dev/null | grep -nF -m1 -- "$p" | cut -d: -f1); [ -n "$n" ] || return 1; prev=$((prev + n)); done
+}
+nlog() { grep -cF -- "$2" "$1/order.log" 2>/dev/null || true; }
+BSN=mr1214w-b02; BSB=$BSN-state
+# --- (a) and (c): the WfP tier b-dosql, one site: bucket, then shared, then the guard; and finalize the other way round after the site
+R=$T/bs-a; bsroot "$R" yes; BS_SITES=mr1214wb02a bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql BS_SITES=mr1214wb02a
+ok "BS1: the broker's key set is the REAL one (parallel.box_env gives NAMESPACE, WFP_OUTBOUND, WFP_SITEMAP_TITLE, WFP_PROBE, WFP_STATE_BUCKET) and creds.env carries all five" "$([ "$(grep -cE '^(NAMESPACE|WFP_OUTBOUND|WFP_SITEMAP_TITLE|WFP_PROBE|WFP_STATE_BUCKET)=' "$R/creds.env")" = 5 ] && grep -qx "WFP_STATE_BUCKET=$BSB" "$R/creds.env" && echo 0 || echo 1)"
+ok "BS2 (a): the bucket is read (404), created, hardened and checked, THEN the shared pieces are made by up.sh, and the site map guard then read the new id (guard exit 0)" "$(ordered "$R/order.log" "api GET r2/buckets/$BSB" "api POST r2/buckets" "state-bucket harden" "state-bucket check" "up SITES=none" && [ "$(cat "$R/make.rc")" = 0 ] && [ "$(cat "$R/guard.rc")" = 0 ] && grep -q 'site map id 9d3c41aa\.\.\. is not the production one' "$R/job.raw" "$R/out/job.log" 2>/dev/null && echo 0 || echo 1)"
+ok "BS3: up.sh runs with the product's call shape: SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 WFP_STATE=r2, the broker's five names, the AWS key pair, no SaaS zone, the resident flag, in the clone" "$(grep -qF "up SITES=none BUILD=0 CHECK=0 CACHE_PROBE=0 WFP_STATE=r2 RESIDENT=1 NAMESPACE=$BSN WFP_OUTBOUND=wp-wfp-$BSN WFP_SITEMAP_TITLE=$BSN WFP_PROBE=wp-wfp-probe-$BSN WFP_STATE_BUCKET=$BSB AWS=SETSET ZONE=none cwd=pf" "$R/order.log" && echo 0 || echo 1)"
+ok "BS4: state-bucket.sh named THIS box's bucket and had the token (positive control); the API token reached curl only by the config pipe: the canary is in no argv, and the fake saw it in the config (auth=ok)" "$(grep -qF "state-bucket harden bucket=$BSB token=SET" "$R/order.log" && ! grep -q "$CF" "$R/argv.log" && grep -q 'auth=ok' "$R/order.log" && ! grep -q 'auth=BAD' "$R/order.log" && echo 0 || echo 1)"
+ok "BS5 (c): finalize removes the site FIRST, then the shared pieces (down.sh scoped to the box: no site, no cache probe, the purge budget kept), then empties the bucket (temporary credential, then r2-empty) and deletes it" "$(ordered "$R/order.log" "site remove mr1214wb02a" "down SITES=[] CACHE_PROBE=0 RESIDENT=1 NAMESPACE=$BSN" "r2_temp mint $BSB" "empty https://32ce15b8c0ffee001122334455667788.r2.cloudflarestorage.com $BSB cred=yes" "api DELETE r2/buckets/$BSB" && echo 0 || echo 1)"
+ok "BS6 (c): every removal read back gone (namespace, outbound, probe, site map: HTTP 404; the bucket: 404), the resident purge budget still reads present, nothing is left, finalize exit 0, and no call names pf-purge-budget" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && [ ! -e "$R/api/bucket.$BSB" ] && grep -q "read-back: state bucket $BSB is gone" "$R/out/job.log" && grep -q "read-back: namespace $BSN is gone" "$R/out/job.log" && ! grep -q 'pf-purge-budget' "$R/order.log" && echo 0 || echo 1)"
+ok "BS7: resources.txt names the bucket and the shared pieces before any create (names only)" "$(mkdir -p "$R/x" && tar -xzf "$R/out/out.tgz" -C "$R/x" && grep -qF "r2-bucket $BSB" "$R/x/resources.txt" && grep -qF "dispatch-namespace $BSN" "$R/x/resources.txt" && echo 0 || echo 1)"
+# --- (b): the resident is absent or unreadable: refused before ANY create
+for ans in no unknown; do
+  R=$T/bs-b-$ans; bsroot "$R" $ans; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+  ok "BS8 (b): pf-purge-budget reads $ans: the make is refused (rc 1) BEFORE any create (no POST, no state-bucket, no up.sh), nothing is recorded, and finalize removes nothing" "$([ "$(cat "$R/make.rc")" = 1 ] && [ "$(nlog "$R" 'api POST')" = 0 ] && [ "$(nlog "$R" 'state-bucket')" = 0 ] && [ "$(nlog "$R" 'up SITES')" = 0 ] && [ ! -e "$R/box-stack.txt" ] && [ "$(nlog "$R" 'api DELETE')" = 0 ] && [ "$(nlog "$R" 'down SITES')" = 0 ] && [ "$(cat "$R/rc")" = 0 ] && grep -q 'pf-purge-budget does not read as present' "$R/box.log" "$R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+done
+# a tier with no shared pieces (paid-dosql) makes the bucket only; the resident is not its business
+R=$T/bs-sa; bsroot "$R" no; bsrun "$R" "$here/box-job.sh" SITE_KIND=paid-dosql
+ok "BS9: paid-dosql (no WfP stack): the bucket is made and removed, up.sh and down.sh never run, and the resident check is not asked" "$([ "$(cat "$R/make.rc")" = 0 ] && ordered "$R/order.log" "api POST r2/buckets" "state-bucket harden" "state-bucket check" "api DELETE r2/buckets/$BSB" && [ "$(nlog "$R" 'up SITES')" = 0 ] && [ "$(nlog "$R" 'down SITES')" = 0 ] && [ ! -e "$R/api/bucket.$BSB" ] && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+# a job the broker did not name makes nothing and removes nothing
+R=$T/bs-nb; bsroot "$R" yes; sed -i.bak -E '/^(NAMESPACE|WFP_OUTBOUND|WFP_SITEMAP_TITLE|WFP_PROBE|WFP_STATE_BUCKET)=/d' "$R/creds.env"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS10: a job with no broker names (no WFP_STATE_BUCKET) makes nothing and removes nothing: no API call, no stand-in call" "$([ "$(cat "$R/make.rc")" = 0 ] && [ ! -s "$R/order.log" ] && [ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+# --- (d): a name this box does not own is refused, and finalize removes nothing
+bsd() {  # bsd <label> <sed edit of creds.env> [pre-existing bucket]: one refused name
+  local R=$T/bs-d-$1; bsroot "$R" yes; sed -i.bak -E "$2" "$R/creds.env"; [ -z "${3:-}" ] || : > "$R/api/bucket.$3"
+  bsrun "$R" "${BS_SC:-$here/box-job.sh}" SITE_KIND=b-dosql
+  BSD_R=$R
+}
+bsd_ok() { [ "$(cat "$BSD_R/make.rc")" = 1 ] && [ "$(nlog "$BSD_R" 'api POST')" = 0 ] && [ "$(nlog "$BSD_R" 'state-bucket')" = 0 ] && [ "$(nlog "$BSD_R" 'up SITES')" = 0 ] && [ "$(nlog "$BSD_R" 'api DELETE')" = 0 ] && [ ! -e "$BSD_R/box-stack.txt" ]; }
+bsd prod 's/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=wp-on-cf-tfstate/'
+ok "BS11 (d): the PRODUCTION bucket name wp-on-cf-tfstate is refused: no create, no harden, no up, no delete" "$(bsd_ok && grep -q 'production one (wp-on-cf-tfstate)' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+bsd other 's/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=mr1214w-b03-state/'
+ok "BS12 (d): another box's bucket (mr1214w-b03-state under NAMESPACE $BSN) is refused" "$(bsd_ok && grep -q "is not $BSN-state" "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+bsd nostem 's/^NAMESPACE=.*/NAMESPACE=cf1209-wfp/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=cf1209-wfp-state/'
+ok "BS13 (d): a name that is not stem-shaped (cf1209-wfp-state under NAMESPACE cf1209-wfp) is refused" "$(bsd_ok && grep -q 'is not a box stem' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+for st in cq7k2mx-b02 cq7k2mpp-b02 CQ7K2MW-b02 cq7k2m-b02 cq7k-mw-b02; do   # stems of the automated form that are not (#2761): wrong lane, one char too long, upper case, no lane, a dash
+  bsd "badcq-$st" "s/^NAMESPACE=.*/NAMESPACE=$st/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=$st-state/"
+  ok "BS13b: the stem $st is refused (not a box stem)" "$(bsd_ok && grep -q 'is not a box stem' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+done
+R=$T/bs-okcq; bsroot "$R" yes; sed -i.bak -E "s/mr1214w-b02/cq7k2mw-b02/g" "$R/creds.env"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS13c: the automated stem cq7k2mw-b02 is accepted: the box makes its own state bucket, exactly as for mr1214w-b02" "$([ "$(cat "$R/make.rc")" = 0 ] && [ "$(nlog "$R" 'state-bucket')" != 0 ] && echo 0 || echo 1)"
+bsd exists 's/^X=Y//' "$BSB"
+ok "BS14 (d): a bucket that is THERE already is refused (404 expected), never touched, and finalize leaves it alone" "$([ "$(cat "$BSD_R/make.rc")" = 1 ] && [ "$(nlog "$BSD_R" 'api POST')" = 0 ] && [ "$(nlog "$BSD_R" 'api DELETE')" = 0 ] && [ -e "$BSD_R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+# --- failures the finalize must name, not hide
+R=$T/bs-f1; bsroot "$R" yes; : > "$R/down.fail"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS15: a down.sh that fails and leaves the namespace is exit 21 and named (NOT SHOWN GONE), and the state bucket is KEPT (its state is how a retry finds the pieces): no empty, no bucket delete" "$([ "$(cat "$R/rc")" = 21 ] && grep -q "SHARED PIECES OF $BSN NOT SHOWN GONE" "$R/out/job.log" && grep -q "state bucket $BSB KEPT" "$R/out/job.log" && [ "$(nlog "$R" 'empty ')" = 0 ] && [ "$(nlog "$R" 'api DELETE')" = 0 ] && echo 0 || echo 1)"
+R=$T/bs-f2; bsroot "$R" yes; : > "$R/api/bucket.nodelete"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS16: a bucket delete that answers 200 and does not remove it is exit 21 and named (STILL THERE), after the read-backs" "$([ "$(cat "$R/rc")" = 21 ] && grep -q "STATE BUCKET $BSB STILL THERE" "$R/out/job.log" && [ -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+R=$T/bs-f3; bsroot "$R" yes; : > "$R/down.eatbudget"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS17: if the resident purge budget no longer reads present after the box's down, finalize says so and exits 21 (the instrument that would catch a box removing it)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'pf-purge-budget no longer reads as present' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/bs-f4; bsroot "$R" yes; : > "$R/up.fail"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS18: an up.sh that fails stops the make (rc 1), and finalize still removes the bucket this box made (and runs down.sh, which finds nothing to remove)" "$([ "$(cat "$R/make.rc")" = 1 ] && ordered "$R/order.log" "up SITES=none" "down SITES=[]" "api DELETE r2/buckets/$BSB" && [ ! -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+bsorder() { awk '/^box_stack_make \|\| \{ log .* exit 25; \}/{a=NR} /sitemap_guard \|\| exit 23/ && !b{b=NR} /^stack_env \|\| /{c=NR} /^export AWS_ACCESS_KEY_ID=\$tid/{d=NR} END{exit !(a&&b&&c&&d&&c<d&&d<a&&a<b)}' "$1"; }
+ok "BS19: in the job, the make runs after the AWS key is derived and BEFORE the site map guard, and its failure is exit 25" "$(bsorder "$here/box-job.sh" && echo 0 || echo 1)"
+# --- mutants: each removes ONE rule; the matching case must go red
+BM=$T/m; mkdir -p "$BM"
+mutate "$here/box-job.sh" "$BM/bs1.sh" '    [ "$p" = yes ] || { log "pf-purge-budget does not read as present' '    true || { log "pf-purge-budget does not read as present'
+R=$T/m-bs1; bsroot "$R" no; bsrun "$R" "$BM/bs1.sh" SITE_KIND=b-dosql
+ok "MUTANT the resident check removed: BS8 goes red (a box makes the bucket and the shared pieces with no pf-purge-budget on the account)" "$([ "$(nlog "$R" 'api POST')" = 1 ] && [ "$(nlog "$R" 'up SITES')" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs2.sh" '  [ $rc = 0 ] || { log "state bucket $b: state-bucket.sh check exit' '  true || { log "state bucket $b: state-bucket.sh check exit'
+R=$T/m-bs2; bsroot "$R" yes; echo 1 > "$R/sb.check.rc"; bsrun "$R" "$BM/bs2.sh" SITE_KIND=b-dosql
+R2=$T/bs-chk; bsroot "$R2" yes; echo 1 > "$R2/sb.check.rc"; bsrun "$R2" "$here/box-job.sh" SITE_KIND=b-dosql
+ok "BS20: a state-bucket.sh check that exits 1 stops the make (rc 1, no up.sh)" "$([ "$(cat "$R2/make.rc")" = 1 ] && [ "$(nlog "$R2" 'up SITES')" = 0 ] && echo 0 || echo 1)"
+ok "MUTANT the check exit is not required: BS20 goes red (the shared pieces are made on an unhardened bucket)" "$([ "$(nlog "$R" 'up SITES')" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs3.sh" $'  box_shared_make\n}\nbox_gone()' $'  :\n}\nbox_gone()'
+R=$T/m-bs3; bsroot "$R" yes; bsrun "$R" "$BM/bs3.sh" SITE_KIND=b-dosql
+ok "MUTANT the shared pieces are not made: BS2 goes red (the site map guard cannot read an id: guard exit 1)" "$([ "$(cat "$R/guard.rc")" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs4.sh" $'  box_bucket_make || return 1\n  ! standalone || return 0\n  box_shared_make\n' $'  box_shared_make || return 1\n  box_bucket_make || return 1\n'
+R=$T/m-bs4; bsroot "$R" yes; bsrun "$R" "$BM/bs4.sh" SITE_KIND=b-dosql
+ok "MUTANT the shared pieces first: BS2 goes red (up.sh runs before the bucket exists)" "$(ordered "$R/order.log" "api POST r2/buckets" "up SITES=none" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$BM/bs5.sh" '  box_stack_drop "$live" || { bsl=1; rc=21; }' '  :'
+R=$T/m-bs5; bsroot "$R" yes; bsrun "$R" "$BM/bs5.sh" SITE_KIND=b-dosql
+ok "MUTANT finalize does not remove the box stack: BS5 and BS6 go red (the bucket and the shared pieces are left behind)" "$([ -e "$R/api/shared" ] && [ -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs6.sh" "export SITES='' CACHE_PROBE=0 PURGE_BUDGET_RESIDENT=1 && tmo \"\${BOX_SHARED_TIMEOUT:-2400}\" deploy/wfp/down.sh" "export SITES='' CACHE_PROBE=0 && tmo \"\${BOX_SHARED_TIMEOUT:-2400}\" deploy/wfp/down.sh"
+R=$T/m-bs6; bsroot "$R" yes; bsrun "$R" "$BM/bs6.sh" SITE_KIND=b-dosql
+ok "MUTANT down.sh runs without the resident flag: BS5 goes red (down.sh would remove pf-purge-budget when nothing binds it)" "$(grep -q 'down SITES=\[\] CACHE_PROBE=0 RESIDENT= ' "$R/order.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs7.sh" '  for _ in 1 2 3 4 5; do box_gone "state bucket $b" "r2/buckets/$b" && return 0;' '  for _ in 1 2 3 4 5; do true && return 0;'
+R=$T/m-bs7; bsroot "$R" yes; : > "$R/api/bucket.nodelete"; bsrun "$R" "$BM/bs7.sh" SITE_KIND=b-dosql
+ok "MUTANT the bucket read-back is not read: BS16 goes red (a bucket that is still there passes: rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs8.sh" $'remove them by hand with deploy/wfp/down.sh"\n  [ $bad = 0 ]' $'remove them by hand with deploy/wfp/down.sh"\n  true'
+R=$T/m-bs8; bsroot "$R" yes; : > "$R/down.fail"; bsrun "$R" "$BM/bs8.sh" SITE_KIND=b-dosql
+ok "MUTANT the shared read-back does not decide: BS15 goes red (a failed down.sh with the namespace still there passes: rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/api/shared" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs9.sh" 'box_owned_ok() {  # prints the refusal' 'box_owned_ok() { return 0; }; box_owned_ok_unused() {  # prints the refusal'
+for c in "prod|s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=wp-on-cf-tfstate/" "other|s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=mr1214w-b03-state/" "nostem|s/^NAMESPACE=.*/NAMESPACE=cf1209-wfp/; s/^WFP_STATE_BUCKET=.*/WFP_STATE_BUCKET=cf1209-wfp-state/"; do
+  BS_SC=$BM/bs9.sh bsd "m-${c%%|*}" "${c#*|}"
+  ok "MUTANT the owned-name rule removed: BS11 to BS13 go red for the ${c%%|*} case (a bucket is created under a name this box does not own)" "$([ "$(nlog "$BSD_R" 'api POST')" = 1 ] && echo 0 || echo 1)"
+done
+mutate "$here/box-job.sh" "$BM/bs10.sh" '  [ "$c" = 404 ] || { log "state bucket $b: the read before the create' '  true || { log "state bucket $b: the read before the create'
+BS_SC=$BM/bs10.sh bsd m-exists 's/^X=Y//' "$BSB"
+ok "MUTANT the read before the create removed: BS14 goes red (a POST goes out for a bucket that is there already)" "$([ "$(nlog "$BSD_R" 'api POST')" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/bs11.sh" $'box_stack_make || { log "the box stack' $'if ! standalone; then sitemap_guard || exit 23; fi\nbox_stack_make || { log "the box stack'
+ok "MUTANT the make moved after the guard: BS19 goes red" "$(bsorder "$BM/bs11.sh" && echo 1 || echo 0)"
+
 echo "== red path: no scan.py at the tested sha"
 R3=$T/nosc; mkroot "$R3" "$T/empty"; mkdir -p "$T/empty"; run "$R3"
 ok "fails closed: exit >= 20 and only STOP.txt" "$([ "$(cat "$R3/rc")" -ge 20 ] && [ "$(ls "$R3/out")" = STOP.txt ] && echo 0 || echo 1)"
+echo "== D1 (canary c8): a site remove that exits non-zero is live only when a read-back shows the site"
+d1() {  # d1 <root> <script> [file made under api/ before the run]: one site added, its remove exits 2
+  local r=$1; bsroot "$r" yes; echo 2 > "$r/site.rc"; [ -z "${3:-}" ] || : > "$r/api/$3"; [ "${4:-yes}" = no ] || : > "$r/site.nosite"
+  bsrun "$r" "$2" SITE_KIND=b-dosql BS_SITES=mr1214wb02a
+}
+R=$T/d1-gone; d1 "$R" "$here/box-job.sh"
+ok "D1: remove exit 2 and both reads 404: the site is not live, the stack IS removed (rc 0, shared pieces and bucket gone, down.sh ran)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && [ ! -e "$R/api/bucket.$BSB" ] && [ "$(nlog "$R" 'down SITES')" = 1 ] && ! grep -q 'STILL UP\|BOX STACK KEPT' "$R/out/job.log" && grep -q 'reads gone: not live' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/d1-disp; d1 "$R" "$here/box-job.sh" up.wp-mr1214wb02a
+ok "D1: remove exit 2 and the dispatcher still reads 200: STILL UP, the stack is KEPT, rc 21 (positive control)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/d1-user; d1 "$R" "$here/box-job.sh" up.site-mr1214wb02a
+ok "D1: remove exit 2 and the user Worker still reads 200: STILL UP, KEPT, rc 21" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/d1-fail; d1 "$R" "$here/box-job.sh" read.fail
+ok "D1: remove exit 2 and the reads FAIL (HTTP 500): counted live (STILL UP, KEPT, rc 21)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/d1-ghost; d1 "$R" "$here/box-job.sh" ghost
+ok "D4 (canary c11): the dispatcher reads 404 and the user Worker GET answers 200 with an EMPTY record (not in the list): gone, not live; the stack IS removed (rc 0, no STILL UP, no KEPT)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/shared" ] && ! grep -q 'STILL UP\|BOX STACK KEPT' "$R/out/job.log" && grep -q 'reads gone: not live' "$R/out/job.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d4.sh" 'elif oc == "200" and isinstance(o, dict) and isinstance(o.get("result"), dict): print("present" if name in ids(o["result"]) else "gone")' 'elif oc == "200": print("present")'
+R=$T/d4-mut; d1 "$R" "$BM/d4.sh" ghost
+ok "MUTANT a 200 single GET counts as present: the D4 case goes red (STILL UP, KEPT, rc 21)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'BOX STACK KEPT' "$R/out/job.log" && echo 0 || echo 1)"
+ok "D5 (canary c11): a b-dosql box tells site remove its tier (KIND=b-dosql), so a no-workspace remove does not need Hyperdrive Read" "$(grep -qF 'site remove mr1214wb02a KIND=b-dosql' "$T/d1-gone/order.log" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d5.sh" '{ [ "$SITE_KIND" != b-dosql ] || export KIND=b-dosql; } && ' ''
+R=$T/d5-mut; d1 "$R" "$BM/d5.sh"
+ok "MUTANT the tier is not passed: the D5 case goes red (KIND=unset)" "$(grep -qF 'site remove mr1214wb02a KIND=unset' "$R/order.log" && ! grep -qF 'KIND=b-dosql' "$R/order.log" && echo 0 || echo 1)"
+echo "== ernst on #2715 (B1, B2, S1) and D7"
+R=$T/b2-part; d1 "$R" "$here/box-job.sh" "" no
+ok "B2: a remove that fails, with the dispatcher and user Worker gone but NO 'no site <s>: nothing to remove' line (a part such as the media bucket may be left): STILL UP, the stack KEPT, rc 21" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/bucket.$BSB" ] && grep -q 'SITE mr1214wb02a STILL UP' "$R/out/job.log" && grep -q 'BOX STACK KEPT' "$R/out/job.log" && [ "$(nlog "$R" 'api DELETE')" = 0 ] && echo 0 || echo 1)"
+ok "B2 (positive control): the same failure WITH the exact line is clean (D1: rc 0, bucket removed)" "$([ "$(cat "$T/d1-gone/rc")" = 0 ] && [ ! -e "$T/d1-gone/api/bucket.$BSB" ] && grep -qx 'no site mr1214wb02a: nothing to remove' "$T/d1-gone/out/remove-mr1214wb02a.log" 2>/dev/null; echo $?)"
+mutate "$here/box-job.sh" "$BM/b2.sh" ' || ! grep -qxF "no site $s: nothing to remove" "$O/remove-$s.log" 2>/dev/null' ''
+R=$T/b2-mut; d1 "$R" "$BM/b2.sh" "" no
+ok "MUTANT the 'nothing to remove' line is not required: the B2 case goes red (the stack is removed, rc 0)" "$([ "$(cat "$R/rc")" = 0 ] && [ ! -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+b1() {  # b1 <root> <script> [file made before the run]: up.sh made the KV namespace (titled by the stem) and then FAILED, so no site map id was ever read
+  local r=$1; bsroot "$r" yes; : > "$r/up.fail"; : > "$r/up.kvleft"; [ -z "${3:-}" ] || : > "$r/api/$3"
+  bsrun "$r" "$2" SITE_KIND=b-dosql
+}
+R=$T/b1-left; b1 "$R" "$here/box-job.sh"
+ok "B1: up.sh made the site map KV namespace and failed: finalize finds it by title, exits 21 (not 25), names it, and KEEPS the state bucket (no empty, no bucket delete)" "$([ "$(cat "$R/rc")" = 21 ] && grep -q "the site map KV namespace $BSN is STILL THERE" "$R/out/job.log" && grep -q "state bucket $BSB KEPT" "$R/out/job.log" && [ -e "$R/api/bucket.$BSB" ] && [ "$(nlog "$R" 'empty ')" = 0 ] && [ "$(nlog "$R" 'api DELETE r2')" = 0 ] && echo 0 || echo 1)"
+R=$T/b1-list; b1 "$R" "$here/box-job.sh" kvlist.fail
+ok "B1: the KV list cannot be read (HTTP 500): NOT shown gone, the bucket is KEPT, exit 21" "$([ "$(cat "$R/rc")" = 21 ] && grep -q 'KV namespace list page 1 answered HTTP 500' "$R/out/job.log" && [ -e "$R/api/bucket.$BSB" ] && echo 0 || echo 1)"
+ok "B1 (positive control): no leftover namespace (BS18, up.sh failed and made nothing): the list reads 200 with none, the site map is gone, the bucket is removed" "$(grep -q "no KV namespace titled $BSN" "$T/bs-f4/out/job.log" && [ ! -e "$T/bs-f4/api/bucket.$BSB" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/b1.sh" 'else box_kv_title_gone "$SITEMAP_TITLE" || bad=1; fi' 'fi'
+R=$T/b1-mut; b1 "$R" "$BM/b1.sh"
+ok "MUTANT with no id the site map read-back is skipped: the B1 case goes red (the bucket is deleted with the namespace left)" "$([ ! -e "$R/api/bucket.$BSB" ] && [ "$(cat "$R/rc")" != 21 -o -e "$R/api/kvns" ] && echo 0 || echo 1)"
+bsd noprobe '/^WFP_PROBE=/d'
+ok "S1: no WFP_PROBE in creds.env (the box would fall back to the account-wide wp-probe): refused, nothing created, nothing removed" "$(bsd_ok && grep -q 'WFP_PROBE in creds.env is absent or is not' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+bsd badprobe 's/^WFP_PROBE=.*/WFP_PROBE=wp-probe/'
+ok "S1: WFP_PROBE=wp-probe (the account-wide one) is refused the same way" "$(bsd_ok && grep -q 'WFP_PROBE in creds.env is absent or is not wp-wfp-probe-' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+bsd badout 's/^WFP_OUTBOUND=.*/WFP_OUTBOUND=wp-outbound/'
+ok "S1: a WFP_OUTBOUND the stem does not own is refused" "$(bsd_ok && grep -q 'WFP_OUTBOUND in creds.env is absent or is not' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/s1.sh" '    [ "$(cred "$k")" = "$want" ] ||' '    true ||'
+BS_SC=$BM/s1.sh bsd mutprobe '/^WFP_PROBE=/d'
+ok "MUTANT the five-name check is removed: the S1 case goes red (the make goes on with no probe name)" "$(bsd_ok && echo 1 || echo 0)"
+unset BS_SC
+node_fn=$T/node_install.fn; python3 -I - "$here/box-job.sh" "$node_fn" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase() {  # nodecase <name> <curl rc> <node version or none> <npm: yes|no> [fn file] [updates before the candidate turns 24.x: 0 default, never]: the D7 function with stand-ins for curl, bash, apt-get, apt-cache, sleep, node, npm; prints rc and the calls
+  local d=$T/node-$1 fn=${5:-$node_fn} need=${6:-0}; mkdir -p "$d/bin"; : > "$d/calls"
+  printf '#!/bin/bash\necho curl >> %s/calls\nfor a; do [ "$a" = -o ] && o=$2; shift; done\n[ %s = 0 ] && cp %s/setup.sh "$o"\nexit %s\n' "$d" "$2" "$d" "$2" > "$d/bin/curl"
+  printf '#!/bin/bash\necho "apt-get $*" >> %s/calls\n' "$d" > "$d/bin/apt-get"
+  printf '#!/bin/bash\nexit 0\n' > "$d/bin/sleep"
+  printf '#!/bin/bash\necho setup >> %s/calls\n[ "$(grep -c "^setup$" %s/calls)" -gt %s ] && { mkdir -p %s/src; touch %s/src/nodesource.list; }\nexit 0\n' "$d" "$d" "${7:-0}" "$d" "$d" > "$d/setup.sh"   # the fake nodesource setup: its first ${7:-0} runs exit 0 and write NO source file (canary c18)
+  printf '#!/bin/bash\necho fuser >> %s/calls\n[ "$(grep -c "^fuser$" %s/calls)" -le %s ]\n' "$d" "$d" "${8:-0}" > "$d/bin/fuser"   # a dpkg lock holder for the first ${8:-0} asks
+  printf '#!/bin/bash\nn=$(grep -c "apt-get .*update" %s/calls)\nif [ %s != never ] && [ "$n" -ge %s ]; then c=24.1.0-1nodesource1; h=deb.nodesource.com/node_24.x; else c=18.19.1+dfsg-6ubuntu5; h=archive.ubuntu.com/ubuntu; fi\nprintf "nodejs:\\n  Installed: (none)\\n  Candidate: %%s\\n  Version table:\\n *** %%s 500\\n        500 https://%%s noble/main amd64 Packages\\n" "$c" "$c" "$h"\n' "$d" "$need" "$need" > "$d/bin/apt-cache"
+  if [ "$3" = none ]; then printf '#!/bin/bash\nexit 127\n' > "$d/bin/node"; else printf '#!/bin/bash\necho %s\n' "$3" > "$d/bin/node"; fi
+  [ "$4" = no ] || printf '#!/bin/bash\necho npm >> %s/calls\n' "$d" > "$d/bin/npm"
+  chmod +x "$d"/bin/*
+  ( log() { echo "LOG $*" >> "$d/log"; }; PATH="$d/bin:/usr/bin:/bin"; NODESOURCE_SRC_DIR=$d/src; . "$fn"; node_install; echo $? > "$d/rc" )
+}
+nodecase ok 0 v24.1.0 yes
+ok "D7: curl ok, node v24, npm there: node_install returns 0 and runs apt-get and npm" "$([ "$(cat "$T/node-ok/rc")" = 0 ] && grep -q apt-get "$T/node-ok/calls" && grep -q npm "$T/node-ok/calls" && echo 0 || echo 1)"
+nodecase curlfail 22 v24.1.0 yes
+ok "D7: the setup script cannot be fetched (fetch exit 22): node_install returns 11, names the fetch, and apt-get never runs (the old piped fetch let bash exit 0 and installed Ubuntu's nodejs)" "$([ "$(cat "$T/node-curlfail/rc")" = 11 ] && grep -q 'could not be fetched' "$T/node-curlfail/log" && ! grep -q apt-get "$T/node-curlfail/calls" && echo 0 || echo 1)"
+nodecase old 0 v18.19.1 yes
+ok "D7: node reads v18 after the install: returns 11 and names the version" "$([ "$(cat "$T/node-old/rc")" = 11 ] && grep -q 'reads \[v18.19.1\], not v24.x' "$T/node-old/log" && echo 0 || echo 1)"
+nodecase nonpm 0 v24.1.0 no
+ok "D7: node v24 but no npm: returns 11 and names npm" "$([ "$(cat "$T/node-nonpm/rc")" = 11 ] && grep -q 'npm is not installed' "$T/node-nonpm/log" && echo 0 || echo 1)"
+nodecase upd1 0 v24.1.0 yes "$node_fn" 1
+ok "D7 (c15): the candidate is 18.x on the first read and 24.x after one apt-get update: node_install returns 0, updates once and installs nodejs once" "$([ "$(cat "$T/node-upd1/rc")" = 0 ] && [ "$(grep -c 'apt-get .*update' "$T/node-upd1/calls")" = 1 ] && [ "$(grep -c 'apt-get .*install' "$T/node-upd1/calls")" = 1 ] && echo 0 || echo 1)"
+nodecase stuck 0 v24.1.0 yes "$node_fn" never
+ok "D7 (c15): the candidate stays 18.x through every try: returns 11, names the candidate and the update result, runs the setup script a second time, and never installs nodejs" "$([ "$(cat "$T/node-stuck/rc")" = 11 ] && grep -q 'candidate for nodejs is \[18.19.1+dfsg-6ubuntu5\]' "$T/node-stuck/log" && grep -q 'last rc 0' "$T/node-stuck/log" && grep -q 'evidence: setup script exit 0; nodesource source files' "$T/node-stuck/log" && [ "$(grep -c 'apt-get .*update' "$T/node-stuck/calls")" = 4 ] && [ "$(grep -c '^setup$' "$T/node-stuck/calls")" = 2 ] && ! grep -q 'apt-get .*install' "$T/node-stuck/calls" && echo 0 || echo 1)"
+nodecase nosrc1 0 v24.1.0 yes "$node_fn" 0 1
+ok "D7 (c18): the setup script exits 0 but writes no nodesource source file once: it is run again AT ONCE (2 runs), no index update is spent, node_install returns 0" "$([ "$(cat "$T/node-nosrc1/rc")" = 0 ] && [ "$(grep -c '^setup$' "$T/node-nosrc1/calls")" = 2 ] && ! grep -q 'apt-get .*update' "$T/node-nosrc1/calls" && grep -q 'wrote no nodesource source file' "$T/node-nosrc1/log" && echo 0 || echo 1)"
+nodecase nosrc9 0 v24.1.0 yes "$node_fn" 0 9
+ok "D7 (c18): the setup script never writes a source file: 3 runs, returns 11 naming the missing source file, nodejs is never installed" "$([ "$(cat "$T/node-nosrc9/rc")" = 11 ] && [ "$(grep -c '^setup$' "$T/node-nosrc9/calls")" = 3 ] && grep -q 'no nodesource source file' "$T/node-nosrc9/log" && ! grep -q 'apt-get .*install' "$T/node-nosrc9/calls" && echo 0 || echo 1)"
+nodecase held 0 v24.1.0 yes "$node_fn" 0 0 2
+ok "D7 (c18): a process holds the dpkg lock for 2 asks: the job asks until it is free (3 asks) and only then runs the setup script" "$([ "$(cat "$T/node-held/rc")" = 0 ] && [ "$(grep -c '^fuser$' "$T/node-held/calls")" = 3 ] && [ "$(grep -n '^fuser$' "$T/node-held/calls" | tail -1 | cut -d: -f1)" -lt "$(grep -n '^setup$' "$T/node-held/calls" | head -1 | cut -d: -f1)" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d7c.sh" '    if ls "$nc_sd"/nodesource.* >/dev/null 2>&1; then nc_f=1; break; fi' '    if true; then nc_f=1; break; fi'
+python3 -I - "$BM/d7c.sh" "$T/node_install.mutc" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase mutc 0 v24.1.0 yes "$T/node_install.mutc" 1 1
+ok "MUTANT the missing source file is not checked: the D7 c18 nosrc1 case goes red (one setup run, then the index updates are spent)" "$([ "$(grep -c '^setup$' "$T/node-mutc/calls")" = 1 ] && grep -q 'apt-get .*update' "$T/node-mutc/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d7d.sh" 'fuser /var/lib/dpkg/lock-frontend' 'true /var/lib/dpkg/lock-frontend'
+python3 -I - "$BM/d7d.sh" "$T/node_install.mutd" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase mutd 0 v24.1.0 yes "$T/node_install.mutd" 0 0 2
+ok "MUTANT the lock wait never asks: the D7 c18 held case goes red (no fuser ask before the setup script)" "$([ "$(grep -c '^fuser$' "$T/node-mutd/calls")" = 0 ] && echo 0 || echo 1)"
+ok "D7: the job calls node_install and exits 11 on its failure" "$(grep -q '^node_install || exit 11$' "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d7.sh" '-o "$s" https://deb.nodesource.com/setup_24.x ||' 'https://deb.nodesource.com/setup_24.x | bash - >/dev/null ||'
+python3 -I - "$BM/d7.sh" "$T/node_install.mut" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+mkdir -p "$T/node-mut/src"; touch "$T/node-mut/src/nodesource.list"   # a source file already there: only the fetch gate is under test
+nodecase mut 22 v24.1.0 yes "$T/node_install.mut"
+ok "MUTANT the pipe form is back: the D7 curl-failure case goes red (apt-get runs after a failed fetch)" "$(grep -q apt-get "$T/node-mut/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d7a.sh" '    apt-get -o DPkg::Lock::Timeout=600 update -q >/dev/null 2>&1; nc_rc=$?' '    nc_rc=0'
+python3 -I - "$BM/d7a.sh" "$T/node_install.muta" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase muta 0 v24.1.0 yes "$T/node_install.muta" 1
+ok "MUTANT the apt index update is never re-run: the D7 c15 recover case goes red (the candidate never turns 24.x, rc 11)" "$([ "$(cat "$T/node-muta/rc")" = 11 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d7b.sh" '[ "$nc_ok" = 1 ] || { log "node FAILED: the apt candidate' 'true || { log "node FAILED: the apt candidate'
+python3 -I - "$BM/d7b.sh" "$T/node_install.mutb" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); i = s.index("node_install() {"); j = s.index("\n}\n", i) + 3
+open(sys.argv[2], "w").write(s[i:j])
+PY
+nodecase mutb 0 v24.1.0 yes "$T/node_install.mutb" never
+ok "MUTANT the candidate gate does not stop the run: the D7 c15 stuck case goes red (nodejs is installed from Ubuntu's 18.x candidate)" "$(grep -q 'apt-get .*install' "$T/node-mutb/calls" && echo 0 || echo 1)"
+echo "-- c15 (p-upgrade-a): the old-release add is retried once, and only on the grants guard 404"
+uoa() {  # uoa <name> <script> <attempt1 log line> <attempt2 rc>: the real upgrade_old_add with addsite, sleep and log stubbed; <dir>/calls records each add and sleep
+  local d=$T/uoa-$1 sc=$2; mkdir -p "$d/o"; : > "$d/calls"
+  ( O=$d/o; ROOT=$d; SITE_WP=s1; PFD_OLD=/old; ADDED=" s1"; L1=$3; R2=$4; mysql_tier() { return 1; }
+    eval "$(fn "$sc" upgrade_old_add)"
+    log() { echo "LOG $*" >> "$d/log"; }; sleep() { echo "sleep $1" >> "$d/calls"; }
+    addsite() { local n; n=$(grep -c '^add' "$d/calls"); echo "add $n" >> "$d/calls"
+      if [ "$n" = 0 ]; then printf '%s\n' "$L1" > "$O/add-s1.log"; return 1; fi; return "$R2"; }
+    upgrade_old_add; echo $? > "$d/rc" )
+}
+G404='grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after 1 tries ... REFUSED (fail closed)'
+uoa pass "$here/box-job.sh" "$G404" 0
+ok "UOA1: the add fails on the grants guard 404, the second add passes: rc 0, one 30 s wait, two adds, both attempts logged and the first log kept" "$([ "$(cat "$T/uoa-pass/rc")" = 0 ] && [ "$(grep -c '^add' "$T/uoa-pass/calls")" = 2 ] && grep -q '^sleep 30$' "$T/uoa-pass/calls" && grep -q 'attempt 1) exited 1' "$T/uoa-pass/log" && grep -q 'attempt 2) exited 0' "$T/uoa-pass/log" && [ -s "$T/uoa-pass/o/add-s1.log.attempt1" ] && echo 0 || echo 1)"
+uoa stop "$here/box-job.sh" "$G404" 7
+ok "UOA2: the second add fails too: rc 7 (the STOP stands), exactly two adds" "$([ "$(cat "$T/uoa-stop/rc")" = 7 ] && [ "$(grep -c '^add' "$T/uoa-stop/calls")" = 2 ] && grep -q 'attempt 2) exited 7' "$T/uoa-stop/log" && echo 0 || echo 1)"
+uoa other "$here/box-job.sh" 'terraform apply FAILED' 0
+ok "UOA3: any other add failure is not retried: rc 1, one add, no wait" "$([ "$(cat "$T/uoa-other/rc")" = 1 ] && [ "$(grep -c '^add' "$T/uoa-other/calls")" = 1 ] && ! grep -q '^sleep' "$T/uoa-other/calls" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/uoa2.sh" "if grep -qF 'grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after' \"\$la\" 2>/dev/null; then" "if true; then"
+uoa mutany "$BM/uoa2.sh" 'terraform apply FAILED' 0
+ok "MUTANT the retry fires on any failure: UOA3 goes red (a second add runs after a non-404 failure)" "$([ "$(grep -c '^add' "$T/uoa-mutany/calls")" = 2 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/uoa3.sh" "  if grep -qF 'grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after' \"\$la\" 2>/dev/null; then" "  if false; then"
+uoa mutnone "$BM/uoa3.sh" "$G404" 0
+ok "MUTANT the retry is removed: UOA1 goes red (the 404 failure ends rc 1 with one add)" "$([ "$(cat "$T/uoa-mutnone/rc")" = 1 ] && [ "$(grep -c '^add' "$T/uoa-mutnone/calls")" = 1 ] && echo 0 || echo 1)"
+echo "-- c15 (ernst review 6379340184 F1, F2): the REAL addsite and failed_site_remove under the retry; only deploy.sh, the network and site_remove are stubbed"
+uoar() {  # uoar <dir> <script> <kind> <modes: one per deploy, 404|ok|fail> <remove rc>: upgrade_old_add, addsite, failed_site_remove, deploy_site real
+  local sc=$2 AR=$1 kind=$3 modes=$4 rmrc=${5:-0}
+  mkdir -p "$AR/pf/deploy/wfp" "$AR/stage"; echo "$modes" > "$AR/modes"; : > "$AR/seq"
+  printf 'ACCOUNT_ID=32ce15b8c0ffee001122334455667788\n' > "$AR/pf/deploy/wfp/reference.env"
+  ln -sf "$here/../../deploy/wfp/grants_check.py" "$AR/pf/deploy/wfp/grants_check.py"
+  cat > "$AR/pf/deploy/deploy.sh" <<'STUB'
+#!/bin/bash
+echo x >> "$AR/seq"; n=$(wc -l < "$AR/seq" | tr -d ' ')
+echo "deploy $n" >> "$AR/deploys"
+m=$(awk -v n="$n" '{print $n}' "$AR/modes")
+case $m in
+  404) echo "grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after 1 tries ... REFUSED (fail closed)"; exit 1;;
+  fail) echo "terraform apply FAILED"; exit 1;;
+  *) exit 0;;
+esac
+STUB
+  chmod +x "$AR/pf/deploy/deploy.sh"
+  printf 'CLOUDFLARE_API_TOKEN=x\n' > "$AR/creds.env"; mysql_creds "$AR"; printf '%s' "$GOODG" > "$AR/grants.json"
+  ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; PFD_OLD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; MYSQL_PROVIDER=planetscale; SITE_KIND=$kind; ARMS="wp wc wc-api upgrade"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=; OBJECT_CACHE_L2=; BOOT_SQL_PREFETCH=
+    SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=200; STATE_CODE=200; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
+    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite upgrade_old_add; do eval "$(fn "$sc" $f)"; done
+    log() { echo "LOG $*" >> "$AR/log"; }; sleep() { echo "sleep $1" >> "$AR/calls"; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
+    state_code() { echo "$STATE_CODE"; }; site_remove() { echo "$1" >> "$AR/removes"; return "$REMOVE_RC"; }
+    curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then cat "$AR/grants.json" > "$o"; fi; printf %s "$GRANTS_CODE"; }
+    upgrade_old_add; echo $? > "$AR/rc"; echo "$ADDED" > "$AR/added" ) > "$AR/harness.out" 2>&1
+}
+uoar_ok() {  # the dir holds: rc, number of deploys, the site once or never in ADDED
+  local d=$1; echo "$(cat "$d/rc") $(grep -c '^deploy' "$d/deploys" 2>/dev/null || true) $(tr ' ' '\n' < "$d/added" | grep -cx bl1203a || true) $([ -e "$d/tier.stop" ] && echo stop || echo free) $(grep -c 'site add bl1203a failed' "$d/jobfail.txt" 2>/dev/null || true)"
+}
+A=$T/uoar-pass; uoar "$A" "$here/box-job.sh" approach-a "404 ok" 0
+ok "UOB1: MySQL tier, a 404 line then success: two deploys, rc 0, the site in ADDED once, tier.stop cleared, the failed-add line dropped from jobfail" "$([ "$(uoar_ok "$A")" = "0 2 1 free 0" ] && grep -q bl1203a "$A/removes" && echo 0 || echo 1)"
+A=$T/uoar-twice; uoar "$A" "$here/box-job.sh" approach-a "404 404" 0
+ok "UOB2: a 404 line twice: rc nonzero, two deploys, tier.stop present, jobfail names the site, and the site is out of ADDED only because both removes finished (two removes)" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 2 ] && [ -e "$A/tier.stop" ] && [ "$(grep -c bl1203a "$A/removes")" = 2 ] && ! grep -qw bl1203a "$A/added" && grep -q 'site add bl1203a failed' "$A/jobfail.txt" && echo 0 || echo 1)"
+A=$T/uoar-keep; uoar "$A" "$here/box-job.sh" approach-a "404 ok" 1
+ok "UOB3: the remove after the failed add did not finish: NO second add (one deploy), rc nonzero, tier.stop kept, the site stays in ADDED once for finalize" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 1 ] && [ -e "$A/tier.stop" ] && [ "$(tr ' ' '\n' < "$A/added" | grep -cx bl1203a)" = 1 ] && echo 0 || echo 1)"
+A=$T/uoar-nomysql; uoar "$A" "$here/box-job.sh" paid-dosql "404 ok" 0
+ok "UOB4: a tier with no MySQL (no remove, no tier.stop): the retry deploys again and ADDED still holds the site once" "$([ "$(uoar_ok "$A")" = "0 2 1 free 0" ] && echo 0 || echo 1)"
+A=$T/uoar-other; uoar "$A" "$here/box-job.sh" approach-a "fail ok" 0
+ok "UOB5: a failure that is not the 404: no second add (one deploy), rc nonzero" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/uoar0.sh" '      rm -f "$ROOT/tier.stop"; log "arm upgrade: cleared' '      log "arm upgrade: cleared'
+A=$T/uoar-oldpass; uoar "$A" "$BM/uoar0.sh" approach-a "404 ok" 0
+ok "MUTANT the tier.stop is not cleared (F1 as first pushed): UOB1 goes red (the second add is refused at tier.stop: one deploy, rc nonzero)" "$([ "$(cat "$A/rc")" != 0 ] && [ "$(grep -c '^deploy' "$A/deploys")" = 1 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/uoar0b.sh" '      if mysql_tier; then log "arm upgrade: the site $SITE_WP is still in the added list (its remove after the failed add did not finish): no second add; finalize removes it"; return "$rc"; fi ;;' '      if mysql_tier; then ADDED=${ADDED% "$SITE_WP"}; return "$rc"; fi ;;'
+A=$T/uoar-oldkeep; uoar "$A" "$BM/uoar0b.sh" approach-a "404 ok" 1
+ok "MUTANT the site is hand-dropped from ADDED while its remove did not finish (F2 as first pushed): UOB3 goes red (the site fell off the finalize list)" "$(grep -qw bl1203a "$A/added" && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$BM/uoar1.sh" '      if mysql_tier; then log "arm upgrade: the site $SITE_WP is still in the added list' '      if false; then log "arm upgrade: the site $SITE_WP is still in the added list'
+A=$T/uoar-m1; uoar "$A" "$BM/uoar1.sh" approach-a "404 ok" 1
+ok "MUTANT the remove read-back gate is removed: UOB3 goes red (a second add runs over a site whose remove did not finish)" "$([ "$(grep -c '^deploy' "$A/deploys")" = 2 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/uoar2.sh" '  case " $ADDED " in *" $s "*) ;; *) ADDED="$ADDED $s";; esac' '  ADDED="$ADDED $s"'
+A=$T/uoar-m2; uoar "$A" "$BM/uoar2.sh" paid-dosql "404 ok" 0
+ok "MUTANT addsite lists the site again on a retry: UOB4 goes red (the site is in ADDED twice)" "$([ "$(tr ' ' '\n' < "$A/added" | grep -cx bl1203a)" = 2 ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d1.sh" 'if site_still_up "$s" || ! grep -qxF "no site $s: nothing to remove" "$O/remove-$s.log" 2>/dev/null; then' 'if true; then'
+R=$T/d1-mut; d1 "$R" "$BM/d1.sh"
+ok "MUTANT a non-zero remove is live without a read-back: the D1 case goes red (the stack is KEPT, rc 21, shared pieces left)" "$([ "$(cat "$R/rc")" = 21 ] && [ -e "$R/api/shared" ] && echo 0 || echo 1)"
+
+echo "== D3 (canaries c9, c10): register_site_values reads a standalone kind from deploy/terraform, not the WfP branch"
+d3() {  # d3 <root> <script>: approach-a; the WfP tfvals are removed, a fake terraform answers ONLY in deploy/terraform
+  local r=$1; mkroot "$r" "$here"; mkdir -p "$r/bin" "$r/pf/deploy/terraform"; rm -f "$r"/tfvals/*
+  printf '#!/bin/bash\nshift\nexec "$@"\n' > "$r/bin/timeout"
+  printf '#!/bin/bash\ncase "$PWD" in */deploy/terraform) printf "STANDALONE-%%s-VALUE" "$3";; *) exit 1;; esac\n' > "$r/bin/terraform"
+  chmod +x "$r/bin/timeout" "$r/bin/terraform"
+  printf 'site_state() { :; }\n' > "$r/pf/deploy/tf-backend.sh"
+  printf '%s\n' 'ADDED=""' 'load_creds' 'register_site_values hbsite > "$BOX_ROOT/rsv.out" 2>&1' > "$r/body.sh"
+  run "$r" "$2" SITE_KIND=approach-a PATH="$r/bin:$PATH"
+}
+R=$T/d3-ok; d3 "$R" "$here/box-job.sh"
+ok "D3: approach-a: all sensitive outputs read through tf_out in the standalone branch (none missing)" "$(grep -q '4 sensitive output(s) registered' "$R/rsv.out" && grep -q 'none missing' "$R/rsv.out" && grep -q 'STANDALONE-admin_password-VALUE' "$R/vals.extra" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/d3.sh" 'declare -f tf_out standalone)' 'declare -f tf_out)'
+R=$T/d3-mut; d3 "$R" "$BM/d3.sh"
+ok "MUTANT standalone dropped from declare -f: the D3 case goes red (0 outputs read, all missing)" "$(grep -q '0 sensitive output(s) registered' "$R/rsv.out" && ! grep -q 'STANDALONE' "$R/vals.extra" && echo 0 || echo 1)"
+
+echo "== a job that dies BEFORE the clone ships its own reason (canary 2026-12-16: STOP.txt said only no scan.py)"
+mkdir -p "$T/empty2"
+NB=$T/nc-pre; mkroot "$NB" "$T/empty2"; printf '%s\n' 'ADDED=""' 'log "apt FAILED"' 'exit 10' > "$NB/body.sh"; run "$NB"
+ok "pre-clone death: exit >= 20, only STOP.txt" "$([ "$(cat "$NB/rc")" -ge 20 ] && [ "$(ls "$NB/out")" = STOP.txt ] && echo 0 || echo 1)"
+ok "pre-clone death: STOP.txt carries the real reason (apt FAILED) and the job exit code 10" "$(grep -q 'apt FAILED' "$NB/out/STOP.txt" && grep -q 'job exit code 10' "$NB/out/STOP.txt" && echo 0 || echo 1)"
+ok "pre-clone death: STOP.txt is one printable line cluster (no control bytes)" "$([ -z "$(LC_ALL=C tr -d '[:print:]\n' < "$NB/out/STOP.txt")" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/nc1.sh" '[ ! -f "$S/scan.py" ] && [ -z "$CREDS_LOADED" ]' 'false'
+NM=$T/nc-m1; mkroot "$NM" "$T/empty2"; cp "$NB/body.sh" "$NM/body.sh"; run "$NM" "$BM/nc1.sh"
+ok "MUTANT the log tail removed: the pre-clone test goes red (STOP.txt no longer names apt FAILED)" "$(grep -q 'apt FAILED' "$NM/out/STOP.txt" && echo 1 || echo 0)"
+NA=$T/nc-post; mkroot "$NA" "$T/empty2"
+printf '%s\n' 'ADDED=""' 'load_creds' 'echo "tok $CLOUDFLARE_API_TOKEN and $BROWSER_RUN_TOKEN"' 'log "after load_creds"' 'exit 10' > "$NA/body.sh"; run "$NA"
+ok "post-load_creds death: STOP, only STOP.txt, no log tail and 0 canaries (the raw log holds the tokens)" "$([ "$(cat "$NA/rc")" -ge 20 ] && [ "$(ls "$NA/out")" = STOP.txt ] && ! grep -q 'last log lines' "$NA/out/STOP.txt" && ! leak "$NA/out" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/nc2.sh" '[ ! -f "$S/scan.py" ] && [ -z "$CREDS_LOADED" ]' '[ ! -f "$S/scan.py" ]'
+NN=$T/nc-m2; mkroot "$NN" "$T/empty2"; cp "$NA/body.sh" "$NN/body.sh"; run "$NN" "$BM/nc2.sh"
+ok "MUTANT the CREDS_LOADED guard removed: the post-load_creds test goes red (the tokens LEAK into STOP.txt)" "$(leak "$NN/out" && echo 0 || echo 1)"
+ok "every apt-get in the pre-clone path waits for the dpkg lock (DPkg::Lock::Timeout)" "$([ -z "$(grep -v '^[[:space:]]*#' "$here/box-job.sh" | grep -o 'apt-get [^|&;]*' | grep -v Lock::Timeout)" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/nc3.sh" 'apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs' 'apt-get install -yq nodejs'
+ok "MUTANT the nodesource apt-get loses the lock wait: the apt check goes red" "$([ -z "$(grep -v '^[[:space:]]*#' "$BM/nc3.sh" | grep -o 'apt-get [^|&;]*' | grep -v Lock::Timeout)" ] && echo 1 || echo 0)"
+
 echo "$fails failing case(s)"; [ "$fails" = 0 ]

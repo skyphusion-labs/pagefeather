@@ -18,7 +18,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../lib/retry.sh
 . "$ROOT/deploy/lib/retry.sh"
-ROOTS="deploy/terraform deploy/azure-mysql deploy/wfp/terraform/shared deploy/wfp/terraform/site tests/fixtures/terraform"
+ROOTS="deploy/terraform deploy/azure-mysql deploy/conformance-azure deploy/wfp/terraform/shared deploy/wfp/terraform/site tests/fixtures/terraform"
 MIRROR=${1:-}
 RC=${TF_CLI_CONFIG_FILE:-}
 [ -n "$MIRROR" ] && [ -n "$RC" ] || { echo "usage: TF_CLI_CONFIG_FILE=<rc file to write> $0 <mirror dir>" >&2; exit 2; }

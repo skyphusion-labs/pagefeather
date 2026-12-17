@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS site_login_budget (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  window INTEGER NOT NULL,
+  attempts INTEGER NOT NULL CHECK (attempts BETWEEN 1 AND 30)
+);

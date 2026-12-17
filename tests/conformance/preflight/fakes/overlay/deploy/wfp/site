@@ -3,7 +3,7 @@
 st=${PF_PREFLIGHT_ROOT:?}/fake-state; mkdir -p "$st"
 case "${1:-}" in
   add) [ -n "${2:-}" ] || exit 2
-    { echo "create site $2"; echo "create namespace ${NAMESPACE:-wp-wfp}"; echo "create outbound ${WFP_OUTBOUND:-wp-wfp-outbound}"; echo "create sitemap ${WFP_SITEMAP_TITLE:-wp-wfp-sites}"; echo "create state-bucket ${WFP_STATE_BUCKET:-wp-on-cf-tfstate}"; } >> "$PF_PREFLIGHT_ROOT/calls.log"
+    { echo "create site $2"; }   # the shared pieces and the state bucket are made by the box before any site (up.sh, state-bucket), never by site add >> "$PF_PREFLIGHT_ROOT/calls.log"
     : > "$st/$2"; printf '%s' "${MYSQL_DATABASE:-}" > "$st/db-$2"; echo "build id fake"; exit 0 ;;
   update) [ -n "${2:-}" ] && [ -e "$st/$2" ] || { echo "no site ${2:-} (run site add first)" >&2; exit 2; }
     echo "update site $2" >> "$PF_PREFLIGHT_ROOT/calls.log"; echo "site $2: updated"; echo "build id fake"; exit 0 ;;

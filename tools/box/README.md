@@ -225,7 +225,7 @@ The operator's runbook for a full conformance run (every tier, the ledger, the t
 - **Manual conformance runs.** If you leave `BOX_OUTPUTS` unset, `box.py create` uses `out.tgz STOP.txt?` for jobs that name the archive. `box.py fetch` then asks for the archive and stop report by default. The account ID in `CLOUDFLARE_ACCOUNT_ID` is exempt from the user-data secret scan when it matches the account ID in the R2 endpoint. List other public identifiers explicitly with `BOX_PUBLIC_KEYS`.
 
 - **The site map is refused by id, before any site is added** (exit 23). After the clone, the job reads `tfr shared output kv_namespace_id` (a read) and refuses an id that starts `6b50a17e` (the production site map), or one it cannot read (no shared pieces on this account). The lead brings the stack up first (below).
-- **`SITE_TAG`** (default `bl1203`; `^[a-z]{2}[0-9]{4}[a-z]?$`; `pc1202` is refused) is the sprint tag. The default site names are `<tag>a`, `<tag>b`, `<tag>c`. Every site name and every MySQL database name must carry it.
+- **`SITE_TAG`** (default `bl1203`; `^[a-z]{2}[0-9]{4}[a-z]?$` or the automated round form `^cq[a-z0-9]{4}[pw]$`; `pc1202` is refused) is the sprint tag. The default site names are `<tag>a`, `<tag>b`, `<tag>c`. Every site name and every MySQL database name must carry it.
 
 **The lead's steps before a run on the test account** (one time per account, the same token and `WFP_STATE=r2` as the job):
 

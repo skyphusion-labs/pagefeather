@@ -125,8 +125,9 @@ class MakeLeadBaselines(B4Case):
 
     def test_cli_writes_nothing_on_a_refusal(self):
         out = os.path.join(self.tmp, "none")
-        lp = os.path.join(self.tmp, "lanes.json"); open(lp, "w").write(json.dumps(self.lanes_obj))
-        rc = mk.main(["x", lp, SHAPE, out])   # the shape copies carry no policies and the prefix is not this lane's
+        consts = {"job_account": "32ce15b8" + "a" * 24, "results_account": "b7fc7545" + "b" * 24, "zone_id": None, "results_bucket": "pf-conf-results", "azure_admin_user": "pfadmin"}
+        with unittest.mock.patch.dict(__import__("config").CONSTANTS, consts):
+            rc = mk.main(["x", "cq7k2m", SHAPE, out])   # the shape copies carry no policies and the prefix is not this lane's
         self.assertEqual(rc, 1); self.assertFalse(os.path.exists(out))
 
 
@@ -173,7 +174,7 @@ class LoadBaselines(B4Case):
 
     def test_missing_or_unreadable_files_refuse(self):
         self.lead_set()
-        os.unlink(os.path.join(b.LEAD_DIR, "baseline_%s.json" % PAID[:8]))
+        b.INPUTS.pop("baseline.json", None)
         with self.assertRaises(b.Refused): b.load_lead_baselines()
         self.lead("baseline_%s.json" % PAID[:8], "{not json")
         with self.assertRaises(b.Refused): b.load_lead_baselines()

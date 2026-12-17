@@ -1,0 +1,6 @@
+# Copy to ca1216.tfvars (git ignores it), fill the GUID, then:  terraform plan -var-file=ca1216.tfvars
+# The repo is public: the subscription id stays out of tracked files.
+subscription_id = "00000000-0000-0000-0000-000000000000"
+server_ids = [
+  "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/<sprint group>/providers/Microsoft.DBforMySQL/flexibleServers/mr1214p-mysql-1",
+]

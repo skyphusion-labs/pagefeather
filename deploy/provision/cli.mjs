@@ -119,9 +119,9 @@ export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === 'hostname') return parseHostnameArgs(rest);
   if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
-    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
+    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
   }
-  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, keepDatabase = false, compatDate, compatFlags, tokenFile;
+  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, keepDatabase = false, compatDate, compatFlags, tokenFile, adminFile;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--kind') kind = rest[++i];
@@ -130,6 +130,7 @@ export function parseArgs(argv) {
     else if (a === '--provider') provider = rest[++i];
     else if (a === '--placement') placement = rest[++i];
     else if (cmd === 'add' && a === '--token-file') tokenFile = rest[++i] ?? '';
+    else if (cmd === 'add' && a === '--admin-file') adminFile = rest[++i] ?? '';
     else if (cmd === 'update' && a === '--compat-date') compatDate = rest[++i];
     else if (cmd === 'update' && a === '--compat-flags') compatFlags = rest[++i];
     else if (cmd === 'remove' && a === '--delete-data') deleteData = true;
@@ -159,6 +160,7 @@ export function parseArgs(argv) {
     if (kind !== 'a' && placement !== undefined) throw new Error('--placement is for --kind a only');
     // #1779: the site token goes to a file the operator names, never to argv or a log.
     if (tokenFile !== undefined && (!tokenFile || tokenFile.startsWith('-'))) throw new Error('--token-file needs a path that does not start with - (a new file; the site token is written to it, mode 600)');
+    if (adminFile !== undefined && (!adminFile || adminFile.startsWith('-'))) throw new Error('--admin-file needs a path to a new private file');
   }
   if (cmd === 'remove') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('remove needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
@@ -173,7 +175,7 @@ export function parseArgs(argv) {
     if (compatFlags !== undefined) compatFlags = assertCompatFlags(compatFlags);
     return { cmd, name, placement, compatDate, compatFlags };
   }
-  return { cmd, kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, tokenFile };
+  return { cmd, kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, tokenFile, ...(adminFile !== undefined ? { adminFile } : {}) };
 }
 
 // site hostname add|status (#248). Pure arg parse; the ops call is in
@@ -790,6 +792,14 @@ export function openTokenFile(path) {
     throw new Error(`add: --token-file ${path} could not be created (${(e && e.code) || 'error'}). Nothing was made.`);
   }
 }
+function openAdminCredential(path) {
+  try {
+    return openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600);
+  } catch (e) {
+    if (e.code === 'EEXIST') throw new Error(`--admin-file ${path} already exists. Choose a new path. Nothing was made.`);
+    throw new Error(`--admin-file ${path} could not be created (${e.code || 'error'}). Nothing was made.`);
+  }
+}
 const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
 // The one HTTP step that finishes an install by hand: the step provisionSite runs (installWordPress in ops.mjs); the cli
@@ -810,7 +820,7 @@ export function installFinishHint(name, hostname, tokenFile) {
 }
 
 // site add (#1779): build the config, save the token, provision, then say what happened. stdout is JSON, and it carries the
-// admin login ONCE (the password only when THIS run set it, #1566). A failed install exits 1 and names the way to finish.
+// admin login location. A failed install exits 1 and names the way to finish.
 // The result is returned too, so a test asserts on the value. out/err/provision are injectable.
 export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch, checkClock, dnsFetch, dnsOpts = {}, fetched, bundleOpts = {} } = {}) {
   // POST_CHECK_WAIT_S is whole seconds (0 or more), checked before anything is made: "90s" would never end the wait (pagefeather#1784).
@@ -843,19 +853,41 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   const token = cfg.secrets && cfg.secrets.SPIKE_TOKEN;
   // Before anything is made: a token file that cannot be made stops here.
   const absTokenFile = parsed.tokenFile ? resolve(parsed.tokenFile) : undefined;
-  if (absTokenFile) {
-    const fd = openTokenFile(absTokenFile);
-    try { writeSync(fd, `${token}\n`); } finally { closeSync(fd); }
+  const adminPath = parsed.adminFile ? resolve(parsed.adminFile) : undefined;
+  const initialPassword = adminPath ? genSecret(16) : undefined;
+  if (adminPath) {
+    const fd = openAdminCredential(adminPath);
+    try { try { writeSync(fd, `${JSON.stringify({ user: 'admin', password: initialPassword, site: parsed.name })}\n`); } finally { closeSync(fd); } }
+    catch (e) { unlinkSync(adminPath); throw e; }
   }
+  const removeAdmin = () => {
+    if (!adminPath) return;
+    try { unlinkSync(adminPath); } catch (e) { if (e.code !== 'ENOENT') err(`site add: delete the unused admin file ${adminPath} by hand.`); }
+  };
+  try {
+    if (absTokenFile) {
+      const fd = openTokenFile(absTokenFile);
+      try { writeSync(fd, `${token}\n`); } finally { closeSync(fd); }
+    }
+  } catch (e) { removeAdmin(); throw e; }
   let tokenFile = absTokenFile;
   let r;
   // pagefeather#1802: the file is removed only when the script upload was never STARTED. The flag is set just before the upload goes
   // out, not "when the provision threw": an upload can succeed at Cloudflare while its answer is lost, and then this file is the only
   // copy of a live site's token.
   let uploadStarted = false;
+  let installStarted = false;
   // After the provisionOverrides spread, so an override cannot replace the callback and leave the flag unset.
-  try { r = await provisionSite(ctx, { ...cfg, ...provisionOverrides, onUploadStart: () => { uploadStarted = true; } }); }
+  try {
+    r = await provisionSite(ctx, {
+      ...cfg, ...provisionOverrides, initialPassword,
+      onUploadStart: () => { uploadStarted = true; },
+      onInstallStart: () => { installStarted = true; },
+    });
+  }
   catch (e) {
+    if (!installStarted) removeAdmin();
+    else if (adminPath) err(`site add: keep ${adminPath}; WordPress may have received that password.`);
     if (tokenFile && !uploadStarted) {
       try { unlinkSync(tokenFile); } catch { /* already gone */ }
       err(`site add ${parsed.name}: the provision stopped before any Worker upload was started, so the token in ${tokenFile} was never deployed. The file was removed; run the same command again.`);
@@ -872,6 +904,12 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   }
   if (r.existing) err(`site add ${parsed.name}: this run returned the EXISTING, complete site ${cfg.hostname} (script ${r.script}). It made, changed and installed nothing.`);
   const admin = r.admin ? { ...r.admin } : { url: `https://${cfg.hostname}/wp-admin/`, user: 'admin' };
+  if (adminPath) {
+    if (admin.password) admin.passwordFile = adminPath;
+    else if (!installStarted || r.alreadyInstalled) removeAdmin();
+    else err(`site add: keep ${adminPath}; WordPress may have received that password.`);
+    delete admin.password;
+  }
   const summary = {
     provisioned: r.kind, name: r.name, script: r.script, hostname: r.hostname,
     installed: Boolean(r.installed),
@@ -958,6 +996,7 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   env = (await preflightAdd(ctx, parsed, env, { bundle: fetched })).env;
   await effective(env);
   if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766
+  parsed.adminFile ??= `${parsed.name}.admin.json`;
   const { exitCode } = await addCommand(ctx, parsed, env, { fetched });
   if (exitCode) process.exitCode = exitCode;
 }

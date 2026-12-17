@@ -1,0 +1,206 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2730,
+  "plan": "FastEdge PAYG EUR, isolated D1, SMTP2GO sandbox",
+  "method": "Disposable Terraform-managed WASI site, live Cron Trigger, isolated mail outbox, and SMTP2GO activity read-back",
+  "artifact_sha256": {
+    "original": "4b54fc0eed741177770a8690843bf0e8f38b886737dd69a8db3f3a611b53c59e",
+    "replacement": "eb6cba5d95c3ef8e21c8feb548b7701f8586ea504d2ff4da88715e0008a2c353",
+    "rollback": "4b54fc0eed741177770a8690843bf0e8f38b886737dd69a8db3f3a611b53c59e"
+  },
+  "provider_version": "G-Core/gcore 0.37.3",
+  "controls": {
+    "public_home_initial": {
+      "status": 200,
+      "elapsed_ms": 705,
+      "build": "17009daec955",
+      "etag": null
+    },
+    "job_anonymous": {
+      "status": 404,
+      "elapsed_ms": 94,
+      "build": "17009daec955",
+      "etag": null
+    },
+    "cron_anonymous": {
+      "status": 404,
+      "elapsed_ms": 100,
+      "build": "17009daec955",
+      "etag": null
+    },
+    "bad_job_id": {
+      "status": 400,
+      "elapsed_ms": 795,
+      "build": "17009daec955",
+      "etag": null
+    },
+    "setup_state_before": {
+      "status": 204,
+      "elapsed_ms": 188,
+      "build": null,
+      "etag": "\"0\""
+    },
+    "setup": {
+      "status": 201,
+      "elapsed_ms": 1002,
+      "build": "17009daec955",
+      "etag": null
+    },
+    "setup_state_after": {
+      "status": 204,
+      "elapsed_ms": 106,
+      "build": null,
+      "etag": "\"1\""
+    },
+    "job_before_schedule": {
+      "status": 404,
+      "elapsed_ms": 121,
+      "build": null,
+      "etag": null
+    },
+    "job_schedule": {
+      "status": 202,
+      "elapsed_ms": 577,
+      "build": "17009daec955",
+      "etag": null
+    },
+    "job_schedule_replay": {
+      "status": 409,
+      "elapsed_ms": 549,
+      "build": "17009daec955",
+      "etag": null
+    },
+    "latest_receipt": {
+      "status": 200,
+      "elapsed_ms": 91,
+      "build": null,
+      "etag": null
+    },
+    "snapshot_before_repeat": {
+      "status": 200,
+      "elapsed_ms": 101,
+      "build": null,
+      "etag": "\"3\""
+    },
+    "tick_replay": {
+      "status": 204,
+      "elapsed_ms": 507,
+      "build": "17009daec955",
+      "etag": null
+    },
+    "mail_replay": {
+      "status": 409,
+      "elapsed_ms": 497,
+      "build": "17009daec955",
+      "etag": null
+    },
+    "receipt_unauthorized": {
+      "status": 404,
+      "elapsed_ms": 70,
+      "build": null,
+      "etag": null
+    },
+    "snapshot_after_repeat": {
+      "status": 200,
+      "elapsed_ms": 101,
+      "build": null,
+      "etag": "\"3\""
+    },
+    "receipt_after_repeat": {
+      "status": 200,
+      "elapsed_ms": 97,
+      "build": null,
+      "etag": null
+    }
+  },
+  "site_cache": [
+    {
+      "status": 200,
+      "cache": "MISS",
+      "elapsed_ms": 690,
+      "request": "guest"
+    },
+    {
+      "status": 200,
+      "cache": "HIT",
+      "elapsed_ms": 173,
+      "request": "guest"
+    },
+    {
+      "status": 200,
+      "cache": "BYPASS",
+      "elapsed_ms": 518,
+      "request": "cart_cookie"
+    },
+    {
+      "status": 200,
+      "cache": "BYPASS",
+      "elapsed_ms": 764,
+      "request": "query"
+    }
+  ],
+  "site_rest": {
+    "read_published_post": 200,
+    "anonymous_write": 401
+  },
+  "independent_d1": {
+    "snapshot_revision": 3,
+    "mail_intent": "ready"
+  },
+  "observed_receipts": [
+    {
+      "state": "pending",
+      "attempts": 1,
+      "provider_status": 429
+    },
+    {
+      "state": "submitted",
+      "attempts": 2,
+      "provider_status": 200
+    }
+  ],
+  "provider": {
+    "event_types": [
+      "processed",
+      "rejected"
+    ],
+    "unique_messages": 1,
+    "matches_d1_email_id": true,
+    "sandbox": true
+  },
+  "terraform_update": {
+    "build": "2d028d790a40",
+    "same_app": true,
+    "same_hostname": true,
+    "job_replay_http": 409,
+    "job_scheduled": true,
+    "mail_intent_committed": false,
+    "revision": "\"2\"",
+    "snapshot_sha256": "0a60d70be7d2d700eef2559031c39592953bdf9ae69ea555109879a925c95476"
+  },
+  "terraform_rollback": {
+    "build": "17009daec955",
+    "same_app": true,
+    "same_hostname": true,
+    "job_replay_http": 409,
+    "job_scheduled": false,
+    "mail_intent_committed": true,
+    "revision": "\"3\"",
+    "snapshot_sha256": "5cb7bbfbce0599ff8876fe4c9626628de6a60da191d7701c64e23ad54c781fd7"
+  },
+  "verification_limits": [
+    "The first HTTP 429 was injected by the disposable Worker harness, before the provider request.",
+    "Only the later scheduled attempt reached the real SMTP2GO sandbox API.",
+    "The fixture sends a fixed synthetic text message.",
+    "The live run did not transfer the outbox on site restore."
+  ],
+  "teardown": {
+    "cron_trigger_removed": true,
+    "worker_removed": true,
+    "d1_removed": true,
+    "app_removed": true,
+    "fastedge_binaries_removed": 3,
+    "fastedge_secret_removed": true,
+    "smtp2go_sandbox_key_removed": true
+  }
+}

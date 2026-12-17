@@ -31,8 +31,7 @@ ACCT, RES, ZONE = "32ce15b8" + "0" * 24, "2" * 32, "3" * 32   # fake ids; the ac
 
 def lanes_obj():
     """A lanes.json in the broker's own schema (parallel.parse_lanes reads it): fake ids, lanes p and w on one account, the declared user l, a results account that is no lane."""
-    return {"schema": 1, "run_root": "/abs/run-root", "seat": "seatuser",
-            "paths": {"lead_dir": "/abs/lead", "seat_dir": "/abs/seat", "vultr_key_file": "/abs/vultr.key"},
+    return {"schema": 2, "tag": "mr1214",
             "accounts": {ACCT: {"token_shape": "account", "zone_id": ZONE}},
             "results": {"account": RES, "buckets": {"p": "mr1214p-results", "w": "mr1214w-results"}},
             "lanes": {"p": {"account": ACCT, "prefix": "mr1214p-", "max_boxes": 6, "parallel": 2, "zone": True},
@@ -207,6 +206,29 @@ plan = base(); plan["lanes"]["p"]["account"] = "32ce15b8"
 rc, out, _ = run(plan, "acct8")
 ok("an account in the plan is refused: it comes from lanes.json (MUST 2)", rc == 1 and "plan" in failed_names(out), out[-500:])
 
+print("mr1214 #2548: the box makes and removes the stack the broker named (box-stack), and never touches pf-purge-budget (MUST 4, 12)")
+ok("green control: the box-stack check is ok on both example jobs (the bucket; and for the WfP kind the namespace, site map, outbound and probe; each created and removed)", "ok   box-stack p-approach-a" in green_out and "ok   box-stack w-b-dosql" in green_out, green_out[-800:])
+def job_plan(i):
+    pl = base()
+    pl["jobs"][i]["script"] = "job.sh"
+    inp = pl["jobs"][i].pop("inputs")
+    h = "\n".join("%s='%s'" % kv for kv in sorted(inp.items())) + "\n"
+    return pl, (lambda t: t.split("\n", 1)[0] + "\n" + h + t.split("\n", 1)[1]), pl["jobs"][i]["name"]
+nodrop = text.replace('  box_stack_drop "$live" || { bsl=1; rc=21; }', "  :", 1)
+nomake = text.replace('box_named() { [ -n "$(cred WFP_STATE_BUCKET)" ]; }', "box_named() { return 1; }", 1)
+assert nodrop != text and nomake != text
+for i in (0, 1):
+    pl, mk2, jn = job_plan(i)
+    red_on("%s: the box makes its stack and never removes it" % jn, pl, "box-stack", "bsd%d" % i, only=jn, files={"job.sh": mk2(nodrop)})
+    red_on("%s: nothing makes the stack the broker named (the b02 and b05 defect: the dry run was green)" % jn, pl, "box-stack", "bsm%d" % i, only=jn, files={"job.sh": mk2(nomake)})
+    rc, out, _ = run(pl, "bsc%d" % i, jn, {"job.sh": mk2(text)})
+    ok("%s: control, the unmodified job text is green" % jn, rc == 0 and "ok   box-stack %s" % jn in out, out[-600:])
+FAKES = "tests/conformance/preflight/fakes/overlay/deploy/wfp/"
+sh = tree_copy("pb1", {FAKES + "up.sh": ('echo "up: shared pieces only (SITES=none)"', 'echo "create worker pf-purge-budget" >> "$r/calls.log"\necho "up: shared pieces only (SITES=none)"')})
+red_on("a box that CREATES pf-purge-budget", base(), "box-stack", "pb1", only="w-b-dosql", sh=sh)
+sh = tree_copy("pb2", {FAKES + "down.sh": ('echo "down: every name above', 'echo "delete worker pf-purge-budget" >> "$r/calls.log"\necho "down: every name above')})
+red_on("a box that REMOVES pf-purge-budget", base(), "box-stack", "pb2", only="w-b-dosql", sh=sh)
+
 print("MUST 21 and the guard checks")
 plan = base(); plan["jobs"][1]["inputs"]["NAMESPACE"] = "wp-wfp"
 red_on("a default NAMESPACE (the live stack's name)", plan, "owned-names", "own1", only="w-b-dosql")
@@ -231,6 +253,10 @@ print("no network, no credentials")
 text2 = text.replace("set -u\n", "set -u\ncurl -q -s https://example.invalid/x >/dev/null\n", 1)
 plan = base(); plan["jobs"][0]["script"] = "job.sh"; del plan["jobs"][0]["inputs"]
 red_on("a call the fakes do not model", plan, "no-network", "net", files={"job.sh": mk(text2)})
+text3 = text.replace("set -u\n", "set -u\nexport NODESOURCE_SRC_DIR=/nonexistent/pf-nodesource\n", 1)   # the fake setup script cannot write there: the node_install source-file check (c18) must stop the job
+plan = base(); plan["jobs"][0]["script"] = "job.sh"; del plan["jobs"][0]["inputs"]
+rc, out, _ = run(plan, "nsrc", "p-approach-a", {"job.sh": mk(text3)})
+ok("c18: a setup script that leaves no nodesource source file stops the dry run (exit 1); the green control above writes it under the job root", rc == 1 and "PREFLIGHT PASSED" not in out, out[-600:])
 tokenenv = subprocess.run(["bash", SH, "--plan", os.path.join(T, "green", "plan.json"), "--only", "p-approach-a", "--receipt", os.path.join(T, "g2.json")],
                           capture_output=True, text=True, env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "CLOUDFLARE_API_TOKEN": "REAL-LOOKING-TOKEN-0123456789", "GH_TOKEN": "x"})
 ok("a token in the caller's environment never reaches the job (still green, 0 real calls)", tokenenv.returncode == 0 and "REAL-LOOKING" not in tokenenv.stdout, tokenenv.stdout[-500:])
@@ -281,8 +307,8 @@ def refused(wrapper, lane, files):
 
 
 good = json.load(open(rcpt))
-lb = open(os.path.join(ROUND, "lanes.json"), "rb").read()
 lanes, lanes_bytes = par.read_lanes(os.path.join(ROUND, "lanes.json"))
+lb = lanes_bytes   # the broker hashes the CANONICAL bytes of the parsed lanes object (#2760), not the file bytes
 kb = {l: open(os.path.join(ROUND, "lane-%s" % l, "kinds.json"), "rb").read() for l in ("p", "w")}
 ok("the receipt keys are exactly the broker's RECEIPT_KEYS", set(good["receipt"]) == set(par.RECEIPT_KEYS) and good["receipt"]["receipt_format"] == par.RECEIPT_FORMAT)
 for l in ("p", "w"):

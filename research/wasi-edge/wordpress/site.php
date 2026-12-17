@@ -1,0 +1,225 @@
+<?php
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
+require __DIR__ . '/snapshot.php';
+
+$pf_site_path = parse_url(PF_WASI_SITE_URI, PHP_URL_PATH);
+$pf_site_query = parse_url(PF_WASI_SITE_URI, PHP_URL_QUERY);
+$pf_site_rest = str_starts_with($pf_site_path, '/site/wp-json/');
+$pf_site_setup = $pf_site_path === '/site/setup';
+$pf_site_cron = $pf_site_path === '/site/wp-cron.php';
+$pf_site_job = PF_WASI_SITE_JOBS && $pf_site_path === '/site/fixture-job';
+$pf_site_upload = str_starts_with($pf_site_path, '/site/wp-content/uploads/');
+$pf_site_login = $pf_site_path === '/site/wp-login.php';
+$pf_site_admin = in_array($pf_site_path, ['/site/wp-admin/', '/site/wp-admin/index.php'], true);
+$pf_site_host = parse_url(PF_WASI_ORIGIN, PHP_URL_HOST);
+$_SERVER['REQUEST_METHOD'] = PF_WASI_SITE_METHOD;
+$_SERVER['REQUEST_URI'] = PF_WASI_SITE_URI;
+$_SERVER['HTTP_HOST'] = $pf_site_host;
+$_SERVER['SERVER_NAME'] = $pf_site_host;
+$_SERVER['SERVER_PORT'] = '443';
+$_SERVER['HTTPS'] = 'on';
+$_SERVER['SCRIPT_NAME'] = $pf_site_admin ? '/site/wp-admin/index.php' : ($pf_site_login ? '/site/wp-login.php' : '/site/index.php');
+$_SERVER['PHP_SELF'] = $_SERVER['SCRIPT_NAME'];
+$_SERVER['QUERY_STRING'] = $pf_site_query ?? '';
+parse_str($_SERVER['QUERY_STRING'], $_GET);
+// The router admits the supported REST paths explicitly.
+unset($_GET['rest_route']);
+$_COOKIE = [];
+foreach (explode(';', PF_WASI_SITE_COOKIE) as $pf_cookie) {
+    [$pf_cookie_name, $pf_cookie_value] = array_pad(explode('=', trim($pf_cookie), 2), 2, '');
+    if ($pf_cookie_name !== '' && !isset($_COOKIE[$pf_cookie_name])) {
+        $_COOKIE[$pf_cookie_name] = rawurldecode($pf_cookie_value);
+    }
+}
+if ($pf_site_login && PF_WASI_SITE_METHOD === 'POST' && defined('PF_WASI_UPLOAD')) {
+    parse_str(PF_WASI_UPLOAD, $_POST);
+}
+define('WP_HOME', PF_WASI_ORIGIN . '/site');
+define('WP_USE_THEMES', !$pf_site_rest && !$pf_site_setup && !$pf_site_cron && !$pf_site_job && !$pf_site_upload && !$pf_site_login && !$pf_site_admin);
+if ($pf_site_cron) {
+    define('DOING_CRON', true);
+}
+if ($pf_site_admin) {
+    define('WP_ADMIN', true);
+    define('CONCATENATE_SCRIPTS', false);
+}
+
+if ($pf_site_rest) {
+    define('REST_REQUEST', true);
+    if (str_starts_with(PF_WASI_SITE_AUTHORIZATION, 'Basic ')) {
+        $decoded = base64_decode(substr(PF_WASI_SITE_AUTHORIZATION, 6), true);
+        if ($decoded !== false && str_contains($decoded, ':')) {
+            [$_SERVER['PHP_AUTH_USER'], $_SERVER['PHP_AUTH_PW']] = explode(':', $decoded, 2);
+        }
+    }
+}
+
+require __DIR__ . '/wordpress/wp-load.php';
+add_filter('pre_wp_mail', '__return_true');
+if (PF_WASI_SITE_JOBS) {
+    require __DIR__ . '/site-jobs.php';
+}
+if ($pf_site_job) {
+    pf_wasi_schedule_site_job();
+    return;
+}
+require __DIR__ . '/site-media.php';
+require __DIR__ . '/media-types.php';
+if ($pf_site_upload) {
+    pf_wasi_site_media_download($pf_site_path);
+    return;
+}
+
+if ($pf_site_setup) {
+    if (!defined('PF_WASI_SNAPSHOT')) {
+        $input = json_decode(PF_WASI_UPLOAD, true);
+        $login_hash = $input['login_hash'] ?? null;
+        $application_password = $input['application_password'] ?? null;
+        if ($application_password !== null && (!is_string($application_password)
+            || !preg_match('/^[a-zA-Z0-9]{24}$/D', $application_password))) {
+            http_response_code(400);
+            header('Content-Type: application/json; charset=utf-8');
+            echo wp_json_encode(['code' => 'invalid_application_password'], JSON_THROW_ON_ERROR);
+            return;
+        }
+        if ($login_hash !== null && (!is_string($login_hash) || !preg_match('~^\$wp\$2y\$1[2-4]\$[./A-Za-z0-9]{53}$~D', $login_hash))) {
+            http_response_code(400);
+            header('Content-Type: application/json; charset=utf-8');
+            echo wp_json_encode(['code' => 'invalid_login_hash'], JSON_THROW_ON_ERROR);
+            return;
+        }
+        // The CLI journals a random password before POST so it can verify a lost setup response.
+        $supply_password = static fn () => $application_password;
+        if ($application_password !== null) {
+            add_filter('random_password', $supply_password);
+        }
+        try {
+            $created = WP_Application_Passwords::create_new_application_password(1, ['name' => 'FastEdge operator']);
+        } finally {
+            remove_filter('random_password', $supply_password);
+        }
+        if (is_wp_error($created)) {
+            throw new RuntimeException('WordPress could not provision an application password');
+        }
+        [$password] = $created;
+        if ($application_password !== null && !hash_equals($application_password, $password)) {
+            throw new RuntimeException('WordPress generated a different application password');
+        }
+        $user = get_userdata(1);
+        $credentials = ['username' => $user->user_login, 'password' => $password];
+        if ($login_hash === null) {
+            $login_password = wp_generate_password(32, false);
+            wp_set_password($login_password, 1);
+            $credentials['login_password'] = $login_password;
+        } else {
+            $user_data = $user->to_array();
+            $user_data['user_pass'] = $login_hash;
+            $updated = wp_insert_user(wp_slash($user_data));
+            if (is_wp_error($updated)) {
+                throw new RuntimeException('WordPress could not save the login hash');
+            }
+        }
+        foreach (['auth', 'secure_auth', 'logged_in', 'nonce'] as $scheme) {
+            wp_salt($scheme);
+        }
+        pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
+        http_response_code(201);
+        header('Content-Type: application/json; charset=utf-8');
+        echo wp_json_encode($credentials, JSON_THROW_ON_ERROR);
+        return;
+    }
+
+    http_response_code(409);
+    header('Content-Type: application/json; charset=utf-8');
+    echo wp_json_encode(['code' => 'site_already_initialized'], JSON_THROW_ON_ERROR);
+    return;
+}
+
+if ($pf_site_cron) {
+    if (PF_WASI_SITE_JOBS && pf_wasi_run_site_job()) {
+        return;
+    }
+    $hook = 'publish_future_post';
+    foreach (wp_get_ready_cron_jobs() as $timestamp => $hooks) {
+        foreach ($hooks[$hook] ?? [] as $event) {
+            $id = (int) ($event['args'][0] ?? 0);
+            if (!$id || true !== wp_unschedule_event($timestamp, $hook, $event['args'], true)) {
+                throw new RuntimeException('Could not unschedule a due WordPress publication');
+            }
+            do_action_ref_array($hook, $event['args']);
+            pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
+            header('Content-Type: application/json; charset=utf-8');
+            echo wp_json_encode(['post_id' => $id, 'status' => get_post_status($id)], JSON_THROW_ON_ERROR);
+            return;
+        }
+    }
+    http_response_code(204);
+    echo 'No scheduled publication.';
+    return;
+}
+
+if ($pf_site_login) {
+    if (PF_WASI_SITE_METHOD === 'POST') {
+        $user = wp_signon([], true);
+        if (!is_wp_error($user)) {
+            pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
+            wp_safe_redirect(admin_url());
+            echo 'Signed in.';
+            return;
+        }
+        http_response_code(401);
+    }
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!doctype html><html><head><title>WordPress login</title></head><body>';
+    wp_login_form(['redirect' => admin_url()]);
+    echo '</body></html>';
+    return;
+}
+
+if ($pf_site_admin) {
+    if (!is_user_logged_in()) {
+        wp_safe_redirect(wp_login_url(admin_url()));
+        echo 'Sign in to WordPress.';
+        return;
+    }
+    require ABSPATH . 'wp-admin/index.php';
+    return;
+}
+
+if ($pf_site_rest) {
+    pf_wasi_register_site_media();
+    $request = new WP_REST_Request(PF_WASI_SITE_METHOD, substr($pf_site_path, strlen('/site/wp-json')));
+    $request->set_query_params(wp_unslash($_GET));
+    if (defined('PF_WASI_UPLOAD')) {
+        $request->set_header('Content-Type', PF_WASI_SITE_CONTENT_TYPE ?: 'application/json');
+        if (PF_WASI_SITE_CONTENT_DISPOSITION !== '') {
+            $request->set_header('Content-Disposition', PF_WASI_SITE_CONTENT_DISPOSITION);
+        }
+        $request->set_body(PF_WASI_UPLOAD);
+    }
+    pf_wasi_prepare_site_font($request);
+    $server = rest_get_server();
+    $authentication = $server->check_authentication();
+    $response = is_wp_error($authentication) ? rest_convert_error_to_response($authentication) : $server->dispatch($request);
+    $status = $response->get_status();
+    if (PF_WASI_SITE_METHOD !== 'GET' && $status >= 200 && $status < 300) {
+        pf_wasi_commit_site_snapshot(pf_wasi_export_snapshot($GLOBALS['@pdo']));
+    }
+    http_response_code($status);
+    header('Content-Type: application/json; charset=utf-8');
+    echo wp_json_encode($server->response_to_data($response, false), JSON_THROW_ON_ERROR);
+    return;
+}
+
+wp();
+if (PF_WASI_SITE_CACHE_CANDIDATE && is_home() && !is_user_logged_in() && !is_preview()) {
+    $response_headers = array_map(static fn ($header) => strtolower(strtok($header, ':')), headers_list());
+    if (!in_array('cache-control', $response_headers, true)) {
+        header('Cache-Control: public, max-age=10');
+    }
+    if (!in_array('content-type', $response_headers, true)) {
+        header('Content-Type: text/html; charset=utf-8');
+    }
+}
+require ABSPATH . WPINC . '/template-loader.php';

@@ -411,23 +411,33 @@ bindings_site_arg() {
 # is not JSON is a refusal (exit 1). Only 5xx and no answer are retried (a cold boot), three tries 10 s apart.
 # The token reaches curl through -K on stdin, never argv. The reply goes to a mode-600 temp file and is removed.
 kind_a_grants_check() {
-  local origin=$1 token=$2 f code try=0 rc=1
+  local origin=$1 token=$2 f hf code try=0 rc=1 werr snip
+  GRANTS_READ_FAILED=0
   f=$(mktemp); chmod 600 "$f"
+  hf=$(mktemp); chmod 600 "$hf"
   while [ "$try" -lt 3 ]; do
     try=$((try + 1))
-    code=$(printf 'header = "x-spike-token: %s"\n' "$token" | curl -q -s -K - -m 90 -A wp-on-cf-grants/1 -o "$f" -w '%{http_code}' "$origin/_sqlimport?grants=1") || code=000
+    code=$(printf 'header = "x-spike-token: %s"\n' "$token" | curl -q -s -K - -m 90 -A wp-on-cf-grants/1 -D "$hf" -o "$f" -w '%{http_code}' "$origin/_sqlimport?grants=1") || code=000
     case "$code" in 5*|000) [ "$try" -lt 3 ] && { sleep "${GRANTS_RETRY_S:-10}"; continue; } ;; esac
     break
   done
   if [ "$code" != 200 ]; then
-    echo "grants guard: GET /_sqlimport?grants=1 answered HTTP $code after $try tries; the grants could not be read, so the site is refused (fail closed)" >&2
+    # Diagnostic (mr1214 D2): what the site said. Only the RESPONSE is logged: its status, its x-wfp-error header (a
+    # dispatcher code such as no-site or not-deployed), and the first 200 bytes of its body with every non-printable
+    # byte turned into a space. No request header, no token, no URL query beyond the fixed path is ever logged.
+    werr=$(tr -d '\r' < "$hf" 2>/dev/null | awk -F': ' 'tolower($1) == "x-wfp-error" { print $2; exit }' | LC_ALL=C tr -cd 'A-Za-z0-9_.-' | head -c 64)
+    snip=$(head -c 200 "$f" 2>/dev/null | LC_ALL=C tr -c '[:print:]' ' ')
+    echo "grants guard: GET /_sqlimport?grants=1 answered HTTP $code after $try tries; x-wfp-error: ${werr:-none}; body: $snip" >&2
+    echo "grants guard: the grants could not be read, so the site is refused (fail closed)" >&2
+    # shellcheck disable=SC2034  # read by site.sh, which sources this file
+    GRANTS_READ_FAILED=1
   else
     # az1212 #2305 (ernst F5, F6): on Azure one server holds many sites, so the strict rules (the privilege allowlist, no
     # GRANT OPTION, no pattern in the schema name) judge the user.
     if [ "${HYPERDRIVE_PROVIDER:-}" = azure ]; then python3 -I "$WFP/grants_check.py" "$MYSQL_DATABASE" --azure < "$f" && rc=0
     else python3 -I "$WFP/grants_check.py" "$MYSQL_DATABASE" < "$f" && rc=0; fi
   fi
-  rm -f "$f"
+  rm -f "$f" "$hf"
   return "$rc"
 }
 # kind_a_refuse <site>: after site_vars. restore and schedule are b-dosql's: they restore the object's own

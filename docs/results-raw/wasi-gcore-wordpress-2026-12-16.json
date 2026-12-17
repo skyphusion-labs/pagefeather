@@ -1,0 +1,102 @@
+{
+  "date_utc": "2026-12-16",
+  "provider": "Gcore FastEdge PAYG EUR",
+  "vantage": "operator workstation via generated HTTPS hostname",
+  "homepage_concurrent_clients": 4,
+  "live_runs": [
+    {
+      "artifact_bytes": 49460562,
+      "artifact_sha256": "368386cf41abac658575541b31be0a54c65a243faf782834cdaa5fb5100596fa",
+      "app": 4808,
+      "binary": 11521,
+      "app_removed": true,
+      "binary_removed": true,
+      "php_sqlite_control": "passed",
+      "wordpress_proof": "HTTP 500"
+    },
+    {
+      "artifact_bytes": 49543291,
+      "artifact_sha256": "82aae75e50d06abcda2447f2c701b5181939636669e4f0708837693a3b216b07",
+      "app": 4809,
+      "binary": 11522,
+      "app_removed": true,
+      "binary_removed": true,
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        447.5,
+        441.1,
+        445.8,
+        456.5,
+        453.9,
+        447.3,
+        447.9,
+        444.3,
+        449.5,
+        470.3,
+        466.1,
+        416.8
+      ]
+    },
+    {
+      "artifact_bytes": 49545481,
+      "artifact_sha256": "fcdf095ec2f48057125e2f64f201dae782c6b5e2b19a0509a0725f7c6a73f23a",
+      "app": 4810,
+      "binary": 11523,
+      "app_removed": true,
+      "binary_removed": true,
+      "wordpress": {
+        "wordpress": "7.2",
+        "title": "Pagefeather WASI fixture",
+        "post_count": 1,
+        "first_post": "Hello world!",
+        "init_count": 1,
+        "database": ":memory:",
+        "rest_status": 200,
+        "rest_post_title": "Hello world!",
+        "homepage_bytes": 20838
+      },
+      "homepage_request_ms": [
+        433.1,
+        416.3,
+        431.1,
+        442.2,
+        450.2,
+        409.7,
+        435.0,
+        435.1,
+        436.2,
+        446.8,
+        445.5,
+        423.6
+      ],
+      "outbound": {
+        "https_stream": true,
+        "origin_content_verified": true,
+        "pdo_drivers": [
+          "sqlite"
+        ],
+        "gd": false
+      }
+    }
+  ],
+  "woocommerce_local": {
+    "version": "11.2.1",
+    "artifact_bytes": 80876680,
+    "artifact_sha256": "c0e91ce8278d805a53f50b13d44a6896b4e0c73cbc388c7e6ec2a926a2888c3a",
+    "spin": "Store API catalog, nonce-validated cart and bank-transfer checkout passed",
+    "fastedge": "PHP out of memory in the local runner under 128 MiB; no hosted WooCommerce deployment",
+    "order_total": "12.00",
+    "order_status": "on-hold"
+  },
+  "conformance_run": false
+}

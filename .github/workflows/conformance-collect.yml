@@ -1,0 +1,93 @@
+# COLLECT: the second half of a conformance round (#2762, epic #2758 item 5; ernst threat model TM-CA1216, comment 7786039731).
+# START (#2761) makes the boxes and a signed run record in R2 and exits. This workflow, every 15 minutes and on dispatch, takes the one open round
+# a step further: for each ended box it deletes the box token by id and reads 404, THEN fetches, scans, scores, classifies and tears the box down
+# with read-back; at the deadline it removes box, rule and token without reading the box. When every box has ended it hands the rows to a second job
+# that holds NO cloud secret and opens the results PR with a GitHub App. It never approves, enables auto-merge or merges.
+#
+# Controls carried here (each is also a red test in tests/conformance/round/workflow_collect_test.py):
+#   MUST 1, 31   every secret is an ENVIRONMENT secret and is checked against its pin in the process that uses it, before the first network call; no vars.*
+#   MUST 6       triggers: schedule and workflow_dispatch only; no pull_request_target, workflow_run, push or issue_comment
+#   MUST 7       permissions {} at the top, a minimum per job, id-token only on the job that talks to Azure, every action pinned by commit sha
+#   MUST 5       no ${{ }} inside a run block: every value reaches code through env: and is matched there
+#   MUST 25      no set -x, no curl -v, artifacts keep 7 days or less, the artifact holds rows and fixed text only
+#   MUST 26      one concurrency group with START, cancel-in-progress false, a timeout on every job
+name: conformance-collect
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: conformance-round
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: conformance
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      work: ${{ steps.flag.outputs.work }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Collect one pass
+        env:
+          CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}
+          CF_SWEEP_TOKEN: ${{ secrets.CF_SWEEP_TOKEN }}
+          VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
+          RESULTS_R2_ACCESS_KEY_ID: ${{ secrets.RESULTS_R2_ACCESS_KEY_ID }}
+          RESULTS_R2_SECRET_ACCESS_KEY: ${{ secrets.RESULTS_R2_SECRET_ACCESS_KEY }}
+          RUN_RECORD_HMAC_KEY: ${{ secrets.RUN_RECORD_HMAC_KEY }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2 }}
+          AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3: ${{ secrets.AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3 }}
+        run: python3 -I tests/conformance/round/collect_main.py cloud --out "$RUNNER_TEMP/collect-out"
+      - name: Decide whether the PR job has work
+        id: flag
+        if: ${{ always() }}
+        run: python3 -I tests/conformance/round/collect_main.py flag --in "$RUNNER_TEMP/collect-out" >> "$GITHUB_OUTPUT"
+      - name: Keep the rows and issues as data for the PR job
+        if: ${{ always() && steps.flag.outputs.work == 'yes' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: collect-out
+          path: ${{ runner.temp }}/collect-out/out.json
+          retention-days: 7
+          if-no-files-found: error
+
+  results-pr:
+    needs: collect
+    if: ${{ always() && needs.collect.outputs.work == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: conformance-pr
+    permissions:
+      contents: read
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Fetch the rows (data, never a command)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: collect-out
+          path: ${{ runner.temp }}/collect-in
+      - name: Open the issues and the results PR
+        env:
+          GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+        run: python3 -I tests/conformance/round/collect_main.py pr --in "$RUNNER_TEMP/collect-in"

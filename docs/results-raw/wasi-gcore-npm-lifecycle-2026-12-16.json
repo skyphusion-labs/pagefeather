@@ -1,0 +1,118 @@
+{
+  "date_utc": "2026-12-16",
+  "change_request": 2751,
+  "package": "local npm pack run via npm exec --offline",
+  "database": "isolated D1-backed WordPress SQLite fixture",
+  "results": {
+    "live-add": {
+      "kind": "sqlite",
+      "build": "75e398e8c3ec",
+      "app_id": 4988,
+      "binary_id": 11715,
+      "sha256": "da9f0e12e85978c1b807c4c3d1742101fd52210164a98c19ca9768402d3f3cca",
+      "checks": {
+        "component": {
+          "passed": true
+        },
+        "private_gate": {
+          "passed": true
+        },
+        "wordpress": {
+          "passed": true
+        }
+      }
+    },
+    "live-check": {
+      "kind": "sqlite",
+      "build": "75e398e8c3ec",
+      "app_id": 4988,
+      "binary_id": 11715,
+      "sha256": "da9f0e12e85978c1b807c4c3d1742101fd52210164a98c19ca9768402d3f3cca",
+      "checks": {
+        "component": {
+          "passed": true
+        },
+        "private_gate": {
+          "passed": true
+        },
+        "wordpress": {
+          "passed": true
+        }
+      }
+    },
+    "live-update": {
+      "kind": "sqlite",
+      "build": "3d43ab1f7ee9",
+      "app_id": 4988,
+      "binary_id": 11716,
+      "sha256": "c50aeebb0365e748d8a04e1be716cdead126c9958ca15543f7c1011ecee31893",
+      "checks": {
+        "component": {
+          "passed": true
+        },
+        "private_gate": {
+          "passed": true
+        },
+        "wordpress": {
+          "passed": true
+        }
+      }
+    },
+    "live-rollback": {
+      "kind": "sqlite",
+      "build": "75e398e8c3ec",
+      "app_id": 4988,
+      "binary_id": 11717,
+      "sha256": "da9f0e12e85978c1b807c4c3d1742101fd52210164a98c19ca9768402d3f3cca",
+      "checks": {
+        "component": {
+          "passed": true
+        },
+        "private_gate": {
+          "passed": true
+        },
+        "wordpress": {
+          "passed": true
+        }
+      }
+    },
+    "live-final-check": {
+      "kind": "sqlite",
+      "build": "75e398e8c3ec",
+      "app_id": 4988,
+      "binary_id": 11717,
+      "sha256": "da9f0e12e85978c1b807c4c3d1742101fd52210164a98c19ca9768402d3f3cca",
+      "checks": {
+        "component": {
+          "passed": true
+        },
+        "private_gate": {
+          "passed": true
+        },
+        "wordpress": {
+          "passed": true
+        }
+      }
+    }
+  },
+  "write_and_auth_controls": {
+    "anonymous_proof": 404,
+    "bridge_key_as_probe": 404,
+    "probe_key_as_cron": 404,
+    "write": 201,
+    "post_id": 4
+  },
+  "removed": {
+    "app_removed": true,
+    "database_retained": true
+  },
+  "provider_cleanup": {
+    "gcore_app_absent": true,
+    "gcore_binaries_absent": true,
+    "gcore_secret_ids_absent": true,
+    "post_retained_through_remove": true,
+    "relay_absent": true,
+    "d1_absent": true
+  },
+  "earlier_deploy_failure": "HTTP 502 from an outdated staged site fixture missing required PHP files; the app was removed before using the complete fixture."
+}

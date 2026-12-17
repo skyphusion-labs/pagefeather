@@ -69,6 +69,11 @@ export const SUBCOMMANDS = {
     usage: async () => (await import('../deploy/bunny/cli.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/bunny/cli.mjs')).main(argv, env, io),
   },
+  fastedge: {
+    about: 'operate an experimental FastEdge WordPress fixture',
+    usage: async () => (await import('../deploy/fastedge/cli.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/fastedge/cli.mjs')).main(argv, env, io),
+  },
   'bunny-jobs': {
     about: 'start, check, and stop schedules for a Bunny site',
     usage: async () => (await import('../deploy/provision/bunny-jobs.mjs')).USAGE,
@@ -86,7 +91,7 @@ export const SUBCOMMANDS = {
     },
   },
   worker: {
-    about: 'add, remove, update and list sites that are each their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)',
+    about: 'add, remove, update, list and check sites that are each their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)',
     usage: async () => (await import('../deploy/provision/standalone.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/standalone.mjs')).main(argv, env, io), // 0 done, 2 refused, 3 something left behind
   },

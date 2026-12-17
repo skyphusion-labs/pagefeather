@@ -1,0 +1,9 @@
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfvars.json
+*.plan
+*.tfplan
+fastedge-binary-ownership.json
+fastedge-binary-ownership.tmp
+.fastedge-ownership-*

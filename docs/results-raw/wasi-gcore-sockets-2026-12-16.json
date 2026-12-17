@@ -1,0 +1,39 @@
+{
+  "change_request": 2727,
+  "hosted": {
+    "control": {
+      "checks": [
+        {
+          "status": 204,
+          "outcome": "control"
+        }
+      ],
+      "sha256": "8c451e6b6054dbae1398970ef17133104b71a8576f9845f1297ce14815609ca8",
+      "binary": 11638,
+      "app": 4924,
+      "app_removed": true,
+      "binary_removed": true
+    },
+    "socket": {
+      "checks": [
+        {
+          "status": 404,
+          "outcome": null
+        },
+        {
+          "status": 204,
+          "outcome": "access-denied"
+        }
+      ],
+      "sha256": "2da5a2ac03ce0ea17f80ab3f2299c88afb92100bd56a6055e88799ca1243d21b",
+      "binary": 11639,
+      "app": 4925,
+      "app_removed": true,
+      "binary_removed": true
+    }
+  },
+  "local_runner": {
+    "control": "control",
+    "socket": "access-denied"
+  }
+}

@@ -104,7 +104,7 @@ foreach ( $it as $f ) {
 }
 sort( $found );
 $wasmer = "$research/wasmer-edge/wordpress";
-$known = array_map( 'realpath', array_merge( array_column( $configs, 0 ), array( "$wasmer/wp-config.php" ) ) );
+$known = array_map( 'realpath', array_merge( array_column( $configs, 0 ), array( "$wasmer/wp-config.php", "$research/wasi-edge/wordpress/wp-config.php" ) ) );
 sort( $known );
 ok( 'the repository holds only the wp-config.php files covered by the installer checks (found ' . count( $found ) . ')', $found === $known );
 
@@ -232,6 +232,66 @@ foreach ( $wasmer_servers as list( $process, , $dir ) ) {
 	proc_close( $process );
 	rmtree( $dir );
 }
+
+// Compile the actual FastEdge route allowlist with the native compiler.
+$fastedge = file_get_contents( "$research/wasi-edge/http.c" );
+$program = <<<'C'
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+typedef struct { const uint8_t *ptr; size_t len; } proxy_string_t;
+enum { PF_HTTP_TYPES_METHOD_GET, PF_HTTP_TYPES_METHOD_POST };
+C;
+foreach ( array( 'matches_route', 'has_path_prefix', 'site_jobs_enabled', 'site_method', 'site_login_budget_applies' ) as $route_function ) {
+	preg_match( '/^static [^\n]*\b' . $route_function . '\([^\n]*\)\n\{.*?^\}/ms', $fastedge, $match );
+	if ( empty( $match[0] ) ) {
+		throw new RuntimeException( "FastEdge router function missing: $route_function" );
+	}
+	$program .= "
+" . $match[0];
+}
+$program .= <<<'C'
+
+int main(int argc, char **argv) {
+    if (argc < 3 || argc > 4) return 2;
+    proxy_string_t path = {(const uint8_t *) argv[2], strlen(argv[2])};
+    uint8_t method = !strcmp(argv[1], "GET") ? PF_HTTP_TYPES_METHOD_GET : PF_HTTP_TYPES_METHOD_POST;
+    if (argc == 4) return site_login_budget_applies(&path, method == PF_HTTP_TYPES_METHOD_POST, argv[3]) ? 0 : 4;
+    // The HTTP handler sends a 404 for a /site/ route rejected by site_method.
+    return site_method(&path, method) ? 0 : 4;
+}
+C;
+$dir = sys_get_temp_dir() . '/fastedge-installer-gate-' . bin2hex( random_bytes( 6 ) );
+mkdir( $dir, 0700 );
+$gate = '&& !has_path_prefix(uri, "/site/wp-json/wp/v2/font-families")) {';
+$mutant = str_replace( $gate, $gate . " return \"GET\";", $program, $gate_count );
+ok( 'FastEdge: mutant bypasses the route allowlist exactly once', 1 === $gate_count );
+foreach ( array( 'original' => $program, 'mutant' => $mutant ) as $kind => $source ) {
+	file_put_contents( "$dir/$kind.c", $source );
+	exec( 'cc -std=c11 -o ' . escapeshellarg( "$dir/$kind" ) . ' ' . escapeshellarg( "$dir/$kind.c" ), $output, $status );
+	ok( "FastEdge: $kind route function compiles", 0 === $status );
+}
+foreach ( array_merge( $installer, array( array( 'GET', '/wp-admin/setup-config.php', '' ), array( 'GET', '/wp-admin/upgrade.php', '' ) ) ) as list( $method, $path ) ) {
+	foreach ( array( 'original' => 4, 'mutant' => 0 ) as $kind => $expected ) {
+		exec( 'PF_WASI_SITE=1 ' . escapeshellarg( "$dir/$kind" ) . ' ' . escapeshellarg( $method ) . ' ' . escapeshellarg( "/site$path" ), $output, $status );
+		ok( "FastEdge $kind: $method $path has the expected route decision", $status === $expected );
+	}
+}
+exec( 'PF_WASI_SITE=1 ' . escapeshellarg( "$dir/original" ) . ' POST /site/setup', $output, $status );
+ok( 'FastEdge: the protected setup route still reaches the site handler', 0 === $status );
+foreach ( array(
+	array( 'GET', '/site/', 'Basic Zml4dHVyZTpwdw==', 4 ),
+	array( 'GET', '/site/wp-json/wp/v2/posts', 'x', 4 ),
+	array( 'GET', '/site/wp-json/wp/v2/posts', 'Basic not-a-credential', 4 ),
+	array( 'GET', '/site/wp-json/wp/v2/posts', 'Basic Zml4dHVy ZTpwdw==', 0 ),
+	array( 'GET', '/site/wp-json/wp/v2/posts', 'Basic Zml4dHVyZTpwdw==', 0 ),
+	array( 'POST', '/site/wp-login.php', '', 0 ),
+) as list( $method, $path, $header, $expected ) ) {
+	exec( 'PF_WASI_SITE=1 ' . escapeshellarg( "$dir/original" ) . ' ' . escapeshellarg( $method ) . ' ' . escapeshellarg( $path ) . ' ' . escapeshellarg( $header ), $output, $status );
+	ok( "FastEdge: $method $path charges only an applicable login budget", $status === $expected );
+}
+rmtree( $dir );
 
 $idx = engine_src( $root );
 $installer = file_get_contents( $root . '/install-wordpress.mjs' );
