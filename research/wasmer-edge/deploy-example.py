@@ -110,7 +110,7 @@ def operation(args):
         for _ in range(10):
             if not provider.exists(app):
                 print(f'Removed {identity}.' if config.get('managed_mysql') else
-                      f'Removed {identity}. The Azure database and user remain in place.')
+                      f'Removed {identity}. The external database and user remain in place.')
                 return
             time.sleep(2)
         raise RuntimeError(f'Wasmer still lists {identity} after deletion')
@@ -248,7 +248,7 @@ def validate(origin, credentials, path, *, post=False):
         context = {key: body[key] for key in ('error', 'code', 'client_ip') if body.get(key) is not None}
         message = f'{path} returned HTTP {status} {json.dumps(context)}'
         if path == 'database':
-            message += '. Check Azure firewall allowlists, the TLS CA, and the site credentials, then resume deploy.'
+            message += '. Check database network access, the TLS CA, and the site credentials, then resume deploy.'
         raise RuntimeError(message)
     return body
 
@@ -272,9 +272,9 @@ def main():
     build.add_argument('--name', required=True)
     database = build.add_mutually_exclusive_group(required=True)
     database.add_argument('--azure-credentials', type=Path)
-    database.add_argument('--mysql-config', type=Path, help='External MySQL credentials JSON. Requires --ca-file.')
+    database.add_argument('--mysql-config', type=Path, help='External MySQL credentials JSON. Requires --mysql-ca.')
     database.add_argument('--managed-mysql', action='store_true', help='Use Wasmer-managed MySQL with encrypted transport')
-    build.add_argument('--ca-file', type=Path)
+    build.add_argument('--mysql-ca', '--ca-file', dest='ca_file', type=Path, help='Public PEM CA bundle for external MySQL')
     build.add_argument('--archives', type=Path, help='Local copies of the pinned WordPress and WooCommerce ZIPs')
     build.add_argument('--title', default='Pagefeather on Wasmer')
     build.add_argument('--admin-email', required=True)
@@ -289,14 +289,14 @@ def main():
 
     deploy = actions.add_parser('deploy', help='Deploy or resume a prepared run')
     deploy.add_argument('run', type=Path)
-    deploy.add_argument('--stage-only', action='store_true', help='Stop before connecting to Azure or installing WordPress')
+    deploy.add_argument('--stage-only', action='store_true', help='Stop before connecting to MySQL or installing WordPress')
     check = actions.add_parser('check')
     check.add_argument('run', type=Path)
     check.add_argument('--diagnose', action='store_true', help='Report read-only checks for each part of the deployment')
     egress = actions.add_parser('egress')
     egress.add_argument('run', type=Path)
     egress.add_argument('--version', help='Probe a staged version belonging to this app')
-    firewall = actions.add_parser('firewall-plan', help='Collect observed IPv4 addresses for Azure Terraform review')
+    firewall = actions.add_parser('firewall-plan', help='Sample observed IPv4 addresses for egress diagnostics')
     firewall.add_argument('run', type=Path)
     firewall.add_argument('--version', action='append', default=[], help='Include a preview version of this app')
     firewall.add_argument('--samples', type=int, choices=range(1, 11), default=3,

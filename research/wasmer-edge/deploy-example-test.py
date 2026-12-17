@@ -53,6 +53,14 @@ class DeploymentTest(unittest.TestCase):
         with self.yaml.open('a') as app_yaml:
             app_yaml.write(f'app_id: {self.app}\n')
 
+    def test_planetscale_tls_health_requires_the_managed_vitess_control(self):
+        proof = {'version': '8.4.13-Vitess', 'cipher': None, 'tls_verification': 'planetscale-required'}
+        with patch.object(diagnostics, 'probe', return_value=({'ok': True}, {'database': proof})):
+            self.assertTrue(diagnostics.mysql(self.origin, 'fixture')['ok'])
+        with patch.object(diagnostics, 'probe', return_value=({'ok': True}, {
+                'database': {**proof, 'version': '8.4.13'}})):
+            self.assertFalse(diagnostics.mysql(self.origin, 'fixture')['ok'])
+
     def test_stage_and_resume_reuse_package_and_secrets(self):
         provider = Mock()
         provider.exists.return_value = False
@@ -439,8 +447,8 @@ class DeploymentTest(unittest.TestCase):
 
     def test_external_mysql_accepts_a_named_mysql_endpoint(self):
         path = self.run / 'database.json'
-        data = {'host': 'fixture.cluster-sample.us-east-1.rds.amazonaws.com', 'port': 3306,
-                'user': 'fixture', 'database': 'fixture', 'password': 'test-value'}
+        data = {'host': 'fixture.cluster-sample.us-east-1.rds.amazonaws.com', 'port': 3307,
+                'user': 'fixture', 'database': 'fixture-db', 'password': 'test-value'}
         bundle.save_private(path, data)
         self.assertEqual(bundle.load_database(path, external=True), data)
         with self.assertRaisesRegex(ValueError, 'Invalid Azure MySQL site connection'):

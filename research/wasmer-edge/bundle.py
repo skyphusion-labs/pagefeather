@@ -17,7 +17,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / 'deploy' / 'azure-mysql'))
+sys.path.insert(0, str(ROOT / 'deploy' / 'lib'))
 sys.dont_write_bytecode = True
+from mysql_connection import read_connection  # noqa: E402
 from site_db import DbError, HOST_RE, vendored_ca_pem  # noqa: E402
 
 NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
@@ -49,19 +51,20 @@ def save_private(path, data):
 
 
 def load_database(path, *, external=False):
+    if external:
+        row = read_connection(path)
+        if not MYSQL_DNS.fullmatch(row['host']):
+            raise ValueError('Invalid external MySQL site connection. Use a DNS hostname.')
+        return row
     row = private_json(path)
     if not isinstance(row, dict) or set(row) != {'host', 'port', 'user', 'password', 'database'}:
-        if external:
-            raise ValueError('External MySQL credentials need host, port, user, password and database')
         raise ValueError('Use the site credential JSON from deploy/azure-mysql/site_db.py')
-    kind = 'external' if external else 'Azure'
-    host_pattern = MYSQL_DNS if external else HOST_RE
     if not all(isinstance(row[key], str) for key in ('host', 'database', 'user', 'password')):
-        raise ValueError(f'Invalid {kind} MySQL credentials')
-    if not (len(row['host']) <= 253 and host_pattern.fullmatch(row['host']) and MYSQL_NAME.fullmatch(row['database'])
+        raise ValueError('Invalid Azure MySQL credentials')
+    if not (len(row['host']) <= 253 and HOST_RE.fullmatch(row['host']) and MYSQL_NAME.fullmatch(row['database'])
             and MYSQL_NAME.fullmatch(row['user']) and type(row['port']) is int and row['port'] == 3306
             and row['password'] and '\x00' not in row['password']):
-        raise ValueError(f'Invalid {kind} MySQL site connection')
+        raise ValueError('Invalid Azure MySQL site connection')
     return row
 
 
@@ -211,7 +214,7 @@ def prepare(args):
         raise ValueError('Wasmer-managed MySQL requires fr-roub1 and does not accept an Azure CA file')
     external = getattr(args, 'mysql_config', None)
     if external is not None and args.ca_file is None:
-        raise ValueError('External MySQL requires --ca-file for TLS hostname verification')
+        raise ValueError('External MySQL requires --mysql-ca for TLS hostname verification')
     database = None if args.managed_mysql else load_database(
         external if external is not None else args.azure_credentials, external=external is not None)
     ca = args.ca_file.read_text() if args.ca_file else vendored_ca_pem()
