@@ -1295,3 +1295,24 @@ All rows used the [local probe](../research/bdosql-plugin-store/README.md) on ba
 | WooCommerce raw SQLite with repacked assets | Azion hosted and Cloudflare Workers | 2026-12-17 | 4.107.0 | Run the raw snapshot fixture with `--woo`, probe revision `e3cdb1fe41ec89f1`. Use `python3 -I research/azion-edge/repack-woo.py ORIGINAL_ZIP REPACKED_ZIP` and the [fixture bundle command](../research/azion-edge/SITE.md#sqlite). It stores 2,348 PHP files without compression and verifies all file contents against the pinned archive. | WordPress publish and readback passed. Store API add, separate cart read, checkout, and separate order readback passed. The order ID, fixture product, and bank transfer matched. |
 | Terraform provider creates, updates, and removes a site | Azion hosted | 2026-12-17 | n/a | Terraform 1.17.3 with the local `azionv6_site` provider. Apply HTML control, change source SHA, apply again, refresh, and destroy. | The generated hostname returned both expected HTML revisions. The workload ID and hostname stayed fixed, the release ID changed, and both refresh plans found no drift. Functions, Applications, Deployments and Workloads returned HTTP 404 after destroy. |
 | Reviewed Terraform provider and generated Function name | Azion hosted | 2026-12-17 | n/a | Terraform 1.17.3 with the provider at `20962df1`. Apply two HTML revisions, refresh, and destroy. | Both expected revisions were served at the same hostname. The generated Function name stayed fixed and the release ID changed. Refresh found no drift. The workload, application, Function, and deployment returned HTTP 404 after destroy. |
+
+## Preliminary Azure MySQL checkout cache measurements (#2869)
+
+One standalone Approach A WooCommerce 11.2.1 store used Azure MySQL B1ms in East US and one Hyperdrive config with query caching disabled. The Worker used base `6e0a6ff14fe4c` and a temporary backend adapter. Both runs used the same five synthetic virtual products, cached only `theme_json`, and bypassed the HTML cache. Versioned options were off. Requests entered Cloudflare at DTW.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Azure checkout cache, KV first | Workers Paid | 2026-12-17 | 4.107.0 | `bash bench.sh kv` (temporary Store API driver) | Four cash-on-delivery checkouts passed order read-back. Cart through checkout median 6.01 s. Storefront persistent cache hits 59 of 62. |
+| Azure checkout cache, Redis second | Workers Paid | 2026-12-17 | 4.107.0 | `bash bench.sh redis` (same driver) | Four cash-on-delivery checkouts passed order read-back. Cart through checkout median 4.64 s. Storefront persistent cache hits 64 of 66. |
+
+| Median time | KV | Upstash Redis |
+| --- | ---: | ---: |
+| Before checkout submission, including cart fetch and add item | 2.34 s | 1.52 s |
+| Checkout submission | 3.45 s | 3.07 s |
+| Full cart through checkout | 6.01 s | 4.64 s |
+
+Checkout submission used a median of 224 SQL statements in each run. The first KV checkout used 313 statements. Each later checkout used 224. Direct Hyperdrive query batch medians were 5 to 6 ms in both runs. On the sequential storefront requests, persistent reads including misses averaged 29.5 ms in KV and 58.4 ms in Redis.
+
+This was one sequential pass per backend, with four checkouts each. The first checkout had a different SQL workload, and PHP boot counts varied between runs. Cache hit totals cover storefront reads. The checkout driver recorded elapsed time and SQL totals. A later load test can alternate backend order, match warm-up, time each cart step, and capture cache results on those requests.
+
+The temporary site and its cloud resources were removed after measurement. The sample file preserves the checkout breakdown and storefront observations. [Preliminary Azure checkout samples](results-raw/azure-checkout-cache-2026-12-17.json)
