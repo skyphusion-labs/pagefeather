@@ -14,6 +14,7 @@
 #                A START waiting in approve for an unmerged sha leaves the group free for COLLECT teardown.
 #   MUST 5, 6, 7, 25, 26: again sends a workflow_dispatch with the built-in token and repo through env (#2850).
 #                It uses a fixed yes/no output, prints no response body, and waits outside the group. The cron is a fallback.
+#                Only the newest COLLECT run dispatches, and a failed dispatch gets one retry (#2857).
 #   MUST 29      again honors again=yes even when collect fails because cleanup is incomplete after the deadline.
 name: conformance-collect
 
@@ -113,4 +114,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh api --silent --method POST "repos/$GH_REPO/actions/workflows/conformance-collect.yml/dispatches" -f ref=main
+        run: |
+          if ! latest_run=$(gh api "repos/$GH_REPO/actions/workflows/conformance-collect.yml/runs?per_page=5" --jq '.workflow_runs[0].id' 2>/dev/null) ||
+              ! [[ "$latest_run" =~ ^[0-9]+$ ]]; then
+            echo "again: could not determine the newest COLLECT run"
+            exit 1
+          fi
+          if [ "$latest_run" != "$GITHUB_RUN_ID" ]; then
+            echo "again: a newer COLLECT run exists; this chain ends"
+            exit 0
+          fi
+
+          dispatch() {
+            gh api --silent --method POST "repos/$GH_REPO/actions/workflows/conformance-collect.yml/dispatches" -f ref=main >/dev/null 2>&1
+          }
+
+          if ! dispatch; then
+            echo "again: COLLECT dispatch failed; retrying in 30 seconds"
+            sleep 30
+            if ! dispatch; then
+              echo "again: COLLECT dispatch retry failed"
+              exit 1
+            fi
+          fi

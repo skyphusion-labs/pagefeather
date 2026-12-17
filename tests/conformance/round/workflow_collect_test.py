@@ -11,7 +11,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from textwrap import indent
+from textwrap import dedent, indent
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -26,6 +26,29 @@ JOB_CONCURRENCY = indent(CONCURRENCY, "    ")
 ENVS = {"collect": "conformance", "results-pr": "conformance-pr"}
 JOB_SECRETS = {"collect": set(M.CLOUD_SECRETS), "results-pr": set(M.PR_SECRETS)}
 SHA_USE = re.compile(r"^\s*(?:-\s*)?uses:\s*[\w.-]+/[\w./-]+@[0-9a-f]{40}(\s+#.*)?\s*$")
+NEWEST_RUN_CHECK = """\
+if ! latest_run=$(gh api "repos/$GH_REPO/actions/workflows/conformance-collect.yml/runs?per_page=5" --jq '.workflow_runs[0].id' 2>/dev/null) ||
+    ! [[ "$latest_run" =~ ^[0-9]+$ ]]; then
+  echo "again: could not determine the newest COLLECT run"
+  exit 1
+fi
+if [ "$latest_run" != "$GITHUB_RUN_ID" ]; then
+  echo "again: a newer COLLECT run exists; this chain ends"
+  exit 0
+fi"""
+DISPATCH_COMMAND = """\
+dispatch() {
+  gh api --silent --method POST "repos/$GH_REPO/actions/workflows/conformance-collect.yml/dispatches" -f ref=main >/dev/null 2>&1
+}"""
+DISPATCH_RETRY = """\
+if ! dispatch; then
+  echo "again: COLLECT dispatch failed; retrying in 30 seconds"
+  sleep 30
+  if ! dispatch; then
+    echo "again: COLLECT dispatch retry failed"
+    exit 1
+  fi
+fi"""
 
 
 def blocks(text):
@@ -114,11 +137,17 @@ def check(text, pins=None):
         p.append("AGAIN: must depend on collect and require always() with again=yes")
     if "      again: ${{ steps.flag.outputs.again }}" not in jobs.get("collect", []):
         p.append("OUTPUT: collect must expose the flag step's again word")
-    if not re.search(r'^          GH_TOKEN: \$\{\{ github\.token \}\}\n          GH_REPO: \$\{\{ github\.repository \}\}\n'
-                     r'        run: gh api --silent --method POST "repos/\$GH_REPO/actions/workflows/conformance-collect\.yml/dispatches" -f ref=main$', again, re.M):
+    again_runs = run_blocks(jobs.get("again", []))
+    script = dedent("\n".join(again_runs[1:])).strip()
+    if not script.startswith(NEWEST_RUN_CHECK + "\n\n"):
+        p.append("NEWEST: again must confirm this is the newest run before dispatch")
+    if ("          GH_TOKEN: ${{ github.token }}\n          GH_REPO: ${{ github.repository }}\n        run: |" not in again
+            or "\n\n" + DISPATCH_COMMAND + "\n\n" not in script):
         p.append("DISPATCH: again must dispatch conformance-collect.yml on main")
+    if not script.endswith("\n\n" + DISPATCH_RETRY):
+        p.append("RETRY: again must wait 30 seconds and retry dispatch once, then fail")
     timeout = re.search(r"^    timeout-minutes: (\d+)$", again, re.M)
-    if not timeout or int(timeout.group(1)) <= 13 or run_blocks(jobs.get("again", []))[:1] != ["sleep 780"]:
+    if not timeout or int(timeout.group(1)) <= 13 or again_runs[:1] != ["sleep 780"]:
         p.append("WAIT: again must sleep 13 minutes with time left to dispatch")
     for ln in text.split("\n"):
         if re.match(r"^\s*(?:-\s*)?uses:", ln) and not SHA_USE.match(ln):
@@ -200,10 +229,13 @@ class Workflow(unittest.TestCase):
                       + "    runs-on: ubuntu-latest\n", "CONCURRENCY: gate has no secrets"))
         cases.extend([
             ("      actions: write\n", "      actions: write\n      id-token: write\n", "PERMISSIONS: again"),
+            ("      actions: write\n", "      actions: write\n      contents: read\n", "PERMISSIONS: again"),
             ("  again:\n", "  again:\n    environment: conformance\n", "ISOLATION"),
             ("  again:\n", "  again:\n    env:\n      EXTRA: ${{ secrets.OTHER }}\n", "ISOLATION"),
             ("  again:\n", "  again:\n" + JOB_CONCURRENCY, "CONCURRENCY: again"),
-            ("repos/$GH_REPO/actions/", "repos/${{ github.repository }}/actions/", "INJECTION"),
+            (indent(NEWEST_RUN_CHECK + "\n\n", "          "), "", "NEWEST"),
+            (indent(DISPATCH_RETRY, "          "), "          dispatch", "RETRY"),
+            ("conformance-collect.yml/dispatches", "conformance-collect.yml/dispatches${{ github.repository }}", "INJECTION"),
             ("conformance-collect.yml/dispatches", "conformance-start.yml/dispatches", "DISPATCH"),
             ("-f ref=main", "-f ref=other", "DISPATCH"),
             ("needs.collect.outputs.again == 'yes'", "always()", "AGAIN"),
