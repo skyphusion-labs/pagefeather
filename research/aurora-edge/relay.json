@@ -76,7 +76,6 @@
             "Arn"
           ]
         },
-        "ReservedConcurrentExecutions": 1,
         "Timeout": 20,
         "Environment": {
           "Variables": {
