@@ -41,6 +41,46 @@
       "Type": "String",
       "Default": "",
       "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource5": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource6": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource7": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource8": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource9": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource10": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource11": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
+    },
+    "EdgeSource12": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "|([0-9]{1,3}\\.){3}[0-9]{1,3}/32"
     }
   },
   "Conditions": {
@@ -86,6 +126,102 @@
           "Fn::Equals": [
             {
               "Ref": "EdgeSource4"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource5": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource5"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource6": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource6"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource7": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource7"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource8": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource8"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource9": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource9"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource10": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource10"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource11": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource11"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasEdgeSource12": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "EdgeSource12"
             },
             ""
           ]
@@ -316,6 +452,134 @@
                 "ToPort": 3306,
                 "CidrIp": {
                   "Ref": "EdgeSource4"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource5",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource5"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource6",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource6"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource7",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource7"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource8",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource8"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource9",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource9"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource10",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource10"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource11",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource11"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "HasEdgeSource12",
+              {
+                "IpProtocol": "tcp",
+                "FromPort": 3306,
+                "ToPort": 3306,
+                "CidrIp": {
+                  "Ref": "EdgeSource12"
                 }
               },
               {
