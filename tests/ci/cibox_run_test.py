@@ -14,6 +14,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import itertools
+import concurrent.futures
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -190,9 +193,28 @@ def put(repo, rel, body="x\n"):
         f.write(body if isinstance(body, bytes) else body.encode())
 
 
+TPL = {}
+TPL_LOCK = threading.Lock()
+BRANCH = itertools.count(1)
+
+
 def make_repo(name, script=SCRIPT, lst=LIST, suite_rc=0, read=None, readenv=None, stubs=True):
-    """A repo with one base commit on main: the script, the list, a stub suite, a docs file, a box file."""
+    """A repo with one base commit on main: the script, the list, a stub suite, a docs file, a box file. The first call for one set of arguments builds a
+    template repo; every later call copies it (a git init, a commit and 50 stub files per case were most of the time of this test)."""
+    tag = name.split("-")[0]
+    key = (tag, script, lst, suite_rc, read, readenv, stubs)
+    with TPL_LOCK:
+        tpl = TPL.get(key)
+        if tpl is None:
+            tpl = os.path.join(SCRATCH, "tpl-%s-%d" % (tag, len(TPL)))
+            TPL[key] = tpl
+            _build_repo(tpl, script, lst, suite_rc, read, readenv, stubs)
     repo = os.path.join(SCRATCH, name)
+    shutil.copytree(tpl, repo, symlinks=True)
+    return repo
+
+
+def _build_repo(repo, script, lst, suite_rc, read, readenv, stubs):
     os.makedirs(repo)
     git(repo, "init", "-q", "-b", "main")
     put(repo, "tests/ci/cibox-run.sh", script)
@@ -263,7 +285,7 @@ def run(repo, event, base, head, mg=False, extra=None, args=(), merge=True):
 def pr_case(repo, mutate, event="pull_request", mg=False, args=(), extra=None):
     """Branch from main, apply mutate(repo), commit; run the script for base=main, head=the branch tip."""
     base = sha(repo, "main")
-    git(repo, "checkout", "-q", "-b", "b%d" % len(os.listdir(SCRATCH)), base)
+    git(repo, "checkout", "-q", "-b", "b%d" % next(BRANCH), base)
     mutate(repo)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "change")
@@ -434,7 +456,7 @@ def cases(script, lst, tag):
     # a cut-off or unreadable list of changed files must run the suite, on either diff
     for what, pat in (("the PR range", '*...*'), ("the merge checkout", '*HEAD^1*')):
         r2 = make_repo("%s-cut%s" % (tag, what[4:7]), script, lst)
-        gp = shim(tag + what[:3], "git", 'case "$*" in %s) case "$*" in *diff*) printf "notes/a.txt"; exit 0;; esac;; esac\nexec %s "$@"\n' % (pat, REAL_GIT))
+        gp = shim(tag + "-" + what[:3], "git", 'case "$*" in %s) case "$*" in *diff*) printf "notes/a.txt"; exit 0;; esac;; esac\nexec %s "$@"\n' % (pat, REAL_GIT))
         want("PLANTED a cut-off read of the changed files of %s runs the suite (never skips)" % what, pr_case(r2, lambda r: put(r, "notes/a.txt", "changed\n"), extra={"PATH": gp}), 0, True)
     # symlinks: any symlink in the copy fails, a symlink component of an entry fails, a listed path that is missing fails, a leading hyphen is no option
     r2 = make_repo("%s-rellink" % tag, script, lst)
@@ -582,7 +604,9 @@ def main():
         ("the copy is skipped when the event is not a pull request", [("  if ! load_list; then\n", "  if true; then\n")]),
         ("the verdict starts at skip", [('verdict=run\nreason="decision not reached"', 'verdict=skip\nreason="decision not reached"')]),
     ]
-    for name, edits in mutants:
+    # each mutant runs its own cases in its own scratch names (tag mut<i>), on a pool sized to the cores; the results are read back in table order
+    jobs = []
+    for i, (name, edits) in enumerate(mutants):
         bad = [a for a, _ in edits if SCRIPT.count(a) != 1]
         if bad:
             say(False, "mutant %r: an edit text occurs %d times in cibox-run.sh (it must LOAD exactly once)" % (name, SCRIPT.count(bad[0])))
@@ -590,12 +614,21 @@ def main():
         text = SCRIPT
         for a, b_ in edits:
             text = text.replace(a, b_)
-        res = cases(text, LIST, "mut")
-        red = [l for l, ok in res if not ok]
-        say(bool(red), "mutant %r goes RED (%d case(s) fail, first: %s)" % (name, len(red), red[0] if red else "none"))
+        jobs.append((i, name, text))
+
+    def run_mutant(job):
+        i, name, text = job
+        res = cases(text, LIST, "mut%d" % i)
         for d in os.listdir(SCRATCH):
-            if d.startswith(("mut-", "tmp-mut", "shim-mut")):
+            if ("mut%d-" % i) in d:
                 shutil.rmtree(os.path.join(SCRATCH, d), ignore_errors=True)
+        return name, res
+    workers = max(1, min(os.cpu_count() or 1, 8))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for name, res in pool.map(run_mutant, jobs):
+            red = [l for l, ok in res if not ok]
+            say(bool(red), "mutant %r goes RED (%d case(s) fail, first: %s)" % (name, len(red), red[0] if red else "none"))
+    print("mutants run on %d worker(s)" % workers)
 
     # S1: the floor of the list, and the type of each entry on the real tree
     real = [l.strip() for l in LIST.splitlines() if l.strip() and not l.startswith("#")]
