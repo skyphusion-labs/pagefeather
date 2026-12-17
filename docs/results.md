@@ -1228,6 +1228,20 @@ provider still need verification.
 
 [FastEdge Azure MySQL read guard results](results-raw/wasi-gcore-azure-read-guard-2026-12-16.json)
 
+### b-dosql plugin storage experiment (#407, #458)
+
+All rows used the [local probe](../research/bdosql-plugin-store/README.md) on base `21b7a58d` with WordPress 7.1.5, engine `e43d4cb15`, an empty OPcache pack, and WooCommerce omitted. The site's local SQLite storage survived each workerd process restart. The WASM reading is for the PHP heap at request end.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Plugin store locked control | local | 2026-12-16 | 4.107.0 | `bash research/bdosql-plugin-store/run.sh locked 'PLUGIN_SQLITE_PROBE:on'` | The code lock refused install with HTTP 403. |
+| Plugin store red control | local | 2026-12-16 | 4.107.0 | `bash research/bdosql-plugin-store/run.sh directory 'CODE_LOCK:off'` | Classic Editor installed (201) and activated (200). The same read after a process restart returned 404. |
+| Plugin store ZIP lifecycle | local | 2026-12-16 | 4.107.0 | `bash research/bdosql-plugin-store/run.sh upload` | A 33 MiB unpacked ZIP was rejected before extraction. The valid ZIP installed and activated. PHP and CSS served the expected version before and after process restarts. WordPress reported an injected save failure and kept version 2.0. Delete stayed deleted after restart. |
+| Plugin store Rank Math lifecycle | local | 2026-12-16 | 4.107.0 | `PF_PLUGIN_SLUG=seo-by-rank-math PF_PLUGIN_ENTRY=seo-by-rank-math/rank-math bash research/bdosql-plugin-store/run.sh directory` | Rank Math 1.0.285 installed and activated. It stayed active across a restart, then deactivated and stayed deleted across a second restart. PHP WASM was 71 MiB before install and 81 MiB at the end of install. The cold runtime serving the active plugin reached 67 MiB. |
+| Plugin store Classic Editor lifecycle | local | 2026-12-16 | 4.107.0 | `bash research/bdosql-plugin-store/run.sh directory` | Install and activation succeeded. The plugin stayed active after one process restart and stayed deleted after another. |
+| Plugin store Yoast SEO | local | 2026-12-16 | 4.107.0 | `PF_PLUGIN_SLUG=wordpress-seo PF_PLUGIN_ENTRY=wordpress-seo/wp-seo bash research/bdosql-plugin-store/run.sh directory 'CODE_LOCK:off PLUGIN_SQLITE_PROBE:on'` | Yoast SEO 29.1 installed. SQLite held 15,960,719 plugin bytes. Activation returned HTTP 500, `expression-depth`, and the WordPress options still listed it as active. |
+| Plugin store Yoast SEO control | local | 2026-12-16 | 4.107.0 | `PF_PLUGIN_SLUG=wordpress-seo PF_PLUGIN_ENTRY=wordpress-seo/wp-seo bash research/bdosql-plugin-store/run.sh directory 'CODE_LOCK:off'` | Install returned 201. Activation returned the same HTTP 500 and `expression-depth` with the probe disabled. See [#1714](https://github.com/skyphusion-labs/pagefeather/issues/1714). |
+
 ## Persistent Azion staging
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |

@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""The COLLECT pass (#2762, #2763; epic #2758 item 5; ernst TM-CA1216 MUST 5, 6, 7, 14, 15, 17 to 19, 23 to 29).
+
+  run_collect(store, ops, now) -> {"status", "tag", "codes", "rows", "issues", "closed"}      one pass over the one open round; idempotent; a crash leaves state the next pass resumes
+
+`store` (see collect_io.RoundStore, and the FakeStore of collect_test.py):
+  store.load()        -> (record, cstate) or None when no round is open; raises RecordBad(code) when the signed record or state fails verification (MUST 15)
+  store.save(r, cs)   -> check_advance, seal and write both (the counter up by one)
+  store.release_lock()-> delete the round lock and read it gone, once the record is closed
+`ops` holds every outside effect (the CI run uses fakes): ops.td (the raw calls teardown.Teardown needs), ops.box_status(stem) -> "done"|"FAILED"|"running",
+ops.fetch_scan(stem, kindkey, azure) -> {"decision","files","hits","patterns"}, ops.start_box(stem, view) -> {"token_id","instance_id"} for the one re-run.
+
+Stem states are the record's: planned, minted, created (START died), released (the box runs), ended, kept, torn_down. Per box: past the round deadline the box, rule and token
+are removed WITHOUT reading the box (MUST 27); an ended box has its token deleted by id and read 404 BEFORE any output is fetched (MUST 18), then fetch, scan (a hit holds the outputs
+in R2; family names and counts only, MUST 25), classify and score, and teardown item by item with read-back (MUST 29). A box START never finished (COLLECT only runs while START
+does not: one concurrency group, MUST 26) is swept by name (MUST 19). A transient end gets ONE re-run on a spare stem the record holds (MUST 26). The round closes only when every
+stem is torn_down and the final LISTING finds nothing of ours; one KEPT item past the retry limit holds it and opens an issue.
+Nothing here prints a box-typed string except through classify.safe_line, and nothing holds a secret value (MUST 25).
+"""
+import copy
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import classify as C  # noqa: E402
+import cstate as CS  # noqa: E402
+import kinds as K  # noqa: E402
+import plan as P  # noqa: E402
+import results as R  # noqa: E402
+import teardown as T  # noqa: E402
+
+PRE = ("minted", "created")          # START died between a mint and the release
+RERUN_PER_BOX = K.RERUNS_PER_BOX
+
+
+class RecordBad(Exception):
+    """A record or state whose HMAC, schema or advance rule fails. `code` is fixed text; nothing is acted on (MUST 15)."""
+
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
+def _date(now):
+    return time.strftime("%Y-%m-%d", time.gmtime(now))
+
+
+def views(rec):
+    """Per stem: what the plan fixes (arms, ARM_SECS, site kind, database host, broker kind key), derived from the record's sha, mode and kinds with the planner, so the
+    record needs no more than START wrote. Raises RecordBad(PLAN_REFUSED)."""
+    tag = rec["stems"][0]["stem"][:6]
+    try:
+        r = P.make_plan(tag, rec["sha"], rec["mode"], rec["kinds"])
+    except K.Refused:
+        raise RecordBad("PLAN_REFUSED")
+    jobs = {j["name"]: j for j in r["plan"]["jobs"]}
+    out = {}
+    for e in rec["stems"]:
+        j = jobs[e["kind"]]
+        i = j["inputs"]
+        out[e["stem"]] = {"stem": e["stem"], "job": e["kind"], "lane": e["stem"][6], "kindkey": r["assign"][e["kind"]], "site_kind": i["SITE_KIND"], "arms": i["ARMS"].split(),
+                          "arm_secs": int(i.get("ARM_SECS") or 0), "azure_host": j.get("mysql_host"), "life_s": j["token_ttl_s"]}
+    return tag, out
+
+
+def _firsts(rec):
+    f = {}
+    for e in rec["stems"]:
+        f.setdefault(e["kind"], e["stem"])
+    return f
+
+
+def _issue(out, tag, title, code, line=""):
+    body = "Round %s. Code: %s.\n" % (tag, code)
+    if line:
+        body += "\n```\n%s\n```\n" % line
+    out["issues"].append({"title": title, "code": code, "body": body})
+
+
+def run_collect(store, ops, now):
+    out = {"status": "no_round", "tag": "?", "codes": [], "rows": [], "issues": [], "closed": False}
+    try:
+        loaded = store.load()
+    except RecordBad as e:
+        out.update(status="record_bad", codes=[e.code])
+        _issue(out, "?", "conformance COLLECT refused a run record or state", e.code)
+        out["issues"][-1]["body"] += "\nA round may be open. Nothing was acted on. The token end dates (24 h at most) and the deadline alert still hold.\n"
+        return out
+    if loaded is None:
+        return out   # SHOULD 4: in seconds, no cloud call
+    rec0, cs0 = loaded
+    if rec0["state"] == "closed":
+        out["status"] = "closed"
+        return out
+    rec, cs = copy.deepcopy(rec0), copy.deepcopy(cs0)
+    try:
+        tag, V = views(rec)
+    except RecordBad as e:
+        out.update(status="record_bad", codes=[e.code])
+        _issue(out, "?", "conformance COLLECT could not plan a record", e.code)
+        return out
+    out.update(status="open", tag=tag)
+    ent = {e["stem"]: e for e in rec["stems"]}
+    for s in ent:
+        cs["boxes"].setdefault(s, CS.box_entry())
+    td = T.Teardown(ops.td, sorted(ent), protected_tokens=getattr(ops, "protected_tokens", ()))
+    firsts = set(_firsts(rec).values())
+
+    for stem in sorted(ent):
+        try:
+            _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts)
+        except Exception:   # ONE box never stops the others (MUST 27, 29): the failure is a fixed code, the box is KEPT, the next pass tries again; never the exception text
+            _one_failed(ent[stem], cs["boxes"][stem], stem, out)
+    _finish(rec, cs, V, ent, td, out, tag, firsts, now)
+    cs["hold"] = any(e["state"] == "kept" and cs["boxes"][s]["kept_tries"] > T.RETRY_LIMIT for s, e in ent.items())
+    if _meaningful(rec, rec0, cs, cs0):
+        cs["date"] = cs["date"] or _date(now)
+        cs["counter"] += 1
+        rec["counter"] += 1
+        store.save(rec, cs)
+    if rec["state"] == "closed":
+        store.release_lock(rec["run_id"])
+    return out
+
+
+def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts):
+        e, c, v = ent[stem], cs["boxes"][stem], V[stem]
+        st = e["state"]
+        if st == "torn_down":
+            return
+        if st in PRE or (st == "planned" and stem in firsts):   # MUST 19: START died; sweep by name, the ids of the record are not trusted to be complete
+            c["end"] = {"end": "defect", "code": "START_KILLED", "line": "", "arms": {}, "rc": None}
+            st = e["state"] = "ended"
+            out["codes"].append("START_KILLED")
+        elif st == "planned":
+            return   # a spare: not used yet
+        elif st == "released":
+            if c["end"]:   # the state is saved before the record: a failed history create leaves a box that is already ended (and maybe deleted, its prefix purged). Its saved end stands, it is never read or classified again (ernst #2778 finding 2)
+                st = e["state"] = "ended"
+            elif now >= rec["deadline"]:
+                c["end"] = C.classify_end({"deadline": True})   # MUST 27: nothing is read from the box
+                st = e["state"] = "ended"
+            else:
+                stt = ops.box_status(stem)
+                if stt not in ("done", "FAILED"):
+                    return
+                st = e["state"] = "ended"
+                _end_box(stem, e, c, v, stt, td, ops)
+        if st in ("ended", "kept"):
+            _teardown(stem, e, c, v, td, tag, out)
+        if e["state"] == "torn_down":
+            _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag)
+
+
+def _one_failed(e, c, stem, out):
+    out["codes"].append("OPS_ERROR")
+    if e["state"] in ("ended", "kept"):
+        if not c["end"]:
+            c["end"] = {"end": "defect", "code": "OPS_ERROR", "line": "", "arms": {}, "rc": None}
+        e["state"] = "kept"
+        c["kept_tries"] = min(c["kept_tries"] + 1, 99)
+
+
+def _end_box(stem, e, c, v, status, td, ops):
+    """Revoke, fetch, scan, classify. A token not proven 404 stops the box here: nothing is fetched (MUST 18)."""
+    try:
+        td.revoke(stem, e.get("token_id"))
+    except T.Kept as k:
+        c["end"] = {"end": "defect", "code": "REVOKE_NOT_PROVEN", "line": "", "arms": {}, "rc": None}
+        c["teardown"] = {"token": "kept:" + k.code}
+        return
+    if hasattr(ops, "mark_revoked"):
+        ops.mark_revoked(stem)   # the fetch gate of the broker takes the 404 read of this process (MUST 18)
+    r = ops.fetch_scan(stem, v["kindkey"], bool(v["azure_host"]))
+    c["end"] = C.classify_end({"scan": r["decision"], "status": status, "kind": v["site_kind"], "arm_secs": v["arm_secs"], "arms": v["arms"], "files": r.get("files") or {}})
+    if r["decision"] != "release":
+        c["scan"] = {"hits": int(r.get("hits") or 0), "patterns": {str(k)[:40]: int(n) for k, n in sorted((r.get("patterns") or {}).items())}}
+
+
+def _teardown(stem, e, c, v, td, tag, out):
+    res = td.box(stem, {"token": e.get("token_id"), "instance": e.get("instance_id"), "firewall": None, "azure_host": v["azure_host"]})
+    c["teardown"] = {k: v for k, v in res.items() if k != "ignored"}
+    if T.all_gone(res):
+        e["state"] = "torn_down"
+        return
+    e["state"] = "kept"
+    c["kept_tries"] = min(c["kept_tries"] + 1, 99)
+    if c["kept_tries"] > T.RETRY_LIMIT and not c["issue_opened"]:   # MUST 29: hold the round; an issue names the items (names only), once
+        c["issue_opened"] = True
+        _issue(out, tag, "conformance round holds: items KEPT", "KEPT_PAST_LIMIT", "; ".join("%s %s" % (stem, k) for k in T.kept_items(res)))
+
+
+def _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag):
+    """One automatic re-run of a transient end, on the next spare stem of the same kind, logged (MUST 26). No spare, no time, or the cap: the end becomes a defect with a code."""
+    c = cs["boxes"][stem]
+    en = c["end"] or {}
+    if en.get("end") != "transient":
+        return
+
+    def refuse(code):
+        en["end"], en["code"] = "defect", code
+
+    v = V[stem]
+    lane_reruns = sum(1 for s, b in cs["boxes"].items() if b["rerun_of"] and V[s]["lane"] == v["lane"])
+    spare = next((s for s in sorted(ent) if V[s]["job"] == v["job"] and ent[s]["state"] == "planned" and s not in _firsts(rec).values()), None)
+    if c["rerun_of"] or c["reruns"] >= RERUN_PER_BOX or lane_reruns >= K.RETRIES_PER_LANE:
+        return refuse("TRANSIENT_REPEAT")
+    if spare is None:
+        return refuse("NO_SPARE_STEM")
+    if now + V[spare]["life_s"] > rec["deadline"]:
+        return refuse("RERUN_NO_TIME")
+    try:
+        got = ops.start_box(spare, V[spare])
+    except Exception as x:   # a placeholder or an API error: this box ends as a defect with a code and the pass goes on (ernst #2778 finding 2); the text is never kept
+        return refuse(getattr(x, "code", None) if getattr(x, "code", None) in ("RERUN_NOT_WIRED",) else "RERUN_START_FAILED")
+    ent[spare]["token_id"], ent[spare]["instance_id"], ent[spare]["state"] = got["token_id"], got["instance_id"], "released"
+    cs["boxes"][spare]["rerun_of"] = stem
+    c["reruns"] += 1
+    cs["log"] = (cs["log"] + [C.safe_line("rerun %s as %s after %s" % (stem, spare, en.get("code")), 160)])[-40:]
+    out["codes"].append("RERUN")
+
+
+def _meaningful(rec, rec0, cs, cs0):
+    """A pass that learned nothing writes nothing: a blank box entry is not a change."""
+    keep = {k: v for k, v in cs["boxes"].items() if v != CS.box_entry() or k in cs0["boxes"]}
+    return rec != rec0 or (keep, cs["log"], cs["hold"]) != (cs0["boxes"], cs0["log"], cs0["hold"])
+
+
+def _finish(rec, cs, V, ent, td, out, tag, firsts, now):
+    live = [s for s, e in ent.items() if e["state"] not in ("torn_down", "planned") or (e["state"] == "planned" and s in firsts)]
+    if live:
+        return
+    if any(e["state"] == "planned" for e in ent.values()):
+        for s, e in ent.items():
+            if e["state"] == "planned":
+                e["state"] = "torn_down"   # a spare that was never needed: nothing was made for it, the final listing below proves that (the record has no "failed" state)
+    try:
+        lo = td.leftovers(only=sorted(ent))   # MUST 17, 29: a final LISTING by the grammar; a hit is deleted by the owned rule and read back
+    except Exception:
+        lo = {"listing": "kept:OPS_ERROR"}
+    if T.kept_items(lo):
+        out["codes"].append("LEFTOVERS")
+        if now >= rec["deadline"]:   # MUST 29: a hold past the limit is never silent. One issue (the title is the dedup key), and the run goes red (collect_main) (ernst #2778 finding 1)
+            out["codes"].append("LEFTOVERS_PAST_DEADLINE")
+            _issue(out, tag, "conformance round holds: final listing KEPT", "LEFTOVERS_PAST_DEADLINE", "; ".join(T.kept_items(lo)))
+        return
+    cs["date"] = cs["date"] or _date(now)
+    info = {"tag": tag, "sha": rec["sha"], "mode": rec["mode"], "date": cs["date"], "boxes": {}}
+    for s, e in ent.items():
+        c = cs["boxes"][s]
+        if e["state"] == "torn_down" and c["end"]:
+            v = V[s]
+            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": c["end"], "rerun": bool(c["rerun_of"])}
+    rows, issues = R.build_rows(info)
+    out["rows"], out["issues"] = rows, out["issues"] + issues
+    out["closed"], out["status"] = True, "closed"
+    rec["state"] = "closed"

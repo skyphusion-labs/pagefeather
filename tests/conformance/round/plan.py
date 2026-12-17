@@ -73,12 +73,11 @@ def stem_of(tag, lane, n):
 def _job(k, tag, sha, mode):
     t = tag + k.lane
     b = "%sb%02d" % (t, k.n)
-    i = {"SITE_KIND": k.site_kind, "SITE_TAG": t, "SITE_WP": b + "a", "SITE_WC": b + "b", "SITE_WCAPI": b + "c",
-         "STATE_BUCKET_NAME": "%s-b%02d-tfstate" % (t, k.n), "ARMS": k.arms}
+    i = {"SITE_KIND": k.site_kind, "SITE_TAG": t, "SITE_WP": b + "a", "SITE_WC": b + "b", "SITE_WCAPI": b + "c", "ARMS": k.arms}
+    # NOT inputs: STATE_BUCKET_NAME, NAMESPACE, SITEMAP_TITLE, OUTBOUND_NAME. The broker names the stack (parallel.box_env, ernst TM-MR1214 MUST 4) and the box job refuses a job input that
+    # differs from it (exit 19, found by the real preflight on 2026-12-16: the first planner wrote its own names and every job died at the tier preflight).
     if k.row == "conf":
         i["ARM_SECS"] = str(K.ARM_SECS[mode])
-    if k.site_kind in ("a", "b-dosql"):
-        i.update(NAMESPACE="%s-b%02d" % (t, k.n), SITEMAP_TITLE="%s-b%02d-sites" % (t, k.n), OUTBOUND_NAME="%s-b%02d-outbound" % (t, k.n))
     if k.server:
         i["MYSQL_PROVIDER"] = "azure"
     i.update(dict(k.extra))
@@ -176,6 +175,38 @@ def validate_plan(plan):
         retries[ln] = r
     K.check_caps(count, retries)
     return True
+
+
+def spare_stems(tag, names):
+    """The stems COLLECT may use for its one automatic re-run of a kind (COLLECT contract, rollins #2762): same kind, number 10 + n, written into the record up front (the stem set is fixed
+    after the write-ahead). Per lane, as many spares as the lane cap leaves after its planned boxes, never more than one per kind, in the fixed kind order. Returns [(stem, kind name)]."""
+    out = []
+    for ln in K.LANES:
+        mine = [K.BY_NAME[n] for n in names if K.BY_NAME[n].lane == ln]
+        room = max(0, K.LANE_BOX_CAP[ln] - len(mine))
+        for k in mine[:min(room, len(mine))]:
+            out.append((stem_of(tag, ln, 10 + k.n), k.name))
+    return out
+
+
+def all_stems(tag, names):
+    """The primaries (job order) then the spares: the whole stem list of a record."""
+    return [(stem_of(tag, K.BY_NAME[n].lane, K.BY_NAME[n].n), n) for n in names] + spare_stems(tag, names)
+
+
+def plan_matches_record(rec):
+    """Owed by ernst #2766 note 3: a plan (or its stems) read back from R2 counts only after it is REBUILT from the inputs and compared. The record is verified by its MAC first (record.open_signed);
+    this rebuilds the plan from the record's own sha, mode, kinds and the tag its stems carry, and requires the same stems in the same order with the same kinds. Raises Refused PLAN_RECORD_MISMATCH."""
+    try:
+        tag = rec["stems"][0]["stem"][:6]
+        r = make_plan(tag, rec["sha"], rec["mode"], list(rec["kinds"]))
+    except (KeyError, IndexError, TypeError):
+        raise Refused("PLAN_RECORD_MISMATCH", "the record does not rebuild into a plan")
+    want = all_stems(tag, r["meta"]["kinds"])
+    got = [(e["stem"], e["kind"]) for e in rec["stems"]]
+    if want != got:
+        raise Refused("PLAN_RECORD_MISMATCH", "the stems of the record are not the stems of the plan rebuilt from its inputs")
+    return r
 
 
 def write_files(result, out):

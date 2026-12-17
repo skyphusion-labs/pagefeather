@@ -250,6 +250,29 @@ with tempfile.TemporaryDirectory() as d:
     open(os.path.join(d, "preflight.py"), "w").write("def build_text(job, plan_dir):\n    return ''\n")
     refuses("a job that renders no text", "RENDER_EMPTY", R.render_jobs, good, d)
 
+# ---- spares and the rebuild compare (COLLECT contract; ernst #2766 note 3) ---------------------------------------------
+import record as REC  # noqa: E402
+rp = P.make_plan(TAG, SHA, "canary", None)
+names = rp["meta"]["kinds"]
+sp = P.spare_stems(TAG, names)
+want_n = sum(min(max(0, K.LANE_BOX_CAP[ln] - len([n for n in names if K.BY_NAME[n].lane == ln])), len([n for n in names if K.BY_NAME[n].lane == ln])) for ln in K.LANES)
+check("at most one spare per kind as the lane cap leaves room, same kind, number 10 + n", len(sp) == want_n and all(int(st[-2:]) >= 11 for st, _k in sp) and {k for _s, k in sp} <= set(names))
+check("every stem of the plan and its spares fits the stem grammar and is unique", all(re.fullmatch(K.STEM_RE.pattern if hasattr(K, "STEM_RE") else r"^cq[a-z0-9]{4}[pw]-b[0-9]{2}$", st) for st, _k in P.all_stems(TAG, names)) and len({st for st, _k in P.all_stems(TAG, names)}) == len(P.all_stems(TAG, names)))
+check("no lane goes over its cap with its spares", all(sum(1 for st, _k in P.all_stems(TAG, names) if st.startswith(TAG + ln)) <= K.LANE_BOX_CAP[ln] for ln in K.LANES))
+stems = [{"stem": st, "kind": k, "state": "planned"} for st, k in P.all_stems(TAG, names)]
+rec = {"sha": SHA, "mode": "canary", "kinds": names, "stems": stems}
+check("a record whose stems are the rebuilt plan matches", P.plan_matches_record(rec)["meta"]["kinds"] == names)
+for label, mut in (("a stem dropped", lambda r: r["stems"].pop()), ("a stem swapped to another kind", lambda r: r["stems"][0].update(kind=r["stems"][1]["kind"])),
+                   ("a stem renamed", lambda r: r["stems"][0].update(stem=TAG + "p-b99")), ("another sha with the same stems", lambda r: r.update(sha="b" * 40) or r.update(mode="soak")),
+                   ("no stems", lambda r: r.update(stems=[]))):
+    r2 = copy.deepcopy(rec)
+    mut(r2)
+    try:
+        P.plan_matches_record(r2)
+        check(label + " is refused", False)
+    except Refused as e:
+        check(label + " is refused", e.code in ("PLAN_RECORD_MISMATCH", "MODE_BAD", "KIND_UNKNOWN"))
+
 # ---- the command line (inputs through the environment, refusals as codes) --------------------------------------------
 with tempfile.TemporaryDirectory() as d:
     rc = P.main(["--out", d], {"PLAN_TAG": TAG, "PLAN_SHA": SHA, "PLAN_MODE": "canary", "PLAN_KINDS": "w-b-dosql"})

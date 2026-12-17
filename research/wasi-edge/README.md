@@ -1150,11 +1150,14 @@ state contains the FastEdge secret ID.
 
 The homepage experiment groups a captured set of reads over four
 connections. The groups can see different database snapshots. The
-fixture assumes a quiescent database during a render. The ordinary MySQL route accepts fixture SELECT statements. The
-transaction route runs a fixed post update. Keep the relay credential
-private and the database account scoped to the fixture schema. Transactions across
-requests, binary writes, WordPress admin and checkout on MySQL still
-need their own implementation and verification.
+fixture assumes a quiescent database during a render. The ordinary MySQL
+route accepts fixture SELECT statements and requests a 500 ms execution
+limit. It does not check the schema or estimate query cost. Grant the
+bridge account only the permissions it needs on the fixture database.
+Do not grant global privileges or access to other databases. Keep the
+relay credential private. The transaction route runs a fixed post
+update. Transactions across requests, binary writes, WordPress admin
+and checkout on MySQL still need their own implementation and verification.
 
 ### Check an Azure MySQL transaction
 
