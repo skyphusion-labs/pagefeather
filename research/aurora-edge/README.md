@@ -43,6 +43,44 @@ python3 research/aurora-edge/render-router.py --output "$scratch/router-hyperdri
 The renderer leaves the previous output in place if the feed cannot be read
 or validated.
 
+## VM-free FastEdge MySQL fixture
+
+The FastEdge [MySQL fixture](../wasi-edge/README.md#experimental-azure-mysql-and-terraform)
+can use a Lambda Function URL backed by the Aurora Data API. Create a
+separate MySQL user scoped to this fixture schema. Grant it `SELECT` on the
+schema and `UPDATE` on its two fixture post tables. Store its credentials in
+Secrets Manager. Keep the writer in its private subnets and enable the Data API.
+
+Bundle the handler and render the CloudFormation template from the
+repository root.
+
+```sh
+deploy/tools/node_modules/.bin/esbuild research/aurora-edge/fastedge-data-api.mjs \
+  --bundle --platform=node --format=cjs --external:@aws-sdk/client-rds-data \
+  --outfile="$scratch/relay.cjs"
+python3 research/aurora-edge/render-data-api-relay.py \
+  --bundle "$scratch/relay.cjs" --output "$scratch/relay.json"
+```
+
+Supply the cluster ARN, scoped credential ARN, fixture schema, expiry in
+Unix seconds, and SHA-256 of the full `Bearer <token>` header to CloudFormation.
+Acknowledge `CAPABILITY_IAM` for the function role. Use the stack's `Url`
+output as the FastEdge bridge origin, with the trailing slash removed.
+Keep the original token in an owner-only bridge config. The function
+denies unauthenticated or expired requests and accepts only the fixture
+query and transaction routes. The transaction uses one guarded InnoDB update
+for the two fixture tables. A failed acknowledgment requires readback before
+another write.
+
+Run the [transaction smoke](../wasi-edge/mysql-transaction-smoke.py) with
+`--aurora-data-api` to verify writes through a separate operator credential.
+The connection JSON takes `region`, `resourceArn`, `secretArn`, and
+`database`. Delete the function stack and scoped secret after the trial.
+
+This path connects FastEdge to private Aurora without an EC2 router. It
+serves the bounded WordPress fixture routes. Direct MySQL clients such as
+Wasmer and Bunny use the database's TLS endpoint.
+
 ## Provider egress sources
 
 Run `python3 deploy/lib/edge_egress.py SOURCE` from the repository root to

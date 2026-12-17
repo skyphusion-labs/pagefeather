@@ -15,15 +15,18 @@ function validRevision(value) {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 }
 
+export function validFixtureUpdate(input) {
+  const { postId, metaId, title, expected, revision } = input ?? {};
+  return Number.isSafeInteger(postId) && postId >= 1
+    && Number.isSafeInteger(metaId) && metaId >= 1 && validTitle(title)
+    && validRevision(expected) && validRevision(revision) && revision !== expected;
+}
+
 // Prepared by the disposable fixture installer. Both tables must use InnoDB.
 // The metadata row is an optimistic concurrency guard for this fixture post.
 export async function updateFixturePost(input, open) {
-  const { postId, metaId, title, expected, revision } = input ?? {};
-  if (!Number.isSafeInteger(postId) || postId < 1
-    || !Number.isSafeInteger(metaId) || metaId < 1 || !validTitle(title)
-    || !validRevision(expected) || !validRevision(revision) || revision === expected) {
-    return { status: 400, result: { ok: false, outcome: 'invalid' } };
-  }
+  if (!validFixtureUpdate(input)) return { status: 400, result: { ok: false, outcome: 'invalid' } };
+  const { postId, metaId, title, expected, revision } = input;
 
   let connection;
   let committing = false;
@@ -55,6 +58,6 @@ export async function updateFixturePost(input, open) {
     // Closing without COMMIT abandons pending changes. A lost COMMIT reply needs readback.
     return { status: committing ? 502 : 424, result: { ok: false, outcome: committing ? 'unknown' : 'aborted' } };
   } finally {
-    connection?.destroy();
+    await connection?.destroy();
   }
 }

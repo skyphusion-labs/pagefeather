@@ -1030,7 +1030,26 @@ documented Hyperdrive ranges for that database connection.
 
 FastEdge PAYG denied standard WASI TCP socket creation. The MySQL
 experiment uses a private HTTPS request from FastEdge to a Worker.
-The Worker uses Hyperdrive with Azure TLS identity verification and a
+Use `--bridge-config` with an existing compatible HTTPS relay and a
+component built with external MySQL relay support. The origin is a bare
+HTTPS DNS name. Keep the relay token in the private config. The current
+choices include the existing Hyperdrive relay, the
+[VM-free Aurora Data API relay](../aurora-edge/README.md#vm-free-fastedge-mysql-fixture),
+and the standalone Deno relay described below. SQLite fixtures keep their
+existing Worker binding requirements.
+
+The standalone MySQL relay serves the same fixture routes with verified
+MySQL TLS. Use a scoped database user. Set `BUNNY_MYSQL_HOST`,
+`BUNNY_MYSQL_PORT`, `BUNNY_MYSQL_DATABASE`, and `BUNNY_MYSQL_USER` in the
+relay environment. Set `BUNNY_MYSQL_PASSWORD_B64` and `PF_DURABLE_SECRET`
+as secrets. Set `BUNNY_MYSQL_CA_1` through `BUNNY_MYSQL_CA_4` to the
+base64-encoded CA bundle, split into consecutive parts as needed. Deploy
+`mysql-bunny-relay.mjs` as a bundled Bunny Edge Script, or run
+`mysql-deno-relay.mjs` behind your hosted HTTPS endpoint. Enable
+`PF_MYSQL_TRANSACTION_FIXTURE=1` on both the relay and the FastEdge app
+when running the fixed transaction smoke test.
+
+The Azure setup below uses Hyperdrive with TLS identity verification and a
 database user scoped to the fixture schema. Keep the bearer in a
 Worker secret and a FastEdge Secrets Manager binding. The Terraform
 state contains the FastEdge secret ID.

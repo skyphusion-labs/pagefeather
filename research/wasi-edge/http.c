@@ -511,6 +511,39 @@ static const char *durable_authority(void)
     return origin + sizeof("https://") - 1;
 }
 
+static const char *mysql_authority(void)
+{
+    const char *origin = getenv("PF_MYSQL_ORIGIN");
+    if (!origin) {
+        return durable_authority();
+    }
+
+    const char scheme[] = "https://";
+    if (strncmp(origin, scheme, sizeof(scheme) - 1) != 0) {
+        return NULL;
+    }
+    const char *host = origin + sizeof(scheme) - 1;
+    if (strlen(host) > 253) {
+        return NULL;
+    }
+
+    const char *label = host;
+    const char *end;
+    while ((end = label + strspn(label, "abcdefghijklmnopqrstuvwxyz0123456789-")) > label) {
+        if (end - label > 63 || *label == '-' || end[-1] == '-') {
+            return NULL;
+        }
+        if (*end == '\0') {
+            return label != host && *label >= 'a' && *label <= 'z' ? host : NULL;
+        }
+        if (*end != '.') {
+            return NULL;
+        }
+        label = end + 1;
+    }
+    return NULL;
+}
+
 static bool read_http_body(pf_http_types_own_incoming_body_t body, struct response_body *output, size_t limit)
 {
     pf_http_types_own_input_stream_t stream;
@@ -578,7 +611,7 @@ static bool read_upload(pf_http_types_borrow_incoming_request_t request, struct 
 
 static uint16_t fetch_bridge_payload(const char *authority, const char key[65], const char *route, uint8_t method_tag,
                                      struct response_body *upload, struct response_body *download, char *revision,
-                                     uint8_t *asset, size_t asset_length)
+                                     uint8_t *asset, size_t asset_length, uint64_t first_byte_ns)
 {
     char authorization[sizeof("Bearer ") + 64];
     memcpy(authorization, "Bearer ", sizeof("Bearer ") - 1);
@@ -616,7 +649,7 @@ static uint16_t fetch_bridge_payload(const char *authority, const char key[65], 
     pf_http_types_borrow_request_options_t opts = pf_http_types_borrow_request_options(options);
     pf_http_types_duration_t limit = 700000000;
     pf_http_types_method_request_options_set_connect_timeout(opts, &limit);
-    pf_http_types_method_request_options_set_first_byte_timeout(opts, &limit);
+    pf_http_types_method_request_options_set_first_byte_timeout(opts, &first_byte_ns);
     pf_http_types_method_request_options_set_between_bytes_timeout(opts, &limit);
     pf_http_types_own_future_incoming_response_t future;
     pf_http_types_error_code_t error;
@@ -660,7 +693,10 @@ static uint16_t fetch_bridge_payload(const char *authority, const char key[65], 
 static uint16_t fetch_bridge(const char *authority, const char key[65], const char *route, uint8_t method_tag,
                              struct response_body *upload, struct response_body *download, char *revision)
 {
-    return fetch_bridge_payload(authority, key, route, method_tag, upload, download, revision, NULL, 0);
+    // A MySQL transaction can require several sequential calls at a separate relay.
+    uint64_t first_byte_ns = strcmp(route, "/fixture/mysql") == 0 || strcmp(route, "/fixture/mysql/transaction") == 0
+        ? 4000000000ULL : 700000000ULL;
+    return fetch_bridge_payload(authority, key, route, method_tag, upload, download, revision, NULL, 0, first_byte_ns);
 }
 
 PHP_FUNCTION(pf_wasi_site_asset)
@@ -717,7 +753,7 @@ PHP_FUNCTION(pf_wasi_mysql_call)
         Z_PARAM_STRING(message, length)
     ZEND_PARSE_PARAMETERS_END();
 
-    const char *authority = durable_authority();
+    const char *authority = mysql_authority();
     if (!active_mysql_key || !authority || !length || length > 64 * 1024) {
         RETURN_EMPTY_STRING();
     }
@@ -1582,7 +1618,7 @@ static void send_site_request(pf_http_types_borrow_incoming_request_t request, c
             snprintf(route, sizeof(route), "/fixture/commit/%s", site.asset_digest);
         }
         uint16_t saved = fetch_bridge_payload(authority, key, route, PF_HTTP_TYPES_METHOD_POST, changed,
-                                             NULL, revision, site.asset, site.asset_length);
+                                             NULL, revision, site.asset, site.asset_length, 700000000ULL);
         if (saved == 412) {
             status = 409;
             goto finish;
@@ -1624,7 +1660,7 @@ static void send_mysql_transaction(pf_http_types_borrow_incoming_request_t reque
                                   pf_http_types_own_response_outparam_t out)
 {
     char key[65];
-    const char *authority = durable_authority();
+    const char *authority = mysql_authority();
     if (!authority || !read_durable_key(key) || !authorized_probe(request)) {
         uint8_t missing[] = "Not found\n";
         send_response(out, 404, "text/plain", missing, sizeof(missing) - 1);
