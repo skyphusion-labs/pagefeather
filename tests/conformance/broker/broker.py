@@ -1525,7 +1525,7 @@ def cf_token_confirm_gone(mint, tid, value):
 
 
 def revoke_cf_by_name(stem, mint, token_id=None, value=None):
-    """Delete exact-name matches and prove absence with a fresh complete list."""
+    """Revoke the known id first, then sweep by name and confirm with a fresh complete list."""
     _delete_stem_of_lane(stem)
     name = stem + "-cf"
     base = token_path(JOB_TOKEN_SHAPE, "mint", JOB_ACCT)
@@ -1533,28 +1533,38 @@ def revoke_cf_by_name(stem, mint, token_id=None, value=None):
     def find():
         return par.token_ids_by_name(lambda page: cf(mint, "GET", "%s?page=%d&per_page=50" % (base, page)), name)
 
-    ids = find()
-    if token_id is not None and token_id not in ids:
-        ids.append(token_id)
-    if not OWN_IDS or not BASE_TOKEN_IDS or any(
-            not isinstance(tid, str) or not TOKEN_ID_RE.fullmatch(tid) or tid in OWN_IDS or tid in BASE_TOKEN_IDS
-            for tid in ids):
-        raise Refused("refused to delete an invalid or protected token id")
+    def check_ids(ids):
+        if not OWN_IDS or not BASE_TOKEN_IDS or any(
+                not isinstance(tid, str) or not TOKEN_ID_RE.fullmatch(tid) or tid in OWN_IDS or tid in BASE_TOKEN_IDS
+                for tid in ids):
+            raise Refused("refused to delete an invalid or protected token id")
+
     ok = True
     codes = {"delete": None, "verify": None, "get": None}
-    for tid in ids:
+
+    def revoke_id(tid, value):
+        nonlocal ok, codes
         code, data = cf(mint, "GET", token_path(JOB_TOKEN_SHAPE, "item", JOB_ACCT, tid))
         result = data.get("result") if isinstance(data, dict) else None
         if code == 404:
-            if tid == token_id and value:
+            if value:
                 verify, _ = cf(value, "GET", token_path(JOB_TOKEN_SHAPE, "verify", JOB_ACCT))
                 ok = verify == 401 and ok
                 codes = {"delete": None, "verify": verify, "get": code}
-            continue
+            return
         if code != 200 or not isinstance(result, dict) or result.get("name") != name:
             raise Refused("the token name could not be confirmed by id")
-        gone, _, _, codes = cf_token_confirm_gone(mint, tid, value if tid == token_id else None)
+        gone, _, _, codes = cf_token_confirm_gone(mint, tid, value)
         ok = gone and ok
+
+    if token_id is not None:
+        check_ids([token_id])
+        revoke_id(token_id, value)
+    ids = find()
+    check_ids(ids)
+    for tid in ids:
+        if tid != token_id:
+            revoke_id(tid, None)
     remaining = find()
     return ok and not remaining, codes
 

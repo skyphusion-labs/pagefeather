@@ -4,10 +4,12 @@ Run: python3 -I tests/conformance/round/teardown_test.py. Every case that must r
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import teardown as T  # noqa: E402
+from collect import _end_box  # noqa: E402
 from fakes import FakeOps, UUID, TID, STEM_P, STEM_W, HOST_P, HOST_W, LIVE_HOST  # noqa: E402
 
 STEMS = [STEM_P, STEM_W]
@@ -137,6 +139,23 @@ class Token(unittest.TestCase):
         o.tokens[TID("d")] = STEM_P + "-cf"
         self.assertEqual(td.revoke(STEM_P, TID("d")), "gone")
         self.assertEqual(o.tokens, {})
+
+    def test_known_token_is_deleted_but_fetch_stays_blocked_when_list_fails(self):
+        o, td = mk()
+        tid = TID("d")
+        o.tokens[tid] = STEM_P + "-cf"
+        o.broken.add("token_list")
+        revoked = set()
+        ops = SimpleNamespace(mark_revoked=revoked.add)
+        state = {}
+
+        _end_box(STEM_P, {"token_id": tid}, state, {}, "done", td, ops)
+
+        self.assertEqual(state["teardown"]["token"], "kept:TOKEN_LIST_UNREADABLE")
+        self.assertNotIn(STEM_P, revoked)
+        self.assertEqual([call[0] for call in o.calls],
+                         ["cf_token_get", "cf_token_delete", "cf_token_get", "cf_token_find"])
+        self.assertTrue(("cf_token_delete", tid) in o.calls)
 
     def test_revoke_lists_duplicate_names_and_requires_final_absence(self):
         o, td = mk()

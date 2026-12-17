@@ -151,17 +151,18 @@ class Teardown:
         return out
 
     def _token(self, stem, tid):
-        """Find every exact-name match, and confirm absence with a fresh complete list."""
+        """Revoke the known id first, then sweep by name and confirm with a fresh complete list."""
         self._own(stem)
         name = stem + "-cf"
+        if tid is not None:
+            self.owned_token(stem, tid)
         try:
             ids = list(self.ops.cf_token_find(name))
         except Exception:
             raise Kept("TOKEN_LIST_UNREADABLE") from None
-        if tid is not None and tid not in ids:
-            ids.append(tid)
         for token_id in ids:
-            self.owned_token(stem, token_id)
+            if token_id != tid:
+                self.owned_token(stem, token_id)
         try:
             remaining = self.ops.cf_token_find(name)
         except Exception:

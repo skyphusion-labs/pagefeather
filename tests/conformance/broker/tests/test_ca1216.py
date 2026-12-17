@@ -3,7 +3,7 @@ MUST 4 and 17: one owned rule per resource kind (Vultr label, Azure rule name). 
 import hashlib, io, json, os, re, tempfile, unittest
 from unittest.mock import patch
 from contextlib import redirect_stdout
-from _h import b, par, B4Case, OUT
+from _h import b, par, B4Case, FakeCF, OUT, ok
 
 import config, pins
 
@@ -59,14 +59,67 @@ class DeleteGrammar(B4Case):
 class RevokeByName(B4Case):
     TAG = "cq7k2m"
 
+    def setUp(self):
+        super().setUp()
+        b.OWN_IDS, b.BASE_TOKEN_IDS = {"a" * 32}, {"b" * 32}
+        self.tid = "c" * 32
+        self.mint = "fixture-mint-token"
+        self.lead("mint.tok", self.mint)
+        base = b.token_path(b.JOB_TOKEN_SHAPE, "mint", b.JOB_ACCT)
+        self.item = b.token_path(b.JOB_TOKEN_SHAPE, "item", b.JOB_ACCT, self.tid)
+        self.verify = b.token_path(b.JOB_TOKEN_SHAPE, "verify", b.JOB_ACCT)
+        self.list_page = base + "?page=1&per_page=50"
+
+    def test_known_token_is_deleted_but_fetch_stays_blocked_when_list_fails(self):
+        b.cf = FakeCF({
+            ("GET", self.item): [ok({"name": STEM + "-cf"}), (404, {})],
+            ("DELETE", self.item): (204, {}),
+            ("GET", self.list_page): (500, {}),
+        })
+        b.REVOKED.add(STEM)
+
+        with self.assertRaisesRegex(b.Refused, "^the token list could not be read$"):
+            b.revoke_box_token(STEM, self.tid)
+
+        self.assertNotIn(STEM, b.REVOKED)
+        self.assertEqual([(method, path == self.item) for _, method, path, _ in b.cf.calls],
+                         [("GET", True), ("DELETE", True), ("GET", True), ("GET", False)])
+
+    def test_revoke_refuses_a_list_match_with_a_different_name_by_id(self):
+        b.cf = FakeCF({
+            ("GET", self.list_page): ok([{"id": self.tid, "name": STEM + "-cf"}],
+                                       result_info={"total_pages": 1}),
+            ("GET", self.item): ok({"name": "resident"}),
+        })
+
+        with self.assertRaisesRegex(b.Refused, "^the token name could not be confirmed by id$"):
+            b.revoke_cf_by_name(STEM, self.mint)
+
+        self.assertFalse(any(method == "DELETE" for _, method, _, _ in b.cf.calls))
+
+    def test_revoke_item_404_with_known_value_requires_verify_401(self):
+        value = "fixture-box-token"
+        for status, expected in ((401, True), (200, False)):
+            with self.subTest(verify=status):
+                b.cf = FakeCF({
+                    ("GET", self.item): (404, {}),
+                    ("GET", self.verify): (status, {}),
+                    ("GET", self.list_page): ok([], result_info={"total_pages": 1}),
+                })
+
+                gone, codes = b.revoke_cf_by_name(STEM, self.mint, self.tid, value)
+
+                self.assertEqual(gone, expected)
+                self.assertEqual(codes, {"delete": None, "verify": status, "get": 404})
+                self.assertTrue(any(tok == value and method == "GET" and path == self.verify
+                                    for tok, method, path, _ in b.cf.calls))
+                self.assertFalse(any(method == "DELETE" for _, method, _, _ in b.cf.calls))
+
     def test_broker_fetch_gate_requires_a_complete_readback_by_name(self):
-        own = "a" * 32
         base = "b" * 32
-        ids = ["c" * 32, "d" * 32]
+        ids = [self.tid, "d" * 32]
         live = dict.fromkeys(ids, STEM + "-cf")
         live[base] = "resident"
-        b.OWN_IDS, b.BASE_TOKEN_IDS = {own}, {base}
-        self.lead("mint.tok", "fixture-mint-token")
         calls = []
 
         def cf(tok, method, path, body=None):
