@@ -188,7 +188,7 @@ if [ "${#entries[@]}" -gt 0 ]; then
       walk="${walk:+$walk/}$comp"
       if [ -L "./$walk" ]; then echo "cibox: FAILED: the list entry $e has a symlink component: $walk"; exit 1; fi
     done
-    mkdir -p "$copy/$(dirname "$src")" && cp -RP -- "./$src" "$copy/$(dirname "$src")/" || { echo "cibox: FAILED: could not copy $e"; exit 1; }
+    mkdir -p "$copy/$(dirname -- "$src")" && cp -RP -- "./$src" "$copy/$(dirname -- "$src")/" || { echo "cibox: FAILED: could not copy $e"; exit 1; }
   done
   # the copy holds no symlink at all: one could point out of it (an absolute target, or a relative one that climbs out)
   if ! links=$(find "$copy" -type l -print); then echo "cibox: FAILED: the scan of the copy for symlinks failed"; exit 1; fi

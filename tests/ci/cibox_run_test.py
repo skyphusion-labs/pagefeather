@@ -283,7 +283,9 @@ def cases(script, lst, tag):
         return make_repo("%s-%d" % (tag, n[0]), script, lst)
 
     def want(label, got, rc_want, ran_want):
-        out.append((label, got[0] == rc_want and got[1] == ran_want))
+        ok = got[0] == rc_want and got[1] == ran_want
+        # a red case says what it saw (exit status, whether the suite ran, the end of the output), so a failure on another machine can be read from the log
+        out.append((label if ok else "%s [got rc=%s ran=%s, want rc=%s ran=%s; output tail: %s]" % (label, got[0], got[1], rc_want, ran_want, got[2][-400:].replace("\n", " | ")), ok))
 
     # a docs-only change skips, on both events, and reports success
     want("a docs-only pull_request skips", pr_case(repo(), lambda r: put(r, "notes/a.txt", "changed\n")), 0, False)
@@ -444,7 +446,9 @@ def cases(script, lst, tag):
     r2 = make_repo("%s-missing" % tag, script, "tools/box/\nnotes/zz-missing.txt\n", stubs=False)
     want("PLANTED a listed path that is not in the tree fails the step", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 1, False)
     r2 = make_repo("%s-hyphen" % tag, script, "tools/box/\n-hy.sh\n")
-    want("a listed file whose name starts with a hyphen is copied (no option)", pr_case(r2, lambda r: put(r, "tools/box/box.py")), 0, True)
+    # GNU dirname takes a leading hyphen as an option (BSD dirname does not), so the case shims that behaviour to fail on any machine
+    dn = shim(tag, "dirname", 'case "$1" in -*) [ "$1" = -- ] || { echo "dirname: invalid option" >&2; exit 1; };; esac\nexec /usr/bin/dirname "$@"\n')
+    want("a listed file whose name starts with a hyphen is copied (no option, a GNU-style dirname)", pr_case(r2, lambda r: put(r, "tools/box/box.py"), extra={"PATH": dn}), 0, True)
     # non-canonical spellings of a listed entry: the filesystem resolves each, the string match never hits, so a PR that changes only that file must RUN
     for spell, target in (("./deploy/wfp/lib.sh", "deploy/wfp/lib.sh"), ("deploy//wfp/lib.sh", "deploy/wfp/lib.sh"), ("deploy/./wfp/lib.sh", "deploy/wfp/lib.sh"),
                           ("./deploy/wfp/", "deploy/wfp/lib.sh"), ("deploy/./wfp/", "deploy/wfp/lib.sh"), ("deploy/wfp//", "deploy/wfp/lib.sh"), ("deploy/wfp/.", "deploy/wfp/lib.sh")):
@@ -573,7 +577,7 @@ def main():
         ("a HEAD that is not a merge skips", [('if [ "$#" -ne 3 ]; then reason="HEAD is not a two-parent merge checkout"; return; fi', "")]),
         ("GITHUB_WORKSPACE is not rebound", [('    case "$v" in "$root"|"$root"/*) export', '    case "$v" in "$root"|"$root"/*) true')]),
         ("no copy: the suite runs on the whole tree", [('  cd "$copy" || exit 1\n', "")]),
-        ("the copy holds nothing of a directory entry", [('cp -RP -- "./$src" "$copy/$(dirname "$src")/" ||', 'true ||')]),
+        ("the copy holds nothing of a directory entry", [('cp -RP -- "./$src" "$copy/$(dirname -- "$src")/" ||', 'true ||')]),
         ("a failed copy is not a failure", [('{ echo "cibox: FAILED: could not copy $e"; exit 1; }', "true")]),
         ("the copy is skipped when the event is not a pull request", [("  if ! load_list; then\n", "  if true; then\n")]),
         ("the verdict starts at skip", [('verdict=run\nreason="decision not reached"', 'verdict=skip\nreason="decision not reached"')]),
