@@ -171,7 +171,9 @@ JS
 chmod +x "$work/fixture-bin/wrangler"
 cat > "$work/auth-fetch.mjs" <<'JS'
 import assert from 'node:assert/strict';
-const provisioning = process.env.PF_AUTH_CASE === 'provision';
+const scenario = process.env.PF_AUTH_CASE;
+const provisioning = scenario === 'provision';
+const hyperdrive = '3'.repeat(32);
 const steps = [];
 const account = '/client/v4/accounts/' + '1'.repeat(32);
 const site = account + '/workers/scripts/fixture-blog';
@@ -207,6 +209,23 @@ globalThis.fetch = async (input, init) => {
     return ok({id: '1'.repeat(32)});
   }
   if (url.pathname === account + '/workers/scripts' && init.method === 'GET') return ok([]);
+  if (scenario?.startsWith('hyperdrive-')) {
+    if (url.pathname === account + '/hyperdrive/configs/' + hyperdrive && init.method === 'GET') {
+      assert.deepEqual(steps, ['account']);
+      if (scenario === 'hyperdrive-missing') return Response.json({success: false}, {status: 404});
+      steps.push('hyperdrive');
+      return ok({id: hyperdrive, origin: {scheme: scenario === 'hyperdrive-postgres' ? 'postgresql' : 'mysql'}});
+    }
+    if (url.pathname === site + '/settings' && init.method === 'GET' && scenario === 'hyperdrive-ok') {
+      return Response.json({success: false, errors: [{code: 10007}]}, {status: 404});
+    }
+    if (init.method === 'PUT' && url.pathname.startsWith(account + '/workers/scripts/pf-plancheck-')) {
+      assert.equal(scenario, 'hyperdrive-ok');
+      assert.deepEqual(steps, ['account', 'hyperdrive']);
+      return Response.json({success: false, errors: [{code: 100328}]}, {status: 400});
+    }
+    assert.fail('unexpected Hyperdrive request: ' + init.method + ' ' + url.pathname);
+  }
   assert.equal(provisioning, true);
   switch (init.method + ' ' + url.pathname) {
     case 'GET ' + site + '/settings':
@@ -294,6 +313,22 @@ out=$(PF_AUTH_CASE=provision BDOSQL_BUNDLE_DIR="$work/local-bundle" \
   private_cli worker --profile fixture add --kind wp fixture-blog --admin-file "$work/auth-admin.json"); rc=$?
 check "npx worker add provisions WordPress through the verified browser session" 0 "$rc"
 case "$out" in *'https://fixture-blog.fixture-account.workers.dev'*) echo "PASS browser session provisions the expected site";; *) echo "FAIL browser session site result"; cat "$work/auth-err"; fail=1;; esac
+
+hd=33333333333333333333333333333333
+out=$(PF_AUTH_CASE=hyperdrive-ok private_cli worker --profile fixture add --kind a fixture-blog \
+  --hyperdrive "$hd" --placement azure:eastus --admin-file "$work/a-admin.json"); rc=$?
+check "browser Approach A verifies the existing Hyperdrive before the Workers Paid probe" 2 "$rc"
+case "$(cat "$work/auth-err")" in *'account is on Workers Free'*) echo "PASS the paid probe followed the Hyperdrive read";; *) echo "FAIL expected Workers Paid probe refusal"; fail=1;; esac
+out=$(PF_AUTH_CASE=hyperdrive-missing private_cli worker --profile fixture add --kind a fixture-blog \
+  --hyperdrive "$hd" --placement azure:eastus --admin-file "$work/a-admin.json"); rc=$?
+check "browser Approach A refuses an unreadable Hyperdrive" 2 "$rc"
+case "$(cat "$work/auth-err")" in *'could not confirm Hyperdrive configuration'*'HTTP 404'*) echo "PASS the missing config refusal identifies the read";; *) echo "FAIL missing Hyperdrive refusal message"; fail=1;; esac
+out=$(PF_AUTH_CASE=hyperdrive-postgres private_cli worker --profile fixture add --kind a fixture-blog \
+  --hyperdrive "$hd" --placement azure:eastus --admin-file "$work/a-admin.json"); rc=$?
+check "browser Approach A refuses a PostgreSQL config" 2 "$rc"
+case "$(cat "$work/auth-err")" in *'must point to MySQL'*) echo "PASS non-MySQL origin was refused";; *) echo "FAIL wrong engine refusal"; fail=1;; esac
+out=$(private_cli worker --profile fixture add --kind a fixture-blog --planetscale); rc=$?
+check "browser Approach A still refuses automatic PlanetScale creation" 2 "$rc"
 
 # Nothing was written inside the package folder: the npx copy holds exactly the golden list (plus what npm itself adds).
 pkgdir=$(find "$work/npm-cache/_npx" -type d -path '*/node_modules/pagefeather' | head -n 1)
