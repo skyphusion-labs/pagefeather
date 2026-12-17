@@ -91,6 +91,11 @@ resource "azurerm_mysql_flexible_server" "this" {
     }
 
     precondition {
+      condition     = length(local.firewall_rules) > 0
+      error_message = "The firewall plan must include at least one IPv4 rule. Supply an allowlist or explicitly set firewall_open_all."
+    }
+
+    precondition {
       condition     = !var.firewall_open_all || length(var.additional_firewall_ipv4) == 0
       error_message = "Use additional_firewall_ipv4 with the allowlist, without firewall_open_all."
     }
