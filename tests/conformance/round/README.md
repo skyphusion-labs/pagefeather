@@ -6,7 +6,7 @@ The planning code of the conformance START workflow (#2761, epic #2758 item 4). 
 | --- | --- |
 | `kinds.py` | The 9 kinds as a fixed list, their permission names, the five Azure hosts, token life rules (MUST 22) and the box caps (MUST 26). `Refused` carries a fixed code. |
 | `plan.py` | `make_plan(tag, sha, mode, kinds)` and `validate_plan(plan)`. Inputs are matched in code (MUST 5). `PLAN_TAG PLAN_SHA PLAN_MODE [PLAN_KINDS] python3 -I plan.py --out DIR` is the command line (environment only). |
-| `sha.py` | The sha gate as pure functions (MUST 3): 40 hex, `is_merged`, `above_floor`, `check_sha`. `FLOOR_SHA` is a placeholder until the lead pins it; until then every `check_sha` refuses `FLOOR_UNPINNED`. |
+| `sha.py` | The sha gate as pure functions (MUST 3): 40 hex, `is_merged`, `above_floor`, `check_sha`. `FLOOR_SHA` is pinned to the #2780 squash on main (cc6e36e6); a sha not above it refuses `SHA_NOT_ABOVE_FLOOR`, and the placeholder floor refuses `FLOOR_UNPINNED`. |
 | `record.py` | The signed run record START writes and COLLECT reads (MUST 15, 16, 18, 19, 26): HMAC-SHA256 over canonical JSON with `RUN_RECORD_HMAC_KEY`, schema and unknown-key refusal, `check_advance` (the write-ahead rules), one write path and one read path over exclusive-create history objects (run binding, chain check, no gap, no hidden newest object), the R2 key layout (`run/` apart from `box/<stem>/`, `assert_box_key`) and the exclusive round lock. |
 | `store.py` | The R2 record store (SigV4 by hand, `run/` keys only, exclusive create by `If-None-Match: *`, listing paged). |
 | `fw.py` | The Azure MySQL firewall rule of one box: a global IPv4 only, one rule named by the stem, read back; GitHub OIDC to an ARM token. |
