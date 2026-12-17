@@ -1,0 +1,74 @@
+{
+  "date_utc": "2026-12-17",
+  "change_request": 2854,
+  "aurora": {
+    "engine_version": "3.10.6",
+    "region": "us-east-1",
+    "writer_public": false,
+    "operator_positive_control": "Verified TLS_AES_256_GCM_SHA384",
+    "operator_wrong_ca": "Rejected",
+    "site_user_mysql_user_query": "Denied",
+    "independent_readback": "RDS Data API"
+  },
+  "azion": {
+    "revision": "8820e723f4f9db92",
+    "release": "A949UW1A",
+    "gateway_worker_version": "1d54de05-4795-4a85-99fd-b90c9d4d0eb8",
+    "database_path": "Cloudflare Hyperdrive with VERIFY_IDENTITY through the test router",
+    "first_admin_status": 500,
+    "first_admin_error": "TimeoutError",
+    "admin_retry": "Passed",
+    "publish_and_read": "Passed",
+    "checkout_and_order_read": "Passed",
+    "aurora_post": {"id": 13, "status": "publish"},
+    "aurora_order": {"id": 14, "status": "wc-on-hold", "payment": "bacs", "line_items": 1}
+  },
+  "wasmer": {
+    "deployment_loader_commit": "f8fc41f4",
+    "release": "fa8e2b93666fdd674579564c",
+    "engine_sha256": "7b02f16be3f222be39346deb04cc5b603a82554380fcefd256bd63e9f66e3796",
+    "wordpress": "7.2",
+    "woocommerce": "11.2.1",
+    "database_path": "Native MySQL through the test router with a temporary test source rule",
+    "first_installer_status": 502,
+    "first_installer_error": "mysqli_sql_exception 2002",
+    "publish_http": 201,
+    "post_read_http": 200,
+    "cart_add_http": 201,
+    "checkout_http": 200,
+    "order_read_http": 200,
+    "aurora_post": {"id": 11, "status": "publish"},
+    "aurora_order": {"id": 12, "status": "wc-on-hold", "payment": "bacs", "product_id": 10}
+  },
+  "bunny": {
+    "script_input_sha256": "a0c83981ac6fa2edf3368b030c87e61ac08eca11e628bfb85fc0d14adedf61fc",
+    "engine_sha256": "63a6332fa153db6fc0720e61062e3f9b462b64d731e2e00642af0248ed47b2a5",
+    "database_path": "Native MySQL through the test router",
+    "publish_http": 503,
+    "first_product_http": 503,
+    "retry_product_http": 200,
+    "retry_cart_http": 200,
+    "retry_cart_add_http": 503,
+    "retry_cart_add_ms": 7053,
+    "checkout_reached": false,
+    "aurora_fixture_posts": 0,
+    "aurora_orders": 0
+  },
+  "fastedge": {
+    "database_path": "Cloudflare Worker SQL relay and Hyperdrive through the test router",
+    "warm": {
+      "build": "05eeef7489c3",
+      "sha256": "dc62faab35440cfd8c1b709f2f93b04b0b70f223388d542940dad72a41ec9c46",
+      "invalid_transaction_actual_http": 404
+    },
+    "baseline": {
+      "build": "0a4675e22891",
+      "sha256": "fcea63cee08cefc980977bb495d60c5c75c2f8694a0fce05c70e4649f93b0c38",
+      "invalid_transaction_actual_http": 404
+    },
+    "invalid_transaction_expected_http": 400,
+    "isolated_secret_control_http": {"valid": 200, "invalid": 401},
+    "aurora_fixture_post_title": "FastEdge Azure read-back",
+    "woo_checkout_implemented": false
+  }
+}

@@ -1,6 +1,6 @@
 import { boundedQuery } from '../../runtime/connector.mjs';
 import { LeanMysql } from '../../runtime/mysql-lean.js';
-import { b64encode } from '../../runtime/index/pure.mjs';
+import { b64encode } from '../../runtime/index/base64.mjs';
 import { parseMessage } from '../../runtime/runtime-guards.mjs';
 
 const decoder = new TextDecoder();
@@ -24,7 +24,7 @@ export function mysqlConfig(env) {
 	}
 	const database = env.get('BUNNY_MYSQL_DATABASE');
 	if (!host || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(host) || !Number.isInteger(port) ||
-		port < 1 || port > 65535 || !user || !password || password.includes('\x00') || !database || !/^\w+$/.test(database)) {
+		port < 1 || port > 65535 || !user || !password || password.includes('\x00') || !database || !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(database)) {
 		throw new Error('Invalid Bunny MySQL configuration');
 	}
 	const encoded = [1, 2, 3, 4].map((part) => env.get('BUNNY_MYSQL_CA_' + part) ?? '').join('');

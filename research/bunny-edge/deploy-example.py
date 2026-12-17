@@ -32,7 +32,9 @@ from site_operations import azure_server, check_archive, firewall_drift, monitor
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(ROOT / 'deploy/wfp'))
+sys.path.insert(0, str(ROOT / 'deploy/lib'))
 import grants_check
+from mysql_connection import read_connection
 
 BUNNY_API = 'https://api.bunny.net'
 EDGE_FEED = BUNNY_API + '/system/edgeserverlist/plain'
@@ -112,9 +114,6 @@ def command(args, label, *, env=None, timeout=300, quiet=True):
     return result.stdout.strip() if quiet else ''
 
 
-MYSQL_NAME = re.compile(r'[A-Za-z0-9_]{1,64}')
-MYSQL_USER = re.compile(r'[A-Za-z0-9_.@-]{1,128}')
-MYSQL_HOST = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?')
 FIXTURE_PRIVILEGES = frozenset(('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER', 'INDEX'))
 
 
@@ -182,21 +181,12 @@ def terraform_upstash(directory):
 
 
 def external_mysql_config(path, ca_path):
-    data = private_json(path, 'MySQL credential')
-    if not isinstance(data, dict) or set(data) != {'host', 'port', 'database', 'user', 'password'}:
-        raise ValueError('MySQL credentials need host, port, database, user and password')
-    host, database, user, password = (data[key] for key in ('host', 'database', 'user', 'password'))
-    if (not all(isinstance(value, str) for value in (host, database, user, password))
-            or not MYSQL_HOST.fullmatch(host) or len(host) > 253 or not MYSQL_NAME.fullmatch(database)
-            or database.lower() in grants_check.VITESS_SYSTEM or not MYSQL_USER.fullmatch(user)
-            or not password or chr(0) in password or type(data['port']) is not int or not 1 <= data['port'] <= 65535):
-        raise ValueError('Invalid MySQL credential fields')
+    data = read_connection(path)
+    if data['database'].lower() in grants_check.VITESS_SYSTEM:
+        raise ValueError('Use a dedicated schema for external MySQL')
     mysql_ca_payload(ca_path)
     # Base64 keeps arbitrary password characters intact through both dotenv readers.
-    try:
-        size = len(base64.b64encode(password.encode()))
-    except UnicodeError:
-        raise ValueError('MySQL password must be valid UTF-8') from None
+    size = len(base64.b64encode(data['password'].encode()))
     if size > 1800:
         raise ValueError('MySQL password exceeds the site secret size budget')
     return data
@@ -208,14 +198,23 @@ def check_external_mysql(credentials, ca_path):
            'SHOW GRANTS FOR CURRENT_USER()')
     env = {name: os.environ[name] for name in ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR') if name in os.environ}
     env['MYSQL_PWD'] = credentials['password']
-    lines = command(['mysql', '--no-defaults', '--no-login-paths', '--protocol=TCP', '--connect-timeout=5',
-                     '--ssl-mode=VERIFY_IDENTITY', '--ssl-ca=' + str(ca_path.resolve()),
-                     '--host=' + credentials['host'], '--port=' + str(credentials['port']), '--user=' + credentials['user'],
-                     '--database=' + database, '--batch', '--raw', '--skip-column-names', '--execute=' + sql],
+    client = ['mysql', '--no-defaults', '--no-login-paths', '--protocol=TCP', '--connect-timeout=5',
+              '--ssl-mode=VERIFY_IDENTITY', '--ssl-ca=' + str(ca_path.resolve()),
+              '--host=' + credentials['host'], '--port=' + str(credentials['port']), '--user=' + credentials['user'],
+              '--database=' + database, '--batch', '--raw', '--skip-column-names']
+    lines = command([*client, '--execute=' + sql],
                     'External MySQL TLS preflight', env=env, timeout=15).splitlines()
     if not lines or lines[0] != f'{database}\t0':
         raise ValueError('External MySQL must be connected to the selected empty schema')
     grants = lines[1:]
+    if re.fullmatch(r'[a-z0-9-]+\.connect\.psdb\.cloud', credentials['host']):
+        scope = command([*client, '--execute=SELECT VERSION(); SHOW DATABASES'],
+                        'PlanetScale keyspace preflight', env=env, timeout=15).splitlines()
+        if not scope or not scope[0].endswith('-Vitess') or grants_check.check(database, {
+            'database': database, 'grants': grants, 'version': scope[0], 'databases': scope[1:],
+        }):
+            raise ValueError('PlanetScale must report one accessible site database')
+        return
     if grants_check.check(database, {'database': database, 'grants': grants}):
         raise ValueError('External MySQL needs a user scoped to the selected schema')
     granted = set()

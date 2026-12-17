@@ -7,18 +7,22 @@ locals {
 
   # One rule for each Cloudflare IPv4 CIDR: first and last address of the block.
   cf_rules = {
-    for c in data.cloudflare_ip_ranges.this.ipv4_cidrs :
+    for c in flatten(data.cloudflare_ip_ranges.this[*].ipv4_cidrs) :
     "cf-${replace(replace(c, ".", "_"), "/", "-")}" => { start = cidrhost(c, 0), end = cidrhost(c, -1) }
   }
   bunny_rules = {
     for ip in var.bunny_ipv4_addresses :
     "bunny-${replace(ip, ".", "_")}" => { start = ip, end = ip }
   }
+  bunny_range_rules = {
+    for prefix in var.bunny_ipv4_cidrs :
+    "bunny-range-${replace(replace(prefix, ".", "_"), "/", "-")}" => { start = cidrhost(prefix, 0), end = cidrhost(prefix, -1) }
+  }
   additional_rules = {
     for ip in var.additional_firewall_ipv4 :
     "additional-${replace(ip, ".", "-")}" => { start = ip, end = ip }
   }
-  firewall_rules = var.firewall_open_all ? { allow-all = { start = "0.0.0.0", end = "255.255.255.255" } } : merge(local.cf_rules, local.bunny_rules, local.additional_rules)
+  firewall_rules = var.firewall_open_all ? { allow-all = { start = "0.0.0.0", end = "255.255.255.255" } } : merge(local.cf_rules, local.bunny_rules, local.bunny_range_rules, local.additional_rules)
 
   # Server parameters the runtime needs.
   parameters = merge({
@@ -46,7 +50,9 @@ resource "azurerm_resource_group" "this" {
 }
 
 # Cloudflare's published IPv4 ranges (Hyperdrive connects from them). Azure firewall rules are IPv4 only.
-data "cloudflare_ip_ranges" "this" {}
+data "cloudflare_ip_ranges" "this" {
+  count = var.firewall_cloudflare ? 1 : 0
+}
 
 resource "azurerm_mysql_flexible_server" "this" {
   name                = local.server_name
@@ -80,7 +86,7 @@ resource "azurerm_mysql_flexible_server" "this" {
 
   lifecycle {
     precondition {
-      condition     = var.firewall_open_all || length(local.cf_rules) > 0
+      condition     = var.firewall_open_all || !var.firewall_cloudflare || length(local.cf_rules) > 0
       error_message = "The Cloudflare IPv4 range list is empty. Refusing to configure a server without its firewall allowlist."
     }
 

@@ -11,6 +11,16 @@ from volume import uploads_volume
 from wasmer import app_request
 
 
+def mysql_tls_reported(db):
+    if not isinstance(db, dict):
+        return False
+    version = db.get('version')
+    return bool(db.get('cipher')) or (
+        db.get('tls_verification') == 'planetscale-required'
+        and isinstance(version, str) and version.endswith('-Vitess')
+    )
+
+
 def wordpress_checks(status, config, public, release):
     db = status.get('database')
     checks = {
@@ -19,7 +29,7 @@ def wordpress_checks(status, config, public, release):
         'woocommerce_version': status.get('woocommerce') == config['woocommerce'],
         'uploads_setting': status.get('persistent_uploads') is config['persistent_uploads'],
         'public_access': status.get('public') is public,
-        'mysql_tls': isinstance(db, dict) and bool(db.get('cipher')),
+        'mysql_tls': mysql_tls_reported(db),
     }
     if release is not None:
         checks['release'] = status.get('release') == release
@@ -64,7 +74,7 @@ def mysql(origin, token):
     result, body = probe(origin, token, 'database')
     if result['ok']:
         db = body.get('database')
-        if not isinstance(db, dict) or not db.get('cipher'):
+        if not mysql_tls_reported(db):
             result.update(ok=False, problem='mysql_tls_missing')
     elif result.get('http') == 502:
         result['problem'] = 'mysql_probe_failed'

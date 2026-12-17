@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-cli-test-") as directory:
     artifact = work / "fixture.wasm"
     artifact.write_bytes(b"\0asm\r\0\x01\0")
     config = work / "bridge.json"
-    config.write_text(json.dumps({"origin": "https://pf-wasi-db-123456789012.fixture.workers.dev",
+    config.write_text(json.dumps({"origin": "https://relay.alpha.example",
                                   "secret": "a" * 64, "database": "wordpress", "marker": "test marker",
                                   "title": "Test fixture"}))
     config.chmod(0o600)
@@ -35,6 +35,8 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-cli-test-") as directory:
     settings = json.loads((run / "terraform/deployment.auto.tfvars.json").read_text())
     assert settings["environment"]["PF_WASI_MYSQL"] == "1"
     assert "PF_WASI_SITE" not in settings["environment"]
+    assert settings["environment"]["PF_MYSQL_ORIGIN"] == "https://relay.alpha.example"
+    assert "PF_DURABLE_ORIGIN" not in settings["environment"]
     assert settings["secret_ids"] == {"PF_DURABLE_SECRET": 1, "PF_PROBE_SECRET": 2}
     bridge, probe = [item.args[2]["secret_slots"][0]["value"] for item in api.call.call_args_list]
     assert bridge == "a" * 64 and probe != bridge
@@ -43,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-cli-test-") as directory:
     }
     assert apply.call_count == health.call_count == 1 and setup.call_count == 0
 
-print("FastEdge MySQL add configures the Azure fixture checks and separate secrets")
+print("FastEdge MySQL add configures a separate HTTPS relay and dedicated secrets")
 
 # Failure paths must leave enough durable state for a safe retry.
 def rejected(action, fragment):
@@ -89,6 +91,14 @@ with tempfile.TemporaryDirectory(prefix="pf-fastedge-recovery-test-") as directo
     assert deploy.bridge_settings(config, "sqlite")["secret"] == "a" * 64
     config.write_bytes(config_bytes + b" ")
     rejected(lambda: deploy.bridge_settings(config, "sqlite"), "64 KiB")
+
+    mysql = {"secret": "a" * 64, "database": "wordpress", "marker": "fixture", "title": "Fixture"}
+    for invalid in ("http://relay.example.com", "https://relay.example.com/mysql",
+                    "https://user@relay.example.com", "https://127.0.0.1", "https://relay.example.com:443"):
+        config.write_text(json.dumps({**mysql, "origin": invalid}))
+        rejected(lambda: deploy.bridge_settings(config, "mysql"), "bare HTTPS origin")
+    config.write_text(json.dumps({**mysql, "origin": "https://relay.example.com"}))
+    rejected(lambda: deploy.bridge_settings(config, "sqlite"), "bare HTTPS origin")
 
     state = {"name": "pagefeather-wasi-123456789012", "secret_ids": {"PF_PROBE_SECRET": None}}
     secret_name = deploy.secret_name(state, "PF_PROBE_SECRET")

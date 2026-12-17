@@ -13,11 +13,10 @@ prepared WordPress package stages privately. The packaged engine
 artifact includes its checksum. It contains no provider credentials.
 
 Use a fresh schema and user on the Azure test server. Use Roubaix when
-the app needs persistent uploads. Stage before installing. Sample the
-primary and preview addresses with `firewall-plan`. Verify MySQL TLS
-from the app after every firewall update. Record any new source address
-before changing the firewall. Keep Azure access limited to exact
-source addresses.
+the app needs persistent uploads. Stage before installing. Use
+`firewall-plan` to diagnose the primary and preview routes. Record
+the samples with the test. For an external database, use a documented
+stable egress path and verify MySQL TLS from the app.
 
 Use `--managed-mysql --region fr-roub1` to repeat the drill with the
 app's own managed database. Its TLS trust setup differs from the

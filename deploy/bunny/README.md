@@ -68,6 +68,15 @@ with `"$run_dir/probe-token"` and `"$run_dir/admin-password"` to check the site
 from the workstation. For checkout, uploads, and fonts, pass `--font` during
 install as described below.
 
+The external MySQL file and TLS options are shared with the
+[Wasmer deployer](../../research/wasmer-edge/README.md#use-an-existing-mysql-database).
+The deployment uses the managed MySQL endpoint you supply. The
+[Aurora test router](../../research/aurora-edge/README.md) is disposable
+test infrastructure. Database network access is configured at the database
+provider. A PlanetScale MySQL database uses the direct regional endpoint
+and a public CA, including when Cloudflare handles the bill. The preflight
+checks the Vitess keyspace list for that endpoint.
+
 ## Run the initial npm command
 
 The experimental `pagefeather bunny` command uses the installer in a trusted
