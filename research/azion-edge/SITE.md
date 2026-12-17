@@ -48,7 +48,36 @@ python3 research/azion-edge/site-probe.py TOKEN_FILE "$scratch/wordpress.json" \
 To test the native Azion SQL store, use `--sql-token-file SQL_TOKEN_FILE`.
 The runner creates a new Environment and stores a separate short-lived token
 in a secret scoped to that Environment. The native store keeps a gzip
-snapshot and its revision in Azion SQL. Revoke the token when testing ends.
+snapshot and its revision in Azion SQL. All four hosted fixture runs returned
+`Missing SQLite secret`. Use the snapshot Worker for a working fixture.
+Revoke the token when testing ends.
+
+For the HPOS trial, use a copy of the native WooCommerce seed with HPOS
+tables already present and synthetic products. The trial has no order history
+to migrate. Enable the custom order tables and turn off sync on the copy.
+
+```sh
+cp "$scratch/seed/wp.sqlite" "$scratch/seed/hpos.sqlite"
+sqlite3 "$scratch/seed/hpos.sqlite" <<'SQL'
+INSERT INTO wp_options (option_name, option_value, autoload) VALUES
+  ('woocommerce_custom_orders_table_enabled', 'yes', 'off'),
+  ('woocommerce_custom_orders_table_data_sync_enabled', 'no', 'off')
+ON CONFLICT(option_name) DO UPDATE SET option_value=excluded.option_value;
+SQL
+```
+
+For the raw snapshot trial with repacked WooCommerce assets, download the
+pinned WooCommerce 11.2.1 archive. The repacker verifies its hash and checks
+each output entry against the original. The entry list records the measured
+compression change. ZIP metadata can differ, so the bundle pins the hash of
+the generated archive. Serve it from the same private test assets as the
+site archive.
+
+```sh
+python3 -I research/azion-edge/repack-woo.py ORIGINAL_WOO_ZIP "$scratch/woo-fast.zip"
+PF_AZION_WOO_ARCHIVE="$scratch/woo-fast.zip" PF_AZION_WOO_URL=WOO_ASSET_URL \
+  bash research/azion-edge/bundle-site.sh WORDPRESS_SITE_ZIP "$scratch/bundle" SITE_ASSET_URL
+```
 
 ## MySQL
 
