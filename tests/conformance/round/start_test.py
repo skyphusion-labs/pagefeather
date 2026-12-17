@@ -386,7 +386,7 @@ check("the refusal line holds a step and a code, no value", re.search(r"REFUSED 
 # ============ 4. inputs, lock, leftovers, cap, baseline ====================================================================
 for label, over, code in (("a missing sha is its own class", {"START_SHA": ""}, "PF_SHA_MISSING"), ("a short sha", {"START_SHA": "a" * 39}, "SHA_BAD"), ("a bad mode", {"START_MODE": "soak"}, "MODE_BAD"),
                           ("an unknown kind", {"START_KINDS": "p-paid-dosql,nope"}, "KIND_UNKNOWN"), ("a bad tag", {"START_TAG": "mr1214"}, "TAG_BAD"),
-                          ("a bad run id", {"START_RUN_ID": "x"}, "RUN_ID_BAD"), ("a sha claimed merged that the floor gate refuses", {"START_MERGED": "merged"}, "FLOOR_UNPINNED")):
+                          ("a bad run id", {"START_RUN_ID": "x"}, "RUN_ID_BAD"), ("a sha claimed merged that the floor gate refuses (the fake clone does not hold the pinned floor)", {"START_MERGED": "merged"}, "SHA_NOT_ABOVE_FLOOR")):
     w = World()
     res, _, _ = run(w, env_for("p-paid-dosql", **over))
     check("%s: refused %s and no request" % (label, code), isinstance(res, T.Stop) and res.code == code and w.calls == 0)

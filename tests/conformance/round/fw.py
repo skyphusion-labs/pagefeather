@@ -36,7 +36,7 @@ AUDIENCE = "api://AzureADTokenExchange"
 LOGIN = "https://login.microsoftonline.com"
 
 # The sprint servers' resource groups. Repo CONSTANTS (MUST 31.4: no decision value from the environment). None = not set in the repo yet: the server refuses by NAME until a reviewed PR sets it.
-AZURE_RESOURCE_GROUPS = {s: None for s in AZURE_SERVERS}
+AZURE_RESOURCE_GROUPS = {s: "rg-" + s for s in AZURE_SERVERS}   # measured: az mysql flexible-server list, 2026-12-17 (each server in its own rg-<server>)
 
 
 def urllib_transport(method, url, headers, body):

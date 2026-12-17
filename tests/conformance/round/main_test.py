@@ -141,7 +141,12 @@ class Pr(unittest.TestCase):
         self.assertIn("PIN_MISMATCH GH_APP_PRIVATE_KEY", log)
 
     def test_the_app_id_constant_must_be_set_by_a_reviewed_pr(self):
-        rc, log = self.go()
+        self.assertEqual(M.GH_APP_ID, 6258046)   # the shipped constant (lead ca1216 follow-up); the same App as start.GH_APP_ID
+        keep, M.GH_APP_ID = M.GH_APP_ID, None
+        try:
+            rc, log = self.go()
+        finally:
+            M.GH_APP_ID = keep
         self.assertEqual(rc, 1)
         self.assertIn("APP_ID_NOT_SET", log)
 

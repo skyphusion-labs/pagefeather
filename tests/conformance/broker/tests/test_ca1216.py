@@ -187,7 +187,10 @@ class NoEnvironmentDecision(unittest.TestCase):
             c = dict(CONSTS); c[k] = None
             with self.assertRaises(b.Refused, msg=k) as cm: config.lanes("cq7k2m", c)
             self.assertIn(k, str(cm.exception))
-        with self.assertRaises(b.Refused): config.lanes("cq7k2m")   # the repo defaults: the results account is not set yet
+        obj, _ = config.lanes("cq7k2m")   # the shipped constants (lead ca1216 follow-up) build a valid lanes object
+        self.assertEqual((obj.results["account"], obj.results["buckets"]["p"]), (config.CONSTANTS["results_account"], "pf-conformance-results"))
+        self.assertTrue(config.CONSTANTS["results_account"].startswith("b7fc7545"))
+        self.assertEqual(config.CONSTANTS["azure_admin_user"], "pfadmin")
 
 
 class SecretPins(unittest.TestCase):
