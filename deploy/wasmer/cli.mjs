@@ -11,7 +11,7 @@ import { parseArgs } from 'node:util';
 
 export const USAGE = `usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-email <email>
                             (--managed-mysql | --mysql-config <file> --mysql-ca <pem>)
-                            [--region <region>] [--woocommerce] [--persistent-uploads] [--prepare-only]
+                            [--region <region>] [--woocommerce] [--persistent-uploads] [--cron] [--prepare-only]
        pagefeather wasmer resume <run-dir> [--stage-only]
        pagefeather wasmer check <run-dir> [--diagnose]
        pagefeather wasmer update <run-dir> <candidate-dir>
@@ -37,6 +37,7 @@ const OPTIONS = {
     'mysql-ca': { type: 'string' },
     region: { type: 'string' },
     woocommerce: { type: 'boolean' },
+    cron: { type: 'boolean' },
     'persistent-uploads': { type: 'boolean' },
     'prepare-only': { type: 'boolean' },
   },
@@ -163,6 +164,7 @@ export async function main([verb, ...args], env, io) {
       if (values['managed-mysql']) prepare.push('--managed-mysql');
       else prepare.push('--mysql-config', resolve(values['mysql-config']), '--mysql-ca', resolve(values['mysql-ca']));
       if (values.woocommerce) prepare.push('--woocommerce');
+      if (values.cron) prepare.push('--cron');
       if (values['persistent-uploads']) prepare.push('--persistent-uploads');
       const prepared = await python(prepare, false);
       if (prepared !== 0 || prepareOnly) return prepared;

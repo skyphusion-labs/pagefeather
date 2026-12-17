@@ -26,7 +26,7 @@ cd "$work/empty"
 spec="file:$work/$name"
 export WASIX_SMOKE_ASSET="$archive" NODE_OPTIONS="--import=$work/asset.mjs"
 unset WASMER_TOKEN
-args=(--owner smoke --name smoke --admin-email smoke@example.com --managed-mysql --persistent-uploads --prepare-only)
+args=(--owner smoke --name smoke --admin-email smoke@example.com --managed-mysql --persistent-uploads --cron --prepare-only)
 # First show that a substituted download fails before the run directory is created.
 echo tampered > "$work/tampered"
 if WASIX_SMOKE_ASSET="$work/tampered" npx --offline --yes "$spec" wasmer add rejected "${args[@]}" > "$work/out" 2>&1; then
@@ -48,6 +48,8 @@ assert.equal(config.managed_mysql, true);
 assert.equal(config.region, 'fr-roub1');
 assert.equal(config.public, false);
 assert.equal(config.persistent_uploads, true);
+assert.equal(config.cron, true);
+assert.match(fs.readFileSync(run + '/package/app.yaml', 'utf8'), /name: wordpress-cron/);
 assert.equal(fs.statSync(run + '/credentials.json').mode & 0o777, 0o600);
 assert.ok(fs.statSync(run + '/package/php.wasm').size > 8);
 assert.ok(fs.existsSync(run + '/package/wordpress/wp-includes/class-wpdb.php'));

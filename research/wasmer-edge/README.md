@@ -30,7 +30,8 @@ This command creates a private site in Roubaix. The site requires the
 WordPress administrator credentials in a private `credentials.json`
 file. Keep the run directory private and retain it for later commands.
 Add `--woocommerce` for WooCommerce or `--persistent-uploads` for an
-uploads volume. Use `--prepare-only` to assemble the run locally without
+uploads volume. On a plan with Wasmer jobs, use `--cron` to schedule
+WordPress through Wasmer. Use `--prepare-only` to assemble the run locally without
 creating the app or using a token.
 
 Managed MySQL uses encrypted connections with certificate-chain
