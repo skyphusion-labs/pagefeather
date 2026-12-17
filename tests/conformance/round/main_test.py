@@ -242,6 +242,14 @@ class Store(unittest.TestCase):
         self.assertEqual(r.puts, ["run/%s/collect.json" % F.RUN, REC.history_key(F.RUN, 2)])   # the state first, then ONE exclusive create of the next history object
         self.assertEqual(st.load()[0]["stems"][0]["state"], "ended")
 
+    def test_r2_signed_record_requires_the_exact_rebuilt_stem_order(self):
+        st, r, _ = self.seeded()
+        rec, _ = st.load()
+        rec["stems"].reverse()
+        r.o[REC.history_key(F.RUN, 1)] = REC.seal(rec, F.KEY)
+        with self.assertRaisesRegex(CO.RecordBad, "^PLAN_RECORD_MISMATCH$"):
+            st.load()
+
     def test_a_save_that_breaks_the_advance_rule_writes_nothing(self):
         st, r, ops = self.seeded()
         rec, cs = st.load()

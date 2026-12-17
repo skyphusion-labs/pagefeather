@@ -42,15 +42,16 @@ if ( class_exists( 'ActionScheduler' ) ) {
 }
 
 $events_run = 0;
+$event_limit = defined( 'PAGEFEATHER_CRON_MAX_EVENTS' ) ? max( 1, min( 4, (int) PAGEFEATHER_CRON_MAX_EVENTS ) ) : 1;
 foreach ( wp_get_ready_cron_jobs() as $timestamp => $hooks ) {
-	if ( microtime( true ) - $started > 10 ) {
-		break;
-	}
 	foreach ( $hooks as $hook => $events ) {
 		if ( 'action_scheduler_run_queue' === $hook ) {
 			continue;
 		}
 		foreach ( $events as $event ) {
+			if ( $events_run >= $event_limit || microtime( true ) - $started > 10 ) {
+				break 3;
+			}
 			$mark( 'wp-event' );
 			if ( ! empty( $event['schedule'] ) && true !== wp_reschedule_event( $timestamp, $event['schedule'], $hook, $event['args'], true ) ) {
 				exit( 1 );
@@ -59,8 +60,7 @@ foreach ( wp_get_ready_cron_jobs() as $timestamp => $hooks ) {
 				exit( 1 );
 			}
 			do_action_ref_array( $hook, $event['args'] );
-			$events_run = 1;
-			break 3;
+			++$events_run;
 		}
 	}
 }

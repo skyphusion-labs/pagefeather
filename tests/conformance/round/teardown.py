@@ -116,7 +116,7 @@ class Teardown:
 
     def revoke(self, stem, tid):
         """Step 1 of a box (MUST 18). Returns "gone" or raises Kept; the caller fetches nothing unless this returned gone."""
-        return self.owned_token(stem, tid)
+        return self._token(stem, tid)
 
     def _try(self, out, item, fn):
         """One item costs one item: a Kept, or ANY exception an ops call raises (an unreadable list, a transport error), is `kept:<CODE>` and the next item runs (MUST 27, 29).
@@ -138,25 +138,37 @@ class Teardown:
         self._own(stem)
         ids = ids or {}
         self._try(out, "token", lambda: self._token(stem, ids.get("token")))
-        self._try(out, "instance", lambda: self._by_label(stem, "instance", ids.get("instance")))
-        self._try(out, "firewall", lambda: self._by_label(stem, "firewall", ids.get("firewall")))
         host = ids.get("azure_host")
         if host:
             self._try(out, "azure_rule", lambda: self.owned_azure_rule(stem, host, stem))
         else:
             self._try(out, "azure_rule", lambda: "gone" if self._no_azure_rule(stem) else _kept("AZURE_RULE_UNPROVEN"))
+        self._try(out, "instance", lambda: self._by_label(stem, "instance", ids.get("instance")))
+        self._try(out, "firewall", lambda: self._by_label(stem, "firewall", ids.get("firewall")))
         self._try(out, "r2", lambda: self._r2_empty(stem))   # box/<stem>/ holds the creds object too: purge first, so the creds read below is right on the first pass
         self._try(out, "creds", lambda: self._creds_gone(stem))
         self._try(out, "cf", lambda: self._cf_clean(stem))
         return out
 
     def _token(self, stem, tid):
-        """With an id from the record: the owned delete. Without one (START died between the mint and the record) the tokens are found by NAME. The contract of
-        ops.cf_token_find(name): it returns the list of EVERY id with that name, and returns [] only after reading the complete list (every page); an incomplete or unreadable
-        list RAISES. So [] is proof of absence, and one id or several are each deleted by the owned rule and read back (MUST 18, 19)."""
-        ids = [tid] if tid else list(self.ops.cf_token_find(stem + "-cf"))
-        for i in ids:
-            self.owned_token(stem, i)
+        """Revoke the known id first, then sweep by name and confirm with a fresh complete list."""
+        self._own(stem)
+        name = stem + "-cf"
+        if tid is not None:
+            self.owned_token(stem, tid)
+        try:
+            ids = list(self.ops.cf_token_find(name))
+        except Exception:
+            raise Kept("TOKEN_LIST_UNREADABLE") from None
+        for token_id in ids:
+            if token_id != tid:
+                self.owned_token(stem, token_id)
+        try:
+            remaining = self.ops.cf_token_find(name)
+        except Exception:
+            raise Kept("TOKEN_LIST_UNREADABLE") from None
+        if remaining:
+            raise Kept("TOKEN_NOT_GONE")
         return "gone"
 
     def _by_label(self, stem, what, vid):
@@ -206,6 +218,12 @@ class Teardown:
             seen[base] = seen.get(base, 0) + 1
             return base if seen[base] == 1 else "%s#%d" % (base, seen[base])
         scope = self.stems & frozenset(only)   # `only` is required: the empty set sweeps nothing, and a caller must name the stems that are not running. a RUNNING box owns a live instance: the caller names only the stems whose box START never finished
+        for host in sorted(K.AZURE_HOSTS):
+            for name in self.ops.azure_list(host):
+                if name in scope and azure_server_for(name, host):
+                    self._try(out, key("azure_rule:%s" % name), lambda h=host, n=name: self.owned_azure_rule(n, h, n))
+                else:
+                    ignored += 1
         for what in ("instance", "firewall"):
             for rid, label in self.ops.vultr_list(what):
                 m = LABEL_RE.fullmatch(label or "")
@@ -213,12 +231,6 @@ class Teardown:
                     ignored += 1
                     continue
                 self._try(out, key("%s:%s" % (what, m.group(1))), lambda r=rid, s=m.group(1), w=what: self.owned_vultr(s, r, w))
-        for host in sorted(K.AZURE_HOSTS):
-            for name in self.ops.azure_list(host):
-                if name in scope and azure_server_for(name, host):
-                    self._try(out, key("azure_rule:%s" % name), lambda h=host, n=name: self.owned_azure_rule(n, h, n))
-                else:
-                    ignored += 1
         out["ignored"] = ignored
         return out
 

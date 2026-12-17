@@ -9,6 +9,7 @@ import re
 import secrets
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 API = "https://api.azion.com/v6"
@@ -65,7 +66,7 @@ class Lifecycle:
             stream.write("\n")
         temporary.replace(self.ledger)
 
-    def api(self, path, method="GET", payload=None, statuses=(200,)):
+    def api(self, path, method="GET", payload=None, statuses=(200,), *, with_status=False):
         status, _, raw = request(API + path, method=method, payload=payload, headers={
             "Authorization": "Token " + self.token,
             "Accept": "application/json",
@@ -78,19 +79,25 @@ class Lifecycle:
         if status not in statuses:
             codes = [error.get("code") for error in result.get("errors", [])]
             raise RuntimeError(f"Azion {method} {path} returned HTTP {status}, codes {codes}")
-        return result.get("data", result)
+        data = result.get("data", result)
+        return (status, data) if with_status else data
 
     def create(self, key, payload):
         try:
             result = self.api(ROOTS[key], "POST", payload, (201, 202))
-        except TimeoutError:
-            # The server may have persisted the resource before our connection timed out.
+        except (TimeoutError, ConnectionResetError, URLError) as error:
+            if isinstance(error, URLError) and not isinstance(error.reason, (TimeoutError, ConnectionResetError)):
+                raise
+            # The server may have persisted the resource before our connection ended.
             root = ROOTS[key]
+            query = urlencode({"name": self.state["name"], "page_size": 100})
+
             def read_created():
-                matches = [item for item in self.api(root)["results"] if item["name"] == self.state["name"]]
-                if len(matches) > 1:
-                    raise RuntimeError(f"More than one resource has the fixture name at {root}")
-                return self.api(f"{root}/{matches[0]['id']}") if matches else None
+                page = self.api(root + "?" + query)
+                matches = [item for item in page["results"] if item["name"] == self.state["name"]]
+                if page.get("total_pages", 1) > 1 or len(matches) > 1:
+                    raise RuntimeError(f"The fixture name lookup is ambiguous at {root}")
+                return self.api(f"{root}/{self.checked_id(matches[0]['id'])}") if matches else None
             result = poll(f"creation of {key} after upload timeout", read_created, seconds=45)
         self.state["ids"][key] = result["id"]
         self.save()
@@ -137,15 +144,10 @@ class Lifecycle:
         deployment = self.create("deployment", {
             "name": name, "binding_policy": "STRICT", "deployment_policy": environment["deployment_policy"],
         })
-        deployment_path = f"{ROOTS['deployment']}/{deployment['id']}"
-        release = self.api(deployment_path + "/releases", "POST", {"resources": [
+        self.activate_release([
             {"resource_type": "application", "resource_id": app["id"], "version_id": app["version_id"]},
             {"resource_type": "function", "resource_id": function["id"], "version_id": function["version_id"]},
-        ]}, (201, 202))
-        release_path = deployment_path + "/releases/" + release["id"]
-        self.build(release_path, "state")
-        self.api(release_path + "/activate", "POST", {}, (200, 202))
-        self.wait_state(release_path, "traffic_role")
+        ])
         workload = self.create("workload", {"name": name, "bindings": [
             {"environment_id": environment["id"], "deployment_id": deployment["id"]},
         ]})
@@ -154,19 +156,104 @@ class Lifecycle:
             raise RuntimeError("Expected an Azion-generated azion.run domain")
         return domain
 
+    def owned_domain(self):
+        ids = self.state["ids"]
+        if set(ROOTS) != set(ids):
+            raise RuntimeError("Deployment is incomplete. Keep its ledger and run owned removal before retrying.")
+        releases_path = self.releases_path()
+        self.active_release(releases_path)
+        workload = self.api(f"{ROOTS['workload']}/{self.checked_id(ids['workload'])}")
+        bindings = [row for row in workload["bindings"] if str(row["deployment_id"]) == str(ids["deployment"])]
+        domains = [row["domain"] for binding in bindings for row in binding["domains"]
+                   if re.fullmatch(r"[a-z0-9-]+\.azion\.run", row["domain"])]
+        if len(domains) != 1:
+            raise RuntimeError("Expected one generated domain on the owned Azion deployment")
+        return domains[0]
+
+    def checked_id(self, value):
+        if type(value) not in (str, int) or not re.fullmatch(r"[A-Za-z0-9-]{1,80}", str(value)):
+            raise RuntimeError("Invalid Azion resource ID in the deployment record")
+        return str(value)
+
+    def releases_path(self):
+        ids = self.state["ids"]
+        for kind, root in ROOTS.items():
+            if self.api(f"{root}/{self.checked_id(ids[kind])}").get("name") != self.state["name"]:
+                raise RuntimeError(f"Cannot verify ownership of the existing {kind}")
+        return f"{ROOTS['deployment']}/{ids['deployment']}/releases"
+
+    def release_resources(self, release):
+        ids = self.state["ids"]
+        resources = release["resources"]
+        if (len(resources) != 2 or
+                {item["resource_type"]: str(item["resource_id"]) for item in resources}
+                != {kind: str(ids[kind]) for kind in ("application", "function")}):
+            raise RuntimeError("The release refers to other resources")
+        return resources
+
+    def active_release(self, releases_path):
+        active, = [release for release in self.api(releases_path + "?traffic_role=active")["results"]
+                   if release["traffic_role"] == "ACTIVE"]
+        self.release_resources(active)
+        return active
+
+    def active_release_id(self):
+        return self.checked_id(self.active_release(self.releases_path())["id"])
+
+    def prepare_release(self, resources):
+        deployment_path = f"{ROOTS['deployment']}/{self.checked_id(self.state['ids']['deployment'])}"
+        release = self.api(deployment_path + "/releases", "POST", {"resources": resources}, (201, 202))
+        release_id = self.checked_id(release["id"])
+        release_path = deployment_path + "/releases/" + release_id
+        self.build(release_path, "state")
+        return release_path, release_id
+
+    def activate(self, release_path):
+        self.api(release_path + "/activate", "POST", {}, (200, 202))
+        self.wait_state(release_path, "traffic_role")
+
+    def activate_release(self, resources):
+        release_path, release_id = self.prepare_release(resources)
+        self.activate(release_path)
+        return release_id
+
+    def activate_owned_release(self, release_id):
+        path = self.releases_path() + "/" + self.checked_id(release_id)
+        release = self.api(path)
+        self.release_resources(release)
+        if release.get("state") != "ready":
+            raise RuntimeError("The recorded Azion release is not ready to activate")
+        if release.get("traffic_role") != "ACTIVE":
+            self.activate(path)
+
+    def redeploy(self, source, *, expected=None, prepare_only=False):
+        releases_path = self.releases_path()
+        active = self.active_release(releases_path)
+        if expected is not None and self.checked_id(active["id"]) != expected:
+            raise RuntimeError("The active release changed before update")
+        resources = self.release_resources(active)
+        function, = [item for item in resources if item["resource_type"] == "function"]
+        path = f"{ROOTS['function']}/{self.state['ids']['function']}"
+        draft = self.api(path, "PATCH", {"code": source}, (200, 202))
+        self.build(path + "/versions/" + self.checked_id(draft["version_id"]))
+        function["version_id"] = draft["version_id"]
+        if prepare_only:
+            return self.prepare_release(resources)[1]
+        return self.activate_release(resources)
+
     def cleanup(self):
         errors = []
         for key in reversed(ROOTS):
             if key not in self.state["ids"]:
                 continue
-            path = ROOTS[key] + "/" + str(self.state["ids"][key])
+            path = ROOTS[key] + "/" + self.checked_id(self.state["ids"][key])
             try:
-                existing = self.api(path, statuses=(200, 404))
-                if "errors" not in existing:
+                status, existing = self.api(path, statuses=(200, 404), with_status=True)
+                if status != 404:
                     if existing.get("name") != self.state["name"]:
                         raise RuntimeError(f"Resource name mismatch for {path}")
                     self.api(path, "DELETE", statuses=(200, 202, 204, 404))
-                    poll(f"{key} deletion", lambda: "errors" in self.api(path, statuses=(200, 404)))
+                    poll(f"{key} deletion", lambda: self.api(path, statuses=(200, 404), with_status=True)[0] == 404)
                 del self.state["ids"][key]
                 self.save()
                 print(json.dumps({"verified_removed": key}), flush=True)

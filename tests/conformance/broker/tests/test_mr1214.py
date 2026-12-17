@@ -172,7 +172,8 @@ class Must4Names(B4Case):
 
 class Must5Resident(B4Case):
     """MUST 5: a resident Worker, D1, R2 bucket, KV namespace (and the rest) pass the diff untouched and cannot be deleted."""
-    SC = par.Scope("mr1214p-", "mr1214p-b01", ("mr1214l-",))
+    TAG = "cq7k2m"
+    SC = par.Scope("cq7k2mp-", "cq7k2mp-b01", ("cq7k2ml-",))
 
     def test_a_resident_of_every_kind_cannot_be_deleted(self):
         for kind, name, oid in (("scripts", "resident", None), ("r2", "resbucket", None), ("d1", "resdb", "d1-uuid-0001"), ("kv", "kvres", H("c")), ("hyperdrive", "hdres", H("d")), ("scripts", "pf-purge-budget", None)):
@@ -191,29 +192,29 @@ class Must5Resident(B4Case):
     def test_a_resident_whose_id_is_swapped_under_its_name_is_not_deleted(self):
         """delete reads the name BY ID right before the DELETE: an id that now answers another name is refused."""
         api, lb = self.lead_set(); b.OWN_IDS = {"x"}
-        new = {"id": H("1"), "name": "wp-wfp-mr1214p-b01-hd", "origin": {"host": "h"}}
+        new = {"id": H("1"), "name": "wp-wfp-cq7k2mp-b01-hd", "origin": {"host": "h"}}
         item = "/accounts/%s/hyperdrive/configs/%s" % (PAID, H("1"))
         r = routes_for(api, PAID, None)
         r[("GET", b.list_path("hyperdrive"))] = [ok(api["hyperdrive"] + [new]), ok(api["hyperdrive"] + [new])]
         r[("GET", item)] = ok({"id": H("1"), "name": "hdres"})   # the id now answers a resident's name
         r[("DELETE", item)] = ok({})
         b.cf = FakeCF(r)
-        with self.assertRaises(b.Refused): b.diff_and_sweep(sweep=True, stem="mr1214p-b01")
+        with self.assertRaises(b.Refused): b.diff_and_sweep(sweep=True, stem="cq7k2mp-b01")
         self.assertFalse([c for c in b.cf.calls if c[1] == "DELETE"])
 
     def test_the_four_resident_kinds_never_appear_in_to_delete(self):
-        rep = DiffHelper.diff(self, lambda a, l: (a["scripts"][0].__setitem__("etag", "changed"), a["r2"]["buckets"].append({"name": "stray"})), scope=par.Scope("mr1214p-", "mr1214p-b01", ()))
+        rep = DiffHelper.diff(self, lambda a, l: (a["scripts"][0].__setitem__("etag", "changed"), a["r2"]["buckets"].append({"name": "stray"})), scope=par.Scope("cq7k2mp-", "cq7k2mp-b01", ()))
         self.assertEqual(rep["modified"], ["resident"]); self.assertEqual(rep["left"]["r2"], ["stray"]); self.assertFalse(rep["to_delete"])
 
     def test_a_token_is_deleted_only_by_its_shape_and_never_the_brokers_own(self):
-        for name in ("lead-token", "mr1214p-lead-key", "mr1214p-b01", "mr1214p-b01-cf-x", "mr1214p-b02-cf", "mr1214w-b01-cf"):   # gitleaks:allow (a fake test value)
+        for name in ("lead-token", "cq7k2mp-lead-key", "cq7k2mp-b01", "cq7k2mp-b01-cf-x", "cq7k2mp-b02-cf", "cq7k2mw-b01-cf"):   # gitleaks:allow (a fake test value)
             with self.assertRaises(b.Refused, msg=name): par.check_delete(self.SC, BASE, "tokens", name, H("3"), own_ids={"own"})
-        par.check_delete(self.SC, BASE, "tokens", "mr1214p-b01-cf", H("3"), own_ids={"own"})   # the control
-        with self.assertRaises(b.Refused): par.check_delete(self.SC, BASE, "tokens", "mr1214p-b01-cf", "own", own_ids={"own"})
+        par.check_delete(self.SC, BASE, "tokens", "cq7k2mp-b01-cf", H("3"), own_ids={"own"})   # the control
+        with self.assertRaises(b.Refused): par.check_delete(self.SC, BASE, "tokens", "cq7k2mp-b01-cf", "own", own_ids={"own"})
 
     def test_a_kind_that_is_never_swept_is_refused(self):
         for kind in ("zones", "ca_certs", "subscriptions", "subdomain", "do", "acct_tokens", "nonsense"):
-            with self.assertRaises(b.Refused, msg=kind): par.check_delete(self.SC, BASE, kind, "mr1214p-b01-x", H("5"), read_name=lambda k, i: "mr1214p-b01-x", own_ids={"o"})
+            with self.assertRaises(b.Refused, msg=kind): par.check_delete(self.SC, BASE, kind, "cq7k2mp-b01-x", H("5"), read_name=lambda k, i: "cq7k2mp-b01-x", own_ids={"o"})
 
 
 class DiffHelper:
@@ -478,7 +479,7 @@ class Must17and20cHost(B4Case):
     AZ = ".mysql.database.azure.com"
 
     def test_the_six_real_hosts_are_green(self):
-        self.assertEqual(sorted(par.SPRINT_AZURE_HOSTS), sorted(n + self.AZ for n in self.SIX))   # the exact set, no more
+        self.assertEqual(sorted(par.SPRINT_AZURE_HOSTS | {par.LEGACY_LATENCY_HOST}), sorted(n + self.AZ for n in self.SIX))   # the exact set, no more
         for n in self.SIX:
             self.assertTrue(par.host_ok(n + self.AZ), n); self.assertEqual(par.host_server(n + self.AZ), n)
         self.assertTrue(par.check_hosts({"mr1214p-b01": "mr1214p-mysql-1" + self.AZ, "mr1214p-b03": "mr1214p-mysql-2" + self.AZ, "mr1214w-b01": "mr1214w-mysql-1" + self.AZ,

@@ -4,10 +4,12 @@ Run: python3 -I tests/conformance/round/teardown_test.py. Every case that must r
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import teardown as T  # noqa: E402
+from collect import _end_box  # noqa: E402
 from fakes import FakeOps, UUID, TID, STEM_P, STEM_W, HOST_P, HOST_W, LIVE_HOST  # noqa: E402
 
 STEMS = [STEM_P, STEM_W]
@@ -138,6 +140,35 @@ class Token(unittest.TestCase):
         self.assertEqual(td.revoke(STEM_P, TID("d")), "gone")
         self.assertEqual(o.tokens, {})
 
+    def test_known_token_is_deleted_but_fetch_stays_blocked_when_list_fails(self):
+        o, td = mk()
+        tid = TID("d")
+        o.tokens[tid] = STEM_P + "-cf"
+        o.broken.add("token_list")
+        revoked = set()
+        ops = SimpleNamespace(mark_revoked=revoked.add)
+        state = {}
+
+        _end_box(STEM_P, {"token_id": tid}, state, {}, "done", td, ops)
+
+        self.assertEqual(state["teardown"]["token"], "kept:TOKEN_LIST_UNREADABLE")
+        self.assertNotIn(STEM_P, revoked)
+        self.assertEqual([call[0] for call in o.calls],
+                         ["cf_token_get", "cf_token_delete", "cf_token_get", "cf_token_find"])
+        self.assertTrue(("cf_token_delete", tid) in o.calls)
+
+    def test_revoke_lists_duplicate_names_and_requires_final_absence(self):
+        o, td = mk()
+        name = STEM_P + "-cf"
+        o.tokens.update({TID("d"): name, TID("e"): name, TID("f"): "resident"})
+        find = o.cf_token_find
+        o.cf_token_find = lambda n: find(n) + ([TID("e")] if TID("e") not in o.tokens else [])
+        with self.assertRaisesRegex(T.Kept, "^TOKEN_NOT_GONE$"):
+            td.revoke(STEM_P, TID("d"))
+        self.assertEqual(list(o.tokens.values()), ["resident"])
+        o.cf_token_find = find
+        self.assertEqual(td.revoke(STEM_P, TID("d")), "gone")
+
     def test_a_token_that_survives_its_delete_is_not_proven_and_kept(self):
         o, td = mk()
         o.tokens[TID("e")] = STEM_P + "-cf"
@@ -155,6 +186,16 @@ class Box(unittest.TestCase):
         o.vultr["firewall"][UUID(2)] = "pfbox-%s sentinel" % STEM_P
         o.azure[HOST_P] = {STEM_P}
         return o, td
+
+    def test_azure_rule_is_deleted_before_the_instance(self):
+        o, td = mk()
+        host = next(h for h in T.K.AZURE_HOSTS if T.azure_server_for(STEM_P, h))
+        o.azure[host] = {STEM_P}
+        o.vultr["instance"][UUID(1)] = T.label_for(STEM_P, "instance")
+        result = td.box(STEM_P, {"instance": UUID(1), "azure_host": host})
+        self.assertEqual((result["azure_rule"], result["instance"]), ("gone", "gone"))
+        order = [call[0] for call in o.calls]
+        self.assertLess(order.index("azure_delete"), order.index("vultr_delete"))
 
     def test_every_item_is_deleted_and_read_back(self):
         o, td = self.full()
@@ -203,6 +244,8 @@ class Leftovers(unittest.TestCase):
         self.assertEqual(o.vultr["firewall"], {UUID(7): "office"})
         self.assertEqual(o.azure[HOST_P], {"keep-me"})
         self.assertEqual(r["ignored"], 4 + 1 + 1 + 1)
+        order = [call[0] for call in o.calls]
+        self.assertLess(order.index("azure_delete"), order.index("vultr_delete"))
 
     def test_only_limits_the_sweep_so_a_running_box_is_not_destroyed(self):
         o, td = mk()
@@ -251,7 +294,7 @@ class Isolation(unittest.TestCase):
         o, td = mk()
         o.tokens[TID("a")] = STEM_P + "-cf"
         o.broken.add("token_list")
-        self.assertEqual(td.box(STEM_P, {})["token"], "kept:OPS_ERROR")
+        self.assertEqual(td.box(STEM_P, {})["token"], "kept:TOKEN_LIST_UNREADABLE")
         self.assertEqual(o.tokens, {TID("a"): STEM_P + "-cf"})
 
     def test_a_404_on_an_azure_rule_needs_a_readable_host_list_that_lacks_it(self):

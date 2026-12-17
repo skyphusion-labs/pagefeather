@@ -28,8 +28,7 @@ The stable API (a change to a name or a signature here is a change to the prefli
 import base64, datetime, hashlib, json, os, re, urllib.parse
 
 SPRINT = "mr1214"
-# The round tag (lead ruling, ca1216): an automated round names everything `cq` + 4 chars [a-z0-9] (made by START), then the lane letter and `-b<NN>`: cq7k2mp-b01. The mr1214 form is the retired sprint
-# tag; the pure grammar functions still read it (their fixtures are old), but config.py fixes the lanes of a live round to the cq form, so no configured lane can own an mr1214 name.
+# Inventory and baseline checks recognize the retired sprint tag. Delete gates require OWNED_STEM_RE.
 TAG_PAT = r"(?:mr1214|cq[a-z0-9]{4})"
 TAG_RE = re.compile(r"^cq[a-z0-9]{4}$")                       # the per-run tag of an automated round
 PREFIX_RE = re.compile(r"^" + TAG_PAT + r"[a-z]-$")          # a lane prefix: the tag, the letter that is the lane, the dash ends it (MUST 2)
@@ -39,9 +38,13 @@ LANE_LETTERS = ("p", "w")                                      # the lanes of a 
 ACCOUNT_RE = re.compile(r"^[0-9a-f]{32}$")
 LIVE_SERVER = "pf-mysql-test"
 AZURE_DOMAIN = ".mysql.database.azure.com"
-SPRINT_HOST_LANE = {n + AZURE_DOMAIN: p for n, p in (("rc1212-mysql", "l"), ("mr1214p-mysql-1", "p"), ("mr1214p-mysql-2", "p"),
-                                                     ("mr1214w-mysql-1", "w"), ("mr1214w-mysql-2", "w"), ("mr1214w-mysql-3", "w"))}   # host -> the one lane letter that may use it (an explicit map, no pattern; rc1212-mysql is the latency lane l's)
-SPRINT_AZURE_HOSTS = frozenset(SPRINT_HOST_LANE)   # the EXACT set (MUST 17): no suffix, no pattern; a host with one more character is refused. CR #2659
+SPRINT_SERVERS = ("mr1214p-mysql-1", "mr1214p-mysql-2", "mr1214w-mysql-1", "mr1214w-mysql-2", "mr1214w-mysql-3")
+SPRINT_HOST_LANE = {server + AZURE_DOMAIN: server[len(SPRINT)] for server in SPRINT_SERVERS}
+SPRINT_AZURE_HOSTS = frozenset(SPRINT_HOST_LANE)
+LEGACY_LATENCY_HOST = "rc1212-mysql" + AZURE_DOMAIN
+PARALLEL_BOX_CAP = 3
+LANE_CAPS = {lane: (8, PARALLEL_BOX_CAP) for lane in LANE_LETTERS}
+ROUND_BOX_CAP = sum(boxes for boxes, _ in LANE_CAPS.values())
 DENY_HOST_MARK = "pf-mysql"                            # an explicit deny that WINS over the set: pf-mysql-test and any pf-mysql-* name (MUST 17, 18, 20)
 FORBIDDEN_ACCOUNT_PREFIXES = ("fabcb25d",)             # production: no lane there without Conrad's written decision on #2548 (MUST 10); that decision is a code change
 BOX_LIFE_CAP_S = 3 * 3600                              # MUST 14: a normal box token lives 3 h or less
@@ -55,6 +58,30 @@ RESIDENT_ONLY = ("zones", "ca_certs", "subscriptions", "subdomain", "do", "acct_
 
 class Refused(Exception):
     pass
+
+
+def token_ids_by_name(read_page, name):
+    """Return exact-name matches only after reading the complete token list."""
+    ids = []
+    for page in range(1, 41):
+        code, body = read_page(page)
+        info = body.get("result_info") if isinstance(body, dict) else None
+        rows = body.get("result") if isinstance(body, dict) else None
+        pages = info.get("total_pages") if isinstance(info, dict) else None
+        if (code != 200 or not isinstance(rows, list) or body.get("success") is False
+                or type(pages) is not int or not 0 <= pages <= 40
+                or (pages == 0 and rows)):
+            raise Refused("the token list could not be read")
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                raise Refused("a token list row has no name")
+            if row["name"] == name:
+                tid = row.get("id")
+                if not isinstance(tid, str) or not ACCOUNT_RE.fullmatch(tid):
+                    raise Refused("a named token list row has no valid id")
+                ids.append(tid)
+        if page >= pages:
+            return list(dict.fromkeys(ids))
 
 
 # ---------- the names a box owns (MUST 3, 4) ----------
@@ -92,7 +119,7 @@ def lane_owned(prefix, name):
     if not isinstance(name, str) or not PREFIX_RE.fullmatch(prefix) or "#dup" in name:
         return False
     for lead in LEADS:
-        if re.match(r"^" + re.escape(lead + prefix[:-1]) + r"-?b\d\d(?!\d)", name):
+        if re.match(r"^" + re.escape(lead + prefix[:-1]) + r"-?b[0-9]{2}(?!\d)", name):
             return True
     return False
 
@@ -168,7 +195,7 @@ class Scope:
             return False
         if self.stem:
             return name == self.stem + "-cf"
-        m = re.fullmatch(re.escape(self.prefix) + r"b\d\d-cf", name)
+        m = re.fullmatch(re.escape(self.prefix) + r"b[0-9]{2}-cf", name)
         return bool(m)
 
     def is_declared_other(self, name):
@@ -220,6 +247,8 @@ def check_delete(scope, baseline, kind, name, oid=None, read_name=None, own_ids=
     deleted by id, read_name(kind, oid) returns the SAME name right now (the id was read again just before the DELETE)."""
     if not isinstance(scope, Scope):
         raise Refused("refused to delete: no scope")
+    if not OWNED_STEM_RE.fullmatch(scope.stem or scope.prefix + "b00"):
+        raise Refused("refused to delete: scope is outside the owned grammar")
     if not baseline_usable(baseline):
         raise Refused("refused to delete: no baseline, or an empty one (a read of a real account is never empty)")
     if kind not in SWEEPABLE or kind in RESIDENT_ONLY:
@@ -309,6 +338,8 @@ def host_denied(host):
 
 def host_ok(host):
     """MUST 17: one of the exact sprint database hosts (SPRINT_AZURE_HOSTS), never a pattern, never case-folded, never with a trailing dot or a space. The deny of pf-mysql* wins first."""
+    if host == LEGACY_LATENCY_HOST:
+        return True
     return isinstance(host, str) and not host_denied(host) and host in SPRINT_AZURE_HOSTS
 
 
@@ -336,8 +367,9 @@ def check_hosts(assign, shared=()):
         if not host_ok(host):
             raise Refused("box %s: database host %r is not one of the %d exact sprint hosts (MUST 17)" % (box, host, len(SPRINT_AZURE_HOSTS)))
         m = STEM_RE.fullmatch(box) if isinstance(box, str) else None   # a box that is no stem is refused where the stems are checked (verify_receipt, the plan grammar), not here
-        if m is not None and SPRINT_HOST_LANE.get(host) != m.group(1)[-2]:
-            raise Refused("box %s: database host %r belongs to lane %s, not to this box (the lane is bound to its servers, MUST 17)" % (box, host, SPRINT_HOST_LANE.get(host)))
+        lane = "l" if host == LEGACY_LATENCY_HOST else SPRINT_HOST_LANE.get(host)
+        if m is not None and lane != m.group(1)[-2]:
+            raise Refused("box %s: database host %r belongs to lane %s, not to this box (the lane is bound to its servers, MUST 17)" % (box, host, lane))
         if host in seen and host not in shared:
             raise Refused("boxes %s and %s are on one database host %s and the plan does not mark it shareable" % (seen[host], box, host))
         seen.setdefault(host, box)

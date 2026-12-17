@@ -76,7 +76,7 @@ class Ctx:
         self.r2_transport = r2_transport or ST.urllib_transport
         self.arm_transport = arm_transport or FW.urllib_transport
         self.oidc_transport = oidc_transport or FW.urllib_transport
-        self.workers = workers or 3
+        self.workers = workers or BC.PARALLEL_BOX_CAP
         self.preflight_fn = preflight_fn or run_preflight
         self.render_fn = render_fn or RN.render_jobs
         self.pins_path = pins_path
@@ -260,23 +260,10 @@ def vultr_leftovers_and_cap(planned):
 
 
 # ---- teardown (the same function for START's own failure path and for the always() step) ------------------------------------
-def token_ids_by_name(stem):
-    """Ids of every account token named <stem>-cf, found by LISTING (a token minted just before a crash is not in the record yet)."""
-    c, d = b.cf(b.readtok("mint.tok"), "GET", b.list_path("tokens"))
-    v = b.parse_list("tokens", c, d)
-    if v["items"] is None:
-        raise Stop("teardown", "TOKENS_UNREADABLE")
-    return [i for k, i in v["items"].items() if k.split("#dup")[0] == stem + "-cf"]
-
-
 def teardown_stem(arm, sub, e, pending_rules):
-    """Tear down the token, Azure rule, box and R2 objects. Queue any Azure rule that needs a quiet window."""
-    stem, ok = e["stem"], True
-    ids = set(token_ids_by_name(stem))
-    if e.get("token_id"):
-        ids.add(e["token_id"])
-    for tid in sorted(ids):
-        ok = bool(b.revoke_box_token(stem, tid).get("gone")) and ok
+    """Tear down the token (by id first, then by name, absence confirmed by a fresh list), the Azure rule, the box and the R2 objects. Queue any Azure rule that needs a quiet window."""
+    stem = e["stem"]
+    ok = bool(b.revoke_box_token(stem, e.get("token_id")).get("gone"))
     srv = K.BY_NAME[e["kind"]].server
     host = (srv + K.AZURE_DOMAIN) if srv else None
     if host:
@@ -560,7 +547,7 @@ def _run_lane(ctx, st, rc, lane, jobs, assign, rendered):
             failures.append(Stop("box", "INTERNAL_ERROR"))
             abort.set()
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(ctx.workers, len(jobs)))) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(ctx.workers, BC.LANE_CAPS[lane][1], len(jobs)))) as ex:
         list(ex.map(one, jobs))
     if failures:
         raise failures[0]

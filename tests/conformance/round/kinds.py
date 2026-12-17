@@ -10,6 +10,11 @@ an exception string that holds a dispatcher value is not.
 import collections
 import hashlib
 import re
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../broker"))
+from parallel import AZURE_DOMAIN, LANE_CAPS, ROUND_BOX_CAP, SPRINT_SERVERS  # noqa: E402
 
 TEST_ACCOUNT = "32ce15b8adb82f5a85b67d6c46b28177"   # the one Cloudflare test account (the repo holds it already, tests/*/terraform/main.tf)
 
@@ -34,14 +39,14 @@ ARM_SECS = {"round": 14400, "canary": 1800}
 # Caps (MUST 26): boxes per round are the planned boxes plus retries, one automatic re-run per box, and never more than these numbers.
 RERUNS_PER_BOX = 1
 RETRIES_PER_LANE = 2                   # the re-runs a lane may spend in one round (mr1214 plan: retries 2 per lane)
-LANE_BOX_CAP = {"p": 8, "w": 8}        # planned plus retries, per lane (mr1214 lanes.json max_boxes)
-GLOBAL_BOX_CAP = 16                    # planned plus retries, whole round
+LANE_BOX_CAP = {lane: boxes for lane, (boxes, _) in LANE_CAPS.items()}
+GLOBAL_BOX_CAP = ROUND_BOX_CAP
 OTHER_USERS_HYPERDRIVE = 4             # a baseline fact of the test account (mr1214 plan); START overwrites it from its own baseline read
 
 # MUST 17, 30: the database host is bound per job from this fixed set, never from a record or an input. The five servers are the sprint servers made for
 # mr1214; the NAMES keep the mr1214 prefix (a server is not renamed with the round tag).
-AZURE_DOMAIN = ".mysql.database.azure.com"
-AZURE_SERVERS = ("mr1214p-mysql-1", "mr1214p-mysql-2", "mr1214w-mysql-1", "mr1214w-mysql-2", "mr1214w-mysql-3")
+AZURE_SERVERS = SPRINT_SERVERS
+P_MYSQL_1, P_MYSQL_2, W_MYSQL_1, W_MYSQL_2, W_MYSQL_3 = AZURE_SERVERS
 AZURE_HOSTS = frozenset(s + AZURE_DOMAIN for s in AZURE_SERVERS)
 LIVE_HOST_MARK = "pf-mysql"            # pf-mysql-test is the live ggc.sh database; the deny wins over the set and is checked first
 
@@ -70,14 +75,14 @@ class Refused(Exception):
 Kind = collections.namedtuple("Kind", "name lane n site_kind arms row kindkey server extra doc")
 _PRE = (("WP_STORE", "preloaded"),)
 FIXED = (
-    Kind("p-approach-a", "p", 1, "approach-a", "serial wp wc wc-api", "conf", "approach-a-az", "mr1214p-mysql-1", _PRE, "deploy/README.md:130"),
+    Kind("p-approach-a", "p", 1, "approach-a", "serial wp wc wc-api", "conf", "approach-a-az", P_MYSQL_1, _PRE, "deploy/README.md:130"),
     Kind("p-paid-dosql", "p", 2, "paid-dosql", "wp wc wc-api", "conf", "paid-dosql", None, (), "docs/guide/start-here.md:58"),
-    Kind("p-upgrade-a", "p", 3, "approach-a", "upgrade", "upg", "approach-a-az-upg", "mr1214p-mysql-2", (), "deploy/README.md:130"),
+    Kind("p-upgrade-a", "p", 3, "approach-a", "upgrade", "upg", "approach-a-az-upg", P_MYSQL_2, (), "deploy/README.md:130"),
     Kind("p-upgrade-paid-dosql", "p", 4, "paid-dosql", "upgrade", "upg", "paid-dosql-upg", None, (), "docs/guide/start-here.md:58"),
-    Kind("w-kind-a", "w", 1, "a", "wp wc wc-api", "conf", "kind-a-az", "mr1214w-mysql-1", _PRE, "deploy/wfp/README.md:80"),
+    Kind("w-kind-a", "w", 1, "a", "wp wc wc-api", "conf", "kind-a-az", W_MYSQL_1, _PRE, "deploy/wfp/README.md:80"),
     Kind("w-b-dosql", "w", 2, "b-dosql", "wp wc wc-api", "conf", "b-dosql", None, (), "deploy/wfp/README.md:80"),
-    Kind("w-site-import", "w", 3, "a", "import", "imp", "kind-a-az-imp", "mr1214w-mysql-2", (), "deploy/wfp/README.md:80"),
-    Kind("w-upgrade-kind-a", "w", 4, "a", "upgrade", "upg", "kind-a-az-upg", "mr1214w-mysql-3", (), "deploy/wfp/README.md:80"),
+    Kind("w-site-import", "w", 3, "a", "import", "imp", "kind-a-az-imp", W_MYSQL_2, (), "deploy/wfp/README.md:80"),
+    Kind("w-upgrade-kind-a", "w", 4, "a", "upgrade", "upg", "kind-a-az-upg", W_MYSQL_3, (), "deploy/wfp/README.md:80"),
     Kind("w-upgrade-b-dosql", "w", 5, "b-dosql", "upgrade", "upg", "b-dosql-upg", None, (), "deploy/wfp/README.md:80"),
 )
 KIND_NAMES = tuple(k.name for k in FIXED)

@@ -2093,7 +2093,7 @@ for st in cq7k2mx-b02 cq7k2mpp-b02 CQ7K2MW-b02 cq7k2m-b02 cq7k-mw-b02; do   # st
   ok "BS13b: the stem $st is refused (not a box stem)" "$(bsd_ok && grep -q 'is not a box stem' "$BSD_R/box.log" "$BSD_R/job.raw" 2>/dev/null && echo 0 || echo 1)"
 done
 R=$T/bs-okcq; bsroot "$R" yes; sed -i.bak -E "s/mr1214w-b02/cq7k2mw-b02/g" "$R/creds.env"; bsrun "$R" "$here/box-job.sh" SITE_KIND=b-dosql
-ok "BS13c: the automated stem cq7k2mw-b02 is accepted: the box makes its own state bucket, exactly as for mr1214w-b02" "$([ "$(cat "$R/make.rc")" = 0 ] && [ "$(nlog "$R" 'state-bucket')" != 0 ] && echo 0 || echo 1)"
+ok "BS13c: the automated stem cq7k2mw-b02 is accepted: the box makes its own state bucket, exactly as for mr1214w-b02" "$([ "$(cat "$R/make.rc")" = 0 ] && grep -Fxq "state-bucket harden bucket=cq7k2mw-b02-state token=SET" "$R/order.log" && echo 0 || echo 1)"
 bsd exists 's/^X=Y//' "$BSB"
 ok "BS14 (d): a bucket that is THERE already is refused (404 expected), never touched, and finalize leaves it alone" "$([ "$(cat "$BSD_R/make.rc")" = 1 ] && [ "$(nlog "$BSD_R" 'api POST')" = 0 ] && [ "$(nlog "$BSD_R" 'api DELETE')" = 0 ] && [ -e "$BSD_R/api/bucket.$BSB" ] && echo 0 || echo 1)"
 # --- failures the finalize must name, not hide
