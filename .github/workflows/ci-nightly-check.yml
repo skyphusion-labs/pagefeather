@@ -6,6 +6,8 @@ name: ci-nightly-check
 # Inert by construction (ernst TM-CI1207): NO checkout, no `uses:`, no run from the repo; only gh with GITHUB_TOKEN, and every
 # value reaches the script through env:, never as a ${{ }} inside run:. The issue body is the run url, conclusion and age only.
 # A schedule and a workflow_dispatch only take effect once this file is on main.
+# The query has no `status=` filter: GitHub searches only a capped window of runs when status, event or branch filters are used, so
+# `status=completed` returned 0 runs with a green scheduled run present (#2806); jq picks the first completed run of the latest 10.
 # LIMITS, stated so nobody reads this watcher as more than it is:
 # 1. It runs on the same Actions scheduler as the run it watches. One Actions outage, or the Actions setting turned off, stops both
 #    and reads as no issue. Only a check from outside GitHub Actions closes that gap. That check is not built here.
@@ -33,7 +35,7 @@ jobs:
           set -euo pipefail
           title="ci nightly failed on main"
           max_age=93600 # 26 h in seconds
-          run=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=schedule&status=completed&per_page=1" --jq '.workflow_runs[0] // empty')
+          run=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=schedule&per_page=10" --jq '[.workflow_runs[] | select(.status == "completed")][0] // empty')
           if [ -z "$run" ]; then
             reason="no scheduled ci run on main"; url="none"; conclusion="none"; age="none"; id="none"
           else
