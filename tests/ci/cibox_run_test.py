@@ -28,6 +28,10 @@ CI_YML = open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="ut
 SCRATCH = tempfile.mkdtemp(prefix="cibox-test.")
 GITENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": SCRATCH, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org"}
+# Auto maintenance and auto gc stay off for every git here: the commits that build a template repo would otherwise start a detached `git maintenance run --auto`
+# that writes and removes objects/maintenance.lock while another worker copies the template (merge-queue run 49950451200).
+NOMAINT = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false", "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"}
+GITENV.update(NOMAINT)
 fails = 0
 n_case = 0
 # The floor of tests/ci/cibox-paths.txt (ernst S1): every one of these entries must stay in the list. A dropped entry is a red check here, so removing a path
@@ -259,6 +263,7 @@ def sha(repo, ref):
 
 def run(repo, event, base, head, mg=False, extra=None, args=(), merge=True):
     env = {"PATH": GITENV["PATH"], "HOME": SCRATCH, "TMPDIR": SCRATCH}
+    env.update(NOMAINT)
     if event is not None:
         env["CIBOX_EVENT"] = event
     pre = "CIBOX_MG" if mg else "CIBOX_PR"
@@ -537,6 +542,12 @@ def main():
     for label, ok in base_cases:
         say(ok, label)
     say(len(base_cases) > 40, "the case table is not trivially short (%d cases)" % len(base_cases))
+
+    # instrument: the no-maintenance setting reaches git through GITENV, and a planted env without it does not
+    cfg = lambda e: subprocess.run(["git", "config", "--get", "maintenance.auto"], cwd=r_inst, env=e, capture_output=True).stdout.decode().strip()
+    r_inst = make_repo("nomaint")
+    bare = {k: v for k, v in GITENV.items() if not k.startswith("GIT_CONFIG_") or k == "GIT_CONFIG_NOSYSTEM"}
+    say(cfg(GITENV) == "false" and cfg(bare) != "false", "instrument: GITENV turns git maintenance.auto off and an env without it does not")
 
     # the instruments: the plain git output would have hidden the rename and quoted the non-ASCII name
     r = make_repo("instrument")
