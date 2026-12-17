@@ -558,6 +558,15 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const r = await go(['list'], st);
   ok('list prints the marked Workers with their kind, never an unmarked one', r.code === 0 && r.out.split('\n').sort().join('|') === 'blog\twp|mystore\ta', r.out);
   ok('list prints the denominator', /4 Worker\(s\) on the account, 2 carry the pagefeather-standalone mark/.test(r.err), r.err);
+  const empty = await go(['list'], makeCf());
+  ok('list can report a genuinely empty inventory', empty.code === 0 && empty.out === '' && /0 Worker/.test(empty.err));
+  const broken = makeCf({ brokenSettings: new Set(['mystore']) });
+  seed(broken, 'blog', [sa.TAG], WP);
+  seed(broken, 'mystore', [sa.TAG], A);
+  const unavailable = await go(['list'], broken);
+  ok('list fails with no partial stdout if settings are unreadable after a successful read',
+    unavailable.out === '' && /worker list:.*mystore.*settings/.test(unavailable.thrown?.message || ''),
+    `${unavailable.code} ${unavailable.out} ${unavailable.err}`);
   const f = makeCf({ filterFail: true }); seed(f, 'blog', [sa.TAG], WP); seed(f, 'x', [], []);
   const rf = await go(['list'], f);
   ok('list still reads every Worker when the tag filter is not answered', rf.code === 0 && rf.out === 'blog\twp' && /every Worker's settings were read/.test(rf.err), `${rf.out} ${rf.err}`);
