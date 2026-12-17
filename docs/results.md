@@ -1384,3 +1384,9 @@ Checkout submission used a median of 224 SQL statements in each run. The first K
 This was one sequential pass per backend, with four checkouts each. The first checkout had a different SQL workload, and PHP boot counts varied between runs. Cache hit totals cover storefront reads. The checkout driver recorded elapsed time and SQL totals. A later load test can alternate backend order, match warm-up, time each cart step, and capture cache results on those requests.
 
 The temporary site and its cloud resources were removed after measurement. The sample file preserves the checkout breakdown and storefront observations. [Preliminary Azure checkout samples](results-raw/azure-checkout-cache-2026-12-17.json)
+
+## Standalone npm install resume (#2900)
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| SQLite install response interrupted | Workers Paid with Durable Object SQLite and R2 | 2026-12-17 | 4.107.0 | `worker add --kind wp --retry-file ... --token-file ... --admin-file ...`, then the same command with `--resume`, from tarball SHA-256 `5c72163b841d6cc47e56fa3503fa88655955179991cc8cb0b74b9314a546f7fd` (CLI base `cc0d3f42`, published 0.5.0 engine pin). The harness changed the provider's successful install response to HTTP 403 before the CLI received it. | The first command failed after WordPress installed. Resume verified the original Worker and admin login, kept both credential files byte for byte, and cleared the retry records. A separate public request found the `hello-world` post. Provider reads verified removal of the test Worker, R2 bucket, KV cache, and Durable Object. |

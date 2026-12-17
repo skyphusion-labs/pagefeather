@@ -1133,6 +1133,8 @@ for (const [kind, inventory] of [
   const cf = makeCf();
   const first = await go(args, cf, { extra: { install: async () => { throw Error('lost install response'); } } });
   ok('resume fixture reached install and kept the original credential files', first.thrown && existsSync(admin) && existsSync(token));
+  ok('the interrupted install names the exact resume command',
+    first.thrown?.message.includes(`--retry-file '${retry}' --token-file '${token}' --admin-file '${admin}' --resume`));
   const before = cf.writes().length;
   const password = JSON.parse(readFileSync(admin, 'utf8')).password;
   const originalId = cf.reservations.get('blog').id;

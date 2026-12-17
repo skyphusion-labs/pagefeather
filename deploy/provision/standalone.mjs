@@ -250,6 +250,12 @@ function requireOurs(own, verb, name) {
 const installFinishHint = (name, hostname, tokenFile, kind) => (tokenFile ? siteFinishHint(name, hostname, tokenFile)
   : `The site token was not saved (no --token-file) and cannot be read back from the Worker, so the install cannot be finished by hand. Remove the site and add it again with a token file: worker remove ${name}${kind === 'wp' ? ' --delete-data' : ''}, then worker add --kind ${kind} ${name} ... --token-file <new file>.`);
 
+function resumeCommand(a) {
+  const quote = (path) => "'" + String(path).replaceAll("'", "'\\''") + "'";
+  const database = a.kind === 'a' ? ` --hyperdrive ${a.hyperdrive} --placement ${a.placement}` : '';
+  return `pagefeather worker add --kind ${a.kind} ${a.name}${database} --retry-file ${quote(a.retryFile)} --token-file ${quote(a.tokenFile)} --admin-file ${quote(a.adminFile)} --resume`;
+}
+
 // R4 keys on the PhpRuntime Durable Object: a Worker that holds one holds its database inside it. A Worker with the class AND a
 // Hyperdrive binding is neither kind `add` makes, so it is null (remove and update refuse); it is never read as approach A.
 export const kindOf = (bindings) => {
@@ -719,7 +725,9 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
     onInstallStart();
     installed = await (io.install || installWordPress)({ hostname: `${a.name}.${sub}.workers.dev`, scriptName: a.name, spikeToken: spike, adminPassword, siteName: a.name, title: env.SITE_TITLE || undefined, fetchImpl: io.siteFetchImpl || globalThis.fetch, log: err });
   } catch (e) {
-    throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind)}`);
+    const hint = a.retryFile && a.tokenFile ? `Verify and finish the saved install with: ${resumeCommand(a)}`
+      : installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind);
+    throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${hint}`);
   }
   // pagefeather#2366: an approach-A site with OBJECT_CACHE_VERSIONS=on gets its versions table here, as provision.mjs does (#734). Before this
   // the standalone door never made it, and the check below only WARNed on "no table", so the summary said passed on an Azure site with no table.
