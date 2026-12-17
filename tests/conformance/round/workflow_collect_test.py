@@ -110,8 +110,8 @@ def check(text, pins=None):
     again = "\n".join(jobs.get("again", []))
     if re.search(r"environment:|secrets\.|uses:|id-token:", again):
         p.append("ISOLATION: again has an environment, secret, action or id-token")
-    if not re.search(r"^    needs: collect\n    if: needs\.collect\.outputs\.again == 'yes'$", again, re.M):
-        p.append("AGAIN: must depend on collect and require again=yes")
+    if not re.search(r"^    needs: collect\n    if: \$\{\{ always\(\) && needs\.collect\.outputs\.again == 'yes' \}\}$", again, re.M):
+        p.append("AGAIN: must depend on collect and require always() with again=yes")
     if "      again: ${{ steps.flag.outputs.again }}" not in jobs.get("collect", []):
         p.append("OUTPUT: collect must expose the flag step's again word")
     if not re.search(r'^          GH_TOKEN: \$\{\{ github\.token \}\}\n          GH_REPO: \$\{\{ github\.repository \}\}\n'
@@ -207,6 +207,8 @@ class Workflow(unittest.TestCase):
             ("conformance-collect.yml/dispatches", "conformance-start.yml/dispatches", "DISPATCH"),
             ("-f ref=main", "-f ref=other", "DISPATCH"),
             ("needs.collect.outputs.again == 'yes'", "always()", "AGAIN"),
+            ("    if: ${{ always() && needs.collect.outputs.again == 'yes' }}\n",
+             "    if: needs.collect.outputs.again == 'yes'\n", "AGAIN"),
             ("      again: ${{ steps.flag.outputs.again }}\n", "", "OUTPUT"),
             ("sleep 780", "sleep 0", "WAIT"),
         ])
@@ -228,6 +230,7 @@ class Workflow(unittest.TestCase):
             ("open", False, ["RERUN"], "no", "yes"),
             ("open", False, ["OPS_ERROR"], "no", "yes"),  # a transient pass error: the next pass retries it
             ("open", False, ["LEFTOVERS"], "no", "yes"),
+            ("open", False, ["LEFTOVERS", "LEFTOVERS_PAST_DEADLINE"], "yes", "yes"),
             ("open", False, ["RERUN"], "yes", "yes"),     # a per-box issue does not end the round
             ("no_round", False, [], "no", "no"),
             ("closed", False, [], "no", "no"),  # Already closed when read.

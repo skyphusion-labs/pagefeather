@@ -165,7 +165,7 @@ def flag(in_dir):
         return 0
     print("work=%s" % ("yes" if out["issues"] or (out["closed"] and out["rows"]) else "no"))
     # run_collect sets status "open" only after the record verified (collect.run_collect). A verified open round always needs another pass,
-    # whatever this pass found (OPS_ERROR and LEFTOVERS are retried by the next pass; a per-box issue does not end the round), the same as the cron.
+    # even if cloud exits 1 for LEFTOVERS_PAST_DEADLINE. The again job uses always() so it can dispatch after that failure.
     # Every other status (no_round, closed, record_bad, pin_refused) ends the chain: a refusal cannot close a round, and the cron and the MUST 28 alert cover it (#2850).
     again = out["status"] == "open" and not out["closed"]
     print("again=%s" % ("yes" if again else "no"))
