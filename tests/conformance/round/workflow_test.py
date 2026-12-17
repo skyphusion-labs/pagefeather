@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Structure of .github/workflows/conformance-start.yml (ernst TM-CA1216 MUST 3, 4, 5, 31). python3 -I tests/conformance/round/workflow_test.py
+"""Structure of .github/workflows/conformance-start.yml (ernst TM-CA1216 MUST 3, 4, 5, 26, 31). python3 -I tests/conformance/round/workflow_test.py
 
 A line-level reading (no YAML library: the CI step runs with the stdlib only). Each rule is also run against a MUTATED copy of the file to prove the rule can fail.
 """
 import os
 import re
 import sys
+from textwrap import indent
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -13,6 +14,8 @@ sys.dont_write_bytecode = True
 import start as T  # noqa: E402
 
 WF = os.path.join(HERE, "..", "..", "..", ".github", "workflows", "conformance-start.yml")
+CONCURRENCY = "concurrency:\n  group: conformance-round\n  cancel-in-progress: false\n"
+JOB_CONCURRENCY = indent(CONCURRENCY, "    ")
 FAILS = []
 
 
@@ -77,18 +80,24 @@ def problems(text):
         bad.append("start-checkout-shallow")
     if not re.search(r"START_OUTCOME: \$\{\{ steps\.start\.outcome \}\}", st):
         bad.append("cleanup-not-given-the-start-outcome")
-    if not re.search(r"group: conformance-round\n\s+cancel-in-progress: false", body):
-        bad.append("concurrency")
+    if re.search(r"^concurrency\s*:", body, re.M):
+        bad.append("top-level-concurrency")
+    if not re.search(r"^" + re.escape(JOB_CONCURRENCY), st, re.M):
+        bad.append("start-concurrency")
+    for n in ("gate", "approve", "notify"):
+        if re.search(r"^    concurrency\s*:", J.get(n, ""), re.M):
+            bad.append(n + "-concurrency")
     if re.search(r"set -x|curl -v|ACTIONS_STEP_DEBUG|--verbose", text):
         bad.append("tracing")
     return sorted(set(bad))
 
 
 text = open(WF).read()
-check("the shipped workflow breaks no rule", problems(text) == [])
+bad = problems(text)
+check("the shipped workflow breaks no rule" + (": " + ", ".join(bad) if bad else ""), not bad)
 mutations = {
     "trigger-not-only-workflow_dispatch": ("workflow_dispatch:", "pull_request:\n  workflow_dispatch:"),
-    "top-level-permissions-not-empty": ("permissions: {}\n\nconcurrency", "permissions: write-all\n\nconcurrency"),
+    "top-level-permissions-not-empty": ("\npermissions: {}\n", "\npermissions: write-all\n"),
     "action-not-pinned-by-sha": ("actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        with:\n          fetch-depth", "actions/checkout@v4\n        with:\n          fetch-depth"),
     "vars-context-used": ("GH_REPO: ${{ github.repository }}", "GH_REPO: ${{ vars.REPO }}"),
     "secret-not-in-pin-set": ("CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}", "CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}\n          X: ${{ secrets.OTHER }}"),
@@ -98,13 +107,21 @@ mutations = {
     "gate-holds-secret-or-environment": ("  gate:\n    runs-on: ubuntu-latest", "  gate:\n    environment: conformance\n    runs-on: ubuntu-latest"),
     "start-checks-out-the-sha-under-test": ("persist-credentials: false\n      - name: START", "persist-credentials: false\n          ref: ${{ inputs.sha }}\n      - name: START"),
     "no-always-cleanup-step": ("if: ${{ always() }}\n        env:", "if: ${{ success() }}\n        env:"),
-    "concurrency": ("cancel-in-progress: false", "cancel-in-progress: true"),
+    "top-level-concurrency": ("\njobs:\n", "\n" + CONCURRENCY + "\njobs:\n"),
+    "start-concurrency": (JOB_CONCURRENCY, ""),
     "tracing": ("run: python3 -I tests/conformance/round/start.py cleanup", "run: set -x; python3 -I tests/conformance/round/start.py cleanup"),
     "start-checkout-shallow": ("          fetch-depth: 0     # check_sha reads the floor commit and the first-parent line of main: a depth 1 clone refuses every merged sha\n          persist-credentials: false\n      - name: START", "          persist-credentials: false\n      - name: START"),
     "cleanup-not-given-the-start-outcome": ("START_OUTCOME: ${{ steps.start.outcome }}", "START_OUTCOME: success"),
     "no-timeout-gate": ("    timeout-minutes: 10\n", ""),
 }
-for rule, (a, b) in mutations.items():
+concurrency_mutations = [
+    ("start-concurrency", "group: conformance-round", "group: other"),
+    ("start-concurrency", "cancel-in-progress: false", "cancel-in-progress: true"),
+]
+for job in ("gate", "approve", "notify"):
+    heading = "  " + job + ":\n"
+    concurrency_mutations.append((job + "-concurrency", heading, heading + JOB_CONCURRENCY))
+for rule, a, b in [(rule, a, b) for rule, (a, b) in mutations.items()] + concurrency_mutations:
     ok = a in text
     check("mutation %s: the needle exists in the workflow" % rule, ok)
     if ok:
