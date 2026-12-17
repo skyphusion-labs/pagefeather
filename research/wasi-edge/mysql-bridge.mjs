@@ -1,5 +1,5 @@
 import { readLimitedBody } from './durable-worker.mjs';
-import { b64encode } from '../../runtime/base64.mjs';
+import { b64encode } from '../../runtime/index/base64.mjs';
 import { updateFixturePost } from './mysql-transaction.mjs';
 
 const headers = { 'Cache-Control': 'private, no-store' };

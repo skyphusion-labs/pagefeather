@@ -1,5 +1,5 @@
 import { inflateSync } from 'fflate';
-import { b64encode } from '../base64.mjs';
+import { b64encode } from './base64.mjs';
 import { shedAnswer } from '../start-by.mjs';
 
 export { b64encode };
