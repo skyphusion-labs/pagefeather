@@ -1,11 +1,13 @@
-"""Install and exercise a private Pagefeather SQLite site on hosted Azion."""
+"""Deploy and exercise a private Pagefeather site on hosted Azion."""
 
 import argparse
 import gzip
 import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
+import time
 from urllib.error import URLError
 
 from probe import Lifecycle, poll, request
@@ -14,17 +16,19 @@ DATABASES = "/workspace/sql/databases"
 
 
 class Site(Lifecycle):
-    def create(self, key, payload):
-        item = super().create(key, payload)
-        if key == "deployment":
-            for name, value in self.variables.items():
-                variable = self.api("/variables", "POST", {
-                    "key": name, "value": value, "secret": name.endswith("TOKEN"),
-                    "scope": [{"resource_type": "deployment", "resource_id": str(item["id"])}],
-                }, (201, 202))
-                self.state.setdefault("variables", {})[name] = variable["uuid"]
-                self.save()
-                self.wait_state("/variables/" + variable["uuid"], "version_state")
+    def setup_environment(self, token):
+        item = self.api("/environments", "POST", {
+            "name": self.state["name"], "deployment_policy": "single_version",
+        }, (201, 202))
+        self.state["environment"] = item["id"]
+        self.save()
+        variable = self.api("/variables", "POST", {
+            "key": "PF_SQL_TOKEN", "value": token, "secret": True,
+            "scope": [{"resource_type": "environment", "resource_id": str(item["id"])}],
+        }, (201, 202))
+        self.state["environment_variable"] = variable["uuid"]
+        self.save()
+        self.wait_state("/variables/" + variable["uuid"], "version_state")
         return item
 
     def setup_sql(self, seed):
@@ -42,19 +46,32 @@ class Site(Lifecycle):
         return item["id"]
 
     def cleanup(self):
-        for key, identifier in list(self.state.get("variables", {}).items()):
-            path = "/variables/" + identifier
+        variable = self.state.get("environment_variable")
+        if variable:
+            path = "/variables/" + variable
             value = self.api(path, statuses=(200, 404))
             if "errors" not in value:
-                if value["key"] != key or value["scope"] != [
-                    {"resource_type": "deployment", "resource_id": str(self.state["ids"]["deployment"])},
+                if value["key"] != "PF_SQL_TOKEN" or value["scope"] != [
+                    {"resource_type": "environment", "resource_id": str(self.state["environment"])},
                 ]:
-                    raise RuntimeError("Deployment variable ownership did not match the ledger")
+                    raise RuntimeError("Environment variable ownership did not match the ledger")
                 self.api(path, "DELETE", statuses=(200, 202, 204, 404))
-                poll("deployment variable removal", lambda: "errors" in self.api(path, statuses=(200, 404)))
-            del self.state["variables"][key]
+                poll("environment variable removal", lambda: "errors" in self.api(path, statuses=(200, 404)))
+            del self.state["environment_variable"]
             self.save()
         super().cleanup()
+        environment = self.state.get("environment")
+        if environment:
+            path = "/environments/" + str(environment)
+            value = self.api(path, statuses=(200, 404))
+            if "errors" not in value:
+                if value["name"] != self.state["name"]:
+                    raise RuntimeError("Fixture environment ownership did not match the ledger")
+                self.api(path, "DELETE", statuses=(200, 202, 204, 404))
+                poll("fixture environment removal", lambda: "errors" in self.api(path, statuses=(200, 404)))
+            del self.state["environment"]
+            self.save()
+            print(json.dumps({"verified_removed": "environment"}), flush=True)
         database = self.state.get("database")
         if database:
             path = DATABASES + "/" + str(database)
@@ -69,25 +86,28 @@ class Site(Lifecycle):
             print(json.dumps({"verified_removed": "database"}), flush=True)
 
 
-def run_site(domain, token, revision, woo):
+def run_site(domain, token, revision, woo, mysql_mode=False):
     root = "https://" + domain
     base_headers = {"x-probe-token": token}
 
     def send(path, method="GET", payload=None, headers=None):
-        return request(root + path, method=method, headers={
+        return request(root + path, method=method, timeout=90, headers={
             **base_headers, **(headers or {}),
             **({"content-type": "application/json"} if payload is not None else {}),
         }, payload=payload)
 
     def expect(label, path, method="GET", payload=None, headers=None, statuses=(200,)):
+        if mysql_mode:
+            time.sleep(1.5)  # The serialized local runner reconnects after each request.
         status, outgoing, raw = send(path, method, payload, headers)
         if status not in statuses or outgoing.get("x-pagefeather-probe") != revision:
             phase = None
             try:
                 info = json.loads(raw)
-                phase = info.get("phase") or info.get("code")
+                phase = " / ".join(str(info[k]) for k in ("phase", "code", "error") if k in info)
             except ValueError:
-                pass
+                if b"execution terminated" in raw.lower():
+                    phase = "execution terminated"
             raise RuntimeError(f"{label} returned HTTP {status}, phase {phase}")
         print(json.dumps({"step": label, "status": status}), flush=True)
         return outgoing, raw
@@ -142,6 +162,7 @@ def main():
     parser.add_argument("site_bundle", type=Path)
     parser.add_argument("--sql-token-file", type=Path)
     parser.add_argument("--mysql-config", type=Path)
+    parser.add_argument("--sqlite-relay", type=Path)
     parser.add_argument("--seed", type=Path)
     parser.add_argument("--woo", action="store_true")
     parser.add_argument("--cleanup-only", action="store_true")
@@ -150,30 +171,64 @@ def main():
     if args.cleanup_only:
         site.cleanup()
         return
-    if site.state["ids"] or site.state.get("database") or site.state.get("variables"):
+    if any(site.state.get(key) for key in ("ids", "database", "environment", "environment_variable")):
         raise RuntimeError("Recover the earlier fixture using --cleanup-only")
-    if not args.mysql_config and (args.seed is None or args.sql_token_file is None):
-        parser.error("SQLite needs --seed and --sql-token-file")
+    if not args.mysql_config and (args.seed is None or (args.sql_token_file is None and args.sqlite_relay is None)):
+        parser.error("SQLite needs --seed and either --sqlite-relay or --sql-token-file")
     template = args.site_bundle.read_text()
-    revision = hashlib.sha256(template.encode()).hexdigest()[:16]
-    token = secrets.token_hex(32)
-    digest = hashlib.sha256(token.encode()).hexdigest()
-    source = template.replace("PROBE_AUTH_DIGEST", digest).replace("PROBE_REVISION", revision)
+    relay_url = ""
+    relay_headers = {}
+    snapshot_seeded = False
+    environment = None
     try:
-        if args.mysql_config:
-            mysql = json.loads(args.mysql_config.read_text())
-            site.variables = {"PF_MYSQL_DATABASE": mysql["database"],
-                              "PF_MYSQL_RELAY_URL": mysql["relayUrl"],
-                              "PF_MYSQL_RELAY_TOKEN": mysql["relayToken"]}
+        mysql = json.loads(args.mysql_config.read_text()) if args.mysql_config else None
+        if mysql:
+            if not re.fullmatch(r"[a-z][a-z0-9]{2,31}", mysql["database"]) or not re.fullmatch(
+                r"wss://[a-z0-9.-]+\.workers\.dev/mysql", mysql["relayUrl"]
+            ) or not re.fullmatch(r"[a-f0-9]{64}", mysql["relayToken"]):
+                raise RuntimeError("Invalid MySQL fixture configuration")
+            database_id = ""
+            token = mysql["relayToken"]
+        elif args.sqlite_relay:
+            relay = json.loads(args.sqlite_relay.read_text())
+            if not re.fullmatch(r"https://[a-z0-9.-]+\.workers\.dev", relay["url"]) or not re.fullmatch(
+                r"[a-f0-9]{64}", relay["token"]
+            ):
+                raise RuntimeError("Invalid SQLite snapshot relay configuration")
+            token = relay["token"]
+            relay_url = relay["url"] + "/snapshot/" + secrets.token_hex(12)
+            relay_headers = {"x-probe-token": token, "user-agent": "Pagefeather research/1.0"}
+            database_id = ""
+            status, _, _ = request(relay_url, method="PUT", payload=args.seed.read_bytes(),
+                                   headers={**relay_headers, "if-match": "0"})
+            if status != 204:
+                raise RuntimeError(f"SQLite snapshot seed returned HTTP {status}")
+            snapshot_seeded = True
         else:
-            database_id = site.setup_sql(args.seed.read_bytes())
-            site.variables = {"PF_SQL_ID": str(database_id), "PF_SQL_TOKEN": args.sql_token_file.read_text().strip()}
-        site.variables["PF_WOO"] = "1" if args.woo else "0"
-        domain = site.deploy(source)
+            database_id = str(site.setup_sql(args.seed.read_bytes()))
+            token = secrets.token_hex(32)
+            environment = site.setup_environment(args.sql_token_file.read_text().strip())
+        configured = template.replace("PROBE_MYSQL_DATABASE", mysql["database"] if mysql else "")
+        configured = configured.replace("PROBE_MYSQL_RELAY", mysql["relayUrl"] if mysql else "")
+        configured = configured.replace("PROBE_SQL_DATABASE", database_id).replace("PROBE_SQL_RELAY", relay_url).replace("PROBE_WOO_MODE", "1" if args.woo else "0")
+        revision = hashlib.sha256(configured.encode()).hexdigest()[:16]
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        source = configured.replace("PROBE_AUTH_DIGEST", digest).replace("PROBE_REVISION", revision)
+        domain = site.deploy(source, environment)
         print(json.dumps({"revision": revision, "woo": args.woo}), flush=True)
-        run_site(domain, token, revision, args.woo)
+        run_site(domain, token, revision, args.woo, bool(mysql))
     finally:
-        site.cleanup()
+        try:
+            site.cleanup()
+        finally:
+            if snapshot_seeded:
+                status, _, _ = request(relay_url, method="DELETE", headers=relay_headers)
+                if status != 204:
+                    raise RuntimeError(f"SQLite snapshot deletion returned HTTP {status}")
+                status, _, _ = request(relay_url, headers=relay_headers)
+                if status != 404:
+                    raise RuntimeError("SQLite snapshot remained after deletion")
+                print(json.dumps({"verified_removed": "sqlite snapshot"}), flush=True)
 
 
 if __name__ == "__main__":

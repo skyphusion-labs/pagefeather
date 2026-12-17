@@ -12,6 +12,13 @@ import { openMysql } from './mysql-session.mjs';
 
 const root = '/wordpress';
 const sqlitePath = '/tmp/azion-wordpress.sqlite';
+const fixture = {
+	mysqlDatabase: 'PROBE_MYSQL_DATABASE',
+	mysqlRelay: 'PROBE_MYSQL_RELAY',
+	sqlDatabase: 'PROBE_SQL_DATABASE',
+	sqlRelay: 'PROBE_SQL_RELAY',
+	woo: 'PROBE_WOO_MODE',
+};
 const sqlEndpoint = 'https://api.azion.com/v6/workspace/sql/databases/';
 
 function hex(bytes) {
@@ -36,9 +43,10 @@ async function transform(bytes, stream) {
 }
 
 async function database(env, statement) {
-	const token = env.PF_SQL_TOKEN;
-	const id = env.PF_SQL_ID;
-	if (!token || !/^\d+$/.test(id ?? '')) throw new Error('Missing SQLite deployment variables');
+	const token = env.PF_SQL_TOKEN ?? globalThis.Azion?.env?.get('PF_SQL_TOKEN') ?? globalThis.process?.env?.PF_SQL_TOKEN;
+	const id = /^\d+$/.test(fixture.sqlDatabase) ? fixture.sqlDatabase : env.PF_SQL_ID;
+	if (!token) throw new Error('Missing SQLite secret');
+	if (!/^\d+$/.test(id ?? '')) throw new Error('Missing SQLite database id');
 	const response = await fetch(sqlEndpoint + id + '/query', {
 		method: 'POST',
 		body: JSON.stringify({ statements: [statement] }),
@@ -60,7 +68,16 @@ async function pinnedWasm() {
 	return WebAssembly.compile(bytes);
 }
 
-async function boot(module, origin, siteSecret, snapshot, woo, mysqlDatabase) {
+async function pinnedSite() {
+	if (!config.siteUrl) return Uint8Array.from(atob(config.siteBase64), (c) => c.charCodeAt(0));
+	const response = await fetch(config.siteUrl, { redirect: 'error', signal: AbortSignal.timeout(12000) });
+	if (!response.ok) throw new Error('Site archive unavailable');
+	const bytes = new Uint8Array(await response.arrayBuffer());
+	if (await digest(bytes) !== config.siteHash) throw new Error('Wrong site archive digest');
+	return bytes;
+}
+
+async function boot(module, site, origin, siteSecret, snapshot, woo, mysqlDatabase) {
 	const id = await loadPHPRuntime({ init: (_host, settings) => init('WEB', settings) }, {
 		ENV: { USE_ZEND_ALLOC: '0' },
 		websocket: { decorator: refuseSocketsDecorator() },
@@ -77,7 +94,6 @@ async function boot(module, origin, siteSecret, snapshot, woo, mysqlDatabase) {
 		const fs = php[__private__dont__use].FS;
 		const lfs = createLfs(() => ({}));
 		const stats = newStats();
-		const site = Uint8Array.from(atob(config.siteBase64), (c) => c.charCodeAt(0));
 		mountLazyZip(fs, '/', site, lfs, stats);
 		if (woo) {
 			php.isDir(root + '/wp-content/plugins/sqlite-database-integration');
@@ -128,25 +144,38 @@ echo wp_json_encode( is_wp_error( $id ) ? array( 'error' => $id->get_error_code(
 `;
 
 export default {
-	async fetch(request, env) {
+	async fetch(request, env = {}) {
 		const url = new URL(request.url);
 		if (!/^[a-z0-9-]+\.azion\.run$/.test(url.hostname) || !await authorized(request)) {
 			return new Response('Not found', { status: 404, headers });
 		}
 		if (url.pathname === '/_proof/ready' && request.method === 'GET') return json({ ready: true });
 		if (phpSourcePath(url.pathname)) return new Response('Not found', { status: 404, headers });
-		const siteSecret = await digest(new TextEncoder().encode('WordPress fixture ' + request.headers.get('x-probe-token')));
+		const probeToken = request.headers.get('x-probe-token');
+		const siteSecret = await digest(new TextEncoder().encode('WordPress fixture ' + probeToken));
 		let phase = 'read';
 		let php;
 		let mysql;
 		try {
-			const mysqlDatabase = env.PF_MYSQL_DATABASE;
+			const mysqlDatabase = fixture.mysqlDatabase || env.PF_MYSQL_DATABASE;
+			const sqlRelay = fixture.sqlRelay;
+			const relayHeaders = { 'x-probe-token': probeToken, 'user-agent': 'Pagefeather research/1.0' };
+			const woo = fixture.woo === '1' || env.PF_WOO === '1';
 			let revision;
 			let snapshot;
 			if (mysqlDatabase) {
 				if (!/^[a-z][a-z0-9]{2,31}$/.test(mysqlDatabase)) throw new Error('Invalid MySQL database');
 				phase = 'connect';
-				mysql = await openMysql(env);
+				mysql = await openMysql({
+					PF_MYSQL_RELAY_URL: fixture.mysqlRelay || env.PF_MYSQL_RELAY_URL,
+					PF_MYSQL_RELAY_TOKEN: probeToken,
+				});
+			} else if (sqlRelay) {
+				const response = await fetch(sqlRelay, { headers: relayHeaders, redirect: 'error' });
+				if (!response.ok) throw new Error('SQLite HTTP ' + response.status);
+				revision = Number(response.headers.get('etag'));
+				if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('Invalid snapshot revision');
+				snapshot = new Uint8Array(await response.arrayBuffer());
 			} else {
 				// Route the snapshot read to the primary. A replica can lag a just-committed write.
 				let stored;
@@ -156,21 +185,21 @@ export default {
 				if (!snapshot.length) return json({ phase: 'site setup required' }, 409);
 			}
 			phase = 'compile';
-			const module = await pinnedWasm();
+			const [module, site] = await Promise.all([pinnedWasm(), pinnedSite()]);
 			phase = 'boot';
-			const runtime = await boot(module, url.origin, siteSecret, snapshot, env.PF_WOO === '1', mysqlDatabase);
+			const runtime = await boot(module, site, url.origin, siteSecret, snapshot, woo, mysqlDatabase);
 			php = runtime.php;
 			if (mysql) php.onMessage(mysql.message);
 			let response;
 			phase = 'php';
-if (request.method === 'POST' && url.pathname === '/_proof/publish') {
+			if (request.method === 'POST' && url.pathname === '/_proof/publish') {
 				response = json(JSON.parse((await php.run({ code: publish })).text));
-			} else if (request.method === 'GET' && url.pathname === '/_proof/woo' && env.PF_WOO === '1') {
+			} else if (request.method === 'GET' && url.pathname === '/_proof/woo' && woo) {
 				const result = await php.run({ code: `<?php require '/wordpress/wp-load.php';
 $product = get_page_by_path( 'bunny-woo-probe-product', OBJECT, 'product' );
 echo wp_json_encode( array( 'id' => $product ? (int) $product->ID : 0, 'version' => WC_VERSION ) );` });
 				response = json(JSON.parse(result.text));
-			} else if (request.method === 'GET' && /^\/_proof\/order\/[1-9]\d{0,8}$/.test(url.pathname) && env.PF_WOO === '1') {
+			} else if (request.method === 'GET' && /^\/_proof\/order\/[1-9]\d{0,8}$/.test(url.pathname) && woo) {
 				const orderId = Number(url.pathname.split('/').pop());
 				const result = await php.run({ code: `<?php require '/wordpress/wp-load.php';
 $order = wc_get_order( ${orderId} );
@@ -199,14 +228,24 @@ echo wp_json_encode( $order ? array(
 			phase = 'commit';
 			const updated = php.readFileAsBuffer(sqlitePath);
 			if (await digest(updated) !== await digest(snapshot)) {
-				const compressed = await transform(updated, new CompressionStream('gzip'));
-				const rows = await database(env, `UPDATE pf_snapshot SET revision=revision+1, bytes=X'${hex(compressed)}' WHERE id=1 AND revision=${revision} RETURNING revision`);
-				if (rows.length !== 1) return json({ phase: 'snapshot conflict' }, 409);
+				if (sqlRelay) {
+					const save = await fetch(sqlRelay, {
+						method: 'PUT', headers: { ...relayHeaders, 'if-match': String(revision), 'content-length': String(updated.byteLength) },
+						body: updated, redirect: 'error',
+					});
+					if (save.status === 412) return json({ phase: 'snapshot conflict' }, 409);
+					if (!save.ok) throw new Error('SQLite HTTP ' + save.status);
+				} else {
+					const compressed = await transform(updated, new CompressionStream('gzip'));
+					const rows = await database(env, `UPDATE pf_snapshot SET revision=revision+1, bytes=X'${hex(compressed)}' WHERE id=1 AND revision=${revision} RETURNING revision`);
+					if (rows.length !== 1) return json({ phase: 'snapshot conflict' }, 409);
+				}
 			}
 			return response;
 		} catch (error) {
-			console.error('Pagefeather fixture phase:', phase, error.name);
-			return json({ phase, error: error.name }, 500);
+			const message = /^(?:Missing SQLite secret|Missing SQLite database id|SQLite HTTP \d{3}|SQLite statement failed|Invalid snapshot revision|Wasm unavailable|Wrong Wasm digest|Site archive unavailable|Wrong site archive digest)$/.test(error.message) ? error.message : error.name;
+			console.error('Pagefeather fixture phase:', phase, message);
+			return json({ phase, error: message }, 500);
 		} finally {
 			mysql?.close();
 			php?.exit();

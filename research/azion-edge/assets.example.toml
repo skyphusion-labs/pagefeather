@@ -1,0 +1,7 @@
+name = "pf-azion-site-assets-example"
+compatibility_date = "2026-12-15"
+workers_dev = true
+preview_urls = false
+
+[assets]
+directory = "./assets"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [ "$#" -ne 2 ] || [ ! -f "$1" ] || [ ! -d "$2" ]; then
-  echo "Usage: $0 <WordPress-only site.zip> <private-output-directory>" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || [ ! -f "$1" ] || [ ! -d "$2" ]; then
+  echo "Usage: $0 <WordPress-only site.zip> <private-output-directory> [asset-url]" >&2
   exit 2
 fi
 archive="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
@@ -13,14 +13,18 @@ root=$PWD
 export PF_ENGINE_CACHE="$output/engine"
 engine_resolve
 cp "$PF_ENGINE_JS" "$output/php-loader.mjs"
-python3 - "$archive" "$output/site-config.mjs" "$LEAN_BASE_URL/$LEAN_WASM_ASSET" "$LEAN_WASM_SHA256" <<'PY'
+python3 - "$archive" "$output/site-config.mjs" "$LEAN_BASE_URL/$LEAN_WASM_ASSET" "$LEAN_WASM_SHA256" "${3:-}" <<'PY'
 import base64
+import hashlib
 import json
 from pathlib import Path
 import sys
-archive, output, wasm_url, wasm_hash = sys.argv[1:]
+archive, output, wasm_url, wasm_hash, site_url = sys.argv[1:]
+site_bytes = Path(archive).read_bytes()
 config = {
-    "siteBase64": base64.b64encode(Path(archive).read_bytes()).decode(),
+    "siteBase64": "" if site_url else base64.b64encode(site_bytes).decode(),
+    "siteUrl": site_url,
+    "siteHash": hashlib.sha256(site_bytes).hexdigest(),
     "wasmUrl": wasm_url,
     "wasmHash": wasm_hash,
     "wooUrl": "https://downloads.wordpress.org/plugin/woocommerce.11.2.1.zip",

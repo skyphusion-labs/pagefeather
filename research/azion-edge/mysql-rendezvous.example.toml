@@ -1,0 +1,13 @@
+name = "pf-azion-mysql-rendezvous-example"
+main = "mysql-rendezvous.mjs"
+compatibility_date = "2026-12-15"
+workers_dev = true
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "FIXTURE"
+class_name = "MysqlFixture"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MysqlFixture"]
