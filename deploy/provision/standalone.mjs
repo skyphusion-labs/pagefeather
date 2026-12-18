@@ -149,8 +149,9 @@ export function parseArgs(argv) {
     if (!o.kind) {
       if (o.hyperdrive || o.planetscale || o.placement) refuse('To use MySQL, add --kind a. Nothing was run.');
       o.kind = 'wp';
-      o.tokenFile ||= `${o.name}.token`;
     }
+    // The short form and an explicit --kind wp are the same site, so both save the token to <name>.token by default.
+    if (o.kind === 'wp') o.tokenFile ||= `${o.name}.token`;
     if (o.kind !== 'wp' && o.kind !== 'a') refuse(`add needs --kind wp (b-dosql, Free or Paid) or --kind a (approach A, Paid).\n${USAGE}`);
     if (o.resume && (!o.retryFile || !o.tokenFile)) refuse('--resume needs the original --retry-file and --token-file. Pass the original --admin-file if you set one.');
     if (o.retryFile) {

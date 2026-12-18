@@ -124,7 +124,8 @@ function makeCf(init = {}) {
         if (n.startsWith('pf-plancheck-') && st.probeDeleteFail) return bad(403, 10000);
         if (st.doShared && st.doShared.includes(n) && !query.includes('force=true')) return bad(403, 10064);
         if (st.breakOnDelete) (st.brokenSettings = st.brokenSettings || new Set()).add(n);
-        if (!st.deleteStuck || n.startsWith('pf-plancheck-')) st.scripts.delete(n);
+        // A reserved Worker (POST /workers/workers) and its script are one Worker: the script DELETE removes both.
+        if (!st.deleteStuck || n.startsWith('pf-plancheck-')) { st.scripts.delete(n); st.reservations.delete(n); }
         if (st.delete404) return nf(10007);
         return okJ({});
       }
@@ -208,15 +209,22 @@ function makeSite(knobs = {}) {
   return { seen, fetchImpl };
 }
 
+const retryCwds = new Map();
 let adminSeq = 0; // every add gets its own admin file in the work folder (the default is the current folder, which a test must not fill)
 async function go(args0, st, { env = baseEnv, extra = {}, main = sa.main } = {}) {
   const args = args0[0] === 'add' && !args0.some((x) => String(x).startsWith('--admin-file')) ? [...args0, '--admin-file', join(work, `admin-${++adminSeq}.json`)] : args0;
   const o = []; const e = []; const installs = [];
   const site = makeSite();
   const io = { checkFetch: site.fetchImpl, out: (m) => o.push(m), err: (m) => e.push(m), fetchImpl: st.fetchImpl, now: () => clock.t, sleep: async (ms) => { clock.t += ms; }, siteFetchImpl: makeSite().fetchImpl, loadBundle: bundle, install: async (x) => { installs.push(x); return { installed: true }; }, ...extra };
+  // A kind wp add saves <name>.token in the current folder by default, so every call runs in a fresh folder of its own.
+  // The runs of one --retry-file share a folder, as an operator re-runs one add from the same place.
+  const ri = args.findIndex((x) => x === '--retry-file'); const retryKey = ri >= 0 ? String(args[ri + 1]) : null;
+  if (retryKey && !retryCwds.has(retryKey)) retryCwds.set(retryKey, mkdtempSync(join(work, 'cwd-')));
+  const cwd = retryKey ? retryCwds.get(retryKey) : mkdtempSync(join(work, 'cwd-')); const prev = process.cwd();
   let code; let thrown = null;
-  try { code = await main(args, env, io); } catch (x) { thrown = x; }
-  return { code, thrown, out: o.join('\n'), err: e.join('\n'), installs, checks: (extra.checkFetch ? [] : site.seen) };
+  process.chdir(cwd);
+  try { code = await main(args, env, io); } catch (x) { thrown = x; } finally { process.chdir(prev); }
+  return { code, thrown, cwd, out: o.join('\n'), err: e.join('\n'), installs, checks: (extra.checkFetch ? [] : site.seen) };
 }
 const deletes = (st) => st.calls.filter((c) => c.startsWith('DELETE '));
 const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWith('POST '));
@@ -226,6 +234,12 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('a one-line add selects built-in SQLite and keeps the chosen token path', args.kind === 'wp' && args.tokenFile.endsWith('default-test.token'));
   const simple = sa.parseArgs(['add', 'my-blog']);
   ok('a one-line add saves the operator token for later management', simple.tokenFile === 'my-blog.token');
+  const explicit = sa.parseArgs(['add', '--kind', 'wp', 'my-blog']);
+  ok('an explicit --kind wp add saves the token to the same default file as the short form', explicit.kind === 'wp' && explicit.tokenFile === 'my-blog.token');
+  const explicitChosen = sa.parseArgs(['add', '--kind', 'wp', 'my-blog', '--token-file', join(work, 'explicit.token')]);
+  ok('an explicit --kind wp add keeps a chosen token path', explicitChosen.tokenFile.endsWith('explicit.token'));
+  const kindA = sa.parseArgs(['add', '--kind', 'a', 'my-shop', '--hyperdrive', HD, '--placement', 'none']);
+  ok('a --kind a add gets no default token file (unchanged)', kindA.tokenFile === '');
   let refused = false;
   try { sa.parseArgs(['add', 'my-blog', '--hyperdrive', HD]); } catch (e) { refused = e.message.includes('--kind a'); }
   ok('a MySQL target never silently selects SQLite', refused);
@@ -458,7 +472,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('add that failed AFTER the upload keeps the token file', r2.thrown && existsSync(tf2));
   const s3 = makeCf();
   const r3 = await go(['add', '--kind', 'wp', 'blog'], s3, { extra: { install: async () => { throw new Error('boom'); } } });
-  ok('a failed install without a token file names the worker commands, not the site group commands', r3.thrown && /worker remove blog --delete-data/.test(r3.thrown.message) && !/site remove|site add/.test(r3.thrown.message), `${r3.thrown && r3.thrown.message}`);
+  ok('a failed --kind wp install with no --token-file keeps the default blog.token and names it, not the site group commands',
+    r3.thrown && existsSync(join(r3.cwd, 'blog.token')) && /blog\.token/.test(r3.thrown.message) && !/site remove|site add/.test(r3.thrown.message), `${r3.thrown && r3.thrown.message}`);
 }
 
 // ---- ernst T1 to T5: absence is proven only by a clean 404 with code 10007 on an unlisted name, twice; every other answer is unknown
@@ -933,6 +948,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('CI set: a red check withholds the first-failure text (the SQL is not printed, "withheld" is)', rci.code === 1 && /withheld/.test(rci.err) && !rci.err.includes('SECRETROW'), rci.err);
   const noci = makeCf(); const rnoci = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], noci, { env: { ...baseEnv, CI: '', GITHUB_ACTIONS: '' }, extra: { checkFetch: failSite().fetchImpl } });
   ok('CI not set: the cut first-failure text is printed (the instrument can say both)', rnoci.code === 1 && rnoci.err.includes('SECRETROW') && !/withheld/.test(rnoci.err), rnoci.err);
+  // Kind a has no default token file, so it is the add that can fail with no token saved: the hint names the worker commands.
+  const nt = makeCf(); const rnt = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], nt, { extra: { install: async () => { throw new Error('boom'); } } });
+  ok('a failed --kind a install with no --token-file names the worker commands, not the site group commands',
+    rnt.thrown && /worker remove mystore, then worker add --kind a mystore/.test(rnt.thrown.message) && !/site remove|site add/.test(rnt.thrown.message), `${rnt.thrown && rnt.thrown.message}`);
   const late = makeCf(); const rlate = await go([...A0, '--hyperdrive', HD, '--placement', 'none', '--token-file', join(work, 'late.token')], late, { extra: { checkFetch: makeSite({ noSite: true }).fetchImpl, checkWaitMs: 5 } });
   ok('the wait for the site is logged on stderr (site check: GET / after ...)', /site check: GET \/ after/.test(rlate.err), rlate.err);
   ok('the rerun hint says the doctor is in a clone, not the npm package', /from a clone of the repository/.test(rlate.err), rlate.err);
