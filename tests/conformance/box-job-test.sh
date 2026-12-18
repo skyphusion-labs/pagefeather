@@ -724,20 +724,19 @@ if "$mode" == "fail":
 open(out, "w").write("cell browse 1 note $SEED\\nstate MEASURED\\n")
 EOT
   cat > "$r/body.sh" <<'EOT'
-ADDED=""
 . "$BOX_ROOT/latrun.src"
 . "$BOX_ROOT/jv.src"
-ARMS=latency; SUB=s; C=$BOX_ROOT/fakec; ADDOK=" $SITE_WP"; LATENCY_SITE_READY=1
-tmo() { shift 3; timeout -k 1 2 "$@"; }   # the box tmo with its 900 s bound cut to 2 s (the real one is: timeout -k 30 900)
+ARMS=latency; SUB=s; C=$BOX_ROOT/fakec; ADDED=" $SITE_WP"; ADDOK=" $SITE_WP"; LATENCY_SITE_READY=1   # the wp site was added: the trap reads its 5 outputs (the tfvals of mkroot) and removes it
+tmo() { if [ "$1" = -k ]; then shift 3; timeout -k 1 2 "$@"; else timeout "$@"; fi; }   # the box tmo, but the arm call (tmo -k 30 900) is cut to 2 s; every other call (the finalize reads) is the real one
 latency_arm_run
 job_verdict
 EOT
 }
 latrun() { local R=$1 mode=$2 sc=${3:-$here/box-job.sh}; mkroot "$R" "$here"; latbody "$R" "$mode"; fn "$sc" latency_arm_run > "$R/latrun.src"; fn "$sc" job_verdict > "$R/jv.src"; run "$R" "$sc"; }
 R=$T/lat-ok; latrun "$R" ok
-ok "latency: a job with latency in ARMS ends rc 0, ships latency.txt, 0 canaries in out, tar and box.log (the canary in the arm output was redacted)" "$(mkdir -p "$R/x" && tar -xzf "$R/out/out.tgz" -C "$R/x" && [ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/latency.txt" ] && [ -s "$R/x/latency.txt" ] && grep -q 'state MEASURED' "$R/out/latency.txt" && ! leak "$R/x" "$R/out" "$R/box.log" && grep -q 'finalize ok' "$R/box.log" && echo 0 || echo 1)"
+ok "latency: a job with latency in ARMS ends rc 0, ships latency.txt, 0 canaries in out, tar and box.log (the canary in the arm output was redacted)" "$(mkdir -p "$R/x" && tar -xzf "$R/out/out.tgz" -C "$R/x" && [ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/latency.txt" ] && [ -s "$R/x/latency.txt" ] && grep -q 'state MEASURED' "$R/out/latency.txt" && ! leak "$R/x" "$R/out" "$R/box.log" && grep -q 'finalize start (job rc 0)' "$R/out/job.log" && echo 0 || echo 1)"
 R=$T/lat-sleep; latrun "$R" sleep
-ok "MUST 8: a sleeping arm is killed, latency.txt says state ARM_TIMEOUT, the job ends rc 0 and the finalize ran to its end" "$([ "$(cat "$R/rc")" = 0 ] && [ "$(cat "$R/out/latency.txt")" = "state ARM_TIMEOUT" ] && grep -Eq 'arm latency_exit:(124|137)' "$R/box.log" && grep -q 'finalize ok' "$R/box.log" && [ -s "$R/out/out.tgz" ] && [ ! -s "$R/jobfail.txt" ] && echo 0 || echo 1)"
+ok "MUST 8: a sleeping arm is killed, latency.txt says state ARM_TIMEOUT, the job ends rc 0 and the finalize ran to its end" "$([ "$(cat "$R/rc")" = 0 ] && [ "$(cat "$R/out/latency.txt")" = "state ARM_TIMEOUT" ] && grep -Eq 'arm latency_exit:(124|137)' "$R/out/job.log" && grep -q 'finalize start (job rc 0)' "$R/out/job.log" && [ -s "$R/out/out.tgz" ] && [ ! -s "$R/jobfail.txt" ] && echo 0 || echo 1)"
 R=$T/lat-fail; latrun "$R" fail
 ok "MUST 22: an arm that exits 3 gives state ARM_FAILED and the job ends rc 0, no jobfail line" "$([ "$(cat "$R/rc")" = 0 ] && [ "$(cat "$R/out/latency.txt")" = "state ARM_FAILED" ] && [ ! -s "$R/jobfail.txt" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/latjf.sh" '  log "arm latency_exit:$rc window end $(date -u +%FT%TZ)"' '  log "arm latency_exit:$rc window end $(date -u +%FT%TZ)"
