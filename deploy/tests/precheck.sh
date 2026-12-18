@@ -2,7 +2,7 @@
 # One command, before every push: a few fast checks, offline, no credentials (#1845, #2978).
 #   deploy/tests/precheck.sh
 # It runs only cheap checks that catch a mistake that must not be pushed: secret scan, dashes, shell and JS syntax,
-# the curl -q and argv tests, doc links, and its own wiring test. They sum to about 8 s on GitHub's runner (#2978).
+# the curl -q and argv tests, doc links, the ci split gate (a ci step missing from the baseline), and its own wiring test. They sum to about 8 s on GitHub's runner (#2978).
 # Suites, mutation runs, box and render tests are slow. They run in CI only, never here.
 # Each `check "<ci step name>" <command>` line runs the SAME script the ci step of that name runs; the command is not
 # copied. tests/ci/precheck_wired.py (a ci step) fails when a name here is not a ci step or the step stops calling the
@@ -60,6 +60,8 @@ check "No em or en dashes" bash tests/ci/no-em-en-dash.sh
 check "Secret scan" bash tests/ci/secret-scan.sh
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links_test.py
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links.py .
+check "The ci split gate, every part behind the one ci check (#1844)" python3 -I tests/ci/ci_split_test.py
+check "The ci split gate, every part behind the one ci check (#1844)" python3 -I tests/ci/ci_balance_test.py
 check "deploy/tests/precheck.sh lists only checks that are ci steps (#1845)" python3 -I tests/ci/precheck_wired.py
 
 echo
