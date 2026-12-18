@@ -82,6 +82,7 @@ Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every
 * The sweep after a box judges four classes (MUST 6): a owned (swept), b declared-other (a sibling box, another lane, #2549: reported, never judged), c baseline (never deleted; a change or a
   missing item is not clean), d unknown (left; not clean). `check_delete` (MUST 5) refuses a name that is not owned, or is in the baseline, or is a results bucket or a singleton, or a token
   of the broker's own; and for a kind deleted by id it reads the name by id again right before the DELETE. A baseline that holds a name of any mr1214 shape refuses the start.
+* A resident bucket is judged by presence in the bucket list and by an object count that FELL (pagefeather#3097): a count at or above the baseline passes, and a rise is listed in `accepted` (the log line holds only the words `r2-count-rose`). LIMIT: the count does not see an overwrite in place, one delete plus one add, or a plant in a bucket a live site writes; scope, not a count, is the control for those.
 * A lane-wide sweep runs only when no box of the lane is live (MUST 3).
 * `pf-purge-budget` (one per account, no prefix) is accepted present or absent and never deleted (MUST 12).
 * A halt writes `run_root/halt/<account8>.json`; every lane on the account reads it before every mint; it deletes every live box's tokens first, then destroys the boxes (MUST 7).

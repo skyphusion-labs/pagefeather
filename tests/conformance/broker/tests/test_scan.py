@@ -569,6 +569,11 @@ class SelfTest(B4Case):
             ("a lane account allowed as the results account", "    if RESULTS_ACCT in LANES.lane_accounts():", "    if False:"),
             ("the lane's own results bucket not asserted", '    if RESULTS_BUCKET != LANE.results_bucket or RESULTS_BUCKET != LANES.results["buckets"].get(JOB):', "    if False:"),
             ("a read-back naming the results account allowed", "    if RESULTS_ACCT and RESULTS_ACCT in json.dumps(pols, sort_keys=True):", "    if False:"),
+            ("r2 floor: a fall is judged with <=", "    if got < cnt:\n        return \"modified\"", "    if got <= cnt:\n        return \"modified\""),
+            ("r2 floor: any change is judged with != (the exact count back)", "    if got < cnt:\n        return \"modified\"", "    if got != cnt:\n        return \"modified\""),
+            ("r2 floor: only an emptied bucket is judged (== 0)", "    if got < cnt:\n        return \"modified\"", "    if got == 0:\n        return \"modified\""),
+            ("r2 floor: the r2count block of compare removed", "        v, line = r2_floor(b, cnt, (inv.get(\"r2count\") or {}).get(b))", "        v, line = None, None"),
+            ("r2 floor: a rise is not reported", "    if got > cnt:\n        return \"accepted\"", "    if got > cnt + 10**12:\n        return \"accepted\""),
         ]
         for label, old, new, *which in muts:
             r = self.mutant(old, new, *which)

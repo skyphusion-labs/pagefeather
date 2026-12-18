@@ -108,6 +108,17 @@ class Preflight(B4Case):
             self.assertNotIn(needle.lower(), cm.exception.code.lower())
         self.assertRegex(cm.exception.code, r"^[a-z0-9-]+( [a-z0-9-]+)*$")
 
+    def test_3097_the_preflight_passes_a_rise_of_a_resident_bucket_count(self):
+        """pagefeather#3097 T8: a resident site that wrote its bucket since the baseline does not hold the start."""
+        self.arm()
+        self.routes[("GET", b.R2_USAGE_PATH % (b.JOB_ACCT, "resbucket"))] = ok({"objectCount": 5})   # the baseline holds 3
+        self.run_pf()   # no refusal
+
+    def test_3097_the_preflight_refuses_a_fall_with_the_same_code_as_before(self):
+        self.arm()
+        self.routes[("GET", b.R2_USAGE_PATH % (b.JOB_ACCT, "resbucket"))] = ok({"objectCount": 2})
+        self.assertEqual(self.refuses_code("a resident bucket lost an object"), "not-at-baseline modified")
+
     def test_each_other_preflight_refusal_has_its_fixed_word(self):
         self.arm()
         b.INPUTS.pop("vultr.key", None)

@@ -598,7 +598,7 @@ def _count(v):
     if isinstance(v, bool):
         return None
     if isinstance(v, int):
-        return v
+        return v if v >= 0 else None   # a negative count is not a count (pagefeather#3097 T5)
     if isinstance(v, str) and v.isdigit():
         return int(v)
     return None
@@ -668,10 +668,27 @@ def _new(rep, scope, kind, name, key):
         rep["left"].setdefault(kind, []).append(key)
 
 
+R2_ROSE_SUFFIX = ", rose)"   # the fixed tail of the rise line; the ACCEPTED log line shows the words r2-count-rose instead of the line (MUST 25e)
+
+
+def r2_floor(b, cnt, got):
+    """pagefeather#3097 (TM-CA1216-a3 RULE-FLOOR): the object count of a resident bucket may rise and may not fall. Pure. Returns (key of the report, line) or (None, None).
+    got None (the usage read failed, or no integer) -> unreadable; got < cnt -> modified; got > cnt -> accepted (reported, never judged); got == cnt -> nothing.
+    A live resident site writes its own bucket, so an exact count held a round with no box at fault. The floor still sees a bucket that was emptied or thinned.
+    LIMIT: the count does not see an overwrite in place, one delete plus one add, or a plant; the control for those is the scope of the box token, not a count."""
+    if got is None:
+        return "unreadable", "r2count " + b
+    if got < cnt:
+        return "modified", "r2 %s objects %d (baseline %d)" % (b, got, cnt)
+    if got > cnt:
+        return "accepted", "r2 %s objects %d (baseline %d%s" % (b, got, cnt, R2_ROSE_SUFFIX)
+    return None, None
+
+
 def compare(inv, lb, results_bucket=None, now=None, scope=None):
     """Pure. Against the lead's baselines of the job account, BY ID where the API gives one (tokens, KV, Hyperdrive, CA certificates, D1, zones) and by name for the rest
     (scripts, R2, Vectorize, queues, dispatch namespaces, the workers.dev subdomain). A new rc1212* item of a SWEEPABLE kind -> to_delete; any other new item -> left;
-    a baseline item gone -> missing; a resident script whose modified_on or etag changed, a bucket whose object count changed, the D1 tables changed, a baseline token whose
+    a baseline item gone -> missing; a resident script whose modified_on or etag changed, a bucket whose object count fell (a rise is accepted, r2_floor), the D1 tables changed, a baseline token whose
     policies changed, an item renamed under its id -> modified; an unreadable, capped or absent list -> unreadable. The lead's results bucket is never to_delete, left or
     missing. The one accepted CA certificate is reported as accepted, not as a difference. A baseline token that has an end date in the past may be gone (expired)."""
     if not isinstance(lb, dict):
@@ -762,11 +779,9 @@ def compare(inv, lb, results_bucket=None, now=None, scope=None):
             if sc["mod"].get(n) != m["modified_on"] or sc["etag"].get(n) != m["etag"]:
                 rep["modified"].append(n)
     for b, cnt in sorted(lb["r2"].items()):
-        got = (inv.get("r2count") or {}).get(b)
-        if got is None:
-            rep["unreadable"].append("r2count " + b)
-        elif got != cnt:
-            rep["modified"].append("r2 %s objects %d (baseline %d)" % (b, got, cnt))
+        v, line = r2_floor(b, cnt, (inv.get("r2count") or {}).get(b))
+        if v is not None:
+            rep[v].append(line)
     for u, spec in sorted(lb["d1"].items()):
         t = (inv.get("d1info") or {}).get(u)
         if t is None:
@@ -1085,7 +1100,7 @@ def diff_and_sweep(need_ps=False, sweep=True, stem=None):
     rep["deleted"] = {}
     keys = ("unreadable", "to_delete", "left", "missing", "modified", "dependent")
     if rep["accepted"]:
-        log("ACCEPTED (not swept, not a halt): %s" % json.dumps(rep["accepted"]))
+        log("ACCEPTED (not swept, not a halt): %s" % json.dumps(["r2-count-rose" if a.endswith(R2_ROSE_SUFFIX) else a for a in rep["accepted"]]))   # a bucket name and counts stay out of the log (MUST 25e); the rep keeps the line
     if sweep:
         for kind, names in rep["to_delete"].items():
             for n in names:
@@ -3110,6 +3125,18 @@ _LANE_GLOBALS = ("LANES", "LANE", "JOB", "JOB_ACCT", "RESULTS_ACCT", "RESULTS_BU
                  "RUN_ROOT", "S", "LOG", "cf", "ps")
 
 
+def _floor_lb():
+    """A baseline of one resident bucket and nothing else, for the selftest control that compare runs the floor."""
+    return {"tokens": {"ids": [], "pol": {}, "expires_on": {}}, "scripts": {}, "r2": {"b": 3}, "d1": {}, "kv": {}, "hyperdrive": {}, "ca_certs": {}, "zones": {}, "vectorize": [], "queues": [], "dispatch": [], "subdomain": [], "subscriptions": {}}
+
+
+def _floor_inv(n):
+    inv = {k: parse_list(k, 200, {"success": True, "result": []}) for k in LIST_PATHS if k != "acct_tokens"}
+    inv["r2"] = parse_list("r2", 200, {"success": True, "result": {"buckets": [{"name": "b"}]}})
+    inv["r2count"], inv["d1info"] = {"b": n}, {}
+    return inv
+
+
 def selftest(quiet=False):
     """--selftest (item 8, MUST 11): for EVERY family (old and new), EVERY value form and EVERY forbidden member name, plant it in a synthetic out_out.tgz (RESULTS_TGZ) and in box.log and prove
     the release path (collect_and_scan) refuses it (red); then prove a clean synthetic set releases (green). Also: the creds refusals (MUST 3, TM-RC1212-4, -5) and the results-bucket
@@ -3134,9 +3161,17 @@ def selftest(quiet=False):
             n[0] += 1; return
         n[0] += 1; fails.append(label); say("NOT RED (no refusal):", label)
 
+    # pagefeather#3097: the resident bucket count may rise and may not fall (compare calls r2_floor; the unit tests drive compare itself)
+    red("r2 floor: a fall is modified", r2_floor("b", 144, 143) == ("modified", "r2 b objects 143 (baseline 144)"))
+    red("r2 floor: an emptied bucket is modified", r2_floor("b", 144, 0)[0] == "modified")
+    red("r2 floor: an equal count is no difference", r2_floor("b", 144, 144) == (None, None))
+    red("r2 floor: a rise is accepted, not judged", r2_floor("b", 144, 146) == ("accepted", "r2 b objects 146 (baseline 144, rose)"))
+    red("r2 floor: an unreadable count is unreadable", r2_floor("b", 0, None) == ("unreadable", "r2count b"))
     tmp = tempfile.mkdtemp(prefix="mr1214-selftest-")
     _lanes = par.parse_lanes(synthetic_lanes_obj(os.path.join(tmp, "run")))
     configure_lane(_lanes, "p", {}, os.path.join(tmp, "run"))
+    red("r2 floor: compare runs the floor", compare(_floor_inv(0), _floor_lb())["modified"] == ["r2 b objects 0 (baseline 3)"])
+    red("r2 floor: compare passes a rise", not compare(_floor_inv(5), _floor_lb())["modified"])
     netcalls = []
 
     def _nonet(*a, **k):   # R2 ernst 12: the selftest never reaches the network, not even on the path where a refusal under test fails
