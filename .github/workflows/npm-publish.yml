@@ -83,7 +83,10 @@ jobs:
           (cd "$w" && sha256sum NOTICE manifest.json > SHA256SUMS)
           bash deploy/release/npm-pin.sh --dir "$d" --dir-wp "$w" --tag "v$v" --out deploy/provision/bundle-pin.json --dry
       - name: Pack, the exact file list, the tarball secret scan
-        run: bash deploy/release/npm-pack-check.sh "$RUNNER_TEMP/pack"
+        run: |
+          set -euo pipefail
+          tgz=$(bash deploy/release/npm-pack-check.sh "$RUNNER_TEMP/pack" | tail -n 1)
+          bash tests/ci/npx-smoke.sh "$tgz"
 
   publish:
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
@@ -147,6 +150,22 @@ jobs:
           set -euo pipefail
           tgz=$(bash deploy/release/npm-pack-check.sh "$RUNNER_TEMP/pack" | tail -n 1)
           echo "tgz=$tgz" >> "$GITHUB_OUTPUT"
+      - name: Use the oldest supported Node major for the packed smoke
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Test the publish tarball with Node 22 from an empty directory
+        env:
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: bash tests/ci/npx-smoke.sh "$TGZ"
+      - name: Restore the publishing Node version
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Test the publish tarball with Node 24 from an empty directory
+        env:
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: bash tests/ci/npx-smoke.sh "$TGZ"
       - name: Publish that exact tarball, with provenance
         env:
           TGZ: ${{ steps.pack.outputs.tgz }}

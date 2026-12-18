@@ -36,6 +36,9 @@ has "$dry" 'npm-pin\.sh --dir "\$d" --dir-wp "\$w" '; ok "the dry job pins both 
 has "$pub" 'gh release download "\$TAG" --dir "\$RUNNER_TEMP/all"' && has "$pub" 'SHA256SUMS \(the b-dosql bundle\)'; ok "publish downloads the whole release and refuses one with no SHA256SUMS" $?
 has "$pub" 'npm publish "\$TGZ" --provenance --access public --ignore-scripts' && has "$pub" 'TGZ: \$\{\{ steps\.pack\.outputs\.tgz \}\}'; ok "publish publishes the packed tarball with provenance and --ignore-scripts" $?
 has "$pub" 'npm-pack-check\.sh' && has "$dry" 'npm-pack-check\.sh'; ok "both jobs pack and check through npm-pack-check.sh" $?
+[ "$(grep -Fc 'run: bash tests/ci/npx-smoke.sh "$TGZ"' <<< "$pub")" = 2 ] &&
+  [ "$(grep -Fc 'TGZ: ${{ steps.pack.outputs.tgz }}' <<< "$pub")" -ge 4 ] &&
+  has "$pub" "node-version: '22'"; ok "both Node majors smoke the exact publish tarball" $?
 has "$pub" 'dist\.integrity|m\.dist\.integrity' && has "$pub" 'm\.dist\.attestations'; ok "publish reads back the integrity and the attestation" $?
 has "$pub" 'git merge-base --is-ancestor "\$GITHUB_SHA" origin/main' && has "$pub" 'VERSION' && has "$pub" 'package\.json'; ok "publish refuses a tag not on main and a VERSION or package.json mismatch" $?
 has "$pub" 'node-version: .24.' && has "$dry" 'node-version: .24.'; ok "both jobs use Node 24 (npm 11.5.1 or later)" $?
@@ -101,6 +104,7 @@ if [ -z "${WF_DIR:-}" ]; then
     workflows: [release-bundle]
     types: [completed]
   pull_request:"
+  mutate smoke-repacks npm-publish.yml 'run: bash tests/ci/npx-smoke.sh "$TGZ"' 'run: bash tests/ci/npx-smoke.sh'
   mutate cache npm-publish.yml "node-version: '24'" "node-version: '24'
           cache: npm"
   mutate npm-ci npm-publish.yml "      - name: npm is 11.5.1 or later (the trusted-publishing floor)
