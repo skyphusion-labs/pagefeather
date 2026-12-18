@@ -354,12 +354,12 @@ to your Workers account and use the standalone command:
 npx pagefeather@<version> worker add my-blog
 ```
 
-This short form starts in 0.6.0. It saves `my-blog.token` for later site
+This short form needs a release after 0.5.0 (the first one that ships it); put that version for `<version>`. It saves `my-blog.token` for later site
 operations and `my-blog.admin.json` for the first login. It refuses to
 overwrite an existing file. MySQL still requires an explicit database
 choice.
 
-**Pin the version.** Put `pagefeather@<version>` on every command. The examples use `0.4.2`. Do not use a bare `npx pagefeather`: a pinned version is the one you can read about and check. `npm view pagefeather@0.4.2 version dist.integrity` shows what npm serves.
+**Pin the version.** Put `pagefeather@<version>` on every command. The commands after this one use `0.4.2` (the pin of the steps below, which the short form does not need); the short form above takes the newer `<version>`. Do not use a bare `npx pagefeather`: a pinned version is the one you can read about and check. `npm view pagefeather@0.4.2 version dist.integrity` shows what npm serves.
 
 **What 0.4.2 changed** (the first version with both):
 
