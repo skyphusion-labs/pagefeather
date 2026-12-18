@@ -183,5 +183,18 @@ with tempfile.TemporaryDirectory() as g:
     rc, out = chk(g)
     ok("new way: the merged tree passes the check", rc == 0)
 
+# #3018: flags the checker does not know are refused, never read as the root.
+with tempfile.TemporaryDirectory() as d:
+    mk(d)
+    for flag in ("--check", "--nope"):
+        rc, out = chk(d, flag)
+        ok("an unknown flag %s exits 2 with usage, no traceback" % flag,
+           rc == 2 and "usage:" in out and "Traceback" not in out)
+    p = subprocess.run([sys.executable, "-I", CHK, d, d], capture_output=True, text=True)
+    ok("two roots exit 2 with usage", p.returncode == 2 and "usage:" in p.stdout + p.stderr)
+    rc, out = chk(os.path.join(d, "missing"))
+    ok("a root with no results.md names the file, no traceback",
+       rc == 1 and "no docs/results.md" in out and "Traceback" not in out)
+
 print("%d failed" % fails if fails else "all ok")
 sys.exit(1 if fails else 0)

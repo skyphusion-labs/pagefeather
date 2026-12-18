@@ -24,6 +24,7 @@ The baseline is the list of the `## ` headings of docs/results.md, in order, out
 earlier (a PR that adds a section to docs/results.md before this check landed).
 It prints each failure and what it checked, and exits 1 on zero checked files.
 """
+import argparse
 import os
 import re
 import sys
@@ -102,10 +103,23 @@ def check(root):
     return errs, n
 
 
+def parse(argv):
+    # argparse refuses an unknown flag (such as --check, which latency_block.py
+    # takes) with a usage line and rc 2, instead of reading it as the root (#3018).
+    ap = argparse.ArgumentParser(prog="results_runs.py",
+                                 description="Check docs/results.md against its section baseline and the run files.")
+    ap.add_argument("--write-baseline", action="store_true",
+                    help="rewrite tests/ci/results-sections-baseline.txt from docs/results.md")
+    ap.add_argument("root", nargs="?", default=".", help="repository root (default: .)")
+    return ap.parse_args(argv)
+
+
 def main(argv):
-    write = "--write-baseline" in argv
-    args = [a for a in argv if a != "--write-baseline"]
-    root = args[0] if args else "."
+    a = parse(argv)
+    root, write = a.root, a.write_baseline
+    if not os.path.isfile(os.path.join(root, RESULTS)):
+        print("results_runs: no %s under %s" % (RESULTS, root))
+        return 1
     if write:
         with open(os.path.join(root, RESULTS), encoding="utf-8") as f:
             hs = headings(f.read())
