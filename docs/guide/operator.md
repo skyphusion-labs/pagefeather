@@ -93,7 +93,7 @@ It is OFF by default, because the writes are metered and analytics has a privacy
 
 ```sh
 export WP_ANALYTICS=on
-node deploy/provision/cli.mjs add --kind wp news   # the SaaS-zone CLI; or: npx pagefeather wfp site add
+node deploy/provision/cli.mjs add --kind wp news   # the SaaS-zone CLI; or: npx pagefeather wfp site add --kind wp news
 ```
 
 `deploy/wfp/site` does not read `WP_ANALYTICS`.

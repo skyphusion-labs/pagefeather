@@ -63,7 +63,7 @@ The command writes nothing to the customer's DNS. It prints two things:
 It also records `domainOwner`, `customHostname`, `customHostnameId`, and
 `customHostnameState` on the site in the map.
 
-> **Note:** the per-site Terraform in `deploy/wfp/terraform/site` has no default `zone_id`. A Custom Domain fails at plan unless `WFP_ZONE_ID` (or `TF_VAR_zone_id`) names the zone that holds it. A bring-your-own apex sets its own zone. See [limits.md](limits.md).
+> **Note:** the per-site Terraform in `deploy/wfp/terraform/site` has no default `zone_id`. `deploy/wfp` requires `WFP_ZONE_ID` for a Custom Domain and the plan refuses an empty one, but nothing checks that the zone holds the domain. A bring-your-own apex sets its own zone id. See [limits.md](limits.md).
 
 ## Step 2: give the customer the records
 

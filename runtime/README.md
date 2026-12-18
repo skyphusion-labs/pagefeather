@@ -108,7 +108,7 @@ WooCommerce is in the build (`WOO_VERSION` in `build.sh`). `tests/woo.py` runs a
 | `index/lazy-fs.mjs` | Unzips WordPress files into PHP's memory when PHP first reads them. State: `lfs`. |
 | `index/packs.mjs` | The boot pack, the remote OPcache packs and the site packs, fetched on demand under a per-request budget. State: `packs`. |
 | `index/db-bridge.mjs` | Runs PHP's SQL on the object's SQLite, the undo log of real transactions, the dump and import of a site, and the fault seams. State: `dbState`, `fault`. |
-| `index/cron.mjs` | The WordPress cron leg. State: `cron`. The PHP lock stays in `index.js`; boot (`index/boot.mjs`) and the alarm (`index/alarm-driver.mjs`) come in as callbacks. |
+| `index/cron.mjs` | The WordPress cron leg. State: `cron`. The alarm driver (`index/alarm-driver.mjs`) calls `runCron` with a boot callback; the PHP lock comes in as `withPhp` from `index.js`. |
 | `index/service-ops.mjs` | AI alt text, zone purge, browser rendering for invoice PDFs, Turnstile verification, and analytics pageviews. The module owns no mutable state. The Turnstile slot stays in `index.js`. |
 | `index/r2-ops.mjs` | R2 bridge operations and name reservations, upload staging and cleanup, rollback file removal, and signed invoice downloads. State: `r2State`. |
 

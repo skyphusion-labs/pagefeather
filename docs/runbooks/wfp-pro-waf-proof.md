@@ -35,7 +35,7 @@ Moving a zone between Free and Pro costs money. It needs the approval of Conrad.
 
   If you cannot find that state, step 1 cannot be run. Say so in the Results section. Do not rebuild the state by hand.
 - A deploy token for the test account. It needs the groups in "The deploy token" of the README, and for a SaaS zone also Zone Read, Zone WAF Edit, Workers Routes Edit, DNS Edit, and SSL and Certificates Edit on this zone (README, "The deploy token", the `up.sh` and `down.sh` paragraph). Zone WAF Edit also reads the rulesets back.
-- Cloudflare for SaaS must be on for the zone. `up.sh` reads it first and stops with exit 2 if it is off (`deploy/wfp/lib.sh:162-167`).
+- Cloudflare for SaaS must be on for the zone. After the zone check and before any write, `up.sh` reads it and stops with exit 2 if it is off (`deploy/wfp/lib.sh:149-169`).
 
 ## Set the environment and check it
 
@@ -156,14 +156,14 @@ If `up.sh` exits 2 here, copy the whole message into the Results section. It is 
 
 ## Step 2: down, then a clean-room Pro apply
 
-`down.sh` runs a Terraform destroy on the whole shared stack. The state holds SaaS zone resources, so `down.sh` refuses unless you name the zone (#1908). The name of the zone is the confirm; `WFP_SAAS_ZONE_ID` is not (`deploy/wfp/down.sh:27`).
+`down.sh` runs a Terraform destroy on the whole shared stack. The state holds SaaS zone resources, so `down.sh` refuses unless you name the zone (#1908). The confirm is `WFP_SAAS_DOWN` set to the zone id recorded in the Terraform state; `WFP_SAAS_ZONE_ID` is not (`deploy/wfp/down.sh:27-28`).
 
 ```sh
-rc=0; WFP_SAAS_DOWN=$ZONE_ID ./deploy/wfp/down.sh || rc=$?; echo "down.sh exit $rc"
+rc=0; SITES='' WFP_SAAS_DOWN=$ZONE_ID ./deploy/wfp/down.sh || rc=$?; echo "down.sh exit $rc"
 waf_all
 ```
 
-Expect `down.sh exit 0` and the last line `down: every name above is gone ...` (`deploy/wfp/down.sh:136`). `down.sh` removes every site in the state too (`deploy/wfp/down.sh:21`). If you had sites there, you lose them. Run `./deploy/wfp/site list` first if unsure.
+Expect `down.sh exit 0` and the last line `down: every name above is gone ...` (`deploy/wfp/down.sh:136`). `SITES=''` removes no site. Do not keep `SITES=none` from step 1 here: `down.sh` reads it as a site named `none`. With `SITES` unset, `down.sh` removes every site in the state too (`deploy/wfp/down.sh:20-23`). If you had sites there, you lose them. Run `./deploy/wfp/site list` first if unsure.
 
 Read back before the next step:
 
@@ -201,7 +201,7 @@ This step is billed. Do it only on the approval described above.
 
 Expect `up.sh exit 2`. The cause is **not** an HTTP 400 from Cloudflare. `up.sh` reads the Free tier, the plan then holds a delete of the managed ruleset, and `up.sh` never deletes on the shared stack (`deploy/wfp/lib.sh:2239-2263`, `deploy/wfp/shared_plan.py:91-99`). The output is:
 
-- `WAF plan tier: free` and the four lines that name what Free skips, changes and adds (`deploy/wfp/lib.sh:173-176`);
+- `WAF plan tier: free` and the four lines that name what Free skips, changes and adds (`deploy/wfp/lib.sh:173-178`);
 - `REFUSED: the shared stack plan holds a change that is not a plain create, update, read or no-op ...`, then the address of `cloudflare_ruleset.waf_managed[0]`;
 - `Cause: the zone's plan tier went DOWN (it reads Free now) ...`.
 
@@ -239,7 +239,7 @@ The README ("Moving a zone from Pro to Free") says what to do after a downgrade 
 
 1. The zone must be on Free. Read `plan.legacy_id` back. It must say `free`. Do this before 2026-12-20.
 2. Delete the short-lived plan token. Read back a 404 (the method of #2048).
-3. Decide with the lead whether the stack stays. If it goes, run `WFP_SAAS_DOWN=$ZONE_ID ./deploy/wfp/down.sh`. Whether the destroy of the managed ruleset works on a Free zone is not measured. If it fails, copy the error and do not buy another month to get around it.
+3. Decide with the lead whether the stack stays. If it goes, run `SITES='' WFP_SAAS_DOWN=$ZONE_ID ./deploy/wfp/down.sh`. Whether the destroy of the managed ruleset works on a Free zone is not measured. If it fails, copy the error and do not buy another month to get around it.
 4. Fill in the Results section. Add one row to [docs/results.md](../results.md) for each deploy, as [AGENTS.md](../../AGENTS.md) ("What measured means") says: Id, Plan, Date (UTC), Wrangler, Command, Result. A failed step is a result. Keep it.
 5. Remove the work you made on the box: the shell variables are gone with the shell; `unset CLOUDFLARE_API_TOKEN`.
 

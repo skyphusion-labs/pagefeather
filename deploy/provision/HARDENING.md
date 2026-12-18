@@ -183,11 +183,11 @@ resource bindings end to end.
    `[assets] directory = build/public` (static files, uploaded via the assets
    API) and `[cache]` / `[exports.Pages.cache]` (the page-cache feature). These
    are not script-metadata bindings, so neither this change nor the old worker
-   ships them: the provisioning path uploads code modules only. For a minted site
-   to fully match a `deploy.sh`/`lib.sh` site (static assets served, page cache
-   warmed, the ~99 MiB warmed figure), the bake lane must publish `build/public`
-   into the bundle store and `provisionSite` must do the assets-upload step, and the
-   cache/exports config must be set. Flagged for the box-gate; out of scope for
+   ships them. `provisionSite` now uploads the remote packs (`uploadDispatchAssets`)
+   and sets `pageCache: true` (#1778), but not `build/public`. For a minted site
+   to fully match a `deploy.sh`/`lib.sh` site (static assets served, the ~99 MiB
+   warmed figure), the bake lane must publish `build/public` into the bundle store
+   and `provisionSite` must upload it. Flagged for the box-gate; out of scope for
    the security + binding fix here.
 
 ## Adversarial pass residuals (#182, grok)
@@ -292,7 +292,9 @@ than Path A. Implemented in `demo.mjs` + `server-config.mjs`, all offline-tested
    deletes every part through `removeNamespaceSite`, in order: the DNS record,
    the namespace script, the per-site KV namespace, the email queues, the search
    index, the R2 bucket (emptied first), and the KV entry LAST (so a partial
-   failure is retried next run). One site's failure never stops the others. A
+   failure is retried next run). One exception (#1484): the token has no
+   Vectorize scope, so a search index it cannot delete (Cloudflare 10000) is
+   reported as left behind, the entry is still deleted, and no later run retries it. One site's failure never stops the others. A
    demo cannot persist.
 
 The caps (`DEMO_TTL_MS` 3h, `DEMO_MAX_PER_IP_PER_HOUR` 3, `DEMO_MAX_GLOBAL_PER_HOUR`

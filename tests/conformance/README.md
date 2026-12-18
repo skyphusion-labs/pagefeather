@@ -23,7 +23,7 @@ When a pin moves, read the floors again: `curl -fsS https://raw.githubuserconten
 
 ## Gutenberg install on the VPS (`vps-run.sh install gb`)
 
-Gutenberg 23.6 at the pin uses `npm run build`, not `build:packages`. On a small VPS the first build can fail on TypeScript or a stale `wp-build` tree. Earlier conf759 STOP rows are in `docs/results.md`. #888 sets `CI=true` for `install-gb`. conf759 RUN `20261117t2331z` at main `c6a7244` measured pass. The install step runs `npm ci`, then `clean:packages` and `clean:package-types`, rebuilds esbuild, then `NODE_OPTIONS=--max-old-space-size=6144 npm run build`. It makes up to three attempts, with a clean between them. A passing install has `packages/*/build-module` under the checkout.
+Gutenberg at the pin (`616b1062`, 24.3.0-rc.1) uses `npm run build`, not `build:packages`. On a small VPS the first build can fail on TypeScript or a stale `wp-build` tree. Earlier conf759 STOP rows are in `docs/results.md`. #888 sets `CI=true` for `install-gb`. conf759 RUN `20261117t2331z` at main `c6a7244` measured pass. The install step runs `npm ci`, then `clean:packages` and `clean:package-types`, rebuilds esbuild, then `NODE_OPTIONS=--max-old-space-size=6144 npm run build`. It makes up to three attempts, with a clean between them. A passing install has `packages/*/build-module` under the checkout.
 
 ## Block editor welcome guide (#759, #605)
 
@@ -167,7 +167,7 @@ That stop keeps a bad row from hiding the whole file.
 
 ## Gutenberg install on a VPS
 
-Gutenberg 23.6 runs `npm run build`. Its `build.mjs` runs parallel `tsc --build` when `CI` is unset. On a vc2-4c-8gb box, after `install wp` and `install wc`, that step can run out of memory and print only `TypeScript compilation failed`. `vps-run.sh install gb` sets `CI=true` so upstream builds types one project at a time, cleans packages, retries up to three times, and tails the build log on failure.
+Gutenberg at the pin runs `npm run build`. Its `build.mjs` runs parallel `tsc --build` when `CI` is unset. On a vc2-4c-8gb box, after `install wp` and `install wc`, that step can run out of memory and print only `TypeScript compilation failed`. `vps-run.sh install gb` sets `CI=true` so upstream builds types one project at a time, cleans packages, retries up to three times, and tails the build log on failure.
 
 ## Tests
 
