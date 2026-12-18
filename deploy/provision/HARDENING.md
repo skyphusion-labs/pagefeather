@@ -294,8 +294,8 @@ than Path A. Implemented in `demo.mjs` + `server-config.mjs`, all offline-tested
    index, the R2 bucket (emptied first), and the KV entry LAST (so a partial
    failure is retried next run). One exception (#1484): the token has no
    Vectorize scope, so a search index it cannot delete (Cloudflare 10000) is
-   reported as left behind, the entry is still deleted, and no later run retries it. One site's failure never stops the others. A
-   demo cannot persist.
+   reported as left behind, the entry is still deleted, and no later run retries it. One site's teardown failure never stops the others
+   (a registry read that fails stops the run). A demo cannot persist.
 
 The caps (`DEMO_TTL_MS` 3h, `DEMO_MAX_PER_IP_PER_HOUR` 3, `DEMO_MAX_GLOBAL_PER_HOUR`
 60, `DEMO_MAX_CONCURRENT` 20) are tunable consts in `shared.mjs`; the lead sets

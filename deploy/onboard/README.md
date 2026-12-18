@@ -7,7 +7,9 @@ An end user chooses a database PROVIDER. This step sets up that provider's
 backing where needed, creates a Hyperdrive config (caching disabled) pointing at
 it, and prints the config id. That id feeds Phase 2:
 
-    node deploy/provision/cli.mjs add --kind a <name> --hyperdrive <id>
+    node deploy/provision/cli.mjs add --kind a <name> --hyperdrive <id> [--placement <aws|gcp|azure>:<region>]
+
+`--placement` may be left out only for a PlanetScale origin whose region the CLI knows; it derives it.
 
 This is ONE step with ONE output contract. It does not build or deploy a Worker.
 

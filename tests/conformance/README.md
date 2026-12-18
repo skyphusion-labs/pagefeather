@@ -167,7 +167,7 @@ That stop keeps a bad row from hiding the whole file.
 
 ## Gutenberg install on a VPS
 
-Gutenberg at the pin runs `npm run build`. Its `build.mjs` runs parallel `tsc --build` when `CI` is unset. On a vc2-4c-8gb box, after `install wp` and `install wc`, that step can run out of memory and print only `TypeScript compilation failed`. `vps-run.sh install gb` sets `CI=true` so upstream builds types one project at a time, cleans packages, retries up to three times, and tails the build log on failure.
+Gutenberg at the pin runs `npm run build`. Its `build.mjs` runs parallel `tsc --build` when `CI` is unset. On a vc2-4c-8gb box, after `install wp` and `install wc`, that step can run out of memory and print only `TypeScript compilation failed`. `vps-run.sh install gb` sets `CI=true` so upstream builds types one project at a time, cleans packages, makes up to three attempts, and tails the build log on failure.
 
 ## Tests
 

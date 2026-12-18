@@ -52,7 +52,7 @@ export SITES=none
 
 Use the same fallback host as the 2026-12-08 Free run. The state holds it. `WFP_SAAS_FALLBACK` must end with `.pftest-75dlo.site`; `up.sh` refuses it otherwise (README, "`up.sh` checks the SaaS zone first (#1904)").
 
-`SITES=none` makes the shared pieces and no site (`deploy/wfp/up.sh:36-37`). The WAF does not need a site. `check.py` is skipped with it (`deploy/wfp/up.sh:168-169`).
+`SITES=none` makes the shared pieces and no site (`deploy/wfp/up.sh:36-39`). The WAF does not need a site. `check.py` is skipped with it (`deploy/wfp/up.sh:168-169`).
 
 Run this guard before every `up.sh` and `down.sh`. It stops you if the account is not the test account.
 
@@ -215,7 +215,7 @@ Also check that `up.sh` made no half change: `waf_read http_request_firewall_cus
 
 The README ("Moving a zone from Pro to Free") says what to do after a downgrade and marks it "Not measured live". Run it only if the lead asks. It proves that Free rules apply on this state.
 
-1. Remove the managed ruleset on purpose. Use the same inputs as `up.sh` (`deploy/wfp/lib.sh:67,107,108,127`):
+1. Remove the managed ruleset on purpose. Use the same inputs as `up.sh` (`deploy/wfp/lib.sh:97,137,138,159`):
 
    ```sh
    cd deploy/wfp/terraform/shared
