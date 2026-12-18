@@ -48,5 +48,6 @@ mutate "the check exit code is 0 on a failed check" cli.mjs "    err(\`site add 
     return { exitCode: 1," "    err(\`site add \${r.name}: ADDED, but the post-install check FAILED (read it above). The site stays; \${how}\`);
     return { exitCode: 0,"
 mutate "the WfP password is still sent to stdout with a file selected" cli.mjs "    delete admin.password;" "    void admin.password;"
+mutate "the readiness request follows a redirect" site-check.mjs "method: 'GET', redirect: 'manual'" "method: 'GET', redirect: 'follow'"
 echo "$n mutants, $bad not killed"
 [ "$bad" = 0 ]
