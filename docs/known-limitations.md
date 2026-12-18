@@ -101,3 +101,5 @@ The current text is [A heavy plugin set: memory and bundle size (b-dosql, measur
 ## How many plugins fit
 
 The current text is [How many plugins fit](guide/limits.md#how-many-plugins-fit).
+
+Probe note: the approval-at-head caller uses the org parser after pagefeather#3066.
