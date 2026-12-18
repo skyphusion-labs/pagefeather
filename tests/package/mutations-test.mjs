@@ -196,13 +196,13 @@ mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import
 mutant('worker: the secret-on-argv guard is off (T2)', SA, [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
 mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: {', '  workerx: {']]);
 
-mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kind === 'a' || kind === 'wp' ? remotePackConfig", "kind === 'a' ? remotePackConfig"]]);
-mutant('worker: kind wp reads the a. prefixed packs (pagefeather#394, ernst 1)', SA, [[SF, "loadLocalPacks(packsEnv, [''])", "loadLocalPacks(packsEnv)"]]);
-mutant('worker: the pack sha256 check is off (pagefeather#394, ernst 2)', SA, [['deploy/provision/remote-packs.mjs', 'if (h !== f.sha256)', 'if (false && h !== f.sha256)']]);
-
 mutant('CLI preflight does not refuse a zone in another account', 'shell-test.mjs', [['deploy/provision/preflight-command.mjs',
   "if (z?.account?.id && z.account.id !== account)", "if (false)"]]);
 mutant('CLI preflight sends a write instead of checking the target', 'shell-test.mjs', [['deploy/provision/preflight-command.mjs',
   "cfFetch(ctx.token, 'GET', path", "cfFetch(ctx.token, 'POST', path"]]);
+
+mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kind === 'a' || kind === 'wp' ? remotePackConfig", "kind === 'a' ? remotePackConfig"]]);
+mutant('worker: kind wp reads the a. prefixed packs (pagefeather#394, ernst 1)', SA, [[SF, "loadLocalPacks(packsEnv, [''])", "loadLocalPacks(packsEnv)"]]);
+mutant('worker: the pack sha256 check is off (pagefeather#394, ernst 2)', SA, [['deploy/provision/remote-packs.mjs', 'if (h !== f.sha256)', 'if (false && h !== f.sha256)']]);
 
 done();
