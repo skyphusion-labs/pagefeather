@@ -95,7 +95,8 @@ class Preflight(B4Case):
 
     def test_a_refusal_code_holds_fixed_words_never_an_api_value(self):
         self.arm(); self.with_sleeps()
-        self.api["kv"].append({"id": H("9"), "title": "tok-VALUELIKE0123456789SECRET"})   # a value-like object name the account does not baseline
+        planted = "tok-VALUELIKE0123456789SECRET"
+        self.api["kv"].append({"id": H("9"), "title": planted})   # a value-like object name the account does not baseline
         self.api["zones"] = None
         self.routes = routes_for(dict(self.api, zones=[{"id": H("e"), "name": "z.site"}]), b.JOB_ACCT, None)
         self.routes[("GET", b.token_path("account", "verify", b.JOB_ACCT))] = ok({"id": H("7"), "status": "active"})
@@ -103,7 +104,8 @@ class Preflight(B4Case):
         self.routes[("GET", b.list_path("vectorize"))] = (503, {})
         with self.assertRaises(b.Refused) as cm: self.run_pf()
         self.assertEqual(cm.exception.code, "not-at-baseline unreadable-vectorize left")
-        self.assertNotIn("AKIA", cm.exception.code)   # the exception TEXT may name it; the code never does
+        for needle in (planted, "VALUELIKE"):   # the exception TEXT may name it; the code never does (any case)
+            self.assertNotIn(needle.lower(), cm.exception.code.lower())
         self.assertRegex(cm.exception.code, r"^[a-z0-9-]+( [a-z0-9-]+)*$")
 
     def test_each_other_preflight_refusal_has_its_fixed_word(self):

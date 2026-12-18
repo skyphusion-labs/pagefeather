@@ -733,8 +733,9 @@ finally:
 check("FW_RG_UNSET is found in the preflight: zero requests, nothing minted, no lock taken", isinstance(res, T.Stop) and res.code == "FW_RG_UNSET" and w.calls == 0 and not w.r2 and not w.tokens)
 
 # ============ 7b. a broker refusal names its check in fixed words (pagefeather#3060) ================================================
+PLANTED = "tok-VALUELIKE0123456789SECRET"
 def _refuse(**k):
-    raise b.Refused("API VALUE tok-VALUELIKE0123456789SECRET", **k)
+    raise b.Refused("API VALUE " + PLANTED, **k)
 for code, want in (("not-at-baseline unreadable-zones left", "not-at-baseline unreadable-zones left"), (None, None), ("Not-At-Baseline", None), ("has api_value", None), ("a " * 30, None)):
     try:
         T.guard("preflight", _refuse, **({} if code is None else {"code": code}))
@@ -742,7 +743,7 @@ for code, want in (("not-at-baseline unreadable-zones left", "not-at-baseline un
     except T.Stop as e:
         res = e
     check("a b.Refused with code %r gives BROKER_REFUSED with detail %r and never the exception text" % (code, want),
-          isinstance(res, T.Stop) and res.code == "BROKER_REFUSED" and res.detail == want and "AKIA" not in str(res.detail))
+          isinstance(res, T.Stop) and res.code == "BROKER_REFUSED" and res.detail == want and all(n.lower() not in str(res.detail).lower() for n in (PLANTED, "VALUELIKE")))
 buf = io.StringIO()
 LS.Out(stream=buf, summary_path="").refuse("preflight", "BROKER_REFUSED", "not-at-baseline unreadable-zones unreadable-vectorize left")
 check("the log line carries the whole fixed-word detail", buf.getvalue() == "REFUSED step=preflight code=BROKER_REFUSED detail=not-at-baseline unreadable-zones unreadable-vectorize left\n")
