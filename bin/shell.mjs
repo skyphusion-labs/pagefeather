@@ -98,6 +98,11 @@ export const SUBCOMMANDS = {
       return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
     },
   },
+  preflight: {
+    about: 'check the Cloudflare account and target of a command before it writes',
+    usage: async () => (await import('../deploy/provision/preflight-command.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/provision/preflight-command.mjs')).main(argv, env, io),
+  },
   worker: {
     about: 'add, remove, update, list and check sites that are each their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)',
     usage: async () => (await import('../deploy/provision/standalone.mjs')).USAGE,
