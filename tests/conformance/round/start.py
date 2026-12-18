@@ -222,6 +222,12 @@ def run_preflight(plan, lanes_bytes, kinds_bytes, run_root):
 
 
 # ---- helpers over the broker ------------------------------------------------------------------------------------------------
+def _refusal_words(e):
+    """The fixed words a broker refusal carries (its `code`), or None. Only a code that matches the detail grammar leaves here; the exception text never does (MUST 25e)."""
+    c = getattr(e, "code", None)
+    return c if isinstance(c, str) and LS.DETAIL_RE.fullmatch(c) else None
+
+
 def guard(step, fn, *a, **k):
     """Run one step. Every refusal becomes a Stop with a fixed code; an exception's text is dropped (MUST 25e)."""
     try:
@@ -230,8 +236,8 @@ def guard(step, fn, *a, **k):
         raise
     except Refused as e:
         raise Stop(step, e.code)
-    except b.Refused:
-        raise Stop(step, "BROKER_REFUSED")
+    except b.Refused as e:
+        raise Stop(step, "BROKER_REFUSED", _refusal_words(e))
     except Exception:
         raise Stop(step, "INTERNAL_ERROR")
 

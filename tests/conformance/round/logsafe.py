@@ -18,7 +18,7 @@ import urllib.parse
 ID_RUN = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{8})(?:[0-9A-Fa-f]{24,}|-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})(?![0-9A-Fa-f])")
 CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,47}$")
 STEP_RE = re.compile(r"^[a-z][a-z0-9_.-]{1,39}$")
-DETAIL_RE = re.compile(r"[a-z0-9-]+( [a-z0-9-]+)?")
+DETAIL_RE = re.compile(r"(?!.{200})[a-z0-9-]+(?: [a-z0-9-]+){0,23}")   # fixed words, at most 24 and under 200 characters (the broker refusal code of #3060 names every non-empty check)
 MIN_MASK = 6
 
 

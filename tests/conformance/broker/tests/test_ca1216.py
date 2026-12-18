@@ -85,6 +85,24 @@ class RevokeByName(B4Case):
         self.assertEqual([(method, path == self.item) for _, method, path, _ in b.cf.calls],
                          [("GET", True), ("DELETE", True), ("GET", True), ("GET", False)])
 
+    def test_a_failed_delete_is_never_retried(self):
+        """pagefeather#3060: only an idempotent GET read is retried; a DELETE answered 503 gets no 2 s or 6 s read back-off (the token loop has its own, older retry of 5 s)."""
+        sleeps = []
+        b.SLEEP = lambda s: sleeps.append(s)
+        b.cf = FakeCF({("GET", self.item): ok({"name": STEM + "-cf"}), ("DELETE", self.item): (503, {}), ("GET", self.list_page): ok([], result_info={"total_pages": 1})})
+        try:
+            b.revoke_cf_by_name(STEM, self.mint, self.tid)
+        except b.Refused:
+            pass
+        self.assertNotIn(2, sleeps)   # the read back loop waits its own 5 s; the 2 s and 6 s of a read retry never appear
+        self.assertNotIn(6, sleeps)
+
+    def test_cf_read_only_reads(self):
+        b.SLEEP = lambda s: None
+        b.cf = FakeCF({("GET", "/x"): [(503, {}), (503, {}), (503, {}), ok([])]})
+        self.assertEqual(b.cf_read("t", "/x")[0], 503)   # three tries, then the failure stands
+        self.assertEqual([m for _, m, _, _ in b.cf.calls], ["GET", "GET", "GET"])
+
     def test_revoke_refuses_a_list_match_with_a_different_name_by_id(self):
         b.cf = FakeCF({
             ("GET", self.list_page): ok([{"id": self.tid, "name": STEM + "-cf"}],
