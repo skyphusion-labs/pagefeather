@@ -1,5 +1,7 @@
 # Results
 
+New runs go to `docs/results/runs/<issue>-<slug>.md`, one file per run. This file is the history. Do not add a section here.
+
 Each row is one deploy and one test run.
 
 The [KV checkout cache driver](../research/checkout-cache/README.md#run-kv) and [Redis checkout cache driver](../research/checkout-cache/README.md#run-redis) used the same [experimental runtime patch](../research/checkout-cache/adapter.patch) for the Azure MySQL comparison.

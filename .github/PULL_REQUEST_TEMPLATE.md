@@ -17,7 +17,7 @@ Closes #
 ## How you checked it
 
 - [ ] I ran the checks in CONTRIBUTING.md that match the files I changed
-- [ ] If a measured cell changed, I recorded the deploy and the test in `docs/results.md`
+- [ ] If a measured cell changed, I recorded the deploy and the test in a new `docs/results/runs/<issue>-<slug>.md` (not in `docs/results.md`)
 - [ ] CI is green, or I say below what is still running
 
 ## Checklist

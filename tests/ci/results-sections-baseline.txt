@@ -1,0 +1,33 @@
+## #1724 time to first site on PlanetScale (sprint psi1205, #1744)
+## #2231 time to first site, the Free start and the Paid start (sprint adopt1211, #1751)
+## #2311 every install door on Azure, time to first site (sprint az1212, #2300)
+## #1706 load on PlanetScale, approach A (sprint psa1206)
+## #1819 load on PlanetScale, WfP kind a (sprint psa1206)
+## #1837 load on Azure eastus, approach A (control, sprint azctl1206)
+## #2068 conformance on every tier (sprint cf1209)
+## #2232 RC2 conformance on Azure MySQL, Paid window W5 (sprint rc1212)
+## Bunny Edge Scripting with Azure MySQL
+## WooCommerce on Bunny Edge Scripting
+## Bunny Edge Scripting media storage
+## Automated Bunny Edge deployment
+## Approach A over Workers VPC and private Azure MySQL
+## Standalone Approach A and b-dosql on WordPress 7.2
+## WordPress plugin SMTP
+## WASIX engine smoke on Wasmer Edge
+## WASIX WordPress and WooCommerce on Azure MySQL
+## WASIX persistent volume across Wasmer releases
+## WASIX Wasmer uploads recovery over S3
+## WASIX Wasmer custom hostname and HTTPS
+## WASIX Wasmer-managed MySQL over TLS
+## WASIX Wasmer storefront and recovery
+## Persistent Azion staging
+## Azion Functions hosted probe
+## Private Aurora MySQL hosted edge probes
+## Hosted WordPress and WooCommerce on private Aurora MySQL
+## Vendor-neutral Aurora MySQL deployment retest
+## Preliminary Azure MySQL checkout cache measurements (#2869)
+## Packed standalone installs on Workers Free and Azure MySQL (#2956)
+## Azure MySQL checkout cache load test (#2872)
+## Standalone npm install resume (#2900)
+## npm CLI first run and partial removal (2026-12-18)
+## Standalone npm recovery (#2901)

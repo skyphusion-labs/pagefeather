@@ -118,6 +118,10 @@ always 1.
   post already trashed by another worker) against 18 of 18 with 1. Run more suites on more sites at once for speed, never
   more workers on one site.
 
+## Where a recorded run goes (#2993)
+
+A hand-recorded run is one new file, `docs/results/runs/<issue>-<slug>.md`. It holds one `## ` section (the heading names `#<issue>`), the prose, and the table of rows in the same six columns as [results.md](../results.md). `tests/ci/readme_conformance.py` reads those rows the same way as the rows of `docs/results.md`, so a run file feeds the README table. Do not add a section to `docs/results.md`; it is the history, and `tests/ci/results_runs.py` fails a new one. Keep no index of the run files. The conformance round's COLLECT job still appends its table rows to `docs/results.md` (TM-CA1216 MUST 24); that path is unchanged.
+
 ## Two more box-job kinds for sprint mr1214 (Part of #2548)
 
 - `SITE_KIND=paid-dosql` is b-dosql on Workers Paid (the "Paid DO" tier of `vps-run.sh`, `PF_TIER="Paid DO"`): `deploy/deploy.sh VARIANT=b-dosql`, a standalone Worker with the Durable Object SQLite, no MySQL, state in R2 like approach A, no WfP stack names. `SITE_KIND=b-dosql` stays the WfP tier. The rc1212 rows ran only the WfP one (b13); the Paid DO rows of sb1120 (#759) were run by hand. The wp arm loads the sample store with `load-sample-store.sh SITE_SOURCE=deploy`; `WP_STORE=preloaded` is refused. Not run live yet: the first run is the proof.

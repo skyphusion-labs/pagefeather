@@ -46,7 +46,8 @@ The matrix is only useful if a reader can trust each cell. These rules keep it t
 
 * A cell is **measured** only after a real deploy on that plan and a test in
   `tests/`. Record the command, the date, the Wrangler version, and the result
-  in `docs/results.md`.
+  in a new file `docs/results/runs/<issue>-<slug>.md` (see "What measured means" in `AGENTS.md`).
+  `docs/results.md` is the history; do not add a section to it.
 * Documentation, or a third-party claim, is not a measurement.
 * A failed deploy is a result. Record it. Do not delete a cell because it
   failed.
@@ -87,7 +88,7 @@ for them. When you write one:
 ### Texts that stay terse on purpose
 
 Runbooks and operator docs (for example `docs/guide/operator.md` and `docs/engineering/releasing.md`), design notes
-(`docs/design-*`, `docs/approach-*`), the measurement record (`docs/results.md`,
+(`docs/design-*`, `docs/approach-*`), the measurement record (`docs/results.md`, `docs/results/runs/`,
 `docs/research/admin-memory-matrix.md` and the like), and issues and pull requests between maintainers stay
 short and direct. Their readers already have the context and need the facts fast, often while
 something is broken. There, lead with the answer and use short imperative sentences.

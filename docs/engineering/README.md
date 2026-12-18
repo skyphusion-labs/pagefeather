@@ -50,7 +50,7 @@ Browser Run is the default suite browser for wp and wc. It is not valid for the 
 
 ## How a cell becomes measured
 
-Put a deploy script and a test in `tests/<id>/`. Deploy to an account on the plan named in the column. Run the test and record the command, date, Wrangler version and result in [results.md](../results.md). Then change the mark and link the result.
+Put a deploy script and a test in `tests/<id>/`. Deploy to an account on the plan named in the column. Run the test and record the command, date, Wrangler version and result in a new file in `docs/results/runs/` (see [results.md](../results.md)). Then change the mark and link the result.
 
 ## Current paths
 

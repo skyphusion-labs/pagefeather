@@ -2098,9 +2098,14 @@ jobs:
           python3 -I tests/ci/doc_links.py .
       - name: README conformance table matches docs/results.md (#1541)
         # tests/ci/readme_conformance.py regenerates the block between the conformance markers
-        # from the results rows; --check fails on a hand edit or a changed row. The test plants both.
+        # from the results rows (docs/results.md and docs/results/runs/*.md, #2993); --check fails on a
+        # hand edit or a changed row. tests/ci/results_runs.py refuses a bad run file name or shape and
+        # a new section in docs/results.md (a new run is a new file, so two PRs never conflict).
+        # The tests plant each failure and the two-branch merge.
         run: |
           python3 -I tests/ci/readme_conformance_test.py
+          python3 -I tests/ci/results_runs_test.py
+          python3 -I tests/ci/results_runs.py .
           python3 -I tests/ci/readme_conformance.py --check README.md docs/results.md
       - name: Latency run files are strict (#2995)
         # tests/ci/latency_rows.py is the one reader of docs/results/latency/<tag>.md. The check passes when the
