@@ -715,7 +715,10 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       return 0;
     } catch (e) {
       const disabled = await call(ctx, 'POST', `/accounts/${ctx.acct}/workers/scripts/${a.name}/subdomain`, { enabled: false }, true);
-      throw new Error(`Restore to ${a.name} stopped. ${disabled.ok ? 'Cloudflare accepted disabling the workers.dev route.' : 'Check the workers.dev route before using the site.'} Inspect the partial target before removing or retrying. ${e.message}`);
+      const cleanup = a.kind === 'a'
+        ? `To discard the partial target, run pagefeather worker remove ${a.name}. Check for leftover R2 and KV resources. Use a fresh, empty MySQL database for the next restore. Remove the partial schema separately only after confirming it is safe to discard.`
+        : `To discard the partial target and its SQLite data, run pagefeather worker remove ${a.name} --delete-data. Check for leftover R2 objects.`;
+      throw new Error(`Restore to ${a.name} stopped. ${disabled.ok ? 'Cloudflare accepted disabling the workers.dev route.' : 'Check the workers.dev route before using the site.'} Inspect the partial target. ${cleanup} ${e.message}`);
     }
   }
   return finishAdd(a, env, io, { sub, origin, spike, adminPassword, versionsOn, onboarded, onInstallStart });

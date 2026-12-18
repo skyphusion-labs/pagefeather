@@ -337,6 +337,12 @@ pagefeather worker rollback blog --version <version-id> --keep-data
 
 Backup checks the database export and every R2 upload. The manifest records
 hashes and sizes, and the site inspection record goes in the site's R2 bucket.
+The same Cloudflare token writes that record. A `verified` result from
+`worker doctor <name> --backup` reports the last check recorded in R2.
+It does not check that the local directory still exists. The hashes are
+stored with the data. They detect corruption but cannot prove that nobody
+changed both the data and the manifest. Restore only from a trusted copy.
+
 The Cloudflare token needs Workers reads and R2 object reads and writes for
 backup. Restore needs standalone deployment and storage permissions. The backup
 contains database data and files under `uploads/`. Site code and settings come
@@ -359,8 +365,20 @@ database views, triggers, and routines require a provider backup.
 
 The first npm format handles SQLite import records up to 1.5 MiB, database
 exports up to 256 MiB, and REST media objects up to 300 MB each. The backup
-refuses encrypted or explicitly content-encoded media objects. If a restore
-fails after provisioning, inspect the fresh target before retrying. The
-command reports partial failure and attempts to disable its workers.dev
-route. Rollback changes the Worker deployment while preserving the bound
-database and media.
+refuses encrypted or explicitly content-encoded media objects.
+
+If restore fails after provisioning, the CLI tries to disable the target's
+workers.dev route. Check that the route is off. Inspect the target before
+you discard anything. The Worker, R2 bucket and any KV namespace can remain.
+For MySQL, run `pagefeather worker remove <target>` to discard the Worker.
+For SQLite, add `--delete-data` only if you can discard the target database.
+Check the removal output for retained storage. Remove it only if unshared.
+
+Worker removal leaves Hyperdrive and MySQL intact. An import can leave a
+partly populated database. Use a fresh, empty target database and matching
+Hyperdrive configuration for the next restore. Drop the partial schema
+separately only after you confirm it is disposable and distinct from the
+source. Use a new token file.
+
+Rollback changes only the Worker deployment. It keeps the database and
+media. It cannot reverse schema changes or Durable Object migrations.

@@ -10,7 +10,7 @@ import { copyPackage, repoRoot, harness } from './lib.mjs';
 
 const { ok, done } = harness();
 const T = (f) => join(repoRoot, 'tests', 'package', f);
-const testRun = (file, copy) => spawnSync(process.execPath, [T(file)], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
+const testRun = (file, copy, args = []) => spawnSync(process.execPath, [T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
 
 // edits: [[file, from, to]]. extra(copy): optional planted files.
 function mutant(label, file, edits, extra) {
@@ -23,7 +23,7 @@ function mutant(label, file, edits, extra) {
       writeFileSync(p, s.replace(from, to));
     }
     if (extra) extra(copy);
-    const r = testRun(file, copy);
+    const r = testRun(file, copy, file === 'standalone-test.mjs' ? ['--fail-fast'] : []);
     ok(`${label}: ${file} goes RED`, r.status !== 0 && /^FAIL /m.test(r.stdout), `status ${r.status}; ${(r.stdout + r.stderr).slice(-300)}`);
   } finally { rmSync(copy, { recursive: true, force: true }); }
 }
@@ -233,5 +233,21 @@ mutant('worker rollback accepts a different resource binding', SA, [[recovery,
   'if (resourceBindings(candidate.result.resources.bindings) !== resourceBindings(active.bindings)) {', 'if (false) {']]);
 mutant('worker restore accepts MySQL wildcard grants', SA, [['deploy/provision/recovery-mysql.mjs',
   'const scopes = new Set([literal]);', 'const scopes = new Set([literal, config.database]);']]);
+
+const mysql = 'deploy/provision/recovery-mysql.mjs';
+mutant('worker restore accepts a nonempty schema', SA, [[mysql,
+  'if ((await listTables()).length)', 'if (false)']]);
+mutant('worker restore skips its pre-provisioning target check', SA, [[SF,
+  'await mysql.checkTarget(backup.manifest.database);', '']]);
+mutant('worker restore ignores the Hyperdrive host', SA, [[mysql,
+  'env.MYSQL_HOST?.toLowerCase() !== host.toLowerCase() || ', '']]);
+mutant('worker restore ignores the Hyperdrive database', SA, [[mysql,
+  ' || env.MYSQL_DATABASE !== database', '']]);
+mutant('worker restore ignores the Hyperdrive port', SA, [[mysql,
+  '|| String(env.MYSQL_PORT || DEFAULT_PORT) !== String(port)', '']]);
+mutant('worker restore ignores a restored table count mismatch', SA, [[mysql,
+  'if (!countsEqual(backup.counts, await count(await wpTables())))', 'if (false)']]);
+mutant('worker rollback skips the active deployment poll', SA, [[recovery,
+  'if (!(await readActive()))', 'if (false)']]);
 
 done();

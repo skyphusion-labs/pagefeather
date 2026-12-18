@@ -7,7 +7,13 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { copyPackage, imp, pkgRoot, harness } from './lib.mjs';
 
-const { ok, done } = harness();
+const { ok: check, done } = harness();
+// A killed mutant needs no more native client launches. Controls and the
+// regular suite still run every assertion.
+function ok(name, condition, why) {
+  check(name, condition, why);
+  if (!condition && process.argv.includes('--fail-fast')) done();
+}
 process.env.CF_RETRY_BASE_S = '0'; // the stand-in answers 5xx on purpose; the retry waits would only slow the suite
 const sa = await imp('deploy/provision/standalone.mjs');
 const shell = await imp('bin/shell.mjs');
@@ -1324,43 +1330,16 @@ for (const part of ['record', 'upload marker', 'missing record']) {
 }
 
 // #2901: recovery uses the owned site's database and media, and keeps data during Worker rollback.
-{
-  const tokenFile = join(work, 'recovery.token');
-  writeFileSync(tokenFile, 'site-recovery-fixture-token\n', { mode: 0o600 });
-  const archive = join(work, 'recovery-backup');
-  const cf = makeCf();
-  seed(cf, 'blog', [sa.TAG], WP);
+function recoveryMedia(cf, sourceBucket) {
   const fetchImpl = cf.fetchImpl;
   const binary = Buffer.from([0, 1, 255]);
-  const media = new Map([['pf-sa-blog-media', new Map([['uploads/dog.txt', binary]])]]);
+  const media = new Map([[sourceBucket, new Map([['uploads/dog.txt', binary]])]]);
   const getBucket = (bucket) => {
     if (!media.has(bucket)) media.set(bucket, new Map());
     return media.get(bucket);
   };
-  let wrongBinding = false;
-  const metadata = [
-    { sql: 'CREATE TABLE wp_posts (ID INTEGER)' },
-    { sql: 'CREATE TABLE wp_options (ID INTEGER)' },
-    { sql: 'CREATE TABLE wp_users (ID INTEGER)' },
-    { sql: 'INSERT INTO "wp_posts" ("ID") VALUES (?)', params: [1] },
-    { end: true, rows: 1 },
-  ].map((line) => JSON.stringify(line)).join('\n') + '\n';
-  let selected = 'v1';
-  cf.fetchImpl = async (url, init) => {
+  const mediaFetch = async (url, init) => {
     const urlPath = new URL(url).pathname;
-    if (urlPath.endsWith('/deployments')) {
-      if (init.method === 'POST') {
-        selected = JSON.parse(init.body).versions[0].version_id;
-        cf.calls.push('POST deployment');
-        return new Response(JSON.stringify({ success: true }));
-      }
-      return new Response(JSON.stringify({ result: { deployments: [{ created_on: '2026-12-17T00:00:00Z', versions: [{ version_id: selected, percentage: 100 }] }] } }));
-    }
-    if (urlPath.includes('/versions/')) {
-      const bindings = wrongBinding && !urlPath.endsWith('/v1')
-        ? [{ ...WP[0], class_name: 'AnotherRuntime' }, ...WP.slice(1)] : WP;
-      return Response.json({ result: { resources: { bindings } } });
-    }
     const match = urlPath.match(/\/r2\/buckets\/([^/]+)\/objects(?:\/(.*))?$/);
     if (!match) return fetchImpl(url, init);
     const objects = getBucket(match[1]);
@@ -1376,6 +1355,43 @@ for (const part of ['record', 'upload marker', 'missing record']) {
       return Response.json({ success: true });
     }
     return objects.has(key) ? new Response(objects.get(key), { headers: { etag: key.startsWith('_snapshots/') ? 'W/"fixture"' : '"fixture"' } }) : new Response(null, { status: 404 });
+  };
+  return { binary, getBucket, mediaFetch };
+}
+
+{
+  const tokenFile = join(work, 'recovery.token');
+  writeFileSync(tokenFile, 'site-recovery-fixture-token\n', { mode: 0o600 });
+  const archive = join(work, 'recovery-backup');
+  const cf = makeCf();
+  seed(cf, 'blog', [sa.TAG], WP);
+  const { binary, getBucket, mediaFetch } = recoveryMedia(cf, 'pf-sa-blog-media');
+  let wrongBinding = false;
+  const metadata = [
+    { sql: 'CREATE TABLE wp_posts (ID INTEGER)' },
+    { sql: 'CREATE TABLE wp_options (ID INTEGER)' },
+    { sql: 'CREATE TABLE wp_users (ID INTEGER)' },
+    { sql: 'INSERT INTO "wp_posts" ("ID") VALUES (?)', params: [1] },
+    { end: true, rows: 1 },
+  ].map((line) => JSON.stringify(line)).join('\n') + '\n';
+  let selected = 'v1';
+  let stale = true;
+  cf.fetchImpl = async (url, init) => {
+    const urlPath = new URL(url).pathname;
+    if (urlPath.endsWith('/deployments')) {
+      if (init.method === 'POST') {
+        selected = JSON.parse(init.body).versions[0].version_id;
+        cf.calls.push('POST deployment');
+        return new Response(JSON.stringify({ success: true }));
+      }
+      return new Response(JSON.stringify({ result: { deployments: [{ created_on: '2026-12-17T00:00:00Z', versions: [{ version_id: stale ? 'v1' : selected, percentage: 100 }] }] } }));
+    }
+    if (urlPath.includes('/versions/')) {
+      const bindings = wrongBinding && !urlPath.endsWith('/v1')
+        ? [{ ...WP[0], class_name: 'AnotherRuntime' }, ...WP.slice(1)] : WP;
+      return Response.json({ result: { resources: { bindings } } });
+    }
+    return mediaFetch(url, init);
   };
   const pub = async (url, init) => {
     if (new URL(url).pathname === '/_dbcounts') return Response.json({ rows: { wp_posts: 1, wp_options: 0, wp_users: 0 } });
@@ -1425,6 +1441,11 @@ for (const part of ['record', 'upload marker', 'missing record']) {
   ok('rollback rejects a prior version that changes the database binding', selected === 'v1'
     && /changes resource bindings/.test(unsafe.thrown?.message || unsafe.err));
   wrongBinding = false;
+  const pending = await go(['rollback', 'blog', '--version', prior, '--keep-data'], cf);
+  ok('rollback refuses success while the old deployment remains active',
+    selected === prior && /not yet confirmed active/.test(pending.thrown?.message || ''));
+  selected = 'v1';
+  stale = false;
   const rollback = await go(['rollback', 'blog', '--version', prior, '--keep-data'], cf);
   ok('rollback deploys the requested version without touching data',
     rollback.code === 0 && selected === prior && JSON.parse(rollback.out).data === 'retained', rollback.err);
@@ -1467,7 +1488,7 @@ if (paths.basename(exe) === 'mysqldump') {
   } else if (sql === 'SELECT @@GLOBAL.partial_revokes') {
     process.stdout.write('0\n');
   } else if (sql.startsWith('SELECT COUNT(*)')) {
-    process.stdout.write('1\n');
+    process.stdout.write(current === 'dest_db' && fs.existsSync(loaded + '.mismatch') ? '2\n' : '1\n');
   } else process.exit(94);
 }
 `;
@@ -1483,8 +1504,20 @@ if (paths.basename(exe) === 'mysqldump') {
     } };
     const nativeEnv = { MYSQL_HOST: 'mysql.example.test', MYSQL_DATABASE: 'source_db',
       MYSQL_USER: 'fixture', MYSQL_PASSWORD: fixturePassword, MYSQL_SSL_CA: join(work, 'fixture-ca.pem') };
-    const dump = await withRecoveryMysql(ctx, HD, nativeEnv, (mysql) => mysql.dump());
-    const { data, ...record } = dump;
+    const cf = makeCf();
+    seed(cf, 'mystore', [sa.TAG], A);
+    const { binary, getBucket, mediaFetch } = recoveryMedia(cf, 'pf-sa-mystore-media');
+    const routes = [];
+    cf.fetchImpl = async (url, init) => {
+      if (url.includes('/hyperdrive/configs/')) return ctx.fetchImpl(url);
+      if (url.endsWith('/subdomain') && init.method === 'POST') routes.push([url, JSON.parse(init.body).enabled]);
+      return mediaFetch(url, init);
+    };
+    const archive = join(work, 'mysql-backup');
+    const backup = await go(['backup', 'mystore', '--out', archive, '--writes-paused'], cf, { env: { ...baseEnv, ...nativeEnv } });
+    ok('MySQL backup saves data and media from the bound origin', backup.code === 0 && JSON.parse(backup.out).objects === 1,
+      backup.thrown?.message || backup.err);
+    const record = JSON.parse(readFileSync(join(archive, 'manifest.json'))).database;
     const sameOrigin = await withRecoveryMysql(ctx, HD, nativeEnv, (mysql) => mysql.checkTarget(record)).catch((e) => e);
     ok('MySQL recovery rejects the backup source as a restore target', /different database/.test(sameOrigin?.message || ''));
     const targetEnv = { ...nativeEnv, MYSQL_DATABASE: 'dest_db' };
@@ -1492,12 +1525,33 @@ if (paths.basename(exe) === 'mysqldump') {
     const unscoped = await withRecoveryMysql(ctx, destination, targetEnv, (mysql) => mysql.checkTarget(record)).catch((e) => e);
     ok('MySQL recovery refuses a grant with a wildcard database name', /grants are limited/.test(unscoped?.message || ''));
     rmSync(wildcardGrant);
-    await withRecoveryMysql(ctx, destination, targetEnv, (mysql) => mysql.restore(data, record));
+    const restore = (name, overrides = {}) => go(['restore', name, '--from', archive, '--hyperdrive', destination,
+      '--placement', 'none', '--token-file', join(work, name + '.token'), '--keep-source'], cf,
+    { env: { ...baseEnv, ...targetEnv, ...overrides } });
+    for (const [key, value] of Object.entries({ MYSQL_HOST: 'other.example.test', MYSQL_DATABASE: 'other', MYSQL_PORT: '3307' })) {
+      const before = cf.writes().length;
+      const wrong = await restore('wrong', { [key]: value });
+      ok('restore rejects mismatched ' + key + ' before provisioning',
+        /must match the selected Hyperdrive origin/.test(wrong.thrown?.message || '') && cf.writes().length === before);
+    }
+    writeFileSync(loaded + '.mismatch', 'yes');
+    const partial = await restore('partial');
+    const message = partial.thrown?.message || partial.err;
+    ok('MySQL restore disables a partial target and explains cleanup after a count mismatch',
+      /table counts do not match/.test(message) && message.includes('worker remove partial') && message.includes('empty MySQL')
+      && routes.some(([url, enabled]) => url.endsWith('/partial/subdomain') && enabled === false)
+      && cf.scripts.has('partial') && existsSync(loaded), message);
+    const beforeRetry = cf.writes().length;
+    const existing = await restore('occupied');
+    ok('MySQL recovery rejects a nonempty target schema before provisioning',
+      /fresh, empty database/.test(existing.thrown?.message || '') && cf.writes().length === beforeRetry);
+    rmSync(loaded);
+    rmSync(loaded + '.mismatch');
+    const restored = await restore('recovered');
     ok('MySQL recovery verifies source and restored table counts with scoped client credentials',
-      dump.counts.wp_posts === 1 && existsSync(loaded));
-    const existing = await withRecoveryMysql(ctx, destination, { ...nativeEnv, MYSQL_DATABASE: 'dest_db' },
-      (mysql) => mysql.checkTarget(record)).catch((e) => e);
-    ok('MySQL recovery rejects a nonempty target schema', /fresh, empty database/.test(existing?.message || ''));
+      restored.code === 0 && record.counts.wp_posts === 1 && existsSync(loaded) && restored.installs.length === 0
+      && routes.some(([url, enabled]) => url.endsWith('/recovered/subdomain') && enabled === true)
+      && getBucket('pf-sa-recovered-media').get('uploads/dog.txt')?.equals(binary), restored.thrown?.message || restored.err);
   } finally { process.env.PATH = before; }
 }
 
