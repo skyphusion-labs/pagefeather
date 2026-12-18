@@ -436,8 +436,9 @@ jobs:
           echo "no process substitution in the macOS-run scripts"
           tests/ci/no-process-sub-test.sh
       - name: Merge queue gate (#1070)
-        # approval-at-head.yml reads the PR and head sha from the queue branch name. This runs the
-        # REAL parse block on good and bad refs, and checks the three workflows answer merge_group.
+        # The queue-ref parser lives in the org reusable (.github#77). This pins the SHAPE of the
+        # caller (one job, no if, no needs, no with, 40 hex pin, same pin on the retrigger-run)
+        # and checks the workflows answer merge_group (TM-MQ1219 N1, N2, M1).
         run: tests/ci/merge-group-ref-test.sh
       - name: opcache-build path decision sees a renamed file (#2643)
         # opcache-build.yml decides from git diff --name-only; without --no-renames a file moved out of runtime/ lists only

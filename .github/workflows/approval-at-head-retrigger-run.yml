@@ -19,7 +19,7 @@ jobs:
     permissions:
       contents: read
       actions: write
-    uses: skyphusion-labs/.github/.github/workflows/approval-at-head-retrigger-run-reusable.yml@b98f79fdb3d6b0b04f1cba0e2fbfe429f14bc71d
+    uses: skyphusion-labs/.github/.github/workflows/approval-at-head-retrigger-run-reusable.yml@21982b69e2e056bc2282b81133ae6528b841ab9e
     with:
       run_id: ${{ github.event.workflow_run.id }}
       head_sha: ${{ github.event.workflow_run.head_sha }}
