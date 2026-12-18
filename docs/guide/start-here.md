@@ -1,8 +1,8 @@
 # Start here: put a WordPress site on Cloudflare
 
-**The short version.** Pagefeather runs WordPress on your own Cloudflare account. When the 0.6.0 npm release is available, use the [packaged SQLite install](#install-one-wordpress-site-with-npm-on-workers-paid). For the source install below, set up Cloudflare in 6 steps in your browser, then copy and paste 11 command lines on macOS or 15 on Linux. (A line with `&&` or a pipe counts as one. The count is the lines in the code blocks of steps 2, 3, 4 and 5.) There is no one-click installer for a single site yet ([#401](https://github.com/skyphusion-labs/pagefeather/issues/401)). If you have used cPanel and SSH, or a LAMP server, you can do this. On a 2 vCPU, 2 GB Ubuntu 24.04 box, the commands took 316 seconds, about 5 minutes, from the first `apt-get update` to the admin password. The deploy (step 4) was 255 seconds of that. A slower computer takes longer ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870), row `plain1`, pi1211 stranger run). This page has three parts: how to install, how to log in, and what the limits are.
+**The short version.** Pagefeather runs WordPress on your own Cloudflare account. When the 0.6.0 npm release is available, use the [packaged SQLite install](#install-one-wordpress-site-with-npm). For the source install below, set up Cloudflare in 6 steps in your browser, then copy and paste 11 command lines on macOS or 15 on Linux. (A line with `&&` or a pipe counts as one. The count is the lines in the code blocks of steps 2, 3, 4 and 5.) There is no one-click installer for a single site yet ([#401](https://github.com/skyphusion-labs/pagefeather/issues/401)). If you have used cPanel and SSH, or a LAMP server, you can do this. On a 2 vCPU, 2 GB Ubuntu 24.04 box, the commands took 316 seconds, about 5 minutes, from the first `apt-get update` to the admin password. The deploy (step 4) was 255 seconds of that. A slower computer takes longer ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870), row `plain1`, pi1211 stranger run). This page has three parts: how to install, how to log in, and what the limits are.
 
-## Install one WordPress site with npm on Workers Paid
+## Install one WordPress site with npm
 
 This path requires Pagefeather 0.6.0 with the pinned SQLite bundle. If npm
 still lists 0.5.0, use the [source install](#1-how-do-i-install-it) below.
@@ -10,7 +10,8 @@ The published 0.5.0 package refuses an SQLite install without a local build
 ([install check](https://github.com/skyphusion-labs/pagefeather/issues/2956)).
 
 Use this path for a small WordPress site with built-in SQLite. You need Node.js
-22 or later, a Workers Paid account with a workers.dev name, and R2 enabled.
+22 or later, a Workers Free or Workers Paid account with a workers.dev name,
+and R2 enabled. Free runs plain WordPress with the [plan limits below](#free-or-paid).
 Make a Cloudflare API token for that account using [step 1](#step-1-set-up-cloudflare-in-your-browser).
 For the npm command, give the token Workers Scripts Edit, Workers R2 Storage
 Edit, and Workers KV Storage Edit. The CLI creates a KV namespace for the
@@ -38,10 +39,11 @@ deletes the SQLite database with the Worker. The command can leave media or
 cache in place if Cloudflare reads cannot prove they are safe to delete.
 See [npm removal limits](limits.md#the-npm-package-npx-pagefeather).
 
-The npm SQLite path was exercised on Workers Paid
-([packaged install evidence](https://github.com/skyphusion-labs/pagefeather/pull/2933#issuecomment-7825598349)).
-For Workers Free, use the [measured source install](#1-how-do-i-install-it)
-below. Choose [MySQL on Workers Paid](start-paid.md) for a WooCommerce store.
+The packed release preview served WordPress on both
+[Workers Free](https://github.com/skyphusion-labs/pagefeather/issues/2956#issuecomment-7826904438)
+and [Workers Paid](https://github.com/skyphusion-labs/pagefeather/pull/2933#issuecomment-7825598349).
+The tests used disposable sites. Choose [MySQL on Workers Paid](start-paid.md)
+for a WooCommerce store.
 
 ## At a glance
 
@@ -139,7 +141,7 @@ If you will import an existing site, install the PHP CLI with SQLite support bef
 
 ### Step 3: get the code
 
-These steps build one site from a clone. For the packaged SQLite bundle, see [Install one WordPress site with npm on Workers Paid](#install-one-wordpress-site-with-npm-on-workers-paid). For a SaaS zone, see [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone).
+These steps build one site from a clone. For the packaged SQLite bundle, see [Install one WordPress site with npm](#install-one-wordpress-site-with-npm). For a SaaS zone, see [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone).
 
 ```sh
 git clone https://github.com/skyphusion-labs/pagefeather.git
