@@ -19,10 +19,10 @@ WOO_SHA256=5317434cb381b5fdc7c1dd6ee258324f08c390976aaf8d1199f2a0e9a3ab8586
 cache=build/cache
 mkdir -p "$cache"
 
-if [ ! -f "$cache/wordpress-$WP_VERSION.zip" ]; then
-  fetch_retry "https://wordpress.org/wordpress-$WP_VERSION.zip" "$cache/wordpress-$WP_VERSION.zip"
-  fetch_retry "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" "$cache/wordpress-$WP_VERSION.zip.sha1"
-fi
+# The zip and its .sha1 have separate guards: a run that got the zip but ran out of retries on the .sha1 must fetch
+# only the .sha1 next time, not skip both and fail on the missing file for good.
+[ -f "$cache/wordpress-$WP_VERSION.zip" ] || fetch_retry "https://wordpress.org/wordpress-$WP_VERSION.zip" "$cache/wordpress-$WP_VERSION.zip"
+[ -f "$cache/wordpress-$WP_VERSION.zip.sha1" ] || fetch_retry "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" "$cache/wordpress-$WP_VERSION.zip.sha1"
 [ "$(cat "$cache/wordpress-$WP_VERSION.zip.sha1")" = "$WP_SHA1" ] || { echo "build.sh: wordpress.org's sha1 for $WP_VERSION is not WP_SHA1" >&2; exit 1; }
 echo "$WP_SHA1  $cache/wordpress-$WP_VERSION.zip" | shasum -a 1 -c - >/dev/null
 if [ ! -d "$cache/sqlite-database-integration" ]; then
