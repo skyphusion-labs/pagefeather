@@ -1086,7 +1086,12 @@ addsite() {  # addsite <site> <suite>
   if [ $rc = 0 ] && standalone; then   # the positive control for the state read-back at teardown (MUST 13): the probe must SEE the state now
     [ "$(state_code "$s")" = 200 ] || { log "state probe: the state object of $s does not read 200 after the deploy: a 404 at teardown would prove nothing"; jobfail "state probe has no positive control on $s"; }
   fi
-  [ $rc = 0 ] || jobfail "site add $s failed (exit $rc) class=$(add_log_class "$O/add-$s.log")${ADD_CLASS1:+ class1=$ADD_CLASS1}"   # pagefeather#3026: the class word is the only channel for the add log's cause
+  if [ $rc != 0 ]; then   # pagefeather#3026: the class word is the only channel for the add log's cause; pagefeather#3055: exit 42 is the job's own grants guard (the add log is the log of a deploy that PASSED), pagefeather#3054: class1 only from the fixed list
+    local cls c1=""
+    if [ $rc = 42 ]; then cls=grants-job; else cls=$(add_log_class "$O/add-$s.log"); fi
+    case ${ADD_CLASS1:-} in grants-404|grants-5xx|grants-other|wrangler|mysql|timeout|empty|other) c1=" class1=$ADD_CLASS1";; esac
+    jobfail "site add $s failed (exit $rc) class=$cls$c1"
+  fi
   # RV-1685 m1, m4: on a MySQL tier ANY failed or refused add stops the tier (deploy/wfp/site answers 2 after it removed a refused
   # site, 1 when that remove did not finish, 42 only inside site.sh; the exit code is not the test) and the site comes down NOW
   if [ $rc != 0 ] && mysql_tier; then : > "$ROOT/tier.stop"; failed_site_remove "$s"; fi
