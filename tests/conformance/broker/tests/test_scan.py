@@ -1,3 +1,4 @@
+import importlib.util
 import shutil, io, os, re, subprocess, sys, tarfile, tempfile, unittest
 from _h import b, B4Case, OUT
 
@@ -41,6 +42,40 @@ class Families(B4Case):
 
     def hits(self, data):
         return b.scan_patterns(data)
+
+    def test_real_redaction_clears_password_pattern_hits(self):
+        spec = importlib.util.spec_from_file_location("conformance_redact", os.path.join(OUT, "..", "redact.py"))
+        redact = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(redact)
+        value = "fixture123"
+        cases = (
+            ("password: {}", "password-assign", False),
+            ("{{ password: '{}' }}", "password-assign", False),
+            ('DB_PASSWORD="{}";', "password-assign", False),
+            ("DB_PASSWORD='{}'", "password-assign", False),
+            ("--password={}", "password-assign", False),
+            ('{{"password": "{}"}}', "json-password-key", False),
+            (r'\"password\": \"{}\"', "password-assign", False),
+            (r"\'passwd\': \'{}\'", "password-assign", False),
+            ("?password={}&mode=test", "password-assign", False),
+            ('"AZ_MYSQL_ADMIN_PASSWORD": "{}"', "az-admin-password-assign", False),
+            ("AZ_MYSQL_ADMIN_PASSWORD={}", "az-admin-password-assign", False),
+            ("AZ_PW={}", "password-assign", True),
+            ("DB_PWD={}", "password-assign", False),
+            ("define('DB_PASSWORD', '{}');", "php-define-password", True),
+            ('define("DB_PASSWORD", "{}");', "php-define-password", True),
+        )
+        for template, family, use_known_value in cases:
+            with self.subTest(template=template):
+                raw = template.format(value)
+                self.assertIn(family, self.hits(raw.encode()))
+                if use_known_value:
+                    raw, count = redact.mask_values(raw, redact.all_forms([value]))
+                    self.assertEqual(count, 1)
+                redacted, count = redact.redact_text(raw)
+                self.assertEqual(count, int(not use_known_value))
+                self.assertEqual(redacted, template.format("***"))
+                self.assertEqual(self.hits(redacted.encode()), {})
 
     def test_mysql_url_login(self):
         for d in (b"mysql://admin:Secret12345@h.mysql.database.azure.com:3306/db", b"mysqli://u:p@host", b"mariadb://root:s3cr3t@127.0.0.1/x", b"MySQL://U:P@h", b"url='mysql://a:b@c'", b"mysql://a:p%40ss@h"):
@@ -335,6 +370,7 @@ class SelfTest(B4Case):
     def test_selftest_goes_red_on_each_class_of_defect(self):
         muts = [
             ("a family regex that cannot match", 'rb"\\b(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://', 'rb"\\bNEVER(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://'),
+            ("assignment markers counted as values", '_ASSIGN_NOT_MARKER = rb"(?!(?P<quote>', '_ASSIGN_NOT_MARKER = rb"(?!NEVER(?P<quote>'),
             ("the mysql url scheme widening removed", 'rb"\\b(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://', 'rb"\\b(?:mysql|mysqli|mariadb)://'),
             ("a forbidden name dropped", '"onboard.env*", "backend.hcl*", ', '"onboard.env*", '),
             ("a json password key widened back to password only", 'rb"\\"[^\\"\\\\]*password\\"\\s*:', 'rb"\\"password\\"\\s*:'),
