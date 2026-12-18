@@ -47,3 +47,17 @@ bash "$bench/bench.sh" redis "$checkout" "$site" > redis.jsonl
 ```
 
 Keep the raw logs in the scratch directory. Remove synthetic order IDs and isolate identifiers before sharing logs. After the run, destroy the disposable Worker stack, Azure server, and Upstash database.
+
+## Compare checkout under load
+
+Pin both arms to the same commit. Set `BENCH_SHA` to the full commit SHA when using a newer revision. Apply the adapter to that checkout and verify that both Worker versions use the same code, Hyperdrive configuration and selected cache groups.
+
+Seed the fixture once with `BENCH_SEED_ONLY=1`. Alternate backend order across pairs of blocks, such as KV, Redis, Redis, KV. Allow the Worker deployment to settle before running another block. Use these settings with the launcher for each block:
+
+- `BENCH_CHECKOUT_ONLY=1` measures just WooCommerce cart and checkout requests.
+- `BENCH_BLOCK` labels the block in the output.
+- `BENCH_CHECKOUT_MODE=serial` uses one shopper at a time. `concurrent` uses four separate shopper sessions.
+- `BENCH_CHECKOUT_WARMUPS=4` runs four unmeasured checkouts before the sample.
+- `BENCH_CHECKOUT_SAMPLES=20` runs 20 measured checkouts per block and mode.
+
+Run both modes for both cache backends. The driver checks the active backend before measuring and verifies each order after the timed requests. The sample records each cart step, checkout submission, total time, and per-request cache and database counters. Use a dedicated Redis database with only `theme_json` cached for this adapter. The load sample omits order and isolate IDs.

@@ -1412,6 +1412,40 @@ Limits of this section. Each row is one run, by one operator, on one Cloudflare 
 | Free, fixed first-run candidate | Workers Free | 2026-12-18 | not recorded | Packed CLI, `worker add <name>`, combining `d5120f5e` with the #2957 change at `19d4fae6`, published engine pin. | PASS. The test reply to the install request was made unreadable on purpose. The CLI verified admin login with the saved file and exited 0. A separate request read the default post. Both credential files had mode 600. Provider reads confirmed both Free test Workers and their storage absent, and the test token was revoked. Limit: one run; the unreadable reply was injected, not a natural fault. Source: the Workers Free result comment. |
 | Azure, packaged onboarding and install | Production Workers Paid account with Hyperdrive and a temporary Burstable Azure MySQL server | 2026-12-18 | not recorded | Packed CLI: `onboard azure`, then `worker add --kind a`; packed source `aefed212` plus `19d4fae6`, published engine pin. | PASS. Both commands exited 0. `onboard azure` created a fresh schema, a scoped MySQL user and a Hyperdrive configuration. Separate SQL and provider reads verified the grants, the origin and `VERIFY_IDENTITY` TLS mode. Admin login and the object-cache versions checks passed. An independent unauthenticated request found the default post. Worker, R2 bucket, KV cache, Hyperdrive configuration, schema and user read back absent; Azure confirmed the temporary resource group and server absent. Limit: one run on a temporary server; the first fixture server rejected its stored admin credential (MySQL 1045) and was not used. Source: the Azure result comment. |
 
+## Azure MySQL checkout cache load test (#2872)
+
+Standalone Approach A ran WordPress 7.2 and WooCommerce 11.2.1 on main `1a645eab6d51cc6427a625e3e6e0115984a742bc` with the [checkout cache adapter](../research/checkout-cache/adapter.patch). Both backends used the same synthetic store, Hyperdrive configuration, and Azure MySQL `8.0.46-azure` server. The server was General Purpose Standard_D2ds_v4 in East US. The raw file records `server_max_connections` 1365, `site_max_user_connections` 500 (the fixture login cap) and `hyperdrive_origin_limit` 490. The server SKU, region, certificate verification and Hyperdrive query caching setting are the setup as configured; the raw file does not record them, so this run does not prove them. [Azure connection limits](https://learn.microsoft.com/en-us/azure/mysql/flexible-server/concepts-server-parameters#max_connections)
+
+Requests came from the same laptop and entered Cloudflare at DTW. Both arms cached only `theme_json` for 10 seconds. Redis used a dedicated Upstash database with a US East primary. Each block measured 20 serial checkouts and 20 checkouts with four shoppers, after four warm-up checkouts per mode. The mode order alternated. Order read-back ran after timing and confirmed cash on delivery and the correct product and quantity.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #2872 block 1, Workers KV | Workers Paid | 2026-12-17 | 4.107.0 | `BENCH_CHECKOUT_ONLY=1 BENCH_CHECKOUT_WARMUPS=4 BENCH_CHECKOUT_SAMPLES=20 BENCH_BLOCK=1 python3 -I research/checkout-cache/bench.py kv` (serial, concurrent) | 40 measured checkouts passed order read-back. Worker version `f8f024eb-7eb1-4f8c-867b-1df3bb60d1ce`. |
+| #2872 block 2, Upstash Redis | Workers Paid | 2026-12-17 | 4.107.0 | `BENCH_CHECKOUT_ONLY=1 BENCH_CHECKOUT_WARMUPS=4 BENCH_CHECKOUT_SAMPLES=20 BENCH_BLOCK=2 python3 -I research/checkout-cache/bench.py redis` (concurrent, serial) | 40 measured checkouts passed order read-back. Worker version `d05cd002-fb36-4a85-a953-94832ceb53ed`. |
+| #2872 block 3, Upstash Redis | Workers Paid | 2026-12-17 | 4.107.0 | `BENCH_CHECKOUT_ONLY=1 BENCH_CHECKOUT_WARMUPS=4 BENCH_CHECKOUT_SAMPLES=20 BENCH_BLOCK=3 python3 -I research/checkout-cache/bench.py redis` (serial, concurrent) | 40 measured checkouts passed order read-back. Worker version `d05cd002-fb36-4a85-a953-94832ceb53ed`. |
+| #2872 return to KV, first attempt | Workers Paid | 2026-12-17 | 4.107.0 | Same checkout driver, block 4 concurrent | The backend-health check refused this attempt. No timing samples from it were used. The serving KV version was read back before the repeat. |
+| #2872 block 4, Workers KV | Workers Paid | 2026-12-17 | 4.107.0 | `BENCH_CHECKOUT_ONLY=1 BENCH_CHECKOUT_WARMUPS=4 BENCH_CHECKOUT_SAMPLES=20 BENCH_BLOCK=4 python3 -I research/checkout-cache/bench.py kv` (concurrent, serial) | 40 measured checkouts passed order read-back. Worker version `f8f024eb-7eb1-4f8c-867b-1df3bb60d1ce`. |
+
+Checkout times in seconds, from the first cart request through checkout submission. Each row has 40 samples, so a p99 would equal the maximum and is not shown.
+
+| Shoppers | Cache | Orders | Cart p50 / p95 | Add item p50 / p95 | Submit p50 / p95 | Total p50 / p95 | Worst (the maximum) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Workers KV | 40 | 0.49 / 2.38 | 0.57 / 2.56 | 2.43 / 3.74 | 3.84 / 6.16 | 7.45 |
+| 1 | Upstash Redis | 40 | 0.52 / 0.89 | 0.64 / 1.01 | 2.30 / 3.06 | 3.62 / 4.54 | 5.61 |
+| 4 | Workers KV | 40 | 0.48 / 0.96 | 0.57 / 2.68 | 2.58 / 4.95 | 3.83 / 6.89 | 10.28 |
+| 4 | Upstash Redis | 40 | 0.48 / 2.72 | 0.53 / 2.18 | 2.28 / 4.13 | 3.52 / 7.37 | 11.35 |
+
+Across 480 timed cart and checkout requests, the Worker recorded 0 persistent-cache reads and 0 hits. A separate product-page control recorded 18 hits in 20 Workers KV reads and 18 hits in 20 Upstash Redis reads. Each control ran ten product-page requests after the timed blocks, bypassing the HTML cache and clearing the in-isolate cache before every request.
+
+For serial runs, the paired KV and Redis medians were 4.28 s and 3.88 s in the first pair, then 3.59 s and 3.24 s in the reversed pair.
+For concurrent runs, the paired KV and Redis medians were 3.87 s and 4.63 s in the first pair, then 3.81 s and 3.16 s in the reversed pair.
+
+Limits of the paired medians. Block-to-block variance is larger than the serial gap: the same backend (Redis, concurrent) measured 4.63 s in one block and 3.16 s in another, a swing of 1.47 s, while serial Redis beat serial KV by about 0.4 s (0.40 s and 0.35 s) in both orderings. No spread or confidence interval was computed. This is one run from one laptop, with 20 samples per block and mode. The serial Redis advantage is unexplained: the Worker recorded no cache reads on these requests, so a cache difference does not account for it. This run therefore gives no measured margin for either backend and does not show that the gap is real or an artefact.
+
+The measured checkout requests did not read either persistent cache. This run does not reproduce a cache-driven checkout advantage under the tested group setting. The result covers the tested checkout flow, cache group, and up to four concurrent shoppers.
+
+[Raw checkout samples and controls](results-raw/azure-checkout-load-2026-12-17.json)
+
 ## Standalone npm install resume (#2900)
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |

@@ -14,8 +14,9 @@ checkout=$(cd "$2" && pwd)
 site=$3
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-if [ "$(git -C "$checkout" rev-parse HEAD)" != 6e0a6ff14fe4cc206f917d28bd2854cb961217a5 ]; then
-  echo "Use a checkout at the measured commit. See the experiment README." >&2
+expected_sha=${BENCH_SHA:-6e0a6ff14fe4cc206f917d28bd2854cb961217a5}
+if [[ ! $expected_sha =~ ^[0-9a-f]{40}$ ]] || [ "$(git -C "$checkout" rev-parse HEAD)" != "$expected_sha" ]; then
+  echo "The checkout does not match the measurement SHA. See the experiment README." >&2
   exit 2
 fi
 

@@ -1,0 +1,6768 @@
+{
+  "checkout_samples": [
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 1,
+      "total_ms": 5149.35,
+      "submit_ms": 3831.48,
+      "cart_ms": 708.29,
+      "add_ms": 581.51,
+      "db_calls": 224,
+      "db_ms": 1850.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 2,
+      "total_ms": 3058.79,
+      "submit_ms": 1992.56,
+      "cart_ms": 447.71,
+      "add_ms": 592.99,
+      "db_calls": 224,
+      "db_ms": 1647.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 3,
+      "total_ms": 6043.26,
+      "submit_ms": 2654.46,
+      "cart_ms": 718.09,
+      "add_ms": 2642.59,
+      "db_calls": 224,
+      "db_ms": 2121.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 4,
+      "total_ms": 3047.24,
+      "submit_ms": 2133.45,
+      "cart_ms": 375.09,
+      "add_ms": 514.84,
+      "db_calls": 224,
+      "db_ms": 1773.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 5,
+      "total_ms": 3513.84,
+      "submit_ms": 2206.39,
+      "cart_ms": 591.48,
+      "add_ms": 698.11,
+      "db_calls": 224,
+      "db_ms": 1833.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 6,
+      "total_ms": 6893.28,
+      "submit_ms": 2210.63,
+      "cart_ms": 452.94,
+      "add_ms": 4216.55,
+      "db_calls": 224,
+      "db_ms": 1709.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 7,
+      "total_ms": 3975.28,
+      "submit_ms": 3034.95,
+      "cart_ms": 468.96,
+      "add_ms": 453.81,
+      "db_calls": 224,
+      "db_ms": 2551.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 8,
+      "total_ms": 6189.08,
+      "submit_ms": 4949.16,
+      "cart_ms": 587.78,
+      "add_ms": 634.84,
+      "db_calls": 224,
+      "db_ms": 3610.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 9,
+      "total_ms": 3388.56,
+      "submit_ms": 2476.58,
+      "cart_ms": 326.27,
+      "add_ms": 572.55,
+      "db_calls": 224,
+      "db_ms": 1843.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 10,
+      "total_ms": 4154.06,
+      "submit_ms": 2819.61,
+      "cart_ms": 808.64,
+      "add_ms": 506.85,
+      "db_calls": 224,
+      "db_ms": 2268.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 11,
+      "total_ms": 4061.64,
+      "submit_ms": 3106.19,
+      "cart_ms": 409.91,
+      "add_ms": 528.0,
+      "db_calls": 224,
+      "db_ms": 2474.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 12,
+      "total_ms": 3320.72,
+      "submit_ms": 2346.9,
+      "cart_ms": 438.54,
+      "add_ms": 518.29,
+      "db_calls": 224,
+      "db_ms": 1949.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 13,
+      "total_ms": 3761.36,
+      "submit_ms": 2337.43,
+      "cart_ms": 423.69,
+      "add_ms": 981.27,
+      "db_calls": 224,
+      "db_ms": 1819.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 14,
+      "total_ms": 2996.6,
+      "submit_ms": 2048.61,
+      "cart_ms": 415.05,
+      "add_ms": 518.38,
+      "db_calls": 224,
+      "db_ms": 1726.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 15,
+      "total_ms": 3599.73,
+      "submit_ms": 2661.91,
+      "cart_ms": 430.3,
+      "add_ms": 494.31,
+      "db_calls": 224,
+      "db_ms": 2129.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 16,
+      "total_ms": 4155.93,
+      "submit_ms": 2174.25,
+      "cart_ms": 961.94,
+      "add_ms": 1001.4,
+      "db_calls": 224,
+      "db_ms": 1803.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 17,
+      "total_ms": 4290.94,
+      "submit_ms": 2891.16,
+      "cart_ms": 392.84,
+      "add_ms": 985.95,
+      "db_calls": 224,
+      "db_ms": 2340.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 18,
+      "total_ms": 3384.81,
+      "submit_ms": 2400.08,
+      "cart_ms": 482.01,
+      "add_ms": 484.72,
+      "db_calls": 224,
+      "db_ms": 2042.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 19,
+      "total_ms": 5481.85,
+      "submit_ms": 4315.82,
+      "cart_ms": 443.75,
+      "add_ms": 703.45,
+      "db_calls": 224,
+      "db_ms": 3110.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "concurrent",
+      "sample": 20,
+      "total_ms": 3760.01,
+      "submit_ms": 2742.5,
+      "cart_ms": 413.42,
+      "add_ms": 583.91,
+      "db_calls": 224,
+      "db_ms": 1852.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 1,
+      "total_ms": 7453.84,
+      "submit_ms": 2026.06,
+      "cart_ms": 558.97,
+      "add_ms": 4851.93,
+      "db_calls": 224,
+      "db_ms": 1619.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 2,
+      "total_ms": 5892.67,
+      "submit_ms": 2176.01,
+      "cart_ms": 2939.51,
+      "add_ms": 763.46,
+      "db_calls": 224,
+      "db_ms": 1714.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 3,
+      "total_ms": 6314.8,
+      "submit_ms": 4410.84,
+      "cart_ms": 1186.82,
+      "add_ms": 698.33,
+      "db_calls": 224,
+      "db_ms": 2113.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 4,
+      "total_ms": 4213.57,
+      "submit_ms": 3264.96,
+      "cart_ms": 404.52,
+      "add_ms": 529.24,
+      "db_calls": 224,
+      "db_ms": 2282.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 5,
+      "total_ms": 4356.35,
+      "submit_ms": 3052.19,
+      "cart_ms": 660.44,
+      "add_ms": 625.51,
+      "db_calls": 224,
+      "db_ms": 2255.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 6,
+      "total_ms": 5075.62,
+      "submit_ms": 2334.02,
+      "cart_ms": 2001.49,
+      "add_ms": 725.46,
+      "db_calls": 224,
+      "db_ms": 1834.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 7,
+      "total_ms": 5928.26,
+      "submit_ms": 2956.0,
+      "cart_ms": 384.64,
+      "add_ms": 2570.11,
+      "db_calls": 224,
+      "db_ms": 1955.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 8,
+      "total_ms": 5464.77,
+      "submit_ms": 2435.85,
+      "cart_ms": 2505.71,
+      "add_ms": 505.3,
+      "db_calls": 224,
+      "db_ms": 1968.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 9,
+      "total_ms": 5360.87,
+      "submit_ms": 2422.69,
+      "cart_ms": 357.75,
+      "add_ms": 2562.38,
+      "db_calls": 224,
+      "db_ms": 1987.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 10,
+      "total_ms": 4168.02,
+      "submit_ms": 2528.02,
+      "cart_ms": 1023.19,
+      "add_ms": 601.5,
+      "db_calls": 224,
+      "db_ms": 1992.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 11,
+      "total_ms": 6163.07,
+      "submit_ms": 5027.32,
+      "cart_ms": 520.11,
+      "add_ms": 598.78,
+      "db_calls": 224,
+      "db_ms": 4251.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 12,
+      "total_ms": 3492.5,
+      "submit_ms": 2480.44,
+      "cart_ms": 480.97,
+      "add_ms": 512.4,
+      "db_calls": 224,
+      "db_ms": 1877.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 13,
+      "total_ms": 3800.02,
+      "submit_ms": 2420.1,
+      "cart_ms": 788.27,
+      "add_ms": 572.29,
+      "db_calls": 224,
+      "db_ms": 1943.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 14,
+      "total_ms": 3019.13,
+      "submit_ms": 2145.6,
+      "cart_ms": 422.36,
+      "add_ms": 432.98,
+      "db_calls": 224,
+      "db_ms": 1780.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 15,
+      "total_ms": 4782.38,
+      "submit_ms": 2836.98,
+      "cart_ms": 1131.64,
+      "add_ms": 796.48,
+      "db_calls": 224,
+      "db_ms": 2203.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 16,
+      "total_ms": 3738.45,
+      "submit_ms": 2790.13,
+      "cart_ms": 429.09,
+      "add_ms": 496.61,
+      "db_calls": 224,
+      "db_ms": 2166.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 17,
+      "total_ms": 3391.61,
+      "submit_ms": 2434.02,
+      "cart_ms": 500.89,
+      "add_ms": 432.01,
+      "db_calls": 224,
+      "db_ms": 2044.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 18,
+      "total_ms": 3467.79,
+      "submit_ms": 2250.56,
+      "cart_ms": 645.06,
+      "add_ms": 549.96,
+      "db_calls": 224,
+      "db_ms": 1759.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 19,
+      "total_ms": 3207.1,
+      "submit_ms": 2273.62,
+      "cart_ms": 421.15,
+      "add_ms": 496.79,
+      "db_calls": 224,
+      "db_ms": 1818.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 1,
+      "mode": "serial",
+      "sample": 20,
+      "total_ms": 3479.45,
+      "submit_ms": 2484.75,
+      "cart_ms": 504.73,
+      "add_ms": 476.77,
+      "db_calls": 224,
+      "db_ms": 1934.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 1,
+      "total_ms": 5689.86,
+      "submit_ms": 2336.73,
+      "cart_ms": 2718.98,
+      "add_ms": 610.76,
+      "db_calls": 224,
+      "db_ms": 1839.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 2,
+      "total_ms": 5700.0,
+      "submit_ms": 2706.92,
+      "cart_ms": 2407.98,
+      "add_ms": 563.64,
+      "db_calls": 224,
+      "db_ms": 2139.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 3,
+      "total_ms": 11352.17,
+      "submit_ms": 2958.51,
+      "cart_ms": 3496.43,
+      "add_ms": 4875.82,
+      "db_calls": 224,
+      "db_ms": 2189.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 4,
+      "total_ms": 7978.4,
+      "submit_ms": 4424.62,
+      "cart_ms": 2655.34,
+      "add_ms": 877.68,
+      "db_calls": 224,
+      "db_ms": 3179.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 5,
+      "total_ms": 3234.73,
+      "submit_ms": 2168.28,
+      "cart_ms": 572.31,
+      "add_ms": 477.93,
+      "db_calls": 224,
+      "db_ms": 1781.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 6,
+      "total_ms": 6534.4,
+      "submit_ms": 2788.77,
+      "cart_ms": 457.98,
+      "add_ms": 3274.89,
+      "db_calls": 224,
+      "db_ms": 2172.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 7,
+      "total_ms": 3377.11,
+      "submit_ms": 2109.39,
+      "cart_ms": 627.4,
+      "add_ms": 621.09,
+      "db_calls": 224,
+      "db_ms": 1752.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 8,
+      "total_ms": 3372.71,
+      "submit_ms": 2241.61,
+      "cart_ms": 493.5,
+      "add_ms": 618.65,
+      "db_calls": 224,
+      "db_ms": 1823.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 9,
+      "total_ms": 3596.68,
+      "submit_ms": 2420.27,
+      "cart_ms": 445.8,
+      "add_ms": 710.83,
+      "db_calls": 224,
+      "db_ms": 1958.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 10,
+      "total_ms": 7365.29,
+      "submit_ms": 5841.79,
+      "cart_ms": 475.6,
+      "add_ms": 1031.62,
+      "db_calls": 224,
+      "db_ms": 3071.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 11,
+      "total_ms": 5058.62,
+      "submit_ms": 3923.56,
+      "cart_ms": 588.11,
+      "add_ms": 528.73,
+      "db_calls": 224,
+      "db_ms": 2268.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 12,
+      "total_ms": 5552.23,
+      "submit_ms": 2414.28,
+      "cart_ms": 2644.07,
+      "add_ms": 472.29,
+      "db_calls": 224,
+      "db_ms": 1954.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 13,
+      "total_ms": 5145.65,
+      "submit_ms": 2177.92,
+      "cart_ms": 2436.05,
+      "add_ms": 508.19,
+      "db_calls": 224,
+      "db_ms": 1761.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 14,
+      "total_ms": 3228.69,
+      "submit_ms": 2146.71,
+      "cart_ms": 540.46,
+      "add_ms": 526.03,
+      "db_calls": 224,
+      "db_ms": 1807.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 15,
+      "total_ms": 4925.73,
+      "submit_ms": 2076.52,
+      "cart_ms": 2206.07,
+      "add_ms": 633.36,
+      "db_calls": 224,
+      "db_ms": 1706.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 16,
+      "total_ms": 3109.03,
+      "submit_ms": 2108.35,
+      "cart_ms": 549.38,
+      "add_ms": 432.12,
+      "db_calls": 224,
+      "db_ms": 1739.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 17,
+      "total_ms": 4046.84,
+      "submit_ms": 2677.35,
+      "cart_ms": 467.65,
+      "add_ms": 884.2,
+      "db_calls": 224,
+      "db_ms": 1771.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 18,
+      "total_ms": 4340.5,
+      "submit_ms": 2293.6,
+      "cart_ms": 1557.54,
+      "add_ms": 470.56,
+      "db_calls": 224,
+      "db_ms": 1909.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 19,
+      "total_ms": 3541.18,
+      "submit_ms": 2481.09,
+      "cart_ms": 429.91,
+      "add_ms": 612.45,
+      "db_calls": 224,
+      "db_ms": 2027.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "concurrent",
+      "sample": 20,
+      "total_ms": 3612.53,
+      "submit_ms": 2584.41,
+      "cart_ms": 484.01,
+      "add_ms": 527.94,
+      "db_calls": 224,
+      "db_ms": 2084.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 1,
+      "total_ms": 3680.99,
+      "submit_ms": 2444.63,
+      "cart_ms": 726.55,
+      "add_ms": 489.9,
+      "db_calls": 224,
+      "db_ms": 2052.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 2,
+      "total_ms": 3636.69,
+      "submit_ms": 2393.02,
+      "cart_ms": 697.22,
+      "add_ms": 527.89,
+      "db_calls": 224,
+      "db_ms": 1968.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 3,
+      "total_ms": 3725.66,
+      "submit_ms": 2305.3,
+      "cart_ms": 438.8,
+      "add_ms": 961.54,
+      "db_calls": 224,
+      "db_ms": 1918.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 4,
+      "total_ms": 3908.85,
+      "submit_ms": 2207.43,
+      "cart_ms": 681.38,
+      "add_ms": 1006.03,
+      "db_calls": 224,
+      "db_ms": 1844.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 5,
+      "total_ms": 4489.46,
+      "submit_ms": 2691.39,
+      "cart_ms": 525.43,
+      "add_ms": 1253.42,
+      "db_calls": 224,
+      "db_ms": 2243.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 6,
+      "total_ms": 3291.32,
+      "submit_ms": 2042.81,
+      "cart_ms": 567.61,
+      "add_ms": 662.99,
+      "db_calls": 224,
+      "db_ms": 1680.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 7,
+      "total_ms": 4364.99,
+      "submit_ms": 2358.27,
+      "cart_ms": 1029.62,
+      "add_ms": 948.37,
+      "db_calls": 224,
+      "db_ms": 1964.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 8,
+      "total_ms": 4307.93,
+      "submit_ms": 2782.59,
+      "cart_ms": 563.4,
+      "add_ms": 944.15,
+      "db_calls": 224,
+      "db_ms": 2223.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 9,
+      "total_ms": 4003.78,
+      "submit_ms": 2712.88,
+      "cart_ms": 560.87,
+      "add_ms": 710.15,
+      "db_calls": 224,
+      "db_ms": 2100.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 10,
+      "total_ms": 3422.98,
+      "submit_ms": 2240.94,
+      "cart_ms": 444.41,
+      "add_ms": 718.55,
+      "db_calls": 224,
+      "db_ms": 1845.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 11,
+      "total_ms": 4540.56,
+      "submit_ms": 2931.27,
+      "cart_ms": 892.18,
+      "add_ms": 699.43,
+      "db_calls": 224,
+      "db_ms": 2374.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 12,
+      "total_ms": 4367.79,
+      "submit_ms": 3204.02,
+      "cart_ms": 409.88,
+      "add_ms": 735.49,
+      "db_calls": 224,
+      "db_ms": 2156.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 13,
+      "total_ms": 4259.13,
+      "submit_ms": 2722.76,
+      "cart_ms": 498.85,
+      "add_ms": 1021.4,
+      "db_calls": 224,
+      "db_ms": 2208.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 14,
+      "total_ms": 3853.16,
+      "submit_ms": 2511.35,
+      "cart_ms": 722.78,
+      "add_ms": 602.58,
+      "db_calls": 224,
+      "db_ms": 2128.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 15,
+      "total_ms": 3778.47,
+      "submit_ms": 2605.34,
+      "cart_ms": 420.93,
+      "add_ms": 736.39,
+      "db_calls": 224,
+      "db_ms": 2072.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 16,
+      "total_ms": 4357.61,
+      "submit_ms": 3059.86,
+      "cart_ms": 502.75,
+      "add_ms": 778.41,
+      "db_calls": 224,
+      "db_ms": 2255.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 17,
+      "total_ms": 3168.71,
+      "submit_ms": 2004.03,
+      "cart_ms": 585.65,
+      "add_ms": 562.04,
+      "db_calls": 224,
+      "db_ms": 1655.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 18,
+      "total_ms": 5614.28,
+      "submit_ms": 4298.36,
+      "cart_ms": 544.91,
+      "add_ms": 762.2,
+      "db_calls": 224,
+      "db_ms": 3155.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 19,
+      "total_ms": 3241.19,
+      "submit_ms": 2300.49,
+      "cart_ms": 452.42,
+      "add_ms": 481.57,
+      "db_calls": 224,
+      "db_ms": 1941.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 2,
+      "mode": "serial",
+      "sample": 20,
+      "total_ms": 3675.56,
+      "submit_ms": 2319.43,
+      "cart_ms": 711.53,
+      "add_ms": 627.77,
+      "db_calls": 224,
+      "db_ms": 1857.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 1,
+      "total_ms": 2952.44,
+      "submit_ms": 2097.8,
+      "cart_ms": 398.12,
+      "add_ms": 450.31,
+      "db_calls": 224,
+      "db_ms": 1760.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 2,
+      "total_ms": 2876.33,
+      "submit_ms": 1877.72,
+      "cart_ms": 405.46,
+      "add_ms": 583.67,
+      "db_calls": 224,
+      "db_ms": 1532.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 3,
+      "total_ms": 3000.81,
+      "submit_ms": 2045.64,
+      "cart_ms": 528.79,
+      "add_ms": 418.59,
+      "db_calls": 224,
+      "db_ms": 1720.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 4,
+      "total_ms": 5043.64,
+      "submit_ms": 4127.59,
+      "cart_ms": 416.93,
+      "add_ms": 491.48,
+      "db_calls": 224,
+      "db_ms": 2918.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 5,
+      "total_ms": 3126.0,
+      "submit_ms": 2184.48,
+      "cart_ms": 473.44,
+      "add_ms": 452.22,
+      "db_calls": 224,
+      "db_ms": 1833.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 6,
+      "total_ms": 4959.15,
+      "submit_ms": 2281.02,
+      "cart_ms": 476.25,
+      "add_ms": 2184.54,
+      "db_calls": 224,
+      "db_ms": 1838.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 7,
+      "total_ms": 6684.87,
+      "submit_ms": 2287.03,
+      "cart_ms": 3770.18,
+      "add_ms": 613.91,
+      "db_calls": 224,
+      "db_ms": 1855.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 8,
+      "total_ms": 5048.77,
+      "submit_ms": 4058.26,
+      "cart_ms": 475.22,
+      "add_ms": 505.06,
+      "db_calls": 224,
+      "db_ms": 1944.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 9,
+      "total_ms": 4611.36,
+      "submit_ms": 3758.14,
+      "cart_ms": 410.02,
+      "add_ms": 425.37,
+      "db_calls": 224,
+      "db_ms": 2686.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 10,
+      "total_ms": 3025.47,
+      "submit_ms": 2166.31,
+      "cart_ms": 390.63,
+      "add_ms": 451.85,
+      "db_calls": 224,
+      "db_ms": 1832.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 11,
+      "total_ms": 3498.6,
+      "submit_ms": 2373.59,
+      "cart_ms": 594.29,
+      "add_ms": 514.21,
+      "db_calls": 224,
+      "db_ms": 1857.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 12,
+      "total_ms": 3109.59,
+      "submit_ms": 2224.95,
+      "cart_ms": 399.86,
+      "add_ms": 476.39,
+      "db_calls": 224,
+      "db_ms": 1884.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 13,
+      "total_ms": 3018.38,
+      "submit_ms": 1984.42,
+      "cart_ms": 446.55,
+      "add_ms": 567.35,
+      "db_calls": 224,
+      "db_ms": 1642.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 14,
+      "total_ms": 3378.48,
+      "submit_ms": 2233.3,
+      "cart_ms": 515.94,
+      "add_ms": 612.78,
+      "db_calls": 224,
+      "db_ms": 1829.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 15,
+      "total_ms": 2866.94,
+      "submit_ms": 1850.36,
+      "cart_ms": 418.67,
+      "add_ms": 585.82,
+      "db_calls": 224,
+      "db_ms": 1540.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 16,
+      "total_ms": 3171.29,
+      "submit_ms": 2303.84,
+      "cart_ms": 447.31,
+      "add_ms": 410.66,
+      "db_calls": 224,
+      "db_ms": 1849.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 17,
+      "total_ms": 3174.06,
+      "submit_ms": 2232.33,
+      "cart_ms": 416.08,
+      "add_ms": 516.35,
+      "db_calls": 224,
+      "db_ms": 1892.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 18,
+      "total_ms": 2854.78,
+      "submit_ms": 2014.3,
+      "cart_ms": 379.86,
+      "add_ms": 451.8,
+      "db_calls": 224,
+      "db_ms": 1687.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 19,
+      "total_ms": 3442.63,
+      "submit_ms": 2385.4,
+      "cart_ms": 640.86,
+      "add_ms": 394.89,
+      "db_calls": 224,
+      "db_ms": 1942.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "concurrent",
+      "sample": 20,
+      "total_ms": 3146.66,
+      "submit_ms": 2245.36,
+      "cart_ms": 432.47,
+      "add_ms": 464.09,
+      "db_calls": 224,
+      "db_ms": 1859.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 1,
+      "total_ms": 3315.78,
+      "submit_ms": 2250.67,
+      "cart_ms": 521.37,
+      "add_ms": 527.78,
+      "db_calls": 224,
+      "db_ms": 1885.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 2,
+      "total_ms": 3595.7,
+      "submit_ms": 2220.98,
+      "cart_ms": 641.39,
+      "add_ms": 714.91,
+      "db_calls": 224,
+      "db_ms": 1882.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 3,
+      "total_ms": 3428.3,
+      "submit_ms": 2510.57,
+      "cart_ms": 414.34,
+      "add_ms": 487.88,
+      "db_calls": 224,
+      "db_ms": 2013.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 4,
+      "total_ms": 3652.88,
+      "submit_ms": 1990.02,
+      "cart_ms": 684.41,
+      "add_ms": 972.0,
+      "db_calls": 224,
+      "db_ms": 1640.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 5,
+      "total_ms": 3642.35,
+      "submit_ms": 2667.24,
+      "cart_ms": 446.55,
+      "add_ms": 512.91,
+      "db_calls": 224,
+      "db_ms": 2145.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 6,
+      "total_ms": 3198.35,
+      "submit_ms": 2169.39,
+      "cart_ms": 444.07,
+      "add_ms": 569.64,
+      "db_calls": 224,
+      "db_ms": 1835.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 7,
+      "total_ms": 3173.89,
+      "submit_ms": 2095.5,
+      "cart_ms": 445.94,
+      "add_ms": 615.93,
+      "db_calls": 224,
+      "db_ms": 1477.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 8,
+      "total_ms": 3131.51,
+      "submit_ms": 2259.04,
+      "cart_ms": 428.81,
+      "add_ms": 428.49,
+      "db_calls": 224,
+      "db_ms": 1834.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 9,
+      "total_ms": 3024.46,
+      "submit_ms": 2074.69,
+      "cart_ms": 379.21,
+      "add_ms": 561.19,
+      "db_calls": 224,
+      "db_ms": 1737.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 10,
+      "total_ms": 2937.56,
+      "submit_ms": 2057.26,
+      "cart_ms": 412.18,
+      "add_ms": 450.0,
+      "db_calls": 224,
+      "db_ms": 1702.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 11,
+      "total_ms": 5516.63,
+      "submit_ms": 2187.8,
+      "cart_ms": 2677.11,
+      "add_ms": 635.74,
+      "db_calls": 224,
+      "db_ms": 1848.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 12,
+      "total_ms": 4006.36,
+      "submit_ms": 2845.78,
+      "cart_ms": 451.02,
+      "add_ms": 688.44,
+      "db_calls": 224,
+      "db_ms": 2263.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 13,
+      "total_ms": 3003.14,
+      "submit_ms": 1883.02,
+      "cart_ms": 512.7,
+      "add_ms": 589.6,
+      "db_calls": 224,
+      "db_ms": 1549.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 14,
+      "total_ms": 3252.48,
+      "submit_ms": 2196.98,
+      "cart_ms": 400.26,
+      "add_ms": 638.86,
+      "db_calls": 224,
+      "db_ms": 1824.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 15,
+      "total_ms": 3475.83,
+      "submit_ms": 2440.13,
+      "cart_ms": 587.26,
+      "add_ms": 428.33,
+      "db_calls": 224,
+      "db_ms": 2025.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 16,
+      "total_ms": 3231.76,
+      "submit_ms": 2197.57,
+      "cart_ms": 539.53,
+      "add_ms": 477.74,
+      "db_calls": 224,
+      "db_ms": 1833.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 17,
+      "total_ms": 3433.25,
+      "submit_ms": 2403.61,
+      "cart_ms": 527.93,
+      "add_ms": 484.18,
+      "db_calls": 224,
+      "db_ms": 1971.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 18,
+      "total_ms": 2985.32,
+      "submit_ms": 1911.39,
+      "cart_ms": 392.8,
+      "add_ms": 664.71,
+      "db_calls": 224,
+      "db_ms": 1562.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 19,
+      "total_ms": 2912.4,
+      "submit_ms": 1932.72,
+      "cart_ms": 421.87,
+      "add_ms": 538.1,
+      "db_calls": 224,
+      "db_ms": 1589.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "redis",
+      "phase": "checkout",
+      "block": 3,
+      "mode": "serial",
+      "sample": 20,
+      "total_ms": 3150.74,
+      "submit_ms": 2074.98,
+      "cart_ms": 368.2,
+      "add_ms": 692.58,
+      "db_calls": 224,
+      "db_ms": 1718.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 1,
+      "total_ms": 3898.8,
+      "submit_ms": 2954.11,
+      "cart_ms": 412.6,
+      "add_ms": 523.18,
+      "db_calls": 224,
+      "db_ms": 2414.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 2,
+      "total_ms": 5963.08,
+      "submit_ms": 2167.86,
+      "cart_ms": 489.61,
+      "add_ms": 3297.31,
+      "db_calls": 224,
+      "db_ms": 1788.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 3,
+      "total_ms": 5371.16,
+      "submit_ms": 2002.56,
+      "cart_ms": 2863.29,
+      "add_ms": 492.66,
+      "db_calls": 224,
+      "db_ms": 1592.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 4,
+      "total_ms": 3724.71,
+      "submit_ms": 2594.62,
+      "cart_ms": 608.14,
+      "add_ms": 511.37,
+      "db_calls": 224,
+      "db_ms": 2149.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 5,
+      "total_ms": 10275.08,
+      "submit_ms": 4854.92,
+      "cart_ms": 2746.26,
+      "add_ms": 2669.56,
+      "db_calls": 224,
+      "db_ms": 3702.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 6,
+      "total_ms": 4700.64,
+      "submit_ms": 3153.72,
+      "cart_ms": 688.54,
+      "add_ms": 854.13,
+      "db_calls": 224,
+      "db_ms": 2384.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 7,
+      "total_ms": 3440.45,
+      "submit_ms": 2451.08,
+      "cart_ms": 497.85,
+      "add_ms": 486.9,
+      "db_calls": 224,
+      "db_ms": 1978.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 8,
+      "total_ms": 3539.31,
+      "submit_ms": 2574.76,
+      "cart_ms": 526.45,
+      "add_ms": 433.67,
+      "db_calls": 224,
+      "db_ms": 2092.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 9,
+      "total_ms": 5956.42,
+      "submit_ms": 4956.72,
+      "cart_ms": 493.64,
+      "add_ms": 501.42,
+      "db_calls": 224,
+      "db_ms": 3821.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 10,
+      "total_ms": 7485.89,
+      "submit_ms": 6496.15,
+      "cart_ms": 446.77,
+      "add_ms": 537.97,
+      "db_calls": 224,
+      "db_ms": 2050.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 11,
+      "total_ms": 3218.32,
+      "submit_ms": 2016.01,
+      "cart_ms": 652.05,
+      "add_ms": 545.89,
+      "db_calls": 224,
+      "db_ms": 1690.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 12,
+      "total_ms": 3994.73,
+      "submit_ms": 2667.26,
+      "cart_ms": 589.6,
+      "add_ms": 733.04,
+      "db_calls": 224,
+      "db_ms": 2108.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 13,
+      "total_ms": 5889.6,
+      "submit_ms": 2951.26,
+      "cart_ms": 395.09,
+      "add_ms": 2538.28,
+      "db_calls": 224,
+      "db_ms": 2441.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 14,
+      "total_ms": 2889.76,
+      "submit_ms": 1858.78,
+      "cart_ms": 458.2,
+      "add_ms": 567.63,
+      "db_calls": 224,
+      "db_ms": 1526.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 15,
+      "total_ms": 3632.11,
+      "submit_ms": 2608.52,
+      "cart_ms": 442.82,
+      "add_ms": 576.1,
+      "db_calls": 224,
+      "db_ms": 2239.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 16,
+      "total_ms": 3453.01,
+      "submit_ms": 2493.41,
+      "cart_ms": 475.68,
+      "add_ms": 479.71,
+      "db_calls": 224,
+      "db_ms": 2022.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 17,
+      "total_ms": 6591.46,
+      "submit_ms": 3410.68,
+      "cart_ms": 498.99,
+      "add_ms": 2677.72,
+      "db_calls": 224,
+      "db_ms": 2852.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 18,
+      "total_ms": 3635.83,
+      "submit_ms": 2277.16,
+      "cart_ms": 522.6,
+      "add_ms": 831.35,
+      "db_calls": 224,
+      "db_ms": 1780.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 19,
+      "total_ms": 2761.55,
+      "submit_ms": 1746.57,
+      "cart_ms": 504.28,
+      "add_ms": 505.96,
+      "db_calls": 224,
+      "db_ms": 1412.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "concurrent",
+      "sample": 20,
+      "total_ms": 3210.87,
+      "submit_ms": 2201.85,
+      "cart_ms": 405.06,
+      "add_ms": 599.74,
+      "db_calls": 224,
+      "db_ms": 1824.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 1,
+      "total_ms": 3379.57,
+      "submit_ms": 2321.05,
+      "cart_ms": 456.09,
+      "add_ms": 585.44,
+      "db_calls": 224,
+      "db_ms": 1880.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 2,
+      "total_ms": 3805.82,
+      "submit_ms": 2131.83,
+      "cart_ms": 631.37,
+      "add_ms": 1024.91,
+      "db_calls": 224,
+      "db_ms": 1778.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 3,
+      "total_ms": 3276.0,
+      "submit_ms": 2293.31,
+      "cart_ms": 530.31,
+      "add_ms": 433.81,
+      "db_calls": 224,
+      "db_ms": 1921.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 4,
+      "total_ms": 3256.01,
+      "submit_ms": 2063.88,
+      "cart_ms": 605.2,
+      "add_ms": 566.01,
+      "db_calls": 224,
+      "db_ms": 1727.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 5,
+      "total_ms": 3259.1,
+      "submit_ms": 2181.61,
+      "cart_ms": 437.48,
+      "add_ms": 625.8,
+      "db_calls": 224,
+      "db_ms": 1836.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 6,
+      "total_ms": 3097.33,
+      "submit_ms": 1740.91,
+      "cart_ms": 466.58,
+      "add_ms": 870.37,
+      "db_calls": 224,
+      "db_ms": 1392.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 7,
+      "total_ms": 3213.31,
+      "submit_ms": 2305.83,
+      "cart_ms": 396.29,
+      "add_ms": 499.09,
+      "db_calls": 224,
+      "db_ms": 1930.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 8,
+      "total_ms": 3792.85,
+      "submit_ms": 2954.68,
+      "cart_ms": 398.6,
+      "add_ms": 425.83,
+      "db_calls": 224,
+      "db_ms": 2424.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 9,
+      "total_ms": 4266.48,
+      "submit_ms": 2903.81,
+      "cart_ms": 490.59,
+      "add_ms": 867.75,
+      "db_calls": 224,
+      "db_ms": 2349.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 10,
+      "total_ms": 4818.47,
+      "submit_ms": 3739.83,
+      "cart_ms": 487.98,
+      "add_ms": 569.88,
+      "db_calls": 224,
+      "db_ms": 3211.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 11,
+      "total_ms": 3882.7,
+      "submit_ms": 2837.59,
+      "cart_ms": 496.98,
+      "add_ms": 529.47,
+      "db_calls": 224,
+      "db_ms": 2341.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 12,
+      "total_ms": 3157.99,
+      "submit_ms": 2205.63,
+      "cart_ms": 394.24,
+      "add_ms": 543.86,
+      "db_calls": 224,
+      "db_ms": 1849.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 13,
+      "total_ms": 4659.05,
+      "submit_ms": 3420.31,
+      "cart_ms": 721.05,
+      "add_ms": 503.2,
+      "db_calls": 224,
+      "db_ms": 2856.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 14,
+      "total_ms": 3280.33,
+      "submit_ms": 2395.66,
+      "cart_ms": 391.1,
+      "add_ms": 475.78,
+      "db_calls": 224,
+      "db_ms": 1934.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 15,
+      "total_ms": 3332.78,
+      "submit_ms": 2108.71,
+      "cart_ms": 447.92,
+      "add_ms": 759.85,
+      "db_calls": 224,
+      "db_ms": 1748.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 16,
+      "total_ms": 3934.1,
+      "submit_ms": 2533.25,
+      "cart_ms": 382.47,
+      "add_ms": 998.11,
+      "db_calls": 224,
+      "db_ms": 2042.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 17,
+      "total_ms": 3966.54,
+      "submit_ms": 3014.08,
+      "cart_ms": 459.17,
+      "add_ms": 476.63,
+      "db_calls": 224,
+      "db_ms": 2526.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 18,
+      "total_ms": 3285.51,
+      "submit_ms": 2218.67,
+      "cart_ms": 418.18,
+      "add_ms": 629.74,
+      "db_calls": 224,
+      "db_ms": 1861.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 19,
+      "total_ms": 3923.39,
+      "submit_ms": 2739.64,
+      "cart_ms": 636.81,
+      "add_ms": 529.22,
+      "db_calls": 224,
+      "db_ms": 2188.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    },
+    {
+      "arm": "kv",
+      "phase": "checkout",
+      "block": 4,
+      "mode": "serial",
+      "sample": 20,
+      "total_ms": 5257.84,
+      "submit_ms": 2266.64,
+      "cart_ms": 2382.36,
+      "add_ms": 592.53,
+      "db_calls": 224,
+      "db_ms": 1866.0,
+      "requests": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": true,
+          "db_calls": 23
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 30
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colo": "DTW",
+          "boot": false,
+          "db_calls": 224
+        }
+      },
+      "order_status": "processing"
+    }
+  ],
+  "summary": [
+    {
+      "mode": "concurrent",
+      "arm": "kv",
+      "n": 40,
+      "timing_ms": {
+        "cart": {
+          "min": 326.27,
+          "p50": 478.85,
+          "p95": 961.94,
+          "p99": 2863.29,
+          "max": 2863.29
+        },
+        "add": {
+          "min": 433.67,
+          "p50": 574.33,
+          "p95": 2677.72,
+          "p99": 4216.55,
+          "max": 4216.55
+        },
+        "submit": {
+          "min": 1746.57,
+          "p50": 2584.69,
+          "p95": 4949.16,
+          "p99": 6496.15,
+          "max": 6496.15
+        },
+        "total": {
+          "min": 2761.55,
+          "p50": 3830.08,
+          "p95": 6893.28,
+          "p99": 10275.08,
+          "max": 10275.08
+        }
+      },
+      "boot_counts": {
+        "cart": 2,
+        "add": 5,
+        "submit": 4
+      },
+      "checkout_db_calls": {
+        "min": 224,
+        "p50": 224.0,
+        "p95": 224,
+        "p99": 224,
+        "max": 224
+      },
+      "by_block_p50_ms": {
+        "1": 3868.32,
+        "4": 3811.755
+      },
+      "cache": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        }
+      }
+    },
+    {
+      "mode": "concurrent",
+      "arm": "redis",
+      "n": 40,
+      "timing_ms": {
+        "cart": {
+          "min": 379.86,
+          "p50": 480.13,
+          "p95": 2718.98,
+          "p99": 3770.18,
+          "max": 3770.18
+        },
+        "add": {
+          "min": 394.89,
+          "p50": 526.99,
+          "p95": 2184.54,
+          "p99": 4875.82,
+          "max": 4875.82
+        },
+        "submit": {
+          "min": 1850.36,
+          "p50": 2284.03,
+          "p95": 4127.59,
+          "p99": 5841.79,
+          "max": 5841.79
+        },
+        "total": {
+          "min": 2854.78,
+          "p50": 3519.89,
+          "p95": 7365.29,
+          "p99": 11352.17,
+          "max": 11352.17
+        }
+      },
+      "boot_counts": {
+        "cart": 7,
+        "add": 2,
+        "submit": 5
+      },
+      "checkout_db_calls": {
+        "min": 224,
+        "p50": 224.0,
+        "p95": 224,
+        "p99": 224,
+        "max": 224
+      },
+      "by_block_p50_ms": {
+        "2": 4633.115,
+        "3": 3158.975
+      },
+      "cache": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        }
+      }
+    },
+    {
+      "mode": "serial",
+      "arm": "kv",
+      "n": 40,
+      "timing_ms": {
+        "cart": {
+          "min": 357.75,
+          "p50": 493.78,
+          "p95": 2382.36,
+          "p99": 2939.51,
+          "max": 2939.51
+        },
+        "add": {
+          "min": 425.83,
+          "p50": 571.09,
+          "p95": 2562.38,
+          "p99": 4851.93,
+          "max": 4851.93
+        },
+        "submit": {
+          "min": 1740.91,
+          "p50": 2428.36,
+          "p95": 3739.83,
+          "p99": 5027.32,
+          "max": 5027.32
+        },
+        "total": {
+          "min": 3019.13,
+          "p50": 3844.26,
+          "p95": 6163.07,
+          "p99": 7453.84,
+          "max": 7453.84
+        }
+      },
+      "boot_counts": {
+        "cart": 4,
+        "add": 3,
+        "submit": 1
+      },
+      "checkout_db_calls": {
+        "min": 224,
+        "p50": 224.0,
+        "p95": 224,
+        "p99": 224,
+        "max": 224
+      },
+      "by_block_p50_ms": {
+        "1": 4284.96,
+        "4": 3586.21
+      },
+      "cache": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        }
+      }
+    },
+    {
+      "mode": "serial",
+      "arm": "redis",
+      "n": 40,
+      "timing_ms": {
+        "cart": {
+          "min": 368.2,
+          "p50": 517.04,
+          "p95": 892.18,
+          "p99": 2677.11,
+          "max": 2677.11
+        },
+        "add": {
+          "min": 428.33,
+          "p50": 637.3,
+          "p95": 1006.03,
+          "p99": 1253.42,
+          "max": 1253.42
+        },
+        "submit": {
+          "min": 1883.02,
+          "p50": 2302.89,
+          "p95": 3059.86,
+          "p99": 4298.36,
+          "max": 4298.36
+        },
+        "total": {
+          "min": 2912.4,
+          "p50": 3616.19,
+          "p95": 4540.56,
+          "p99": 5614.28,
+          "max": 5614.28
+        }
+      },
+      "boot_counts": {
+        "cart": 1,
+        "add": 0,
+        "submit": 1
+      },
+      "checkout_db_calls": {
+        "min": 224,
+        "p50": 224.0,
+        "p95": 224,
+        "p99": 224,
+        "max": 224
+      },
+      "by_block_p50_ms": {
+        "2": 3881.005,
+        "3": 3242.12
+      },
+      "cache": {
+        "cart": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        },
+        "add": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        },
+        "submit": {
+          "reads": 0,
+          "hits": 0,
+          "l2_ms": 0,
+          "colos": [
+            "DTW"
+          ]
+        }
+      }
+    }
+  ],
+  "experiment": {
+    "pagefeather_sha": "1a645eab6d51cc6427a625e3e6e0115984a742bc",
+    "wordpress": "7.2",
+    "woocommerce": "11.2.1",
+    "wrangler": "4.107.0",
+    "azure_sku": "Standard_D2ds_v4",
+    "azure_region": "East US",
+    "mysql": "8.0.46-azure",
+    "server_max_connections": 1365,
+    "site_max_user_connections": 500,
+    "hyperdrive_origin_limit": 490,
+    "worker_versions": {
+      "kv": "f8f024eb-7eb1-4f8c-867b-1df3bb60d1ce",
+      "redis": "d05cd002-fb36-4a85-a953-94832ceb53ed"
+    },
+    "object_cache_groups": [
+      "theme_json"
+    ],
+    "object_cache_ttl_seconds": 10,
+    "backend_order": [
+      "kv",
+      "redis",
+      "redis",
+      "kv"
+    ],
+    "warmups_per_mode_and_block": 4,
+    "storefront_controls": {
+      "kv": {
+        "arm": "kv",
+        "requests": 10,
+        "reads": 20,
+        "hits": 18,
+        "l2_ms": 533.0,
+        "colos": [
+          "DTW"
+        ]
+      },
+      "redis": {
+        "arm": "redis",
+        "requests": 10,
+        "reads": 20,
+        "hits": 18,
+        "l2_ms": 1478.0,
+        "colos": [
+          "DTW"
+        ]
+      }
+    },
+    "discarded_attempt": {
+      "block": 4,
+      "arm": "kv",
+      "reason": "checkout backend health check refused"
+    }
+  }
+}
