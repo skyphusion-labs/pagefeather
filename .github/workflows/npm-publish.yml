@@ -27,6 +27,7 @@ on:
       - 'bin/**'
       - 'deploy/provision/**'
       - 'deploy/onboard/**'
+      - 'deploy/wasmer/**'
       - 'tests/package/**'
       - 'tests/ci/tarball-scan*.sh'
   workflow_dispatch:
@@ -81,9 +82,13 @@ jobs:
           w="$RUNNER_TEMP/fake-assets-wp"; mkdir -p "$w"
           echo '{}' > "$w/manifest.json"; echo notice > "$w/NOTICE"
           (cd "$w" && sha256sum NOTICE manifest.json > SHA256SUMS)
-          bash deploy/release/npm-pin.sh --dir "$d" --dir-wp "$w" --tag "v$v" --out deploy/provision/bundle-pin.json --dry
+          echo dry-wasix-operator > "$RUNNER_TEMP/wasix.operator.tar.gz"
+          bash deploy/release/npm-pin.sh --dir "$d" --dir-wp "$w" --wasix "$RUNNER_TEMP/wasix.operator.tar.gz" --tag "v$v" --out deploy/provision/bundle-pin.json --dry
       - name: Pack, the exact file list, the tarball secret scan
-        run: bash deploy/release/npm-pack-check.sh "$RUNNER_TEMP/pack"
+        run: |
+          set -euo pipefail
+          tgz=$(bash deploy/release/npm-pack-check.sh "$RUNNER_TEMP/pack" | tail -n 1)
+          bash tests/ci/npx-smoke.sh "$tgz"
 
   publish:
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
@@ -131,22 +136,39 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/all" "$RUNNER_TEMP/assets" "$RUNNER_TEMP/assets-wp"
           gh release download "$TAG" --dir "$RUNNER_TEMP/all"
-          # Two folders, split by the a. prefix; npm-pin.sh checks that each holds exactly the files its sums file names.
+          # Keep the WASIX operator apart from the two flat Worker bundle sets.
+          mv "$RUNNER_TEMP/all/wasix.operator.tar.gz" "$RUNNER_TEMP/wasix.operator.tar.gz"
           for f in "$RUNNER_TEMP"/all/*; do
             case "$(basename "$f")" in a.*) mv "$f" "$RUNNER_TEMP/assets/" ;; *) mv "$f" "$RUNNER_TEMP/assets-wp/" ;; esac
           done
           [ -f "$RUNNER_TEMP/assets/a.SHA256SUMS" ] || { echo "::error::release $TAG has no a.SHA256SUMS"; exit 1; }
           [ -f "$RUNNER_TEMP/assets-wp/SHA256SUMS" ] || { echo "::error::release $TAG has no SHA256SUMS (the b-dosql bundle)"; exit 1; }
-      - name: Verify the attestations of a.SHA256SUMS and SHA256SUMS, check every asset against them, write the pin
+      - name: Verify the release attestations and write the pin
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash deploy/release/npm-pin.sh --dir "$RUNNER_TEMP/assets" --dir-wp "$RUNNER_TEMP/assets-wp" --tag "$TAG" --out deploy/provision/bundle-pin.json --attest "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+        run: bash deploy/release/npm-pin.sh --dir "$RUNNER_TEMP/assets" --dir-wp "$RUNNER_TEMP/assets-wp" --wasix "$RUNNER_TEMP/wasix.operator.tar.gz" --tag "$TAG" --out deploy/provision/bundle-pin.json --attest "$GITHUB_REPOSITORY" "$GITHUB_SHA"
       - name: Pack, the exact file list, the tarball secret scan
         id: pack
         run: |
           set -euo pipefail
           tgz=$(bash deploy/release/npm-pack-check.sh "$RUNNER_TEMP/pack" | tail -n 1)
           echo "tgz=$tgz" >> "$GITHUB_OUTPUT"
+      - name: Use the oldest supported Node major for the packed smoke
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Test the publish tarball with Node 22 from an empty directory
+        env:
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: bash tests/ci/npx-smoke.sh "$TGZ"
+      - name: Restore the publishing Node version
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Test the publish tarball with Node 24 from an empty directory
+        env:
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: bash tests/ci/npx-smoke.sh "$TGZ"
       - name: Publish that exact tarball, with provenance
         env:
           TGZ: ${{ steps.pack.outputs.tgz }}

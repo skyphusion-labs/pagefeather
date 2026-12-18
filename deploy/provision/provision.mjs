@@ -101,6 +101,16 @@ function halfMadeProof(found, cfg, script, takeoverMs, now) {
   return { runId: m.runId, startedAt: m.startedAt };
 }
 
+// Only locally generated index names belong in operator-facing cleanup messages.
+export function searchIndexCleanupMessage(error) {
+  const names = Array.isArray(error?.indexLeftBehind)
+    ? error.indexLeftBehind.filter((name) => typeof name === 'string' && /^wp-wfp-[a-z0-9-]+-search$/.test(name))
+    : [];
+  return names.length
+    ? `Cleanup could not remove the search index: ${names.join(', ')}. Check ownership in Cloudflare and remove the leftover index before retrying.`
+    : '';
+}
+
 // #1915 (TM-FI1211-26): a Vectorize index THIS run made (the op answered created === true) is removed when the provision then
 // fails, so the plain retry ("run the same command again") finds no leftover and is not refused. Only an index this run made is
 // ever deleted: a refused create throws before it is in `made`, so nothing is deleted on a refusal. A delete that fails is said on

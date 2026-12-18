@@ -20,7 +20,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { openSync, writeSync, closeSync, unlinkSync, constants as fsConstants } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { provisionSite, removeNamespaceSite, updateNamespaceSite } from './provision.mjs';
+import { provisionSite, removeNamespaceSite, searchIndexCleanupMessage, updateNamespaceSite } from './provision.mjs';
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
@@ -30,7 +30,7 @@ import { PLACEMENT_REGION_RE, assertApproachAHyperdrive } from './server-config.
 import { placementFromHost } from '../onboard/derive.mjs';
 import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { checkSite, formatCheck } from './site-check.mjs';
-import { preflightAdd, resolveAccount, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
+import { preflightAdd, resolveAccount, resolveSiteMap, bindSaasHost, DOMAIN_RE } from './preflight.mjs';
 import { loadLocalPacks } from './local-packs.mjs';
 import { fetchReleaseBundle, LOCAL_BUNDLE_NOTICE } from './bundle-fetch.mjs';
 import { planDataTeardown, executeDataTeardown, plannedLeft, leftLines, leftWords } from './data-teardown.mjs';
@@ -107,9 +107,10 @@ export async function withBoundHost(ctx, name, env, log = (m) => console.error(m
 // Returns the refusal text, or null when the core may make the site.
 export function operatorSiteRefusal(cmd, name, env) {
   if (env.WFP_SAAS_ZONE_ID) return null;
-  const host = siteHostname(name || '<name>', env);
+  const host = env.WP_HOSTNAME || (name && env.WFP_SUBDOMAIN ? siteHostname(name, env) : null);
   const verb = cmd;
-  return `site ${verb}: ${host} has no SaaS zone (WFP_SAAS_ZONE_ID unset). `
+  const target = host ? `${host} has no SaaS zone` : 'Set WFP_SAAS_ZONE_ID to your SaaS zone ID';
+  return `site ${verb}: ${target}. `
     + `On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site ${verb}${name ? ' ' + name : ''} `
     + `(docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.`;
 }
@@ -119,7 +120,11 @@ export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === 'hostname') return parseHostnameArgs(rest);
   if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
-    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
+    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]');
+  }
+  if (cmd === 'list') {
+    if (rest.length) throw new Error('usage: site list');
+    return { cmd };
   }
   let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, keepDatabase = false, compatDate, compatFlags, tokenFile, adminFile;
   for (let i = 0; i < rest.length; i++) {
@@ -188,12 +193,13 @@ export function parseArgs(argv) {
 export function parseHostnameArgs(rest) {
   const [sub, ...rr] = rest;
   if (sub !== 'add' && sub !== 'status') {
-    throw new Error('usage: site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
+    throw new Error('usage: site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]');
   }
-  let name, domain, mode, dcvDelegation = false, custZone;
+  let name, domain, mode, dcvDelegation = false, custZone, readOnly = false;
   for (let i = 0; i < rr.length; i++) {
     const a = rr[i];
-    if (a === '--domain') domain = rr[++i];
+    if (a === '--read-only' && sub === 'status') readOnly = true;
+    else if (a === '--domain') domain = rr[++i];
     else if (a === '--mode') mode = rr[++i];
     else if (a === '--dcv-delegation') dcvDelegation = true;
     else if (a === '--cust-zone') custZone = rr[++i];
@@ -208,7 +214,7 @@ export function parseHostnameArgs(rest) {
     if (mode === 'managed' && !custZone) throw new Error('site hostname add --mode managed needs --cust-zone <id> (the zone we control for the customer domain)');
     if (mode === 'delegated' && custZone) throw new Error('--cust-zone is only valid with --mode managed; delegated touches NO customer DNS (anti-hostage)');
   }
-  return { cmd: 'hostname', sub, name, domain, mode, dcvDelegation, custZone };
+  return { cmd: 'hostname', sub, name, domain, mode, dcvDelegation, custZone, ...(readOnly ? { readOnly } : {}) };
 }
 
 // Load a PRE-BUILT bundle dir as module parts. A real bundle is not only JS:
@@ -506,13 +512,16 @@ export async function hostnameCommand(ctx, parsed, env, { out = console.log, err
   }
   const status = await getCustomHostnameStatus(ctx, { saasZoneId, id: cur.customHostnameId });
   const state = stateOf(status);
-  if (state !== cur.customHostnameState) {
+  if (!parsed.readOnly && state !== cur.customHostnameState) {
+    await printEffective(ctx, parsed, env, { hostname: siteKey, err, fetchImpl: ctx.fetchImpl });
+    err('  site map write: refresh the recorded custom hostname state. Use --read-only to inspect without updating.');
     await updateSite(ctx, { kvId, hostname: siteKey, patch: { customHostnameState: state } });
   }
   const result = {
     site: parsed.name, siteKey, domain: cur.customHostname,
     customHostnameId: cur.customHostnameId, domainOwner: cur.domainOwner,
     customHostnameState: state, hostnameStatus: status.hostname, sslStatus: status.ssl, active: status.active,
+    ...(parsed.readOnly ? { readOnly: true } : {}),
   };
   out(JSON.stringify(result, null, 2));
   return result;
@@ -778,7 +787,7 @@ export async function resolveCliKindA(ctx, parsed, env, log = (m) => console.err
     if (d.value) { placement = d.value; log(`derived: --placement ${placement} (the PlanetScale region of the Hyperdrive origin host)`); }
     else throw new Error(`add --kind a needs --placement <aws|gcp|azure>:<region> (the database's region, for example aws:us-east-1), or --placement none to place none on purpose (#1063)${d.stop ? `; ${d.stop}` : ''}`);
   }
-  return { provider, placement };
+  return { provider, placement, databaseHost: hd.host };
 }
 
 // #1779: the site token (SPIKE_TOKEN) is a Worker secret that cannot be read back, and it authorizes /_install and
@@ -886,11 +895,13 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     });
   }
   catch (e) {
+    const indexCleanup = searchIndexCleanupMessage(e);
+    if (indexCleanup) err(indexCleanup);
     if (!installStarted) removeAdmin();
     else if (adminPath) err(`site add: keep ${adminPath}; WordPress may have received that password.`);
     if (tokenFile && !uploadStarted) {
       try { unlinkSync(tokenFile); } catch { /* already gone */ }
-      err(`site add ${parsed.name}: the provision stopped before any Worker upload was started, so the token in ${tokenFile} was never deployed. The file was removed; run the same command again.`);
+      err(`site add ${parsed.name}: the provision stopped before any Worker upload was started, so the token in ${tokenFile} was never deployed. The file was removed.${indexCleanup ? '' : ' Run the same command again.'}`);
     } else if (tokenFile) {
       err(`site add ${parsed.name}: the provision stopped after the Worker upload was started, so the site may exist with the token in ${tokenFile}. KEEP that file. Do not delete it.`);
     }
@@ -991,11 +1002,22 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   if (parsed.cmd === 'hostname') { if (parsed.sub === 'add') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); } await hostnameCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'remove') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await removeCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'update') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await updateCommand(ctx, parsed, env); return; }
-  if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
+  if (parsed.cmd === 'list') {
+    const map = await resolveSiteMap(ctx, env);
+    if (map.stop) throw new Error(map.stop);
+    const hosts = await listSites(ctx, { kvId: map.value });
+    console.log(JSON.stringify([...new Set(hosts)].sort()));
+    return;
+  }
   // #1777: every missing setting is found, and every refusal made, before the first thing is created (#1776).
   env = (await preflightAdd(ctx, parsed, env, { bundle: fetched })).env;
-  await effective(env);
-  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766
+  if (parsed.kind === 'a') {
+    const k = await resolveCliKindA(ctx, parsed, env);
+    parsed.provider = k.provider;
+    parsed.placement = k.placement;
+    parsed.databaseHost = k.databaseHost;
+  }
+  await effective(env); // #1722, #1766
   parsed.adminFile ??= `${parsed.name}.admin.json`;
   const { exitCode } = await addCommand(ctx, parsed, env, { fetched });
   if (exitCode) process.exitCode = exitCode;

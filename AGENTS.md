@@ -81,7 +81,7 @@ Always run the two quick checks, the "PHP syntax" and "Shell syntax" steps in th
 
 Shell scripts and their tests must also run under macOS `/bin/bash` (bash 3.2). CI has bash 5 only, so CI does not find a bash 3.2 failure. Run each shell test that you changed with `/bin/bash` on macOS. If you cannot, say so in the pull request. A known trap: in bash 3.2, a bare `case` pattern such as `http)` inside `$( ... )` is a syntax error. Write `(http)` instead.
 
-Run `deploy/tests/precheck.sh` before every push. It is one command, about a minute, with no network and no credentials, and it runs main's fast repo-wide checks (the curl `-q` and argv tests, the dash check, the secret scan, shell and JS syntax, doc links, README conformance, the wrangler render tests, the ci split gate) by calling the same scripts the `ci` steps call. It exits non-zero and names each check that failed. A test (`tests/ci/precheck_wired.py`) keeps its list a subset of the `ci` steps.
+Run `deploy/tests/precheck.sh` before every push. It is one command, about a minute, with no network and no credentials, and it runs main's fast repo-wide checks (the curl `-q` and argv tests, the dash check, the secret scan, shell and JS syntax, doc links, README conformance, the wrangler render tests, the ci split gate) by calling the same scripts the `ci` steps call. Mutation suites (the cibox-run mutants) run only in CI, never in precheck. It exits non-zero and names each check that failed. A test (`tests/ci/precheck_wired.py`) keeps its list a subset of the `ci` steps.
 
 A fix starts with a red test. Run the test command from that file. See it fail. Then fix the engine or the install. Run the same command and see it pass.
 

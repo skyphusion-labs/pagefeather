@@ -214,6 +214,21 @@ def check_external_mysql(credentials, ca_path):
             'database': database, 'grants': grants, 'version': scope[0], 'databases': scope[1:],
         }):
             raise ValueError('PlanetScale must report one accessible site database')
+        # Vitess reports its internal user in SHOW GRANTS. Test the credential's DDL role
+        # on the empty install schema using a unique table name.
+        table = 'pf_install_probe_' + secrets.token_hex(12)
+        try:
+            command([*client, f'--execute=CREATE TABLE {table} (id INT NOT NULL PRIMARY KEY)'],
+                    'PlanetScale create probe', env=env, timeout=15)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            raise ValueError('PlanetScale install requires an Admin password and direct schema changes. '
+                             f'If the create request was interrupted, check for {table} before retrying.') from None
+        try:
+            command([*client, f'--execute=DROP TABLE {table}'],
+                    'PlanetScale drop probe', env=env, timeout=15)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            raise ValueError(f'PlanetScale install preflight could not remove {table}. '
+                             'Remove that probe table before retrying.') from None
         return
     if grants_check.check(database, {'database': database, 'grants': grants}):
         raise ValueError('External MySQL needs a user scoped to the selected schema')

@@ -83,7 +83,7 @@ export async function bindSaasHost(ctx, name, env) {
   return { host, derived, zoneName: z.name };
 }
 
-async function findKvMapId(ctx) {
+export async function findKvMapId(ctx) {
   for (let page = 1; page <= 10; page++) {
     const r = await call(ctx.token, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces?per_page=100&page=${page}`, ctx.fetchImpl);
     if (!r.ok || !Array.isArray(r.result)) return { stop: `the KV namespaces could not be listed (${why(r)})` };
@@ -94,6 +94,21 @@ async function findKvMapId(ctx) {
   return { none: true };
 }
 
+// Use the configured map or find the default map by title. This only reads KV.
+export async function resolveSiteMap(ctx, env, { log = console.error } = {}) {
+  if (env.WFP_KV_ID) {
+    if (!ACCT_RE.test(env.WFP_KV_ID)) return { stop: 'WFP_KV_ID is not a 32 character KV namespace id' };
+    return { value: env.WFP_KV_ID };
+  }
+  const map = await findKvMapId(ctx);
+  if (map.value) {
+    log(`derived: WFP_KV_ID=${map.value} (the KV namespace titled ${KV_MAP_TITLE})`);
+    return { value: map.value };
+  }
+  if (map.stop) return { stop: `WFP_KV_ID is not set and ${map.stop}; set WFP_KV_ID (the ${KV_MAP_TITLE} map id)` };
+  return { stop: `WFP_KV_ID is not set and this account has no KV namespace titled ${KV_MAP_TITLE}; the shared pieces are not made (deploy/wfp/up.sh) or this is the wrong account. Set WFP_KV_ID to the map id` };
+}
+
 // ctx: { acct, token, fetchImpl? }. parsed: the parsed `add`. env: process.env. log: derived values go here (stderr).
 // Returns { env } (a copy with WFP_KV_ID filled in) or throws one Error that lists every problem. Nothing is written.
 // bundle: the verified release bundle of bundle-fetch.mjs (pagefeather#2004) when A_BUNDLE_DIR is unset; step 4 is then already done.
@@ -102,14 +117,9 @@ export async function preflightAdd(ctx, parsed, env, { log = (m) => console.erro
   const out = { ...env };
 
   // 2. the site map id
-  if (env.WFP_KV_ID) {
-    if (!ACCT_RE.test(env.WFP_KV_ID)) problems.push('WFP_KV_ID is not a 32 character KV namespace id');
-  } else {
-    const k = await findKvMapId(ctx);
-    if (k.value) { out.WFP_KV_ID = k.value; log(`derived: WFP_KV_ID=${k.value} (the KV namespace titled ${KV_MAP_TITLE})`); }
-    else if (k.stop) problems.push(`WFP_KV_ID is not set and ${k.stop}; set WFP_KV_ID (the ${KV_MAP_TITLE} map id)`);
-    else problems.push(`WFP_KV_ID is not set and this account has no KV namespace titled ${KV_MAP_TITLE}; the shared pieces are not made (deploy/wfp/up.sh) or this is the wrong account. Set WFP_KV_ID to the map id`);
-  }
+  const map = await resolveSiteMap(ctx, env, { log });
+  if (map.stop) problems.push(map.stop);
+  else out.WFP_KV_ID = map.value;
 
   // 3. the dispatch namespace
   const ns = env.WFP_NAMESPACE || 'wp-wfp';

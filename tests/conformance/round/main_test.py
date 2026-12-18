@@ -18,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
 import app_auth as AA  # noqa: E402
+import classify as C  # noqa: E402
 import collect as CO  # noqa: E402
 import collect_io as IO  # noqa: E402
 import collect_main as M  # noqa: E402
@@ -523,7 +524,7 @@ class OutsideWorld(unittest.TestCase):
 
     def test_only_two_named_members_are_read_from_the_output_archive(self):
         d = tempfile.mkdtemp()
-        with tarfile.open(os.path.join(d, "out.tgz"), "w:gz") as t:
+        with tarfile.open(os.path.join(d, FakeBroker.RESULTS_TGZ), "w:gz") as t:
             for name, data in (("./conditions.txt", b"c"), ("job.log", b"j"), ("../evil", b"e"), ("results-wp.json", b"r"), ("big/conditions.txt", b"b")):
                 ti = tarfile.TarInfo(name)
                 ti.size = len(data)
@@ -534,8 +535,8 @@ class OutsideWorld(unittest.TestCase):
             ti = tarfile.TarInfo("conditions.txt")   # a second, oversized member of the same name
             ti.size = IO.MEMBER_MAX + 1
             t.addfile(ti, io.BytesIO(b"x" * (IO.MEMBER_MAX + 1)))
-        open(os.path.join(d, "STOP.txt"), "w").write("STOPPED")
-        got = IO._read_members(d)
+        open(os.path.join(d, FakeBroker.STOP_FILE), "w").write("STOPPED")
+        got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE)
         self.assertEqual(sorted(got), ["STOP.txt", "conditions.txt", "job.log"])
         self.assertEqual(got["conditions.txt"], b"c")
 
@@ -573,9 +574,11 @@ class OutsideWorld(unittest.TestCase):
 class FakeBroker:
     """The names of broker.py that BrokerOps calls, recording each call."""
     OWN_IDS, BASE_TOKEN_IDS, JOB_TOKEN_SHAPE, JOB_ACCT = {"o" * 32}, {"b" * 32}, "account", "a" * 32
+    RESULTS_TGZ, STOP_FILE = "out_out.tgz", "out_STOP.txt"
 
-    def __init__(self):
+    def __init__(self, members=None):
         self.calls, self.REVOKED = [], set()
+        self.members = members
 
     def configure_round(self, *a):
         self.calls.append(("configure", a[0]))
@@ -612,10 +615,18 @@ class FakeBroker:
     def fetch_outputs(self, stem, dest):
         assert stem in self.REVOKED
         os.makedirs(dest)
-        open(os.path.join(dest, "STOP.txt"), "w").write("S")
+        if self.members is None:
+            with open(os.path.join(dest, self.STOP_FILE), "wb") as f:
+                f.write(b"S")
+        else:
+            with tarfile.open(os.path.join(dest, self.RESULTS_TGZ), "w:gz") as t:
+                for name, data in self.members.items():
+                    ti = tarfile.TarInfo("./" + name)
+                    ti.size = len(data)
+                    t.addfile(ti, io.BytesIO(data))
         return {"rc": 0}
 
-    def scan_outputs(self, dest, stem, azure):
+    def scan_outputs(self, dest, stem, *, azure, azure_host):
         return {"decision": "release", "hits": 0, "patterns": {}}
 
 
@@ -670,7 +681,7 @@ class Ops(unittest.TestCase):
                 self.assertTrue(b.lane == "w")
                 teardown = CO.T.Teardown(ops, [stem])
                 observed = {}
-                teardown._try(observed, method, lambda: getattr(ops, method)(stem))
+                teardown._try(observed, stem, method, lambda: getattr(ops, method)(stem))
                 self.assertTrue(observed.get(method) == expected)
 
     def test_raw_calls_map_to_the_broker_and_each_lane_is_configured_once(self):
@@ -697,11 +708,24 @@ class Ops(unittest.TestCase):
         root = tempfile.mkdtemp()
         ops = IO.BrokerOps(b, "cq7k2m", {}, root, arm=None)
         with self.assertRaises(AssertionError):
-            ops.fetch_scan("cq7k2mp-b01", "approach-a-az", True)
+            ops.fetch_scan("cq7k2mp-b01", "approach-a-az", "mr1214p-mysql-1.mysql.database.azure.com")
         ops.mark_revoked("cq7k2mp-b01")
-        r = ops.fetch_scan("cq7k2mp-b01", "approach-a-az", True)
+        r = ops.fetch_scan("cq7k2mp-b01", "approach-a-az", "mr1214p-mysql-1.mysql.database.azure.com")
         self.assertEqual((r["decision"], r["files"]), ("release", {"STOP.txt": b"S"}))
         self.assertEqual(os.listdir(root), [])
+
+    def test_released_fetch_classifies_a_done_box_with_rc_zero(self):
+        stem = "cq7k2mp-b04"
+        members = {"job.log": b"finalize start (job rc 0)\n", "conditions.txt": b"job failures: none\n"}
+        b = FakeBroker(members)
+        with tempfile.TemporaryDirectory() as root:
+            ops = IO.BrokerOps(b, F.TAG, {}, root, arm=None)
+            ops.mark_revoked(stem)
+            r = ops.fetch_scan(stem, "paid-dosql-upg", None)
+        end = C.classify_end({"scan": r["decision"], "status": ops.box_status(stem),
+                              "kind": "paid-dosql", "arms": ["upgrade"], "files": r["files"]})
+        self.assertEqual((end["end"], end["code"], end["rc"]), ("done", "DONE", 0))
+        self.assertEqual(r["files"], members)
 
     def test_the_rerun_without_a_start_helper_refuses_by_name(self):
         with self.assertRaises(KRefused) as c:

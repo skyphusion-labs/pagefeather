@@ -152,6 +152,17 @@ To add another custom-hostname site to a phase B deployment later, carry the sam
 WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=sites.your-domain.com WFP_ZONE_ID=... ./deploy/wfp/site add news
 ```
 
+To check a WfP custom hostname without changing the site map, use:
+
+```sh
+npx pagefeather@<version> wfp site hostname status my-blog --read-only
+```
+
+Without `--read-only`, status saves the current provider state when it
+differs from the saved state. The CLI reports the target before that
+write. Site creation reports the bundle source and, for MySQL, the
+Hyperdrive origin hostname. Override values stay out of the report.
+
 ## Limits: what edge security `up.sh` installs
 
 With no SaaS zone set, `up.sh` installs no WAF and no rate-limit rule, and its last line says so: `WAF: no SaaS zone set: this deploy installed NO WAF or rate-limit rules`. Not covered then: the managed WordPress rules, the `wp-login.php` challenge, the `xmlrpc.php` flood block, and the block of the probe paths (`wp-config.php`, `.env`, `/.git/`, PHP under `/wp-content/uploads/`). A site on `workers.dev` cannot have a zone WAF, because `workers.dev` is not your zone. Phase B on your own zone gets none of it either.
@@ -172,6 +183,22 @@ Your sites stay up until you remove them. To take the whole deployment down:
 
 If the shared state holds a SaaS home (the route, record and WAF rulesets), `down.sh` lists them and exits 2 before it removes anything. To remove them too, run it again with `WFP_SAAS_DOWN=<the SaaS zone id>`.
 
+## Check the Cloudflare target before deploying
+
+Run the intended standalone or WfP command after `preflight`:
+
+```sh
+npx pagefeather@<version> preflight worker add --kind wp my-blog
+npx pagefeather@<version> preflight wfp site list
+```
+
+Use the same environment and account you plan to deploy to. The JSON
+result names the account, credential source, and target. It also shows
+which reads succeeded. Write permission, plan eligibility, and database
+logins still need the operation's own checks. The preflight makes no
+provider writes. You can preflight `wfp site hostname status` without
+updating the site map. The hostname status command itself can update it.
+
 ## If a command stops
 
 - A new `workers.dev` name or a new KV namespace can refuse the first request or write for a few seconds (a transient Cloudflare API error); the scripts retry the small deploys and wait for the site to answer, so a single transient does not fail a run. If `site` or `cross` refuses with "setup not green", the shared setup did not finish: run `up.sh` again and check it exits 0.
@@ -179,6 +206,29 @@ If the shared state holds a SaaS home (the route, record and WAF rulesets), `dow
 - Every `terraform init` in `deploy/` goes through one helper, `deploy/lib/tf-init.sh`. It retries only a failure of the provider registry or the network (4 tries, waits of 5, 10 and 15 s). Any other failure (a changed backend, a state lock, a lock file or checksum mismatch, an R2 credential error, a config error) stops at once with the init's own exit status. A `site remove` whose init fails stops with a non-zero exit, deletes nothing more, and prints what it already removed and which parts are still there (read from the API by name: yes, no or unknown). Run `site remove` again when the registry answers.
 - The helper keeps a provider cache at `~/.pagefeather/tf-plugin-cache` (mode 0700; never under `/tmp`). It refuses a cache path that is a symlink, is owned by another user, or can be written by group or other. Set `TF_PLUGIN_CACHE_DIR` to use your own path (the same rules apply) or `PF_TF_PLUGIN_CACHE=off` to run without one. `PF_TF_INIT_TRIES` (1 to 6) and `PF_TF_INIT_DELAY_S` (0 to 20) change the bounds; any other value is refused. The tracked `.terraform.lock.hcl` decides which provider bytes run: a cache entry that does not match it is refused and downloaded again, and the helper never changes the lock file.
 - Limit: the cache saves the provider download, not the registry request. Measured on 2026-12-10 with Terraform 1.17.3: an init with a warm cache made no download, but it still asked registry.terraform.io, and it failed when the registry was unreachable. A first init needs the registry. The retry is what covers a slow registry. Two `terraform init` runs at the same time must not share one cache directory.
+
+### Inspect an incomplete standalone removal
+
+Pass a new report file when removing a Worker. The CLI saves the account
+and resource IDs before it starts deleting. For SQLite, this command
+also removes the database with the Worker.
+
+```sh
+npx pagefeather@<version> worker remove my-blog --delete-data --report my-blog.remove.json
+```
+
+Exit status 3 means the removal could not confirm all of its work. Use
+the saved report after the Worker is gone:
+
+```sh
+npx pagefeather@<version> worker remove-status my-blog --report my-blog.remove.json
+```
+
+The follow-up reads the Worker, media bucket and cache namespace. It
+reports whether each storage resource is absent, present or unverified.
+For present storage it also reports whether it found another binding
+or could not finish checking. The follow-up makes no changes.
+Approach A removal preserves the MySQL database and media.
 
 ## Lost the admin password?
 

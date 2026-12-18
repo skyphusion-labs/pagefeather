@@ -8,7 +8,7 @@
   store.save(r, cs)   -> check_advance, seal and write both (the counter up by one)
   store.release_lock()-> delete the round lock and read it gone, once the record is closed
 `ops` holds every outside effect (the CI run uses fakes): ops.td (the raw calls teardown.Teardown needs), ops.box_status(stem) -> "done"|"FAILED"|"running",
-ops.fetch_scan(stem, kindkey, azure) -> {"decision","files","hits","patterns"}, ops.start_box(stem, view) -> {"token_id","instance_id"} for the one re-run.
+ops.fetch_scan(stem, kindkey, azure_host) -> {"decision","files","hits","patterns"}, ops.start_box(stem, view) -> {"token_id","instance_id"} for the one re-run.
 
 Stem states are the record's: planned, minted, created (START died), released (the box runs), ended, kept, torn_down. Per box: past the round deadline the box, rule and token
 are removed WITHOUT reading the box (MUST 27); an ended box has its tokens revoked and the name read absent BEFORE any output is fetched (MUST 18), then fetch, scan (a hit holds the outputs
@@ -19,8 +19,10 @@ Nothing here prints a box-typed string except through classify.safe_line, and no
 """
 import copy
 import os
+import re
 import sys
 import time
+from contextlib import contextmanager
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -33,6 +35,7 @@ import teardown as T  # noqa: E402
 
 PRE = ("minted", "created")          # START died between a mint and the release
 RERUN_PER_BOX = K.RERUNS_PER_BOX
+ERROR_TYPE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,40}")
 
 
 class RecordBad(Exception):
@@ -41,6 +44,23 @@ class RecordBad(Exception):
     def __init__(self, code):
         Exception.__init__(self, code)
         self.code = code
+
+
+class _StepError(Exception):
+    def __init__(self, step, name):
+        self.step, self.name = step, name
+
+
+@contextmanager
+def _step(name):
+    try:
+        yield
+    except Exception as e:
+        raise _StepError(name, type(e).__name__) from None
+
+
+def _error_line(stem, field, value, name):
+    return ("COLLECT error %s %s=%s type=%s" % (stem, field, value, name if ERROR_TYPE_RE.fullmatch(name) else "OTHER"))[:300]
 
 
 def _date(now):
@@ -129,10 +149,12 @@ def run_collect(store, ops, now, *, log_kept=None):
     td = T.Teardown(ops.td, sorted(ent), protected_tokens=getattr(ops, "protected_tokens", ()))
     firsts = set(_firsts(rec).values())
 
+    errors = {}
     for stem in sorted(ent):
         try:
             _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts)
-        except Exception:   # ONE box never stops the others (MUST 27, 29): the failure is a fixed code, the box is KEPT, the next pass tries again; never the exception text
+        except Exception as e:   # ONE box never stops the others (MUST 27, 29): the failure is a fixed code, the box is KEPT, the next pass tries again; never the exception text
+            errors[stem] = (e.step, e.name) if isinstance(e, _StepError) else ("box", type(e).__name__)
             _one_failed(ent[stem], cs["boxes"][stem], stem, out)
     _finish(rec, cs, V, ent, td, out, tag, firsts, now)
     cs["hold"] = any(e["state"] == "kept" and cs["boxes"][s]["kept_tries"] > T.RETRY_LIMIT for s, e in ent.items())
@@ -145,10 +167,17 @@ def run_collect(store, ops, now, *, log_kept=None):
         _release_lock(store, rec["run_id"], out)
     if log_kept is not None:
         for stem in sorted(ent):
-            if ent[stem]["state"] == "kept" and K.STEM_RE.fullmatch(stem):
+            if K.STEM_RE.fullmatch(stem) is None:
+                continue
+            if ent[stem]["state"] == "kept":
                 details = _kept_details(stem, cs["boxes"][stem]["teardown"])
                 line = " ".join(["COLLECT kept", stem] + ["%s=%s" % pair for pair in details])
                 log_kept(line[:300])
+            if stem in errors:
+                log_kept(_error_line(stem, "step", *errors[stem]))
+            for item, name in td.errors.get(stem, ()):
+                if item in CS.ITEM_KEYS:
+                    log_kept(_error_line(stem, "item", item, name))
     return out
 
 
@@ -167,18 +196,22 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts):
             if c["end"]:   # the state is saved before the record: a failed history create leaves a box that is already ended (and maybe deleted, its prefix purged). Its saved end stands, it is never read or classified again (ernst #2778 finding 2)
                 st = e["state"] = "ended"
             elif now >= rec["deadline"]:
-                c["end"] = C.classify_end({"deadline": True})   # MUST 27: nothing is read from the box
+                with _step("classify"):
+                    c["end"] = C.classify_end({"deadline": True})   # MUST 27: nothing is read from the box
                 st = e["state"] = "ended"
             else:
-                stt = ops.box_status(stem)
+                with _step("status"):
+                    stt = ops.box_status(stem)
                 if stt not in ("done", "FAILED"):
                     return
                 st = e["state"] = "ended"
                 _end_box(stem, e, c, v, stt, td, ops)
         if st in ("ended", "kept"):
-            _teardown(stem, e, c, v, td, tag, out)
+            with _step("teardown"):
+                _teardown(stem, e, c, v, td, tag, out)
         if e["state"] == "torn_down":
-            _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag)
+            with _step("rerun"):
+                _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag)
 
 
 def _one_failed(e, c, stem, out):
@@ -192,18 +225,22 @@ def _one_failed(e, c, stem, out):
 
 def _end_box(stem, e, c, v, status, td, ops):
     """Revoke, fetch, scan, classify. A token name not proven absent stops the box here: nothing is fetched (MUST 18)."""
-    try:
-        td.revoke(stem, e.get("token_id"))
-    except T.Kept as k:
-        c["end"] = {"end": "defect", "code": "REVOKE_NOT_PROVEN", "line": "", "arms": {}, "rc": None}
-        c["teardown"] = {"token": "kept:" + T.kept_code(k.code, "OPS_ERROR")}
-        return
-    if hasattr(ops, "mark_revoked"):
-        ops.mark_revoked(stem)   # the fetch gate of the broker takes the list read-back from this process (MUST 18)
-    r = ops.fetch_scan(stem, v["kindkey"], bool(v["azure_host"]))
-    c["end"] = C.classify_end({"scan": r["decision"], "status": status, "kind": v["site_kind"], "arm_secs": v["arm_secs"], "arms": v["arms"], "files": r.get("files") or {}})
-    if r["decision"] != "release":
-        c["scan"] = {"hits": int(r.get("hits") or 0), "patterns": {str(k)[:40]: int(n) for k, n in sorted((r.get("patterns") or {}).items())}}
+    with _step("revoke"):
+        try:
+            td.revoke(stem, e.get("token_id"))
+        except T.Kept as k:
+            c["end"] = {"end": "defect", "code": "REVOKE_NOT_PROVEN", "line": "", "arms": {}, "rc": None}
+            c["teardown"] = {"token": "kept:" + T.kept_code(k.code, "OPS_ERROR")}
+            return
+    with _step("mark"):
+        if hasattr(ops, "mark_revoked"):
+            ops.mark_revoked(stem)   # the fetch gate of the broker takes the list read-back from this process (MUST 18)
+    with _step("fetch_scan"):
+        r = ops.fetch_scan(stem, v["kindkey"], v["azure_host"])
+    with _step("classify"):
+        c["end"] = C.classify_end({"scan": r["decision"], "status": status, "kind": v["site_kind"], "arm_secs": v["arm_secs"], "arms": v["arms"], "files": r.get("files") or {}})
+        if r["decision"] != "release":
+            c["scan"] = {"hits": int(r.get("hits") or 0), "patterns": {str(k)[:40]: int(n) for k, n in sorted((r.get("patterns") or {}).items())}}
 
 
 def _teardown(stem, e, c, v, td, tag, out):

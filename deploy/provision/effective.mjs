@@ -4,6 +4,7 @@
 // the namespace, the site map id, and the NAME of every override that is set. Only names for the overrides: a value can
 // hold a secret. The two name reads are GETs, best effort: a failed read prints "(name not read)" and does not stop the run.
 import { cfFetch } from './cf.mjs';
+import { DOMAIN_RE } from './preflight.mjs';
 
 // Every variable that moves a write target or a credential. Names only are ever printed.
 export const OVERRIDE_NAMES = [
@@ -36,6 +37,8 @@ export async function printEffective(ctx, parsed, env, { err = console.error, fe
     `  hostname:  ${host}`,
     `  namespace: ${env.WFP_NAMESPACE || '(not set)'}`,
     `  site map:  ${env.WFP_KV_ID || '(not set; found by title at preflight)'}`,
+    ...(parsed.kind ? [`  bundle:    ${parsed.kind === 'wp' || env.A_BUNDLE_DIR ? 'local build' : 'verified npm release'}`] : []),
+    ...(DOMAIN_RE.test(parsed.databaseHost || '') ? [`  database host: ${parsed.databaseHost}`] : []),
     `  overrides set (names only): ${overridesSet(env).join(' ') || '(none)'}`,
   ];
   for (const l of lines) err(l);

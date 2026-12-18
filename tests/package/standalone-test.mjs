@@ -81,6 +81,8 @@ function makeCf(init = {}) {
         (st.setTimes = st.setTimes || {})[n] = (st.setTimes[n] || []).concat(clock.t);
         if (!s) return nf(st.reservations.has(n) ? 10222 : st.missCode || 10007);
         if (st.tagsNull && st.tagsNull.includes(n)) return okJ({ tags: null });
+        if (st.tagsMissing?.includes(n)) return okJ({ compatibility_date: '2026-01-01' });
+        if (st.tagsMalformed?.includes(n)) return okJ({ tags: 'malformed' });
         st.tagReads[n] = (st.tagReads[n] || 0) + 1;
         if (st.untag && st.untag.name === n && st.tagReads[n] > st.untag.afterReads) s.tags = s.tags.filter((t) => t !== sa.TAG);
         return okJ({ tags: s.tags, compatibility_date: '2026-01-01' });
@@ -209,6 +211,16 @@ async function go(args0, st, { env = baseEnv, extra = {}, main = sa.main } = {})
 }
 const deletes = (st) => st.calls.filter((c) => c.startsWith('DELETE '));
 const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWith('POST '));
+
+{
+  const args = sa.parseArgs(['add', 'my-blog', '--token-file', join(work, 'default-test.token')]);
+  ok('a one-line add selects built-in SQLite and keeps the chosen token path', args.kind === 'wp' && args.tokenFile.endsWith('default-test.token'));
+  const simple = sa.parseArgs(['add', 'my-blog']);
+  ok('a one-line add saves the operator token for later management', simple.tokenFile === 'my-blog.token');
+  let refused = false;
+  try { sa.parseArgs(['add', 'my-blog', '--hyperdrive', HD]); } catch (e) { refused = e.message.includes('--kind a'); }
+  ok('a MySQL target never silently selects SQLite', refused);
+}
 
 // ---- R6: the name rule, before the first request, for every verb
 {
@@ -479,6 +491,53 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     /tagWorker.*uploaded WITHOUT/.test(refused.thrown?.message || '') && !failed.scripts.get('blog').tags.includes(sa.TAG));
 }
 
+// The removal report remains usable after the Worker and its bindings disappear.
+{
+  const cf = makeCf();
+  seed(cf, 'blog', [sa.TAG], WP);
+  cf.buckets.add('pf-sa-blog-media');
+  seed(cf, 'other', [], [{ type: 'r2_bucket', name: 'MEDIA', bucket_name: 'pf-sa-blog-media' }]);
+  const report = join(work, 'removal.json');
+  const removed = await go(['remove', 'blog', '--delete-data', '--report', report], cf);
+  ok('remove reports partial progress with a saved read-only follow-up',
+    removed.code === 3 && existsSync(report) && removed.err.includes('worker remove-status blog') && !cf.scripts.has('blog'));
+  const before = cf.writes().length;
+  const inspected = await go(['remove-status', 'blog', '--report', report], cf);
+  const status = inspected.out ? JSON.parse(inspected.out) : {};
+  ok('remove-status proves the Worker is absent and reports the resource still bound elsewhere without writing',
+    inspected.code === 3 && status.worker === 'absent' && status.resources?.[0]?.state === 'present' &&
+    status.resources[0].sharing === 'shared' && cf.writes().length === before);
+  cf.buckets.delete('pf-sa-blog-media');
+  const complete = await go(['remove-status', 'blog', '--report', report], cf);
+  ok('remove-status reports success once the recorded resource is confirmed absent',
+    complete.code === 0 && JSON.parse(complete.out).resources[0].state === 'absent');
+}
+
+// remove-status refuses a report that is not exactly the one this account and name made (pagefeather#2929)
+{
+  const cf = makeCf();
+  seed(cf, 'blog', [sa.TAG], WP);
+  const good = { version: 1, account: ACCT, name: 'blog', kind: 'wp', resources: [{ part: 'R2 bucket', id: 'pf-sa-blog-media', retained: false }] };
+  const bads = {
+    'another account': { ...good, account: 'f'.repeat(32) },
+    'another name': { ...good, name: 'other' },
+    'a bad id': { ...good, resources: [{ part: 'R2 bucket', id: '../x', retained: false }] },
+    'an upper case id': { ...good, resources: [{ part: 'R2 bucket', id: 'Bad', retained: false }] },
+    'more than two resources': { ...good, resources: [good.resources[0], { part: 'KV namespace', id: 'aa', retained: false }, { part: 'KV namespace', id: 'bb', retained: false }] },
+    'an unknown part': { ...good, resources: [{ part: 'D1 database', id: 'pf-sa-blog-media', retained: false }] },
+    'a non boolean retained': { ...good, resources: [{ part: 'R2 bucket', id: 'pf-sa-blog-media', retained: 'no' }] },
+    'a wrong kind': { ...good, kind: 'x' },
+  };
+  const put = (name, obj) => { const f = join(work, `rs-${name.replaceAll(' ', '-')}.json`); writeFileSync(f, JSON.stringify(obj), { mode: 0o600 }); return f; };
+  const control = await go(['remove-status', 'blog', '--report', put('good', good)], cf);
+  ok('remove-status accepts a well formed report (the control: the guard can say yes)', control.code !== 2 && !!control.out, `${control.code} ${control.err}`);
+  for (const [why2, obj] of Object.entries(bads)) {
+    const before = cf.calls.length;
+    const r = await go(['remove-status', 'blog', '--report', put(why2, obj)], cf);
+    ok(`remove-status refuses a report with ${why2} (exit 2, no request)`, r.code === 2 && /invalid or belongs to another/.test(r.err) && cf.calls.length === before, `${r.code} ${r.err}`);
+  }
+}
+
 // ---- R4: a b-dosql remove without --delete-data refuses and names the flag
 {
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media');
@@ -498,7 +557,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 {
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media'); seed(st, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
   const r = await go(['remove', 'blog', '--delete-data'], st);
-  ok('a bucket another script binds is kept, reported with its name, exit 3 (the Worker is still deleted)', r.code === 3 && st.buckets.has('pf-sa-blog-media') && !st.scripts.has('blog') && /LEFT BEHIND: R2 bucket pf-sa-blog-media/.test(r.err), `${r.code} ${r.err}`);
+  ok('a bucket another script binds is kept, reported with its name, exit 3 (the Worker is still deleted)', r.code === 3 && st.buckets.has('pf-sa-blog-media') && !st.scripts.has('blog') && /LEFT BEHIND: R2 bucket pf-sa-blog-media.*by hand: wrangler r2 bucket delete pf-sa-blog-media/.test(r.err), `${r.code} ${r.err}`);
   const odd = makeCf(); seed(odd, 'blog', [sa.TAG], [WP[0], { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'someone-elses-bucket' }]); odd.buckets.add('someone-elses-bucket');
   const ro = await go(['remove', 'blog', '--delete-data'], odd);
   ok('a bucket that is not the one pagefeather made for this name is never deleted (not built from the argument either)', ro.code === 3 && odd.buckets.has('someone-elses-bucket') && !deletes(odd).some((c) => c.includes('someone-elses-bucket')), `${ro.code} ${ro.err}`);
@@ -570,6 +629,27 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const r = await go(['list'], st);
   ok('list prints the marked Workers with their kind, never an unmarked one', r.code === 0 && r.out.split('\n').sort().join('|') === 'blog\twp|mystore\ta', r.out);
   ok('list prints the denominator', /4 Worker\(s\) on the account, 2 carry the pagefeather-standalone mark/.test(r.err), r.err);
+  const empty = await go(['list'], makeCf());
+  ok('list can report a genuinely empty inventory', empty.code === 0 && empty.out === '' && /0 Worker/.test(empty.err));
+  const optional = makeCf({ tagsNull: ['untagged'], tagsMissing: ['omitted'] });
+  seed(optional, 'blog', [sa.TAG], WP);
+  seed(optional, 'untagged', [], []);
+  seed(optional, 'omitted', [], []);
+  const omitted = await go(['list'], optional);
+  ok('list accepts documented null and omitted tags on successful settings reads',
+    omitted.code === 0 && omitted.out === 'blog\twp' && /3 Worker/.test(omitted.err),
+    `${omitted.code} ${omitted.thrown?.message || omitted.err}`);
+  const malformed = makeCf({ tagsMalformed: ['broken'] }); seed(malformed, 'broken', [], []);
+  const invalid = await go(['list'], malformed);
+  ok('list rejects malformed tags in a successful response',
+    invalid.out === '' && /worker list:.*broken.*settings/.test(invalid.thrown?.message || ''));
+  const broken = makeCf({ brokenSettings: new Set(['mystore']) });
+  seed(broken, 'blog', [sa.TAG], WP);
+  seed(broken, 'mystore', [sa.TAG], A);
+  const unavailable = await go(['list'], broken);
+  ok('list fails with no partial stdout if settings are unreadable after a successful read',
+    unavailable.out === '' && /worker list:.*mystore.*settings/.test(unavailable.thrown?.message || ''),
+    `${unavailable.code} ${unavailable.out} ${unavailable.err}`);
   const f = makeCf({ filterFail: true }); seed(f, 'blog', [sa.TAG], WP); seed(f, 'x', [], []);
   const rf = await go(['list'], f);
   ok('list still reads every Worker when the tag filter is not answered', rf.code === 0 && rf.out === 'blog\twp' && /every Worker's settings were read/.test(rf.err), `${rf.out} ${rf.err}`);

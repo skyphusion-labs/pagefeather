@@ -27,11 +27,25 @@ export async function readSite(ctx, { kvId, hostname }) {
 
 // List the hostnames in the map (optionally by prefix).
 export async function listSites(ctx, { kvId, prefix } = {}) {
-  const q = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
-  const r = await cfFetch(ctx.token, 'GET',
-    `/accounts/${ctx.acct}/storage/kv/namespaces/${kvId}/keys${q}`, { fetchImpl: ctx.fetchImpl });
-  if (!r.ok) throw opError('listSites', prefix || '*', r);
-  return (r.result || []).map((k) => k.name);
+  const path = `/accounts/${ctx.acct}/storage/kv/namespaces/${kvId}/keys`;
+  const query = new URLSearchParams();
+  if (prefix) query.set('prefix', prefix);
+  const names = [];
+  const cursors = new Set();
+  while (true) {
+    const r = await cfFetch(ctx.token, 'GET', query.size ? `${path}?${query}` : path, { fetchImpl: ctx.fetchImpl });
+    if (!r.ok || r.json?.success === false) throw opError('listSites', prefix || '*', r);
+    if (!Array.isArray(r.result) || r.result.some((key) => typeof key?.name !== 'string')) {
+      throw new Error('listSites: the KV API returned an invalid key list');
+    }
+    for (const { name } of r.result) names.push(name);
+    const cursor = r.json?.result_info?.cursor;
+    if (cursor == null || cursor === '') return names;
+    if (typeof cursor !== 'string') throw new Error('listSites: the KV API returned an invalid cursor');
+    if (cursors.has(cursor)) throw new Error('listSites: the KV API returned a repeated cursor');
+    cursors.add(cursor);
+    query.set('cursor', cursor);
+  }
 }
 
 // Remove a site's entry (idempotent: a missing key is success).

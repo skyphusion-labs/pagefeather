@@ -45,6 +45,7 @@
     "deploy/provision/is-main.mjs",
     "deploy/provision/local-packs.mjs",
     "deploy/provision/ops.mjs",
+    "deploy/provision/preflight-command.mjs",
     "deploy/provision/preflight.mjs",
     "deploy/provision/provider-caps.mjs",
     "deploy/provision/provision.mjs",
@@ -59,6 +60,7 @@
     "deploy/provision/wp-site-config.mjs",
     "deploy/release/bundle-manifest.mjs",
     "deploy/release/pack-archive.mjs",
+    "deploy/wasmer/cli.mjs",
     "deploy/wfp/dispatcher/worker.js",
     "deploy/wfp/outbound/worker.js"
   ]

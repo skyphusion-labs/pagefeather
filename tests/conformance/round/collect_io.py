@@ -4,7 +4,7 @@
   RoundStore(r2, key)        load / save / release_lock over `run/` with the record.py rules (HMAC, check_advance, replay)
   ArmClient(token, sub)      get, delete and list firewall rules of the five fixed sprint servers (ARM; the resource group is `rg-<server>`)
   oidc_arm_token(env, tenant, client)   the OIDC exchange with curl-grade urllib, no third-party action in the job that holds cloud secrets (MUST 7)
-  BrokerOps(broker, ...)     ops.td for Teardown plus box_status and fetch_scan; the broker module is passed in so a test passes a fake
+  BrokerOps(broker, ...)     ops.td for Teardown plus box_status and fetch_scan(stem, kindkey, azure_host); the broker module is passed in so a test passes a fake
 
 Policy lives in teardown.py. Nothing here decides what may be deleted, and nothing prints an answer body or a url. Stdlib only.
 """
@@ -287,14 +287,14 @@ class BrokerOps:
         self.lane(stem)
         self.b.REVOKED.add(stem)
 
-    def fetch_scan(self, stem, kindkey, azure):
+    def fetch_scan(self, stem, kindkey, azure_host):
         self.lane(stem)
         dest = tempfile.mkdtemp(prefix="pf-collect-", dir=self.run_root)
         out = os.path.join(dest, "out")
         try:
             self.b.fetch_outputs(stem, out)
-            r = self.b.scan_outputs(out, stem, bool(azure))
-            files = _read_members(out) if r["decision"] == "release" else {}
+            r = self.b.scan_outputs(out, stem, azure=bool(azure_host), azure_host=azure_host or None)
+            files = _read_members(out, self.b.RESULTS_TGZ, self.b.STOP_FILE) if r["decision"] == "release" else {}
             return {"decision": r["decision"], "hits": r.get("hits", 0), "patterns": r.get("patterns", {}), "files": files}
         finally:
             shutil.rmtree(dest, ignore_errors=True)   # a held output stays in R2 (the box prefix), never in an artifact (MUST 25d)
@@ -306,13 +306,13 @@ class BrokerOps:
         return self._start(stem, view)
 
 
-def _read_members(out):
+def _read_members(out, results_tgz, stop_file):
     """conditions.txt and job.log from out.tgz plus STOP.txt, each at most MEMBER_MAX bytes, by exact member name (no path, no link): everything else is ignored."""
     files = {}
-    st = os.path.join(out, "STOP.txt")
+    st = os.path.join(out, stop_file)
     if os.path.isfile(st) and not os.path.islink(st):
         files["STOP.txt"] = open(st, "rb").read(MEMBER_MAX)
-    tg = os.path.join(out, "out.tgz")
+    tg = os.path.join(out, results_tgz)
     if os.path.isfile(tg) and not os.path.islink(tg):
         with tarfile.open(tg, "r:gz") as t:
             for m in t.getmembers():

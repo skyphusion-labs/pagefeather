@@ -15,12 +15,19 @@ Stdlib only; runs under `python3 -I`.
 import os
 import re
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import kinds as K  # noqa: E402
 
 RETRY_LIMIT = 3
+# ARM deletes a firewall rule asynchronously (202), so the read-back right after the DELETE can still answer 200 (#2927, seen live on canary 2). The read-back polls within the
+# pass: AZURE_GONE_READS reads, AZURE_GONE_GAP seconds apart, so the window is (6 - 1) x 5 = 25 s, the same window fw.CLOSE_QUIET_READS gives the close path (>= 2 x
+# fw.FW_READY_MAX_SECS, 11 s, the measured max of an async rule PUT over canaries 1 and 2, #2792). The repo holds no measured DELETE latency; if COLLECT still logs
+# AZURE_NOT_GONE after this window, measure it and widen the constants. A rule still there after the last read stays AZURE_NOT_GONE (fail closed).
+AZURE_GONE_READS = 6
+AZURE_GONE_GAP = 5
 VULTR_ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 TOKEN_ID = re.compile(r"^[0-9a-f]{32}$")
 LABEL_RE = re.compile(r"^pfbox-(cq[a-z0-9]{4}[pw]-b[0-9]{2})( sentinel)?$")
@@ -59,8 +66,10 @@ def azure_server_for(stem, host):
 
 
 class Teardown:
-    def __init__(self, ops, stems, protected_tokens=()):
+    def __init__(self, ops, stems, protected_tokens=(), sleep=time.sleep):
         self.ops, self.stems, self.protected = ops, frozenset(stems), frozenset(protected_tokens)
+        self.sleep = sleep
+        self.errors = {}
         for s in self.stems:
             if K.STEM_RE.fullmatch(s) is None:
                 raise ValueError("a stem of the record is not in the grammar")   # a verified record holds only grammar stems; this is a second look
@@ -103,10 +112,13 @@ class Teardown:
         if c != 200 or name != rule:
             raise Kept("AZURE_RULE_UNREADABLE")
         self.ops.azure_delete(host, rule)
-        c2, _ = self.ops.azure_get(host, rule)
-        if c2 != 404:
-            raise Kept("AZURE_NOT_GONE")
-        return "gone"
+        for i in range(AZURE_GONE_READS):   # the DELETE is async: poll the read-back within this pass; only a 404 is gone, anything else keeps the item
+            if i:
+                self.sleep(AZURE_GONE_GAP)
+            c2, _ = self.ops.azure_get(host, rule)
+            if c2 == 404:
+                return "gone"
+        raise Kept("AZURE_NOT_GONE")
 
     # ---- the Cloudflare box token (MUST 18): delete by id, GET must read 404 ----
     def owned_token(self, stem, tid):
@@ -128,15 +140,16 @@ class Teardown:
         """Step 1 of a box (MUST 18). Returns "gone" or raises Kept; the caller fetches nothing unless this returned gone."""
         return self._token(stem, tid)
 
-    def _try(self, out, item, fn):
+    def _try(self, out, stem, item, fn):
         """One item costs one item: a Kept, or ANY exception an ops call raises (an unreadable list, a transport error), is `kept:<CODE>` and the next item runs (MUST 27, 29).
         The exception text is never kept: it can hold an API answer."""
         try:
             res = fn()
         except (Kept, K.Refused) as e:
             res = "kept:" + kept_code(e.code, "OPS_ERROR")
-        except Exception:
+        except Exception as e:
             res = "kept:OPS_ERROR"
+            self.errors.setdefault(stem, []).append((item.partition(":")[0], type(e).__name__))
         if res == "gone" and out.get(item, "gone") != "gone":
             return   # a kept result is never replaced by gone (ernst #2777 note 1, #2778 finding 4)
         out[item] = res
@@ -147,17 +160,17 @@ class Teardown:
         out = {}
         self._own(stem)
         ids = ids or {}
-        self._try(out, "token", lambda: self._token(stem, ids.get("token")))
+        self._try(out, stem, "token", lambda: self._token(stem, ids.get("token")))
         host = ids.get("azure_host")
         if host:
-            self._try(out, "azure_rule", lambda: self.owned_azure_rule(stem, host, stem))
+            self._try(out, stem, "azure_rule", lambda: self.owned_azure_rule(stem, host, stem))
         else:
-            self._try(out, "azure_rule", lambda: "gone" if self._no_azure_rule(stem) else _kept("AZURE_RULE_UNPROVEN"))
-        self._try(out, "instance", lambda: self._by_label(stem, "instance", ids.get("instance")))
-        self._try(out, "firewall", lambda: self._by_label(stem, "firewall", ids.get("firewall")))
-        self._try(out, "r2", lambda: self._r2_empty(stem))   # box/<stem>/ holds the creds object too: purge first, so the creds read below is right on the first pass
-        self._try(out, "creds", lambda: self._creds_gone(stem))
-        self._try(out, "cf", lambda: self._cf_clean(stem))
+            self._try(out, stem, "azure_rule", lambda: "gone" if self._no_azure_rule(stem) else _kept("AZURE_RULE_UNPROVEN"))
+        self._try(out, stem, "instance", lambda: self._by_label(stem, "instance", ids.get("instance")))
+        self._try(out, stem, "firewall", lambda: self._by_label(stem, "firewall", ids.get("firewall")))
+        self._try(out, stem, "r2", lambda: self._r2_empty(stem))   # box/<stem>/ holds the creds object too: purge first, so the creds read below is right on the first pass
+        self._try(out, stem, "creds", lambda: self._creds_gone(stem))
+        self._try(out, stem, "cf", lambda: self._cf_clean(stem))
         return out
 
     def _token(self, stem, tid):
@@ -231,7 +244,7 @@ class Teardown:
         for host in sorted(K.AZURE_HOSTS):
             for name in self.ops.azure_list(host):
                 if name in scope and azure_server_for(name, host):
-                    self._try(out, key("azure_rule:%s" % name), lambda h=host, n=name: self.owned_azure_rule(n, h, n))
+                    self._try(out, name, key("azure_rule:%s" % name), lambda h=host, n=name: self.owned_azure_rule(n, h, n))
                 else:
                     ignored += 1
         for what in ("instance", "firewall"):
@@ -240,7 +253,7 @@ class Teardown:
                 if m is None or m.group(1) not in scope or bool(m.group(2)) != (what == "firewall"):
                     ignored += 1
                     continue
-                self._try(out, key("%s:%s" % (what, m.group(1))), lambda r=rid, s=m.group(1), w=what: self.owned_vultr(s, r, w))
+                self._try(out, m.group(1), key("%s:%s" % (what, m.group(1))), lambda r=rid, s=m.group(1), w=what: self.owned_vultr(s, r, w))
         out["ignored"] = ignored
         return out
 

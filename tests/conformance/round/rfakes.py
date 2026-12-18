@@ -84,8 +84,8 @@ class FakeRoundOps:
         self.log.append(("box_status", stem))
         return self.status.get(stem, "running")
 
-    def fetch_scan(self, stem, kindkey, azure):
-        self.log.append(("fetch_scan", stem))
+    def fetch_scan(self, stem, kindkey, azure_host):
+        self.log.append(("fetch_scan", stem, azure_host))
         return self.outputs[stem]
 
     def start_box(self, stem, view):

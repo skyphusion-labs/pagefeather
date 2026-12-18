@@ -66,6 +66,12 @@ The index name is `wp-wfp-<site>-search`. The name is not proof that the index b
 - `deploy/wfp` (`site add`, `site.sh up`, `site update`): the index carries a marker in its description, made when the index is created. An existing index is bound only when its marker is this site's, or, for a site made before this change (no marker), when the site's live Worker already binds that index. Otherwise the run stops with exit 2 and names the index. To replace it on purpose, set `WFP_SEARCH_REPLACE_INDEX=<the exact index name>`. That deletes the index and makes a new one, which must read 0 vectors before the site binds it.
 - Limit: the `description` field and the `vectorCount` read of Vectorize were not run against a live account for this change (no live call was allowed); the tests use a stand-in API. A token with no Vectorize read or write scope still stops the add when search is on.
 
+### Retry after a failed deployment
+
+If deployment fails after making an index, cleanup may remove the index before the site is ready. Any Worker left by that run can temporarily lack a usable search binding. Retry the same site add after fixing the deployment error. The retry creates a fresh index and attaches the search binding.
+
+If cleanup cannot delete the index, the CLI and site manager show its name. Check that the index belongs to the failed run before removing it in Cloudflare. Then retry the site add.
+
 ## Per-site index, and the scale ceiling to watch
 
 The Vectorize index is PER-SITE, not shared: one tenant's vectors must never surface in

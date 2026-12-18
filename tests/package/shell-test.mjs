@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { imp, pkgRoot, snapshot, harness, repoRoot } from './lib.mjs';
+import { imp, pkgRoot, snapshot, harness, repoRoot, copyPackage } from './lib.mjs';
 
 const { ok, done } = harness();
 // #2078: the stubs answer 5xx and throw on purpose; the retry's 2, 4, 8 s waits would only slow the suite. No case here checks a wait.
@@ -25,6 +25,39 @@ const go = async (argv, env = {}, subcommands) => {
   return { code, out: o.join('\n'), err: e.join('\n') };
 };
 
+// First-run help is handled before a configured command is allowed to run.
+{
+  const bad = { about: 'fixture', usage: async () => 'usage: fixture', run: () => { throw new Error('must not dispatch'); } };
+  const r = await go(['fixture', 'add', 'blog', '--help'], {}, { fixture: bad });
+  ok('help after operation arguments prints usage without dispatch', r.code === 0 && r.out === 'usage: fixture' && r.err === '');
+  const paths = [
+    ['worker', 'add'], ['worker', 'update'], ['worker', 'remove'], ['worker', 'doctor'], ['worker', 'list'],
+    ['wfp', 'setup'], ['wfp', 'teardown'],
+    ...['add', 'list', 'remove', 'update', 'hostname add', 'hostname status'].map((op) => ['wfp', 'site', ...op.split(' ')]),
+    ...['azure', 'external', 'planetscale'].map((op) => ['onboard', op]),
+    ...['add', 'check', 'update', 'rollback', 'remove'].map((op) => ['fastedge', op]),
+    ...['add', 'remove'].map((op) => ['bunny', op]),
+    ...['start', 'check', 'stop'].map((op) => ['bunny-jobs', op]),
+    ...['setup', 'build', 'backup', 'restore', 'check', 'rollback', 'remove'].map((op) => ['azion', op]),
+  ];
+  for (const path of paths) {
+    const help = await go([...path, '--help']);
+    ok(`help succeeds without credentials for ${path.join(' ')}`, help.code === 0 && /usage:/i.test(help.out));
+  }
+  const help = await go(['--help']);
+  ok('top-level help shows the single-site command', help.out.includes('npx pagefeather worker add my-blog'));
+}
+
+// These are the first failures a new npm operator sees in an empty shell.
+{
+  const standalone = await go(['worker', 'add', 'my-blog']);
+  ok('worker add with no token explains how to obtain and set one', standalone.code === 2 &&
+    standalone.err.includes('Create a Cloudflare API token') && standalone.err.includes('CLOUDFLARE_API_TOKEN'));
+  const wfp = await go(['wfp', 'site', 'add', '--kind', 'wp', 'my-blog']);
+  ok('WfP site add with no zone names the setting without fabricating a hostname', wfp.code === 1 &&
+    wfp.err.includes('WFP_SAAS_ZONE_ID') && !wfp.err.includes('undefined.workers.dev'));
+}
+
 // --version, --help, unknown
 {
   const v = await go(['--version']);
@@ -34,10 +67,13 @@ const go = async (argv, env = {}, subcommands) => {
   ok('no arguments prints the help and exits 1', (await go([])).code === 1);
   const u = await go(['frobnicate']);
   ok('an unknown command exits 1 and names the commands', u.code === 1 && /unknown command/.test(u.err) && /onboard/.test(u.err));
-  const sh = await go(['site', '--help']);
+  const sh = await go(['wfp', 'site', '--help']);
   ok('site --help prints the site usage and exits 0', sh.code === 0 && /site add/.test(sh.out), sh.out);
   const oh = await go(['onboard', '--help']);
   ok('onboard --help names azure, external and planetscale as providers, not vultr', oh.code === 0 && /<azure\|external\|planetscale>/.test(oh.out) && !/vultr\|/.test(oh.out) && !/\|vultr/.test(oh.out), oh.out);
+  ok('npm Azure help names the actual no-clone prerequisites', oh.code === 0 &&
+    oh.out.includes('MySQL client') && oh.out.includes('AZ_MYSQL_HOST') &&
+    oh.out.includes('--placement azure:<region>') && !/real run needs a clone/i.test(oh.out), oh.out);
 }
 
 {
@@ -96,14 +132,14 @@ const go = async (argv, env = {}, subcommands) => {
     const direct = 'https://assets.example.com/wordpress.zip';
     const cases = [
       ['setup', ['--wordpress-archive', wordpress, '--site-url', direct],
-        ['setup', run, '--wordpress-archive', wordpress, '--site-url', direct]],
+        ['setup', run, '--wordpress-archive', wordpress, `--site-url=${direct}`]],
       ['build', ['--wordpress-archive', wordpress, '--out', bundle],
         ['build', run, '--output', bundle, '--wordpress-archive', wordpress]],
       ['restore', ['--wordpress-archive', wordpress, '--snapshot', image, '--login-file', login],
         ['setup', run, '--wordpress-archive', wordpress, '--snapshot', image, '--login-file', login]],
       ['backup', ['--archive-dir', archive], ['backup-sqlite', run, '--archive-dir', archive]],
       ['check', ['--archive-dir', archive, '--backup-max-age-hours', '2.5'],
-        ['verify', run, '--archive-dir', archive, '--backup-max-age-hours', '2.5']],
+        ['verify', run, '--archive-dir', archive, '--backup-max-age-hours=2.5']],
     ];
     for (const [command, args, expected] of cases) {
       const r = await withSource(command, args);
@@ -118,6 +154,9 @@ const go = async (argv, env = {}, subcommands) => {
       const r = await withSource(command, args);
       ok(`Azion ${command} rejects incomplete or conflicting inputs before spawning`, r.code === 2 && r.out === '');
     }
+    const inlineValue = await withSource('check', ['--archive-dir', archive, '--backup-max-age-hours=--keep-data']);
+    ok('Azion forwards option-like values as one Python arg', inlineValue.code === 0 &&
+      JSON.parse(inlineValue.out).args.at(-1) === '--backup-max-age-hours=--keep-data', inlineValue.err);
     const duplicate = await go([...base, '--keep-data', '--keep-data'], env);
     ok('Azion rejects duplicate flags before spawning', duplicate.code === 2 && duplicate.out === '');
   } finally {
@@ -167,7 +206,7 @@ const go = async (argv, env = {}, subcommands) => {
   const ex = await go(['third'], env0, subs);
   ok('an error exitCode is the bin exit code', ex.code === 3 && /error: plain/.test(ex.err));
   // The real cli.mjs path: an unknown flag that is the token text is echoed by parseArgs; the scrub removes it.
-  const real = await go(['site', 'add', '--kind', 'wp', 'x', '--tokval'], { CLOUDFLARE_API_TOKEN: 'tokval' });
+  const real = await go(['wfp', 'site', 'add', '--kind', 'wp', 'x', '--tokval'], { CLOUDFLARE_API_TOKEN: 'tokval' });
   ok('through the real site code, a parse error that echoes the token is scrubbed', real.code === 1 && /unknown flag/.test(real.err) && !/--tokval/.test(real.err) && /\[hidden\]/.test(real.err), real.err);
 }
 
@@ -191,10 +230,10 @@ const go = async (argv, env = {}, subcommands) => {
 // Nothing is written inside the package folder
 {
   const before = snapshot(pkgRoot);
-  await go(['--version']); await go(['--help']); await go(['site', '--help']); await go(['onboard', 'azure']);
+  await go(['--version']); await go(['--help']); await go(['wfp', 'site', '--help']); await go(['onboard', 'azure']);
   await go(['onboard', 'planetscale', '--name', 'shop-db', '--dry-run'], {});
-  await go(['site', 'add', '--kind', 'wp', 'x', '--bad'], env0);
-  const bin = spawnSync(process.execPath, [join(pkgRoot, 'bin', 'pagefeather.mjs'), 'site', '--help'], { encoding: 'utf8' });
+  await go(['wfp', 'site', 'add', '--kind', 'wp', 'x', '--bad'], env0);
+  const bin = spawnSync(process.execPath, [join(pkgRoot, 'bin', 'pagefeather.mjs'), 'wfp', 'site', '--help'], { encoding: 'utf8' });
   ok('the bin as a process: site --help exits 0', bin.status === 0 && /site add/.test(bin.stdout), bin.stderr);
   ok('the package folder is byte for byte as it was after the commands ran', snapshot(pkgRoot) === before);
 }
@@ -263,13 +302,13 @@ const go = async (argv, env = {}, subcommands) => {
   const h = await go(['--help']);
   ok('--help lists setup and teardown', /\bsetup\b/.test(h.out) && /\bteardown\b/.test(h.out), h.out);
   for (const c of ['setup', 'teardown']) {
-    const u = await go([c, '--help']);
+    const u = await go(['wfp', c, '--help']);
     ok(`${c} --help prints the usage, exit 0`, u.code === 0 && /--zone-name/.test(u.out) && /WFP_SAAS_ZONE_ID/.test(u.out), u.out);
   }
   const errs = []; const realErr = console.error; console.error = (...a) => errs.push(a.join(' '));
-  let r; try { r = await go(['setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: TOKEN }); } finally { console.error = realErr; }
+  let r; try { r = await go(['wfp', 'setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: TOKEN }); } finally { console.error = realErr; }
   ok('a refusal of setup maps through as exit code 2, and the token is in no output', r.code === 2 && !(r.err + errs.join('\n')).includes(TOKEN) && /REFUSED/.test(r.err), `${r.code} ${r.err}`);
-  const t = await go(['teardown'], { CLOUDFLARE_API_TOKEN: TOKEN }).catch((e) => ({ code: 99, err: String(e) }));
+  const t = await go(['wfp', 'teardown'], { CLOUDFLARE_API_TOKEN: TOKEN }).catch((e) => ({ code: 99, err: String(e) }));
   ok('teardown with no --zone-name is a refusal, exit 2', t.code === 2, `${t.code} ${t.err}`);
   for (const c of ['setup', 'teardown']) {
     const g = await go([c, '--zone-name', TOKEN], { CLOUDFLARE_API_TOKEN: TOKEN });
@@ -283,7 +322,7 @@ const go = async (argv, env = {}, subcommands) => {
     const s = await go([c, 'x'], env0, { [c]: boom(`failed with ${TOKEN} then ${PSID}`) });
     ok(`the one catch scrubs a ${c} error`, s.code === 1 && !s.err.includes(TOKEN) && !s.err.includes(PSID) && /\[hidden\]/.test(s.err), s.err);
   }
-  const tc = await go(['setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: 'a bad token' }).catch((e) => ({ code: 99, err: String(e) }));
+  const tc = await go(['wfp', 'setup', '--zone-name', 'saas.example'], { CLOUDFLARE_API_TOKEN: 'a bad token' }).catch((e) => ({ code: 99, err: String(e) }));
   ok('a malformed token through the real setup is a refusal (exit 2), not a crash', tc.code === 2, `${tc.code} ${tc.err}`);
 }
 
@@ -298,7 +337,7 @@ const go = async (argv, env = {}, subcommands) => {
     if (plant) plant(st);
     const realFetch = globalThis.fetch; const realErr = console.error; const errs = [];
     globalThis.fetch = (u, i) => st.fetchImpl(u, i); console.error = (...a) => errs.push(a.join(' '));
-    try { const r = await go(argv, env); return { ...r, all: [r.out, r.err, errs.join('\n')].join('\n') }; } finally { globalThis.fetch = realFetch; console.error = realErr; }
+    try { const r = await go(['wfp', ...argv], env); return { ...r, all: [r.out, r.err, errs.join('\n')].join('\n') }; } finally { globalThis.fetch = realFetch; console.error = realErr; }
   };
   const Z = ['--zone-name', 'saas.example'];
   const a = await via(['setup', ...Z], makeAccount(), leak(/\/workers\/routes$/));
@@ -482,12 +521,95 @@ const go = async (argv, env = {}, subcommands) => {
   ok('the onboard block names MYSQL_PASSWORD, MYSQL_USER, PS_DIRECT_HOST, PS_CLUSTER_SIZE and prints no secret value', ['MYSQL_PASSWORD', 'MYSQL_USER', 'PS_DIRECT_HOST', 'PS_CLUSTER_SIZE'].every((n) => text.includes(n)) && !text.includes(SECRETV), text);
 }
 
+// #2830: report the public database target and relevant override names only.
+{
+  const { printEffective } = await imp('deploy/provision/effective.mjs');
+  const secretOverride = 'do-not-print-this-value';
+  const lines = await printEffective({ acct: 'a'.repeat(32), token: TOKEN },
+    { cmd: 'add', kind: 'a', databaseHost: 'database.example.com' },
+    { A_BUNDLE_DIR: secretOverride, IMPORT_PLUGINS: secretOverride },
+    { err: () => {}, fetchImpl: async () => Response.json({ success: true, result: { name: 'Fixture Account' } }) });
+  const report = lines.join('\n');
+  ok('effective settings print the public database host and selected bundle source',
+    lines.includes('  database host: database.example.com') && report.includes('local build'));
+  ok('effective settings name bundle and plugin overrides without their values',
+    report.includes('A_BUNDLE_DIR') && report.includes('IMPORT_PLUGINS') && !report.includes(secretOverride));
+}
+
 // The Node version check is first, in the bin
 {
   const old = spawnSync(process.execPath, ['--import', "data:text/javascript,Object.defineProperty(process.versions,'node',{value:'20.18.0'})", join(pkgRoot, 'bin', 'pagefeather.mjs'), '--version'], { encoding: 'utf8' });
   ok('on Node 20 the bin exits 1 with a plain message and runs nothing', old.status === 1 && /needs Node 22 or later; this is Node 20\.18\.0/.test(old.stderr) && old.stdout === '', `${old.status} ${old.stderr}`);
   const cur = spawnSync(process.execPath, [join(pkgRoot, 'bin', 'pagefeather.mjs'), '--version'], { encoding: 'utf8' });
   ok('on this Node the same bin runs (the control)', cur.status === 0 && /^\d+\.\d+\.\d+/.test(cur.stdout));
+}
+
+// #2890: the normal npm dispatcher exposes a strictly read-only preflight.
+{
+  const realFetch = globalThis.fetch;
+  const account = 'a'.repeat(32);
+  const env = { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: account };
+  const runPreflight = (args, fixtureEnv = env) => go(['preflight', ...args], fixtureEnv);
+  const commands = ['worker', 'add', '--kind', 'wp', 'my-blog'];
+  const requests = [];
+  try {
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url: String(url), method: init.method });
+      return Response.json({ success: true, result: { subdomain: 'sample' } });
+    };
+    const pass = await runPreflight(commands);
+    const detail = pass.out ? JSON.parse(pass.out) : {};
+    ok('preflight reports the read-verified standalone target and leaves write permission unverified',
+      pass.code === 0 && detail.account === account && detail.target?.hostname === 'my-blog.sample.workers.dev' &&
+      detail.writes === 'unverified' && requests.length > 0 &&
+      requests.every((request) => request.method === 'GET') && !pass.out.includes(TOKEN));
+    requests.length = 0;
+    const missing = await runPreflight(commands, {});
+    ok('preflight explains missing credentials before a provider request',
+      missing.code === 2 && (missing.out + missing.err).includes('missing-credential') && requests.length === 0);
+    const mismatch = await runPreflight(commands, { ...env, ACCOUNT_ID: 'b'.repeat(32) });
+    ok('preflight refuses mismatched accounts before a provider request',
+      mismatch.code === 2 && (mismatch.out + mismatch.err).includes('account-mismatch') && requests.length === 0);
+    const zone = 'e'.repeat(32), map = 'c'.repeat(32);
+    const wfpEnv = { ...env, WFP_SAAS_ZONE_ID: zone, WFP_NAMESPACE: 'wps', WFP_KV_ID: map };
+    let zoneOwner = account;
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url: String(url), method: init.method });
+      const { pathname: path, searchParams } = new URL(url);
+      if (path.endsWith('/keys') && Number(searchParams.get('limit')) < 10) {
+        return Response.json({ success: false, errors: [{ code: 10028, message: 'limit argument must be at least 10' }] }, { status: 400 });
+      }
+      const result = path === `/client/v4/zones/${zone}` ? { name: 'sample.example', account: { id: zoneOwner } }
+        : path.endsWith('/namespaces/wps') ? { namespace_name: 'wps' }
+          : [];
+      return Response.json({ success: true, result });
+    };
+    const missingZone = await runPreflight(['wfp', 'site', 'list'], { ...env, WFP_KV_ID: map });
+    ok('WfP site list reports its missing SaaS zone before reading the site map',
+      missingZone.code === 2 && JSON.parse(missingZone.out).checks.some((check) =>
+        check.check === 'SaaS zone' && check.state.includes('WFP_SAAS_ZONE_ID')) && requests.length === 0);
+    requests.length = 0;
+    const listed = await runPreflight(['wfp', 'site', 'list'], wfpEnv);
+    ok('WfP site list preflight verifies the selected zone and site map without reading DNS',
+      listed.code === 0 && JSON.parse(listed.out).target.zone === zone && requests.length === 2 &&
+      requests.every((r) => r.method === 'GET' && !r.url.includes('/dns_records')));
+    requests.length = 0;
+    const wfp = await runPreflight(['wfp', 'site', 'hostname', 'status', 'my-blog'], wfpEnv);
+    ok('WfP hostname status preflight reads the zone, namespace and site map without a write',
+      wfp.code === 0 && JSON.parse(wfp.out).target.hostname === 'my-blog.sample.example' &&
+      JSON.parse(wfp.out).writes === 'unverified' && requests.length === 4 && requests.every((r) => r.method === 'GET'));
+    requests.length = 0;
+    zoneOwner = 'b'.repeat(32);
+    const badZone = await runPreflight(['wfp', 'site', 'hostname', 'status', 'my-blog'], wfpEnv);
+    ok('WfP preflight rejects a zone from a different account before reading site resources',
+      badZone.code === 2 && JSON.parse(badZone.out).state === 'account-mismatch' && requests.length === 1);
+    for (const [status, state] of [[401, 'authentication-rejected'], [403, 'permission-denied']]) {
+      globalThis.fetch = async () => Response.json({ success: false, errors: [{ code: 10000, message: TOKEN }] }, { status });
+      const failed = await runPreflight(commands);
+      ok(`preflight reports HTTP ${status} without echoing the provider error text`,
+        failed.code === 2 && failed.out.includes(state) && !failed.out.includes(TOKEN));
+    }
+  } finally { globalThis.fetch = realFetch; }
 }
 
 // CodeQL js/polynomial-redos: the token shape check is linear.
@@ -502,8 +624,31 @@ const go = async (argv, env = {}, subcommands) => {
   ok('leading or embedded whitespace, non-ASCII and empty tokens are refused', !cfTokenShapeOk(' tok\r\n') && !cfTokenShapeOk('\ttok') && !cfTokenShapeOk('a b') && !cfTokenShapeOk('\ftok') && !cfTokenShapeOk('\u00a0tok') && !cfTokenShapeOk('') && !cfTokenShapeOk(' \t ') && !cfTokenShapeOk('to\nk') && !cfTokenShapeOk(null));
 }
 
-// pagefeather#2234 (design #2183): the WfP commands live under `wfp`; the bare 0.4.x spelling is an alias for one MINOR
+// The same bin reads the release version from its own package manifest.
 {
+  const checkout = mkdtempSync(join(tmpdir(), 'pf-wfp-alias-release-'));
+  try {
+    copyPackage(pkgRoot, checkout);
+    const manifestPath = join(checkout, 'package.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: '0.6.0' }));
+    const run = (...args) => spawnSync(process.execPath, [join(checkout, 'bin/pagefeather.mjs'), ...args], { encoding: 'utf8' });
+    const top = run('--help');
+    ok('0.6.0 help lists wfp and omits all three retired aliases', top.status === 0 &&
+      /^\s+wfp\s/m.test(top.stdout) && !/^\s+(site|setup|teardown)\s/m.test(top.stdout));
+    for (const name of ['site', 'setup', 'teardown']) {
+      const old = run(name, '--help');
+      const current = run('wfp', name, '--help');
+      ok(`0.6.0 refuses bare ${name} and shows the replacement command`, old.status === 1 &&
+        old.stdout === '' && old.stderr.includes(`pagefeather wfp ${name}`) && current.status === 0);
+    }
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
+}
+
+// pagefeather#2234 (design #2183): the WfP commands live under `wfp`; the bare 0.4.x spelling is an alias for one MINOR
+if (/^0\.[0-5]\./.test(shell.version())) {
   const calls = [];
   const spy = async (argv, env, io) => { calls.push(argv.join(' ')); io.out('ran ' + argv.join(' ')); return 0; };
   const saved = Object.fromEntries(Object.entries(shell.WFP_SUBCOMMANDS).map(([k, v]) => [k, v.run]));

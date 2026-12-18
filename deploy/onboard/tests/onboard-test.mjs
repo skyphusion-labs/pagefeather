@@ -6,6 +6,7 @@
 // --dry-run leaking no secret, and that a password never reaches a log or stdout.
 process.env.CF_RETRY_BASE_S = '0'; // #2078: a stand-in that answers 5xx, 429 or 10002 is retried by cfFetch; no real pause between the tries
 import assert from 'node:assert';
+import { copyPackage, repoRoot } from '../../../tests/package/lib.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -320,12 +321,9 @@ await ok('azure: a stopped run (the Hyperdrive create fails) names the hand drop
     && !m.includes(SITE_PW) && !io._logs.join('\n').includes(SITE_PW) && !m.includes(ADMIN_PW);
 });
 await ok('npm Azure: creates a least-privilege site and handles rejected or uncertain writes', async () => {
-  const { cp } = await import('node:fs/promises');
   const root = await mkdtemp(join(tmpdir(), 'az-pkg-'));
-  const here = new URL('..', import.meta.url).pathname;
   try {
-    await cp(here, join(root, 'deploy', 'onboard'), { recursive: true });
-    await cp(join(here, '..', 'provision'), join(root, 'deploy', 'provision'), { recursive: true });
+    copyPackage(repoRoot, root);
     const mod = await import(join(root, 'deploy', 'onboard', 'onboard.mjs'));
     for (const outcome of ['success', 'excess grants', 'Hyperdrive refusal', 'Hyperdrive uncertain']) {
       const calls = [];

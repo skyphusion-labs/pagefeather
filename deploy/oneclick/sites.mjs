@@ -8,7 +8,7 @@ import { ensureKVNamespace, scriptExists, enableWorkersDevSubdomain, placeNamesp
 import { provisionSite, removeNamespaceSite } from './vendor/provision/provision.mjs';
 import { readSite, upsertSite, removeSite, updateSite } from './vendor/provision/registry.mjs';
 import { validateRequest, buildServerCfg, BadRequest, HYPERDRIVE_ID_RE, TABLE_PREFIX_RE, PLACEMENT_REGION_RE } from './vendor/provision/server-config.mjs';
-import { resolveProvider, normalizeHost } from './vendor/provision/provider-caps.mjs';
+import { MALFORMED_HYPERDRIVE_HOST, resolveProvider, normalizeHost } from './vendor/provision/provider-caps.mjs';
 import { postInstallCheck } from './vendor/provision/site-check.mjs';
 import { versionsFlagOn } from './vendor/provision/hyperdrive-gate.mjs';
 import { shown, logged } from './errors.mjs';
@@ -47,7 +47,7 @@ function checkProviderHost(provider, host) {
   try { resolveProvider(CAPS_PROVIDER[provider], host); }
   catch (e) {
     // #1753: a host that is not in plain form is a refusal of its own; the text holds no host.
-    if (e && /not in plain form/.test(String(e.message))) throw new BadRequest('The database server name in this Hyperdrive configuration is not in a plain form (letters, numbers, hyphens and single dots only), so it was refused. Check the host in Cloudflare.');
+    if (e?.code === MALFORMED_HYPERDRIVE_HOST) throw new BadRequest('The database server name in this Hyperdrive configuration is not in a plain form (letters, numbers, hyphens and single dots only), so it was refused. Check the host in Cloudflare.');
     throw new BadRequest('The provider does not match the database server name. A PlanetScale database connects through a host that ends in .connect.psdb.cloud (for example us-east.connect.psdb.cloud); choose the provider that matches your database.');
   }
 }

@@ -19,6 +19,8 @@ STEMS = [STEM_P, STEM_W]
 def mk(stems=STEMS, **kw):
     o = FakeOps()
     o.azure = {HOST_P: set(), HOST_W: set()}
+    o.sleeps = []
+    kw.setdefault("sleep", o.sleeps.append)   # no test sleeps for real
     return o, T.Teardown(o, stems, **kw)
 
 
@@ -118,6 +120,31 @@ class Azure(unittest.TestCase):
             td.owned_azure_rule(STEM_P, HOST_P, STEM_P)
         self.assertEqual(c.exception.code, "AZURE_NOT_GONE")
 
+    def test_an_async_delete_that_reads_200_at_first_is_gone_within_the_pass(self):   # #2927: red if the poll is removed
+        o, td = mk()
+        o.azure[HOST_P] = {STEM_P}
+        o.azure_lag[(HOST_P, STEM_P)] = 3   # three reads still answer 200 after the DELETE
+        self.assertEqual(td.owned_azure_rule(STEM_P, HOST_P, STEM_P), "gone")
+        self.assertEqual([c[0] for c in o.calls].count("azure_delete"), 1)   # polled, never re-deleted
+        self.assertEqual(o.sleeps, [T.AZURE_GONE_GAP] * 3)
+
+    def test_the_last_read_of_the_budget_still_counts(self):
+        o, td = mk()
+        o.azure[HOST_P] = {STEM_P}
+        o.azure_lag[(HOST_P, STEM_P)] = T.AZURE_GONE_READS - 1
+        self.assertEqual(td.owned_azure_rule(STEM_P, HOST_P, STEM_P), "gone")
+
+    def test_a_rule_still_there_at_the_end_of_the_budget_is_kept_after_every_read(self):   # fail closed
+        o, td = mk()
+        o.azure[HOST_P] = {STEM_P}
+        o.azure_lag[(HOST_P, STEM_P)] = T.AZURE_GONE_READS   # 200 on every read of the budget, 404 only after it
+        with self.assertRaises(T.Kept) as c:
+            td.owned_azure_rule(STEM_P, HOST_P, STEM_P)
+        self.assertEqual(c.exception.code, "AZURE_NOT_GONE")
+        self.assertEqual([c[0] for c in o.calls].count("azure_get"), 1 + T.AZURE_GONE_READS)   # the first read, then the whole budget
+        self.assertEqual(o.sleeps, [T.AZURE_GONE_GAP] * (T.AZURE_GONE_READS - 1))
+        self.assertEqual(sum(o.sleeps), 25)   # bounded: 25 s, never open ended
+
 
 class Token(unittest.TestCase):
     def test_a_token_whose_name_is_not_the_stem_is_refused(self):
@@ -197,6 +224,12 @@ class Box(unittest.TestCase):
         self.assertEqual((result["azure_rule"], result["instance"]), ("gone", "gone"))
         order = [call[0] for call in o.calls]
         self.assertLess(order.index("azure_delete"), order.index("vultr_delete"))
+
+    def test_a_box_whose_azure_rule_lags_is_gone_in_one_pass(self):   # #2927
+        o, td = self.full()
+        o.azure_lag[(HOST_P, STEM_P)] = 2
+        r = td.box(STEM_P, {"token": TID("a"), "instance": UUID(1), "firewall": UUID(2), "azure_host": HOST_P})
+        self.assertTrue(T.all_gone(r), r)
 
     def test_every_item_is_deleted_and_read_back(self):
         o, td = self.full()
@@ -343,8 +376,8 @@ class DuplicateRows(unittest.TestCase):   # ernst #2777 note 1, #2778 finding 4
     def test_try_never_replaces_a_kept_item_by_gone(self):
         o, td = mk()
         out = {}
-        td._try(out, "x", lambda: T._kept("R2_NOT_EMPTY"))
-        td._try(out, "x", lambda: "gone")
+        td._try(out, STEM_P, "x", lambda: T._kept("R2_NOT_EMPTY"))
+        td._try(out, STEM_P, "x", lambda: "gone")
         self.assertTrue(out == {"x": "kept:R2_NOT_EMPTY"})
 
     def test_try_records_only_fixed_exception_codes(self):
@@ -361,7 +394,7 @@ class DuplicateRows(unittest.TestCase):   # ernst #2777 note 1, #2778 finding 4
                     raise exc
 
                 out = {}
-                td._try(out, "r2", fail)
+                td._try(out, STEM_P, "r2", fail)
                 self.assertTrue(out == {"r2": "kept:" + expected})
 
 

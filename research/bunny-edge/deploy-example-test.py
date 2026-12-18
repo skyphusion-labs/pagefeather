@@ -290,12 +290,38 @@ class ExampleTest(unittest.TestCase):
         row = example.external_mysql_config(config, ca)
         simulated_grants = 'my-store\t0\nGRANT ALL PRIVILEGES ON *.* TO vt_app@localhost'
         with patch.object(example, 'command', side_effect=[
-                simulated_grants, '8.0.30-Vitess\ninformation_schema\nmy-store']):
+                simulated_grants, '8.0.30-Vitess\ninformation_schema\nmy-store', '', '']) as cli:
             example.check_external_mysql(row, ca)
+        create, drop = [entry.args[0][-1] for entry in cli.call_args_list[2:]]
+        table = create.split()[2]
+        self.assertRegex(table, r'^pf_install_probe_[0-9a-f]{24}$')
+        self.assertEqual(drop, f'--execute=DROP TABLE {table}')
+        self.assertIn('--ssl-mode=VERIFY_IDENTITY', cli.call_args.args[0])
         with patch.object(example, 'command', side_effect=[
                 simulated_grants, '8.0.30-Vitess\ninformation_schema\nmy-store\nother-store']):
             with self.assertRaisesRegex(ValueError, 'one accessible site database'):
                 example.check_external_mysql(row, ca)
+
+    def test_planetscale_preflight_rejects_a_read_only_login_before_install(self):
+        row = {'host': 'us-east.connect.psdb.cloud', 'port': 3306, 'database': 'my-store',
+               'user': 'fixture-user', 'password': 'fixture-password'}
+        ca = self.directory / 'ca.pem'
+        with (patch.object(example, 'command', side_effect=[
+                'my-store\t0\nGRANT ALL PRIVILEGES ON *.* TO vt_app@localhost',
+                '8.0.30-Vitess\nmy-store', RuntimeError('fixture denies CREATE TABLE')]) as cli,
+              self.assertRaisesRegex(ValueError, 'PlanetScale.*install')):
+            example.check_external_mysql(row, ca)
+        self.assertTrue(cli.call_args.args[0][-1].startswith('--execute=CREATE TABLE '))
+
+    def test_planetscale_preflight_reports_a_failed_probe_cleanup(self):
+        row = {'host': 'us-east.connect.psdb.cloud', 'port': 3306, 'database': 'my-store',
+               'user': 'fixture-user', 'password': 'fixture-password'}
+        with (patch.object(example, 'command', side_effect=[
+                'my-store\t0\nGRANT ALL PRIVILEGES ON *.* TO vt_app@localhost',
+                '8.0.30-Vitess\nmy-store', '', RuntimeError('fixture denies DROP TABLE')]) as cli,
+              self.assertRaisesRegex(ValueError, 'could not remove pf_install_probe_')):
+            example.check_external_mysql(row, self.directory / 'ca.pem')
+        self.assertTrue(cli.call_args.args[0][-1].startswith('--execute=DROP TABLE pf_install_probe_'))
 
     def test_optimizer_config_requires_a_private_complete_credential_file(self):
         config = self.directory / 'optimizer.json'

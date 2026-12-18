@@ -963,6 +963,20 @@ provider still need verification.
 | --- | --- | --- | --- | --- | --- |
 | Wasmer plugin lifecycle fixture | Wasmer Free in Roubaix with managed MySQL | 2026-12-16 | n/a | Stage a private WordPress site, copy checksum-pinned plugin ZIPs to its Wasmer upload volume, and run `tests/wasix-edge/plugin-lifecycle-check.py check`. | The ZIP hashes and extraction calls passed. The Classic Editor 1.7.0, Contact Form 7 6.2.6, and WordPress Importer 0.9.7 entry files were missing at the expected path after extraction. All three installs returned HTTP 502 at `plugin_lookup`. Activation and deactivation did not run. |
 
+### Wasmer packed npm preview
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Wasmer npm private WordPress lifecycle | Wasmer Free in Roubaix with managed MySQL | 2026-12-17 | n/a | With Wasmer CLI 7.6.0, use `npx --offline --yes file:<candidate-tarball> wasmer add`, `check`, `resume`, `check --diagnose`, and `remove` from an empty directory on macOS. Serve the local WASIX candidate at the release asset request and verify its pinned digest. | WordPress 7.2 installed at the expected origin. MySQL 8.4.11 used TLS_AES_256_GCM_SHA384. Resume kept the app ID and release marker. The probe returned HTTP 200 with authentication and 404 without it. Wasmer no longer listed the app or its database after removal. |
+| Wasmer npm release and backup | Wasmer Free in Roubaix with managed MySQL | 2026-12-17 | n/a | With Wasmer CLI 7.6.0 and packed candidate `66d84fbb`, install from an empty directory, then run `wasmer update`, `check`, `rollback`, and `backup`. | The candidate activated after its preview passed. Rollback restored the original release on the same app. The MySQL export passed. Wasmer no longer listed the disposable source app or its database after removal. |
+| Wasmer npm recovery | Wasmer Free in Roubaix with a fresh managed MySQL database | 2026-12-17 | n/a | With the same candidate, prepare a new app, run `resume --stage-only`, `restore --from-origin`, `resume`, and `check`. | WordPress 7.2 served the new private origin and reported TLS to MySQL 8.4.11. Wasmer no longer listed the disposable recovery app or its database after removal. |
+
+The install, update, and recovery CLI candidate is recorded with its
+artifact digests in [#2874](https://github.com/skyphusion-labs/pagefeather/issues/2874).
+The earlier lifecycle test used candidate commit `16061ae039e63c89cbba3396bfeabc6542e17e27`.
+The artifact digests and cleanup readback are in
+[#2852](https://github.com/skyphusion-labs/pagefeather/issues/2852).
+
 ### Standard WASI on Gcore FastEdge
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
@@ -1384,6 +1398,19 @@ Checkout submission used a median of 224 SQL statements in each run. The first K
 This was one sequential pass per backend, with four checkouts each. The first checkout had a different SQL workload, and PHP boot counts varied between runs. Cache hit totals cover storefront reads. The checkout driver recorded elapsed time and SQL totals. A later load test can alternate backend order, match warm-up, time each cart step, and capture cache results on those requests.
 
 The temporary site and its cloud resources were removed after measurement. The sample file preserves the checkout breakdown and storefront observations. [Preliminary Azure checkout samples](results-raw/azure-checkout-cache-2026-12-17.json)
+
+## Packed standalone installs on Workers Free and Azure MySQL (#2956)
+
+Source of every row: the change request comments [#2956 Azure fixture note](https://github.com/skyphusion-labs/pagefeather/issues/2956#issuecomment-7826708500), [#2956 Workers Free result](https://github.com/skyphusion-labs/pagefeather/issues/2956#issuecomment-7826904438), and [#2956 Azure result](https://github.com/skyphusion-labs/pagefeather/issues/2956#issuecomment-7827284769), plus the failure report in [#2957](https://github.com/skyphusion-labs/pagefeather/issues/2957). No raw output file was committed for these runs.
+
+Limits of this section. Each row is one run, by one operator, on one Cloudflare account. The cited comments are the operator's summary, not machine output. These details have no recorded output, so they are not claimed here: the tarball SHA-256 values, the Wrangler version, the Node version of the operator machine, the exact command flags beyond the command names, the Azure server size and region, and any SQL failure count or cache-hit figure. The Workers Free plan probe returned Cloudflare error 100328 (per the Workers Free result comment). The packed candidates were built from source commits on branches that are not yet on `main`: `d5120f5e` is on `fix/2930-cli-first-run`, `19d4fae6` is on `fix/2957-ambiguous-install-login`, and `aefed212` is on `fix/2940-azure-npm-help`.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| Free, first-run candidate | Workers Free | 2026-12-18 | not recorded | Packed CLI, `worker add <name>`, source `d5120f5e` with the published engine pin. | FAIL. Startup HTTP 404, then an install reply the CLI could not read. The retry reported WordPress already installed. The CLI deleted the generated admin file and exited 1. A separate public request returned the default post on the new site. Independent provider reads confirmed the Worker and its storage were absent after cleanup. Limit: one run; the failure is in the CLI, not in the site. Fix: #2957 and #2958. Sources: #2957 and the Workers Free result comment. |
+| Free, registry 0.5.0 | Workers Free | 2026-12-18 | not recorded | The npm 0.5.0 tarball, `worker add`. | FAIL. Exit 2 before any deploy: the published CLI requires a local SQLite bundle. Limit: this shows only that 0.5.0 refuses the SQLite install; it says nothing about 0.6.0. Source: the Workers Free result comment. |
+| Free, fixed first-run candidate | Workers Free | 2026-12-18 | not recorded | Packed CLI, `worker add <name>`, combining `d5120f5e` with the #2957 change at `19d4fae6`, published engine pin. | PASS. The test reply to the install request was made unreadable on purpose. The CLI verified admin login with the saved file and exited 0. A separate request read the default post. Both credential files had mode 600. Provider reads confirmed both Free test Workers and their storage absent, and the test token was revoked. Limit: one run; the unreadable reply was injected, not a natural fault. Source: the Workers Free result comment. |
+| Azure, packaged onboarding and install | Production Workers Paid account with Hyperdrive and a temporary Burstable Azure MySQL server | 2026-12-18 | not recorded | Packed CLI: `onboard azure`, then `worker add --kind a`; packed source `aefed212` plus `19d4fae6`, published engine pin. | PASS. Both commands exited 0. `onboard azure` created a fresh schema, a scoped MySQL user and a Hyperdrive configuration. Separate SQL and provider reads verified the grants, the origin and `VERIFY_IDENTITY` TLS mode. Admin login and the object-cache versions checks passed. An independent unauthenticated request found the default post. Worker, R2 bucket, KV cache, Hyperdrive configuration, schema and user read back absent; Azure confirmed the temporary resource group and server absent. Limit: one run on a temporary server; the first fixture server rejected its stored admin credential (MySQL 1045) and was not used. Source: the Azure result comment. |
 
 ## Standalone npm install resume (#2900)
 

@@ -74,8 +74,12 @@ The deployment uses the managed MySQL endpoint you supply. The
 [Aurora test router](../../research/aurora-edge/README.md) is disposable
 test infrastructure. Database network access is configured at the database
 provider. A PlanetScale MySQL database uses the direct regional endpoint
-and a public CA, including when Cloudflare handles the bill. The preflight
-checks the Vitess keyspace list for that endpoint.
+and a public CA, including when Cloudflare handles the bill. Use an Admin
+password for the site branch and allow direct schema changes. The preflight
+checks the Vitess keyspace, then creates and drops one uniquely named probe
+table in the empty schema before installing WordPress.
+[PlanetScale password roles](https://planetscale.com/blog/behind-the-scenes-how-we-built-password-roles)
+[PlanetScale safe migrations](https://planetscale.com/changelog/safe-migrations)
 
 ## Run the initial npm command
 

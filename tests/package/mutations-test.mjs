@@ -88,8 +88,11 @@ mutant('onboard accepts vultr through the bin', 'shell-test.mjs', [['bin/shell.m
 mutant('site remove prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); await removeCommand", 'await removeCommand']]);
 mutant('site update prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); await updateCommand", 'await updateCommand']]);
 mutant('site hostname add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); } await hostnameCommand", '} await hostnameCommand']]);
-mutant('site add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "  await effective(env);\n  if (parsed.kind", '  if (parsed.kind']]);
-mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', "  await effective(env);\n  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766\n  parsed.adminFile ??= `${parsed.name}.admin.json`;\n  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });", "  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766\n  parsed.adminFile ??= `${parsed.name}.admin.json`;\n  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });\n  await effective(env);"]]);
+const siteAddReport = '  await effective(env); // #1722, #1766\n';
+const siteAddDeploy = '  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });\n';
+mutant('site add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', siteAddReport, '']]);
+mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', siteAddReport, ''],
+  ['deploy/provision/cli.mjs', siteAddDeploy, siteAddDeploy + siteAddReport]]);
 mutant('the block prints an override VALUE', 'shell-test.mjs', [['deploy/provision/effective.mjs', "overridesSet(env).join(' ')", "overridesSet(env).map((k) => `${k}=${env[k]}`).join(' ')"]]);
 
 // #1733 T2: the main guard
@@ -201,8 +204,25 @@ mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import
 mutant('worker: the secret-on-argv guard is off (T2)', SA, [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
 mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: {', '  workerx: {']]);
 
+mutant('CLI preflight does not refuse a zone in another account', 'shell-test.mjs', [['deploy/provision/preflight-command.mjs',
+  "if (z?.account?.id && z.account.id !== account)", "if (false)"]]);
+mutant('CLI preflight sends a write instead of checking the target', 'shell-test.mjs', [['deploy/provision/preflight-command.mjs',
+  "cfFetch(ctx.token, 'GET', path", "cfFetch(ctx.token, 'POST', path"]]);
+
 mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kind === 'a' || kind === 'wp' ? remotePackConfig", "kind === 'a' ? remotePackConfig"]]);
 mutant('worker: kind wp reads the a. prefixed packs (pagefeather#394, ernst 1)', SA, [[SF, "loadLocalPacks(packsEnv, [''])", "loadLocalPacks(packsEnv)"]]);
 mutant('worker: the pack sha256 check is off (pagefeather#394, ernst 2)', SA, [['deploy/provision/remote-packs.mjs', 'if (h !== f.sha256)', 'if (false && h !== f.sha256)']]);
+
+mutant('worker remove-status loses the provider sharing result', SA, [[SF,
+  "state === 'present' ? shared ? 'shared'", "state === 'present' ? shared ? 'unverified'"]]);
+
+mutant('worker remove-status accepts a report of another account (pagefeather#2929)', SA, [[SF,
+  "report.account !== ctx.acct ||", "false ||"]]);
+mutant('worker remove-status accepts an unknown part (pagefeather#2929)', SA, [[SF,
+  "!Object.hasOwn(removalResourceTypes, item.part) ||", "false ||"]]);
+mutant('worker remove-status accepts a bad resource id (pagefeather#2929)', SA, [[SF,
+  "!/^[a-z0-9][a-z0-9-]{0,62}$/.test(item.id) ||", "false ||"]]);
+mutant('worker remove-status accepts more than two resources (pagefeather#2929)', SA, [[SF,
+  "report.resources.length > 2 ||", "false ||"]]);
 
 done();

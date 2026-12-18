@@ -23,6 +23,8 @@ class FakeOps:
         self.azure = {}
         self.tokens = {}
         self.stuck = set()
+        self.azure_lag = {}   # (host, rule) -> reads that still answer 200 after the DELETE (ARM deletes a rule asynchronously)
+        self.azure_pending = {}
         self.calls = []
         self.creds = 404
         self.r2_ok = True
@@ -54,12 +56,17 @@ class FakeOps:
 
     def azure_get(self, host, rule):
         self.calls.append(("azure_get", host, rule))
+        if self.azure_pending.get((host, rule), 0) > 0:
+            self.azure_pending[(host, rule)] -= 1
+            return 200, rule
         return (200, rule) if rule in self.azure.get(host, set()) else (404, None)
 
     def azure_delete(self, host, rule):
         self.calls.append(("azure_delete", host, rule))
         if (host, rule) not in self.stuck:
             self.azure[host].discard(rule)
+            if self.azure_lag.get((host, rule)):
+                self.azure_pending[(host, rule)] = self.azure_lag[(host, rule)]
         return 200
 
     def azure_list(self, host):

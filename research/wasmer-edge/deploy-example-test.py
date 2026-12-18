@@ -61,6 +61,59 @@ class DeploymentTest(unittest.TestCase):
                 'database': {**proof, 'version': '8.4.13'}})):
             self.assertFalse(diagnostics.mysql(self.origin, 'fixture')['ok'])
 
+    def test_external_mysql_refuses_overbroad_grants_before_uploading_secrets(self):
+        bundle.save_private(self.run / 'credentials.json', {
+            'PF_PROBE_TOKEN': 'fixture-value', 'PF_AZ_HOST': 'db.example.test',
+            'PF_AZ_PORT': '3306', 'PF_AZ_USER': 'pfwp', 'PF_AZ_DATABASE': 'wordpress',
+            'PF_AZ_PASSWORD': 'fixture-password',
+        })
+        grants = ('wordpress\n8.4.9\nGRANT ALL PRIVILEGES ON *.* TO `pfwp`@`%`\n')
+        for stage_only in (True, False):
+            with (self.subTest(stage_only=stage_only),
+                  patch('subprocess.run', return_value=Mock(returncode=0, stdout=grants)) as mysql,
+                  patch.object(example, 'token', return_value='wasmer-test-token'),
+                  patch.object(example, 'Wasmer') as provider):
+                with self.assertRaisesRegex(ValueError, 'scoped to the selected schema'):
+                    example.operation(self.args(stage_only=stage_only))
+                mysql.assert_called_once()
+                provider.assert_not_called()
+
+    def test_external_mysql_requires_install_privileges_and_verified_tls(self):
+        credentials = {'PF_AZ_HOST': 'db.example.test', 'PF_AZ_PORT': '3307',
+                       'PF_AZ_USER': 'pfwp', 'PF_AZ_DATABASE': 'my_site',
+                       'PF_AZ_PASSWORD': 'fixture-password'}
+        scoped = " ON `my\\_site`.* TO `pfwp`@`%`"
+        base = 'my_site\n8.4.9\n'
+        allowed = ('GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX' + scoped)
+        with patch('subprocess.run', return_value=Mock(returncode=0, stdout=base + allowed)) as mysql:
+            example.site_transfer.check_external_mysql(self.run, credentials)
+        argv = mysql.call_args.args[0]
+        self.assertIn('--ssl-mode=VERIFY_IDENTITY', argv)
+        self.assertIn(f'--ssl-ca={self.package / "certs/mysql.pem"}', argv)
+        self.assertNotIn(credentials['PF_AZ_PASSWORD'], repr(argv))
+        self.assertEqual(mysql.call_args.kwargs['env']['MYSQL_PWD'], credentials['PF_AZ_PASSWORD'])
+        for grant, error in (
+                ('GRANT SELECT' + scoped, 'install privileges'),
+                (allowed.replace(r'my\_site', 'my_site'), 'escape underscores'),
+                (allowed + ' WITH GRANT OPTION', 'grant delegation'),
+                (allowed.replace(r'my\_site', 'other'), 'scoped to the selected schema')):
+            with (self.subTest(grant=grant),
+                  patch('subprocess.run', return_value=Mock(returncode=0, stdout=base + grant)),
+                  self.assertRaisesRegex(ValueError, error)):
+                example.site_transfer.check_external_mysql(self.run, credentials)
+
+    def test_external_planetscale_checks_vitess_keyspace(self):
+        credentials = {'PF_AZ_HOST': 'us-east.connect.psdb.cloud', 'PF_AZ_PORT': '3306',
+                       'PF_AZ_USER': 'pfwp', 'PF_AZ_DATABASE': 'my-store',
+                       'PF_AZ_PASSWORD': 'fixture-password'}
+        valid = 'my-store\n8.4.13-Vitess\ninformation_schema\nmy-store\n'
+        with patch('subprocess.run', return_value=Mock(returncode=0, stdout=valid)) as mysql:
+            example.site_transfer.check_external_mysql(self.run, credentials)
+        self.assertTrue(mysql.call_args.args[0][-1].endswith('SHOW DATABASES'))
+        with (patch('subprocess.run', return_value=Mock(returncode=0, stdout=valid + 'other-store\n')),
+              self.assertRaisesRegex(ValueError, 'one accessible site database')):
+            example.site_transfer.check_external_mysql(self.run, credentials)
+
     def test_stage_and_resume_reuse_package_and_secrets(self):
         provider = Mock()
         provider.exists.return_value = False
@@ -78,6 +131,28 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual([call.args[2] for call in http.call_args_list], ['ping', 'ping', 'database', 'install', 'status'])
         self.assertTrue(http.call_args_list[3].kwargs['post'])
         self.assertNotIn('fixture-value', self.yaml.read_text())
+
+    def test_npm_command_cannot_use_a_different_or_public_run(self):
+        matching = {'npm_release': 'v0.5.0', 'managed_mysql': True, 'public': False, 'region': 'fr-roub1'}
+        for different in ({'npm_release': 'v0.4.0'}, {'public': True}):
+            with self.subTest(different=different):
+                bundle.save_private(self.run / 'deployment.json', self.config | matching | different)
+                with patch.object(example, 'Wasmer') as provider:
+                    with self.assertRaisesRegex(ValueError, 'same Pagefeather version'):
+                        example.operation(self.args('check', require_npm_release='v0.5.0'))
+                    provider.assert_not_called()
+
+    def test_npm_remove_checks_the_database_ownership_acknowledgement(self):
+        for managed in (False, True):
+            with self.subTest(managed=managed):
+                bundle.save_private(self.run / 'deployment.json', self.config | {
+                    'npm_release': 'v0.5.0', 'managed_mysql': managed,
+                })
+                with patch.object(example, 'Wasmer') as provider:
+                    with self.assertRaisesRegex(ValueError, 'managed MySQL or --keep-data'):
+                        example.operation(self.args('remove', require_npm_release='v0.5.0',
+                                                    discard_database=not managed))
+                    provider.assert_not_called()
 
     def test_public_access_is_enabled_after_private_install(self):
         self.config['public'] = True

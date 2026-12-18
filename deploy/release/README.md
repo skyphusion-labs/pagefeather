@@ -34,13 +34,20 @@ The release procedure is [docs/engineering/releasing.md](../../docs/engineering/
 
 The approach-A assets are the same table with every name prefixed `a.`: `a.index-a-lean.js`, `a.<hash>-<name>.wasm` and `.zip`, `a.manifest.json`, `a.wordpress-static.tar.gz`, `a.NOTICE`, `a.SOURCE`, `a.LICENSES.tar.gz`, `a.SHA256SUMS`. Inside `a.manifest.json` the module names are the real ones (no prefix), because they are the names `index-a-lean.js` imports. A loader reads asset `a.<name>` for module `<name>`. The approach-A pack archive is `a.remote-packs.tar`. The names inside it match the index and have no prefix. CI checks that no `a.` asset name equals a b-dosql one.
 
-## The npm package pins both bundles (#2244)
+## The npm package pins release artifacts (#2244)
 
 The `pagefeather` npm package fetches a release bundle and checks it against a pin, `deploy/provision/bundle-pin.json`. The pin holds one digest per kind: `sha256` is the digest of `a.SHA256SUMS` (approach A) and `sha256Wp` is the digest of `SHA256SUMS` (the b-dosql bundle). `release-bundle.yml` attests both files. `npm-publish.yml` verifies both attestations, checks each set against its sums file, and writes both digests (`deploy/release/npm-pin.sh --dir ... --dir-wp ...`). `bundle-fetch.mjs` takes a kind (`a` or `wp`) on one code path, and refuses a kind whose digest the pin lacks, by name.
 
 **The first release that can pin the b-dosql bundle is the first one cut after the pull request for #2244 merges.** Only that release's `release-bundle` run attests `SHA256SUMS`. Every earlier release has no such attestation, and every earlier package has a pin with no `sha256Wp`. Those packages refuse a b-dosql fetch and say so (the message names `sha256Wp`). An earlier tag cannot be pinned later: its assets are never replaced, and its attestation cannot be made after the fact.
 
 For a bundle with remote packs, the sums file includes the archive and its index. A CLI version downloads only the tag in its own pin. Older packages keep using the individual assets on their original releases. The current CLI and site manager can read both layouts. Update an existing site manager before setting its version and manifest pins to a release with pack archives.
+
+The experimental Wasmer operator ships as `wasix.operator.tar.gz`.
+The release job builds the WASIX engine, checks it, uploads the operator
+archive, and gives an attestation for the downloaded archive. The npm
+publish job verifies that attestation at the release tag and commit, then
+writes the archive digest as `sha256Wasmer` in the package pin. The CLI
+checks that digest before it extracts or runs the operator.
 
 ## Which engine
 

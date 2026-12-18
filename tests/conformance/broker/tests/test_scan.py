@@ -1,3 +1,4 @@
+import importlib.util
 import shutil, io, os, re, subprocess, sys, tarfile, tempfile, unittest
 from _h import b, B4Case, OUT
 
@@ -41,6 +42,81 @@ class Families(B4Case):
 
     def hits(self, data):
         return b.scan_patterns(data)
+
+    def test_real_redaction_clears_password_pattern_hits(self):
+        spec = importlib.util.spec_from_file_location("conformance_redact", os.path.join(OUT, "..", "redact.py"))
+        redact = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(redact)
+        value = "fixture123"
+        cases = (
+            ("password: {}", "password-assign", False),
+            ("{{ password: '{}' }}", "password-assign", False),
+            ('DB_PASSWORD="{}";', "password-assign", False),
+            ("DB_PASSWORD='{}'", "password-assign", False),
+            ("--password={}", "password-assign", False),
+            ('{{"password": "{}"}}', "json-password-key", False),
+            (r'\"password\": \"{}\"', "password-assign", False),
+            (r"\'passwd\': \'{}\'", "password-assign", False),
+            ("?password={}&mode=test", "password-assign", False),
+            ('"AZ_MYSQL_ADMIN_PASSWORD": "{}"', "az-admin-password-assign", False),
+            ("AZ_MYSQL_ADMIN_PASSWORD={}", "az-admin-password-assign", False),
+            ("AZ_PW={}", "password-assign", True),
+            ("DB_PWD={}", "password-assign", False),
+            ("define('DB_PASSWORD', '{}');", "php-define-password", True),
+            ('define("DB_PASSWORD", "{}");', "php-define-password", True),
+        )
+        for template, family, use_known_value in cases:
+            with self.subTest(template=template):
+                raw = template.format(value)
+                self.assertIn(family, self.hits(raw.encode()))
+                if use_known_value:
+                    raw, count = redact.mask_values(raw, redact.all_forms([value]))
+                    self.assertEqual(count, 1)
+                redacted, count = redact.redact_text(raw)
+                self.assertEqual(count, int(not use_known_value))
+                self.assertEqual(redacted, template.format("***"))
+                self.assertEqual(self.hits(redacted.encode()), {})
+
+    def _redactor(self):
+        spec = importlib.util.spec_from_file_location("conformance_redact", os.path.join(OUT, "..", "redact.py"))
+        redact = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(redact)
+        return redact
+
+    def test_redacted_value_with_separator_still_hits(self):
+        # redact.py stops a value at , ; & ) } and leaves the tail, so the marker is followed by a
+        # leftover secret. The scan must still hit it (ernst B1, fake values only).
+        redact = self._redactor()
+        cases = (
+            ("MYSQL_PWD=68X,g3h2794c", "password-assign"),
+            ("DB_PASSWORD: 4dXde;eb5YYZg", "password-assign"),
+            ("db_passwd=g7aa5a1&d666Zcdh0Z", "password-assign"),
+            ("password=abc)hunter2secret", "password-assign"),
+            ("password=abcd}efghijkl", "password-assign"),
+            ("AZ_MYSQL_ADMIN_PASSWORD=68X,g3h2794c", "az-admin-password-assign"),
+            ("AZ_MYSQL_ADMIN_PASSWORD: 4dXde;eb5YYZg", "az-admin-password-assign"),
+            ("password='abc'defghijk'", "password-assign"),
+        )
+        for raw, family in cases:
+            with self.subTest(raw=raw):
+                redacted, count = redact.redact_text(raw)
+                self.assertGreaterEqual(count, 1)
+                self.assertIn("***", redacted)
+                self.assertIn(family, self.hits(redacted.encode()), redacted)
+
+    def test_marker_exemption_is_exactly_three_asterisks_with_a_closed_tail(self):
+        # ernst B2 and B3: a quoted marker with a tail, and any run of asterisks other than the
+        # exact marker, must hit; the exact marker with a clean tail must not.
+        for d in (b"password='***'tail", b"DB_PASSWORD='***'\"hunter2\"", b"password='***'defghijk'",
+                  b"password='****'", b"password='*****'", b"password='**'", b'"password": "****"',
+                  b"password=****", b"password=**", b"password=***x", b"password=***,x"):
+            self.assertIn("password-assign", self.hits(d), d)
+        for d in (b'{"password":"****"}', b'{"password":"**"}'):
+            self.assertIn("json-password-key", self.hits(d), d)
+        self.assertIn("php-define-password", self.hits(b"define('DB_PASSWORD', '****');"))
+        self.assertIn("az-admin-password-assign", self.hits(b"AZ_MYSQL_ADMIN_PASSWORD='****'"))
+        for d in (b"password=***", b"password='***'", b"password=***,\nnext", b"password='***' next", b"?password=***&mode=test"):
+            self.assertNotIn("password-assign", self.hits(d), d)
 
     def test_mysql_url_login(self):
         for d in (b"mysql://admin:Secret12345@h.mysql.database.azure.com:3306/db", b"mysqli://u:p@host", b"mariadb://root:s3cr3t@127.0.0.1/x", b"MySQL://U:P@h", b"url='mysql://a:b@c'", b"mysql://a:p%40ss@h"):
@@ -335,6 +411,9 @@ class SelfTest(B4Case):
     def test_selftest_goes_red_on_each_class_of_defect(self):
         muts = [
             ("a family regex that cannot match", 'rb"\\b(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://', 'rb"\\bNEVER(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://'),
+            ("the marker tail accepts any byte", '_MARKER_TAIL = rb"(?:[,;})\\]]*(?:\\s|\\Z)|', '_MARKER_TAIL = rb"(?:.*|'),
+            ("a quoted marker widened to any asterisk run", '(?P<quote>\\\\?[\'\\"])\\*\\*\\*(?P=quote)', '(?P<quote>\\\\?[\'\\"])\\*+(?P=quote)'),
+            ("assignment markers counted as values", '_ASSIGN_NOT_MARKER = rb"(?!(?:(?P<quote>', '_ASSIGN_NOT_MARKER = rb"(?!(?:NEVER(?P<quote>'),
             ("the mysql url scheme widening removed", 'rb"\\b(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://', 'rb"\\b(?:mysql|mysqli|mariadb)://'),
             ("a forbidden name dropped", '"onboard.env*", "backend.hcl*", ', '"onboard.env*", '),
             ("a json password key widened back to password only", 'rb"\\"[^\\"\\\\]*password\\"\\s*:', 'rb"\\"password\\"\\s*:'),

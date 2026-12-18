@@ -9,6 +9,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { handle } from '../admin.mjs';
+import { shown } from '../errors.mjs';
 import { reservedRule, JS, sitesScreen } from '../ui.mjs';
 import { WP_SQL_MODE } from '../vendor/provision/provider-caps.mjs';
 import { RESERVED_NAMES } from '../vendor/provision/shared.mjs';
@@ -501,6 +502,14 @@ await ok('an unexpected error with a secret-looking string never reaches the res
       assert(lines.some((l) => l.includes(ref) && l.includes(SECRET)), `${where}: the log does not carry the reference and the real error`);
     }
   }
+});
+
+await ok('a cleanup failure names the search index and keeps the upstream error behind a reference', async () => {
+  const index = 'wp-wfp-blog-search';
+  const error = Object.assign(new Error(SECRET_HD), { indexLeftBehind: [index] });
+  const { value } = await capture(async () => shown(error, 'add site'));
+  assert(value.status === 500 && value.message.includes(index), value.message);
+  assert(!value.message.includes(SECRET_HD) && /reference [0-9a-f]{12}/.test(value.message), value.message);
 });
 
 await ok('control: a BadRequest message is shown as it is', async () => {
