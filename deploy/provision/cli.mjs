@@ -165,6 +165,8 @@ export function parseArgs(argv) {
     if (kind !== 'a' && placement !== undefined) throw new Error('--placement is for --kind a only');
     // #1779: the site token goes to a file the operator names, never to argv or a log.
     if (tokenFile !== undefined && (!tokenFile || tokenFile.startsWith('-'))) throw new Error('--token-file needs a path that does not start with - (a new file; the site token is written to it, mode 600)');
+    // #3040: site add saves the token by default, as worker add does: without it a failed install cannot be finished by hand.
+    tokenFile ??= `${name}.token`;
     if (adminFile !== undefined && (!adminFile || adminFile.startsWith('-'))) throw new Error('--admin-file needs a path to a new private file');
   }
   if (cmd === 'remove') {

@@ -239,7 +239,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const explicitChosen = sa.parseArgs(['add', '--kind', 'wp', 'my-blog', '--token-file', join(work, 'explicit.token')]);
   ok('an explicit --kind wp add keeps a chosen token path', explicitChosen.tokenFile.endsWith('explicit.token'));
   const kindA = sa.parseArgs(['add', '--kind', 'a', 'my-shop', '--hyperdrive', HD, '--placement', 'none']);
-  ok('a --kind a add gets no default token file (unchanged)', kindA.tokenFile === '');
+  ok('a --kind a add saves the token to the same default file (#3040)', kindA.tokenFile === 'my-shop.token');
   let refused = false;
   try { sa.parseArgs(['add', 'my-blog', '--hyperdrive', HD]); } catch (e) { refused = e.message.includes('--kind a'); }
   ok('a MySQL target never silently selects SQLite', refused);
@@ -948,10 +948,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('CI set: a red check withholds the first-failure text (the SQL is not printed, "withheld" is)', rci.code === 1 && /withheld/.test(rci.err) && !rci.err.includes('SECRETROW'), rci.err);
   const noci = makeCf(); const rnoci = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], noci, { env: { ...baseEnv, CI: '', GITHUB_ACTIONS: '' }, extra: { checkFetch: failSite().fetchImpl } });
   ok('CI not set: the cut first-failure text is printed (the instrument can say both)', rnoci.code === 1 && rnoci.err.includes('SECRETROW') && !/withheld/.test(rnoci.err), rnoci.err);
-  // Kind a has no default token file, so it is the add that can fail with no token saved: the hint names the worker commands.
+  // #3040: kind a saves <name>.token by default too, so a failed install with no --token-file can still be finished by hand.
   const nt = makeCf(); const rnt = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], nt, { extra: { install: async () => { throw new Error('boom'); } } });
-  ok('a failed --kind a install with no --token-file names the worker commands, not the site group commands',
-    rnt.thrown && /worker remove mystore, then worker add --kind a mystore/.test(rnt.thrown.message) && !/site remove|site add/.test(rnt.thrown.message), `${rnt.thrown && rnt.thrown.message}`);
+  ok('a failed --kind a install with no --token-file keeps the default mystore.token and names it, not the site group commands',
+    rnt.thrown && existsSync(join(rnt.cwd, 'mystore.token')) && /mystore\.token/.test(rnt.thrown.message) && !/site remove|site add/.test(rnt.thrown.message), `${rnt.thrown && rnt.thrown.message}`);
   const late = makeCf(); const rlate = await go([...A0, '--hyperdrive', HD, '--placement', 'none', '--token-file', join(work, 'late.token')], late, { extra: { checkFetch: makeSite({ noSite: true }).fetchImpl, checkWaitMs: 5 } });
   ok('the wait for the site is logged on stderr (site check: GET / after ...)', /site check: GET \/ after/.test(rlate.err), rlate.err);
   ok('the rerun hint says the doctor is in a clone, not the npm package', /from a clone of the repository/.test(rlate.err), rlate.err);
@@ -1402,6 +1402,21 @@ for (const [kind, inventory] of [
   const removed = await go(['remove', 'blog', '--delete-data'], cf);
   ok('worker remove recognizes and cleans up the resources recorded on the resumed Worker',
     removed.code === 0 && cf.buckets.size === 0 && cf.kvs.size === 0, removed.err);
+}
+
+// #3040: a kind a retry with the default token file takes the reservation path, as a kind wp one does.
+{
+  const stateFile = join(work, 'mystore.retry.json');
+  const args = ['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none', '--retry-file', stateFile];
+  const cf = makeCf({ kvCreateDenied: true });
+  const first = await go(args, cf);
+  ok('kind a with --retry-file and no --token-file: a refused first run keeps the retry file and makes no script',
+    Boolean(first.thrown || first.code) && existsSync(stateFile) && !cf.scripts.has('mystore'), `${first.code} ${first.thrown && first.thrown.message} ${first.err}`);
+  cf.kvCreateDenied = false;
+  const second = await go(args, cf);
+  ok('kind a retry with the default token file reserves the Worker, completes, and keeps mystore.token',
+    second.code === 0 && cf.calls.includes(`POST /accounts/${ACCT}/workers/workers`) && existsSync(join(second.cwd, 'mystore.token')) && !existsSync(stateFile),
+    `${second.code} ${second.thrown && second.thrown.message} ${second.err}`);
 }
 
 {

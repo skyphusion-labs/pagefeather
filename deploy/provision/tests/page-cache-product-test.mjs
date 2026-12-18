@@ -115,7 +115,7 @@ ok('server: kind a without the store flag renders nothing', ttlOf(srvAplain.reso
 function cli(extra) {
   const dir = mkdtempSync(join(tmpdir(), 'pf706-'));
   const cap = join(dir, 'cap.json');
-  const r = spawnSync(process.execPath, ['--import', PRELOAD, 'deploy/provision/cli.mjs', 'add', '--kind', 'wp', 'store', '--admin-file', join(dir, 'admin.json')], {
+  const r = spawnSync(process.execPath, ['--import', PRELOAD, 'deploy/provision/cli.mjs', 'add', '--kind', 'wp', 'store', '--admin-file', join(dir, 'admin.json'), '--token-file', join(dir, 'site.token')], {
     cwd: ROOT,
     encoding: 'utf8',
     env: {

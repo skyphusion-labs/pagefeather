@@ -89,6 +89,7 @@ export const USAGE = 'usage: pagefeather worker add <name>   (built-in SQLite wi
   + '       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]\n'
   + '       pagefeather worker rollback <name> --version <id> --keep-data\n'
   + 'A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.\n'
+  + 'add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.\n'
   + 'To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.\n'
   + 'A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:\n'
   + '  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)\n'
@@ -150,10 +151,11 @@ export function parseArgs(argv) {
       if (o.hyperdrive || o.planetscale || o.placement) refuse('To use MySQL, add --kind a. Nothing was run.');
       o.kind = 'wp';
     }
-    // The short form and an explicit --kind wp are the same site, so both save the token to <name>.token by default.
-    if (o.kind === 'wp') o.tokenFile ||= `${o.name}.token`;
     if (o.kind !== 'wp' && o.kind !== 'a') refuse(`add needs --kind wp (b-dosql, Free or Paid) or --kind a (approach A, Paid).\n${USAGE}`);
-    if (o.resume && (!o.retryFile || !o.tokenFile)) refuse('--resume needs the original --retry-file and --token-file. Pass the original --admin-file if you set one.');
+    // #3037, #3040: every add saves the site token, to <name>.token unless --token-file names another new file. Without it a failed
+    // install cannot be finished by hand and the post-install check cannot be rerun, so from here on add always has a token file.
+    o.tokenFile ||= `${o.name}.token`;
+    if (o.resume && !o.retryFile) refuse('--resume needs the original --retry-file and --token-file. Pass the original --admin-file if you set one.');
     if (o.retryFile) {
       if (o.planetscale) refuse('--retry-file requires an existing Hyperdrive config for kind a. PlanetScale creation has its own recovery.');
       o.retryFile = resolve(o.retryFile);
@@ -282,10 +284,6 @@ function requireOurs(own, verb, name) {
   if (own.state === 'ours') return;
   refuse(`worker ${verb}: ${own.state === 'absent' ? `no Worker named ${name} on this account` : own.state === 'foreign' ? `the Worker ${name} was not made by pagefeather worker add (it has no ${TAG} mark)` : `the Worker ${name} could not be judged (${own.note})`}. Nothing was changed.`);
 }
-
-// The finish text of the `site` group tells the user to run site remove and site add; for `worker` the commands are these.
-const installFinishHint = (name, hostname, tokenFile, kind) => (tokenFile ? siteFinishHint(name, hostname, tokenFile)
-  : `The site token was not saved (no --token-file) and cannot be read back from the Worker, so the install cannot be finished by hand. Remove the site and add it again with a token file: worker remove ${name}${kind === 'wp' ? ' --delete-data' : ''}, then worker add --kind ${kind} ${name} ... --token-file <new file>.`);
 
 function resumeCommand(a) {
   const quote = (path) => "'" + String(path).replaceAll("'", "'\\''") + "'";
@@ -505,7 +503,7 @@ async function withRetryFile(ctx, a, io, fn) {
       if (e.code !== 'ENOENT') throw e;
       if (a.resume) refuse('Resume needs the original retry file. No Worker was changed.');
       state = { ...target, nonce: randomBytes(10).toString('hex'),
-        adminFile: resolve(a.adminFile), tokenFile: a.tokenFile ? resolve(a.tokenFile) : '' };
+        adminFile: resolve(a.adminFile), tokenFile: resolve(a.tokenFile) };
       newRetryRecord(path, state);
     }
 
@@ -521,13 +519,13 @@ async function withRetryFile(ctx, a, io, fn) {
     } catch (e) { if (e.code !== 'ENOENT') throw e; }
     const code = await fn({
       nonce: state.nonce, workerId,
-      reserve: Boolean(a.tokenFile && state.tokenFile),
+      reserve: Boolean(state.tokenFile), // a retry record from before #3040 may have no token file: it keeps the path without a reservation
       saveClaim: (id) => newRetryRecord(claim, { id, nonce: state.nonce }),
       beforeUpload: () => newRetryRecord(submitted, { nonce: state.nonce }),
     });
     if (code === 0) {
       const files = [path, submitted];
-      if (workerId || a.tokenFile) files.push(claim);
+      files.push(claim);
       for (const [index, file] of files.entries()) {
         try { unlinkRetryFile(file); }
         catch {
@@ -628,9 +626,9 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io); // before onboard: a bundle that cannot be had must not cost a database
   const remote = packConfigOf(a.kind, bundle, env); // also before onboard: a refusal must not cost a database
   let onboarded = null; let versionsOn = false;
-  const fd = a.tokenFile ? openTokenFile(a.tokenFile) : null;
+  const fd = openTokenFile(a.tokenFile);
   const spike = genSecret(24);
-  if (fd !== null) { try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); } }
+  try { writeSync(fd, `${spike}\n`); } finally { closeSync(fd); }
   const made = [];
   let uploadStarted = false;
   let hyperdriveId = a.hyperdrive; let provider = env.HYPERDRIVE_PROVIDER || undefined; let sqlMode = env.HYPERDRIVE_SQL_MODE || undefined; let placementText = a.placement;
@@ -708,7 +706,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     await applyPacks(ctx, a.name, remote, metadata, io, err);
     if (claimed) await requireEmptyClaim(ctx, a, retry, claimed.id);
     retry?.beforeUpload();
-    if (retry && fd !== null) onInstallStart(); // the uploaded token and intended password must survive a lost reply.
+    if (retry) onInstallStart(); // the uploaded token and intended password must survive a lost reply.
     uploadStarted = true;
     const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker add upload', a.name, up);
@@ -718,7 +716,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     if (!a.recovery || a.kind === 'wp') await enableWorkersDevSubdomain(ctx, a.name);
   } catch (e) {
     // A token file is removed only when the upload never started: after that it is the only copy of a live site's token (as in site add, #1802).
-    if (fd !== null && !uploadStarted) { try { unlinkSync(a.tokenFile); } catch { /* it is gone or was never made */ } }
+    if (!uploadStarted) { try { unlinkSync(a.tokenFile); } catch { /* it is gone or was never made */ } }
     if (e instanceof Refusal && made.length === 0) throw e;
     const next = claimed && !uploadStarted
       ? ' Rerun the same add command with the original retry file to continue.'
@@ -806,8 +804,8 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
     onInstallStart();
     installed = await (io.install || installWordPress)({ hostname: `${a.name}.${sub}.workers.dev`, scriptName: a.name, spikeToken: spike, adminPassword, siteName: a.name, title: env.SITE_TITLE || undefined, fetchImpl: io.siteFetchImpl || globalThis.fetch, log: err });
   } catch (e) {
-    const hint = a.retryFile && a.tokenFile ? `Verify and finish the saved install with: ${resumeCommand(a)}`
-      : installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind);
+    const hint = a.retryFile ? `Verify and finish the saved install with: ${resumeCommand(a)}`
+      : siteFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile);
     throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${hint}`);
   }
   // pagefeather#2366: an approach-A site with OBJECT_CACHE_VERSIONS=on gets its versions table here, as provision.mjs does (#734). Before this
@@ -862,7 +860,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
   }
   const checkState = check === null ? 'not run' : check.ok ? 'passed' : check.pending ? 'pending' : 'failed';
   out(JSON.stringify({
-    name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, ...(already ? { admin: { user: 'admin', passwordFile: fileLeft ? a.adminFile : null }, alreadyInstalled: true, ...(fileLeft ? { adminFileHoldsWrongPassword: true } : {}) } : {}), tokenFile: a.tokenFile || null,
+    name: a.name, kind: a.kind, url: origin, admin: { user: 'admin', passwordFile: a.adminFile }, ...(already ? { admin: { user: 'admin', passwordFile: fileLeft ? a.adminFile : null }, alreadyInstalled: true, ...(fileLeft ? { adminFileHoldsWrongPassword: true } : {}) } : {}), tokenFile: a.tokenFile,
     ...(check ? { check: checkState } : {}),
     ...(onboarded ? { database: { hyperdriveId: onboarded.hyperdrive_id, provider: 'planetscale', org: onboarded.ps_org || null, name: onboarded.ps_database || null, madeBy: 'worker add' } } : {}),
   }, null, 2));
@@ -872,13 +870,13 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
     return 1;
   }
   err(`Site: ${origin}   Log in at ${origin}/wp-login.php as admin.`);
-  err(`The admin password is in ${a.adminFile} (mode 600), not printed. Log in as admin, change it, then delete that file. The site token is in the token file, or was not kept.`);
+  err(`The admin password is in ${a.adminFile} (mode 600), not printed. Log in as admin, change it, then delete that file. The site token is in ${a.tokenFile} (mode 600).`);
   if (check && check.pending) {
-    err(`worker add ${a.name}: ADDED, but the post-install check could not reach the site yet (read it above). The site stays and was not judged. Run the check again in a minute: ${a.tokenFile ? siteFinishCheck(origin, a.tokenFile) : 'the site token was not saved (no --token-file), so the check cannot be rerun by hand'}. Exit status ${EXIT_INCOMPLETE}.`);
+    err(`worker add ${a.name}: ADDED, but the post-install check could not reach the site yet (read it above). The site stays and was not judged. Run the check again in a minute: ${siteFinishCheck(origin, a.tokenFile)}. Exit status ${EXIT_INCOMPLETE}.`);
     return EXIT_INCOMPLETE;
   }
   if (check && !check.ok) {
-    err(`worker add ${a.name}: ADDED, but the post-install check FAILED (read it above). The site stays; fix the cause${a.tokenFile ? `, then run: ${siteFinishCheck(origin, a.tokenFile)}` : ' (the site token was not saved, so the check cannot be rerun by hand; or remove the site and add it again with --token-file <new file>)'}. A failed check is exit 1.`);
+    err(`worker add ${a.name}: ADDED, but the post-install check FAILED (read it above). The site stays; fix the cause, then run: ${siteFinishCheck(origin, a.tokenFile)}. A failed check is exit 1.`);
     return 1;
   }
   return 0;
@@ -1330,7 +1328,7 @@ async function previewRetry(ctx, a) {
   // (the claim record, then the Worker inventory), so the name is not required to be absent. All reads, no writes.
   const saved = readOptionalRecord(`${path}.claim`);
   if (saved && (saved.nonce !== state.nonce || !HYPERDRIVE_ID_RE.test(saved.id || ''))) refuse('The saved Worker reservation could not be verified.');
-  const retry = { nonce: state.nonce, workerId: saved?.id, reserve: Boolean(a.tokenFile && state.tokenFile) };
+  const retry = { nonce: state.nonce, workerId: saved?.id, reserve: Boolean(state.tokenFile) };
   const found = retry.reserve ? await readClaim(ctx, a.name) : undefined;
   const claimed = found && requireClaim(found, retry);
   if (claimed && !isEmptyReservation(await call(ctx, 'GET', settingsPath(ctx, a.name)))) {
@@ -1344,11 +1342,11 @@ async function previewAdd(ctx, a, env, io) {
   if (a.resume) {
     refuse('worker preview: --resume is not previewed. Run the same worker add command with --resume: it verifies the saved Worker, files and records before it changes anything.');
   }
-  const paths = [a.adminFile, a.tokenFile && resolve(a.tokenFile), a.retryFile,
+  const paths = [a.adminFile, resolve(a.tokenFile), a.retryFile,
     a.retryFile && `${a.retryFile}.lock`, a.retryFile && `${a.retryFile}.upload`].filter(Boolean);
   if (new Set(paths).size !== paths.length) refuse('worker preview: use separate paths for the admin, token and retry files.');
   checkNewPath(a.adminFile, '--admin-file');
-  if (a.tokenFile) checkNewPath(resolve(a.tokenFile), '--token-file');
+  checkNewPath(resolve(a.tokenFile), '--token-file');
   const { nonce, claimed } = await previewRetry(ctx, a);
   if (!claimed) requireAbsent(await ownership(ctx, a.name), a);
   const accountPath = `/accounts/${ctx.acct}`;

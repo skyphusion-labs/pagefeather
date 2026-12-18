@@ -65,7 +65,7 @@ for (const [label, fn] of [['server-config', buildServerCfg], ['vendored server-
 const cli = (extra) => {
   const dir = mkdtempSync(join(tmpdir(), 'pf1611-'));
   const cap = join(dir, 'cap.json');
-  const r = spawnSync(process.execPath, ['--import', join(ROOT, 'deploy/tests/render-golden/cli-preload.mjs'), 'deploy/provision/cli.mjs', 'add', '--kind', 'wp', 'store', '--admin-file', join(dir, 'admin.json')], {
+  const r = spawnSync(process.execPath, ['--import', join(ROOT, 'deploy/tests/render-golden/cli-preload.mjs'), 'deploy/provision/cli.mjs', 'add', '--kind', 'wp', 'store', '--admin-file', join(dir, 'admin.json'), '--token-file', join(dir, 'site.token')], {
     cwd: ROOT, encoding: 'utf8',
     env: { PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', CLOUDFLARE_API_TOKEN: 'token-test-not-real', WFP_KV_ID: '0123456789abcdef0123456789abcdef', WFP_SAAS_ZONE_ID: 'fedcba9876543210fedcba9876543210', WFP_SUBDOMAIN: 'sub', WP_HOSTNAME: 'store.example.com', SITE_ORIGIN: 'https://store.example.com', BDOSQL_BUNDLE_DIR: join(ROOT, 'deploy/tests/render-golden/bundle'), GOLDEN_CAPTURE: cap, ...extra },
   });
