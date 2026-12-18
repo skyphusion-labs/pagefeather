@@ -1,6 +1,6 @@
 # Wasmer research handoff
 
-The Pagefeather WASIX deployment is experimental. Start with the
+The Pagefeather WASIX deployment is in Research. Start with the
 [deployment guide](README.md). Use a private disposable site and
 synthetic data. Record the Wasmer plan, region, engine SHA-256,
 deployment commit, and Azure version in the results.

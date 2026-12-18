@@ -1,6 +1,6 @@
 # Pagefeather engine for WASIX
 
-This experimental target builds the pinned PHP version for Wasmer. It
+This Research target builds the pinned PHP version for Wasmer. It
 uses the WASIX PHP CLI and built-in HTTP server. It links Pagefeather's
 lazy-body OPcache patch statically and uses the shared trimmed fileinfo database. The WASIX fork has a separate
 OPcache startup path, so `opcache-startup.patch` supplies those hunks.
@@ -39,5 +39,5 @@ The build puts its logs under the output directory. It writes
 PHP version, required extensions, the fileinfo database, and a SQLite query. It also runs
 the shared lazy-body file-cache suite in Wasmer.
 
-The [experimental Wasmer deployment](../../research/wasmer-edge/README.md)
+The [Wasmer deployment (Research)](../../research/wasmer-edge/README.md)
 uses this artifact for WordPress and WooCommerce on Azure MySQL.

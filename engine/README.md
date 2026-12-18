@@ -18,7 +18,7 @@ Run it on another build:
 
 It needs `npm ci` and `./prepare.sh` in `runtime`, and Node 24 or later (JSPI).
 
-The [experimental WASIX build](wasix/README.md) targets Wasmer with a local CLI and OPcache verification path.
+The [WASIX build (Research)](wasix/README.md) targets Wasmer with a local CLI and OPcache verification path.
 
 ## Fibers (#624)
 

@@ -1,8 +1,8 @@
-# Experimental Azion CLI
+# Azion CLI (Preview)
 
 Run a private WordPress or WooCommerce fixture on Azion Functions through a
 Cloudflare gateway. Use synthetic data on generated hostnames. Both the
-SQLite and managed MySQL paths are experimental.
+SQLite and managed MySQL paths are in Preview.
 
 ## Run the command from a checkout
 

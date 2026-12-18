@@ -9,7 +9,7 @@ This page is the map. The repository holds a framework you run on your own Cloud
 | **WordPress / LAMP** | Install a site, log in, day-2 work, plain limits and cost | [Guide](guide/README.md) |
 | **Engineering** | Workers, Durable Objects, Hyperdrive, conformance, measured results, IaC | [Engineering](engineering/README.md) |
 
-The experimental edge guides use a source checkout. The
+The Preview and Research edge guides use a source checkout. The
 [Bunny deployment guide](../deploy/bunny/README.md) covers Bunny.net Edge Scripting.
 The [Wasmer Edge guide](../research/wasmer-edge/README.md) covers the WASIX engine on
 Wasmer. The [standard WASI guide](../research/wasi-edge/README.md) covers Gcore

@@ -3,10 +3,10 @@
 This work is tracked in [the FastEdge stack epic](https://github.com/skyphusion-labs/pagefeather/issues/2710).
 The first CLI integration needs a documented deployment and check, a
 persistent WordPress write, a checked update and rollback, and verified
-teardown. FastEdge is an experimental provider under development.
+teardown. FastEdge is a Research provider.
 Pagefeather's supported deployments use Cloudflare primitives.
 
-| Area | Experimental scope and limits |
+| Area | Research scope and limits |
 | --- | --- |
 | WordPress | The hosted SQLite fixture has served the public homepage, browser assets, login, admin and posts REST routes. Some invocations hit the FastEdge deadline. |
 | Database | SQLite persists JSON snapshots through an isolated D1 binding. Snapshots and backups contain password hashes and WordPress signing salts. Bundle checksums detect corruption. Restore only trusted bundles. The Azure MySQL fixture uses an HTTPS relay and Hyperdrive. MySQL administration and transactions across runtime requests remain open. |

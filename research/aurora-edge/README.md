@@ -1,6 +1,6 @@
-# Aurora MySQL for experimental edge targets
+# Aurora MySQL for Preview and Research edge targets
 
-This experiment asks which experimental edge targets can use the same private
+This experiment asks which Preview and Research edge targets can use the same private
 Aurora MySQL database. Use only disposable resources and fixture data.
 See [change request #2854](https://github.com/skyphusion-labs/pagefeather/issues/2854).
 
@@ -45,7 +45,7 @@ or validated.
 
 ## VM-free FastEdge MySQL fixture
 
-The FastEdge [MySQL fixture](../wasi-edge/README.md#experimental-azure-mysql-and-terraform)
+The FastEdge [MySQL fixture](../wasi-edge/README.md#research-azure-mysql-and-terraform)
 can use a Lambda Function URL backed by the Aurora Data API. Create a
 separate MySQL user scoped to this fixture schema. Grant it `SELECT` on the
 schema and `UPDATE` on its two fixture post tables. Store its credentials in

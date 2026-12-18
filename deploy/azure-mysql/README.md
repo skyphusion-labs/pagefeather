@@ -62,7 +62,7 @@ Review added and removed ranges before applying it.
 
 Bunny documents this feed for CDN requests to origins. Native Edge Scripting
 MySQL egress still needs its own documented network contract. For an
-experimental Bunny site, verify the database probe and scheduled job from
+Bunny site (Preview), verify the database probe and scheduled job from
 each serving region. See the [Bunny operator guide](../bunny/README.md#check-azure-firewall-drift).
 
 ### Admin access (no standing rule)
