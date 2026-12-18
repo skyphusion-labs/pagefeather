@@ -452,6 +452,49 @@ class Idempotent(unittest.TestCase):
         self.assertEqual(st.record()["counter"], rec["counter"] + 1)   # exactly one step per pass (record.check_advance ran in FakeStore.save)
 
 
+class KeptGuards(unittest.TestCase):
+    """#2897: the two kept-code guards of collect.py each have a case that goes red without them."""
+
+    def test_end_box_stores_only_an_allowlisted_kept_code(self):   # red without T.kept_code in _end_box
+        for bad in ("NOT_A_FIXED_CODE", "OPS_ERROR\nINJECTED", "x" * 400):
+            with self.subTest(code=repr(bad)[:30]):
+                st, ops, rec = F.build()
+
+                class TD:
+                    def revoke(self, stem, token_id):
+                        raise T.Kept(bad)
+
+                c = {"end": None, "teardown": {}}
+                CO._end_box(STEM, {"token_id": F.TID("1")}, c, {}, "done", TD(), ops)
+                self.assertEqual(c["teardown"], {"token": "kept:OPS_ERROR"})
+                self.assertEqual(c["end"]["code"], "REVOKE_NOT_PROVEN")
+
+    def test_end_box_keeps_a_known_kept_code(self):   # the allowlist passes a fixed code through
+        class Known:
+            def revoke(self, stem, token_id):
+                raise T.Kept("TOKEN_NOT_GONE")
+
+        c = {"end": None, "teardown": {}}
+        CO._end_box(STEM, {"token_id": F.TID("1")}, c, {}, "done", Known(), F.build()[1])
+        self.assertEqual(c["teardown"], {"token": "kept:TOKEN_NOT_GONE"})
+
+    def test_the_kept_log_line_is_cut_at_300_characters(self):   # red without [:300] in run_collect
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        ops.td.r2_ok = False
+        real = CO._kept_details
+        CO._kept_details = lambda stem, result: [("item%d" % i, "R2_NOT_EMPTY") for i in range(60)]
+        try:
+            lines = []
+            CO.run_collect(st, ops, F.NOW, log_kept=lines.append)
+        finally:
+            CO._kept_details = real
+        kept = [line for line in lines if line.startswith("COLLECT kept")]
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(len(kept[0]), 300)
+        self.assertTrue(kept[0].startswith("COLLECT kept %s item0=R2_NOT_EMPTY" % STEM))
+
+
 if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
