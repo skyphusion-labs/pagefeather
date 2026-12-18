@@ -22,6 +22,9 @@ import tomllib
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+import cf_retry  # noqa: E402  (#2078: one retrying way to call the Cloudflare API)
+
 # toml section -> API binding type, and the key that holds the binding's name.
 # Each entry: section, api type, name key.
 LIST_SECTIONS = {

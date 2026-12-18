@@ -123,5 +123,38 @@ case("secret value not printed", TOML, LIVE + [{"type": "secret_text", "name": "
      "secret kept: DB_PASSWORD", lacks=("hunter2-VALUE",))
 rc, out = run(TOML, {"nope": 1}, wrap=False)
 check("no bindings list exit", rc, 2)
+
+# The API path: cf_retry.urlopen raising what urllib raises (after its retries) is exit 2, not a traceback and not a pass.
+import contextlib
+import importlib.util
+import io
+import urllib.error
+
+spec = importlib.util.spec_from_file_location("lbd", HELPER)
+lbd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lbd)
+
+
+def api_case(name, raiser, want_rc, want_text):
+    def fake(req, *a, **k):
+        raise raiser()
+    lbd.cf_retry.urlopen = fake
+    os.environ["CLOUDFLARE_API_TOKEN"] = "tok-SECRET-3003"
+    os.environ["CLOUDFLARE_ACCOUNT_ID"] = "0123abcd"
+    with tempfile.TemporaryDirectory() as d:
+        t = os.path.join(d, "w.toml")
+        open(t, "w").write(TOML)
+        err, out = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            rc = lbd.main(["pagefeather", "--toml", t])
+    check(name + " exit", rc, want_rc)
+    check(name + " prints " + want_text, want_text in err.getvalue(), True)
+    check(name + " does not print the token", "tok-SECRET-3003" in err.getvalue() + out.getvalue(), False)
+
+
+api_case("HTTPError from the API", lambda: urllib.error.HTTPError("https://x/", 403, "no", None, None), 2, "HTTP 403")
+api_case("URLError from the API", lambda: urllib.error.URLError("refused"), 2, "failed: URLError")
+# the helper calls the retrying helper, not urllib.request.urlopen
+check("the helper does not call urllib.request.urlopen", "urllib.request.urlopen" in open(HELPER).read(), False)
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)
