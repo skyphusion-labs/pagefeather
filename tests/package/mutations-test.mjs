@@ -104,6 +104,10 @@ const SF = 'deploy/provision/standalone.mjs';
 mutant('worker: the name rule is not applied in parseArgs (R6)', SA, [[SF, "  checkName(o.name);\n  if (verb === 'add') {", "  if (verb === 'add') {"]]);
 mutant('worker preview skips the R2 ownership read', SA, [[SF, "call(ctx, 'GET', `${accountPath}/r2/buckets/${bucket}`)", "Promise.resolve({ ok: false, status: 404, errors: [{ code: 10006 }] })"]]);
 mutant('worker preview writes while checking R2', SA, [[SF, "call(ctx, 'GET', `${accountPath}/r2/buckets/${bucket}`)", "call(ctx, 'DELETE', `${accountPath}/r2/buckets/${bucket}`)"]]);
+mutant("worker preview refuses an unreadable Hyperdrive config that add never reads (#2898)", SA, [[SF, "  if (!origin) return { ...db, configRead: 'unverified', readStatus: r.status };", "  if (!origin) refuse('worker preview: unreadable');"]]);
+mutant("worker preview ignores the reservation this attempt saved (#2898)", SA, [[SF, "  if (!claimed) requireAbsent(await ownership(ctx, a.name), a);", "  requireAbsent(await ownership(ctx, a.name), a);"]]);
+mutant("worker preview ignores the retry upload marker (#2898)", SA, [[SF, "  if (readOptionalRecord(`${path}.upload`)) {", "  if (false) {"]]);
+mutant("worker add and preview adopt an existing bucket or namespace without a retry file", SA, [[SF, "  if (!exists || retry) return;", "  return;"]]);
 mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (own.state !== 'absent') {\n    refuse(`worker add:", "  if (false) {\n    refuse(`worker add:"]]);
 mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);", "const isAbsentRead = (r) => !r.ok;"]]);
 mutant('worker wp loads the approach-A pin instead of its own', SA, [[SF, 'fetchReleaseBundle({ kind, env, fetchImpl:', 'fetchReleaseBundle({ env, fetchImpl:']]);
@@ -114,11 +118,11 @@ mutant('worker resume ignores the saved immutable Worker ID', SA, [[SF,
 mutant('worker resume accepts another reservation', SA, [[SF,
   "!worker.tags.includes(retryTagPrefix + retry.nonce)", 'false']]);
 
-mutant('worker retry rejects its own lost bucket response', SA, [[SF, 'if (b.created !== true && !retry) refuse(', 'if (b.created !== true) refuse(']]);
+mutant('worker retry rejects its own lost bucket response', SA, [[SF, "refuseAdoption('r2', bucket, b.created !== true, retry);", "refuseAdoption('r2', bucket, b.created !== true, null);"]]);
 mutant('worker retry never records the Worker upload', SA, [[SF, '    retry?.beforeUpload();', '    void retry;']]);
 mutant('worker doctor accepts a broken homepage', SA, [[SF, 'healthy = homepageStatus >= 200 && homepageStatus < 300;', 'healthy = true;']]);
 mutant('worker add --kind wp: the OC_KV namespace id is not injected (pagefeather#2564, Cloudflare 10021)', SA, [[SF, "      ocKv.namespace_id = kv.id;\n", ""]]);
-mutant('worker add: adopts a bucket that already exists', SA, [[SF, "if (b.created !== true && !retry) refuse(", "if (false) refuse("]]);
+mutant('worker add: adopts a bucket that already exists', SA, [[SF, "refuseAdoption('r2', bucket, b.created !== true, retry);", "refuseAdoption('r2', bucket, false, retry);"]]);
 mutant('worker remove: no ownership check at all (R1)', SA, [[SF, "requireOurs(own, 'remove', name);\n  const retryTags", "\n  const retryTags"], [SF, "  requireOurs(latest, 'remove', name);", "" ]]);
 mutant('worker remove: the mark is not read again before the delete (R1)', SA, [[SF, "  requireOurs(latest, 'remove', name);", "" ]]);
 mutant('worker update: no ownership check at all (R1)', SA, [[SF, "  requireOurs(own0, 'update', a.name);\n  const live", "  const live"], [SF, "  requireOurs(own1, 'update', a.name); // read again right before the write\n", ""]]);
@@ -132,7 +136,7 @@ mutant('worker: kindOf reads a Hyperdrive binding as approach A before the PhpRu
 mutant('worker add: the name is not read again before the upload (R2, ernst F2)', SA, [[SF, "if (again.state !== 'absent') refuse(", "if (false) refuse("]]);
 mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!t.ok || !t.result || t.result.title !== retryName(ocKvTitleFor(name), nonce) ?", "!t.ok || !t.result ?"]]);
 mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "return others.complete ? null : 'another script could not be read, so sharing is not ruled out';", "return null;"]]);
-mutant('worker add: an existing KV namespace is adopted (R2)', SA, [[SF, "if (kv.created !== true && !retry) refuse(", "if (false) refuse("]]);
+mutant('worker add: an existing KV namespace is adopted (R2)', SA, [[SF, "refuseAdoption('kv', title, kv.created !== true, retry);", "refuseAdoption('kv', title, false, retry);"]]);
 mutant('worker: the mark read back after the settings PATCH is skipped (a PATCH that drops tags passes)', SA, [[SF, "    if (await poll(io, READBACK_BOUND_MS, has)) return;\n    throw new Error(`tagWorker(${name}): the mark did not read back", "    return;\n    throw new Error(`tagWorker(${name}): the mark did not read back"]]);
 mutant('worker: the list filter disagreement is not a refusal (settings cross-check)', SA, [[SF, ".some((s) => s && s.id === name) !== tags.includes(TAG)) {", ".some((s) => s && s.id === name) !== tags.includes(TAG) && false) {"]]);
 mutant('worker update: the other tags are dropped (ernst note 5)', SA, [[SF, "const keepTags = [...new Set([...own1.tags, TAG])];", "const keepTags = [TAG];"]]);

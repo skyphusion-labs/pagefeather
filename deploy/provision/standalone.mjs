@@ -34,7 +34,7 @@
 // Node builtins and the package's own modules only. main(argv, env, io) returns the exit code: 0 done, 2 refused, 3 something left
 // behind. Any other failure throws, for the bin's one exit door to scrub.
 import { randomBytes } from 'node:crypto';
-import { openSync, writeSync, closeSync, unlinkSync, readFileSync, fstatSync, lstatSync, accessSync, fsyncSync, constants as fsConstants } from 'node:fs';
+import { openSync, writeSync, closeSync, unlinkSync, readFileSync, fstatSync, lstatSync, existsSync, accessSync, fsyncSync, constants as fsConstants } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
@@ -592,6 +592,15 @@ async function requireEmptyClaim(ctx, a, retry, id) {
   return worker;
 }
 
+// One adoption rule for add and preview (#2898): an R2 bucket or KV namespace that already exists is adopted only by a retry
+// attempt, whose names carry its own nonce. Without a retry file, an existing one may hold another site's data, so add refuses.
+function refuseAdoption(type, id, exists, retry) {
+  if (!exists || retry) return;
+  refuse(type === 'r2'
+    ? `an R2 bucket named ${id} already exists, so it is not adopted (it may hold another site's files). Delete it if it is yours, or pick another <name>. Nothing else was made.`
+    : `a KV namespace titled ${id} already exists, so it is not adopted. Delete it if it is yours, or pick another <name>.`);
+}
+
 function requireAbsent(own, a) {
   if (own.state !== 'absent') {
     refuse(`worker add: ${own.state === 'ours' ? `${a.name} already exists and is a Pagefeather site (use worker update, or worker remove first)` : own.state === 'foreign' ? `a Worker named ${a.name} already exists and was not made by pagefeather worker add (no ${TAG} mark). It is never overwritten. Pick another <name>` : `the account could not confirm that no Worker named ${a.name} exists (${own.note}). Add never writes on an answer that is not a clean absence`}. Nothing was made.`);
@@ -646,7 +655,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     }
     const bucket = retryName(mediaBucketFor(a.name), retry?.nonce);
     const b = await createR2Bucket(ctx, bucket);
-    if (b.created !== true && !retry) refuse(`an R2 bucket named ${bucket} already exists, so it is not adopted (it may hold another site's files). Delete it if it is yours, or pick another <name>. Nothing else was made.`);
+    refuseAdoption('r2', bucket, b.created !== true, retry);
     if (!b.created) {
       const readback = await call(ctx, 'GET', `/accounts/${ctx.acct}/r2/buckets/${bucket}`);
       if (!readback.ok || readback.result?.name !== bucket) refuse(`Retry bucket ${bucket} could not be verified.`);
@@ -659,7 +668,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       // made. Cloudflare refuses the upload without it (10021). Make the namespace now, as kind a does, and inject its id into the binding by name.
       const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
       const kv = await ensureKVNamespace(ctx, title);
-      if (kv.created !== true && !retry) refuse(`a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, or pick another <name>.`);
+      refuseAdoption('kv', title, kv.created !== true, retry);
       made.push(`KV namespace ${title} (${kv.id})`);
       const ocKv = bindings.find((x) => x.type === 'kv_namespace' && x.name === 'OC_KV');
       if (!ocKv) throw new Error('worker add: the b-dosql bindings have no OC_KV kv_namespace binding to inject the namespace id into');
@@ -667,7 +676,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     } else {
       const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
       const kv = await ensureKVNamespace(ctx, title);
-      if (kv.created !== true && !retry) refuse(`a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, or pick another <name>.`);
+      refuseAdoption('kv', title, kv.created !== true, retry);
       made.push(`KV namespace ${title} (${kv.id})`);
       bindings = aBindings({ mediaBucket: bucket, hyperdriveId, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, ocKvNamespaceId: kv.id, provider, hyperdriveSqlMode: sqlMode });
       placement = placementOf(placementText, 'add --kind a');
@@ -1266,28 +1275,38 @@ function checkNewPath(path, flag) {
   catch { refuse(`worker preview: the directory for ${flag} must exist and be writable.`); }
 }
 
+// Reads the retry records the way withRetryFile does (#2928), without taking the lock or writing anything.
+function readOptionalRecord(path) {
+  try { return readRetryRecord(path); }
+  catch (e) { if (e.code !== 'ENOENT') throw e; return null; }
+}
+
 function previewRetry(ctx, a) {
-  if (!a.retryFile) return null;
-  checkNewPath(`${a.retryFile}.lock`, 'the retry lock');
-  checkNewPath(`${a.retryFile}.upload`, 'the retry upload marker');
-  try {
-    const state = readRetryRecord(a.retryFile);
-    checkRetryTarget(ctx, a, state);
-    return state.nonce;
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
-    return null;
+  if (!a.retryFile) return { nonce: null, claimed: false };
+  const path = a.retryFile;
+  if (existsSync(`${path}.lock`)) refuse(`worker preview: retry file ${path} is locked. Check that the recorded process has stopped before clearing ${path}.lock.`);
+  if (readOptionalRecord(`${path}.upload`)) {
+    refuse(`worker preview: retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
   }
+  const state = readOptionalRecord(path);
+  if (!state) return { nonce: null, claimed: false };
+  checkRetryTarget(ctx, a, state);
+  // A saved reservation of this attempt: add reuses it after verifying it, so the name is not required to be absent.
+  const claim = readOptionalRecord(`${path}.claim`);
+  return { nonce: state.nonce, claimed: claim?.nonce === state.nonce };
 }
 
 async function previewAdd(ctx, a, env, io) {
+  if (a.resume) {
+    refuse('worker preview: --resume is not previewed. Run the same worker add command with --resume: it verifies the saved Worker, files and records before it changes anything.');
+  }
   const paths = [a.adminFile, a.tokenFile && resolve(a.tokenFile), a.retryFile,
     a.retryFile && `${a.retryFile}.lock`, a.retryFile && `${a.retryFile}.upload`].filter(Boolean);
   if (new Set(paths).size !== paths.length) refuse('worker preview: use separate paths for the admin, token and retry files.');
   checkNewPath(a.adminFile, '--admin-file');
   if (a.tokenFile) checkNewPath(resolve(a.tokenFile), '--token-file');
-  const nonce = previewRetry(ctx, a);
-  requireAbsent(await ownership(ctx, a.name), a);
+  const { nonce, claimed } = previewRetry(ctx, a);
+  if (!claimed) requireAbsent(await ownership(ctx, a.name), a);
   const accountPath = `/accounts/${ctx.acct}`;
   const suffix = a.retryFile && !nonce ? '-<retry-id>' : '';
   const bucket = retryName(mediaBucketFor(a.name), nonce);
@@ -1304,9 +1323,8 @@ async function previewAdd(ctx, a, env, io) {
     refuse('worker preview: the KV namespace inventory could not be read. Check the account and KV read access.');
   }
   const hasKv = kv.some((n) => n.title === title);
-  if (!a.retryFile && (hasBucket || hasKv)) {
-    refuse(`worker preview: ${hasBucket ? `R2 bucket ${bucket}` : `KV namespace ${title}`} already exists. Choose another site name.`);
-  }
+  refuseAdoption('r2', bucket, hasBucket, a.retryFile);
+  refuseAdoption('kv', title, hasKv, a.retryFile);
   const resources = [
     { type: 'R2 media bucket', id: bucket + suffix, action: nonce && hasBucket ? 'reuse' : 'create' },
     { type: 'KV cache namespace', id: title + suffix, action: nonce && hasKv ? 'reuse' : 'create' },
@@ -1326,14 +1344,12 @@ async function previewDatabase(ctx, name, kind, id, action) {
   const db = { type: 'MySQL through Hyperdrive', id, action };
   const r = await call(ctx, 'GET', `/accounts/${ctx.acct}/hyperdrive/configs/${id}`);
   const origin = r.ok && r.result?.id === id ? r.result.origin : null;
-  if (!origin) {
-    if (action === 'reuse') refuse(`worker preview: Hyperdrive config ${id} could not be verified in this account (HTTP ${r.status}).`);
-    return { ...db, configRead: 'unverified' };
-  }
-  if (origin.scheme !== 'mysql' && action === 'reuse') refuse('worker preview: the Hyperdrive configuration must point to MySQL.');
+  // add does not read the Hyperdrive config (#2898), so preview reports what it could read and refuses nothing here.
+  if (!origin) return { ...db, configRead: 'unverified', readStatus: r.status };
+  const scheme = typeof origin.scheme === 'string' ? origin.scheme : null;
   // Use only the host field. The origin can also include database and credential fields.
   const host = typeof origin.host === 'string' && /^[a-z0-9.:-]{1,253}$/i.test(origin.host) ? origin.host : null;
-  return { ...db, host, configRead: 'verified' };
+  return { ...db, host, scheme, configRead: 'verified' };
 }
 
 const retainedStorage = (bindings) => bindings.flatMap((b) => {
@@ -1385,7 +1401,8 @@ async function previewCmd(ctx, a, env, io) {
     for (const r of [database, ...resources]) {
       io.out(`  ${r.action} ${r.type} ${r.id}${r.host ? ` (host ${r.host})` : ''}${r.reason ? ` (${r.reason})` : ''}`);
     }
-    if (database.configRead === 'unverified') io.out('  Hyperdrive config details are unverified.');
+    if (database.configRead === 'unverified') io.out(`  Hyperdrive config ${database.id} could not be read (HTTP ${database.readStatus}). worker add does not read it either; check the ID and account.`);
+    if (database.scheme && database.scheme !== 'mysql') io.out(`  Warning: Hyperdrive config ${database.id} points to ${database.scheme}, not MySQL. WordPress approach A needs MySQL.`);
     io.out(`  Write permissions are unverified.${report.checks.workersPaid ? ' Workers Paid and the MySQL connection are unverified.' : ''}`);
   }
   return 0;

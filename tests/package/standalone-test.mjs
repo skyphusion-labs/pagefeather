@@ -257,12 +257,36 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const collision = await go(['preview', 'add', '--kind', 'wp', 'blog', '--json'], occupied);
   ok('preview refuses an existing bucket and makes no writes', collision.code === 2 && /already exists/.test(collision.err)
     && occupied.writes().length === 0, collision.err);
-  const missing = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], makeCf());
-  ok('preview refuses a missing or wrong-account Hyperdrive configuration',
-    missing.code === 2 && /Hyperdrive/.test(missing.err), missing.err);
+  // #2898 review: add never reads the Hyperdrive config, so preview reports what it could read and does not refuse.
+  const missingCf = makeCf();
+  const missing = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none', '--json'], missingCf);
+  const missingPlan = missing.out ? JSON.parse(missing.out) : {};
+  ok('preview reports an unreadable Hyperdrive configuration as unverified and does not refuse what add would run',
+    missing.code === 0 && missingPlan.database?.configRead === 'unverified' && missingCf.writes().length === 0, missing.err);
+  const human = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], makeCf());
+  ok('human preview names the unread Hyperdrive config', human.code === 0 && /could not be read/.test(human.out), human.err);
   const postgres = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'],
     makeCf({ hyperdrive: { id: HD, origin: { scheme: 'postgres' } } }));
-  ok('preview refuses a PostgreSQL Hyperdrive config', postgres.code === 2 && /MySQL/.test(postgres.err), postgres.err);
+  ok('preview warns about a PostgreSQL Hyperdrive config without refusing', postgres.code === 0 && /not MySQL/.test(postgres.out), postgres.err);
+
+  // #2898 review: preview reads the retry records as add does (#2928): upload marker, reservation claim and --resume.
+  const nonce = 'c'.repeat(20);
+  const saved = (name, file) => { writeFileSync(file, JSON.stringify({ account: ACCT, name, kind: 'wp', hyperdrive: '', placement: '', nonce }) + '\n', { mode: 0o600 }); };
+  const markedRetry = join(work, 'preview-marked.retry.json'); saved('blog', markedRetry);
+  writeFileSync(markedRetry + '.upload', JSON.stringify({ nonce }) + '\n', { mode: 0o600 });
+  const marked = await go(['preview', 'add', '--kind', 'wp', 'blog', '--retry-file', markedRetry, '--admin-file', join(work, 'preview-marked.admin.json')], makeCf());
+  ok('preview of a retry that reached the upload points to --resume', marked.code === 2 && /--resume/.test(marked.err) && !/Choose a new file/.test(marked.err), marked.err);
+  const resumed = await go(['preview', 'add', '--kind', 'wp', 'blog', '--retry-file', markedRetry, '--admin-file', join(work, 'preview-marked.admin.json'),
+    '--token-file', join(work, 'preview-marked.token'), '--resume'], makeCf());
+  ok('preview names --resume as not previewed', resumed.code === 2 && /--resume is not previewed/.test(resumed.err), resumed.err);
+  const claimRetry = join(work, 'preview-claim.retry.json'); saved('resv', claimRetry);
+  const reserved = makeCf(); seed(reserved, 'resv', ['pagefeather-add-' + nonce], WP);
+  const unclaimed = await go(['preview', 'add', '--kind', 'wp', 'resv', '--retry-file', claimRetry, '--admin-file', join(work, 'preview-claim.admin.json')], reserved);
+  ok('preview without a saved claim refuses an existing Worker name', unclaimed.code === 2 && /already exists/.test(unclaimed.err), unclaimed.err);
+  writeFileSync(claimRetry + '.claim', JSON.stringify({ id: 'd'.repeat(32), nonce }) + '\n', { mode: 0o600 });
+  const claimed = await go(['preview', 'add', '--kind', 'wp', 'resv', '--retry-file', claimRetry, '--admin-file', join(work, 'preview-claim.admin.json'), '--json'], reserved);
+  ok('preview accepts the reservation this attempt saved, as add does, and makes no writes',
+    claimed.code === 0 && JSON.parse(claimed.out || '{}').resources?.some((r) => r.id === `pf-sa-resv-media-${nonce}`) && reserved.writes().length === 0, claimed.err);
   const unsupported = await go(['preview', 'add', '--kind', 'a', 'mystore', '--planetscale'], st);
   ok('preview refuses automatic PlanetScale provisioning', unsupported.code === 2 && /existing Hyperdrive/.test(unsupported.err), unsupported.err);
 
