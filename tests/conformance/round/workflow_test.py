@@ -103,6 +103,18 @@ def problems(text):
     for n in ("gate", "approve", "notify", "kick-collect"):
         if re.search(r"^    concurrency\s*:", J.get(n, ""), re.M):
             bad.append(n + "-concurrency")
+    # #3049: the form offers exactly the modes plan.parse_mode accepts (a choice the code refuses fails the gate job)
+    m = re.search(r"^      mode:\n(?:        .*\n)*?        options: \[([^\]]*)\]", body, re.M)
+    offered = {x.strip() for x in m.group(1).split(",")} if m else set()
+    accepted = set()
+    for x in offered:
+        try:
+            T.P.parse_mode(x)
+            accepted.add(x)
+        except Exception:
+            pass
+    if not offered or offered != accepted or offered != set(T.P.K.MODES):
+        bad.append("mode-options-not-plan-modes")
     if re.search(r"set -x|curl -v|ACTIONS_STEP_DEBUG|--verbose", text):
         bad.append("tracing")
     return sorted(set(bad))
@@ -125,6 +137,7 @@ mutations = {
     "no-always-cleanup-step": ("if: ${{ always() }}\n        env:", "if: ${{ success() }}\n        env:"),
     "top-level-concurrency": ("\njobs:\n", "\n" + CONCURRENCY + "\njobs:\n"),
     "start-concurrency": (JOB_CONCURRENCY, ""),
+    "mode-options-not-plan-modes": ("options: [canary, round]", "options: [canary, full]"),
     "tracing": ("run: python3 -I tests/conformance/round/start.py cleanup", "run: set -x; python3 -I tests/conformance/round/start.py cleanup"),
     "start-checkout-shallow": ("          fetch-depth: 0     # check_sha reads the floor commit and the first-parent line of main: a depth 1 clone refuses every merged sha\n          persist-credentials: false\n      - name: START", "          persist-credentials: false\n      - name: START"),
     "cleanup-not-given-the-start-outcome": ("START_OUTCOME: ${{ steps.start.outcome }}", "START_OUTCOME: success"),

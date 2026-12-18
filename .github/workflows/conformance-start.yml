@@ -16,11 +16,11 @@ on:
         required: true
         type: string
       mode:
-        description: canary or full
+        description: canary or round
         required: true
         default: canary
         type: choice
-        options: [canary, full]
+        options: [canary, round]
       kinds:
         description: comma list of kinds, or empty for the mode default
         required: false
