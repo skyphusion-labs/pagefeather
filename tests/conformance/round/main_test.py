@@ -676,6 +676,43 @@ class Ops(unittest.TestCase):
             self.assertTrue(result.get(item) == "gone", item)
         self.assertTrue(st.record()["stems"][0]["state"] == "torn_down")
 
+    def _kept_line_for_cf_report(self, rep, detail_override="REAL"):
+        """COLLECT kept line of a stem whose Cloudflare sweep reports `rep`: the real BrokerOps.cf_sweep and the real broker refusal words, a fake broker under them (pagefeather#3086)."""
+        stem = "cq7k2mp-b01"
+        st, ops, rec = F.build()
+        ops.status[stem], ops.outputs[stem] = "done", F.good_output()
+        b = self.LaneBroker()
+        b.baseline_refusal_code = REALB.baseline_refusal_code
+        b.diff_and_sweep = lambda *, sweep, stem: rep
+        with tempfile.TemporaryDirectory() as root:
+            real = IO.BrokerOps(b, F.TAG, {}, root, arm=None).prime()
+            if detail_override == "REAL":
+                ops.td.cf_sweep = real.cf_sweep
+            else:
+                ops.td.cf_sweep = lambda s: {"clean": False, "detail": detail_override}
+            lines = []
+            CO.run_collect(st, ops, F.NOW, log_kept=lines.append)
+        return [line for line in lines if line.startswith("COLLECT kept")]
+
+    def test_a_not_clean_cf_sweep_logs_the_fixed_words_of_the_report(self):
+        lines = self._kept_line_for_cf_report({"clean": False, "modified": ["x"]})
+        self.assertEqual(lines, ["COLLECT kept cq7k2mp-b01 cf=CF_NOT_CLEAN detail=not-at-baseline modified"])
+
+    def test_an_object_name_planted_in_the_cf_report_never_reaches_the_line(self):
+        marker = "PLANTEDNAMEq7z"
+        rep = {"clean": False, "modified": [marker], "left": {"kv": [marker]}, "unreadable": ["r2count " + marker], "to_delete": {"d1": [marker]}}
+        lines = self._kept_line_for_cf_report(rep)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("detail=not-at-baseline unreadable-r2count to-delete left modified", lines[0])
+        self.assertNotIn(marker, lines[0])
+        self.assertNotIn(marker.lower(), lines[0])
+
+    def test_a_cf_detail_outside_the_fixed_words_prints_other(self):
+        for bad in ("Modified PLANTEDNAMEq7z", "left;rm -rf", "a" * 300, "", None, 7):
+            with self.subTest(bad=bad):
+                lines = self._kept_line_for_cf_report({"clean": False}, detail_override=bad)
+                self.assertEqual(lines, ["COLLECT kept cq7k2mp-b01 cf=CF_NOT_CLEAN detail=other"])
+
     def test_each_cleanup_call_selects_its_lane_independently(self):
         # Token lookup or an earlier cleanup call can already have selected this lane.
         stem = "cq7k2mp-b01"
