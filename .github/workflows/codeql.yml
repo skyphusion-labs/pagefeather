@@ -14,20 +14,25 @@ name: CodeQL
 # `Analyze (...)`, which the dynamic default-setup workflow also emits. The job id `analyze` and the
 # category `/language:<language>` match default setup's, so alert history carries over.
 # The `CodeQL` status the code_scanning rule reads comes from the results upload, not from this name.
+#
+# MERGE GATE (fc#2921): the code_scanning ruleset rule does not apply to merge queue groups, so a
+# queue group could merge with no CodeQL verdict. The `codeql-gate` job below reads the CodeQL
+# analysis of the exact commit judged (a pull request or a merge group) and its context
+# `codeql-gate / gate` is the required check. The caller block is fixed text, the same as the
+# estate template (fleet-chezmoi system/ci/codeql-standard.yml). Do not add inputs, a token, an
+# environment or an OIDC grant to it.
 
 on:
   push:
     branches: [main]
   pull_request:
   merge_group:
+    types: [checks_requested]
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
 
-permissions:
-  actions: read
-  contents: read
-  security-events: write
+permissions: {}
 
 concurrency:
   group: codeql-pagefeather-${{ github.ref }}
@@ -38,6 +43,10 @@ jobs:
     name: CodeQL scan (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +62,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # hardening: no token persisted in the checkout
+          persist-credentials: false
 
       - name: Build tools for php-src (c-cpp only)
         if: matrix.language == 'c-cpp'
@@ -203,3 +215,13 @@ jobs:
         run: |
           echo "::error::the c-cpp scan found a result on an UPSTREAM php-src line that is not in engine/opcache/codeql-upstream-baseline.json (see the map step). Fix the patch, or, for a php-src bump only, regenerate the baseline with codeql-sarif-map.py --write-baseline."
           exit 1
+
+  codeql-gate:
+    needs: analyze
+    if: always()
+    permissions:
+      security-events: read
+    uses: skyphusion-labs/.github/.github/workflows/codeql-merge-gate-reusable.yml@eb3dec69640a14105bbf450899752e3f55597b78
+    with:
+      languages: actions,javascript-typescript,python,c-cpp
+      needs-result: ${{ needs.analyze.result }}
