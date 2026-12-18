@@ -79,21 +79,20 @@ export async function main(args, env, { out = console.log, fetchImpl = globalThi
       await read('Worker settings', `${base}/workers/scripts/${parsed.name}/settings`, (r) => Array.isArray(r?.tags));
     }
   } else {
-    if (operation !== 'site list') {
-      const zone = env.WFP_SAAS_ZONE_ID || '';
-      if (!ID.test(zone)) mark('SaaS zone', 'set WFP_SAAS_ZONE_ID to a zone ID');
-      else {
-        target.zone = zone;
-        const z = await read('SaaS zone', `/zones/${zone}`, (r) => DOMAIN_RE.test(r?.name || '') && ID.test(r?.account?.id || ''));
-        if (z?.account?.id && z.account.id !== account) return finish('account-mismatch', account);
-        if (DOMAIN_RE.test(z?.name || '') && z.account?.id === account) {
-          const selected = env.WP_HOSTNAME || (parsed.name ? `${parsed.name}.${z.name}` : '');
-          if ((parsed.zoneName && parsed.zoneName !== z.name) || (selected && (!DOMAIN_RE.test(selected) || !hostInZone(selected, z.name)))) {
-            mark('SaaS target', 'hostname-mismatch');
-          } else if (selected) target.hostname = selected;
-          await read('zone DNS records', `/zones/${zone}/dns_records?per_page=1`, Array.isArray);
-        }
-      }
+    const zone = env.WFP_SAAS_ZONE_ID || '';
+    if (!ID.test(zone)) {
+      mark('SaaS zone', 'set WFP_SAAS_ZONE_ID to a zone ID');
+      return finish('read-checks-failed', account);
+    }
+    target.zone = zone;
+    const z = await read('SaaS zone', `/zones/${zone}`, (r) => DOMAIN_RE.test(r?.name || '') && ID.test(r?.account?.id || ''));
+    if (z?.account?.id && z.account.id !== account) return finish('account-mismatch', account);
+    if (operation !== 'site list' && DOMAIN_RE.test(z?.name || '') && z.account?.id === account) {
+      const selected = env.WP_HOSTNAME || (parsed.name ? `${parsed.name}.${z.name}` : '');
+      if ((parsed.zoneName && parsed.zoneName !== z.name) || (selected && (!DOMAIN_RE.test(selected) || !hostInZone(selected, z.name)))) {
+        mark('SaaS target', 'hostname-mismatch');
+      } else if (selected) target.hostname = selected;
+      await read('zone DNS records', `/zones/${zone}/dns_records?per_page=1`, Array.isArray);
     }
     if (operation.startsWith('site ')) {
       if (operation !== 'site list') {

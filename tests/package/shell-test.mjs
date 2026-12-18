@@ -65,6 +65,16 @@ const go = async (argv, env = {}, subcommands) => {
           : [];
       return Response.json({ success: true, result });
     };
+    const missingZone = await runPreflight(['wfp', 'site', 'list'], { ...env, WFP_KV_ID: map });
+    ok('WfP site list reports its missing SaaS zone before reading the site map',
+      missingZone.code === 2 && JSON.parse(missingZone.out).checks.some((check) =>
+        check.check === 'SaaS zone' && check.state.includes('WFP_SAAS_ZONE_ID')) && requests.length === 0);
+    requests.length = 0;
+    const listed = await runPreflight(['wfp', 'site', 'list'], wfpEnv);
+    ok('WfP site list preflight verifies the selected zone and site map without reading DNS',
+      listed.code === 0 && JSON.parse(listed.out).target.zone === zone && requests.length === 2 &&
+      requests.every((r) => r.method === 'GET' && !r.url.includes('/dns_records')));
+    requests.length = 0;
     const wfp = await runPreflight(['wfp', 'site', 'hostname', 'status', 'my-blog'], wfpEnv);
     ok('WfP hostname status preflight reads the zone, namespace and site map without a write',
       wfp.code === 0 && JSON.parse(wfp.out).target.hostname === 'my-blog.sample.example' &&
