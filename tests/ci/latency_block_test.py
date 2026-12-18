@@ -227,6 +227,50 @@ with tempfile.TemporaryDirectory() as base:
     os.remove(os.path.join(d6, *PAGES[1].split("/")))
     rc, out = run(d6, "--check")
     ok("a missing page is exit 2", rc == 2 and "Traceback" not in out)
+    # G1: an unexpected crash in the parser is exit 2 with fixed text
+    d3 = fresh(pin="cq7k2m")
+    code = ("import sys\n"
+            "sys.path.insert(0, %r)\n"
+            "import latency_block as B, latency_rows as R\n"
+            "def boom(*a):\n"
+            "    raise ZeroDivisionError('::add-mask::SECRET9')\n"
+            "R.parse_file = boom\n"
+            "sys.exit(B.main(['--root', %r, '--check']))\n") % (HERE, d3)
+    p = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    out = p.stdout + p.stderr
+    ok("G1: a parser crash is exit 2, no traceback, none of its bytes", p.returncode == 2 and "Traceback" not in out and "SECRET9" not in out and "::" not in out)
+    d2 = fresh()
+    open(os.path.join(d2, "docs", "results", "latency", "cq7k2m.md"), "w").write(good_run(p50="9" * 5000))
+    rc, out = run(d2, "--check")
+    ok("a 5000 digit cell in the pinned run file is exit 2, no traceback, no run of 20 digits", rc == 2 and "Traceback" not in out and not re.search(r"[0-9]{20}", out))
+
+    # #3002 item 1: the temp path of the write mode
+    d2 = fresh()
+    outside = os.path.join(base, "outside.txt")
+    open(outside, "w").write("KEEP\n")
+    pg = os.path.join(d2, *PAGES[0].split("/"))
+    wr(d2, rd(d2, 0).replace("| 29 |", "| 99 |"), 0)
+    os.symlink(outside, pg + ".tmp")
+    rc, out = run(d2)
+    ok("#3002: a symlink at <page>.tmp is exit 2, its target keeps its bytes, the page is no symlink",
+       rc == 2 and open(outside).read() == "KEEP\n" and not os.path.islink(pg))
+    # #3002 item 2: a refusal on page 2 leaves page 1 unchanged
+    d2 = fresh()
+    stale = rd(d2, 0).replace("<!-- latency:end -->", "stale\n<!-- latency:end -->")
+    wr(d2, stale, 0)
+    wr(d2, rd(d2, 1).replace("<!-- latency:end -->\n", ""), 1)
+    rc, out = run(d2)
+    ok("#3002: a refusal on page 2 changes nothing on page 1", rc == 2 and rd(d2, 0) == stale)
+
+    # #3002 item 3: two more symlink places (MUST 16: any part of the path)
+    for part in (("docs",), ("docs", "results")):
+        d2 = fresh()
+        src_ = os.path.join(d2, *part)
+        os.rename(src_, src_ + "-real")
+        os.symlink(src_ + "-real", src_)
+        rc, out = run(d2, "--check")
+        ok("MUST 16: a symlink at %s is exit 2" % "/".join(part), rc == 2)
+
     d5 = fresh()
     big = os.path.join(d5, "docs", "results", "latency", "cq7k2m.md")
     open(big, "w").write(good_run() + "x" * 20000)

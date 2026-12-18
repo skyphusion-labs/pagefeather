@@ -155,20 +155,18 @@ def locate(text):
 
 
 def process(root, write, report):
-    status = 0
+    # Render and compare all three pages first, so a refusal on page 2 or 3 changes nothing (#3002).
+    work = []
     for rel, tier in PAGES:
         path, text = read_page(root, rel)
         tag, start, end = locate(text)
-        want = render(root, tag, tier)
-        have = text[start:end]
-        if have == want:
+        work.append((rel, path, text, tag, start, end, render(root, tag, tier)))
+    status = 0
+    for rel, path, text, tag, start, end, want in work:
+        if text[start:end] == want:
             say("%s matches run %s" % (rel, tag), sys.stdout)
         elif write:
-            data = (text[:start] + want + text[end:]).encode("utf-8")
-            tmp = path + ".tmp"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, path)
+            put(path, (text[:start] + want + text[end:]).encode("utf-8"))
             say("%s rewritten from run %s" % (rel, tag), sys.stdout)
         else:
             say("%s differs from run %s. Run tests/ci/latency_block.py" % (rel, tag))
@@ -176,6 +174,22 @@ def process(root, write, report):
         if report:
             newer(root, tag, rel)
     return status
+
+
+def put(path, data):
+    """Write a page through a new temp file. A temp path that exists, even as a symlink, is a refusal."""
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def newer(root, pinned, rel):
@@ -227,7 +241,11 @@ def main(argv):
         say("refused: " + str(e))
         return 2
     except (OSError, UnicodeError):
-        say("refused: a page or a run file cannot be read")
+        say("refused: a page or a run file cannot be read or written")
+        return 2
+    except Exception:
+        # Any other crash is a refusal with fixed text, never a traceback and never the drift code (MUST 27, 28).
+        say("refused: an unexpected error")
         return 2
 
 
