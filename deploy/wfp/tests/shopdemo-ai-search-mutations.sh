@@ -1,6 +1,6 @@
 #!/bin/bash
 # Mutation run of the shopdemo AI Search scripts (TM-SM1218 A1, N9, N10, N8 path G; CR fleet-chezmoi#2879 A1): each guard is
-# broken in a COPY of deploy/wfp/ai-search and deploy/lib, the copy is proved to differ from the original (the old text occurs
+# broken in a COPY of deploy/ai-search and deploy/lib, the copy is proved to differ from the original (the old text occurs
 # exactly once, so the edit LOADED), and the matching offline test run against the copy must go RED. The original is run
 # before and after and must be green. Exit 0 only when every mutant is killed. CI runs it; do not run it on a laptop.
 #   deploy/wfp/tests/shopdemo-ai-search-mutations.sh
@@ -22,12 +22,12 @@ NAMES=()
 one() { # one <index> <which> <name> <old> <new>: runs in the background; writes $T/res.<index>
   local i=$1 which=$2 name=$3 old=$4 new=$5
   local tree=$T/m$i
-  mkdir -p "$tree/deploy/wfp" "$tree/deploy"
-  cp -R "$ROOT/deploy/wfp/ai-search" "$tree/deploy/wfp/ai-search"
+  mkdir -p "$tree/deploy"
+  cp -R "$ROOT/deploy/ai-search" "$tree/deploy/ai-search"
   cp -R "$ROOT/deploy/lib" "$tree/deploy/lib"
   local file=shopdemo-ai-search.sh test=shopdemo-ai-search-test.sh var=SHOPDEMO_SCRIPT
   if [ "$which" = gw ]; then file=shopdemo-ai-gateway.sh; test=shopdemo-ai-gateway-test.sh; var=SHOPDEMO_GW_SCRIPT; fi
-  if ! python3 -I - "$ROOT/deploy/wfp/ai-search/$file" "$tree/deploy/wfp/ai-search/$file" "$old" "$new" << 'PY'
+  if ! python3 -I - "$ROOT/deploy/ai-search/$file" "$tree/deploy/ai-search/$file" "$old" "$new" << 'PY'
 import sys
 src, dst, old, new = sys.argv[1:5]
 s = open(src).read()
@@ -36,9 +36,9 @@ if s.count(old) != 1:
 open(dst, "w").write(s.replace(old, new))
 PY
   then echo "FAIL $name: the mutation did not apply (the text to break is not in $file exactly once)" > "$T/res.$i"; echo 1 > "$T/bad.$i"; return; fi
-  if cmp -s "$ROOT/deploy/wfp/ai-search/$file" "$tree/deploy/wfp/ai-search/$file"; then echo "FAIL $name: the copy equals the original" > "$T/res.$i"; echo 1 > "$T/bad.$i"; return; fi
+  if cmp -s "$ROOT/deploy/ai-search/$file" "$tree/deploy/ai-search/$file"; then echo "FAIL $name: the copy equals the original" > "$T/res.$i"; echo 1 > "$T/bad.$i"; return; fi
   if [ -n "${MUT_APPLY_ONLY:-}" ]; then echo "PASS $name: applies (MUT_APPLY_ONLY, tests not run)" > "$T/res.$i"; echo 0 > "$T/bad.$i"; rm -rf "$tree"; return; fi
-  env "$var=$tree/deploy/wfp/ai-search/$file" "$HERE/$test" > "$T/out.$i" 2>&1
+  env "$var=$tree/deploy/ai-search/$file" "$HERE/$test" > "$T/out.$i" 2>&1
   if [ $? != 0 ]; then echo "PASS $name: red ($(grep -c 'FAIL' "$T/out.$i") failure line(s))" > "$T/res.$i"; echo 0 > "$T/bad.$i"
   else echo "FAIL $name: the suite stayed GREEN on the mutant" > "$T/res.$i"; echo 1 > "$T/bad.$i"; fi
   rm -rf "$tree"

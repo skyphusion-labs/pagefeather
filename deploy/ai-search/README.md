@@ -1,4 +1,4 @@
-# deploy/wfp/ai-search
+# deploy/ai-search
 
 The AI Search instance `shopdemo`, for the demo WooCommerce store of sprint sm1218. It exists to measure `skyphusion-ai` search on a real catalog (skyphusion-labs/skyphusion-ai#258 and #259). Change request: skyphusion-labs/fleet-chezmoi#2879. Threat model: skyphusion-labs/skyphusion-ai#272.
 
@@ -7,8 +7,8 @@ The AI Search instance `shopdemo`, for the demo WooCommerce store of sprint sm12
 | `shopdemo.ai-search.json` | The whole instance contract. The public endpoint is `enabled: false` in the file. Chat and MCP are disabled, cache is off. It pins `ai_search_model` and `ai_gateway_id` (N10). |
 | `shopdemo-ai-search.sh` | `apply`, `window-open`, `window-open-chat`, `window-close`, `status`. |
 | `shopdemo-ai-gateway.sh` | The AI Gateway and its one policy: `gateways`, `apply`, `status`, `teardown` (N8 path G). |
-| `../tests/shopdemo-ai-search-test.sh`, `../tests/shopdemo-ai-gateway-test.sh` | Offline tests, a fake curl, no credential. Run by CI. |
-| `../tests/shopdemo-ai-search-mutations.sh` | One mutant per guard of both scripts, each must turn its test red. Run by CI only. |
+| `../wfp/tests/shopdemo-ai-search-test.sh`, `../wfp/tests/shopdemo-ai-gateway-test.sh` | Offline tests, a fake curl, no credential. Run by CI. |
+| `../wfp/tests/shopdemo-ai-search-mutations.sh` | One mutant per guard of both scripts, each must turn its test red. Run by CI only. |
 
 ## What the instance is
 
@@ -26,17 +26,17 @@ Field names were checked on 2026-12-18 against the Cloudflare AI Search API refe
 
 ```sh
 export SHOPDEMO_AI_SEARCH_TOKEN=...      # from ~/credentials/, never echoed
-deploy/wfp/ai-search/shopdemo-ai-search.sh apply          # create or update from the JSON, endpoint as the file says (off)
-deploy/wfp/ai-search/shopdemo-ai-search.sh status         # enabled, search, chat, mcp, rate limit, modified_at
-deploy/wfp/ai-search/shopdemo-ai-search.sh window-open    # endpoint on (search only), then a GET read-back
-deploy/wfp/ai-search/shopdemo-ai-search.sh window-open-chat   # the chat window, see below
-deploy/wfp/ai-search/shopdemo-ai-search.sh window-close   # endpoint off, then a GET read-back
+deploy/ai-search/shopdemo-ai-search.sh apply          # create or update from the JSON, endpoint as the file says (off)
+deploy/ai-search/shopdemo-ai-search.sh status         # enabled, search, chat, mcp, rate limit, modified_at
+deploy/ai-search/shopdemo-ai-search.sh window-open    # endpoint on (search only), then a GET read-back
+deploy/ai-search/shopdemo-ai-search.sh window-open-chat   # the chat window, see below
+deploy/ai-search/shopdemo-ai-search.sh window-close   # endpoint off, then a GET read-back
 
 export SHOPDEMO_AI_GATEWAY_TOKEN=...     # its own token: AI Gateway Read and Edit on the production account
-deploy/wfp/ai-search/shopdemo-ai-gateway.sh gateways      # every AI Gateway of the account, and the provider keys of each
-deploy/wfp/ai-search/shopdemo-ai-gateway.sh apply         # create the gateway and its one policy, read both back
-deploy/wfp/ai-search/shopdemo-ai-gateway.sh status        # read both back, exit 1 unless they are exactly what the script writes
-deploy/wfp/ai-search/shopdemo-ai-gateway.sh teardown      # delete the policy and the gateway, read back 404
+deploy/ai-search/shopdemo-ai-gateway.sh gateways      # every AI Gateway of the account, and the provider keys of each
+deploy/ai-search/shopdemo-ai-gateway.sh apply         # create the gateway and its one policy, read both back
+deploy/ai-search/shopdemo-ai-gateway.sh status        # read both back, exit 1 unless they are exactly what the script writes
+deploy/ai-search/shopdemo-ai-gateway.sh teardown      # delete the policy and the gateway, read back 404
 ```
 
 Each AI Search command prints `search`, `chat`, `mcp` as `on` or `off`, the rate limit, `cache`, `ai_search_model` and `ai_gateway_id`. Every read-back, except the one inside `window-open-chat`, exits 1 if chat or MCP is not off, if the rate limit is not 60 per 60000 ms sliding, if the cache is on, if the model or the gateway id is not the pinned one, or if `enabled` is not what the window command asked for. So `status` exits 1 with `chat is not off` while the chat window is open: that is correct.

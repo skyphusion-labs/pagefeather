@@ -1,5 +1,5 @@
 #!/bin/bash
-# deploy/wfp/ai-search/shopdemo-ai-gateway.sh against a fake curl (TM-SM1218 A1, N8 path G, N10; CR fleet-chezmoi#2879 A1).
+# deploy/ai-search/shopdemo-ai-gateway.sh against a fake curl (TM-SM1218 A1, N8 path G, N10; CR fleet-chezmoi#2879 A1).
 # The fake keeps one gateway list and the policies in files and logs every call, so a case can prove "no call was made".
 # Red cases: a wrong account, a JSON that pins another model or gateway, a missing token, an answer that is not HTTP 200 with
 # success true, and a read-back that differs from what the script writes (another model, another cap, another period, a
@@ -10,8 +10,8 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
-SCRIPT=${SHOPDEMO_GW_SCRIPT:-$ROOT/deploy/wfp/ai-search/shopdemo-ai-gateway.sh}
-JSON=${SHOPDEMO_JSON:-$ROOT/deploy/wfp/ai-search/shopdemo.ai-search.json}
+SCRIPT=${SHOPDEMO_GW_SCRIPT:-$ROOT/deploy/ai-search/shopdemo-ai-gateway.sh}
+JSON=${SHOPDEMO_JSON:-$ROOT/deploy/ai-search/shopdemo.ai-search.json}
 T=$(mktemp -d "${TMPDIR:-/tmp}/shopdemo-ai-gateway-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 fails=0

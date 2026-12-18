@@ -1,5 +1,5 @@
 #!/bin/bash
-# deploy/wfp/ai-search/shopdemo-ai-search.sh against a fake curl (CR skyphusion-labs/fleet-chezmoi#2879, N6, SM-13).
+# deploy/ai-search/shopdemo-ai-search.sh against a fake curl (CR skyphusion-labs/fleet-chezmoi#2879, N6, SM-13).
 # The fake keeps the instance in a file and logs every call, so a case can prove "no call was made". Red cases: a JSON
 # whose id is ggc-sh, a wrong source, a wrong account id, a JSON that turns chat, MCP or the endpoint on, a missing
 # token, and an answer that is not HTTP 200 with success true. Each must exit non-zero with ZERO curl calls (before any
@@ -9,8 +9,8 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
-SCRIPT=${SHOPDEMO_SCRIPT:-$ROOT/deploy/wfp/ai-search/shopdemo-ai-search.sh}
-JSON=${SHOPDEMO_JSON:-$ROOT/deploy/wfp/ai-search/shopdemo.ai-search.json}
+SCRIPT=${SHOPDEMO_SCRIPT:-$ROOT/deploy/ai-search/shopdemo-ai-search.sh}
+JSON=${SHOPDEMO_JSON:-$ROOT/deploy/ai-search/shopdemo.ai-search.json}
 T=$(mktemp -d "${TMPDIR:-/tmp}/shopdemo-ai-search-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 fails=0

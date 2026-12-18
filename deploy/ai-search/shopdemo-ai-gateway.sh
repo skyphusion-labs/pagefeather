@@ -33,8 +33,8 @@ CAP_TECHNIQUE=named-interval
 API=https://api.cloudflare.com/client/v4
 
 dir=$(cd "$(dirname "$0")" && pwd)
-# shellcheck source=../../lib/cf-api.sh
-. "$dir/../../lib/cf-api.sh"
+# shellcheck source=../lib/cf-api.sh
+. "$dir/../lib/cf-api.sh"
 cmd=${1:-}
 json=${2:-$dir/shopdemo.ai-search.json}
 
