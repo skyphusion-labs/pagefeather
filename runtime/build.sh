@@ -14,13 +14,15 @@ SQLITE_DI_REF=f05c1f9
 # SHA-256 of the 2026-11-04 download is pinned here.
 WOO_VERSION=11.2.1
 WOO_SHA256=5317434cb381b5fdc7c1dd6ee258324f08c390976aaf8d1199f2a0e9a3ab8586
+# shellcheck source=fetch-retry.sh
+. ./fetch-retry.sh # #3072: fetch_retry, a bounded retry that names the URL it could not fetch
 cache=build/cache
 mkdir -p "$cache"
 
-if [ ! -f "$cache/wordpress-$WP_VERSION.zip" ]; then
-  curl -q -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip" -o "$cache/wordpress-$WP_VERSION.zip"
-  curl -q -sfL "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" -o "$cache/wordpress-$WP_VERSION.zip.sha1"
-fi
+# The zip and its .sha1 have separate guards: a run that got the zip but ran out of retries on the .sha1 must fetch
+# only the .sha1 next time, not skip both and fail on the missing file for good.
+[ -f "$cache/wordpress-$WP_VERSION.zip" ] || fetch_retry "https://wordpress.org/wordpress-$WP_VERSION.zip" "$cache/wordpress-$WP_VERSION.zip"
+[ -f "$cache/wordpress-$WP_VERSION.zip.sha1" ] || fetch_retry "https://wordpress.org/wordpress-$WP_VERSION.zip.sha1" "$cache/wordpress-$WP_VERSION.zip.sha1"
 [ "$(cat "$cache/wordpress-$WP_VERSION.zip.sha1")" = "$WP_SHA1" ] || { echo "build.sh: wordpress.org's sha1 for $WP_VERSION is not WP_SHA1" >&2; exit 1; }
 echo "$WP_SHA1  $cache/wordpress-$WP_VERSION.zip" | shasum -a 1 -c - >/dev/null
 if [ ! -d "$cache/sqlite-database-integration" ]; then
@@ -28,7 +30,7 @@ if [ ! -d "$cache/sqlite-database-integration" ]; then
 fi
 git -C "$cache/sqlite-database-integration" checkout -q "$SQLITE_DI_REF"
 if [ ! -f "$cache/woocommerce-$WOO_VERSION.zip" ]; then
-  curl -q -sfL "https://downloads.wordpress.org/plugin/woocommerce.$WOO_VERSION.zip" -o "$cache/woocommerce-$WOO_VERSION.zip"
+  fetch_retry "https://downloads.wordpress.org/plugin/woocommerce.$WOO_VERSION.zip" "$cache/woocommerce-$WOO_VERSION.zip"
 fi
 echo "$WOO_SHA256  $cache/woocommerce-$WOO_VERSION.zip" | shasum -a 256 -c - >/dev/null
 
