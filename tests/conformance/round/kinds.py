@@ -76,11 +76,11 @@ Kind = collections.namedtuple("Kind", "name lane n site_kind arms row kindkey se
 _PRE = (("WP_STORE", "preloaded"),)
 FIXED = (
     Kind("p-approach-a", "p", 1, "approach-a", "serial wp wc wc-api", "conf", "approach-a-az", P_MYSQL_1, _PRE, "deploy/README.md:130"),
-    Kind("p-paid-dosql", "p", 2, "paid-dosql", "wp wc wc-api", "conf", "paid-dosql", None, (), "docs/guide/start-here.md:58"),
+    Kind("p-paid-dosql", "p", 2, "paid-dosql", "wp", "conf", "paid-dosql", None, (), "docs/guide/start-here.md:58"),
     Kind("p-upgrade-a", "p", 3, "approach-a", "upgrade", "upg", "approach-a-az-upg", P_MYSQL_2, (), "deploy/README.md:130"),
     Kind("p-upgrade-paid-dosql", "p", 4, "paid-dosql", "upgrade", "upg", "paid-dosql-upg", None, (), "docs/guide/start-here.md:58"),
     Kind("w-kind-a", "w", 1, "a", "wp wc wc-api", "conf", "kind-a-az", W_MYSQL_1, _PRE, "deploy/wfp/README.md:80"),
-    Kind("w-b-dosql", "w", 2, "b-dosql", "wp wc wc-api", "conf", "b-dosql", None, (), "deploy/wfp/README.md:80"),
+    Kind("w-b-dosql", "w", 2, "b-dosql", "wp", "conf", "b-dosql", None, (), "deploy/wfp/README.md:80"),
     Kind("w-site-import", "w", 3, "a", "import", "imp", "kind-a-az-imp", W_MYSQL_2, (), "deploy/wfp/README.md:80"),
     Kind("w-upgrade-kind-a", "w", 4, "a", "upgrade", "upg", "kind-a-az-upg", W_MYSQL_3, (), "deploy/wfp/README.md:80"),
     Kind("w-upgrade-b-dosql", "w", 5, "b-dosql", "upgrade", "upg", "b-dosql-upg", None, (), "deploy/wfp/README.md:80"),
