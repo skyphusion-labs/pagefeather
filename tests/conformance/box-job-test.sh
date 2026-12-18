@@ -516,7 +516,7 @@ STUB
   printf 'CLOUDFLARE_API_TOKEN=x\n' > "$AR/creds.env"; mysql_creds "$AR"; printf '%s' "$gj" > "$AR/grants.json"
   ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; MYSQL_PROVIDER=${TEST_MP:-planetscale}; SITE_KIND=$kind; ARMS="${TEST_ARMS:-wp wc wc-api}"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=${TEST_DCT:-}; OBJECT_CACHE_L2=${TEST_L2:-}; BOOT_SQL_PREFETCH=${TEST_BSP:-}   # a plain shell variable like the job's own, NOT exported: the add must export it
     SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=$gc; STATE_CODE=$stc; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
-    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite; do eval "$(fn "$sc" $f)"; done
+    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite add_log_class; do eval "$(fn "$sc" $f)"; done
     log() { :; }; sleep() { :; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
     state_code() { echo "$STATE_CODE"; }; site_remove() { echo "$1" >> "$AR/removes"; return "$REMOVE_RC"; }
     curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then case $u in *bl1203b*) sed 's/bl1203a/bl1203b/g' "$AR/grants.json" > "$o";; *) cat "$AR/grants.json" > "$o";; esac; fi; printf %s "$GRANTS_CODE"; }
@@ -2304,6 +2304,7 @@ uoa() {  # uoa <name> <script> <attempt1 log line> <attempt2 rc>: the real upgra
   local d=$T/uoa-$1 sc=$2; mkdir -p "$d/o"; : > "$d/calls"
   ( O=$d/o; ROOT=$d; SITE_WP=s1; PFD_OLD=/old; ADDED=" s1"; L1=$3; R2=$4; mysql_tier() { return 1; }
     eval "$(fn "$sc" upgrade_old_add)"
+    eval "$(fn "$sc" add_log_class)"
     log() { echo "LOG $*" >> "$d/log"; }; sleep() { echo "sleep $1" >> "$d/calls"; }
     addsite() { local n; n=$(grep -c '^add' "$d/calls"); echo "add $n" >> "$d/calls"
       if [ "$n" = 0 ]; then printf '%s\n' "$L1" > "$O/add-s1.log"; return 1; fi; return "$R2"; }
@@ -2343,7 +2344,7 @@ STUB
   printf 'CLOUDFLARE_API_TOKEN=x\n' > "$AR/creds.env"; mysql_creds "$AR"; printf '%s' "$GOODG" > "$AR/grants.json"
   ( ROOT=$AR; export ROOT AR; PFD=$AR/pf; PFD_OLD=$AR/pf; O=$AR/stage; C=tests/conformance; SUB=sub; MYSQL_PROVIDER=planetscale; SITE_KIND=$kind; ARMS="wp wc wc-api upgrade"; TS=""; ADDED=""; ADDOK=""; DB_CLOCK_TICK=; OBJECT_CACHE_L2=; BOOT_SQL_PREFETCH=
     SITE_WP=bl1203a; SITE_WC=bl1203b; SITE_WCAPI=bl1203c; STATE_BUCKET_NAME=wp-on-cf-tfstate; CLOUDFLARE_ACCOUNT_ID=32ce15b8c0ffee001122334455667788; GRANTS_CODE=200; STATE_CODE=200; GRANTS_RETRY_S=0; REMOVE_RC=$rmrc
-    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite upgrade_old_add; do eval "$(fn "$sc" $f)"; done
+    for f in standalone mysql_tier cred mysql_pw mysql_env resources_add deploy_site grants_guard site_url want_arm jobfail failed_site_remove addsite add_log_class upgrade_old_add; do eval "$(fn "$sc" $f)"; done
     log() { echo "LOG $*" >> "$AR/log"; }; sleep() { echo "sleep $1" >> "$AR/calls"; }; bash() { echo IMPORT_CONTENT=/x; }; register_site_values() { :; }; tf_out() { echo tok; }
     state_code() { echo "$STATE_CODE"; }; site_remove() { echo "$1" >> "$AR/removes"; return "$REMOVE_RC"; }
     curl() { local o="" u=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && o=$2; u=$1; shift; done; if [ -n "$o" ]; then cat "$AR/grants.json" > "$o"; fi; printf %s "$GRANTS_CODE"; }
@@ -2412,5 +2413,38 @@ ok "MUTANT the CREDS_LOADED guard removed: the post-load_creds test goes red (th
 ok "every apt-get in the pre-clone path waits for the dpkg lock (DPkg::Lock::Timeout)" "$([ -z "$(grep -v '^[[:space:]]*#' "$here/box-job.sh" | grep -o 'apt-get [^|&;]*' | grep -v Lock::Timeout)" ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$BM/nc3.sh" 'apt-get -o DPkg::Lock::Timeout=600 install -yq nodejs' 'apt-get install -yq nodejs'
 ok "MUTANT the nodesource apt-get loses the lock wait: the apt check goes red" "$([ -z "$(grep -v '^[[:space:]]*#' "$BM/nc3.sh" | grep -o 'apt-get [^|&;]*' | grep -v Lock::Timeout)" ] && echo 1 || echo 0)"
+
+echo "-- pagefeather#3026: the jobfail line names a FIXED CLASS of the add log (the box log line is the only channel the lead reads)"
+alc() {  # alc <script> <printf format with \\n escapes, or - for a missing file>: the real add_log_class on a one-off log
+  local f=$T/alc.log; rm -f "$f"; [ "$2" = - ] || printf "$2" > "$f"
+  ( eval "$(fn "$1" add_log_class)"; add_log_class "$f" )
+}
+GG="grants guard: GET /_sqlimport?grants=1 answered HTTP"
+ok "ALC1: HTTP 404 on the grants guard (the v0.5.0 form, no body) is grants-404" "$([ "$(alc "$here/box-job.sh" "$GG 404 after 3 tries; the grants could not be read, so the site is REFUSED (fail closed)\n")" = grants-404 ] && echo 0 || echo 1)"
+ok "ALC2: the main form (body: ...) with a 404 is grants-404, and the deploy.sh REFUSED line after it does not hide it" "$([ "$(alc "$here/box-job.sh" "$GG 404 after 6 tries (body: nope); the grants could not be read, so the site is REFUSED (fail closed)\ndeploy: the MySQL user is REFUSED (the grants guard, #2305); nothing was installed.\n\n")" = grants-404 ] && echo 0 || echo 1)"
+ok "ALC3: HTTP 503 and HTTP 000 (no answer) on the grants guard are grants-5xx only for 5xx; 000 is grants-other" "$([ "$(alc "$here/box-job.sh" "$GG 503 after 3 tries\n")" = grants-5xx ] && [ "$(alc "$here/box-job.sh" "$GG 000 after 3 tries\n")" = grants-other ] && echo 0 || echo 1)"
+ok "ALC4: any other grants guard line is grants-other (HTTP 403; the grants_check.py form; the deploy.sh REFUSED line alone)" "$([ "$(alc "$here/box-job.sh" "$GG 403 after 1 tries\n")" = grants-other ] && [ "$(alc "$here/box-job.sh" "grants guard: the grants name a second schema\n")" = grants-other ] && [ "$(alc "$here/box-job.sh" "deploy: the MySQL user is REFUSED (the grants guard, #2305); nothing was installed.\n")" = grants-other ] && echo 0 || echo 1)"
+ok "ALC5: a success line of the guard ('  grants guard: the MySQL user reaches ...') followed by a later failure is NOT a grants class" "$([ "$(alc "$here/box-job.sh" "  grants guard: the MySQL user reaches wpdb only (read back)\nterraform apply FAILED\n")" = other ] && echo 0 || echo 1)"
+ok "ALC6: a wrangler error line is wrangler" "$([ "$(alc "$here/box-job.sh" "site s: upload failed:\n X [ERROR] A request to the Cloudflare API (/accounts/x) failed.\n")" = wrangler ] && [ "$(alc "$here/box-job.sh" "wrangler exited with 1\n")" = wrangler ] && echo 0 || echo 1)"
+ok "ALC7: a mysql client error is mysql" "$([ "$(alc "$here/box-job.sh" "ERROR 1045 (28000): Access denied for user\n")" = mysql ] && [ "$(alc "$here/box-job.sh" "mysql: connect failed\n")" = mysql ] && echo 0 || echo 1)"
+ok "ALC8: a timeout line is timeout" "$([ "$(alc "$here/box-job.sh" "curl: (28) Operation timed out after 90000 milliseconds\n")" = timeout ] && [ "$(alc "$here/box-job.sh" "connect ETIMEDOUT\n")" = timeout ] && echo 0 || echo 1)"
+ok "ALC9: an empty log, a whitespace-only log and a missing log are empty" "$([ "$(alc "$here/box-job.sh" "")" = empty ] && [ "$(alc "$here/box-job.sh" "  \n\n\t\n")" = empty ] && [ "$(alc "$here/box-job.sh" -)" = empty ] && echo 0 || echo 1)"
+ok "ALC10: anything else is other (the LAST non-empty line decides; trailing blank lines are skipped)" "$([ "$(alc "$here/box-job.sh" "mysql ok\nterraform apply FAILED\n\n\n")" = other ] && echo 0 || echo 1)"
+SEC=https://secret-host.example.net/p?tok=SECRETcanary_q7Wm2
+for body in "$GG 404 after 6 tries (body: $SEC)" "x $SEC SECRETcanary_q7Wm2" "wrangler failed at $SEC" "ERROR 1045 using SECRETcanary_q7Wm2"; do
+  r=$(alc "$here/box-job.sh" "$body\n"); echo "$r" | grep -Eqx 'grants-404|grants-5xx|grants-other|wrangler|mysql|timeout|empty|other' && ! echo "$r" | grep -q 'SECRET\|secret-host\|http' || r=BAD
+  [ "$r" != BAD ] || break
+done
+ok "ALC11: a line holding a fake URL and secret (in each class) yields ONLY a class word, never the text" "$([ "$r" != BAD ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$BM/alc1.sh" "    case \${BASH_REMATCH[1]} in 404) echo grants-404;;" "    case \${BASH_REMATCH[1]} in 404) echo grants-other;;"
+ok "MUTANT the 404 branch answers grants-other: ALC1 goes red" "$([ "$(alc "$BM/alc1.sh" "$GG 404 after 3 tries\n")" = grants-404 ] && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$BM/alc2.sh" "[ -n \"\$l\" ] || { echo empty; return 0; }" "[ -n \"\$l\" ] || { echo \"\$l\"; return 0; }"
+ok "MUTANT the empty branch echoes the line: ALC9 goes red" "$([ "$(alc "$BM/alc2.sh" "")" = empty ] && echo 1 || echo 0)"
+A=$T/uoar-twice
+ok "UOB2b: the two 404 failures name their class: attempt 1 'class=grants-404', attempt 2 'class=grants-404 class1=grants-404'" "$([ "$(grep -c 'site add bl1203a failed (exit 1) class=grants-404$' "$A/jobfail.txt")" = 1 ] && [ "$(grep -c 'site add bl1203a failed (exit 1) class=grants-404 class1=grants-404$' "$A/jobfail.txt")" = 1 ] && echo 0 || echo 1)"
+A=$T/uoar-other
+ok "UOB5b: a plain failure names class=other and no class1" "$(grep -q 'site add bl1203a failed (exit 1) class=other$' "$A/jobfail.txt" && echo 0 || echo 1)"
+A=$T/uoar-pass
+ok "UOB1b: the retry that passes leaves no jobfail line (jl matches the line the real addsite wrote, class included)" "$([ ! -s "$A/jobfail.txt" ] && echo 0 || echo 1)"
 
 echo "$fails failing case(s)"; [ "$fails" = 0 ]
