@@ -772,8 +772,12 @@ async function listCmd(ctx, io) {
   const filtered = await listInventory(ctx, `${base}?tags=${TAG}:yes`);
   const mine = [];
   for (const id of dedupe(ids)) {
-    const t = tagsOf(await call(ctx, 'GET', settingsPath(ctx, id)));
-    if (t && t.includes(TAG)) mine.push(id);
+    const settings = await call(ctx, 'GET', settingsPath(ctx, encodeURIComponent(id)));
+    if (settings.ok && settings.json?.success !== false && settings.result && typeof settings.result === 'object'
+        && !Array.isArray(settings.result) && settings.result.tags == null) continue;
+    const tags = settings.json?.success === false ? null : tagsOf(settings);
+    if (!tags) throw new Error(`worker list: could not read ${id}'s tags from its settings (${why(settings)})`);
+    if (tags.includes(TAG)) mine.push(id);
   }
   for (const id of mine) {
     let kind = '?';
