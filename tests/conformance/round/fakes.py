@@ -29,6 +29,7 @@ class FakeOps:
         self.creds = 404
         self.r2_ok = True
         self.cf_clean = True
+        self.cf_detail = "not-at-baseline modified"
         self.unreadable = set()
         self.broken = set()   # names of raw calls that raise: azure_list:<host>, vultr_list, token_list
 
@@ -93,7 +94,9 @@ class FakeOps:
 
     def cf_sweep(self, stem):
         self.calls.append(("cf_sweep", stem))
-        return {"clean": self.cf_clean}
+        if self.cf_clean:
+            return {"clean": True}
+        return {"clean": False, "detail": self.cf_detail}
 
     def creds_status(self, stem):
         self.calls.append(("creds_status", stem))
