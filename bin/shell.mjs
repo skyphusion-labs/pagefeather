@@ -44,6 +44,9 @@ const aliasOf = (k, v) => ({
 // WFP_SUBCOMMANDS are the commands that work with the dispatch Worker (Workers for Platforms). They are nested under
 // `pagefeather wfp` (pagefeather#2234, design #2183). The bare spelling stays for one MINOR as an alias (REMOVE_IN).
 export const REMOVE_IN = '0.6.0';
+const [major, minor] = version().split('.').map(Number);
+const [removeMajor, removeMinor] = REMOVE_IN.split('.').map(Number);
+const bareWfpSupported = major < removeMajor || (major === removeMajor && minor < removeMinor);
 export const WFP_SUBCOMMANDS = {
   site: {
     about: 'add, remove, update, hostname and list sites (a SaaS-zone site)',
@@ -101,10 +104,12 @@ export const SUBCOMMANDS = {
     run: async (argv, env, io) => (await import('../deploy/provision/standalone.mjs')).main(argv, env, io), // 0 done, 2 refused, 3 something left behind
   },
   // The 0.4.x spelling, kept for one MINOR: one stderr line, then the same function as `wfp <name>`.
-  ...Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])),
+  ...(bareWfpSupported ? Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])) : {}),
 };
 
-export const version = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+export function version() {
+  return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+}
 
 export function helpText(subcommands = SUBCOMMANDS) {
   const w = Math.max(...Object.keys(subcommands).map((k) => k.length));
@@ -144,6 +149,9 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     if (cmd === '--version' || cmd === '-v') { out(version()); return 0; }
     if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(helpText(subcommands)); return cmd ? 0 : 1; }
     let sub = subcommands[cmd];
+    if (!sub && !bareWfpSupported && Object.hasOwn(WFP_SUBCOMMANDS, cmd)) {
+      throw new Error(`"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather wfp ${cmd}".`);
+    }
     if (!sub) throw new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`);
     // A group (wfp) takes its own subcommand. The argv guard above already ran, so a secret never reaches this echo.
     if (sub.subcommands) {
