@@ -2105,6 +2105,12 @@ jobs:
         run: |
           python3 -I tests/ci/latency_rows_test.py
           python3 -I tests/ci/latency_rows.py --check-dir docs/results/latency
+      - name: Latency blocks on the start pages match their pinned run files (#2997)
+        # tests/ci/latency_block.py renders each block between the latency markers from the one run file the
+        # marker names. --check fails on a hand edit (1) or on any refusal (2). The test plants each defect.
+        run: |
+          python3 -I tests/ci/latency_block_test.py
+          python3 -I tests/ci/latency_block.py --check
       - name: Secret scan
         run: bash tests/ci/secret-scan.sh
       - name: deploy/tests/precheck.sh lists only checks that are ci steps (#1845)

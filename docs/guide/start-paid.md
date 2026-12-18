@@ -28,6 +28,12 @@ On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For eve
   - All known limits: [limits](limits.md).
 - **Remove it.** [Remove the site](#remove-the-site) below. It is two commands, and then you delete the database.
 
+## Latency
+
+<!-- latency:begin run=none -->
+No automated run has measured this yet. Latency is being worked on, and it is one reason Pagefeather is alpha.
+<!-- latency:end -->
+
 ## What you need
 
 - A Cloudflare account on **Workers Paid**, with a **workers.dev** name chosen (Cloudflare asks the first time you open **Workers & Pages**). Check the plan first: see [Check the plan](#check-the-plan).

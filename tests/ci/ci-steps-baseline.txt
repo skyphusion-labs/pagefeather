@@ -274,6 +274,7 @@ Public guides omit internal ruling notes (#1886)
 Docs links resolve (#1305, #1377)
 README conformance table matches docs/results.md (#1541)
 Latency run files are strict (#2995)
+Latency blocks on the start pages match their pinned run files (#2997)
 Secret scan
 deploy/tests/precheck.sh lists only checks that are ci steps (#1845)
 uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 [node-version=24]

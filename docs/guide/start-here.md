@@ -61,6 +61,12 @@ We use two names on this page:
 
 **Which one?** We recommend the MySQL option, with your own MySQL through Hyperdrive. This page, the built-in database, is for WordPress sites. We do not recommend WooCommerce on it until its write-loss defects are fixed. It passes 82 of 229 WooCommerce tests (run #1682), against 196 to 219 for the MySQL option. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
 
+## Latency
+
+<!-- latency:begin run=none -->
+No automated run has measured this yet. Latency is being worked on, and it is one reason Pagefeather is alpha.
+<!-- latency:end -->
+
 ## 1. How do I install it?
 
 ### What you need
