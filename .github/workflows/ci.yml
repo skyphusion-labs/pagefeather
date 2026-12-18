@@ -1402,6 +1402,8 @@ jobs:
         run: python3 -I runtime/tests/content-id-pins-test.py
       - name: b-dosql build id says whether the OPcache is primed (issue #377)
         run: runtime/tests/build-id-test.sh
+      - name: build.sh retries its wordpress.org fetches and names the URL it could not fetch (issue #3072)
+        run: runtime/tests/build-fetch-retry-test.sh
   ci-rest-a5:
     # Steps 218 to 232: WfP slice 5, the c1 steps and the Terraform locks (#2635). About 6.3 min (step medians, as above). The old ci-rest-a took 27 to 28 min.
     runs-on: ubuntu-latest
