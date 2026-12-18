@@ -55,8 +55,10 @@ terraform -chdir=deploy/azure-mysql plan -var-file="$site_tfvars" \
 Use absolute paths for both variable files. Set `firewall_cloudflare=false`
 in the site's saved variable file to keep the server independent of
 Hyperdrive. Keep the default when the server also serves Hyperdrive clients.
-Refresh the feed before planning a firewall change. Review added and removed
-ranges before applying it.
+With the Cloudflare lookup disabled, supply at least one Bunny range or
+explicit IPv4 address. Terraform refuses a plan that would leave the server
+without firewall rules. Refresh the feed before planning a firewall change.
+Review added and removed ranges before applying it.
 
 Bunny documents this feed for CDN requests to origins. Native Edge Scripting
 MySQL egress still needs its own documented network contract. For an

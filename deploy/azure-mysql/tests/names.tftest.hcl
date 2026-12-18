@@ -243,3 +243,31 @@ run "bunny_can_plan_without_cloudflare" {
     error_message = "A Bunny-only plan needs exactly the supplied range and no Cloudflare data lookup."
   }
 }
+
+run "empty_firewall_without_cloudflare_is_refused" {
+  command = plan
+
+  variables {
+    firewall_cloudflare      = false
+    firewall_open_all        = false
+    bunny_ipv4_addresses     = []
+    bunny_ipv4_cidrs         = []
+    additional_firewall_ipv4 = []
+  }
+
+  expect_failures = [azurerm_mysql_flexible_server.this]
+}
+
+run "explicit_open_all_without_cloudflare_keeps_the_wildcard_rule" {
+  command = plan
+
+  variables {
+    firewall_cloudflare = false
+    firewall_open_all   = true
+  }
+
+  assert {
+    condition     = toset(keys(azurerm_mysql_flexible_server_firewall_rule.this)) == toset(["allow-all"])
+    error_message = "The explicit open-all mode must keep its wildcard rule with Cloudflare disabled."
+  }
+}
