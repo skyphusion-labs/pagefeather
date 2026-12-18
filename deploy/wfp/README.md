@@ -615,7 +615,7 @@ deploy/wfp/tests/r2-temp-test.sh            # the temporary R2 credential: the m
 deploy/wfp/tests/custom-domain-test.sh      # phase B (#138): custom_host, site_host, the shared dispatcher, the Terraform wiring
 deploy/wfp/tests/snapshot-wiring-test.sh    # the scheduled snapshot (#533): the site dispatcher render, both scripts' secrets, the deploy paths
 deploy/wfp/tests/phase-b-cron-test.sh       # the phase B cron-only copy (#533): no route, no workers.dev, read back; add, remove and schedule wiring
-deploy/wfp/tests/shopdemo-ai-search-test.sh   # the shopdemo AI Search script (deploy/wfp/ai-search): refuses a ggc-sh JSON, a wrong account, a non-200 answer, chat on outside window-open-chat
+deploy/wfp/tests/shopdemo-ai-search-test.sh   # the shopdemo AI Search script (deploy/ai-search): refuses a ggc-sh JSON, a wrong account, a non-200 answer, chat on outside window-open-chat
 deploy/wfp/tests/shopdemo-ai-gateway-test.sh  # the shopdemo AI Gateway and its one policy script: the same refusals, a read-back that differs, a teardown that did not take
 deploy/wfp/tests/shopdemo-ai-search-mutations.sh  # one mutant per guard of both scripts, each must turn its test red (CI only)
 python3 -I deploy/wfp/tests/no-skyphusion-defaults-test.py   # #1889: no Skyphusion zone, account or subdomain on the up.sh path; red for each default put back

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Mutation run of the shopdemo AI Search scripts (TM-SM1218 A1, N9, N10, N8 path G; CR fleet-chezmoi#2879 A1): each guard is
-# broken in a COPY of deploy/wfp/ai-search and deploy/lib, the copy is proved to differ from the original (the old text occurs
+# broken in a COPY of deploy/ai-search and deploy/lib, the copy is proved to differ from the original (the old text occurs
 # exactly once, so the edit LOADED), and the matching offline test run against the copy must go RED. The original is run
 # before and after and must be green. Exit 0 only when every mutant is killed. CI runs it; do not run it on a laptop.
 #   deploy/wfp/tests/shopdemo-ai-search-mutations.sh
@@ -22,12 +22,12 @@ NAMES=()
 one() { # one <index> <which> <name> <old> <new>: runs in the background; writes $T/res.<index>
   local i=$1 which=$2 name=$3 old=$4 new=$5
   local tree=$T/m$i
-  mkdir -p "$tree/deploy/wfp" "$tree/deploy"
-  cp -R "$ROOT/deploy/wfp/ai-search" "$tree/deploy/wfp/ai-search"
+  mkdir -p "$tree/deploy"
+  cp -R "$ROOT/deploy/ai-search" "$tree/deploy/ai-search"
   cp -R "$ROOT/deploy/lib" "$tree/deploy/lib"
   local file=shopdemo-ai-search.sh test=shopdemo-ai-search-test.sh var=SHOPDEMO_SCRIPT
   if [ "$which" = gw ]; then file=shopdemo-ai-gateway.sh; test=shopdemo-ai-gateway-test.sh; var=SHOPDEMO_GW_SCRIPT; fi
-  if ! python3 -I - "$ROOT/deploy/wfp/ai-search/$file" "$tree/deploy/wfp/ai-search/$file" "$old" "$new" << 'PY'
+  if ! python3 -I - "$ROOT/deploy/ai-search/$file" "$tree/deploy/ai-search/$file" "$old" "$new" << 'PY'
 import sys
 src, dst, old, new = sys.argv[1:5]
 s = open(src).read()
@@ -36,9 +36,9 @@ if s.count(old) != 1:
 open(dst, "w").write(s.replace(old, new))
 PY
   then echo "FAIL $name: the mutation did not apply (the text to break is not in $file exactly once)" > "$T/res.$i"; echo 1 > "$T/bad.$i"; return; fi
-  if cmp -s "$ROOT/deploy/wfp/ai-search/$file" "$tree/deploy/wfp/ai-search/$file"; then echo "FAIL $name: the copy equals the original" > "$T/res.$i"; echo 1 > "$T/bad.$i"; return; fi
+  if cmp -s "$ROOT/deploy/ai-search/$file" "$tree/deploy/ai-search/$file"; then echo "FAIL $name: the copy equals the original" > "$T/res.$i"; echo 1 > "$T/bad.$i"; return; fi
   if [ -n "${MUT_APPLY_ONLY:-}" ]; then echo "PASS $name: applies (MUT_APPLY_ONLY, tests not run)" > "$T/res.$i"; echo 0 > "$T/bad.$i"; rm -rf "$tree"; return; fi
-  env "$var=$tree/deploy/wfp/ai-search/$file" "$HERE/$test" > "$T/out.$i" 2>&1
+  env "$var=$tree/deploy/ai-search/$file" "$HERE/$test" > "$T/out.$i" 2>&1
   if [ $? != 0 ]; then echo "PASS $name: red ($(grep -c 'FAIL' "$T/out.$i") failure line(s))" > "$T/res.$i"; echo 0 > "$T/bad.$i"
   else echo "FAIL $name: the suite stayed GREEN on the mutant" > "$T/res.$i"; echo 1 > "$T/bad.$i"; fi
   rm -rf "$tree"
@@ -78,13 +78,19 @@ mutate search "the file may pin another gateway id" 'if d.get("ai_gateway_id") !
 mutate search "the file may turn chat on" 'if (p.get("chat_completions_endpoint") or {}).get("disabled") is not True:' 'if False:'
 mutate search "the file may turn MCP on" 'if (p.get("mcp") or {}).get("disabled") is not True:' 'if False:'
 mutate search "the file may hold another rate limit" 'if p.get("rate_limit") != {"requests": 60, "period_ms": 60000, "technique": "sliding"}:' 'if False:'
-mutate search "the account check is gone" 'if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$TEST_ACCOUNT" ]; then' 'if false; then'
+mutate search "the account check is gone" 'if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$PIN_ACCOUNT" ]; then' 'if false; then'
 mutate search "the chat period constant is 60000" 'CHAT_PERIOD_MS=3600000' 'CHAT_PERIOD_MS=60000'
 mutate search "the chat request constant is 600" 'CHAT_REQUESTS=60
 ' 'CHAT_REQUESTS=600
 '
 mutate search "the close-by constant is 120 minutes" 'CHAT_CLOSE_MINUTES=15' 'CHAT_CLOSE_MINUTES=120'
 mutate search "the model constant is another model" 'AI_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast' 'AI_MODEL=@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+mutate search "the account constant is the wiped 32ce account" 'PIN_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2' 'PIN_ACCOUNT=32ce15b8adb82f5a85b67d6c46b28177'
+mutate search "the origin constant is https://ggc.sh" 'ORIGIN=https://shopdemo.ggc.sh' 'ORIGIN=https://ggc.sh'
+mutate search "the instance id constant is ggc-sh" 'INSTANCE_ID=shopdemo
+' 'INSTANCE_ID=ggc-sh
+'
+mutate search "an existing instance that is not the demo one may be updated" 'sys.exit(0 if r.get("id") == sys.argv[2] and r.get("source") == sys.argv[3] else 1)' 'sys.exit(0)'
 mutate search "the gateway constant is another gateway" 'GATEWAY_ID=shopdemo-sm1218' 'GATEWAY_ID=shopdemo-other'
 # ---- shopdemo-ai-search.sh: the chat window body and flow
 mutate search "the chat body also turns MCP on (a fourth leaf)" '    p["chat_completions_endpoint"]["disabled"] = False
@@ -105,7 +111,9 @@ mutate search "a failed open does not warn" '[ "$want" = true ] && put_open=1' '
 mutate search "a non-200 with success true passes" '  if [ "$CODE" = 200 ] && success; then return 0; fi' '  if [ "$CODE" = 200 ] || success; then return 0; fi'
 mutate search "an answer with success false passes" '  if [ "$CODE" = 200 ] && success; then return 0; fi' '  if [ "$CODE" = 200 ]; then return 0; fi'
 # ---- shopdemo-ai-gateway.sh (N8 path G, N10)
-mutate gw "the account check is gone" 'if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$TEST_ACCOUNT" ]; then' 'if false; then'
+mutate gw "the account check is gone" 'if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$PIN_ACCOUNT" ]; then' 'if false; then'
+mutate gw "the account constant is the wiped 32ce account" 'PIN_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2' 'PIN_ACCOUNT=32ce15b8adb82f5a85b67d6c46b28177'
+mutate gw "the gateway constant is the ggc-sh gateway" 'GATEWAY_ID=shopdemo-sm1218' 'GATEWAY_ID=ggc-sh'
 mutate gw "the file may pin another gateway" 'if d.get("ai_gateway_id") != sys.argv[2]:' 'if False:'
 mutate gw "the file may pin another model" 'if d.get("ai_search_model") != sys.argv[3]:' 'if False:'
 mutate gw "the policy model is not read back" '    if res.get("models") != [model] or res.get("providers") != [provider]:' '    if False:'

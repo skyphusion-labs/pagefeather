@@ -1,4 +1,4 @@
-# deploy/wfp/ai-search
+# deploy/ai-search
 
 The AI Search instance `shopdemo`, for the demo WooCommerce store of sprint sm1218. It exists to measure `skyphusion-ai` search on a real catalog (skyphusion-labs/skyphusion-ai#258 and #259). Change request: skyphusion-labs/fleet-chezmoi#2879. Threat model: skyphusion-labs/skyphusion-ai#272.
 
@@ -7,17 +7,18 @@ The AI Search instance `shopdemo`, for the demo WooCommerce store of sprint sm12
 | `shopdemo.ai-search.json` | The whole instance contract. The public endpoint is `enabled: false` in the file. Chat and MCP are disabled, cache is off. It pins `ai_search_model` and `ai_gateway_id` (N10). |
 | `shopdemo-ai-search.sh` | `apply`, `window-open`, `window-open-chat`, `window-close`, `status`. |
 | `shopdemo-ai-gateway.sh` | The AI Gateway and its one policy: `gateways`, `apply`, `status`, `teardown` (N8 path G). |
-| `../tests/shopdemo-ai-search-test.sh`, `../tests/shopdemo-ai-gateway-test.sh` | Offline tests, a fake curl, no credential. Run by CI. |
-| `../tests/shopdemo-ai-search-mutations.sh` | One mutant per guard of both scripts, each must turn its test red. Run by CI only. |
+| `../wfp/tests/shopdemo-ai-search-test.sh`, `../wfp/tests/shopdemo-ai-gateway-test.sh` | Offline tests, a fake curl, no credential. Run by CI. |
+| `../wfp/tests/shopdemo-ai-search-mutations.sh` | One mutant per guard of both scripts, each must turn its test red. Run by CI only. |
 
 ## What the instance is
 
-- Test account `32ce15b8adb82f5a85b67d6c46b28177` only, AI Search namespace `default`, instance id `shopdemo`, source `https://shopdemo-sm1218.pftest-75dlo.site`. These are constants in the script.
+- Production account `fabcb25d9c7eb087110ec474a03e50d2` only, AI Search namespace `default`, instance id `shopdemo`, source `https://shopdemo.ggc.sh` (site name `shopdemo`, namespace `wp-wfp`). These are constants in the script.
+- **Why this account (Conrad's ruling, 2026-12-18):** the demo store moved from the test account `32ce15b8` (being wiped by the ca1216 conformance work) to the production account, next to ggc.sh. It is a demo store and stays small. Demo and marketing sites (pagefeather.dev, wispress.dev, ggc.sh and the shopdemo) are on the production account, never on test accounts (Conrad's rule); the marker `deploy/wfp/demo-sites/shopdemo` makes the site render `DEMO_LOCK=on`. The account also holds the AI Search instance `ggc-sh` and eight AI Gateways (`skyphusion-llm`, `default`, `vivijure-hosted`, `vivijure-dev`, `prism-proxy`, `mt5-risk-bot`, `ggc-sh`, `poly-styrene`), so the id pins matter more: both scripts touch only the instance `shopdemo` and the gateway `shopdemo-sm1218`, and a JSON or an answer naming `ggc-sh`, `https://ggc.sh` or any other gateway id is refused (0 calls for a JSON; tests for every subcommand). The gateway script's teardown deletes only the policies of, and then, `shopdemo-sm1218`; no argument can name another gateway.
 - **Search only, except one chat window (N2, amended by TM-SM1218 A1).** In the `shopdemo` contract file, `chat_completions_endpoint.disabled` is true and `mcp.disabled` is true, always. The script refuses a file that says other, with zero API calls. Chat is on only between one `window-open-chat` and the next `window-close`. MCP is never on. The amendment clears ONE chat window; a second one needs a new line on the change request.
 - It is not `ggc-sh`. The script stops before any API call if the JSON id or source differs, if the JSON pins another model or gateway id, if `CLOUDFLARE_ACCOUNT_ID` is set to another account, or if the JSON turns on chat, MCP, the endpoint or the cache, or authorizes another host (N6, N2). A copy of the ggc contract that kept `"id": "ggc-sh"` would re-point the live store index through the full PUT.
 - Every answer must be HTTP 200 with `success` true, or the script exits 1 (SM-13). The one exception is the 404 on the first GET of `apply`, which means "create it". A create answered with anything but 200 stops loud; run `apply` again and it takes the update path.
 - PUT replaces `public_endpoint_params` and `source_params` as a whole, so every write sends the whole contract.
-- No token, application password or admin name is in this directory. The token is one made for this script, scoped to the test account (SM-04), and is read from `SHOPDEMO_AI_SEARCH_TOKEN`. Keep it in `~/credentials/`, never in an issue, PR or log.
+- No token, application password or admin name is in this directory. The token is one made for this script, scoped to the production account and to AI Search only (SM-04), and is read from `SHOPDEMO_AI_SEARCH_TOKEN`. Keep it in `~/credentials/`, never in an issue, PR or log.
 
 Field names were checked on 2026-12-18 against the Cloudflare AI Search API reference (create and update methods), the custom metadata page (`data_type`: `text`, `number`, `boolean`, `datetime`; at most 5 fields) and the path filtering page. Two limits shaped the file: `exclude_items` takes at most 10 patterns, so the ggc `/oauth/**` rule is dropped (the demo store has no OAuth route) to make room for `?s=*` and `add-to-cart=*`; and path patterns are documented against the full URL, so they start with `**/`. Whether a pattern sees the query string is not documented. The first crawl's Jobs tab shows what was skipped; check that `?s=` and `add-to-cart=` URLs are absent.
 
@@ -25,17 +26,17 @@ Field names were checked on 2026-12-18 against the Cloudflare AI Search API refe
 
 ```sh
 export SHOPDEMO_AI_SEARCH_TOKEN=...      # from ~/credentials/, never echoed
-deploy/wfp/ai-search/shopdemo-ai-search.sh apply          # create or update from the JSON, endpoint as the file says (off)
-deploy/wfp/ai-search/shopdemo-ai-search.sh status         # enabled, search, chat, mcp, rate limit, modified_at
-deploy/wfp/ai-search/shopdemo-ai-search.sh window-open    # endpoint on (search only), then a GET read-back
-deploy/wfp/ai-search/shopdemo-ai-search.sh window-open-chat   # the chat window, see below
-deploy/wfp/ai-search/shopdemo-ai-search.sh window-close   # endpoint off, then a GET read-back
+deploy/ai-search/shopdemo-ai-search.sh apply          # create or update from the JSON, endpoint as the file says (off)
+deploy/ai-search/shopdemo-ai-search.sh status         # enabled, search, chat, mcp, rate limit, modified_at
+deploy/ai-search/shopdemo-ai-search.sh window-open    # endpoint on (search only), then a GET read-back
+deploy/ai-search/shopdemo-ai-search.sh window-open-chat   # the chat window, see below
+deploy/ai-search/shopdemo-ai-search.sh window-close   # endpoint off, then a GET read-back
 
-export SHOPDEMO_AI_GATEWAY_TOKEN=...     # its own token: AI Gateway Read and Edit on the test account
-deploy/wfp/ai-search/shopdemo-ai-gateway.sh gateways      # every AI Gateway of the account, and the provider keys of each
-deploy/wfp/ai-search/shopdemo-ai-gateway.sh apply         # create the gateway and its one policy, read both back
-deploy/wfp/ai-search/shopdemo-ai-gateway.sh status        # read both back, exit 1 unless they are exactly what the script writes
-deploy/wfp/ai-search/shopdemo-ai-gateway.sh teardown      # delete the policy and the gateway, read back 404
+export SHOPDEMO_AI_GATEWAY_TOKEN=...     # its own token: AI Gateway Read and Edit on the production account
+deploy/ai-search/shopdemo-ai-gateway.sh gateways      # every AI Gateway of the account, and the provider keys of each
+deploy/ai-search/shopdemo-ai-gateway.sh apply         # create the gateway and its one policy, read both back
+deploy/ai-search/shopdemo-ai-gateway.sh status        # read both back, exit 1 unless they are exactly what the script writes
+deploy/ai-search/shopdemo-ai-gateway.sh teardown      # delete the policy and the gateway, read back 404
 ```
 
 Each AI Search command prints `search`, `chat`, `mcp` as `on` or `off`, the rate limit, `cache`, `ai_search_model` and `ai_gateway_id`. Every read-back, except the one inside `window-open-chat`, exits 1 if chat or MCP is not off, if the rate limit is not 60 per 60000 ms sliding, if the cache is on, if the model or the gateway id is not the pinned one, or if `enabled` is not what the window command asked for. So `status` exits 1 with `chat is not off` while the chat window is open: that is correct.
@@ -79,7 +80,7 @@ Why: the variable-product resolver of skyphusion-ai 0.9.0 runs only in the searc
 8. A stranger POST to the chat URL and to `/search` does not return 200; a stranger GET of one measured search URL has no `.cloudflare-ai-search-lead` section (during the window the same URL had one: that shows the probe can see it).
 The limit is 15 minutes from step 2 to step 7. Run the 18 cases that name Hoodie or V-Neck first.
 
-**N12: the spend is read before and after.** Before step 2 and after step 8, with the command: the AI Search month-to-date count, the Workers AI usage of the day by model, and the gateway request count and cost. More chat requests than the lead sent (44), or any model other than the pin, is stranger traffic: report it on the change request with the numbers. No ca1216 conformance round is open on the test account from the first read to the last. A case with no lead block is "not measured", reported with the plugin's outcome counts (`ai`, `provider_error`, `rate_limited`) before and after, never as a resolver failure.
+**N12: the spend is read before and after.** Before step 2 and after step 8, with the command: the AI Search month-to-date count, the Workers AI usage of the day by model, and the gateway request count and cost. More chat requests than the lead sent (44), or any model other than the pin, is stranger traffic: report it on the change request with the numbers. The account is production, so the AI Search month-to-date count and the Workers AI usage also include ggc.sh traffic (instance `ggc-sh`): split them by instance id and by gateway id (`gateways` lists the others), and read the gateway numbers from `shopdemo-sm1218` only. A case with no lead block is "not measured", reported with the plugin's outcome counts (`ai`, `provider_error`, `rate_limited`) before and after, never as a resolver failure.
 
 **Limits of this method.** The gateway fails open, so the N9 count limit (60 requests an hour, 15 minutes) is the backstop, and nothing in Cloudflare stops Workers AI spend on its own (budget alerts are next-day). The sliding limit let about 25% more through in window 1, so counts use 75, not 60. Whether the limit is per instance or per address is not known. Answer quality is NOT measured: a small pinned model is not what a merchant gets from Smart Default. The offline tests use a fake API: they prove the decision path, not Cloudflare's answers; the first real run is the probe pair.
 
