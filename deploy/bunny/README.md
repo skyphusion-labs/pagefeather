@@ -1,6 +1,6 @@
-# Experimental Bunny deployment
+# Bunny deployment (Preview)
 
-Pagefeather on Bunny is **experimental and under development**. These scripts
+Pagefeather on Bunny is **in Preview**. These scripts
 install a single-site WordPress or WooCommerce site at a `bunny.run`
 system URL. The default install requires the generated
 `X-Pagefeather-Probe` header. Use `--public` with `--public-assets` to
@@ -21,7 +21,7 @@ path outside the checkout. The installer creates it.
 | Database | Installer options | Resources |
 | --- | --- | --- |
 | Bunny Database (SQLite) | `--sqlite` | The installer creates a fresh database. Use this for basic WordPress experiments. |
-| Existing MySQL | `--mysql-config FILE --mysql-ca PEM` | Prepare an empty schema, a scoped user, and verified TLS. Use this path for a managed Azure server or another MySQL host. Azure MySQL is the tested option for experimental WooCommerce. |
+| Existing MySQL | `--mysql-config FILE --mysql-ca PEM` | Prepare an empty schema, a scoped user, and verified TLS. Use this path for a managed Azure server or another MySQL host. Azure MySQL is the tested option for WooCommerce. |
 | Disposable Azure MySQL Flexible Server | [Automated Azure example](../../research/bunny-edge/HANDOFF.md#automated-mysql-example) | The installer creates an Azure resource group, database, and firewall rules. Install the MySQL and Azure CLIs and sign in with `az login`. |
 
 The installer can create the asset and media infrastructure for all three paths.
@@ -83,7 +83,7 @@ table in the empty schema before installing WordPress.
 
 ## Run the initial npm command
 
-The experimental `pagefeather bunny` command uses the installer in a trusted
+The `pagefeather bunny` command uses the installer in a trusted
 checkout. Use a checkout of the same revision as the CLI and build the
 matching assets first. The first version accepts Bunny Database (SQLite) or
 an existing MySQL schema. Use the Python examples for disposable Azure

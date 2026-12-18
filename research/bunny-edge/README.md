@@ -4,7 +4,7 @@ Can a single WordPress site use the Pagefeather engine in Bunny Edge Scripting
 and keep its data in Bunny Database? This research starts with a local Deno
 test. It measures SQL round trips before an edge deployment.
 
-The Bunny path is experimental and under development. Start with the
+The Bunny path is in Preview. Start with the
 [deployment guide](../../deploy/bunny/README.md) for the installer, configuration,
 and measured limits. Use the [team handoff](HANDOFF.md) to reproduce installation
 and conformance tests.
@@ -112,7 +112,7 @@ and PHP and cannot establish Bunny isolate memory use.
 The approved baseline traced these statements as the first two SQL requests
 on all three publishes, the image upload, and the cold post read. The first
 request enables SQLite foreign keys. The second reads the pinned translator's
-saved driver version once. The experimental
+saved driver version once. The
 `--prefetch-driver-version` switch combines those two operations when the
 translator reads the version immediately. Run the profiled HTTP smoke test
 with and without the switch after security review. The expected saving is

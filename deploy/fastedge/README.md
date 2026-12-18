@@ -1,7 +1,7 @@
-# Experimental FastEdge CLI
+# FastEdge CLI (Research)
 
 This walkthrough uses a prebuilt Pagefeather WASI component and a
-dedicated HTTPS relay. The command is experimental and under
+dedicated HTTPS relay. The command is in Research and under
 development. The published package runs the deployment script from
 a trusted Pagefeather checkout supplied through `--source`.
 Pagefeather's supported deployments use Cloudflare primitives.
@@ -16,7 +16,7 @@ component. SQLite setup also uses native PHP to hash the browser login.
 Use [the SQLite relay](../../research/wasi-edge/README.md#probe-durable-sqlite-over-https)
 with an empty D1 database and initialize the snapshot, assets, and
 login budget tables. For MySQL, prepare the database and relay with
-[the Azure runbook](../../research/wasi-edge/README.md#experimental-azure-mysql-and-terraform).
+[the Azure runbook](../../research/wasi-edge/README.md#research-azure-mysql-and-terraform).
 The MySQL fixture needs the native WordPress install, control row, and
 captured homepage read profile from that runbook.
 

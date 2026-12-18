@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare, deploy, and verify an experimental Pagefeather site on Wasmer."""
+"""Prepare, deploy, and verify a Research Pagefeather site on Wasmer."""
 
 import argparse
 import fcntl

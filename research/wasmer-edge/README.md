@@ -1,4 +1,4 @@
-# Experimental Wasmer Edge deployment
+# Wasmer Edge deployment (Research)
 
 This research path packages WordPress and optional WooCommerce with the
 [Pagefeather WASIX engine](../../engine/wasix/README.md). It uses native
@@ -7,7 +7,7 @@ database. The generated Wasmer hostname serves the site.
 
 The [live engine and Azure results](../../docs/results.md#wasix-wordpress-and-woocommerce-on-azure-mysql)
 cover a WordPress install and a WooCommerce Store API checkout. This
-deployment path is experimental and under development. It uses PHP's
+deployment path is in Research. It uses PHP's
 development HTTP server. Any supported deployment needs a production
 HTTP host.
 

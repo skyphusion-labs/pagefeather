@@ -5,7 +5,7 @@ Worker hostname for private browser access. Each site has a separate staging
 key and a WordPress administrator login. The Worker forwards authenticated
 requests to the Azion origin. PHP runs inside Azion.
 
-See the [experimental npm command](../../deploy/azion/README.md) for
+See the [npm command (Preview)](../../deploy/azion/README.md) for
 preparing, checking, updating, rolling back, and restoring a private staging run.
 
 The [Azure definition](../../deploy/azure-mysql/azion-staging.tfvars) creates a
@@ -112,7 +112,7 @@ with the matching archives, then run `azion add`.
 
 ## Inspect the site and its records
 
-Deploy using [the experimental CLI](../../deploy/azion/README.md#prepare-a-site).
+Deploy using [the CLI (Preview)](../../deploy/azion/README.md#prepare-a-site).
 Open the generated Workers URL with Basic Auth user `staging` and the
 private `access` value from `secrets.json`. Sign in to WordPress as
 `stageadmin` using the private password in `seed-config.json`. The gateway

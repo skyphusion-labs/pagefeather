@@ -1,7 +1,7 @@
 # Standard WASI HTTP research
 
 Can a standard WASI HTTP runtime execute PHP and the WordPress core
-without a server process? This experimental component accepts a WASI
+without a server process? This Research component accepts a WASI
 Preview 2 HTTP request, starts embedded PHP, and reads four files from
 the WordPress archive pinned in `runtime/build.sh`. The PHP probe writes
 to an in-memory SQLite database, reads the result, and runs that result
@@ -1018,7 +1018,7 @@ runs exited at add-to-cart or timed out at catalog. The default build
 keeps both optimizations off.
 [Run details](../../docs/results-raw/wasi-gcore-woo-codegen-2026-12-16.json)
 
-## Experimental Azure MySQL and Terraform
+## Research: Azure MySQL and Terraform
 
 For a direct FastEdge connection, the
 [disposable Aurora test](../aurora-edge/README.md#public-mysql-ingress-for-wasmer-and-fastedge-tests)

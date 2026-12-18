@@ -11,7 +11,7 @@ export const USAGE = `usage: pagefeather fastedge add <run-dir> --kind sqlite|my
        pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
        pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
 
-Experimental FastEdge fixtures. Supply an existing dedicated relay and database.
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
 Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.`;
 
 const shared = { source: { type: 'string' }, 'gcore-token-file': { type: 'string' } };

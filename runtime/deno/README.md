@@ -1,6 +1,6 @@
 # Local Deno runtime
 
-This experimental target runs one WordPress site on a loopback address. It uses
+This Research target runs one WordPress site on a loopback address. It uses
 the pinned Pagefeather engine. WordPress data and uploaded media share a local
 SQLite database. The same data directory holds the login keys. Scheduled jobs,
 mail, WooCommerce, and hosting on Bunny are outside this target.

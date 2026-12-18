@@ -1,7 +1,7 @@
 {
   "name": "pagefeather",
   "version": "0.5.0",
-  "description": "Pagefeather: a multi-edge framework for WordPress and WooCommerce. The command line to provision sites and databases on Cloudflare Workers, plus experimental edges.",
+  "description": "Pagefeather: a multi-edge framework for WordPress and WooCommerce. The command line to provision sites and databases on Cloudflare Workers, plus Preview and Research edges.",
   "type": "module",
   "bin": {
     "pagefeather": "bin/pagefeather.mjs"

@@ -67,18 +67,18 @@ export const WFP_SUBCOMMANDS = {
 
 export const SUBCOMMANDS = {
   azion: {
-    about: 'operate a private experimental Azion site with MySQL or SQLite',
+    about: 'operate a private Azion site with MySQL or SQLite (Preview)',
     usage: async () => (await import('../deploy/azion/cli.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/azion/cli.mjs')).main(argv, env, io),
   },
   wfp: { about: 'Workers for Platforms: setup, teardown and site (pagefeather wfp --help)', subcommands: WFP_SUBCOMMANDS },
   bunny: {
-    about: 'add or remove an experimental Bunny Edge site with MySQL or SQLite',
+    about: 'add or remove a Bunny Edge site with MySQL or SQLite (Preview)',
     usage: async () => (await import('../deploy/bunny/cli.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/bunny/cli.mjs')).main(argv, env, io),
   },
   fastedge: {
-    about: 'operate an experimental FastEdge WordPress fixture',
+    about: 'operate a FastEdge WordPress fixture (Research)',
     usage: async () => (await import('../deploy/fastedge/cli.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/fastedge/cli.mjs')).main(argv, env, io),
   },

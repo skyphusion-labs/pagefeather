@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operate an experimental FastEdge app against its own WordPress relay."""
+"""Operate a Research FastEdge app against its own WordPress relay."""
 
 import argparse
 import base64

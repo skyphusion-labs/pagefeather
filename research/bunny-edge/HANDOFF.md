@@ -1,6 +1,6 @@
 # Bunny Edge installation and conformance handoff
 
-The Bunny path is experimental and under development. Use the
+The Bunny path is in Preview. Use the
 [deployment guide](../../deploy/bunny/README.md) to choose a fixture,
 configure it, and check the measured limits. Record the Git SHA, engine
 lock, asset digests, and SQL backend in every run.

@@ -21,7 +21,7 @@ export const USAGE = `usage: pagefeather azion setup <run-dir> --source <checkou
        pagefeather azion remove <run-dir> --source <checkout> --keep-data
          --azion-token-file <file> --cloudflare-token-file <file>
 
-Experimental private Azion staging. Set up SQLite from an archive or supply a
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
 dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
 run. Removal keeps database, snapshot, media, and backup data.`;
 

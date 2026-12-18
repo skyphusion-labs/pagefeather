@@ -11,7 +11,7 @@ checks removal through the provider API. It uses the
 [Azion API v6 deploy model](https://www.azion.com/en/documentation/fundamentals/deploy-model/).
 
 For a persistent private stack, use the [staging runbook](STAGING.md) and
-[experimental npm CLI](../../deploy/azion/README.md). The checkout also
+[npm CLI (Preview)](../../deploy/azion/README.md). The checkout also
 includes a [local Terraform provider](../../deploy/azion/provider/README.md)
 for the Azion application and workload resources.
 
