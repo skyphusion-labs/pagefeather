@@ -440,9 +440,17 @@ check("a Hyperdrive config pointing at pf-mysql refuses HYPERDRIVE_GUARD and not
 w = World(scripts=["cqaaaap-b01-worker"])
 res, log, _ = run(w, env_for("p-paid-dosql"))
 check("a stem-shaped name already on the account refuses BASELINE_STEM_NAME (MUST 21)", isinstance(res, T.Stop) and res.code == "BASELINE_STEM_NAME" and not w.tokens)
-w = World(do=[{"id": "do-wfp", "script": "wfp-user-script"}])
-res, log, _ = run(w, env_for("p-paid-dosql"))
-check("a resident Durable Object namespace of a WfP user script is in the START baseline and does not halt the preflight (pagefeather#3075)", isinstance(res, dict) and bool(w.tokens))
+for label, dos, want in (("the live shape (a WfP user script not in the scripts list) passes", [{"id": "do-wfp", "script": "site-shopdemo-sm1218"}], None),
+                         ("a stem-shaped owner refuses BASELINE_STEM_NAME (MUST 21)", [{"id": "do-x", "script": "cqaaaap-b01-worker"}], "BASELINE_STEM_NAME"),
+                         ("an mr1214-shaped owner refuses BASELINE_STEM_NAME (MUST 21)", [{"id": "do-x", "script": "mr1214p-b01-x"}], "BASELINE_STEM_NAME"),
+                         ("a namespace with no owner refuses BASELINE_UNREADABLE (an owner that cannot be read proves nothing)", [{"id": "do-x"}], "BASELINE_UNREADABLE"),
+                         ("a namespace with an empty owner refuses BASELINE_UNREADABLE", [{"id": "do-x", "script": ""}], "BASELINE_UNREADABLE")):
+    w = World(do=dos)
+    res, log, _ = run(w, env_for("p-paid-dosql"))
+    if want is None:
+        check("a resident Durable Object namespace is in the START baseline and does not halt the preflight: " + label + " (pagefeather#3075)", isinstance(res, dict) and bool(w.tokens))
+    else:
+        check("a Durable Object namespace: " + label + ", nothing minted (pagefeather#3075)", isinstance(res, T.Stop) and res.code == want and not w.tokens)
 w = World(do_down=True)
 res, log, _ = run(w, env_for("p-paid-dosql"))
 check("an unreadable Durable Object list refuses BASELINE_UNREADABLE and nothing is minted (pagefeather#3075)", isinstance(res, T.Stop) and res.code == "BASELINE_UNREADABLE" and not w.tokens)
