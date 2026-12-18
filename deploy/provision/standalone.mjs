@@ -72,12 +72,13 @@ export const ocKvTitleFor = (name) => `pf-sa-${name}-oc`;
 export class Refusal extends Error {}
 const refuse = (m) => { throw new Refusal(m); };
 
-export const USAGE = 'usage: pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path> [--resume]]\n'
+export const USAGE = 'usage: pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]\n'
   + '       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]\n'
   + '       pagefeather worker remove <name> [--delete-data]\n'
   + '       pagefeather worker list\n'
   + '       pagefeather worker doctor [<name>] [--kind wp|a]\n'
   + 'A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.\n'
+  + 'To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.\n'
   + 'A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:\n'
   + '  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)\n'
   + '  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).\n'

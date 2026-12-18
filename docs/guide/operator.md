@@ -180,7 +180,19 @@ If the shared state holds a SaaS home (the route, record and WAF rulesets), `dow
 - The helper keeps a provider cache at `~/.pagefeather/tf-plugin-cache` (mode 0700; never under `/tmp`). It refuses a cache path that is a symlink, is owned by another user, or can be written by group or other. Set `TF_PLUGIN_CACHE_DIR` to use your own path (the same rules apply) or `PF_TF_PLUGIN_CACHE=off` to run without one. `PF_TF_INIT_TRIES` (1 to 6) and `PF_TF_INIT_DELAY_S` (0 to 20) change the bounds; any other value is refused. The tracked `.terraform.lock.hcl` decides which provider bytes run: a cache entry that does not match it is refused and downloaded again, and the helper never changes the lock file.
 - Limit: the cache saves the provider download, not the registry request. Measured on 2026-12-10 with Terraform 1.17.3: an init with a warm cache made no download, but it still asked registry.terraform.io, and it failed when the registry was unreachable. A first init needs the registry. The retry is what covers a slow registry. Two `terraform init` runs at the same time must not share one cache directory.
 
-### Resume a standalone npm install
+## Lost the admin password?
+
+`/_install` sets the admin password only when the site is new. This sets a password on a site that is already installed. It calls WordPress's own password function. The same request works on these sites and on the MySQL option, because both run `/_install`.
+
+The spike token is the Terraform output `spike_token`, beside `admin_password` above. On a single site it is `terraform output -raw spike_token` in `deploy/terraform`. Put the token and the new password in the environment. Do not type them in the command, and do not put them in the URL. The password must be at least 12 characters. The user is `admin` unless you set `ADMIN_USER` to another login.
+
+```sh
+curl -sS -m 60 -X POST -K <(printf 'header = "x-spike-token: %s"\nheader = "x-admin-password: %s"\nheader = "x-admin-user: %s"\n' "$SPIKE_TOKEN" "$ADMIN_PASSWORD" "${ADMIN_USER:-admin}") "https://wp-shop.<your-subdomain>.workers.dev/_admin-password"
+```
+
+A good answer is `{"ok":true,"user":"admin"}`. No token, or a wrong token, is refused.
+
+## Resume a standalone npm install
 
 Start with the retry, token, and admin file paths you will keep through the
 install. Supply an existing Hyperdrive configuration and explicit placement
@@ -196,18 +208,6 @@ The CLI verifies the saved Worker ID, attempt tag, and storage before it
 finishes WordPress with the saved credentials. It stops if it cannot verify
 that the upload deployed. Keep the retry files together on the machine where
 you started the install.
-
-## Lost the admin password?
-
-`/_install` sets the admin password only when the site is new. This sets a password on a site that is already installed. It calls WordPress's own password function. The same request works on these sites and on the MySQL option, because both run `/_install`.
-
-The spike token is the Terraform output `spike_token`, beside `admin_password` above. On a single site it is `terraform output -raw spike_token` in `deploy/terraform`. Put the token and the new password in the environment. Do not type them in the command, and do not put them in the URL. The password must be at least 12 characters. The user is `admin` unless you set `ADMIN_USER` to another login.
-
-```sh
-curl -sS -m 60 -X POST -K <(printf 'header = "x-spike-token: %s"\nheader = "x-admin-password: %s"\nheader = "x-admin-user: %s"\n' "$SPIKE_TOKEN" "$ADMIN_PASSWORD" "${ADMIN_USER:-admin}") "https://wp-shop.<your-subdomain>.workers.dev/_admin-password"
-```
-
-A good answer is `{"ok":true,"user":"admin"}`. No token, or a wrong token, is refused.
 
 ## A SaaS-zone site (the provisioning CLI)
 

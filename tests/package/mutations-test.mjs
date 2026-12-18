@@ -104,6 +104,11 @@ mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA
 mutant('worker wp loads the approach-A pin instead of its own', SA, [[SF, 'fetchReleaseBundle({ kind, env, fetchImpl:', 'fetchReleaseBundle({ env, fetchImpl:']]);
 mutant('worker remove never follows the next inventory page', SA, [[SF, 'if (morePages) {', 'if (false) {']]);
 mutant('worker remove ignores Pages R2 bindings', SA, [[SF, "bindings.push({ type: 'r2_bucket', bucket_name: bucket.name });", 'void bucket;']]);
+mutant('worker resume ignores the saved immutable Worker ID', SA, [[SF,
+  '(id && worker.id !== id)', 'false']]);
+mutant('worker resume accepts another reservation', SA, [[SF,
+  "!worker.tags.includes(retryTagPrefix + retry.nonce)", 'false']]);
+
 mutant('worker retry rejects its own lost bucket response', SA, [[SF, 'if (b.created !== true && !retry) refuse(', 'if (b.created !== true) refuse(']]);
 mutant('worker retry never records the Worker upload', SA, [[SF, '    retry?.beforeUpload();', '    void retry;']]);
 mutant('worker doctor accepts a broken homepage', SA, [[SF, 'healthy = homepageStatus >= 200 && homepageStatus < 300;', 'healthy = true;']]);
@@ -199,10 +204,5 @@ mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worke
 mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kind === 'a' || kind === 'wp' ? remotePackConfig", "kind === 'a' ? remotePackConfig"]]);
 mutant('worker: kind wp reads the a. prefixed packs (pagefeather#394, ernst 1)', SA, [[SF, "loadLocalPacks(packsEnv, [''])", "loadLocalPacks(packsEnv)"]]);
 mutant('worker: the pack sha256 check is off (pagefeather#394, ernst 2)', SA, [['deploy/provision/remote-packs.mjs', 'if (h !== f.sha256)', 'if (false && h !== f.sha256)']]);
-
-mutant('worker resume ignores the saved immutable Worker ID', SA, [[SF,
-  '(id && worker.id !== id)', 'false']]);
-mutant('worker resume accepts another reservation', SA, [[SF,
-  "!worker.tags.includes(retryTagPrefix + retry.nonce)", 'false']]);
 
 done();
