@@ -172,6 +172,17 @@ Your sites stay up until you remove them. To take the whole deployment down:
 
 If the shared state holds a SaaS home (the route, record and WAF rulesets), `down.sh` lists them and exits 2 before it removes anything. To remove them too, run it again with `WFP_SAAS_DOWN=<the SaaS zone id>`.
 
+To check a WfP custom hostname without changing the site map, use:
+
+```sh
+npx pagefeather@<version> wfp site hostname status my-blog --read-only
+```
+
+Without `--read-only`, status saves the current provider state when it
+differs from the saved state. The CLI reports the target before that
+write. Site creation reports the bundle source and, for MySQL, the
+Hyperdrive origin hostname. Override values stay out of the report.
+
 ## If a command stops
 
 - A new `workers.dev` name or a new KV namespace can refuse the first request or write for a few seconds (a transient Cloudflare API error); the scripts retry the small deploys and wait for the site to answer, so a single transient does not fail a run. If `site` or `cross` refuses with "setup not green", the shared setup did not finish: run `up.sh` again and check it exits 0.

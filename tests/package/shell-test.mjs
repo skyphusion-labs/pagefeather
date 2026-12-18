@@ -482,6 +482,21 @@ const go = async (argv, env = {}, subcommands) => {
   ok('the onboard block names MYSQL_PASSWORD, MYSQL_USER, PS_DIRECT_HOST, PS_CLUSTER_SIZE and prints no secret value', ['MYSQL_PASSWORD', 'MYSQL_USER', 'PS_DIRECT_HOST', 'PS_CLUSTER_SIZE'].every((n) => text.includes(n)) && !text.includes(SECRETV), text);
 }
 
+// #2830: report the public database target and relevant override names only.
+{
+  const { printEffective } = await imp('deploy/provision/effective.mjs');
+  const secretOverride = 'do-not-print-this-value';
+  const lines = await printEffective({ acct: 'a'.repeat(32), token: TOKEN },
+    { cmd: 'add', kind: 'a', databaseHost: 'database.example.com' },
+    { A_BUNDLE_DIR: secretOverride, IMPORT_PLUGINS: secretOverride },
+    { err: () => {}, fetchImpl: async () => Response.json({ success: true, result: { name: 'Fixture Account' } }) });
+  const report = lines.join('\n');
+  ok('effective settings print the public database host and selected bundle source',
+    report.includes('database.example.com') && report.includes('local build'));
+  ok('effective settings name bundle and plugin overrides without their values',
+    report.includes('A_BUNDLE_DIR') && report.includes('IMPORT_PLUGINS') && !report.includes(secretOverride));
+}
+
 // The Node version check is first, in the bin
 {
   const old = spawnSync(process.execPath, ['--import', "data:text/javascript,Object.defineProperty(process.versions,'node',{value:'20.18.0'})", join(pkgRoot, 'bin', 'pagefeather.mjs'), '--version'], { encoding: 'utf8' });

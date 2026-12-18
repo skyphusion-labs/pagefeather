@@ -119,7 +119,7 @@ export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === 'hostname') return parseHostnameArgs(rest);
   if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
-    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
+    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]');
   }
   let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, keepDatabase = false, compatDate, compatFlags, tokenFile, adminFile;
   for (let i = 0; i < rest.length; i++) {
@@ -188,12 +188,13 @@ export function parseArgs(argv) {
 export function parseHostnameArgs(rest) {
   const [sub, ...rr] = rest;
   if (sub !== 'add' && sub !== 'status') {
-    throw new Error('usage: site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name>');
+    throw new Error('usage: site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]');
   }
-  let name, domain, mode, dcvDelegation = false, custZone;
+  let name, domain, mode, dcvDelegation = false, custZone, readOnly = false;
   for (let i = 0; i < rr.length; i++) {
     const a = rr[i];
-    if (a === '--domain') domain = rr[++i];
+    if (a === '--read-only' && sub === 'status') readOnly = true;
+    else if (a === '--domain') domain = rr[++i];
     else if (a === '--mode') mode = rr[++i];
     else if (a === '--dcv-delegation') dcvDelegation = true;
     else if (a === '--cust-zone') custZone = rr[++i];
@@ -208,7 +209,7 @@ export function parseHostnameArgs(rest) {
     if (mode === 'managed' && !custZone) throw new Error('site hostname add --mode managed needs --cust-zone <id> (the zone we control for the customer domain)');
     if (mode === 'delegated' && custZone) throw new Error('--cust-zone is only valid with --mode managed; delegated touches NO customer DNS (anti-hostage)');
   }
-  return { cmd: 'hostname', sub, name, domain, mode, dcvDelegation, custZone };
+  return { cmd: 'hostname', sub, name, domain, mode, dcvDelegation, custZone, ...(readOnly ? { readOnly } : {}) };
 }
 
 // Load a PRE-BUILT bundle dir as module parts. A real bundle is not only JS:
@@ -506,13 +507,16 @@ export async function hostnameCommand(ctx, parsed, env, { out = console.log, err
   }
   const status = await getCustomHostnameStatus(ctx, { saasZoneId, id: cur.customHostnameId });
   const state = stateOf(status);
-  if (state !== cur.customHostnameState) {
+  if (!parsed.readOnly && state !== cur.customHostnameState) {
+    await printEffective(ctx, parsed, env, { hostname: siteKey, err, fetchImpl: ctx.fetchImpl });
+    err('  site map write: refresh the recorded custom hostname state. Use --read-only to inspect without updating.');
     await updateSite(ctx, { kvId, hostname: siteKey, patch: { customHostnameState: state } });
   }
   const result = {
     site: parsed.name, siteKey, domain: cur.customHostname,
     customHostnameId: cur.customHostnameId, domainOwner: cur.domainOwner,
     customHostnameState: state, hostnameStatus: status.hostname, sslStatus: status.ssl, active: status.active,
+    ...(parsed.readOnly ? { readOnly: true } : {}),
   };
   out(JSON.stringify(result, null, 2));
   return result;
@@ -778,7 +782,7 @@ export async function resolveCliKindA(ctx, parsed, env, log = (m) => console.err
     if (d.value) { placement = d.value; log(`derived: --placement ${placement} (the PlanetScale region of the Hyperdrive origin host)`); }
     else throw new Error(`add --kind a needs --placement <aws|gcp|azure>:<region> (the database's region, for example aws:us-east-1), or --placement none to place none on purpose (#1063)${d.stop ? `; ${d.stop}` : ''}`);
   }
-  return { provider, placement };
+  return { provider, placement, databaseHost: hd.host };
 }
 
 // #1779: the site token (SPIKE_TOKEN) is a Worker secret that cannot be read back, and it authorizes /_install and
@@ -994,8 +998,13 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   if (parsed.cmd !== 'add') throw new Error(`${parsed.cmd}: not implemented in this CLI; list a site with deploy/wfp/site (docs/guide/operator.md)`);
   // #1777: every missing setting is found, and every refusal made, before the first thing is created (#1776).
   env = (await preflightAdd(ctx, parsed, env, { bundle: fetched })).env;
-  await effective(env);
-  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766
+  if (parsed.kind === 'a') {
+    const k = await resolveCliKindA(ctx, parsed, env);
+    parsed.provider = k.provider;
+    parsed.placement = k.placement;
+    parsed.databaseHost = k.databaseHost;
+  }
+  await effective(env); // #1722, #1766
   parsed.adminFile ??= `${parsed.name}.admin.json`;
   const { exitCode } = await addCommand(ctx, parsed, env, { fetched });
   if (exitCode) process.exitCode = exitCode;
