@@ -108,7 +108,7 @@ export async function main(args, env, { out = console.log, fetchImpl = globalThi
       if (!ID.test(kv || '')) mark('site map', 'set WFP_KV_ID to the site-map namespace ID');
       else {
         target.siteMap = kv;
-        await read('site map keys', `${base}/storage/kv/namespaces/${kv}/keys?limit=1`, Array.isArray);
+        await read('site map keys', `${base}/storage/kv/namespaces/${kv}/keys?limit=10`, Array.isArray);
       }
     }
   }

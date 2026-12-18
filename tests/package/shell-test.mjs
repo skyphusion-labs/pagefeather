@@ -56,7 +56,10 @@ const go = async (argv, env = {}, subcommands) => {
     let zoneOwner = account;
     globalThis.fetch = async (url, init) => {
       requests.push({ url: String(url), method: init.method });
-      const path = new URL(url).pathname;
+      const { pathname: path, searchParams } = new URL(url);
+      if (path.endsWith('/keys') && Number(searchParams.get('limit')) < 10) {
+        return Response.json({ success: false, errors: [{ code: 10028, message: 'limit argument must be at least 10' }] }, { status: 400 });
+      }
       const result = path === `/client/v4/zones/${zone}` ? { name: 'sample.example', account: { id: zoneOwner } }
         : path.endsWith('/namespaces/wps') ? { namespace_name: 'wps' }
           : [];
