@@ -265,6 +265,10 @@ bucket (see `HARDENING.md`, bundle source).
 The same code runs as one command, with no clone: `npx pagefeather <command>`. Run it from the repository folder as `node bin/pagefeather.mjs <command>`.
 
 - `pagefeather wfp site add|remove|update|hostname|list ...` is `deploy/provision/cli.mjs`.
+  `wfp site list` prints a sorted JSON array of hostnames from the SaaS deployment's KV site map.
+  It requires `WFP_SAAS_ZONE_ID` and a Cloudflare API token with Workers KV Storage Read.
+  Set `WFP_KV_ID` to select the map, or the CLI looks up `wp-wfp-sites` by title.
+  For a Terraform-managed reference deployment, run `./deploy/wfp/site list` in the clone using the deployment's state backend.
 - `pagefeather onboard planetscale|external ...` is `deploy/onboard/onboard.mjs`. `azure` and `vultr` are refused through the package: `azure` defaults to a reference host that is not yours, and `vultr` runs Terraform from a folder the package does not ship. Use a clone for those.
 - `pagefeather --version` and `--help`.
 
