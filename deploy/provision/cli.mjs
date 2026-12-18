@@ -20,7 +20,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { openSync, writeSync, closeSync, unlinkSync, constants as fsConstants } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { provisionSite, removeNamespaceSite, updateNamespaceSite } from './provision.mjs';
+import { provisionSite, removeNamespaceSite, searchIndexCleanupMessage, updateNamespaceSite } from './provision.mjs';
 import { SITE_NAME_RE, isCallerReservedName, genSecret } from './shared.mjs';
 import { bDosqlBindings, bDosqlSecrets, bDosqlResourceCreateOps, aBindings, mediaBucketName, ocKvNamespaceName, analyticsDatasetName, pageCacheInputs, pageCacheProductTtl, objectTimeInputs, aCacheInputs, dbQueryTimeoutInputs, lazyArenaInputs } from './wp-site-config.mjs';
 import { addCustomHostname, getCustomHostnameStatus, scriptExists, namespaceScriptBindings, namespaceScriptCompat } from './ops.mjs';
@@ -890,11 +890,13 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
     });
   }
   catch (e) {
+    const indexCleanup = searchIndexCleanupMessage(e);
+    if (indexCleanup) err(indexCleanup);
     if (!installStarted) removeAdmin();
     else if (adminPath) err(`site add: keep ${adminPath}; WordPress may have received that password.`);
     if (tokenFile && !uploadStarted) {
       try { unlinkSync(tokenFile); } catch { /* already gone */ }
-      err(`site add ${parsed.name}: the provision stopped before any Worker upload was started, so the token in ${tokenFile} was never deployed. The file was removed; run the same command again.`);
+      err(`site add ${parsed.name}: the provision stopped before any Worker upload was started, so the token in ${tokenFile} was never deployed. The file was removed.${indexCleanup ? '' : ' Run the same command again.'}`);
     } else if (tokenFile) {
       err(`site add ${parsed.name}: the provision stopped after the Worker upload was started, so the site may exist with the token in ${tokenFile}. KEEP that file. Do not delete it.`);
     }
