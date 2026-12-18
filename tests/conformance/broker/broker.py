@@ -68,6 +68,7 @@ SECRET_KEYS = ("CLOUDFLARE_API_TOKEN", "PLANETSCALE_SERVICE_TOKEN_ID", "PLANETSC
 KIND_PUBLIC_KEYS = ("WFP_SAAS_ZONE_ID",)           # what kinds.json "public" may name; the Azure keys come only from azure-admin-<server>.env, the names from box_env
 PS_ALLOWED_ACCESS = ("create_databases",)          # never delete_databases (TM-v3-5)
 SLEEP = time.sleep
+CLOCK = time.time   # injectable, like SLEEP: the inventory deadline reads it
 RUN_RE = par.STEM_RE                                                # the PlanetScale helpers (unused this sprint) read these two names
 RUN_TOKEN_NAME = re.compile(par.TAG_PAT + r"[a-z]-b\d\d-(?:cf|ps)")
 
@@ -501,7 +502,7 @@ def http(method, url, headers, body=None, timeout=60):
             return x.status, json.loads(x.read() or b"{}")
     except urllib.error.HTTPError as e:
         ra = e.headers.get("Retry-After") if e.headers is not None else None
-        _RA.v = int(ra) if isinstance(ra, str) and ra.strip().isdigit() and len(ra.strip()) <= 6 else None
+        _RA.v = int(ra) if isinstance(ra, str) and ra.strip().isascii() and ra.strip().isdigit() and len(ra.strip()) <= 6 else None   # ASCII digits only: int() raises on a Latin-1 superscript digit
         try:
             return e.code, json.loads(e.read() or b"{}")
         except Exception:
@@ -515,14 +516,16 @@ def cf(tok, method, path, body=None):
 
 
 RETRY_TRIES, RETRY_BACKOFF, RETRY_AFTER_MAX = 3, (2, 6), 30   # pagefeather#3060: a transient read failure must not halt a round
+INVENTORY_DEADLINE_S = 180   # pagefeather#3064: one deadline per inventory; past it a read gets one try and no sleep. See the arithmetic in the PR
 
 
-def cf_read(tok, path):
+def cf_read(tok, path, deadline=None):
     """An idempotent GET read with a bounded retry (never a POST or DELETE): on code 0 (no answer), 429 or 5xx, at most RETRY_TRIES tries, SLEEP 2 s then 6 s, longer when the answer
-    says Retry-After (cut at 30 s). A read still failing after the last try returns that failure, so the list stays unreadable and the diff stays not clean."""
+    says Retry-After (cut at 30 s). A read still failing after the last try returns that failure, so the list stays unreadable and the diff stays not clean.
+    With a deadline (CLOCK seconds), a read that reaches it after a try returns that try's result at once, no sleep and no more tries; the deadline never turns a failure into an answer."""
     for i in range(RETRY_TRIES):
         c, d = cf(tok, "GET", path)
-        if not (c == 0 or c == 429 or 500 <= c <= 599) or i == RETRY_TRIES - 1:
+        if not (c == 0 or c == 429 or 500 <= c <= 599) or i == RETRY_TRIES - 1 or (deadline is not None and CLOCK() >= deadline):
             return c, d
         ra = getattr(_RA, "v", None)
         SLEEP(max(RETRY_BACKOFF[i], min(ra, RETRY_AFTER_MAX)) if isinstance(ra, int) else RETRY_BACKOFF[i])
@@ -605,18 +608,19 @@ def inventory(tok, mint=None, lb=None):
     """Every list with the sweep token, EXCEPT the token list (read with the mint token: a token made through the API cannot manage tokens, so the sweep token
     may not be able to read it). With the lead baselines it also reads the object count of each resident bucket and the table count of each resident D1 (by uuid)."""
     inv = {}
+    dl = CLOCK() + INVENTORY_DEADLINE_S
     for kind in LIST_PATHS:
         if kind == "acct_tokens":
             continue  # no lane is on a user-token account (MUST 8): there is no second token list
-        c, d = cf_read(mint if (kind in ("tokens", "acct_tokens") and mint) else tok, list_path(kind))
+        c, d = cf_read(mint if (kind in ("tokens", "acct_tokens") and mint) else tok, list_path(kind), dl)
         inv[kind] = parse_list(kind, c, d)
     inv["r2count"], inv["d1info"] = {}, {}
     for b in sorted((lb or {}).get("r2", {})):
-        c, d = cf_read(tok, R2_USAGE_PATH % (JOB_ACCT, q(b)))
+        c, d = cf_read(tok, R2_USAGE_PATH % (JOB_ACCT, q(b)), dl)
         r = d.get("result") if c == 200 and isinstance(d, dict) else None
         inv["r2count"][b] = _count(r.get("objectCount")) if isinstance(r, dict) else None
     for u in sorted((lb or {}).get("d1", {})):
-        c, d = cf_read(tok, D1_INFO_PATH % (JOB_ACCT, q(str(u))))
+        c, d = cf_read(tok, D1_INFO_PATH % (JOB_ACCT, q(str(u))), dl)
         r = d.get("result") if c == 200 and isinstance(d, dict) else None
         inv["d1info"][u] = _count(r.get("num_tables")) if isinstance(r, dict) else None
     return inv
@@ -2444,6 +2448,9 @@ class _coded:
 _UNREADABLE_WORDS = frozenset(k.replace("_", "-") for k in LIST_PATHS) | {"r2count", "d1info", "other"}
 
 
+UNREADABLE_MANY_AFTER = 4   # more unreadable lists than this: one word `unreadable-many`, so the code stays under the 200 characters of logsafe.DETAIL_RE (pagefeather#3064)
+
+
 def baseline_refusal_code(rep):
     """The fixed words of a not-at-baseline refusal: `not-at-baseline`, then each non-empty why key (underscore written as a hyphen), and for `unreadable` one `unreadable-<kind>` word per unreadable list
     (a kind name from LIST_PATHS, or r2count or d1info with the bucket or database name cut off; anything else reads `other`). Never an API value or an object name (MUST 25e)."""
@@ -2455,8 +2462,8 @@ def baseline_refusal_code(rep):
         if not v:
             continue
         if k == "unreadable":
-            for u in sorted({(str(x).split(" ")[0]).replace("_", "-") for x in v}):
-                words.append("unreadable-" + (u if u in _UNREADABLE_WORDS else "other"))
+            us = sorted({"unreadable-" + (u if u in _UNREADABLE_WORDS else "other") for u in ((str(x).split(" ")[0]).replace("_", "-") for x in v)})
+            words.extend(us if len(us) <= UNREADABLE_MANY_AFTER else ["unreadable-many"])
         else:
             words.append(k.replace("_", "-"))
     return " ".join(words)
