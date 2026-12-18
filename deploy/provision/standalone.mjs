@@ -768,14 +768,15 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
   let login;
   if (already && installed.earlierReplyUncertain) {
     login = await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch });
-    if (!login.ok) {
+    if (login.ok) {
+      already = false;
+      err('worker add: verified the saved admin login after an uncertain install response.');
+    } else if (!login.rejected) {
       err(`worker add ${a.name}: WordPress is installed at ${origin}, but this run could not verify its admin login. Keep ${a.adminFile} until you can verify the password. Exit status ${EXIT_INCOMPLETE}.`);
       return EXIT_INCOMPLETE;
     }
-    already = false;
-    err('worker add: verified the saved admin login after an uncertain install response.');
   }
-  // #2576: without an uncertain reply, an already-installed database kept its original password.
+  // #2576: a clean "already" or a rejected login means the original password still applies.
   let fileLeft = false; // the admin file still holds a password that does not work (the removal failed)
   if (already) { try { (io.removeFile || unlinkSync)(a.adminFile); } catch (e) { if (!e || e.code !== 'ENOENT') fileLeft = true; } }
   let check = null;
@@ -848,7 +849,8 @@ export async function verifyAdminLogin({ origin, password, fetchImpl = globalThi
   } catch { return { ok: false, reason: 'admin login: no answer from wp-login.php, so the password in the admin file was not proven' }; }
   const cookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [res.headers.get('set-cookie') || ''];
   if (res.status >= 300 && res.status < 400 && cookies.some(setsLoginCookie)) return { ok: true };
-  return { ok: false, reason: `admin login: wp-login.php did not accept the password in the admin file (HTTP ${res.status}, no login cookie). The admin file is not the site's password` };
+  if (res.status !== 200) return { ok: false, reason: `admin login: wp-login.php returned HTTP ${res.status} without confirming the login. The password in the admin file was not proven` };
+  return { ok: false, rejected: true, reason: `admin login: wp-login.php did not accept the password in the admin file (HTTP ${res.status}, no login cookie). The admin file is not the site's password` };
 }
 const siteFinishCheck = (origin, tokenFile) => `SPIKE_TOKEN="$(cat '${String(tokenFile).replace(/'/g, "'\\''")}')" deploy/doctor --check '${origin}' (from a clone of the repository: the npm package does not ship deploy/doctor)`;
 

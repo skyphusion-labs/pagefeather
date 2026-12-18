@@ -886,8 +886,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 // An install can write the admin password before its response reaches the CLI.
 {
   const { installWordPress } = await imp('deploy/provision/ops.mjs');
-  for (const verified of [true, false]) {
-    const path = join(work, `ambiguous-admin-${verified}.json`);
+  for (const status of [302, 503, 200]) {
+    const path = join(work, `ambiguous-admin-${status}.json`);
     let attempts = 0, installedPassword, checkedPassword;
     const siteFetchImpl = async (url, init) => {
       if (!url.endsWith('/_install') || init.redirect !== 'manual') throw new Error('Unexpected install request.');
@@ -901,16 +901,19 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     const loginFetch = async (url, init) => {
       if (url !== 'https://blog.acme.workers.dev/wp-login.php' || init.redirect !== 'manual') throw new Error('Unexpected login request.');
       checkedPassword = new URLSearchParams(init.body).get('pwd');
-      return verified
+      return status === 302
         ? new Response('', { status: 302, headers: { 'set-cookie': 'wordpress_logged_in_abc=x; path=/', location: '/wp-admin/' } })
-        : new Response('', { status: 503 });
+        : new Response('', { status });
     };
     const r = await go(['add', '--kind', 'wp', 'blog', '--admin-file', path], makeCf(), { extra: {
       siteFetchImpl, loginFetch, install: (opts) => installWordPress({ ...opts, intervalMs: 1 }),
     } });
     const saved = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).password : null;
-    const exactLogin = attempts === 2 && installedPassword && checkedPassword === installedPassword && saved === installedPassword;
-    if (verified) {
+    const exactLogin = attempts === 2 && installedPassword && checkedPassword === installedPassword && saved === (status === 200 ? null : installedPassword);
+    if (status === 200) {
+      ok('ambiguous install reply: a rejected login removes the wrong password file and reports the existing site',
+        r.code === 1 && exactLogin && !existsSync(path) && r.err.includes('database already held WordPress'), `${r.code} ${r.err}`);
+    } else if (status === 302) {
       ok('ambiguous install reply: the original password logs in and the CLI reports success',
         r.code === 0 && exactLogin && !r.out.includes('"alreadyInstalled"'), `${r.code} ${r.err}`);
     } else {
