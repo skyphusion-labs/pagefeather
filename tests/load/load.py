@@ -33,6 +33,10 @@ Cart-Token, and the site's 401 would count as a site error when the client
 sent an incomplete request (issue #40). The step counts such a loop as
 "aborted"; the failed cart request itself is still recorded.
 
+MAX_REQUESTS (default 0, no limit): a ceiling on the loops one step starts. At the ceiling no user starts another loop, so the step
+ends before its seconds. A browse loop is one request, so for a browse-only run (BUYERS=0, ADMINS=0) the ceiling is a request count.
+The conformance latency arm sets it (tests/conformance/latency_arm.py, TM-LT1218 MUST 7); load.py itself has no other limit.
+
 Per request it records the status, the time, and the Worker's own headers:
 x-wasm-mib (WebAssembly memory), x-runtime-recycled, x-boot. These requests do
 not send x-spike-token. That header marks the response no-store and would change
@@ -64,6 +68,10 @@ SECONDS = float(os.environ.get("SECONDS", "60"))
 BUYERS = float(os.environ.get("BUYERS", "0.2"))
 ADMINS = float(os.environ.get("ADMINS", "0"))
 CLEANUP = os.environ.get("CLEANUP", "0") == "1"
+MAX_REQUESTS = int(os.environ.get("MAX_REQUESTS", "0"))
+if MAX_REQUESTS < 0:
+    sys.exit("MAX_REQUESTS must be 0 (no limit) or more")
+ISSUED = [0]  # loops started in the current step (MAX_REQUESTS)
 RUNTAG = "load394-%08x" % random.getrandbits(32)  # the run's draft pages carry it, so cleanup finds only them
 ORDERS = []  # order ids the run's checkouts made (CLEANUP)
 UA = {"User-Agent": "wp-on-cf-load"}
@@ -433,8 +441,19 @@ def backoff(r, stop):
         time.sleep(max(0, min(wait, stop - time.time())))
 
 
+def reserve():
+    """True when this user may start another loop. With MAX_REQUESTS set, the step starts at most that many (the count is taken before the request, so rows never pass it)."""
+    if not MAX_REQUESTS:
+        return True
+    with lock:
+        if ISSUED[0] >= MAX_REQUESTS:
+            return False
+        ISSUED[0] += 1
+        return True
+
+
 def user(stop, prods, rec, abort):
-    while time.time() < stop:
+    while time.time() < stop and reserve():
         o = opener()
         roll = random.random()
         if roll < ADMINS:
@@ -558,6 +577,7 @@ def step(n, prods):
         with lock:
             aborted[0] += 1
 
+    ISSUED[0] = 0
     t0 = time.time()
     stop = t0 + SECONDS
     with cf.ThreadPoolExecutor(n) as ex:
@@ -617,6 +637,9 @@ def step(n, prods):
         if xs:
             out["kinds"][k] = {"n": len(xs), "ok": sum(1 for r in rows if r["k"] == k and r["ok"]),
                                "p50": pct(xs, .5), "p95": pct(xs, .95), "p99": pct(xs, .99), "max": round(max(xs), 3)}
+    # The browse requests that were answered (any HTTP status). A request with no answer (a timeout or a broken connection, code EXC) has no latency (TM-LT1218 MUST 18).
+    ans = [r["s"] for r in rows if r["k"] == "browse" and r["c"] != "EXC"]
+    out["answered"] = {"n": len(ans), "p50": pct(ans, .5), "p95": pct(ans, .95)}
     return out
 
 

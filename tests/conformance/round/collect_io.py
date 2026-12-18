@@ -25,6 +25,7 @@ sys.path.insert(0, HERE)
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
 import kinds as K  # noqa: E402
+import latency as LAT  # noqa: E402
 import plan as P  # noqa: E402
 import record as REC  # noqa: E402
 from kinds import Refused  # noqa: E402
@@ -32,7 +33,7 @@ import parallel as BP  # noqa: E402
 
 ARM_API = "2023-12-30"
 ARM_HOST = "https://management.azure.com"
-MEMBERS = ("conditions.txt", "job.log")        # the only members read from out.tgz, after the scan released the outputs
+MEMBERS = ("conditions.txt", "job.log", "latency.txt")   # the only members read from out.tgz, after the scan released the outputs (latency.txt: 4 KiB at most, TM-LT1218 MUST 20)
 MEMBER_MAX = 2 * 1024 * 1024
 
 
@@ -351,6 +352,10 @@ def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
                     if n in seen:
                         raise Refused("MEMBER_DUPLICATE", "the archive names a member twice")
                     seen.add(n)
-                if n in MEMBERS and ("results/" + n) in released and m.isfile() and m.size <= MEMBER_MAX:
+                if n not in MEMBERS or ("results/" + n) not in released or not m.isfile():
+                    continue   # only a released member is read, or even sized (pagefeather#2968)
+                if n == "latency.txt" and m.size > LAT.MAX_FILE:
+                    files["latency.big"] = b"1"   # over 4 KiB: not read, and the verdict is PARSE
+                elif m.size <= MEMBER_MAX:
                     files[n] = t.extractfile(m).read(MEMBER_MAX)
     return files

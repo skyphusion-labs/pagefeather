@@ -1,0 +1,29 @@
+# The latency arm of a conformance round (#2996)
+
+The arm adds latency numbers to a conformance round. It is an arm of four existing jobs (`p-approach-a`, `p-paid-dosql`, `w-kind-a`, `w-b-dosql`), never a job of its own and never part of the upgrade or import jobs. The rules come from the threat model TM-LT1218 (epic #2998). The tests are `tests/conformance/round/latency_test.py` and `tests/conformance/latency_arm_test.py`; each test that answers a MUST has `MUST n:` in its name.
+
+## What the arm sends
+
+After the last suite arm, on the wp site the job added, `tests/conformance/latency_arm.py` runs six steps one after the other: three routes, each with 1 client and 100 clients, 60 s per step (360 s of load). Each step is one run of `tests/load/load.py` with a fixed profile. Every request is an anonymous GET of the home page, the shop page or one product page.
+
+| Route | load.py mode | What it sends |
+| --- | --- | --- |
+| `browse` | `cached-sbjs` | no query buster, plus the order attribution cookies a real browser sends; a cache that varies on the Cookie header misses |
+| `cached` | `cached` | no query buster, no cookie; the page cache may answer |
+| `uncached` | `nocache` | a unique `?nocache=` on every request; the page cache is bypassed and the request reaches PHP and the database |
+
+The profile has no login, no POST, no cart, no checkout and no admin page (`SETUP=0 BUYERS=0 ADMINS=0 CLEANUP=0`, `ERRLOG` unset). Each step stops at 30000 started requests (`MAX_REQUESTS`) or at its seconds, whichever comes first. `load.py` follows no redirect.
+
+The target is built from the site name this job added and the workers subdomain, then held to one regex (`https://<label>.<subdomain>.workers.dev`, first label the site). The child process has a clean environment: the target, the fixed profile and PATH.
+
+## What ships and what COLLECT does
+
+The box ships one file, `latency.txt`, 4 KiB at most: one `cell <route> <clients> <p50 ms> <p95 ms> <requests> <4xx> <5xx> <timeouts>` line per measured cell and at most one `state ARM_TIMEOUT` or `state ARM_FAILED` line. `round/latency.py` reads it after the output scan released it, one fullmatch regex per line. "Timeouts" counts requests that got no answer (a timeout or a broken connection).
+
+A cell with no valid numbers reads `not measured` with a code (`ARM_NOT_RUN`, `ARM_TIMEOUT`, `ARM_FAILED`, `LOW_SAMPLE`, `PARSE`, `SCAN_HOLD`, `DEADLINE`). COLLECT writes `docs/results/latency/<tag>.md` in the row form of `docs/engineering/latency-rows.md` whenever the round carried the arm. The results PR creates that file (create only: the path must be absent at the head of `main`, and the commit has no `sha`).
+
+## Failure channel and time
+
+The arm never calls `jobfail`. A failed or killed arm leaves a `state` line in `latency.txt`; the suite verdict of the box is the same with and without the arm. The bound is 900 s, written in three places that a test compares: `kinds.ARM_BOUND_S["latency"]`, the `XTRA` term of the budget in `box-job.sh` (and `preflight.py`), and the `tmo -k 30 900` around the arm.
+
+The worst case of one round is 4 jobs x 3 routes x 2 levels x 30000 requests; that number is `kinds.LATENCY_ROUND_REQ_MAX`.

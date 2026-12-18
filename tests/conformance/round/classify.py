@@ -4,7 +4,8 @@
   safe_line(text, n=120)            the log line that names the end: printable ASCII, no `@`, `#`, backtick or `::`, cut to a fixed length (ernst TM-CA1216 MUST 24)
   parse_conditions(text)            conditions.txt read by a FIXED schema: only whole numbers and listed words are kept (MUST 24)
   arm_cut_only(scores, arm_secs)    True when every arm that missed its total was cut by the ARM_SECS time cap and nothing else failed
-  classify_end(ctx)                 -> {"end": done|arm_cut|transient|defect|deadline, "code", "line", "arms", "rc"}
+  classify_end(ctx)                 -> {"end": done|arm_cut|transient|defect|deadline, "code", "line", "arms", "rc"} and, when the job asked for the latency arm, "latency"
+                                       (the latency verdict is separate: it never changes "end" or "code", TM-LT1218 MUST 22)
 
 Box output is attacker-shaped (it runs third-party test suites). Nothing here returns a string a box typed except through `safe_line`, and `safe_line`
 output is only ever shown inside a code block. The scoring is a port of the lead kit's canary.py (arm_cut_only) and score.py; the kit was not readable
@@ -12,7 +13,12 @@ from the crew seat, so the rules below are written from box-job.sh (what it writ
 Stdlib only; runs under `python3 -I`.
 """
 import json
+import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import latency as LAT  # noqa: E402
 
 LINE_LEN = 120
 SUITE_ARMS = ("wp", "wc", "wc-api")
@@ -144,6 +150,15 @@ def _last_line(job_log):
 
 
 def classify_end(ctx):
+    """The suite verdict of a box (_classify_suite, unchanged by the latency arm), plus the latency verdict when the job asked for that arm. The latency verdict is its own channel
+    (TM-LT1218 MUST 22): a clean suite box whose latency arm failed is still `done` with its suite rows, and a latency failure is never a job failure."""
+    out = _classify_suite(ctx)
+    if LAT.ARM in (ctx.get("arms") or []):
+        out["latency"] = LAT.box_verdict(deadline=bool(ctx.get("deadline")), scan=ctx.get("scan"), files=ctx.get("files"))
+    return out
+
+
+def _classify_suite(ctx):
     """ctx: {"deadline": bool, "scan": "release"|"hold", "status": "done"|"FAILED"|"running", "kind": site kind, "arm_secs": int, "arms": [requested arms],
              "files": {"conditions.txt": bytes, "STOP.txt": bytes, "job.log": bytes}}  (files only when the scan released them)
     Returns {"end", "code", "line", "arms", "rc"}. `line` is safe_line text or "" and `arms` holds integers only."""

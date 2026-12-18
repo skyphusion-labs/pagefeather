@@ -203,7 +203,7 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts):
                 st = e["state"] = "ended"
             elif now >= rec["deadline"]:
                 with _step("classify"):
-                    c["end"] = C.classify_end({"deadline": True})   # MUST 27: nothing is read from the box
+                    c["end"] = C.classify_end({"deadline": True, "arms": v["arms"]})   # MUST 27: nothing is read from the box
                 st = e["state"] = "ended"
             else:
                 with _step("status"):
@@ -326,5 +326,8 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now):
             info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": c["end"], "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
     rows, issues = R.build_rows(info)
     out["rows"], out["issues"] = rows, out["issues"] + issues
+    lat = R.build_latency(info)   # TM-LT1218 MUST 29: one cell for every box that carried the arm, also when every cell is not measured
+    if lat is not None:
+        out["latency"] = lat
     out["closed"], out["status"] = True, "closed"
     rec["state"] = "closed"

@@ -462,7 +462,7 @@ report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' 
 total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1" "$SITE_KIND")" ]; }
 job_verdict() {  # the last step of the job: a failed step, a requested arm with no report, or a wrong total makes the job FAIL (MUST 11, pc1202 M6)
   local a
-  for a in $ARMS; do case $a in serial|cache|import|upgrade) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done
+  for a in $ARMS; do case $a in serial|cache|import|upgrade|latency) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done   # latency is no verdict arm: its failure is its own state in latency.txt (TM-LT1218 MUST 22)
   ! want_arm import || [ -s "$O/import-result.txt" ] || jobfail "arm import: no import-result.txt"
   ! want_arm serial || [ -s "$O/serial.csv.txt" ] || jobfail "arm serial: no serial.csv"
   ! want_arm cache || [ -s "$O/cache-check.log.txt" ] || jobfail "arm cache: no cache-check.log"
@@ -626,7 +626,8 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   [ "$WP_STORE" != preloaded ] || mysql_tier || { echo "WP_STORE=preloaded is for the MySQL tiers (a, approach-a) only: $SITE_KIND loads the store itself"; bad=1; }
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
   [[ $ARM_SECS =~ ^[1-9][0-9]{3,4}$ ]] && [ "$ARM_SECS" -ge 1800 ] && [ "$ARM_SECS" -le 36000 ] || { echo "ARM_SECS must be a whole number of seconds from 1800 to 36000: refused (its value is not printed)"; bad=1; }   # rc1212 #2232
-  for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache|import|upgrade) ;; *) echo "ARMS may name wp, wc, wc-api, serial, cache, import and upgrade, not $a"; bad=1;; esac; done
+  for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache|import|upgrade|latency) ;; *) echo "ARMS may name wp, wc, wc-api, serial, cache, import, upgrade and latency, not $a"; bad=1;; esac; done
+  case " $ARMS " in *" latency "*) want_arm wp || { echo "ARMS names latency: it loads the wp site, so ARMS must also name wp: refused"; bad=1; } ;; esac   # lt1218 #2996: import and upgrade run alone (checked below), so they never carry it
   case " $ARMS " in *" import "*)
     [ "$SITE_KIND" = a ] || { echo "ARMS names import: it is for tier a (WfP kind a) only: refused"; bad=1; }
     [ "$ARMS" = import ] || { echo "ARMS names import: import is the only arm of its job: refused"; bad=1; }
@@ -1015,7 +1016,7 @@ ver=$(cfapi tokens/verify) || ver=""
 tid=$(printf %s "$ver" | jq -r .result.id)
 [ -n "$tid" ] && [ "$tid" != null ] || { log "token verify FAILED"; exit 14; }
 # RV-1629c: the token must outlive the run (the job's own time budget). Refuse to start if its expiry is earlier; say so if it cannot be read.
-NSUITE=0; XTRA=0; for a in $ARMS; do case $a in wp|wc|wc-api) NSUITE=$((NSUITE + 1));; serial) XTRA=$((XTRA + 1800));; import) XTRA=$((XTRA + 5400));; upgrade) XTRA=$((XTRA + 3600));; cache) XTRA=$((XTRA + 2700));; esac; done   # rc1212 #2232: the serial and cache arm bounds (1800; 2400 plus the 300 evidence read)
+NSUITE=0; XTRA=0; for a in $ARMS; do case $a in wp|wc|wc-api) NSUITE=$((NSUITE + 1));; serial) XTRA=$((XTRA + 1800));; import) XTRA=$((XTRA + 5400));; upgrade) XTRA=$((XTRA + 3600));; cache) XTRA=$((XTRA + 2700));; latency) XTRA=$((XTRA + 900));; esac; done   # rc1212 #2232: the serial and cache arm bounds (1800; 2400 plus the 300 evidence read); lt1218: the latency arm bound, 900 s (round/kinds.py ARM_BOUND_S, and the tmo of latency_arm_run)
 BUDGET=$((NSUITE * ARM_SECS + XTRA + 7200))   # each named suite arm at its time limit (ARM_SECS), the serial and cache bounds, plus installs, adds and the finalize
 log "token budget: $BUDGET s (ARM_SECS=$ARM_SECS per suite arm, $NSUITE suite arms)"
 printf %s "$ver" | python3 -I "$S/token-expiry.py" --budget "$BUDGET"; texp=$?
@@ -1196,7 +1197,24 @@ cache_arm_run() {  # ab1210 #2154: cache_check.py, approach A part alone (A1 to 
   CACHE_WIN_END=$(date -u +%FT%TZ); log "arm cache window end $CACHE_WIN_END"
   return $rc
 }
+LATENCY_SITE_READY=""   # set by wp_site_arms: the wp site is up and its store is ready, so a latency number would be a number of a real store
+latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile on the wp site, once, after the last suite arm. NOT a verdict arm: it never calls jobfail (MUST 22). What it did is a state line in latency.txt that COLLECT reads as its own code.
+  local rc=0 f=$O/latency.txt st
+  rm -f "$f"
+  case " $ADDOK " in *" $SITE_WP "*) ;; *) log "arm latency: the wp site was not added, the arm does not run"; return 0;; esac
+  [ -n "$LATENCY_SITE_READY" ] || { log "arm latency: the wp store was not ready, the arm does not run"; return 0; }
+  LATENCY_WIN_START=$(date -u +%FT%TZ); log "arm latency window start $LATENCY_WIN_START (site $SITE_WP)"
+  tmo -k 30 900 env -i PATH="$PATH" python3 -I "$C/latency_arm.py" --kind "$SITE_KIND" --site "$SITE_WP" --sub "$SUB" --out "$f" > "$O/latency-run.log" 2>&1
+  rc=$?
+  log "arm latency_exit:$rc window end $(date -u +%FT%TZ)"
+  if [ $rc != 0 ] && ! grep -q '^state ' "$f" 2>/dev/null; then   # a kill (124, 137) leaves no word of its own: say why the missing cells are missing
+    case $rc in 124|137) st=ARM_TIMEOUT;; *) st=ARM_FAILED;; esac
+    echo "state $st" >> "$f"
+  fi
+  return 0
+}
 wp_site_arms() {  # the arms on the wp site once its store is ready: serial FIRST (a site the wp suite has not touched), then the wp suite; each logs its UTC window (pq1210 #2101)
+  LATENCY_SITE_READY=1
   want_arm serial && serial_arm_run
   want_arm cache && cache_arm_run
   if want_arm wp; then
@@ -1281,5 +1299,6 @@ if addsite "$SITE_WCAPI" wc; then
   runarm wc-api "$SITE_WCAPI" wc-api "SEED_X=1" twentytwentythree
 fi
 fi
+want_arm latency && latency_arm_run   # lt1218: after the last suite arm, before the verdict; its own state, never a job failure
 job_verdict
 # the EXIT trap removes the sites, then redacts, scans and tars (finalize above)

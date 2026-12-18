@@ -27,7 +27,15 @@ MODES = ("canary", "round")
 TOKEN_CAP_S = 24 * 3600     # MUST 22: a box token lives 24 h at most
 MARGIN_S = 3600             # life is the arm budget plus this margin (check-kinds.py: budget <= life <= budget + 3600)
 SUITE_ARMS = ("wp", "wc", "wc-api")
-ARM_BOUND_S = {"serial": 1800, "cache": 2700, "import": 5400, "upgrade": 3600}   # the box-job.sh budget formula, per named arm
+# The latency arm (lt1218, TM-LT1218 MUST 23): 900 s for 360 s of load (3 routes x 2 client levels x 60 s). The SAME number is the XTRA term of the box-job.sh budget (line "NSUITE=0; XTRA=0")
+# and the `tmo -k 30 900` around the arm in box-job.sh, and tests/conformance/round/latency_test.py compares the three. It runs in no upgrade or import job.
+ARM_BOUND_S = {"serial": 1800, "cache": 2700, "import": 5400, "upgrade": 3600, "latency": 900}   # the box-job.sh budget formula, per named arm
+LATENCY_ARM = "latency"
+# MUST 7: the worst case of requests one round can send, written once. It is the jobs that carry the arm x 3 routes x 2 client levels x the per step ceiling of load.py (30000).
+# A test computes it from FIXED and the profile and compares: a larger number is a reviewed change to this line.
+LATENCY_ROUND_REQ_MAX = 4 * 3 * 2 * 30000
+# The only keys a job input may hold (MUST 1): the planner writes these and nothing else, so no dispatcher value, B, SITES, LEVELS, SECONDS or LOAD_MODE can reach a box job.
+INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA"})
 INSTALL_S = 7200            # installs, adds and the finalize (box-job.sh BUDGET)
 
 # ARM_SECS of a suite arm, per mode. A round gives each suite arm 14400 s (the mr1214 value). The canary gives 1800 s, the smallest value box-job.sh accepts
@@ -75,12 +83,12 @@ class Refused(Exception):
 Kind = collections.namedtuple("Kind", "name lane n site_kind arms row kindkey server extra doc")
 _PRE = (("WP_STORE", "preloaded"),)
 FIXED = (
-    Kind("p-approach-a", "p", 1, "approach-a", "serial wp wc wc-api", "conf", "approach-a-az", P_MYSQL_1, _PRE, "deploy/README.md:130"),
-    Kind("p-paid-dosql", "p", 2, "paid-dosql", "wp", "conf", "paid-dosql", None, (), "docs/guide/start-here.md:58"),
+    Kind("p-approach-a", "p", 1, "approach-a", "serial wp wc wc-api latency", "conf", "approach-a-az", P_MYSQL_1, _PRE, "deploy/README.md:130"),
+    Kind("p-paid-dosql", "p", 2, "paid-dosql", "wp latency", "conf", "paid-dosql", None, (), "docs/guide/start-here.md:58"),
     Kind("p-upgrade-a", "p", 3, "approach-a", "upgrade", "upg", "approach-a-az-upg", P_MYSQL_2, (), "deploy/README.md:130"),
     Kind("p-upgrade-paid-dosql", "p", 4, "paid-dosql", "upgrade", "upg", "paid-dosql-upg", None, (), "docs/guide/start-here.md:58"),
-    Kind("w-kind-a", "w", 1, "a", "wp wc wc-api", "conf", "kind-a-az", W_MYSQL_1, _PRE, "deploy/wfp/README.md:80"),
-    Kind("w-b-dosql", "w", 2, "b-dosql", "wp", "conf", "b-dosql", None, (), "deploy/wfp/README.md:80"),
+    Kind("w-kind-a", "w", 1, "a", "wp wc wc-api latency", "conf", "kind-a-az", W_MYSQL_1, _PRE, "deploy/wfp/README.md:80"),
+    Kind("w-b-dosql", "w", 2, "b-dosql", "wp latency", "conf", "b-dosql", None, (), "deploy/wfp/README.md:80"),
     Kind("w-site-import", "w", 3, "a", "import", "imp", "kind-a-az-imp", W_MYSQL_2, (), "deploy/wfp/README.md:80"),
     Kind("w-upgrade-kind-a", "w", 4, "a", "upgrade", "upg", "kind-a-az-upg", W_MYSQL_3, (), "deploy/wfp/README.md:80"),
     Kind("w-upgrade-b-dosql", "w", 5, "b-dosql", "upgrade", "upg", "b-dosql-upg", None, (), "deploy/wfp/README.md:80"),
@@ -119,7 +127,9 @@ def budget(inputs):
     if not isinstance(s, str) or re.fullmatch(r"[0-9]{1,6}", s) is None or not ARM_SECS_MIN <= int(s) <= ARM_SECS_MAX:
         raise Refused("ARM_SECS_BAD", "ARM_SECS is not a whole number of seconds from 1800 to 36000")
     arms, secs = a.split(), int(s)
-    return sum(a in SUITE_ARMS for a in arms) * secs + sum(ARM_BOUND_S.get(a, 0) for a in arms if a in ARM_BOUND_S) + INSTALL_S
+    if any(x not in SUITE_ARMS and x not in ARM_BOUND_S for x in arms):   # MUST 24: an arm with no bound is refused, never free (an unknown arm used to add 0 s and let a token end before its job)
+        raise Refused("ARMS_BAD", "ARMS names an arm that has no time bound")
+    return sum(x in SUITE_ARMS for x in arms) * secs + sum(ARM_BOUND_S[x] for x in arms if x in ARM_BOUND_S) + INSTALL_S
 
 
 def has_suite_arm(inputs):
@@ -133,7 +143,7 @@ def life_for(inputs, mode):
     life = b + MARGIN_S
     if life > TOKEN_CAP_S:
         raise Refused("LIFE_OVER_CAP", "the arm budget plus margin is over the 24 h token cap")
-    reason = ("%s mode, arms '%s': budget %d s by the box-job.sh formula (suite arms x ARM_SECS %s, serial 1800, cache 2700, import 5400, upgrade 3600, plus %d s of installs and finalize) "
+    reason = ("%s mode, arms '%s': budget %d s by the box-job.sh formula (suite arms x ARM_SECS %s, serial 1800, cache 2700, import 5400, upgrade 3600, latency 900, plus %d s of installs and finalize) "
               "plus %d s margin, one box for the row" % (mode, inputs.get("ARMS", ""), b, inputs.get("ARM_SECS", "unset"), INSTALL_S, MARGIN_S))
     return life, reason
 

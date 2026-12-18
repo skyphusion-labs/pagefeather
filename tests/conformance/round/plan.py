@@ -121,7 +121,7 @@ def make_plan(tag, sha, mode, kinds=None, other_users_hyperdrive=K.OTHER_USERS_H
 # ---- the check any plan dict must pass -------------------------------------------------------------------------------
 def validate_plan(plan):
     """Raises Refused with the FIRST problem. Fixed codes: PLAN_SHAPE, TAG_BAD, JOB_UNKNOWN, JOB_DUPLICATE, STEM_BAD, PF_SHA_MISSING, SHA_BAD, SHA_MIXED,
-    AZURE_NO_HOST, HOST_ON_NON_AZURE, HOST_DENIED, HOST_NOT_FIXED, HOST_WRONG_LANE, LIFE_*, CAP_*."""
+    AZURE_NO_HOST, HOST_ON_NON_AZURE, HOST_DENIED, HOST_NOT_FIXED, HOST_WRONG_LANE, INPUT_UNKNOWN, ARMS_BAD, LIFE_*, CAP_*."""
     if not isinstance(plan, dict) or not isinstance(plan.get("jobs"), list) or not plan["jobs"] or not isinstance(plan.get("lanes"), dict):
         raise Refused("PLAN_SHAPE", "the plan has no jobs or no lanes")
     tag = parse_tag(plan.get("round"))
@@ -139,6 +139,10 @@ def validate_plan(plan):
         if j.get("lane") != k.lane or j.get("box") != stem_of(tag, k.lane, k.n) or K.STEM_RE.fullmatch(j.get("box") or "") is None:
             raise Refused("STEM_BAD", "the box stem is not the fixed stem of this job", name)
         i = j["inputs"]
+        if set(i) - K.INPUT_KEYS:   # MUST 1, 6: no dispatcher value, B, SITES, LEVELS, SECONDS or LOAD_MODE reaches a box job
+            raise Refused("INPUT_UNKNOWN", "a job input is not one the planner writes", name)
+        if K.LATENCY_ARM in str(i.get("ARMS", "")).split() and K.LATENCY_ARM not in k.arms.split():   # MUST 9: the arm is on the four jobs kinds.FIXED names, never the upgrade or import jobs
+            raise Refused("ARMS_BAD", "the latency arm is on a job that kinds.FIXED does not give it", name)
         if "PF_SHA" not in i or i["PF_SHA"] in (None, ""):
             raise Refused("PF_SHA_MISSING", "PF_SHA missing", name)
         if not S.is_sha(i["PF_SHA"]):
