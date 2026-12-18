@@ -110,7 +110,8 @@ The subject says what changed. The body says why.
 Run `deploy/tests/precheck.sh` before each push. It runs a few fast checks offline, in seconds.
 The full suite runs in GitHub Actions on the pull request. Its commands are in [the CI workflow](.github/workflows/ci.yml).
 
-You do not need to run slow suites on your machine. That means mutation runs, box tests,
+You give your own time to this project. Your machine, money and electricity should not run our
+tests too. So you do not need to run slow suites on your machine. That means mutation runs, box tests,
 render tests and long suites. GitHub Actions runs them on your pull request, and the
 maintainers read the results and tell you about any finding. To test the files you changed, run only the one or
 two targeted test scripts that cover them, for example
