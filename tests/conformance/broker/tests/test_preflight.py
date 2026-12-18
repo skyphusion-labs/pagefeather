@@ -95,7 +95,7 @@ class Preflight(B4Case):
 
     def test_a_refusal_code_holds_fixed_words_never_an_api_value(self):
         self.arm(); self.with_sleeps()
-        self.api["kv"].append({"id": H("9"), "title": "tok-AKIA0123456789SECRET"})   # a value-like object name the account does not baseline
+        self.api["kv"].append({"id": H("9"), "title": "tok-VALUELIKE0123456789SECRET"})   # a value-like object name the account does not baseline
         self.api["zones"] = None
         self.routes = routes_for(dict(self.api, zones=[{"id": H("e"), "name": "z.site"}]), b.JOB_ACCT, None)
         self.routes[("GET", b.token_path("account", "verify", b.JOB_ACCT))] = ok({"id": H("7"), "status": "active"})

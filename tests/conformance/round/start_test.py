@@ -734,7 +734,7 @@ check("FW_RG_UNSET is found in the preflight: zero requests, nothing minted, no 
 
 # ============ 7b. a broker refusal names its check in fixed words (pagefeather#3060) ================================================
 def _refuse(**k):
-    raise b.Refused("API VALUE tok-AKIA0123456789SECRET", **k)
+    raise b.Refused("API VALUE tok-VALUELIKE0123456789SECRET", **k)
 for code, want in (("not-at-baseline unreadable-zones left", "not-at-baseline unreadable-zones left"), (None, None), ("Not-At-Baseline", None), ("has api_value", None), ("a " * 30, None)):
     try:
         T.guard("preflight", _refuse, **({} if code is None else {"code": code}))
