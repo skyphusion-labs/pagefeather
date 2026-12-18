@@ -38,10 +38,19 @@ Dispatch from `main`. The `conformance` environment accepts the `main` branch on
 | `mode` | `canary`, `round` | `canary` cuts each suite arm (`wp`, `wc`, `wc-api`) at 1800 s; the upgrade and import arms keep their own bounds. `round` gives each suite arm 14400 s (`ARM_SECS` in `tests/conformance/round/kinds.py`). The form offers exactly these two (a test pins them to the modes `plan.py` accepts, #3049); any other value is `MODE_BAD`. |
 | `kinds` | empty, or a comma list | Empty means all nine. A subset keeps the fixed order and the same box names. The nine are `p-approach-a`, `p-paid-dosql`, `p-upgrade-a`, `p-upgrade-paid-dosql`, `w-kind-a`, `w-b-dosql`, `w-site-import`, `w-upgrade-kind-a` and `w-upgrade-b-dosql` (`FIXED` in `kinds.py`). The two b-dosql conformance kinds run the `wp` arm only (section 1). |
 
+### What the account must hold before a round
+
+The test accounts are disposable (Conrad, 2026-12-18). Anything else on them may be wiped. A round needs these residents on the job account, and no others:
+
+- `pf-purge-budget`, the account purge budget Worker. When it is absent, deploy it from `deploy/purge-budget/wrangler.template.toml`. A box job reads it and refuses to make a stack when it does not read as present (`box-job.sh`). A box never creates it, and COLLECT never deletes it.
+- The R2 fixture object `wp-test-fixtures/sample-store/20261112-e84daed3e686.sql.gz`. It cannot be made again: its source, `wpref-mysql`, is retired. Never delete the bucket `wp-test-fixtures`.
+- The five sprint servers `mr1214p-mysql-1`, `mr1214p-mysql-2`, `mr1214w-mysql-1`, `mr1214w-mysql-2` and `mr1214w-mysql-3`. Make them from `deploy/azure-mysql` (see its README, "A second, separate server").
+
 ### Where to read the result
 
 - START: the `conformance-start` run. A refusal shows as a step and a code in the `START (pins first, then every cloud call)` step, and job `notify` opens an issue titled `conformance START refused: <CODE>`. A `gate` failure shows in job `gate`.
 - COLLECT: the `conformance-collect` runs. The pass output is the artifact `collect-out` (7 days). A refusal writes a refusal artifact and opens an issue titled `conformance COLLECT refused: secret check` (section 12 lists the others).
+- A box that is kept shows as one log line in the COLLECT run: `COLLECT kept <stem> <item>=<CODE> ...`. For a Cloudflare sweep that was not clean it reads `COLLECT kept <stem> cf=CF_NOT_CLEAN detail=<words>`. The words are the fixed baseline refusal words of that pass. They are not saved in the state. A word set that is not in the fixed form reads `other`.
 - The rows: the results PR that job `results-pr` opens. It may change only `docs/results.md` and the README block.
 
 ### Reading a refusal code
@@ -272,7 +281,7 @@ The lead's duty while a round is open (MUST 28, no outside alert yet): see "Open
 | KEPT or LEFT BEHIND | `teardown.py` read-back and the final listing | `kept:<CODE>`, `LEFTOVERS` | retried each run; past 3 tries the round holds and one issue names the items (`KEPT_PAST_LIMIT`) |
 | scan hit | broker `scan_outputs` | `SCAN_HIT` | outputs stay in R2; family names and counts only; issue |
 | token not proven 404 | `teardown.revoke` | `REVOKE_NOT_PROVEN` | nothing fetched; box KEPT |
-| D1 unreadable | broker sweep read | `CF_NOT_CLEAN` | KEPT |
+| Cloudflare sweep not clean (for example D1 unreadable) | broker sweep read | `CF_NOT_CLEAN`, with `detail=<words>` on the kept line | KEPT |
 | deadline passed | `collect.run_collect` | `DEADLINE` | teardown without reading the box; row "deadline" |
 | START killed mid-run | stems in planned/minted/created | `START_KILLED` | sweep by name; issue |
 | bad record or state | `record.py`, `cstate.py` | `RECORD_MAC`, `RECORD_REPLAY`, `MULTI_OPEN`, ... | reported, never acted on |
