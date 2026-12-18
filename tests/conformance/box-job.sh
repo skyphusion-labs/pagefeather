@@ -883,13 +883,13 @@ upgrade_redeploy() {  # upgrade_redeploy <site> <tag>: the release under test ($
   return $rc
 }
 upgrade_old_add() {  # c15 (p-upgrade-a, 2026-12-16 18:11Z): the old release's grants guard answered HTTP 404 right after the deploy (a workers.dev propagation race; the old release cannot change). Only that exact refusal in the add log earns one more add after 30 s (deploy.sh: run the deploy again to carry on); any other failure, or a second failure, is today's STOP. ernst review 6379340184: on a MySQL tier the failed add stopped the tier and removed the site (failed_site_remove), so the retry first needs (F1) the tier.stop THIS add wrote cleared, and only once (F2) the remove is read back as finished: the site is out of ADDED (addsite and failed_site_remove keep that list; it is never hand-edited here). A remove that did not finish means no second add, and finalize removes the site
-  local rc la=$O/add-$SITE_WP.log pre_stop=0 jl
+  local rc la=$O/add-$SITE_WP.log pre_stop=0 jl ADD_CLASS1   # ADD_CLASS1 is local: addsite reads it only during THIS call
   if [ -e "$ROOT/tier.stop" ]; then pre_stop=1; fi
   DEPLOY_TREE=$PFD_OLD addsite "$SITE_WP" wc; rc=$?
   [ "$rc" != 0 ] || return 0
   if grep -qF 'grants guard: GET /_sqlimport?grants=1 answered HTTP 404 after' "$la" 2>/dev/null; then
     cp "$la" "$la.attempt1" 2>/dev/null
-    jl="site add $SITE_WP failed (exit $rc)"
+    ADD_CLASS1=$(add_log_class "$la.attempt1"); jl="site add $SITE_WP failed (exit $rc) class=$ADD_CLASS1"   # the first add's own line has no class1=; the second add's line carries class1=
     log "arm upgrade: the old-release add (attempt 1) exited $rc on the grants guard 404 (propagation race; first log kept as add-$SITE_WP.log.attempt1)"
     case " $ADDED " in *" $SITE_WP "*)
       if mysql_tier; then log "arm upgrade: the site $SITE_WP is still in the added list (its remove after the failed add did not finish): no second add; finalize removes it"; return "$rc"; fi ;;
@@ -1040,6 +1040,24 @@ open(os.environ["ROOT"] + "/fixture.url", "w").write(u)
 PY
 curl -q -fsS -o "$ROOT/sample-store.sql.gz" -K <(printf 'url = "%s"\n' "$(cat "$ROOT/fixture.url")") && rm -f "$ROOT/fixture.url" && log "fixture fetched $(wc -c < "$ROOT/sample-store.sql.gz") bytes" || { log "fixture fetch FAILED"; exit 16; }
 
+add_log_class() {  # <add log>: ONE word from a FIXED list that names why a site add failed; the box log line is public, so no log text ever reaches it (no host, account id, secret or URL). grants-404 | grants-5xx | grants-other | wrangler | mysql | timeout | empty | other (pagefeather#3026)
+  local f=$1 g l low re='answered HTTP ([0-9][0-9][0-9]) after'
+  l=$(grep -a -v '^[[:space:]]*$' "$f" 2>/dev/null | tail -n 1 | tr -d '\r')
+  [ -n "$l" ] || { echo empty; return 0; }
+  # the grants guard is not the last line of the log (deploy.sh prints its own REFUSED line after it), so it is read from the whole log
+  g=$(grep -a '^grants guard: GET /_sqlimport?grants=1 answered HTTP' "$f" 2>/dev/null | tail -n 1)
+  if [ -n "$g" ] && [[ $g =~ $re ]]; then
+    case ${BASH_REMATCH[1]} in 404) echo grants-404;; 5*) echo grants-5xx;; *) echo grants-other;; esac; return 0
+  fi
+  if grep -aq '^grants guard: ' "$f" 2>/dev/null || grep -aqF 'the MySQL user is REFUSED (the grants guard' "$f" 2>/dev/null; then echo grants-other; return 0; fi
+  low=$(printf '%s' "$l" | tr '[:upper:]' '[:lower:]')
+  case $low in
+    *wrangler*|*'[error]'*|*'cloudflare api'*) echo wrangler;;
+    *mysql*|*'error 1'[0-9][0-9][0-9]*|*'error 2'[0-9][0-9][0-9]*|*'access denied'*) echo mysql;;
+    *'timed out'*|*timeout*|*etimedout*) echo timeout;;
+    *) echo other;;
+  esac
+}
 addsite() {  # addsite <site> <suite>
   local s=$1 suite=$2 line="" t="" arm=""
   case $s in "$SITE_WP") t=WP; arm="wp";; "$SITE_WC") t=WC; arm="wc";; "$SITE_WCAPI") t=WCAPI; arm="wc-api";; esac
@@ -1068,7 +1086,7 @@ addsite() {  # addsite <site> <suite>
   if [ $rc = 0 ] && standalone; then   # the positive control for the state read-back at teardown (MUST 13): the probe must SEE the state now
     [ "$(state_code "$s")" = 200 ] || { log "state probe: the state object of $s does not read 200 after the deploy: a 404 at teardown would prove nothing"; jobfail "state probe has no positive control on $s"; }
   fi
-  [ $rc = 0 ] || jobfail "site add $s failed (exit $rc)"
+  [ $rc = 0 ] || jobfail "site add $s failed (exit $rc) class=$(add_log_class "$O/add-$s.log")${ADD_CLASS1:+ class1=$ADD_CLASS1}"   # pagefeather#3026: the class word is the only channel for the add log's cause
   # RV-1685 m1, m4: on a MySQL tier ANY failed or refused add stops the tier (deploy/wfp/site answers 2 after it removed a refused
   # site, 1 when that remove did not finish, 42 only inside site.sh; the exit code is not the test) and the site comes down NOW
   if [ $rc != 0 ] && mysql_tier; then : > "$ROOT/tier.stop"; failed_site_remove "$s"; fi
