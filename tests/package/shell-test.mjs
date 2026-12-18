@@ -38,6 +38,9 @@ const go = async (argv, env = {}, subcommands) => {
   ok('site --help prints the site usage and exits 0', sh.code === 0 && /site add/.test(sh.out), sh.out);
   const oh = await go(['onboard', '--help']);
   ok('onboard --help names azure, external and planetscale as providers, not vultr', oh.code === 0 && /<azure\|external\|planetscale>/.test(oh.out) && !/vultr\|/.test(oh.out) && !/\|vultr/.test(oh.out), oh.out);
+  ok('npm Azure help names the actual no-clone prerequisites', oh.code === 0 &&
+    oh.out.includes('MySQL client') && oh.out.includes('AZ_MYSQL_HOST') &&
+    oh.out.includes('--placement azure:<region>') && !/real run needs a clone/i.test(oh.out), oh.out);
 }
 
 {
