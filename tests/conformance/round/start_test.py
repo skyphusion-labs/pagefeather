@@ -732,6 +732,21 @@ finally:
     FW.AZURE_RESOURCE_GROUPS[srv] = keep
 check("FW_RG_UNSET is found in the preflight: zero requests, nothing minted, no lock taken", isinstance(res, T.Stop) and res.code == "FW_RG_UNSET" and w.calls == 0 and not w.r2 and not w.tokens)
 
+# ============ 7b. a broker refusal names its check in fixed words (pagefeather#3060) ================================================
+def _refuse(**k):
+    raise b.Refused("API VALUE tok-AKIA0123456789SECRET", **k)
+for code, want in (("not-at-baseline unreadable-zones left", "not-at-baseline unreadable-zones left"), (None, None), ("Not-At-Baseline", None), ("has api_value", None), ("a " * 30, None)):
+    try:
+        T.guard("preflight", _refuse, **({} if code is None else {"code": code}))
+        res = None
+    except T.Stop as e:
+        res = e
+    check("a b.Refused with code %r gives BROKER_REFUSED with detail %r and never the exception text" % (code, want),
+          isinstance(res, T.Stop) and res.code == "BROKER_REFUSED" and res.detail == want and "AKIA" not in str(res.detail))
+buf = io.StringIO()
+LS.Out(stream=buf, summary_path="").refuse("preflight", "BROKER_REFUSED", "not-at-baseline unreadable-zones unreadable-vectorize left")
+check("the log line carries the whole fixed-word detail", buf.getvalue() == "REFUSED step=preflight code=BROKER_REFUSED detail=not-at-baseline unreadable-zones unreadable-vectorize left\n")
+
 # ============ 8. the source ====================================================================================================
 src = "".join(open(os.path.join(HERE, f)).read() for f in ("start.py", "logsafe.py", "fw.py", "store.py"))
 check("no set -x, no curl -v, no response dump in START", not re.search(r"set -x|curl -v|--verbose", src))

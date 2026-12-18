@@ -38,6 +38,94 @@ class Preflight(B4Case):
         with self.assertRaises(b.Refused, msg=why) as cm: self.run_pf()
         return str(cm.exception)
 
+    # ---- pagefeather#3060: a transient list read is retried, a refusal names its check in fixed words ----
+    def with_sleeps(self):
+        self.sleeps = []
+        b.SLEEP = lambda s: self.sleeps.append(s)   # injectable: no test waits
+
+    def arm_kind_answers(self, kind, answers):
+        """answers: a list, or a function of the account's real list answer (so a test can end a run of failures with the true list)."""
+        self.arm(); self.with_sleeps()
+        self.routes[("GET", b.list_path(kind))] = list(answers(self.api[kind]) if callable(answers) else answers)
+
+    def test_a_list_read_that_fails_once_then_answers_passes_the_preflight(self):
+        for first in ((503, {}), (0, {}), (429, {}), (500, {})):
+            with self.subTest(first=first[0]):
+                self.arm_kind_answers("zones", lambda real, first=first: [first, ok(real)])
+                self.run_pf()
+                self.assertEqual(self.sleeps, [2])
+                self.assertEqual(len([c for c in b.cf.calls if c[2] == b.list_path("zones")]), 2)
+
+    def test_two_failures_then_an_answer_back_off_two_then_six_seconds(self):
+        self.arm_kind_answers("queues", lambda real: [(0, {}), (503, {}), ok(real)])
+        self.run_pf()
+        self.assertEqual(self.sleeps, [2, 6])
+
+    def test_a_list_that_fails_all_three_tries_is_unreadable_and_the_refusal_names_the_kind(self):
+        self.arm_kind_answers("zones", [(503, {})])   # the last answer repeats
+        with self.assertRaises(b.Refused) as cm: self.run_pf()
+        self.assertEqual(cm.exception.code, "not-at-baseline unreadable-zones")
+        self.assertEqual(len([c for c in b.cf.calls if c[2] == b.list_path("zones")]), 3)   # three tries, no more
+        self.assertEqual(self.sleeps, [2, 6])
+
+    def test_a_client_error_is_not_retried(self):
+        self.arm_kind_answers("zones", [(404, {})])
+        with self.assertRaises(b.Refused) as cm: self.run_pf()
+        self.assertEqual(cm.exception.code, "not-at-baseline unreadable-zones")
+        self.assertEqual(len([c for c in b.cf.calls if c[2] == b.list_path("zones")]), 1)
+        self.assertEqual(self.sleeps, [])
+
+    def test_retry_after_is_honored_and_cut_at_thirty_seconds(self):
+        for ra, want in ((10, 10), (1, 2), (999, 30)):
+            with self.subTest(retry_after=ra):
+                self.arm_kind_answers("zones", lambda real: [(429, {}), ok(real)])
+                inner = FakeCF(self.routes)
+                def cf(tok, method, path, body=None, _i=inner):
+                    r = _i(tok, method, path, body); b._RA.v = ra if r[0] == 429 else None; return r
+                b.cf = cf
+                b.preflight()
+                self.assertEqual(self.sleeps, [want])
+
+    def test_the_r2_usage_and_d1_info_reads_are_retried_too(self):
+        self.arm(); self.with_sleeps()
+        self.routes[("GET", b.R2_USAGE_PATH % (b.JOB_ACCT, "resbucket"))] = [(503, {}), ok({"objectCount": 3})]
+        self.routes[("GET", b.D1_INFO_PATH % (b.JOB_ACCT, "d1-uuid-0001"))] = [(0, {}), ok({"num_tables": 4})]
+        self.run_pf()
+        self.assertEqual(self.sleeps, [2, 2])
+
+    def test_a_refusal_code_holds_fixed_words_never_an_api_value(self):
+        self.arm(); self.with_sleeps()
+        self.api["kv"].append({"id": H("9"), "title": "tok-AKIA0123456789SECRET"})   # a value-like object name the account does not baseline
+        self.api["zones"] = None
+        self.routes = routes_for(dict(self.api, zones=[{"id": H("e"), "name": "z.site"}]), b.JOB_ACCT, None)
+        self.routes[("GET", b.token_path("account", "verify", b.JOB_ACCT))] = ok({"id": H("7"), "status": "active"})
+        self.routes[("GET", b.token_path(b.JOB_TOKEN_SHAPE, "groups", b.JOB_ACCT))] = ok([{"id": "g1", "name": "Workers Scripts Write", "scopes": [b.ACCT_SCOPE]}])
+        self.routes[("GET", b.list_path("vectorize"))] = (503, {})
+        with self.assertRaises(b.Refused) as cm: self.run_pf()
+        self.assertEqual(cm.exception.code, "not-at-baseline unreadable-vectorize left")
+        self.assertNotIn("AKIA", cm.exception.code)   # the exception TEXT may name it; the code never does
+        self.assertRegex(cm.exception.code, r"^[a-z0-9-]+( [a-z0-9-]+)*$")
+
+    def test_each_other_preflight_refusal_has_its_fixed_word(self):
+        self.arm()
+        b.INPUTS.pop("vultr.key", None)
+        self.assertEqual(self.refuses_code("an input is missing"), "inputs")
+        self.arm(); b.vultr_leftovers = lambda stem=None: {"instances": ["x"], "firewall_groups": []}
+        self.assertEqual(self.refuses_code("a Vultr leftover"), "vultr-leftover")
+        self.arm(); b.RECEIPT["data"] = None
+        self.assertEqual(self.refuses_code("no receipt"), "receipt")
+
+    def refuses_code(self, why):
+        with self.assertRaises(b.Refused, msg=why) as cm: self.run_pf()
+        return cm.exception.code
+
+    def test_baseline_refusal_code_words(self):
+        rep = {"unreadable": ["r2count resbucket", "do", "ca_certs"], "to_delete": {"kv": ["a"]}, "left": {}, "missing": {}, "modified": [], "dependent": {},
+               "hyperdrive_guard": {"before": {"bad": [], "unreadable": False}, "after": {"bad": ["abcd1234"], "unreadable": False}}}
+        self.assertEqual(b.baseline_refusal_code(rep), "not-at-baseline unreadable-ca-certs unreadable-do unreadable-r2count to-delete hyperdrive-guard")
+        rep["unreadable"] = ["made_up_kind secret-name"]; rep["to_delete"] = {}; rep["hyperdrive_guard"] = {"before": {"bad": [], "unreadable": False}}
+        self.assertEqual(b.baseline_refusal_code(rep), "not-at-baseline unreadable-other")
+
     def test_each_lane_passes_and_deletes_nothing(self):
         for lane in ("p", "w"):
             self.lane(lane)

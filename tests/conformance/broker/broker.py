@@ -485,7 +485,11 @@ def load_azure_admin(host):
     return kv
 
 
+_RA = threading.local()   # the Retry-After seconds of the last HTTP answer on this thread (None when it had none): cf_read reads it right after the call
+
+
 def http(method, url, headers, body=None, timeout=60):
+    _RA.v = None
     data = json.dumps(body).encode() if body is not None else None
     h = dict(headers)
     h["User-Agent"] = UA
@@ -496,6 +500,8 @@ def http(method, url, headers, body=None, timeout=60):
         with urllib.request.urlopen(r, timeout=timeout) as x:
             return x.status, json.loads(x.read() or b"{}")
     except urllib.error.HTTPError as e:
+        ra = e.headers.get("Retry-After") if e.headers is not None else None
+        _RA.v = int(ra) if isinstance(ra, str) and ra.strip().isdigit() and len(ra.strip()) <= 6 else None
         try:
             return e.code, json.loads(e.read() or b"{}")
         except Exception:
@@ -506,6 +512,20 @@ def http(method, url, headers, body=None, timeout=60):
 
 def cf(tok, method, path, body=None):
     return http(method, CF_API + path, {"Authorization": "Bearer " + tok}, body)
+
+
+RETRY_TRIES, RETRY_BACKOFF, RETRY_AFTER_MAX = 3, (2, 6), 30   # pagefeather#3060: a transient read failure must not halt a round
+
+
+def cf_read(tok, path):
+    """An idempotent GET read with a bounded retry (never a POST or DELETE): on code 0 (no answer), 429 or 5xx, at most RETRY_TRIES tries, SLEEP 2 s then 6 s, longer when the answer
+    says Retry-After (cut at 30 s). A read still failing after the last try returns that failure, so the list stays unreadable and the diff stays not clean."""
+    for i in range(RETRY_TRIES):
+        c, d = cf(tok, "GET", path)
+        if not (c == 0 or c == 429 or 500 <= c <= 599) or i == RETRY_TRIES - 1:
+            return c, d
+        ra = getattr(_RA, "v", None)
+        SLEEP(max(RETRY_BACKOFF[i], min(ra, RETRY_AFTER_MAX)) if isinstance(ra, int) else RETRY_BACKOFF[i])
 
 
 def ps(cred, method, path, body=None):
@@ -588,15 +608,15 @@ def inventory(tok, mint=None, lb=None):
     for kind in LIST_PATHS:
         if kind == "acct_tokens":
             continue  # no lane is on a user-token account (MUST 8): there is no second token list
-        c, d = cf(mint if (kind in ("tokens", "acct_tokens") and mint) else tok, "GET", list_path(kind))
+        c, d = cf_read(mint if (kind in ("tokens", "acct_tokens") and mint) else tok, list_path(kind))
         inv[kind] = parse_list(kind, c, d)
     inv["r2count"], inv["d1info"] = {}, {}
     for b in sorted((lb or {}).get("r2", {})):
-        c, d = cf(tok, "GET", R2_USAGE_PATH % (JOB_ACCT, q(b)))
+        c, d = cf_read(tok, R2_USAGE_PATH % (JOB_ACCT, q(b)))
         r = d.get("result") if c == 200 and isinstance(d, dict) else None
         inv["r2count"][b] = _count(r.get("objectCount")) if isinstance(r, dict) else None
     for u in sorted((lb or {}).get("d1", {})):
-        c, d = cf(tok, "GET", D1_INFO_PATH % (JOB_ACCT, q(str(u))))
+        c, d = cf_read(tok, D1_INFO_PATH % (JOB_ACCT, q(str(u))))
         r = d.get("result") if c == 200 and isinstance(d, dict) else None
         inv["d1info"][u] = _count(r.get("num_tables")) if isinstance(r, dict) else None
     return inv
@@ -2406,6 +2426,42 @@ def load_receipt(path):
         raise Refused("the preflight receipt is unreadable")
 
 
+class _coded:
+    """Every Refused raised inside the block that has no code yet gets `code` (a fixed word of the preflight, pagefeather#3060)."""
+
+    def __init__(self, code):
+        self.code = code
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, et, ev, tb):
+        if isinstance(ev, Refused) and getattr(ev, "code", None) is None:
+            ev.code = self.code
+        return False
+
+
+_UNREADABLE_WORDS = frozenset(k.replace("_", "-") for k in LIST_PATHS) | {"r2count", "d1info", "other"}
+
+
+def baseline_refusal_code(rep):
+    """The fixed words of a not-at-baseline refusal: `not-at-baseline`, then each non-empty why key (underscore written as a hyphen), and for `unreadable` one `unreadable-<kind>` word per unreadable list
+    (a kind name from LIST_PATHS, or r2count or d1info with the bucket or database name cut off; anything else reads `other`). Never an API value or an object name (MUST 25e)."""
+    words = ["not-at-baseline"]
+    for k in ("unreadable", "to_delete", "left", "missing", "modified", "dependent", "hyperdrive_guard"):
+        v = rep.get(k)
+        if k == "hyperdrive_guard":
+            v = any(g.get("bad") or g.get("unreadable") for g in (v or {}).values() if isinstance(g, dict))
+        if not v:
+            continue
+        if k == "unreadable":
+            for u in sorted({(str(x).split(" ")[0]).replace("_", "-") for x in v}):
+                words.append("unreadable-" + (u if u in _UNREADABLE_WORDS else "other"))
+        else:
+            words.append(k.replace("_", "-"))
+    return " ".join(words)
+
+
 def preflight():
     """Everything is read BEFORE the first box (MUST 4): the lane, the receipt, the inputs, the kinds, the Vultr leftovers of this lane, the tokens of an earlier run, the whole job account
     against the baseline (the broker's own diff, no sweep, with the Hyperdrive guard)."""
@@ -2414,10 +2470,12 @@ def preflight():
     par.check_not_halted(RUN_ROOT, JOB_ACCT)
     for nm in REQUIRED_INPUTS:
         if not inp_has(nm):
-            raise Refused("missing or empty input: %s" % nm)
-    check_receipt(RECEIPT["data"])
-    kinds = load_kinds_checked()   # the bytes the preflight hashed (MUST 21)
-    validate_kinds_static(kinds)
+            raise Refused("missing or empty input: %s" % nm, code="inputs")
+    with _coded("receipt"):
+        check_receipt(RECEIPT["data"])
+    with _coded("kinds"):
+        kinds = load_kinds_checked()   # the bytes the preflight hashed (MUST 21)
+        validate_kinds_static(kinds)
     rin = RECEIPT["inner"]
     assign_ = load_json("assign.json", {})
     for j_, stem_ in sorted(rin["boxes"].items()):   # ernst #2665 SHOULD 4: a job's host is checked here, not at the mint (a mint refusal halts every lane on the account)
@@ -2425,37 +2483,41 @@ def preflight():
             continue
         kind_ = assign_.get(j_) if isinstance(assign_, dict) else None   # the lead's kind name of the job (assign.json, as gate() reads it): rin["kinds"] holds the receipt's SITE_KIND, several kinds share one, so it never keys kinds.json
         if not isinstance(kind_, str) or kind_ not in kinds:
-            raise Refused("job %s (box %s) has no kind in assign.json that kinds.json defines (assigned %r): refused at the start, before any mint" % (j_, stem_, kind_))
+            raise Refused("job %s (box %s) has no kind in assign.json that kinds.json defines (assigned %r): refused at the start, before any mint" % (j_, stem_, kind_), code="kinds")
         cfg_ = kinds[kind_]
         if isinstance(cfg_, dict) and cfg_.get("azure") is True:
-            par.host_for_box(rin, stem_)   # Refused: an azure job with no sprint host
+            with _coded("azure-host"):
+                par.host_for_box(rin, stem_)   # Refused: an azure job with no sprint host
         elif j_ in (rin.get("hosts") or {}):
-            raise Refused("job %s (box %s) has a database host and its kind %r is not azure" % (j_, stem_, kind_))
+            raise Refused("job %s (box %s) has a database host and its kind %r is not azure" % (j_, stem_, kind_), code="azure-host")
     if any(c.get("azure") for c in kinds.values()):
         mine = lane_azure_hosts()
         if not mine:
-            raise Refused("an azure kind and no job of this lane has a sprint database host in the receipt (MUST 17)")
+            raise Refused("an azure kind and no job of this lane has a sprint database host in the receipt (MUST 17)", code="azure-host")
         for h_ in mine:
-            load_azure_admin(h_)
+            with _coded("azure-host"):
+                load_azure_admin(h_)
     load_results_bucket()
     ALLOW = load_allow()
     lb = load_lead_baselines()
-    par.check_hyperdrive_room(LANES, JOB, len(lb["hyperdrive"]))   # MUST 9 (ernst #2559 finding 10): the caps fit in the FREE configs, 25 minus the resident ones
+    with _coded("hyperdrive-room"):
+        par.check_hyperdrive_room(LANES, JOB, len(lb["hyperdrive"]))   # MUST 9 (ernst #2559 finding 10): the caps fit in the FREE configs, 25 minus the resident ones
     _s3()
     mint, sweep = readtok("mint.tok"), readtok("sweep.tok")
     OWN_IDS = own_token_ids(mint, sweep)
     BASE_TOKEN_IDS = set(lb["tokens"]["ids"])
     # r2: recovery first (SHOULD 2): a killed broker's tokens are ended before the Vultr leftover read can refuse the start
     if not recover_tokens():
-        raise Refused("a token of an earlier run is not confirmed deleted")
-    lv = vultr_leftovers()
+        raise Refused("a token of an earlier run is not confirmed deleted", code="token-not-deleted")
+    with _coded("vultr-leftover"):
+        lv = vultr_leftovers()
     if any(lv[k] for k in lv):
-        raise Refused("Vultr shows %s* leftovers or is unreadable: %s" % (PREFIX, json.dumps(lv)))
+        raise Refused("Vultr shows %s* leftovers or is unreadable: %s" % (PREFIX, json.dumps(lv)), code="vultr-leftover")
     GROUPS = cf_groups(mint)
     rep = diff_and_sweep(sweep=False)
     if not rep["clean"]:
         why = {k: rep[k] for k in ("unreadable", "to_delete", "left", "missing", "modified", "dependent", "hyperdrive_guard")}
-        raise Refused("the account is not at baseline before the first box: %s" % json.dumps(why))
+        raise Refused("the account is not at baseline before the first box: %s" % json.dumps(why), code=baseline_refusal_code(rep))
     return kinds
 
 

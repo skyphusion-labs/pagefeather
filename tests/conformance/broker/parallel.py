@@ -57,7 +57,11 @@ RESIDENT_ONLY = ("zones", "ca_certs", "subscriptions", "subdomain", "do", "acct_
 
 
 class Refused(Exception):
-    pass
+    """A refusal. `code` is optional and, when set, a FIXED word list from the code ([a-z0-9-] words, never an API value or an object name): START prints it in the Stop detail (pagefeather#3060)."""
+
+    def __init__(self, *args, code=None):
+        Exception.__init__(self, *args)
+        self.code = code
 
 
 def token_ids_by_name(read_page, name):
