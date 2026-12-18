@@ -190,6 +190,23 @@ class Environment(unittest.TestCase):
 
 
 class Traffic(unittest.TestCase):
+    # #3016: these tests run 1 s steps on whatever host runs CI. How many requests
+    # a step answers depends on how busy that host is, so a cell may read
+    # LOW_SAMPLE instead of MEASURED. That is not what they test. They assert the
+    # property (methods, paths, every cell written and answered) and accept either
+    # state. SAMPLE_FLOOR is not lowered.
+    SAMPLE_STATES = {"MEASURED", "LOW_SAMPLE"}
+
+    def cells_answered(self, text):
+        """Every one of the six cells is written, in a sampled state, with at least one request. Returns the sum of req."""
+        got = L.read_box(text.encode())
+        self.assertEqual(len(got), 6, text)
+        self.assertLessEqual({c["state"] for c in got.values()}, self.SAMPLE_STATES, text)
+        reqs = [int(line.split()[5]) for line in text.splitlines() if line.startswith("cell ")]
+        self.assertEqual(len(reqs), 6, text)
+        self.assertTrue(all(r >= 1 for r in reqs), text)
+        return sum(reqs)
+
     def test_must_4_the_whole_profile_sends_get_requests_only_as_a_guest(self):
         site = Site()
         try:
@@ -200,13 +217,12 @@ class Traffic(unittest.TestCase):
         finally:
             site.shutdown()
         self.assertTrue(ok, text)
-        self.assertGreater(len(site.seen), 100)
+        self.assertEqual(len(text.splitlines()), 6)
+        req = self.cells_answered(text)
+        self.assertGreaterEqual(len(site.seen), req)   # every counted request reached the site, so its method and path are checked below
         self.assertEqual({m for m, _, _, _ in site.seen}, {"GET"})
         for _, path, _, _ in site.seen:
             self.assertNotRegex(path, r"wp-login|wp-admin|add-item|checkout|/cart|admin-ajax|wc-admin|payment_gateways|rest-nonce")
-        self.assertEqual(len(text.splitlines()), 6)
-        got = L.read_box(text.encode())
-        self.assertEqual({c["state"] for c in got.values()}, {"MEASURED"})
 
     def test_must_4_the_routes_send_what_the_docs_say(self):
         site = Site()
@@ -303,7 +319,7 @@ class Traffic(unittest.TestCase):
         finally:
             site.shutdown()
         self.assertTrue(ok, text)
-        self.assertEqual({c["state"] for c in L.read_box(text.encode()).values()}, {"MEASURED"})
+        self.cells_answered(text)
         self.assertFalse([p for _, p, _, _ in site.seen if "wc/store" in p.replace("%2F", "/")])   # the plain path asks the Store API nothing
 
     def test_a_store_api_with_no_purchasable_product_is_ARM_FAILED_on_the_woo_1_path_and_says_so(self):
