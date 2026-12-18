@@ -22,6 +22,7 @@ import classify as C  # noqa: E402
 import collect as CO  # noqa: E402
 import collect_io as IO  # noqa: E402
 import collect_main as M  # noqa: E402
+import broker as REALB  # noqa: E402
 import pins  # noqa: E402
 import r2 as R2  # noqa: E402
 import record as REC  # noqa: E402
@@ -525,19 +526,19 @@ class OutsideWorld(unittest.TestCase):
     def test_only_two_named_members_are_read_from_the_output_archive(self):
         d = tempfile.mkdtemp()
         with tarfile.open(os.path.join(d, FakeBroker.RESULTS_TGZ), "w:gz") as t:
-            for name, data in (("./conditions.txt", b"c"), ("job.log", b"j"), ("../evil", b"e"), ("results-wp.json", b"r"), ("big/conditions.txt", b"b")):
+            for name, data in (("./conditions.txt", b"c"), ("../evil", b"e"), ("results-wp.json", b"r"), ("big/conditions.txt", b"b")):
                 ti = tarfile.TarInfo(name)
                 ti.size = len(data)
                 t.addfile(ti, io.BytesIO(data))
             ti = tarfile.TarInfo("link")
             ti.type, ti.linkname = tarfile.SYMTYPE, "/etc/passwd"
             t.addfile(ti)
-            ti = tarfile.TarInfo("conditions.txt")   # a second, oversized member of the same name
+            ti = tarfile.TarInfo("job.log")   # oversized: never read (a repeated name is refused, see test_read_members_refuses_a_repeated_member_name_on_its_own)
             ti.size = IO.MEMBER_MAX + 1
             t.addfile(ti, io.BytesIO(b"x" * (IO.MEMBER_MAX + 1)))
         open(os.path.join(d, FakeBroker.STOP_FILE), "w").write("STOPPED")
-        got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE)
-        self.assertEqual(sorted(got), ["STOP.txt", "conditions.txt", "job.log"])
+        got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, {"STOP.txt", "results/conditions.txt", "results/job.log"})
+        self.assertEqual(sorted(got), ["STOP.txt", "conditions.txt"])
         self.assertEqual(got["conditions.txt"], b"c")
 
     def test_the_app_token_asks_for_one_repo_and_three_permissions_and_is_masked(self):
@@ -620,14 +621,18 @@ class FakeBroker:
                 f.write(b"S")
         else:
             with tarfile.open(os.path.join(dest, self.RESULTS_TGZ), "w:gz") as t:
-                for name, data in self.members.items():
-                    ti = tarfile.TarInfo("./" + name)
+                for name, data in (self.members.items() if isinstance(self.members, dict) else self.members):   # a list of (member name, bytes) can repeat a name
+                    ti = tarfile.TarInfo(name if isinstance(self.members, list) else "./" + name)
                     ti.size = len(data)
                     t.addfile(ti, io.BytesIO(data))
         return {"rc": 0}
 
-    def scan_outputs(self, dest, stem, *, azure, azure_host):
-        return {"decision": "release", "hits": 0, "patterns": {}}
+    def scan_outputs(self, dest, stem, *, azure, azure_host, rec=None):
+        """The REAL broker scan and release decision over the fetched bytes (planted needles only), so the release list and rec are the broker own, not a stub of them."""
+        rec = rec if rec is not None else {}
+        files, hits, pat = REALB.collect_and_scan(dest, rec, REALB.needles(["s" * 20], ["i" * 8]))
+        v = REALB.release_decision(files, hits, pat)
+        return {"decision": v[0], "hits": hits, "patterns": pat, "files": v[1] if v[0] == "release" else []}
 
 
 class Ops(unittest.TestCase):
@@ -726,6 +731,105 @@ class Ops(unittest.TestCase):
                               "kind": "paid-dosql", "arms": ["upgrade"], "files": r["files"]})
         self.assertEqual((end["end"], end["code"], end["rc"]), ("done", "DONE", 0))
         self.assertEqual(r["files"], members)
+
+    def _fetch(self, members):
+        b = FakeBroker(members)
+        with tempfile.TemporaryDirectory() as root:
+            ops = IO.BrokerOps(b, F.TAG, {}, root, arm=None)
+            ops.mark_revoked("cq7k2mp-b04")
+            return ops.fetch_scan("cq7k2mp-b04", "paid-dosql-upg", None)
+
+    def test_a_member_the_scan_held_back_as_unscannable_is_never_read(self):
+        """ernst SHOULD-FIX 1 (pagefeather#2968): a NUL between the characters of a job.log value is held_back_binary, the broker still decides release, and its release list lacks job.log."""
+        nul = b"\0".join(bytes([c]) for c in b"finalize start (job rc 0)") + b"\n"
+        r = self._fetch({"job.log": nul, "conditions.txt": b"job failures: none\n"})
+        self.assertNotIn("job.log", r["files"])
+        self.assertFalse(any(b"\0" in v for v in r["files"].values()))
+        self.assertEqual(r["decision"], "hold")   # a member this round reads was not scannable: hold the row, never classify on a part of it
+        self.assertEqual(r["files"], {})
+        self.assertEqual(r["patterns"], {"unscannable": 1})
+
+    NUL = b"\0".join(bytes([c]) for c in b"finalize start (job rc 0)") + b"\n"
+    CLEAN = b"finalize start (job rc 0)\n"
+
+    def _held_row(self, members):
+        r = self._fetch(members)
+        self.assertEqual((r["decision"], r["files"]), ("hold", {}))
+        self.assertEqual(r["patterns"], {"unscannable": 1})
+
+    def test_a_clean_job_log_then_a_nul_job_log_is_a_hold(self):
+        """pagefeather#3009: a clean alias releases the NAME, so the held check, not the release list, must stop the read of the NUL member."""
+        self._held_row([("job.log", self.CLEAN), ("job.log", self.NUL)])
+
+    def test_a_nul_job_log_then_a_clean_job_log_is_a_hold(self):
+        self._held_row([("job.log", self.NUL), ("job.log", self.CLEAN)])
+
+    def test_a_dot_slash_nul_job_log_with_a_clean_job_log_is_a_hold(self):
+        self._held_row([("./job.log", self.NUL), ("job.log", self.CLEAN)])
+
+    def test_a_clean_double_slash_job_log_with_a_nul_job_log_is_a_hold(self):
+        self._held_row([(".//job.log", self.CLEAN), ("job.log", self.NUL)])
+
+    def test_a_backslash_nul_job_log_with_a_clean_job_log_is_a_hold(self):
+        self._held_row([("job.log", self.CLEAN), (".\\job.log", self.NUL)])
+
+    def _stub_fetch(self, members, rec_patch, released):
+        """A stub broker that RELEASES while naming a member held: the real broker never does (it holds both cases), so only a stub reaches these two guards."""
+        class Lying(FakeBroker):
+            def scan_outputs(self, dest, stem, *, azure, azure_host, rec=None):
+                rec.update(rec_patch)
+                return {"decision": "release", "hits": 0, "patterns": {}, "files": [(n, b"") for n in released]}
+        with tempfile.TemporaryDirectory() as root:
+            ops = IO.BrokerOps(Lying(members), F.TAG, {}, root, arm=None)
+            ops.mark_revoked("cq7k2mp-b04")
+            return ops.fetch_scan("cq7k2mp-b04", "paid-dosql-upg", None)
+
+    def test_a_job_log_named_in_held_back_cap_is_a_hold_even_when_the_stub_releases(self):
+        r = self._stub_fetch({"job.log": self.CLEAN}, {"held_back_cap": ["job.log"]}, ["results/job.log"])
+        self.assertEqual((r["decision"], r["files"]), ("hold", {}))
+
+    def test_a_stop_txt_named_held_is_a_hold_even_when_the_stub_releases(self):
+        r = self._stub_fetch(None, {"held_back_binary": ["STOP.txt"]}, ["STOP.txt"])
+        self.assertEqual((r["decision"], r["files"]), ("hold", {}))
+
+    def test_read_members_refuses_a_repeated_member_name_on_its_own(self):
+        for names in (("job.log", "job.log"), ("./job.log", "job.log"), (".//job.log", "job.log")):
+            with tempfile.TemporaryDirectory() as d:
+                with tarfile.open(os.path.join(d, FakeBroker.RESULTS_TGZ), "w:gz") as t:
+                    for name in names:
+                        ti = tarfile.TarInfo(name)
+                        ti.size = 1
+                        t.addfile(ti, io.BytesIO(b"j"))
+                with self.assertRaises(KRefused) as c:
+                    IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, {"results/job.log"})
+                self.assertEqual(c.exception.code, "MEMBER_DUPLICATE")
+
+    def test_read_members_refuses_a_held_member_on_its_own(self):
+        with tempfile.TemporaryDirectory() as d:
+            with tarfile.open(os.path.join(d, FakeBroker.RESULTS_TGZ), "w:gz") as t:
+                ti = tarfile.TarInfo("job.log")
+                ti.size = 1
+                t.addfile(ti, io.BytesIO(b"j"))
+            for held in ({"job.log"}, {"results/job.log"}, {"./job.log"}, {"STOP.txt"}):
+                with self.assertRaises(KRefused) as c:
+                    IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, {"results/job.log", "STOP.txt"}, held)
+                self.assertEqual(c.exception.code, "MEMBER_HELD")
+
+    def test_the_read_follows_the_release_list_even_when_the_decision_is_release(self):
+        with tempfile.TemporaryDirectory() as d:
+            with tarfile.open(os.path.join(d, FakeBroker.RESULTS_TGZ), "w:gz") as t:
+                for name, data in (("./conditions.txt", b"c"), ("job.log", b"j")):
+                    ti = tarfile.TarInfo(name)
+                    ti.size = len(data)
+                    t.addfile(ti, io.BytesIO(data))
+            open(os.path.join(d, FakeBroker.STOP_FILE), "w").write("S")
+            got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, {"results/job.log"})
+        self.assertEqual(got, {"job.log": b"j"})
+
+    def test_released_job_log_and_conditions_still_reach_classify(self):
+        members = {"job.log": b"finalize start (job rc 0)\n", "conditions.txt": b"job failures: none\n"}
+        r = self._fetch(members)
+        self.assertEqual((r["decision"], r["files"]), ("release", members))
 
     def test_the_rerun_without_a_start_helper_refuses_by_name(self):
         with self.assertRaises(KRefused) as c:

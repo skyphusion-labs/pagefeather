@@ -41,7 +41,7 @@ The [engineering landing](engineering/README.md) indexes research, measurements,
 
 Short pointers:
 
-- [results.md](results.md). Every deploy and test that backs a measured cell.
+- [results.md](results.md). Every deploy and test that backs a measured cell. New runs are files in `docs/results/runs/`.
 - [conformance.md](engineering/conformance.md). How the WordPress and WooCommerce suites are run.
 - [prior-art.md](engineering/prior-art.md). Credit for the projects this work builds on.
 - [limits-engineering.md](engineering/limits-engineering.md). Limits for an engineer or operator only.

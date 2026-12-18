@@ -55,7 +55,7 @@ Do not make a test pass by softening the test. Do not make a test pass by soften
 
 A result is measured only after a real deploy on that plan and a test. A documentation page is not a measurement. A third-party claim is not a measurement.
 
-Record the result in [docs/results.md](docs/results.md). Each row is one deploy and one test run. The columns are Id, Plan, Date (UTC), Wrangler, Command, and Result. Put the command, the date, the Wrangler version, and the result in that row.
+Record a new run in its own file, `docs/results/runs/<issue>-<slug>.md` (the issue number, then a lowercase slug of words joined by hyphens). The file holds one `## ` section, whose heading names `#<issue>`, with the prose and the table of that run. Two pull requests that each add a run then never conflict. Do not add a section to [docs/results.md](docs/results.md); it is the history, and `tests/ci/results_runs.py` fails a new one. Do not keep an index of the run files. The README table reads both. Each row is one deploy and one test run. The columns are Id, Plan, Date (UTC), Wrangler, Command, and Result. Put the command, the date, the Wrangler version, and the result in that row. In a run file, write a path to raw output as text (`docs/results-raw/<dir>/`), not as a relative link.
 
 A row with plan `local` ran in local workerd through `wrangler dev`. It is not a plan result. It does not change a README cell.
 

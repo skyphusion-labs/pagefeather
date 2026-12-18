@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import shutil, io, os, re, subprocess, sys, tarfile, tempfile, unittest
 from _h import b, B4Case, OUT
 
@@ -135,6 +136,60 @@ class Families(B4Case):
         for d in (b'{"password":"***","user":"x"}', b'data: \'{"username":"admin","password":"***"}\',',
                   rb'{"body":"{\"password\":\"***\"}"}', b'[{"password":"***"},{"password":"***"}]'):
             self.assertNotIn("password-assign", self.hits(d), d)
+
+    def test_marker_before_the_bytes_the_redactor_stops_at_does_not_hit(self):
+        # pagefeather#2972 (ernst SHOULD-FIX 5 on #2955). Real redact.py output first, then the scan. SECRET_KV ends a value at " ' whitespace , ; & } ] ) and a backslash;
+        # mask_values replaces a known value wherever it stands, so a full stop or a tag can follow. One row per form: (raw, known value to mask first or None).
+        redact = self._redactor()
+        v = "hunter2hunter2"
+        rows = (
+            ('{"cmd":"mysql --password=%s"}' % v, None),                       # next=quote: a command line inside a JSON string
+            ('["mysql","--password=%s"]' % v, None),                           # quote then bracket
+            ('{"args":["x password=%s]"]}' % v, None),                          # next=bracket then quote
+            ('{"cmd":"mysql --password=%s\\" -u x"}' % v, None),               # next=backslash: the quote escaped inside escaped JSON
+            ('wrong password=%s.\n' % v, v),                                    # next=dot: a known value masked, a sentence ends the line
+            ('wrong password=%s.' % v, v),
+            ('<code>password=%s</code>\n' % v, v),                              # next=lt: a known value masked in HTML
+            ('<p>--password=%s</p>' % v, v),
+        )
+        for raw, known in rows:
+            with self.subTest(raw=raw):
+                if known:
+                    raw, n = redact.mask_values(raw, redact.all_forms([known]))
+                    self.assertEqual(n, 1)
+                redacted, _ = redact.redact_text(raw)
+                self.assertIn("***", redacted)
+                self.assertNotIn(v, redacted)
+                self.assertEqual(self.hits(redacted.encode()), {}, redacted)
+        for d in (b'{"cmd":"mysql --password=***"}', b'["mysql","--password=***"]', b'{"args":["x password=***]"]}', rb'{"cmd":"mysql --password=***\" -u x"}',
+                  b"wrong password=***.\n", b"wrong password=***.", b"<code>password=***</code>\n", b'x password=***", y'):
+            self.assertNotIn("password-assign", self.hits(d), d)
+
+    def test_marker_before_those_bytes_with_a_value_after_it_still_hits(self):
+        # the exemption is the marker as the whole value: a real value after the same byte, or a real value before it, is a hit
+        for d in (b'password=***"hunter2', b'password=***"hunter2"', b'password=***]"x', b'password=***\\x', b'password=***\\"x', b'password=***.hunter2', b'password=***. x',
+                  b'password=***<b>hunter2', b'password=***</b>x', b"password=***'", b"password=***' x", b'password=***"x" y',
+                  b'password=abc"', b'password=abc]"', b'password=abc\\"', b'password=abc.', b'password=abc<', b'password=****"', b'password=**"', b'password=***x"'):
+            self.assertIn("password-assign", self.hits(d), d)
+
+    def test_pattern_hit_names_the_class_of_the_next_byte_only(self):
+        # the diagnostic: a fixed word per hit, never a byte or a value
+        cases = ((b"password=***'x", "squote"), (b"password=***\"x", "quote"), (b"password=***]x", "bracket"), (b"password=***\\x", "backslash"),
+                 (b"password=***.x", "dot"), (b"password=***<x", "lt"), (b"password=***,x", "comma"), (b"password=***;x", "semi"), (b"password=***&x", "amp"),
+                 (b"password='*** x", "space"), (b"password='***", "eol"), (b"password=***x", "other"), (b"password=hunter2", "value"),
+                 (b"password=******'", "squote"))
+        for d, want in cases:
+            with self.subTest(d=d):
+                nxt = {}
+                b.scan_patterns(d, None, nxt)
+                got = nxt.get("password-assign", {})
+                self.assertIn(want, got, (d, got))
+                for k in got:
+                    self.assertIn(k, b.NEXT_CLASSES)
+        rec, pat = {}, {}
+        b.add_patterns(b"password=hunter2secretvalue and password=***'x", b.fam_regexes(), pat, rec)
+        self.assertEqual(rec["pattern_next"]["password-assign"], {"value": 1, "squote": 1})
+        self.assertNotIn(b"hunter2", json.dumps(rec).encode())
 
     def test_marker_tail_widenings_still_hit(self):
         # ernst SHOULD-FIX on #2955 (Closes #2981): each of these must hit.
@@ -436,13 +491,17 @@ class SelfTest(B4Case):
     def test_selftest_goes_red_on_each_class_of_defect(self):
         muts = [
             ("a family regex that cannot match", 'rb"\\b(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://', 'rb"\\bNEVER(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://'),
-            ("the marker tail accepts any byte", '_MARKER_TAIL = rb"(?:[,;})\\]]*(?:\\s|\\Z)|', '_MARKER_TAIL = rb"(?:.*|'),
+            ("the marker tail accepts any byte", '_MARKER_BOUND = rb"[,;})\\]]*(?:\\s|\\Z)"', '_MARKER_BOUND = rb".*"'),
             ("a quoted marker widened to any asterisk run", '(?P<quote>\\\\?[\'\\"])\\*\\*\\*(?P=quote)', '(?P<quote>\\\\?[\'\\"])\\*+(?P=quote)'),
-            ("the quoted marker json tail removed", 'rb"|" + _QUOTED_MARKER_JSON_TAIL + rb")', 'rb"|NEVER" + _QUOTED_MARKER_JSON_TAIL + rb")'),
-            ("quotes in the marker tail class", '_MARKER_TAIL = rb"(?:[,;})\\]]*', '_MARKER_TAIL = rb"(?:[,;})\\\'\\"\\]]*'),
-            ("dot and angle bracket in the marker tail class", '_MARKER_TAIL = rb"(?:[,;})\\]]*', '_MARKER_TAIL = rb"(?:[,;})\\].<]*'),
-            ("any text after the marker name equals", '|&[\\w.%\\[\\]-]+=)"', '|&\\S+=)"'),
-            ("slash and colon in the marker name", '|&[\\w.%\\[\\]-]+=)"', '|&[\\w.%/:\\[\\]-]+=)"'),
+            ("the quoted marker json tail removed", '_MARKER_TAIL + rb"|" + _QUOTED_MARKER_JSON_TAIL + rb")', '_MARKER_TAIL + rb"|NEVER" + _QUOTED_MARKER_JSON_TAIL + rb")'),
+            ("quotes in the marker tail class", '_MARKER_BOUND = rb"[,;})\\]]*', '_MARKER_BOUND = rb"[,;})\\\'\\"\\]]*'),
+            ("dot and angle bracket in the marker tail class", '_MARKER_BOUND = rb"[,;})\\]]*', '_MARKER_BOUND = rb"[,;})\\].<]*'),
+            ("the marker close needs no boundary after it", r'_MARKER_CLOSE + rb"(?:" + _MARKER_BOUND', r'_MARKER_CLOSE + rb"(?:.*|" + _MARKER_BOUND'),
+            ("a full stop after the marker anywhere", r'\.(?=\r?\n|\Z)|', r'\.|'),
+            ("a single quote closes the marker", r'_MARKER_CLOSE = rb"(?:\\?\"|', r'_MARKER_CLOSE = rb"(?:\\?[\'\"]|'),
+            ("an opening tag of any text after the marker", r'(?:</?[A-Za-z][A-Za-z0-9]*>)+)"', r'(?:<[^\n]*)+)"'),
+            ("any text after the marker name equals", '|&[\\w.%\\[\\]-]+=|', '|&\\S+=|'),
+            ("slash and colon in the marker name", '|&[\\w.%\\[\\]-]+=|', '|&[\\w.%/:\\[\\]-]+=|'),
             ("assignment markers counted as values", '_ASSIGN_NOT_MARKER = rb"(?!(?:(?P<quote>', '_ASSIGN_NOT_MARKER = rb"(?!(?:NEVER(?P<quote>'),
             ("the mysql url scheme widening removed", 'rb"\\b(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://', 'rb"\\b(?:mysql|mysqli|mariadb)://'),
             ("a forbidden name dropped", '"onboard.env*", "backend.hcl*", ', '"onboard.env*", '),
