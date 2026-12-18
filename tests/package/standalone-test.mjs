@@ -69,6 +69,8 @@ function makeCf(init = {}) {
         (st.setTimes = st.setTimes || {})[n] = (st.setTimes[n] || []).concat(clock.t);
         if (!s) return nf(st.missCode || 10007);
         if (st.tagsNull && st.tagsNull.includes(n)) return okJ({ tags: null });
+        if (st.tagsMissing?.includes(n)) return okJ({ compatibility_date: '2026-01-01' });
+        if (st.tagsMalformed?.includes(n)) return okJ({ tags: 'malformed' });
         st.tagReads[n] = (st.tagReads[n] || 0) + 1;
         if (st.untag && st.untag.name === n && st.tagReads[n] > st.untag.afterReads) s.tags = s.tags.filter((t) => t !== sa.TAG);
         return okJ({ tags: s.tags, compatibility_date: '2026-01-01' });
@@ -558,6 +560,27 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const r = await go(['list'], st);
   ok('list prints the marked Workers with their kind, never an unmarked one', r.code === 0 && r.out.split('\n').sort().join('|') === 'blog\twp|mystore\ta', r.out);
   ok('list prints the denominator', /4 Worker\(s\) on the account, 2 carry the pagefeather-standalone mark/.test(r.err), r.err);
+  const empty = await go(['list'], makeCf());
+  ok('list can report a genuinely empty inventory', empty.code === 0 && empty.out === '' && /0 Worker/.test(empty.err));
+  const optional = makeCf({ tagsNull: ['untagged'], tagsMissing: ['omitted'] });
+  seed(optional, 'blog', [sa.TAG], WP);
+  seed(optional, 'untagged', [], []);
+  seed(optional, 'omitted', [], []);
+  const omitted = await go(['list'], optional);
+  ok('list accepts documented null and omitted tags on successful settings reads',
+    omitted.code === 0 && omitted.out === 'blog\twp' && /3 Worker/.test(omitted.err),
+    `${omitted.code} ${omitted.thrown?.message || omitted.err}`);
+  const malformed = makeCf({ tagsMalformed: ['broken'] }); seed(malformed, 'broken', [], []);
+  const invalid = await go(['list'], malformed);
+  ok('list rejects malformed tags in a successful response',
+    invalid.out === '' && /worker list:.*broken.*settings/.test(invalid.thrown?.message || ''));
+  const broken = makeCf({ brokenSettings: new Set(['mystore']) });
+  seed(broken, 'blog', [sa.TAG], WP);
+  seed(broken, 'mystore', [sa.TAG], A);
+  const unavailable = await go(['list'], broken);
+  ok('list fails with no partial stdout if settings are unreadable after a successful read',
+    unavailable.out === '' && /worker list:.*mystore.*settings/.test(unavailable.thrown?.message || ''),
+    `${unavailable.code} ${unavailable.out} ${unavailable.err}`);
   const f = makeCf({ filterFail: true }); seed(f, 'blog', [sa.TAG], WP); seed(f, 'x', [], []);
   const rf = await go(['list'], f);
   ok('list still reads every Worker when the tag filter is not answered', rf.code === 0 && rf.out === 'blog\twp' && /every Worker's settings were read/.test(rf.err), `${rf.out} ${rf.err}`);

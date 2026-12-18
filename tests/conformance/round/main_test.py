@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import unittest
 import urllib.parse
+from unittest.mock import Mock, patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -102,6 +103,32 @@ class Cloud(unittest.TestCase):
         self.assertEqual((rc, out["status"], out["closed"], len(out["rows"])), (0, "closed", True, 3))
         no_secret_in(self, log + json.dumps(out))
 
+    def test_each_kept_pass_logs_one_line_per_box_until_cleanup(self):
+        stem = "cq7k2mp-b01"
+        st, ops, rec = F.build()
+        ops.status[stem], ops.outputs[stem] = "done", F.good_output()
+        ops.td.r2_ok = False
+        for _ in range(2):
+            rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
+            self.assertEqual((rc, out["status"]), (0, "open"))
+            lines = [line for line in log.splitlines() if line.startswith("COLLECT kept")]
+            self.assertTrue(lines == ["COLLECT kept %s r2=R2_NOT_EMPTY" % stem])
+            self.assertLessEqual(len(lines[0]), 300)
+
+        cs = st.cstate()
+        cs["boxes"][stem]["teardown"]["r2"] = "kept:UNKNOWN"
+        st.cs_bytes = CO.CS.seal(cs, st.key)
+        with patch.object(CO.T.Teardown, "box", side_effect=RuntimeError):
+            rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
+        self.assertEqual((rc, out["status"]), (0, "open"))
+        lines = [line for line in log.splitlines() if line.startswith("COLLECT kept")]
+        self.assertTrue(lines == ["COLLECT kept %s r2=OTHER" % stem])
+
+        ops.td.r2_ok = True
+        rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
+        self.assertEqual((rc, out["status"]), (0, "closed"))
+        self.assertFalse("COLLECT kept" in log)
+
     def test_the_workflow_secret_names_are_the_pinned_set(self):
         self.assertEqual(len(set(M.ALL_SECRET_NAMES)), len(M.ALL_SECRET_NAMES))
         self.assertEqual(set(VALUES) - set(M.ALL_SECRET_NAMES), set())
@@ -190,7 +217,7 @@ class CloudExit(unittest.TestCase):
         out = {"status": "open", "tag": "cq7k2m", "codes": ["LEFTOVERS", "LEFTOVERS_PAST_DEADLINE"], "rows": [], "closed": False,
                "issues": [{"title": "conformance round holds: final listing KEPT", "code": "LEFTOVERS_PAST_DEADLINE", "body": "b"}]}
         real = M.CO.run_collect
-        M.CO.run_collect = lambda store, ops, now: out
+        M.CO.run_collect = lambda store, ops, now, *, log_kept=None: out
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
@@ -455,14 +482,18 @@ class OutsideWorld(unittest.TestCase):
         ops = IO.BrokerOps(b, "cq7k2m", {}, tempfile.mkdtemp(), arm=None)
         self.assertEqual(ops.cf_token_find("cq7k2mp-b01-cf"), ["2" * 32, "3" * 32])   # the token on page 2 is found
         b.cf = lambda tok, m, p, body=None: (200, {"result": [], "result_info": {"total_pages": 1}})
-        self.assertEqual(ops.cf_token_find("x"), [])   # none only after a complete list
+        name = "cq7k2mw-b01-cf"
+        self.assertEqual(ops.cf_token_find(name), [])   # none only after a complete list
+        self.assertTrue(ops.cur == "w")
+        with self.assertRaises(KRefused):
+            ops.cf_token_find("cq7k2mp-b01-cf-extra")
         for bad in ((500, {}), (200, {"result": []}), (200, {"result": [], "result_info": {"total_pages": "2"}})):
             b.cf = lambda tok, m, p, body=None, bad=bad: bad
             with self.assertRaises(KRefused):
-                ops.cf_token_find("x")
+                ops.cf_token_find(name)
         b.cf = lambda tok, m, p, body=None: (200, {"result": [], "result_info": {"total_pages": 10 ** 6}})
         with self.assertRaises(KRefused):
-            ops.cf_token_find("x")   # a list longer than the cap is not read as whole
+            ops.cf_token_find(name)   # a list longer than the cap is not read as whole
 
     def test_r2_signs_only_the_run_prefix(self):
         kw = dict(endpoint="https://x.r2.cloudflarestorage.com", bucket="bkt", kid="id", secret="sec")
@@ -584,11 +615,64 @@ class FakeBroker:
         open(os.path.join(dest, "STOP.txt"), "w").write("S")
         return {"rc": 0}
 
-    def scan_outputs(self, dest, stem, azure):
+    def scan_outputs(self, dest, stem, *, azure, azure_host):
         return {"decision": "release", "hits": 0, "patterns": {}}
 
 
 class Ops(unittest.TestCase):
+    class LaneBroker(FakeBroker):
+        def configure_round(self, lane, *args):
+            super().configure_round(lane, *args)
+            self.lane = lane
+
+        def require_lane(self, stem):
+            if self.lane != stem[6]:
+                raise RuntimeError
+
+        def purge_prefix(self, prefix):
+            self.require_lane(prefix.split("/")[1])
+            return super().purge_prefix(prefix)
+
+        def s3(self, method, key=None, query=None):
+            self.require_lane(key.split("/")[1])
+            return super().s3(method, key, query)
+
+        def diff_and_sweep(self, *, sweep, stem):
+            self.require_lane(stem)
+            return {"clean": True}
+
+    def test_kept_box_cleans_up_after_prime_leaves_the_other_lane_active(self):
+        st, _, _ = F.build(state="kept")
+        stem = "cq7k2mp-b01"
+        b = self.LaneBroker()
+        b.cf = lambda *args: (200, {"result": [], "result_info": {"total_pages": 1}})
+        arm = Mock(spec=IO.ArmClient)
+        arm.get.return_value = (404, None)
+        arm.list.return_value = []
+        with tempfile.TemporaryDirectory() as root:
+            ops = IO.BrokerOps(b, F.TAG, {}, root, arm=arm).prime()
+            self.assertTrue(b.lane == "w")
+            with patch.object(b, "box_status", side_effect=AssertionError) as status:
+                CO.run_collect(st, ops, F.NOW)
+            status.assert_not_called()
+        result = st.cstate()["boxes"][stem]["teardown"]
+        for item in ("r2", "creds", "cf"):
+            self.assertTrue(result.get(item) == "gone", item)
+        self.assertTrue(st.record()["stems"][0]["state"] == "torn_down")
+
+    def test_each_cleanup_call_selects_its_lane_independently(self):
+        # Token lookup or an earlier cleanup call can already have selected this lane.
+        stem = "cq7k2mp-b01"
+        for method, expected in (("r2_purge", True), ("creds_status", 404), ("cf_sweep", {"clean": True})):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as root:
+                b = self.LaneBroker()
+                ops = IO.BrokerOps(b, F.TAG, {}, root, arm=None).prime()
+                self.assertTrue(b.lane == "w")
+                teardown = CO.T.Teardown(ops, [stem])
+                observed = {}
+                teardown._try(observed, stem, method, lambda: getattr(ops, method)(stem))
+                self.assertTrue(observed.get(method) == expected)
+
     def test_raw_calls_map_to_the_broker_and_each_lane_is_configured_once(self):
         b = FakeBroker()
         ops = IO.BrokerOps(b, "cq7k2m", {}, tempfile.mkdtemp(), arm=None).prime()
@@ -597,21 +681,25 @@ class Ops(unittest.TestCase):
         self.assertEqual(ops.vultr_get("instance", "1"), (200, "pfbox-x"))
         self.assertEqual(ops.vultr_get("firewall", "1"), (200, "d"))
         self.assertEqual(ops.vultr_list("firewall"), [("1", "pfbox-b sentinel")])
-        self.assertEqual(ops.cf_token_get("c" * 32), (200, "cq7k2mp-b01-cf"))
+        self.assertEqual(ops.cf_token_get("cq7k2mp-b01", "c" * 32), (200, "cq7k2mp-b01-cf"))
+        self.assertTrue(ops.cur == "p")
         self.assertEqual(ops.creds_status("cq7k2mp-b01"), 404)
-        self.assertEqual(len([c for c in b.calls if c[0] == "configure"]), 2)
+        self.assertEqual(len([c for c in b.calls if c[0] == "configure"]), 3)
         ops.box_status("cq7k2mp-b01")
         ops.box_status("cq7k2mw-b01")
+        self.assertTrue(ops.cur == "w")
         self.assertEqual(len([c for c in b.calls if c[0] == "configure"]), 4)   # a lane switch configures again
+        self.assertTrue(ops.cf_token_delete("cq7k2mp-b01", "c" * 32) == 200)
+        self.assertTrue(ops.cur == "p")
 
     def test_fetch_needs_the_revoke_mark_and_leaves_no_directory_behind(self):
         b = FakeBroker()
         root = tempfile.mkdtemp()
         ops = IO.BrokerOps(b, "cq7k2m", {}, root, arm=None)
         with self.assertRaises(AssertionError):
-            ops.fetch_scan("cq7k2mp-b01", "approach-a-az", True)
+            ops.fetch_scan("cq7k2mp-b01", "approach-a-az", "mr1214p-mysql-1.mysql.database.azure.com")
         ops.mark_revoked("cq7k2mp-b01")
-        r = ops.fetch_scan("cq7k2mp-b01", "approach-a-az", True)
+        r = ops.fetch_scan("cq7k2mp-b01", "approach-a-az", "mr1214p-mysql-1.mysql.database.azure.com")
         self.assertEqual((r["decision"], r["files"]), ("release", {"STOP.txt": b"S"}))
         self.assertEqual(os.listdir(root), [])
 

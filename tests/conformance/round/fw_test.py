@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the Azure firewall rule and the OIDC exchange (#2761; MUST 14, 13). A fake ARM. python3 -I tests/conformance/round/fw_test.py"""
+import inspect
 import json
 import os
 import sys
@@ -99,6 +100,20 @@ refuses("an ARM call to another host is refused", "ARM_URL_BAD", F.Arm("tok", fa
 fb = FakeArm()
 F.open_rule(F.Arm("tok-value-xyz", fb), SUB, HOST, STEM, PUB, RG, sleep=lambda s: None)
 check("the token is sent as the bearer and the url carries no token", all(c[2]["Authorization"] == "Bearer tok-value-xyz" and "tok-value-xyz" not in c[1] for c in fb.calls))
+
+# ---- confirm the default close window ----------------------------------------------------------------------------------
+close_params = inspect.signature(F.close_rules_confirmed).parameters
+close_window = (F.CLOSE_QUIET_READS - 1) * F.CLOSE_GAP_SECS
+check("default close window covers twice the measured rule ready time",
+      close_window >= 2 * F.FW_READY_MAX_SECS
+      and close_params["quiet"].default == F.CLOSE_QUIET_READS
+      and close_params["gap"].default == F.CLOSE_GAP_SECS)
+fa = FakeArm(never=True)
+sleeps = []
+closed = F.close_rules_confirmed(F.Arm("tok", fa), SUB, {STEM: HOST}, RG, sleep=sleeps.append)
+check("default close sleeps only between 404 reads",
+      closed == {STEM: True} and [c[0] for c in fa.calls].count("GET") == F.CLOSE_QUIET_READS
+      and sum(sleeps) == close_window)
 
 # ---- delete through the broker's owned rule ----------------------------------------------------------------------------------
 import broker as b  # noqa: E402

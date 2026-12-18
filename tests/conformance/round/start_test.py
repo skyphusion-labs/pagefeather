@@ -559,9 +559,10 @@ w.sleeps.clear()
 res, _, _ = run(w, e, fn=T.cleanup_cli)
 rule_calls = [call for call in w.arm_calls if call[1] in stems]
 check("START cleanup shares one quiet wait and reads back each Azure stem",
-      isinstance(started, dict) and res == 0 and len(stems) == 2 and w.sleeps == [10] * 11
+      isinstance(started, dict) and res == 0 and len(stems) == 2
+      and w.sleeps == [FW.CLOSE_GAP_SECS] * (FW.CLOSE_QUIET_READS - 1)
       and rule_calls[:4] == [("GET", stem) for stem in stems] + [("DELETE", stem) for stem in stems]
-      and all(rule_calls.count(("GET", stem)) == 13 for stem in stems))
+      and all(rule_calls.count(("GET", stem)) == 1 + FW.CLOSE_QUIET_READS for stem in stems))
 
 # ============ 6d. the round lock proves itself (ernst r2780-1 finding 4) ======================================================================
 class Store:

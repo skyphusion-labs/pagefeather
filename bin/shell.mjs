@@ -7,9 +7,8 @@
 //   * No secret on the command line. A value that looks like a key, or equals a secret in the environment, is refused.
 //     Secrets come from the environment, or a mode 600 file the operator names.
 //   * Nothing is written inside the package folder (the npx cache). This file writes no file at all.
-//   * `onboard` takes azure, external and planetscale. azure needs the host from the caller (AZ_MYSQL_HOST or --host; no default).
-//     Its database step is deploy/azure-mysql/site_db.py, a Python file, and the package ships no Python file (tests/package/
-//     pack-files-test.mjs), so a real azure run needs a clone of the repository and stops with a plain message without one.
+//   * `onboard` takes azure, external and planetscale. Azure needs an explicit host and placement.
+//     The package runs the MySQL client directly to create the database and user.
 //     vultr runs Terraform in deploy/mysql, which the package does not ship.
 // To add a subcommand (setup, teardown: pagefeather#2005), add ONE line to SUBCOMMANDS.
 import { readFileSync } from 'node:fs';
@@ -26,7 +25,8 @@ const KEY_SHAPE = /AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|g
 
 const ONBOARD_USAGE = `usage: pagefeather onboard <${ONBOARD_PROVIDERS.join('|')}> --name <config-name> [--out FILE] [--dry-run | --check]\n`
   + 'The provider is required. There is no default.\n'
-  + '  azure        a shared Azure MySQL server, the recommended host: one database and one user for each site (needs AZ_MYSQL_HOST or --host; the database step is a Python file, so a real run needs a clone of the repository)\n'
+  + '  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.\n'
+  + '               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.\n'
   + '  external     your own MySQL, reached through Hyperdrive\n'
   + '  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)\n'
   + 'The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.\n'
@@ -44,6 +44,9 @@ const aliasOf = (k, v) => ({
 // WFP_SUBCOMMANDS are the commands that work with the dispatch Worker (Workers for Platforms). They are nested under
 // `pagefeather wfp` (pagefeather#2234, design #2183). The bare spelling stays for one MINOR as an alias (REMOVE_IN).
 export const REMOVE_IN = '0.6.0';
+const [major, minor] = version().split('.').map(Number);
+const [removeMajor, removeMinor] = REMOVE_IN.split('.').map(Number);
+const bareWfpSupported = major < removeMajor || (major === removeMajor && minor < removeMinor);
 export const WFP_SUBCOMMANDS = {
   site: {
     about: 'add, remove, update, hostname and list sites (a SaaS-zone site)',
@@ -100,16 +103,23 @@ export const SUBCOMMANDS = {
     usage: async () => (await import('../deploy/wasmer/cli.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/wasmer/cli.mjs')).main(argv, env, io),
   },
+  preflight: {
+    about: 'check the Cloudflare account and target of a command before it writes',
+    usage: async () => (await import('../deploy/provision/preflight-command.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/provision/preflight-command.mjs')).main(argv, env, io),
+  },
   worker: {
     about: 'add, remove, update, list and check sites that are each their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)',
     usage: async () => (await import('../deploy/provision/standalone.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/standalone.mjs')).main(argv, env, io), // 0 done, 2 refused, 3 something left behind
   },
   // The 0.4.x spelling, kept for one MINOR: one stderr line, then the same function as `wfp <name>`.
-  ...Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])),
+  ...(bareWfpSupported ? Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])) : {}),
 };
 
-export const version = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+export function version() {
+  return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+}
 
 export function helpText(subcommands = SUBCOMMANDS) {
   const w = Math.max(...Object.keys(subcommands).map((k) => k.length));
@@ -149,6 +159,9 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     if (cmd === '--version' || cmd === '-v') { out(version()); return 0; }
     if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(helpText(subcommands)); return cmd ? 0 : 1; }
     let sub = subcommands[cmd];
+    if (!sub && !bareWfpSupported && Object.hasOwn(WFP_SUBCOMMANDS, cmd)) {
+      throw new Error(`"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather wfp ${cmd}".`);
+    }
     if (!sub) throw new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`);
     // A group (wfp) takes its own subcommand. The argv guard above already ran, so a secret never reaches this echo.
     if (sub.subcommands) {

@@ -91,7 +91,7 @@ export const USAGE = 'usage: setup --zone-name <the SaaS zone name> | teardown -
 const why = (r) => (r.errors && r.errors.length ? r.errors.map((e) => `${e.code} ${e.message}`).join('; ') : `HTTP ${r.status}`);
 const list = (a, n = 10) => a.slice(0, n).join(', ') + (a.length > n ? `, ... (${a.length} in all)` : '');
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const [cmd, ...rest] = Array.isArray(argv) ? argv : [];
   if (cmd !== 'setup' && cmd !== 'teardown') refuse(USAGE);
   let zoneName = ''; let yes = false;

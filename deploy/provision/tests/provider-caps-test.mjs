@@ -116,6 +116,14 @@ for (const h of MALFORMED_HOSTS) {
     ['azure', 'vultr', 'external', 'planetscale', undefined, '', null].every((st) => throws(() => resolveProvider(st, h))));
 }
 ok('1753: 300 spaces after a plain PlanetScale host are trimmed: planetscale (length is judged after the trim)', providerFromHost('us-east.connect.psdb.cloud' + ' '.repeat(300)) === 'planetscale' && throws(() => resolveProvider('azure', 'us-east.connect.psdb.cloud' + ' '.repeat(300))));
+for (const [host, code] of [
+  ['invalid host.example', 'MALFORMED_HYPERDRIVE_HOST'],
+  ['sql.example.com', 'HYPERDRIVE_PROVIDER_MISMATCH'],
+]) {
+  let error;
+  try { resolveProvider('planetscale', host); } catch (e) { error = e; }
+  ok(`2826: ${code} is a stable refusal code`, error?.code === code);
+}
 ok('1753: the refusal text holds no host', (() => { try { resolveProvider('azure', 'secret-host\u200b.example.com'); } catch (e) { return !/secret|example/.test(e.message) && /not in plain form/.test(e.message); } return false; })());
 ok('1753: an empty or non-string host is "not known", not a refusal', resolveProvider(undefined, '') === undefined && resolveProvider('azure', '') === 'azure' && resolveProvider(undefined, undefined) === undefined && resolveProvider('azure', null) === 'azure' && resolveProvider(undefined, 5) === undefined);
 const PSH = 'x.connect.psdb.cloud';

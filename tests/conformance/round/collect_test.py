@@ -111,6 +111,7 @@ class Order(unittest.TestCase):
         i_fetch = next(i for i, c in enumerate(ops.log) if c[0] == "fetch_scan")
         self.assertLess(i_del, i_404)
         self.assertLess(i_404, i_fetch)
+        self.assertEqual(ops.log[i_fetch], ("fetch_scan", STEM, "mr1214p-mysql-1.mysql.database.azure.com"))
 
     def test_a_token_not_proven_gone_means_no_fetch_at_all(self):   # MUST 18: red without the revoke gate
         st, ops = self.good()
@@ -254,19 +255,36 @@ class Classes(unittest.TestCase):
         st, ops, rec = F.build()
         ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
         ops.td.creds = 200   # the creds key never reads 404
+        ops.td.r2_ok = False
         issues = []
         for n in range(T.RETRY_LIMIT + 3):
             o = run(st, ops)
             issues += o["issues"]
             self.assertEqual((o["status"], o["rows"]), ("open", []))
         self.assertEqual([i["code"] for i in issues], ["KEPT_PAST_LIMIT"])   # once
-        self.assertIn("creds", issues[0]["body"])
+        self.assertTrue("%s creds CREDS_PRESENT\n%s r2 R2_NOT_EMPTY\n" % (STEM, STEM) in issues[0]["body"])
         self.assertTrue(st.cstate()["hold"])
         self.assertEqual(st.record()["stems"][0]["state"], "kept")
         ops.td.creds = 404   # the next pass proves it gone
+        ops.td.r2_ok = True
         o = run(st, ops)
         self.assertTrue(o["closed"])
         self.assertFalse(st.cstate()["hold"])
+
+    def test_kept_details_allow_only_fixed_stems_items_and_codes(self):
+        result = {
+            "r2": "kept:R2_NOT_EMPTY",
+            "creds": "kept:UNKNOWN",
+            "cf": "kept:CF_NOT_CLEAN\n",
+            "token": "kept:TOKEN_NOT_GONE::",
+            "instance": "gone",
+            "r2\n": "kept:R2_NOT_EMPTY",
+            "token:extra": "kept:TOKEN_NOT_GONE",
+        }
+        self.assertTrue(CO._kept_details(STEM, result) == [
+            ("cf", "OTHER"), ("creds", "OTHER"), ("r2", "R2_NOT_EMPTY"), ("token", "OTHER"),
+        ])
+        self.assertFalse(CO._kept_details(STEM + "\n", result))
 
     def test_the_final_listing_deletes_an_owned_leftover_and_a_resident_stays(self):
         st, ops, rec = F.build()
@@ -314,6 +332,40 @@ class Isolation(unittest.TestCase):
         o = run(st, ops)
         self.assertIn("OPS_ERROR", o["codes"])
         self.assertEqual(st.record()["stems"][[e["stem"] for e in st.record()["stems"]].index(stems[1])]["state"], "torn_down")
+
+    def test_fetch_exception_logs_only_step_and_safe_class_name(self):
+        secret = "default_password=" + "q7" * 24
+        for cls, name in ((RuntimeError, "RuntimeError"), (type("bad\nname", (Exception,), {}), "OTHER"),
+                          (type("A" * 42, (Exception,), {}), "OTHER")):
+            with self.subTest(name=name):
+                st, ops, rec = F.build()
+                ops.status[STEM] = "done"
+
+                def fail(*args):
+                    raise cls(secret)
+
+                ops.fetch_scan = fail
+                lines = []
+                out = CO.run_collect(st, ops, F.NOW, log_kept=lines.append)
+                self.assertEqual(out["codes"], ["OPS_ERROR"])
+                self.assertEqual([line for line in lines if line.startswith("COLLECT error")],
+                                 ["COLLECT error %s step=fetch_scan type=%s" % (STEM, name)])
+                self.assertNotIn(secret, repr((lines, out)))
+
+    def test_teardown_exception_logs_only_item_and_class_name(self):
+        st, ops, rec = F.build()
+        ops.status[STEM], ops.outputs[STEM] = "done", F.good_output()
+        secret = "default_password=" + "q7" * 24
+
+        def fail(stem):
+            raise OSError(secret)
+
+        ops.td.r2_purge = fail
+        lines = []
+        out = CO.run_collect(st, ops, F.NOW, log_kept=lines.append)
+        self.assertEqual(lines, ["COLLECT kept %s r2=OPS_ERROR" % STEM, "COLLECT error %s item=r2 type=OSError" % STEM])
+        self.assertEqual(st.cstate()["boxes"][STEM]["teardown"]["r2"], "kept:OPS_ERROR")
+        self.assertNotIn(secret, repr((lines, out)))
 
     def test_a_transient_end_with_the_rerun_not_wired_is_a_defect_with_a_code_and_is_saved(self):
         st, ops, rec = F.build()

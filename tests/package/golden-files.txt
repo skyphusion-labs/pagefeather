@@ -26,6 +26,7 @@ deploy/provision/hyperdrive-sql-modes.json
 deploy/provision/is-main.mjs
 deploy/provision/local-packs.mjs
 deploy/provision/ops.mjs
+deploy/provision/preflight-command.mjs
 deploy/provision/preflight.mjs
 deploy/provision/provider-caps.mjs
 deploy/provision/provision.mjs

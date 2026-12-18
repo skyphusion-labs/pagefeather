@@ -4,7 +4,7 @@
   RoundStore(r2, key)        load / save / release_lock over `run/` with the record.py rules (HMAC, check_advance, replay)
   ArmClient(token, sub)      get, delete and list firewall rules of the five fixed sprint servers (ARM; the resource group is `rg-<server>`)
   oidc_arm_token(env, tenant, client)   the OIDC exchange with curl-grade urllib, no third-party action in the job that holds cloud secrets (MUST 7)
-  BrokerOps(broker, ...)     ops.td for Teardown plus box_status and fetch_scan; the broker module is passed in so a test passes a fake
+  BrokerOps(broker, ...)     ops.td for Teardown plus box_status and fetch_scan(stem, kindkey, azure_host); the broker module is passed in so a test passes a fake
 
 Policy lives in teardown.py. Nothing here decides what may be deleted, and nothing prints an answer body or a url. Stdlib only.
 """
@@ -243,15 +243,21 @@ class BrokerOps:
     def _tp(self, what, tid=""):
         return self.b.token_path(self.b.JOB_TOKEN_SHAPE, what, self.b.JOB_ACCT, tid)
 
-    def cf_token_get(self, tid):
+    def cf_token_get(self, stem, tid):
+        self.lane(stem)
         c, d = self.b.cf(self.b.readtok("mint.tok"), "GET", self._tp("item", tid))
         return c, ((d.get("result") or {}).get("name") if c == 200 and isinstance(d, dict) else None)
 
-    def cf_token_delete(self, tid):
+    def cf_token_delete(self, stem, tid):
+        self.lane(stem)
         return self.b.cf(self.b.readtok("mint.tok"), "DELETE", self._tp("item", tid))[0]
 
     def cf_token_find(self, name):
         """Return every match or raise if any page cannot be read."""
+        stem, suffix, tail = name.partition("-cf")
+        if not suffix or tail or not K.STEM_RE.fullmatch(stem):
+            raise Refused("TOKEN_NAME_REFUSED", "the token name is outside the box grammar")
+        self.lane(stem)
         mint = self.b.readtok("mint.tok")
         base = self._tp("mint")
         try:
@@ -260,12 +266,15 @@ class BrokerOps:
             raise Refused("TOKEN_LIST_UNREADABLE", "the token list could not be read") from None
 
     def cf_sweep(self, stem):
+        self.lane(stem)
         return {"clean": bool(self.b.diff_and_sweep(sweep=True, stem=stem).get("clean"))}
 
     def creds_status(self, stem):
+        self.lane(stem)
         return self.b.s3("GET", "box/%s/creds.env" % stem)[0]
 
     def r2_purge(self, stem):
+        self.lane(stem)
         return bool(self.b.purge_prefix("box/%s/" % stem).get("ok"))
 
     # ---- the box ----
@@ -278,13 +287,13 @@ class BrokerOps:
         self.lane(stem)
         self.b.REVOKED.add(stem)
 
-    def fetch_scan(self, stem, kindkey, azure):
+    def fetch_scan(self, stem, kindkey, azure_host):
         self.lane(stem)
         dest = tempfile.mkdtemp(prefix="pf-collect-", dir=self.run_root)
         out = os.path.join(dest, "out")
         try:
             self.b.fetch_outputs(stem, out)
-            r = self.b.scan_outputs(out, stem, bool(azure))
+            r = self.b.scan_outputs(out, stem, azure=bool(azure_host), azure_host=azure_host or None)
             files = _read_members(out) if r["decision"] == "release" else {}
             return {"decision": r["decision"], "hits": r.get("hits", 0), "patterns": r.get("patterns", {}), "files": files}
         finally:
@@ -293,6 +302,7 @@ class BrokerOps:
     def start_box(self, stem, view):
         if self._start is None:
             raise Refused("RERUN_NOT_WIRED", "the re-run needs the START box helper")
+        self.lane(stem)
         return self._start(stem, view)
 
 

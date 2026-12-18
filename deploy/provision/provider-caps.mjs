@@ -72,23 +72,30 @@ export function providerFromHost(host) {
   return null;
 }
 
+export const MALFORMED_HYPERDRIVE_HOST = 'MALFORMED_HYPERDRIVE_HOST';
+export const HYPERDRIVE_PROVIDER_MISMATCH = 'HYPERDRIVE_PROVIDER_MISMATCH';
+
+function providerHostError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
 // #1722: the provider of a kind a site from what the caller said and what the Hyperdrive origin host shows. Returns a
 // provider name, or undefined when neither knows one. THROWS a plain Error (the caller wraps it for its own door) when
 // the two disagree: a body that says `azure` on a PlanetScale host, or `planetscale` on a host that is not one. The text
 // holds no host and no value, only provider names from the fixed set.
 export function resolveProvider(stated, host) {
   // #1753: a non-empty host that is not in plain form is refused, not "not known". An empty or non-string host is "not known".
-  if (typeof host === 'string' && host !== '' && normalizeHost(host) === null) throw new Error('the Hyperdrive origin host is not in plain form; refused');
+  if (typeof host === 'string' && host !== '' && normalizeHost(host) === null) throw providerHostError(MALFORMED_HYPERDRIVE_HOST, 'the Hyperdrive origin host is not in plain form; refused');
   const fromHost = providerFromHost(host);
   const inferred = stated === undefined || stated === null || stated === '';
   if ((stated === 'aws' || (inferred && fromHost === 'aws')) && host) checkAwsMysqlHost(host);
   if (inferred) return fromHost === null ? undefined : fromHost;
   if (!providerCaps(stated)) throw new Error(`provider must be one of: ${PROVIDER_NAMES.join(' ')}`);
   // `external` on an Azure host is kept: an Azure server is also "your own MySQL", and the two have the same capabilities (no mode, triggers on).
-  if (fromHost !== null && fromHost !== stated && !(['azure', 'aws'].includes(fromHost) && stated === 'external')) throw new Error(`provider ${stated} disagrees with the provider of the Hyperdrive origin host (${fromHost}); refused`);
-  if (fromHost === null && stated === 'planetscale') throw new Error('provider planetscale disagrees with the Hyperdrive origin host (not a PlanetScale host); refused');
+  if (fromHost !== null && fromHost !== stated && !(['azure', 'aws'].includes(fromHost) && stated === 'external')) throw providerHostError(HYPERDRIVE_PROVIDER_MISMATCH, `provider ${stated} disagrees with the provider of the Hyperdrive origin host (${fromHost}); refused`);
+  if (fromHost === null && stated === 'planetscale') throw providerHostError(HYPERDRIVE_PROVIDER_MISMATCH, 'provider planetscale disagrees with the Hyperdrive origin host (not a PlanetScale host); refused');
   // #2306 (ernst F11): `azure` on a plain host that is not an Azure MySQL host is refused. An empty host is "not known", as before.
-  if (fromHost === null && stated === 'azure' && typeof host === 'string' && host.trim() !== '') throw new Error('provider azure disagrees with the Hyperdrive origin host (not an Azure MySQL host); refused');
+  if (fromHost === null && stated === 'azure' && typeof host === 'string' && host.trim() !== '') throw providerHostError(HYPERDRIVE_PROVIDER_MISMATCH, 'provider azure disagrees with the Hyperdrive origin host (not an Azure MySQL host); refused');
   return stated;
 }
 

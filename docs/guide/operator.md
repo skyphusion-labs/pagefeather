@@ -172,6 +172,22 @@ Your sites stay up until you remove them. To take the whole deployment down:
 
 If the shared state holds a SaaS home (the route, record and WAF rulesets), `down.sh` lists them and exits 2 before it removes anything. To remove them too, run it again with `WFP_SAAS_DOWN=<the SaaS zone id>`.
 
+## Check the Cloudflare target before deploying
+
+Run the intended standalone or WfP command after `preflight`:
+
+```sh
+npx pagefeather@<version> preflight worker add --kind wp my-blog
+npx pagefeather@<version> preflight wfp site list
+```
+
+Use the same environment and account you plan to deploy to. The JSON
+result names the account, credential source, and target. It also shows
+which reads succeeded. Write permission, plan eligibility, and database
+logins still need the operation's own checks. The preflight makes no
+provider writes. You can preflight `wfp site hostname status` without
+updating the site map. The hostname status command itself can update it.
+
 ## If a command stops
 
 - A new `workers.dev` name or a new KV namespace can refuse the first request or write for a few seconds (a transient Cloudflare API error); the scripts retry the small deploys and wait for the site to answer, so a single transient does not fail a run. If `site` or `cross` refuses with "setup not green", the shared setup did not finish: run `up.sh` again and check it exits 0.

@@ -11,6 +11,7 @@ sys.path.insert(0, HERE)
 import teardown as T  # noqa: E402
 from collect import _end_box  # noqa: E402
 from fakes import FakeOps, UUID, TID, STEM_P, STEM_W, HOST_P, HOST_W, LIVE_HOST  # noqa: E402
+from kinds import Refused  # noqa: E402
 
 STEMS = [STEM_P, STEM_W]
 
@@ -342,9 +343,26 @@ class DuplicateRows(unittest.TestCase):   # ernst #2777 note 1, #2778 finding 4
     def test_try_never_replaces_a_kept_item_by_gone(self):
         o, td = mk()
         out = {}
-        td._try(out, "x", lambda: T._kept("A"))
-        td._try(out, "x", lambda: "gone")
-        self.assertEqual(out, {"x": "kept:A"})
+        td._try(out, STEM_P, "x", lambda: T._kept("R2_NOT_EMPTY"))
+        td._try(out, STEM_P, "x", lambda: "gone")
+        self.assertTrue(out == {"x": "kept:R2_NOT_EMPTY"})
+
+    def test_try_records_only_fixed_exception_codes(self):
+        o, td = mk()
+        for exc, expected in (
+            (T.Kept("UNKNOWN"), "OPS_ERROR"),
+            (T.Kept("TOKEN_NOT_GONE\n::"), "OPS_ERROR"),
+            (Refused("UNKNOWN", "response"), "OPS_ERROR"),
+            (Refused("R2_NOT_EMPTY", "response"), "R2_NOT_EMPTY"),
+            (RuntimeError("R2_NOT_EMPTY"), "OPS_ERROR"),
+        ):
+            with self.subTest(exception_type=type(exc).__name__, expected=expected):
+                def fail():
+                    raise exc
+
+                out = {}
+                td._try(out, STEM_P, "r2", fail)
+                self.assertTrue(out == {"r2": "kept:" + expected})
 
 
 class Grammar(unittest.TestCase):

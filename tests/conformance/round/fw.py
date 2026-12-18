@@ -34,6 +34,9 @@ RG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,89}$")
 RG_DENY = ("rg-pf-mysql", "wpref-rg")       # the live ggc.sh database group and the WordPress reference group (the role never covers them: MUST 13)
 AUDIENCE = "api://AzureADTokenExchange"
 LOGIN = "https://login.microsoftonline.com"
+FW_READY_MAX_SECS = 11   # measured max FW_RULE_READY over canary 1 (run 50060454768) and canary 2 (run 50172915144), #2792
+CLOSE_GAP_SECS = 5
+CLOSE_QUIET_READS = 6    # 404 reads at 0, 5, ..., 25 s: the window spans (6 - 1) x 5 = 25 s >= 2 x FW_READY_MAX_SECS
 
 # The sprint servers' resource groups. Repo CONSTANTS (MUST 31.4: no decision value from the environment). None = not set in the repo yet: the server refuses by NAME until a reviewed PR sets it.
 AZURE_RESOURCE_GROUPS = {s: "rg-" + s for s in AZURE_SERVERS}   # measured: az mysql flexible-server list, 2026-12-17 (each server in its own rg-<server>)
@@ -156,7 +159,8 @@ def close_rule_confirmed(arm, subscription, host, stem, groups=None, sleep=time.
     return close_rules_confirmed(arm, subscription, {stem: host}, groups, sleep, **options)[stem]
 
 
-def close_rules_confirmed(arm, subscription, hosts, groups=None, sleep=time.sleep, quiet=12, polls=60, gap=10):
+def close_rules_confirmed(arm, subscription, hosts, groups=None, sleep=time.sleep,
+                          quiet=CLOSE_QUIET_READS, polls=60, gap=CLOSE_GAP_SECS):
     """Confirm each owned rule is gone (MUST 14). An accepted PUT can finish after an initial 404.
 
     Send every DELETE first. Share the sleep between rounds of reads and track consecutive 404s per stem.

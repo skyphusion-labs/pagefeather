@@ -28,6 +28,7 @@ from site_checks import available_read, configure_source, run_site
 HERE = Path(__file__).resolve().parent
 WRANGLER = HERE.parents[1] / "deploy" / "wr"
 CF_API = "https://api.cloudflare.com/client/v4/accounts/"
+SNAPSHOT_QUERY_BUDGET = 1_000_000
 SNAPSHOT_LIMIT = 1_900_000
 
 
@@ -148,17 +149,34 @@ class Staging:
             with args.snapshot.open("rb") as source:
                 image = source.read(SNAPSHOT_LIMIT + 1)
             with snapshot_database(image) as db:
+                remaining_steps = SNAPSHOT_QUERY_BUDGET
+
+                def stop_at_budget():
+                    nonlocal remaining_steps
+                    remaining_steps -= 1_000
+                    return remaining_steps <= 0
+
+                db.set_progress_handler(stop_at_budget, 1_000)
                 try:
+                    tables = db.execute(
+                        "SELECT name FROM sqlite_schema WHERE type = 'table' "
+                        "AND name IN ('wp_users', 'wp_options')"
+                    ).fetchall()
+                    if len(tables) != 2:
+                        raise ValueError("The backup must contain WordPress tables wp_users and wp_options")
                     admin = db.execute("SELECT 1 FROM wp_users WHERE user_login = 'stageadmin'").fetchone()
                     plugins = db.execute("SELECT option_value FROM wp_options WHERE option_name = 'active_plugins'").fetchone()
                 except sqlite3.DatabaseError as error:
-                    raise ValueError("The backup does not contain the staging WordPress tables") from error
+                    if remaining_steps <= 0:
+                        raise ValueError("The backup exceeded the SQLite query budget during restore verification") from error
+                    raise ValueError("The backup does not contain readable staging WordPress tables") from error
                 woo = bool(plugins and isinstance(plugins[0], str) and '"woocommerce/woocommerce.php"' in plugins[0])
                 if not admin or woo != self.spec["woocommerce"]:
                     raise ValueError("The backup must have the staging login and match the WooCommerce setting")
-            password = json.loads(read_private(args.login_file))["password"]
-            if not isinstance(password, str) or not password:
+            login = json.loads(read_private(args.login_file))
+            if not isinstance(login, dict) or not isinstance(login.get("password"), str) or not login["password"]:
                 raise ValueError("The source login file must contain the existing staging password")
+            password = login["password"]
         else:
             if bool(args.mysql_config) != (self.backend == "mysql"):
                 raise ValueError("A native MySQL seed requires --mysql-config for the dedicated schema")
@@ -467,7 +485,10 @@ class Staging:
         if lifecycle is not None:
             lifecycle.cleanup()
         self.save(removed=True, removing=False)
-        print("Removed the owned gateway and Azion workload. Data services and backups are retained.")
+        if gateway or lifecycle is not None:
+            print("Removed the owned gateway and Azion workload. Data services and backups are retained.")
+        else:
+            print("No gateway or Azion workload was deployed. Data services and backups are retained.")
 
     def verify_site(self):
         origin = "https://" + self.state["domain"]
