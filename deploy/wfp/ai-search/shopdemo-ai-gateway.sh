@@ -5,7 +5,9 @@
 #     gateways  read every AI Gateway of the test account (N10 pre-window read), and the provider keys of each.
 #     apply     create the gateway and its one policy if absent, then read both back.
 #     status    read the gateway and its policies back; exit 1 unless they are exactly what this script writes.
-#     usage     read the policy usage (requests and total_cost); says when the cap is blind (requests but zero cost).
+#     usage     read the policy usage (result.total_requests and result.total_cost). Three states: total_requests 0 prints
+#               cap_effective: NOT MEASURED and exits 3; requests and zero cost prints cap_effective: NO (the cap is blind) and
+#               exits 0; requests and cost above zero prints cap_effective: yes and exits 0.
 #     teardown  delete the policy and the gateway, then read back 404 (base N7, SM-20).
 # The policy, one only: allow the pinned model for everyone, capped at $2 a day. AI Gateway answers 403 to a request that
 # matches no policy once one policy exists, so every other model is refused; the one policy's resource is the pinned model.
@@ -215,13 +217,14 @@ print(r[0]["id"])' "$T/resp") || exit 1
     python3 -I - "$T/resp" <<'PYU'
 import json, sys
 r = json.load(open(sys.argv[1])).get("result")
-if isinstance(r, list) and len(r) == 1:
-    r = r[0]
-if not isinstance(r, dict) or not isinstance(r.get("requests"), (int, float)) or not isinstance(r.get("total_cost"), (int, float)):
-    sys.exit("shopdemo-ai-gateway: the usage answer has no numeric requests and total_cost")
-print("requests:", r["requests"])
+if not isinstance(r, dict) or not isinstance(r.get("total_requests"), (int, float)) or not isinstance(r.get("total_cost"), (int, float)):
+    sys.exit("shopdemo-ai-gateway: the usage answer has no numeric result.total_requests and result.total_cost")
+print("total_requests:", r["total_requests"])
 print("total_cost:", r["total_cost"])
-if r["requests"] >= 1 and r["total_cost"] == 0:
+if r["total_requests"] == 0:
+    print("cap_effective: NOT MEASURED (no request counted yet; run it after probe 1)")
+    sys.exit(3)
+if r["total_cost"] == 0:
     print("cap_effective: NO (requests counted, cost zero: the model has no known price, the cap is blind; the N9 limits are the only bound)")
 else:
     print("cap_effective: yes")

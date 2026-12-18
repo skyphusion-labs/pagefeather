@@ -126,8 +126,10 @@ mutate gw "a gateway without authentication passes" 'if r.get("authentication") 
 mutate gw "teardown treats any non-200 first GET as absent" '    if [ "$CODE" = 404 ]; then
       echo "gateway $GATEWAY_ID is already absent (404)"' '    if [ "$CODE" != 200 ]; then
       echo "gateway $GATEWAY_ID is already absent (404)"'
-mutate gw "usage never says the cap is blind" 'if r["requests"] >= 1 and r["total_cost"] == 0:' 'if False:'
-mutate gw "usage accepts an answer without the fields" 'if not isinstance(r, dict) or not isinstance(r.get("requests"), (int, float)) or not isinstance(r.get("total_cost"), (int, float)):' 'if not isinstance(r, dict):'
+mutate gw "usage never says the cap is blind" '    print("cap_effective: NO (requests counted' '    print("cap_effective: yes (requests counted'
+mutate gw "usage accepts an answer without total_requests" 'isinstance(r.get("total_requests"), (int, float)) or not isinstance(r.get("total_cost"), (int, float)):' 'isinstance(r.get("total_cost"), (int, float)):'
+mutate gw "usage reads requests from the wrong key" 'r.get("total_requests")' 'r.get("requests")'
+mutate gw "usage calls zero requests measured" 'if r["total_requests"] == 0:' 'if False:'
 mutate gw "a cached gateway passes" 'if r.get("cache_ttl") not in (None, 0):' 'if False:'
 mutate gw "another gateway id in the answer passes" 'if r.get("id") != sys.argv[2]:' 'if False:'
 mutate gw "apply writes a policy even when one exists" 'if [ "$n" = 0 ]; then' 'if true; then'

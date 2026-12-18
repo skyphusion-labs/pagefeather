@@ -80,7 +80,7 @@ else:
         pols = st["policies"].setdefault(gid, [])
         if usage:
             rq, cost = env.get("FAKE_USAGE", "3,0.0004").split(",")
-            payload["result"] = {"requests": int(rq), "total_cost": float(cost)} if rq != "none" else {"other": 1}
+            payload["result"] = {"usage_by_dimension": {"cf.user.email": [{"value": "a@b.c", "cost": float(cost), "requests": int(rq)}]} if rq != "0" else {}, "total_cost": float(cost), "total_requests": int(rq), "start": "2026-12-11T00:00:00Z", "end": "2026-12-18T00:00:00Z"} if rq != "none" else {"usage_by_dimension": {"x": [{"value": "v", "cost": 1.0, "requests": 5}]}}
         elif method == "GET":
             rows = json.loads(json.dumps(pols))
             if env.get("FAKE_POL_DROP"): rows = []
@@ -151,9 +151,11 @@ ok "the account in every URL is the test account" "$(grep -vc "accounts/$ACCT/" 
 ok "control: the fake saw the token on stdin of every call" "$(grep -c "$TOK" "$FAKE_DIR/stdin.log")" "$(grep -c . "$FAKE_DIR/calls.log")"
 ok "the token is never in curl's argv" "$(grep -c "$TOK" "$FAKE_DIR/argv.log")" "0"
 run g4u "$TOKV" bash "$SCRIPT" usage
-ok "green: usage exits 0 and says the cap is counting" "$([ "$RUN_RC" = 0 ] && grep -cE '^(requests: 3|total_cost: 0.0004|cap_effective: yes)$' <<<"$RUN_OUT")" "3"
+ok "green: usage with requests and cost exits 0 and says cap_effective: yes" "$([ "$RUN_RC" = 0 ] && grep -cE '^(total_requests: 3|total_cost: 0.0004|cap_effective: yes)$' <<<"$RUN_OUT")" "3"
 run g4v "$TOKV" FAKE_USAGE=1,0 bash "$SCRIPT" usage
 ok "green: usage with requests and zero cost exits 0 and says cap_effective: NO" "$([ "$RUN_RC" = 0 ] && grep -c '^cap_effective: NO' <<<"$RUN_OUT")" "1"
+run g4w "$TOKV" FAKE_USAGE=0,0 bash "$SCRIPT" usage
+ok "red: usage with zero requests exits 3 and says cap_effective: NOT MEASURED" "$RUN_RC|$(grep -c '^cap_effective: NOT MEASURED' <<<"$RUN_OUT")|$(grep -c 'cap_effective: NO ' <<<"$RUN_OUT")" "3|1|0"
 run g5 "$TOKV" bash "$SCRIPT" teardown
 ok "green: teardown exits 0" "$RUN_RC" "0"
 ok "green: teardown deletes the policy, then the gateway, then reads back 404" "$(grep -c "^DELETE" "$FAKE_DIR/calls.log")|$(tail -1 "$FAKE_DIR/calls.log" | sed -e 's#.*/gateways/##')|$(grep -c 'read-back 404' <<<"$RUN_OUT")" "2|shopdemo-sm1218|1"
@@ -209,7 +211,7 @@ seedcase r-auth "$TOKV" FAKE_AUTH_OFF=1 bash "$SCRIPT" status
 ok "red: a gateway read-back with authentication false exits non-zero" "$(nz)" "yes"
 ok "red: ... and says authentication" "$(grep -c 'authentication is False' <<<"$RUN_OUT")" "1"
 seedcase r-usage-shape "$TOKV" FAKE_USAGE=none bash "$SCRIPT" usage
-ok "red: a usage answer without requests and total_cost exits non-zero" "$(nz)" "yes"
+ok "red: a usage answer with requests only inside usage_by_dimension (no total_requests) exits non-zero" "$(nz)" "yes"
 seedcase r-usage-500 "$TOKV" FAKE_CODE_GET=500 bash "$SCRIPT" usage
 ok "red: usage on HTTP 500 exits non-zero after 1 call" "$(nz)|$(calls)" "yes|1"
 seedcase r-usage-dup "$TOKV" FAKE_POL_DROP=1 bash "$SCRIPT" usage

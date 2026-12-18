@@ -71,7 +71,7 @@ Why: the variable-product resolver of skyphusion-ai 0.9.0 runs only in the searc
 **N11: one window, one sitting, run order.** Steps 2 to 7 run from one shell command whose exit path always runs `window-close` and then `status` (a trap), so the close does not depend on memory or on a token that ends early (the token ends 2 hours after the open at the earliest, SM-04).
 1. N12 pre-reads, `gateways`, and `shopdemo-ai-gateway.sh status` at least 15 minutes after its `apply`.
 2. `window-open-chat`, read the read-back.
-3. The two probes. After probe 1, run `shopdemo-ai-gateway.sh usage`: `requests` 1 or more with `total_cost` 0 (it prints `cap_effective: NO`) means the cap is not effective for this model and the N9 limits are the only bound; record it and decide before going on.
+3. The two probes. After probe 1, run `shopdemo-ai-gateway.sh usage` (it reads `result.total_requests` and `result.total_cost`). Three states: `total_requests` 0 prints `cap_effective: NOT MEASURED` and exits 3 (the usage can lag; wait and read again, do not go on as if the cap works); `total_requests` 1 or more with `total_cost` 0 prints `cap_effective: NO`, the cap is blind for this model and the N9 limits are the only bound (record it and decide before going on); both above 0 prints `cap_effective: yes`.
 4. `lead_search` on in wp-admin, as the shopkeeper.
 5. The 42 GETs, one each, in series, no repeat and no retry.
 6. `lead_search` off, setting read back.
