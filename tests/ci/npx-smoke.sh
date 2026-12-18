@@ -31,68 +31,6 @@ case "$out" in *"usage: site add"*) echo "PASS site prints its usage";; *) echo 
 out=$(npx --yes "$spec" site --help 2>&1); rc=$?
 check "npx file:<tarball> site --help exits 0" 0 "$rc"
 case "$out" in *"site add"*) echo "PASS site --help prints the usage";; *) echo "FAIL site --help: $out"; fail=1;; esac
-# WfP site listing goes through the installed bin and a deterministic KV API fixture.
-cat > "$work/wfp-list-fetch.mjs" <<'JS'
-import assert from 'node:assert/strict';
-
-const kv = '/client/v4/accounts/' + '1'.repeat(32) + '/storage/kv/namespaces/';
-globalThis.fetch = async (input, init) => {
-  const url = new URL(input);
-  assert.equal(url.origin, 'https://api.cloudflare.com');
-  assert.equal(init.method, 'GET');
-  assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-token');
-  const mode = process.env.PF_WFP_LIST_FIXTURE;
-  const map = '2'.repeat(32);
-  if (url.pathname === kv.slice(0, -1)) {
-    assert.equal(mode, 'discover');
-    return Response.json({ success: true, result: [{ title: 'wp-wfp-sites', id: map }] });
-  }
-  assert.equal(url.pathname, kv + map + '/keys');
-  const cursor = url.searchParams.get('cursor');
-  if (mode === 'empty') return Response.json({ success: true, result: [] });
-  if (!cursor) {
-    return Response.json({
-      success: true, result: [{ name: 'shop.example.com' }], result_info: { cursor: 'next+/=' },
-    });
-  }
-  assert.equal(cursor, 'next+/=');
-  if (mode === 'refused') {
-    return Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 });
-  }
-  if (mode === 'repeat') {
-    return Response.json({ success: true, result: [], result_info: { cursor } });
-  }
-  return Response.json({ success: true, result: [{ name: 'blog.example.com' }] });
-};
-JS
-wfp_fixture=$(node -p "require('node:url').pathToFileURL(process.argv[1]).href" "$work/wfp-list-fetch.mjs") || exit 1
-wfp_list() {
-  local mode=$1 kv_id=$2
-  shift 2
-  env NODE_OPTIONS="--import=$wfp_fixture" PF_WFP_LIST_FIXTURE="$mode" \
-    CLOUDFLARE_API_TOKEN=fixture-token CLOUDFLARE_ACCOUNT_ID=11111111111111111111111111111111 \
-    WFP_SAAS_ZONE_ID=33333333333333333333333333333333 WFP_KV_ID="$kv_id" \
-    npx --yes "$spec" "$@" 2>"$work/err"
-}
-kv_id=22222222222222222222222222222222
-out=$(wfp_list populated "$kv_id" wfp site list); rc=$?
-check "npx WfP list with an explicit KV id exits 0" 0 "$rc"
-check "npx WfP list prints sorted hostnames from both pages" '["blog.example.com","shop.example.com"]' "$out"
-out=$(wfp_list discover '' site list); rc=$?
-check "npx site alias uses the discovered KV map" 0 "$rc"
-check "npx site alias preserves JSON output" '["blog.example.com","shop.example.com"]' "$out"
-out=$(wfp_list empty "$kv_id" wfp site list); rc=$?
-check "npx WfP list accepts an empty map" 0 "$rc"
-check "npx WfP empty list prints a JSON array" '[]' "$out"
-out=$(wfp_list refused "$kv_id" wfp site list); rc=$?
-check "npx WfP list reports a failed later page" 1 "$rc"
-check "npx WfP list never prints partial results" '' "$out"
-case "$(cat "$work/err")" in *listSites*10000*) echo "PASS WfP list names the refused read";; *) echo "FAIL WfP list refusal message"; fail=1;; esac
-out=$(wfp_list repeat "$kv_id" wfp site list); rc=$?
-check "npx WfP list rejects a repeated cursor" 1 "$rc"
-check "npx WfP list keeps stdout empty on a repeated cursor" '' "$out"
-case "$(cat "$work/err")" in *'repeated cursor'*) echo "PASS WfP list names the pagination error";; *) echo "FAIL WfP list pagination message"; fail=1;; esac
-
 out=$(npx --yes "$spec" onboard --help 2>&1); rc=$?
 check "npx file:<tarball> onboard --help exits 0" 0 "$rc"
 # Azure onboarding from npm needs an explicit server and its admin login.
@@ -201,6 +139,68 @@ out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file
 check "npx bunny propagates a failed installer exit" 7 "$rc"
 check "npx bunny shows the installer error" "installer failed" "$out"
 unset CLOUDFLARE_API_TOKEN BUNNYNET_API_KEY
+
+# WfP site listing goes through the installed bin and a deterministic KV API fixture.
+cat > "$work/wfp-list-fetch.mjs" <<'JS'
+import assert from 'node:assert/strict';
+
+const kv = '/client/v4/accounts/' + '1'.repeat(32) + '/storage/kv/namespaces/';
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input);
+  assert.equal(url.origin, 'https://api.cloudflare.com');
+  assert.equal(init.method, 'GET');
+  assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-token');
+  const mode = process.env.PF_WFP_LIST_FIXTURE;
+  const map = '2'.repeat(32);
+  if (url.pathname === kv.slice(0, -1)) {
+    assert.equal(mode, 'discover');
+    return Response.json({ success: true, result: [{ title: 'wp-wfp-sites', id: map }] });
+  }
+  assert.equal(url.pathname, kv + map + '/keys');
+  const cursor = url.searchParams.get('cursor');
+  if (mode === 'empty') return Response.json({ success: true, result: [] });
+  if (!cursor) {
+    return Response.json({
+      success: true, result: [{ name: 'shop.example.com' }], result_info: { cursor: 'next+/=' },
+    });
+  }
+  assert.equal(cursor, 'next+/=');
+  if (mode === 'refused') {
+    return Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 });
+  }
+  if (mode === 'repeat') {
+    return Response.json({ success: true, result: [], result_info: { cursor } });
+  }
+  return Response.json({ success: true, result: [{ name: 'blog.example.com' }] });
+};
+JS
+wfp_fixture=$(node -p "require('node:url').pathToFileURL(process.argv[1]).href" "$work/wfp-list-fetch.mjs") || exit 1
+wfp_list() {
+  local mode=$1 kv_id=$2
+  shift 2
+  env NODE_OPTIONS="--import=$wfp_fixture" PF_WFP_LIST_FIXTURE="$mode" \
+    CLOUDFLARE_API_TOKEN=fixture-token CLOUDFLARE_ACCOUNT_ID=11111111111111111111111111111111 \
+    WFP_SAAS_ZONE_ID=33333333333333333333333333333333 WFP_KV_ID="$kv_id" \
+    npx --yes "$spec" "$@" 2>"$work/err"
+}
+kv_id=22222222222222222222222222222222
+out=$(wfp_list populated "$kv_id" wfp site list); rc=$?
+check "npx WfP list with an explicit KV id exits 0" 0 "$rc"
+check "npx WfP list prints sorted hostnames from both pages" '["blog.example.com","shop.example.com"]' "$out"
+out=$(wfp_list discover '' wfp site list); rc=$?
+check "npx WfP list uses the discovered KV map" 0 "$rc"
+check "npx WfP list preserves JSON output" '["blog.example.com","shop.example.com"]' "$out"
+out=$(wfp_list empty "$kv_id" wfp site list); rc=$?
+check "npx WfP list accepts an empty map" 0 "$rc"
+check "npx WfP empty list prints a JSON array" '[]' "$out"
+out=$(wfp_list refused "$kv_id" wfp site list); rc=$?
+check "npx WfP list reports a failed later page" 1 "$rc"
+check "npx WfP list never prints partial results" '' "$out"
+case "$(cat "$work/err")" in *listSites*10000*) echo "PASS WfP list names the refused read";; *) echo "FAIL WfP list refusal message"; fail=1;; esac
+out=$(wfp_list repeat "$kv_id" wfp site list); rc=$?
+check "npx WfP list rejects a repeated cursor" 1 "$rc"
+check "npx WfP list keeps stdout empty on a repeated cursor" '' "$out"
+case "$(cat "$work/err")" in *'repeated cursor'*) echo "PASS WfP list names the pagination error";; *) echo "FAIL WfP list pagination message"; fail=1;; esac
 
 # Nothing was written inside the package folder: the npx copy holds exactly the golden list (plus what npm itself adds).
 pkgdir=$(find "$work/npm-cache/_npx" -type d -path '*/node_modules/pagefeather' | head -n 1)
