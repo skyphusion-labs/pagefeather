@@ -1,12 +1,87 @@
 # Runbook: the conformance run on every tier
 
-This runbook tells you how to run the official WordPress and WooCommerce test suites against every tier in the README conformance table, and how to publish the result. Follow it step by step. Do not rediscover a step: if a step is wrong, fix this file in the same PR as the run.
+This runbook tells you how to run the official WordPress and WooCommerce test suites against every tier in the README conformance table, and how to publish the result.
+
+There are two ways to run them:
+
+- **The round (the normal way, sprint ca1216, epic #2758).** You dispatch one workflow. Two GitHub Actions workflows do the rest on GitHub-hosted runners. No script on a laptop, no broker process, no seat and no queue is part of a round. Read "The round" below, then sections 11 to 13.
+- **A hand run on one box (sections 1 to 10).** For a one-off proof that the round does not cover, for example the stock tier. It uses `tools/box/box.py` and a ledger. A round needs none of it.
+
+If a step is wrong, fix this file in the same PR as the run.
 
 First written for sprint cf1209 (epic #2068, 2026-12-09). The v0.3.0 baseline it replaces is #1558 (stock) and #1682 (Pagefeather).
 
-Status: complete for sprint cf1209. Its results are the `#2068` rows in `docs/results.md`.
+Status: sections 1 to 10 are complete for sprint cf1209. Its results are the `#2068` rows in `docs/results.md`. The round and sections 11 to 13 are written for sprint ca1216. They are tested against fakes only; the first canary round is the real check (see "Limits of the round").
+
+## The round: dispatch, collect, read the result
+
+### What happens
+
+1. You dispatch `conformance-start` once (`.github/workflows/conformance-start.yml`).
+2. START checks the inputs and every secret, takes the round lock, writes a signed run record to R2, reads the account baseline, runs the offline preflight, and then for each box mints a token, creates the box, opens one firewall rule and releases the box's credentials. It then dispatches COLLECT. Details and refusal codes: section 13.
+3. COLLECT (`.github/workflows/conformance-collect.yml`) runs pass after pass until the round is closed. For each box that has ended, it deletes the box token and reads 404, then fetches the output, scans it, scores it and tears the box down. It then hands the rows to a second job that opens the results PR. Details and failure classes: section 12.
+4. The results PR waits for the normal merge gate. COLLECT never approves, enables auto-merge or merges.
+
+You give the workflows no credential. Every secret is an environment secret in GitHub (section 11). A box holds no Vultr key, so it cannot end itself: COLLECT ends it (`tests/conformance/round/collect.py`).
+
+### Dispatch START
+
+```
+gh workflow run conformance-start.yml --ref main -f sha=<40 hex> -f mode=canary [-f kinds=<comma list>]
+```
+
+Dispatch from `main`. The `conformance` environment accepts the `main` branch only. Never dispatch while a round is open (`ROUND_OPEN`).
+
+| Input | Values | Meaning |
+| --- | --- | --- |
+| `sha` | 40 lowercase hex | The commit under test. It is data: START and COLLECT run the code of `main`, and the sha is cloned on the box only. A commit on the first-parent line of `main` and above `FLOOR_SHA` (`tests/conformance/round/sha.py`) runs at once. A commit above the floor that is not on `main` waits in job `approve` for a reviewer of the `conformance-unmerged` environment. Any other sha is refused by job `gate`. |
+| `mode` | `canary`, `round` | `canary` cuts each suite arm (`wp`, `wc`, `wc-api`) at 1800 s; the upgrade and import arms keep their own bounds. `round` gives each suite arm 14400 s (`ARM_SECS` in `tests/conformance/round/kinds.py`). The form offers exactly these two (a test pins them to the modes `plan.py` accepts, #3049); any other value is `MODE_BAD`. |
+| `kinds` | empty, or a comma list | Empty means all nine. A subset keeps the fixed order and the same box names. The nine are `p-approach-a`, `p-paid-dosql`, `p-upgrade-a`, `p-upgrade-paid-dosql`, `w-kind-a`, `w-b-dosql`, `w-site-import`, `w-upgrade-kind-a` and `w-upgrade-b-dosql` (`FIXED` in `kinds.py`). The two b-dosql conformance kinds run the `wp` arm only (section 1). |
+
+### What the account must hold before a round
+
+The test accounts are disposable (Conrad, 2026-12-18). Anything else on them may be wiped. A round needs these residents on the job account, and no others:
+
+- `pf-purge-budget`, the account purge budget Worker. When it is absent, deploy it from `deploy/purge-budget/wrangler.template.toml`. A box job reads it and refuses to make a stack when it does not read as present (`box-job.sh`). A box never creates it, and COLLECT never deletes it.
+- The R2 fixture object `wp-test-fixtures/sample-store/20261112-e84daed3e686.sql.gz`. It cannot be made again: its source, `wpref-mysql`, is retired. Never delete the bucket `wp-test-fixtures`.
+- The five sprint servers `mr1214p-mysql-1`, `mr1214p-mysql-2`, `mr1214w-mysql-1`, `mr1214w-mysql-2` and `mr1214w-mysql-3`. Make them from `deploy/azure-mysql` (see its README, "A second, separate server").
+
+### Where to read the result
+
+- START: the `conformance-start` run. A refusal shows as a step and a code in the `START (pins first, then every cloud call)` step, and job `notify` opens an issue titled `conformance START refused: <CODE>`. A `gate` failure shows in job `gate`.
+- COLLECT: the `conformance-collect` runs. The pass output is the artifact `collect-out` (7 days). A refusal writes a refusal artifact and opens an issue titled `conformance COLLECT refused: secret check` (section 12 lists the others).
+- A box that is kept shows as one log line in the COLLECT run: `COLLECT kept <stem> <item>=<CODE> ...`. For a Cloudflare sweep that was not clean it reads `COLLECT kept <stem> cf=CF_NOT_CLEAN detail=<words>`. The words are the fixed baseline refusal words of that pass. They are not saved in the state. A word set that is not in the fixed form reads `other`.
+- The rows: the results PR that job `results-pr` opens. It may change only `docs/results.md` and the README block.
+
+### Reading a refusal code
+
+A code is a fixed word. It never holds a value, a token id, an account id or a host. A secret appears only as its NAME.
+
+1. Find the code in the tables of section 13 (START) and section 12 (COLLECT).
+2. A code that is not in a table: `git grep -n '"<CODE>"' tests/conformance/`. START codes are raised in `start.py`, `plan.py`, `sha.py`, `record.py`, `baseline.py` and `fw.py` under `tests/conformance/round/`. COLLECT codes are in `collect.py`, `classify.py`, `teardown.py`, `cstate.py`, `results.py` and `collect_main.py` in the same directory.
+3. Read what state it leaves. A refusal at the steps `inputs`, `pins` or `config` made no cloud call. Any later code can leave a round open: do the open-round duty below.
+4. A defect (an issue, no row) is not a flaky box. A transient end gets one re-run on a spare stem, and a second is a defect (`TRANSIENT_REPEAT`).
+
+### Open round: the lead's duty (threat model MUST 28)
+
+An open round is a record in R2 that is not closed. GitHub can delay or drop a scheduled run. It also disables schedules in a public repo after 60 days with no activity. A broken COLLECT file runs zero jobs. So while a round is open, the lead does this:
+
+1. Read the deadline in the START log: the line `START done: <n> boxes released, deadline <epoch seconds>`. The deadline is the longest box token life plus 7200 s (`DEADLINE_SLACK_S` in `start.py`). On macOS: `date -u -r <epoch seconds>`.
+2. Before the deadline plus one hour, check that COLLECT ran since: `gh run list --workflow conformance-collect.yml --limit 5`. COLLECT dispatches itself every 13 minutes while the round is open. The 15-minute cron is a fallback only; GitHub ran it about 10 hours late (#2850).
+3. If it did not run, dispatch it: `gh workflow run conformance-collect.yml --ref main`. If it refuses, read the code (section 12), fix the cause, and dispatch again.
+4. If COLLECT cannot be made to run, the box tokens still end at their end dates (24 hours at most, MUST 22). A Vultr box keeps billing until it is destroyed, so the lead reads the record, sweeps by hand and releases the lock (`ROUND_OPEN`, section 13).
+
+Limit: no alert from outside GitHub Actions exists yet. MUST 28 asks for one from `skyphusion-monitor`, which needs read access to the record prefix and no delete power. I searched the open issues of this repository on 2026-12-18 and found none. Until it exists, the steps above are the only watch on an open round.
+
+### Limits of the round
+
+- The fakes prove the decision path, not the shipped artifact. They cannot show the R2 conditional PUT answer, the Azure firewall calls, the GitHub OIDC exchange or the Vultr API shapes. The first canary round is the real check of every item.
+- A round holds one lock at a time (MUST 26). A queued run can replace an older pending run in the same concurrency group, so re-dispatch if a dispatch seems lost.
+- No rotation date is in this repository. The end date of each token is in the lead's ledger and the CR issue of the sprint.
 
 ## 1. The tiers and the arms
+
+Sections 1 to 10 serve both ways of running. Sections 2 to 10 are the by-hand path on one box. The round does its own ledger, tokens and teardown in code.
 
 A **tier** is one way to run a site. An **arm** is one test suite on one tier.
 
@@ -125,23 +200,23 @@ All three environments set `can_admins_bypass` false (lead ruling): an admin get
 
 ### 11.2 The secrets
 
-"Mint?" means the credential can make other credentials. A GitHub secret name allows letters, digits and `_` only, so the MySQL secrets use the server name in upper case with `_` for `-`.
+The columns `Used by` come from the `secrets.*` references of `conformance-start.yml` and `conformance-collect.yml`. "Mint?" means the credential can make other credentials. A GitHub secret name allows letters, digits and `_` only, so the MySQL secrets use the server name in upper case with `_` for `-`.
 
-| Name | Environment | Function | Scope | Mint? | End date rule | Lead reads it back by | Red case |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `CF_MINT_TOKEN` | `conformance` | START mints the per-box token; COLLECT deletes it by id | Account API Tokens Write, account `32ce15b8` only | YES (any permission on that account) | 30 days or less; rotate on the date | `GET /accounts/<32ce>/tokens/<id>`: policies, one account resource, `expires_on` | `GET` of an account other than `32ce15b8` with it answers 403 or 404 |
-| `CF_SWEEP_TOKEN` | `conformance` | COLLECT deletes owned leftovers by name | delete on the resource kinds the planner owns, `32ce15b8` only; no token rights | no | 30 days or less | same `GET` by id | `POST /accounts/<32ce>/tokens` answers 403 |
-| `CF_READ_TOKEN` | `conformance` | the baseline and drift reads | read only, `32ce15b8` only | no | 30 days or less | same `GET` by id | any `PUT`, `POST` or `DELETE` answers 403 |
-| `VULTR_API_KEY` | `conformance` | create and delete `pfbox-*` instances and firewall groups | sub-user ACL `subscriptions`, `subscriptions_view`, `provisioning`, `firewall` (see 11.4) | no | none set by Vultr; rotate at the sprint end | `GET /v2/users` as the owner: the sub-user's `acls` equal those four and nothing else | with the sub-user key, `GET /v2/billing/history`, `/v2/dns/domains` and `/v2/object-storage` answer 401 or 403 (not measured) |
-| `AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1` | `conformance` | admin login of `mr1214p-mysql-1` | that server only | no | new before the first automated run; new after each full round (ernst SHOULD 2) | `gh secret list --env conformance` shows name and date only; the `grep -qF -f` check of step 4 against each `pf-mysql-test` file, exit status only (must be exactly 1) | seeded multi-line and quoted files that hold the value give 0, a missing path gives 2 (step 4) |
-| `AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2` | `conformance` | same, `mr1214p-mysql-2` | same | no | same | same | same |
-| `AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1` | `conformance` | same, `mr1214w-mysql-1` | same | no | same | same | same |
-| `AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2` | `conformance` | same, `mr1214w-mysql-2` | same | no | same | same | same |
-| `AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3` | `conformance` | same, `mr1214w-mysql-3` | same | no | same | same | same |
-| `RESULTS_R2_ACCESS_KEY_ID`, `RESULTS_R2_SECRET_ACCESS_KEY` | `conformance` | the run record and box outputs | object read and write on the one results bucket on `b7fc7545`; nothing else | no | not set by the threat model; recommend 90 days or the sprint end | `GET /user/tokens/<id>` (the S3 key id is the token id): one policy, one bucket resource | a list of `pf-azure-mysql-tfstate` with the pair is refused (status only) |
-| `RUN_RECORD_HMAC_KEY` | `conformance` | signs the run record; COLLECT verifies it | none (no cloud use) | no | per sprint | `gh secret list --env conformance` shows the name and date; the value is never read | a record with one changed byte fails verification (tested in the broker PR) |
-| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | `conformance` | OIDC login. Not secrets: set as secrets only so the public log masks them. No client secret exists. | firewall rules on the sprint servers (11.3) | no | none (no secret to end) | `terraform output` of `deploy/conformance-azure` equals them | an exchange from a job outside the environment fails (AADSTS70021; shown by the START PR) |
-| `GH_APP_PRIVATE_KEY` | `conformance-pr` only | open the results PR | the GitHub App on this repo only: contents, pull requests, issues write; NO `workflows`; in no bypass list; never a reviewer | mints 1 h installation tokens | rotate the key at the sprint end | the App id is a constant in code, not a secret; the App page and `gh api /repos/skyphusion-labs/pagefeather/installation` as the App: one repo, the three permissions | the App cannot push a path under `.github/workflows` (GitHub refuses without `workflows`) |
+| Name | Environment | Used by | Function | Scope | Mint? | End date rule | Lead reads it back by | Red case |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `CF_MINT_TOKEN` | `conformance` | START, COLLECT | START mints the per-box token; COLLECT deletes it by id | Account API Tokens Write, account `32ce15b8` only | YES (any permission on that account) | 30 days or less; rotate on the date | `GET /accounts/<32ce>/tokens/<id>`: policies, one account resource, `expires_on` | `GET` of an account other than `32ce15b8` with it answers 403 or 404 |
+| `CF_SWEEP_TOKEN` | `conformance` | COLLECT | COLLECT deletes owned leftovers by name | delete on the resource kinds the planner owns, `32ce15b8` only; no token rights | no | 30 days or less | same `GET` by id | `POST /accounts/<32ce>/tokens` answers 403 |
+| `CF_READ_TOKEN` | `conformance` | START | the account baseline read | read only, `32ce15b8` only | no | 30 days or less | same `GET` by id | any `PUT`, `POST` or `DELETE` answers 403 |
+| `VULTR_API_KEY` | `conformance` | START, COLLECT | create and delete `pfbox-*` instances and firewall groups | sub-user ACL `subscriptions`, `subscriptions_view`, `provisioning`, `firewall` (see 11.4) | no | none set by Vultr; rotate at the sprint end | `GET /v2/users` as the owner: the sub-user's `acls` equal those four and nothing else | with the sub-user key, `GET /v2/billing/history`, `/v2/dns/domains` and `/v2/object-storage` answer 401 or 403 (not measured) |
+| `AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1` | `conformance` | START, COLLECT | admin login of `mr1214p-mysql-1` | that server only | no | new before the first automated run; new after each full round (ernst SHOULD 2) | `gh secret list --env conformance` shows name and date only; the `grep -qF -f` check of step 4 against each `pf-mysql-test` file, exit status only (must be exactly 1) | seeded multi-line and quoted files that hold the value give 0, a missing path gives 2 (step 4) |
+| `AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2` | `conformance` | START, COLLECT | same, `mr1214p-mysql-2` | same | no | same | same | same |
+| `AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1` | `conformance` | START, COLLECT | same, `mr1214w-mysql-1` | same | no | same | same | same |
+| `AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2` | `conformance` | START, COLLECT | same, `mr1214w-mysql-2` | same | no | same | same | same |
+| `AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3` | `conformance` | START, COLLECT | same, `mr1214w-mysql-3` | same | no | same | same | same |
+| `RESULTS_R2_ACCESS_KEY_ID`, `RESULTS_R2_SECRET_ACCESS_KEY` | `conformance` | START, COLLECT | the run record and box outputs | object read and write on the one results bucket on `b7fc7545`; nothing else | no | not set by the threat model; recommend 90 days or the sprint end | `GET /user/tokens/<id>` (the S3 key id is the token id): one policy, one bucket resource | a list of `pf-azure-mysql-tfstate` with the pair is refused (status only) |
+| `RUN_RECORD_HMAC_KEY` | `conformance` | START, COLLECT | signs the run record; COLLECT verifies it | none (no cloud use) | no | per sprint | `gh secret list --env conformance` shows the name and date; the value is never read | a record with one changed byte fails verification (tested in the broker PR) |
+| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | `conformance` | START, COLLECT | OIDC login. Not secrets: set as secrets only so the public log masks them. No client secret exists. | firewall rules on the sprint servers (11.3) | no | none (no secret to end) | `terraform output` of `deploy/conformance-azure` equals them | an exchange from a job outside the environment fails (AADSTS70021; shown by the START PR) |
+| `GH_APP_PRIVATE_KEY` | `conformance-pr` only | COLLECT job `results-pr` | open the results PR | the GitHub App on this repo only: contents, pull requests, issues write; NO `workflows`; in no bypass list; never a reviewer | mints 1 h installation tokens | rotate the key at the sprint end | the App id is a constant in code, not a secret; the App page and `gh api /repos/skyphusion-labs/pagefeather/installation` as the App: one repo, the three permissions | the App cannot push a path under `.github/workflows` (GitHub refuses without `workflows`) |
 
 No Cloudflare token on `fabcb25d` is in any secret. No secret in any environment holds a `pf-mysql-test` login.
 
@@ -168,7 +243,7 @@ What the API can and cannot split:
 
 Run each in your own shell. One way to set every secret (ernst #2771): `umask 077`, write the value with `printf %s` (no line end) to a mode 600 file in your scratch, `gh secret set NAME --env <env> --repo $R < file`, pin it from the SAME file (step 11), then `rm` the file. Never print a value; never put one on a command line. `gh secret set` cuts a trailing line end from stdin, so GitHub stores the value with none: the pin is always over the value with NO line end. `R=skyphusion-labs/pagefeather`. Check each pipe with `${PIPESTATUS[@]}`, not `$?`. A step that mints or writes in the cloud needs its CR issue first.
 
-1. **Environments.** `deploy/conformance/environments.sh --dry-run`, read the bodies, then `deploy/conformance/environments.sh` as an admin. Expect three `OK` lines and exit 0. Red case: dispatch a workflow that names `conformance` from a scratch branch; GitHub refuses it (do this once START exists). Measured by the lead 2026-12-16 (supersedes the ernst note 1 red case, which expected 403): a maintain login CAN replace or delete an environment secret (it cannot read one). The control is not GitHub's permission but the pin of step 11 (MUST 31): START and COLLECT refuse a value that does not match its pin.
+1. **Environments.** `deploy/conformance/environments.sh --dry-run`, read the bodies, then `deploy/conformance/environments.sh` as an admin. Expect three `OK` lines and exit 0. Red case: dispatch a workflow that names `conformance` from a scratch branch; GitHub refuses it (do this once). Measured by the lead 2026-12-16 (supersedes the ernst note 1 red case, which expected 403): a maintain login CAN replace or delete an environment secret (it cannot read one). The control is not GitHub's permission but the pin of step 11 (MUST 31): START and COLLECT refuse a value that does not match its pin.
 2. **Cloudflare tokens (account `32ce15b8` only).** With the account mint token (section 4), for each of the three: look up the permission group ids by name (`GET /accounts/$ACC/tokens/permission_groups`), then `POST /accounts/$ACC/tokens` with a name by function (`pf-conformance-mint`, `pf-conformance-sweep`, `pf-conformance-read`), one policy whose resource is `com.cloudflare.api.account.$ACC`, and `expires_on` 30 days or less ahead (`date -u -v+30d +%Y-%m-%dT%H:%M:%SZ` on macOS). Write `jq -j .result.value` of each answer (`-j`: no line end) to its own mode 600 file, then set `CF_MINT_TOKEN`, `CF_SWEEP_TOKEN` and `CF_READ_TOKEN` from those files by the one way above. Put each token id (not value) in the ledger. Read back: `GET /accounts/$ACC/tokens/<id>` shows status active, the policies, one account resource, `expires_on`. Red: the sweep token answers 403 on `POST /accounts/$ACC/tokens`. The groups for the sweep token are fixed with the COLLECT PR (#2762), which owns the list of resource kinds.
 3. **Vultr.** In the Vultr console or `POST /v2/users` (owner key): make a sub-user with `api_enabled` true and `acls` exactly `["subscriptions","subscriptions_view","provisioning","firewall"]`. Read back `GET /v2/users` as the owner: those four, nothing else. Set its API key by the one way above (`VULTR_API_KEY`: write the key from the console to the mode 600 file with `printf %s`, set, pin, remove). Red: the sub-user key answers 401 or 403 on billing, DNS and object storage.
 4. **MySQL admin passwords (5).** For each sprint server: make a value of 40 or more letters and digits (`LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 48`) into a mode 600 file `new` in your scratch. Set the server's admin password from it through the azure-mysql module's write-only `TF_VAR_admin_password` (an environment variable, set as `TF_VAR_admin_password=$(cat new)` on the apply command), never as an argument of `az mysql flexible-server update --admin-password`: a command line shows in `ps`. Then `gh secret set AZ_MYSQL_ADMIN_PASSWORD_<NAME> --env conformance --repo $R < new`. Check that no `pf-mysql-test` credential file holds the value, in any form: for each such file `live`, `grep -qF -f new live; rc=$?` and require `rc` exactly 1. `new` holds one line with no line end, so `-f new` is one fixed pattern and the value is never on a command line. 0 means the value is in the file (a multi-line file, a quoted value or an `export` line all count): STOP. 2 means the file could not be read: STOP, never read it as clean. Red runs first, with a dummy value (measured 2026-12-16 on macOS grep, dummy value only): a three-line file `PF_HOST=..`, `PF_USER=..`, `PF_PW=<dummy>` gives rc 0; `PF_PW="<dummy>"` gives 0; `export PF_PW=<dummy>` gives 0; a file with another value gives 1; a path that does not exist gives 2. Run these on seeded files in your scratch before the real check, then remove them and `new`. Read back: `gh secret list --env conformance` shows the five names.
@@ -177,10 +252,10 @@ Run each in your own shell. One way to set every secret (ernst #2771): `umask 07
 7. **Azure principal.** Under a CR issue: set `deploy/conformance-azure/backend.hcl` and a var file from `ca1216.tfvars.example`, `terraform init -backend-config=backend.hcl`, `terraform plan`, read it (one app, one federated credential, one role, one assignment per sprint server), `terraform apply`. If Azure refuses the role (a resource id as an assignable scope is not measured; it fails closed and nothing is made), the fallback keeps MUST 13: set `assignable_scopes` to the sprint resource groups in `main.tf`; the assignments stay one per server id. Set `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` from `terraform output -raw client_id`, `tenant_id`, `subscription_id` with `gh secret set --env conformance`. Read back: the app has no password and no key credential; the Graph list of the app's federated credentials (`GET /applications/<object id>/federatedIdentityCredentials`) holds exactly one entry with the subject above (it also shows a flexible one or one added by hand); the owners of the app and of the service principal (`GET /applications/<id>/owners`, `GET /servicePrincipals/<id>/owners`) are only the lead and the Terraform principal, written in the ledger (an owner can add a secret to the app); `az role assignment list --all --assignee <client id>` shows only sprint server scopes. Red (read-only, from the owner login): POST `<pf-mysql-test server id>/providers/Microsoft.Authorization/checkAccess` for the principal and the action `Microsoft.DBforMySQL/flexibleServers/firewallRules/write` must answer `NotAllowed` (not measured by me). The real `AuthorizationFailed` on a firewall write and the AADSTS70021 refusal of a job outside the environment are shown by the START PR (#2761).
 8. **GitHub App.** Create it on the repo only, with contents, pull requests and issues write and no other permission, installed on this repo only; check it is in no ruleset bypass list and is not a reviewer. The App id is a constant in the repo code (it is public and small, so it is not a secret and not a variable): put it in the START and COLLECT PRs, not in GitHub. Set only `GH_APP_PRIVATE_KEY` with `gh secret set --env conformance-pr --repo $R`. Read back: `conformance-pr` lists exactly that one name; `conformance` lists none of them.
 9. **The `pf-mysql-test` baseline (MUST 30e, TM-MR1214 MUST 18).** No workflow step reads it. You read it, with your own Azure login and `curl`, before the first automated run, after it, and at clean-up, and save each read: server id, state, firewall rule names (none names a sprint), database list, and one HTTP status of `ggc.sh` (`curl -s -o /dev/null -w '%{http_code}' https://ggc.sh`). All three reads must be equal. Any difference stops the sprint.
-10. **Dates.** Write each Cloudflare token's end date in the ledger. Rotate each by that date: mint the new one, `gh secret set` over the old, read back, delete the old by id and read 404.
+10. **Dates.** No end date is in this repository. Write each Cloudflare token's end date in the ledger and name it in the CR issue. Rotate each by that date: mint the new one, `gh secret set` over the old, read back, delete the old by id and read 404.
 11. **Secret pins (MUST 31, ernst addendum tm-ca1216-a1).** A maintain login can replace or delete a secret, so every secret has a pin in reviewed repo code and START and COLLECT check it in the process that uses the value, before any network call. The pin is NEVER a bare sha256 of the value (for a Cloudflare token a bare sha256 IS its R2 secret access key). It is `sha256("pf-conformance-pin-v1" NUL NAME NUL value)` in hex, over the exact bytes with no line end. For each secret in 11.2 (all are 128 bits or more: tokens, keys, the MySQL passwords, GUIDs; the App id is not one and is a constant), compute it from the value on stdin, from the value file of the one way above, never as an argument:
     `python3 -I -c 'import sys,hashlib;n=sys.argv[1].encode();v=sys.stdin.buffer.read();print(hashlib.sha256(b"pf-conformance-pin-v1\0"+n+b"\0"+v).hexdigest())' NAME < valuefile`
-    where `valuefile` is the mode 600 file with no line end. The pin is ALWAYS over the value with no line end, because `gh secret set` cuts one. Red run: the pin of the same dummy value written with `printf '%s\n'` differs from the pin of the value written with `printf %s` (measured 2026-12-16; run it once with a dummy). Once START exists, one dispatch with a wrong pin must refuse with `PIN_MISMATCH` and the secret name. `GH_APP_PRIVATE_KEY` is many lines: its pin is over the PEM text WITHOUT its last line end. #2768 has the same helper as `python3 -I tests/conformance/broker/pins.py NAME < valuefile`; use that one once it merges. Only the NAME is on the command line. Record the digests in `tests/conformance/round/secret_pins.json`; #2768 fixes its format, `{NAME: [pin, ...]}` with at most 2 pins per name. Two pins per name are allowed, current and next. Rotation order: a PR with both pins, merge it; set the secret; read a green run; a PR removes the old pin. No decision value comes from GitHub: account ids, the R2 endpoint and bucket, hosts, region and the App id are constants in the repo, and the workflows use no `vars.*`. A mismatch or an absent secret means no cloud call and an issue that names the secret (never the value or the hash).
+    where `valuefile` is the mode 600 file with no line end. The pin is ALWAYS over the value with no line end, because `gh secret set` cuts one. Red run: the pin of the same dummy value written with `printf '%s\n'` differs from the pin of the value written with `printf %s` (measured 2026-12-16; run it once with a dummy). One dispatch with a wrong pin refuses with `PIN_MISMATCH` and the secret name; watch it refuse once. `GH_APP_PRIVATE_KEY` is many lines: its pin is over the PEM text WITHOUT its last line end. The same helper is in the repo: `python3 -I tests/conformance/broker/pins.py NAME < valuefile`. Use it. Only the NAME is on the command line. Record the digests in `tests/conformance/round/secret_pins.json`; its format is `{NAME: [pin, ...]}` with at most 2 pins per name. Two pins per name are allowed, current and next. Rotation order: a PR with both pins, merge it; set the secret; read a green run; a PR removes the old pin. No decision value comes from GitHub: account ids, the R2 endpoint and bucket, hosts, region and the App id are constants in the repo, and the workflows use no `vars.*`. A mismatch or an absent secret means no cloud call and an issue that names the secret (never the value or the hash).
 
 ## 12. COLLECT: what the workflow does and each failure class (#2762, #2763)
 
@@ -192,7 +267,7 @@ Order per box: past the round deadline the box, rule and token are removed witho
 
 Secrets: each is checked against its pin in `tests/conformance/round/secret_pins.json` (pin = sha256 of `pf-conformance-pin-v1`, NUL, NAME, NUL, value; `python3 -I tests/conformance/broker/pins.py NAME < value`) before any network call. A mismatch or an absent secret writes a refusal artifact (code and NAME), opens an issue that says a round may be open, and makes no cloud call. `GH_APP_ID` is public and is the constant `GH_APP_ID` in `collect_main.py` (a PR sets it); it is not a secret (supersedes the `GH_APP_ID` row of 11.2, ernst MUST 31.5). The App key pin is checked in the `results-pr` job.
 
-Duty until `skyphusion-monitor` alerts on an open record past its deadline plus one hour (MUST 28, not built here): when a round is open, the lead reads the round deadline and checks the next COLLECT run happened.
+The lead's duty while a round is open (MUST 28, no outside alert yet): see "Open round: the lead's duty" at the top of this file.
 
 | Class (#2763) | Detected by | Code | Handling |
 |---|---|---|---|
@@ -206,7 +281,7 @@ Duty until `skyphusion-monitor` alerts on an open record past its deadline plus 
 | KEPT or LEFT BEHIND | `teardown.py` read-back and the final listing | `kept:<CODE>`, `LEFTOVERS` | retried each run; past 3 tries the round holds and one issue names the items (`KEPT_PAST_LIMIT`) |
 | scan hit | broker `scan_outputs` | `SCAN_HIT` | outputs stay in R2; family names and counts only; issue |
 | token not proven 404 | `teardown.revoke` | `REVOKE_NOT_PROVEN` | nothing fetched; box KEPT |
-| D1 unreadable | broker sweep read | `CF_NOT_CLEAN` | KEPT |
+| Cloudflare sweep not clean (for example D1 unreadable) | broker sweep read | `CF_NOT_CLEAN`, with `detail=<words>` on the kept line | KEPT |
 | deadline passed | `collect.run_collect` | `DEADLINE` | teardown without reading the box; row "deadline" |
 | START killed mid-run | stems in planned/minted/created | `START_KILLED` | sweep by name; issue |
 | bad record or state | `record.py`, `cstate.py` | `RECORD_MAC`, `RECORD_REPLAY`, `MULTI_OPEN`, ... | reported, never acted on |
@@ -226,9 +301,9 @@ Codes of the COLLECT pass itself (ernst #2778 review; every one is a fixed word,
 - A kind with no suite arm gets the `done, the box job exited 0` row only for a `done` end whose exit code was read as 0; every other end is an issue.
 - Spare stems never used end `torn_down` (the record has no `failed` state).
 
-### 11.6 START (ca1216, #2761)
+## 13. START: what the workflow does and its refusal codes (#2761)
 
-Dispatch `conformance-start` (`workflow_dispatch` only) with `sha`, `mode` (`canary` or `full`) and optional `kinds`. Job `gate` checks the sha and plan and sets the tag and run id. It has no secret or environment. Job `approve` waits in the `conformance-unmerged` environment for a sha that is not on main. Job `start` uses every START secret in the `conformance` environment and is the only START job with `id-token`. Job `notify` opens an issue with the step and code names. Each secret-holding job holds the shared group `conformance-round` with `cancel-in-progress: false`. A START waiting in `approve` for an unmerged sha leaves the group free for COLLECT teardown. START runs its own code from the dispatched ref (main).
+Dispatch `conformance-start` (`workflow_dispatch` only) with `sha`, `mode` and optional `kinds` (the inputs are in "Dispatch START" at the top of this file). Job `gate` checks the sha and plan and sets the tag and run id. It has no secret or environment. Job `approve` waits in the `conformance-unmerged` environment for a sha that is not on main. Job `start` uses every START secret in the `conformance` environment and is the only START job with `id-token`. Job `notify` opens an issue with the step and code names. Each secret-holding job holds the shared group `conformance-round` with `cancel-in-progress: false`. A START waiting in `approve` for an unmerged sha leaves the group free for COLLECT teardown. START runs its own code from the dispatched ref (main).
 
 After `start` succeeds, `kick-collect` dispatches COLLECT on `main` with `GITHUB_TOKEN`. This starts the dispatch chain described in section 12. The 15-minute cron is a fallback because GitHub's scheduled runs were hours late in this repo (#2850).
 
@@ -242,8 +317,9 @@ Refusal codes (a step and a code, never a value):
 
 | Code | Meaning | Next step |
 | --- | --- | --- |
-| `PF_SHA_MISSING` | the `sha` input is empty | dispatch with a sha |
-| `FLOOR_UNPINNED`, `SHA_NOT_MERGED`, `SHA_NOT_ABOVE_FLOOR` | the sha gate | lead pins `FLOOR_SHA` in `sha.py`; use a main commit |
+| `PF_SHA_MISSING`, `SHA_BAD` | the `sha` input is empty, or is not 40 lowercase hex | dispatch with a full sha |
+| `MODE_BAD`, `KIND_UNKNOWN`, `KIND_DUPLICATE`, `KIND_ORDER` | an input is not in its closed set (`plan.py`, `kinds.py`). The form offers `canary` and `round` only | dispatch `canary` or `round`; name each kind once, from the nine |
+| `FLOOR_UNPINNED`, `SHA_NOT_MERGED`, `SHA_NOT_ABOVE_FLOOR` | the sha gate. `SHA_NOT_MERGED` is a sha that `gate` read as merged and `start` did not | lead pins `FLOOR_SHA` in `sha.py`; use a main commit |
 | `PIN_ABSENT`, `PIN_MISMATCH` (detail: the secret NAME) | a secret is missing or is not the pinned value | lead re-pins from `secret_pins.json` or fixes the secret; nothing was called |
 | `CONFIG_UNSET` | a `config.CONSTANTS` value or a `fw.AZURE_RESOURCE_GROUPS` row is not set | lead sets it in code |
 | `OIDC_EXCHANGE_REFUSED` | Azure refused the token exchange | first check whether the federated credential subject matches the GitHub subject in section 11.3 |
