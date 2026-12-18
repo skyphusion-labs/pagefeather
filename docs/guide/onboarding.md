@@ -347,6 +347,18 @@ node deploy/provision/cli.mjs add --kind a myshop --hyperdrive "$HYPERDRIVE_ID" 
 
 You can run the same steps with no clone of this repository. The npm package `pagefeather` holds the command line. Run it with `npx` from an empty folder. The package fetches the approach A bundle for you, and it checks every file of that bundle against a digest that is pinned inside the package (the release attestation backs that digest). If a check fails, nothing is uploaded.
 
+For a single site with built-in SQLite, set `CLOUDFLARE_API_TOKEN` with access
+to your Workers account and use the standalone command:
+
+```sh
+npx pagefeather@<version> worker add my-blog
+```
+
+This short form starts in 0.6.0. It saves `my-blog.token` for later site
+operations and `my-blog.admin.json` for the first login. It refuses to
+overwrite an existing file. MySQL still requires an explicit database
+choice.
+
 **Pin the version.** Put `pagefeather@<version>` on every command. The examples use `0.4.2`. Do not use a bare `npx pagefeather`: a pinned version is the one you can read about and check. `npm view pagefeather@0.4.2 version dist.integrity` shows what npm serves.
 
 **What 0.4.2 changed** (the first version with both):

@@ -25,6 +25,29 @@ const go = async (argv, env = {}, subcommands) => {
   return { code, out: o.join('\n'), err: e.join('\n') };
 };
 
+// First-run help is handled before a configured command is allowed to run.
+{
+  const bad = { about: 'fixture', usage: async () => 'usage: fixture', run: () => { throw new Error('must not dispatch'); } };
+  const r = await go(['fixture', 'add', 'blog', '--help'], {}, { fixture: bad });
+  ok('help after operation arguments prints usage without dispatch', r.code === 0 && r.out === 'usage: fixture' && r.err === '');
+  const paths = [
+    ['worker', 'add'], ['worker', 'update'], ['worker', 'remove'], ['worker', 'doctor'], ['worker', 'list'],
+    ['wfp', 'setup'], ['wfp', 'teardown'],
+    ...['add', 'list', 'remove', 'update', 'hostname add', 'hostname status'].map((op) => ['wfp', 'site', ...op.split(' ')]),
+    ...['azure', 'external', 'planetscale'].map((op) => ['onboard', op]),
+    ...['add', 'check', 'update', 'rollback', 'remove'].map((op) => ['fastedge', op]),
+    ...['add', 'remove'].map((op) => ['bunny', op]),
+    ...['start', 'check', 'stop'].map((op) => ['bunny-jobs', op]),
+    ...['setup', 'build', 'backup', 'restore', 'check', 'rollback', 'remove'].map((op) => ['azion', op]),
+  ];
+  for (const path of paths) {
+    const help = await go([...path, '--help']);
+    ok(`help succeeds without credentials for ${path.join(' ')}`, help.code === 0 && /usage:/i.test(help.out));
+  }
+  const help = await go(['--help']);
+  ok('top-level help shows the single-site command', help.out.includes('npx pagefeather worker add my-blog'));
+}
+
 // --version, --help, unknown
 {
   const v = await go(['--version']);

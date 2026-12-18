@@ -198,6 +198,16 @@ async function go(args0, st, { env = baseEnv, extra = {}, main = sa.main } = {})
 const deletes = (st) => st.calls.filter((c) => c.startsWith('DELETE '));
 const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWith('POST '));
 
+{
+  const args = sa.parseArgs(['add', 'my-blog', '--token-file', join(work, 'default-test.token')]);
+  ok('a one-line add selects built-in SQLite and keeps the chosen token path', args.kind === 'wp' && args.tokenFile.endsWith('default-test.token'));
+  const simple = sa.parseArgs(['add', 'my-blog']);
+  ok('a one-line add saves the operator token for later management', simple.tokenFile === 'my-blog.token');
+  let refused = false;
+  try { sa.parseArgs(['add', 'my-blog', '--hyperdrive', HD]); } catch (e) { refused = e.message.includes('--kind a'); }
+  ok('a MySQL target never silently selects SQLite', refused);
+}
+
 // ---- R6: the name rule, before the first request, for every verb
 {
   for (const n of ['../x', 'a/b', 'Upper', 'a'.repeat(31), '-x', 'x-', 'www', 'site-x', 'a b']) {
