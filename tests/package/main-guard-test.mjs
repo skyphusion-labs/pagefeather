@@ -50,9 +50,9 @@ try {
   symlinkSync('../pagefeather/bin/pagefeather.mjs', join(proj, '.bin', 'pagefeather'));
   const viaNode = run(join(proj, '.bin', 'pagefeather'), ['--version']);
   ok('the bin through the .bin symlink, in a spaced path, prints the version', viaNode.status === 0 && /^\d+\.\d+\.\d+/.test(viaNode.stdout), viaNode.stderr);
-  const viaSite = run(join(proj, '.bin', 'pagefeather'), ['site']);
-  ok('the bin through the .bin symlink: `site` prints the usage and exits 1, never silence with exit 0', viaSite.status === 1 && /usage: site add/.test(viaSite.stderr), `${viaSite.status} ${viaSite.stderr}`);
-  const direct = spawnSync(join(proj, '.bin', 'pagefeather'), ['site', '--help'], { encoding: 'utf8' });
+  const viaSite = run(join(proj, '.bin', 'pagefeather'), ['wfp', 'site']);
+  ok('the bin through the .bin symlink: `wfp site` prints the usage and exits 1, never silence with exit 0', viaSite.status === 1 && /usage: site add/.test(viaSite.stderr), `${viaSite.status} ${viaSite.stderr}`);
+  const direct = spawnSync(join(proj, '.bin', 'pagefeather'), ['wfp', 'site', '--help'], { encoding: 'utf8' });
   ok('the bin run as a program (its shebang) through the symlink works', direct.status === 0 && /site add/.test(direct.stdout), `${direct.status} ${direct.stderr}`);
 } finally { rmSync(tmp, { recursive: true, force: true }); }
 done();
