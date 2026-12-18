@@ -79,8 +79,8 @@ else:
     elif sub == "policies":
         pols = st["policies"].setdefault(gid, [])
         if usage:
-            rq, cost = env.get("FAKE_USAGE", "3,0.0004").split(",")
-            payload["result"] = {"usage_by_dimension": {"cf.user.email": [{"value": "a@b.c", "cost": float(cost), "requests": int(rq)}]} if rq != "0" else {}, "total_cost": float(cost), "total_requests": int(rq), "start": "2026-12-11T00:00:00Z", "end": "2026-12-18T00:00:00Z"} if rq != "none" else {"usage_by_dimension": {"x": [{"value": "v", "cost": 1.0, "requests": 5}]}}
+            rq, cost = (env.get("FAKE_USAGE", "3,0.0004") + ",0").split(",")[:2]
+            payload["result"] = {"usage_by_dimension": {"cf.user.email": [{"value": "a@b.c", "cost": float(cost), "requests": int(rq)}]} if rq != "0" else {}, "total_cost": float(cost), "total_requests": int(rq), "start": "2026-12-11T00:00:00Z", "end": "2026-12-18T00:00:00Z"} if rq != "none" else {"usage_by_dimension": {"x": [{"value": "v", "cost": 1.0, "requests": 5}]}, "total_cost": 1.0}
         elif method == "GET":
             rows = json.loads(json.dumps(pols))
             if env.get("FAKE_POL_DROP"): rows = []
@@ -212,6 +212,8 @@ ok "red: a gateway read-back with authentication false exits non-zero" "$(nz)" "
 ok "red: ... and says authentication" "$(grep -c 'authentication is False' <<<"$RUN_OUT")" "1"
 seedcase r-usage-shape "$TOKV" FAKE_USAGE=none bash "$SCRIPT" usage
 ok "red: a usage answer with requests only inside usage_by_dimension (no total_requests) exits non-zero" "$(nz)" "yes"
+ok "red: ... and says there is no numeric result.total_requests" "$(grep -c 'no numeric result.total_requests' <<<"$RUN_OUT")" "1"
+ok "red: ... and prints no cap_effective verdict" "$(grep -c '^cap_effective' <<<"$RUN_OUT")" "0"
 seedcase r-usage-500 "$TOKV" FAKE_CODE_GET=500 bash "$SCRIPT" usage
 ok "red: usage on HTTP 500 exits non-zero after 1 call" "$(nz)|$(calls)" "yes|1"
 seedcase r-usage-dup "$TOKV" FAKE_POL_DROP=1 bash "$SCRIPT" usage
