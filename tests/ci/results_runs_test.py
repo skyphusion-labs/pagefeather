@@ -140,9 +140,16 @@ with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
     ok("two run files are both read, in file name order", rc == 0 and "zz1" in text and "zz2" in text)
 
 # The conflict proof: two branches from one base, merged in turn.
+# The caller's git config must not reach these throwaway repos: a seat that
+# signs commits through GIT_CONFIG_COUNT (the lead does) made every merge fail.
+GIT_ENV = {k: v for k, v in os.environ.items()
+           if not k.startswith(("GIT_CONFIG", "GIT_AUTHOR_", "GIT_COMMITTER_"))}
+GIT_ENV.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+
+
 def git(d, *a):
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "-C", d] + list(a),
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, env=GIT_ENV)
 
 
 def branch_adds(d, name, rel, text, append):
