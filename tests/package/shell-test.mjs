@@ -99,14 +99,14 @@ const go = async (argv, env = {}, subcommands) => {
     const direct = 'https://assets.example.com/wordpress.zip';
     const cases = [
       ['setup', ['--wordpress-archive', wordpress, '--site-url', direct],
-        ['setup', run, '--wordpress-archive', wordpress, '--site-url', direct]],
+        ['setup', run, '--wordpress-archive', wordpress, `--site-url=${direct}`]],
       ['build', ['--wordpress-archive', wordpress, '--out', bundle],
         ['build', run, '--output', bundle, '--wordpress-archive', wordpress]],
       ['restore', ['--wordpress-archive', wordpress, '--snapshot', image, '--login-file', login],
         ['setup', run, '--wordpress-archive', wordpress, '--snapshot', image, '--login-file', login]],
       ['backup', ['--archive-dir', archive], ['backup-sqlite', run, '--archive-dir', archive]],
       ['check', ['--archive-dir', archive, '--backup-max-age-hours', '2.5'],
-        ['verify', run, '--archive-dir', archive, '--backup-max-age-hours', '2.5']],
+        ['verify', run, '--archive-dir', archive, '--backup-max-age-hours=2.5']],
     ];
     for (const [command, args, expected] of cases) {
       const r = await withSource(command, args);
@@ -121,6 +121,9 @@ const go = async (argv, env = {}, subcommands) => {
       const r = await withSource(command, args);
       ok(`Azion ${command} rejects incomplete or conflicting inputs before spawning`, r.code === 2 && r.out === '');
     }
+    const inlineValue = await withSource('check', ['--archive-dir', archive, '--backup-max-age-hours=--keep-data']);
+    ok('Azion forwards option-like values as one Python arg', inlineValue.code === 0 &&
+      JSON.parse(inlineValue.out).args.at(-1) === '--backup-max-age-hours=--keep-data', inlineValue.err);
     const duplicate = await go([...base, '--keep-data', '--keep-data'], env);
     ok('Azion rejects duplicate flags before spawning', duplicate.code === 2 && duplicate.out === '');
   } finally {

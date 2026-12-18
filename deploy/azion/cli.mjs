@@ -88,7 +88,7 @@ export async function main([verb, ...args], env, io) {
     if (values[option]) pythonArgs.push(argument, resolve(values[option]));
   }
   for (const option of ['site-url', 'woocommerce-url', 'backup-max-age-hours']) {
-    if (values[option]) pythonArgs.push('--' + option, values[option]);
+    if (values[option]) pythonArgs.push(`--${option}=${values[option]}`);
   }
   if (values['keep-data']) pythonArgs.push('--keep-data');
   const childEnv = Object.fromEntries(toolEnvironment.filter(name => env[name]).map(name => [name, env[name]]));
