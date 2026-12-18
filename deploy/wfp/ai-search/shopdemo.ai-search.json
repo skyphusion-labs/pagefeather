@@ -1,0 +1,74 @@
+{
+  "id": "shopdemo",
+  "type": "web-crawler",
+  "source": "https://shopdemo-sm1218.pftest-75dlo.site",
+  "cache": false,
+  "rewrite_query": false,
+  "sync_interval": 3600,
+  "custom_metadata": [
+    {"field_name": "title", "data_type": "text"},
+    {"field_name": "description", "data_type": "text"},
+    {"field_name": "image", "data_type": "text"},
+    {"field_name": "stock_quantity", "data_type": "number"}
+  ],
+  "indexing_options": {
+    "keyword_tokenizer": "porter",
+    "use_ocr": false
+  },
+  "system_prompt_ai_search": "You answer questions about a demo store using only the indexed pages. This is a demo store for testing search: no order is filled and nothing is shipped. If a page does not say, say that you do not know. Do not invent prices, stock, shipping times, or policies.",
+  "source_params": {
+    "exclude_items": [
+      "**/wp-admin/**",
+      "**/wp-login.php",
+      "**/wp-json/**",
+      "**/wp-cron.php",
+      "**/cart/**",
+      "**/checkout/**",
+      "**/my-account/**",
+      "**/.well-known/**",
+      "**/?s=*",
+      "**/*add-to-cart=*"
+    ],
+    "web_crawler": {
+      "parse_type": "discover",
+      "discover_options": {
+        "depth": 4,
+        "include_external_links": false,
+        "include_subdomains": false,
+        "limit": 200,
+        "max_age": 0,
+        "source": "all"
+      },
+      "parse_options": {
+        "include_images": false,
+        "use_browser_rendering": false,
+        "content_selector": [
+          {
+            "path": "**",
+            "selector": "main"
+          }
+        ]
+      }
+    }
+  },
+  "public_endpoint_params": {
+    "enabled": false,
+    "authorized_hosts": ["https://shopdemo-sm1218.pftest-75dlo.site"],
+    "default_domain_enabled": true,
+    "mcp": {
+      "disabled": true,
+      "description": "Demo store search"
+    },
+    "search_endpoint": {
+      "disabled": false
+    },
+    "chat_completions_endpoint": {
+      "disabled": true
+    },
+    "rate_limit": {
+      "requests": 60,
+      "period_ms": 60000,
+      "technique": "sliding"
+    }
+  }
+}
