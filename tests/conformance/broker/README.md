@@ -1,6 +1,6 @@
 # The parallel conformance broker (mr1214)
 
-Issue #2545, epic #2548. The lead runs it; it is not part of the product. It runs the conformance boxes of one **lane** at a time, several boxes at once, on a Cloudflare account that
+Issue #2545, epic #2548. Since #2760 the START and COLLECT workflows import it (see the next section); it is not part of the product. It runs the conformance boxes of one **lane** at a time, several boxes at once, on a Cloudflare account that
 also holds the live stack. Its controls are ernst's threat model TM-MR1214 (#2548, comment 7716275667). Each MUST that this file carries has a unit test with a red case.
 
 Base: the rc1212 broker v4 as ernst passed it in R6 (`broker4.py`, sha256 `f20e3a2e6f8efef5acb912eb0ee8b52057babc0d339ab55834e19f6be2867f30`). This directory is a rewrite of that file
@@ -47,7 +47,7 @@ Both run in CI (`.github/workflows/ci.yml`, step "Conformance content and runner
 
 ## The lane file (`lanes.json`, MUST 2, 8, 10)
 
-The lead keeps it outside the repo and passes it with `--lanes`. The broker takes no lane, account, path or bucket from anywhere else. `parallel.parse_lanes` is strict: unknown keys, a
+Historical (before #2760): the lead kept it outside the repo and passed it with `--lanes`. Now `config.py` builds the object in process (`lanes_obj`) and nothing is read from a lead directory. The broker takes no lane, account, path or bucket from anywhere else. `parallel.parse_lanes` is strict: unknown keys, a
 wrong type, a prefix that does not match its lane letter, a prefix that is a prefix of another, a lane or declared user on the results account, or a lane on an account not listed, is refused.
 
 ```json
@@ -69,7 +69,7 @@ wrong type, a prefix that does not match its lane letter, a prefix that is a pre
 The ids above are fake. The account of a lane is data: two lanes may share an account (the lead ruled that lanes P, W and #2549 share one on 2026-12-14). `parallel.py` refuses a lane on
 the production account (`FORBIDDEN_ACCOUNT_PREFIXES`) until a written decision lifts it. `zone: true` is the one lane whose boxes may use the zone (serial zone kinds only).
 
-Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every lane on it); per lane, `lane-<letter>/{mint.tok, sweep.tok, kinds.json, perm_allow.json}`, and
+Historical, before #2760. Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every lane on it); per lane, `lane-<letter>/{mint.tok, sweep.tok, kinds.json, perm_allow.json}`, and
 `azure-admin-<server>.env` for an azure kind (one per sprint server of the lane; an old `azure-admin.env` in the lane dir refuses the start). Each lane also has its own `run_root/lane-<letter>` state dir.
 
 ## What the broker does (summary)
@@ -156,7 +156,7 @@ TM-RC1212 and TM-v3 numbers.
 
 ## Known limits
 
-* Tests stand in for Cloudflare, Vultr and R2 with fakes. A fake proves the decision path, not the live API. The first live box is the real check, and the lead runs it.
+* Tests stand in for Cloudflare, Vultr and R2 with fakes. A fake proves the decision path, not the live API. The first live box is the real check: it is the first canary round of the conformance workflows.
 * The names of a box depend on the product reading `NAMESPACE`, `WFP_OUTBOUND`, `WFP_SITEMAP_TITLE`, `WFP_PROBE` and `WFP_STATE_BUCKET` and on `box-job.sh` building names that start with the
   stem. The broker checks the names it sees in the account after the fact (class b and d), not the names a job would have made.
 * The lead's read tokens and the baseline files are lead data; `make_lead_baselines.py` can only refuse a shape it can see.
