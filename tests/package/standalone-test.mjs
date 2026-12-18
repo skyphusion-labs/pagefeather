@@ -489,6 +489,31 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     complete.code === 0 && JSON.parse(complete.out).resources[0].state === 'absent');
 }
 
+// remove-status refuses a report that is not exactly the one this account and name made (pagefeather#2929)
+{
+  const cf = makeCf();
+  seed(cf, 'blog', [sa.TAG], WP);
+  const good = { version: 1, account: ACCT, name: 'blog', kind: 'wp', resources: [{ part: 'R2 bucket', id: 'pf-sa-blog-media', retained: false }] };
+  const bads = {
+    'another account': { ...good, account: 'f'.repeat(32) },
+    'another name': { ...good, name: 'other' },
+    'a bad id': { ...good, resources: [{ part: 'R2 bucket', id: '../x', retained: false }] },
+    'an upper case id': { ...good, resources: [{ part: 'R2 bucket', id: 'Bad', retained: false }] },
+    'more than two resources': { ...good, resources: [good.resources[0], { part: 'KV namespace', id: 'aa', retained: false }, { part: 'KV namespace', id: 'bb', retained: false }] },
+    'an unknown part': { ...good, resources: [{ part: 'D1 database', id: 'pf-sa-blog-media', retained: false }] },
+    'a non boolean retained': { ...good, resources: [{ part: 'R2 bucket', id: 'pf-sa-blog-media', retained: 'no' }] },
+    'a wrong kind': { ...good, kind: 'x' },
+  };
+  const put = (name, obj) => { const f = join(work, `rs-${name.replaceAll(' ', '-')}.json`); writeFileSync(f, JSON.stringify(obj), { mode: 0o600 }); return f; };
+  const control = await go(['remove-status', 'blog', '--report', put('good', good)], cf);
+  ok('remove-status accepts a well formed report (the control: the guard can say yes)', control.code !== 2 && !!control.out, `${control.code} ${control.err}`);
+  for (const [why2, obj] of Object.entries(bads)) {
+    const before = cf.calls.length;
+    const r = await go(['remove-status', 'blog', '--report', put(why2, obj)], cf);
+    ok(`remove-status refuses a report with ${why2} (exit 2, no request)`, r.code === 2 && /invalid or belongs to another/.test(r.err) && cf.calls.length === before, `${r.code} ${r.err}`);
+  }
+}
+
 // ---- R4: a b-dosql remove without --delete-data refuses and names the flag
 {
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media');
@@ -508,7 +533,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 {
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media'); seed(st, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
   const r = await go(['remove', 'blog', '--delete-data'], st);
-  ok('a bucket another script binds is kept, reported with its name, exit 3 (the Worker is still deleted)', r.code === 3 && st.buckets.has('pf-sa-blog-media') && !st.scripts.has('blog') && /LEFT BEHIND: R2 bucket pf-sa-blog-media/.test(r.err), `${r.code} ${r.err}`);
+  ok('a bucket another script binds is kept, reported with its name, exit 3 (the Worker is still deleted)', r.code === 3 && st.buckets.has('pf-sa-blog-media') && !st.scripts.has('blog') && /LEFT BEHIND: R2 bucket pf-sa-blog-media.*by hand: wrangler r2 bucket delete pf-sa-blog-media/.test(r.err), `${r.code} ${r.err}`);
   const odd = makeCf(); seed(odd, 'blog', [sa.TAG], [WP[0], { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'someone-elses-bucket' }]); odd.buckets.add('someone-elses-bucket');
   const ro = await go(['remove', 'blog', '--delete-data'], odd);
   ok('a bucket that is not the one pagefeather made for this name is never deleted (not built from the argument either)', ro.code === 3 && odd.buckets.has('someone-elses-bucket') && !deletes(odd).some((c) => c.includes('someone-elses-bucket')), `${ro.code} ${ro.err}`);

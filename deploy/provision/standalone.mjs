@@ -954,7 +954,7 @@ async function removeCmd(ctx, a, io) {
   }
   for (const l of left) {
     if (l.info) { io.err(`  kept: ${l.part} ${l.id}: ${l.keep}`); continue; }
-    io.err(`  LEFT BEHIND: ${l.part} ${l.id}: ${l.keep}. Keep it until you can verify it is safe to remove.`);
+    io.err(`  LEFT BEHIND: ${l.part} ${l.id}: ${l.keep}. Verify nothing else uses it, then by hand: ${l.part === 'R2 bucket' ? `wrangler r2 bucket delete ${l.id}` : `wrangler kv namespace delete --namespace-id ${l.id}`}`);
   }
   if (kind === 'a') io.err('The Hyperdrive config and the MySQL database of this site were not touched. Delete them by hand when you no longer need the data.');
   return left.some((l) => !l.info) ? EXIT_INCOMPLETE : 0;
