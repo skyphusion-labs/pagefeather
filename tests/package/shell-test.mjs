@@ -492,7 +492,7 @@ const go = async (argv, env = {}, subcommands) => {
     { err: () => {}, fetchImpl: async () => Response.json({ success: true, result: { name: 'Fixture Account' } }) });
   const report = lines.join('\n');
   ok('effective settings print the public database host and selected bundle source',
-    report.includes('database.example.com') && report.includes('local build'));
+    lines.includes('  database host: database.example.com') && report.includes('local build'));
   ok('effective settings name bundle and plugin overrides without their values',
     report.includes('A_BUNDLE_DIR') && report.includes('IMPORT_PLUGINS') && !report.includes(secretOverride));
 }
