@@ -450,6 +450,13 @@ builds and renders and deploys nothing. The live sites it serves are pinned in `
 matches the site file. `deploy/tests/code-only-test.sh` and `deploy/live-sites/tests/check-live-test.py`
 hold the refusals.
 
+Before a CODE_ONLY redeploy, compare the rendered config with the live Worker's active version:
+`python3 -I deploy/live-bindings-diff.py <name>` (read only; needs `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`, or `--live-json FILE` offline). It checks binding names and types both ways and the
+plain vars, and secrets by name only. Exit 0 match, 1 difference, 2 could not measure (an unknown toml
+section is 2, never skipped). A secret that exists live only is listed as "secret kept". Tests:
+`deploy/tests/live-bindings-diff-test.py` (#3003).
+
 ## Check a site's health: `deploy/doctor` (#652)
 
 `deploy/doctor <site>` reads the site's Workers Logs and tells you what it sees. It only reads. It changes nothing.
