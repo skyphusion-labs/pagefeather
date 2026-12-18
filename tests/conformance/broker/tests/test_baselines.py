@@ -316,6 +316,21 @@ class Compare(DiffCase):
         rep = self.diff(m, scope=par.Scope("mr1214p-", STEM, self.lanes.others("mr1214p-")))
         self.assertEqual(rep["dependent"]["do"], ["do-new"]); self.assertEqual(rep["left"]["do"], ["do-odd"]); self.assertEqual(rep["declared"]["do"], ["do-sib"])
 
+    def test_a_baseline_do_namespace_is_resident_and_a_new_one_is_judged_by_its_owner(self):   # pagefeather#3075
+        wfp = {"id": "do-wfp", "script": "wfp-user-script"}   # owner is a WfP user script: not in the account script list
+        def old(a, l):
+            a["do"] = [wfp]
+        self.assertEqual(self.diff(old)["left"].get("do"), ["do-wfp"])   # no baseline `do`: judged by its owner, as today
+        def res(a, l):
+            a["do"] = [wfp]; l["do"] = ["do-wfp"]
+        rep = self.diff(res)
+        self.assertEqual((rep["left"].get("do"), rep["dependent"].get("do"), rep["to_delete"].get("do")), (None, None, None))
+        def new(a, l):
+            a["do"] = [wfp, {"id": "do-new-wfp", "script": "wfp-user-script"}]; l["do"] = ["do-wfp"]
+        self.assertEqual(self.diff(new)["left"]["do"], ["do-new-wfp"])
+        with self.assertRaises(b.Refused):
+            self.loaded(dict(state()[1], do="do-wfp"))   # a baseline `do` that is not a list of names is refused
+
     def test_unreadable_capped_and_failed_lists(self):
         api, lb = state()
         lb = self.loaded(lb)

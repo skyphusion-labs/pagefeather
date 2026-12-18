@@ -124,9 +124,11 @@ class World:
         lists = {base + "/workers/scripts": [dict(id=s, modified_on="2026-01-01T00:00:00Z", etag="e") for s in self.scripts] or [{"id": "resident", "modified_on": "2026-01-01T00:00:00Z", "etag": "e1"}],
                  base + "/storage/kv/namespaces": [{"id": "c" * 32, "title": "kvres"}], base + "/hyperdrive/configs": [{"id": "d" * 32, "name": "hdres", "origin": {"host": self.opt.get("hd_host", "ok.example.com")}}],
                  base + "/r2/buckets": {"buckets": [{"name": "resbucket"}]}, base + "/d1/database": [{"uuid": "d1-uuid-0001", "name": "resdb"}],
-                 base + "/workers/dispatch/namespaces": [], base + "/subscriptions": [{"id": "f" * 32, "rate_plan": {"id": "r2_paid"}}], base + "/workers/durable_objects/namespaces": [],
+                 base + "/workers/dispatch/namespaces": [], base + "/subscriptions": [{"id": "f" * 32, "rate_plan": {"id": "r2_paid"}}], base + "/workers/durable_objects/namespaces": self.opt.get("do", []),
                  base + "/workers/subdomain": {"subdomain": "sub"}, "/zones": [{"id": "e" * 32, "name": "z.site"}], base + "/vectorize/v2/indexes": [], base + "/queues": [],
                  base + "/mtls_certificates": [{"id": "ca-1", "name": "resca", "issuer": "CN=DigiCert Global Root G2,O=DigiCert Inc", "serial_number": b.CA_G2_SERIAL_HEX}]}
+        if P == base + "/workers/durable_objects/namespaces" and self.opt.get("do_down"):
+            return 503, {}
         if P in lists and method == "GET":
             return ok(lists[P])
         if P == base + "/r2/buckets/resbucket/usage":
@@ -438,6 +440,20 @@ check("a Hyperdrive config pointing at pf-mysql refuses HYPERDRIVE_GUARD and not
 w = World(scripts=["cqaaaap-b01-worker"])
 res, log, _ = run(w, env_for("p-paid-dosql"))
 check("a stem-shaped name already on the account refuses BASELINE_STEM_NAME (MUST 21)", isinstance(res, T.Stop) and res.code == "BASELINE_STEM_NAME" and not w.tokens)
+for label, dos, want in (("the live shape (a WfP user script not in the scripts list) passes", [{"id": "do-wfp", "script": "site-shopdemo-sm1218"}], None),
+                         ("a stem-shaped owner refuses BASELINE_STEM_NAME (MUST 21)", [{"id": "do-x", "script": "cqaaaap-b01-worker"}], "BASELINE_STEM_NAME"),
+                         ("an mr1214-shaped owner refuses BASELINE_STEM_NAME (MUST 21)", [{"id": "do-x", "script": "mr1214p-b01-x"}], "BASELINE_STEM_NAME"),
+                         ("a namespace with no owner refuses BASELINE_UNREADABLE (an owner that cannot be read proves nothing)", [{"id": "do-x"}], "BASELINE_UNREADABLE"),
+                         ("a namespace with an empty owner refuses BASELINE_UNREADABLE", [{"id": "do-x", "script": ""}], "BASELINE_UNREADABLE")):
+    w = World(do=dos)
+    res, log, _ = run(w, env_for("p-paid-dosql"))
+    if want is None:
+        check("a resident Durable Object namespace is in the START baseline and does not halt the preflight: " + label + " (pagefeather#3075)", isinstance(res, dict) and bool(w.tokens))
+    else:
+        check("a Durable Object namespace: " + label + ", nothing minted (pagefeather#3075)", isinstance(res, T.Stop) and res.code == want and not w.tokens)
+w = World(do_down=True)
+res, log, _ = run(w, env_for("p-paid-dosql"))
+check("an unreadable Durable Object list refuses BASELINE_UNREADABLE and nothing is minted (pagefeather#3075)", isinstance(res, T.Stop) and res.code == "BASELINE_UNREADABLE" and not w.tokens)
 w = World(drop_group="Workers R2 Storage Write")
 res, log, _ = run(w, env_for("p-paid-dosql"))
 check("a permission name the account does not list once refuses at the kinds step", isinstance(res, T.Stop) and res.step == "kinds" and not w.tokens)
