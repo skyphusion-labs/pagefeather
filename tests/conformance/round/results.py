@@ -137,9 +137,17 @@ def apply_rows(results_text, rows):
     return "\n".join(lines[:last + 1] + list(rows) + lines[last + 1:])
 
 
+def _has_suite_rows(results_text, tag):
+    """True when the text holds a row the generator reads for `tag`: a `| <tag> ` row whose id is not an `-arms` row (canary rows are never read)."""
+    for line in results_text.splitlines():
+        if line.startswith("| " + tag + " ") and "-arms" not in line.split(" | ")[0]:
+            return True
+    return False
+
+
 def apply_readme(readme_text, results_text, rule_script=None):
-    """Runs tests/ci/readme_conformance.py (the one generator; the block is never typed by hand) on copies and returns the new README text. The run tag is added to the marker when it is
-    not there. Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR")."""
+    """Runs tests/ci/readme_conformance.py (the one generator; the block is never typed by hand) on copies and returns the new README text. The run tag is added to the marker only when it is
+    not there AND the new results text has a row the generator reads for it (a canary, or a round with no suite rows, leaves the README as it was). Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR")."""
     import subprocess
     import tempfile
     script = rule_script or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "tests", "ci", "readme_conformance.py")
@@ -147,7 +155,7 @@ def apply_readme(readme_text, results_text, rule_script=None):
         rp, sp = os.path.join(d, "README.md"), os.path.join(d, "results.md")
         txt = readme_text
         m = re.search(r"<!-- conformance:begin run=([^ ]+) -->", txt)
-        if m and ROUND_EPIC not in m.group(1).split(","):
+        if m and ROUND_EPIC not in m.group(1).split(",") and _has_suite_rows(results_text, ROUND_EPIC):
             txt = txt.replace(m.group(0), "<!-- conformance:begin run=%s,%s -->" % (m.group(1), ROUND_EPIC), 1)
         open(rp, "w").write(txt)
         open(sp, "w").write(results_text)

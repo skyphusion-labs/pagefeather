@@ -218,6 +218,32 @@ class Pr(unittest.TestCase):
             R.open_pr(broken, out_of(rows), {"docs/results.md": "R"})
         self.assertFalse(any(c[1].endswith("/pulls") for c in api.calls))
 
+CANARY = [
+    "| ca1216-cq2rf0-arms WfP kind a import import | Paid (WfP, kind a, Azure eastus) | 2026-12-18 | n/a | Main `77aa899b`, box `cq2rf0w-b03`, mode canary, SITE_KIND a, ARMS import | **done, the box job exited 0.** |",
+    "| ca1216-cq2rf0-arms WfP b-dosql upgrade upgrade | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 2026-12-18 | n/a | Main `77aa899b`, box `cq2rf0w-b05`, mode canary, SITE_KIND b-dosql, ARMS upgrade | **done, the box job exited 0.** |",
+]
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+
+
+class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README and docs/results.md (pagefeather#3027)
+    def setUp(self):
+        self.readme = open(os.path.join(REPO_ROOT, "README.md")).read()
+        self.results = open(os.path.join(REPO_ROOT, "docs", "results.md")).read()
+        self.assertNotIn("#2548", self.readme.split("<!-- conformance:begin run=")[1].split(" -->")[0].split(","))
+
+    def test_canary_rows_leave_the_readme_unchanged(self):
+        new = R.apply_rows(self.results, CANARY)
+        self.assertEqual(R.apply_readme(self.readme, new), self.readme)
+
+    def test_a_round_with_no_suite_rows_leaves_the_readme_unchanged(self):
+        self.assertEqual(R.apply_readme(self.readme, self.results), self.readme)
+
+    def test_a_round_with_suite_rows_adds_the_tag_and_the_block(self):
+        rows, _ = R.build_rows(INFO)
+        out = R.apply_readme(self.readme, R.apply_rows(self.results, rows))
+        self.assertNotEqual(out, self.readme)
+        self.assertIn(",#2548 -->", out)
+
 
 if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
