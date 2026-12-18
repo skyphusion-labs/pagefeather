@@ -11,9 +11,12 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 TFD=${1:-$HERE/../terraform}
 fails=0
+# #3084: the provider download on init is a fetch from github.com; a transient failure is retried, bounded (4 tries, 5 s, 10 s, 15 s apart).
+# shellcheck source=../../lib/retry.sh
+. "$HERE/../../lib/retry.sh"
 ok() { if [ "$2" = 1 ]; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 for r in shared site; do
-	(cd "$TFD/$r" && terraform init -backend=false -input=false >/dev/null 2>&1 && terraform validate -no-color >/dev/null 2>&1); ok "$r: terraform validate" "$([ $? = 0 ] && echo 1 || echo 0)"
+	(cd "$TFD/$r" && retry_bounded "${TF_INIT_TRIES:-4}" "${TF_INIT_DELAY_S:-5}" terraform init -backend=false -input=false >/dev/null 2>&1 && terraform validate -no-color >/dev/null 2>&1); ok "$r: terraform validate" "$([ $? = 0 ] && echo 1 || echo 0)"
 	(cd "$TFD/$r" && terraform fmt -check >/dev/null 2>&1); ok "$r: terraform fmt" "$([ $? = 0 ] && echo 1 || echo 0)"
 done
 g=$(cd "$TFD/site" && terraform graph 2>/dev/null)

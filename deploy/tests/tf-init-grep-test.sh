@@ -33,6 +33,8 @@ deploy/wfp/tests/saas-oldstate-test.py
 deploy/wfp/tests/saas-order-test.py
 deploy/wfp/tests/saas-zone-test.py
 deploy/wfp/tests/waf-by-plan-test.py
+deploy/wfp/tests/tf-init-retry-test.py
+deploy/wfp/tests/tf_init_retry.py
 deploy/wfp/tests/down-saas-teardown-test.py
 deploy/azure-mysql/README.md
 "
