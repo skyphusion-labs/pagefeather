@@ -118,6 +118,31 @@ class Families(B4Case):
         for d in (b"password=***", b"password='***'", b"password=***,\nnext", b"password='***' next", b"?password=***&mode=test"):
             self.assertNotIn("password-assign", self.hits(d), d)
 
+    def test_compact_json_after_quoted_marker_does_not_hit(self):
+        # ernst review 6409452643 on #2955 (Part of #2972): redactor output for compact JSON and
+        # object dumps must not hold a box. Real redact_text first, then the scan.
+        redact = self._redactor()
+        raws = ('{"password":"hunter2hunter2","user":"x"}',
+                'data: \'{"username":"admin","password":"hunter2hunter2"}\',',
+                '{"body":"{\\"password\\":\\"hunter2hunter2\\"}"}',
+                '[{"password":"hunter2hunter2"},{"password":"hunter2hunter2"}]')
+        for raw in raws:
+            with self.subTest(raw=raw):
+                redacted, count = redact.redact_text(raw)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn("hunter2", redacted)
+                self.assertEqual(self.hits(redacted.encode()), {}, redacted)
+        for d in (b'{"password":"***","user":"x"}', b'data: \'{"username":"admin","password":"***"}\',',
+                  rb'{"body":"{\"password\":\"***\"}"}', b'[{"password":"***"},{"password":"***"}]'):
+            self.assertNotIn("password-assign", self.hits(d), d)
+
+    def test_marker_tail_widenings_still_hit(self):
+        # ernst SHOULD-FIX on #2955 (Closes #2981): each of these must hit.
+        for d in (b"password=***' x", b"password=***. x", b"password=***&a,b=c", b"password=***&a/b=c",
+                  b"password='***'tail", b"DB_PASSWORD='***'\"hunter2\"", b"password='***'defghijk'",
+                  b"password=***,\"x", b"password=***}'x", b"password='***'x,\"y"):
+            self.assertIn("password-assign", self.hits(d), d)
+
     def test_mysql_url_login(self):
         for d in (b"mysql://admin:Secret12345@h.mysql.database.azure.com:3306/db", b"mysqli://u:p@host", b"mariadb://root:s3cr3t@127.0.0.1/x", b"MySQL://U:P@h", b"url='mysql://a:b@c'", b"mysql://a:p%40ss@h"):
             self.assertIn("mysql-url-login", self.hits(d), d)
@@ -413,6 +438,11 @@ class SelfTest(B4Case):
             ("a family regex that cannot match", 'rb"\\b(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://', 'rb"\\bNEVER(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://'),
             ("the marker tail accepts any byte", '_MARKER_TAIL = rb"(?:[,;})\\]]*(?:\\s|\\Z)|', '_MARKER_TAIL = rb"(?:.*|'),
             ("a quoted marker widened to any asterisk run", '(?P<quote>\\\\?[\'\\"])\\*\\*\\*(?P=quote)', '(?P<quote>\\\\?[\'\\"])\\*+(?P=quote)'),
+            ("the quoted marker json tail removed", 'rb"|" + _QUOTED_MARKER_JSON_TAIL + rb")', 'rb"|NEVER" + _QUOTED_MARKER_JSON_TAIL + rb")'),
+            ("quotes in the marker tail class", '_MARKER_TAIL = rb"(?:[,;})\\]]*', '_MARKER_TAIL = rb"(?:[,;})\\\'\\"\\]]*'),
+            ("dot and angle bracket in the marker tail class", '_MARKER_TAIL = rb"(?:[,;})\\]]*', '_MARKER_TAIL = rb"(?:[,;})\\].<]*'),
+            ("any text after the marker name equals", '|&[\\w.%\\[\\]-]+=)"', '|&\\S+=)"'),
+            ("slash and colon in the marker name", '|&[\\w.%\\[\\]-]+=)"', '|&[\\w.%/:\\[\\]-]+=)"'),
             ("assignment markers counted as values", '_ASSIGN_NOT_MARKER = rb"(?!(?:(?P<quote>', '_ASSIGN_NOT_MARKER = rb"(?!(?:NEVER(?P<quote>'),
             ("the mysql url scheme widening removed", 'rb"\\b(?:mysql|mysqli|mariadb)[a-z0-9+.-]*://', 'rb"\\b(?:mysql|mysqli|mariadb)://'),
             ("a forbidden name dropped", '"onboard.env*", "backend.hcl*", ', '"onboard.env*", '),
