@@ -1197,14 +1197,21 @@ cache_arm_run() {  # ab1210 #2154: cache_check.py, approach A part alone (A1 to 
   CACHE_WIN_END=$(date -u +%FT%TZ); log "arm cache window end $CACHE_WIN_END"
   return $rc
 }
-LATENCY_SITE_READY=""   # set by wp_site_arms: the wp site is up and its store is ready, so a latency number would be a number of a real store
+LATENCY_SITE_READY=""   # set by wp_site_arms: the wp site is up and its store is ready, so a latency number would be a number of a real store (used by the jobs with no wc site)
 latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile on the wp site, once, after the last suite arm. NOT a verdict arm: it never calls jobfail (MUST 22). What it did is a state line in latency.txt that COLLECT reads as its own code.
-  local rc=0 f=$O/latency.txt st
+  local rc=0 f=$O/latency.txt st site woo
   rm -f "$f"
-  case " $ADDOK " in *" $SITE_WP "*) ;; *) log "arm latency: the wp site was not added, the arm does not run"; return 0;; esac
-  [ -n "$LATENCY_SITE_READY" ] || { log "arm latency: the wp store was not ready, the arm does not run"; return 0; }
-  LATENCY_WIN_START=$(date -u +%FT%TZ); log "arm latency window start $LATENCY_WIN_START (site $SITE_WP)"
-  tmo -k 30 900 env -i PATH="$PATH" python3 -I "$C/latency_arm.py" --kind "$SITE_KIND" --site "$SITE_WP" --sub "$SUB" --out "$f" > "$O/latency-run.log" 2>&1
+  # WOO is always set, never left to the site: a job that has a wc site is measured on it (WooCommerce pages, WOO=1); every other job on the wp site (plain pages, WOO=0)
+  if want_arm wc; then
+    site=$SITE_WC; woo=1
+    case " $ADDOK " in *" $SITE_WC "*) ;; *) log "arm latency: the wc site was not added, the arm does not run"; return 0;; esac
+  else
+    site=$SITE_WP; woo=0
+    case " $ADDOK " in *" $SITE_WP "*) ;; *) log "arm latency: the wp site was not added, the arm does not run"; return 0;; esac
+    [ -n "$LATENCY_SITE_READY" ] || { log "arm latency: the wp store was not ready, the arm does not run"; return 0; }
+  fi
+  LATENCY_WIN_START=$(date -u +%FT%TZ); log "arm latency window start $LATENCY_WIN_START (site $site, WOO=$woo)"
+  tmo -k 30 900 env -i PATH="$PATH" python3 -I "$C/latency_arm.py" --kind "$SITE_KIND" --site "$site" --woo "$woo" --sub "$SUB" --out "$f" > "$O/latency-run.log" 2>&1
   rc=$?
   log "arm latency_exit:$rc window end $(date -u +%FT%TZ)"
   if [ $rc != 0 ] && ! grep -q '^state ' "$f" 2>/dev/null; then   # a kill (124, 137) leaves no word of its own: say why the missing cells are missing

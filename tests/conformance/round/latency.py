@@ -39,7 +39,7 @@ LOAD_SECONDS = STEP_S * len(ROUTES) * len(CLIENTS)   # 360 s of load; the arm bo
 ROUTE_MODE = {"browse": "cached-sbjs", "cached": "cached", "uncached": "nocache"}
 FIXED_ENV = (("SETUP", "0"), ("BUYERS", "0"), ("ADMINS", "0"), ("CLEANUP", "0"),
              ("SECONDS", str(STEP_S)), ("MAX_REQUESTS", str(REQ_CEILING)))   # no login, no cart, no checkout, no admin page; ERRLOG and ADMIN_PASSWORD stay unset
-ENV_NAMES = frozenset({"PATH", "B", "LEVELS", "LOAD_MODE"} | {k for k, _ in FIXED_ENV})   # the whole environment of a load.py child (MUST 5)
+ENV_NAMES = frozenset({"PATH", "B", "LEVELS", "LOAD_MODE", "WOO"} | {k for k, _ in FIXED_ENV})   # the whole environment of a load.py child (MUST 5)
 
 BOX_CODES = ("ARM_TIMEOUT", "ARM_FAILED")           # what a box may say for itself
 _INT = re.compile(r"0|[1-9][0-9]{0,5}", re.ASCII)

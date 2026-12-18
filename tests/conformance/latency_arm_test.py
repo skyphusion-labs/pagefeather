@@ -24,7 +24,7 @@ BOX_JOB = open(os.path.join(HERE, "box-job.sh")).read()
 class Site(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, redirect_to=None, answer=200):
+    def __init__(self, redirect_to=None, answer=200, store_products=None):
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
@@ -39,7 +39,7 @@ class Site(ThreadingHTTPServer):
                     self.end_headers()
                     return
                 if "rest_route=/wc/store" in self.path.replace("%2F", "/"):
-                    body, code = b"[]", 404
+                    body, code = (b"[]", 404) if self.server.store_products is None else (json.dumps(self.server.store_products).encode(), 200)
                 else:
                     body, code = b"<html>ok</html>", self.server.answer
                 self.send_response(code)
@@ -50,7 +50,7 @@ class Site(ThreadingHTTPServer):
 
             do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_PATCH = handle_any
         ThreadingHTTPServer.__init__(self, ("127.0.0.1", 0), H)
-        self.seen, self.lock, self.redirect_to, self.answer = [], threading.Lock(), redirect_to, answer
+        self.seen, self.lock, self.redirect_to, self.answer, self.store_products = [], threading.Lock(), redirect_to, answer, store_products
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     @property
@@ -102,19 +102,22 @@ class Target(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as d:
                 out = os.path.join(d, "latency.txt")
-                self.assertEqual(A.main(["--kind", "a", "--site", "cq7k2mpb01a", "--sub", "null", "--out", out]), 2)
-                self.assertEqual(A.main(["--kind", "a", "--site", "cq7k2mpb01a", "--sub", "s", "--out", out, "--base", "http://127.0.0.1:1"]), 2)
-                self.assertEqual(A.main(["--site", "cq7k2mpb01a", "--kind", "a", "--sub", "s", "--out", out]), 2)
+                self.assertEqual(A.main(["--kind", "a", "--site", "cq7k2mpb01a", "--woo", "0", "--sub", "null", "--out", out]), 2)
+                self.assertEqual(A.main(["--kind", "a", "--site", "cq7k2mpb01a", "--woo", "0", "--sub", "s", "--out", out, "--base", "http://127.0.0.1:1"]), 2)
+                self.assertEqual(A.main(["--site", "cq7k2mpb01a", "--kind", "a", "--woo", "0", "--sub", "s", "--out", out]), 2)
                 self.assertFalse(os.path.exists(out))
         finally:
             A.measure = orig
         self.assertEqual(called, [])
 
     def test_must_1_main_has_no_flag_that_sets_a_host_a_path_or_the_profile(self):
-        self.assertEqual(sorted(A.parse_args(["--kind", "a", "--site", "x", "--sub", "y", "--out", "z"])), ["kind", "out", "site", "sub"])
+        self.assertEqual(sorted(A.parse_args(["--kind", "a", "--site", "x", "--woo", "1", "--sub", "y", "--out", "z"])), ["kind", "out", "site", "sub", "woo"])
+        for woo in ("", "2", "true", "01", "yes", " 1"):   # WOO is "0" or "1" and nothing else
+            with self.assertRaises(A.Refuse, msg=repr(woo)):
+                A.parse_args(["--kind", "a", "--site", "x", "--woo", woo, "--sub", "y", "--out", "z"])
         for extra in ("--base", "--url", "--levels", "--seconds", "--sites", "--route"):
             with self.assertRaises(A.Refuse):
-                A.parse_args(["--kind", "a", "--site", "x", "--sub", "y", "--out", "z", extra, "1"])
+                A.parse_args(["--kind", "a", "--site", "x", "--woo", "1", "--sub", "y", "--out", "z", extra, "1"])
 
 
 class Environment(unittest.TestCase):
@@ -162,6 +165,21 @@ class Environment(unittest.TestCase):
         self.assertEqual((seen["BUYERS"], seen["ADMINS"], seen["CLEANUP"]), ("0", "0", "0"))
         self.assertNotIn("ERRLOG", seen)
         self.assertNotIn("ADMIN_PASSWORD", seen)
+
+    def test_must_5_woo_is_always_0_or_1_in_the_child_environment_and_never_unset(self):
+        for woo in ("0", "1"):
+            for route, clients in L.cells():
+                e = A.child_env("https://x.y.workers.dev", route, clients, woo)
+                self.assertEqual(e["WOO"], woo)
+        self.assertEqual(A.child_env("https://x.y.workers.dev", "browse", 1)["WOO"], "0")   # the default is plain pages, never "the site decides"
+        for bad in (None, "", "2", "true", 1):
+            with self.assertRaises(A.Refuse):
+                A.child_env("https://x.y.workers.dev", "browse", 1, bad)
+        os.environ["WOO"] = "1"
+        try:
+            self.assertEqual(A.child_env("https://x.y.workers.dev", "browse", 1)["WOO"], "0")   # an ambient WOO changes nothing
+        finally:
+            del os.environ["WOO"]
 
     def test_must_6_the_profile_is_the_same_for_every_cell_but_levels_and_mode(self):
         a = A.child_env("https://x.y.workers.dev", "browse", 1)
@@ -219,6 +237,31 @@ class Traffic(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(text, "state ARM_FAILED\n")
         self.assertEqual({c["state"] for c in L.read_box(text.encode()).values()}, {"ARM_FAILED"})
+
+    def test_a_store_api_with_no_purchasable_product_still_gives_measured_cells_on_the_woo_0_path(self):
+        site = Site(store_products=[])
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "latency.txt")
+                ok = A.measure(site.base, out, short("1"), woo="0")
+                text = open(out).read()
+        finally:
+            site.shutdown()
+        self.assertTrue(ok, text)
+        self.assertEqual({c["state"] for c in L.read_box(text.encode()).values()}, {"MEASURED"})
+        self.assertFalse([p for _, p, _, _ in site.seen if "wc/store" in p.replace("%2F", "/")])   # the plain path asks the Store API nothing
+
+    def test_a_store_api_with_no_purchasable_product_is_ARM_FAILED_on_the_woo_1_path_and_says_so(self):
+        site = Site(store_products=[])
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "latency.txt")
+                ok = A.measure(site.base, out, short("1"), woo="1")
+                text = open(out).read()
+        finally:
+            site.shutdown()
+        self.assertFalse(ok)
+        self.assertEqual(text, "state ARM_FAILED\n")
 
     def test_a_site_that_answers_no_2xx_gives_no_number(self):
         site = Site(answer=500)
@@ -287,8 +330,8 @@ class BoxFunction(unittest.TestCase):
             os.makedirs(o)
             open(os.path.join(o, "report-wp.json"), "w").write("{}")
             script = "\n".join([
-                "set -u", "O=%s; ROOT=%s; C=%s; SUB=s; SITE_WP=cq7k2mpb01a; SITE_KIND=approach-a; ARMS='%s'" % (o, d, HERE, arms),
-                "ADDOK='%s'; LATENCY_SITE_READY='%s'" % (" cq7k2mpb01a" if added else "", "1" if ready else ""),
+                "set -u", "O=%s; ROOT=%s; C=%s; SUB=s; SITE_WP=cq7k2mpb01a; SITE_WC=cq7k2mpb01b; SITE_KIND=approach-a; ARMS='%s'" % (o, d, HERE, arms),
+                "ADDOK='%s'; LATENCY_SITE_READY='%s'" % (" cq7k2mpb01a cq7k2mpb01b" if added else "", "1" if ready else ""),
                 "log() { echo \"$*\" >> $ROOT/log; }; jobfail() { echo \"$*\" >> \"$ROOT/jobfail.txt\"; }",
                 "want_arm() { [ -z \"$1\" ] || case \" $ARMS \" in *\" $1 \"*) return 0;; *) return 1;; esac; }",
                 "tmo() { echo \"$*\" > $ROOT/tmo.args; %s return %d; }" % (wrapper, tmo_rc),
@@ -337,9 +380,26 @@ class BoxFunction(unittest.TestCase):
         r = self.run_fn(0)
         self.assertEqual(r["args"].split()[:4], ["-k", "30", "900", "env"])
         self.assertIn("-i PATH=", r["args"])
-        self.assertIn("python3 -I %s/latency_arm.py --kind approach-a --site cq7k2mpb01a --sub s --out" % HERE, r["args"])
+        self.assertIn("python3 -I %s/latency_arm.py --kind approach-a --site cq7k2mpb01a --woo 0 --sub s --out" % HERE, r["args"])
         for secret in ("CLOUDFLARE_API_TOKEN", "ADMIN_PASSWORD", "MYSQL_PASSWORD", "SPIKE_TOKEN"):
             self.assertNotIn(secret, r["args"])
+
+    def test_must_1_a_job_with_a_wc_site_is_measured_on_it_with_woo_1_and_every_other_job_on_the_wp_site_with_woo_0(self):
+        r = self.run_fn(0, arms="wp wc wc-api latency")
+        self.assertIn("--site cq7k2mpb01b --woo 1 --sub s", r["args"])
+        r = self.run_fn(0, arms="serial wp wc wc-api latency")
+        self.assertIn("--site cq7k2mpb01b --woo 1 --sub s", r["args"])
+        r = self.run_fn(0, arms="wp latency")
+        self.assertIn("--site cq7k2mpb01a --woo 0 --sub s", r["args"])
+        import kinds as K
+        for k in K.FIXED:
+            if "latency" in k.arms.split():
+                self.assertEqual(" --woo 1 " in self.run_fn(0, arms=k.arms)["args"], "wc" in k.arms.split(), k.name)
+
+    def test_a_wc_job_whose_wc_site_was_not_added_runs_nothing_and_never_falls_back_to_the_wp_site(self):   # other pages under the same tier name
+        r = self.run_fn(0, arms="wp wc latency", added=False)
+        self.assertIsNone(r["file"])
+        self.assertIsNone(r["args"])
 
     def test_the_job_verdict_without_the_latency_skip_would_fail_the_job(self):
         text = extract("job_verdict").replace("|latency)", ")")

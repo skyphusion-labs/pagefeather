@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The latency arm of a conformance box (#2996, epic #2998; ernst TM-LT1218 MUST 1 to 8, 18, 22).
 
-Run by box-job.sh `latency_arm_run`, once, after the last suite arm, on the wp site this job added:
+Run by box-job.sh `latency_arm_run`, once, after the last suite arm, on ONE site this job added. A job that has a WooCommerce site (SITE_WC, the wc arm) gets that site with --woo 1; every other job gets SITE_WP with --woo 0
+(plain pages). box-job.sh makes the choice from the job's own arms; the pages each tier measures are in docs/engineering/latency-arm.md.
 
-    python3 -I tests/conformance/latency_arm.py --kind <SITE_KIND> --site <SITE_WP> --sub <workers subdomain> --out <O>/latency.txt
+    python3 -I tests/conformance/latency_arm.py --kind <SITE_KIND> --site <SITE_WC or SITE_WP> --woo <1 or 0> --sub <workers subdomain> --out <O>/latency.txt
 
 It sends a FIXED profile of anonymous GET requests to that one site and writes `latency.txt`: one `cell` line of six integers per measured cell, and one
 `state` word if a cell is missing (the format and its one reader are in round/latency.py). It never writes `jobfail.txt` and never fails the job: the box
@@ -69,9 +70,11 @@ def target(kind, site, sub):
     return check_base("https://%s.%s.workers.dev" % (label_of(kind, site), sub), kind, site)
 
 
-def child_env(base, route, clients):
-    """MUST 5: the whole environment of a load.py run. The ambient environment of the arm never reaches it."""
-    env = {"PATH": SAFE_PATH, "B": base, "LEVELS": str(clients), "LOAD_MODE": L.ROUTE_MODE[route]}
+def child_env(base, route, clients, woo="0"):
+    """MUST 5: the whole environment of a load.py run. The ambient environment of the arm never reaches it. WOO is always "0" or "1" (never unset, so the site never decides): "1" is the WooCommerce pages, "0" the plain WordPress pages."""
+    if woo not in ("0", "1"):
+        raise Refuse("USAGE")
+    env = {"PATH": SAFE_PATH, "B": base, "LEVELS": str(clients), "LOAD_MODE": L.ROUTE_MODE[route], "WOO": woo}
     env.update(L.FIXED_ENV)
     return env
 
@@ -130,7 +133,7 @@ def cell_from(result):
     return None if L._cell_ok(vals) == "PARSE" else vals
 
 
-def measure(base, out_path, runner=None):
+def measure(base, out_path, runner=None, woo="0"):
     """The six steps, one at a time. Appends a `cell` line after each measured step, and one `state ARM_FAILED` line at the end when any step gave no cell.
     Returns True when all six are measured. `runner(env, timeout)` is a seam for the tests; the arm passes none."""
     runner = runner or run_child
@@ -138,7 +141,7 @@ def measure(base, out_path, runner=None):
     fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
     try:
         for route, clients in L.cells():
-            vals = cell_from(runner(child_env(base, route, clients), L.STEP_TIMEOUT_S))
+            vals = cell_from(runner(child_env(base, route, clients, woo), L.STEP_TIMEOUT_S))
             if vals is None:
                 ok = False
                 print("latency_arm: cell %s %d not measured" % (route, clients))
@@ -153,8 +156,8 @@ def measure(base, out_path, runner=None):
 
 
 def parse_args(argv):
-    want = ("--kind", "--site", "--sub", "--out")
-    if len(argv) != 8 or argv[0::2] != list(want):
+    want = ("--kind", "--site", "--woo", "--sub", "--out")
+    if len(argv) != 10 or argv[0::2] != list(want) or argv[5] not in ("0", "1"):
         raise Refuse("USAGE")
     return dict(zip((w[2:] for w in want), argv[1::2]))
 
@@ -170,7 +173,7 @@ def main(argv):
     except Refuse as e:
         print("latency_arm: refused %s: no request was sent" % e.code)
         return 2
-    return 0 if measure(base, a["out"]) else 1
+    return 0 if measure(base, a["out"], woo=a["woo"]) else 1
 
 
 if __name__ == "__main__":

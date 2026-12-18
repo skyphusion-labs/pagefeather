@@ -4,7 +4,7 @@ The arm adds latency numbers to a conformance round. It is an arm of four existi
 
 ## What the arm sends
 
-After the last suite arm, on the wp site the job added, `tests/conformance/latency_arm.py` runs six steps one after the other: three routes, each with 1 client and 100 clients, 60 s per step (360 s of load). Each step is one run of `tests/load/load.py` with a fixed profile. Every request is an anonymous GET of the home page, the shop page or one product page.
+After the last suite arm, on one site the job added (see the next section), `tests/conformance/latency_arm.py` runs six steps one after the other: three routes, each with 1 client and 100 clients, 60 s per step (360 s of load). Each step is one run of `tests/load/load.py` with a fixed profile. Every request is an anonymous GET; which pages depends on the tier (next section).
 
 | Route | load.py mode | What it sends |
 | --- | --- | --- |
@@ -15,6 +15,19 @@ After the last suite arm, on the wp site the job added, `tests/conformance/laten
 The profile has no login, no POST, no cart, no checkout and no admin page (`SETUP=0 BUYERS=0 ADMINS=0 CLEANUP=0`, `ERRLOG` unset). Each step stops at 30000 started requests (`MAX_REQUESTS`) or at its seconds, whichever comes first. `load.py` follows no redirect.
 
 The target is built from the site name this job added and the workers subdomain, then held to one regex (`https://<label>.<subdomain>.workers.dev`, first label the site). The child process has a clean environment: the target, the fixed profile and PATH.
+
+## Which site and which pages each tier measures
+
+The arm always sets `WOO` for `load.py` (`0` or `1`, never unset, so the site never decides). `box-job.sh` picks the site from the job's own arms: a job that has a WooCommerce site (the `wc` arm, `SITE_WC`) is measured on that site with `WOO=1`; every other job is measured on `SITE_WP` with `WOO=0`. A `wc` job whose wc site was not added runs no arm (the cells read `ARM_NOT_RUN`); it never falls back to the wp site, which would be other pages under the same tier name.
+
+| Tier | Site | WOO | Pages (anonymous GET) |
+| --- | --- | --- | --- |
+| `p-approach-a` | `SITE_WC` (fresh WooCommerce store) | 1 | home page, shop page, one product page (a purchasable product that is in stock and has no stock limit) |
+| `w-kind-a` | `SITE_WC` (fresh WooCommerce store) | 1 | the same three pages |
+| `p-paid-dosql` | `SITE_WP` (sample store) | 0 | plain WordPress pages: `/`, `/?p=1`, `/?page_id=2`, `/?s=hello`, `/?cat=1`, `/?feed=rss2` |
+| `w-b-dosql` | `SITE_WP` (sample store) | 0 | the same six plain pages |
+
+The two `WOO=1` tiers need a product the Store API lists as purchasable; if the site has none, `load.py` ends and all six cells read `ARM_FAILED` (an honest "not measured", not a number). The `WOO=0` tiers ask the Store API nothing.
 
 ## What ships and what COLLECT does
 
