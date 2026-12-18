@@ -10,6 +10,7 @@ Policy lives in teardown.py. Nothing here decides what may be deleted, and nothi
 """
 import json
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -293,9 +294,20 @@ class BrokerOps:
         out = os.path.join(dest, "out")
         try:
             self.b.fetch_outputs(stem, out)
-            r = self.b.scan_outputs(out, stem, azure=bool(azure_host), azure_host=azure_host or None)
-            files = _read_members(out, self.b.RESULTS_TGZ, self.b.STOP_FILE) if r["decision"] == "release" else {}
-            return {"decision": r["decision"], "hits": r.get("hits", 0), "patterns": r.get("patterns", {}), "files": files}
+            rec = {}
+            r = self.b.scan_outputs(out, stem, azure=bool(azure_host), azure_host=azure_host or None, rec=rec)
+            res = {"decision": r["decision"], "hits": r.get("hits", 0), "patterns": r.get("patterns", {}), "files": {}}
+            if r["decision"] != "release":
+                return res
+            # Only what the broker released is read (pagefeather#2968: a member held back as unscannable must never reach the row). Release names are box.log, STOP.txt, results/<normpath>.
+            released = {(f[0] if isinstance(f, (tuple, list)) else f) for f in (r.get("files") or [])}
+            held = {_norm(n) for k in ("held_back_binary", "held_back_cap") for n in (rec.get(k) or [])}
+            if any(("results/" + n) in held or n in held for n in MEMBERS) or "STOP.txt" in held:
+                # a member this round reads was not scannable: hold the row, never read a byte of it
+                res.update(decision="hold", patterns={"unscannable": len(held)}, hits=0)
+                return res
+            res["files"] = _read_members(out, self.b.RESULTS_TGZ, self.b.STOP_FILE, released)
+            return res
         finally:
             shutil.rmtree(dest, ignore_errors=True)   # a held output stays in R2 (the box prefix), never in an artifact (MUST 25d)
 
@@ -306,17 +318,21 @@ class BrokerOps:
         return self._start(stem, view)
 
 
-def _read_members(out, results_tgz, stop_file):
-    """conditions.txt and job.log from out.tgz plus STOP.txt, each at most MEMBER_MAX bytes, by exact member name (no path, no link): everything else is ignored."""
+def _norm(n):
+    return posixpath.normpath(n.replace("\\", "/"))
+
+
+def _read_members(out, results_tgz, stop_file, released):
+    """conditions.txt and job.log from out.tgz plus STOP.txt, each at most MEMBER_MAX bytes, by exact member name (no path, no link): everything else is ignored. `released` is the broker release list: a member is read only when its release name (results/<name>, STOP.txt) is in it."""
     files = {}
     st = os.path.join(out, stop_file)
-    if os.path.isfile(st) and not os.path.islink(st):
+    if "STOP.txt" in released and os.path.isfile(st) and not os.path.islink(st):
         files["STOP.txt"] = open(st, "rb").read(MEMBER_MAX)
     tg = os.path.join(out, results_tgz)
     if os.path.isfile(tg) and not os.path.islink(tg):
         with tarfile.open(tg, "r:gz") as t:
             for m in t.getmembers():
                 n = m.name[2:] if m.name.startswith("./") else m.name
-                if n in MEMBERS and m.isfile() and m.size <= MEMBER_MAX:
+                if n in MEMBERS and ("results/" + n) in released and m.isfile() and m.size <= MEMBER_MAX:
                     files[n] = t.extractfile(m).read(MEMBER_MAX)
     return files
