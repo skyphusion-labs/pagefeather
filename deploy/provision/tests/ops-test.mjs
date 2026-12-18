@@ -248,6 +248,21 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
   ok('removeSite DELETEs the value', s5.calls[0].method === 'DELETE');
 }
 
+// 8b. listSites paging (#2960): a two-page success and each refusal, fast and offline.
+{
+  const page = (names, cursor) => ({ status: 200, body: JSON.stringify({ success: true, result: names.map((name) => ({ name })), result_info: cursor === undefined ? {} : { cursor } }) });
+  const refuses = async (responses, re) => { try { await listSites(ctxOf(stub(responses)), { kvId: 'KV' }); return false; } catch (e) { return re.test(e.message); } };
+  const s = stub([page(['a', 'b'], 'C1'), page(['c'], '')]);
+  const names = await listSites(ctxOf(s), { kvId: 'KV' });
+  ok('listSites follows the cursor across two pages and joins the names', names.join(',') === 'a,b,c' && s.calls.length === 2);
+  ok('listSites sends the cursor of page one on the second request', !s.calls[0].url.includes('cursor') && s.calls[1].url.includes('cursor=C1'));
+  ok('listSites refuses a repeated cursor', await refuses([page(['a'], 'C1'), page(['b'], 'C1')], /repeated cursor/));
+  ok('listSites refuses a non-array result', await refuses([{ status: 200, body: '{"success":true,"result":{"name":"a"}}' }], /invalid key list/));
+  ok('listSites refuses a key whose name is not a string', await refuses([{ status: 200, body: '{"success":true,"result":[{"name":7}]}' }], /invalid key list/));
+  ok('listSites refuses a cursor that is not a string', await refuses([{ status: 200, body: '{"success":true,"result":[{"name":"a"}],"result_info":{"cursor":5}}' }], /invalid cursor/));
+  ok('listSites refuses success:false', await refuses([{ status: 200, body: '{"success":false,"errors":[{"code":1,"message":"boom"}]}' }], /listSites\(\*\) failed/));
+}
+
 
 // 9. installWordPress (#215): HTTP install against the site, idempotent server-side.
 {
