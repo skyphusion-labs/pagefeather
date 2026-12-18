@@ -86,7 +86,7 @@ export DUMP=<path>/site.sql
 export CONTENT=<path>/wp-content.tar.gz
 ```
 
-The token needs the groups in `deploy/wfp/README.md` ("The deploy token", line 66). The uploads step needs Workers R2 Storage Write and no API Tokens permission (`deploy/import/README.md`).
+The token needs the groups in `deploy/wfp/README.md` ("The deploy token"). The uploads step needs Workers R2 Storage Write and no API Tokens permission (`deploy/import/README.md`).
 
 ## Step 0: the dry run, for every path
 
@@ -379,7 +379,7 @@ Do this for each site, after you have written the compare results.
 NAME=$NAME ./deploy/destroy.sh
 ```
 
-It deletes the Worker, then asks the API until it says 404, then the data plane (`deploy/destroy.sh:36-59`). Read the line `destroy: Worker <name> is gone (API: 404)`. Then read it yourself:
+It deletes the Worker, then asks the API until it says 404, then the data plane (`deploy/destroy.sh:45-63`). Read the line `destroy: Worker <name> is gone (API: 404)`. Then read it yourself:
 
 ```sh
 curl -q -s -o /dev/null -w '%{http_code}\n' -K <(printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_API_TOKEN") \
@@ -387,7 +387,7 @@ curl -q -s -o /dev/null -w '%{http_code}\n' -K <(printf 'header = "Authorization
 curl -q -s -o /dev/null -w '%{http_code}\n' -m 60 "$URL/"
 ```
 
-The first must print `404`. The second must not print `200` with the imported site's page. `destroy.sh` does not delete a MySQL box made with `MYSQL=vultr` unless its state is selected (`deploy/destroy.sh:96`); a2 and external databases are yours to delete.
+The first must print `404`. The second must not print `200` with the imported site's page. `destroy.sh` does not delete a MySQL box made with `MYSQL=vultr` unless its state is selected (`deploy/destroy.sh:105-113`); a2 and external databases are yours to delete.
 
 **Remove a WfP site:**
 

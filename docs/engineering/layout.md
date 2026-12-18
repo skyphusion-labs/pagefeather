@@ -26,7 +26,7 @@ Step 5 (the docs split) moved the docs this page names. Where a row below names 
 5. **A path list that would shrink without an error.** `deploy/tests/curl-q-test.sh:64` reads `git ls-files 'deploy' 'tests' 'spikes' '.github/workflows'`. A missing `spikes` pathspec is ignored by `git ls-files`, and `runtime` would be left out of the scan. Add `runtime` and `research` to that list in the same PR.
 6. **`deploy/results` is an output directory.** `deploy/deploy.sh:479` and `deploy/variants/c1.sh:475` write new JSON files there. Moving it changes those two writers, or the next deploy recreates `deploy/results`.
 7. **Two names clash.** The new top-level `tools/` and the existing `deploy/tools` (the pinned wrangler package for `deploy/wr`; `opcache-build.yml:46` keys on it too) are different things. `deploy/tools` stays.
-8. **`docs/engineering/engine-map.md`** was titled "Map of spikes/b2-wordpress/index.js" and named `spikes/b2-wordpress` on 28 lines. It is replaced by `docs/engineering/engine-map.md` (pagefeather#1993) and deleted.
+8. **The old `index-js-map.md` page** was titled "Map of spikes/b2-wordpress/index.js" and named `spikes/b2-wordpress` on 28 lines. Step 3 rewrote it; later #2010 replaced it with `docs/engineering/engine-map.md` (pagefeather#1993) and deleted it.
 9. **Docs not linked from the guide or the root README.** 14 top-level `docs/*.md` files (not counting the 7 "This page moved" stubs, which no page links) have no inbound link from the root README, `docs/README.md`, a guide page, AGENTS.md or CONTRIBUTING.md. The epic says 18; with the stubs the count is 21. Check one name: `git grep -nF 'NAME.md' -- README.md docs/README.md docs/guide AGENTS.md CONTRIBUTING.md` prints nothing for each file in question 7.
 10. **A full-path match missed a live caller once.** `tests/upload` looked unreferenced until a search by file name found `tests/conformance/wasm-mib-read-test.py:153`, which builds the path in pieces and runs `upload_ceiling.py` (CI runs that test at `ci.yml:333`). Every `dead?` row was then re-checked by file name and by path pieces.
 
@@ -386,7 +386,7 @@ Every line:
 5. **Keep the seven stubs.**
 6. **Accepted as proposed** (the docs targets in question 6).
 7. **The 14 unlinked docs** go to `docs/research/`.
-8. **Step 3 replaced `engine-map.md` with `engine-map.md`,** because #1320 uses it.
+8. **Step 3 rewrites `index-js-map.md`,** because #1320 uses it. (#2010 later replaced that page with `engine-map.md`.)
 
 ## Checks run for this page
 

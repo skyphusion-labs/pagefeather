@@ -63,7 +63,7 @@ The command writes nothing to the customer's DNS. It prints two things:
 It also records `domainOwner`, `customHostname`, `customHostnameId`, and
 `customHostnameState` on the site in the map.
 
-> **Known gap:** the per-site Terraform in `deploy/wfp/terraform/site` pins `zone_id` to the `skyphusion.org` zone by default. A bring-your-own apex needs `TF_VAR_zone_id` set to its own zone. See [limits.md](limits.md).
+> **Note:** the per-site Terraform in `deploy/wfp/terraform/site` has no default `zone_id`. `deploy/wfp` requires `WFP_ZONE_ID` for a Custom Domain and the plan refuses an empty one, but nothing checks that the zone holds the domain. A bring-your-own apex sets its own zone id. See [limits.md](limits.md).
 
 ## Step 2: give the customer the records
 

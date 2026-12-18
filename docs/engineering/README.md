@@ -32,7 +32,7 @@ Every claim carries a label: **measured** (we deployed it and ran a test in `tes
 
 ## Conformance status (sprint sb1120, #759)
 
-These are selected suite rows from [results.md](../results.md). The same summary, with the open items, is in [support-matrix.md](../guide/support-matrix.md). The 12 of 12 figures in the table above are `tests/woo.py`. They are a different test from the upstream wc suite.
+These are selected suite rows from [results.md](../results.md). The same summary, with the open items, is in [support-matrix.md](../guide/support-matrix.md). The 12 of 12 figures in the table above are `runtime/tests/woo.py`. They are a different test from the upstream wc suite.
 
 - **Hyperdrive WordPress** (`cf759hw`, WordPress only, WooCommerce not installed on that site): the wp suite is 18 of 18, and routes.py had 0 failures. The Worker is placed next to the database (#1054). On a Hyperdrive store (`cf759hl`) the latest wp row is 17 of 18. That row is from before #1167, and no later wp row re-measures it.
 - **Hyperdrive WooCommerce** (`cf759hl`): the standalone comparison on November 23 recorded 207 expected and 22 unexpected at `be82396c` (row "#1407 wc"). The focused blocks checkout run on #1219 passed 10 of 10. The focused order email run on #1224 passed 6 of 6. The WooCommerce "development version" admin notice is fixed (#1221, PR #1227 merged). A live check on `cf759p` found it on 0 of 3 admin pages (row "#1227 live"). No conformance suite row tests the notice.

@@ -69,9 +69,9 @@ CLI reads it from a disk dir; a Worker cannot. Two options:
 and makes bundle rotation a data operation, not a redeploy of the front door.
 Implemented as `loadBundle(env, kind)` reading `env.BUNDLES` under
 `WP_BUNDLE_PREFIX` (default `bundles/b-dosql/current/`) and `C1_BUNDLE_PREFIX`
-(default `bundles/c1/current/`), binary for `.wasm` / `.zip`, text for JS. NOT
-wired into any `wrangler.toml` (the lead owns deploy): the binding, the bucket,
-and the bake-lane upload step are the lead's to stand up.
+(default `bundles/c1/current/`), binary for `.wasm` / `.zip`, text for JS. Wired in
+`deploy/provision/wrangler.toml` (the `BUNDLES` R2 binding, bucket `wp-provision-bundles`,
+and `WP_BUNDLE_PREFIX`); the bake-lane upload step is the lead's to stand up.
 
 Copy `manifest.json` into the same prefix. When it names `assetsIndexSha256`,
 the prefix must also hold `remote-packs-index.json` and the packs at
@@ -132,8 +132,8 @@ code (no provisioning path calls them).
 ## What is NOT done here (the lead's lane)
 
 Deploy, routing, the `wrangler.toml` bindings (`BUNDLES` R2, `RATE_LIMITER`,
-`WFP_BASES` var, `WFP_KV_ID`, `C1_IMAGE_REF`, the two token secrets,
-`PROVISION_AUTH`), minting the two tokens, the bake-lane bundle upload, and the
+`WFP_BASES` var, `WFP_KV_ID`, the `WP_PROVISION_TOKEN` secret,
+`PROVISION_AUTH`), minting the one token, the bake-lane bundle upload, and the
 operator-vs-self-serve auth decision (#182 open item; the token-gated baseline is
 built to accept that layer in front of `authorize()`). Live validation against a
 real account is the lead's gate.
@@ -183,11 +183,11 @@ resource bindings end to end.
    `[assets] directory = build/public` (static files, uploaded via the assets
    API) and `[cache]` / `[exports.Pages.cache]` (the page-cache feature). These
    are not script-metadata bindings, so neither this change nor the old worker
-   ships them: the provisioning path uploads code modules only. For a minted site
-   to fully match a `deploy.sh`/`lib.sh` site (static assets served, page cache
-   warmed, the ~99 MiB warmed figure), the bake lane must publish `build/public`
-   into the bundle store and `provisionWp` must do the assets-upload step, and the
-   cache/exports config must be set. Flagged for the box-gate; out of scope for
+   ships them. `provisionSite` now uploads the remote packs (`uploadDispatchAssets`)
+   and sets `pageCache: true` (#1778), but not `build/public`. For a minted site
+   to fully match a `deploy.sh`/`lib.sh` site (static assets served, the ~99 MiB
+   warmed figure), the bake lane must publish `build/public` into the bundle store
+   and `provisionSite` must upload it. Flagged for the box-gate; out of scope for
    the security + binding fix here.
 
 ## Adversarial pass residuals (#182, grok)
@@ -289,10 +289,13 @@ than Path A. Implemented in `demo.mjs` + `server-config.mjs`, all offline-tested
 7. **TTL + reaper** (`reapExpiredDemos`, the Worker `scheduled` handler): every
    demo entry is stamped `demo:true` + `expiresAt` + the teardown fields (script,
    bucket, zone). A cron/alarm fires the reaper, which for each EXPIRED demo
-   deletes ALL FOUR resources, in order: the namespace script, the R2 bucket
-   (emptied first), the proxied DNS record, and the KV entry LAST (so a partial
-   failure is retried next run). One site's failure never stops the others. A
-   demo cannot persist.
+   deletes every part through `removeNamespaceSite`, in order: the DNS record,
+   the namespace script, the per-site KV namespace, the email queues, the search
+   index, the R2 bucket (emptied first), and the KV entry LAST (so a partial
+   failure is retried next run). One exception (#1484): the token has no
+   Vectorize scope, so a search index it cannot delete (Cloudflare 10000) is
+   reported as left behind, the entry is still deleted, and no later run retries it. One site's teardown failure never stops the others
+   (a registry read that fails stops the run). A demo cannot persist.
 
 The caps (`DEMO_TTL_MS` 3h, `DEMO_MAX_PER_IP_PER_HOUR` 3, `DEMO_MAX_GLOBAL_PER_HOUR`
 60, `DEMO_MAX_CONCURRENT` 20) are tunable consts in `shared.mjs`; the lead sets
@@ -312,7 +315,7 @@ tear sites down and actually refuse over the cap.
 
 A provisioned site serves but lands at `/wp-admin/install.php` until WordPress is
 installed, so a "good as gold" provision (tenant brings name + domain, gets a
-READY site) must seed the install. `provisionWp` now, AFTER the script is live and
+READY site) must seed the install. `provisionSite` now, AFTER the script is live and
 routable, triggers the install and surfaces the first-login credential.
 
 - **No new token scope.** The install is a request to the site itself, authorized

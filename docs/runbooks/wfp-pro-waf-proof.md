@@ -4,7 +4,7 @@
 
 This runbook proves one thing. `deploy/wfp/up.sh` must apply the right WAF rules for the plan of the SaaS home zone. It covers the three moves that the README marks as not measured live: Free to Pro, a clean-room Pro apply, and Pro to Free. The tracking issues are [#2048](https://github.com/skyphusion-labs/pagefeather/issues/2048) (the change request that put the test zone on Pro) and [#1861](https://github.com/skyphusion-labs/pagefeather/issues/1861) (the install-test epic; its [comment of 2026-12-09](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7551536220) puts this proof under that epic).
 
-The rules, and why each plan gets what it gets, are in [deploy/wfp/README.md](../../deploy/wfp/README.md), "The WAF rules by zone plan (#1899)" (line 108) and "Limits: what edge security this installs (#1889)" (line 93). This page only says how to prove them.
+The rules, and why each plan gets what it gets, are in [deploy/wfp/README.md](../../deploy/wfp/README.md), "The WAF rules by zone plan (#1899)" and "Limits: what edge security this installs (#1889)". This page only says how to prove them.
 
 ## Where this runs, and what it must never touch
 
@@ -27,15 +27,15 @@ Moving a zone between Free and Pro costs money. It needs the approval of Conrad.
 
 - The repo at the commit under test. Write the commit sha in the Results section.
 - `terraform`, `python3`, `curl` and `git`, as for [deploy/wfp/README.md](../../deploy/wfp/README.md) "Day one".
-- The Terraform state of the 2026-12-08 Free run, for step 1. Local state lives in the clone that ran `up.sh`. With `WFP_STATE=r2` it lives in the R2 state bucket (`deploy/wfp/lib.sh:1914`). Check that it holds the shared stack:
+- The Terraform state of the 2026-12-08 Free run, for step 1. Local state lives in the clone that ran `up.sh`. With `WFP_STATE=r2` it lives in the R2 state bucket (`deploy/wfp/lib.sh:2187-2199`, `tfr_backend`). Check that it holds the shared stack:
 
   ```sh
   (cd deploy/wfp/terraform/shared && terraform state list)
   ```
 
   If you cannot find that state, step 1 cannot be run. Say so in the Results section. Do not rebuild the state by hand.
-- A deploy token for the test account. It needs the groups in "The deploy token" of the README (line 66), and for a SaaS zone also Zone Read, Zone WAF Edit, Workers Routes Edit, DNS Edit, and SSL and Certificates Edit on this zone (`deploy/wfp/README.md:88`). Zone WAF Edit also reads the rulesets back.
-- Cloudflare for SaaS must be on for the zone. `up.sh` reads it first and stops with exit 2 if it is off (`deploy/wfp/lib.sh:135`).
+- A deploy token for the test account. It needs the groups in "The deploy token" of the README, and for a SaaS zone also Zone Read, Zone WAF Edit, Workers Routes Edit, DNS Edit, and SSL and Certificates Edit on this zone (README, "The deploy token", the `up.sh` and `down.sh` paragraph). Zone WAF Edit also reads the rulesets back.
+- Cloudflare for SaaS must be on for the zone. After the zone check and before any write, `up.sh` reads it and stops with exit 2 if it is off (`deploy/wfp/lib.sh:149-169`).
 
 ## Set the environment and check it
 
@@ -50,9 +50,9 @@ export WFP_SAAS_FALLBACK=<fallback host inside the zone, for example fallback.pf
 export SITES=none
 ```
 
-Use the same fallback host as the 2026-12-08 Free run. The state holds it. `WFP_SAAS_FALLBACK` must end with `.pftest-75dlo.site`; `up.sh` refuses it otherwise (`deploy/wfp/README.md:104`).
+Use the same fallback host as the 2026-12-08 Free run. The state holds it. `WFP_SAAS_FALLBACK` must end with `.pftest-75dlo.site`; `up.sh` refuses it otherwise (README, "`up.sh` checks the SaaS zone first (#1904)").
 
-`SITES=none` makes the shared pieces and no site (`deploy/wfp/up.sh:34`). The WAF does not need a site. `check.py` is skipped with it (`deploy/wfp/up.sh:158`).
+`SITES=none` makes the shared pieces and no site (`deploy/wfp/up.sh:36-39`). The WAF does not need a site. `check.py` is skipped with it (`deploy/wfp/up.sh:168-169`).
 
 Run this guard before every `up.sh` and `down.sh`. It stops you if the account is not the test account.
 
@@ -118,11 +118,11 @@ These are the expected read-backs. They come from `deploy/wfp/terraform/shared/w
 
 | Phase | Rules expected |
 | --- | --- |
-| `http_request_firewall_managed` | no ruleset. A Free zone is not entitled to it: HTTP 400 (`waf.tf:35-38`; README line 112). |
+| `http_request_firewall_managed` | no ruleset. A Free zone is not entitled to it: HTTP 400 (`waf.tf:35-38`; README, "The WAF rules by zone plan"). |
 | `http_request_firewall_custom` | 3 rules: the two above, plus `block_xmlrpc` (block) (`waf.tf:163-171`). |
 | `http_ratelimit` | 1 rule: `block_wp_login_burst` (block; period 10, 5 requests, timeout 10) (`waf.tf:227-241`). |
 
-`up.sh` ends with a line that counts the rulesets Terraform holds: `3 of 3` on Pro, `2 of 2` on Free (`deploy/wfp/lib.sh:2051-2066`).
+`up.sh` ends with a line that counts the rulesets Terraform holds: `3 of 3` on Pro, `2 of 2` on Free (`deploy/wfp/lib.sh:2352-2363`).
 
 ## Step 0: the starting point
 
@@ -132,7 +132,7 @@ These are the expected read-backs. They come from `deploy/wfp/terraform/shared/w
    cf_get "/zones/$ZONE_ID" | python3 -I -c 'import json, sys; t = sys.stdin.read().rsplit("\n", 1); print("HTTP", t[1], json.loads(t[0])["result"]["plan"]["legacy_id"])'
    ```
 
-   `up.sh` reads the same field, `result.plan.legacy_id`. `free` is Free. `pro`, `business` and `enterprise` are Pro. Any other value is exit 2 (`deploy/wfp/README.md:104`).
+   `up.sh` reads the same field, `result.plan.legacy_id`. `free` is Free. `pro`, `business` and `enterprise` are Pro. Any other value is exit 2 (README, "`up.sh` checks the SaaS zone first (#1904)").
 2. Run `waf_all` and keep the output. If the state of the 2026-12-08 Free run is still there, it should show the Free set (the table above). That is the "before" for step 1.
 
 ## Step 1: Free to Pro on the existing state
@@ -147,8 +147,8 @@ waf_all
 Expect:
 
 - `up.sh exit 0`.
-- Early in the output: `WAF plan tier: pro` and no `skipped:` line (`deploy/wfp/lib.sh:142-150`).
-- The guard prints `WAF: this zone moves from the Free tier to the Pro tier: the custom block_xmlrpc rule is replaced by the xmlrpc flood limit, and the managed ruleset is added.` (`deploy/wfp/shared_plan.py:81-90`). The custom ruleset is an update and the managed ruleset is a create. Neither is a delete, so the guard lets the plan through (`deploy/wfp/lib.sh:1946`).
+- Early in the output: `WAF plan tier: pro` and no `skipped:` line (`deploy/wfp/lib.sh:173-176`).
+- The guard prints `WAF: this zone moves from the Free tier to the Pro tier: the custom block_xmlrpc rule is replaced by the xmlrpc flood limit, and the managed ruleset is added.` (`deploy/wfp/shared_plan.py:81-90`). The custom ruleset is an update and the managed ruleset is a create. Neither is a delete, so the guard lets the plan through (`deploy/wfp/lib.sh:2239-2263`, `shared_apply`).
 - The last line: `WAF: SaaS zone <id>: 3 of 3 rulesets (managed, custom, rate limit) held by Terraform`.
 - `waf_all` shows the Pro table above. The `block_xmlrpc` rule is gone and the xmlrpc flood limit is there.
 
@@ -156,14 +156,14 @@ If `up.sh` exits 2 here, copy the whole message into the Results section. It is 
 
 ## Step 2: down, then a clean-room Pro apply
 
-`down.sh` runs a Terraform destroy on the whole shared stack. The state holds SaaS zone resources, so `down.sh` refuses unless you name the zone (#1908). The name of the zone is the confirm; `WFP_SAAS_ZONE_ID` is not (`deploy/wfp/README.md:106`).
+`down.sh` runs a Terraform destroy on the whole shared stack. The state holds SaaS zone resources, so `down.sh` refuses unless you name the zone (#1908). The confirm is `WFP_SAAS_DOWN` set to the zone id recorded in the Terraform state; `WFP_SAAS_ZONE_ID` is not (`deploy/wfp/down.sh:27-28`).
 
 ```sh
-rc=0; WFP_SAAS_DOWN=$ZONE_ID ./deploy/wfp/down.sh || rc=$?; echo "down.sh exit $rc"
+rc=0; SITES='' WFP_SAAS_DOWN=$ZONE_ID ./deploy/wfp/down.sh || rc=$?; echo "down.sh exit $rc"
 waf_all
 ```
 
-Expect `down.sh exit 0` and the last line `down: every name above is gone ...` (`deploy/wfp/down.sh:115`). `down.sh` removes every site in the state too (`deploy/wfp/down.sh:16`). If you had sites there, you lose them. Run `./deploy/wfp/site list` first if unsure.
+Expect `down.sh exit 0` and the last line `down: every name above is gone ...` (`deploy/wfp/down.sh:136`). `SITES=''` removes no site. Do not keep `SITES=none` from step 1 here: `down.sh` reads it as a site named `none`. With `SITES` unset, `down.sh` removes every site in the state too (`deploy/wfp/down.sh:20-23`). If you had sites there, you lose them. Run `./deploy/wfp/site list` first if unsure.
 
 Read back before the next step:
 
@@ -184,7 +184,7 @@ waf_all
 cf_get "/zones/$ZONE_ID/workers/routes"
 ```
 
-Expect the same as step 1, and the route `*/*` back. With a SaaS zone, `up.sh` applies in stages: the namespace and site map, the outbound Worker and the dispatcher, then the full apply (`deploy/wfp/up.sh:68-90`). The route waits for all three rulesets (`depends_on`, #1907), so a refused ruleset leaves no route (`deploy/wfp/README.md:141`).
+Expect the same as step 1, and the route `*/*` back. With a SaaS zone, `up.sh` applies in stages: the namespace and site map, the outbound Worker and the dispatcher, then the full apply (`deploy/wfp/up.sh:77-98`). The route waits for all three rulesets (`depends_on`, #1907), so a refused ruleset leaves no route (README, "Moving a zone from Pro to Free", the route paragraph).
 
 ## Step 3: downgrade to Free; up.sh must exit 2
 
@@ -199,13 +199,13 @@ This step is billed. Do it only on the approval described above.
    waf_all
    ```
 
-Expect `up.sh exit 2`. The cause is **not** an HTTP 400 from Cloudflare. `up.sh` reads the Free tier, the plan then holds a delete of the managed ruleset, and `up.sh` never deletes on the shared stack (`deploy/wfp/lib.sh:1943-1965`, `deploy/wfp/shared_plan.py:91-99`). The output is:
+Expect `up.sh exit 2`. The cause is **not** an HTTP 400 from Cloudflare. `up.sh` reads the Free tier, the plan then holds a delete of the managed ruleset, and `up.sh` never deletes on the shared stack (`deploy/wfp/lib.sh:2239-2263`, `deploy/wfp/shared_plan.py:91-99`). The output is:
 
-- `WAF plan tier: free` and the four lines that name what Free skips, changes and adds (`deploy/wfp/lib.sh:142-150`);
+- `WAF plan tier: free` and the four lines that name what Free skips, changes and adds (`deploy/wfp/lib.sh:173-178`);
 - `REFUSED: the shared stack plan holds a change that is not a plain create, update, read or no-op ...`, then the address of `cloudflare_ruleset.waf_managed[0]`;
 - `Cause: the zone's plan tier went DOWN (it reads Free now) ...`.
 
-The HTTP 400 is what Cloudflare answers to a direct apply of the managed ruleset on a Free zone (README line 112, measured 2026-12-08 on `8282944`). `up.sh` stops before it can ask.
+The HTTP 400 is what Cloudflare answers to a direct apply of the managed ruleset on a Free zone (README, "The WAF rules by zone plan", measured 2026-12-08 on `8282944`). `up.sh` stops before it can ask.
 
 Read back. The guard stopped before any write, so **nothing changed**: `waf_all` must show the same Pro set as at the end of step 2, with the managed ruleset still there. The Pro-only rules are not removed by this step. Compare the output with the step 2 output; the only line that may differ is the plan, `free`.
 
@@ -213,9 +213,9 @@ Also check that `up.sh` made no half change: `waf_read http_request_firewall_cus
 
 ## Step 4 (optional): a Free apply on a state that came from Pro
 
-README line 139 says what to do after a downgrade and marks it "Not measured live". Run it only if the lead asks. It proves that Free rules apply on this state.
+The README ("Moving a zone from Pro to Free") says what to do after a downgrade and marks it "Not measured live". Run it only if the lead asks. It proves that Free rules apply on this state.
 
-1. Remove the managed ruleset on purpose. Use the same inputs as `up.sh` (`deploy/wfp/lib.sh:67,107,108,127`):
+1. Remove the managed ruleset on purpose. Use the same inputs as `up.sh` (`deploy/wfp/lib.sh:97,137,138,159`):
 
    ```sh
    cd deploy/wfp/terraform/shared
@@ -233,13 +233,13 @@ README line 139 says what to do after a downgrade and marks it "Not measured liv
    waf_all
    ```
 
-   Expect exit 0, `2 of 2 rulesets`, and the Free table above. The custom ruleset gets `block_xmlrpc`, and the rate-limit ruleset holds the one `block_wp_login_burst` rule. The values on Free were not applied live when the README was written (line 129), so this is also the first live read of them. If the API refuses the Free rate-limit values, that is a result; copy the error.
+   Expect exit 0, `2 of 2 rulesets`, and the Free table above. The custom ruleset gets `block_xmlrpc`, and the rate-limit ruleset holds the one `block_wp_login_burst` rule. The values on Free were not applied live when the README was written, so this is also the first live read of them. If the API refuses the Free rate-limit values, that is a result; copy the error.
 
 ## After the proof
 
 1. The zone must be on Free. Read `plan.legacy_id` back. It must say `free`. Do this before 2026-12-20.
 2. Delete the short-lived plan token. Read back a 404 (the method of #2048).
-3. Decide with the lead whether the stack stays. If it goes, run `WFP_SAAS_DOWN=$ZONE_ID ./deploy/wfp/down.sh`. Whether the destroy of the managed ruleset works on a Free zone is not measured. If it fails, copy the error and do not buy another month to get around it.
+3. Decide with the lead whether the stack stays. If it goes, run `SITES='' WFP_SAAS_DOWN=$ZONE_ID ./deploy/wfp/down.sh`. Whether the destroy of the managed ruleset works on a Free zone is not measured. If it fails, copy the error and do not buy another month to get around it.
 4. Fill in the Results section. Add one row to [docs/results.md](../results.md) for each deploy, as [AGENTS.md](../../AGENTS.md) ("What measured means") says: Id, Plan, Date (UTC), Wrangler, Command, Result. A failed step is a result. Keep it.
 5. Remove the work you made on the box: the shell variables are gone with the shell; `unset CLOUDFLARE_API_TOKEN`.
 
@@ -247,7 +247,7 @@ README line 139 says what to do after a downgrade and marks it "Not measured liv
 
 Found when this runbook was written (main `0a46c7e2`):
 
-- The request for this runbook, and #2048 step 3, say a downgrade to Free makes `up.sh` exit 2 "because a Free zone answers HTTP 400". The code does not do that. It exits 2 from its own no-delete guard, before any call to the managed ruleset (see step 3). The README says the same as the code (line 139). So step 3 reads back an UNCHANGED Pro set. It does not read back "nothing Pro-only left".
+- The request for this runbook, and #2048 step 3, say a downgrade to Free makes `up.sh` exit 2 "because a Free zone answers HTTP 400". The code does not do that. It exits 2 from its own no-delete guard, before any call to the managed ruleset (see step 3). The README says the same as the code ("Moving a zone from Pro to Free"). So step 3 reads back an UNCHANGED Pro set. It does not read back "nothing Pro-only left".
 
 ## Results
 

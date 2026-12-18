@@ -7,15 +7,15 @@ These tools run the Playwright suites of WordPress, WooCommerce and Gutenberg ag
 
 ## The box's Node and npm (read them from the pins)
 
-Each pinned suite states its own engine floor in its `package.json` (`engines`). `npm ci` refuses a box below it (`EBADENGINE`) in the first seconds of `vps-run.sh install`. Measured at the current pins (2026-11-20):
+Each pinned suite states its own engine floor in its `package.json` (`engines`). `npm ci` refuses a box below it (`EBADENGINE`) in the first seconds of `vps-run.sh install`. Read at the current pins (2026-12-18):
 
 | suite | pin | node | npm |
 |---|---|---|---|
-| wordpress-develop | `0afb74de` | `>=20.10.0` | `>=10.2.3` |
+| wordpress-develop | `790d8baf` | `>=24.18.0` | `>=11.16.0` |
 | WooCommerce | `67e007c3` | `^24.15.0`, but pnpm runs it on its own Node 24.15.0 (`useNodeVersion: 24.15.0` in the pin's `pnpm-workspace.yaml`), whatever the system Node is | not stated |
-| Gutenberg | `8daba429` | `>=24.18.0` | `>=11.16.0` |
+| Gutenberg | `616b1062` | `>=24.18.0` | `>=11.18.0` |
 
-So the box's SYSTEM Node must meet only Gutenberg's floor and wordpress-develop's: **Node 24.18 or later**, and **npm 11.16 or later**. WooCommerce (wc, wc-api, wc-cpt) runs on pnpm's own Node 24.15.0, downloaded by pnpm, so the system Node does not need to be in WooCommerce's `^24` range (`ps` showed pnpm's 24.15.0 during WooCommerce runs on a laptop with Node 26).
+So the box's SYSTEM Node must meet only Gutenberg's floor and wordpress-develop's: **Node 24.18 or later**, and **npm 11.18 or later**. WooCommerce (wc, wc-api, wc-cpt) runs on pnpm's own Node 24.15.0, downloaded by pnpm, so the system Node does not need to be in WooCommerce's `^24` range (`ps` showed pnpm's 24.15.0 during WooCommerce runs on a laptop with Node 26).
 - Node 22 fails the Gutenberg install. The conf759 boxes used Node 22, which held for the earlier Gutenberg pin only. The sb1120 gb baseline box `gbbase-gb1` failed `npm ci` 14 s after it started.
 - On Ubuntu, install with NodeSource `setup_24.x` (or later), then `npm install -g npm@11`.
 
@@ -23,7 +23,7 @@ When a pin moves, read the floors again: `curl -fsS https://raw.githubuserconten
 
 ## Gutenberg install on the VPS (`vps-run.sh install gb`)
 
-Gutenberg 23.6 at the pin uses `npm run build`, not `build:packages`. On a small VPS the first build can fail on TypeScript or a stale `wp-build` tree. Earlier conf759 STOP rows are in `docs/results.md`. #888 sets `CI=true` for `install-gb`. conf759 RUN `20261117t2331z` at main `c6a7244` measured pass. The install step runs `npm ci`, then `clean:packages` and `clean:package-types`, rebuilds esbuild, then `NODE_OPTIONS=--max-old-space-size=6144 npm run build`. It retries once on failure. A passing install has `packages/*/build-module` under the checkout.
+Gutenberg at the pin (`616b1062`, 24.3.0-rc.1) uses `npm run build`, not `build:packages`. On a small VPS the first build can fail on TypeScript or a stale `wp-build` tree. Earlier conf759 STOP rows are in `docs/results.md`. #888 sets `CI=true` for `install-gb`. conf759 RUN `20261117t2331z` at main `c6a7244` measured pass. The install step runs `npm ci`, then `clean:packages` and `clean:package-types`, rebuilds esbuild, then `NODE_OPTIONS=--max-old-space-size=6144 npm run build`. It makes up to three attempts, with a clean between them. A passing install has `packages/*/build-module` under the checkout.
 
 ## Block editor welcome guide (#759, #605)
 
@@ -64,7 +64,7 @@ Each suite is pinned to the versions our sites run (`runtime/build.sh`), by full
 2. **The site.** Build and deploy a throwaway with the lean engine. Put that line in front of the build. Set `TURNSTILE_LOGIN=off`. WooCommerce `auth.setup.ts` posts the login with no token. The login gate fails closed without one. Set `TURNSTILE_LOSTPASSWORD=off`. The suite lost-password posts cannot complete the challenge. Set `TURNSTILE_SITEKEY` to `1x00000000000000000000AA`. Set `TURNSTILE_SECRET` to `1x0000000000000000000000000000000AA`. Those are the always-pass test keys. The checkout gate and the comment gate stay on. The deploy refuses any other pair. A real site key stops classic checkout (#940). Our own test in the matrix covers Turnstile on login.
    - Set `HTTP_ALLOW_HOSTS=.wordpress.org,.woocommerce.com,.gravatar.com,cldup.com`. Gutenberg's image spec sideloads an image from cldup.com, which the default list refuses (docs/engineering/conformance.md).
    - For the cache-on run, keep the default page cache.
-   - For the cache-off run, the site needs `PAGE_CACHE_TTL=0`. Only the c1 variant renders that setting today, and it refuses 0. Until `deploy/wfp` records this setting, `prepare --cache off` STOPs on a cached answer, so the pass cannot run mislabelled.
+   - For the cache-off run, deploy the site with `PAGE_CACHE_TTL=0` (b-dosql renders it through `deploy/page-cache-ttl.sh`; `deploy/wfp` records it as a site setting). If the cache is still on, `prepare --cache off` STOPs on a cached answer, so the pass cannot run mislabelled.
 3. **Install the suite on the VPS:** `vps-run.sh install <suite> <work-dir>`.
 4. **The baseline:** `vps-run.sh baseline <suite> <work-dir> <base-run>`. It runs the suite on stock upstream in Docker (wp-env), at the same pins.
 5. **Check our site:** first, the seed script sets the site up. It owns ALL setup, and it reruns before each suite. The seed writes `WP_USERNAME`, `WP_PASSWORD`, `CUSTOMER_USERNAME` and `CUSTOMER_PASSWORD` to `<seed out>/creds.env`, mode 600. Run `. <seed out>/creds.env`, then `runner.py prepare --suite <suite> --base-url https://<site> --cache on|off --run-dir <our-run>`.
@@ -167,7 +167,7 @@ That stop keeps a bad row from hiding the whole file.
 
 ## Gutenberg install on a VPS
 
-Gutenberg 23.6 runs `npm run build`. Its `build.mjs` runs parallel `tsc --build` when `CI` is unset. On a vc2-4c-8gb box, after `install wp` and `install wc`, that step can run out of memory and print only `TypeScript compilation failed`. `vps-run.sh install gb` sets `CI=true` so upstream builds types one project at a time, cleans packages, retries up to three times, and tails the build log on failure.
+Gutenberg at the pin runs `npm run build`. Its `build.mjs` runs parallel `tsc --build` when `CI` is unset. On a vc2-4c-8gb box, after `install wp` and `install wc`, that step can run out of memory and print only `TypeScript compilation failed`. `vps-run.sh install gb` sets `CI=true` so upstream builds types one project at a time, cleans packages, makes up to three attempts, and tails the build log on failure.
 
 ## Tests
 

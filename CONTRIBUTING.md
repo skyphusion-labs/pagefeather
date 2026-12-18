@@ -88,7 +88,7 @@ for them. When you write one:
 ### Texts that stay terse on purpose
 
 Runbooks and operator docs (for example `docs/guide/operator.md` and `docs/engineering/releasing.md`), design notes
-(`docs/design-*`, `docs/approach-*`), the measurement record (`docs/results.md`, `docs/results/runs/`,
+(`docs/research/design-*`, `docs/research/approach-*`), the measurement record (`docs/results.md`, `docs/results/runs/`,
 `docs/research/admin-memory-matrix.md` and the like), and issues and pull requests between maintainers stay
 short and direct. Their readers already have the context and need the facts fast, often while
 something is broken. There, lead with the answer and use short imperative sentences.

@@ -93,7 +93,7 @@ Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every
 * The parallel caps on an account (the declared users included) fit in the FREE Hyperdrive configs: 25 minus the configs the lead's baseline holds (checked at the preflight, MUST 9).
 * Results sit on the results account, which is in no lane and holds no box token (MUST 8). A presign is limited to `box/<lane prefix>*` of the lane's own bucket.
 * Box tokens are account tokens named `<stem>-cf`, 3 h at most, up to 24 h only for a kind that states `life_reason` (MUST 14); a token is gone only when its own verify reads 401.
-* The database host is one of six exact sprint hosts (`parallel.SPRINT_AZURE_HOSTS`), bound per job and per lane (`mr1214p-mysql-N` for lane p only, `mr1214w-mysql-N` for lane w only, `rc1212-mysql` for the latency lane l only); the live server name is refused in every form (MUST 17, 20c).
+* The database host is one of six exact hosts (the five `parallel.SPRINT_AZURE_HOSTS` and `parallel.LEGACY_LATENCY_HOST`), bound per job and per lane (`mr1214p-mysql-N` for lane p only, `mr1214w-mysql-N` for lane w only, `rc1212-mysql` for the latency lane l only); the live server name is refused in every form (MUST 17, 20c).
 * At the start, every job of the lane whose kind is azure must have a host in the receipt, and a host on a job of another kind is refused. An azure kind in `kinds.json` with no azure job this round refuses the start (drop the kind or add the job).
 * `--scan P --lanes PATH --lane LETTER --receipt PATH` expects the `azure-admin-<server>.env` of every host the receipt binds to a box of the lane: a missing file is a MISSING line and exit 2.
 * No Free-account logic, no tfstate guard, no PlanetScale (the helper functions are still in `broker.py` as dead code, parked on #1805).
@@ -111,7 +111,7 @@ Lead files (`lead_dir`): `baseline_<account8>.json` per account (shared by every
   (the parallel caps on the account, the declared users included, are at most 25, the free Hyperdrive limit);
 * `rules_sha256`, `preflight_sha256` and `box_job_sha256` are the hashes of `tests/conformance/preflight/broker_adapter.py`, `tests/conformance/preflight.py` and
   `tests/conformance/box-job.sh` as they are now. A file that is not there refuses;
-* `broker_sha256` names every `*.py` of `tests/conformance/broker/` (`broker.py`, `parallel.py`, `make_lead_baselines.py`, `run_tests.py`) with its sha256, and the set and each hash are the files as they
+* `broker_sha256` names every `*.py` of `tests/conformance/broker/` (`broker.py`, `config.py`, `make_lead_baselines.py`, `parallel.py`, `pins.py`, `run_tests.py`) with its sha256, and the set and each hash are the files as they
   are now; `lanes_file_sha256` is the sha256 of the bytes of the `lanes.json` the broker parsed (read once, hashed and parsed from the same bytes); `kinds_sha256.<letter>` is the sha256
   of the lead's `lane-<letter>/kinds.json` (ernst #2559 finding 7). A changed broker file, lanes file or kinds file after the preflight refuses the start.
 

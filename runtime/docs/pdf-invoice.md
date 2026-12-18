@@ -42,7 +42,7 @@ for the zone cache (`zone-cache-purge.php`): the secret lives in one place.
 
 ## The gate
 
-`index.js` injects `define('SKYPHUSION_PDF_INVOICE', true)` only when the DO profile
+`index/boot.mjs` injects `define('SKYPHUSION_PDF_INVOICE', true)` only when the DO profile
 is on (`PHP_IN_DO` and `DB_IN_DO`), the `MEDIA` and `BROWSER` bindings are both
 present, and `PDF_INVOICE` is not `off`. Default on when the bindings are present, off
 otherwise, so a site without the Browser Rendering binding never renders anything.

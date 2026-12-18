@@ -6,8 +6,8 @@ system URL. The default install requires the generated
 `X-Pagefeather-Probe` header. Use `--public` with `--public-assets` to
 serve ordinary WordPress requests at the system URL. WordPress login
 and the installed Shield rules protect admin access. The status route
-and release diagnostics require the probe token. Custom domains still
-need installer support.
+and release diagnostics require the probe token. A custom hostname
+uses `--hostname` (see below).
 
 ## Choose a deployment path
 

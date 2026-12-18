@@ -64,7 +64,7 @@ The onboarding step reads your provider choice and makes the Hyperdrive configur
 
 Output of this step: the id of one Hyperdrive configuration, plus the `SQL_MODE` the provider needs. Step 3 takes both as input.
 
-Set your Cloudflare account id and an API token that can edit Hyperdrive (for `azure`, also SSL and Certificates, Write), then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `azure`, `external`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
+Set your Cloudflare account id and an API token that can edit Hyperdrive (for `azure`, also SSL and Certificates, Write), then run the onboarding step for your provider. `<provider>` is required and has no default. It is one of `aws`, `azure`, `external`, `gcp`, `planetscale`, `vultr`. With none, the command prints the list and exits 2:
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...
@@ -277,7 +277,7 @@ The same record keeps `HYPERDRIVE_SQL_MODE`. PlanetScale is strict, and without 
 
 #### State in R2
 
-By default, Terraform keeps the state of the sites in your clone. To keep it in R2, set `WFP_STATE=r2`. This needs Terraform 1.10 or later, and an R2 bucket named `wp-on-cf-tfstate` in your account. The name is fixed in `deploy/wfp/lib.sh`, and Terraform does not make the bucket. Without the R2 credentials below, Terraform fails with "No valid credential sources found".
+By default, Terraform keeps the state of the sites in your clone. To keep it in R2, set `WFP_STATE=r2`. This needs Terraform 1.10 or later, and an R2 bucket in your account, named `wp-on-cf-tfstate` by default (`WFP_STATE_BUCKET` names another), and Terraform does not make the bucket. Without the R2 credentials below, Terraform fails with "No valid credential sources found".
 
 The credentials are an S3 key made from your API token, as `tests/conformance/box-job.sh` does it. The key id is the token id. The secret is the SHA-256 of the token value. Replace the dots with your Cloudflare account id.
 
@@ -324,7 +324,7 @@ The CLI needs these settings. It finds the first two itself (#1777), the rest yo
 | `WFP_NAMESPACE` | The dispatch namespace. The default is `wp-wfp`. The CLI checks it exists. |
 | `WFP_SAAS_ZONE_ID` | The zone id of your SaaS zone. Required. |
 | `WP_HOSTNAME` | The site's host name. It must end with `.` and the name of your SaaS zone; the CLI reads the zone's name and refuses any other host before it makes or deletes anything. Unset, the CLI uses `<name>.<your SaaS zone name>` and prints it. There is no `workers.dev` default on this path. `site remove`, `site update` and `site hostname` check the same, and act only on a registry entry whose script is `site-<name>`. |
-| `A_BUNDLE_DIR` | The folder of the built approach A bundle's modules. Build it once: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <an empty folder>`, then use that folder's `modules` directory (see [deploy/release/README.md](../../deploy/release/README.md)). No script downloads a published copy. The provisioning Worker reads its copy from the R2 bucket `wp-provision-bundles`, under `bundles/a/current/`. |
+| `A_BUNDLE_DIR` | The folder of the built approach A bundle's modules. Build it once: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <an empty folder>`, then use that folder's `modules` directory (see [deploy/release/README.md](../../deploy/release/README.md)). From a clone it is required. The published npm package fetches the pinned release bundle when it is unset (`deploy/provision/bundle-fetch.mjs`). The provisioning Worker reads its copy from the R2 bucket `wp-provision-bundles`, under `bundles/a/current/`. |
 | `A_PACKS_DIR` | The folder with the bundle's remote packs: `a.remote-packs-index.json` and the packs it lists. The default build writes them to `<the folder you built into>/release`, next to `modules`, so leave this unset when `A_BUNDLE_DIR` is that build's `modules` folder: the CLI looks in `<A_BUNDLE_DIR>/../release`. Set it only when you moved the release folder. The CLI checks each pack's path, size and sha256 against the index and uploads the packs with the site. A default build's pack zips in `modules` are empty, so a bundle with no index beside it is refused before anything is made (the site would answer 503 `no-assets`). A build made with `OPCACHE_REMOTE=0` has no packs and needs no folder. |
 | `DNS_WAIT_S` | Optional. After the CLI writes the site's routing record, it waits up to this many seconds (default `180`) for a public resolver (Cloudflare DoH) to answer for the host name, and only then installs. This keeps your own resolver from caching "no such host". `0` skips the wait. If the time runs out, the install is still tried; when it fails, the CLI prints the finish step and how to flush the resolver cache. |
 

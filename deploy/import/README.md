@@ -4,7 +4,7 @@ A step-by-step guide for approach A on Azure MySQL is [Adopt an existing site](.
 
 `deploy/import.sh` moves an existing WordPress site into a site that `deploy/deploy.sh` made: the database, the uploads, and the theme and plugins. The source site is only read. Nothing in the script connects to it: you give it a dump file.
 
-This version supports the variants `b-dosql` (the database is the SQLite of the PHP Durable Object), `c1` (the database, uploads, theme and plugins; see "Variant c1") and `a`, with `a2` (the database, uploads, theme and plugins; see "Variant a and a2"). The design for the other variants is in [issue #31](https://github.com/skyphusion-labs/pagefeather/issues/31). Prior art: [docs/engineering/prior-art.md](../../docs/engineering/prior-art.md), "Moving existing sites".
+This version supports the variants `d1`, `bunny-sqlite` and `bunny-mysql` (see `deploy/import.sh`), and `b-dosql` (the database is the SQLite of the PHP Durable Object), `c1` (the database, uploads, theme and plugins; see "Variant c1") and `a`, with `a2` (the database, uploads, theme and plugins; see "Variant a and a2"). The design for the other variants is in [issue #31](https://github.com/skyphusion-labs/pagefeather/issues/31). Prior art: [docs/engineering/prior-art.md](../../docs/engineering/prior-art.md), "Moving existing sites".
 
 The live proof that import works on every path is the runbook [docs/runbooks/import-proof.md](../../docs/runbooks/import-proof.md). It has not been run for every path. Variant `b-dosql` was run on a deployed site on 2026-11-06 (see "Measured on a deployed site" below) and again by a stranger run on 2026-12-11 ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618207661), main 3d8fb89b).
 
