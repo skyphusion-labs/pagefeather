@@ -19,6 +19,8 @@ A **tier** is one way to run a site. An **arm** is one test suite on one tier.
 
 The arms are `wp` (wordpress-develop e2e), `wc` (WooCommerce e2e) and `wc-api` (WooCommerce API tests). The pins are in `tests/conformance/pins.env`. The exclude lists are in `tests/conformance/exclude/`. Expected test totals: `wp` 22, `wc` 229, `wc-api` 214 on stock and the Hyperdrive tiers and 244 on b-dosql (BL1681-ANSWER).
 
+**b-dosql runs the `wp` arm only in the automated round (Conrad, 2026-12-18; pagefeather#2990).** The two b-dosql conf kinds, `p-paid-dosql` and `w-b-dosql` in `tests/conformance/round/kinds.py`, plan `ARMS=wp`, so the round makes no `wc` or `wc-api` row for them and their results PR rows are the `wp` row only (never a fail cell). b-dosql is WordPress only until the write-loss defects are fixed (#1572, #1022). The upgrade kinds are unchanged. `box-job.sh` still accepts `SITE_KIND=b-dosql` and `paid-dosql` with `ARMS="wc wc-api"`. The write-loss fix is measured by a dispatched box-job run of that form on b-dosql, per #1572, before the round adds the arms back.
+
 ## 2. Accounts: where each tier may run
 
 - Test sites run ONLY on the paid test account `32ce15b8` (WfP and Hyperdrive) or the free test account `b7fc7545` (R2 for results).

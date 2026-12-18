@@ -43,6 +43,27 @@ class Rows(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn("19 of 22", open(os.path.join(d, "r.md")).read())
 
+    def test_a_b_dosql_row_with_only_the_wp_arm_writes_one_wp_row_and_no_fail_cell(self):   # pagefeather#2990: b-dosql is WordPress only (#1572); no wc row, no NOT RUN, no fail
+        import subprocess
+        import tempfile
+        i = copy.deepcopy(INFO)
+        wp_only = dict(END_DONE, arms={"wp": END_DONE["arms"]["wp"]})
+        i["boxes"] = {"cq7k2mw-b02": {"job": "w-b-dosql", "site_kind": "b-dosql", "arms": ["wp"], "arm_secs": 14400, "end": wp_only, "rerun": False}}
+        rows, issues = R.build_rows(i)
+        self.assertEqual(issues, [])
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].startswith("| #2548 WfP b-dosql wp |"))
+        self.assertIn("ARMS wp |", rows[0])
+        self.assertNotIn("NOT RUN", rows[0])
+        R.validate_out(out_of(rows))
+        text = "\n".join(["| Id | Plan | Date (UTC) | Wrangler | Command | Result |", "| --- | --- | --- | --- | --- | --- |"] + rows) + "\n"
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "r.md"), "w").write("<!-- conformance:begin run=#2548 -->\nx\n<!-- conformance:end -->\n")
+            open(os.path.join(d, "res.md"), "w").write(text)
+            p = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "tests", "ci", "readme_conformance.py"), os.path.join(d, "r.md"), os.path.join(d, "res.md")],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+
     def test_a_canary_row_never_starts_with_the_epic_tag(self):
         i = copy.deepcopy(INFO)
         i["mode"] = "canary"
