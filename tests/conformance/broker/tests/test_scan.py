@@ -188,8 +188,24 @@ class Families(B4Case):
                     self.assertIn(k, b.NEXT_CLASSES)
         rec, pat = {}, {}
         b.add_patterns(b"password=hunter2secretvalue and password=***'x", b.fam_regexes(), pat, rec)
-        self.assertEqual(rec["pattern_next"]["password-assign"], {"value": 1, "squote": 1})
+        self.assertEqual(rec["pattern_next"]["pa"], {"value": 1, "squote": 1})
         self.assertNotIn(b"hunter2", json.dumps(rec).encode())
+
+    def test_record_of_a_php_define_hit_adds_no_password_assign_hit(self):
+        # pagefeather#3035: collect_and_scan scans json.dumps(rec); a key named like a family must not be a hit of another family
+        for d in (b"define('DB_PASSWORD', 'hunter2secret');", b"password=hunter2secret", b"AZ_MYSQL_ADMIN_PASSWORD=hunter2secret"):
+            rec, pat = {}, {}
+            b.add_patterns(d, b.fam_regexes(), pat, rec)
+            self.assertTrue(rec["pattern_next"], d)
+            self.assertEqual(b.scan_patterns(json.dumps(rec).encode()), {}, (d, rec))
+
+    def test_tag_after_the_marker_is_one_tag_of_a_fixed_list(self):
+        # pagefeather#3034
+        for d in (b"password=***<hunter2hunter2hunter2>", b"password=***<a1B2c3D4e5F6g7H8><i9J0k1L2m3N4o5P6>", b"password=***,<hunter2secret>,\"x\"", b"password=***<a><hunter2secret>",
+                  b"password=***<b><i> x", b"password=***<b hunter2> x"):
+            self.assertIn("password-assign", self.hits(d), d)
+        for d in (b"<code>password=***</code>\n", b"<p>password=***</p> x", b"password=***<br>\n", b"password=***</TD>\n"):
+            self.assertNotIn("password-assign", self.hits(d), d)
 
     def test_marker_tail_widenings_still_hit(self):
         # ernst SHOULD-FIX on #2955 (Closes #2981): each of these must hit.
@@ -499,7 +515,12 @@ class SelfTest(B4Case):
             ("the marker close needs no boundary after it", r'_MARKER_CLOSE + rb"(?:" + _MARKER_BOUND', r'_MARKER_CLOSE + rb"(?:.*|" + _MARKER_BOUND'),
             ("a full stop after the marker anywhere", r'\.(?=\r?\n|\Z)|', r'\.|'),
             ("a single quote closes the marker", r'_MARKER_CLOSE = rb"(?:\\?\"|', r'_MARKER_CLOSE = rb"(?:\\?[\'\"]|'),
-            ("an opening tag of any text after the marker", r'(?:</?[A-Za-z][A-Za-z0-9]*>)+)"', r'(?:<[^\n]*)+)"'),
+            ("an opening tag of any text after the marker", r'</?(?i:code|pre|p|br|td|tr|li|span|div|b|i|em|strong|samp|kbd)>)"', r'<[^\n]*)"'),
+            ("a tag of any name, no fixed list", r'</?(?i:code|pre|p|br|td|tr|li|span|div|b|i|em|strong|samp|kbd)>)"', r'</?[A-Za-z0-9]*>)"'),
+            ("a tag may repeat", r'|</?(?i:code|pre|p|br|td|tr|li|span|div|b|i|em|strong|samp|kbd)>)"', r'|(?:</?(?i:code|pre|p|br|td|tr|li|span|div|b|i|em|strong|samp|kbd)>)+)"'),
+            ("the marker close may repeat", r'[,;})\]]*" + _MARKER_CLOSE + rb"(?:"', r'[,;})\]]*" + _MARKER_CLOSE + rb"+(?:"'),
+            ("a run of backslashes before the quote", r'_MARKER_CLOSE = rb"(?:\\?\"|', r'_MARKER_CLOSE = rb"(?:\\*\"|'),
+            ("the json tail after a closer needs no separator", r'_QUOTED_MARKER_JSON_TAIL = rb"[,}\]]+(?:', r'_QUOTED_MARKER_JSON_TAIL = rb"[,}\]]*(?:'),
             ("any text after the marker name equals", '|&[\\w.%\\[\\]-]+=|', '|&\\S+=|'),
             ("slash and colon in the marker name", '|&[\\w.%\\[\\]-]+=|', '|&[\\w.%/:\\[\\]-]+=|'),
             ("assignment markers counted as values", '_ASSIGN_NOT_MARKER = rb"(?!(?:(?P<quote>', '_ASSIGN_NOT_MARKER = rb"(?!(?:NEVER(?P<quote>'),

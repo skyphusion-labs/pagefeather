@@ -1719,9 +1719,9 @@ _MARKER_BOUND = rb"[,;})\]]*(?:\s|\Z)"
 _QUOTED_MARKER_JSON_TAIL = rb"[,}\]]+(?:\\?['\"]|[{\[])"
 # pagefeather#2972: the marker is the WHOLE value and redact.py stopped there. Its value ends at " ' whitespace , ; & } ] ) or a backslash (SECRET_KV), and the known-value mask
 # (mask_values) replaces a value wherever it stands. So the marker is also followed by: a closing double quote of the string that holds it (a command line in JSON:
-# "--password=***"), the same quote escaped (\"), a full stop that ends the line, or a closing HTML tag (</code>). Each counts only when a closed boundary follows (the same
+# "--password=***"), the same quote escaped (\"), a full stop that ends the line, or ONE closing or opening HTML tag from a fixed list (code pre p br td tr li span div b i em strong samp kbd; pagefeather#3034). Each counts only when a closed boundary follows (the same
 # boundary as above, or compact JSON), so a leftover value after the byte still hits: ***"x, ***. x, ***\x, ***<b>x. A single quote is NOT in the set.
-_MARKER_CLOSE = rb"(?:\\?\"|\.(?=\r?\n|\Z)|(?:</?[A-Za-z][A-Za-z0-9]*>)+)"
+_MARKER_CLOSE = rb"(?:\\?\"|\.(?=\r?\n|\Z)|</?(?i:code|pre|p|br|td|tr|li|span|div|b|i|em|strong|samp|kbd)>)"
 _MARKER_TAIL = rb"(?:" + _MARKER_BOUND + rb"|&[\w.%\[\]-]+=|[,;})\]]*" + _MARKER_CLOSE + rb"(?:" + _MARKER_BOUND + rb"|" + _QUOTED_MARKER_JSON_TAIL + rb"))"
 _ASSIGN_NOT_MARKER = rb"(?!(?:(?P<quote>\\?['\"])\*\*\*(?P=quote)(?:" + _MARKER_TAIL + rb"|" + _QUOTED_MARKER_JSON_TAIL + rb")|\*\*\*" + _MARKER_TAIL + rb"))"
 # (family, regex, flags, planted positive controls). Every positive control must
@@ -1764,6 +1764,7 @@ FAMILIES = [
       b"password='***'tail", b"password='***'defghijk'", b"""DB_PASSWORD='***'"hunter2" """, b"password='****'", b"password='**'", b'"password": "****"',
       b"password=***,,x", b"password=***&x",
       b"password=***' x", b"password=***. x", b"password=***&a,b=c", b"password=***&a/b=c",
+      b'password=***<hunter2hunter2hunter2>', b"password=***<a><hunter2secret>", b"password=***<b><i> x", b'password=***"" x', b'password=***\\\\" x', b"password=***<b hunter2> x", b'password=***""x"',
       b'password=***"hunter2', b'password=***]"x', b"password=***\\x", b'password=***.hunter2', b"password=***<b>hunter2", b'password=abc"', b"password=abc]", b"password=abc."]),
     # R3 (SHOULD 14): the gap is BOUNDED ({0,40}) and may not run through another mysql word, so each start costs O(1) tokens: a 2 MB line of repeated "mysql " scans in well under a second
     # (the unbounded gap was quadratic: 64 kB took 8.3 s). A start at an earlier mysql adds nothing a later start does not find. The space form --password <value> is a hit too.
@@ -1839,7 +1840,8 @@ def fam_regexes():
 # pagefeather#2972 diagnostic: for a hit of a password family, the CLASS of the byte after the run of asterisks that the match ended on (a fixed word, never a byte of the
 # data, never a value). "value" means the match did not end on a marker, so it is a real-looking value. The next canary reads this in the COLLECT summary and so proves
 # which form of marker is left, without a box output ever being read.
-NEXT_FAMILIES = ("password-assign", "az-admin-password-assign", "php-define-password")
+# The record (BROKER.txt) is scanned too, so its keys are short codes that no family matches (pagefeather#3035): the key "php-define-password": { is itself a password-assign hit.
+NEXT_FAMILIES = {"password-assign": "pa", "az-admin-password-assign": "az", "php-define-password": "pd"}
 NEXT_CLASSES = ("quote", "squote", "bracket", "backslash", "dot", "lt", "comma", "semi", "amp", "space", "eol", "other", "value")
 _NEXT_MAP = {ord('"'): "quote", ord("'"): "squote", ord("]"): "bracket", ord("}"): "bracket", ord(")"): "bracket", ord("["): "bracket", ord("{"): "bracket", ord("("): "bracket",
              ord("\\"): "backslash", ord("."): "dot", ord("<"): "lt", ord(","): "comma", ord(";"): "semi", ord("&"): "amp", ord(" "): "space", ord("\t"): "space",
@@ -1880,7 +1882,7 @@ def add_patterns(d, fams, pat, rec):
     for k, c in scan_patterns(d, fams, nxt).items():
         pat[k] = pat.get(k, 0) + c
     for fam, classes in nxt.items():
-        dst = rec.setdefault("pattern_next", {}).setdefault(fam, {})
+        dst = rec.setdefault("pattern_next", {}).setdefault(NEXT_FAMILIES[fam], {})
         for k, c in classes.items():
             dst[k] = dst.get(k, 0) + c
 
@@ -2695,7 +2697,7 @@ def scan_outputs(dest, stem, azure=False, extra_secrets=(), rec=None, *, azure_h
             log(stem, "SCAN CONTROL FAILED")
             return {"decision": "hold", "why": "scan control failed", "files": [], "hits": 0, "patterns": {}, "control_ok": False}
         files, hits, pat = collect_and_scan(dest, rec, nd)
-        log(stem, "secret hits", hits, "pattern hits", json.dumps(pat), *(("next", json.dumps(rec["pattern_next"], sort_keys=True)) if rec.get("pattern_next") else ()))
+        log(stem, "secret hits", hits, "pattern hits", json.dumps(pat), *(("next", json.dumps({f: rec["pattern_next"][c] for f, c in NEXT_FAMILIES.items() if c in rec["pattern_next"]}, sort_keys=True)) if rec.get("pattern_next") else ()))
         verdict = release_decision(files, hits, pat)
         if verdict[0] == "hold":
             end_box_tokens("scan hit in " + stem)
