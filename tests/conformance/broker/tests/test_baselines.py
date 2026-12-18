@@ -248,9 +248,9 @@ class Compare(DiffCase):
         api, lb = state()
         lbl = self.loaded(lb)
         inv = make_inv(api, "p", lbl)
-        inv["r2count"]["resbucket"] = 5; inv["d1info"]["d1-uuid-0001"] = 6
+        inv["r2count"]["resbucket"] = 2; inv["d1info"]["d1-uuid-0001"] = 6
         rep = b.compare(inv, lbl)
-        self.assertEqual(sorted(rep["modified"]), ["d1 resdb tables 6 (baseline 4)", "r2 resbucket objects 5 (baseline 3)"])
+        self.assertEqual(sorted(rep["modified"]), ["d1 resdb tables 6 (baseline 4)", "r2 resbucket objects 2 (baseline 3)"])
         api2, lb2 = state(); api2["d1"][0]["uuid"] = "d1-other"
         lbl2 = self.loaded(lb2)
         api2["d1"][0]["uuid"] = "d1-other"
