@@ -25,6 +25,61 @@ const go = async (argv, env = {}, subcommands) => {
   return { code, out: o.join('\n'), err: e.join('\n') };
 };
 
+// #2890: the normal npm dispatcher exposes a strictly read-only preflight.
+{
+  const realFetch = globalThis.fetch;
+  const account = 'a'.repeat(32);
+  const env = { CLOUDFLARE_API_TOKEN: TOKEN, CLOUDFLARE_ACCOUNT_ID: account };
+  const runPreflight = (args, fixtureEnv = env) => go(['preflight', ...args], fixtureEnv);
+  const commands = ['worker', 'add', '--kind', 'wp', 'my-blog'];
+  const requests = [];
+  try {
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url: String(url), method: init.method });
+      return Response.json({ success: true, result: { subdomain: 'sample' } });
+    };
+    const pass = await runPreflight(commands);
+    const detail = pass.out ? JSON.parse(pass.out) : {};
+    ok('preflight reports the read-verified standalone target and leaves write permission unverified',
+      pass.code === 0 && detail.account === account && detail.target?.hostname === 'my-blog.sample.workers.dev' &&
+      detail.writes === 'unverified' && requests.length > 0 &&
+      requests.every((request) => request.method === 'GET') && !pass.out.includes(TOKEN));
+    requests.length = 0;
+    const missing = await runPreflight(commands, {});
+    ok('preflight explains missing credentials before a provider request',
+      missing.code === 2 && (missing.out + missing.err).includes('missing-credential') && requests.length === 0);
+    const mismatch = await runPreflight(commands, { ...env, ACCOUNT_ID: 'b'.repeat(32) });
+    ok('preflight refuses mismatched accounts before a provider request',
+      mismatch.code === 2 && (mismatch.out + mismatch.err).includes('account-mismatch') && requests.length === 0);
+    const zone = 'e'.repeat(32), map = 'c'.repeat(32);
+    const wfpEnv = { ...env, WFP_SAAS_ZONE_ID: zone, WFP_NAMESPACE: 'wps', WFP_KV_ID: map };
+    let zoneOwner = account;
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url: String(url), method: init.method });
+      const path = new URL(url).pathname;
+      const result = path === `/client/v4/zones/${zone}` ? { name: 'sample.example', account: { id: zoneOwner } }
+        : path.endsWith('/namespaces/wps') ? { namespace_name: 'wps' }
+          : [];
+      return Response.json({ success: true, result });
+    };
+    const wfp = await runPreflight(['wfp', 'site', 'hostname', 'status', 'my-blog'], wfpEnv);
+    ok('WfP hostname status preflight reads the zone, namespace and site map without a write',
+      wfp.code === 0 && JSON.parse(wfp.out).target.hostname === 'my-blog.sample.example' &&
+      JSON.parse(wfp.out).writes === 'unverified' && requests.length === 4 && requests.every((r) => r.method === 'GET'));
+    requests.length = 0;
+    zoneOwner = 'b'.repeat(32);
+    const badZone = await runPreflight(['wfp', 'site', 'hostname', 'status', 'my-blog'], wfpEnv);
+    ok('WfP preflight rejects a zone from a different account before reading site resources',
+      badZone.code === 2 && JSON.parse(badZone.out).state === 'account-mismatch' && requests.length === 1);
+    for (const [status, state] of [[401, 'authentication-rejected'], [403, 'permission-denied']]) {
+      globalThis.fetch = async () => Response.json({ success: false, errors: [{ code: 10000, message: TOKEN }] }, { status });
+      const failed = await runPreflight(commands);
+      ok(`preflight reports HTTP ${status} without echoing the provider error text`,
+        failed.code === 2 && failed.out.includes(state) && !failed.out.includes(TOKEN));
+    }
+  } finally { globalThis.fetch = realFetch; }
+}
+
 // --version, --help, unknown
 {
   const v = await go(['--version']);

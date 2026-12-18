@@ -83,7 +83,7 @@ export async function bindSaasHost(ctx, name, env) {
   return { host, derived, zoneName: z.name };
 }
 
-async function findKvMapId(ctx) {
+export async function findKvMapId(ctx) {
   for (let page = 1; page <= 10; page++) {
     const r = await call(ctx.token, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces?per_page=100&page=${page}`, ctx.fetchImpl);
     if (!r.ok || !Array.isArray(r.result)) return { stop: `the KV namespaces could not be listed (${why(r)})` };
