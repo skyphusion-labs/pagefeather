@@ -122,10 +122,10 @@ and `AZ_SERVER_NAME` are not read any more.
 
 Limits:
 
-- Your machine must be allowed through the server firewall while `site_db.py` runs (see `deploy/azure-mysql/README.md`, "Admin access"). This step does not add or remove the rule.
+- Your machine must be allowed through the server firewall while the MySQL client runs (see `deploy/azure-mysql/README.md`, "Admin access"). This step does not add or remove the rule.
 - A real run needs the `mysql` client on PATH (or `PF_MYSQL_BIN`): Ubuntu `sudo apt-get install -y mysql-client`, macOS `brew install mysql-client` and put it on your PATH as brew says. `--check` fails when it is missing; a run without it stops at the first client call, before anything is made, naming the package (pagefeather#2428).
-- A real run needs `python3` and a clone of this repository: `site_db.py` is a Python file, and the npm package ships none.
-- A run that stops after the database and the user exist (for example the Hyperdrive request fails) leaves them. The log names them and the hand command to remove them (`site_db.py drop`).
+- The checkout uses `python3` and `site_db.py`. The npm package can run the same operation from an empty directory with the MySQL client. It checks the new user's grants, TLS requirement, and connection cap before creating Hyperdrive. See [the npm package requirements](../../docs/guide/limits.md#the-npm-package-npx-pagefeather).
+- If Cloudflare clearly refuses the new Hyperdrive configuration, onboarding tries to drop the new database and user and verify their removal. If the API result is uncertain, it keeps them and reports what to check.
 - Not measured on a live Azure server yet: the admin login's rights, `CREATE TRIGGER` for the site user, and Hyperdrive under the server firewall. The CR for the test server records them.
 - Rotation uses `site_db.py rotate` (`ALTER USER`), never a new user name: a trigger runs as the user that made it.
 
