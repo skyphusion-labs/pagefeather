@@ -467,6 +467,28 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     /tagWorker.*uploaded WITHOUT/.test(refused.thrown?.message || '') && !failed.scripts.get('blog').tags.includes(sa.TAG));
 }
 
+// The removal report remains usable after the Worker and its bindings disappear.
+{
+  const cf = makeCf();
+  seed(cf, 'blog', [sa.TAG], WP);
+  cf.buckets.add('pf-sa-blog-media');
+  seed(cf, 'other', [], [{ type: 'r2_bucket', name: 'MEDIA', bucket_name: 'pf-sa-blog-media' }]);
+  const report = join(work, 'removal.json');
+  const removed = await go(['remove', 'blog', '--delete-data', '--report', report], cf);
+  ok('remove reports partial progress with a saved read-only follow-up',
+    removed.code === 3 && existsSync(report) && removed.err.includes('worker remove-status blog') && !cf.scripts.has('blog'));
+  const before = cf.writes().length;
+  const inspected = await go(['remove-status', 'blog', '--report', report], cf);
+  const status = inspected.out ? JSON.parse(inspected.out) : {};
+  ok('remove-status proves the Worker is absent and reports the resource still bound elsewhere without writing',
+    inspected.code === 3 && status.worker === 'absent' && status.resources?.[0]?.state === 'present' &&
+    status.resources[0].sharing === 'shared' && cf.writes().length === before);
+  cf.buckets.delete('pf-sa-blog-media');
+  const complete = await go(['remove-status', 'blog', '--report', report], cf);
+  ok('remove-status reports success once the recorded resource is confirmed absent',
+    complete.code === 0 && JSON.parse(complete.out).resources[0].state === 'absent');
+}
+
 // ---- R4: a b-dosql remove without --delete-data refuses and names the flag
 {
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media');

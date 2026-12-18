@@ -74,7 +74,8 @@ const refuse = (m) => { throw new Refusal(m); };
 
 export const USAGE = 'usage: pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]\n'
   + '       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]\n'
-  + '       pagefeather worker remove <name> [--delete-data]\n'
+  + '       pagefeather worker remove <name> [--delete-data] [--report <new file>]\n'
+  + '       pagefeather worker remove-status <name> --report <file>\n'
   + '       pagefeather worker list\n'
   + '       pagefeather worker doctor [<name>] [--kind wp|a]\n'
   + 'A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.\n'
@@ -98,9 +99,9 @@ export function checkName(name) {
 
 export function parseArgs(argv) {
   const [verb, ...rest] = Array.isArray(argv) ? argv.map(String) : [];
-  if (!['add', 'remove', 'update', 'list', 'doctor'].includes(verb)) refuse(USAGE);
+  if (!['add', 'remove', 'update', 'list', 'doctor', 'remove-status'].includes(verb)) refuse(USAGE);
   const o = { verb, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '', planetscale: false };
-  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file', '--retry-file'], update: ['--placement'], remove: [], list: [], doctor: ['--kind'] }[verb];
+  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file', '--retry-file'], update: ['--placement'], remove: ['--report'], 'remove-status': ['--report'], list: [], doctor: ['--kind'] }[verb];
   for (let i = 0; i < rest.length; i++) {
     let a = rest[i]; let val;
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
@@ -111,7 +112,7 @@ export function parseArgs(argv) {
     else if (takes.includes(a)) {
       if (val === undefined) val = rest[++i];
       if (val === undefined || val === '' || String(val).startsWith('--')) refuse(`${a} needs a value.\n${USAGE}`);
-      o[{ '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--token-file': 'tokenFile', '--admin-file': 'adminFile', '--retry-file': 'retryFile' }[a]] = String(val);
+      o[{ '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--token-file': 'tokenFile', '--admin-file': 'adminFile', '--retry-file': 'retryFile', '--report': 'report' }[a]] = String(val);
     } else if (!a.startsWith('--') && verb !== 'list' && !o.name) o.name = a;
     else refuse(`an argument is not understood (an unknown flag, or a second name).\n${USAGE}`);
   }
@@ -140,6 +141,7 @@ export function parseArgs(argv) {
       } else if (o.placement) placementOf(o.placement, 'add --kind a');
     } else if (o.hyperdrive || o.placement || o.planetscale) refuse('--hyperdrive, --planetscale and --placement are for --kind a only.');
   }
+  if (verb === 'remove-status' && !o.report) refuse('worker remove-status needs the original --report <file>.');
   if (verb === 'update' && o.placement) placementOf(o.placement, 'update');
   return o;
 }
@@ -842,6 +844,42 @@ async function bindingsOfOthers(ctx, name) {
   return { complete: !pages.some((p) => p.latest_deployment || p.canonical_deployment), bindings };
 }
 
+const removalResourceTypes = { 'R2 bucket': 'r2_bucket', 'KV namespace': 'kv_namespace' };
+
+function removalResourcePath(ctx, item) {
+  const id = encodeURIComponent(item.id);
+  return item.part === 'R2 bucket'
+    ? `/accounts/${ctx.acct}/r2/buckets/${id}`
+    : `/accounts/${ctx.acct}/storage/kv/namespaces/${id}`;
+}
+
+async function removeStatus(ctx, a, io) {
+  const report = readRetryRecord(resolve(a.report));
+  if (report?.version !== 1 || report.account !== ctx.acct || report.name !== a.name ||
+      !['wp', 'a'].includes(report.kind) || !Array.isArray(report.resources) || report.resources.length > 2 ||
+      report.resources.some((item) => !item || !Object.hasOwn(removalResourceTypes, item.part) ||
+        typeof item.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(item.id) ||
+        typeof item.retained !== 'boolean')) {
+    refuse('The removal report is invalid or belongs to another Worker or account.');
+  }
+  const own = await ownership(ctx, a.name);
+  const worker = own.state === 'absent' ? 'absent' : own.state === 'unknown' ? 'unverified' : 'present';
+  const others = worker === 'absent' ? await bindingsOfOthers(ctx, a.name) : { bindings: [], complete: false };
+  const resources = [];
+  for (const item of report.resources) {
+    const r = await call(ctx, 'GET', removalResourcePath(ctx, item));
+    const state = r.status === 404 ? 'absent' : r.ok ? 'present' : 'unverified';
+    const type = removalResourceTypes[item.part];
+    const shared = others.bindings.some((b) => b.type === type && (b.bucket_name || b.namespace_id) === item.id);
+    const sharing = state === 'present' ? shared ? 'shared' : others.complete ? 'none found' : 'unverified' : null;
+    resources.push({ ...item, state, sharing });
+  }
+  io.out(JSON.stringify({ account: ctx.acct, name: a.name, worker, resources,
+    database: report.kind === 'a' ? 'retained' : 'attached to the Worker' }, null, 2));
+  return worker !== 'absent' || resources.some((item) => item.state === 'unverified' || (!item.retained && item.state !== 'absent'))
+    ? EXIT_INCOMPLETE : 0;
+}
+
 async function removeCmd(ctx, a, io) {
   const name = a.name;
   const own = await ownership(ctx, name);
@@ -880,6 +918,16 @@ async function removeCmd(ctx, a, io) {
   const latest = await ownership(ctx, name);
   requireOurs(latest, 'remove', name);
   if (nonce && !latest.tags.includes(retryTagPrefix + nonce)) refuse('The Worker retry tag changed during removal. Nothing was deleted.');
+  if (a.report) {
+    try {
+      newRetryRecord(resolve(a.report), { version: 1, account: ctx.acct, name, kind,
+        resources: items.map(({ part, id, info }) => ({ part, id, retained: Boolean(info) })) });
+    } catch (e) {
+      refuse(`Could not create a new private removal report (${e.code || 'write failed'}). Nothing was deleted.`);
+    }
+    const quoted = "'" + resolve(a.report).replaceAll("'", "'\\''") + "'";
+    io.err(`Inspect this removal later with: pagefeather worker remove-status ${name} --report ${quoted}`);
+  }
   // DELETE without force (measured 2026-12-11: it succeeds when no other Worker binds the Durable Object class, so R4 lives only in
   // this code). A 403 with code 10064 means another Worker binds the class: refuse and name it. Force is never sent.
   const del = await call(ctx, 'DELETE', `/accounts/${ctx.acct}/workers/scripts/${name}`);
@@ -906,7 +954,7 @@ async function removeCmd(ctx, a, io) {
   }
   for (const l of left) {
     if (l.info) { io.err(`  kept: ${l.part} ${l.id}: ${l.keep}`); continue; }
-    io.err(`  LEFT BEHIND: ${l.part} ${l.id}: ${l.keep}. By hand: ${l.part === 'R2 bucket' ? `wrangler r2 bucket delete ${l.id}` : `wrangler kv namespace delete --namespace-id ${l.id}`}`);
+    io.err(`  LEFT BEHIND: ${l.part} ${l.id}: ${l.keep}. Keep it until you can verify it is safe to remove.`);
   }
   if (kind === 'a') io.err('The Hyperdrive config and the MySQL database of this site were not touched. Delete them by hand when you no longer need the data.');
   return left.some((l) => !l.info) ? EXIT_INCOMPLETE : 0;
@@ -924,6 +972,7 @@ export async function main(argv, env = process.env, io = {}) {
     if (a.verb === 'add') return await addCmd(ctx, a, env, full);
     if (a.verb === 'update') return await updateCmd(ctx, a, env, full);
     if (a.verb === 'remove') return await removeCmd(ctx, a, full);
+    if (a.verb === 'remove-status') return await removeStatus(ctx, a, full);
     if (a.verb === 'doctor') return await doctorCmd(ctx, a, env, full);
     return await listCmd(ctx, full);
   } catch (e) {

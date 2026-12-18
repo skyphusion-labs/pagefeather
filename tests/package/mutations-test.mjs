@@ -200,4 +200,7 @@ mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kin
 mutant('worker: kind wp reads the a. prefixed packs (pagefeather#394, ernst 1)', SA, [[SF, "loadLocalPacks(packsEnv, [''])", "loadLocalPacks(packsEnv)"]]);
 mutant('worker: the pack sha256 check is off (pagefeather#394, ernst 2)', SA, [['deploy/provision/remote-packs.mjs', 'if (h !== f.sha256)', 'if (false && h !== f.sha256)']]);
 
+mutant('worker remove-status loses the provider sharing result', SA, [[SF,
+  "state === 'present' ? shared ? 'shared'", "state === 'present' ? shared ? 'unverified'"]]);
+
 done();
