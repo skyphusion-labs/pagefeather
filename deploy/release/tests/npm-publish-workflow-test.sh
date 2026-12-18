@@ -36,6 +36,14 @@ has "$dry" 'npm-pin\.sh --dir "\$d" --dir-wp "\$w" '; ok "the dry job pins both 
 has "$pub" 'gh release download "\$TAG" --dir "\$RUNNER_TEMP/all"' && has "$pub" 'SHA256SUMS \(the b-dosql bundle\)'; ok "publish downloads the whole release and refuses one with no SHA256SUMS" $?
 has "$pub" 'npm publish "\$TGZ" --provenance --access public --ignore-scripts' && has "$pub" 'TGZ: \$\{\{ steps\.pack\.outputs\.tgz \}\}'; ok "publish publishes the packed tarball with provenance and --ignore-scripts" $?
 has "$pub" 'npm-pack-check\.sh' && has "$dry" 'npm-pack-check\.sh'; ok "both jobs pack and check through npm-pack-check.sh" $?
+[ "$(grep -Fc 'run: bash tests/ci/npx-smoke.sh "$TGZ"' <<< "$pub")" = 2 ] &&
+  [ "$(grep -Fc 'TGZ: ${{ steps.pack.outputs.tgz }}' <<< "$pub")" -ge 4 ] &&
+  has "$pub" "node-version: '22'"; ok "both Node majors smoke the exact publish tarball" $?
+# step position, not text: the step number of every line of publish (a step starts at six-space "- ")
+steps=$(awk '/^      - /{n++} n{print n "\t" $0}' <<< "$pub")
+smoke=$(awk -F'\t' '/npx-smoke\.sh/{print $1}' <<< "$steps" | sort -un); pubn=$(awk -F'\t' '/npm publish /{print $1}' <<< "$steps" | sort -un)
+[ "$(wc -l <<< "$smoke" | tr -d ' ')" = 2 ] && [ "$(wc -l <<< "$pubn" | tr -d ' ')" = 1 ] && [ "$(sort -n <<< "$smoke" | tail -1)" -lt "$pubn" ]; ok "both smoke steps come BEFORE the npm publish step, by step position" $?
+! has "$pub" 'continue-on-error'; ok "no step of publish has continue-on-error, so a failed smoke blocks the publish" $?
 has "$pub" 'dist\.integrity|m\.dist\.integrity' && has "$pub" 'm\.dist\.attestations'; ok "publish reads back the integrity and the attestation" $?
 has "$pub" 'git merge-base --is-ancestor "\$GITHUB_SHA" origin/main' && has "$pub" 'VERSION' && has "$pub" 'package\.json'; ok "publish refuses a tag not on main and a VERSION or package.json mismatch" $?
 has "$pub" 'node-version: .24.' && has "$dry" 'node-version: .24.'; ok "both jobs use Node 24 (npm 11.5.1 or later)" $?
@@ -72,9 +80,9 @@ a=$(grep -n 'attest-build-provenance' "$rb" | tail -1 | cut -d: -f1); u=$(grep -
 if [ -z "${WF_DIR:-}" ]; then
   work=$(mktemp -d "${TMPDIR:-/tmp}/npm-wf-test.XXXXXX") || exit 1
   trap 'rm -rf "$work"' EXIT
-  mutate() { # name, file, old, new
+  mutate() { # name, file, old, new, [old2, new2]
     local d="$work/$1"; mkdir -p "$d"; cp "$wf"/npm-publish.yml "$wf"/release-bundle.yml "$d/"; cp "$pc" "$d/npm-pack-check.sh"
-    local s; s=$(cat "$d/$2"); printf '%s\n' "${s//"$3"/"$4"}" > "$d/$2"
+    local s; s=$(cat "$d/$2"); s=${s//"$3"/"$4"}; if [ -n "${5:-}" ]; then s=${s//"$5"/"$6"}; fi; printf '%s\n' "$s" > "$d/$2"
     if cmp -s "$wf/$2" "$d/$2"; then echo "FAIL mutation $1: the edit did not change the file"; fail=1; return; fi
     WF_DIR="$d" bash "$0" > "$work/out" 2>&1
     if [ $? -ne 0 ]; then echo "PASS mutation $1 turns the test red ($(grep -c '^FAIL' "$work/out") check(s))"; else echo "FAIL mutation $1 stayed green"; fail=1; fi
@@ -101,6 +109,7 @@ if [ -z "${WF_DIR:-}" ]; then
     workflows: [release-bundle]
     types: [completed]
   pull_request:"
+  mutate smoke-repacks npm-publish.yml 'run: bash tests/ci/npx-smoke.sh "$TGZ"' 'run: bash tests/ci/npx-smoke.sh'
   mutate cache npm-publish.yml "node-version: '24'" "node-version: '24'
           cache: npm"
   mutate npm-ci npm-publish.yml "      - name: npm is 11.5.1 or later (the trusted-publishing floor)
@@ -131,6 +140,18 @@ if [ -z "${WF_DIR:-}" ]; then
       GH_TOKEN: \${{ github.token }}
 "
   mutate no-pin-cmp npm-pack-check.sh 'cmp - deploy/provision/bundle-pin.json' 'cat >/dev/null'
+  # the publish step moved above both smoke steps (removed, then inserted before the first smoke step)
+  mutate publish-before-smoke npm-publish.yml '      - name: Publish that exact tarball, with provenance
+        env:
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: npm publish "$TGZ" --provenance --access public --ignore-scripts
+' '' '      - name: Use the oldest supported Node major for the packed smoke' '      - name: Publish that exact tarball, with provenance
+        env:
+          TGZ: ${{ steps.pack.outputs.tgz }}
+        run: npm publish "$TGZ" --provenance --access public --ignore-scripts
+      - name: Use the oldest supported Node major for the packed smoke'
+  mutate smoke-continue-on-error npm-publish.yml 'run: bash tests/ci/npx-smoke.sh "$TGZ"' 'run: bash tests/ci/npx-smoke.sh "$TGZ"
+        continue-on-error: true'
   mutate pack-or-true npm-pack-check.sh 'tarball-scan.sh "$tgz" >&2' 'tarball-scan.sh "$tgz" >&2 || true'
   mutate actions-write-twice release-bundle.yml "  package:
     if: github.event_name == 'pull_request'

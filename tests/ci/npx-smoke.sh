@@ -4,6 +4,12 @@
 # silence), `site --help`, `onboard --help`, `onboard azure` refused, an onboard dry run (no network), and that the npx copy of
 # the package holds exactly the golden file list after all that ran (nothing was written inside the package folder).
 set -u
+if [ "$#" -gt 1 ]; then echo 'usage: npx-smoke.sh [tarball]' >&2; exit 2; fi
+artifact=${1:-}
+if [ -n "$artifact" ]; then
+  [ -f "$artifact" ] || { echo 'FAIL smoke input tarball does not exist' >&2; exit 1; }
+  artifact=$(cd "$(dirname "$artifact")" && pwd -P)/$(basename "$artifact")
+fi
 cd "$(dirname "$0")/../.." || exit 1
 root=$PWD
 work=$(mktemp -d "${TMPDIR:-/tmp}/npx-smoke.XXXXXX") || exit 1
@@ -11,8 +17,13 @@ trap 'rm -rf "$work"' EXIT
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1 (wanted '$2', got '$3')"; fail=1; fi; }
 
-name=$(npm pack --silent --ignore-scripts --pack-destination "$work" | tail -n 1) || { echo "FAIL npm pack"; exit 1; }
-tgz="$work/$name"; spec="file:$tgz"
+if [ -n "$artifact" ]; then
+  tgz=$artifact
+else
+  name=$(npm pack --silent --ignore-scripts --pack-destination "$work" | tail -n 1) || { echo "FAIL npm pack"; exit 1; }
+  tgz="$work/$name"
+fi
+spec="file:$tgz"
 empty="$work/empty dir"; mkdir "$empty"
 export npm_config_cache="$work/npm-cache" npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false
 cd "$empty" || exit 1
@@ -25,12 +36,19 @@ check "npx file:<tarball> --version prints VERSION" "$want" "$out"
 out=$(npx --yes "$spec" --help 2>"$work/err"); rc=$?
 check "npx file:<tarball> --help exits 0" 0 "$rc"
 case "$out" in *"site"*"onboard"*) echo "PASS --help lists site and onboard";; *) echo "FAIL --help lists site and onboard: $out"; fail=1;; esac
-out=$(npx --yes "$spec" site 2>&1 >/dev/null); rc=$?
-check "npx file:<tarball> site exits 1 (the usage, never silence with exit 0)" 1 "$rc"
+out=$(npx --yes "$spec" wfp site 2>&1 >/dev/null); rc=$?
+check "npx file:<tarball> wfp site exits 1 (the usage, never silence with exit 0)" 1 "$rc"
 case "$out" in *"usage: site add"*) echo "PASS site prints its usage";; *) echo "FAIL site prints its usage: $out"; fail=1;; esac
-out=$(npx --yes "$spec" site --help 2>&1); rc=$?
-check "npx file:<tarball> site --help exits 0" 0 "$rc"
+out=$(npx --yes "$spec" wfp site --help 2>&1); rc=$?
+check "npx file:<tarball> wfp site --help exits 0" 0 "$rc"
 case "$out" in *"site add"*) echo "PASS site --help prints the usage";; *) echo "FAIL site --help: $out"; fail=1;; esac
+if node -e 'const [major,minor] = process.argv[1].split(".").map(Number); process.exit(major > 0 || minor >= 6 ? 0 : 1)' "$want"; then
+  for legacy in site setup teardown; do
+    out=$(npx --yes "$spec" "$legacy" --help 2>&1); rc=$?
+    check "compiled release refuses bare $legacy" 1 "$rc"
+    case "$out" in *"pagefeather wfp $legacy"*) echo "PASS bare $legacy gives its replacement";; *) echo "FAIL bare $legacy missed its replacement"; fail=1;; esac
+  done
+fi
 out=$(npx --yes "$spec" onboard --help 2>&1); rc=$?
 check "npx file:<tarball> onboard --help exits 0" 0 "$rc"
 # Azure onboarding from npm needs an explicit server and its admin login.
