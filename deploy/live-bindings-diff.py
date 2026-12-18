@@ -154,7 +154,7 @@ def api(path):
         raise Unmeasured("CLOUDFLARE_API_TOKEN is not set (or pass --live-json FILE)")
     req = urllib.request.Request("https://api.cloudflare.com/client/v4" + path, headers={"Authorization": "Bearer " + token})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with cf_retry.urlopen(req, timeout=30) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         raise Unmeasured("Cloudflare API GET %s answered HTTP %s" % (path, e.code))
