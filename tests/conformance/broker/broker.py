@@ -1709,7 +1709,11 @@ _HEX40 = "0123456789abcdef" * 3
 _HEX40 = _HEX40[:40]
 # Test the marker before the optional opening quote, so regex backtracking cannot
 # treat a quoted marker as unquoted. The backreference includes any quote escape.
-_ASSIGN_NOT_MARKER = rb"(?!(?P<quote>\\?['\"])\*\*\*(?P=quote)|\*\*\*(?:[\s,;&})]|\Z))"
+# The marker is exempt only with a tail that cannot carry a leftover secret: redact.py stops a
+# value at , ; & ) } ] and whitespace, so a byte other than those (or a run of them followed by
+# a non-space byte) means the redactor masked only the head of a longer value. Fail closed.
+_MARKER_TAIL = rb"(?:[,;})\]]*(?:\s|\Z)|&[\w.%\[\]-]+=)"
+_ASSIGN_NOT_MARKER = rb"(?!(?:(?P<quote>\\?['\"])\*\*\*(?P=quote)|\*\*\*)" + _MARKER_TAIL + rb")"
 # (family, regex, flags, planted positive controls). Every positive control must
 # hit its own family, and every negative control below must miss, before release.
 FAMILIES = [
@@ -1732,27 +1736,31 @@ FAMILIES = [
      [b"mysql://admin:Passw0rd12345@h.mysql.database.azure.com:3306/db", b"mysqli://u:p@host", b"mariadb://root:secret@127.0.0.1/db", b"MYSQL://User:Pw@h", b"mysql+pymysql://u:p@h", b"mysql+mysqlconnector://u:p@h"]),
     ("az-admin-password-assign", rb"AZ_MYSQL_ADMIN_PASSWORD['\"]?[ \t]*[:=][ \t]*" + _ASSIGN_NOT_MARKER + rb"['\"]?[^\s'\"]", re.I,
      [b"AZ_MYSQL_ADMIN_PASSWORD=abc123", b"AZ_MYSQL_ADMIN_PASSWORD: abc123", b"AZ_MYSQL_ADMIN_PASSWORD = 'abc123'", b"\"AZ_MYSQL_ADMIN_PASSWORD\": \"abc123\"", b"export AZ_MYSQL_ADMIN_PASSWORD=\"abc123\"",
-      b"az_mysql_admin_password=abc123", b"AZ_MYSQL_ADMIN_PASSWORD='*** x'"]),
+      b"az_mysql_admin_password=abc123", b"AZ_MYSQL_ADMIN_PASSWORD='*** x'",
+      b"AZ_MYSQL_ADMIN_PASSWORD=***,g3h2794c", b"AZ_MYSQL_ADMIN_PASSWORD='***'tail", b"AZ_MYSQL_ADMIN_PASSWORD='****'"]),
     # R1 lead 4: ANY JSON key that ends in "password" (case-insensitive) with a non-empty string value; a false halt is cheaper than a leak. "passwordless" does not end in it.
     ("json-password-key", rb"\"[^\"\\]*password\"\s*:\s*\"(?!\*\*\*\")(?:[^\"\\]|\\.)+\"", re.I,
      [b"{\"password\": \"hunter2hunter2\"}", b"{\"Password\":\"x\"}", b"{ \"PASSWORD\" :   \"p w\" }", b"{\"password\": \"a\\\"b\"}",
       b"{\"db_password\": \"x\"}", b"{\"admin_password\":\"x\"}", b"{\"AZ_MYSQL_ADMIN_PASSWORD\": \"x\"}", b"{\"Db_PassWord\" : \"x y\"}",
-      b'{"password": "*** x"}']),
+      b'{"password": "*** x"}', b'{"password":"****"}', b'{"password":"**"}']),
     # R2 ernst 8: the site database passwords are made on the box, so only a pattern finds them: any name that ENDS in PASSWORD, PASSWD, _PW or _PWD (any case, quoted or not, also
     # escaped JSON, a Node object print and a --password= flag) followed by = or : and a non-empty value; and a mysql command line with -p<value> glued on.
     ("password-assign", rb"(?:password|passwd|_pw|_pwd)(?:\\?['\"])?[ \t]*[:=][ \t]*" + _ASSIGN_NOT_MARKER + rb"(?:\\?['\"])?[^\s'\"\\]", re.I,
      [b"MYSQL_PASSWORD=abc", b"MYSQL_PWD=abc", b"AZ_PW=abc", b"SITE_PW: abc", b"DB_PASSWORD='abc'", b"--password=abc", b"{ password: 'abc' }", b"{'password': 'abc'}",
       b"\\\"password\\\": \\\"abc\\\"", b"\"password\": 123", b"db_passwd=abc", b"export ADMIN_PASSWORD=\"abc\"", b"AZ_MYSQL_PASSWORD = abc",
       b"password=****", b"password='***x'", b"password=***abc", b"password=**", b"password='*** x'", rb'password=\"*** x\"',
-      b"""password='***" """, b"password='***"]),
+      b"""password='***" """, b"password='***",
+      b"MYSQL_PWD=***,g3h2794c", b"DB_PASSWORD: ***;eb5YYZg", b"db_passwd=***&d666Zcdh0Z", b"password=***)hunter2secret", b"password=***}efghijkl",
+      b"password='***'tail", b"password='***'defghijk'", b"""DB_PASSWORD='***'"hunter2" """, b"password='****'", b"password='**'", b'"password": "****"',
+      b"password=***,,x", b"password=***&x"]),
     # R3 (SHOULD 14): the gap is BOUNDED ({0,40}) and may not run through another mysql word, so each start costs O(1) tokens: a 2 MB line of repeated "mysql " scans in well under a second
     # (the unbounded gap was quadratic: 64 kB took 8.3 s). A start at an earlier mysql adds nothing a later start does not find. The space form --password <value> is a hit too.
     ("mysql-cli-password", rb"\bmysql\w*(?=[ \t])(?:[ \t]+(?!mysql\w*(?:[ \t]|$))\S+){0,40}?[ \t]+(?:-p\S|--password[ \t]+\S)", 0,
      [b"mysql -h h -u u -pS3cret", b"mysqldump -u root -psecret db", b"mysql -pabc", b"mysql --password abc", b"mysqldump -u u --password  abc db"]),
     # R3 ernst 3: a WordPress or PHP define of any constant that ends in PASSWORD (or is PASSWORD), any quote, with a non-empty quoted value.
-    ("php-define-password", rb"define[ \t]*\([ \t\r\n]{0,20}['\"][A-Za-z0-9_]{0,60}PASSWORD['\"][ \t\r\n]{0,20},[ \t\r\n]{0,20}(['\"])(?!\*\*\*\1)[^'\"]", re.I,
+    ("php-define-password", rb"define[ \t]*\([ \t\r\n]{0,20}['\"][A-Za-z0-9_]{0,60}PASSWORD['\"][ \t\r\n]{0,20},[ \t\r\n]{0,20}(['\"])(?!\*\*\*\1" + _MARKER_TAIL + rb")[^'\"]", re.I,
      [b"define('DB_PASSWORD', 'abc');", b"define(\"DB_PASSWORD\",\"abc\");", b"define( 'SITE_PASSWORD' , \"abc\" );", b"define('PASSWORD','abc')", b"DEFINE ('db_password',\n 'abc');",
-      b"define('DB_PASSWORD', '*** x');"]),
+      b"define('DB_PASSWORD', '*** x');", b"define('DB_PASSWORD', '****');", b"define('DB_PASSWORD', '***'x);"]),
 ]
 PATTERN_NEGATIVE_CONTROLS = {
     "az-admin-password-assign": [
