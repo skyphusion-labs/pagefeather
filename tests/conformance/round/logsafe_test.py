@@ -66,16 +66,24 @@ s = io.StringIO()
 with tempfile.TemporaryDirectory() as d:
     summary = os.path.join(d, "summary")
     out = L.Out(stream=s, summary_path=summary)
+    at_limit = " ".join("w%02d" % i for i in range(24))   # 24 words, under 200 characters: valid
+    too_many = at_limit + " w24"                           # 25 words: refused
+    too_long = "-".join(["a" * 20] * 10)                   # one string of 200 or more characters: refused
     out.refuse("preflight", "PREFLIGHT_FAILED", "dry-run w-site-import")
-    for invalid in ("dry-run invalid!", "dry-run\nother", "dry-run two jobs", "UPPER_CASE"):
+    out.refuse("preflight", "PREFLIGHT_FAILED", at_limit)
+    for invalid in ("dry-run invalid!", "dry-run\nother", too_many, too_long, "UPPER_CASE"):
         out.refuse("preflight", "PREFLIGHT_FAILED", invalid)
     with open(summary) as f:
         summary_lines = f.read().splitlines()
+    check("the limit case is valid (24 words, under 200 characters) and the invalid cases are not",
+          len(at_limit.split()) == 24 and len(at_limit) < 200 and len(too_many.split()) == 25 and len(too_long) >= 200)
     check("only fullmatch detail reaches the refusal log and summary",
-          s.getvalue().splitlines() == ["REFUSED step=preflight code=PREFLIGHT_FAILED detail=dry-run w-site-import"]
-          + ["REFUSED step=preflight code=PREFLIGHT_FAILED"] * 4
+          s.getvalue().splitlines() == ["REFUSED step=preflight code=PREFLIGHT_FAILED detail=dry-run w-site-import",
+                                        "REFUSED step=preflight code=PREFLIGHT_FAILED detail=" + at_limit]
+          + ["REFUSED step=preflight code=PREFLIGHT_FAILED"] * 5
           and "detail dry-run w-site-import" in summary_lines[0]
-          and all("detail" not in line for line in summary_lines[1:]))
+          and at_limit in summary_lines[1]
+          and all("detail" not in line for line in summary_lines[2:]))
 s = io.StringIO()
 o = L.Out(stream=s, summary_path=None)
 w = L.masking_cf(lambda tok, m, p, b=None: (200, {"result": {"id": "i", "value": "NEWVALUE" + "q" * 20}}), o)
