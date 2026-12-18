@@ -22,6 +22,7 @@ import classify as C  # noqa: E402
 import collect as CO  # noqa: E402
 import collect_io as IO  # noqa: E402
 import collect_main as M  # noqa: E402
+import broker as REALB  # noqa: E402
 import pins  # noqa: E402
 import r2 as R2  # noqa: E402
 import record as REC  # noqa: E402
@@ -536,7 +537,7 @@ class OutsideWorld(unittest.TestCase):
             ti.size = IO.MEMBER_MAX + 1
             t.addfile(ti, io.BytesIO(b"x" * (IO.MEMBER_MAX + 1)))
         open(os.path.join(d, FakeBroker.STOP_FILE), "w").write("STOPPED")
-        got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE)
+        got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, {"STOP.txt", "results/conditions.txt", "results/job.log"})
         self.assertEqual(sorted(got), ["STOP.txt", "conditions.txt", "job.log"])
         self.assertEqual(got["conditions.txt"], b"c")
 
@@ -626,8 +627,12 @@ class FakeBroker:
                     t.addfile(ti, io.BytesIO(data))
         return {"rc": 0}
 
-    def scan_outputs(self, dest, stem, *, azure, azure_host):
-        return {"decision": "release", "hits": 0, "patterns": {}}
+    def scan_outputs(self, dest, stem, *, azure, azure_host, rec=None):
+        """The REAL broker scan and release decision over the fetched bytes (planted needles only), so the release list and rec are the broker own, not a stub of them."""
+        rec = rec if rec is not None else {}
+        files, hits, pat = REALB.collect_and_scan(dest, rec, REALB.needles(["s" * 20], ["i" * 8]))
+        v = REALB.release_decision(files, hits, pat)
+        return {"decision": v[0], "hits": hits, "patterns": pat, "files": v[1] if v[0] == "release" else []}
 
 
 class Ops(unittest.TestCase):
@@ -726,6 +731,39 @@ class Ops(unittest.TestCase):
                               "kind": "paid-dosql", "arms": ["upgrade"], "files": r["files"]})
         self.assertEqual((end["end"], end["code"], end["rc"]), ("done", "DONE", 0))
         self.assertEqual(r["files"], members)
+
+    def _fetch(self, members):
+        b = FakeBroker(members)
+        with tempfile.TemporaryDirectory() as root:
+            ops = IO.BrokerOps(b, F.TAG, {}, root, arm=None)
+            ops.mark_revoked("cq7k2mp-b04")
+            return ops.fetch_scan("cq7k2mp-b04", "paid-dosql-upg", None)
+
+    def test_a_member_the_scan_held_back_as_unscannable_is_never_read(self):
+        """ernst SHOULD-FIX 1 (pagefeather#2968): a NUL between the characters of a job.log value is held_back_binary, the broker still decides release, and its release list lacks job.log."""
+        nul = b"\0".join(bytes([c]) for c in b"finalize start (job rc 0)") + b"\n"
+        r = self._fetch({"job.log": nul, "conditions.txt": b"job failures: none\n"})
+        self.assertNotIn("job.log", r["files"])
+        self.assertFalse(any(b"\0" in v for v in r["files"].values()))
+        self.assertEqual(r["decision"], "hold")   # a member this round reads was not scannable: hold the row, never classify on a part of it
+        self.assertEqual(r["files"], {})
+        self.assertEqual(r["patterns"], {"unscannable": 1})
+
+    def test_the_read_follows_the_release_list_even_when_the_decision_is_release(self):
+        with tempfile.TemporaryDirectory() as d:
+            with tarfile.open(os.path.join(d, FakeBroker.RESULTS_TGZ), "w:gz") as t:
+                for name, data in (("./conditions.txt", b"c"), ("job.log", b"j")):
+                    ti = tarfile.TarInfo(name)
+                    ti.size = len(data)
+                    t.addfile(ti, io.BytesIO(data))
+            open(os.path.join(d, FakeBroker.STOP_FILE), "w").write("S")
+            got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, {"results/job.log"})
+        self.assertEqual(got, {"job.log": b"j"})
+
+    def test_released_job_log_and_conditions_still_reach_classify(self):
+        members = {"job.log": b"finalize start (job rc 0)\n", "conditions.txt": b"job failures: none\n"}
+        r = self._fetch(members)
+        self.assertEqual((r["decision"], r["files"]), ("release", members))
 
     def test_the_rerun_without_a_start_helper_refuses_by_name(self):
         with self.assertRaises(KRefused) as c:
