@@ -1,11 +1,12 @@
 # Start here: put a WordPress site on Cloudflare
 
-**The short version.** Pagefeather runs WordPress on your own Cloudflare account. When the 0.6.0 npm release is available, use the [packaged SQLite install](#install-one-wordpress-site-with-npm). For the source install below, set up Cloudflare in 6 steps in your browser, then copy and paste 11 command lines on macOS or 15 on Linux. (A line with `&&` or a pipe counts as one. The count is the lines in the code blocks of steps 2, 3, 4 and 5.) There is no one-click installer for a single site yet ([#401](https://github.com/skyphusion-labs/pagefeather/issues/401)). If you have used cPanel and SSH, or a LAMP server, you can do this. On a 2 vCPU, 2 GB Ubuntu 24.04 box, the commands took 316 seconds, about 5 minutes, from the first `apt-get update` to the admin password. The deploy (step 4) was 255 seconds of that. A slower computer takes longer ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870), row `plain1`, pi1211 stranger run). This page has three parts: how to install, how to log in, and what the limits are.
+**The short version.** Pagefeather runs WordPress on your own Cloudflare account. Today you install it from a terminal: set up Cloudflare in 6 steps in your browser, then copy and paste 11 command lines on macOS or 15 on Linux. (A line with `&&` or a pipe counts as one. The count is the lines in the code blocks of steps 2, 3, 4 and 5.) There is no one-click installer for a single site yet ([#401](https://github.com/skyphusion-labs/pagefeather/issues/401)). If you have used cPanel and SSH, or a LAMP server, you can do this. On a 2 vCPU, 2 GB Ubuntu 24.04 box, the commands took 316 seconds, about 5 minutes, from the first `apt-get update` to the admin password. The deploy (step 4) was 255 seconds of that. A slower computer takes longer ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870), row `plain1`, pi1211 stranger run). This page has three parts: how to install, how to log in, and what the limits are.
 
 ## Install one WordPress site with npm
 
-This path requires Pagefeather 0.6.0 with the pinned SQLite bundle. If npm
-still lists 0.5.0, use the [source install](#1-how-do-i-install-it) below.
+**This path needs Pagefeather 0.6.0, which is not released yet.** npm lists
+versions up to 0.5.0 only, so the commands in this section fail today. Use the
+[source install](#1-how-do-i-install-it) below until 0.6.0 is published.
 The published 0.5.0 package refuses an SQLite install without a local build
 ([install check](https://github.com/skyphusion-labs/pagefeather/issues/2956)).
 
@@ -39,11 +40,7 @@ deletes the SQLite database with the Worker. The command can leave media or
 cache in place if Cloudflare reads cannot prove they are safe to delete.
 See [npm removal limits](limits.md#the-npm-package-npx-pagefeather).
 
-The packed release preview served WordPress on both
-[Workers Free](https://github.com/skyphusion-labs/pagefeather/issues/2956#issuecomment-7826904438)
-and [Workers Paid](https://github.com/skyphusion-labs/pagefeather/pull/2933#issuecomment-7825598349).
-The tests used disposable sites. Choose [MySQL on Workers Paid](start-paid.md)
-for a WooCommerce store.
+For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
 
 ## At a glance
 
