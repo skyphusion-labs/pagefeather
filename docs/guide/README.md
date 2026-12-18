@@ -19,7 +19,7 @@ You want one site. It can be a WordPress site, or a light WooCommerce storefront
 - Workers Paid is $5 a month. Workers Free costs nothing, with lower limits ([cost](cost.md)).
 - On Workers Free, WooCommerce does not install today ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)); a plain WordPress site does. On Workers Paid it installs ([measured](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7618217358)); placing an order was not tested. Editing a WooCommerce store in wp-admin also does not fit Free's memory ([#638](https://github.com/skyphusion-labs/pagefeather/issues/638)).
 - One site handles about 5 uncached requests a second. Cached pages do not count toward that ([evidence](../research/perf-dosql.md#what-sets-b-dosqls-limit)).
-- WooCommerce here is a light storefront. A real store uses the MySQL option ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022); [limits](limits.md)).
+- We do not recommend WooCommerce here until the write-loss defects are fixed. Any store uses the MySQL option ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572); [limits](limits.md)).
 
 Manual: [Start here](start-here.md). Every setting is in the [deploy reference](../../deploy/README.md).
 

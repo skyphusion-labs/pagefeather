@@ -59,7 +59,7 @@ We use two names on this page:
 - **The built-in database option.** Your site's database lives inside Cloudflare, next to the site. You need no MySQL server. This page installs this option.
 - **The MySQL option.** Your site uses a MySQL database that you run somewhere else. It is for a real WooCommerce store. It has [its own Start here](start-here-mysql.md).
 
-**Which one?** We recommend the MySQL option, with your own MySQL through Hyperdrive. This page, the built-in database, is for small or simple sites. It passes 82 of 229 WooCommerce tests (run #1682), against 196 to 219 for the MySQL option. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
+**Which one?** We recommend the MySQL option, with your own MySQL through Hyperdrive. This page, the built-in database, is for WordPress sites. We do not recommend WooCommerce on it until its write-loss defects are fixed. It passes 82 of 229 WooCommerce tests (run #1682), against 196 to 219 for the MySQL option. The open defects are on the [limits page](limits.md#which-tier-and-the-b-dosql-limits).
 
 ## 1. How do I install it?
 
@@ -197,7 +197,7 @@ Keep this password safe. The folder `deploy/terraform/terraform.tfstate.d/` hold
 - `/shop/`, `/cart/` and `/my-account/` each answered 200 on a new site. The shop lists nothing until you add a product.
 - `/checkout/` answered 302 to `/cart/` while the cart was empty. That is how WooCommerce answers an empty cart. It is not a fault.
 - With a product in the cart, `/cart/` and `/checkout/` each answered 200, and the checkout block was on the page.
-- To add a product, use **Products**, then **Add New** in wp-admin. We made the test product through the WooCommerce REST API (201), not in the wp-admin editor. WooCommerce here is a light shop, and the site can reset under heavy load ([limits](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)).
+- To add a product, use **Products**, then **Add New** in wp-admin. We made the test product through the WooCommerce REST API (201), not in the wp-admin editor. We do not recommend WooCommerce here until the write-loss defects are fixed: the site can reset under load and lose a write ([limits](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)).
 - **Checkout cannot finish out of the box.** No payment method is set up (the Store API listed `payment_methods: []`). Placing an order was not tested.
 - A new product did not show on `/shop/` right after it was made. The test did not fetch the page again after waiting, so we cannot say if the page cache was the cause ([a changed page can show its old copy](#3-what-are-my-limits)).
 
@@ -237,7 +237,7 @@ Each line has its measured figure and a link to the evidence.
 - **You add plugins when you deploy.** [How to add, update and remove plugins and themes](plugins-and-themes.md). In short: add `PLUGINS="slug slug"` to the step 4 command. You can use the 18 popular plugins that are already checked and pinned ([the list](limits.md#the-18-checked-plugins)). Any other plugin has to be pinned first.
 - **Memory decides how many plugins fit, not a count.** A page fails at about 117 to 119 MiB of memory. A WordPress-only site uses about 81 MiB on its heaviest admin page, so it has room for several typical plugins ([how many plugins fit](limits.md#how-many-plugins-fit)).
 - **Some big plugins do not fit:** Yoast SEO, All in One SEO and Elementor are over the 64 MiB size limit, and Rank Math with WooCommerce runs out of memory ([how many plugins fit](limits.md#how-many-plugins-fit)).
-- **WooCommerce here is a light shop.** Under heavy load the site can reset, and a write in progress can be lost. For a real store, use the MySQL option ([details](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)).
+- **We do not recommend WooCommerce here** until the write-loss defects are fixed. Under load the site can reset, and a write in progress can be lost. For any store, use the MySQL option ([details](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)).
 - **Busy traffic:** one site handles about 5 uncached requests a second. Cached pages cost nothing extra ([evidence: what sets the limit](../research/perf-dosql.md#what-sets-b-dosqls-limit)).
 - **A changed page can show its old copy for a while.** A visitor can see the old copy for up to 12 minutes in the worst case. Cloudflare allows 5 cache clears a minute per account after a first burst of 25, and a refused clear is tried again ([evidence](../research/approach-a-purge.md); [Cloudflare's purge limits](https://developers.cloudflare.com/cache/how-to/purge-cache/), read 2026-11-23).
 - **Email is off until you set it up.** A `workers.dev` address sends no email, so password-reset emails do not arrive. You need your own domain, set up for Cloudflare Email Sending, and `MAIL_FROM` ([mail](../../deploy/README.md#mail-for-b-dosql)).

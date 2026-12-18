@@ -2,9 +2,9 @@
 
 This page moved to [A multi-tenant WordPress and WooCommerce framework on Workers for Platforms](guide/framework.md).
 
-## Two kinds of site: `wp` (b-dosql, light storefront) and `a` (the real store path)
+## Two kinds of site: `wp` (b-dosql, WordPress) and `a` (the store path)
 
-The current text is [Two kinds of site: `wp` (b-dosql, light storefront) and `a` (the real store path)](guide/framework.md#two-kinds-of-site-wp-b-dosql-light-storefront-and-a-the-real-store-path).
+The current text is [Two kinds of site: `wp` (b-dosql, WordPress) and `a` (the store path)](guide/framework.md#two-kinds-of-site-wp-b-dosql-wordpress-and-a-the-store-path).
 
 ## Default integrations
 

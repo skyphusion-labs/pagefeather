@@ -1,6 +1,6 @@
 # Known limitations
 
-This page lists what does not work yet, or works only with care, so you can plan around it before you build. Each item names its issue, where you can follow it or help. The current paths still run: the built-in database option for a blog or a light storefront, and the MySQL option for a real store and to scale out. The sb1120 items below are open limits on those paths. See the [guide index](README.md).
+This page lists what does not work yet, or works only with care, so you can plan around it before you build. Each item names its issue, where you can follow it or help. The current paths still run: the built-in database option for WordPress sites (not stores, until the write loss is fixed), and the MySQL option for a real store and to scale out. The sb1120 items below are open limits on those paths. See the [guide index](README.md).
 
 **Names on this page.** The built-in database option is `b-dosql`, and the MySQL option is approach A (MySQL through Hyperdrive). An **isolate** is one running copy of the site's code, with its own memory. The figures below are measured per isolate, so this page keeps the word.
 
@@ -129,7 +129,7 @@ The first live measurement of this limit, from the fi1211 stranger run: on the b
 
 ### WooCommerce on the built-in database option: the site resets under heavy load, a tracked limit (#1022)
 
-#1022 is open and is a tracked limit, not active work. A real store should use approach A on Hyperdrive. On b-dosql, WooCommerce runs PHP in one Durable Object per site. Under load, that object's isolate runs out of memory and the platform resets it: "Durable Object's isolate exceeded its memory limit and was reset." A write in flight on that isolate can be lost (`x-write-loss`), and the client can see "Network connection lost."
+#1022 is open. We do not recommend WooCommerce on the built-in database until it and #1572 are fixed. Any store should use approach A on Hyperdrive. On b-dosql, WooCommerce runs PHP in one Durable Object per site. Under load, that object's isolate runs out of memory and the platform resets it: "Durable Object's isolate exceeded its memory limit and was reset." A write in flight on that isolate can be lost (`x-write-loss`), and the client can see "Network connection lost."
 
 **Measured counts.** These come from `cf759a` (WfP, WooCommerce active, engine defaults, `OPCACHE_MC` 64), counted with `tests/load/reuse_score.py` at ddf83b2e (`platform_deaths`: distinct isolates, the death text in any field; a line's request is its `$metadata.requestId`). Lost writes are `write-loss` lines.
 
@@ -163,7 +163,7 @@ The engine code on this path was the same in both suite windows, and they gave 5
 - **Read this as:** a light workload (4 editors, one site, no WooCommerce suite) on a fresh isolate. It does not clear the limit. The wc suite and the 4-editor load in the table above still show the deaths.
 - **`/_dbexport` itself fails under this load:** it answered `{"error":"Network connection lost."}` instead of the end line. Runs 6 to 8: 3 of 36 attempts (8.3%). Runs 4 and 5: 1 each (attempts not counted); run 3: 1. The harness retries; it never counts a cut-off export as a read.
 
-E6 is the last lever on this path. After it, b-dosql keeps WooCommerce for a light storefront, and the work moves to the Hyperdrive tiers.
+E6 is the last lever on this path. After it, the work moved to the Hyperdrive tiers.
 
 ### WooCommerce on the built-in database: the measured write-load windows (#1572, #1593, #1632)
 
@@ -172,7 +172,7 @@ This section moved here from the README on 2026-12-04 (#1686), word for word. Th
 
 On the built-in database (b-dosql) with WooCommerce, a write-heavy request can still make the platform reset the Durable Object. The request then fails with a visible 500 (a `skyphusion_write_loss` answer that says what may have been saved). It does not answer success over a write that was lost; the tests that hold that line are in [#1582](https://github.com/skyphusion-labs/pagefeather/pull/1582).
 
-**What to use it for.** The built-in database is for WordPress sites and a light shop. A real store should use the MySQL option. This is the project's decision (2026-12-02): we will not keep cutting memory from the built-in database to make it carry a busy store.
+**What to use it for.** The built-in database is for WordPress sites. We do not recommend WooCommerce on it until the write-loss defects are fixed. Any store should use the MySQL option. This is the project's decision (2026-12-18). It replaces the 2026-12-02 decision, which allowed a light shop here.
 
 **What the sprint head (main `16ba925f9a0b`, [#1593](https://github.com/skyphusion-labs/pagefeather/issues/1593)) changed.** In the three windows below, no isolate memory reset happened, and 46 of 48 batch writes answered ok (the three main windows before it: 38 of 48; not a like-for-like pair: the new windows ran 3.3 minutes, not 4.5 to 5.5, on a newer main, with one extra `site update` before window 1, and not all of the seed's images loaded). On a store with 900 orders, the three admin screens (dashboard, orders, products) measured warm, boots included, 36 loads each, have a p50 of about 1 s and a p95 under 5 s (the `#1593 item 4` rows in [results](../results.md); the document request only, not a browser's full load). At the v0.3.0 freeze head (main `bc039be`, [#1632](https://github.com/skyphusion-labs/pagefeather/issues/1632), the `#1632 item 7` rows) the same three screens, warm, 36 loads each, have a p50 of 1.1 to 1.4 s and a p95 of 1.4 to 2.2 s; 2 of those 108 warm loads got no answer (client exceptions, one after 123 s).
 
