@@ -93,6 +93,8 @@ else:
                 elif t == "cap": p["action"]["amount"] = 20
                 elif t == "period": p["action"]["period"] = "hourly"
                 elif t == "type": p["action"] = {"type": "no-limit"}
+                elif t == "typeonly": p["action"]["type"] = "no-limit"
+                elif t == "technique": p["action"]["technique"] = "fixed"
                 elif t == "disabled": p["enabled"] = False
                 elif t == "actor": p["actor"] = "{cf.user.email}"
                 elif t == "condition": p["condition"] = "cf.country == 'US'"
@@ -196,6 +198,13 @@ for knob in model provider nomodel cap period type disabled actor condition name
   ok "red: a policy read-back with the $knob changed exits non-zero" "$(nz)" "yes"
   ok "red: ... and says the read-back is refused" "$(grep -c 'read-back refused' <<<"$RUN_OUT")" "1"
 done
+# Each of these changes ONE field of the action, so only the guard for that field can refuse it.
+seedcase r-pol-typeonly "$TOKV" FAKE_POL_TAMPER=typeonly bash "$SCRIPT" status
+ok "red: a policy whose action type alone differs exits non-zero" "$(nz)" "yes"
+ok "red: ... and says the action is not limit" "$(grep -c "policy action is 'no-limit', not limit" <<<"$RUN_OUT")" "1"
+seedcase r-pol-technique "$TOKV" FAKE_POL_TAMPER=technique bash "$SCRIPT" status
+ok "red: a policy whose technique alone differs exits non-zero" "$(nz)" "yes"
+ok "red: ... and says the technique is fixed" "$(grep -c "policy technique is 'fixed'" <<<"$RUN_OUT")" "1"
 seedcase r-dup "$TOKV" FAKE_POL_DUP=1 bash "$SCRIPT" status
 ok "red: a read-back with two policies exits non-zero" "$(nz)" "yes"
 ok "red: ... and says exactly 1 is required" "$(grep -c 'exactly 1 is required' <<<"$RUN_OUT")" "1"
