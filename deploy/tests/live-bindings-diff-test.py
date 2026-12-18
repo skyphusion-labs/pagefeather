@@ -121,6 +121,10 @@ case("secret under a var name", TOML, [{"type": "secret_text", "name": "SITE_ORI
 # a secret's value never appears, even when the live JSON carries one
 case("secret value not printed", TOML, LIVE + [{"type": "secret_text", "name": "DB_PASSWORD", "text": "hunter2-VALUE"}], 0,
      "secret kept: DB_PASSWORD", lacks=("hunter2-VALUE",))
+# the argument names one Worker, the toml another: could not measure, never a diff against the wrong Worker
+rc, out = run(TOML.replace('name = "pagefeather"', 'name = "other-worker"', 1), LIVE)
+check("name mismatch exit", rc, 2)
+check("name mismatch prints", "could not measure: argument names pagefeather, the toml names other-worker" in out, True)
 rc, out = run(TOML, {"nope": 1}, wrap=False)
 check("no bindings list exit", rc, 2)
 

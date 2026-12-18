@@ -233,6 +233,9 @@ def main(argv):
                 conf = tomllib.load(f)
         except (OSError, tomllib.TOMLDecodeError) as e:
             raise Unmeasured("cannot read %s: %s" % (toml_path, type(e).__name__))
+        tname = conf.get("name")
+        if name and isinstance(tname, str) and tname != name:
+            raise Unmeasured("argument names %s, the toml names %s" % (name, tname))
         exp = expected_from_toml(conf)
         if live_path:
             try:
