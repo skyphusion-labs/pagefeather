@@ -86,6 +86,14 @@ def opener():
     return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), NoRedirect)
 
 
+def same_authority(url):
+    u, b = urllib.parse.urlparse(url), urllib.parse.urlparse(B)
+    try:
+        return (u.scheme, u.hostname, u.port, u.username, u.password) == (b.scheme, b.hostname, b.port, b.username, b.password)
+    except ValueError:
+        return False
+
+
 def req(o, path, data=None, headers=None, method=None, timeout=60):
     h = dict(UA, **(headers or {}))
     if isinstance(data, dict):
@@ -93,6 +101,10 @@ def req(o, path, data=None, headers=None, method=None, timeout=60):
         h.setdefault("Content-Type", "application/json")
     t = time.time()
     ttfb = None
+    # ernst TM-LT1218 MUST 3: a path with no leading slash (or one with an @) moves the URL to another
+    # authority. Every request goes to the host and port of B, or nowhere.
+    if not same_authority(B + path):
+        return {"code": "EXC", "body": b"off-site path refused", "h": {}, "s": 0.0, "t0": t, "ttfb": None}
     try:
         r = o.open(urllib.request.Request(B + path, data=data, headers=h, method=method), timeout=timeout)
         ttfb = time.time() - t  # open() returns when the status line and headers are in
@@ -397,7 +409,12 @@ def products():
     # exactly when stock is managed without backorders, or a purchase limit applies (WooCommerce QuantityLimits).
     # A product with no add_to_cart field (an older Store API) is kept, as before.
     r = req(opener(), nc("/?rest_route=/wc/store/v1/products&per_page=20"))
-    return [p for p in json.loads(r["body"]) if p.get("is_purchasable") and p.get("is_in_stock") and unlimited(p)] if r["code"] == 200 else []
+    got = [p for p in json.loads(r["body"]) if p.get("is_purchasable") and p.get("is_in_stock") and unlimited(p)] if r["code"] == 200 else []
+    for p in got:
+        # ernst TM-LT1218 MUST 3: the permalink path is joined to B, so it must be a path.
+        if not urllib.parse.urlparse(str(p.get("permalink") or "")).path.startswith("/"):
+            sys.exit("a product permalink has no path that starts with / (the run would leave this site)")
+    return got
 
 
 def unlimited(p):

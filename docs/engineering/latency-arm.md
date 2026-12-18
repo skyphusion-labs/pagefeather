@@ -12,7 +12,7 @@ After the last suite arm, on one site the job added (see the next section), `tes
 | `cached` | `cached` | no query buster, no cookie; the page cache may answer |
 | `uncached` | `nocache` | a unique `?nocache=` on every request; the page cache is bypassed and the request reaches PHP and the database |
 
-The profile has no login, no POST, no cart, no checkout and no admin page (`SETUP=0 BUYERS=0 ADMINS=0 CLEANUP=0`, `ERRLOG` unset). Each step stops at 30000 started requests (`MAX_REQUESTS`) or at its seconds, whichever comes first. `load.py` follows no redirect.
+The profile has no login, no POST, no cart, no checkout and no admin page (`SETUP=0 BUYERS=0 ADMINS=0 CLEANUP=0`, `ERRLOG` unset). Each step stops at 30000 started requests (`MAX_REQUESTS`) or at its seconds, whichever comes first. `load.py` follows no redirect. The ceiling counts the profile's own requests. It does not count the products read (1 request, on the `WOO=1` path) or the `resolve_plain` hops before each `load.py` run (30 at most); those are small and are outside `MAX_REQUESTS`. `load.py` also refuses a product permalink whose path does not start with `/`, and `req()` refuses any URL whose host and port are not those of the target.
 
 The target is built from the site name this job added and the workers subdomain, then held to one regex (`https://<label>.<subdomain>.workers.dev`, first label the site). The child process has a clean environment: the target, the fixed profile and PATH.
 
@@ -22,10 +22,12 @@ The arm always sets `WOO` for `load.py` (`0` or `1`, never unset, so the site ne
 
 | Tier | Site | WOO | Pages (anonymous GET) |
 | --- | --- | --- | --- |
-| `p-approach-a` | `SITE_WC` (fresh WooCommerce store) | 1 | home page, shop page, one product page (a purchasable product that is in stock and has no stock limit) |
-| `w-kind-a` | `SITE_WC` (fresh WooCommerce store) | 1 | the same three pages |
+| `p-approach-a` | `SITE_WC` (the WooCommerce store as the wc suite left it) | 1 | home page, shop page, one product page (a purchasable product that is in stock and has no stock limit) |
+| `w-kind-a` | `SITE_WC` (the WooCommerce store as the wc suite left it) | 1 | the same three pages |
 | `p-paid-dosql` | `SITE_WP` (sample store) | 0 | plain WordPress pages: `/`, `/?p=1`, `/?page_id=2`, `/?s=hello`, `/?cat=1`, `/?feed=rss2` |
 | `w-b-dosql` | `SITE_WP` (sample store) | 0 | the same six plain pages |
+
+The arm runs after the last suite arm, so on the two `WOO=1` tiers the store is the one the wc suite has already used (it is not reset), not a fresh install.
 
 The two `WOO=1` tiers need a product the Store API lists as purchasable; if the site has none, `load.py` ends and all six cells read `ARM_FAILED` (an honest "not measured", not a number). The `WOO=0` tiers ask the Store API nothing.
 

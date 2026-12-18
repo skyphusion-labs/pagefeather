@@ -627,7 +627,7 @@ tier_preflight() {  # prints one line per refusal, returns non-zero if any. Runs
   [ -n "$ARMS" ] || { echo "ARMS is empty"; bad=1; }
   [[ $ARM_SECS =~ ^[1-9][0-9]{3,4}$ ]] && [ "$ARM_SECS" -ge 1800 ] && [ "$ARM_SECS" -le 36000 ] || { echo "ARM_SECS must be a whole number of seconds from 1800 to 36000: refused (its value is not printed)"; bad=1; }   # rc1212 #2232
   for a in $ARMS; do case $a in wp|wc|wc-api|serial|cache|import|upgrade|latency) ;; *) echo "ARMS may name wp, wc, wc-api, serial, cache, import, upgrade and latency, not $a"; bad=1;; esac; done
-  case " $ARMS " in *" latency "*) want_arm wp || { echo "ARMS names latency: it loads the wp site, so ARMS must also name wp: refused"; bad=1; } ;; esac   # lt1218 #2996: import and upgrade run alone (checked below), so they never carry it
+  case " $ARMS " in *" latency "*) want_arm wp || { echo "ARMS names latency: it needs the wp site up (a job that names wc measures SITE_WC, every other job SITE_WP), so ARMS must also name wp: refused"; bad=1; } ;; esac   # lt1218 #2996: import and upgrade run alone (checked below), so they never carry it
   case " $ARMS " in *" import "*)
     [ "$SITE_KIND" = a ] || { echo "ARMS names import: it is for tier a (WfP kind a) only: refused"; bad=1; }
     [ "$ARMS" = import ] || { echo "ARMS names import: import is the only arm of its job: refused"; bad=1; }
@@ -1198,7 +1198,7 @@ cache_arm_run() {  # ab1210 #2154: cache_check.py, approach A part alone (A1 to 
   return $rc
 }
 LATENCY_SITE_READY=""   # set by wp_site_arms: the wp site is up and its store is ready, so a latency number would be a number of a real store (used by the jobs with no wc site)
-latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile on the wp site, once, after the last suite arm. NOT a verdict arm: it never calls jobfail (MUST 22). What it did is a state line in latency.txt that COLLECT reads as its own code.
+latency_arm_run() {  # lt1218 #2996, TM-LT1218: the fixed anonymous GET profile, once, after the last suite arm: on SITE_WC when ARMS names wc, else on SITE_WP. NOT a verdict arm: it never calls jobfail (MUST 22). What it did is a state line in latency.txt that COLLECT reads as its own code.
   local rc=0 f=$O/latency.txt st site woo
   rm -f "$f"
   # WOO is always set, never left to the site: a job that has a wc site is measured on it (WooCommerce pages, WOO=1); every other job on the wp site (plain pages, WOO=0)

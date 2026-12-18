@@ -24,7 +24,7 @@ BOX_JOB = open(os.path.join(HERE, "box-job.sh")).read()
 class Site(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, redirect_to=None, answer=200, store_products=None):
+    def __init__(self, redirect_to=None, answer=200, store_products=None, port=0):
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a):
                 pass
@@ -49,7 +49,7 @@ class Site(ThreadingHTTPServer):
                     self.wfile.write(body)
 
             do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_PATCH = handle_any
-        ThreadingHTTPServer.__init__(self, ("127.0.0.1", 0), H)
+        ThreadingHTTPServer.__init__(self, ("127.0.0.1", port), H)
         self.seen, self.lock, self.redirect_to, self.answer, self.store_products = [], threading.Lock(), redirect_to, answer, store_products
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -237,6 +237,61 @@ class Traffic(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(text, "state ARM_FAILED\n")
         self.assertEqual({c["state"] for c in L.read_box(text.encode()).values()}, {"ARM_FAILED"})
+
+    @staticmethod
+    def listeners(**kw):
+        """(other, site): site's port is other's port with the last digit cut, so site.base + "<last digit>/x" is other.
+
+        That is the shape ernst measured in the #3014 review: a path with no leading slash extends the port."""
+        for _ in range(200):
+            other = Site()
+            q = str(other.server_address[1])
+            try:
+                return other, Site(port=int(q[:-1]), **kw), q[-1]
+            except OSError:
+                other.shutdown()
+                other.server_close()
+        raise unittest.SkipTest("no free port pair")
+
+    def test_must_3_a_product_permalink_that_changes_the_authority_is_never_requested(self):
+        # ernst review of #3014 F1: B + path with no leading slash, or with an @, is another authority.
+        for shape in ("%s/x", "@127.0.0.1:1/x", "shop/x", "u:p@127.0.0.1:1/"):
+            other, site, digit = self.listeners(store_products=[])
+            site.store_products = [{"id": 1, "is_purchasable": True, "is_in_stock": True, "permalink": shape % digit if "%s" in shape else shape}]
+            try:
+                with tempfile.TemporaryDirectory() as d:
+                    out = os.path.join(d, "latency.txt")
+                    ok = A.measure(site.base, out, short("1"), woo="1")
+                    with open(out) as f:
+                        text = f.read()
+            finally:
+                site.shutdown()
+                other.shutdown()
+                site.server_close()
+                other.server_close()
+            self.assertEqual(other.seen, [], shape)
+            self.assertFalse(ok, shape)
+            self.assertNotIn("MEASURED", text, shape)
+
+    def test_must_3_the_request_function_refuses_a_path_that_leaves_the_host_by_itself(self):
+        other, site, digit = self.listeners()
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import load\n"
+            "for p in sys.argv[2:]: print(load.req(load.opener(), p)['code'])\n"
+            "print(load.req(load.opener(), '/ok')['code'])\n"
+            "load.B = 'https://site.example'\n"
+            "print(load.same_authority('https://site.example/x'), load.same_authority('https://site.example@evil.example/x'), load.same_authority('https://site.example.evil.example/x'))\n")
+        env = {"B": site.base, "PATH": os.environ.get("PATH", "")}
+        try:
+            r = subprocess.run([sys.executable, "-I", "-c", code, os.path.dirname(LOAD), digit + "/x", "shop/x"], env=env, capture_output=True, timeout=60)
+        finally:
+            site.shutdown()
+            other.shutdown()
+            site.server_close()
+            other.server_close()
+        self.assertEqual(r.stdout.decode().split(), ["EXC", "EXC", "200", "True", "False", "False"], r.stderr)
+        self.assertEqual(other.seen, [])
+        self.assertEqual([p for _, p, _, _ in site.seen], ["/ok"])
 
     def test_a_store_api_with_no_purchasable_product_still_gives_measured_cells_on_the_woo_0_path(self):
         site = Site(store_products=[])
