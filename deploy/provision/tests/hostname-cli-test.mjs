@@ -124,6 +124,17 @@ ok('stateOf maps active -> active, else pending', stateOf({ active: true }) === 
     r?.customHostnameState === 'active' && JSON.parse(s.kv.get('blog.skyphusionwp.dev')).customHostnameState === 'pending');
 }
 
+// #2830: the write path (no --read-only) prints the effective targets and the site map write line BEFORE it writes.
+{
+  const s = makeStub({ activeOnCall: 1, seed: { key: 'blog.skyphusionwp.dev', value: { script: 'site-blog', customHostnameId: 'CHID', customHostnameState: 'pending' } } });
+  const err = sink();
+  await hostnameCommand(ctxOf(s), parseHostnameArgs(['status', 'blog']), ENV, { out: sink(), err });
+  const text = err.lines.join('\n');
+  ok('hostname status (write path) prints the effective settings block before the write', text.includes('effective settings for site hostname status') && text.includes('namespace:'));
+  ok('hostname status (write path) prints the site map write line', text.includes('site map write: refresh the recorded custom hostname state'));
+  ok('hostname status (write path) still persists the new state', JSON.parse(s.kv.get('blog.skyphusionwp.dev')).customHostnameState === 'active');
+}
+
 // ---- status: a site with no recorded custom hostname is a loud error --------
 {
   const s = makeStub({ seed: { key: 'wp-bare.sub.workers.dev', value: { script: 'site-bare' } } });
