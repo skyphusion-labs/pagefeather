@@ -48,6 +48,16 @@ const go = async (argv, env = {}, subcommands) => {
   ok('top-level help shows the single-site command', help.out.includes('npx pagefeather worker add my-blog'));
 }
 
+// These are the first failures a new npm operator sees in an empty shell.
+{
+  const standalone = await go(['worker', 'add', 'my-blog']);
+  ok('worker add with no token explains how to obtain and set one', standalone.code === 2 &&
+    standalone.err.includes('Create a Cloudflare API token') && standalone.err.includes('CLOUDFLARE_API_TOKEN'));
+  const wfp = await go(['wfp', 'site', 'add', '--kind', 'wp', 'my-blog']);
+  ok('WfP site add with no zone names the setting without fabricating a hostname', wfp.code === 1 &&
+    wfp.err.includes('WFP_SAAS_ZONE_ID') && !wfp.err.includes('undefined.workers.dev'));
+}
+
 // --version, --help, unknown
 {
   const v = await go(['--version']);

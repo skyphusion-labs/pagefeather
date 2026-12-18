@@ -107,9 +107,10 @@ export async function withBoundHost(ctx, name, env, log = (m) => console.error(m
 // Returns the refusal text, or null when the core may make the site.
 export function operatorSiteRefusal(cmd, name, env) {
   if (env.WFP_SAAS_ZONE_ID) return null;
-  const host = siteHostname(name || '<name>', env);
+  const host = env.WP_HOSTNAME || (name && env.WFP_SUBDOMAIN ? siteHostname(name, env) : null);
   const verb = cmd;
-  return `site ${verb}: ${host} has no SaaS zone (WFP_SAAS_ZONE_ID unset). `
+  const target = host ? `${host} has no SaaS zone` : 'Set WFP_SAAS_ZONE_ID to your SaaS zone ID';
+  return `site ${verb}: ${target}. `
     + `On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site ${verb}${name ? ' ' + name : ''} `
     + `(docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.`;
 }

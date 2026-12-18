@@ -212,6 +212,9 @@ async function inputs(a, env, io) {
   if (env.ACCOUNT_ID && env.CLOUDFLARE_ACCOUNT_ID && env.ACCOUNT_ID !== env.CLOUDFLARE_ACCOUNT_ID) {
     refuse('CLOUDFLARE_ACCOUNT_ID and ACCOUNT_ID are both set and differ. A run acts on ONE account: unset one of them. Nothing was run.');
   }
+  if (!env.CLOUDFLARE_API_TOKEN) {
+    refuse('Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.');
+  }
   const acct = await resolveAccount(env, { fetchImpl: io.fetchImpl });
   if (acct.stop) refuse(acct.stop);
   if (env.ACCOUNT_ID && env.ACCOUNT_ID !== acct.value) refuse('ACCOUNT_ID differs from the account this run resolved. A run acts on ONE account: unset one of them. Nothing was run.');
