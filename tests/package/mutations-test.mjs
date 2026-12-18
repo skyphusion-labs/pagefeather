@@ -194,7 +194,7 @@ mutant('worker add: the admin file is made only after the first request (not fir
 mutant('worker add: the path in the JSON is not the one given', SA, [[SF, "passwordFile: a.adminFile }", "passwordFile: resolve(a.name + '.admin.json') }"]]);
 mutant('worker add: a before-install failure leaves its admin file', SA, [[SF, '    else { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }', '    else { /* mutant leaves the unused file */ }']]);
 mutant('worker add: an uncertain install deletes its admin file', SA, [[SF, "    if (installStarted) io.err(", "    if (false) io.err("]]);
-mutant('worker add: retry cleanup turns a successful install into a failed command', SA, [[SF, '        const files = leftover === path', "        throw new Error('cleanup failed');\n        const files = leftover === path"]]);
+mutant('worker add: retry cleanup turns a successful install into a failed command', SA, [[SF, '          io.err(`worker add: the site is installed. Remove these retry files', "          throw new Error('cleanup failed');\n          io.err(`worker add: the site is installed. Remove these retry files"]]);
 mutant('worker add: the default admin file is not ./<name>.admin.json', SA, [[SF, "o.adminFile || `${o.name}.admin.json`", "o.adminFile || `${o.name}.pw`"]]);
 
 mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import { randomBytes } from 'node:crypto';", "import { randomBytes } from 'node:crypto';\nimport { spawn } from 'node:child_process';"]]);
