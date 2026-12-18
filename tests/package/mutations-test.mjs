@@ -88,8 +88,11 @@ mutant('onboard accepts vultr through the bin', 'shell-test.mjs', [['bin/shell.m
 mutant('site remove prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); await removeCommand", 'await removeCommand']]);
 mutant('site update prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); await updateCommand", 'await updateCommand']]);
 mutant('site hostname add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); } await hostnameCommand", '} await hostnameCommand']]);
-mutant('site add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "  await effective(env);\n  if (parsed.kind", '  if (parsed.kind']]);
-mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', "  await effective(env);\n  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766\n  parsed.adminFile ??= `${parsed.name}.admin.json`;\n  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });", "  if (parsed.kind === 'a') { const k = await resolveCliKindA(ctx, parsed, env); parsed.provider = k.provider; parsed.placement = k.placement; } // #1722, #1766\n  parsed.adminFile ??= `${parsed.name}.admin.json`;\n  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });\n  await effective(env);"]]);
+const siteAddReport = '  await effective(env); // #1722, #1766\n';
+const siteAddDeploy = '  const { exitCode } = await addCommand(ctx, parsed, env, { fetched });\n';
+mutant('site add prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', siteAddReport, '']]);
+mutant('site add prints them only AFTER the first write', 'shell-test.mjs', [['deploy/provision/cli.mjs', siteAddReport, ''],
+  ['deploy/provision/cli.mjs', siteAddDeploy, siteAddDeploy + siteAddReport]]);
 mutant('the block prints an override VALUE', 'shell-test.mjs', [['deploy/provision/effective.mjs', "overridesSet(env).join(' ')", "overridesSet(env).map((k) => `${k}=${env[k]}`).join(' ')"]]);
 
 // #1733 T2: the main guard
