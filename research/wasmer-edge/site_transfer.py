@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -13,7 +14,12 @@ from bundle import digest, private_json, save_private, site_origin
 from volume import upload_files
 
 RECOVERY = 'recovery.json'
-IMPORT = Path(__file__).resolve().parents[2] / 'deploy/import'
+DEPLOY = Path(__file__).resolve().parents[2] / 'deploy'
+IMPORT = DEPLOY / 'import'
+sys.path.insert(0, str(DEPLOY / 'wfp'))
+import grants_check  # noqa: E402
+
+INSTALL_PRIVILEGES = frozenset(('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER', 'INDEX'))
 RESTORE_MYSQL = r'''
 set -euo pipefail
 . "$1"
@@ -42,6 +48,55 @@ def mysql_environment(run, credentials):
         env[f'MYSQL_{name}'] = credentials[f'PF_AZ_{name}']
     env.update(MYSQL_SSL_MODE='VERIFY_IDENTITY', MYSQL_SSL_CA=str(run / 'package/certs/mysql.pem'))
     return env
+
+
+def check_external_mysql(run, credentials):
+    env = mysql_environment(run, credentials)
+    database = env['MYSQL_DATABASE']
+    host = env['MYSQL_HOST']
+    if database.lower() in grants_check.VITESS_SYSTEM:
+        raise ValueError('Use a dedicated schema for external MySQL')
+    client = ['mysql', '--no-defaults', '--no-login-paths', '--protocol=TCP', '--connect-timeout=5',
+              '--ssl-mode=VERIFY_IDENTITY', '--ssl-ca=' + env['MYSQL_SSL_CA'],
+              '--host=' + host, '--port=' + env['MYSQL_PORT'], '--user=' + env['MYSQL_USER'],
+              '--database=' + database, '--batch', '--raw', '--skip-column-names']
+    login = {name: env[name] for name in ('PATH', 'HOME', 'TMPDIR') if name in env}
+    login['MYSQL_PWD'] = env['MYSQL_PASSWORD']
+    planetscale = re.fullmatch(r'[a-z0-9-]+\.connect\.psdb\.cloud', host)
+    sql = 'SELECT DATABASE(); SELECT VERSION(); SHOW GRANTS FOR CURRENT_USER()'
+    if planetscale:
+        sql = 'SELECT DATABASE(); SELECT VERSION(); SHOW DATABASES'
+    try:
+        result = subprocess.run([*client, '--execute=' + sql], env=login, capture_output=True,
+                                text=True, timeout=15, check=False)
+    except subprocess.TimeoutExpired:
+        raise ValueError('The external MySQL TLS preflight timed out') from None
+    if result.returncode:
+        raise ValueError('The external MySQL TLS preflight failed. Check network access and the connection file.')
+    lines = result.stdout.splitlines()
+    if len(lines) < 3 or lines[0] != database:
+        raise ValueError('External MySQL did not report the selected schema')
+    version, details = lines[1], lines[2:]
+    if planetscale:
+        # PlanetScale exposes the Vitess keyspace and reports its internal user in SHOW GRANTS.
+        if not version.endswith('-Vitess') or grants_check.vitess_check(database, details):
+            raise ValueError('PlanetScale must report one accessible site database')
+        return
+    if grants_check.check(database, {'database': database, 'grants': details}):
+        raise ValueError('External MySQL needs a user scoped to the selected schema')
+    granted = set()
+    for line in details:
+        if grants_check.GRANT_OPTION.search(line):
+            raise ValueError('External MySQL grant delegation is not supported')
+        match = grants_check.LINE.match(line.strip())
+        if match.group(3) is None:
+            continue
+        if match.group(3) != database.replace('_', r'\_'):
+            raise ValueError('External MySQL schema grants must escape underscores')
+        if match.group(4) == '*':
+            granted.update(privilege.strip().upper() for privilege in match.group(1).split(','))
+    if 'ALL PRIVILEGES' not in granted and not INSTALL_PRIVILEGES <= granted:
+        raise ValueError('External MySQL needs install privileges at schema scope')
 
 
 def managed_environment(provider, app, package):

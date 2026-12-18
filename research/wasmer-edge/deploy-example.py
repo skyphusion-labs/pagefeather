@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.error import URLError
 
 sys.dont_write_bytecode = True
-from bundle import DbError, REGIONS, digest, package_digest, prepare, private_json, save_private, site_origin  # noqa: E402
+from bundle import DbError, HOST_RE, REGIONS, digest, package_digest, prepare, private_json, save_private, site_origin  # noqa: E402
 from diagnostics import diagnose, wordpress_checks  # noqa: E402
 from firewall import plan as firewall_plan  # noqa: E402
 from releases import Releases  # noqa: E402
@@ -70,6 +70,10 @@ def operation(args):
         if config['persistent_uploads'] and (recovery['phase'] == 'uploads_pending'
                                              or not app or recovery.get('app') != app):
             raise ValueError('Verify the recovered uploads for this app with restore-uploads before deploying')
+    host = credentials.get('PF_AZ_HOST')
+    # Older runs predate the marker. The Azure-specific preparation only accepts Azure hostnames.
+    if args.command == 'deploy' and (config.get('external_mysql') or (host and not HOST_RE.fullmatch(host))):
+        site_transfer.check_external_mysql(run, credentials)
     provider = Wasmer(token(args))
 
     if app is None:
