@@ -827,6 +827,16 @@ Of 19 tests with matching Playwright suite and test titles, 16 passed on the rel
 
 Both comparison Workers returned HTTP 404 after teardown. The temporary Hyperdrive configuration, KV namespaces, R2 buckets, Azure database and user, and firewall rules were gone on read-back. The scoped Cloudflare API token was revoked. The shared Azure server remained Ready.
 
+## Standalone npm status and preview (#2899)
+
+Source: [PR #2904 comment](https://github.com/skyphusion-labs/pagefeather/pull/2904#issuecomment-7820737281). The `worker preview remove` half ran from the #2902 branch (`feat/2898-standalone-preview`) at `a647d335`, which is not on `main`.
+
+Limits. One run, on one disposable deployment. The source comment is the operator's summary and no raw output file was committed. The Wrangler and Node versions, the Worker name, the exact flags, the Worker version id, artifact checksums and any HTTP status codes are not in that comment, so they are not claimed here.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #2899 standalone SQLite | Workers Paid | 2026-12-17 | not recorded | `worker status` from a clean directory, then `worker preview remove` (the `worker remove` preview) and the real CLI teardown, against a disposable packed SQLite deployment. | PASS. Status read the active Worker version and the SQLite namespace. The public REST index returned the expected WordPress title. The removal preview reported that the SQLite database would be deleted and that the media bucket and cache would be kept because the sharing check could not prove ownership. It matched the actual CLI teardown. The two test storage resources were disposed of by hand, and independent reads then confirmed the Worker, database namespace, bucket and cache were gone. |
+
 ## WordPress plugin SMTP
 
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |

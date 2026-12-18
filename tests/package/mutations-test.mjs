@@ -120,6 +120,8 @@ mutant('worker resume accepts another reservation', SA, [[SF,
 
 mutant('worker retry rejects its own lost bucket response', SA, [[SF, "refuseAdoption('r2', bucket, b.created !== true, retry);", "refuseAdoption('r2', bucket, b.created !== true, null);"]]);
 mutant('worker retry never records the Worker upload', SA, [[SF, '    retry?.beforeUpload();', '    void retry;']]);
+mutant('worker status ignores unreadable ownership', SA, [[SF, "if (own.state !== 'ours') return report('unreadable', { reason: own.note }, EXIT_INCOMPLETE);", "if (false) return report('unreadable', { reason: own.note }, EXIT_INCOMPLETE);"]]);
+mutant('worker status passes Cloudflare credentials to the homepage', SA, [[SF, 'await readHomepage(url, io) : null;', "await readHomepage(url, { ...io, siteFetchImpl: (url, init) => io.siteFetchImpl(url, { ...init, headers: { Authorization: ctx.token } }) }) : null;"]]);
 mutant('worker doctor accepts a broken homepage', SA, [[SF, 'healthy = homepageStatus >= 200 && homepageStatus < 300;', 'healthy = true;']]);
 mutant('worker add --kind wp: the OC_KV namespace id is not injected (pagefeather#2564, Cloudflare 10021)', SA, [[SF, "      ocKv.namespace_id = kv.id;\n", ""]]);
 mutant('worker add: adopts a bucket that already exists', SA, [[SF, "refuseAdoption('r2', bucket, b.created !== true, retry);", "refuseAdoption('r2', bucket, false, retry);"]]);
