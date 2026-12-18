@@ -1,4 +1,4 @@
-// `pagefeather worker add|remove|update|list` (pagefeather#2230, epic #1751, design #2183): one site as its OWN Worker on the
+// `pagefeather worker add|remove|update|preview|list|doctor` (pagefeather#2230, epic #1751, design #2183): one site as its OWN Worker on the
 // caller's account. No dispatch namespace, no site map, no clone, no child process (so no token ever reaches a child, ernst T1 to T3).
 //
 // WORKER OWNERSHIP LIVES ON THE ACCOUNT (#2183 question 3). The ownership record is a Worker tag, `pagefeather-standalone`,
@@ -34,8 +34,8 @@
 // Node builtins and the package's own modules only. main(argv, env, io) returns the exit code: 0 done, 2 refused, 3 something left
 // behind. Any other failure throws, for the bin's one exit door to scrub.
 import { randomBytes } from 'node:crypto';
-import { openSync, writeSync, closeSync, unlinkSync, readFileSync, fstatSync, fsyncSync, constants as fsConstants } from 'node:fs';
-import { resolve } from 'node:path';
+import { openSync, writeSync, closeSync, unlinkSync, readFileSync, fstatSync, lstatSync, existsSync, accessSync, fsyncSync, constants as fsConstants } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { cfFetch, opError, safeErrCode } from './cf.mjs';
 import { resolveAccount } from './preflight.mjs';
 import { SITE_NAME_RE, isReservedName, isCallerReservedName, genSecret } from './shared.mjs';
@@ -53,6 +53,7 @@ import { PLACEMENT_REGION_RE } from './server-config.mjs';
 import { pageCacheMetadata } from './ops.mjs';
 import { VERSION_ID, inspectWorkerBackup, restoreWorkerData, rollbackWorker, withRestoreBackup, workerBackup } from './worker-recovery.mjs';
 import { withRecoveryMysql } from './recovery-mysql.mjs';
+import { overridesSet } from './effective.mjs';
 
 export const TAG = 'pagefeather-standalone';
 export const PROBE_PREFIX = 'pf-plancheck-';
@@ -80,6 +81,7 @@ export const USAGE = 'usage: pagefeather worker add <name>   (built-in SQLite wi
   + '       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]\n'
   + '       pagefeather worker remove <name> [--delete-data] [--report <new file>]\n'
   + '       pagefeather worker remove-status <name> --report <file>\n'
+  + '       pagefeather worker preview <add|update|remove> [operation arguments] [--json]\n'
   + '       pagefeather worker list\n'
   + '       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]\n'
   + '       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]\n'
@@ -106,9 +108,13 @@ export function checkName(name) {
 }
 
 export function parseArgs(argv) {
-  const [verb, ...rest] = Array.isArray(argv) ? argv.map(String) : [];
-  if (!['add', 'remove', 'update', 'list', 'doctor', 'remove-status', 'backup', 'restore', 'rollback'].includes(verb)) refuse(USAGE);
-  const o = { verb, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '', planetscale: false };
+  const rest = Array.isArray(argv) ? argv.map(String) : [];
+  const preview = rest[0] === 'preview';
+  if (preview) rest.shift();
+  const verb = rest.shift();
+  const verbs = preview ? ['add', 'update', 'remove'] : ['add', 'remove', 'update', 'list', 'doctor', 'remove-status', 'backup', 'restore', 'rollback'];
+  if (!verbs.includes(verb)) refuse(USAGE);
+  const o = { verb, preview, json: false, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '', planetscale: false };
   const switches = { backup: ['--writes-paused'], restore: ['--keep-source'], rollback: ['--keep-data'], doctor: ['--backup'] }[verb] || [];
   const fields = { '--token-file': 'tokenFile', '--out': 'backupOut', '--from': 'backupFrom', '--version': 'version',
     '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--admin-file': 'adminFile', '--retry-file': 'retryFile', '--report': 'report' };
@@ -118,7 +124,8 @@ export function parseArgs(argv) {
     let a = rest[i]; let val;
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
     if (eq > 0) { val = a.slice(eq + 1); a = a.slice(0, eq); }
-    if (a === '--resume' && verb === 'add' && val === undefined && !o.resume) o.resume = true;
+    if (a === '--json' && preview && val === undefined) o.json = true;
+    else if (a === '--resume' && verb === 'add' && val === undefined && !o.resume) o.resume = true;
     else if (switches.includes(a) && val === undefined) o[a] = true;
     else if (a === '--delete-data' && verb === 'remove' && val === undefined) o.deleteData = true;
     else if (a === '--planetscale' && verb === 'add' && val === undefined) o.planetscale = true;
@@ -165,6 +172,7 @@ export function parseArgs(argv) {
   if (verb === 'backup' && (!o.backupOut || !o['--writes-paused'])) refuse('worker backup requires --out <new directory> and --writes-paused.');
   if (verb === 'restore' && (!o.backupFrom || !o.tokenFile || !o['--keep-source'])) refuse('worker restore requires --from <directory>, --token-file <new file> and --keep-source.');
   if (verb === 'rollback' && (!VERSION_ID.test(o.version || '') || !o['--keep-data'])) refuse('worker rollback requires --version <version UUID> and --keep-data.');
+  if (preview && o.planetscale) refuse('worker preview add supports SQLite and an existing Hyperdrive config. Use --hyperdrive with an explicit --placement.');
   if (verb === 'update' && o.placement) placementOf(o.placement, 'update');
   return o;
 }
@@ -348,7 +356,7 @@ export async function defaultLoadBundle(kind, env, io) {
     refuse('WP_MAIN and BDOSQL_PACKS_DIR require BDOSQL_BUNDLE_DIR. The pinned release supplies its own main module and packs.');
   }
   try {
-    const f = await fetchReleaseBundle({ kind, env, fetchImpl: io.bundleFetchImpl || globalThis.fetch, log: io.err });
+    const f = await fetchReleaseBundle({ kind, env, fetchImpl: io.bundleFetchImpl || globalThis.fetch, log: io.err, cache: !io.preview });
     return { mainModule: f.mainModule, modules: f.modules, packs: f.packs || null, tag: f.tag };
   } catch (e) {
     if (kind === 'wp' && e instanceof BundleError) refuse(e.message);
@@ -463,6 +471,14 @@ function unlinkRetryFile(path) {
   try { unlinkSync(path); } catch (e) { if (e.code !== 'ENOENT') throw e; }
 }
 
+const retryTarget = (ctx, a) => ({ account: ctx.acct, name: a.name, kind: a.kind, hyperdrive: a.hyperdrive, placement: a.placement });
+
+function checkRetryTarget(ctx, a, state) {
+  if (!state || !retryNonce.test(state.nonce) || Object.entries(retryTarget(ctx, a)).some(([name, value]) => state[name] !== value)) {
+    refuse(`Retry file ${a.retryFile} belongs to a different site, account or configuration, or could not be verified.`);
+  }
+}
+
 async function withRetryFile(ctx, a, io, fn) {
   if (!a.retryFile) return fn(null);
   const path = a.retryFile;
@@ -479,12 +495,10 @@ async function withRetryFile(ctx, a, io, fn) {
     if (marker && !a.resume) refuse(`Retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
 
     let state;
-    const target = { account: ctx.acct, name: a.name, kind: a.kind, hyperdrive: a.hyperdrive, placement: a.placement };
+    const target = retryTarget(ctx, a);
     try {
       state = readRetryRecord(path);
-      if (!state || !retryNonce.test(state.nonce) || Object.entries(target).some(([name, value]) => state[name] !== value)) {
-        refuse(`Retry file ${path} belongs to a different site, account or configuration, or could not be verified.`);
-      }
+      checkRetryTarget(ctx, a, state);
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
       if (a.resume) refuse('Resume needs the original retry file. No Worker was changed.');
@@ -578,6 +592,21 @@ async function requireEmptyClaim(ctx, a, retry, id) {
   return worker;
 }
 
+// One adoption rule for add and preview (#2898): an R2 bucket or KV namespace that already exists is adopted only by a retry
+// attempt, whose names carry its own nonce. Without a retry file, an existing one may hold another site's data, so add refuses.
+function refuseAdoption(type, id, exists, retry) {
+  if (!exists || retry) return;
+  refuse(type === 'r2'
+    ? `an R2 bucket named ${id} already exists, so it is not adopted (it may hold another site's files). Delete it if it is yours, or pick another <name>. Nothing else was made.`
+    : `a KV namespace titled ${id} already exists, so it is not adopted. Delete it if it is yours, or pick another <name>.`);
+}
+
+function requireAbsent(own, a) {
+  if (own.state !== 'absent') {
+    refuse(`worker add: ${own.state === 'ours' ? `${a.name} already exists and is a Pagefeather site (use worker update, or worker remove first)` : own.state === 'foreign' ? `a Worker named ${a.name} already exists and was not made by pagefeather worker add (no ${TAG} mark). It is never overwritten. Pick another <name>` : `the account could not confirm that no Worker named ${a.name} exists (${own.note}). Add never writes on an answer that is not a clean absence`}. Nothing was made.`);
+  }
+}
+
 async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   const out = io.out; const err = io.err;
   const nowOf = io.now || Date.now;
@@ -586,9 +615,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   let claimed = retry?.reserve ? await readClaim(ctx, a.name) : undefined;
   if (claimed) claimed = requireClaim(claimed, retry);
   if (retry?.workerId && !claimed) refuse('The original Worker reservation is missing. No Worker was changed.');
-  if (!claimed && own.state !== 'absent') {
-    refuse(`worker add: ${own.state === 'ours' ? `${a.name} already exists and is a Pagefeather site (use worker update, or worker remove first)` : own.state === 'foreign' ? `a Worker named ${a.name} already exists and was not made by pagefeather worker add (no ${TAG} mark). It is never overwritten. Pick another <name>` : `the account could not confirm that no Worker named ${a.name} exists (${own.note}). Add never writes on an answer that is not a clean absence`}. Nothing was made.`);
-  }
+  if (!claimed) requireAbsent(own, a);
   if (a.kind === 'a') { // P1: the first WRITE of the command, before any bucket, namespace or script
     const plan = await planProbe(ctx, io, err);
     if (plan.state === 'free') refuse(FREE_TEXT);
@@ -628,7 +655,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     }
     const bucket = retryName(mediaBucketFor(a.name), retry?.nonce);
     const b = await createR2Bucket(ctx, bucket);
-    if (b.created !== true && !retry) refuse(`an R2 bucket named ${bucket} already exists, so it is not adopted (it may hold another site's files). Delete it if it is yours, or pick another <name>. Nothing else was made.`);
+    refuseAdoption('r2', bucket, b.created !== true, retry);
     if (!b.created) {
       const readback = await call(ctx, 'GET', `/accounts/${ctx.acct}/r2/buckets/${bucket}`);
       if (!readback.ok || readback.result?.name !== bucket) refuse(`Retry bucket ${bucket} could not be verified.`);
@@ -641,7 +668,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       // made. Cloudflare refuses the upload without it (10021). Make the namespace now, as kind a does, and inject its id into the binding by name.
       const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
       const kv = await ensureKVNamespace(ctx, title);
-      if (kv.created !== true && !retry) refuse(`a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, or pick another <name>.`);
+      refuseAdoption('kv', title, kv.created !== true, retry);
       made.push(`KV namespace ${title} (${kv.id})`);
       const ocKv = bindings.find((x) => x.type === 'kv_namespace' && x.name === 'OC_KV');
       if (!ocKv) throw new Error('worker add: the b-dosql bindings have no OC_KV kv_namespace binding to inject the namespace id into');
@@ -649,7 +676,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     } else {
       const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
       const kv = await ensureKVNamespace(ctx, title);
-      if (kv.created !== true && !retry) refuse(`a KV namespace titled ${title} already exists, so it is not adopted. Delete it if it is yours, or pick another <name>.`);
+      refuseAdoption('kv', title, kv.created !== true, retry);
       made.push(`KV namespace ${title} (${kv.id})`);
       bindings = aBindings({ mediaBucket: bucket, hyperdriveId, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, ocKvNamespaceId: kv.id, provider, hyperdriveSqlMode: sqlMode });
       placement = placementOf(placementText, 'add --kind a');
@@ -891,7 +918,7 @@ const siteFinishCheck = (origin, tokenFile) => `SPIKE_TOKEN="$(cat '${String(tok
 
 // ---------------------------------------------------------------- update
 
-async function updateCmd(ctx, a, env, io) {
+async function readUpdate(ctx, a, env, io) {
   const own0 = await ownership(ctx, a.name);
   requireOurs(own0, 'update', a.name);
   const live = await activeVersionBindings(ctx, a.name, 'worker update');
@@ -906,6 +933,11 @@ async function updateCmd(ctx, a, env, io) {
   const { bindings } = splitLiveBindings(live);
   const bundle = await (io.loadBundle || defaultLoadBundle)(kind, env, io);
   const remote = packConfigOf(kind, bundle, env);
+  return { kind, placement, bindings, bundle, remote };
+}
+
+async function updateCmd(ctx, a, env, io) {
+  const { kind, placement, bindings, bundle, remote } = await readUpdate(ctx, a, env, io);
   const own1 = await ownership(ctx, a.name);
   requireOurs(own1, 'update', a.name); // read again right before the write
   const keepTags = [...new Set([...own1.tags, TAG])]; // an upload replaces the tag list: the user's other tags are sent back
@@ -1086,7 +1118,7 @@ async function removeStatus(ctx, a, io) {
     ? EXIT_INCOMPLETE : 0;
 }
 
-async function removeCmd(ctx, a, io) {
+async function readRemoval(ctx, a) {
   const name = a.name;
   const own = await ownership(ctx, name);
   requireOurs(own, 'remove', name);
@@ -1120,6 +1152,12 @@ async function removeCmd(ctx, a, io) {
       : shared((b) => b.type === 'kv_namespace' && b.namespace_id === id);
     items.push({ part: 'KV namespace', id, keep });
   }
+  return { kind, live, items, nonce };
+}
+
+async function removeCmd(ctx, a, io) {
+  const name = a.name;
+  const { kind, items, nonce } = await readRemoval(ctx, a);
   // Read the mark again right before the delete: the last read before the first DELETE.
   const latest = await ownership(ctx, name);
   requireOurs(latest, 'remove', name);
@@ -1224,6 +1262,162 @@ async function recoverCmd(ctx, a, env, io) {
   return withRecoveryMysql(ctx, site.hyperdrive, env, (mysql) => workerBackup(ctx, a, site, io, mysql));
 }
 
+// ---------------------------------------------------------------- read-only preview
+
+function checkNewPath(path, flag) {
+  try {
+    lstatSync(path);
+    refuse(`worker preview: ${flag} already exists. Choose a new file.`);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  try { accessSync(dirname(path), fsConstants.W_OK | fsConstants.X_OK); }
+  catch { refuse(`worker preview: the directory for ${flag} must exist and be writable.`); }
+}
+
+// Reads the retry records the way withRetryFile does (#2928), without taking the lock or writing anything.
+function readOptionalRecord(path) {
+  try { return readRetryRecord(path); }
+  catch (e) { if (e.code !== 'ENOENT') throw e; return null; }
+}
+
+async function previewRetry(ctx, a) {
+  if (!a.retryFile) return { nonce: null, claimed: false };
+  const path = a.retryFile;
+  if (existsSync(`${path}.lock`)) refuse(`worker preview: retry file ${path} is locked. Check that the recorded process has stopped before clearing ${path}.lock.`);
+  if (readOptionalRecord(`${path}.upload`)) {
+    refuse(`worker preview: retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
+  }
+  const state = readOptionalRecord(path);
+  if (!state) return { nonce: null, claimed: false };
+  checkRetryTarget(ctx, a, state);
+  // A saved reservation of this attempt: add reuses it only after the same reads as withRetryFile and addRun
+  // (the claim record, then the Worker inventory), so the name is not required to be absent. All reads, no writes.
+  const saved = readOptionalRecord(`${path}.claim`);
+  if (saved && (saved.nonce !== state.nonce || !HYPERDRIVE_ID_RE.test(saved.id || ''))) refuse('The saved Worker reservation could not be verified.');
+  const retry = { nonce: state.nonce, workerId: saved?.id, reserve: Boolean(a.tokenFile && state.tokenFile) };
+  const found = retry.reserve ? await readClaim(ctx, a.name) : undefined;
+  const claimed = found && requireClaim(found, retry);
+  if (claimed && !isEmptyReservation(await call(ctx, 'GET', settingsPath(ctx, a.name)))) {
+    refuse('worker preview: Cloudflare could not confirm that the reserved Worker still has no deployment.');
+  }
+  if (retry.workerId && !claimed) refuse('worker preview: the original Worker reservation is missing. No Worker was changed.');
+  return { nonce: state.nonce, claimed: Boolean(claimed) };
+}
+
+async function previewAdd(ctx, a, env, io) {
+  if (a.resume) {
+    refuse('worker preview: --resume is not previewed. Run the same worker add command with --resume: it verifies the saved Worker, files and records before it changes anything.');
+  }
+  const paths = [a.adminFile, a.tokenFile && resolve(a.tokenFile), a.retryFile,
+    a.retryFile && `${a.retryFile}.lock`, a.retryFile && `${a.retryFile}.upload`].filter(Boolean);
+  if (new Set(paths).size !== paths.length) refuse('worker preview: use separate paths for the admin, token and retry files.');
+  checkNewPath(a.adminFile, '--admin-file');
+  if (a.tokenFile) checkNewPath(resolve(a.tokenFile), '--token-file');
+  const { nonce, claimed } = await previewRetry(ctx, a);
+  if (!claimed) requireAbsent(await ownership(ctx, a.name), a);
+  const accountPath = `/accounts/${ctx.acct}`;
+  const suffix = a.retryFile && !nonce ? '-<retry-id>' : '';
+  const bucket = retryName(mediaBucketFor(a.name), nonce);
+  const title = retryName(ocKvTitleFor(a.name), nonce);
+  const [r2, kv] = await Promise.all([
+    call(ctx, 'GET', `${accountPath}/r2/buckets/${bucket}`),
+    listInventory(ctx, `${accountPath}/storage/kv/namespaces?per_page=100`),
+  ]);
+  const hasBucket = r2.ok && r2.result?.name === bucket;
+  if (!hasBucket && !(r2.status === 404 && r2.errors.some((e) => e.code === 10006))) {
+    refuse(`worker preview: could not check R2 bucket ${bucket} (HTTP ${r2.status}). Check account access and R2 setup.`);
+  }
+  if (!kv || kv.some((n) => typeof n?.id !== 'string' || typeof n.title !== 'string')) {
+    refuse('worker preview: the KV namespace inventory could not be read. Check the account and KV read access.');
+  }
+  const hasKv = kv.some((n) => n.title === title);
+  refuseAdoption('r2', bucket, hasBucket, a.retryFile);
+  refuseAdoption('kv', title, hasKv, a.retryFile);
+  const resources = [
+    { type: 'R2 media bucket', id: bucket + suffix, action: nonce && hasBucket ? 'reuse' : 'create' },
+    { type: 'KV cache namespace', id: title + suffix, action: nonce && hasKv ? 'reuse' : 'create' },
+  ];
+  const database = await previewDatabase(ctx, a.name, a.kind, a.hyperdrive, a.kind === 'wp' ? 'create' : 'reuse');
+  const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io);
+  return { kind: a.kind, database, resources, bundle, remote: packConfigOf(a.kind, bundle, env) };
+}
+
+function liveHyperdrive(live, kind) {
+  return kind === 'a' ? live.find((b) => b.type === 'hyperdrive')?.id : null;
+}
+
+async function previewDatabase(ctx, name, kind, id, action) {
+  if (kind === 'wp') return { type: 'Durable Object SQLite', id: `${name}/PhpRuntime`, action };
+  if (!HYPERDRIVE_ID_RE.test(id || '')) refuse('worker preview: the site has no readable Hyperdrive config ID.');
+  const db = { type: 'MySQL through Hyperdrive', id, action };
+  const r = await call(ctx, 'GET', `/accounts/${ctx.acct}/hyperdrive/configs/${id}`);
+  const origin = r.ok && r.result?.id === id ? r.result.origin : null;
+  // add does not read the Hyperdrive config (#2898), so preview reports what it could read and refuses nothing here.
+  if (!origin) return { ...db, configRead: 'unverified', readStatus: r.status };
+  const scheme = typeof origin.scheme === 'string' ? origin.scheme : null;
+  // Use only the host field. The origin can also include database and credential fields.
+  const host = typeof origin.host === 'string' && /^[a-z0-9.:-]{1,253}$/i.test(origin.host) ? origin.host : null;
+  return { ...db, host, scheme, configRead: 'verified' };
+}
+
+const retainedStorage = (bindings) => bindings.flatMap((b) => {
+  if (b.type === 'r2_bucket') return [{ type: 'R2 bucket', id: b.bucket_name, action: 'retain' }];
+  if (b.type === 'kv_namespace') return [{ type: 'KV namespace', id: b.namespace_id, action: 'retain' }];
+  return [];
+});
+
+const PREVIEW_OVERRIDES = [
+  'A_BUNDLE_DIR', 'A_MAIN', 'A_PACKS_DIR', 'BDOSQL_BUNDLE_DIR', 'WP_MAIN', 'BDOSQL_PACKS_DIR',
+  'OPCACHE_REMOTE', 'SITE_REMOTE', 'SITE_TITLE', 'PHP_LOCATION', 'HYPERDRIVE_PROVIDER', 'HYPERDRIVE_SQL_MODE',
+];
+
+async function previewCmd(ctx, a, env, io) {
+  let plan;
+  if (a.verb === 'add') {
+    plan = await previewAdd(ctx, a, env, io);
+  } else if (a.verb === 'update') {
+    const update = await readUpdate(ctx, a, env, io);
+    const database = await previewDatabase(ctx, a.name, update.kind, liveHyperdrive(update.bindings, update.kind), 'retain');
+    plan = { ...update, database, resources: retainedStorage(update.bindings) };
+  } else {
+    if (a.report) checkNewPath(resolve(a.report), '--report'); // remove refuses an existing report path before it deletes
+    const { live, kind, items } = await readRemoval(ctx, a);
+    const database = await previewDatabase(ctx, a.name, kind, liveHyperdrive(live, kind), kind === 'wp' ? 'delete' : 'retain');
+    const resources = items.map(({ part: type, id, keep }) => ({ type, id, action: keep ? 'retain' : 'delete', ...(keep ? { reason: keep } : {}) }));
+    plan = { kind, database, resources };
+  }
+  const subdomain = await readSubdomain(ctx);
+  const { kind, database, resources, bundle, remote } = plan;
+  resources.unshift({ type: 'Worker', id: a.name, action: { add: 'create', update: 'replace code', remove: 'delete' }[a.verb] });
+  if (a.verb === 'add' && kind === 'a') {
+    resources.unshift({ type: 'Workers Paid probe', id: PROBE_PREFIX + '<id>', action: 'create and delete' });
+  }
+  if (remote?.assets) resources.push({ type: 'Worker pack assets', id: a.name, action: 'upload' });
+  const report = {
+    operation: a.verb, kind,
+    edge: { provider: 'cloudflare', accountId: ctx.acct, workersDevUrl: `https://${a.name}.${subdomain}.workers.dev` },
+    database,
+    ...(a.placement ? { placement: a.placement } : {}),
+    ...(bundle ? { bundle: bundle.tag || 'local', overrides: overridesSet(env, PREVIEW_OVERRIDES) } : {}),
+    resources,
+    checks: { writePermissions: 'unverified', ...(a.verb === 'add' && kind === 'a' ? { workersPaid: 'unverified', databaseConnection: 'unverified' } : {}) },
+  };
+  if (a.json) io.out(JSON.stringify(report, null, 2));
+  else {
+    io.out(`Preview worker ${a.verb} ${a.name} on Cloudflare account ${ctx.acct} (${report.edge.workersDevUrl})`);
+    if (report.placement) io.out(`  Placement ${report.placement}`);
+    if (bundle) io.out(`  Bundle ${report.bundle}. Overrides set: ${report.overrides.join(', ') || 'none'}.`);
+    for (const r of [database, ...resources]) {
+      io.out(`  ${r.action} ${r.type} ${r.id}${r.host ? ` (host ${r.host})` : ''}${r.reason ? ` (${r.reason})` : ''}`);
+    }
+    if (database.configRead === 'unverified') io.out(`  Hyperdrive config ${database.id} could not be read (HTTP ${database.readStatus}). worker add does not read it either; check the ID and account.`);
+    if (database.scheme && database.scheme !== 'mysql') io.out(`  Warning: Hyperdrive config ${database.id} points to ${database.scheme}, not MySQL. WordPress approach A needs MySQL.`);
+    io.out(`  Write permissions are unverified.${report.checks.workersPaid ? ' Workers Paid and the MySQL connection are unverified.' : ''}`);
+  }
+  return 0;
+}
+
 // ---------------------------------------------------------------- the entry
 
 // io: { out, err, fetchImpl, sleep, loadBundle, install, siteFetchImpl, bundleFetchImpl } (all but out and err optional; tests inject).
@@ -1233,6 +1427,7 @@ export async function main(argv, env = process.env, io = {}) {
   try {
     const a = parseArgs(argv);
     const ctx = await inputs(a, env, full);
+    if (a.preview) return await previewCmd(ctx, a, env, { ...full, preview: true });
     if (a.verb === 'add') return await addCmd(ctx, a, env, full);
     if (a.verb === 'update') return await updateCmd(ctx, a, env, full);
     if (a.verb === 'remove') return await removeCmd(ctx, a, full);
