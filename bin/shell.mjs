@@ -123,6 +123,9 @@ export function helpText(subcommands = SUBCOMMANDS) {
     '',
     'usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)',
     '',
+    'One WordPress site with built-in SQLite: npx pagefeather worker add my-blog',
+    'Many sites with Workers for Platforms: npx pagefeather wfp --help',
+    '',
     'commands:',
     ...Object.entries(subcommands).map(([k, v]) => `  ${k.padEnd(w)}  ${v.about}`),
     '',
@@ -166,7 +169,9 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
       if (!next) throw new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}\n${groupHelpText(cmd, sub)}`);
       sub = next; rest = inner;
     }
-    if (rest[0] === '--help' || rest[0] === '-h') { out(await sub.usage()); return 0; }
+    const endOfOptions = rest.indexOf('--');
+    const options = endOfOptions === -1 ? rest : rest.slice(0, endOfOptions);
+    if (options.includes('--help') || options.includes('-h')) { out(await sub.usage()); return 0; }
     // A numeric return from a subcommand's main is its exit code (setup returns 2 for a refusal, pagefeather#2005).
     // Every line a subcommand prints goes through the same scrub as the catch below, not only a thrown error (ernst #2020).
     const code = await sub.run(rest, env, { out: (m) => out(scrubText(m, env)), err: (m) => err(scrubText(m, env)) });

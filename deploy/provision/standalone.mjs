@@ -72,7 +72,8 @@ export const ocKvTitleFor = (name) => `pf-sa-${name}-oc`;
 export class Refusal extends Error {}
 const refuse = (m) => { throw new Refusal(m); };
 
-export const USAGE = 'usage: pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]\n'
+export const USAGE = 'usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)\n'
+  + '       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]\n'
   + '       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]\n'
   + '       pagefeather worker remove <name> [--delete-data]\n'
   + '       pagefeather worker list\n'
@@ -123,6 +124,11 @@ export function parseArgs(argv) {
   }
   checkName(o.name);
   if (verb === 'add') {
+    if (!o.kind) {
+      if (o.hyperdrive || o.planetscale || o.placement) refuse('To use MySQL, add --kind a. Nothing was run.');
+      o.kind = 'wp';
+      o.tokenFile ||= `${o.name}.token`;
+    }
     if (o.kind !== 'wp' && o.kind !== 'a') refuse(`add needs --kind wp (b-dosql, Free or Paid) or --kind a (approach A, Paid).\n${USAGE}`);
     if (o.retryFile) {
       if (o.planetscale) refuse('--retry-file requires an existing Hyperdrive config for kind a. PlanetScale creation has its own recovery.');
@@ -205,6 +211,9 @@ async function inputs(a, env, io) {
   // R5: one account id per run. Both names are read in the wild; they must agree.
   if (env.ACCOUNT_ID && env.CLOUDFLARE_ACCOUNT_ID && env.ACCOUNT_ID !== env.CLOUDFLARE_ACCOUNT_ID) {
     refuse('CLOUDFLARE_ACCOUNT_ID and ACCOUNT_ID are both set and differ. A run acts on ONE account: unset one of them. Nothing was run.');
+  }
+  if (!env.CLOUDFLARE_API_TOKEN) {
+    refuse('Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.');
   }
   const acct = await resolveAccount(env, { fetchImpl: io.fetchImpl });
   if (acct.stop) refuse(acct.stop);
