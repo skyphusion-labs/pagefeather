@@ -164,6 +164,30 @@ class End(unittest.TestCase):
             self.assertNotIn(bad, r["line"])
 
 
+class ExpectedTotal(unittest.TestCase):
+    """#3025: the wp total moved from 22 to 118 when the suite pin moved to WordPress 7.2 (#2498). box-job.sh and classify.py say it twice."""
+
+    def box_job_total(self, arm, kind):
+        import re
+        import subprocess
+        here = os.path.dirname(os.path.abspath(__file__))
+        src = open(os.path.join(here, "..", "box-job.sh")).read()
+        m = re.search(r"^expected_total\(\) \{.*\n(?P<body>  case .*)\n\}$", src, re.M)
+        self.assertIsNotNone(m, "box-job.sh expected_total was not found")
+        out = subprocess.run(["bash", "-c", "expected_total() {\n%s\n}\nexpected_total \"$1\" \"$2\"" % m.group("body"), "x", arm, kind],
+                             capture_output=True, text=True, check=True)
+        return int(out.stdout.strip())
+
+    def test_wp_is_118_at_the_wordpress_7_2_suite_pin(self):
+        self.assertEqual(C.expected_total("wp", "a"), 118)
+        self.assertEqual(self.box_job_total("wp", "a"), 118)
+
+    def test_the_job_and_the_classifier_agree_on_every_arm_and_kind(self):
+        for arm in ("wp", "wc", "wc-api"):
+            for kind in ("a", "approach-a", "b-dosql", "paid-dosql"):
+                self.assertEqual(C.expected_total(arm, kind), self.box_job_total(arm, kind), (arm, kind))
+
+
 if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun

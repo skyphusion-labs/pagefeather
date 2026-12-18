@@ -454,8 +454,9 @@ mysql_need_names() { local t out=""; for t in $(mysql_need_tags); do out="$out${
 want_arm() { [ -z "$1" ] || case " $ARMS " in *" $1 "*) return 0;; *) return 1;; esac; }
 jobfail() { echo "$*" >> "$ROOT/jobfail.txt"; }
 site_url() { case $SITE_KIND in approach-a|paid-dosql) echo "https://$1.$SUB.workers.dev";; *) echo "https://wp-$1.$SUB.workers.dev";; esac; }
+# wp is 118 since the suite moved to WordPress 7.2 (#2498; 22 at the 7.1.5 pin): playwright test --list on wordpress-develop WP_DEVELOP_SHA, run through the config runner.py writes. Count it again whenever that pin moves (pins.env), here AND in tests/conformance/round/classify.py.
 expected_total() {  # expected_total <arm> <kind>: the test total a README cell needs (MUST 11; BL1681-ANSWER: wc-api is 214 on the Hyperdrive tiers and stock, 244 on b-dosql)
-  case $1 in wp) echo 22;; wc) echo 229;; wc-api) if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 244; else echo 214; fi;; *) echo 0;; esac
+  case $1 in wp) echo 118;; wc) echo 229;; wc-api) if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 244; else echo 214; fi;; *) echo 0;; esac
 }
 report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' "$1" 2>/dev/null || echo unreadable; }
 total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1" "$SITE_KIND")" ]; }
