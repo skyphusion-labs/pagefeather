@@ -15,12 +15,19 @@ Stdlib only; runs under `python3 -I`.
 import os
 import re
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import kinds as K  # noqa: E402
 
 RETRY_LIMIT = 3
+# ARM deletes a firewall rule asynchronously (202), so the read-back right after the DELETE can still answer 200 (#2927, seen live on canary 2). The read-back polls within the
+# pass: AZURE_GONE_READS reads, AZURE_GONE_GAP seconds apart, so the window is (6 - 1) x 5 = 25 s, the same window fw.CLOSE_QUIET_READS gives the close path (>= 2 x
+# fw.FW_READY_MAX_SECS, 11 s, the measured max of an async rule PUT over canaries 1 and 2, #2792). The repo holds no measured DELETE latency; if COLLECT still logs
+# AZURE_NOT_GONE after this window, measure it and widen the constants. A rule still there after the last read stays AZURE_NOT_GONE (fail closed).
+AZURE_GONE_READS = 6
+AZURE_GONE_GAP = 5
 VULTR_ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 TOKEN_ID = re.compile(r"^[0-9a-f]{32}$")
 LABEL_RE = re.compile(r"^pfbox-(cq[a-z0-9]{4}[pw]-b[0-9]{2})( sentinel)?$")
@@ -59,8 +66,9 @@ def azure_server_for(stem, host):
 
 
 class Teardown:
-    def __init__(self, ops, stems, protected_tokens=()):
+    def __init__(self, ops, stems, protected_tokens=(), sleep=time.sleep):
         self.ops, self.stems, self.protected = ops, frozenset(stems), frozenset(protected_tokens)
+        self.sleep = sleep
         self.errors = {}
         for s in self.stems:
             if K.STEM_RE.fullmatch(s) is None:
@@ -104,10 +112,13 @@ class Teardown:
         if c != 200 or name != rule:
             raise Kept("AZURE_RULE_UNREADABLE")
         self.ops.azure_delete(host, rule)
-        c2, _ = self.ops.azure_get(host, rule)
-        if c2 != 404:
-            raise Kept("AZURE_NOT_GONE")
-        return "gone"
+        for i in range(AZURE_GONE_READS):   # the DELETE is async: poll the read-back within this pass; only a 404 is gone, anything else keeps the item
+            if i:
+                self.sleep(AZURE_GONE_GAP)
+            c2, _ = self.ops.azure_get(host, rule)
+            if c2 == 404:
+                return "gone"
+        raise Kept("AZURE_NOT_GONE")
 
     # ---- the Cloudflare box token (MUST 18): delete by id, GET must read 404 ----
     def owned_token(self, stem, tid):
