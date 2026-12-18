@@ -12,6 +12,7 @@
 ## Automated Bunny Edge deployment
 ## Approach A over Workers VPC and private Azure MySQL
 ## Standalone Approach A and b-dosql on WordPress 7.2
+## Standalone npm status and preview (#2899)
 ## WordPress plugin SMTP
 ## WASIX engine smoke on Wasmer Edge
 ## WASIX WordPress and WooCommerce on Azure MySQL
@@ -31,3 +32,4 @@
 ## Standalone npm install resume (#2900)
 ## npm CLI first run and partial removal (2026-12-18)
 ## Standalone npm recovery (#2901)
+## Packed npm browser sign-in and standalone SQLite (#2891)
