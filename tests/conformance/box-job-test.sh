@@ -371,7 +371,7 @@ armdirs() {  # armdirs <script> <out file>: runs the real runarm for each suite 
   [ -n "$rcode" ] || return 1
   ( ROOT=$out.root C=/c PFD=/ O=$T/armo SUB=s ARM_SECS=5 SITE_KIND=$kind; mkdir -p "$O" "$ROOT"; : > "$out" "$out.tier"
     case $kind in b-dosql) PF_TIER_VAL=WfP;; *) PF_TIER_VAL=Hyperdrive;; esac; jobfail() { :; }; eval "$(fn "$sc" site_url)"
-    log() { :; }; site_secrets() { APW=x; STOK=x; }; cp() { :; }; timeout() { shift 3; "$@"; }
+    log() { :; }; site_secrets() { APW=x; STOK=x; }; cp() { :; }; timeout() { shift 2; "$@"; }
     python3() { case "$*" in *seed.py*) printf x > "$3/creds.env" 2>/dev/null;; esac; return 0; }
     bash() { [ "${2:-}" = run ] && { echo "$3 ${4#$ROOT/}" >> "$out"; echo "$3 $PF_TIER" >> "$out.tier"; }; return 0; }
     eval "$rcode"
@@ -650,7 +650,7 @@ ADDED=""
 . "\$BOX_ROOT/runarm.src"
 SUB=s; ARM_SECS=5; ARMS="$arms"
 ( site_secrets() { APW=x; STOK=x; }
-  timeout() { shift 3; "\$@"; }
+  timeout() { shift 2; "\$@"; }
   python3() { case "\$*" in *seed.py*) [ $seedok = 1 ] && printf x > "\$3/creds.env";; *summarize*) return $sumrc;; esac; return 0; }
   bash() { if [ "\${2:-}" = run ]; then echo "\$PF_TIER" > "\$BOX_ROOT/pftier.seen"; return $runrc; fi; return 0; }
   cp() { [ $report = 1 ] && printf '{"stats":{"expected":$total,"unexpected":0,"skipped":0,"flaky":0}}' > "\$2"; return 0; }
@@ -1207,16 +1207,21 @@ ok "the suite arm timeout is ARM_SECS (structural)" "$(grep -Fq '"$ARM_SECS" bas
 # flushes report.json on INT and dies silently on TERM (what Playwright does, measured with 1.65.1). On TERM there is no report, a cut
 # arm has no stats, and the round reads the cut as a defect.
 capline=$(grep -F 'bash $C/vps-run.sh run $suite' "$here/box-job.sh" | head -1)
-cap_run() {  # cap_run <box-job.sh line>: the line run as the job runs it, ARM_SECS=1; prints the exit code, then whether the report exists
+cap_run() {  # cap_run <box-job.sh line>: the line run as the job runs it (a foreground child chain: timeout, vps-run.sh, the suite), ARM_SECS=1; prints the exit code, then whether the report exists
   local d=$T/cap; rm -rf "$d"; mkdir -p "$d/run" "$d/o"
+  cat > "$d/child.sh" <<'EOT'
+#!/bin/bash
+trap 'echo partial > "$1/run/report.json"; exit 130' INT
+sleep 30 & wait $!
+EOT
   cat > "$d/vps-run.sh" <<'EOT'
 #!/bin/bash
-trap 'echo partial > "$4/report.json"; exit 130' INT
-sleep 30 & wait $!
+bash "$(dirname "$0")/child.sh" "$(dirname "$0")"
 EOT
   ( C=$d; O=$d/o; label=wp; suite=wp; W=$d/w; R=$d/run; arm_tier=WfP; ARM_SECS=1; eval "$1" ); echo "$?"; [ -s "$d/run/report.json" ] && echo report || echo noreport
 }
 capout=$(cap_run "$capline")
+ok "the time cap has no --kill-after (uutils timeout sends KILL at once with it: rc 137, no report; measured on the Ubuntu 26.04 runner)" "$(case "$capline" in *kill-after*|*" -k "*) echo 1;; *) echo 0;; esac)"
 ok "the time cap: the arm is cut with exit 124 and its report is written (INT flushes it)" "$([ "$(echo "$capout" | sed -n 1p)" = 124 ] && [ "$(echo "$capout" | sed -n 2p)" = report ] && echo 0 || echo 1)"
 ok "MUTANT the cap sends TERM (timeout's default): no report, the control for the line above" "$(m=$(cap_run "$(echo "$capline" | sed 's/ --signal=INT//')"); [ "$(echo "$m" | sed -n 2p)" = noreport ] && echo 0 || echo 1)"
 

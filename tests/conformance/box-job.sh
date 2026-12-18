@@ -1098,9 +1098,9 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   log "arm $label BUILD CHECK: live site config for $site read at $(date -u +%FT%TZ)"
   log "arm $label run start"
   echo "arm $label PF_TIER=$arm_tier" >> "$ROOT/arm-tier.txt"   # what this arm was given (BL1681-ANSWER); conditions.txt lists it
-  PF_TIER=$arm_tier timeout --signal=INT --kill-after=300 "$ARM_SECS" bash $C/vps-run.sh run $suite "$W" "$R" > $O/run-$label.log 2>&1
+  PF_TIER=$arm_tier timeout --signal=INT "$ARM_SECS" bash $C/vps-run.sh run $suite "$W" "$R" > $O/run-$label.log 2>&1
   local rx=$?; log "arm ${label}_run_exit:$rx end"
-  # The time cap sends INT, not timeout's default TERM: Playwright writes report.json on INT (a partial report, the tests that ran) and dies with no report on TERM (measured, ca1216 #3024). Without the report a cut arm has no stats, so the arm cut was read as a defect.
+  # The time cap sends INT, not timeout's default TERM: Playwright writes report.json on INT (a partial report, the tests that ran) and dies with no report on TERM (measured, ca1216 #3024). No --kill-after: uutils timeout (the Ubuntu 26.04 runner has it) sends KILL at once when -k is given, so the INT never lands (rc 137, no report; measured in CI). INT reaches the whole group on GNU and on uutils. Without the report a cut arm has no stats, so the arm cut was read as a defect.
   # Playwright exits 1 when tests fail (that is a result); anything else (a STOP 2 or 3, a timeout 124, a kill) is a failed run
   [ $rx = 0 ] || [ $rx = 1 ] || jobfail "arm $label run exit $rx"
   python3 -I $C/runner.py summarize --report "$R/report.json" --out "$O/results-$label.json" > $O/summarize-$label.log 2>&1
