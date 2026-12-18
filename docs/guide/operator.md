@@ -320,3 +320,65 @@ This CLI path is built and unit-tested, and measured on a live throwaway 2026-11
 - The design and the measured results: issue #35 and `docs/research/wfp.md`.
 - The per-site and shared resources, and the day-one internals: `deploy/wfp/README.md`.
 - The cost line: the top-level `README.md`.
+
+## Recover a standalone Worker
+
+Pause site writes and background jobs before taking the backup. Run the npm
+command against the same Cloudflare account that owns the Worker. Use the token
+file from `worker add --token-file` for SQLite. The directory must be new and
+private to the operator. Copy the complete directory to storage you control.
+
+```sh
+pagefeather worker backup blog --out blog.backup --writes-paused --token-file blog.token
+pagefeather worker doctor blog --backup
+pagefeather worker restore blog-recovered --from blog.backup --keep-source --token-file blog-recovered.token
+pagefeather worker rollback blog --version <version-id> --keep-data
+```
+
+Backup checks the database export and every R2 upload. The manifest records
+hashes and sizes, and the site inspection record goes in the site's R2 bucket.
+The same Cloudflare token writes that record. A `verified` result from
+`worker doctor <name> --backup` reports the last check recorded in R2.
+It does not check that the local directory still exists. The hashes are
+stored with the data. They detect corruption but cannot prove that nobody
+changed both the data and the manifest. Restore only from a trusted copy.
+
+The Cloudflare token needs Workers reads and R2 object reads and writes for
+backup. Restore needs standalone deployment and storage permissions. The backup
+contains database data and files under `uploads/`. Site code and settings come
+from the new Worker deployment. The database keeps its user accounts and any
+absolute URLs already stored in content. Use your normal link migration to
+rewrite those URLs.
+
+For MySQL, install the Oracle `mysql` and `mysqldump` clients. Supply
+`MYSQL_HOST`, `MYSQL_DATABASE`, `MYSQL_USER`, and `MYSQL_PASSWORD` through
+your normal secret store, with `MYSQL_PORT` if it differs from 3306. Set
+`MYSQL_SSL_CA` if the database's CA is outside the system trust bundle. The
+host, port, and database must match the active Hyperdrive origin. Restore takes
+`--hyperdrive <target-id> --placement <region|none>` and credentials for the
+empty target database. Grant the restore user privileges only on that
+database. Escape underscores in the database grant when MySQL interprets
+them as wildcards. The CLI uses the direct MySQL connection and keeps the
+source database and Hyperdrive configuration. It saves the standalone WordPress
+tables and regenerates the object-cache versions table when enabled. Custom
+database views, triggers, and routines require a provider backup.
+
+The first npm format handles SQLite import records up to 1.5 MiB, database
+exports up to 256 MiB, and REST media objects up to 300 MB each. The backup
+refuses encrypted or explicitly content-encoded media objects.
+
+If restore fails after provisioning, the CLI tries to disable the target's
+workers.dev route. Check that the route is off. Inspect the target before
+you discard anything. The Worker, R2 bucket and any KV namespace can remain.
+For MySQL, run `pagefeather worker remove <target>` to discard the Worker.
+For SQLite, add `--delete-data` only if you can discard the target database.
+Check the removal output for retained storage. Remove it only if unshared.
+
+Worker removal leaves Hyperdrive and MySQL intact. An import can leave a
+partly populated database. Use a fresh, empty target database and matching
+Hyperdrive configuration for the next restore. Drop the partial schema
+separately only after you confirm it is disposable and distinct from the
+source. Use a new token file.
+
+Rollback changes only the Worker deployment. It keeps the database and
+media. It cannot reverse schema changes or Durable Object migrations.

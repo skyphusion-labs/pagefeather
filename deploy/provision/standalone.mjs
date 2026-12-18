@@ -51,6 +51,8 @@ import { versionsFlagOn } from './hyperdrive-gate.mjs';
 import { COMPAT } from './setup.mjs';
 import { PLACEMENT_REGION_RE } from './server-config.mjs';
 import { pageCacheMetadata } from './ops.mjs';
+import { VERSION_ID, inspectWorkerBackup, restoreWorkerData, rollbackWorker, withRestoreBackup, workerBackup } from './worker-recovery.mjs';
+import { withRecoveryMysql } from './recovery-mysql.mjs';
 
 export const TAG = 'pagefeather-standalone';
 export const PROBE_PREFIX = 'pf-plancheck-';
@@ -59,6 +61,7 @@ export const FREE_CODE = 100328;
 export const EXIT_REFUSED = 2;
 export const EXIT_INCOMPLETE = 3;
 export const READBACK_BOUND_MS = 180000;
+const VERSIONS_STATUS_RETRIES = 30;
 // Measured 2026-12-11 (free test account, raw curl): after an upload or a settings PATCH, the script, settings and list reads and the
 // ?tags= filter flap between present and absent for about 2 minutes. One "absent" is not proof; add needs two, this far apart.
 export const ABSENT_GAP_MS = 120000;
@@ -78,7 +81,10 @@ export const USAGE = 'usage: pagefeather worker add <name>   (built-in SQLite wi
   + '       pagefeather worker remove <name> [--delete-data] [--report <new file>]\n'
   + '       pagefeather worker remove-status <name> --report <file>\n'
   + '       pagefeather worker list\n'
-  + '       pagefeather worker doctor [<name>] [--kind wp|a]\n'
+  + '       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]\n'
+  + '       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]\n'
+  + '       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]\n'
+  + '       pagefeather worker rollback <name> --version <id> --keep-data\n'
   + 'A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.\n'
   + 'To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.\n'
   + 'A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:\n'
@@ -101,27 +107,32 @@ export function checkName(name) {
 
 export function parseArgs(argv) {
   const [verb, ...rest] = Array.isArray(argv) ? argv.map(String) : [];
-  if (!['add', 'remove', 'update', 'list', 'doctor', 'remove-status'].includes(verb)) refuse(USAGE);
+  if (!['add', 'remove', 'update', 'list', 'doctor', 'remove-status', 'backup', 'restore', 'rollback'].includes(verb)) refuse(USAGE);
   const o = { verb, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '', planetscale: false };
-  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file', '--retry-file'], update: ['--placement'], remove: ['--report'], 'remove-status': ['--report'], list: [], doctor: ['--kind'] }[verb];
+  const switches = { backup: ['--writes-paused'], restore: ['--keep-source'], rollback: ['--keep-data'], doctor: ['--backup'] }[verb] || [];
+  const fields = { '--token-file': 'tokenFile', '--out': 'backupOut', '--from': 'backupFrom', '--version': 'version',
+    '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--admin-file': 'adminFile', '--retry-file': 'retryFile', '--report': 'report' };
+  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file', '--retry-file'], update: ['--placement'], remove: ['--report'], 'remove-status': ['--report'], list: [], doctor: ['--kind'], backup: ['--out', '--token-file'],
+    restore: ['--from', '--token-file', '--hyperdrive', '--placement'], rollback: ['--version'] }[verb];
   for (let i = 0; i < rest.length; i++) {
     let a = rest[i]; let val;
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
     if (eq > 0) { val = a.slice(eq + 1); a = a.slice(0, eq); }
     if (a === '--resume' && verb === 'add' && val === undefined && !o.resume) o.resume = true;
+    else if (switches.includes(a) && val === undefined) o[a] = true;
     else if (a === '--delete-data' && verb === 'remove' && val === undefined) o.deleteData = true;
     else if (a === '--planetscale' && verb === 'add' && val === undefined) o.planetscale = true;
     else if (a === '--sample-store' && verb === 'add') refuse('--sample-store is not available through the package: the sample store is a maintainer fixture that a clone cannot fetch (#2173). The command never loads it. Nothing was run.');
     else if (takes.includes(a)) {
       if (val === undefined) val = rest[++i];
       if (val === undefined || val === '' || String(val).startsWith('--')) refuse(`${a} needs a value.\n${USAGE}`);
-      o[{ '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--token-file': 'tokenFile', '--admin-file': 'adminFile', '--retry-file': 'retryFile', '--report': 'report' }[a]] = String(val);
+      o[fields[a]] = String(val);
     } else if (!a.startsWith('--') && verb !== 'list' && !o.name) o.name = a;
     else refuse(`an argument is not understood (an unknown flag, or a second name).\n${USAGE}`);
   }
   if (verb === 'list') return o;
   if (verb === 'doctor') {
-    if (o.name) checkName(o.name);
+    if (o.name || o['--backup']) checkName(o.name);
     if (o.kind && !['wp', 'a'].includes(o.kind)) refuse('worker doctor --kind must be wp or a');
     return o;
   }
@@ -151,6 +162,9 @@ export function parseArgs(argv) {
     } else if (o.hyperdrive || o.placement || o.planetscale) refuse('--hyperdrive, --planetscale and --placement are for --kind a only.');
   }
   if (verb === 'remove-status' && !o.report) refuse('worker remove-status needs the original --report <file>.');
+  if (verb === 'backup' && (!o.backupOut || !o['--writes-paused'])) refuse('worker backup requires --out <new directory> and --writes-paused.');
+  if (verb === 'restore' && (!o.backupFrom || !o.tokenFile || !o['--keep-source'])) refuse('worker restore requires --from <directory>, --token-file <new file> and --keep-source.');
+  if (verb === 'rollback' && (!VERSION_ID.test(o.version || '') || !o['--keep-data'])) refuse('worker rollback requires --version <version UUID> and --keep-data.');
   if (verb === 'update' && o.placement) placementOf(o.placement, 'update');
   return o;
 }
@@ -672,7 +686,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     made.push(`Worker ${a.name}`);
     if (claimed) requireClaim(await readClaim(ctx, a.name), retry, claimed.id);
     await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);
-    await enableWorkersDevSubdomain(ctx, a.name);
+    if (!a.recovery || a.kind === 'wp') await enableWorkersDevSubdomain(ctx, a.name);
   } catch (e) {
     // A token file is removed only when the upload never started: after that it is the only copy of a live site's token (as in site add, #1802).
     if (fd !== null && !uploadStarted) { try { unlinkSync(a.tokenFile); } catch { /* it is gone or was never made */ } }
@@ -686,6 +700,26 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     if (e instanceof Refusal) throw new Refusal(`${e.message}${left}`);
     e.message = `${e.message}${left}`;
     throw e;
+  }
+  if (a.recovery) {
+    try {
+      const site = { name: a.name, origin, kind: a.kind, bucket: mediaBucketFor(a.name) };
+      const result = await restoreWorkerData(ctx, a.recovery, site, spike, io, a.mysql);
+      if (a.kind === 'a') await enableWorkersDevSubdomain(ctx, a.name);
+      if (a.kind === 'a' && versionsOn) {
+        const versionTable = await (io.ensureVersions || ensureCacheVersions)({ scriptName: a.name, hostname: new URL(origin).hostname,
+          spikeToken: spike, fetchImpl: io.siteFetchImpl || globalThis.fetch, statusRetries: VERSIONS_STATUS_RETRIES, sleep: sleepOf(io) });
+        if (!versionTable.complete) throw new Error('The cache versions table did not verify.');
+      }
+      out(JSON.stringify({ name: a.name, url: origin, tokenFile: resolve(a.tokenFile), ...result }, null, 2));
+      return 0;
+    } catch (e) {
+      const disabled = await call(ctx, 'POST', `/accounts/${ctx.acct}/workers/scripts/${a.name}/subdomain`, { enabled: false }, true);
+      const cleanup = a.kind === 'a'
+        ? `To discard the partial target, run pagefeather worker remove ${a.name}. Check for leftover R2 and KV resources. Use a fresh, empty MySQL database for the next restore. Remove the partial schema separately only after confirming it is safe to discard.`
+        : `To discard the partial target and its SQLite data, run pagefeather worker remove ${a.name} --delete-data. Check for leftover R2 objects.`;
+      throw new Error(`Restore to ${a.name} stopped. ${disabled.ok ? 'Cloudflare accepted disabling the workers.dev route.' : 'Check the workers.dev route before using the site.'} Inspect the partial target. ${cleanup} ${e.message}`);
+    }
   }
   return finishAdd(a, env, io, { sub, origin, spike, adminPassword, versionsOn, onboarded, onInstallStart });
 }
@@ -752,7 +786,8 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
   // A failure here is logged, not thrown: the check judges the site next, and with versionsRequired a missing table is red (exit 1).
   if (a.kind === 'a' && versionsOn) {
     try {
-      const ocv = await (io.ensureVersions || ensureCacheVersions)({ scriptName: a.name, hostname: `${a.name}.${sub}.workers.dev`, spikeToken: spike, fetchImpl: io.siteFetchImpl || globalThis.fetch });
+      const ocv = await (io.ensureVersions || ensureCacheVersions)({ scriptName: a.name, hostname: `${a.name}.${sub}.workers.dev`,
+        spikeToken: spike, fetchImpl: io.siteFetchImpl || globalThis.fetch, statusRetries: VERSIONS_STATUS_RETRIES, sleep: sleepOf(io) });
       err(ocv.complete ? `worker add: the object cache versions table is complete${ocv.installed ? ' (installed)' : ''}.` : `worker add: the object cache versions table is NOT complete (${ocv.reason || 'the read-back is not complete'}).`);
     } catch (e) { err(`worker add: the object cache versions table could not be made (${e && e.message}).`); }
   }
@@ -1131,6 +1166,64 @@ async function removeCmd(ctx, a, io) {
   return left.some((l) => !l.info) ? EXIT_INCOMPLETE : 0;
 }
 
+// ---------------------------------------------------------------- recovery
+
+async function recoverySite(ctx, a, active) {
+  const kind = kindOf(active.bindings);
+  const bucket = active.bindings.find((b) => b.type === 'r2_bucket' && b.name === 'MEDIA')?.bucket_name;
+  if (!kind || typeof bucket !== 'string' || !/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket)) {
+    refuse('Recovery needs a supported standalone database and a readable MEDIA bucket binding.');
+  }
+  const hyperdrive = active.bindings.find((b) => b.type === 'hyperdrive' && b.name === 'HYPERDRIVE')?.id;
+  if (kind === 'a' && !HYPERDRIVE_ID_RE.test(hyperdrive || '')) refuse('Recovery needs the active Hyperdrive configuration ID.');
+  const sub = await readSubdomain(ctx);
+  return { name: a.name, kind, bucket, hyperdrive, origin: `https://${a.name}.${sub}.workers.dev` };
+}
+
+async function recoverCmd(ctx, a, env, io) {
+  if (a.verb === 'restore') {
+    return withRestoreBackup(a, async (backup) => {
+      a.kind = backup.manifest.database.kind;
+      a.recovery = backup;
+      if (a.kind === 'wp') {
+        if (a.hyperdrive || a.placement) refuse('A SQLite backup restores to a new SQLite Worker. Omit --hyperdrive and --placement.');
+        return addRun(ctx, a, env, io, null, null, null);
+      }
+      if (!HYPERDRIVE_ID_RE.test(a.hyperdrive || '')) refuse('A MySQL backup needs an existing empty target --hyperdrive <id>.');
+      placementOf(a.placement, 'worker restore');
+      return withRecoveryMysql(ctx, a.hyperdrive, env, async (mysql) => {
+        await mysql.checkTarget(backup.manifest.database);
+        a.mysql = mysql;
+        return addRun(ctx, a, env, io, null, null, null);
+      });
+    });
+  }
+  const verifyMark = async () => requireOurs(await ownership(ctx, a.name), a.verb, a.name);
+  await verifyMark();
+  const active = await activeWorkerVersion(ctx, a.name, 'worker recovery');
+  if (a.verb === 'rollback') {
+    const assertCurrent = async () => {
+      await verifyMark();
+      if ((await activeWorkerVersion(ctx, a.name, 'worker rollback')).id !== active.id) {
+        refuse('The active version changed during rollback checks. Inspect deployments and try again.');
+      }
+    };
+    const readActive = () => poll(io, READBACK_BOUND_MS, async () => {
+      try { return (await activeWorkerVersion(ctx, a.name, 'worker rollback')).id === a.version; }
+      catch { return false; }
+    });
+    io.out(JSON.stringify(await rollbackWorker(ctx, a, active, assertCurrent, readActive), null, 2));
+    return 0;
+  }
+  const site = await recoverySite(ctx, a, active);
+  if (a['--backup']) {
+    io.out(JSON.stringify({ name: a.name, accountId: ctx.acct, ...await inspectWorkerBackup(ctx, site) }, null, 2));
+    return 0;
+  }
+  if (site.kind === 'wp') return workerBackup(ctx, a, site, io);
+  return withRecoveryMysql(ctx, site.hyperdrive, env, (mysql) => workerBackup(ctx, a, site, io, mysql));
+}
+
 // ---------------------------------------------------------------- the entry
 
 // io: { out, err, fetchImpl, sleep, loadBundle, install, siteFetchImpl, bundleFetchImpl } (all but out and err optional; tests inject).
@@ -1144,6 +1237,7 @@ export async function main(argv, env = process.env, io = {}) {
     if (a.verb === 'update') return await updateCmd(ctx, a, env, full);
     if (a.verb === 'remove') return await removeCmd(ctx, a, full);
     if (a.verb === 'remove-status') return await removeStatus(ctx, a, full);
+    if (a['--backup'] || ['backup', 'restore', 'rollback'].includes(a.verb)) return await recoverCmd(ctx, a, env, full);
     if (a.verb === 'doctor') return await doctorCmd(ctx, a, env, full);
     return await listCmd(ctx, full);
   } catch (e) {

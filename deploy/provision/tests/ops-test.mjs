@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { sha256Hex, r2BucketResource } from '../cf.mjs';
 import {
   createR2Bucket, mintScopedR2Token, putSecret, writeKVMapEntry,
-  deployNamespaceScript, updateNamespaceScript, deployContainerWorkerFromDigest, activeVersionBindings, scriptExists, installWordPress, ensureKVNamespace,
+  deployNamespaceScript, updateNamespaceScript, deployContainerWorkerFromDigest, activeVersionBindings, scriptExists, installWordPress, ensureCacheVersions, ensureKVNamespace,
   createKvNamespace, createQueue, createVectorizeIndex, placeNamespaceScript,
 } from '../ops.mjs';
 import { upsertSite, readSite, listSites, removeSite } from '../registry.mjs';
@@ -484,6 +484,38 @@ const ctxOf = (s) => ({ acct: ACCT, token: 'T', fetchImpl: s.fetchImpl });
   ok('#1481 a 409 with code 10004 is still "existed"', r.existed === true && r.created === false);
   const bare = await createR2Bucket(ctxOf(stub([{ status: 409, body: JSON.stringify({ success: false, errors: [] }) }])), 'wp-wfp-bare-media');
   ok('#1481 a bare 409 is still "existed" (as before)', bare.existed === true);
+}
+
+// #2901: a new workers.dev route can answer 404 or 500 while becoming ready.
+{
+  const responses = [
+    new Response(null, { status: 404 }), new Response(null, { status: 500 }),
+    Response.json({ complete: false }), Response.json({ versioned: true }), Response.json({ complete: true }),
+  ];
+  const calls = [], waits = [];
+  const result = await ensureCacheVersions({
+    hostname: 'fresh.example.test', spikeToken: 'fixture-token', statusRetries: 2,
+    sleep: async (ms) => waits.push(ms),
+    fetchImpl: async (url, init) => {
+      calls.push(init.method + ' ' + new URL(url).searchParams.get('op'));
+      return responses.shift();
+    },
+  }).catch((e) => e);
+  ok('a new route retries cache status before installing the table',
+    result.complete && result.installed && waits.length === 2
+    && calls.join(',') === 'GET status,GET status,GET status,POST install,GET status');
+
+  const methods = [];
+  const failure = await ensureCacheVersions({
+    hostname: 'fresh.example.test', spikeToken: 'fixture-token', statusRetries: 2,
+    sleep: async () => {},
+    fetchImpl: async (_url, init) => {
+      methods.push(init.method);
+      return init.method === 'GET' ? Response.json({ complete: false }) : new Response(null, { status: 500 });
+    },
+  }).catch((e) => e);
+  ok('a failed cache install is never sent again',
+    methods.join(',') === 'GET,POST' && /op=install: HTTP 500/.test(failure.message));
 }
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
