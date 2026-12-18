@@ -2,6 +2,7 @@
 """Mutants of the COLLECT member read (pagefeather#3009, #3010, #3011). Each mutant is a copy of tests/conformance with ONE edit to round/collect_io.py; the named tests of main_test.py must go red there.
 The read has two layers, the held check and the repeated-name refusal, so the fetch_scan hold tests (a clean alias of a held name) go red only when BOTH are off: that mutant is the 'held check off' of ernst's review.
 Run: python3 -I tests/conformance/round/collect_io_mutants_test.py. It runs in GitHub CI; it is slow-ish on a laptop (one copy and one run per mutant)."""
+import ast
 import os
 import re
 import shutil
@@ -11,6 +12,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(HERE)   # tests/conformance
+CI_SRC = os.path.join(os.path.dirname(SRC), "ci")   # tests/ci
+# Files of tests/ci that round/*.py imports (pagefeather#3053). A copy of tests/conformance alone lacks them, so each is copied to <x>/ci beside <x>/conformance, where round/ code finds it with sys.path.insert(HERE/../../ci). Never copy all of tests/ci: that puts the README generator in the copy and turns the two BASELINE_RED tests green.
+CI_DEPS = ()   # what round/ imports from tests/ci; #3014 adds latency_rows.py
 
 HELD_OFF = ("    return any((\"results/\" + n) in held or n in held for n in MEMBERS) or \"STOP.txt\" in held\n", "    return False\n")
 DUP_OFF = ("                    if n in seen:\n                        raise Refused(\"MEMBER_DUPLICATE\", \"the archive names a member twice\")\n", "                    if False:\n                        raise Refused(\"MEMBER_DUPLICATE\", \"the archive names a member twice\")\n")
@@ -33,10 +37,97 @@ MUTANTS = [   # (name, [edits], tests that must go red)
 ]
 
 
+def _ev(node, env):
+    """Evaluate a path expression to a str, or None when it is not static (sys.argv, a call this guard does not model)."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.Call):
+        f = ast.unparse(node.func)
+        a = [_ev(x, env) for x in node.args]
+        if f in ("os.path.abspath", "os.path.realpath", "os.path.normpath") and len(a) == 1 and a[0] is not None:
+            return os.path.normpath(a[0])
+        if f == "os.path.dirname" and len(a) == 1 and a[0] is not None:
+            return os.path.dirname(a[0])
+        if f == "os.path.join" and a and None not in a:
+            return os.path.join(*a)
+        if f in ("Path", "pathlib.Path") and len(a) == 1 and a[0] is not None:
+            return a[0]
+        if f.endswith(".resolve") and not node.args:
+            return _ev(node.func.value, env)
+    if isinstance(node, ast.Attribute) and node.attr == "parent":
+        v = _ev(node.value, env)
+        return None if v is None else os.path.dirname(v)
+    return None
+
+
+def _imported(path):
+    out = set()
+    for n in ast.walk(ast.parse(open(path).read(), path)):
+        if isinstance(n, ast.Import):
+            out |= {a.name.split(".")[0] for a in n.names}
+        elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+            out.add(n.module.split(".")[0])
+    return out
+
+
+def outside_imports(round_dir, ci_dir, deps):
+    """The static guard (pagefeather#3053). Returns problems as strings, [] when green.
+    1. A sys.path.insert in round/*.py whose target resolves outside tests/conformance must be tests/ci (file:line otherwise). A target that is not static (sys.argv, a runtime arg) is not modelled and is skipped.
+    2. Every module those files import that is a file of tests/ci (and every module a dep imports in turn) must be in CI_DEPS."""
+    conf = os.path.dirname(round_dir)
+    problems = []
+    ci_mods = {f[:-3] for f in os.listdir(ci_dir) if f.endswith(".py")} if os.path.isdir(ci_dir) else set()
+    names = sorted(f for f in os.listdir(round_dir) if f.endswith(".py"))
+    local = {f[:-3] for f in names}
+    for fn in names:
+        tree = ast.parse(open(os.path.join(round_dir, fn)).read(), fn)
+        env = {"__file__": os.path.join(round_dir, fn)}
+        for st in tree.body:   # module-level simple assignments, in order (HERE, BROKER_DIR)
+            if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                v = _ev(st.value, env)
+                if v is not None:
+                    env[st.targets[0].id] = v
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and ast.unparse(n.func) == "sys.path.insert" and len(n.args) == 2:
+                t = _ev(n.args[1], env)
+                if t is None:
+                    continue
+                t = os.path.normpath(t)
+                if t != conf and not t.startswith(conf + os.sep) and t != os.path.normpath(ci_dir):
+                    problems.append("%s:%d: sys.path.insert reaches %s, outside tests/conformance and not tests/ci" % (fn, n.lineno, t))
+    need = {}
+    todo = [(os.path.join(round_dir, f), f) for f in names]
+    while todo:
+        path, who = todo.pop()
+        for m in _imported(path):
+            if m in ci_mods and m not in local and m not in need:
+                need[m] = who
+                todo.append((os.path.join(ci_dir, m + ".py"), m + ".py"))
+    for m in sorted(need):
+        if m + ".py" not in deps:
+            problems.append("%s imports %s from tests/ci but %s.py is not in CI_DEPS" % (need[m], m, m))
+    return problems
+
+
+def copy_tree(dst):
+    """A copy of tests/conformance at dst/conformance, with CI_DEPS at dst/ci where round/ finds them (../../ci). Returns the conformance dir. Layout from 09adc9bb (lt1218)."""
+    conf = os.path.join(dst, "conformance")
+    shutil.copytree(SRC, conf, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    os.makedirs(os.path.join(dst, "ci"))
+    for n in CI_DEPS:
+        shutil.copy2(os.path.join(SRC, "..", "ci", n), os.path.join(dst, "ci", n))
+    return conf
+
+
 def run(tree):
     p = subprocess.run([sys.executable, "-I", os.path.join(tree, "round", "main_test.py"), "-v"], capture_output=True, text=True, timeout=600, env={"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"})
     out = p.stdout + p.stderr
     m = re.findall(r"^MAIN TESTS: ran (\d+)$", out, re.M)
+    if not m:   # the run died before it counted: name the crash (only the Traceback and exception lines, bounded)
+        hits = [l for l in out.splitlines() if l.startswith("Traceback") or re.match(r"^\w*(Error|Exception)\b", l)]
+        print("     no MAIN TESTS count in %s; first lines: %s" % (tree, " | ".join(hits[:8]) or "(no Traceback or Error line)"))
     return p.returncode, set(re.findall(r"^(?:FAIL|ERROR): (\S+)", out, re.M)), (int(m[-1]) if len(m) == 1 else None), out
 
 
@@ -48,16 +139,16 @@ def main():
         print("%s %s" % ("ok " if ok else "BAD", text))
         bad += not ok
 
+    probs = outside_imports(HERE, CI_SRC, CI_DEPS)
+    check(not probs, "outside-import guard: round/*.py reaches only tests/ci and imports only CI_DEPS from it%s" % "".join("\n     " + p for p in probs))
     with tempfile.TemporaryDirectory(prefix="collect-io-mutants-") as tmp:
-        base = os.path.join(tmp, "base")
-        shutil.copytree(SRC, base, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        base = copy_tree(os.path.join(tmp, "base"))
         rc0, red0, n0, out0 = run(base)   # the copy lacks the repo files outside tests/conformance, so two README tests are red in it: PINNED to those two, so any other red in the baseline fails here
         check(red0 == BASELINE_RED and "README_GENERATOR" in out0 and rc0 == 1 and n0 is not None, "baseline copy: exactly the two named README tests red (%s), count %s" % (", ".join(sorted(red0)), n0))
         rc, red, n, _ = run(SRC)
         check(rc == 0 and not red and n is not None, "baseline tree: rc=%d red=%d count=%s" % (rc, len(red), n))
         for i, (name, edits, want) in enumerate(MUTANTS):
-            tree = os.path.join(tmp, "m%d" % i)
-            shutil.copytree(SRC, tree, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            tree = copy_tree(os.path.join(tmp, "m%d" % i))
             f = os.path.join(tree, "round", "collect_io.py")
             s = open(f).read()
             for old, new in edits:
