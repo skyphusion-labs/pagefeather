@@ -5,7 +5,9 @@
 # script stops before any API call when the JSON or the account differs (N6): a copy of the ggc-sh contract would
 # otherwise re-point the live store index through the full PUT. The JSON must also keep the demo's safe shape (public
 # endpoint off in the file, chat and MCP disabled, cache off); window-open is the only way to turn the endpoint on.
-# The token is read from SHOPDEMO_AI_SEARCH_TOKEN, sent to curl as a config on stdin, and never printed.
+# The token is read from SHOPDEMO_AI_SEARCH_TOKEN and goes through the shared retrying helper cf_curl (deploy/lib/cf-api.sh,
+# #2078), which sends it to curl as a config on stdin, never in argv, and never prints it. The helper retries 5xx, 429 and
+# drops (not a POST on 5xx); it returns the last answer as it is, so a retry never turns a non-200 into a success.
 # Every answer must be HTTP 200 with success true or the script exits 1 (SM-13). The one exception is a 404 on the first
 # GET of `apply`, which means "create it". PUT replaces public_endpoint_params and source_params whole, so every write
 # sends the whole contract. Field names are from the Cloudflare AI Search API reference (see README.md).
@@ -18,6 +20,8 @@ NAMESPACE=default
 API=https://api.cloudflare.com/client/v4
 
 dir=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=../../lib/cf-api.sh
+. "$dir/../../lib/cf-api.sh"
 cmd=${1:-}
 json=${2:-$dir/shopdemo.ai-search.json}
 
@@ -70,6 +74,9 @@ if (p.get("mcp") or {}).get("disabled") is not True:
     bad("mcp.disabled must be true")
 if (p.get("search_endpoint") or {}).get("disabled") is not False:
     bad("search_endpoint.disabled must be false")
+do = ((d.get("source_params") or {}).get("web_crawler") or {}).get("discover_options") or {}
+if do.get("include_external_links") is not False or do.get("include_subdomains") is not False:
+    bad("discover_options.include_external_links and include_subdomains must be false")
 if p.get("rate_limit") != {"requests": 60, "period_ms": 60000, "technique": "sliding"}:
     bad("rate_limit must be 60 per 60000 ms sliding")
 if {"field_name": "stock_quantity", "data_type": "number"} not in (d.get("custom_metadata") or []):
@@ -89,7 +96,16 @@ contract check >/dev/null
 [ -n "${SHOPDEMO_AI_SEARCH_TOKEN:+SET}" ] || die "SHOPDEMO_AI_SEARCH_TOKEN is required"
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/shopdemo-ai-search.XXXXXX")
-trap 'rm -rf "$T"' EXIT
+# A window-open that fails after its PUT was sent can leave the endpoint on (N1): say so on every such exit.
+put_open=0
+finish() {
+  local rc=$?
+  if [ "$put_open" = 1 ] && [ "$rc" -ne 0 ]; then
+    echo "shopdemo-ai-search: the endpoint can be ON: run window-close, then status" >&2
+  fi
+  rm -rf "$T"
+}
+trap finish EXIT
 base="$API/accounts/$ACCOUNT/ai-search/namespaces/$NAMESPACE/instances"
 url="$base/$INSTANCE_ID"
 CODE=000
@@ -100,8 +116,7 @@ call() {
   local -a extra=()
   if [ -n "$b" ]; then extra=(--data-binary "@$b"); fi
   : > "$T/resp"
-  CODE=$(printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$SHOPDEMO_AI_SEARCH_TOKEN" \
-    | curl -q -K - -s -m 60 -X "$m" -o "$T/resp" -w '%{http_code}' ${extra[@]+"${extra[@]}"} "$u") || CODE=000
+  CODE=$(CF_CURL_TOKEN=$SHOPDEMO_AI_SEARCH_TOKEN cf_curl -s -m 60 -X "$m" -H 'Content-Type: application/json' -o "$T/resp" -w '%{http_code}' ${extra[@]+"${extra[@]}"} "$u") || CODE=000
 }
 
 # success: does the saved answer carry success true?
@@ -175,6 +190,12 @@ case "$cmd" in
       echo "created $INSTANCE_ID"
     else
       need200 "get"
+      # The instance we are about to overwrite must be this one: its source is the demo origin.
+      python3 -I - "$T/resp" "$INSTANCE_ID" "$ORIGIN" <<'CHK' || die "the existing instance is not the demo instance; refusing to update it"
+import json, sys
+r = json.load(open(sys.argv[1])).get("result") or {}
+sys.exit(0 if r.get("id") == sys.argv[2] and r.get("source") == sys.argv[3] else 1)
+CHK
       contract put > "$T/body"
       call PUT "$url" "$T/body"
       need200 "update"
@@ -186,11 +207,18 @@ case "$cmd" in
     want=true
     [ "$cmd" = window-close ] && want=false
     contract put "$want" > "$T/body"
+    closeby=$(python3 -I -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+    [ "$want" = true ] && put_open=1
     call PUT "$url" "$T/body"
     need200 "$cmd"
     call GET "$url"
     need200 "$cmd read-back"
     echo "$cmd: read-back"
     report "$want"
+    if [ "$want" = true ]; then
+      echo "close by: $closeby (2 hours; run window-close at or before this time)"
+    else
+      put_open=0
+    fi
     ;;
 esac
