@@ -60,8 +60,21 @@ else:
     inst = json.load(open(state))
     if os.environ.get("FAKE_CHAT_ON"):
         inst["public_endpoint_params"]["chat_completions_endpoint"]["disabled"] = False
+    if os.environ.get("FAKE_CHAT_OFF"):
+        inst["public_endpoint_params"]["chat_completions_endpoint"]["disabled"] = True
     if os.environ.get("FAKE_MCP_ON"):
         inst["public_endpoint_params"]["mcp"]["disabled"] = False
+    if os.environ.get("FAKE_RL"):
+        rq, pm = os.environ["FAKE_RL"].split(",")
+        inst["public_endpoint_params"]["rate_limit"] = {"requests": int(rq), "period_ms": int(pm), "technique": "sliding"}
+    if os.environ.get("FAKE_INST_ID"):
+        inst["id"] = os.environ["FAKE_INST_ID"]
+    if os.environ.get("FAKE_MODEL"):
+        inst["ai_search_model"] = os.environ["FAKE_MODEL"]
+    if os.environ.get("FAKE_GW"):
+        inst["ai_gateway_id"] = os.environ["FAKE_GW"]
+    if os.environ.get("FAKE_CACHE_ON"):
+        inst["cache"] = True
     payload = {"success": os.environ.get("FAKE_SUCCESS") != "false", "result": inst}
     if force:
         code = int(force)
@@ -119,6 +132,11 @@ mk mcp 'd["public_endpoint_params"]["mcp"]["disabled"]=False'
 mk open 'd["public_endpoint_params"]["enabled"]=True'
 mk host 'd["public_endpoint_params"]["authorized_hosts"]=["https://ggc.sh"]'
 mk cache 'd["cache"]=True'
+mk model 'd["ai_search_model"]="@cf/meta/llama-3.3-70b-instruct-fp8-fast"'
+mk nomodel 'del d["ai_search_model"]'
+mk gw 'd["ai_gateway_id"]="default"'
+mk nogw 'del d["ai_gateway_id"]'
+mk chatrl 'd["public_endpoint_params"]["rate_limit"]={"requests":60,"period_ms":3600000,"technique":"sliding"}'
 mk ext 'd["source_params"]["web_crawler"]["discover_options"]["include_external_links"]=True'
 mk sub 'd["source_params"]["web_crawler"]["discover_options"]["include_subdomains"]=True'
 red0() { # red0 <name> <why> <env...> -- args
@@ -139,6 +157,16 @@ red0 r-cache "a JSON with cache on" "$TOKV" bash "$SCRIPT" apply "$T/cache.json"
 red0 r-ext "a JSON following external links" "$TOKV" bash "$SCRIPT" apply "$T/ext.json"
 red0 r-sub "a JSON following subdomains" "$TOKV" bash "$SCRIPT" apply "$T/sub.json"
 red0 r-tok "no token" bash "$SCRIPT" apply
+# N9: a JSON with chat on (or another model, gateway or limit) is refused with ZERO calls by EVERY subcommand.
+for sub in apply window-open window-open-chat window-close status; do
+  red0 "r-chat-$sub" "a JSON with chat on ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/chat.json"
+  red0 "r-model-$sub" "a JSON with another model ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/model.json"
+  red0 "r-nomodel-$sub" "a JSON without the pinned model ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/nomodel.json"
+  red0 "r-gw-$sub" "a JSON with another gateway id ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/gw.json"
+  red0 "r-nogw-$sub" "a JSON without the gateway id ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/nogw.json"
+  red0 "r-chatrl-$sub" "a JSON that already holds the chat limit ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/chatrl.json"
+done
+red0 r-acct-chat "a wrong account id (window-open-chat)" "$TOKV" CLOUDFLARE_ACCOUNT_ID=fabcb25d9c7eb087110ec474a03e50d2 bash "$SCRIPT" window-open-chat
 red0 r-usage "an unknown subcommand" "$TOKV" bash "$SCRIPT" destroy
 # The refusal names why, so a red for the wrong reason shows.
 ok "red: the ggc-sh refusal names the id" "$(run r-ggc2 "$TOKV" bash "$SCRIPT" apply "$T/ggc.json"; grep -c "id is 'ggc-sh'" <<<"$RUN_OUT")" "1"
@@ -206,6 +234,102 @@ ok "red: ... and says the endpoint can be ON" "$(grep -c 'the endpoint can be ON
 run rb7 "$TOKV" FAKE_MCP_ON=1 bash "$SCRIPT" window-open
 ok "red: window-open whose answer shows MCP on says the endpoint can be ON" "$(grep -c 'the endpoint can be ON' <<<"$RUN_OUT")" "1"
 unset FAKE_DIR
+
+# N9: the chat window. Every case starts from a fresh copy of the seed instance, so each run is its own window.
+chatcase() { # chatcase <name> <env...> -- args: copies the seed state, runs, leaves RUN_RC, RUN_OUT, RUN_DIR
+  local name=$1; shift
+  mkdir -p "$T/$name"; cp "$T/seed/state.json" "$T/$name/state.json"
+  run "$name" "$@"
+}
+chatcase c-green "$TOKV" bash "$SCRIPT" window-open-chat
+ok "green: window-open-chat exits 0" "$RUN_RC" "0"
+ok "green: it made a PUT then a GET (2 calls)" "$(sed -e 's#https://[^ ]*/instances#I#' "$RUN_DIR/calls.log" | tr '\n' '|')" "PUT I/shopdemo|GET I/shopdemo|"
+ok "green: the read-back shows enabled True, search on, chat on, mcp off" "$(grep -cE '^(enabled: True|search: on|chat: on|mcp: off)$' <<<"$RUN_OUT")" "4"
+ok "green: the read-back shows the chat limit and the pinned model and gateway" "$(grep -cE '^(rate_limit: 60 per 3600000 ms sliding|ai_search_model: @cf/meta/llama-3.1-8b-instruct-fp8-fast|ai_gateway_id: shopdemo-sm1218|cache: False)$' <<<"$RUN_OUT")" "4"
+ok "green: it prints a close-by 15 minutes after the open" "$(python3 -I -c 'import re,sys,datetime
+m = re.search(r"^close by: (\S+) \(15 minutes;", sys.argv[1], re.M)
+t = datetime.datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc) if m else None
+d = (t - datetime.datetime.now(datetime.timezone.utc)).total_seconds() if t else -1
+print("ok" if 780 <= d <= 900 else "bad:%s" % d)' "$RUN_OUT")" "ok"
+ok "green: a window-open-chat that worked does not warn" "$(grep -c 'can be ON' <<<"$RUN_OUT")" "0"
+# The PUT body differs from the file in exactly 3 leaves (rate_limit is one leaf).
+ok "green: the PUT body differs from the file in exactly the 3 chat leaves" "$(python3 -I - "$JSON" "$RUN_DIR/body.PUT.log" <<'DIFF'
+import json, sys
+def flat(x, pre=""):
+    if isinstance(x, dict) and not pre.endswith("rate_limit"):
+        out = {}
+        for k, v in x.items():
+            out.update(flat(v, pre + "." + k if pre else k))
+        return out
+    return {pre: x}
+f = json.load(open(sys.argv[1])); f.pop("id")
+b = flat(json.load(open(sys.argv[2]))); f = flat(f)
+keys = sorted(k for k in set(f) | set(b) if f.get(k, "<absent>") != b.get(k, "<absent>"))
+print(",".join(keys))
+DIFF
+)" "public_endpoint_params.chat_completions_endpoint.disabled,public_endpoint_params.enabled,public_endpoint_params.rate_limit"
+ok "green: the other leaves are as the file says (mcp off, cache false, search on, hosts)" "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); p=d["public_endpoint_params"]; print(p["mcp"]["disabled"], d["cache"], p["search_endpoint"]["disabled"], p["authorized_hosts"]==[d["source"]])' "$RUN_DIR/body.PUT.log")" "True False False True"
+# During the chat window (the fake keeps the state) every other command refuses chat on.
+FAKE_DIR="$T/c-green"
+run c-status "$TOKV" bash "$SCRIPT" status
+ok "red: status during the chat window exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+ok "red: status says chat is not off" "$(grep -c 'chat is not off' <<<"$RUN_OUT")" "1"
+run c-apply "$TOKV" bash "$SCRIPT" apply
+ok "control: apply during the window rewrites the file contract, chat off again (the window can be shut by apply)" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["public_endpoint_params"]["chat_completions_endpoint"]["disabled"])' "$RUN_DIR/state.json")" "True"
+unset FAKE_DIR
+# A chat-on answer: status, window-open, apply and window-close all refuse it.
+chatcase c-st "$TOKV" FAKE_CHAT_ON=1 bash "$SCRIPT" status
+ok "red: status on a chat-on answer exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+ok "red: ... and says chat is not off" "$(grep -c 'chat is not off' <<<"$RUN_OUT")" "1"
+chatcase c-wo "$TOKV" FAKE_CHAT_ON=1 bash "$SCRIPT" window-open
+ok "red: window-open on a chat-on answer exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+ok "red: ... and says chat is not off" "$(grep -c 'chat is not off' <<<"$RUN_OUT")" "1"
+ok "red: ... and the endpoint can be ON warning is printed" "$(grep -c 'can be ON' <<<"$RUN_OUT")" "1"
+chatcase c-ap "$TOKV" FAKE_CHAT_ON=1 bash "$SCRIPT" apply
+ok "red: apply on a chat-on answer exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+chatcase c-wc1 "$TOKV" FAKE_CHAT_ON=1 bash "$SCRIPT" window-close
+ok "red: window-close whose read-back keeps chat on exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+ok "red: ... and says chat is not off" "$(grep -c 'chat is not off' <<<"$RUN_OUT")" "1"
+chatcase c-wc2 "$TOKV" FAKE_RL=60,3600000 bash "$SCRIPT" window-close
+ok "red: window-close whose read-back keeps the 3600000 limit exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+ok "red: ... and says the limit is not 60 per 60000" "$(grep -c 'rate_limit is not 60 per 60000 ms sliding' <<<"$RUN_OUT")" "1"
+chatcase c-wc3 "$TOKV" FAKE_MODEL=other bash "$SCRIPT" window-close
+ok "red: window-close whose read-back shows another model exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+chatcase c-wc4 "$TOKV" bash "$SCRIPT" window-close
+ok "control: window-close on the seed instance exits 0 (the red close cases are red for their knob)" "$RUN_RC" "0"
+# window-open-chat read-back refusals: each exits non-zero, made 2 calls (the PUT went), and says the endpoint can be ON.
+chatred() { # chatred <name> <why> <message-fragment> <env...> -- args
+  local name=$1 why=$2 frag=$3; shift 3
+  chatcase "$name" "$@"
+  ok "red: window-open-chat with $why exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+  ok "red: ... it made the PUT and the read-back (2 calls)" "$(calls)" "2"
+  ok "red: ... it says: $frag" "$(grep -c -- "$frag" <<<"$RUN_OUT")" "1"
+  ok "red: ... it says the endpoint can be ON" "$(grep -c 'the endpoint can be ON: run window-close, then status' <<<"$RUN_OUT")" "1"
+}
+chatred c-r1 "a read-back with chat off" "chat is not on" "$TOKV" FAKE_CHAT_OFF=1 bash "$SCRIPT" window-open-chat
+chatred c-r2 "a read-back with the 60 per 60000 limit" "rate_limit is not the chat window limit" "$TOKV" FAKE_RL=60,60000 bash "$SCRIPT" window-open-chat
+chatred c-r2b "a read-back with another count" "rate_limit is not the chat window limit" "$TOKV" FAKE_RL=61,3600000 bash "$SCRIPT" window-open-chat
+chatred c-r3 "a read-back with MCP on" "mcp is not off" "$TOKV" FAKE_MCP_ON=1 bash "$SCRIPT" window-open-chat
+chatred c-r4 "a read-back with another model" "ai_search_model is 'other'" "$TOKV" FAKE_MODEL=other bash "$SCRIPT" window-open-chat
+chatred c-r5 "a read-back with another gateway id" "ai_gateway_id is 'other'" "$TOKV" FAKE_GW=other bash "$SCRIPT" window-open-chat
+chatred c-r6 "a read-back with the cache on" "cache is not off" "$TOKV" FAKE_CACHE_ON=1 bash "$SCRIPT" window-open-chat
+chatred c-r7 "a read-back whose enabled stayed off" "enabled is False" "$TOKV" FAKE_STICKY=1 bash "$SCRIPT" window-open-chat
+chatcase c-r8 "$TOKV" FAKE_CODE_PUT=500 bash "$SCRIPT" window-open-chat
+ok "red: window-open-chat on a PUT 500 exits non-zero, 1 call, warns" "$([ "$RUN_RC" -ne 0 ] && [ "$(calls)" = 1 ] && [ "$(grep -c 'can be ON' <<<"$RUN_OUT")" = 1 ] && echo yes || echo no)" "yes"
+chatcase c-r9 "$TOKV" FAKE_CODE_GET=500 bash "$SCRIPT" window-open-chat
+ok "red: window-open-chat with a failed read-back GET exits non-zero and warns" "$([ "$RUN_RC" -ne 0 ] && [ "$(grep -c 'can be ON' <<<"$RUN_OUT")" = 1 ] && echo yes || echo no)" "yes"
+# The other commands never accept the window's read-back: status, window-open and window-close refuse other models and gateways too.
+chatcase c-m1 "$TOKV" FAKE_MODEL=other bash "$SCRIPT" status
+ok "red: status with another model exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+chatcase c-m2 "$TOKV" FAKE_GW=other bash "$SCRIPT" status
+ok "red: status with another gateway id exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+chatcase c-id "$TOKV" FAKE_INST_ID=ggc-sh bash "$SCRIPT" status
+ok "red: status whose answer is for another instance exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
+ok "red: ... and says which instance the answer is for" "$(grep -c "the answer is for instance 'ggc-sh'" <<<"$RUN_OUT")" "1"
+chatcase c-m3 "$TOKV" bash "$SCRIPT" status
+ok "green: status prints both the model and the gateway id" "$(grep -cE '^(ai_search_model: @cf/meta/llama-3.1-8b-instruct-fp8-fast|ai_gateway_id: shopdemo-sm1218)$' <<<"$RUN_OUT")" "2"
+chatcase c-m4 "$TOKV" FAKE_RL=60,3600000 bash "$SCRIPT" status
+ok "red: status with the chat limit exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
 
 # The token is in no output and no argv of ANY run, red paths included (need200 prints API error text).
 ok "control: the collected output holds the red paths (an HTTP 500 refusal is in it)" "$([ "$(grep -c 'HTTP 500' "$T/all-output.log")" -gt 0 ] && echo yes || echo no)" "yes"

@@ -4,6 +4,8 @@
   "source": "https://shopdemo-sm1218.pftest-75dlo.site",
   "cache": false,
   "rewrite_query": false,
+  "ai_search_model": "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+  "ai_gateway_id": "shopdemo-sm1218",
   "sync_interval": 3600,
   "custom_metadata": [
     {"field_name": "title", "data_type": "text"},
