@@ -1713,7 +1713,11 @@ _HEX40 = _HEX40[:40]
 # value at , ; & ) } ] and whitespace, so a byte other than those (or a run of them followed by
 # a non-space byte) means the redactor masked only the head of a longer value. Fail closed.
 _MARKER_TAIL = rb"(?:[,;})\]]*(?:\s|\Z)|&[\w.%\[\]-]+=)"
-_ASSIGN_NOT_MARKER = rb"(?!(?:(?P<quote>\\?['\"])\*\*\*(?P=quote)|\*\*\*)" + _MARKER_TAIL + rb")"
+# A QUOTED marker also takes compact JSON and object dumps: after the closing quote, one or more of , } ] and then a quote or an opening bracket
+# (so {"password":"***","user":"x"} and [{"password":"***"},{"password":"***"}] are clean). Cost, stated: a quoted value that holds its own quote, then , } or ], then a
+# quote or bracket ("abc","def") leaves a tail that passes; the same class as "abc", "def", which _MARKER_TAIL already accepts.
+_QUOTED_MARKER_JSON_TAIL = rb"[,}\]]+(?:\\?['\"]|[{\[])"
+_ASSIGN_NOT_MARKER = rb"(?!(?:(?P<quote>\\?['\"])\*\*\*(?P=quote)(?:" + _MARKER_TAIL + rb"|" + _QUOTED_MARKER_JSON_TAIL + rb")|\*\*\*" + _MARKER_TAIL + rb"))"
 # (family, regex, flags, planted positive controls). Every positive control must
 # hit its own family, and every negative control below must miss, before release.
 FAMILIES = [
@@ -1752,7 +1756,8 @@ FAMILIES = [
       b"""password='***" """, b"password='***",
       b"MYSQL_PWD=***,g3h2794c", b"DB_PASSWORD: ***;eb5YYZg", b"db_passwd=***&d666Zcdh0Z", b"password=***)hunter2secret", b"password=***}efghijkl",
       b"password='***'tail", b"password='***'defghijk'", b"""DB_PASSWORD='***'"hunter2" """, b"password='****'", b"password='**'", b'"password": "****"',
-      b"password=***,,x", b"password=***&x"]),
+      b"password=***,,x", b"password=***&x",
+      b"password=***' x", b"password=***. x", b"password=***&a,b=c", b"password=***&a/b=c"]),
     # R3 (SHOULD 14): the gap is BOUNDED ({0,40}) and may not run through another mysql word, so each start costs O(1) tokens: a 2 MB line of repeated "mysql " scans in well under a second
     # (the unbounded gap was quadratic: 64 kB took 8.3 s). A start at an earlier mysql adds nothing a later start does not find. The space form --password <value> is a hit too.
     ("mysql-cli-password", rb"\bmysql\w*(?=[ \t])(?:[ \t]+(?!mysql\w*(?:[ \t]|$))\S+){0,40}?[ \t]+(?:-p\S|--password[ \t]+\S)", 0,
@@ -1772,6 +1777,7 @@ PATTERN_NEGATIVE_CONTROLS = {
         b"DB_PASSWORD='***'", b'export ADMIN_PASSWORD="***"', b"'password': '***'", b'{"password": "***"}',
         rb'\"password\": \"***\"', rb"\'passwd\': \'***\'",
         b"--password=***", b"?password=***&mode=test", b"password=*** next", b"password=***,",
+        b'{"password":"***","user":"x"}', b'data: \'{"username":"admin","password":"***"}\',', rb'{"body":"{\"password\":\"***\"}"}', b'[{"password":"***"},{"password":"***"}]',
         b"password=***;", b"password=***}", b"password=***)", b"password=***\nnext",
     ],
     "php-define-password": [b"define('DB_PASSWORD', '***');", b'define("DB_PASSWORD","***");'],
