@@ -207,6 +207,29 @@ updating the site map. The hostname status command itself can update it.
 - The helper keeps a provider cache at `~/.pagefeather/tf-plugin-cache` (mode 0700; never under `/tmp`). It refuses a cache path that is a symlink, is owned by another user, or can be written by group or other. Set `TF_PLUGIN_CACHE_DIR` to use your own path (the same rules apply) or `PF_TF_PLUGIN_CACHE=off` to run without one. `PF_TF_INIT_TRIES` (1 to 6) and `PF_TF_INIT_DELAY_S` (0 to 20) change the bounds; any other value is refused. The tracked `.terraform.lock.hcl` decides which provider bytes run: a cache entry that does not match it is refused and downloaded again, and the helper never changes the lock file.
 - Limit: the cache saves the provider download, not the registry request. Measured on 2026-12-10 with Terraform 1.17.3: an init with a warm cache made no download, but it still asked registry.terraform.io, and it failed when the registry was unreachable. A first init needs the registry. The retry is what covers a slow registry. Two `terraform init` runs at the same time must not share one cache directory.
 
+### Inspect an incomplete standalone removal
+
+Pass a new report file when removing a Worker. The CLI saves the account
+and resource IDs before it starts deleting. For SQLite, this command
+also removes the database with the Worker.
+
+```sh
+npx pagefeather@<version> worker remove my-blog --delete-data --report my-blog.remove.json
+```
+
+Exit status 3 means the removal could not confirm all of its work. Use
+the saved report after the Worker is gone:
+
+```sh
+npx pagefeather@<version> worker remove-status my-blog --report my-blog.remove.json
+```
+
+The follow-up reads the Worker, media bucket and cache namespace. It
+reports whether each storage resource is absent, present or unverified.
+For present storage it also reports whether it found another binding
+or could not finish checking. The follow-up makes no changes.
+Approach A removal preserves the MySQL database and media.
+
 ## Lost the admin password?
 
 `/_install` sets the admin password only when the site is new. This sets a password on a site that is already installed. It calls WordPress's own password function. The same request works on these sites and on the MySQL option, because both run `/_install`.

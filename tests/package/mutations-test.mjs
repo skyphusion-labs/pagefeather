@@ -208,4 +208,16 @@ mutant('worker: kind wp reads no remote packs (pagefeather#394)', SA, [[SF, "kin
 mutant('worker: kind wp reads the a. prefixed packs (pagefeather#394, ernst 1)', SA, [[SF, "loadLocalPacks(packsEnv, [''])", "loadLocalPacks(packsEnv)"]]);
 mutant('worker: the pack sha256 check is off (pagefeather#394, ernst 2)', SA, [['deploy/provision/remote-packs.mjs', 'if (h !== f.sha256)', 'if (false && h !== f.sha256)']]);
 
+mutant('worker remove-status loses the provider sharing result', SA, [[SF,
+  "state === 'present' ? shared ? 'shared'", "state === 'present' ? shared ? 'unverified'"]]);
+
+mutant('worker remove-status accepts a report of another account (pagefeather#2929)', SA, [[SF,
+  "report.account !== ctx.acct ||", "false ||"]]);
+mutant('worker remove-status accepts an unknown part (pagefeather#2929)', SA, [[SF,
+  "!Object.hasOwn(removalResourceTypes, item.part) ||", "false ||"]]);
+mutant('worker remove-status accepts a bad resource id (pagefeather#2929)', SA, [[SF,
+  "!/^[a-z0-9][a-z0-9-]{0,62}$/.test(item.id) ||", "false ||"]]);
+mutant('worker remove-status accepts more than two resources (pagefeather#2929)', SA, [[SF,
+  "report.resources.length > 2 ||", "false ||"]]);
+
 done();
