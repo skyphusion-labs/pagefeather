@@ -147,7 +147,10 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
         files = {}
         new_results = R.apply_rows(open(results).read(), out["rows"])
         files["docs/results.md"] = new_results
-        files["README.md"] = R.apply_readme(open(readme).read(), new_results)
+        old_readme = open(readme).read()
+        new_readme = R.apply_readme(old_readme, new_results)
+        if new_readme != old_readme:   # a canary or a round with no suite rows leaves the README alone: the PR is docs/results.md only
+            files["README.md"] = new_readme
         print("pr", R.open_pr(api, out, files))
     return 0
 
