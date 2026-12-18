@@ -78,13 +78,19 @@ mutate search "the file may pin another gateway id" 'if d.get("ai_gateway_id") !
 mutate search "the file may turn chat on" 'if (p.get("chat_completions_endpoint") or {}).get("disabled") is not True:' 'if False:'
 mutate search "the file may turn MCP on" 'if (p.get("mcp") or {}).get("disabled") is not True:' 'if False:'
 mutate search "the file may hold another rate limit" 'if p.get("rate_limit") != {"requests": 60, "period_ms": 60000, "technique": "sliding"}:' 'if False:'
-mutate search "the account check is gone" 'if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$TEST_ACCOUNT" ]; then' 'if false; then'
+mutate search "the account check is gone" 'if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$PIN_ACCOUNT" ]; then' 'if false; then'
 mutate search "the chat period constant is 60000" 'CHAT_PERIOD_MS=3600000' 'CHAT_PERIOD_MS=60000'
 mutate search "the chat request constant is 600" 'CHAT_REQUESTS=60
 ' 'CHAT_REQUESTS=600
 '
 mutate search "the close-by constant is 120 minutes" 'CHAT_CLOSE_MINUTES=15' 'CHAT_CLOSE_MINUTES=120'
 mutate search "the model constant is another model" 'AI_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast' 'AI_MODEL=@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+mutate search "the account constant is the wiped 32ce account" 'PIN_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2' 'PIN_ACCOUNT=32ce15b8adb82f5a85b67d6c46b28177'
+mutate search "the origin constant is https://ggc.sh" 'ORIGIN=https://shopdemo.ggc.sh' 'ORIGIN=https://ggc.sh'
+mutate search "the instance id constant is ggc-sh" 'INSTANCE_ID=shopdemo
+' 'INSTANCE_ID=ggc-sh
+'
+mutate search "an existing instance that is not the demo one may be updated" 'sys.exit(0 if r.get("id") == sys.argv[2] and r.get("source") == sys.argv[3] else 1)' 'sys.exit(0)'
 mutate search "the gateway constant is another gateway" 'GATEWAY_ID=shopdemo-sm1218' 'GATEWAY_ID=shopdemo-other'
 # ---- shopdemo-ai-search.sh: the chat window body and flow
 mutate search "the chat body also turns MCP on (a fourth leaf)" '    p["chat_completions_endpoint"]["disabled"] = False
@@ -105,7 +111,9 @@ mutate search "a failed open does not warn" '[ "$want" = true ] && put_open=1' '
 mutate search "a non-200 with success true passes" '  if [ "$CODE" = 200 ] && success; then return 0; fi' '  if [ "$CODE" = 200 ] || success; then return 0; fi'
 mutate search "an answer with success false passes" '  if [ "$CODE" = 200 ] && success; then return 0; fi' '  if [ "$CODE" = 200 ]; then return 0; fi'
 # ---- shopdemo-ai-gateway.sh (N8 path G, N10)
-mutate gw "the account check is gone" 'if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$TEST_ACCOUNT" ]; then' 'if false; then'
+mutate gw "the account check is gone" 'if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$PIN_ACCOUNT" ]; then' 'if false; then'
+mutate gw "the account constant is the wiped 32ce account" 'PIN_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2' 'PIN_ACCOUNT=32ce15b8adb82f5a85b67d6c46b28177'
+mutate gw "the gateway constant is the ggc-sh gateway" 'GATEWAY_ID=shopdemo-sm1218' 'GATEWAY_ID=ggc-sh'
 mutate gw "the file may pin another gateway" 'if d.get("ai_gateway_id") != sys.argv[2]:' 'if False:'
 mutate gw "the file may pin another model" 'if d.get("ai_search_model") != sys.argv[3]:' 'if False:'
 mutate gw "the policy model is not read back" '    if res.get("models") != [model] or res.get("providers") != [provider]:' '    if False:'

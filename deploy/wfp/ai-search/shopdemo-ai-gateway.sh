@@ -2,7 +2,7 @@
 # The AI Gateway of the shopdemo AI Search instance and its ONE policy, as code (TM-SM1218 amendment A1, N8 path G, N10;
 # change request skyphusion-labs/fleet-chezmoi#2879, amendment A1).
 #   shopdemo-ai-gateway.sh gateways | apply | status | usage | teardown  [path-to-json]
-#     gateways  read every AI Gateway of the test account (N10 pre-window read), and the provider keys of each.
+#     gateways  read every AI Gateway of the pinned account (N10 pre-window read), and the provider keys of each.
 #     apply     create the gateway and its one policy if absent, then read both back.
 #     status    read the gateway and its policies back; exit 1 unless they are exactly what this script writes.
 #     usage     read the policy usage (result.total_requests and result.total_cost). Three states: total_requests 0 prints
@@ -20,7 +20,7 @@
 # Field names: Cloudflare API reference, AI Gateway create / delete gateway and policies create (see README.md).
 set -euo pipefail
 
-TEST_ACCOUNT=32ce15b8adb82f5a85b67d6c46b28177
+PIN_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2
 GATEWAY_ID=shopdemo-sm1218
 AI_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast
 POLICY_PROVIDER=workers-ai
@@ -45,10 +45,10 @@ case "$cmd" in
   *) echo "usage: $0 gateways | apply | status | usage | teardown [path-to-json]" >&2; exit 2 ;;
 esac
 
-if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$TEST_ACCOUNT" ]; then
-  die "CLOUDFLARE_ACCOUNT_ID is not the test account this script is written for; refusing"
+if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$PIN_ACCOUNT" ]; then
+  die "CLOUDFLARE_ACCOUNT_ID is not the account this script is written for; refusing"
 fi
-ACCOUNT=$TEST_ACCOUNT
+ACCOUNT=$PIN_ACCOUNT
 [ -f "$json" ] || die "no such file: $json"
 
 # The instance file must pin the same model and gateway as this script: one contract, two writers.

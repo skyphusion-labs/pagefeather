@@ -17,8 +17,8 @@
 set -euo pipefail
 
 INSTANCE_ID=shopdemo
-ORIGIN=https://shopdemo-sm1218.pftest-75dlo.site
-TEST_ACCOUNT=32ce15b8adb82f5a85b67d6c46b28177
+ORIGIN=https://shopdemo.ggc.sh
+PIN_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2
 NAMESPACE=default
 # N10: the generation model and the AI Gateway of the instance. The file must say exactly these; every read-back checks them.
 AI_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast
@@ -44,10 +44,10 @@ case "$cmd" in
 esac
 
 # The account: the constant. CLOUDFLARE_ACCOUNT_ID, when set, must equal it.
-if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$TEST_ACCOUNT" ]; then
-  die "CLOUDFLARE_ACCOUNT_ID is not the test account this script is written for; refusing"
+if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$PIN_ACCOUNT" ]; then
+  die "CLOUDFLARE_ACCOUNT_ID is not the account this script is written for; refusing"
 fi
-ACCOUNT=$TEST_ACCOUNT
+ACCOUNT=$PIN_ACCOUNT
 [ -f "$json" ] || die "no such file: $json"
 
 # contract <mode> [enabled]: validate the JSON, and for post, put or putchat print the request body. putchat is the chat

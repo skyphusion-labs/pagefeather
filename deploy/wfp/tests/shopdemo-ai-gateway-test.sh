@@ -17,7 +17,7 @@ trap 'rm -rf "$T"' EXIT
 fails=0
 ok() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: got [$2], want [$3]"; fails=$((fails+1)); fi; }
 TOK="tokGW1218test${RANDOM}${RANDOM}"
-ACCT=32ce15b8adb82f5a85b67d6c46b28177
+ACCT=fabcb25d9c7eb087110ec474a03e50d2
 
 mkdir -p "$T/bin"
 cat > "$T/bin/curl" <<'SH'
@@ -161,6 +161,7 @@ ok "red: usage with zero requests exits 3 and says cap_effective: NOT MEASURED" 
 run g5 "$TOKV" bash "$SCRIPT" teardown
 ok "green: teardown exits 0" "$RUN_RC" "0"
 ok "green: teardown deletes the policy, then the gateway, then reads back 404" "$(grep -c "^DELETE" "$FAKE_DIR/calls.log")|$(tail -1 "$FAKE_DIR/calls.log" | sed -e 's#.*/gateways/##')|$(grep -c 'read-back 404' <<<"$RUN_OUT")" "2|shopdemo-sm1218|1"
+ok "green: every DELETE of the teardown names only the gateway shopdemo-sm1218" "$(grep '^DELETE' "$FAKE_DIR/calls.log" | grep -vc '/gateways/shopdemo-sm1218\(/policies/[0-9a-f-]*\)\{0,1\}$' | awk '{print $1}')|$(grep -c '^DELETE' "$FAKE_DIR/calls.log")" "0|2"
 run g6 "$TOKV" bash "$SCRIPT" teardown
 ok "green: a second teardown says absent and exits 0" "$([ "$RUN_RC" = 0 ] && grep -c 'already absent' <<<"$RUN_OUT")" "1"
 unset FAKE_DIR
@@ -178,14 +179,22 @@ red0() {
   ok "red: $why makes no API call" "$(calls)" "0"
 }
 for sub in gateways apply status teardown; do
-  red0 "r-acct-$sub" "a wrong account id ($sub)" "$TOKV" CLOUDFLARE_ACCOUNT_ID=fabcb25d9c7eb087110ec474a03e50d2 bash "$SCRIPT" "$sub"
+  red0 "r-acct-$sub" "a wrong account id ($sub)" "$TOKV" CLOUDFLARE_ACCOUNT_ID=32ce15b8adb82f5a85b67d6c46b28177 bash "$SCRIPT" "$sub"
   red0 "r-model-$sub" "a JSON pinning another model ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/model.json"
   red0 "r-gw-$sub" "a JSON with another gateway id ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/gw.json"
   red0 "r-nogw-$sub" "a JSON without a gateway id ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/nogw.json"
   red0 "r-tok-$sub" "no token ($sub)" bash "$SCRIPT" "$sub"
 done
+# The production account holds eight other AI Gateways: a JSON naming any of them is refused with ZERO calls, by every
+# subcommand (teardown included), so no other gateway can be read, written or deleted through this script.
+for other in skyphusion-llm default vivijure-hosted vivijure-dev prism-proxy mt5-risk-bot ggc-sh poly-styrene; do
+  mk "gw-$other" "d[\"ai_gateway_id\"]=\"$other\""
+  for sub in gateways apply status usage teardown; do
+    red0 "r-other-$other-$sub" "a JSON naming the gateway $other ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/gw-$other.json"
+  done
+done
 red0 r-usage "an unknown subcommand" "$TOKV" bash "$SCRIPT" destroy
-ok "red: the account refusal names CLOUDFLARE_ACCOUNT_ID" "$(run r-acct2 "$TOKV" CLOUDFLARE_ACCOUNT_ID=fabcb25d9c7eb087110ec474a03e50d2 bash "$SCRIPT" status; grep -c CLOUDFLARE_ACCOUNT_ID <<<"$RUN_OUT")" "1"
+ok "red: the account refusal names CLOUDFLARE_ACCOUNT_ID" "$(run r-acct2 "$TOKV" CLOUDFLARE_ACCOUNT_ID=32ce15b8adb82f5a85b67d6c46b28177 bash "$SCRIPT" status; grep -c CLOUDFLARE_ACCOUNT_ID <<<"$RUN_OUT")" "1"
 
 # A seed: the gateway and its policy exist. Each red case starts from a fresh copy.
 export FAKE_DIR="$T/seed"; mkdir -p "$FAKE_DIR"; run seed "$TOKV" bash "$SCRIPT" apply; unset FAKE_DIR

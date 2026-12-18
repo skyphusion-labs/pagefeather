@@ -1,7 +1,7 @@
 {
   "id": "shopdemo",
   "type": "web-crawler",
-  "source": "https://shopdemo-sm1218.pftest-75dlo.site",
+  "source": "https://shopdemo.ggc.sh",
   "cache": false,
   "rewrite_query": false,
   "ai_search_model": "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
@@ -55,7 +55,7 @@
   },
   "public_endpoint_params": {
     "enabled": false,
-    "authorized_hosts": ["https://shopdemo-sm1218.pftest-75dlo.site"],
+    "authorized_hosts": ["https://shopdemo.ggc.sh"],
     "default_domain_enabled": true,
     "mcp": {
       "disabled": true,

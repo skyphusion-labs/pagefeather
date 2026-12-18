@@ -100,7 +100,7 @@ TOKV="SHOPDEMO_AI_SEARCH_TOKEN=$TOK"
 export FAKE_DIR="$T/green"; mkdir -p "$FAKE_DIR"
 run g1 "$TOKV" bash "$SCRIPT" apply
 ok "green: apply creates the instance (exit 0)" "$RUN_RC" "0"
-ok "green: apply made GET then POST" "$(tr '\n' '|' < "$FAKE_DIR/calls.log" | sed -e 's#https://api.cloudflare.com/client/v4/accounts/32ce15b8adb82f5a85b67d6c46b28177/ai-search/namespaces/default/instances#I#g')" "GET I/shopdemo|POST I|"
+ok "green: apply made GET then POST" "$(tr '\n' '|' < "$FAKE_DIR/calls.log" | sed -e 's#https://api.cloudflare.com/client/v4/accounts/fabcb25d9c7eb087110ec474a03e50d2/ai-search/namespaces/default/instances#I#g')" "GET I/shopdemo|POST I|"
 ok "green: the create body keeps id shopdemo and the endpoint off" "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["id"], d["public_endpoint_params"]["enabled"])' "$FAKE_DIR/body.POST.log")" "shopdemo False"
 run g2 "$TOKV" bash "$SCRIPT" apply
 ok "green: a second apply updates (exit 0)" "$RUN_RC" "0"
@@ -115,7 +115,7 @@ ok "green: window-close (exit 0)" "$RUN_RC" "0"
 ok "green: window-close prints enabled: False" "$(grep -c '^enabled: False$' <<<"$RUN_OUT")" "1"
 run g5 "$TOKV" bash "$SCRIPT" status
 ok "green: status (exit 0) prints modified_at" "$(grep -c '^modified_at: 2026-12-18' <<<"$RUN_OUT")" "1"
-ok "green: the instance URL is the test account's, default namespace" "$(grep -c 'accounts/32ce15b8adb82f5a85b67d6c46b28177/ai-search/namespaces/default/instances/shopdemo$' "$FAKE_DIR/calls.log")" "$(grep -vc "instances$" "$FAKE_DIR/calls.log" | awk '{print $1}')"
+ok "green: the instance URL is the pinned account's, default namespace" "$(grep -c 'accounts/fabcb25d9c7eb087110ec474a03e50d2/ai-search/namespaces/default/instances/shopdemo$' "$FAKE_DIR/calls.log")" "$(grep -vc "instances$" "$FAKE_DIR/calls.log" | awk '{print $1}')"
 ok "control: the fake saw the token on stdin" "$(grep -c "$TOK" "$FAKE_DIR/stdin.log")" "$(grep -c . "$FAKE_DIR/calls.log")"
 ok "the token is never in curl's argv" "$(grep -c "$TOK" "$FAKE_DIR/argv.log")" "0"
 ok "every curl call starts with -q" "$(grep -vc '^-q ' "$FAKE_DIR/argv.log")" "0"
@@ -148,7 +148,7 @@ red0() { # red0 <name> <why> <env...> -- args
 red0 r-ggc "a JSON whose id is ggc-sh" "$TOKV" bash "$SCRIPT" apply "$T/ggc.json"
 red0 r-ggc-w "a JSON whose id is ggc-sh (window-open)" "$TOKV" bash "$SCRIPT" window-open "$T/ggc.json"
 red0 r-src "a wrong source" "$TOKV" bash "$SCRIPT" apply "$T/src.json"
-red0 r-acct "a wrong account id" "$TOKV" CLOUDFLARE_ACCOUNT_ID=fabcb25d9c7eb087110ec474a03e50d2 bash "$SCRIPT" apply
+red0 r-acct "a wrong account id" "$TOKV" CLOUDFLARE_ACCOUNT_ID=32ce15b8adb82f5a85b67d6c46b28177 bash "$SCRIPT" apply
 red0 r-chat "a JSON with chat on" "$TOKV" bash "$SCRIPT" apply "$T/chat.json"
 red0 r-mcp "a JSON with MCP on" "$TOKV" bash "$SCRIPT" apply "$T/mcp.json"
 red0 r-open "a JSON with the endpoint on" "$TOKV" bash "$SCRIPT" apply "$T/open.json"
@@ -166,15 +166,28 @@ for sub in apply window-open window-open-chat window-close status; do
   red0 "r-nogw-$sub" "a JSON without the gateway id ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/nogw.json"
   red0 "r-chatrl-$sub" "a JSON that already holds the chat limit ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/chatrl.json"
 done
-red0 r-acct-chat "a wrong account id (window-open-chat)" "$TOKV" CLOUDFLARE_ACCOUNT_ID=fabcb25d9c7eb087110ec474a03e50d2 bash "$SCRIPT" window-open-chat
+# The production account also holds the AI Search instance ggc-sh (ggc.sh): any JSON that names it is refused with ZERO calls
+# by EVERY subcommand, by id, by source and by authorized host.
+mk ggcsrc 'd["id"]="ggc-sh"; d["source"]="https://ggc.sh"; d["public_endpoint_params"]["authorized_hosts"]=["https://ggc.sh"]'
+for sub in apply window-open window-open-chat window-close status; do
+  red0 "r-ggcid-$sub" "a JSON whose id is ggc-sh ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/ggc.json"
+  red0 "r-ggcsrc-$sub" "a JSON that is the ggc-sh instance of ggc.sh ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/ggcsrc.json"
+  red0 "r-ggchost-$sub" "a JSON authorizing https://ggc.sh ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/host.json"
+  red0 "r-ggcsrc2-$sub" "a JSON whose source is https://ggc.sh ($sub)" "$TOKV" bash "$SCRIPT" "$sub" "$T/src.json"
+done
+red0 r-acct-chat "a wrong account id (window-open-chat)" "$TOKV" CLOUDFLARE_ACCOUNT_ID=32ce15b8adb82f5a85b67d6c46b28177 bash "$SCRIPT" window-open-chat
 red0 r-usage "an unknown subcommand" "$TOKV" bash "$SCRIPT" destroy
 # The refusal names why, so a red for the wrong reason shows.
 ok "red: the ggc-sh refusal names the id" "$(run r-ggc2 "$TOKV" bash "$SCRIPT" apply "$T/ggc.json"; grep -c "id is 'ggc-sh'" <<<"$RUN_OUT")" "1"
-ok "red: the account refusal names CLOUDFLARE_ACCOUNT_ID" "$(run r-acct2 "$TOKV" CLOUDFLARE_ACCOUNT_ID=fabcb25d9c7eb087110ec474a03e50d2 bash "$SCRIPT" status; grep -c CLOUDFLARE_ACCOUNT_ID <<<"$RUN_OUT")" "1"
+ok "red: the account refusal names CLOUDFLARE_ACCOUNT_ID" "$(run r-acct2 "$TOKV" CLOUDFLARE_ACCOUNT_ID=32ce15b8adb82f5a85b67d6c46b28177 bash "$SCRIPT" status; grep -c CLOUDFLARE_ACCOUNT_ID <<<"$RUN_OUT")" "1"
 
 # Red, at the first call: an answer that is not HTTP 200 with success true.
 # The cases below start from an instance that exists, so the refusal is the answer and not a missing instance.
 export FAKE_DIR="$T/seed"; mkdir -p "$FAKE_DIR"; run seed "$TOKV" bash "$SCRIPT" apply; unset FAKE_DIR
+# The same refusal at the answer: an existing instance named ggc-sh (or with the ggc.sh source) is never updated.
+mkdir -p "$T/r-ggc-live"; python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["id"]="ggc-sh"; d["source"]="https://ggc.sh"; json.dump(d, open(sys.argv[2],"w"))' "$T/seed/state.json" "$T/r-ggc-live/state.json"
+run r-ggc-live "$TOKV" bash "$SCRIPT" apply
+ok "red: apply on an instance whose answer is ggc-sh exits non-zero, GET only (no PUT)" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)|$(calls)|$(grep -c '^PUT' "$T/r-ggc-live/calls.log" | tr -d ' ')" "yes|1|0"
 ok "control: the seed instance exists" "$([ -f "$T/seed/state.json" ] && echo yes || echo no)" "yes"
 red1() { # red1 <name> <why> <env...> -- args : exits non-zero and stops (no call after the first)
   local name=$1 why=$2 want=$3; shift 3
