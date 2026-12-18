@@ -2098,6 +2098,13 @@ jobs:
         run: |
           python3 -I tests/ci/readme_conformance_test.py
           python3 -I tests/ci/readme_conformance.py --check README.md docs/results.md
+      - name: Latency run files are strict (#2995)
+        # tests/ci/latency_rows.py is the one reader of docs/results/latency/<tag>.md. The check passes when the
+        # directory is absent (check_dir returns 0 when an ancestor does not exist); an empty file, a bad name,
+        # a symlink or a bad row exits 2. The test plants every refusal shape.
+        run: |
+          python3 -I tests/ci/latency_rows_test.py
+          python3 -I tests/ci/latency_rows.py --check-dir docs/results/latency
       - name: Secret scan
         run: bash tests/ci/secret-scan.sh
       - name: deploy/tests/precheck.sh lists only checks that are ci steps (#1845)
