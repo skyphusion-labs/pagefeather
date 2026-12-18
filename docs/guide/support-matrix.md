@@ -110,7 +110,7 @@ The deploy paths are `deploy/deploy.sh`, `deploy/wfp`, and one-click (the Deploy
 
 ## WooCommerce
 
-**On b-dosql (Free DO, Paid DO, WfP), WooCommerce is for a light storefront.** Under load the site's Durable Object isolate runs out of memory and resets, and writes in flight can be lost. That is a tracked limit with measured counts in [guide/limits.md](limits.md) (#1022). A real store uses approach A on Hyperdrive.
+**On b-dosql (Free DO, Paid DO, WfP), we do not recommend WooCommerce until the write loss is fixed.** Under load the site's Durable Object isolate runs out of memory and resets, and writes in flight can be lost. That is a tracked limit with measured counts in [guide/limits.md](limits.md) (#1022). Any store uses approach A on Hyperdrive.
 
 | feature | Free DO | Paid DO | WfP | Hyperdrive |
 |---|---|---|---|---|

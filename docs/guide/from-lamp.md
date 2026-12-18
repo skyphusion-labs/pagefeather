@@ -104,9 +104,9 @@ bundle ([evidence](../research/site-remote-569.md)). You do not need to do anyth
 
 ## WooCommerce, and the one real limit
 
-WooCommerce runs on `b-dosql`, **including checkout** (measured on Workers Paid: an order places at `x-wasm-mib` 99, with zero memory overflow, `tests/woo.py` green). That measurement is under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). Admin media upload works too. A light-to-moderate store runs on the edge with no container and no external database.
+WooCommerce runs on `b-dosql`, **including checkout** (measured on Workers Paid: an order places at `x-wasm-mib` 99, with zero memory overflow, `tests/woo.py` green). That measurement is under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). Admin media upload works too. Even so, we do not recommend WooCommerce on `b-dosql` until its write-loss defects are fixed: under load it can lose a write. Use approach A for any store.
 
-The one real limit is the Worker isolate: one writer, one region. The limit that binds a site is the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). A blog or a light-to-moderate store fits under that write ceiling. A store with real concurrent traffic should use **approach A** (PHP in a Worker, a managed MySQL through Hyperdrive; see [onboarding.md](onboarding.md)), which scales sideways. A store that outgrows b-dosql can also go to a **VPS** (the standard LAMP stack you already know). The container store path that used to fill that role was retired (#214) because b-dosql proved capable; see the README matrix.
+The one real limit is the Worker isolate: one writer, one region. The limit that binds a site is the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). A blog fits under that write ceiling. We do not recommend WooCommerce on b-dosql until its write-loss defects are fixed ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). Any store should use **approach A** (PHP in a Worker, a managed MySQL through Hyperdrive; see [onboarding.md](onboarding.md)), which scales sideways. A store that outgrows b-dosql can also go to a **VPS** (the standard LAMP stack you already know). The container store path that used to fill that role was retired (#214) because b-dosql proved capable; see the README matrix.
 
 ### Stock numbers on cached pages
 
@@ -189,7 +189,7 @@ You gain:
 
 You give up, or must plan around (stated plainly, because they are real):
 - One routing phase per deployment: a deployment's sites are all on `workers.dev`, or all on custom hostnames; you pick one, you do not mix them.
-- The 128 MiB isolate, one writer, one region: fine for a blog or a light-to-moderate store. A heavily loaded store belongs on approach A (your own MySQL through Hyperdrive) or on a VPS.
+- The 128 MiB isolate, one writer, one region: fine for a blog. Any store belongs on approach A (your own MySQL through Hyperdrive) or on a VPS.
 - Heavy admin screens on a large store can still lose a request (above).
 - You update by rebuilding and redeploying the artifact, not by editing files on a live box. That removes drift, and it is a change of habit.
 
