@@ -54,8 +54,8 @@ rc=$(run FAKE_FAIL_ALL=1)
 check "a fetch that always fails stops the build, nonzero" "$([ "$rc" != 0 ] && echo yes || echo no)" yes
 check "and names the URL it could not fetch" "$(grep -c 'could not fetch https://wordpress.org/wordpress-.*\.zip after 3 attempts' "$T/err")" 1
 check "it tried the URL 3 times, no more" "$(grep -c "$ZIPRE" "$T/calls.d/calls")" 3
-# The fake wrote bytes to -o before each failure, so these can go red (the .part and a half zip are real).
-check "no .part file is left in the cache" "$(find "$cache" -name '*.part' | wc -l | tr -d ' ')" 0
+# The fake wrote bytes to -o before each failure, so these can go red (the temp file and a half zip are real).
+check "no temp file is left in the cache" "$(find "$cache" -type f | wc -l | tr -d ' ')" 0
 check "no half-written zip is left in the cache" "$(find "$cache" -name 'wordpress-*' | wc -l | tr -d ' ')" 0
 
 # #3072 review: a run that got the zip but exhausted retries on the .sha1 must not strand the cache.
@@ -63,8 +63,28 @@ rc=$(run FAKE_FAIL_RE='\.sha1$')
 check "the .sha1 fetch exhausting its retries stops the build, nonzero" "$([ "$rc" != 0 ] && echo yes || echo no)" yes
 check "the zip is in the cache and the .sha1 is not" "$([ -f "$cache/wordpress-7.2.zip" ] && [ ! -e "$cache/wordpress-7.2.zip.sha1" ] && echo yes || echo no)" yes
 rc=$(KEEP=1 run FAKE_SHA1="$WP_SHA1")
-check "a rerun on the same cache fetches the missing .sha1 and passes the sha1 compare" "$(grep -c "is not WP_SHA1" "$T/err")" 0
-check "the rerun fetched only the .sha1, not the zip again" "$(grep -c "$ZIPRE" "$T/calls.d/calls")" 0
+# The cache holds the fake zip bytes, so the rerun passes the sha1 text compare, then shasum fails on the bytes (exit 1).
+check "the rerun exits 1, shasum's failure on the fake zip bytes (not an early exit)" "$rc" 1
+check "the rerun asked for the .sha1 exactly once" "$(grep -c '\.zip\.sha1$' "$T/calls.d/calls")" 1
+check "the rerun asked for the zip zero times" "$(grep -c "$ZIPRE" "$T/calls.d/calls")" 0
+check "the rerun passed the sha1 text compare" "$(grep -c "is not WP_SHA1" "$T/err")" 0
+check "the rerun reached shasum, which reports the mismatch" "$(grep -ci 'did NOT match\|FAILED' "$T/err")" 1
+check "the rerun never reached git" "$(cat "$T/calls.d/git" 2>/dev/null | wc -l | tr -d " ")" 0
+
+# #3072 review: a failed mv is a failure, even where set -e is off (inside `if`).
+cat > "$T/bin/mv" <<'FAKE'
+#!/bin/bash
+[ "${FAKE_MV_FAIL:-0}" = 1 ] && exit 1
+exec /bin/mv "$@"
+FAKE
+chmod +x "$T/bin/mv"
+mkdir -p "$T/mvcase"
+mvrc=$(PATH="$T/bin:$PATH" FAKE_DIR="$T/calls.d" FAKE_MV_FAIL=1 bash -c 'if . "$1"; fetch_retry https://wordpress.org/x.zip "$2/x.zip"; then echo 0; else echo $?; fi' _ "$HERE/fetch-retry.sh" "$T/mvcase" 2> "$T/mverr")
+check "a failing mv makes fetch_retry return 2 under if" "$mvrc" 2
+check "and says it could not move the download" "$(grep -c 'could not move the download' "$T/mverr")" 1
+check "and leaves no file behind" "$(find "$T/mvcase" -type f | wc -l | tr -d ' ')" 0
+mvrc=$(PATH="$T/bin:$PATH" FAKE_DIR="$T/calls.d" bash -c 'if . "$1"; fetch_retry https://wordpress.org/x.zip "$2/x.zip"; then echo 0; else echo $?; fi' _ "$HERE/fetch-retry.sh" "$T/mvcase" 2>/dev/null)
+check "the same call with a working mv returns 0 and publishes the file" "$mvrc$([ -f "$T/mvcase/x.zip" ] && echo f)" 0f
 
 # The sha1 check is not weakened: a served sha1 that is not the pin still fails.
 rc=$(run FAKE_SHA1=feedface)
