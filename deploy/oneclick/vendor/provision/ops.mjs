@@ -658,6 +658,7 @@ export async function installWordPress({
   if (titleHeader) headers['x-site-title'] = titleHeader;
   if (nameHeader) headers['x-site-name'] = nameHeader;
   let last = 'no attempt';
+  let earlierReplyUncertain = false;
   // The short budget (retries) counts every answer except the dispatcher's no-site 404; that one is waited out for
   // noSiteWaitMs from its first answer (#1815). 401, 403, another 404 and 5xx never extend the wait.
   // #2572: on the HTTP path the other answers (404, 5xx, no answer) are waited out for budgetMs from the first try, with the
@@ -679,10 +680,16 @@ export async function installWordPress({
       if (status >= 300 && status < 400) throw new Error(`HTTP ${status}, a redirect; it is never followed (the request carries the site token and the admin password)`);
       noSite = !viaDispatch && await isDispatcherNoSite(res);
       const parsed = await parseInstallResponse(res);
-      if (parsed.ok) return { ...parsed.result, via: viaDispatch ? 'dispatch' : 'http' };
+      if (parsed.ok) return {
+        ...parsed.result,
+        via: viaDispatch ? 'dispatch' : 'http',
+        ...(parsed.result.already && earlierReplyUncertain ? { earlierReplyUncertain } : {}),
+      };
       last = parsed.error;
     } catch (e) { last = (e && e.message) || String(e); }
     if (noSite) { if (firstNoSite === null) firstNoSite = clock.now(); } else others++;
+    // An HTTP install may have committed before it returned an unreadable reply.
+    if (!viaDispatch && (status === 0 || (status >= 200 && status < 300) || status >= 500)) earlierReplyUncertain = true;
     const fatal = status === 401 || status === 403 || (status >= 300 && status < 400);
     const wait = noSite ? intervalMs : delay; // the no-site wait keeps its fixed step (#1815)
     let more;

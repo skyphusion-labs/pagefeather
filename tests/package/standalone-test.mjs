@@ -883,6 +883,46 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('#2366 planetscale (versions off): no /_ocversions call is made by the add, and a missing table is not a failure', !vPs.st.calls.some((c) => c.includes('/_ocversions') && c.startsWith('POST')) && rv3.code === 0, `${rv3.code} ${rv3.err} ${vPs.st.calls.join(' | ')}`);
 }
 
+// An install can write the admin password before its response reaches the CLI.
+{
+  const { installWordPress } = await imp('deploy/provision/ops.mjs');
+  for (const status of [302, 503, 200]) {
+    const path = join(work, `ambiguous-admin-${status}.json`);
+    let attempts = 0, installedPassword, checkedPassword;
+    const siteFetchImpl = async (url, init) => {
+      if (!url.endsWith('/_install') || init.redirect !== 'manual') throw new Error('Unexpected install request.');
+      attempts++;
+      if (attempts === 1) {
+        installedPassword = init.headers['x-admin-password'];
+        return Response.json({ out: 'unreadable install result' });
+      }
+      return Response.json({ out: '{"installed":"already"}' });
+    };
+    const loginFetch = async (url, init) => {
+      if (url !== 'https://blog.acme.workers.dev/wp-login.php' || init.redirect !== 'manual') throw new Error('Unexpected login request.');
+      checkedPassword = new URLSearchParams(init.body).get('pwd');
+      return status === 302
+        ? new Response('', { status: 302, headers: { 'set-cookie': 'wordpress_logged_in_abc=x; path=/', location: '/wp-admin/' } })
+        : new Response('', { status });
+    };
+    const r = await go(['add', '--kind', 'wp', 'blog', '--admin-file', path], makeCf(), { extra: {
+      siteFetchImpl, loginFetch, install: (opts) => installWordPress({ ...opts, intervalMs: 1 }),
+    } });
+    const saved = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).password : null;
+    const exactLogin = attempts === 2 && installedPassword && checkedPassword === installedPassword && saved === (status === 200 ? null : installedPassword);
+    if (status === 200) {
+      ok('ambiguous install reply: a rejected login removes the wrong password file and reports the existing site',
+        r.code === 1 && exactLogin && !existsSync(path) && r.err.includes('database already held WordPress'), `${r.code} ${r.err}`);
+    } else if (status === 302) {
+      ok('ambiguous install reply: the original password logs in and the CLI reports success',
+        r.code === 0 && exactLogin && !r.out.includes('"alreadyInstalled"'), `${r.code} ${r.err}`);
+    } else {
+      ok('ambiguous install reply: an unavailable login leaves the original password file and returns nonzero',
+        r.code === 3 && exactLogin && !r.err.includes('database already held WordPress'), `${r.code} ${r.err}`);
+    }
+  }
+}
+
 // ---- pagefeather#2576: an install that answers "already installed", and the admin login in the check
 {
   const A_ARGS = ['add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'];
