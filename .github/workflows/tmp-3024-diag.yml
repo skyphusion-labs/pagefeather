@@ -1,0 +1,11 @@
+name: tmp-3024-diag
+on:
+  push:
+    branches: ["fix/3024-armcut-int"]
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: diag
+        run: bash tests/conformance/tmp-3024-diag.sh
