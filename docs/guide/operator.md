@@ -207,7 +207,32 @@ files. If an upload may have deployed, repeat the command with `--resume`.
 The CLI verifies the saved Worker ID, attempt tag, and storage before it
 finishes WordPress with the saved credentials. It stops if it cannot verify
 that the upload deployed. Keep the retry files together on the machine where
-you started the install.
+you started the install. Resume requires both `--retry-file` and `--token-file`.
+Keep the original admin file too. For the example above the three retry files
+are `blog.retry.json`, `blog.retry.json.claim` (the Worker ID), and
+`blog.retry.json.upload` (the upload marker).
+
+### Cancel an empty reservation
+
+A failed upload can leave a reserved name. `worker remove` requires a marked
+deployment, so it cannot release an empty reservation. A missing deployment
+can also be temporary. Never clear the upload marker to force another upload.
+
+1. Stop all installers for this name. Wait at least three minutes after the
+   last write. Try `--resume` again if the upload started.
+2. If the reservation still appears empty, check the account and name against
+   the retry file. In Cloudflare, confirm the Worker ID matches the `.claim`
+   file and the only tag is `pagefeather-add-<nonce>` with the retry file's
+   nonce. Verify that the Worker has **no versions and no deployments**.
+   Stop if any check fails or you cannot read the records.
+3. To abandon the attempt, [delete the empty Worker](https://developers.cloudflare.com/api/tooling/workers/delete/)
+   by its saved ID with `cf workers delete <worker_id>` in that account.
+   Check the confirmation before you accept it. Do not force deletion.
+   Verify that the ID and name are gone before starting with new file paths.
+4. Keep the old files private. Check the R2 bucket and KV namespace listed
+   by the failed add. Remove them separately only if they belong to this
+   attempt, are empty and have no other users. Keep the Hyperdrive config
+   and database.
 
 ## A SaaS-zone site (the provisioning CLI)
 

@@ -1124,6 +1124,51 @@ for (const [kind, inventory] of [
     && /already reached the Worker upload/.test(second.err) && failed.writes().length === before, second.err);
 }
 
+{
+  const retry = join(work, 'missing.retry.json');
+  const args = ['add', '--kind', 'wp', 'blog', '--retry-file', retry, '--token-file', retry + '.token',
+    '--admin-file', retry + '.admin'];
+  const cf = makeCf({ failUpload: true });
+  const failed = await go(args, cf);
+  const before = cf.writes().length;
+  const missing = await go([...args, '--resume'], cf);
+  ok('a missing deployment directs the owner to manual abandonment and preserves the attempt',
+    failed.thrown && missing.code === 2 && /abandon.*operator.md/i.test(missing.err)
+    && cf.writes().length === before && missing.installs.length === 0
+    && ['', '.claim', '.upload', '.token', '.admin'].every((suffix) => existsSync(retry + suffix)), missing.err);
+  cf.reservations.get('blog').tags.push(sa.TAG);
+  const uncertain = await go([...args, '--resume'], cf);
+  ok('a marked Worker with unreadable settings gets no abandonment advice',
+    uncertain.code === 2 && !/abandon/i.test(uncertain.err) && cf.writes().length === before);
+}
+
+{
+  const retry = join(work, 'mysql.retry.json');
+  const args = ['add', '--kind', 'a', 'blog', '--hyperdrive', HD, '--placement', 'none',
+    '--retry-file', retry, '--admin-file', retry + '.admin', '--token-file', retry + '.token'];
+  const cf = makeCf();
+  const first = await go(args, cf, { extra: { install: async () => { throw Error('lost install response'); } } });
+  const script = cf.scripts.get('blog');
+  const before = cf.writes().length;
+  const original = script.bindings;
+  for (const [name, bindings] of [
+    ['Hyperdrive ID', original.map((b) => b.name === 'HYPERDRIVE' ? { ...b, id: 'f'.repeat(32) } : b)],
+    ['MEDIA bucket', original.map((b) => b.name === 'MEDIA' ? { ...b, bucket_name: 'another' } : b)],
+    ['OC_KV', original.filter((b) => b.name !== 'OC_KV')],
+    ['Worker kind', [...original, { type: 'durable_object_namespace', class_name: 'PhpRuntime', name: 'PHP' }]],
+  ]) {
+    script.bindings = bindings;
+    const rejected = await go([...args, '--resume'], cf);
+    ok('MySQL resume refuses changed ' + name, rejected.code === 2 && /active Worker bindings/.test(rejected.err)
+      && cf.writes().length === before && rejected.installs.length === 0, rejected.err);
+  }
+  script.bindings = original;
+  const resumed = await go([...args, '--resume'], cf);
+  ok('MySQL resume finishes the saved install without a second upload',
+    first.thrown && resumed.code === 0 && resumed.installs.length === 1
+    && cf.writes().slice(before).every((call) => call.endsWith('/subdomain')), resumed.err);
+}
+
 // #2900: a lost install response leaves the original credentials and deployment.
 {
   const retry = join(work, 'resume.retry.json');

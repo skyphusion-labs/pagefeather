@@ -230,6 +230,7 @@ export async function ownership(ctx, name) {
   const listed = list.some((s) => s && s.id === name);
   if (!listed) {
     if (set.ok) return { state: 'unknown', note: `${name} is not in the Worker list but its settings read answered: the two reads disagree. ${LAG_HINT}` };
+    if (isEmptyReservation(set)) return { state: 'unknown', emptyReservation: true, note: 'no deployment reported' };
     return isAbsentRead(set) ? { state: 'absent' } : { state: 'unknown', note: `${name} is not in the Worker list and its settings read did not confirm that (${why(set)})` };
   }
   const tags = tagsOf(set);
@@ -484,16 +485,14 @@ async function withRetryFile(ctx, a, io, fn) {
       beforeUpload: () => newRetryRecord(submitted, { nonce: state.nonce }),
     });
     if (code === 0) {
-      let leftover = path;
-      try {
-        unlinkRetryFile(path);
-        leftover = submitted;
-        unlinkRetryFile(submitted);
-        leftover = claim;
-        unlinkRetryFile(claim);
-      } catch {
-        const files = leftover === path ? `${path} and ${submitted}` : submitted;
-        io.err(`worker add: the site is installed. Remove these retry files by hand: ${files}.`);
+      const files = [path, submitted];
+      if (workerId || a.tokenFile) files.push(claim);
+      for (const [index, file] of files.entries()) {
+        try { unlinkRetryFile(file); }
+        catch {
+          io.err(`worker add: the site is installed. Remove these retry files by hand: ${files.slice(index).join(', ')}.`);
+          break;
+        }
       }
     }
     return code;
@@ -541,10 +540,14 @@ async function readClaim(ctx, name) {
   return matches[0];
 }
 
+function isEmptyReservation(settings) {
+  return settings.status === 404 && settings.errors.some((e) => e.code === 10222);
+}
+
 async function requireEmptyClaim(ctx, a, retry, id) {
   const worker = requireClaim(await readClaim(ctx, a.name), retry, id);
   const settings = await call(ctx, 'GET', settingsPath(ctx, a.name));
-  if (settings.status !== 404 || !settings.errors.some((e) => e.code === 10222)) {
+  if (!isEmptyReservation(settings)) {
     refuse('Cloudflare could not confirm that the reserved Worker still has no deployment.');
   }
   return worker;
@@ -666,7 +669,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     const next = claimed && !uploadStarted
       ? ' Rerun the same add command with the original retry file to continue.'
       : claimed
-        ? ' If the upload deployed, rerun the same command with --resume to verify and finish it.'
+        ? ' Rerun the same command with --resume to check the deployment and finish it.'
         : ` worker remove ${a.name} deletes a marked Worker; the rest by hand.`;
     const left = made.length ? ` Made before the stop: ${made.join(', ')}.${next}` : '';
     if (e instanceof Refusal) throw new Refusal(`${e.message}${left}`);
@@ -679,8 +682,11 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
 async function resumeInstall(ctx, a, env, io, retry) {
   const requireAttempt = async () => {
     if (!retry.workerId) refuse('Resume needs the saved Worker ID. No Worker was changed.');
-    requireClaim(await readClaim(ctx, a.name), retry);
+    const worker = requireClaim(await readClaim(ctx, a.name), retry);
     const own = await ownership(ctx, a.name);
+    if (own.emptyReservation && worker.tags.length === 1) {
+      refuse('Cloudflare reports no deployment for this reservation. Keep all files and retry --resume after 3 minutes. To abandon an empty reservation, follow docs/guide/operator.md#cancel-an-empty-reservation. No Worker was changed.');
+    }
     if (own.state !== 'ours' || !own.tags.includes(retryTagPrefix + retry.nonce)) {
       refuse('Resume could not verify the uploaded Worker belongs to this attempt. No Worker was changed.');
     }
