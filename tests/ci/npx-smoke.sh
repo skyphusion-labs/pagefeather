@@ -227,6 +227,160 @@ out=$(wfp_list repeat "$kv_id" wfp site list); rc=$?
 check "npx WfP list rejects a repeated cursor" 1 "$rc"
 check "npx WfP list keeps stdout empty on a repeated cursor" '' "$out"
 case "$(cat "$work/err")" in *'repeated cursor'*) echo "PASS WfP list names the pagination error";; *) echo "FAIL WfP list pagination message"; fail=1;; esac
+# Exercise OAuth handoff through the installed bin with a fake Wrangler and API.
+mkdir "$work/fixture-bin"
+cat > "$work/fixture-bin/wrangler" <<'JS'
+#!/usr/bin/env node
+const assert = require('node:assert/strict');
+assert.equal(process.env.CLOUDFLARE_AUTH_USE_KEYRING, 'true');
+assert.equal(process.env.WRANGLER_SEND_METRICS, 'false');
+assert.equal(process.env.WRANGLER_SEND_ERROR_REPORTS, 'false');
+assert.equal(process.env.WRANGLER_WRITE_LOGS, 'false');
+assert.equal(process.env.CLOUDFLARE_API_TOKEN, undefined);
+assert.equal(process.env.BUNNYNET_API_KEY, undefined);
+assert.equal(process.env.NODE_OPTIONS, undefined);
+assert.equal(require('node:fs').readFileSync('wrangler.json', 'utf8'), '{}');
+const args = process.argv.slice(2);
+if (args[1] === 'create') {
+  assert.deepEqual(args, ['auth', 'create', 'fixture', '--config', 'wrangler.json', '--scopes',
+    'account:read', 'workers:write', 'workers_scripts:write', 'workers_kv:write']);
+  assert.ok(process.stdin.isTTY);
+  console.error('fixture interactive sign-in');
+  process.exit(0);
+}
+assert.deepEqual(args, ['auth', 'token', '--json', '--profile', 'fixture', '--config', 'wrangler.json']);
+if (process.env.LANG === 'pf_expired') {
+  console.error('fixture-oauth-value');
+  process.exit(1);
+}
+console.log(JSON.stringify({type: 'oauth', token: 'fixture-oauth-value'}));
+JS
+chmod +x "$work/fixture-bin/wrangler"
+cat > "$work/auth-fetch.mjs" <<'JS'
+import assert from 'node:assert/strict';
+const provisioning = process.env.PF_AUTH_CASE === 'provision';
+const steps = [];
+const account = '/client/v4/accounts/' + '1'.repeat(32);
+const site = account + '/workers/scripts/fixture-blog';
+const ok = (result) => Response.json({success: true, result});
+if (provisioning) {
+  let time = Date.now();
+  Date.now = () => (time += 120000);
+}
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input);
+  const headers = new Headers(init.headers);
+  if (provisioning && url.origin === 'https://fixture-blog.fixture-account.workers.dev') {
+    assert.equal(url.pathname, '/_install');
+    assert.equal(init.method, 'POST');
+    assert.equal(headers.has('authorization'), false);
+    assert.ok(headers.get('x-spike-token'));
+    assert.deepEqual(steps, ['account', 'bucket', 'cache', 'upload', 'route']);
+    return Response.json({out: JSON.stringify({installed: true, user_id: 1})});
+  }
+  assert.equal(url.origin, 'https://api.cloudflare.com');
+  assert.equal(init.redirect, 'error');
+  assert.equal(headers.get('authorization'), 'Bearer fixture-oauth-value');
+  if (url.pathname === '/client/v4/accounts' && init.method === 'GET') {
+    const accounts = [{id: '1'.repeat(32), name: 'Fixture One'}];
+    if (process.env.PF_AUTH_CASE === 'ambiguous') accounts.push({id: '2'.repeat(32), name: 'Fixture Two'});
+    return ok(accounts);
+  }
+  if (url.pathname === account && init.method === 'GET') {
+    if (process.env.PF_AUTH_CASE === 'wrong-account') {
+      return Response.json({success: false, errors: [{message: 'fixture-oauth-value'}]}, {status: 403});
+    }
+    steps.push('account');
+    return ok({id: '1'.repeat(32)});
+  }
+  if (url.pathname === account + '/workers/scripts' && init.method === 'GET') return ok([]);
+  assert.equal(provisioning, true);
+  switch (init.method + ' ' + url.pathname) {
+    case 'GET ' + site + '/settings':
+      if (steps.includes('upload')) return ok({tags: ['pagefeather-standalone']});
+      return Response.json({success: false, errors: [{code: 10007}]}, {status: 404});
+    case 'GET ' + account + '/workers/subdomain':
+      return ok({subdomain: 'fixture-account'});
+    case 'POST ' + account + '/r2/buckets':
+      steps.push('bucket');
+      return ok({});
+    case 'POST ' + account + '/storage/kv/namespaces':
+      steps.push('cache');
+      return ok({id: '2'.repeat(32)});
+    case 'PUT ' + site:
+      steps.push('upload');
+      return ok({});
+    case 'POST ' + site + '/subdomain':
+      steps.push('route');
+      return ok({});
+    default:
+      assert.fail('unexpected provisioning request: ' + init.method + ' ' + url.pathname);
+  }
+};
+JS
+auth_fixture=$(node -p "require('node:url').pathToFileURL(process.argv[1]).href" "$work/auth-fetch.mjs") || exit 1
+private_cli() {
+  env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_API_KEY -u CLOUDFLARE_EMAIL -u ACCOUNT_ID \
+    PATH="$work/fixture-bin:$PATH" BUNNYNET_API_KEY=fixture-unrelated \
+    CLOUDFLARE_ACCOUNT_ID="${PF_AUTH_ACCOUNT-11111111111111111111111111111111}" NODE_OPTIONS="--import=$auth_fixture" \
+    npx --yes "$spec" "$@" 2>"$work/auth-err"
+}
+out=$(private_cli auth status --profile fixture); rc=$?
+check "npx auth status uses the selected local Wrangler profile" 0 "$rc"
+check "npx auth status prints only the confirmed account and profile" '{"provider":"cloudflare","profile":"fixture","accountId":"11111111111111111111111111111111"}' "$out"
+out=$(PF_AUTH_ACCOUNT='' private_cli auth status --profile fixture); rc=$?
+check "npx auth status derives a single visible account" 0 "$rc"
+out=$(PF_AUTH_ACCOUNT='' PF_AUTH_CASE=ambiguous private_cli auth status --profile fixture); rc=$?
+check "npx auth status requires a choice when several accounts are visible" 1 "$rc"
+case "$(cat "$work/auth-err")" in *CLOUDFLARE_ACCOUNT_ID*) echo "PASS ambiguous account names the selection setting";; *) echo "FAIL ambiguous account selection message"; fail=1;; esac
+out=$(private_cli worker --profile fixture list); rc=$?
+check "npx worker list uses the local browser session" 0 "$rc"
+check "npx worker list preserves empty inventory output" '' "$out"
+out=$(PF_AUTH_CASE=wrong-account private_cli auth status --profile fixture); rc=$?
+check "npx auth status rejects an inaccessible account" 1 "$rc"
+check "npx auth status leaves stdout empty on refusal" '' "$out"
+case "$(cat "$work/auth-err")" in *'fixture-oauth-value'*) echo "FAIL Wrangler token was printed"; fail=1;; *'HTTP 403'*) echo "PASS auth status identifies the inaccessible account";; *) echo "FAIL auth status refusal message"; fail=1;; esac
+out=$(LANG=pf_expired private_cli auth status --profile fixture); rc=$?
+check "npx auth status refuses a stale Wrangler session" 1 "$rc"
+case "$(cat "$work/auth-err")" in *'fixture-oauth-value'*) echo "FAIL Wrangler output leaked"; fail=1;; *'auth login'*) echo "PASS expired session guides the operator to login";; *) echo "FAIL stale session message"; fail=1;; esac
+out=$(private_cli auth login --profile fixture </dev/null); rc=$?
+check "npx auth login refuses input without a terminal" 2 "$rc"
+out=$(env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_API_KEY -u CLOUDFLARE_EMAIL -u ACCOUNT_ID \
+  PATH="$work/fixture-bin:$PATH" NODE_OPTIONS="--import=$auth_fixture" CI=false \
+  CLOUDFLARE_ACCOUNT_ID=11111111111111111111111111111111 python3 - "$spec" <<'PYLOGIN'
+import os
+import pty
+import subprocess
+import sys
+
+master, terminal = pty.openpty()
+try:
+    result = subprocess.run(
+        ["npx", "--yes", sys.argv[1], "auth", "login", "--profile", "fixture"],
+        stdin=terminal, stderr=terminal, stdout=subprocess.PIPE, text=True, timeout=30,
+    )
+    os.set_blocking(master, False)
+    try:
+        errors = os.read(master, 8192).decode()
+    except BlockingIOError:
+        errors = ""
+    assert "fixture interactive sign-in" in errors, errors
+    assert "fixture-oauth-value" not in errors + result.stdout, "OAuth value was printed"
+    print(result.stdout, end="")
+    sys.exit(result.returncode)
+finally:
+    os.close(terminal)
+    os.close(master)
+PYLOGIN
+); rc=$?
+check "npx auth login starts provider sign-in only in an interactive terminal" 0 "$rc"
+check "npx auth login returns the verified account after sign-in" '{"provider":"cloudflare","profile":"fixture","accountId":"11111111111111111111111111111111"}' "$out"
+mkdir "$work/local-bundle"
+printf 'export default {};\n' > "$work/local-bundle/index.js"
+out=$(PF_AUTH_CASE=provision BDOSQL_BUNDLE_DIR="$work/local-bundle" \
+  private_cli worker --profile fixture add --kind wp fixture-blog --admin-file "$work/auth-admin.json"); rc=$?
+check "npx worker add provisions WordPress through the verified browser session" 0 "$rc"
+case "$out" in *'https://fixture-blog.fixture-account.workers.dev'*) echo "PASS browser session provisions the expected site";; *) echo "FAIL browser session site result"; cat "$work/auth-err"; fail=1;; esac
 
 # Nothing was written inside the package folder: the npx copy holds exactly the golden list (plus what npm itself adds).
 pkgdir=$(find "$work/npm-cache/_npx" -type d -path '*/node_modules/pagefeather' | head -n 1)
