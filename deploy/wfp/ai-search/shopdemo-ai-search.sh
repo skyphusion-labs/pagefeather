@@ -1,10 +1,13 @@
 #!/bin/bash
 # Create, update and read the shopdemo AI Search instance from shopdemo.ai-search.json (CR skyphusion-labs/fleet-chezmoi#2879).
-#   shopdemo-ai-search.sh apply | window-open | window-close | status  [path-to-json]
+#   shopdemo-ai-search.sh apply | window-open | window-open-chat | window-close | status  [path-to-json]
 # It manages ONE instance in ONE account. The instance id, the origin and the account id are constants below, and the
 # script stops before any API call when the JSON or the account differs (N6): a copy of the ggc-sh contract would
 # otherwise re-point the live store index through the full PUT. The JSON must also keep the demo's safe shape (public
-# endpoint off in the file, chat and MCP disabled, cache off); window-open is the only way to turn the endpoint on.
+# endpoint off in the file, chat and MCP disabled, cache off); window-open is the only way to turn the endpoint on, and
+# window-open-chat (TM-SM1218 A1, N2 amended, N9) is the only way to turn chat on: ONE window, constants below, no argument,
+# no flag, no state file. Only the read-back INSIDE window-open-chat accepts chat on; every other read-back refuses it.
+# The file also pins the generation model and the AI Gateway id (N10), both checked as constants and read back every time.
 # The token is read from SHOPDEMO_AI_SEARCH_TOKEN and goes through the shared retrying helper cf_curl (deploy/lib/cf-api.sh,
 # #2078), which sends it to curl as a config on stdin, never in argv, and never prints it. The helper retries 5xx, 429 and
 # drops (not a POST on 5xx); it returns the last answer as it is, so a retry never turns a non-200 into a success.
@@ -17,6 +20,14 @@ INSTANCE_ID=shopdemo
 ORIGIN=https://shopdemo-sm1218.pftest-75dlo.site
 TEST_ACCOUNT=32ce15b8adb82f5a85b67d6c46b28177
 NAMESPACE=default
+# N10: the generation model and the AI Gateway of the instance. The file must say exactly these; every read-back checks them.
+AI_MODEL=@cf/meta/llama-3.1-8b-instruct-fp8-fast
+GATEWAY_ID=shopdemo-sm1218
+# N9: the chat window. 60 requests per 3,600,000 ms (one hour), sliding, and a close-by 15 minutes after the open. Constants:
+# no argument, environment value or JSON value changes them.
+CHAT_REQUESTS=60
+CHAT_PERIOD_MS=3600000
+CHAT_CLOSE_MINUTES=15
 API=https://api.cloudflare.com/client/v4
 
 dir=$(cd "$(dirname "$0")" && pwd)
@@ -28,8 +39,8 @@ json=${2:-$dir/shopdemo.ai-search.json}
 die() { echo "shopdemo-ai-search: $*" >&2; exit 1; }
 
 case "$cmd" in
-  apply | window-open | window-close | status) ;;
-  *) echo "usage: $0 apply | window-open | window-close | status [path-to-json]" >&2; exit 2 ;;
+  apply | window-open | window-open-chat | window-close | status) ;;
+  *) echo "usage: $0 apply | window-open | window-open-chat | window-close | status [path-to-json]" >&2; exit 2 ;;
 esac
 
 # The account: the constant. CLOUDFLARE_ACCOUNT_ID, when set, must equal it.
@@ -39,12 +50,13 @@ fi
 ACCOUNT=$TEST_ACCOUNT
 [ -f "$json" ] || die "no such file: $json"
 
-# contract <mode> [enabled]: validate the JSON, and for post or put print the request body.
+# contract <mode> [enabled]: validate the JSON, and for post, put or putchat print the request body. putchat is the chat
+# window body: the file with exactly three leaves changed (enabled, chat disabled, rate_limit).
 contract() {
-  python3 -I - "$json" "$INSTANCE_ID" "$ORIGIN" "$@" <<'PY'
+  python3 -I - "$json" "$INSTANCE_ID" "$ORIGIN" "$AI_MODEL" "$GATEWAY_ID" "$CHAT_REQUESTS" "$CHAT_PERIOD_MS" "$@" <<'PY'
 import json, sys
-path, want_id, origin, mode = sys.argv[1:5]
-enabled = sys.argv[5] if len(sys.argv) > 5 else None
+path, want_id, origin, ai_model, gateway_id, chat_req, chat_period, mode = sys.argv[1:9]
+enabled = sys.argv[9] if len(sys.argv) > 9 else None
 try:
     d = json.load(open(path))
 except (OSError, ValueError) as e:
@@ -59,6 +71,10 @@ if d.get("type") != "web-crawler":
     bad("type must be web-crawler")
 if d.get("cache") is not False:
     bad("cache must be false")
+if d.get("ai_search_model") != ai_model:
+    bad("ai_search_model is %r, this script pins %r" % (d.get("ai_search_model"), ai_model))
+if d.get("ai_gateway_id") != gateway_id:
+    bad("ai_gateway_id is %r, this script pins %r" % (d.get("ai_gateway_id"), gateway_id))
 if d.get("rewrite_query") is not False:
     bad("rewrite_query must be false")
 p = d.get("public_endpoint_params")
@@ -83,9 +99,13 @@ if {"field_name": "stock_quantity", "data_type": "number"} not in (d.get("custom
     bad("custom_metadata must hold stock_quantity as number")
 if mode == "check":
     sys.exit(0)
-if enabled is not None:
+if mode == "putchat":
+    p["enabled"] = True
+    p["chat_completions_endpoint"]["disabled"] = False
+    p["rate_limit"] = {"requests": int(chat_req), "period_ms": int(chat_period), "technique": "sliding"}
+elif enabled is not None:
     p["enabled"] = (enabled == "true")
-if mode == "put":
+if mode in ("put", "putchat"):
     d.pop("id")
 print(json.dumps(d))
 PY
@@ -96,7 +116,7 @@ contract check >/dev/null
 [ -n "${SHOPDEMO_AI_SEARCH_TOKEN:+SET}" ] || die "SHOPDEMO_AI_SEARCH_TOKEN is required"
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/shopdemo-ai-search.XXXXXX")
-# A window-open that fails after its PUT was sent can leave the endpoint on (N1): say so on every such exit.
+# A window-open or window-open-chat that fails after its PUT was sent can leave the endpoint on (N1): say so on every such exit.
 put_open=0
 finish() {
   local rc=$?
@@ -139,13 +159,15 @@ except Exception:
   exit 1
 }
 
-# report [want enabled]: print the states from the saved answer; exit 1 when it is not this instance, when chat or MCP is
-# not disabled, or when enabled is not the wanted value.
+# report [want enabled] [chat]: print the states from the saved answer. Exit 1 when it is not this instance, when MCP is not
+# off, when the cache is on, when the model or the gateway is not the pinned one, when enabled is not the wanted value, or
+# when the rate limit is not the expected one. The normal profile also needs chat off and the search limit (60 per 60000 ms
+# sliding). The "chat" profile, used ONLY by window-open-chat, instead needs chat on, enabled true and the chat limit (N9).
 report() {
-  python3 -I - "$T/resp" "$INSTANCE_ID" "${1:-}" <<'PY'
+  python3 -I - "$T/resp" "$INSTANCE_ID" "${1:-}" "${2:-}" "$AI_MODEL" "$GATEWAY_ID" "$CHAT_REQUESTS" "$CHAT_PERIOD_MS" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1])).get("result") or {}
-want_id, want = sys.argv[2], sys.argv[3]
+want_id, want, profile, ai_model, gateway_id, chat_req, chat_period = sys.argv[2:9]
 p = r.get("public_endpoint_params") or {}
 def state(block):
     v = (p.get(block) or {}).get("disabled")
@@ -158,16 +180,34 @@ print("chat:", state("chat_completions_endpoint"))
 print("mcp:", state("mcp"))
 print("rate_limit: %s per %s ms %s" % (rl.get("requests"), rl.get("period_ms"), rl.get("technique")))
 print("cache:", r.get("cache"))
+print("ai_search_model:", r.get("ai_search_model"))
+print("ai_gateway_id:", r.get("ai_gateway_id"))
 print("status:", r.get("status"))
 print("modified_at:", r.get("modified_at"))
 print("public_endpoint_id:", r.get("public_endpoint_id"))
 bad = []
 if r.get("id") != want_id:
     bad.append("the answer is for instance %r" % r.get("id"))
-if state("chat_completions_endpoint") != "off":
-    bad.append("chat is not off")
+if profile == "chat":
+    if state("chat_completions_endpoint") != "on":
+        bad.append("chat is not on")
+    if p.get("enabled") is not True:
+        bad.append("enabled is %s, chat window wants true" % p.get("enabled"))
+    if rl != {"requests": int(chat_req), "period_ms": int(chat_period), "technique": "sliding"}:
+        bad.append("rate_limit is not the chat window limit")
+else:
+    if state("chat_completions_endpoint") != "off":
+        bad.append("chat is not off")
+    if rl != {"requests": 60, "period_ms": 60000, "technique": "sliding"}:
+        bad.append("rate_limit is not 60 per 60000 ms sliding")
 if state("mcp") != "off":
     bad.append("mcp is not off")
+if r.get("cache") is not False:
+    bad.append("cache is not off")
+if r.get("ai_search_model") != ai_model:
+    bad.append("ai_search_model is %r, wanted %r" % (r.get("ai_search_model"), ai_model))
+if r.get("ai_gateway_id") != gateway_id:
+    bad.append("ai_gateway_id is %r, wanted %r" % (r.get("ai_gateway_id"), gateway_id))
 if want and str(p.get("enabled")).lower() != want:
     bad.append("enabled is %s, wanted %s" % (p.get("enabled"), want))
 if bad:
@@ -203,20 +243,28 @@ CHK
     fi
     report
     ;;
-  window-open | window-close)
+  window-open | window-open-chat | window-close)
     want=true
     [ "$cmd" = window-close ] && want=false
-    contract put "$want" > "$T/body"
-    closeby=$(python3 -I -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+    profile=""
+    mins=120
+    if [ "$cmd" = window-open-chat ]; then
+      contract putchat > "$T/body"
+      profile=chat
+      mins=$CHAT_CLOSE_MINUTES
+    else
+      contract put "$want" > "$T/body"
+    fi
+    closeby=$(python3 -I -c 'import datetime, sys; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$mins")
     [ "$want" = true ] && put_open=1
     call PUT "$url" "$T/body"
     need200 "$cmd"
     call GET "$url"
     need200 "$cmd read-back"
     echo "$cmd: read-back"
-    report "$want"
+    report "$want" "$profile"
     if [ "$want" = true ]; then
-      echo "close by: $closeby (2 hours; run window-close at or before this time)"
+      echo "close by: $closeby ($mins minutes; run window-close at or before this time)"
     else
       put_open=0
     fi
