@@ -371,7 +371,7 @@ armdirs() {  # armdirs <script> <out file>: runs the real runarm for each suite 
   [ -n "$rcode" ] || return 1
   ( ROOT=$out.root C=/c PFD=/ O=$T/armo SUB=s ARM_SECS=5 SITE_KIND=$kind; mkdir -p "$O" "$ROOT"; : > "$out" "$out.tier"
     case $kind in b-dosql) PF_TIER_VAL=WfP;; *) PF_TIER_VAL=Hyperdrive;; esac; jobfail() { :; }; eval "$(fn "$sc" site_url)"
-    log() { :; }; site_secrets() { APW=x; STOK=x; }; cp() { :; }; timeout() { shift; "$@"; }
+    log() { :; }; site_secrets() { APW=x; STOK=x; }; cp() { :; }; timeout() { shift 3; "$@"; }
     python3() { case "$*" in *seed.py*) printf x > "$3/creds.env" 2>/dev/null;; esac; return 0; }
     bash() { [ "${2:-}" = run ] && { echo "$3 ${4#$ROOT/}" >> "$out"; echo "$3 $PF_TIER" >> "$out.tier"; }; return 0; }
     eval "$rcode"
@@ -650,7 +650,7 @@ ADDED=""
 . "\$BOX_ROOT/runarm.src"
 SUB=s; ARM_SECS=5; ARMS="$arms"
 ( site_secrets() { APW=x; STOK=x; }
-  timeout() { shift; "\$@"; }
+  timeout() { shift 3; "\$@"; }
   python3() { case "\$*" in *seed.py*) [ $seedok = 1 ] && printf x > "\$3/creds.env";; *summarize*) return $sumrc;; esac; return 0; }
   bash() { if [ "\${2:-}" = run ]; then echo "\$PF_TIER" > "\$BOX_ROOT/pftier.seen"; return $runrc; fi; return 0; }
   cp() { [ $report = 1 ] && printf '{"stats":{"expected":$total,"unexpected":0,"skipped":0,"flaky":0}}' > "\$2"; return 0; }
@@ -1202,7 +1202,23 @@ ok "budget: the default three arms at 36000 is 115200 s, as before" "$([ "$(budg
 ok "budget: wp alone at 36000 is 43200 s" "$([ "$(budget_of 'wp' 36000)" = 43200 ] && echo 0 || echo 1)"
 ok "budget: serial cache wp at ARM_SECS=1800 is 13500 s" "$([ "$(budget_of 'serial cache wp' 1800)" = 13500 ] && echo 0 || echo 1)"
 ok "the job hands \$BUDGET itself to token-expiry.py (structural, ernst #2450 MUST 1)" "$(grep -Fq 'token-expiry.py" --budget "$BUDGET"' "$here/box-job.sh" && echo 0 || echo 1)"
-ok "the suite arm timeout is ARM_SECS (structural)" "$(grep -Fq 'timeout "$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && echo 0 || echo 1)"
+ok "the suite arm timeout is ARM_SECS (structural)" "$(grep -Fq '"$ARM_SECS" bash $C/vps-run.sh run' "$here/box-job.sh" && echo 0 || echo 1)"
+# ca1216 #3024: the cap must let Playwright write its report. Run the REAL runarm time-cap line against a stand-in run script that
+# flushes report.json on INT and dies silently on TERM (what Playwright does, measured with 1.65.1). On TERM there is no report, a cut
+# arm has no stats, and the round reads the cut as a defect.
+capline=$(grep -F 'bash $C/vps-run.sh run $suite' "$here/box-job.sh" | head -1)
+cap_run() {  # cap_run <box-job.sh line>: the line run as the job runs it, ARM_SECS=1; prints the exit code, then whether the report exists
+  local d=$T/cap; rm -rf "$d"; mkdir -p "$d/run" "$d/o"
+  cat > "$d/vps-run.sh" <<'EOT'
+#!/bin/bash
+trap 'echo partial > "$4/report.json"; exit 130' INT
+sleep 30 & wait $!
+EOT
+  ( C=$d; O=$d/o; label=wp; suite=wp; W=$d/w; R=$d/run; arm_tier=WfP; ARM_SECS=1; eval "$1" ); echo "$?"; [ -s "$d/run/report.json" ] && echo report || echo noreport
+}
+capout=$(cap_run "$capline")
+ok "the time cap: the arm is cut with exit 124 and its report is written (INT flushes it)" "$([ "$(echo "$capout" | sed -n 1p)" = 124 ] && [ "$(echo "$capout" | sed -n 2p)" = report ] && echo 0 || echo 1)"
+ok "MUTANT the cap sends TERM (timeout's default): no report, the control for the line above" "$(m=$(cap_run "$(echo "$capline" | sed 's/ --signal=INT//')"); [ "$(echo "$m" | sed -n 2p)" = noreport ] && echo 0 || echo 1)"
 
 echo "-- pq1210 (#2101): DB_CLOCK_TICK and the serial arm, approach-a only; refused before any API call"
 for v in on off; do
