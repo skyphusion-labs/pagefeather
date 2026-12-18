@@ -15,6 +15,12 @@ We use two names, as on [Start here](start-here.md):
 
 **We recommend Azure Database for MySQL.** It has triggers, so the object cache versions stay on. **PlanetScale is a supported option, and it is slower.** One Cloudflare bill, but about twice the queries a page ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). The cause is measured: it has no triggers, so `OBJECT_CACHE_VERSIONS` is off ([table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097)). Measured on 2026-12-12 ([#2300 pair](https://github.com/skyphusion-labs/pagefeather/issues/2300#issuecomment-7650106841), raw data #2323): the same WordPress arm made a mean of 31 statements a request on Azure (median 22) and 62 on PlanetScale (median 49). Time per statement was about the same. Its setup is integrated (Cloudflare bills it, and the onboarding step makes it), and it has a primary and 2 replicas with automatic failover. Your own MySQL, reached through Hyperdrive, is the other path on this page. Put the database in the same region as the Worker's placement. Details and sources: [limits](limits.md#which-tier-and-the-b-dosql-limits).
 
+## Latency
+
+<!-- latency:begin run=none -->
+No automated run has measured this yet. Latency is being worked on, and it is one reason Pagefeather is alpha.
+<!-- latency:end -->
+
 ## 1. How do I install it?
 
 ### What you need
