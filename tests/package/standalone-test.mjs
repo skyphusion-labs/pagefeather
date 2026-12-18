@@ -948,6 +948,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('CI set: a red check withholds the first-failure text (the SQL is not printed, "withheld" is)', rci.code === 1 && /withheld/.test(rci.err) && !rci.err.includes('SECRETROW'), rci.err);
   const noci = makeCf(); const rnoci = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], noci, { env: { ...baseEnv, CI: '', GITHUB_ACTIONS: '' }, extra: { checkFetch: failSite().fetchImpl } });
   ok('CI not set: the cut first-failure text is printed (the instrument can say both)', rnoci.code === 1 && rnoci.err.includes('SECRETROW') && !/withheld/.test(rnoci.err), rnoci.err);
+  // Kind a has no default token file, so it is the add that can fail with no token saved: the hint names the worker commands.
+  const nt = makeCf(); const rnt = await go([...A0, '--hyperdrive', HD, '--placement', 'none'], nt, { extra: { install: async () => { throw new Error('boom'); } } });
+  ok('a failed --kind a install with no --token-file names the worker commands, not the site group commands',
+    rnt.thrown && /worker remove mystore, then worker add --kind a mystore/.test(rnt.thrown.message) && !/site remove|site add/.test(rnt.thrown.message), `${rnt.thrown && rnt.thrown.message}`);
   const late = makeCf(); const rlate = await go([...A0, '--hyperdrive', HD, '--placement', 'none', '--token-file', join(work, 'late.token')], late, { extra: { checkFetch: makeSite({ noSite: true }).fetchImpl, checkWaitMs: 5 } });
   ok('the wait for the site is logged on stderr (site check: GET / after ...)', /site check: GET \/ after/.test(rlate.err), rlate.err);
   ok('the rerun hint says the doctor is in a clone, not the npm package', /from a clone of the repository/.test(rlate.err), rlate.err);
