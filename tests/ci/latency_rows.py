@@ -47,7 +47,7 @@ _HEADER = re.compile(
     r"mode (round|canary), (0|[1-9][0-9]{0,5}) s per step", re.ASCII)
 _TABLE_HEAD = "| Tier | Route | Clients | p50 ms | p95 ms | Requests | 4xx | 5xx | Timeouts | State |"
 _TABLE_SEP = "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
-_INT = re.compile(r"0|[1-9][0-9]*", re.ASCII)
+_INT = re.compile(r"0|[1-9][0-9]{0,5}", re.ASCII)  # 6 digits: the largest legal value is 120000; int() never sees a long text
 _FILE_NAME = re.compile(r"(cq[a-z0-9]{4})\.md", re.ASCII)
 _FIELDS = ("p50", "p95", "requests", "e4xx", "e5xx", "timeouts")
 _CELL_ORDER = [(t, r, c) for t in TIERS for r in ROUTES for c in CLIENTS]
@@ -140,9 +140,9 @@ def parse_text(data):
     step_s = int(step)
     if step_s < 1 or step_s > STEP_MAX_S:
         raise RowError("BAD_STEP", 1)
-    if len(lines) < 3 or lines[1] != _TABLE_HEAD:
+    if len(lines) < 2 or lines[1] != _TABLE_HEAD:
         raise RowError("BAD_TABLE_HEAD", 2)
-    if lines[2] != _TABLE_SEP:
+    if len(lines) < 3 or lines[2] != _TABLE_SEP:
         raise RowError("BAD_TABLE_HEAD", 3)
     cells = {}
     first_line = {}
@@ -186,10 +186,14 @@ def render_file(run):
         raise RowError("BAD_RUN", 0)
     out = ["# Latency run %s: date %s, main %s, mode %s, %d s per step" % (tag, date, sha, mode, step_s),
            _TABLE_HEAD, _TABLE_SEP]
+    if not isinstance(cells, dict) or any(k not in _CELL_ORDER for k in cells):
+        raise RowError("BAD_RUN", 0)
     for key in _CELL_ORDER:
-        if not isinstance(cells, dict) or key not in cells:
+        if key not in cells:
             continue
         cell = cells[key]
+        if not isinstance(cell, dict):
+            raise RowError("BAD_RUN", 0)
         state = cell.get("state")
         if state == MEASURED:
             vals = [cell.get(f) for f in _FIELDS]
@@ -245,6 +249,8 @@ def _read_entry(latency_dir, tag):
         raise RowError("NOT_REGULAR", 0)
     if st.st_size > MAX_BYTES:
         raise RowError("TOO_LARGE", 0)
+    if tag + ".md" not in os.listdir(latency_dir):  # a disk that ignores case would open another name
+        raise RowError("NOT_FOUND", 0)
     real = os.path.realpath(path)
     if os.path.dirname(real) != os.path.realpath(latency_dir) or os.path.basename(real) != tag + ".md":
         raise RowError("OUTSIDE_DIR", 0)
@@ -277,12 +283,12 @@ def parse_file(repo_root, tag):
 def check_dir(path):
     """Parse every entry of a latency dir. Returns the number of files read. An absent dir is fine (0). A bad name,
     a subdir, a symlink, an empty file or any bad row raises RowError, with the tag in `tag` when the name was valid."""
-    parts = [p for p in path.split(os.sep) if p not in ("", ".")]
-    if ".." in parts:
+    if ".." in path.split(os.sep):
         raise RowError("BAD_DIR", 0)
+    path = os.path.normpath(path)  # folds //, /./ and a trailing /. so the root is cut from a clean path
     want = LATENCY_DIR.split("/")
-    if parts[-len(want):] == want:
-        root = path[:len(path.rstrip(os.sep)) - len(LATENCY_DIR)] or "."
+    if path.split(os.sep)[-len(want):] == want:
+        root = path[:-len(LATENCY_DIR)] or "."
         if not _check_chain(root):
             return 0
     elif _lstat_dir(path) is None:

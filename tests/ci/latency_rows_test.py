@@ -89,7 +89,11 @@ ok("MUST19 leading zero", row_refused(measured(p50="007"), "BAD_INTEGER"))
 ok("MUST19 plus sign", row_refused(measured(p50="+5"), "BAD_INTEGER"))
 ok("MUST19 empty cell", row_refused(measured(p50=""), "BAD_INTEGER"))
 ok("MUST19 Arabic-Indic digit", refused(good1.replace(b"112 | 240", "\u0661\u0662 | 240".encode("utf-8"), 1), "NOT_ASCII", 4))
-ok("MUST19 8 digits", row_refused(measured(p50="12345678", p95="12345678"), "OUT_OF_RANGE"))
+ok("MUST19 8 digits", row_refused(measured(p50="12345678", p95="12345678"), "BAD_INTEGER"))
+ok("MUST19 7 digits", row_refused(measured(p50="1000000", p95="1000000"), "BAD_INTEGER"))
+ok("MUST19 6 digits over the range", row_refused(measured(p50="999999", p95="999999"), "OUT_OF_RANGE"))
+ok("MUST19 5000 digits is a RowError, not a ValueError", row_refused(measured(p50="9" * 5000, p95="9" * 5000), "BAD_INTEGER"))
+ok("MUST19 4301 digits", row_refused(measured(p50="9" * 4301, p95="9" * 4301), "BAD_INTEGER"))
 ok("MUST19 p50 over MS_MAX", row_refused(measured(p50="120001", p95="120001"), "OUT_OF_RANGE"))
 ok("MUST19 p50 at MS_MAX is fine", lr.parse_text(doc([measured(p50="120000", p95="120000")] + tier_rows()[1:])) is not None)
 ok("MUST19 p50 above p95", row_refused(measured(p50="241", p95="240"), "P50_OVER_P95"))
@@ -117,7 +121,8 @@ ok("row without its edge bars", row_refused(measured()[2:], "BAD_ROW"))
 ok("row with a space after the last bar", row_refused(measured() + " ", "BAD_ROW"))
 ok("empty file", refused(b"", "EMPTY"))
 ok("only header and table head, no rows", refused(("\n".join([HEAD, TH, TS]) + "\n").encode(), "NO_ROWS"))
-ok("header only", refused((HEAD + "\n").encode(), "BAD_TABLE_HEAD"))
+ok("header only", refused((HEAD + "\n").encode(), "BAD_TABLE_HEAD", 2))
+ok("no separator line reports line 3", refused(("\n".join([HEAD, TH]) + "\n").encode(), "BAD_TABLE_HEAD", 3))
 ok("high bit byte", refused(good1.replace(b"browse", b"br\xc3\xb6wse", 1), "NOT_ASCII", 4))
 ok("not bytes", refused("text", "NOT_BYTES"))
 ok("size over 16384", refused(good1 + b"#" * 16384, "TOO_LARGE"))
@@ -192,6 +197,9 @@ ok("render refuses a text number", _raises(lambda: lr.render_file(dict(r, cells=
 ok("render refuses a state with a newline", _raises(lambda: lr.render_file(dict(r, cells={("p-approach-a", "browse", 1): dict(cell, state="MEASURED\n| x")}))))
 ok("render refuses a tag with a newline", _raises(lambda: lr.render_file(dict(r, tag="cq7k2m\nx"))))
 ok("render refuses a mode with text", _raises(lambda: lr.render_file(dict(r, mode="round\n"))))
+ok("render refuses an unknown cell key (clients as text)", _raises(lambda: lr.render_file(dict(r, cells=dict(list(r["cells"].items()) + [(("w-kind-a", "browse", "100"), cell)])))))
+ok("render refuses a cell that is not a dict", _raises(lambda: lr.render_file(dict(r, cells=dict(list(r["cells"].items())[:-1] + [(("p-approach-a", "uncached", 100), None)])))))
+ok("render refuses cells that are not a dict", _raises(lambda: lr.render_file(dict(r, cells=[]))))
 ok("render refuses an incomplete tier", _raises(lambda: lr.render_file(dict(r, cells={k: v for k, v in r["cells"].items() if k[1:] != ("cached", 1)}))))
 bad_cells = {k: (dict(v, p50=999, p95=1) if k == ("p-approach-a", "browse", 1) else v) for k, v in r["cells"].items()}
 ok("render refuses an invalid number set", _raises(lambda: lr.render_file(dict(r, cells=bad_cells))))
@@ -337,12 +345,30 @@ with tempfile.TemporaryDirectory() as d:
     ok("CLI a bad row exits 2 with its line", rc == 2 and "BAD_INTEGER" in err and "cq9999 at line 4" in err)
     rc, out, err = bad_dir("mismatch", mk=lambda b: put("cq9999.md", good1, b))
     ok("CLI header tag different from the name exits 2", rc == 2 and "TAG_MISMATCH" in err)
+    # F1: other spellings of the same dir must read the same files
+    sp = os.path.join(d, "sp")
+    spl = os.path.join(sp, "docs", "results", "latency")
+    os.makedirs(spl)
+    put("cq7k2m.md", b"garbage\n", base=spl)
+    for name, arg in (("trailing dot", spl + "/."), ("double slash", sp + "/docs//results/latency"), ("dot part", sp + "/docs/./results/latency"),
+                      ("trailing slashes", spl + "//"), ("dot first", sp + "/./docs/results/latency")):
+        rc, out, err = cli("--check-dir", arg)
+        ok("F1 --check-dir with a bad file, spelling: " + name, rc == 2 and "cq7k2m" in err and "BAD_HEADER" in err)
+    os.chdir(sp)
+    for name, arg in (("relative trailing dot", "docs/results/latency/."), ("relative double slash", "docs//results/latency"),
+                      ("relative dot part", "docs/./results/latency"), ("relative ./ start", "./docs/results/latency")):
+        rc, out, err = cli("--check-dir", arg)
+        ok("F1 --check-dir with a bad file, spelling: " + name, rc == 2 and "BAD_HEADER" in err)
+    os.chdir(here)
+    # F2: a long integer is a refusal with exit 2 and no traceback
+    rc, out, err = bad_dir("longint", mk=lambda b: put("cq9999.md", good1.replace(b"cq7k2m", b"cq9999").replace(b"112", b"9" * 5000, 1), b))
+    ok("F2 CLI 5000 digit cell exits 2, names tag and line 4, no traceback", rc == 2 and "BAD_INTEGER in file cq9999 at line 4" in err and "Traceback" not in err and out == "")
     # MUST 27 through the CLI
     for t in TOX:
         hostile = good1.replace(b"cq7k2m", b"cq9999").replace(b"112", t.encode(), 1)
         rc, out, err = bad_dir("host" + str(TOX.index(t)), mk=lambda b, h=hostile: put("cq9999.md", h, b))
         ok("MUST27 CLI prints no hostile byte (%s)" % t[:12], rc == 2 and "::" not in out + err and "hunter2" not in out + err and "pwned" not in out + err)
-        rc, out, err = bad_dir("hostn" + str(TOX.index(t)), mk=lambda b, n=t: put(n.replace(":", "_") + ".md", b"x", b))
+        rc, out, err = bad_dir("hostn" + str(TOX.index(t)), mk=lambda b, n=t: put(n + ".md", b"x", b))
         ok("MUST27 CLI prints no hostile file name (%s)" % t[:12], rc == 2 and "::" not in out + err and "hunter2" not in out + err and "pwned" not in out + err)
 
 # source check: the module names none of the dangerous calls
