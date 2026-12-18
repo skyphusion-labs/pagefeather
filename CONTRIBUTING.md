@@ -107,15 +107,16 @@ The subject says what changed. The body says why.
 
 ## Checks
 
-Run `deploy/tests/precheck.sh` before each push. It runs a set of fast checks offline.
-The full suite runs on the pull request. Its commands are in [the CI workflow](.github/workflows/ci.yml).
+Run `deploy/tests/precheck.sh` before each push. It runs a few fast checks offline, in seconds.
+The full suite runs in GitHub Actions on the pull request. Its commands are in [the CI workflow](.github/workflows/ci.yml).
 
-Before you push, open the workflow at your branch head. Find the steps that cover the
-files you changed and run their `run:` commands from the repository root. Use the setup
-steps in the same job if a command needs a tool or fixture. For example, the workflow
-runs `bash deploy/tests/serving-version-test.sh` for live-site code redeploys and
-`bash deploy/wfp/tests/obs-redact-site-test.sh` for site log redaction. Both run outside
-precheck.
+You give your own time to this project. Your machine, money and electricity should not run our
+tests too. So you do not need to run slow suites on your machine. That means mutation runs, box tests,
+render tests and long suites. GitHub Actions runs them on your pull request, and the
+maintainers read the results and tell you about any finding. To test the files you changed, run only the one or
+two targeted test scripts that cover them, for example
+`bash deploy/tests/serving-version-test.sh` for live-site code redeploys or
+`bash deploy/wfp/tests/obs-redact-site-test.sh` for site log redaction.
 
 These commands cover syntax and the PHP dialect:
 
