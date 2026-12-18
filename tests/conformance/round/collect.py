@@ -171,7 +171,12 @@ def run_collect(store, ops, now, *, log_kept=None):
                 continue
             if ent[stem]["state"] == "kept":
                 details = _kept_details(stem, cs["boxes"][stem]["teardown"])
-                line = " ".join(["COLLECT kept", stem] + ["%s=%s" % pair for pair in details])
+                pairs = []
+                for item, code in details:
+                    pairs.append((item, code))
+                    if item == "cf" and code == "CF_NOT_CLEAN" and "cf" in td.details.get(stem, {}):
+                        pairs.append(("detail", T.kept_detail(td.details[stem]["cf"])))
+                line = " ".join(["COLLECT kept", stem] + ["%s=%s" % pair for pair in pairs])
                 log_kept(line[:300])
             if stem in errors:
                 log_kept(_error_line(stem, "step", *errors[stem]))

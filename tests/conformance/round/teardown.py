@@ -20,6 +20,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import kinds as K  # noqa: E402
+import logsafe as LS  # noqa: E402
 
 RETRY_LIMIT = 3
 # ARM deletes a firewall rule asynchronously (202), so the read-back right after the DELETE can still answer 200 (#2927, seen live on canary 2). The read-back polls within the
@@ -42,6 +43,11 @@ KEPT_CODES = frozenset({
 
 def kept_code(code, fallback):
     return code if isinstance(code, str) and code in KEPT_CODES else fallback
+
+
+def kept_detail(detail):
+    """The fixed words behind a kept code (pagefeather#3086). Anything that is not lowercase words, digits and hyphens under the logsafe cap reads `other` (fail closed)."""
+    return detail if isinstance(detail, str) and LS.DETAIL_RE.fullmatch(detail) else "other"
 
 
 def _kept(code):
@@ -70,6 +76,7 @@ class Teardown:
         self.ops, self.stems, self.protected = ops, frozenset(stems), frozenset(protected_tokens)
         self.sleep = sleep
         self.errors = {}
+        self.details = {}   # stem -> {item: fixed words}; this pass only, never saved to the checkpoint
         for s in self.stems:
             if K.STEM_RE.fullmatch(s) is None:
                 raise ValueError("a stem of the record is not in the grammar")   # a verified record holds only grammar stems; this is a second look
@@ -228,6 +235,7 @@ class Teardown:
     def _cf_clean(self, stem):
         r = self.ops.cf_sweep(stem)
         if not isinstance(r, dict) or not r.get("clean"):
+            self.details.setdefault(stem, {})["cf"] = kept_detail(r.get("detail") if isinstance(r, dict) else None)
             raise Kept("CF_NOT_CLEAN")
         return "gone"
 

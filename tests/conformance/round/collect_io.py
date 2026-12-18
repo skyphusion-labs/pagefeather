@@ -268,7 +268,10 @@ class BrokerOps:
 
     def cf_sweep(self, stem):
         self.lane(stem)
-        return {"clean": bool(self.b.diff_and_sweep(sweep=True, stem=stem).get("clean"))}
+        rep = self.b.diff_and_sweep(sweep=True, stem=stem)
+        if rep.get("clean"):
+            return {"clean": True}
+        return {"clean": False, "detail": self.b.baseline_refusal_code(rep)}   # fixed words only (MUST 25e); pagefeather#3086
 
     def creds_status(self, stem):
         self.lane(stem)
