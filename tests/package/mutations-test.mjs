@@ -102,11 +102,16 @@ mutant('the old main guard (url equals file://argv1)', 'main-guard-test.mjs', [[
 const SA = 'standalone-test.mjs';
 const SF = 'deploy/provision/standalone.mjs';
 mutant('worker: the name rule is not applied in parseArgs (R6)', SA, [[SF, "  checkName(o.name);\n  if (verb === 'add') {", "  if (verb === 'add') {"]]);
-mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (own.state !== 'absent') {\n    refuse(`worker add:", "  if (false) {\n    refuse(`worker add:"]]);
+mutant('worker add: writes over a Worker that exists (R2)', SA, [[SF, "  if (!claimed && own.state !== 'absent') {\n    refuse(`worker add:", "  if (false) {\n    refuse(`worker add:"]]);
 mutant('worker: any non-OK tags read counts as absent (absence is unproven)', SA, [[SF, "const isAbsentRead = (r) => r.status === 404 && !!r.json && Array.isArray(r.json.errors) && r.json.errors.some((e) => e.code === 10007);", "const isAbsentRead = (r) => !r.ok;"]]);
 mutant('worker wp loads the approach-A pin instead of its own', SA, [[SF, 'fetchReleaseBundle({ kind, env, fetchImpl:', 'fetchReleaseBundle({ env, fetchImpl:']]);
 mutant('worker remove never follows the next inventory page', SA, [[SF, 'if (morePages) {', 'if (false) {']]);
 mutant('worker remove ignores Pages R2 bindings', SA, [[SF, "bindings.push({ type: 'r2_bucket', bucket_name: bucket.name });", 'void bucket;']]);
+mutant('worker resume ignores the saved immutable Worker ID', SA, [[SF,
+  '(id && worker.id !== id)', 'false']]);
+mutant('worker resume accepts another reservation', SA, [[SF,
+  "!worker.tags.includes(retryTagPrefix + retry.nonce)", 'false']]);
+
 mutant('worker retry rejects its own lost bucket response', SA, [[SF, 'if (b.created !== true && !retry) refuse(', 'if (b.created !== true) refuse(']]);
 mutant('worker retry never records the Worker upload', SA, [[SF, '    retry?.beforeUpload();', '    void retry;']]);
 mutant('worker doctor accepts a broken homepage', SA, [[SF, 'healthy = homepageStatus >= 200 && homepageStatus < 300;', 'healthy = true;']]);
@@ -192,7 +197,7 @@ mutant('worker add: the admin file is made only after the first request (not fir
 mutant('worker add: the path in the JSON is not the one given', SA, [[SF, "passwordFile: a.adminFile }", "passwordFile: resolve(a.name + '.admin.json') }"]]);
 mutant('worker add: a before-install failure leaves its admin file', SA, [[SF, '    else { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }', '    else { /* mutant leaves the unused file */ }']]);
 mutant('worker add: an uncertain install deletes its admin file', SA, [[SF, "    if (installStarted) io.err(", "    if (false) io.err("]]);
-mutant('worker add: retry cleanup turns a successful install into a failed command', SA, [[SF, '        const files = leftover === path', "        throw new Error('cleanup failed');\n        const files = leftover === path"]]);
+mutant('worker add: retry cleanup turns a successful install into a failed command', SA, [[SF, '          io.err(`worker add: the site is installed. Remove these retry files', "          throw new Error('cleanup failed');\n          io.err(`worker add: the site is installed. Remove these retry files"]]);
 mutant('worker add: the default admin file is not ./<name>.admin.json', SA, [[SF, "o.adminFile || `${o.name}.admin.json`", "o.adminFile || `${o.name}.pw`"]]);
 
 mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import { randomBytes } from 'node:crypto';", "import { randomBytes } from 'node:crypto';\nimport { spawn } from 'node:child_process';"]]);

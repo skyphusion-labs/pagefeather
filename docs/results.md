@@ -1445,3 +1445,19 @@ Limits of the paired medians. Block-to-block variance is larger than the serial 
 The measured checkout requests did not read either persistent cache. This run does not reproduce a cache-driven checkout advantage under the tested group setting. The result covers the tested checkout flow, cache group, and up to four concurrent shoppers.
 
 [Raw checkout samples and controls](results-raw/azure-checkout-load-2026-12-17.json)
+
+## Standalone npm install resume (#2900)
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| SQLite install response interrupted | Workers Paid with Durable Object SQLite and R2 | 2026-12-17 | 4.107.0 | `worker add --kind wp --retry-file ... --token-file ... --admin-file ...`, then the same command with `--resume`, from tarball SHA-256 `5c72163b841d6cc47e56fa3503fa88655955179991cc8cb0b74b9314a546f7fd` (CLI base `cc0d3f42`, published 0.5.0 engine pin). The harness changed the provider's successful install response to HTTP 403 before the CLI received it. | The first command failed after WordPress installed. Resume verified the original Worker and admin login, kept both credential files byte for byte, and cleared the retry records. A separate public request found the `hello-world` post. Provider reads verified removal of the test Worker, R2 bucket, KV cache, and Durable Object. |
+| Azure MySQL install response interrupted ([CR #2931](https://github.com/skyphusion-labs/pagefeather/issues/2931)) | Workers Paid with Hyperdrive and Azure Database for MySQL B1ms, East US | 2026-12-18 | 4.107.0 | `worker add --kind a <name> --hyperdrive <id> --placement azure:eastus --retry-file <file> --token-file <file> --admin-file <file>`, then the same command with `--resume`. Node 26.15.0. Tarball SHA-256 `38f17c267097dc7bff817cfc92e9eb6e6c2603a989421c5215938589693d9181` (CLI `0bb0d979`, published 0.5.0 engine pin). | WordPress reported a successful install. The driver replaced that response with HTTP 403. The CLI reported the resume command. Resume verified admin login, kept the credential files byte for byte, and cleared the retry files. The Worker deployment and Hyperdrive binding were identical before and after. A separate public request read the default WordPress post. |
+
+## npm CLI first run and partial removal (2026-12-18)
+
+Both runs used Node 26.15.0, a disposable site on workers.dev, and packed source with the published 0.5.0 engine pin.
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| npm SQLite first run (#2930) | Workers Paid | 2026-12-18 | 4.107.0 | `pagefeather worker add <name>` from package source `88a9c36c` | Exit 0. Both default credential files had mode 600. A public request to `/wp-json/wp/v2/posts?slug=hello-world` returned the default post. |
+| npm partial removal (#2929) | Workers Paid | 2026-12-18 | 4.107.0 | `pagefeather worker remove <name> --delete-data --report <file>`, then `pagefeather worker remove-status <name> --report <file>` from package source `2d8d10bd` | Injected HTTP 403 on the Pages project inventory read only. The first command removed the Worker, kept the R2 bucket and KV namespace, and exited 3. Real provider reads in the status command found the Worker absent and both resources present. It exited 3. Independent Cloudflare reads confirmed cleanup, including the Durable Object. |

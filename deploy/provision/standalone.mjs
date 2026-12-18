@@ -1,7 +1,7 @@
 // `pagefeather worker add|remove|update|list` (pagefeather#2230, epic #1751, design #2183): one site as its OWN Worker on the
 // caller's account. No dispatch namespace, no site map, no clone, no child process (so no token ever reaches a child, ernst T1 to T3).
 //
-// STATE LIVES ON THE ACCOUNT, NOTHING ELSE (#2183 question 3). The ownership record is a Worker tag, `pagefeather-standalone`,
+// WORKER OWNERSHIP LIVES ON THE ACCOUNT (#2183 question 3). The ownership record is a Worker tag, `pagefeather-standalone`,
 // written in the upload metadata and READ BACK before add returns. It is read from the Worker's SETTINGS (GET .../scripts/{name}/settings,
 // the `tags` field) and written with PATCH .../settings. The plain-script `.../tags` route is not in the published API (it exists only
 // under dispatch namespaces), so this module never calls it. `remove` and `update` act only on a Worker whose tag list is
@@ -80,6 +80,7 @@ export const USAGE = 'usage: pagefeather worker add <name>   (built-in SQLite wi
   + '       pagefeather worker list\n'
   + '       pagefeather worker doctor [<name>] [--kind wp|a]\n'
   + 'A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.\n'
+  + 'To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.\n'
   + 'A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:\n'
   + '  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)\n'
   + '  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).\n'
@@ -107,7 +108,8 @@ export function parseArgs(argv) {
     let a = rest[i]; let val;
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
     if (eq > 0) { val = a.slice(eq + 1); a = a.slice(0, eq); }
-    if (a === '--delete-data' && verb === 'remove' && val === undefined) o.deleteData = true;
+    if (a === '--resume' && verb === 'add' && val === undefined && !o.resume) o.resume = true;
+    else if (a === '--delete-data' && verb === 'remove' && val === undefined) o.deleteData = true;
     else if (a === '--planetscale' && verb === 'add' && val === undefined) o.planetscale = true;
     else if (a === '--sample-store' && verb === 'add') refuse('--sample-store is not available through the package: the sample store is a maintainer fixture that a clone cannot fetch (#2173). The command never loads it. Nothing was run.');
     else if (takes.includes(a)) {
@@ -131,6 +133,7 @@ export function parseArgs(argv) {
       o.tokenFile ||= `${o.name}.token`;
     }
     if (o.kind !== 'wp' && o.kind !== 'a') refuse(`add needs --kind wp (b-dosql, Free or Paid) or --kind a (approach A, Paid).\n${USAGE}`);
+    if (o.resume && (!o.retryFile || !o.tokenFile)) refuse('--resume needs the original --retry-file and --token-file. Pass the original --admin-file if you set one.');
     if (o.retryFile) {
       if (o.planetscale) refuse('--retry-file requires an existing Hyperdrive config for kind a. PlanetScale creation has its own recovery.');
       o.retryFile = resolve(o.retryFile);
@@ -238,6 +241,7 @@ export async function ownership(ctx, name) {
   const listed = list.some((s) => s && s.id === name);
   if (!listed) {
     if (set.ok) return { state: 'unknown', note: `${name} is not in the Worker list but its settings read answered: the two reads disagree. ${LAG_HINT}` };
+    if (isEmptyReservation(set)) return { state: 'unknown', emptyReservation: true, note: 'no deployment reported' };
     return isAbsentRead(set) ? { state: 'absent' } : { state: 'unknown', note: `${name} is not in the Worker list and its settings read did not confirm that (${why(set)})` };
   }
   const tags = tagsOf(set);
@@ -258,6 +262,12 @@ function requireOurs(own, verb, name) {
 // The finish text of the `site` group tells the user to run site remove and site add; for `worker` the commands are these.
 const installFinishHint = (name, hostname, tokenFile, kind) => (tokenFile ? siteFinishHint(name, hostname, tokenFile)
   : `The site token was not saved (no --token-file) and cannot be read back from the Worker, so the install cannot be finished by hand. Remove the site and add it again with a token file: worker remove ${name}${kind === 'wp' ? ' --delete-data' : ''}, then worker add --kind ${kind} ${name} ... --token-file <new file>.`);
+
+function resumeCommand(a) {
+  const quote = (path) => "'" + String(path).replaceAll("'", "'\\''") + "'";
+  const database = a.kind === 'a' ? ` --hyperdrive ${a.hyperdrive} --placement ${a.placement}` : '';
+  return `pagefeather worker add --kind ${a.kind} ${a.name}${database} --retry-file ${quote(a.retryFile)} --token-file ${quote(a.tokenFile)} --admin-file ${quote(a.adminFile)} --resume`;
+}
 
 // R4 keys on the PhpRuntime Durable Object: a Worker that holds one holds its database inside it. A Worker with the class AND a
 // Hyperdrive binding is neither kind `add` makes, so it is null (remove and update refuse); it is never read as approach A.
@@ -416,15 +426,19 @@ function newRetryRecord(path, value) {
   } finally { closeSync(fd); }
 }
 
-function readRetryRecord(path) {
+function readPrivateRetryFile(path) {
   const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | fsConstants.O_NOFOLLOW);
   try {
     const file = fstatSync(fd);
-    if (!file.isFile() || (file.mode & 0o077) || file.size > 1024) refuse('The retry file must be a small private regular file.');
-    const text = readFileSync(fd, 'utf8');
-    try { return JSON.parse(text); }
-    catch { refuse('The retry file is not valid JSON. Its contents were withheld.'); }
+    if (!file.isFile() || (file.mode & 0o077) || file.size > 1024) refuse('Expected a small private regular retry or credential file.');
+    return readFileSync(fd, 'utf8');
   } finally { closeSync(fd); }
+}
+
+function readRetryRecord(path) {
+  const text = readPrivateRetryFile(path);
+  try { return JSON.parse(text); }
+  catch { refuse('The retry file is not valid JSON. Its contents were withheld.'); }
 }
 
 const retryNonce = /^[a-f0-9]{20}$/;
@@ -438,17 +452,17 @@ function unlinkRetryFile(path) {
 async function withRetryFile(ctx, a, io, fn) {
   if (!a.retryFile) return fn(null);
   const path = a.retryFile;
-  const lock = `${path}.lock`, submitted = `${path}.upload`;
+  const lock = `${path}.lock`, submitted = `${path}.upload`, claim = `${path}.claim`;
   try { newRetryRecord(lock, { pid: process.pid }); }
   catch (e) {
     if (e.code === 'EEXIST') refuse(`Retry file ${path} is locked. Check that the recorded process has stopped before clearing ${lock}.`);
     throw e;
   }
   try {
-    try {
-      readRetryRecord(submitted);
-      refuse(`Retry file ${path} already reached the Worker upload. Inspect the Worker and its install before starting another add.`);
-    } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    let marker;
+    try { marker = readRetryRecord(submitted); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (marker && !a.resume) refuse(`Retry file ${path} already reached the Worker upload. Run the same worker add command with --resume to inspect and finish a saved install.`);
 
     let state;
     const target = { account: ctx.acct, name: a.name, kind: a.kind, hyperdrive: a.hyperdrive, placement: a.placement };
@@ -459,23 +473,37 @@ async function withRetryFile(ctx, a, io, fn) {
       }
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
-      state = { ...target, nonce: randomBytes(10).toString('hex') };
+      if (a.resume) refuse('Resume needs the original retry file. No Worker was changed.');
+      state = { ...target, nonce: randomBytes(10).toString('hex'),
+        adminFile: resolve(a.adminFile), tokenFile: a.tokenFile ? resolve(a.tokenFile) : '' };
       newRetryRecord(path, state);
     }
 
+    if (a.resume && (marker?.nonce !== state.nonce || state.adminFile !== resolve(a.adminFile)
+        || state.tokenFile !== resolve(a.tokenFile))) {
+      refuse('Resume needs the original upload record and credential file paths. No Worker was changed.');
+    }
+    let workerId;
+    try {
+      const saved = readRetryRecord(claim);
+      if (saved?.nonce !== state.nonce || !HYPERDRIVE_ID_RE.test(saved.id || '')) refuse('The saved Worker reservation could not be verified.');
+      workerId = saved.id;
+    } catch (e) { if (e.code !== 'ENOENT') throw e; }
     const code = await fn({
-      nonce: state.nonce,
+      nonce: state.nonce, workerId,
+      reserve: Boolean(a.tokenFile && state.tokenFile),
+      saveClaim: (id) => newRetryRecord(claim, { id, nonce: state.nonce }),
       beforeUpload: () => newRetryRecord(submitted, { nonce: state.nonce }),
     });
     if (code === 0) {
-      let leftover = path;
-      try {
-        unlinkRetryFile(path);
-        leftover = submitted;
-        unlinkRetryFile(submitted);
-      } catch {
-        const files = leftover === path ? `${path} and ${submitted}` : submitted;
-        io.err(`worker add: the site is installed. Remove these retry files by hand: ${files}.`);
+      const files = [path, submitted];
+      if (workerId || a.tokenFile) files.push(claim);
+      for (const [index, file] of files.entries()) {
+        try { unlinkRetryFile(file); }
+        catch {
+          io.err(`worker add: the site is installed. Remove these retry files by hand: ${files.slice(index).join(', ')}.`);
+          break;
+        }
       }
     }
     return code;
@@ -485,6 +513,7 @@ async function withRetryFile(ctx, a, io, fn) {
 }
 
 async function addCmd(ctx, a, env, io) {
+  if (a.resume) return withRetryFile(ctx, a, io, (retry) => resumeInstall(ctx, a, env, io, retry));
   const adminPassword = genSecret(16);
   const fd = openAdminFile(a.adminFile);
   try { writeSync(fd, `${JSON.stringify({ user: 'admin', password: adminPassword, site: a.name })}\n`); }
@@ -499,10 +528,40 @@ async function addCmd(ctx, a, env, io) {
   try {
     return await withRetryFile(ctx, a, io, (retry) => addRun(ctx, a, env, io, adminPassword, retry, onInstallStart));
   } catch (e) {
-    if (installStarted) io.err(`worker add: keep ${a.adminFile}; WordPress may have received that password.`);
+    if (installStarted) io.err(`worker add: keep ${a.adminFile}; the saved attempt or WordPress may need that password.`);
     else { try { unlinkSync(a.adminFile); } catch { /* it is gone */ } }
     throw e;
   }
+}
+
+function requireClaim(worker, retry, id = retry.workerId) {
+  if (!worker || !HYPERDRIVE_ID_RE.test(worker.id || '') || (id && worker.id !== id) ||
+      !Array.isArray(worker.tags) || !worker.tags.includes(retryTagPrefix + retry.nonce)) {
+    refuse('The Worker name is reserved by another attempt or the reservation could not be verified.');
+  }
+  return worker;
+}
+
+async function readClaim(ctx, name) {
+  // The provider can return other Workers even when a name is supplied.
+  // Complete the inventory before using an exact name as an ownership proof.
+  const rows = await listInventory(ctx, `/accounts/${ctx.acct}/workers/workers?per_page=100`);
+  const matches = rows?.filter((worker) => worker?.name === name);
+  if (!matches || matches.length > 1) refuse('Cloudflare could not confirm the exact Worker reservation.');
+  return matches[0];
+}
+
+function isEmptyReservation(settings) {
+  return settings.status === 404 && settings.errors.some((e) => e.code === 10222);
+}
+
+async function requireEmptyClaim(ctx, a, retry, id) {
+  const worker = requireClaim(await readClaim(ctx, a.name), retry, id);
+  const settings = await call(ctx, 'GET', settingsPath(ctx, a.name));
+  if (!isEmptyReservation(settings)) {
+    refuse('Cloudflare could not confirm that the reserved Worker still has no deployment.');
+  }
+  return worker;
 }
 
 async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
@@ -510,7 +569,10 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   const nowOf = io.now || Date.now;
   const own = await ownership(ctx, a.name);
   const firstRead = nowOf();
-  if (own.state !== 'absent') {
+  let claimed = retry?.reserve ? await readClaim(ctx, a.name) : undefined;
+  if (claimed) claimed = requireClaim(claimed, retry);
+  if (retry?.workerId && !claimed) refuse('The original Worker reservation is missing. No Worker was changed.');
+  if (!claimed && own.state !== 'absent') {
     refuse(`worker add: ${own.state === 'ours' ? `${a.name} already exists and is a Pagefeather site (use worker update, or worker remove first)` : own.state === 'foreign' ? `a Worker named ${a.name} already exists and was not made by pagefeather worker add (no ${TAG} mark). It is never overwritten. Pick another <name>` : `the account could not confirm that no Worker named ${a.name} exists (${own.note}). Add never writes on an answer that is not a clean absence`}. Nothing was made.`);
   }
   if (a.kind === 'a') { // P1: the first WRITE of the command, before any bucket, namespace or script
@@ -535,6 +597,20 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       hyperdriveId = onboarded.hyperdrive_id; provider = 'planetscale'; sqlMode = onboarded.sql_mode || undefined;
       if (!placementText) placementText = PLACEMENT_REGION_RE.test(String(onboarded.placement || '')) ? onboarded.placement : 'none';
       made.push(`Hyperdrive config ${hyperdriveId}`);
+    }
+    if (retry?.reserve) {
+      if (!claimed) {
+        const created = await call(ctx, 'POST', `/accounts/${ctx.acct}/workers/workers`, {
+          name: a.name, tags: [retryTagPrefix + retry.nonce],
+        });
+        // The reply may be lost after Cloudflare accepts the reservation.
+        // Read the exact name and require the attempt tag before making storage.
+        claimed = await requireEmptyClaim(ctx, a, retry, created.ok ? created.result?.id : undefined);
+      } else {
+        await requireEmptyClaim(ctx, a, retry, claimed.id);
+      }
+      if (!retry.workerId) retry.saveClaim(claimed.id);
+      made.push(`reserved Worker ${a.name}`);
     }
     const bucket = retryName(mediaBucketFor(a.name), retry?.nonce);
     const b = await createR2Bucket(ctx, bucket);
@@ -577,34 +653,99 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
     if (limits) metadata.limits = limits;
     // R2: absence is proven only by two "absent" reads at least ABSENT_GAP_MS apart (the account flaps for ~2 minutes after a write
     // and one 404 proves nothing). The second read is right before the write; if the work above took less than the gap, wait it out.
-    const wait = ABSENT_GAP_MS - (nowOf() - firstRead);
-    if (wait > 0) { err(`worker add: waiting ${Math.ceil(wait / 1000)} s so that "no Worker named ${a.name}" is read twice, ${ABSENT_GAP_MS / 1000} s apart (the account answers inconsistently for about 2 minutes after a write).`); await sleepOf(io)(wait); }
-    const again = await ownership(ctx, a.name);
-    if (again.state !== 'absent') refuse(`worker add: a Worker named ${a.name} appeared (or could not be confirmed absent: ${again.state}) while the add was running (${again.note || 'second read'}). It is never overwritten. Pick another <name>.`);
-    err(`worker add: ${a.name} read absent twice, ${Math.round((nowOf() - firstRead) / 1000)} s apart.`);
+    if (claimed) {
+      await requireEmptyClaim(ctx, a, retry, claimed.id);
+    } else {
+      const wait = ABSENT_GAP_MS - (nowOf() - firstRead);
+      if (wait > 0) { err(`worker add: waiting ${Math.ceil(wait / 1000)} s so that "no Worker named ${a.name}" is read twice, ${ABSENT_GAP_MS / 1000} s apart (the account answers inconsistently for about 2 minutes after a write).`); await sleepOf(io)(wait); }
+      const again = await ownership(ctx, a.name);
+      if (again.state !== 'absent') refuse(`worker add: a Worker named ${a.name} appeared (or could not be confirmed absent: ${again.state}) while the add was running (${again.note || 'second read'}). It is never overwritten. Pick another <name>.`);
+      err(`worker add: ${a.name} read absent twice, ${Math.round((nowOf() - firstRead) / 1000)} s apart.`);
+    }
     await applyPacks(ctx, a.name, remote, metadata, io, err);
+    if (claimed) await requireEmptyClaim(ctx, a, retry, claimed.id);
     retry?.beforeUpload();
+    if (retry && fd !== null) onInstallStart(); // the uploaded token and intended password must survive a lost reply.
     uploadStarted = true;
     const up = await call(ctx, 'PUT', `/accounts/${ctx.acct}/workers/scripts/${a.name}`, buildScriptForm(metadata, bundle.modules));
     if (!up.ok) throw opError('worker add upload', a.name, up);
     made.push(`Worker ${a.name}`);
+    if (claimed) requireClaim(await readClaim(ctx, a.name), retry, claimed.id);
     await ensureMark(ctx, io, a.name, metadata.exports, metadata.tags);
     await enableWorkersDevSubdomain(ctx, a.name);
   } catch (e) {
     // A token file is removed only when the upload never started: after that it is the only copy of a live site's token (as in site add, #1802).
     if (fd !== null && !uploadStarted) { try { unlinkSync(a.tokenFile); } catch { /* it is gone or was never made */ } }
     if (e instanceof Refusal && made.length === 0) throw e;
-    const left = made.length ? ` Made before the stop: ${made.join(', ')}. worker remove ${a.name} deletes a marked Worker; the rest by hand.` : '';
+    const next = claimed && !uploadStarted
+      ? ' Rerun the same add command with the original retry file to continue.'
+      : claimed
+        ? ' Rerun the same command with --resume to check the deployment and finish it.'
+        : ` worker remove ${a.name} deletes a marked Worker; the rest by hand.`;
+    const left = made.length ? ` Made before the stop: ${made.join(', ')}.${next}` : '';
     if (e instanceof Refusal) throw new Refusal(`${e.message}${left}`);
     e.message = `${e.message}${left}`;
     throw e;
   }
+  return finishAdd(a, env, io, { sub, origin, spike, adminPassword, versionsOn, onboarded, onInstallStart });
+}
+
+async function resumeInstall(ctx, a, env, io, retry) {
+  const requireAttempt = async () => {
+    if (!retry.workerId) refuse('Resume needs the saved Worker ID. No Worker was changed.');
+    const worker = requireClaim(await readClaim(ctx, a.name), retry);
+    const own = await ownership(ctx, a.name);
+    if (own.emptyReservation && worker.tags.length === 1) {
+      refuse('Cloudflare reports no deployment for this reservation. Keep all files and retry --resume after 3 minutes. To abandon an empty reservation, follow docs/guide/operator.md#cancel-an-empty-reservation. No Worker was changed.');
+    }
+    if (own.state !== 'ours' || !own.tags.includes(retryTagPrefix + retry.nonce)) {
+      refuse('Resume could not verify the uploaded Worker belongs to this attempt. No Worker was changed.');
+    }
+  };
+  await requireAttempt();
+  const active = await activeWorkerVersion(ctx, a.name, 'worker resume');
+  const bucket = retryName(mediaBucketFor(a.name), retry.nonce);
+  const kvTitle = retryName(ocKvTitleFor(a.name), retry.nonce);
+  const bindings = active.bindings;
+  const kv = bindings.find((b) => b.name === 'OC_KV' && b.type === 'kv_namespace');
+  if (kindOf(bindings) !== a.kind ||
+      !bindings.some((b) => b.name === 'MEDIA' && b.type === 'r2_bucket' && b.bucket_name === bucket) ||
+      !kv?.namespace_id || (a.kind === 'a' &&
+      !bindings.some((b) => b.name === 'HYPERDRIVE' && b.type === 'hyperdrive' && b.id === a.hyperdrive))) {
+    refuse('Resume refused because the active Worker bindings do not match the saved target.');
+  }
+  const media = await call(ctx, 'GET', `/accounts/${ctx.acct}/r2/buckets/${bucket}`);
+  const cache = await call(ctx, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces/${encodeURIComponent(kv.namespace_id)}`);
+  if (!media.ok || media.result?.name !== bucket || !cache.ok || cache.result?.title !== kvTitle) {
+    refuse('Resume could not verify the original media bucket and cache namespace.');
+  }
+  const admin = readRetryRecord(a.adminFile);
+  const spike = readPrivateRetryFile(a.tokenFile).trim();
+  if (admin?.user !== 'admin' || admin.site !== a.name || typeof admin.password !== 'string' ||
+      !/^[A-Za-z0-9_-]{12,128}$/.test(admin.password) || !/^[A-Za-z0-9_-]{16,128}$/.test(spike)) {
+    refuse('Resume needs the original private token and admin files.');
+  }
+  const sub = await readSubdomain(ctx);
+  const origin = `https://${a.name}.${sub}.workers.dev`;
+  await requireAttempt();
+  if ((await activeWorkerVersion(ctx, a.name, 'worker resume')).id !== active.id) {
+    refuse('The active version changed while the retry was being checked. No Worker was changed.');
+  }
+  await enableWorkersDevSubdomain(ctx, a.name);
+  return finishAdd(a, env, io, { sub, origin, spike, adminPassword: admin.password,
+    versionsOn: versionsFlagOn(bindings), onInstallStart: () => {} });
+}
+
+async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versionsOn, onboarded, onInstallStart }) {
+  const { out, err } = io;
   let installed = null;
   try {
     onInstallStart();
     installed = await (io.install || installWordPress)({ hostname: `${a.name}.${sub}.workers.dev`, scriptName: a.name, spikeToken: spike, adminPassword, siteName: a.name, title: env.SITE_TITLE || undefined, fetchImpl: io.siteFetchImpl || globalThis.fetch, log: err });
   } catch (e) {
-    throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind)}`);
+    const hint = a.retryFile && a.tokenFile ? `Verify and finish the saved install with: ${resumeCommand(a)}`
+      : installFinishHint(a.name, `${a.name}.${sub}.workers.dev`, a.tokenFile, a.kind);
+    throw new Error(`the site ${origin} was made and marked, but the WordPress install did not finish (${e && e.message}). ${hint}`);
   }
   // pagefeather#2366: an approach-A site with OBJECT_CACHE_VERSIONS=on gets its versions table here, as provision.mjs does (#734). Before this
   // the standalone door never made it, and the check below only WARNed on "no table", so the summary said passed on an Azure site with no table.
@@ -619,7 +760,11 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   // token is the one generated above (in memory; the check sends it only in the x-spike-token header of a request to this site's own origin).
   // pagefeather#2576: "already installed" means the database held WordPress before this run, so the password generated above was never set.
   // The file that holds it is removed (a password that is not the site's must not sit there), and the run ends non-zero below.
-  const already = Boolean(installed && installed.already);
+  if (a.resume && installed?.already) {
+    const login = await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch });
+    if (!login.ok) refuse('WordPress is already installed. Resume could not verify the saved admin login, so the retry and credential files were kept.');
+  }
+  const already = Boolean(installed && installed.already && !a.resume);
   let fileLeft = false; // the admin file still holds a password that does not work (the removal failed)
   if (already) { try { (io.removeFile || unlinkSync)(a.adminFile); } catch (e) { if (!e || e.code !== 'ENOENT') fileLeft = true; } }
   let check = null;
