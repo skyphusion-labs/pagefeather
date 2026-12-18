@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 GEN = os.path.join(HERE, "latency_block.py")
 PAGES = ("docs/guide/start-here.md", "docs/guide/start-paid.md", "docs/guide/start-here-mysql.md")
 fails = 0
+BASE = None
 
 
 def ok(name, cond):
@@ -64,7 +65,7 @@ def wr(d, text, i=0):
 
 
 def fresh(pin="cq7k2m", runs=None):
-    d = tempfile.mkdtemp(prefix="lb-")
+    d = tempfile.mkdtemp(prefix="lb-", dir=BASE)
     make_root(d, pin, {"cq7k2m": good_run()} if runs is None else runs)
     rc, out = run(d)
     assert rc == 0, out
@@ -72,8 +73,7 @@ def fresh(pin="cq7k2m", runs=None):
 
 
 with tempfile.TemporaryDirectory() as base:
-    os.environ["TMPDIR"] = base
-    tempfile.tempdir = base
+    BASE = base
 
     d = fresh()
     rc, out = run(d, "--check")
@@ -139,11 +139,11 @@ with tempfile.TemporaryDirectory() as base:
 
     # MUST 27: pins that name a path
     for pin in ("../../../etc/passwd", "cq7k2m/../x", "CQ7K2M", "cq" + "a" * 198, "cq7k2", "cq7k2m ", "cq7k2m.md", "", "NONE"):
-        d2 = tempfile.mkdtemp(prefix="lb-")
+        d2 = tempfile.mkdtemp(prefix="lb-", dir=BASE)
         make_root(d2, pin, {"cq7k2m": good_run()})
         rc, out = run(d2, "--check")
         ok("MUST 27: pin %r is exit 2" % pin[:20], rc == 2 and (pin not in out or pin in ("cq7k2m", "NONE") or len(pin) < 3))
-    d2 = tempfile.mkdtemp(prefix="lb-")
+    d2 = tempfile.mkdtemp(prefix="lb-", dir=BASE)
     make_root(d2, "../../../etc/passwd", {})
     rc, out = run(d2)
     ok("MUST 27: the write mode refuses a path pin and reads nothing", rc == 2 and "passwd" not in out and "etc" not in out)
@@ -164,7 +164,7 @@ with tempfile.TemporaryDirectory() as base:
     ok("MUST 27: a marker that holds a workflow command prints none of it", rc == 2 and "::" not in out and "error" not in out)
 
     # MUST 30: pin to an absent run is exit 2, not an empty block
-    d2 = tempfile.mkdtemp(prefix="lb-")
+    d2 = tempfile.mkdtemp(prefix="lb-", dir=BASE)
     make_root(d2, "cqzzzz", {"cq7k2m": good_run()})
     rc, out = run(d2, "--check")
     ok("MUST 30: a pin to an absent run file is exit 2", rc == 2)
@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory() as base:
     ok("MUST 30: that block checks green", rc == 0)
 
     # MUST 30: run=none
-    d2 = tempfile.mkdtemp(prefix="lb-")
+    d2 = tempfile.mkdtemp(prefix="lb-", dir=BASE)
     make_root(d2, "none", {"cq7k2m": good_run()})
     rc, out = run(d2)
     t = rd(d2)
@@ -223,6 +223,10 @@ with tempfile.TemporaryDirectory() as base:
     os.symlink(pg + ".real", pg)
     rc, out = run(d4, "--check")
     ok("MUST 16: a symlinked page is exit 2", rc == 2)
+    d6 = fresh()
+    os.remove(os.path.join(d6, *PAGES[1].split("/")))
+    rc, out = run(d6, "--check")
+    ok("a missing page is exit 2", rc == 2 and "Traceback" not in out)
     d5 = fresh()
     big = os.path.join(d5, "docs", "results", "latency", "cq7k2m.md")
     open(big, "w").write(good_run() + "x" * 20000)
