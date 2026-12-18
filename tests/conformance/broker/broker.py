@@ -1712,11 +1712,17 @@ _HEX40 = _HEX40[:40]
 # The marker is exempt only with a tail that cannot carry a leftover secret: redact.py stops a
 # value at , ; & ) } ] and whitespace, so a byte other than those (or a run of them followed by
 # a non-space byte) means the redactor masked only the head of a longer value. Fail closed.
-_MARKER_TAIL = rb"(?:[,;})\]]*(?:\s|\Z)|&[\w.%\[\]-]+=)"
+_MARKER_BOUND = rb"[,;})\]]*(?:\s|\Z)"
 # A QUOTED marker also takes compact JSON and object dumps: after the closing quote, one or more of , } ] and then a quote or an opening bracket
 # (so {"password":"***","user":"x"} and [{"password":"***"},{"password":"***"}] are clean). Cost, stated: a quoted value that holds its own quote, then , } or ], then a
-# quote or bracket ("abc","def") leaves a tail that passes; the same class as "abc", "def", which _MARKER_TAIL already accepts.
+# quote or bracket ("abc","def") leaves a tail that passes; the same class as "abc", "def", which _MARKER_BOUND already accepts.
 _QUOTED_MARKER_JSON_TAIL = rb"[,}\]]+(?:\\?['\"]|[{\[])"
+# pagefeather#2972: the marker is the WHOLE value and redact.py stopped there. Its value ends at " ' whitespace , ; & } ] ) or a backslash (SECRET_KV), and the known-value mask
+# (mask_values) replaces a value wherever it stands. So the marker is also followed by: a closing double quote of the string that holds it (a command line in JSON:
+# "--password=***"), the same quote escaped (\"), a full stop that ends the line, or a closing HTML tag (</code>). Each counts only when a closed boundary follows (the same
+# boundary as above, or compact JSON), so a leftover value after the byte still hits: ***"x, ***. x, ***\x, ***<b>x. A single quote is NOT in the set.
+_MARKER_CLOSE = rb"(?:\\?\"|\.(?=\r?\n|\Z)|(?:</?[A-Za-z][A-Za-z0-9]*>)+)"
+_MARKER_TAIL = rb"(?:" + _MARKER_BOUND + rb"|&[\w.%\[\]-]+=|[,;})\]]*" + _MARKER_CLOSE + rb"(?:" + _MARKER_BOUND + rb"|" + _QUOTED_MARKER_JSON_TAIL + rb"))"
 _ASSIGN_NOT_MARKER = rb"(?!(?:(?P<quote>\\?['\"])\*\*\*(?P=quote)(?:" + _MARKER_TAIL + rb"|" + _QUOTED_MARKER_JSON_TAIL + rb")|\*\*\*" + _MARKER_TAIL + rb"))"
 # (family, regex, flags, planted positive controls). Every positive control must
 # hit its own family, and every negative control below must miss, before release.
@@ -1757,7 +1763,8 @@ FAMILIES = [
       b"MYSQL_PWD=***,g3h2794c", b"DB_PASSWORD: ***;eb5YYZg", b"db_passwd=***&d666Zcdh0Z", b"password=***)hunter2secret", b"password=***}efghijkl",
       b"password='***'tail", b"password='***'defghijk'", b"""DB_PASSWORD='***'"hunter2" """, b"password='****'", b"password='**'", b'"password": "****"',
       b"password=***,,x", b"password=***&x",
-      b"password=***' x", b"password=***. x", b"password=***&a,b=c", b"password=***&a/b=c"]),
+      b"password=***' x", b"password=***. x", b"password=***&a,b=c", b"password=***&a/b=c",
+      b'password=***"hunter2', b'password=***]"x', b"password=***\\x", b'password=***.hunter2', b"password=***<b>hunter2", b'password=abc"', b"password=abc]", b"password=abc."]),
     # R3 (SHOULD 14): the gap is BOUNDED ({0,40}) and may not run through another mysql word, so each start costs O(1) tokens: a 2 MB line of repeated "mysql " scans in well under a second
     # (the unbounded gap was quadratic: 64 kB took 8.3 s). A start at an earlier mysql adds nothing a later start does not find. The space form --password <value> is a hit too.
     ("mysql-cli-password", rb"\bmysql\w*(?=[ \t])(?:[ \t]+(?!mysql\w*(?:[ \t]|$))\S+){0,40}?[ \t]+(?:-p\S|--password[ \t]+\S)", 0,
@@ -1779,6 +1786,9 @@ PATTERN_NEGATIVE_CONTROLS = {
         b"--password=***", b"?password=***&mode=test", b"password=*** next", b"password=***,",
         b'{"password":"***","user":"x"}', b'data: \'{"username":"admin","password":"***"}\',', rb'{"body":"{\"password\":\"***\"}"}', b'[{"password":"***"},{"password":"***"}]',
         b"password=***;", b"password=***}", b"password=***)", b"password=***\nnext",
+        # pagefeather#2972: the marker as the whole value before a byte redact.py stops at, one control per byte and form
+        b'{"cmd":"mysql --password=***"}', b'["mysql","--password=***"]', b'{"args":["x password=***]"]}', rb'{"cmd":"mysql --password=***\" -u x"}',
+        b"wrong password=***.\n", b"wrong password=***.", b"<code>password=***</code>\n", b"<p>--password=***</p>",
     ],
     "php-define-password": [b"define('DB_PASSWORD', '***');", b'define("DB_PASSWORD","***");'],
 }
@@ -1826,13 +1836,53 @@ def fam_regexes():
     return [(n, re.compile(rx, fl)) for n, rx, fl, _ in FAMILIES]
 
 
-def scan_patterns(data, fams=None):
+# pagefeather#2972 diagnostic: for a hit of a password family, the CLASS of the byte after the run of asterisks that the match ended on (a fixed word, never a byte of the
+# data, never a value). "value" means the match did not end on a marker, so it is a real-looking value. The next canary reads this in the COLLECT summary and so proves
+# which form of marker is left, without a box output ever being read.
+NEXT_FAMILIES = ("password-assign", "az-admin-password-assign", "php-define-password")
+NEXT_CLASSES = ("quote", "squote", "bracket", "backslash", "dot", "lt", "comma", "semi", "amp", "space", "eol", "other", "value")
+_NEXT_MAP = {ord('"'): "quote", ord("'"): "squote", ord("]"): "bracket", ord("}"): "bracket", ord(")"): "bracket", ord("["): "bracket", ord("{"): "bracket", ord("("): "bracket",
+             ord("\\"): "backslash", ord("."): "dot", ord("<"): "lt", ord(","): "comma", ord(";"): "semi", ord("&"): "amp", ord(" "): "space", ord("\t"): "space",
+             ord("\n"): "eol", ord("\r"): "eol"}
+
+
+def next_class(data, end):
+    """The fixed class word of the byte after the asterisks that end a match at `end`; "value" when the match did not end on an asterisk."""
+    if data[end - 1:end] != b"*":
+        return "value"
+    while end < len(data) and data[end] == 0x2A:
+        end += 1
+    if end >= len(data):
+        return "eol"
+    return _NEXT_MAP.get(data[end], "other")
+
+
+def scan_patterns(data, fams=None, nxt=None):
     out = {}
     for n, rx in (fams or fam_regexes()):
-        c = len(rx.findall(data))
+        if nxt is not None and n in NEXT_FAMILIES:
+            ms = list(rx.finditer(data))
+            c = len(ms)
+            for m in ms:
+                k = next_class(data, m.end())
+                nxt.setdefault(n, {})
+                nxt[n][k] = nxt[n].get(k, 0) + 1
+        else:
+            c = len(rx.findall(data))
         if c:
             out[n] = c
     return out
+
+
+def add_patterns(d, fams, pat, rec):
+    """Count the pattern hits of d into pat, and the next-byte classes of the password families into rec["pattern_next"] (fixed words and counts only)."""
+    nxt = {}
+    for k, c in scan_patterns(d, fams, nxt).items():
+        pat[k] = pat.get(k, 0) + c
+    for fam, classes in nxt.items():
+        dst = rec.setdefault("pattern_next", {}).setdefault(fam, {})
+        for k, c in classes.items():
+            dst[k] = dst.get(k, 0) + c
 
 
 def pattern_controls_ok(families=None):
@@ -1914,8 +1964,7 @@ def scan_tar(tg, nd, fams, rec, pat, keep=None):
     hits, total = 0, 0
 
     def add_pat(d):
-        for k, c in scan_patterns(d, fams).items():
-            pat[k] = pat.get(k, 0) + c
+        add_patterns(d, fams, pat, rec)
 
     with tarfile.open(tg) as tr:
         for i, m in enumerate(tr.getmembers()):
@@ -1949,8 +1998,7 @@ def collect_and_scan(fd, rec, nd):
     files, hits, pat = [], 0, {}
 
     def add_pat(d):
-        for k, c in scan_patterns(d, fams).items():
-            pat[k] = pat.get(k, 0) + c
+        add_patterns(d, fams, pat, rec)
 
     for src, name in (("box.log", "box.log"), (STOP_FILE, "STOP.txt")):   # the box log and the job's stop reason: free text the box wrote, so the same checks as a member (#2688 ernst F1)
         p = os.path.join(fd, src)
@@ -2647,7 +2695,7 @@ def scan_outputs(dest, stem, azure=False, extra_secrets=(), rec=None, *, azure_h
             log(stem, "SCAN CONTROL FAILED")
             return {"decision": "hold", "why": "scan control failed", "files": [], "hits": 0, "patterns": {}, "control_ok": False}
         files, hits, pat = collect_and_scan(dest, rec, nd)
-        log(stem, "secret hits", hits, "pattern hits", json.dumps(pat))
+        log(stem, "secret hits", hits, "pattern hits", json.dumps(pat), *(("next", json.dumps(rec["pattern_next"], sort_keys=True)) if rec.get("pattern_next") else ()))
         verdict = release_decision(files, hits, pat)
         if verdict[0] == "hold":
             end_box_tokens("scan hit in " + stem)
