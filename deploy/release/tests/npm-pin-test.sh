@@ -114,6 +114,14 @@ freshwp; bash "$pin" --dir "$work/assets" --dir-wp "$work/assets" --tag "$TAG" -
 freshwp; bash "$pin" --dir "$work/assets" --dir-wp "$work/nodir" --tag "$TAG" --out "$work/pin.json" --dry > "$work/out" 2>&1; expect "a --dir-wp that is not a folder is refused" 1 $?
 freshwp; echo tampered > "$work/assets/a.mod.js"; runwp --dry; expect "a changed a asset is still refused when --dir-wp is given" 1 $?
 
+# The Wasmer archive is attested directly. It never enters either Worker sums set.
+printf 'fixture Wasmer operator\n' > "$work/wasix.operator.tar.gz"
+wasix="$work/wasix.operator.tar.gz"
+freshwp; runwp --wasix "$wasix" --attest "$REPO" "$SHA"; expect "an attested WASIX operator pins" 0 $?
+grep -Fq "$(printf '"sha256Wasmer": "%s"' "$(h "$wasix")")" "$work/pin.json"; expect "the WASIX pin is the archive digest" 0 $?
+freshwp; STUB_ATT_FILES="a.SHA256SUMS SHA256SUMS" runwp --wasix "$wasix" --attest "$REPO" "$SHA"; expect "a WASIX operator with no attestation is refused" 1 $?
+untouched; expect "a refused WASIX attestation writes no pin" 0 $?
+
 # Mutations: each removes one check from a copy of the script. Run only at the top level (NPM_PIN unset). Every mutant must turn
 # this test red, and the edit must have changed the copy (an edit that did not load proves nothing).
 if [ -z "${NPM_PIN:-}" ]; then
@@ -129,7 +137,8 @@ if [ -z "${NPM_PIN:-}" ]; then
   mutate no-digest-check '[ "$(hash256 "$f")" = "$h" ]' 'true'
   mutate no-name-set '[ "$have" != "$named" ]' '[ 0 = 1 ]'
   mutate no-shape '[ "$bad" = 0 ]' 'true'
-  mutate no-wp-attest 'for att in "$sums" ${sumswp:+"$sumswp"}; do' 'for att in "$sums"; do'
+  mutate no-wp-attest '${sumswp:+"$sumswp"} ${wasix:+"$wasix"}; do' '${wasix:+"$wasix"}; do'
+  mutate no-wasix-attest '${wasix:+"$wasix"}; do' '; do'
   mutate no-wp-check-set 'reswp=$(check_set "$dirwp" "") || exit 1' 'reswp="$(hash256 "$sumswp") 0"'
   mutate no-wp-a-guard "[ \"\$bad\" != 0 ] || bad=\$(grep -Ec '^[0-9a-f]{64}  a\\.' \"\$s\")" ':'
   mutate no-wp-digest '"sha256Wp": "%s"' '"sha256Wp": "0"'

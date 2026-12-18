@@ -1,11 +1,12 @@
 #!/bin/bash
-# Write the bundle pin of the npm package (pagefeather#2006, #2244; ernst TM-NP1209-1). The pin is { tag, sha256, sha256Wp }: the
+# Write the bundle pin of the npm package (pagefeather#2006, #2244; ernst TM-NP1209-1). The pin is { tag, sha256, sha256Wp, sha256Wasmer }: the
 # digest of the release's a.SHA256SUMS (approach A) and, when --dir-wp is given, the digest of its SHA256SUMS (the b-dosql bundle).
-# deploy/provision/bundle-fetch.mjs reads it. It is only as good as what the digests were taken from, so this script takes them
+# When --wasix is given, attest and pin the WASIX operator archive directly.
+# deploy/provision/bundle-fetch.mjs reads the Worker pins. It is only as good as what the digests were taken from, so this script takes them
 # from files that passed every check below, never from an unchecked download:
 #
-#   npm-pin.sh --dir <assets> [--dir-wp <assets-wp>] --tag vX.Y.Z --out <bundle-pin.json> --attest <owner/repo> <tag-commit-sha>
-#   npm-pin.sh --dir <assets> [--dir-wp <assets-wp>] --tag vX.Y.Z --out <bundle-pin.json> --dry
+#   npm-pin.sh --dir <assets> [--dir-wp <assets-wp>] [--wasix <operator-archive>] --tag vX.Y.Z --out <bundle-pin.json> --attest <owner/repo> <tag-commit-sha>
+#   npm-pin.sh --dir <assets> [--dir-wp <assets-wp>] [--wasix <operator-archive>] --tag vX.Y.Z --out <bundle-pin.json> --dry
 #
 # <assets> holds a.SHA256SUMS and every a.* asset of the release, and nothing else. <assets-wp> holds SHA256SUMS and every
 # unprefixed asset of the release (the b-dosql bundle), and nothing else. Both sets go through the SAME checks, in order:
@@ -15,7 +16,7 @@
 #   2. The sums file is at most 1 MiB and strict: `<64 lower hex><two spaces><name>` (a.<name> for the a set; a name that does not
 #      start with a. for the wp set), no duplicate, at most 1000 lines.
 #   3. The files in the folder are exactly the files the sums file names, plus the sums file itself, and each hashes to its line.
-#   4. Only then is <out> written (by rename), with the sha256 of each sums file.
+#   4. Only then is <out> written (by rename), with the sha256 of each sums file and the optional WASIX archive.
 # Without --dir-wp the pin is { tag, sha256 } as before, and a later fetch of the b-dosql bundle is refused by name.
 # --dry skips step 1 and says so: the dry job of npm-publish.yml checks the pin code path with a made-up digest and never
 # publishes. Neither flag is exit 2, so a caller cannot skip the attestation by leaving an argument out.
@@ -23,13 +24,14 @@
 set -u
 
 die() { echo "npm-pin: $*" >&2; exit 1; }
-usage() { echo "npm-pin: usage: npm-pin.sh --dir <assets> [--dir-wp <assets-wp>] --tag vX.Y.Z --out <file> (--attest <owner/repo> <sha> | --dry)" >&2; exit 2; }
+usage() { echo "npm-pin: usage: npm-pin.sh --dir <assets> [--dir-wp <assets-wp>] [--wasix <operator-archive>] --tag vX.Y.Z --out <file> (--attest <owner/repo> <sha> | --dry)" >&2; exit 2; }
 
-dir=""; dirwp=""; tag=""; out=""; mode=""; repo=""; sha=""
+dir=""; dirwp=""; wasix=""; tag=""; out=""; mode=""; repo=""; sha=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) [ $# -ge 2 ] || usage; dir=$2; shift 2 ;;
     --dir-wp) [ $# -ge 2 ] || usage; dirwp=$2; shift 2 ;;
+    --wasix) [ $# -ge 2 ] || usage; wasix=$2; shift 2 ;;
     --tag) [ $# -ge 2 ] || usage; tag=$2; shift 2 ;;
     --out) [ $# -ge 2 ] || usage; out=$2; shift 2 ;;
     --attest) [ $# -ge 3 ] || usage; [ -z "$mode" ] || usage; mode=attest; repo=$2; sha=$3; shift 3 ;;
@@ -50,13 +52,18 @@ if [ -n "$dirwp" ]; then
   [ -f "$sumswp" ] && [ ! -L "$sumswp" ] || die "SHA256SUMS is missing from $dirwp"
 fi
 
+if [ -n "$wasix" ]; then
+  [ -s "$wasix" ] && [ -f "$wasix" ] && [ ! -L "$wasix" ] && [ "$(basename "$wasix")" = wasix.operator.tar.gz ] \
+    || die "expected a regular, non-empty wasix.operator.tar.gz"
+fi
+
 hash256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
 # 1. the attestations, before anything reads the content
 if [ "$mode" = attest ]; then
   [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "repository $repo is not owner/name"
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "commit $sha is not a 40 hex sha"
-  for att in "$sums" ${sumswp:+"$sumswp"}; do
+  for att in "$sums" ${sumswp:+"$sumswp"} ${wasix:+"$wasix"}; do
     gh attestation verify "$att" --repo "$repo" \
       --signer-workflow "$repo/.github/workflows/release-bundle.yml" \
       --source-ref "refs/tags/$tag" --source-digest "$sha" \
@@ -115,10 +122,16 @@ fi
 
 # 4. write the pin
 tmp="$out.tmp.$$"
-if [ -n "$dirwp" ]; then
-  printf '{\n  "tag": "%s",\n  "sha256": "%s",\n  "sha256Wp": "%s"\n}\n' "$tag" "$digest" "$digestwp" > "$tmp" && mv "$tmp" "$out" || die "could not write $out"
-  echo "npm-pin: wrote $out ($tag, a.SHA256SUMS sha256 $digest ($count assets checked), SHA256SUMS sha256 $digestwp ($countwp assets checked))"
-else
-  printf '{\n  "tag": "%s",\n  "sha256": "%s"\n}\n' "$tag" "$digest" > "$tmp" && mv "$tmp" "$out" || die "could not write $out"
-  echo "npm-pin: wrote $out ($tag, a.SHA256SUMS sha256 $digest, $count assets checked)"
-fi
+(
+  set -e
+  printf '{\n  "tag": "%s",\n  "sha256": "%s"' "$tag" "$digest"
+  if [ -n "$dirwp" ]; then printf ',\n  "sha256Wp": "%s"' "$digestwp"; fi
+  if [ -n "$wasix" ]; then
+    digest_wasix=$(hash256 "$wasix")
+    [[ "$digest_wasix" =~ ^[a-f0-9]{64}$ ]]
+    printf ',\n  "sha256Wasmer": "%s"' "$digest_wasix"
+  fi
+  printf '\n}\n'
+) > "$tmp"
+[ $? -eq 0 ] && mv "$tmp" "$out" || die "could not write $out"
+echo "npm-pin: wrote $out ($tag, $count approach A assets and ${countwp:-0} b-dosql assets checked)"

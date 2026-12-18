@@ -44,6 +44,12 @@ def operation(args):
     run = args.run.resolve()
     package = run / 'package'
     config = private_json(run / 'deployment.json')
+    npm_release = getattr(args, 'require_npm_release', None)
+    if npm_release and (
+            config.get('npm_release') != npm_release or config.get('public') is not False):
+        raise ValueError('Use the same Pagefeather version that prepared this private Wasmer npm run')
+    if npm_release and args.command == 'remove' and args.discard_database != bool(config.get('managed_mysql')):
+        raise ValueError('Use --discard-database for managed MySQL or --keep-data for external MySQL')
     credentials = private_json(run / 'credentials.json')
     if args.command == 'restore-uploads' or (args.command == 'backup' and args.wasmer_volume):
         transfer_volume(args, run, package, config, credentials)
@@ -267,6 +273,7 @@ def verify(origin, config, credentials, public, release):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--require-npm-release', help=argparse.SUPPRESS)
     parser.add_argument('--token-file', type=Path, help='Wasmer access token file')
     actions = parser.add_subparsers(dest='command', required=True)
     build = actions.add_parser('prepare', help='Assemble the package without creating live resources')

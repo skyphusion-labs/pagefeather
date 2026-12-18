@@ -41,6 +41,7 @@ deploy/provision/standalone.mjs
 deploy/provision/wp-site-config.mjs
 deploy/release/bundle-manifest.mjs
 deploy/release/pack-archive.mjs
+deploy/wasmer/cli.mjs
 deploy/wfp/dispatcher/worker.js
 deploy/wfp/outbound/worker.js
 package.json

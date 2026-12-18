@@ -66,6 +66,14 @@ case "$out" in *"no default"*) echo "PASS onboard with no provider says there is
 out=$(npx --yes "$spec" onboard planetscale --name smoke-db --dry-run 2>&1); rc=$?
 check "npx file:<tarball> onboard planetscale --dry-run works with no network" 0 "$rc"
 
+out=$(npx --yes "$spec" wasmer --help 2>&1); rc=$?
+check "npx wasmer --help exits 0" 0 "$rc"
+case "$out" in *'wasmer add'*'wasmer check'*) echo "PASS Wasmer help lists add and check";; *) echo "FAIL Wasmer help: $out"; fail=1;; esac
+out=$(env -u WASMER_TOKEN npx --yes "$spec" wasmer add wasmer-run --owner smoke --name wasmer-smoke --admin-email smoke@example.com 2>&1); rc=$?
+check "npx wasmer add requires an explicit database choice" 2 "$rc"
+case "$out" in *'--managed-mysql'*) echo "PASS Wasmer refusal names the opt-in";; *) echo "FAIL Wasmer database refusal: $out"; fail=1;; esac
+check "npx wasmer refusal creates no run directory" no "$(if [ -e wasmer-run ]; then echo yes; else echo no; fi)"
+
 out=$(npx --yes "$spec" bunny --help 2>&1); rc=$?
 check "npx bunny --help exits 0" 0 "$rc"
 case "$out" in *'bunny add --kind mysql|sqlite'*'bunny remove'*) echo "PASS bunny help lists both backends and remove";; *) echo "FAIL bunny help: $out"; fail=1;; esac

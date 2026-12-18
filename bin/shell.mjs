@@ -98,6 +98,11 @@ export const SUBCOMMANDS = {
       return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
     },
   },
+  wasmer: {
+    about: 'operate a private experimental Wasmer Edge site',
+    usage: async () => (await import('../deploy/wasmer/cli.mjs')).USAGE,
+    run: async (argv, env, io) => (await import('../deploy/wasmer/cli.mjs')).main(argv, env, io),
+  },
   preflight: {
     about: 'check the Cloudflare account and target of a command before it writes',
     usage: async () => (await import('../deploy/provision/preflight-command.mjs')).USAGE,

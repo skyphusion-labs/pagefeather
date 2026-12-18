@@ -227,6 +227,11 @@ def prepare(args):
         raise ValueError('Use a new directory for a new deployment')
     config = {'owner': args.owner, 'name': args.name, 'region': args.region, 'public': args.public,
               'persistent_uploads': args.persistent_uploads, 'title': args.title, 'release': secrets.token_hex(12)}
+    npm_release = getattr(args, 'require_npm_release', None)
+    if npm_release:
+        if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', npm_release) or args.public or not (args.managed_mysql or external):
+            raise ValueError('The Wasmer npm operator requires a release tag, private access and a MySQL configuration')
+        config['npm_release'] = npm_release
     if args.managed_mysql:
         config['managed_mysql'] = True
     if external is not None:
