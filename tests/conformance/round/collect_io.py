@@ -302,11 +302,13 @@ class BrokerOps:
             # Only what the broker released is read (pagefeather#2968: a member held back as unscannable must never reach the row). Release names are box.log, STOP.txt, results/<normpath>.
             released = {(f[0] if isinstance(f, (tuple, list)) else f) for f in (r.get("files") or [])}
             held = {_norm(n) for k in ("held_back_binary", "held_back_cap") for n in (rec.get(k) or [])}
-            if any(("results/" + n) in held or n in held for n in MEMBERS) or "STOP.txt" in held:
-                # a member this round reads was not scannable: hold the row, never read a byte of it
-                res.update(decision="hold", patterns={"unscannable": len(held)}, hits=0)
-                return res
-            res["files"] = _read_members(out, self.b.RESULTS_TGZ, self.b.STOP_FILE, released)
+            try:
+                if _held_reads(held):
+                    raise Refused("MEMBER_HELD", "a member this round reads was held back")
+                res["files"] = _read_members(out, self.b.RESULTS_TGZ, self.b.STOP_FILE, released, held)
+            except Refused:
+                # a member this round reads was not scannable, or the archive names one twice: hold the row, never read a byte of it
+                res.update(decision="hold", patterns={"unscannable": len(held) or 1}, hits=0, files={})
             return res
         finally:
             shutil.rmtree(dest, ignore_errors=True)   # a held output stays in R2 (the box prefix), never in an artifact (MUST 25d)
@@ -322,17 +324,30 @@ def _norm(n):
     return posixpath.normpath(n.replace("\\", "/"))
 
 
-def _read_members(out, results_tgz, stop_file, released):
-    """conditions.txt and job.log from out.tgz plus STOP.txt, each at most MEMBER_MAX bytes, by exact member name (no path, no link): everything else is ignored. `released` is the broker release list: a member is read only when its release name (results/<name>, STOP.txt) is in it."""
+def _held_reads(held):
+    """True when a member this round reads (conditions.txt, job.log, STOP.txt) is among the names the broker held back. `held` is normalised (_norm)."""
+    return any(("results/" + n) in held or n in held for n in MEMBERS) or "STOP.txt" in held
+
+
+def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
+    """conditions.txt and job.log from out.tgz plus STOP.txt, each at most MEMBER_MAX bytes, by exact member name (no path, no link): everything else is ignored. `released` is the broker release list: a member is read only when its release name (results/<name>, STOP.txt) is in it.
+    Safe on its own (pagefeather#3010): a release list holds NAMES, not members, so a clean alias of a held name would release it. `held` (normalised names the broker held back) is refused here too, and a repeated member name is refused outright (a last-wins read would take the held one)."""
+    if _held_reads({_norm(n) for n in held}):
+        raise Refused("MEMBER_HELD", "a member this round reads was held back")
     files = {}
     st = os.path.join(out, stop_file)
     if "STOP.txt" in released and os.path.isfile(st) and not os.path.islink(st):
         files["STOP.txt"] = open(st, "rb").read(MEMBER_MAX)
     tg = os.path.join(out, results_tgz)
     if os.path.isfile(tg) and not os.path.islink(tg):
+        seen = set()
         with tarfile.open(tg, "r:gz") as t:
             for m in t.getmembers():
-                n = m.name[2:] if m.name.startswith("./") else m.name
+                n = _norm(m.name)
+                if n in MEMBERS:
+                    if n in seen:
+                        raise Refused("MEMBER_DUPLICATE", "the archive names a member twice")
+                    seen.add(n)
                 if n in MEMBERS and ("results/" + n) in released and m.isfile() and m.size <= MEMBER_MAX:
                     files[n] = t.extractfile(m).read(MEMBER_MAX)
     return files
