@@ -22,8 +22,8 @@ The planning code of the conformance START workflow (#2761, epic #2758 item 4). 
 
 Stem grammar: `^cq[a-z0-9]{4}[pw]-b[0-9]{2}$` (for example `cq7k2mp-b01`).
 
-Token life is the arm budget (the `box-job.sh` formula) plus 3600 s, at most 24 h. A round gives each suite arm 14400 s. The canary gives 1800 s, the smallest value `box-job.sh` accepts (line 627), and keeps every arm of every job.
+Token life is the arm budget (the `box-job.sh` formula) plus 3600 s, at most 24 h. A round gives each suite arm 14400 s. The canary gives 1800 s, the smallest value `box-job.sh` accepts (line 628), and keeps every arm of every job.
 
-Limits, stated: the fixed host set and caps are copies of `broker/parallel.py` values, not read from it (the broker is being refactored in parallel); a drift between them is not tested here. `box-job.sh` still refuses a `SITE_TAG` that is not 2 letters, 4 digits and an optional letter, so a `cq` tag needs that rule widened in the box code before a real box runs. The rendered text of a job is about 117 KB, under the broker `MAX_JOB_BYTES` (262144); the preflight, not this package, checks that.
+Limits, stated: the fixed host set and caps are copies of `broker/parallel.py` values, not read from it (the broker is being refactored in parallel); a drift between them is not tested here. The rendered text of a job is about 117 KB, under the broker `MAX_JOB_BYTES` (262144); the preflight, not this package, checks that.
 
 Tests: `plan_test.py`, `sha_test.py`, `record_test.py`, `teardown_test.py`, `classify_test.py`, `collect_test.py`, `results_test.py`, `main_test.py`, `workflow_collect_test.py`, `store_test.py`, `fw_test.py`, `logsafe_test.py`, `workflow_test.py` and `start_test.py` (START end to end against fakes, with the real offline preflight), wired in `.github/workflows/ci.yml` next to `preflight-test.py`.

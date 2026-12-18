@@ -93,8 +93,10 @@ It is OFF by default, because the writes are metered and analytics has a privacy
 
 ```sh
 export WP_ANALYTICS=on
-./deploy/wfp/site add news        # or: ./deploy/wfp/site update news
+node deploy/provision/cli.mjs add --kind wp news   # the SaaS-zone CLI; or: npx pagefeather wfp site add
 ```
+
+`deploy/wfp/site` does not read `WP_ANALYTICS`.
 
 The site then binds an Analytics Engine dataset named `wp-wfp-<name>-analytics` (its own, per site), and records one data point per front-end page view. Each point holds the host, the request path (with the query string removed), the HTTP status (200 or 404), and the coarse Cloudflare country code when the edge provides it. The one field that could identify a reader, the index, is set to the site host, never to a visitor.
 
@@ -313,7 +315,7 @@ The order is: the site code, then the Hyperdrive config, then the database. Each
 
 If the removal stops part way (an error from Cloudflare, or a read-back that is not yet gone), the command still names the Hyperdrive config and the database with their hand commands and exits 3; a removal that throws before the data step deletes neither. With no token, no organization, or no confirmation, the database is **kept**, not skipped without a word: the command deletes the Hyperdrive config, prints `LEFT BEHIND: PlanetScale database <name>` with the hand command (`pscale database delete <name> --org <org>`), says the database keeps billing, and exits 3 (PARTIAL). A config that is not on PlanetScale is kept and named. `--keep-database` removes the site and leaves the Hyperdrive config and the database alone (the way out of a refusal). The PlanetScale delete call is unit-tested against a stand-in API and is not measured on a live account; the reads use the contract the repo path measured (pscale 0.360.0, 2026-12-08).
 
-The same commands run with no clone as `npx pagefeather@<version> site ...`, from version 0.4.2 with the data delete above. See [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone) and its [limits](limits.md#the-npm-package-npx-pagefeather).
+The same commands run with no clone as `npx pagefeather@<version> wfp site ...` (0.4.x spells it `site ...`; 0.5.x keeps that as an alias), from version 0.4.2 with the data delete above. See [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone) and its [limits](limits.md#the-npm-package-npx-pagefeather).
 
 This CLI path is built and unit-tested, and measured on a live throwaway 2026-11-24 (results.md row "#782 update round-trip"). The reference path's update, with its snapshot and its rollback, stays `deploy/wfp/site update`.
 

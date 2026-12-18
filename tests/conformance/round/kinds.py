@@ -31,7 +31,7 @@ ARM_BOUND_S = {"serial": 1800, "cache": 2700, "import": 5400, "upgrade": 3600}  
 INSTALL_S = 7200            # installs, adds and the finalize (box-job.sh BUDGET)
 
 # ARM_SECS of a suite arm, per mode. A round gives each suite arm 14400 s (the mr1214 value). The canary gives 1800 s, the smallest value box-job.sh accepts
-# (line 627: ARM_SECS must be 1800 to 36000, refused below). The canary keeps EVERY arm of the job (serial, wp, wc, wc-api, import, upgrade), so each arm
+# (line 628: ARM_SECS must be 1800 to 36000, refused below). The canary keeps EVERY arm of the job (serial, wp, wc, wc-api, import, upgrade), so each arm
 # still starts and runs; only the three suite arms are cut at 1800 s (the lead's arm_cut_only treats that as a pass). Import and upgrade arms have their own
 # fixed bounds and no ARM_SECS, so they run as they are.
 ARM_SECS = {"round": 14400, "canary": 1800}
@@ -108,7 +108,7 @@ def fake_id(name):
     return hashlib.sha256(name.encode()).hexdigest()[:32]
 
 
-ARM_SECS_MIN, ARM_SECS_MAX = 1800, 36000   # the range box-job.sh accepts (line 627)
+ARM_SECS_MIN, ARM_SECS_MAX = 1800, 36000   # the range box-job.sh accepts (line 628)
 
 
 def budget(inputs):

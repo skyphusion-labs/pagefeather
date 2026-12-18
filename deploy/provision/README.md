@@ -100,7 +100,7 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
   (#1779: stdout is JSON with the install state and the admin URL, user and password, the password once; `--token-file` saves the site token, mode 600, to a NEW file, and the token is never printed; a failed install exits 1 and names the way to finish)
   (#1063: the core refuses an approach A upload with no placement field; `none` is an explicit null)
   (node), `remove <name> [--delete-data] [--no-entry]`, and `update <name> [--placement <region>]` (#782).
-  Implements `add`, `hostname`, `remove` and `update`, for a SaaS-zone site only: with no
+  Implements `add`, `list`, `hostname`, `remove` and `update`, for a SaaS-zone site only: with no
   `WFP_SAAS_ZONE_ID` it refuses before any API call and names `deploy/wfp/site`,
   the one operator surface of the reference deployment (#294; #328 makes the two
   paths one site definition). Parses args, loads the PRE-BUILT bundle dir
@@ -156,7 +156,7 @@ all reject it. Design: issue #154. Worker hardening: issue #182 and `HARDENING.m
   (MySQL, caching off) before mint. `plan: "free"` with `kind: "a"` is
   **BLOCKED** (measured Fail: `docs/results.md` A Free 2026-11-05).
   **Provider (#1722):** the body may add `provider` (one of `planetscale`,
-  `azure`, `vultr`, `external`, the fixed set in `provider-caps.mjs`); the same
+  `aws`, `gcp`, `azure`, `vultr`, `external`, the fixed set in `provider-caps.mjs`); the same
   as `cli.mjs add --kind a --provider`. The Worker also reads the provider from
   the Hyperdrive origin host (an exact `.connect.psdb.cloud` suffix on the
   lower-case host is `planetscale`). A body provider that disagrees with the
@@ -278,7 +278,7 @@ The same code runs as one command, with no clone: `npx pagefeather <command>`. R
   It requires `WFP_SAAS_ZONE_ID` and a Cloudflare API token with Workers KV Storage Read.
   Set `WFP_KV_ID` to select the map, or the CLI looks up `wp-wfp-sites` by title.
   For a Terraform-managed reference deployment, run `./deploy/wfp/site list` in the clone using the deployment's state backend.
-- `pagefeather onboard planetscale|external ...` is `deploy/onboard/onboard.mjs`. `azure` and `vultr` are refused through the package: `azure` defaults to a reference host that is not yours, and `vultr` runs Terraform from a folder the package does not ship. Use a clone for those.
+- `pagefeather onboard azure|external|planetscale ...` is `deploy/onboard/onboard.mjs`. `azure` needs an explicit host and placement. `vultr` is refused through the package: it runs Terraform from a folder the package does not ship. Use a clone for it.
 - `pagefeather --version` and `--help`.
 
 Rules:

@@ -15,7 +15,7 @@ This page is about `wp` (called b-dosql), the kind with zero outside infrastruct
 A `wp` site is WordPress with PHP and its SQLite database inside one Durable Object. It runs as a user Worker in the dispatch namespace. A site can be:
 
 - a content site (a blog or a brochure site); or
-- a light WooCommerce storefront. Shop, cart, and checkout work on b-dosql. This is measured on Workers Paid: an order places under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)), and `tests/woo.py` is green (see the README matrix and `docs/results.md`). Under load the isolate can reset, and a write in flight can be lost ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A real store uses approach `a`.
+- a light WooCommerce storefront. Shop, cart, and checkout work on b-dosql. This is measured on Workers Paid: an order places under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)), and `runtime/tests/woo.py` is green (see the README matrix and `docs/results.md`). Under load the isolate can reset, and a write in flight can be lost ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)). A real store uses approach `a`.
 
 There is no container store. The older "c1" store path (WordPress in a Cloudflare Container) was retired in #214, because b-dosql now does checkout directly. Its notes stay as a record in [../approach-c1.md](../research/approach-c1.md). The CLI and the provisioning Worker refuse `kind: shop`.
 
@@ -105,7 +105,7 @@ node deploy/provision/cli.mjs add --kind wp blog      # `wp` is the b-dosql kind
 
 A store is the same kind of site. You turn on WooCommerce inside the site, as you would on any WordPress host.
 
-`add` is idempotent and does only its own site. It creates the media bucket, deploys the namespace script with the site's secrets inside the same upload, writes the KV routing entry and places the SaaS zone's routing record. `cli.mjs` implements `add`, `hostname`, `remove` and `update`. The build of `BDOSQL_BUNDLE_DIR` (a flat directory of the bundle's modules) is not documented yet; #328 replaces it.
+`add` is idempotent and does only its own site. It creates the media bucket, deploys the namespace script with the site's secrets inside the same upload, writes the KV routing entry and places the SaaS zone's routing record. `cli.mjs` implements `add`, `list`, `hostname`, `remove` and `update`. The build of `BDOSQL_BUNDLE_DIR` (a flat directory of the bundle's modules) is not documented yet; #328 replaces it.
 
 `remove <name>` deletes nothing unless you pass `--delete-data`. Without that flag the command names the data it kept (the site code, which holds the database, and the media bucket) and exits non-zero. With the flag it removes the custom hostname, the DNS record, the user Worker, the object's cache namespace, the email queues, the search index and the media bucket, and the site-map entry last. The Analytics Engine dataset has no delete, so it stays. A name with no site-map entry is refused before any delete. For a kind a site that onboarding made, `--delete-data` also deletes its Hyperdrive config and its PlanetScale database, after it proves they are the site's and you confirm the database by name; the proofs, the token it needs and what happens with no token are in [the operator guide](operator.md#a-saas-zone-site-the-provisioning-cli). `--keep-database` leaves both.
 
@@ -190,7 +190,7 @@ The operator path is one command per side: `site hostname add <name> --domain <d
 ## The architecture, each claim measured
 
 - **A Worker can make a site, with no build.** The core is only API calls (issues #154, #182). See `deploy/provision/README.md`.
-- **Transactional checkout runs on b-dosql, but we do not recommend WooCommerce there.** `tests/woo.py` is green on Workers Paid (see the README matrix and `docs/results.md`). Under load, writes are lost; until that is fixed, use approach `a` for any store ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
+- **Transactional checkout runs on b-dosql, but we do not recommend WooCommerce there.** `runtime/tests/woo.py` is green on Workers Paid (see the README matrix and `docs/results.md`). Under load, writes are lost; until that is fixed, use approach `a` for any store ([#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022)).
 - **Concurrent multi-site load.** WooCommerce and WordPress sites under concurrent load: issue #152.
 - **Isolation.** Each site has its own user Worker, Durable Object and SQLite, R2 bucket, secrets, and per-call limits; one site cannot read another's. `deploy/wfp/bindings.py` checks after every upload that a script binds only its own resources.
 

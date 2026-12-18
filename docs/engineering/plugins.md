@@ -210,7 +210,7 @@ The sections below are the first suite run of 2026-11-05 and the Gate 2 harness.
 
 ## The suite
 
-The 20 most popular plugins on wordpress.org (`browse=popular`, read 2026-11-05), without WooCommerce (it has its own test, `tests/woo.py`) and Hostinger (a host's own plugin): 18 plugins. Versions and SHA-256 of each zip are pinned in [tests/plugins/suite.txt](../../tests/plugins/suite.txt).
+The 20 most popular plugins on wordpress.org (`browse=popular`, read 2026-11-05), without WooCommerce (it has its own test, `runtime/tests/woo.py`) and Hostinger (a host's own plugin): 18 plugins. Versions and SHA-256 of each zip are pinned in [tests/plugins/suite.txt](../../tests/plugins/suite.txt).
 
 ## Method
 

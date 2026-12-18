@@ -56,7 +56,7 @@ The README's plan table has the full verdicts, with the numbers and dates behind
 | --- | --- | --- |
 | SSH into a VPS to run or change the site | There is no box to SSH into. A site is a deployed Worker. | You change a site by redeploying its artifact, not by logging in. |
 | Apache/nginx + PHP-FPM you install and tune | The Worker is the web tier, and it runs PHP compiled to WebAssembly, at every edge location. | The same PHP and the same WordPress; you just do not operate the host. |
-| PHP-FPM restarting its workers (`pm.max_requests`) | The PHP runtime is recycled when its WebAssembly memory passes a line, `RECYCLE_WASM_MIB` (default 100 MiB), a per-site setting (#602). | The line is memory, not a request count, and you do not tune process pools. |
+| PHP-FPM restarting its workers (`pm.max_requests`) | The PHP runtime is recycled when its WebAssembly memory passes a line, `RECYCLE_WASM_MIB` (default 140 MiB on the default lean engine, 100 MiB on the npm engine), a per-site setting (#602). | The line is memory, not a request count, and you do not tune process pools. |
 | MySQL or MariaDB server | SQLite inside the site's Durable Object (the `b-dosql` path): one tenant, one database, in the same place PHP runs, so a query is not a network hop. Or your own MySQL over Hyperdrive (approach A), if you bring one. | No database server for you to run, back up, or secure on `b-dosql`. |
 | `wp-content/uploads` on local disk | R2 (object storage). The media library reads and writes R2. | There is no local disk at the edge. |
 | cPanel/WHM, or a script, to spin up a new site | `deploy/wfp/site add <name>`, the one operator command for a site (#294), or an authed call to the provisioning Worker. | The provisioning is itself a Worker you can call; no control panel. |
@@ -104,7 +104,7 @@ bundle ([evidence](../research/site-remote-569.md)). You do not need to do anyth
 
 ## WooCommerce, and the one real limit
 
-WooCommerce runs on `b-dosql`, **including checkout** (measured on Workers Paid: an order places at `x-wasm-mib` 99, with zero memory overflow, `tests/woo.py` green). That measurement is under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). Admin media upload works too. Even so, we do not recommend WooCommerce on `b-dosql` until its write-loss defects are fixed: under load it can lose a write. Use approach A for any store.
+WooCommerce runs on `b-dosql`, **including checkout** (measured on Workers Paid: an order places at `x-wasm-mib` 99, with zero memory overflow, `runtime/tests/woo.py` green). That measurement is under the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). Admin media upload works too. Even so, we do not recommend WooCommerce on `b-dosql` until its write-loss defects are fixed: under load it can lose a write. Use approach A for any store.
 
 The one real limit is the Worker isolate: one writer, one region. The limit that binds a site is the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)). A blog fits under that write ceiling. We do not recommend WooCommerce on b-dosql until its write-loss defects are fixed ([#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572)). Any store should use **approach A** (PHP in a Worker, a managed MySQL through Hyperdrive; see [onboarding.md](onboarding.md)), which scales sideways. A store that outgrows b-dosql can also go to a **VPS** (the standard LAMP stack you already know). The container store path that used to fill that role was retired (#214) because b-dosql proved capable; see the README matrix.
 
@@ -149,8 +149,7 @@ Where it stands, plainly:
 - Whether wp-admin runs on Workers or in a Cloudflare Container is still an open question. It is
   decided after the new engine is fully tested. Meanwhile, the admin memory work on the Durable
   Object path continues (#394, #582).
-- A leaner PHP engine is in progress (#582: #587, #592), measured in CI but not yet shipped to
-  sites.
+- The lean PHP engine (#582) is the default engine (`runtime/engine.lock`).
 - A heavy plugin set can pass the measured write ceiling (117 to 119 MiB of wasm; see [memory limits](limits.md#memory-limits-the-three-figures)) on any page. The measured case is in
   [limits.md](limits.md).
 

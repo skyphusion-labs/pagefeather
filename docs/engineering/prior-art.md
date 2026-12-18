@@ -15,7 +15,7 @@ This is the closest project to approach A. Approach B removes the external MySQL
 
 Read again on 2026-11-05 at commit `739e8e7`. HostlessWP had already solved, and documented, things this repo found on that day:
 
-- **The frozen clock.** A Worker does not advance the clock during CPU work, so `uniqid()` spins. HostlessWP makes the clock strictly monotonic. Our fix in `spikes/b2-wordpress/prepare.sh` is the same idea, found on our own when `wp-admin/plugins.php` hit the CPU limit. HostlessWP was first.
+- **The frozen clock.** A Worker does not advance the clock during CPU work, so `uniqid()` spins. HostlessWP makes the clock strictly monotonic. Our fix in `runtime/prepare.sh` is the same idea, found on our own when `wp-admin/plugins.php` hit the CPU limit. HostlessWP was first.
 - **Outbound HTTP.** HostlessWP sends `wp_remote_*`, a userland `curl_*` and `http://` streams through the Worker's `fetch()`, and sockets through `connect()`. Approach B now does the same for `wp_remote_*` (`php/http-bridge.php`, issue #26, docs/research/approach-b.md 8k). It does not do `curl_*`, streams or sockets.
 - **Workers Free.** HostlessWP runs PHP in a Durable Object on the Free plan (30 s of CPU) and keeps the Worker for the page cache. Approach B and our approach A run PHP in the Worker and stop at Free's CPU limit.
 - **Size.** HostlessWP splits the PHP tree into code bundles and loads files on first read. It deployed 19 plugins (276 MB packaged) as one Worker. Approach B needs groups to stay under 64 MiB.
@@ -24,7 +24,7 @@ We measured HostlessWP as it is, with its own CLI: [docs/research/approach-a.md]
 
 Approach B now uses HostlessWP's Workers Free design (issue #28, [approach-b.md](../research/approach-b.md) 8i). With `PHP_IN_DO=on`, PHP runs in a `PhpRuntime` Durable Object with a location hint near the database. The Worker answers static files, uploads and the page cache, and forwards the rest to the object. The class name, the `PHP_IN_DO` switch, the location hint and the small pool of objects come from HostlessWP `runtime/src/index.js` (`PhpRuntime`, `render()`) and `lib/cloudflare.mjs` at `739e8e7`, GPL-2.0-or-later. Our object runs approach B's own runtime and D1 bridge, not HostlessWP's engine. Thank you, HostlessWP.
 
-Approach A's userland mysqli (issue #29, `spikes/b2-wordpress/php/hyperdrive-mysqli.php`) follows HostlessWP `runtime/php/hostlesswp-mysqli.php` at `739e8e7`, GPL-2.0-or-later. The design is from it: a `mysqli` and a `mysqli_result` class in PHP for `$wpdb->dbh`, the procedural `mysqli_*` functions as thin wrappers, and every query on the same Worker bridge as `wpdb`. Ours runs on approach A's bridge (`skyphusion_hd_run()`, with the sql_mode handling of a strict server), turns `mysqli_report()` into exceptions as PHP 8.1 does, and leaves out prepared statements. HostlessWP also sends string literals that are not UTF-8 as hex literals; approach A does the same since issue #79 (`php/hyperdrive-literals.php`). Before, it stored such bytes doubled.
+Approach A's userland mysqli (issue #29, `runtime/php/hyperdrive-mysqli.php`) follows HostlessWP `runtime/php/hostlesswp-mysqli.php` at `739e8e7`, GPL-2.0-or-later. The design is from it: a `mysqli` and a `mysqli_result` class in PHP for `$wpdb->dbh`, the procedural `mysqli_*` functions as thin wrappers, and every query on the same Worker bridge as `wpdb`. Ours runs on approach A's bridge (`skyphusion_hd_run()`, with the sql_mode handling of a strict server), turns `mysqli_report()` into exceptions as PHP 8.1 does, and leaves out prepared statements. HostlessWP also sends string literals that are not UTF-8 as hex literals; approach A does the same since issue #79 (`php/hyperdrive-literals.php`). Before, it stored such bytes doubled.
 
 ## EmDash
 
@@ -47,7 +47,7 @@ Repository: [humanmade/S3-Uploads](https://github.com/humanmade/S3-Uploads). GPL
 - It also handles the parts core cannot do on a stream: attachment deletion (core uses `realpath()`), file sizes in metadata, image editors.
 - Human Made released it free and complete, with no paid tier and no funnel. It is a good example of giving back to the WordPress community.
 
-Our R2 media library in approach B (`spikes/b2-wordpress/php/r2-uploads.php`) uses the same design: a stream wrapper, the `upload_dir` filter, and deletion in `delete_attachment`. We could not use S3 Uploads as it is: it calls S3 over HTTPS with the AWS SDK, and PHP in a Worker has no network. Our wrapper sends each file operation to the Worker, which uses its R2 binding. Thank you, Human Made.
+Our R2 media library in approach B (`runtime/php/r2-uploads.php`) uses the same design: a stream wrapper, the `upload_dir` filter, and deletion in `delete_attachment`. We could not use S3 Uploads as it is: it calls S3 over HTTPS with the AWS SDK, and PHP in a Worker has no network. Our wrapper sends each file operation to the Worker, which uses its R2 binding. Thank you, Human Made.
 
 ## Litestream
 

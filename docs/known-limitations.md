@@ -86,9 +86,9 @@ The current text is [Vectorize semantic search: the plugin side is closed upstre
 
 The current text is [Per-tenant limits and outbound metering are a future direction (#247)](engineering/limits-engineering.md#per-tenant-limits-and-outbound-metering-are-a-future-direction-247).
 
-### The per-site Terraform pins the zone to skyphusion.org (#157)
+### The per-site Terraform has no default zone (#157)
 
-The current text is [The per-site Terraform pins the zone to skyphusion.org (#157)](engineering/limits-engineering.md#the-per-site-terraform-pins-the-zone-to-skyphusionorg-157).
+The current text is [The per-site Terraform has no default zone (#157)](engineering/limits-engineering.md#the-per-site-terraform-has-no-default-zone-157).
 
 ## Memory limits: the three figures
 

@@ -414,7 +414,7 @@ Not covered: the `c1` variant's own build (`deploy/variants/c1.sh`), `deploy/wfp
 
 ## Terraform state holds secrets
 
-The admin password, the salt and the spike token are in the state. For variant `a`, the MySQL password is in the state too: `deploy/deploy.sh:272` sets `TF_VAR_mysql_password`, and `deploy/terraform/main.tf:76` stores it in `cloudflare_hyperdrive_config.wp`. Keep it private: the local state is in `deploy/terraform/terraform.tfstate.d/` (ignored by git). To read the admin password:
+The admin password, the salt and the spike token are in the state. For variant `a`, the MySQL password is in the state too: `deploy/deploy.sh:322` sets `TF_VAR_mysql_password`, and `deploy/terraform/main.tf:76` stores it in `cloudflare_hyperdrive_config.wp`. Keep it private: the local state is in `deploy/terraform/terraform.tfstate.d/` (ignored by git). To read the admin password:
 
 ```sh
 cd deploy/terraform && terraform workspace select my-site && terraform output -raw admin_password
@@ -436,8 +436,7 @@ For variant `a`, `deploy/onboard/onboard.mjs` turns a database PROVIDER choice (
 
 - Variant: approach B in a plain Worker on Workers Paid.
 - Measurements from a fixed vantage (a Vultr runner), with p95 and p99, concurrency and the cold path.
-- Plugins and WooCommerce runs (`tests/plugins/plugins.py`, `tests/woo.py`) as part of `deploy.sh`.
-- A custom domain. The site is on `<name>.<subdomain>.workers.dev`.
+- Plugins and WooCommerce runs (`tests/plugins/plugins.py`, `runtime/tests/woo.py`) as part of `deploy.sh`.
 - The SSH import (`SSH=`, `deploy/import/README.md`) run against a real server, and `a` on MariaDB with a separate target (issue #31). `b-dosql`, `c1`, `a` and `a2` have the import from a dump and a `wp-content` archive, or from a server over SSH.
 
 ## Redeploying a live site's code (CODE_ONLY=1)

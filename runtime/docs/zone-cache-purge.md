@@ -66,7 +66,7 @@ API call. This is the same boundary the AI binding uses for alt text
 
 ## The gate
 
-`index.js` injects `define('SKYPHUSION_CACHE_PURGE', true)` only when the DO
+`index/boot.mjs` injects `define('SKYPHUSION_CACHE_PURGE', true)` only when the DO
 profile is on (`PHP_IN_DO` and `DB_IN_DO`), both `PURGE_TOKEN` and `PURGE_ZONE`
 are present, and `CACHE_PURGE` is not `off`. Default on when the bindings are
 present, off otherwise, so a site with no zone cache never calls the purge API.

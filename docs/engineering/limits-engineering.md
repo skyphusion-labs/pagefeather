@@ -26,6 +26,6 @@ The `vectorize-search` descriptor is opt-in. It adds the `AI` and `SEARCH_INDEX`
 
 Isolation today is one user Worker, one Durable Object and one R2 bucket per site, plus a KV site map and dispatch routing. Two Workers for Platforms features are not used yet: custom limits per tenant Worker (CPU time and subrequests), and an outbound Worker that records each tenant's egress. The outbound Worker does not see fetches made from inside a Durable Object. See [../wfp.md](../research/wfp.md) and [../reference-wfp.md](../research/reference-wfp.md).
 
-### The per-site Terraform pins the zone to skyphusion.org (#157)
+### The per-site Terraform has no default zone (#157)
 
-`deploy/wfp/terraform/site` sets the variable `zone_id` to the `skyphusion.org` zone by default. A bring-your-own apex (a domain on its own zone) must set `TF_VAR_zone_id` to its own zone id, or the site resources go to the wrong zone. This is a real gap for bring-your-own-domain use. See [byo-domain.md](../guide/byo-domain.md).
+`deploy/wfp/terraform/site` has no default `zone_id` (it is empty). A site's Custom Domain fails at plan unless `WFP_ZONE_ID` (or `TF_VAR_zone_id`) names the zone that holds the domain. A bring-your-own apex (a domain on its own zone) sets its own zone id. See [byo-domain.md](../guide/byo-domain.md).

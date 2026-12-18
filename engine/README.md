@@ -1,12 +1,13 @@
 # engine
 
 The pagefeather engine (issue #582): our own WebAssembly build of PHP 8.3. The product name is
-"pagefeather engine", never a name with "PHP" in it (PHP License clause 4). Its notices say that it includes PHP. Today the Worker runs WordPress
-Playground's prebuilt `@php-wasm/web-8-3` 3.1.62, patched by `runtime/prepare.sh`.
-This directory will hold the build of our own engine. The design is in issue #582.
+"pagefeather engine", never a name with "PHP" in it (PHP License clause 4). Its notices say that it includes PHP. By default the Worker runs the lean
+pagefeather engine that `runtime/engine.lock` pins (variant `s1-lean-lazy`, built from this
+directory). `PHP_ENGINE=npm` selects Playground's prebuilt `@php-wasm/web-8-3` 3.1.62, patched by
+`runtime/prepare.sh` (`runtime/engine.sh`). The design is in issue #582.
 
 - `expect/`: what an engine must be: the PHP version, the SAPI name, the exact list of loaded
-  extensions and the initial memory in pages. `upstream-3.1.62.json` describes today's engine.
+  extensions and the initial memory in pages. `upstream-3.1.62.json` describes the npm engine; `lean.json` and `lean-nogd.json` describe the lean engine.
 - The contract checks are `runtime/tests/engine-contract.mjs`. The test
   `engine-contract.test.mjs` runs each check on the engine under test (they must pass). It also runs
   each check on the npm 3.1.62 artifact as shipped, or on a targeted mutation (each must fail).
