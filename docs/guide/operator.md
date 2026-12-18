@@ -152,6 +152,17 @@ To add another custom-hostname site to a phase B deployment later, carry the sam
 WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=sites.your-domain.com WFP_ZONE_ID=... ./deploy/wfp/site add news
 ```
 
+To check a WfP custom hostname without changing the site map, use:
+
+```sh
+npx pagefeather@<version> wfp site hostname status my-blog --read-only
+```
+
+Without `--read-only`, status saves the current provider state when it
+differs from the saved state. The CLI reports the target before that
+write. Site creation reports the bundle source and, for MySQL, the
+Hyperdrive origin hostname. Override values stay out of the report.
+
 ## Limits: what edge security `up.sh` installs
 
 With no SaaS zone set, `up.sh` installs no WAF and no rate-limit rule, and its last line says so: `WAF: no SaaS zone set: this deploy installed NO WAF or rate-limit rules`. Not covered then: the managed WordPress rules, the `wp-login.php` challenge, the `xmlrpc.php` flood block, and the block of the probe paths (`wp-config.php`, `.env`, `/.git/`, PHP under `/wp-content/uploads/`). A site on `workers.dev` cannot have a zone WAF, because `workers.dev` is not your zone. Phase B on your own zone gets none of it either.
@@ -171,17 +182,6 @@ Your sites stay up until you remove them. To take the whole deployment down:
 ```
 
 If the shared state holds a SaaS home (the route, record and WAF rulesets), `down.sh` lists them and exits 2 before it removes anything. To remove them too, run it again with `WFP_SAAS_DOWN=<the SaaS zone id>`.
-
-To check a WfP custom hostname without changing the site map, use:
-
-```sh
-npx pagefeather@<version> wfp site hostname status my-blog --read-only
-```
-
-Without `--read-only`, status saves the current provider state when it
-differs from the saved state. The CLI reports the target before that
-write. Site creation reports the bundle source and, for MySQL, the
-Hyperdrive origin hostname. Override values stay out of the report.
 
 ## If a command stops
 
