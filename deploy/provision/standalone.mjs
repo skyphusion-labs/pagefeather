@@ -1281,7 +1281,7 @@ function readOptionalRecord(path) {
   catch (e) { if (e.code !== 'ENOENT') throw e; return null; }
 }
 
-function previewRetry(ctx, a) {
+async function previewRetry(ctx, a) {
   if (!a.retryFile) return { nonce: null, claimed: false };
   const path = a.retryFile;
   if (existsSync(`${path}.lock`)) refuse(`worker preview: retry file ${path} is locked. Check that the recorded process has stopped before clearing ${path}.lock.`);
@@ -1291,9 +1291,18 @@ function previewRetry(ctx, a) {
   const state = readOptionalRecord(path);
   if (!state) return { nonce: null, claimed: false };
   checkRetryTarget(ctx, a, state);
-  // A saved reservation of this attempt: add reuses it after verifying it, so the name is not required to be absent.
-  const claim = readOptionalRecord(`${path}.claim`);
-  return { nonce: state.nonce, claimed: claim?.nonce === state.nonce };
+  // A saved reservation of this attempt: add reuses it only after the same reads as withRetryFile and addRun
+  // (the claim record, then the Worker inventory), so the name is not required to be absent. All reads, no writes.
+  const saved = readOptionalRecord(`${path}.claim`);
+  if (saved && (saved.nonce !== state.nonce || !HYPERDRIVE_ID_RE.test(saved.id || ''))) refuse('The saved Worker reservation could not be verified.');
+  const retry = { nonce: state.nonce, workerId: saved?.id, reserve: Boolean(a.tokenFile && state.tokenFile) };
+  const found = retry.reserve ? await readClaim(ctx, a.name) : undefined;
+  const claimed = found && requireClaim(found, retry);
+  if (claimed && !isEmptyReservation(await call(ctx, 'GET', settingsPath(ctx, a.name)))) {
+    refuse('worker preview: Cloudflare could not confirm that the reserved Worker still has no deployment.');
+  }
+  if (retry.workerId && !claimed) refuse('worker preview: the original Worker reservation is missing. No Worker was changed.');
+  return { nonce: state.nonce, claimed: Boolean(claimed) };
 }
 
 async function previewAdd(ctx, a, env, io) {
@@ -1305,7 +1314,7 @@ async function previewAdd(ctx, a, env, io) {
   if (new Set(paths).size !== paths.length) refuse('worker preview: use separate paths for the admin, token and retry files.');
   checkNewPath(a.adminFile, '--admin-file');
   if (a.tokenFile) checkNewPath(resolve(a.tokenFile), '--token-file');
-  const { nonce, claimed } = previewRetry(ctx, a);
+  const { nonce, claimed } = await previewRetry(ctx, a);
   if (!claimed) requireAbsent(await ownership(ctx, a.name), a);
   const accountPath = `/accounts/${ctx.acct}`;
   const suffix = a.retryFile && !nonce ? '-<retry-id>' : '';
@@ -1372,6 +1381,7 @@ async function previewCmd(ctx, a, env, io) {
     const database = await previewDatabase(ctx, a.name, update.kind, liveHyperdrive(update.bindings, update.kind), 'retain');
     plan = { ...update, database, resources: retainedStorage(update.bindings) };
   } else {
+    if (a.report) checkNewPath(resolve(a.report), '--report'); // remove refuses an existing report path before it deletes
     const { live, kind, items } = await readRemoval(ctx, a);
     const database = await previewDatabase(ctx, a.name, kind, liveHyperdrive(live, kind), kind === 'wp' ? 'delete' : 'retain');
     const resources = items.map(({ part: type, id, keep }) => ({ type, id, action: keep ? 'retain' : 'delete', ...(keep ? { reason: keep } : {}) }));

@@ -284,9 +284,32 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const unclaimed = await go(['preview', 'add', '--kind', 'wp', 'resv', '--retry-file', claimRetry, '--admin-file', join(work, 'preview-claim.admin.json')], reserved);
   ok('preview without a saved claim refuses an existing Worker name', unclaimed.code === 2 && /already exists/.test(unclaimed.err), unclaimed.err);
   writeFileSync(claimRetry + '.claim', JSON.stringify({ id: 'd'.repeat(32), nonce }) + '\n', { mode: 0o600 });
-  const claimed = await go(['preview', 'add', '--kind', 'wp', 'resv', '--retry-file', claimRetry, '--admin-file', join(work, 'preview-claim.admin.json'), '--json'], reserved);
+  const noToken = await go(['preview', 'add', '--kind', 'wp', 'resv', '--retry-file', claimRetry, '--admin-file', join(work, 'preview-claim.admin.json')], reserved);
+  ok('preview refuses a saved claim without the token file, as add does', noToken.code === 2 && /reservation is missing/.test(noToken.err), noToken.err);
+  // A reservation of this attempt: the retry state names the token file, the claim names the Worker, the Worker carries the attempt tag.
+  const tokenRetry = join(work, 'preview-token.retry.json');
+  const tokenFile = join(work, 'preview-token.token');
+  writeFileSync(tokenRetry, JSON.stringify({ account: ACCT, name: 'resv', kind: 'wp', hyperdrive: '', placement: '', nonce, tokenFile }) + '\n', { mode: 0o600 });
+  writeFileSync(tokenRetry + '.claim', JSON.stringify({ id: 'd'.repeat(32), nonce }) + '\n', { mode: 0o600 });
+  const held = makeCf();
+  held.reservations.set('resv', { name: 'resv', id: 'd'.repeat(32), tags: ['pagefeather-add-' + nonce] });
+  const claimArgs = ['preview', 'add', '--kind', 'wp', 'resv', '--retry-file', tokenRetry, '--token-file', tokenFile, '--admin-file', join(work, 'preview-token.admin.json'), '--json'];
+  const claimed = await go(claimArgs, held);
   ok('preview accepts the reservation this attempt saved, as add does, and makes no writes',
-    claimed.code === 0 && JSON.parse(claimed.out || '{}').resources?.some((r) => r.id === `pf-sa-resv-media-${nonce}`) && reserved.writes().length === 0, claimed.err);
+    claimed.code === 0 && JSON.parse(claimed.out || '{}').resources?.some((r) => r.id === `pf-sa-resv-media-${nonce}`) && held.writes().length === 0, claimed.err);
+  held.scripts.set('resv', { tags: ['pagefeather-add-' + nonce], bindings: [] });
+  const deployed = await go(claimArgs, held);
+  ok('preview refuses a reservation that already has a deployment, as add does', deployed.code === 2 && /no deployment/.test(deployed.err), deployed.err);
+  held.scripts.delete('resv');
+  held.reservations.get('resv').tags = [];
+  const untagged = await go(claimArgs, held);
+  ok('preview refuses a saved claim whose Worker lacks this attempt tag', untagged.code === 2 && /could not be verified/.test(untagged.err), untagged.err);
+  held.reservations.delete('resv');
+  const gone = await go(claimArgs, held);
+  ok('preview refuses a saved claim whose Worker is gone', gone.code === 2 && /reservation is missing/.test(gone.err), gone.err);
+  writeFileSync(tokenRetry + '.claim', JSON.stringify({ id: 'd'.repeat(32), nonce: 'f'.repeat(20) }) + '\n', { mode: 0o600 });
+  const otherNonce = await go(claimArgs, held);
+  ok('preview refuses a claim record of another attempt', otherNonce.code === 2 && /reservation could not be verified/.test(otherNonce.err), otherNonce.err);
   const unsupported = await go(['preview', 'add', '--kind', 'a', 'mystore', '--planetscale'], st);
   ok('preview refuses automatic PlanetScale provisioning', unsupported.code === 2 && /existing Hyperdrive/.test(unsupported.err), unsupported.err);
 
@@ -308,6 +331,9 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('preview remove of Approach A retains MySQL, Hyperdrive and media',
     retained.code === 0 && JSON.parse(retained.out).database.action === 'retain'
       && JSON.parse(retained.out).resources.some((r) => r.id === 'pf-sa-mystore-media' && r.action === 'retain'), retained.err);
+  const reportFile = join(work, 'preview-existing-report.json'); writeFileSync(reportFile, '{}\n');
+  const reportTaken = await go(['preview', 'remove', 'blog', '--delete-data', '--report', reportFile], st);
+  ok('preview remove refuses an existing --report path, as remove does', reportTaken.code === 2 && /--report already exists/.test(reportTaken.err), reportTaken.err);
   const refused = await go(['preview', 'remove', 'blog'], st);
   ok('preview remove requires --delete-data for SQLite', refused.code === 2 && /--delete-data/.test(refused.err), refused.err);
   seed(st, 'unowned', [], WP);

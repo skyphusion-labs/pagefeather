@@ -256,4 +256,16 @@ mutant('worker restore ignores a restored table count mismatch', SA, [[mysql,
 mutant('worker rollback skips the active deployment poll', SA, [[recovery,
   'if (!(await readActive()))', 'if (false)']]);
 
+// #2902 review: preview makes the same reservation reads as worker add, and refuses an existing --report path.
+mutant('worker preview accepts a claim record of another attempt', SA, [[SF,
+  "if (saved && (saved.nonce !== state.nonce", "if (false && (saved.nonce !== state.nonce"]]);
+mutant('worker preview accepts a saved claim without reading the reserved Worker', SA, [[SF,
+  'const claimed = found && requireClaim(found, retry);', 'const claimed = found || retry.workerId;']]);
+mutant('worker preview ignores a missing reservation', SA, [[SF,
+  "if (retry.workerId && !claimed) refuse('worker preview:", "if (false) refuse('worker preview:"]]);
+mutant('worker preview accepts a reservation that already has a deployment', SA, [[SF,
+  "if (claimed && !isEmptyReservation(", "if (false && !isEmptyReservation("]]);
+mutant('worker preview ignores an existing --report path', SA, [[SF,
+  "if (a.report) checkNewPath(resolve(a.report), '--report');", 'if (false) checkNewPath();']]);
+
 done();
