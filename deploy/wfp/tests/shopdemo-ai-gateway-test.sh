@@ -48,11 +48,11 @@ code, payload = 200, {"success": True, "result": None}
 def err(c, m): return c, {"success": False, "errors": [{"code": 7002, "message": m}]}
 env = os.environ
 force = env.get("FAKE_CODE_" + method)
-m = re.fullmatch(r"/accounts/[0-9a-f]{32}/ai-gateway/gateways(?:/([^/]+)(?:/(policies|provider_configs)(?:/([^/]+))?)?)?", path)
+m = re.fullmatch(r"/accounts/[0-9a-f]{32}/ai-gateway/gateways(?:/([^/]+)(?:/(policies|provider_configs)(?:/([^/]+)(?:/(usage))?)?)?)?", path)
 if not m:
     code, payload = err(404, "no route")
 else:
-    gid, sub, pid = m.group(1), m.group(2), m.group(3)
+    gid, sub, pid, usage = m.group(1), m.group(2), m.group(3), m.group(4)
     if gid is None:
         if method == "GET":
             rows = list(st["gateways"].values())
@@ -68,6 +68,7 @@ else:
             g = dict(st["gateways"][gid])
             if env.get("FAKE_GW_ID"): g["id"] = env["FAKE_GW_ID"]
             if env.get("FAKE_CACHE_TTL"): g["cache_ttl"] = int(env["FAKE_CACHE_TTL"])
+            if env.get("FAKE_AUTH_OFF"): g["authentication"] = False
             payload["result"] = g
         elif method == "DELETE":
             payload["result"] = st["gateways"][gid]
@@ -77,7 +78,10 @@ else:
         payload["result"] = []
     elif sub == "policies":
         pols = st["policies"].setdefault(gid, [])
-        if method == "GET":
+        if usage:
+            rq, cost = env.get("FAKE_USAGE", "3,0.0004").split(",")
+            payload["result"] = {"requests": int(rq), "total_cost": float(cost)} if rq != "none" else {"other": 1}
+        elif method == "GET":
             rows = json.loads(json.dumps(pols))
             if env.get("FAKE_POL_DROP"): rows = []
             if env.get("FAKE_POL_DUP") and rows: rows = rows + rows
@@ -132,7 +136,7 @@ export FAKE_DIR="$T/green"; mkdir -p "$FAKE_DIR"
 run g1 "$TOKV" bash "$SCRIPT" apply
 ok "green: apply exits 0" "$RUN_RC" "0"
 ok "green: apply made GET, POST gateway, GET, POST policy, then the read-back" "$(shortcalls)" "GET G/shopdemo-sm1218|POST G|GET G/shopdemo-sm1218/policies|POST G/shopdemo-sm1218/policies|GET G/shopdemo-sm1218|GET G/shopdemo-sm1218/policies|"
-ok "green: the gateway body names the gateway and logs, no cache" "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["id"], d["cache_ttl"], d["collect_logs"], d["cache_invalidate_on_update"])' "$FAKE_DIR/body.POST.gateway.log")" "shopdemo-sm1218 None True False"
+ok "green: the gateway body names the gateway and logs, no cache" "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["id"], d["cache_ttl"], d["collect_logs"], d["cache_invalidate_on_update"], d["authentication"])' "$FAKE_DIR/body.POST.gateway.log")" "shopdemo-sm1218 None True False True"
 ok "green: the policy body is the one policy: pinned model, \$2, daily" "$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["resource"]["providers"], d["resource"]["models"], d["action"]["type"], d["action"]["amount"], d["action"]["period"], d["action"]["technique"], d["condition"], d["enabled"])' "$FAKE_DIR/body.POST.policy.log")" "['workers-ai'] ['workers-ai/@cf/meta/llama-3.1-8b-instruct-fp8-fast'] limit 2 daily named-interval true True"
 ok "green: apply prints policies: 1 and the 15 minute notice" "$(grep -cE '^policies: 1$|up to 15 minutes' <<<"$RUN_OUT")" "2"
 run g2 "$TOKV" bash "$SCRIPT" apply
@@ -146,6 +150,10 @@ ok "green: gateways reads the provider keys of each gateway" "$(grep -c '^provid
 ok "the account in every URL is the test account" "$(grep -vc "accounts/$ACCT/" "$FAKE_DIR/calls.log" | awk '{print $1}')" "0"
 ok "control: the fake saw the token on stdin of every call" "$(grep -c "$TOK" "$FAKE_DIR/stdin.log")" "$(grep -c . "$FAKE_DIR/calls.log")"
 ok "the token is never in curl's argv" "$(grep -c "$TOK" "$FAKE_DIR/argv.log")" "0"
+run g4u "$TOKV" bash "$SCRIPT" usage
+ok "green: usage exits 0 and says the cap is counting" "$([ "$RUN_RC" = 0 ] && grep -cE '^(requests: 3|total_cost: 0.0004|cap_effective: yes)$' <<<"$RUN_OUT")" "3"
+run g4v "$TOKV" FAKE_USAGE=1,0 bash "$SCRIPT" usage
+ok "green: usage with requests and zero cost exits 0 and says cap_effective: NO" "$([ "$RUN_RC" = 0 ] && grep -c '^cap_effective: NO' <<<"$RUN_OUT")" "1"
 run g5 "$TOKV" bash "$SCRIPT" teardown
 ok "green: teardown exits 0" "$RUN_RC" "0"
 ok "green: teardown deletes the policy, then the gateway, then reads back 404" "$(grep -c "^DELETE" "$FAKE_DIR/calls.log")|$(tail -1 "$FAKE_DIR/calls.log" | sed -e 's#.*/gateways/##')|$(grep -c 'read-back 404' <<<"$RUN_OUT")" "2|shopdemo-sm1218|1"
@@ -197,6 +205,15 @@ seedcase r-gwid "$TOKV" FAKE_GW_ID=other bash "$SCRIPT" status
 ok "red: a gateway read-back for another gateway id exits non-zero" "$(nz)" "yes"
 seedcase r-trunc "$TOKV" FAKE_TRUNC=1 bash "$SCRIPT" status
 ok "red: a truncated policy list exits non-zero" "$(nz)" "yes"
+seedcase r-auth "$TOKV" FAKE_AUTH_OFF=1 bash "$SCRIPT" status
+ok "red: a gateway read-back with authentication false exits non-zero" "$(nz)" "yes"
+ok "red: ... and says authentication" "$(grep -c 'authentication is False' <<<"$RUN_OUT")" "1"
+seedcase r-usage-shape "$TOKV" FAKE_USAGE=none bash "$SCRIPT" usage
+ok "red: a usage answer without requests and total_cost exits non-zero" "$(nz)" "yes"
+seedcase r-usage-500 "$TOKV" FAKE_CODE_GET=500 bash "$SCRIPT" usage
+ok "red: usage on HTTP 500 exits non-zero after 1 call" "$(nz)|$(calls)" "yes|1"
+seedcase r-usage-dup "$TOKV" FAKE_POL_DROP=1 bash "$SCRIPT" usage
+ok "red: usage with no policy exits non-zero after 1 call" "$(nz)|$(calls)" "yes|1"
 seedcase r-trunc-gw "$TOKV" FAKE_TRUNC=1 bash "$SCRIPT" gateways
 ok "red: a truncated gateway list exits non-zero" "$(nz)" "yes"
 seedcase r-apply-pol "$TOKV" FAKE_POL_TAMPER=cap bash "$SCRIPT" apply
@@ -219,6 +236,8 @@ ok "red: ... and names the step" "$(grep -c 'create gateway: HTTP 201' <<<"$RUN_
 seedcase r-get403 "$TOKV" FAKE_CODE_GET=403 bash "$SCRIPT" apply
 ok "red: apply on a GET 403 (not the 404 create path) exits non-zero after 1 call" "$(nz)|$(calls)" "yes|1"
 # Red: teardown.
+seedcase r-td-403 "$TOKV" FAKE_CODE_GET=403 bash "$SCRIPT" teardown
+ok "red: teardown whose first GET is 403 exits non-zero, 1 call, 0 DELETE" "$(nz)|$(calls)|$(grep -c '^DELETE' "$RUN_DIR/calls.log" | tr -d ' ')" "yes|1|0"
 seedcase r-td-pol "$TOKV" FAKE_CODE_DELETE=500 bash "$SCRIPT" teardown
 ok "red: teardown whose policy delete answers 500 exits non-zero" "$(nz)" "yes"
 ok "red: ... and never deletes the gateway (1 DELETE)" "$(grep -c '^DELETE' "$RUN_DIR/calls.log" | tr -d ' ')" "1"

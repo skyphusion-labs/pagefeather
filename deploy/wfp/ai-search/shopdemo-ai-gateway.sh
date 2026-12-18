@@ -1,10 +1,11 @@
 #!/bin/bash
 # The AI Gateway of the shopdemo AI Search instance and its ONE policy, as code (TM-SM1218 amendment A1, N8 path G, N10;
 # change request skyphusion-labs/fleet-chezmoi#2879, amendment A1).
-#   shopdemo-ai-gateway.sh gateways | apply | status | teardown  [path-to-json]
+#   shopdemo-ai-gateway.sh gateways | apply | status | usage | teardown  [path-to-json]
 #     gateways  read every AI Gateway of the test account (N10 pre-window read), and the provider keys of each.
 #     apply     create the gateway and its one policy if absent, then read both back.
 #     status    read the gateway and its policies back; exit 1 unless they are exactly what this script writes.
+#     usage     read the policy usage (requests and total_cost); says when the cap is blind (requests but zero cost).
 #     teardown  delete the policy and the gateway, then read back 404 (base N7, SM-20).
 # The policy, one only: allow the pinned model for everyone, capped at $2 a day. AI Gateway answers 403 to a request that
 # matches no policy once one policy exists, so every other model is refused; the one policy's resource is the pinned model.
@@ -38,8 +39,8 @@ json=${2:-$dir/shopdemo.ai-search.json}
 die() { echo "shopdemo-ai-gateway: $*" >&2; exit 1; }
 
 case "$cmd" in
-  gateways | apply | status | teardown) ;;
-  *) echo "usage: $0 gateways | apply | status | teardown [path-to-json]" >&2; exit 2 ;;
+  gateways | apply | status | usage | teardown) ;;
+  *) echo "usage: $0 gateways | apply | status | usage | teardown [path-to-json]" >&2; exit 2 ;;
 esac
 
 if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$TEST_ACCOUNT" ]; then
@@ -110,6 +111,8 @@ print("modified_at:", r.get("modified_at"))
 bad = []
 if r.get("id") != sys.argv[2]:
     bad.append("the answer is for gateway %r" % r.get("id"))
+if r.get("authentication") is not True:
+    bad.append("authentication is %r (the gateway must have authentication on)" % r.get("authentication"))
 if r.get("cache_ttl") not in (None, 0):
     bad.append("cache_ttl is %r (a cached answer skips the spend cap)" % r.get("cache_ttl"))
 if bad:
@@ -199,10 +202,35 @@ print(len(r) if isinstance(r, list) else "unreadable")' "$T/resp")"
   status)
     read_back
     ;;
+  usage)
+    call GET "$pol"
+    need200 "get policies"
+    pid=$(python3 -I -c 'import json,re,sys
+r=json.load(open(sys.argv[1])).get("result")
+if not isinstance(r, list) or len(r) != 1 or not re.fullmatch(r"[0-9a-zA-Z-]{8,64}", str(r[0].get("id"))):
+    sys.exit("shopdemo-ai-gateway: usage needs exactly one policy with a plain id")
+print(r[0]["id"])' "$T/resp") || exit 1
+    call GET "$pol/$pid/usage"
+    need200 "policy usage"
+    python3 -I - "$T/resp" <<'PYU'
+import json, sys
+r = json.load(open(sys.argv[1])).get("result")
+if isinstance(r, list) and len(r) == 1:
+    r = r[0]
+if not isinstance(r, dict) or not isinstance(r.get("requests"), (int, float)) or not isinstance(r.get("total_cost"), (int, float)):
+    sys.exit("shopdemo-ai-gateway: the usage answer has no numeric requests and total_cost")
+print("requests:", r["requests"])
+print("total_cost:", r["total_cost"])
+if r["requests"] >= 1 and r["total_cost"] == 0:
+    print("cap_effective: NO (requests counted, cost zero: the model has no known price, the cap is blind; the N9 limits are the only bound)")
+else:
+    print("cap_effective: yes")
+PYU
+    ;;
   apply)
     call GET "$gwurl"
     if [ "$CODE" = 404 ]; then
-      printf '{"id":"%s","cache_invalidate_on_update":false,"cache_ttl":null,"collect_logs":true,"rate_limiting_interval":null,"rate_limiting_limit":null,"authentication":false}\n' "$GATEWAY_ID" > "$T/gwbody"
+      printf '{"id":"%s","cache_invalidate_on_update":false,"cache_ttl":null,"collect_logs":true,"rate_limiting_interval":null,"rate_limiting_limit":null,"authentication":true}\n' "$GATEWAY_ID" > "$T/gwbody"
       call POST "$gw" "$T/gwbody"
       need200 "create gateway"
       echo "created gateway $GATEWAY_ID"

@@ -121,6 +121,13 @@ mutate gw "a second policy passes" 'if len(rows) != 1:' 'if len(rows) < 1:'
 mutate gw "other action settings pass" '    if extra or a.get("window"):' '    if False:'
 mutate gw "a truncated policy list passes" '    sys.exit("shopdemo-ai-gateway: read-back refused: the policy list is truncated (%d of %d)" % (len(rows), info["total_count"]))' '    pass'
 mutate gw "a truncated gateway list passes" '    sys.exit("shopdemo-ai-gateway: the gateway list is truncated (%d of %d); not a complete read" % (len(rows), info["total_count"]))' '    pass'
+mutate gw "the gateway body sends authentication false" '"authentication":true}' '"authentication":false}'
+mutate gw "a gateway without authentication passes" 'if r.get("authentication") is not True:' 'if False:'
+mutate gw "teardown treats any non-200 first GET as absent" '    if [ "$CODE" = 404 ]; then
+      echo "gateway $GATEWAY_ID is already absent (404)"' '    if [ "$CODE" != 200 ]; then
+      echo "gateway $GATEWAY_ID is already absent (404)"'
+mutate gw "usage never says the cap is blind" 'if r["requests"] >= 1 and r["total_cost"] == 0:' 'if False:'
+mutate gw "usage accepts an answer without the fields" 'if not isinstance(r, dict) or not isinstance(r.get("requests"), (int, float)) or not isinstance(r.get("total_cost"), (int, float)):' 'if not isinstance(r, dict):'
 mutate gw "a cached gateway passes" 'if r.get("cache_ttl") not in (None, 0):' 'if False:'
 mutate gw "another gateway id in the answer passes" 'if r.get("id") != sys.argv[2]:' 'if False:'
 mutate gw "apply writes a policy even when one exists" 'if [ "$n" = 0 ]; then' 'if true; then'

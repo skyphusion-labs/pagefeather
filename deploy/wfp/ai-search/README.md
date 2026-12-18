@@ -60,6 +60,8 @@ Why: the variable-product resolver of skyphusion-ai 0.9.0 runs only in the searc
 - The policy's model id format (`<provider>/<model>`, the format of the docs' examples `openai/gpt-5.5` with provider `openai`) is not documented for Workers AI. It is NOT measured: probe 1 below decides it. If the format is wrong the pinned model is refused with a 403 (the safe direction), and the window stops.
 - Not measured: that AI Search sends public chat traffic through the gateway at all. Probe 2 measures it.
 - The $2 cap itself is not watched to fail (that costs $2).
+- The gateway is created with `authentication` true: the docs require it on new gateways and a false value returns 400. The script reads it back.
+- A model with no known price does not count toward a budget: the cap is then blind, and only the allow list (the 403 for every other model) still holds. `shopdemo-ai-gateway.sh usage` reads the policy usage; see the run order.
 - Limits of the control (docs, AI Gateway Policies, Limitations): the cost is an estimate from AI Gateway's own price table; concurrent requests can pass the cap by a little because cost is recorded after the request; a change takes up to 15 minutes to apply; **if policies or spend cannot be evaluated, traffic is allowed (the gateway fails open)**; cached responses skip the cap but still face the default deny. The gateway is created with no cache.
 
 **N9: `window-open-chat`.** No argument, no flag, no state file. The constants are in the script, and no argument, environment value or JSON value changes them: 60 requests per 3,600,000 ms, sliding; close by 15 minutes after the open (the script prints the UTC time). The PUT body differs from the file in exactly three leaves: `public_endpoint_params.enabled` true, `public_endpoint_params.chat_completions_endpoint.disabled` false, `public_endpoint_params.rate_limit` the chat constants. MCP stays disabled; `authorized_hosts`, the cache (false), the model, the gateway id and `search_endpoint` are as in the file. Only the read-back inside `window-open-chat` accepts chat on, and it needs all of: enabled true, chat on, MCP off, the chat rate limit, cache false, the pinned model, the pinned gateway id. `apply`, `window-open`, `window-close` and `status` refuse chat on. `window-close` also needs the rate limit back at 60 per 60000 ms. A failure after the PUT prints `the endpoint can be ON: run window-close, then status`. If the file says chat on, another model or gateway, or already holds the chat limit, every command refuses it with zero API calls.
@@ -69,7 +71,7 @@ Why: the variable-product resolver of skyphusion-ai 0.9.0 runs only in the searc
 **N11: one window, one sitting, run order.** Steps 2 to 7 run from one shell command whose exit path always runs `window-close` and then `status` (a trap), so the close does not depend on memory or on a token that ends early (the token ends 2 hours after the open at the earliest, SM-04).
 1. N12 pre-reads, `gateways`, and `shopdemo-ai-gateway.sh status` at least 15 minutes after its `apply`.
 2. `window-open-chat`, read the read-back.
-3. The two probes.
+3. The two probes. After probe 1, run `shopdemo-ai-gateway.sh usage`: `requests` 1 or more with `total_cost` 0 (it prints `cap_effective: NO`) means the cap is not effective for this model and the N9 limits are the only bound; record it and decide before going on.
 4. `lead_search` on in wp-admin, as the shopkeeper.
 5. The 42 GETs, one each, in series, no repeat and no retry.
 6. `lead_search` off, setting read back.
@@ -87,7 +89,7 @@ The limit is 15 minutes from step 2 to step 7. Run the 18 cases that name Hoodie
 
 1. `window-close`: endpoint off.
 2. Delete the instance `shopdemo` (and its vector index with it). Read back: the instance GET returns 404, and a stranger request to the old `/search` URL does not return 200.
-2b. `shopdemo-ai-gateway.sh teardown`: deletes the policy and the gateway, then reads back 404 (base N7, SM-20). Run it after step 2 so no instance points at a deleted gateway.
+2b. `shopdemo-ai-gateway.sh teardown`: NEVER run it while chat is on (it deletes the policy first, and a gateway with zero policies allows everything); run `window-close` and read back chat off first. It deletes the policy and the gateway, then reads back 404 (base N7, SM-20). Run it after step 2 so no instance points at a deleted gateway.
 3. Remove the site and its namespace parts: `deploy/provision/cli.mjs remove <name> --delete-data`, or the `deploy/wfp/site` teardown. That takes the namespace script, the site map key, site data, any media bucket, the custom hostname and DNS record, and the marker files; read each back absent. Remove the admin credential file.
 4. Revoke the script token. Remove the usage notification.
 
