@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""README conformance table, generated from docs/results.md (#1541).
+"""README conformance table, generated from docs/results.md and docs/results/runs/*.md (#1541, #2993).
 
 The README holds a block between two markers:
 
@@ -36,12 +36,18 @@ The classification link is the first raw-run directory (`docs/results-raw/<dir>/
 used: the newest tag's rows first, then earlier tags, newest first. The build is `Main <sha>` in a row's
 command cell, with or without a backtick before the sha.
 
+Rows come from RESULTS (docs/results.md, the history) and from every `*.md` file in the runs folder
+(docs/results/runs/, one file per hand-recorded run, #2993), read in sorted file name order and joined after
+RESULTS. A row in a run file is read by the same code and the same strict rules as a row in RESULTS. The runs
+folder is `results/runs/` next to RESULTS, or the folder given by `--runs DIR`. A missing folder holds no rows.
+
 Usage:
-  readme_conformance.py [--check] [README] [RESULTS]
+  readme_conformance.py [--check] [--runs DIR] [README] [RESULTS]
 Without --check the block is rewritten in place. With --check the script exits 1 when the block
 differs from what docs/results.md gives, and prints the expected block.
 Exit 2 when the markers, the run tag or any row is missing or cannot be read.
 """
+import os
 import re
 import sys
 
@@ -241,14 +247,35 @@ def build_limit(results_text, tag):
     return "\n".join(out) + "\n"
 
 
+def load_results(results, runs_dir=None):
+    """docs/results.md text, then every run file (sorted by name) in the runs folder, one text."""
+    rtext = open(results, encoding="utf-8").read()
+    runs = runs_dir if runs_dir is not None else os.path.join(os.path.dirname(results), "results", "runs")
+    if os.path.isdir(runs):
+        for name in sorted(os.listdir(runs)):
+            if name.endswith(".md"):
+                with open(os.path.join(runs, name), encoding="utf-8") as f:
+                    rtext += "\n" + f.read()
+    return rtext
+
+
 def main(argv):
     check = "--check" in argv
-    args = [a for a in argv if a != "--check"]
+    runs_dir = None
+    args = []
+    it = iter([a for a in argv if a != "--check"])
+    for a in it:
+        if a == "--runs":
+            runs_dir = next(it, None)
+            if runs_dir is None:
+                die("--runs needs a folder")
+        else:
+            args.append(a)
     readme = args[0] if len(args) > 0 else "README.md"
     results = args[1] if len(args) > 1 else "docs/results.md"
     try:
         text = open(readme, encoding="utf-8").read()
-        rtext = open(results, encoding="utf-8").read()
+        rtext = load_results(results, runs_dir)
     except OSError as e:
         die(str(e))
     m = BEGIN.search(text)
