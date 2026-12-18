@@ -42,7 +42,8 @@ class Floor(B4Case):
         b.cf = FakeCF(r)
         ops = types.SimpleNamespace(b=b, lane=lambda stem: None)
         ops.cf_sweep = lambda stem: CIO.BrokerOps.cf_sweep(ops, stem)
-        td = TD.Teardown.__new__(TD.Teardown); td.ops = ops
+        td = TD.Teardown.__new__(TD.Teardown); td.ops = ops; td.details = {}
+        self.td = td
         return td._cf_clean(self.STEM)
 
     # T1 the cqrk03 pattern
@@ -64,6 +65,7 @@ class Floor(B4Case):
         api, lb, r = self.world(144, 0)
         with self.assertRaises(TD.Kept) as c: self.collect_clean(r)
         self.assertEqual(c.exception.code, "CF_NOT_CLEAN")
+        self.assertEqual(self.td.details[self.STEM]["cf"], "not-at-baseline modified")
 
     def test_t2_a_baseline_of_zero_is_never_skipped_for_a_fall_and_never_falls(self):
         self.assertEqual(self.cmp(0, 0)["modified"], [])   # equal at zero: nothing
