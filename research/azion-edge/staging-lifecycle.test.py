@@ -109,6 +109,29 @@ function do_action_ref_array( $hook, $args ) { echo "$hook\n"; }
                 build.assert_not_called()
                 self.assertFalse((self.path / "seed.sqlite").exists())
 
+    def test_restore_refuses_a_real_table_that_exceeds_the_query_budget(self):
+        # A view is refused by the table-type check before any query runs, so the budget needs a REAL table that is
+        # expensive to read: wp_users has a generated column (SQLite 3.31+) of 100 nested calls, evaluated for each of
+        # 20,000 rows by the staging login lookup. That is about 2,000,000 steps against a budget of 1,000,000.
+        self.site.state = {}
+        self.site.state_file.unlink()
+        snapshot = self.path / "expensive.sqlite"
+        expensive = "abs(" * 100 + "id" + ")" * 100
+        with closing(sqlite3.connect(snapshot)) as db, db:
+            db.execute(f"CREATE TABLE wp_users (id INTEGER PRIMARY KEY, user_login AS ({expensive}))")
+            db.execute("CREATE TABLE wp_options (option_name, option_value)")
+            db.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) "
+                       "INSERT INTO wp_users(id) SELECT i FROM n")
+        login = self.path / "original.json"
+        login.write_text('{"password": "fixture-password"}')
+        login.chmod(0o600)
+        args = SimpleNamespace(snapshot=snapshot, login_file=login, mysql_config=None)
+        with patch.object(self.site, "build_bundle") as build:
+            with self.assertRaisesRegex(ValueError, "exceeded the SQLite query budget"):
+                self.site.setup(args)
+        build.assert_not_called()
+        self.assertFalse((self.path / "seed.sqlite").exists())
+
     def test_remove_without_a_deployment_reports_no_workload(self):
         with redirect_stdout(StringIO()) as output:
             self.site.remove(Path("fixture-token"))
