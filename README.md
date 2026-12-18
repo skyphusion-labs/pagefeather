@@ -30,6 +30,8 @@ Pick the plan your Cloudflare account is on. Each start page states its plan, it
 | **Workers Free** | [Start here (Workers Free)](docs/guide/start-here.md): a site with the built-in database, the try-it path. A plain WordPress site installs. WooCommerce does not ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)). | $0 for Workers Free ([cost](docs/guide/cost.md#plan-limits)) |
 | **Workers Paid** | [Start here (Workers Paid)](docs/guide/start-paid.md): one command, `npx pagefeather@<version> worker add --kind a`, with your database choice: `--hyperdrive <id>` for your own MySQL (we recommend Azure Database for MySQL), or `--planetscale` (one Cloudflare bill, but slower, [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). | $5 for Workers Paid, plus your database. Azure bills apart; PlanetScale is about $39 a month ([cost](docs/guide/cost.md#the-mysql-option-the-database-server)) |
 
+On Workers Paid, you can also [install one WordPress site with built-in SQLite from npm](docs/guide/start-here.md#install-one-wordpress-site-with-npm-on-workers-paid).
+
 Coming from cPanel or a LAMP host? Read [From a LAMP host](docs/guide/from-lamp.md) first. Every other way to install (many sites, a clone with `deploy.sh`, import, the site manager, a SaaS zone) is on [Other ways to install](docs/guide/other-ways-to-install.md).
 
 This is pre-alpha. Some parts are measured and solid, some are still being built, and the [known limitations](docs/guide/limits.md) page says which is which. Please read it before you build.
