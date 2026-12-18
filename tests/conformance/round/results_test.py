@@ -5,6 +5,7 @@ import base64
 import copy
 import json
 import os
+import re
 import sys
 import unittest
 
@@ -227,9 +228,13 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 
 class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README and docs/results.md (pagefeather#3027)
     def setUp(self):
-        self.readme = open(os.path.join(REPO_ROOT, "README.md")).read()
-        self.results = open(os.path.join(REPO_ROOT, "docs", "results.md")).read()
-        self.assertNotIn("#2548", self.readme.split("<!-- conformance:begin run=")[1].split(" -->")[0].split(","))
+        # Start from the real files, minus the round tag: once a full round lands, main holds #2548 in the marker and in docs/results.md (a no-op today).
+        readme = open(os.path.join(REPO_ROOT, "README.md")).read()
+        m = re.search(r"<!-- conformance:begin run=([^ ]+) -->", readme)
+        tags = [t for t in m.group(1).split(",") if t != "#2548"]
+        self.readme = readme.replace(m.group(0), "<!-- conformance:begin run=%s -->" % ",".join(tags), 1)
+        results = open(os.path.join(REPO_ROOT, "docs", "results.md")).read()
+        self.results = "\n".join(l for l in results.split("\n") if not l.startswith("| #2548 "))
 
     def test_canary_rows_leave_the_readme_unchanged(self):
         new = R.apply_rows(self.results, CANARY)
@@ -243,6 +248,13 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         out = R.apply_readme(self.readme, R.apply_rows(self.results, rows))
         self.assertNotEqual(out, self.readme)
         self.assertIn(",#2548 -->", out)
+
+    def test_the_tag_is_not_added_twice(self):
+        rows, _ = R.build_rows(INFO)
+        results = R.apply_rows(self.results, rows)
+        once = R.apply_readme(self.readme, results)
+        twice = R.apply_readme(once, results)
+        self.assertEqual(re.search(r"conformance:begin run=([^ ]+) -->", twice).group(1).split(",").count("#2548"), 1)
 
 
 if __name__ == "__main__":
