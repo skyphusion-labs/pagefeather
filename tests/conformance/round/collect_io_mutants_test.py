@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(HERE)   # tests/conformance
 CI_SRC = os.path.join(os.path.dirname(SRC), "ci")   # tests/ci
 # Files of tests/ci that round/*.py imports (pagefeather#3053). A copy of tests/conformance alone lacks them, so each is copied to <x>/ci beside <x>/conformance, where round/ code finds it with sys.path.insert(HERE/../../ci). Never copy all of tests/ci: that puts the README generator in the copy and turns the two BASELINE_RED tests green.
-CI_DEPS = ()   # what round/ imports from tests/ci; #3014 adds latency_rows.py
+CI_DEPS = ("latency_rows.py",)   # what round/ imports from tests/ci (round/latency.py, #2996)
 
 HELD_OFF = ("    return any((\"results/\" + n) in held or n in held for n in MEMBERS) or \"STOP.txt\" in held\n", "    return False\n")
 DUP_OFF = ("                    if n in seen:\n                        raise Refused(\"MEMBER_DUPLICATE\", \"the archive names a member twice\")\n", "                    if False:\n                        raise Refused(\"MEMBER_DUPLICATE\", \"the archive names a member twice\")\n")
