@@ -6,7 +6,7 @@ reads as `baseline.json` (the shape of make_lead_baselines.build_baseline, witho
 record's round, not a file anyone keeps.
 
   read_baseline(b)   b is the configured broker module. Returns the baseline dict. Raises Refused with a FIXED code:
-    BASELINE_UNREADABLE   a list answered anything but a whole 200 (a short or capped list proves nothing about absence)
+    BASELINE_UNREADABLE   a list (the Durable Object namespace list too) answered anything but a whole 200 (a short or capped list proves nothing about absence)
     BASELINE_STEM_NAME    any name of a box stem shape, or of an mr1214 shape, is on the account (MUST 21: with the lock held, a stem-shaped name is a leftover of a dead round; COLLECT sweeps it)
     D1_UNREADABLE         a D1 database's table count could not be read
     D1_ZERO_TABLES        a D1 database reads 0 tables (the lead kit's "D1 baseline 0 tables" class: a read that came back empty is not a database with no tables)
@@ -32,7 +32,7 @@ def _items(b, inv, kind):
 def read_baseline(b):
     tok, mint = b.readtok("sweep.tok"), b.readtok("mint.tok")
     inv = b.inventory(tok, mint, None)
-    for kind in ("scripts", "kv", "hyperdrive", "r2", "d1", "dispatch", "tokens", "vectorize", "queues", "ca_certs", "zones", "subscriptions"):
+    for kind in ("scripts", "kv", "hyperdrive", "r2", "d1", "dispatch", "tokens", "vectorize", "queues", "ca_certs", "zones", "subscriptions", "do"):
         _items(b, inv, kind)
     sd = inv.get("subdomain")
     if not sd or sd["code"] != 200:   # an account with no workers.dev subdomain answers 200 with no subdomain: that is an empty list, an unreadable answer is not
@@ -59,6 +59,7 @@ def read_baseline(b):
     out["zones"] = {i: k for k, i in inv["zones"]["items"].items()}
     for fam in ("vectorize", "queues", "dispatch", "subdomain"):
         out[fam] = sorted(inv[fam]["items"] or {})
+    out["do"] = sorted(inv["do"]["items"])   # the resident Durable Object namespaces (pagefeather#3075): one whose owner is a WfP user script is not in `scripts`
     out["subscriptions"] = {i: k.split("#dup")[0] for k, i in inv["subscriptions"]["items"].items()}
     out["r2"] = {}
     for name in sorted(inv["r2"]["items"]):

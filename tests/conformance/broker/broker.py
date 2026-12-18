@@ -711,6 +711,8 @@ def compare(inv, lb, results_bucket=None, now=None, scope=None):
     else:
         for n in sorted(v["items"]):
             owner = v["owner"].get(n, "")
+            if n in lb.get("do", ()):
+                continue  # a namespace of the baseline is resident (its owner may be a WfP user script that is not in the account script list); a DO namespace is never swept
             if owner in lb["scripts"]:
                 continue  # a namespace of a resident script: the script's etag guards it
             if scope.owns(owner):
@@ -970,7 +972,7 @@ def load_lead_baselines():
     fn = "baseline.json"   # the baseline input: the account's, signed with the run record by START
     b = _jload(fn)
     need = ("account", "token_list", "tokens", "scripts", "kv", "hyperdrive", "ca_certs", "d1", "r2", "vectorize", "queues", "dispatch", "zones", "subdomain", "subscriptions")
-    extra = ("dispatch_scripts", "do_namespaces", "audit_newest", "script_detail", "zone_detail")   # MUST 22 reads the lead keeps beside the diff; the broker does not judge them
+    extra = ("dispatch_scripts", "do_namespaces", "audit_newest", "script_detail", "zone_detail", "do")   # MUST 22 reads the lead keeps beside the diff; the broker does not judge them, except `do` (START records the resident Durable Object namespaces, pagefeather#3075)
     if not isinstance(b, dict) or not set(need) <= set(b) or not set(b) <= set(need) | set(extra):
         raise Refused("%s must hold exactly %s (and may hold %s)" % (fn, ", ".join(need), ", ".join(extra)))
     if b["account"] != JOB_ACCT or b["token_list"] != JOB_TOKEN_SHAPE:
@@ -1008,6 +1010,7 @@ def load_lead_baselines():
         raise Refused("the baseline of the job account lists the results bucket %s: it must sit on the results account only (MUST 8)" % RESULTS_BUCKET)
     for fam in ("vectorize", "queues", "dispatch", "subdomain"):
         out[fam] = _strlist(b[fam], fam)
+    out["do"] = _strlist(b["do"], "do") if "do" in b else []   # the resident DO namespaces START read (absent in a lead file: none are resident, each is judged by its owner)
     out["ps_tokens"], out["ps_databases"] = [], []   # no PlanetScale this sprint (a kind with ps is refused)
     LEAD_BASE["cache"] = baseline_view(out)
     return out
