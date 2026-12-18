@@ -257,7 +257,9 @@ files. If an upload may have deployed, repeat the command with `--resume`.
 The CLI verifies the saved Worker ID, attempt tag, and storage before it
 finishes WordPress with the saved credentials. It stops if it cannot verify
 that the upload deployed. Keep the retry files together on the machine where
-you started the install. Resume requires both `--retry-file` and `--token-file`.
+you started the install. Resume requires `--retry-file` and the original token
+file: pass the same `--token-file`, or none if the first run used the default
+`<name>.token` and you run it from the same folder (in a release after 0.5.0, #3040).
 Keep the original admin file too. For the example above the three retry files
 are `blog.retry.json`, `blog.retry.json.claim` (the Worker ID), and
 `blog.retry.json.upload` (the upload marker).

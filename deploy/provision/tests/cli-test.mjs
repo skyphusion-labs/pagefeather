@@ -7,6 +7,9 @@ const ok = (n, c) => { if (c) { pass++; console.log('PASS', n); } else { fail++;
 const throws = (fn) => { try { fn(); return false; } catch { return true; } };
 
 ok('add --kind wp <name>', (() => { const a = parseArgs(['add', '--kind', 'wp', 'blog']); return a.cmd === 'add' && a.kind === 'wp' && a.name === 'blog'; })());
+ok('site add --kind wp saves the token to <name>.token by default (#3040)', parseArgs(['add', '--kind', 'wp', 'blog']).tokenFile === 'blog.token');
+ok('site add --kind a saves the token to <name>.token by default (#3040)', parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'd'.repeat(32), '--placement', 'none']).tokenFile === 'astore.token');
+ok('site add keeps a --token-file it is given', parseArgs(['add', '--kind', 'wp', 'blog', '--token-file', '/x/t.token']).tokenFile === '/x/t.token');
 ok('add --kind shop is REJECTED (c1 store path retired #214)', throws(() => parseArgs(['add', 'store', '--kind', 'shop'])));
 ok('add rejects a bad kind', throws(() => parseArgs(['add', '--kind', 'db', 'x'])));
 ok('add rejects a bad name', throws(() => parseArgs(['add', '--kind', 'wp', 'Bad_Name'])));
