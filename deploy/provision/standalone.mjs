@@ -764,7 +764,18 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
     const login = await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch });
     if (!login.ok) refuse('WordPress is already installed. Resume could not verify the saved admin login, so the retry and credential files were kept.');
   }
-  const already = Boolean(installed && installed.already && !a.resume);
+  let already = Boolean(installed && installed.already && !a.resume);
+  let login;
+  if (already && installed.earlierReplyUncertain) {
+    login = await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch });
+    if (!login.ok) {
+      err(`worker add ${a.name}: WordPress is installed at ${origin}, but this run could not verify its admin login. Keep ${a.adminFile} until you can verify the password. Exit status ${EXIT_INCOMPLETE}.`);
+      return EXIT_INCOMPLETE;
+    }
+    already = false;
+    err('worker add: verified the saved admin login after an uncertain install response.');
+  }
+  // #2576: without an uncertain reply, an already-installed database kept its original password.
   let fileLeft = false; // the admin file still holds a password that does not work (the removal failed)
   if (already) { try { (io.removeFile || unlinkSync)(a.adminFile); } catch (e) { if (!e || e.code !== 'ENOENT') fileLeft = true; } }
   let check = null;
@@ -778,7 +789,7 @@ async function finishAdd(a, env, io, { sub, origin, spike, adminPassword, versio
     });
     // pagefeather#2576: "passed" also means the admin file's password logs in. Not run when the site was not judged, or was already installed.
     if (!already && !check.pending && !check.notChecked) {
-      const login = await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch });
+      login ??= await verifyAdminLogin({ origin, password: adminPassword, fetchImpl: io.loginFetch || io.checkFetch || globalThis.fetch });
       if (!login.ok) check = { ...check, ok: false, results: [...check.results, { level: 'FAIL', text: login.reason }] };
       else check = { ...check, results: [...check.results, { level: 'OK', text: 'admin login: the password in the admin file logs in' }] };
     }
