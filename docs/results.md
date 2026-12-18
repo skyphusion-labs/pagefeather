@@ -829,11 +829,13 @@ Both comparison Workers returned HTTP 404 after teardown. The temporary Hyperdri
 
 ## Standalone npm status and preview (#2899)
 
+Source: [PR #2904 comment](https://github.com/skyphusion-labs/pagefeather/pull/2904#issuecomment-7820737281). The `worker preview remove` half ran from the #2902 branch (`feat/2898-standalone-preview`) at `a647d335`, which is not on `main`.
+
+Limits. One run, on one disposable deployment. The source comment is the operator's summary and no raw output file was committed. The Wrangler and Node versions, the Worker name, the exact flags, the Worker version id, artifact checksums and any HTTP status codes are not in that comment, so they are not claimed here.
+
 | Id | Plan | Date (UTC) | Wrangler | Command | Result |
 | --- | --- | --- | --- | --- | --- |
-| #2899 standalone SQLite | Workers Paid | 2026-12-17 | 4.107.0 | Deploy with the packed browser pilot at `1a6786aa` and the published v0.5.0 bundle pin. From clean directories on Node 26.15.0 run `worker status pf-cli-stat-zb0zs` and `worker preview remove pf-cli-stat-zb0zs --delete-data --json`. Read `GET /wp-json/` separately. | Status reported HTTP 200, the SQLite namespace and version `e16d35a2-d829-40f7-9df5-d9e5e75869c5`. The preview reported SQLite deletion and R2 and KV retention when sharing could not be ruled out. The CLI removal matched the preview. Explicit cleanup removed the two test storage resources, and independent reads confirmed all test resources absent. The public REST index reported the expected title and returned 404 on a cache-busted request after cleanup. |
-
-The status artifact at `8a4e440a` had SHA-256 `06e925df1175cd26e07b7ba09165d5e10d9473df8dae12b1422743dc0311a4e9`. The preview artifact at `a647d335` had SHA-256 `96f5b2739c7366efa641f78f3375a33dfcb5b15829edb5166a2c47d5a65bc66b`.
+| #2899 standalone SQLite | Workers Paid | 2026-12-17 | not recorded | `worker status` from a clean directory, then `worker preview remove` (the `worker remove` preview) and the real CLI teardown, against a disposable packed SQLite deployment. | PASS. Status read the active Worker version and the SQLite namespace. The public REST index returned the expected WordPress title. The removal preview reported that the SQLite database would be deleted and that the media bucket and cache would be kept because the sharing check could not prove ownership. It matched the actual CLI teardown. The two test storage resources were disposed of by hand, and independent reads then confirmed the Worker, database namespace, bucket and cache were gone. |
 
 ## WordPress plugin SMTP
 
