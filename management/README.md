@@ -22,3 +22,12 @@ credentials. This component alone does not provide tenant execution
 isolation.
 
 Run the component tests with `deno test -A management/*test.mjs`.
+
+## Local HTTP service
+
+Initialize schema.sql in the database selected by PF_MANAGEMENT_SQLITE.
+Start with `deno run --allow-env=PF_MANAGEMENT_SQLITE,PF_MANAGEMENT_PORT --allow-read --allow-write --allow-net=127.0.0.1 management/serve.mjs`.
+The service binds to loopback on port 8080 unless PF_MANAGEMENT_PORT is
+set. The current routes expose health, OpenAPI and authorized operation
+reads. Submission and execution remain disabled until the CLI metadata
+and approval contracts are available.
