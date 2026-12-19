@@ -28,6 +28,6 @@ test('index.js applies the cap and restores 8 MiB at the next request', () => {
 	assert.match(src, /objectCacheCap: OBJECT_CACHE_BYTES/);
 	assert.match(src, /oc\.objectCacheCap = nextObjectCacheCap\(op, oc\.objectCacheCap\)/);
 	assert.match(src, /if \(oc\.objectCacheBytes <= oc\.objectCacheCap\) break/);
-	assert.match(src, /function ocReqBegin\(oc\) \{ oc\.ocReq = \{ writes: new Set\(\), poisoned: false \}; oc\.objectCacheCap = OBJECT_CACHE_BYTES; oc\.redisDown = false; \}/);
+	assert.match(src, /function ocReqBegin\(oc\) \{ oc\.ocReq = \{ writes: new Set\(\), poisoned: false \}; oc\.objectCacheCap = OBJECT_CACHE_BYTES; oc\.redisDown = false; oc\.redisReads = 0; oc\.redisReadMs = 0; \}/);
 	assert.match(src, /n > oc\.objectCacheCap \/ 4/);
 });

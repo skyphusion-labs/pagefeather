@@ -78,12 +78,12 @@ mutant "the KV drop deletes a foreign key" index/db-bridge.mjs $NS 'the drop del
   "if (typeof k.name !== 'string' || !k.name.startsWith(prefix)) continue;" "if (typeof k.name !== 'string') continue;"
 # N6: no TTL ceiling.
 mutant "no TTL ceiling" index/object-cache.mjs $NS 'the TTL of every persistent set is capped' \
-  "Math.min(OC_L2_TTL_CEILING_S, Math.max(OC_L2_TTL_FLOOR_S, ttlS > 0 ? ttlS : 0))" "Math.max(OC_L2_TTL_FLOOR_S, ttlS > 0 ? ttlS : 0)"
+  "Math.min(OC_L2_TTL_CEILING_S, Math.max(OC_L2_TTL_FLOOR_S, Math.floor(ttlS > 0 ? ttlS : 0)))" "Math.max(OC_L2_TTL_FLOOR_S, Math.floor(ttlS > 0 ? ttlS : 0))"
 # N8: the backend value is not a closed set.
 mutant "an unknown backend value is not off" index/object-cache.mjs $NS 'OBJECT_CACHE_BACKEND is a closed set' \
   "if (b !== undefined && b !== 'kv' && b !== 'redis') {" "if (false) {"
 # N8: a reply that is not a string under the cap is a hit.
-mutant "a Redis reply is not type checked" index/redis-object-cache.mjs $NS 'an oversize reply is a miss' \
+mutant "a Redis reply is not type checked" index/redis-object-cache.mjs $NS 'oversize reply is a miss' \
   "return typeof r === 'string' && r.length <= REDIS_MAX_REPLY_CHARS ? r : null;" "return r;"
 # N8: a redirect is followed with the token.
 mutant "a redirect is followed" index/redis-object-cache.mjs $NS 'the endpoint is a full match' \
@@ -96,7 +96,7 @@ mutant "Redis is retried after a failure" index/object-cache.mjs $NS 'after one 
   "if (oc.redisDown) return undefined;" ""
 # SM-22: the failure flag outlives the request.
 mutant "the failure flag is never reset" index/object-cache.mjs $NS 'after one failure no more Redis call in that request' \
-  "oc.redisDown = false; }" "}"
+  "oc.redisDown = false; oc.redisReads = 0;" "oc.redisReads = 0;"
 # N8, SM-11: a Redis error message reaches the log.
 mutant "the log carries the error text" index/object-cache.mjs $NS 'a failure logs a fixed code only' \
   "{ m: 'oc-redis-failed', code }" "{ m: 'oc-redis-failed', code, error: String(e && e.message) }"
@@ -106,6 +106,34 @@ mutant "L2 off is silent" index/object-cache.mjs $NS 'a bad or absent SITE_NAME 
 # N3: a literal oc: key built outside the key function.
 mutant "a key is built by hand" index/db-bridge.mjs $NS 'no oc: key literal' \
   "const prefix = ocL2GroupPrefix(env, 'options');" "const prefix = 'oc:' + encodeURIComponent('options\\u0000');"
+
+# SM-22: the number of Redis reads in one request is not bounded (PHP sets the key count).
+mutant "Redis reads have no call bound" index/object-cache.mjs $NS 'the reads of one request are bounded by a call count' \
+  "(oc.redisReads || 0) >= REDIS_READS_PER_REQUEST || " ""
+# SM-22: the read time of one request is not bounded (a slow Redis costs N x the timeout).
+mutant "Redis reads have no time budget" index/object-cache.mjs $NS 'a slow Redis spends at most the read time budget' \
+  "|| (oc.redisReadMs || 0) >= REDIS_READ_BUDGET_MS" ""
+# SM-22: the read bound is not reset for the next request.
+mutant "the read bound is never reset" index/object-cache.mjs $NS 'the reads of one request are bounded by a call count' \
+  "oc.redisReads = 0; oc.redisReadMs = 0; }" "}"
+# The failure flag gates sets and deletes too (a deleted value would stay readable elsewhere until its TTL).
+mutant "the failure flag also gates sets and deletes" index/object-cache.mjs $NS 'after one failure no more Redis call in that request' \
+  "let t0 = 0;" "let t0 = 0; if (oc.redisDown) return undefined;"
+# SM-18: the own-key check is gone from l2Get.
+mutant "l2Get has no own-key check" index/object-cache.mjs $NS 'a get whose key is not of the env at the store call never reaches the store' \
+  "if (b === null || !ocOwnKey(env, key)) return null;" "if (b === null) return null;"
+# SM-18: the own-key check is gone from l2Put.
+mutant "l2Put has no own-key check" index/object-cache.mjs $NS 'a set whose key is not of the env at the store call never reaches the store' \
+  "if (b === null || !ocOwnKey(env, key)) return;" "if (b === null) return;"
+# SM-18: the own-key check is gone from l2Del.
+mutant "l2Del has no own-key check" index/object-cache.mjs $NS 'a del whose key is not of the env at the store call never reaches the store' \
+  "if (!ocOwnKey(env, key) || b === null) return;" "if (b === null) return;"
+# The reply body is read whole before it is parsed.
+mutant "the reply body is not capped" index/redis-object-cache.mjs $NS 'a reply body over the cap is cut off while it is read' \
+  "JSON.parse(await readCapped(response))" "JSON.parse(await response.text())"
+# N6: a fractional TTL reaches HSETEX EX and the KV put.
+mutant "a fractional TTL is not floored" index/object-cache.mjs $NS 'a fractional TTL is floored' \
+  "Math.floor(ttlS > 0 ? ttlS : 0)" "(ttlS > 0 ? ttlS : 0)"
 
 echo "mutants failed: $fails"
 [ "$fails" -eq 0 ]

@@ -15,7 +15,7 @@ import { createL2Writer } from '../oc-l2-writer.mjs';
 import { OBJECT_CACHE_MAX_BYTES, nextObjectCacheCap } from '../object-cache-cap.mjs';
 import { isVersionedKey, l1ExpFor } from '../oc-l1.mjs';
 import { OC_L2_TTL_CEILING_S, OC_L2_TTL_FLOOR_S, ocGroupOf, ocL2Allowed, ocL2FieldOf, ocL2HashOf, ocL2Key, ocNamespace, ocOwnKey } from './pure.mjs';
-import { RedisCacheError, redisConfig, redisDel, redisGet, redisSet } from './redis-object-cache.mjs';
+import { REDIS_READ_BUDGET_MS, REDIS_READS_PER_REQUEST, RedisCacheError, redisConfig, redisDel, redisGet, redisSet } from './redis-object-cache.mjs';
 
 // Object cache across requests (php/object-cache.php, docs/research/perf-dosql.md), in
 // the PHP object with DB_IN_DO only: one object is the only writer, so
@@ -30,7 +30,7 @@ export function objectCacheClear(oc) {
 // take them back. Such a request saw failed statements as empty results (a product query that found nothing), and the
 // cache would otherwise hand that to every later request: a 404 for a product that exists. poisoned also stops the
 // request's L2 sets that the undo log still holds (#352 defer), which run after the response.
-export function ocReqBegin(oc) { oc.ocReq = { writes: new Set(), poisoned: false }; oc.objectCacheCap = OBJECT_CACHE_BYTES; oc.redisDown = false; }
+export function ocReqBegin(oc) { oc.ocReq = { writes: new Set(), poisoned: false }; oc.objectCacheCap = OBJECT_CACHE_BYTES; oc.redisDown = false; oc.redisReads = 0; oc.redisReadMs = 0; }
 export function ocReqForget(oc, getEnv) {
 	const r = oc.ocReq;
 	if (!r) return { n: 0, groups: {} };
@@ -97,34 +97,45 @@ export function ocL2Backend(env) {
 	return env && env.OBJECT_CACHE_BACKEND === 'redis' ? (bound.redis ? 'redis' : null) : (bound.kv ? 'kv' : null);
 }
 export function ocL2On(env) { return ocL2Backend(env) !== null; }
-// After one Redis failure no more Redis call is made for the rest of the request (oc.redisDown, reset by ocReqBegin).
+// SM-22. Redis READS are bounded per request: after one failure none is made (oc.redisDown), and at most
+// REDIS_READS_PER_REQUEST calls or REDIS_READ_BUDGET_MS of read time are spent (a slow Redis cannot cost N x the timeout for
+// the N keys PHP sends); past a bound a read is a miss. All three are reset by ocReqBegin. Sets and deletes are NOT gated by
+// any of it: a failed read must not leave a deleted value readable elsewhere until its TTL.
 const redisLogged = new Set();
-async function redisCall(oc, fn) {
-	if (oc.redisDown) return undefined;
+async function redisCall(oc, fn, read) {
+	let t0 = 0;
+	if (read) {
+		if (oc.redisDown) return undefined;
+		if ((oc.redisReads || 0) >= REDIS_READS_PER_REQUEST || (oc.redisReadMs || 0) >= REDIS_READ_BUDGET_MS) return undefined;
+		oc.redisReads = (oc.redisReads || 0) + 1;
+		t0 = Date.now();
+	}
 	try { return await fn(); } catch (e) {
 		oc.redisDown = true;
 		const code = e instanceof RedisCacheError ? e.code : 'internal';
 		if (!redisLogged.has(code)) { redisLogged.add(code); console.log(JSON.stringify({ m: 'oc-redis-failed', code })); }
 		throw new RedisCacheError(code);
+	} finally {
+		if (read) oc.redisReadMs = (oc.redisReadMs || 0) + (Date.now() - t0);
 	}
 }
 export function ocRedisLogReset() { redisLogged.clear(); }
 async function l2Get(oc, env, key) {
 	const b = ocL2Backend(env);
 	if (b === null || !ocOwnKey(env, key)) return null;
-	const r = b === 'redis' ? await redisCall(oc, () => redisGet(env, ocL2HashOf(key), ocL2FieldOf(key))) : await env.OC_KV.get(key);
+	const r = b === 'redis' ? await redisCall(oc, () => redisGet(env, ocL2HashOf(key), ocL2FieldOf(key)), true) : await env.OC_KV.get(key);
 	return typeof r === 'string' ? r : null;
 }
 async function l2Put(oc, env, key, v, ttl) {
 	const b = ocL2Backend(env);
 	if (b === null || !ocOwnKey(env, key)) return;
-	if (b === 'redis') await redisCall(oc, () => redisSet(env, ocL2HashOf(key), ocL2FieldOf(key), v, ttl));
+	if (b === 'redis') await redisCall(oc, () => redisSet(env, ocL2HashOf(key), ocL2FieldOf(key), v, ttl), false);
 	else await env.OC_KV.put(key, v, { expirationTtl: ttl });
 }
 async function l2Del(oc, env, key) {
 	const b = ocL2Backend(env);
-	if (b === null || !ocOwnKey(env, key)) return;
-	if (b === 'redis') await redisCall(oc, () => redisDel(env, ocL2HashOf(key), ocL2FieldOf(key)));
+	if (!ocOwnKey(env, key) || b === null) return;
+	if (b === 'redis') await redisCall(oc, () => redisDel(env, ocL2HashOf(key), ocL2FieldOf(key)), false);
 	else await env.OC_KV.delete(key);
 }
 export function ocTtlMs(env) { const t = Math.max(0, Math.min(3600, parseInt(env && env.OBJECT_CACHE_TTL, 10) || 10)); return t * 1000; }
@@ -168,7 +179,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 			if (l2all && ocL2Allowed(k)) { // #2646: identity groups never read KV
 				let kv = null;
 				const tl2 = Date.now();
-				try { kv = await l2Get(oc, env0, ocL2Key(env0, k)); } catch { kv = null; }
+				try { kv = await l2Get(oc, getEnv(), ocL2Key(env0, k)); } catch { kv = null; }
 				stats.l2N++;
 				stats.l2Ms += Date.now() - tl2;
 				if (kv != null) {
@@ -200,7 +211,7 @@ export async function objectCacheOp(op, getEnv, oc, stats, getUndoLog, isolateId
 		const ttlS = op.ttl;
 		ocStore(op.k, op.v, isVersionedKey(op.k) ? 0 : ttlS > 0 ? now + ttlS * 1000 : 0, oc); // #1078: a versioned key cannot go stale
 		if (l2all && ocL2Allowed(op.k) && oc.ocCtx) { // #2646
-			const ttl = Math.min(OC_L2_TTL_CEILING_S, Math.max(OC_L2_TTL_FLOOR_S, ttlS > 0 ? ttlS : 0)); // N6: a ceiling on every persistent set
+			const ttl = Math.min(OC_L2_TTL_CEILING_S, Math.max(OC_L2_TTL_FLOOR_S, Math.floor(ttlS > 0 ? ttlS : 0))); // N6: a ceiling on every persistent set
 			const key = op.k, kvKey = ocL2Key(env0, key), value = op.v, ctx = oc.ocCtx;
 			const doSet = () => {
 				if (req0 && req0.poisoned) return;

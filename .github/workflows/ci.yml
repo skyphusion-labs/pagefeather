@@ -2259,7 +2259,7 @@ jobs:
         working-directory: runtime
         run: bash tests/pack-store-mutations.sh
       - name: The persistent object cache keeps a site namespace and drops options on every store, mutants (pagefeather#3357, #3358, TM-CC1219)
-        # The fakes of Workers KV and Upstash Redis, then nineteen mutants, each must make its NAMED test not ok: no namespace in the
+        # The fakes of Workers KV and Upstash Redis, then twenty-eight mutants, each must make its NAMED test not ok: no namespace in the
         # key, the name alone, the namespace from a header, no name or host validation, a skipped Redis or KV drop, a writer that
         # keeps dropped keys, a foreign KV key deleted, no TTL ceiling, an open backend set, an unchecked Redis reply, a followed
         # redirect, a prefix match of the endpoint, a retry after a failure, a flag that outlives the request, an error text in the

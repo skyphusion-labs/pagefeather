@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { OBJECT_CACHE_BYTES, ocL2LogReset, ocRedisLogReset, objectCacheOp, ocReqBegin, ocReqForget } from '../index/object-cache.mjs';
 import { dropOptionsGroup } from '../index/db-bridge.mjs';
 import { OC_L2_TTL_CEILING_S, ocL2Key, ocNamespace } from '../index/pure.mjs';
-import { REDIS_MAX_REPLY_CHARS, REDIS_TIMEOUT_MS } from '../index/redis-object-cache.mjs';
+import { REDIS_MAX_BODY_BYTES, REDIS_MAX_REPLY_CHARS, REDIS_READ_BUDGET_MS, REDIS_READ_WORST_CASE_MS, REDIS_READS_PER_REQUEST, REDIS_TIMEOUT_MS } from '../index/redis-object-cache.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -302,13 +302,18 @@ test('redis: after one failure no more Redis call in that request; the next requ
 		const out = await S.op({ op: 'get', k: ['posts\0a', 'posts\0b', 'posts\0c', 'posts\0d'] });
 		assert.deepEqual(out, { v: [null, null, null, null] }, 'a failed read is a miss');
 		assert.equal(redis.calls.length, 1, 'one call, not four: the worst case of one get op is one call of REDIS_TIMEOUT_MS = ' + REDIS_TIMEOUT_MS + ' ms');
-		await S.op({ op: 'set', k: 'posts\0e', v: 'V', ttl: 120 }); await S.settle();
+		redis.fail = null; // Redis is back: a failed READ must not stop a set or a delete (a deleted value must not stay readable elsewhere)
+		redis.hashes.set('oc:alpha@alpha.example.com:posts', new Map([['posts%00e', 'STALE']]));
+		await S.op({ op: 'get', k: ['posts\0g'] });
+		assert.equal(redis.calls.length, 1, 'a read after the failure is still a miss without a call');
+		await S.op({ op: 'set', k: 'posts\0h', v: 'V', ttl: 120 }); await S.settle();
+		assert.equal(redis.hashes.get('oc:alpha@alpha.example.com:posts').get('posts%00h'), 'V', 'a set runs after the read failure');
 		await S.op({ op: 'del', k: ['posts\0e'] }); await S.settle();
-		assert.equal(redis.calls.length, 1, 'no set or del call after the failure either');
+		assert.equal(redis.hashes.get('oc:alpha@alpha.example.com:posts').has('posts%00e'), false, 'a delete runs after the read failure');
 		redis.fail = null;
 		ocReqBegin(S.oc);
 		await S.op({ op: 'get', k: ['posts\0f'] });
-		assert.equal(redis.calls.length, 2, 'the next request reads again');
+		assert.equal(redis.calls.filter((c) => c.cmd[0] === 'HGET').length, 2, 'the next request reads again');
 	});
 	assert.ok(REDIS_TIMEOUT_MS <= 1500);
 });
@@ -431,3 +436,90 @@ test('N9: no deploy path renders OBJECT_CACHE_BACKEND or an Upstash name for a W
 	}
 	assert.ok(!/OBJECT_CACHE_BACKEND|UPSTASH/.test(readFileSync(join(ROOT, 'runtime', 'wrangler.toml'), 'utf8')), 'runtime/wrangler.toml renders neither');
 });
+
+test('redis: the reads of one request are bounded by a call count, whatever PHP sends (SM-22)', async () => {
+	const shared = { kv: kvStore() };
+	const S = isolate(envOn(RD, shared, siteVars('alpha')));
+	const keys = Array.from({ length: 200 }, (_, i) => 'posts\0k' + i);
+	const out = await S.op({ op: 'get', k: keys });
+	assert.equal(out.v.length, 200);
+	assert.ok(out.v.every((v) => v === null), 'past the bound a read is a miss');
+	const reads = redis.calls.filter((c) => c.cmd[0] === 'HGET').length;
+	assert.equal(reads, REDIS_READS_PER_REQUEST, 'exactly the constant, not one per key');
+	assert.ok(REDIS_READ_WORST_CASE_MS <= 5000, 'the worst case computed from the constants is ' + REDIS_READ_WORST_CASE_MS + ' ms');
+	assert.equal(REDIS_READ_WORST_CASE_MS, Math.min(REDIS_READS_PER_REQUEST * REDIS_TIMEOUT_MS, REDIS_READ_BUDGET_MS + REDIS_TIMEOUT_MS));
+	ocReqBegin(S.oc); // the next request has its own bound
+	await S.op({ op: 'get', k: ['posts\0again'] });
+	assert.equal(redis.calls.filter((c) => c.cmd[0] === 'HGET').length, REDIS_READS_PER_REQUEST + 1, 'the bound is reset by ocReqBegin');
+});
+
+test('redis: a slow Redis spends at most the read time budget in one request (SM-22)', async () => {
+	const shared = { kv: kvStore() };
+	const S = isolate(envOn(RD, shared, siteVars('alpha')));
+	const realNow = Date.now; let clock = 1_000_000;
+	Date.now = () => clock;
+	globalThis.fetch = async (u, i) => { clock += REDIS_TIMEOUT_MS - 1; return redis.handler(u, i); }; // each call is nearly as slow as the timeout
+	try {
+		await S.op({ op: 'get', k: Array.from({ length: 100 }, (_, i) => 'posts\0s' + i) });
+	} finally { Date.now = realNow; }
+	const reads = redis.calls.filter((c) => c.cmd[0] === 'HGET').length;
+	assert.ok(reads * REDIS_TIMEOUT_MS >= 0 && reads <= Math.ceil(REDIS_READ_BUDGET_MS / (REDIS_TIMEOUT_MS - 1)), 'stopped by the time budget after ' + reads + ' calls');
+	assert.ok(reads < REDIS_READS_PER_REQUEST, 'the time budget bites before the call count');
+});
+
+test('redis: a reply body over the cap is cut off while it is read, not read whole (SM-22)', async () => {
+	const shared = { kv: kvStore() };
+	const S = isolate(envOn(RD, shared, siteVars('alpha')));
+	let pulled = 0;
+	const chunk = 1 << 20;
+	globalThis.fetch = async () => new Response(new ReadableStream({
+		pull(c) { if (pulled >= 64) { c.close(); return; } pulled++; c.enqueue(new Uint8Array(chunk).fill(97)); },
+	}), { status: 200 });
+	const lines = await withLogs(async () => {
+		const out = await S.op({ op: 'get', k: ['posts\0big'] });
+		assert.deepEqual(out, { v: [null] }, 'an oversize body is a miss');
+	});
+	assert.ok(pulled * chunk <= REDIS_MAX_BODY_BYTES + 4 * chunk, 'the body was cut off: ' + pulled + ' MiB pulled of 64, cap ' + REDIS_MAX_BODY_BYTES);
+	assert.equal(lines.length, 1);
+	assert.match(lines[0], /"code":"reply"/);
+});
+
+test('redis: a fractional TTL is floored before HSETEX EX, and the KV and Redis TTL stay integers (N6)', async () => {
+	const shared = { kv: kvStore() };
+	const R = isolate(envOn(RD, shared, siteVars('alpha')));
+	await R.op({ op: 'set', k: 'posts\0f1', v: 'V', ttl: 90.7 }); await R.settle();
+	const cmd = redis.calls.find((c) => c.cmd[0] === 'HSETEX').cmd;
+	assert.equal(cmd[3], 90);
+	assert.ok(Number.isInteger(cmd[3]));
+	const K = isolate(envOn(KV, shared, siteVars('alpha')));
+	await K.op({ op: 'set', k: 'posts\0f2', v: 'V', ttl: 75.9 }); await K.settle();
+	assert.equal(shared.kv.calls.find((c) => c[0] === 'put')[2].expirationTtl, 75);
+});
+
+// SM-18 (defence in depth): l2Get, l2Put and l2Del read the env again at the call (a flush runs after the op). A key built for
+// one namespace is refused if the env is no longer that namespace, so a get, set or delete never touches a key of another site.
+for (const what of ['get', 'set', 'del']) {
+	for (const backend of [KV, RD]) {
+		test(`${backend}: a ${what} whose key is not of the env at the store call never reaches the store (SM-18)`, async () => {
+			const shared = { kv: kvStore() };
+			const alpha = envOn(backend, shared, siteVars('alpha')), bravo = envOn(backend, shared, siteVars('bravo'));
+			if (what !== 'set') {
+				if (backend === KV) shared.kv.m.set('oc:alpha@alpha.example.com:posts%00x', 'KEEP');
+				else redis.hashes.set('oc:alpha@alpha.example.com:posts', new Map([['posts%00x', 'KEEP']]));
+			}
+			const before = l2Calls(backend, shared);
+			const oc = newOc(); const waits = [];
+			oc.ocCtx = { waitUntil: (p) => waits.push(p) };
+			ocReqBegin(oc);
+			let n = 0;
+			const getEnv = () => (n++ === 0 ? alpha : bravo); // the first read (the op) is alpha, every later one is bravo
+			const op = what === 'set' ? { op: 'set', k: 'posts\0x', v: 'V', ttl: 120 } : what === 'del' ? { op: 'del', k: ['posts\0x'] } : { op: 'get', k: ['posts\0x'] };
+			const out = await objectCacheOp(op, getEnv, oc, newStats(), () => null, 'iso');
+			await Promise.all(waits);
+			const dump = storeKeys(backend, shared);
+			if (what === 'set') assert.deepEqual(dump, [], 'nothing was written under another namespace: ' + dump);
+			else assert.equal(dump.length, 1, 'the other namespace entry was not deleted: ' + dump);
+			if (what === 'get') { assert.deepEqual(out, { v: [null] }, 'the other namespace entry was not read'); assert.equal(l2Calls(backend, shared), before, 'no store call'); }
+		});
+	}
+}
