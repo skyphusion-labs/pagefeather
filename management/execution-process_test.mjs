@@ -34,5 +34,6 @@ test('timeout and output cap bound inherited pipes', async () => {
   }
   assert.equal((await execute({ ...config, args: [], timeout: 0 })).kind, 'invalid_configuration');
   assert.equal((await execute({ ...config, args: [], env: { NODE_OPTIONS: 'x' }, allowedEnv: ['NODE_OPTIONS'] })).kind, 'invalid_configuration');
+  assert.equal((await execute({ ...config, args: [], env: { PATH: '/tmp' }, allowedEnv: ['PATH'] })).kind, 'invalid_configuration');
   assert.equal((await execute({ ...config, args: [], node: '/missing/node' })).kind, 'spawn_failed');
 });

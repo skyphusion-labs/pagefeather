@@ -19,7 +19,7 @@ export async function execute(config) {
       !Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0')) ||
       !env || typeof env !== 'object' || Array.isArray(env) || !Array.isArray(allowedEnv) ||
       Object.entries(env).some(([key, value]) => !allowedEnv.includes(key) ||
-        /^(NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*|BASH_ENV|ENV)$/i.test(key) ||
+        /^(PATH|NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*|BASH_ENV|ENV)$/i.test(key) ||
         typeof value !== 'string' || value.includes('\0')) ||
       !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000 ||
       !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16777216) {
