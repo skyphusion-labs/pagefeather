@@ -577,15 +577,47 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const free = makeCf({ plan: 'free' }); await go(['add', '--kind', 'wp', 'blog'], free);
   ok('Free keeps the SQLite Durable Object, the bucket, the DO binding and the page cache config', free.scripts.get('blog').meta.migrations.new_sqlite_classes[0] === 'PhpRuntime' && free.buckets.has('pf-sa-blog-media')
     && free.scripts.get('blog').meta.bindings.some((b) => b.type === 'durable_object_namespace') && JSON.stringify(free.scripts.get('blog').meta.cache) === JSON.stringify(paid.scripts.get('blog').meta.cache), JSON.stringify(free.scripts.get('blog').meta.cache));
-  ok('Paid binds exactly the old set plus nothing: the only difference to Free is the two switches and OC_KV',
-    JSON.stringify(free.scripts.get('blog').meta.bindings.filter((b) => !['OBJECT_CACHE', 'OBJECT_CACHE_L2', 'OC_KV'].includes(b.name)).map((b) => b.name).filter((n) => !/^(WP_SALT|SPIKE_TOKEN)$/.test(n)))
-      === JSON.stringify(paid.scripts.get('blog').meta.bindings.filter((b) => !['OBJECT_CACHE', 'OBJECT_CACHE_L2', 'OC_KV'].includes(b.name)).map((b) => b.name).filter((n) => !/^(WP_SALT|SPIKE_TOKEN)$/.test(n))));
+  ok('Paid binds exactly the old set plus nothing: the only difference to Free is the two switches, OC_KV and PACK_STORE',
+    JSON.stringify(free.scripts.get('blog').meta.bindings.filter((b) => !['OBJECT_CACHE', 'OBJECT_CACHE_L2', 'OC_KV', 'PACK_STORE'].includes(b.name)).map((b) => b.name).filter((n) => !/^(WP_SALT|SPIKE_TOKEN)$/.test(n)))
+      === JSON.stringify(paid.scripts.get('blog').meta.bindings.filter((b) => !['OBJECT_CACHE', 'OBJECT_CACHE_L2', 'OC_KV', 'PACK_STORE'].includes(b.name)).map((b) => b.name).filter((n) => !/^(WP_SALT|SPIKE_TOKEN)$/.test(n))));
   const badv = makeCf({ plan: 'free' });
   const rb = await go(['add', '--kind', 'wp', 'blog'], badv, { env: { ...baseEnv, OBJECT_CACHE_L2: 'maybe' } });
   ok('a value that is not on or off is refused before any write', rb.code === 2 && /OBJECT_CACHE_L2 must be on or off/.test(rb.err) && badv.writes().length === 0, `${rb.code} ${rb.err}`);
   // a Free site has no OC_KV: remove leaves nothing behind and exits 0
   const rem = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], free);
   ok('a Free site (no OC_KV) is removed whole: Worker and bucket deleted, exit 0', rem.code === 0 && !free.scripts.has('blog') && !free.buckets.has('pf-sa-blog-media') && !/LEFT BEHIND/.test(rem.err), `${rem.code} ${rem.err}`);
+}
+
+// ---- pagefeather#3212: PACK_STORE defaults on for Free or an unknown plan, unchanged on Paid; the environment wins; a bad value is refused before a write
+{
+  const packOf = (st) => st.scripts.get('blog')?.meta.bindings.find((b) => b.type === 'plain_text' && b.name === 'PACK_STORE')?.text;
+  const cases = [
+    // [label, plan, env, PACK_STORE, note]
+    ['Free', 'free', {}, 'on', /PACK_STORE defaults on \(the pack store lets WooCommerce activate/],
+    ['an unknown plan', 'weird', {}, 'on', /PACK_STORE defaults on because the plan could not be read/],
+    ['Paid', 'paid', {}, undefined, /PACK_STORE is unchanged \(off\) on Workers Paid/],
+    ['Free with PACK_STORE=off in the environment', 'free', { PACK_STORE: 'off' }, 'off', /PACK_STORE=off \(from your environment\)/],
+    ['an unknown plan with PACK_STORE=off in the environment', 'weird', { PACK_STORE: 'off' }, 'off', /PACK_STORE=off \(from your environment\)/],
+    ['Paid with PACK_STORE=on in the environment', 'paid', { PACK_STORE: 'on' }, 'on', /PACK_STORE=on \(from your environment\)/],
+  ];
+  for (const [label, plan, extraEnv, want, note] of cases) {
+    const st = makeCf({ plan });
+    const r = await go(['add', '--kind', 'wp', 'blog'], st, { env: { ...baseEnv, ...extraEnv } });
+    ok(`add --kind wp on ${label}: PACK_STORE=${want ?? '(not sent)'}, said in the one notice line`, r.code === 0 && st.scripts.has('blog') && packOf(st) === want && note.test(r.err) && r.err.split('\n').filter((l) => /^worker add: object cache/.test(l)).length === 1,
+      `${r.code} ${r.thrown && r.thrown.message} ${r.err} pack=${packOf(st)}`);
+  }
+  for (const bad of ['maybe', 'ON', '1']) {
+    const st = makeCf({ plan: 'free' });
+    const r = await go(['add', '--kind', 'wp', 'blog'], st, { env: { ...baseEnv, PACK_STORE: bad } });
+    ok(`add --kind wp with PACK_STORE=${bad}: refused (exit 2) before any write, the probe included, the variable named`, r.code === 2 && st.writes().length === 0 && st.scripts.size === 0 && r.err.includes(`PACK_STORE must be on, off or unset, not ${bad}`), `${r.code} ${r.err} ${st.writes().length}`);
+  }
+  // The text is deploy/lib/pack-store.sh's (pagefeather#3216), word for word; that file is not on this branch, so the exact line is pinned here.
+  const exact = makeCf({ plan: 'free' });
+  const re = await go(['add', '--kind', 'wp', 'blog'], exact, { env: { ...baseEnv, PACK_STORE: 'maybe' } });
+  ok('the refusal line is exactly "PACK_STORE must be on, off or unset, not maybe"', re.err.split('\n').some((l) => l.replace(/^[^:]*: ?/, '') === 'PACK_STORE must be on, off or unset, not maybe' || l === 'PACK_STORE must be on, off or unset, not maybe'), re.err);
+  const pv = makeCf({ plan: 'free' });
+  const rp = await go(['preview', 'add', '--kind', 'wp', 'blog'], pv, { env: { ...baseEnv, PACK_STORE: 'maybe' } });
+  ok('preview add --kind wp with PACK_STORE=maybe is refused too, before any request', rp.code === 2 && pv.calls.length === 0 && /PACK_STORE must be on, off or unset, not maybe/.test(rp.err) && pv.writes().length === 0, `${rp.code} ${rp.err}`);
 }
 
 // ---- the admin password goes to a new file (mode 600), never to stdout or stderr
