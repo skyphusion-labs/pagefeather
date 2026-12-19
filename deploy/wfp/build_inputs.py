@@ -25,6 +25,10 @@ _snapshots/:
     build_inputs.py tree-put <bucket> <key> <tar.gz>           write and read back (size)
     build_inputs.py tree-get <bucket> <key> <out dir>          into <out dir>/wp-content
     build_inputs.py exports <record.json> <wp-content dir>     the shell lines that set the inputs
+    build_inputs.py manifest-read <record.json> <settings.json>
+                                                              read and verify an enrolled inventory
+    build_inputs.py manifest-attach <record.json> <manifest.json>
+                                                              print a record with the inventory attached
     build_inputs.py engine-check <record.json>                exit 0 when this run builds the recorded
                                                                engine, 4 when not (#642)
 
@@ -142,6 +146,21 @@ def safe_extract(blob, outdir):
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd in ("manifest-read", "manifest-attach"):
+        # The script also runs with python3 -I, so use the explicit module path.
+        import package_manifest
+        try:
+            with open(argv[2]) as f:
+                record = json.load(f)
+            with open(argv[3]) as f:
+                other = json.load(f)
+            result = (package_manifest.restore(record, other) if cmd == "manifest-read"
+                      else package_manifest.attach(record, other))
+            print(json.dumps(result, sort_keys=True))
+            return 0
+        except (ValueError, OSError, IndexError) as e:
+            print("build inputs: " + str(e), file=sys.stderr)
+            return 2
     if cmd == "env-json":
         print(json.dumps(env_json(argv[2], argv[3], argv[4]), sort_keys=True)); return 0
     if cmd == "get":

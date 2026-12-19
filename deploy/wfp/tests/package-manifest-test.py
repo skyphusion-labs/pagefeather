@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 import copy
+import json
+import subprocess
+import tempfile
 import pathlib
 import sys
 import unittest
@@ -48,6 +51,37 @@ class ManifestTest(unittest.TestCase):
         stored["inputs"]["WOO_ACTIVE"] = "0"
         with self.assertRaisesRegex(ValueError, "changed"):
             restore(stored, settings)
+
+    def test_build_inputs_cli_roundtrip(self):
+        script = pathlib.Path(__file__).resolve().parents[1] / "build_inputs.py"
+        inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="",
+                      IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="",
+                      SUITE="", THEME_SUITE="")
+        build = dict(v=1, inputs=inputs, engine="engine-1")
+        settings = dict(v=1, settings={}, secrets=[])
+        manifest = enroll("example", build, settings, "db", "release", "wp",
+                          [package("plugin", "alpha")])
+        with tempfile.TemporaryDirectory() as tmp:
+            def save(name, data):
+                path = pathlib.Path(tmp) / name
+                path.write_text(json.dumps(data))
+                return str(path)
+
+            def run(command, first, second):
+                return subprocess.run(["python3", "-I", str(script), command, first, second],
+                                      text=True, capture_output=True)
+
+            b = save("build.json", build)
+            m = save("manifest.json", manifest)
+            a = run("manifest-attach", b, m)
+            self.assertEqual(a.returncode, 0, a.stderr)
+            attached = save("attached.json", json.loads(a.stdout))
+            restored = run("manifest-read", attached, save("settings.json", settings))
+            self.assertEqual(restored.returncode, 0, restored.stderr)
+            self.assertEqual(json.loads(restored.stdout), manifest)
+            stale = run("manifest-read", attached, save("changed.json", dict(v=1, settings={"x": "y"})))
+            self.assertEqual(stale.returncode, 2)
+            self.assertIn("changed", stale.stderr)
 
     def test_enrollment_requires_originals(self):
         with self.assertRaisesRegex(ValueError, "build record"):
