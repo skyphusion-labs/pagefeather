@@ -23,6 +23,7 @@ import { gateSettings, decide, BootRefused } from '../boot-gate.mjs';
 import { bootTestDelayMs, bootTestDelayAt } from '../memory-reuse.mjs';
 import { splitUnitIni, readAheadDefault, planAheadDefault, holdDefault, fetchCapDefault } from '../remote-segments.mjs';
 import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from '../remote-packs.mjs';
+import { openPackStore } from '../pack-store.mjs';
 import { wpSaltLines } from '../wp-salts.mjs';
 
 export const OPCACHE_DIR = '/internal/shared/opcache';
@@ -233,6 +234,9 @@ export async function boot(origin, ctx) {
 	const softCap = intEnv(ctx.env.REMOTE_FETCH_CAP, 0, 1000, fetchCapDefault(OPCACHE_REMOTE, REMOTE_FETCH_CAP));
 	const hardCap = Math.max(softCap, intEnv(ctx.env.SITE_FETCH_CAP, 0, 1000, SITE_FETCH_CAP));
 	packs.fetchBudget = createFetchBudget({ soft: softCap, hard: hardCap });
+	// pagefeather#3176: the local pack store, off unless PACK_STORE=on. A copy of each pack the runtime fetched, in this object's own
+	// key-value storage (see pack-store.mjs), so a later boot spends no subrequest on it. Any trouble leaves it off, loudly.
+	packs.store = openPackStore(ctx.env, ctx.storage, OPCACHE_REMOTE || SITE_REMOTE, (o) => console.error(JSON.stringify(o)));
 	packs.sitePacks = null;
 	packs.siteState = SITE_REMOTE ? 'none' : 'none:not-built';
 	if (SITE_REMOTE) {
@@ -254,7 +258,7 @@ export async function boot(origin, ctx) {
 		const siteHold = intEnv(ctx.env.SITE_HOLD_KIB, 0, 65536, SITE_HOLD_BYTES / 1024) * 1024;
 		packs.siteHooks = null;
 		packs.sitePacks = createRemotePacks({
-			index: SITE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ctx.env, OPCACHE_REMOTE, SITE_REMOTE), parse: zipEntries, stats, prefix: 'rs', budget: packs.fetchBudget, limit: 'hard',
+			index: SITE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ctx.env, OPCACHE_REMOTE, SITE_REMOTE), local: packs.store, parse: zipEntries, stats, prefix: 'rs', budget: packs.fetchBudget, limit: 'hard',
 			holdBytes: siteHold, ahead: intEnv(ctx.env.REMOTE_AHEAD, 0, 4, readAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), retries: 1, retryDelayMs: intEnv(ctx.env.SITE_RETRY_MS, 0, 5000, 50), fetchTimeoutMs: intEnv(ctx.env.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), log: (o) => console.error(JSON.stringify(o)),
 		});
 		packs.siteHooks = createSiteHooks(packs.sitePacks);
@@ -319,7 +323,7 @@ export async function boot(origin, ctx) {
 		const holdBytes = intEnv(ctx.env.REMOTE_HOLD_KIB, 0, 65536, holdDefault(OPCACHE_REMOTE, REMOTE_HOLD_BYTES) / 1024) * 1024;
 		// #569: the shared budget; OPcache opens stop at the soft cap (a compile), site opens go on.
 		packs.segFiles.clear(); // #582 E2: this runtime's split files
-		packs.remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ctx.env, OPCACHE_REMOTE, SITE_REMOTE), parse: zipEntries, stats, budget: packs.fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ctx.env.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ctx.env.REMOTE_AHEAD, 0, 4, planAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
+		packs.remotePacks = createRemotePacks({ index: OPCACHE_REMOTE, fetchPack: (name) => fetchRemotePack(name, ctx.env, OPCACHE_REMOTE, SITE_REMOTE), local: packs.store, parse: zipEntries, stats, budget: packs.fetchBudget, limit: 'soft', fetchTimeoutMs: intEnv(ctx.env.REMOTE_FETCH_TIMEOUT_MS, 0, 120000, REMOTE_FETCH_TIMEOUT_MS), holdBytes, ahead: intEnv(ctx.env.REMOTE_AHEAD, 0, 4, planAheadDefault(OPCACHE_REMOTE, REMOTE_AHEAD)), log: (o) => console.error(JSON.stringify(o)) });
 		mkdirp(OPCACHE_DIR);
 		const n = mountRemoteOpcache(FS, OPCACHE_DIR, OPCACHE_REMOTE, packs, lfs, stats).count;
 		packs.materialize = (path) => { try { FS.lookupPath(path); } catch { /* a missing file is the open's to report */ } };

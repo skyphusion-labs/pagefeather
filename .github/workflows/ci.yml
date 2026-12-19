@@ -2238,7 +2238,7 @@ jobs:
         # a short pack, a SHA-256 mismatch and the fetch cap each give a clean compile from source; a
         # loader copy without the import-pattern edit must NOT use the pack; no hook, no wrapped open().
         working-directory: runtime
-        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/remote-segments.test.mjs tests/boot-node-budget.test.mjs
+        run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/pack-store.test.mjs tests/remote-segments.test.mjs tests/boot-node-budget.test.mjs
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
         # The real loader, PHP and attachLazyContents: an open file read half, then other packs, must come
         # back whole with the pin and must NOT without it; a 40,000-call stat storm makes 0 fetches.

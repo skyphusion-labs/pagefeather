@@ -24,7 +24,7 @@ import { routeClass } from '../file-trace.mjs';
 import { __private__dont__use } from '@php-wasm/universal';
 import { readFailed, diffCounts, RunEnded, isMediaUpload } from './pure.mjs';
 import { tracing, evictLazy } from './lazy-fs.mjs';
-import { remoteCounters, dropBootPack, endPackRequest } from './packs.mjs';
+import { remoteCounters, storeDeltas, dropBootPack, endPackRequest } from './packs.mjs';
 import { failuresSince } from '../activate-report.mjs';
 import { aPerfLine, r2OpsSnapshot, r2OpsDelta } from '../perf-line.mjs';
 import { createDbClock, dbClockOn } from '../db-clock.mjs';
@@ -768,6 +768,8 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					// collects it, which /_headroom measures, not this field), and the DISTINCT packs fetched:
 					// rfN minus rfPacks is the refetch count, the held budget thrashing.
 					...(OPCACHE_REMOTE ? { rfN: stats.rfN - remote0.rfN, rfKiB: Math.round((stats.rfBytes - remote0.rfBytes) / 1024), rfMs: stats.rfMs - remote0.rfMs, rfFail: stats.rfFail - remote0.rfFail, rfCapped: stats.rfCapped - remote0.rfCapped, rfHeldKiB: packs.remotePacks ? Math.round(packs.remotePacks.lastHeldMax() / 1024) : 0, rfPacks: packs.remotePacks ? packs.remotePacks.lastDistinct() : 0 } : {}),
+					// pagefeather#3176: the pack store, only when it is on (PACK_STORE=on): packs read from it, copied into it, and refused by a check.
+					...(packs.store ? storeDeltas(stats, remote0) : {}),
 					...(workerState.ledgerActive ? { mem: ledgerSnapshot('end') } : {}), // #394: the isolate memory ledger
 					bytes: r.bytes.length,
 					httpCalls: stats.httpCalls - start.httpCalls,
