@@ -1,0 +1,152 @@
+// node --test runtime/tests/pack-store.test.mjs (pagefeather#3176; TM-MP1219 N7 to N14 in pagefeather#3182).
+// The pack store of pack-store.mjs over a fake key-value API (the same four calls as ctx.storage.kv), and the wiring
+// in remote-packs.mjs: a stored pack costs no fetch budget, a bad stored pack goes through the checked fetch, a fetched
+// pack is stored once. The fake is checked against the real thing by tests/pack-store-e2e.sh on workerd.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createPackStore, markerKey, partKey, parseMarkerKey, PackStoreError, PACK_PART_BYTES } from '../pack-store.mjs';
+import { createRemotePacks, createFetchBudget } from '../remote-packs.mjs';
+
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+const pack = (n, len) => { const b = new Uint8Array(len); for (let i = 0; i < len; i++) b[i] = (i * 31 + n) & 255; return b; };
+const pk = (name, b) => ({ name, bytes: b.length, sha256: sha(b) });
+function fakeKv() {
+	const m = new Map();
+	const txn = { depth: 0, undo: null };
+	return {
+		m, txn,
+		get: (k) => m.get(k),
+		put: (k, v) => { if (txn.undo) txn.undo.push([k, m.get(k), m.has(k)]); m.set(k, v); },
+		delete: (k) => { if (txn.undo) txn.undo.push([k, m.get(k), m.has(k)]); m.delete(k); },
+		*list({ prefix } = {}) { for (const [k, v] of [...m]) if (!prefix || k.startsWith(prefix)) yield [k, v]; },
+		atomically(fn) { txn.undo = []; try { return fn(); } catch (e) { for (const [k, v, had] of txn.undo.reverse()) { if (had) m.set(k, v); else m.delete(k); } throw e; } finally { txn.undo = null; } },
+	};
+}
+const store = (kv, over = {}) => createPackStore({ kv, atomically: (f) => kv.atomically(f), id: 'b1', ...over });
+
+test('a copied pack reads back byte for byte, across parts (N9, N10)', () => {
+	const kv = fakeKv(); const s = store(kv);
+	const b = pack(1, PACK_PART_BYTES * 2 + 123); const p = pk('oc-0.zip', b);
+	assert.equal(s.read(p), null, 'a miss before the copy');
+	assert.equal(s.write(p, b), 'ok');
+	assert.deepEqual(s.read(p), b);
+	assert.equal(s.write(p, b), 'have', 'copied once');
+	assert.equal([...kv.m.keys()].filter((k) => k.startsWith('pfpk-d:')).length, 3);
+});
+
+test('N8: a pack is found by build id, name and SHA-256 together, never by name alone', () => {
+	const kv = fakeKv(); const s = store(kv);
+	const b = pack(1, 5000); const p = pk('oc-0.zip', b);
+	s.write(p, b);
+	assert.equal(s.read({ ...p, sha256: sha(pack(2, 5000)) }), null, 'same name and length, another hash: a miss');
+	assert.equal(store(kv, { id: 'b2' }).read(p), null, 'same name and hash, another build: a miss');
+	assert.equal(s.read({ ...p, name: 'oc-1.zip' }), null, 'same hash, another name: a miss');
+	assert.throws(() => markerKey('b1', '../x', sha(b)), PackStoreError);
+	assert.throws(() => markerKey('b1', 'oc-0.zip', 'ABC'), PackStoreError);
+});
+
+test('N10: each way a stored pack can be wrong throws EIO, and none returns zeros', () => {
+	const b = pack(1, PACK_PART_BYTES + 500); const p = pk('oc-0.zip', b);
+	const mk = markerKey('b1', p.name, p.sha256);
+	const cases = {
+		'a part is missing': (kv) => kv.m.delete(partKey('b1', p.name, p.sha256, 1)),
+		'a part is short': (kv) => kv.m.set(partKey('b1', p.name, p.sha256, 0), new Uint8Array(10)),
+		'a part is long': (kv) => kv.m.set(partKey('b1', p.name, p.sha256, 1), new Uint8Array(PACK_PART_BYTES)),
+		'a part is not bytes': (kv) => kv.m.set(partKey('b1', p.name, p.sha256, 0), 'text'),
+		'the marker is not complete': (kv) => kv.m.set(mk, { ...kv.m.get(mk), complete: false }),
+		'the part count is off': (kv) => kv.m.set(mk, { ...kv.m.get(mk), n: 3 }),
+		'the part lengths are off the tiling': (kv) => kv.m.set(mk, { ...kv.m.get(mk), parts: [500, PACK_PART_BYTES] }),
+		'the marker names another pack': (kv) => kv.m.set(mk, { ...kv.m.get(mk), name: 'oc-9.zip' }),
+		'the marker length is not the index length': (kv) => kv.m.set(mk, { ...kv.m.get(mk), len: 7 }),
+		'the marker is not an object': (kv) => kv.m.set(mk, 'x'),
+	};
+	for (const [why, tamper] of Object.entries(cases)) {
+		const kv = fakeKv(); const s = store(kv);
+		s.write(p, b);
+		tamper(kv);
+		assert.throws(() => s.read(p), (e) => e instanceof PackStoreError && e.code === 'EIO', why);
+	}
+});
+
+test('N9: a wrong length stores nothing, and a cut write leaves no marker', () => {
+	const kv = fakeKv(); const s = store(kv);
+	const b = pack(1, 4000); const p = pk('oc-0.zip', b);
+	assert.throws(() => s.write(p, b.subarray(0, 3999)), PackStoreError);
+	assert.equal(kv.m.size, 0);
+	// A storage error half way through the writes rolls the transaction back.
+	let n = 0; const put = kv.put;
+	kv.put = (k, v) => { if (++n === 2) throw new Error('storage'); put(k, v); };
+	const big = pack(2, PACK_PART_BYTES * 3); const q = pk('oc-1.zip', big);
+	assert.throws(() => s.write(q, big), /storage/);
+	assert.equal(kv.m.size, 0, 'the transaction undid the part written before the error');
+});
+
+test('N13: retention deletes only keys of the pack grammar, and keeps the data that is not packs', () => {
+	const kv = fakeKv();
+	kv.m.set('cron:last', { at: 1 }); kv.m.set('pfpk-m:garbage', { len: 1, n: 1 }); kv.m.set('pfpk-d:garbage:0', new Uint8Array(1)); kv.m.set('site:option', 'x');
+	let t = 1;
+	const all = ['b1', 'b2', 'b3'].map((id) => { const s = store(kv, { id, now: () => t++ }); const b = pack(t, 3000); s.write(pk('oc-0.zip', b), b); return s; });
+	assert.deepEqual([...kv.m.keys()].filter((k) => k.startsWith('pfpk-m:') && parseMarkerKey(k)).map((k) => parseMarkerKey(k).id).sort(), ['b2', 'b3'], 'N14: the oldest of three builds is gone');
+	assert.ok(kv.m.has('cron:last') && kv.m.has('pfpk-m:garbage') && kv.m.has('pfpk-d:garbage:0') && kv.m.has('site:option'), 'nothing else was touched');
+	assert.equal([...kv.m.keys()].some((k) => k.startsWith('pfpk-d:b1:')), false, 'the dropped build has no parts left');
+	assert.equal(all[2].stats().builds, 2);
+});
+
+test('N14: a store at its byte cap stores no more, and says so', () => {
+	const kv = fakeKv(); const s = store(kv, { maxBytes: 5000 });
+	const a = pack(1, 3000), b = pack(2, 3000);
+	assert.equal(s.write(pk('oc-0.zip', a), a), 'ok');
+	assert.equal(s.write(pk('oc-1.zip', b), b), 'cap');
+	assert.equal(s.read(pk('oc-1.zip', b)), null);
+});
+
+// The wiring in remote-packs.mjs.
+function wired(local, budgetSoft = 2) {
+	const bytes = [0, 1, 2].map((n) => pack(n + 1, 1000));
+	const index = { id: 'b1', packs: bytes.map((b, n) => pk('oc-' + n + '.zip', b)), files: { f0: [0, 4], f1: [1, 4], f2: [2, 4] } };
+	const fetched = []; const stats = {};
+	const parse = (b) => [{ name: 'f' + (bytes.findIndex((x) => sha(x) === sha(b))), data: () => b.subarray(0, 4) }];
+	const r = createRemotePacks({ index, parse, stats, local, budget: createFetchBudget({ soft: budgetSoft, hard: budgetSoft }), fetchPack: async (name) => { fetched.push(name); return bytes[Number(name.slice(3, 4))].slice(); } });
+	return { r, fetched, stats, bytes, index };
+}
+const open = async (r, f) => { const p = r.open(f); if (p) await p; };
+
+test('a fetched pack is copied once, and the next request reads it without a fetch or a budget unit', async () => {
+	const kv = fakeKv(); const s = store(kv);
+	const w1 = wired(s);
+	await open(w1.r, 'f0'); await open(w1.r, 'f1');
+	assert.deepEqual(w1.fetched, ['oc-0.zip', 'oc-1.zip']);
+	assert.equal(w1.stats.rfPut, 2);
+	// A new runtime and a fresh budget of 2, three packs to read: the two stored ones cost no fetch, the third takes one.
+	const w2 = wired(store(kv));
+	await open(w2.r, 'f0'); await open(w2.r, 'f1'); await open(w2.r, 'f2');
+	assert.deepEqual(w2.fetched, ['oc-2.zip']);
+	assert.equal(w2.stats.rfHit, 2);
+	assert.equal(w2.stats.rfN, 1, 'rfN counts fetches only');
+});
+
+test('N12: a bad stored pack goes through the checked fetch, never serves its bytes', async () => {
+	const kv = fakeKv(); const s = store(kv);
+	const w1 = wired(s); await open(w1.r, 'f0');
+	kv.m.set(partKey('b1', 'oc-0.zip', w1.index.packs[0].sha256, 0), new Uint8Array(1000).fill(9)); // right length, wrong bytes
+	const w2 = wired(store(kv)); await open(w2.r, 'f0');
+	assert.deepEqual(w2.fetched, ['oc-0.zip'], 'the SHA-256 check of the whole pack caught it');
+	assert.ok(w2.stats.rfBad >= 1);
+	assert.equal(w2.stats.rfFail || 0, 0);
+	assert.ok(w2.r.data('f0'));
+});
+
+test('N12: a store that throws on read or write never fails the request', async () => {
+	const local = { read() { throw new Error('storage down'); }, write() { throw new Error('storage down'); } };
+	const w = wired(local); await open(w.r, 'f0');
+	assert.deepEqual(w.fetched, ['oc-0.zip']);
+	assert.ok(w.r.data('f0'));
+	assert.ok(w.stats.rfBad >= 1);
+});
+
+test('the cap still holds for packs that are not stored', async () => {
+	const w = wired(store(fakeKv()), 2);
+	await open(w.r, 'f0'); await open(w.r, 'f1');
+	await assert.rejects(open(w.r, 'f2'), /cap/);
+});

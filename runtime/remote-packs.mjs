@@ -98,7 +98,7 @@ function withTimeout(promise, ms, what) {
 	return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE_FETCH_CAP, holdBytes = REMOTE_HOLD_BYTES, log = () => {}, prefix = 'rf', budget = null, limit = 'soft', retries = 0, retryDelayMs = 50, fetchTimeoutMs = REMOTE_FETCH_TIMEOUT_MS, sleep = realSleep, ahead = 0 }) {
+export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE_FETCH_CAP, holdBytes = REMOTE_HOLD_BYTES, log = () => {}, prefix = 'rf', budget = null, limit = 'soft', retries = 0, retryDelayMs = 50, fetchTimeoutMs = REMOTE_FETCH_TIMEOUT_MS, sleep = realSleep, ahead = 0, local = null }) {
 	// packNo -> Map(name -> entry), this request only. A Map keeps insertion order: the first key is
 	// the least recently used pack (touch() moves a pack to the end).
 	const held = new Map();
@@ -136,7 +136,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 	const lim = budget ? limit : 'soft';
 	let cappedLogged = false;
 	const K = (s) => prefix + s;
-	for (const s of ['N', 'Bytes', 'Ms', 'Fail', 'Capped', 'Retry']) if (typeof stats[K(s)] !== 'number') stats[K(s)] = 0;
+	for (const s of ['N', 'Bytes', 'Ms', 'Fail', 'Capped', 'Retry', ...(local ? ['Hit', 'Put', 'Bad'] : [])]) if (typeof stats[K(s)] !== 'number') stats[K(s)] = 0;
 	const packAt = (packNo) => (packNo === -1 ? index.hot : index.packs[packNo]);
 	const planPos = new Map(plan.map((n, i) => [n, i]));
 
@@ -166,12 +166,37 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		cappedLogged = true;
 		return new Error('remote fetch cap ' + (l === 'hard' ? bud.hard : bud.soft) + ' reached');
 	}
-	async function fetchChecked(pk) {
-		const bytes = await withTimeout(fetchPack(pk.name), fetchTimeoutMs, pk.name);
+	// Length and SHA-256 against the bundled index, for every pack from every source (a fetch or the local store).
+	async function check(pk, bytes) {
 		if (bytes.length !== pk.bytes) throw new Error(pk.name + ': ' + bytes.length + ' bytes, the index says ' + pk.bytes);
 		const h = await sha256hex(bytes);
 		if (h !== pk.sha256) throw new Error(pk.name + ': SHA-256 mismatch');
 		return bytes;
+	}
+	async function fetchChecked(pk) {
+		return check(pk, await withTimeout(fetchPack(pk.name), fetchTimeoutMs, pk.name));
+	}
+	// The local pack store (pagefeather#3176, pack-store.mjs; default off): read(pk) -> bytes | null, write(pk, bytes). A store
+	// hit takes no fetch budget (it is not a subrequest) and is still checked above. A store that throws, or bytes that fail the
+	// check, count Bad and fall back to the checked fetch and its cap (N12). It is not tried again for the pack in this request.
+	function localRead(pk) {
+		if (!local) return null;
+		try {
+			return local.read(pk);
+		} catch (e) {
+			stats[K('Bad')]++;
+			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
+			return null;
+		}
+	}
+	function localWrite(pk, bytes) {
+		if (!local) return;
+		try {
+			if (local.write(pk, bytes) === 'ok') stats[K('Put')]++;
+		} catch (e) {
+			stats[K('Bad')]++;
+			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
+		}
 	}
 	const specs = new Set(); // packNo fetches started by a read-ahead, not by an open
 	function load(packNo, speculative = false) {
@@ -185,17 +210,35 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		// A COLD pack (a lazy file's bodies, #582 E2) has no compile fallback: past the cap it is a PHP fatal, so it takes the
 		// hard cap, never the soft one (pagefeather#1560).
 		const lm = pk.cold ? 'hard' : lim;
-		if (!bud.take(lm)) return Promise.reject(capped(pk, lm));
-		stats[K('N')]++;
-		distinct.add(packNo);
+		const stored = localRead(pk);
+		if (!stored) {
+			if (!bud.take(lm)) return Promise.reject(capped(pk, lm));
+			stats[K('N')]++;
+			distinct.add(packNo);
+		}
 		if (speculative) specs.add(packNo);
 		const t = Date.now();
 		const mine = epoch;
 		const p = (async () => {
 			let bytes;
-			for (let attempt = 0; ; attempt++) {
+			let fromStore = false;
+			if (stored) {
+				try {
+					bytes = await check(pk, stored);
+					fromStore = true;
+					stats[K('Hit')]++;
+				} catch (e) {
+					stats[K('Bad')]++;
+					log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
+					if (!bud.take(lm)) throw capped(pk, lm);
+					stats[K('N')]++;
+					distinct.add(packNo);
+				}
+			}
+			for (let attempt = 0; !fromStore; attempt++) {
 				try {
 					bytes = await fetchChecked(pk);
+					localWrite(pk, bytes);
 					break;
 				} catch (e) {
 					if (attempt >= retries) throw e;

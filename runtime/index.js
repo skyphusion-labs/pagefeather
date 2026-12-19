@@ -88,6 +88,7 @@ import BUILD_ID from './build/build-id.js';
 // 100 MiB (#598). A bad value is logged once per isolate.
 let recycleRefusedLogged = false;
 let ENV;
+let DO_STORAGE = null;
 // Approach A (index-a.js) registers a MySQL handler here. B leaves it null and
 // every database message goes to D1.
 let dbHandler = null;
@@ -377,6 +378,8 @@ const bootContext = {
 	rt, lfs, packs, stats, ledger, heapOf, reuseActive, dropRuntime, dropRuntimeIdle, remoteOn, handleMessage,
 	assets: { wasmModule, loader, siteZip, opcacheZip, OPCACHE_BOOT, OPCACHE_REMOTE, SITE_REMOTE },
 	get env() { return ENV; },
+	// The object's own storage, for the pack store (pagefeather#3176). Set once by the PhpRuntime constructor.
+	get storage() { return DO_STORAGE; },
 	get dbHandler() { return dbHandler; },
 	get runEpoch() { return runEpoch; },
 };
@@ -445,6 +448,7 @@ export class PhpRuntime extends DurableObject {
 	constructor(ctx, env) {
 		super(ctx, env);
 		ENV = env;
+		DO_STORAGE = ctx.storage; // the pack store's handle (pagefeather#3176); never the one the database bridge holds
 		if (env.DB_IN_DO === 'on' && env.REAL_TRANSACTIONS !== 'off') ctx.blockConcurrencyWhile(async () => { await txnRecover(ctx.storage.sql, ctx.storage, undo, deleteFrameR2); });
 	}
 	requestPurge(opts) {
