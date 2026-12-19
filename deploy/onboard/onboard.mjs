@@ -397,9 +397,10 @@ export function psDerive(name, env) {
 export function psCreateHost(env) {
   const raw = env.PS_DIRECT_HOST || psDirectHost(envOr(env, 'PS_REGION', PS_DEFAULT_REGION));
   const host = normalizeHost(raw);
-  if (!host) throw new Error('PS_DIRECT_HOST must be a hostname in plain form');
+  // pagefeather#3123: every refusal here is a stop before any request, so every one exits 2.
+  if (!host) throw Object.assign(new Error('PS_DIRECT_HOST must be a hostname in plain form; nothing was made'), { exitCode: 2 });
   if (host === PS_ANYCAST_HOST) {
-    throw new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host`);
+    throw Object.assign(new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host. Nothing was made.`), { exitCode: 2 });
   }
   if (!PS_HOST_RE.test(host)) {
     throw Object.assign(new Error(`PS_DIRECT_HOST ${JSON.stringify(String(raw).slice(0, 80))} is not a PlanetScale direct host (<region>.connect.psdb.cloud); nothing was made`), { exitCode: 2 });
@@ -419,12 +420,18 @@ export function psCreateHost(env) {
 
 // pagefeather#3112: the explicit placement inputs of a TLS upgrade, checked before any request. Returns the placement they name
 // (PLACEMENT, else from PS_REGION), or null when neither is set. Both set and naming different places is a stop.
+// pagefeather#3123: with PLACEMENT set, a PS_REGION that is not in the table names no placement; it is compared with the config
+// host label only (psUpgradePlacement), as the create path lets PLACEMENT win. Without PLACEMENT it is a stop, as before.
 function psUpgradeExplicitPlacement(env) {
   let fromRegion = null;
   if (env.PS_REGION) {
     const p = derivePlacement(env.PS_REGION);
-    if (p.stop) throw Object.assign(new Error(p.stop), { exitCode: 2 });
-    fromRegion = p.value;
+    if (p.stop && !env.PLACEMENT) {
+      const lower = String(env.PS_REGION).toLowerCase();
+      const hint = lower !== env.PS_REGION && derivePlacement(lower).value ? ` PlanetScale region names are lower case: did you mean PS_REGION=${lower}?` : '';
+      throw Object.assign(new Error(`${p.stop}.${hint}`), { exitCode: 2 });
+    }
+    fromRegion = p.value || null;
   }
   if (env.PLACEMENT) {
     if (!PLACEMENT_RE.test(env.PLACEMENT)) throw Object.assign(new Error(`PLACEMENT ${JSON.stringify(String(env.PLACEMENT).slice(0, 60))} is not host, smart, or <aws|gcp|azure>:<region>`), { exitCode: 2 });
@@ -440,6 +447,10 @@ function psUpgradeExplicitPlacement(env) {
 // region table in derive.mjs), because that is where the database is. An explicit PS_REGION or <cloud>:<region> PLACEMENT that
 // names another place is a stop; PLACEMENT host or smart names no region and is kept. A host label not in the table needs PLACEMENT.
 export function psUpgradePlacement(host, env) {
+  // pagefeather#3123: the host rule is checked here too, so this exported function never reads a label off a host that is not one.
+  if (typeof host !== 'string' || !PS_HOST_RE.test(host)) {
+    throw Object.assign(new Error(`the config host ${JSON.stringify(String(host).slice(0, 80))} is not a PlanetScale host (<region>.connect.psdb.cloud). Nothing was changed.`), { exitCode: 2 });
+  }
   const explicit = psUpgradeExplicitPlacement(env);
   const label = String(host).slice(0, -'.connect.psdb.cloud'.length);
   if (env.PS_REGION && env.PS_REGION !== label) {
@@ -498,7 +509,8 @@ export async function onboard(provider, io) {
     throw Object.assign(new Error('planetscale: HYPERDRIVE_ID is set but empty, refused. Unset HYPERDRIVE_ID to make a new database (it bills from creation), or set it to the config id with --tls-upgrade to upgrade that config. Nothing was made.'), { exitCode: 2 });
   }
   if (provider === 'planetscale' && io.env.HYPERDRIVE_ID !== undefined && !io.tlsUpgrade) {
-    throw Object.assign(new Error('planetscale with HYPERDRIVE_ID set changes an existing config only with --tls-upgrade. Add --tls-upgrade to upgrade the TLS of that config, or unset HYPERDRIVE_ID to make a new database (it bills from creation). Nothing was made.'), { exitCode: 2 });
+    // pagefeather#3123: the first advice is the one for every door (worker add --planetscale has no --tls-upgrade flag).
+    throw Object.assign(new Error('planetscale with HYPERDRIVE_ID set: refused, nothing was made. To make a new database (it bills from creation), unset HYPERDRIVE_ID. To upgrade the TLS of that existing config instead, run onboard planetscale with --tls-upgrade.'), { exitCode: 2 });
   }
   if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
