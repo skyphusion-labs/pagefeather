@@ -1,55 +1,82 @@
 # Management authorization boundaries
 
-Design for #3229. Review with the security owner before exposing any
-remote command. The architecture is tracked in #3228.
+Design for #3229. The architecture is tracked in #3228. The current
+service exposes only health, OpenAPI and authorized operation reads.
+The remaining controls below are requirements for future submission.
 
 ## Grants
 
-| Action | Required authority | Default |
-| --- | --- | --- |
-| Discover and read status | Tenant and site read grant | Deny |
-| Preflight | Site preflight grant | Deny |
-| Create or deploy | Site write grant and validated inputs | Deny |
-| Restore | Site restore grant and approval | Deny |
-| Remove | Site remove grant and approval | Deny |
-| Delete persistent data | Separate data deletion grant and approval | Deny |
+The action vocabulary is defined in management/actions.mjs. A site
+action requires one matching site grant and the token's tenant must
+match the route tenant. A tenant-level grant cannot authorize a site
+action. Missing grants deny access.
 
-A tenant-level grant does not imply a site grant. Resolve current grants
-on each request, including operation history and polling. Remote agent
-sessions start read-only. The operator enrolls sites and can revoke
-their credentials and grants. Local stdio runs with the local
-operator's authority and has no hosted authorization guarantee.
+| Action | Scope | Status |
+| --- | --- | --- |
+| operations.read | Site | Enforced by HTTP read routes |
+| sites.read | Site | Pending site routes, #3234 |
+| sites.preflight | Site | Pending preflight, #3234 |
+| sites.write | Site | Pending submission, #3234 |
+| sites.restore | Site | Pending recovery, #3234 |
+| sites.remove | Site | Pending removal, #3234 |
+| sites.delete_data | Site | Pending deletion, #3234 |
+| operations.approve | Site | Pending approval mechanism, #3278 |
+
+The read grant permits a principal to read operations of all principals
+on that site. An authenticated caller without a grant gets 403 whether
+or not the target exists. Tokens expire at the operator-selected time.
+The current schema does not impose a maximum lifetime. The operator
+must set expiry and revoke tokens through the store. Token lookup and
+grant checks run on every request. Local stdio uses the local operator's
+authority and has no hosted authorization guarantee.
 
 ## Execution
 
-The server selects the state root, provider profile, credential source,
-working directory, source and output locations. Reject caller paths,
-environment variables, raw arguments and interactive login. Supply only
-the credentials and environment required for the approved command.
-Keep API tokens separate from provider credentials. A separate process
-does not isolate a hostile tenant. Shared hosting requires separate
-filesystem, process and credential boundaries, resource limits and
-verified isolation. Until then, restrict deployment to one trusted
-operator boundary per service instance.
+The runner uses a separate POSIX process group and bounds output and
+wall time. It accepts only server-supplied configuration and an explicit
+environment allowlist. The HTTP service does not expose execution.
+Server selection of state roots, credentials, paths and commands
+remains pending in #3232 and #3234. Remote agent read-only defaults
+require a session policy that is not yet implemented.
 
-An independent approval must bind the principal, tenant, site, exact
-operation digest and expiry. Verify it at dispatch and consume it once.
-The CLI confirmation remains required. A string from a browser or
-agent cannot authorize a destructive action.
+Keep API tokens separate from provider credentials. A separate process
+does not isolate a hostile tenant. Restrict deployment to one trusted
+operator boundary per service instance until separate filesystem,
+process and credential boundaries and resource limits are verified.
+
+## Independent approval
+
+Pending #3278. An approver must be a different principal from the
+requester and hold operations.approve on the same site. Require a
+separate authenticated approval request. A confirmation string cannot
+grant approval. Store the approval ID, approver, requester, tenant,
+site, operation ID, expiry, consumed time and approval digest.
+
+The approval digest must cover the canonical tenant, requester, site,
+operation ID, expiry, validated request and server configuration
+revision. Recheck the configuration revision at dispatch. Reject a
+changed configuration. Verify and consume the approval and claim the
+operation atomically in one transaction. Reject expired, reused or
+mismatched approvals without starting the CLI. CLI confirmation remains
+required. Test self-approval, cross-tenant reuse, different operation IDs,
+configuration changes and concurrent claims before enabling writes.
 
 ## Evidence and recovery
 
-Record principal, target, action, operation ID, timestamps and outcome.
-Exclude secrets and raw process output. Treat provider output as
-untrusted. Require authenticated requests and CSRF protection for
-cookie-based browser sessions. Limit request size, rate and concurrent
-work. Disconnect does not cancel an accepted operation. An interrupted
-write has unknown effects until reconciled. Recovery requires a new
-authorization decision. Limit retention and protect audit access.
+Operation storage retains scoped IDs, principals, timestamps and
+outcomes. Public result projection excludes arbitrary messages.
+The read routes omit results from history. Full audit events and
+retention limits for audit records remain pending in #3233.
+Request size, rate and concurrency limits for submission remain pending
+in #3234. Cookie-based sessions and CSRF protection remain pending for
+browser integration. No cookie authentication is currently exposed.
 
-## Acceptance checks
+Disconnect must not cancel an accepted write. Interrupted writes have
+unknown effects until reconciled. Dispatch and recovery authorization
+remain pending in #3233 and #3234.
 
-Test cross-tenant reads and writes, revoked tokens, missing grants,
-expired or reused approvals, disallowed commands and diagnostic
-redaction. Test that a refused request does not start the CLI. Verify
-that site credentials never reach another tenant or a client.
+## Acceptance
+
+Test malformed records, cross-tenant and cross-site reads, revoked and
+expired tokens, removed grants, and tenant grants on site routes.
+Test approval and write denials when their mechanisms are implemented.
