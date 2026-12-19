@@ -1396,6 +1396,33 @@ await ok('#3112: create refuses a PS_DIRECT_HOST that is not <label>.connect.psd
   return r.host === EU_HOST && PS_HOST_RE.test(r.host);
 });
 
+// ---- pagefeather#3119: the create host's region label must be the PS_REGION in effect (the database region) ----
+await ok('#3119: create with PS_DIRECT_HOST=eu-west.connect.psdb.cloud and no PS_REGION (the us-east default) stops before any request or pscale call, exit 2, real run and --dry-run', async () => {
+  for (const env of [{}, { PS_REGION: 'us-east' }, { PS_REGION: 'us-west' }]) {
+    for (const dryRun of [false, true]) {
+      const f = fakeFetch(cfHandler), run = psRun();
+      let e = null;
+      try { await onboard('planetscale', makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'd', PS_DIRECT_HOST: EU_HOST, ...env }, fetchImpl: f, run, dryRun })); } catch (x) { e = x; }
+      if (!e || e.exitCode !== 2 || !/PS_DIRECT_HOST/.test(e.message) || !/PS_REGION/.test(e.message) || !/eu-west/.test(e.message)) return false;
+      if (f.calls.length !== 0 || run.calls.length !== 0) return false;
+    }
+  }
+  return true;
+});
+await ok('#3119 reproduction: env -i PATH PS_DIRECT_HOST=eu-west.connect.psdb.cloud onboard.mjs planetscale --name wp-x --dry-run exits 2 and prints no create plan', () => {
+  const r = spawnSync(process.execPath, [join(repoRoot, 'deploy/onboard/onboard.mjs'), 'planetscale', '--name', 'wp-x', '--dry-run'],
+    { env: { PATH: process.env.PATH, PS_DIRECT_HOST: EU_HOST }, encoding: 'utf8' });
+  return r.status === 2 && /PS_REGION/.test(r.stderr) && !/pscale database\+password create/.test(r.stdout + r.stderr) && r.stdout.trim() === '';
+});
+await ok('#3119: an agreeing PS_REGION is accepted (database region, host and PLACEMENT all eu-west); a host label not in the region table keeps today\'s behavior', async () => {
+  const f = fakeFetch(cfHandler), run = psRun();
+  const r = await onboard('planetscale', makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'd', PS_REGION: 'eu-west', PS_DIRECT_HOST: EU_HOST }, fetchImpl: f, run }));
+  const dbCreate = run.calls.find((c) => c.cmd === 'pscale' && c.args[0] === 'database');
+  const region = dbCreate.args[dbCreate.args.indexOf('--region') + 1];
+  const plan = await onboard('planetscale', makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'd', PS_DIRECT_HOST: 'custom-db.connect.psdb.cloud' }, fetchImpl: fakeFetch(cfHandler), run: psRun(), dryRun: true }));
+  return r.host === EU_HOST && r.placement === 'aws:eu-west-1' && region === 'eu-west' && plan.direct_host === 'custom-db.connect.psdb.cloud';
+});
+
 await ok('#3112: PS_REGION=us-east with PLACEMENT=smart on an eu-west config stops on PS_REGION (the only check that sees it), with no PATCH and no POST', async () => {
   const f = upgradeMock({ host: EU_HOST, caList: [X1_CA] });
   let m = null;
