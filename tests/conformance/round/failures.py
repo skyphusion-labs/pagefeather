@@ -5,8 +5,8 @@ A box ships one Playwright report per suite arm (`report-wp.json`, `report-wc.js
 only the counts, and teardown removed the rest, so no round could say which tests failed. This module reads the reports of a RELEASED box and keeps the names of the failed
 and timed-out specs, as a verdict next to the suite verdict. It never changes `end` or `code` of the suite verdict; a report that cannot be read is its own state.
 
-Trust: the report is attacker-shaped text. A name is kept only when tests/ci/failure_rows.valid_name accepts it (strict ASCII); a failing spec whose name does not match is counted
-as `unreadable` and never written, copied or logged. The JSON is read from at most MAX_REPORT bytes, walked with an explicit stack (no recursion) with a depth cap and a node cap;
+Trust: the report is attacker-shaped text. A name is kept ESCAPED (failure_rows.encode_name): every character outside a small safe set becomes \\xNN, \\uNNNN or \\UNNNNNNNN, so the name is reversible and carries no raw
+`@`, `#`, backtick, `::`, newline or non-ASCII byte. A failing test is counted as `unreadable` only when its name is over the cap, a part is not a string, or it repeats a written name. The JSON is read from at most MAX_REPORT bytes, walked with an explicit stack (no recursion) with a depth cap and a node cap;
 anything that is not the report shape is PARSE for the arm. A deadline or a held scan reads NOTHING from the box (the same precedence as the suite end, TM-CA1216 MUST 18, 27).
 Stdlib only; runs under `python3 -I`.
 """
@@ -34,11 +34,15 @@ def not_read(state, arms):
 
 
 def _spec_name(file, chain, title):
-    """file > suite titles > spec title. The top suite of a Playwright report is the file: its title is not repeated."""
+    """The ESCAPED name: file > suite titles > spec title. The top suite of a Playwright report is the file: its title is not repeated. Every part is escaped on its own and
+    the parts are joined with the fixed ` > `. None when any part is not a string."""
     parts = list(chain)
     if parts and parts[0] == file:
         parts = parts[1:]
-    return " > ".join([file] + parts + [title])
+    parts = [file] + parts + [title]
+    if not all(isinstance(p, str) for p in parts):
+        return None
+    return " > ".join(FR.encode_name(p) for p in parts)
 
 
 def read_report(data):
@@ -73,12 +77,12 @@ def read_report(data):
             if k == 0:
                 continue   # passed, skipped or flaky: not a failure
             f, st = sp.get("file"), sp.get("title")
-            n = _spec_name(f, here, st) if isinstance(f, str) and isinstance(st, str) else None
+            n = _spec_name(f, here, st)
             if n is not None and FR.valid_name(n) and n not in names:
                 names.add(n)
                 unreadable += k - 1   # `unreadable` counts the failing TESTS whose name is not written, so names plus unreadable is the unexpected count of the report
             else:
-                unreadable += k       # a name that does not match the rule, or one already written (the same spec in two projects)
+                unreadable += k       # a name over the cap, a part that is not a string, or one already written (the same spec in two projects)
         for x in reversed(subs):
             stack.append((x, here, depth + 1))
     out = sorted(names)

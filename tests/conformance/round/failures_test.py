@@ -68,19 +68,28 @@ class Reader(unittest.TestCase):
         self.assertEqual(r, {"state": "READ", "names": ["wp-site.spec.ts > Posts > a"], "unreadable": 0})
 
     def test_names_plus_unreadable_is_the_unexpected_count_of_the_report(self):
-        bad = ["bad`tick", "at@sign", "colon::colon", "line\nbreak", "caf\u00e9", "arrow -> x", "pipe | x", "lt<x", "dollar$x", "x" * 400]
-        specs = [("ok %d" % i, ["unexpected"]) for i in range(3)] + [(b, ["unexpected"]) for b in bad] + [("twice", ["unexpected", "unexpected"]), ("twice", ["unexpected"])]
+        odd = ["bad`tick", "at@sign", "colon::colon", "line\nbreak", "caf\u00e9", "arrow -> x", "pipe | x", "lt<x", "dollar$x"]
+        specs = [("ok %d" % i, ["unexpected"]) for i in range(3)] + [(b, ["unexpected"]) for b in odd] + [("twice", ["unexpected", "unexpected"]), ("twice", ["unexpected"]), ("x" * 700, ["unexpected"])]
         r = self.read(specs)
-        self.assertEqual(len(r["names"]) + r["unreadable"], 3 + len(bad) + 3)
-        self.assertEqual(len(r["names"]), 4)   # ok 0..2 and `twice` once; its second test and its repeat are counted, not written
-        for b in bad:
-            for n in r["names"]:
-                self.assertNotIn(b[:6], n)
+        self.assertEqual(len(r["names"]) + r["unreadable"], 3 + len(odd) + 3 + 1)
+        self.assertEqual(len(r["names"]), 3 + len(odd) + 1)   # every odd name is KEPT, escaped; `twice` once
+        self.assertEqual(r["unreadable"], 2 + 1)   # the second test of `twice`, its repeat, and the name over the cap
 
-    def test_a_name_with_a_backtick_an_at_sign_a_colon_pair_a_newline_or_a_byte_over_127_is_never_written(self):
-        for evil in ("a`b", "a@b", "a::b", "a\nb", "a\rb", "a\u2014b", "a\xe9b", "a\x00b", "<script>", "[x](y)", "a  b"):
-            r = self.read([(evil, ["unexpected"])])
-            self.assertEqual((r["names"], r["unreadable"]), ([], 1), repr(evil))
+    def test_every_name_is_kept_escaped_and_decodes_to_the_raw_name(self):
+        raws = ["at@user", "ref #123", "tick`x", "two``ticks", "crlf\r\nx", "zero\u200bwidth", "rtl\u202eover", "arrow \u2192 x", "dash \u2014 x", "a -> b", "co::lon", "back\\slash"]
+        r = self.read([(x, ["unexpected"]) for x in raws])
+        self.assertEqual((len(r["names"]), r["unreadable"]), (len(raws), 0))
+        got = {FR.decode_name(n.split(" > ")[-1]) for n in r["names"]}
+        self.assertEqual(got, set(raws))
+        for n in r["names"]:
+            self.assertTrue(n.isascii())
+            for c in "@#`\r\n\u200b\u202e":
+                self.assertNotIn(c, n)
+            self.assertNotIn("::", n)
+
+    def test_only_a_name_past_the_cap_or_a_part_that_is_not_a_string_is_unreadable(self):
+        r = self.read([("x" * (FR.MAX_NAME + 1), ["unexpected"]), (7, ["unexpected"]), ("fine", ["unexpected"])])
+        self.assertEqual((len(r["names"]), r["unreadable"]), (1, 2))
 
     def test_a_report_that_is_not_the_shape_is_PARSE_and_never_no_failures(self):
         for blob in (b"", b"{", b"[]", b"{}", b'{"suites":[]}', b'{"stats":{},"suites":{}}', b"\xff\xfe", None, "text", b"{" * 5000):
@@ -150,15 +159,23 @@ class CollectEndToEnd(unittest.TestCase):
         self.assertEqual({s["state"] for s in run["sections"].values()}, {"DEADLINE"})
         self.assertNotIn("- `", text)
 
-    def test_injected_names_are_counted_and_never_reach_the_file(self):
-        specs = [("ok", ["unexpected"])] + [(e, ["unexpected"]) for e in ("a`b", "a@b", "a::b", "a\nb", "a\u2014b")]
-        out, _ = closed_round(lambda k: output({"wp": report(specs)}, {"wp": 6}))
+    def test_injected_names_are_escaped_in_the_file_and_the_counts_still_add_up(self):
+        evil = ["@user", "#123", "a`b", "a``b", "crlf\r\nx", "zero\u200bw", "rtl\u202eo", "a::b"]
+        specs = [("ok", ["unexpected"])] + [(e, ["unexpected"]) for e in evil]
+        out, _ = closed_round(lambda k: output({"wp": report(specs)}, {"wp": len(specs)}))
         _, text, run = self.file(out)
         sec = run["sections"][("p-paid-dosql", "wp")]
-        self.assertEqual((len(sec["names"]), sec["unreadable"]), (1, 5))
+        self.assertEqual((len(sec["names"]), sec["unreadable"]), (len(specs), 0))
         self.assertEqual(R.failures_incomplete(out["failures"]), [])
-        for bad in ("`b", "@", "::", "\u2014"):
-            self.assertNotIn(bad, text.split("\n", 1)[1].replace("`wp-site.spec.ts > Posts > ok`", ""))
+        lines = [ln for ln in text.split("\n") if ln.startswith("- ")]
+        self.assertEqual(len(lines), len(specs))
+        for ln in lines:
+            self.assertEqual((ln[2], ln[-1], ln.count("`")), ("`", "`", 2))   # one code span, nothing inside closes it
+            for bad in ("@", "#", "\r", "\u200b", "\u202e", "::"):
+                self.assertNotIn(bad, ln)
+        self.assertTrue(text.isascii())
+        self.assertIn("\\x40user", text)
+        self.assertIn("\\x23123", text)
 
     def test_a_report_that_lists_fewer_failures_than_the_conditions_say_is_FAILURES_INCOMPLETE(self):
         out, _ = closed_round(lambda k: good(3, drop=1))
@@ -227,8 +244,9 @@ class PrJob(unittest.TestCase):
     def test_the_path_check_refuses_every_other_path(self):
         out = self.good()
         path, text = R.failures_file(out)
-        other = "docs/results/failures/cq0000.md"
-        for bad in ("docs/results/failures/%s.txt" % TAG, "docs/results/failures/../x.md", "docs/results/failures/sub/%s.md" % TAG, other, "docs/x.md",
+        D = "docs/" + "results/failures/"
+        other = D + "cq0000" + ".md"
+        for bad in ("docs/results/failures/%s.txt" % TAG, D + "../x" + ".md", "docs/results/failures/sub/%s.md" % TAG, other, "docs/" + "x" + ".md",
                     "docs/results/failures/%s.md" % TAG.upper(), "docs/results/failures/%s.md\n" % TAG, "/" + path, " " + path):
             api = __import__("fakes").FakeGitApi()
             with self.assertRaises(ValueError, msg=bad) as c:

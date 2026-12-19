@@ -45,16 +45,28 @@ def run_cli(*args):
     return p.returncode, p.stdout + p.stderr
 
 
-# ---- the name rule
-GOOD_NAMES = ["a.spec.ts > Suite > works", "dir/a-b_c.spec.ts > Suite A > Nested > it can (do) 'x', \"y\" & z + 1 = 2 / 3 %"]
-for n in GOOD_NAMES:
-    ok("name accepted: %s" % n[:30], fr.valid_name(n))
-for label, n in (("backtick", "a.ts > S > a`b"), ("at sign", "a.ts > S > a@b"), ("double colon", "a.ts > S > a::b"), ("newline", "a.ts > S > a\nb"), ("CR", "a.ts > S > a\rb"),
-                 ("non-ASCII", "a.ts > S > a\u00e9b"), ("em dash", "a.ts > S > a\u2014b"), ("arrow", "a.ts > S > a -> b"), ("pipe", "a.ts > S > a|b"), ("lt", "a.ts > S > <b>"),
-                 ("bracket", "a.ts > S > [x](y)"), ("hash", "a.ts > S > #3"), ("dollar", "a.ts > S > $x"), ("star", "a.ts > S > *x*"), ("backslash", "a.ts > S > a\\b"),
-                 ("dotdot", "../a.ts > S > b"), ("double space", "a.ts > S > a  b"), ("no suite", "a.ts"), ("file starts with dot", ".a.ts > S > b"), ("NUL", "a.ts > S > a\x00b"),
-                 ("too long", "a.ts > S > " + "x" * 300), ("empty", ""), ("not a string", None), ("bytes", b"a.ts > S > b")):
+# ---- the name rule: ESCAPE, never drop
+RAW = ["a.spec.ts > S > one", "dir/a-b_c.spec.ts > Suite A > it can (do) 'x', [y]", "a`b", "a``b", "x@user", "#123", "a::b", ":::", "a\nb", "a\r\nb", "a\tb", "a\x00b", "caf\u00e9",
+       "\u2014 em", "\u2192 arrow", "a -> b", "zero\u200bwidth", "rtl\u202eover", "emoji \U0001f600", "back\\slash", "\\x40", "pipe|x", "<b>", "$x", "*x*", "%41", "&amp;", "\ud800", "", " "]
+for n in RAW:
+    e = fr.encode_name(n)
+    ok("round trip %r" % n[:12], fr.decode_name(e) == n and fr.encode_name(fr.decode_name(e)) == e)
+    ok("escaped form is safe %r" % n[:12], all(c in fr.SAFE or c == "\\" or c in "0123456789abcdefxuU" for c in e) and e.isascii() and "::" not in e)
+    if n:
+        ok("escaped form is accepted %r" % n[:12], fr.valid_name(e))
+for ch, want in (("@", "\\x40"), ("`", "\\x60"), ("#", "\\x23"), ("\n", "\\x0a"), ("\r", "\\x0d"), ("\u2192", "\\u2192"), ("\u2014", "\\u2014"), ("\u200b", "\\u200b"), ("\u202e", "\\u202e"),
+                 ("\\", "\\x5c"), ("\U0001f600", "\\U0001f600")):
+    ok("%r is written %s" % (ch, want), fr.encode_name("a" + ch + "b") == "a" + want + "b")
+ok("a run of colons keeps one raw colon", fr.encode_name("a::b") == "a:\\x3ab" and fr.encode_name(":::") == ":\\x3a\\x3a")
+inj = fr.encode_name("@user #123 `x` `` \r\n \u200b \u202e")
+ok("injected mention, ref, backticks, CRLF, zero-width and RTL are all escaped", not any(c in inj for c in "@#`\r\n\u200b\u202e") and inj.isascii())
+for label, n in (("raw backtick", "a`b"), ("raw at sign", "a@b"), ("raw hash", "a#1"), ("raw newline", "a\nb"), ("raw CR", "a\rb"), ("raw non-ASCII", "a\u00e9b"), ("raw em dash", "a\u2014b"),
+                 ("raw RTL", "a\u202eb"), ("raw pipe", "a|b"), ("raw lt", "<b>"), ("raw dollar", "$x"), ("raw star", "*x*"), ("raw backslash", "a\\b"), ("raw double colon", "a::b"), ("raw tab", "a\tb"),
+                 ("raw NUL", "a\x00b"), ("empty", ""), ("not a string", None), ("bytes", b"a"),
+                 ("escape of a safe char", "\\x41"), ("upper hex", "\\x4A"), ("uppercase escape of a long code", "\\U0001F600"), ("short escape", "\\x4"), ("past U+10FFFF", "\\U00110000"),
+                 ("escape that should be a short one", "\\u0040"), ("escaped colon after a letter", "a\\x3a"), ("too long", "x" * (fr.MAX_NAME + 1))):
     ok("name refused: %s" % label, fr.valid_name(n) is False)
+ok("a name of exactly the cap is accepted", fr.valid_name("x" * fr.MAX_NAME))
 
 # ---- round trip and shape
 good = doc()
@@ -80,7 +92,7 @@ CASES = [
     ("STATE_HAS_NAMES", doc(["## p-approach-a wp: NO_REPORT, 1 named, 0 unreadable", "- `a.ts > S > b`"])),
     ("STATE_HAS_NAMES", doc(["## p-approach-a wp: PARSE, 0 named, 4 unreadable"])),
     ("BAD_NAME_LINE", doc(["## p-approach-a wp: READ, 1 named, 0 unreadable", "- a.ts > S > b"])),
-    ("BAD_NAME", doc(sec(names=["a.ts > S > a`b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a@b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a::b"]))),
+    ("BAD_NAME", doc(sec(names=["a.ts > S > a`b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a@b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a::b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a#1"]))),
     ("NAMES_NOT_SORTED", doc(sec(names=["a.ts > S > b", "a.ts > S > a"]))), ("NAMES_NOT_SORTED", doc(sec(names=["a.ts > S > a", "a.ts > S > a"]))),
     ("NAME_COUNT", doc(["## p-approach-a wp: READ, 2 named, 0 unreadable", "- `a.ts > S > a`"])),
     ("NAME_COUNT", doc(["## p-approach-a wp: READ, 0 named, 0 unreadable", "- `a.ts > S > a`"])),
@@ -89,6 +101,8 @@ CASES = [
 for code, data in CASES:
     ok("refused %s" % code, refused(data, code))
 
+ok("the file form accepts an escaped name and renders it back", fr.render_file(fr.parse_text(doc(sec(names=["a.ts > S > x\\x40user \\u2192 \\x60"])))) == doc(sec(names=["a.ts > S > x\\x40user \\u2192 \\x60"])))
+ok("the file form rejects the same name written raw", refused(doc(sec(names=["a.ts > S > x@user"])), "BAD_NAME"))
 # the refusal text never holds a byte of the input
 try:
     fr.parse_text(doc(sec(names=["a.ts > S > ::add-mask::SECRET`x"])))
@@ -112,7 +126,7 @@ with tempfile.TemporaryDirectory() as t:
     d = tree(t, {"cq7k2m.md": good})
     ok("a good file passes the dir check", run_cli("--check-dir", d)[0] == 0)
 for label, files in (("a bad name", {"x.md": good}), ("an empty file", {"cq7k2m.md": b""}), ("a mutated row", {"cq7k2m.md": good.replace(b"2 named", b"1 named")}),
-                     ("a tag that is not the file name", {"cq0000.md": good}), ("a name with a backtick", {"cq7k2m.md": doc(sec(names=["a.ts > S > a`b"]))})):
+                     ("a tag that is not the file name", {"cq0000.md": good}), ("a raw name with a backtick", {"cq7k2m.md": doc(sec(names=["a.ts > S > a`b"]))})):
     with tempfile.TemporaryDirectory() as t:
         d = tree(t, files)
         rc, out = run_cli("--check-dir", d)

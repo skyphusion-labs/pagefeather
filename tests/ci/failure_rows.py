@@ -4,7 +4,7 @@
 One file per round, `docs/results/failures/<tag>.md`. The tag is the round tag, `cq` and four lowercase letters or digits.
 It names the specs that failed or timed out in each suite arm of each tier, so a gap in the README can be named. The names come from
 the Playwright report of a box, which is attacker-shaped text (a test title is whatever the suite or a plugin wrote). So nothing
-reaches the file unless it matches NAME_RE, and the parser here is the one reader of the file: CI runs it on every file.
+reaches the file except as an ESCAPED name (encode_name), and the parser here is the one reader of the file: CI runs it on every file.
 
 The form is exact. Every line ends in a newline. There is no CR, no tab, no blank line, no other line, and every byte is ASCII.
 
@@ -15,9 +15,10 @@ The form is exact. Every line ends in a newline. There is no CR, no tab, no blan
     ## p-approach-a wc: NO_REPORT, 0 named, 0 unreadable
 
 A section is one tier and one suite arm, in canonical order (tiers of latency_rows.TIERS, arms wp, wc, wc-api), once each. State READ means the report
-was read: the names are the specs that failed, sorted, once each. `unreadable` counts the failing specs whose name did not match the rule (or went over
-the cap); they are never written. Any other state is a code of STATES and the section holds no name and no count.
-A name is written inside a code span, and NAME_RE has no backtick, so a name cannot close the span or open a link, a mention, a table or a command.
+was read: the names are the specs that failed, sorted, once each. `unreadable` counts the failing tests whose name is not written: a name over the cap (MAX_NAME escaped characters, MAX_NAMES per arm), a report entry that is not a string, or a
+repeat of a name already written. Every other name is written, escaped. Any other state is a code of STATES and the section holds no name and no count.
+A name is written inside a code span. Outside the SAFE set (letters, digits, space and . _ / - : > ( ) , ' [ ]) every character is escaped as \\xNN, \\uNNNN or \\UNNNNNNNN, so a raw backtick,
+`@`, `#`, `::`, newline, control or non-ASCII character never reaches the file, and a name cannot close the span or open a link, a mention, a reference, a table or a command.
 
 This module is stdlib only. Every refusal is a RowError whose text is fixed words and a line number; a message never holds a byte of the input.
 
@@ -48,20 +49,19 @@ READ = "READ"
 STATES = (READ, "NO_REPORT", "PARSE", "SCAN_HOLD", "DEADLINE")
 MODES = LR.MODES
 FAILURES_DIR = "docs/results/failures"
-MAX_NAMES = 300            # per section; the rest is counted as unreadable
-MAX_NAME = 300
-MAX_SEGMENT = 120
-MAX_SEGMENTS = 8
-MAX_BYTES = 512 * 1024
+MAX_NAMES = 400            # per section; the rest is counted as unreadable
+MAX_NAME = 600             # characters of the ESCAPED name; a longer one is counted as unreadable
+MAX_BYTES = 4 * 1024 * 1024
 RESULTS_MD = "docs/results.md"
 # Rounds whose names were lost before COLLECT kept them (#3215). Each is a tag that has rows with unexpected tests and no file. Add NO tag here after the commit that landed this:
 # a new round without its file is red. A tag leaves the list when a hand run gives its file (#3169 names the 39 of cq23hy).
 KNOWN_GAPS = ("cq23hy",)
 
-_CH = r"[A-Za-z0-9_.,:'\"()/&+%=-]"
-_FILE = r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,119}"
-_TITLE = r"%s(?:[ A-Za-z0-9_.,:'\"()/&+%%=-]{0,%d}%s)?" % (_CH, MAX_SEGMENT - 2, _CH)
-NAME_RE = re.compile(r"%s(?: > %s){1,%d}" % (_FILE, _TITLE, MAX_SEGMENTS), re.ASCII)
+# The name is ESCAPED, never dropped (#3215). A character outside SAFE is written as \xNN (below 256), \uNNNN or \UNNNNNNNN, lowercase hex; a backslash is \x5c, so the
+# escape is reversible (decode_name) and canonical (valid_name accepts only what encode_name gives back). A second colon of a run is \x3a, so `::` never appears.
+SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._/-:>(),'[]")
+_ESC = re.compile(r"\\x([0-9a-f]{2})|\\u([0-9a-f]{4})|\\U([0-9a-f]{8})", re.ASCII)
+_NAME_CHARS = re.compile(r"(?:[A-Za-z0-9 ._/:>(),'\[\]-]|\\x[0-9a-f]{2}|\\u[0-9a-f]{4}|\\U[0-9a-f]{8})+", re.ASCII)
 _HEADER = re.compile(r"# Failing tests of round (cq[a-z0-9]{4}): date ([0-9]{4}-[0-9]{2}-[0-9]{2}), main ([0-9a-f]{40}), mode (round|canary)", re.ASCII)
 _SECTION = re.compile(r"## (p-approach-a|p-paid-dosql|w-kind-a|w-b-dosql) (wp|wc|wc-api): ([A-Z_]{1,16}), (0|[1-9][0-9]{0,3}) named, (0|[1-9][0-9]{0,3}) unreadable", re.ASCII)
 _FILE_NAME = re.compile(r"(cq[a-z0-9]{4})\.md", re.ASCII)
@@ -77,10 +77,36 @@ class RowError(Exception):
         Exception.__init__(self, "failure row refused: %s at line %d" % (code, line))
 
 
+def encode_name(raw):
+    """The escaped form of a raw name (a str): SAFE characters stay, every other character becomes \\xNN, \\uNNNN or \\UNNNNNNNN, and the second colon of a run becomes \\x3a."""
+    out = []
+    prev = ""
+    for ch in raw:
+        if ch in SAFE and not (ch == ":" and prev == ":"):
+            out.append(ch)
+        else:
+            o = ord(ch)
+            out.append("\\x%02x" % o if o < 256 else "\\u%04x" % o if o < 0x10000 else "\\U%08x" % o)
+        prev = ch
+    return "".join(out)
+
+
+def decode_name(esc):
+    """The raw name of an escaped one. Raises ValueError on a code point past U+10FFFF."""
+    def one(m):
+        return chr(int(m.group(1) or m.group(2) or m.group(3), 16))
+    return _ESC.sub(one, esc)
+
+
 def valid_name(s):
-    """True for a name the file may hold: ASCII, the closed character set, at most MAX_NAME bytes, no `..`, no `::`, no double space."""
-    return (isinstance(s, str) and len(s) <= MAX_NAME and NAME_RE.fullmatch(s) is not None
-            and ".." not in s and "::" not in s and "  " not in s)
+    """True for an escaped name the file may hold: a str of at most MAX_NAME characters of SAFE characters and well formed escapes only (so no backtick, `@`, `#`, newline or byte
+    over 127), no `::`, and canonical: encode_name(decode_name(s)) == s."""
+    if not isinstance(s, str) or not 0 < len(s) <= MAX_NAME or _NAME_CHARS.fullmatch(s) is None or "::" in s:
+        return False
+    try:
+        return encode_name(decode_name(s)) == s
+    except (ValueError, OverflowError):
+        return False
 
 
 def _section_ok(sec):
