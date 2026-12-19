@@ -15,7 +15,9 @@ JSON=${SHOPDEMO_JSON:-$ROOT/deploy/ai-search/shopdemo.ai-search.json}
 T=$(mktemp -d "${TMPDIR:-/tmp}/shopdemo-ai-gateway-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 fails=0
-ok() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: got [$2], want [$3]"; fails=$((fails+1)); fi; }
+# SHOPDEMO_FAILFAST=1 (the mutation run sets it for a mutant): stop at the first FAIL. A mutant is killed by one red case, so the
+# rest of the suite is cost without information; a run of the original never sets it and still runs every case.
+ok() { if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: got [$2], want [$3]"; fails=$((fails+1)); if [ -n "${SHOPDEMO_FAILFAST:-}" ]; then exit 1; fi; fi; }
 TOK="tokGW1218test${RANDOM}${RANDOM}"
 ACCT=fabcb25d9c7eb087110ec474a03e50d2
 

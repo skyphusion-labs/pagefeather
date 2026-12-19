@@ -12,7 +12,10 @@
 # #2078), which sends it to curl as a config on stdin, never in argv, and never prints it. The helper retries 5xx, 429 and
 # drops (not a POST on 5xx); it returns the last answer as it is, so a retry never turns a non-200 into a success.
 # Every answer must be HTTP 200 with success true or the script exits 1 (SM-13). The one exception is a 404 on the first
-# GET of `apply`, which means "create it". PUT replaces public_endpoint_params and source_params whole, so every write
+# GET of `apply`, which means "create it".
+# window-close does not trust the PUT answer or one GET (skyphusion-labs/pagefeather#3113): the GET can lag the PUT for minutes
+# and the live endpoint can stay open for seconds. It polls the GET read-back until it agrees, then a stranger POST (no token)
+# to the public chat URL must answer 404 (deny by default: any other code is not proof). The wait constants are below and nothing a caller passes changes them. PUT replaces public_endpoint_params and source_params whole, so every write
 # sends the whole contract. Field names are from the Cloudflare AI Search API reference (see README.md).
 set -euo pipefail
 
@@ -29,6 +32,9 @@ CHAT_REQUESTS=60
 CHAT_PERIOD_MS=3600000
 CHAT_CLOSE_MINUTES=15
 API=https://api.cloudflare.com/client/v4
+# window-close wait (#3113): poll every 15 s for up to 300 s. Constants: no argument, environment value or JSON value changes them.
+CLOSE_POLL_S=15
+CLOSE_POLL_MAX_S=300
 
 dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../lib/cf-api.sh
@@ -118,10 +124,18 @@ contract check >/dev/null
 T=$(mktemp -d "${TMPDIR:-/tmp}/shopdemo-ai-search.XXXXXX")
 # A window-open or window-open-chat that fails after its PUT was sent can leave the endpoint on (N1): say so on every such exit.
 put_open=0
+# window-close (#3113, review of #3115 B2): set before the FIRST close PUT, cleared only after the live probe proved the endpoint
+# closed. Every exit while it is set says the endpoint may still be open, whatever path ended the run. The line does NOT read $?:
+# when bash dies of a signal (TERM, HUP) it runs this trap with the status of the last finished command, which is 0, so a test
+# of the status is silent on the likeliest way a long close is cut short (review of #3115, B2). put_open and close_open are
+# set only while the outcome is unproven and cleared on every proven path, so a flag still set at exit is the whole test.
+close_open=0
 finish() {
-  local rc=$?
-  if [ "$put_open" = 1 ] && [ "$rc" -ne 0 ]; then
+  if [ "$put_open" = 1 ]; then
     echo "shopdemo-ai-search: the endpoint can be ON: run window-close, then status" >&2
+  fi
+  if [ "$close_open" = 1 ]; then
+    echo "shopdemo-ai-search: the endpoint may still be OPEN (the close was not proven): check the endpoint by hand now, then run window-close again" >&2
   fi
   rm -rf "$T"
 }
@@ -145,6 +159,56 @@ try:
     sys.exit(0 if json.load(open(sys.argv[1])).get("success") is True else 1)
 except Exception:
     sys.exit(1)' "$T/resp"; }
+
+# nap <seconds>: the one place the script sleeps. The offline test puts a fake sleep first on PATH; there is no flag or variable.
+nap() { sleep "$1"; }
+
+# poll_closed: GET the instance until the read-back agrees with a closed window (enabled false, chat off, 60 per 60000 ms, and
+# the rest of report). 0 = agrees (the read-back is in $T/rep). 1 = it never agreed within CLOSE_POLL_MAX_S (the last reason is
+# in $T/why). A GET that fails, or an answer that is not HTTP 200 with success true, counts as "does not agree yet".
+poll_closed() {
+  local waited=0
+  while :; do
+    call GET "$url"
+    if [ "$CODE" != 200 ] || ! success; then
+      echo "read-back GET: HTTP $CODE, not a usable answer" > "$T/why"
+    elif report false "" > "$T/rep" 2> "$T/why"; then
+      return 0
+    fi
+    if [ "$waited" -ge "$CLOSE_POLL_MAX_S" ]; then return 1; fi
+    echo "window-close: the read-back does not agree yet; waiting ${CLOSE_POLL_S}s (${waited}s of ${CLOSE_POLL_MAX_S}s)" >&2
+    nap "$CLOSE_POLL_S"
+    waited=$((waited + CLOSE_POLL_S))
+  done
+}
+
+# probe_closed: a stranger POST (no token) to the public chat URL, retried the same way. DENY BY DEFAULT: only HTTP 404, the
+# measured answer of a closed endpoint (#3113, code 60004), is proof. Every other code (200, 000, 5xx, 429, 3xx, 403 ...) is
+# "not proven closed": keep waiting until the deadline, then fail. The endpoint id comes from the read-back and
+# must look like an id before it goes into a URL. An open endpoint answers this probe, so the body is one short message.
+probe_closed() {
+  local epid waited=0 pc
+  epid=$(python3 -I -c 'import json,re,sys
+try:
+    v = (json.load(open(sys.argv[1])).get("result") or {}).get("public_endpoint_id")
+except Exception:
+    v = None
+print(v if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9-]{1,64}", v) else "")' "$T/resp")
+  if [ -z "$epid" ]; then echo "no usable public_endpoint_id in the read-back: the live endpoint cannot be probed" > "$T/why"; return 1; fi
+  while :; do
+    pc=$(curl -q -s -m 20 -X POST -H 'Content-Type: application/json' --data '{"messages":[{"role":"user","content":"ping"}]}' -o /dev/null -w '%{http_code}' "https://$epid.search.ai.cloudflare.com/chat/completions" </dev/null) || pc=000
+    case "$pc" in
+      000) echo "the live probe did not complete" > "$T/why" ;;
+      200) echo "a stranger POST to the public chat URL answered HTTP 200" > "$T/why" ;;
+      404) echo "live probe: a stranger POST to the public chat URL answered HTTP 404 (closed)"; return 0 ;;
+      *) echo "the live probe answered HTTP '$pc', which is not the 404 of a closed endpoint" > "$T/why" ;;
+    esac
+    if [ "$waited" -ge "$CLOSE_POLL_MAX_S" ]; then return 1; fi
+    echo "window-close: the live endpoint is not closed yet; waiting ${CLOSE_POLL_S}s (${waited}s of ${CLOSE_POLL_MAX_S}s)" >&2
+    nap "$CLOSE_POLL_S"
+    waited=$((waited + CLOSE_POLL_S))
+  done
+}
 
 # need200 <step>: anything but HTTP 200 with success true stops the script (SM-13).
 need200() {
@@ -257,14 +321,40 @@ CHK
     fi
     closeby=$(python3 -I -c 'import datetime, sys; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$mins")
     [ "$want" = true ] && put_open=1
+    if [ "$cmd" = window-close ]; then close_open=1; fi
     call PUT "$url" "$T/body"
     need200 "$cmd"
-    call GET "$url"
-    need200 "$cmd read-back"
-    echo "$cmd: read-back"
-    report "$want" "$profile"
+    if [ "$cmd" = window-close ]; then
+      # #3113: the PUT answer is not proof, and one GET is not proof. Wait for the GET to agree; if it never does, PUT once more.
+      if ! poll_closed; then
+        echo "shopdemo-ai-search: WARNING the GET read-back did not agree with the close within ${CLOSE_POLL_MAX_S}s; sending the close PUT once more" >&2
+        call PUT "$url" "$T/body"
+        need200 "window-close (second PUT)"
+        if ! poll_closed; then
+          cat "$T/why" >&2
+          echo "shopdemo-ai-search: WARNING the window may still be OPEN: the GET read-back never agreed after two close PUTs and ${CLOSE_POLL_MAX_S}s of waiting each. Check the endpoint by hand now." >&2
+          exit 1
+        fi
+        echo "shopdemo-ai-search: WARNING the close needed a second PUT" >&2
+      fi
+      echo "$cmd: read-back"
+      cat "$T/rep"
+      if ! probe_closed; then
+        cat "$T/why" >&2
+        echo "shopdemo-ai-search: WARNING the stored config says closed but the LIVE endpoint is not proven closed. Do not trust the close: check the endpoint by hand now." >&2
+        exit 1
+      fi
+      put_open=0
+      close_open=0
+    else
+      call GET "$url"
+      need200 "$cmd read-back"
+      echo "$cmd: read-back"
+      report "$want" "$profile"
+    fi
     if [ "$want" = true ]; then
       echo "close by: $closeby ($mins minutes; run window-close at or before this time)"
+      put_open=0
     else
       put_open=0
     fi

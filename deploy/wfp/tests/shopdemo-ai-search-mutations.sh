@@ -5,6 +5,13 @@
 # before and after and must be green. Exit 0 only when every mutant is killed. CI runs it; do not run it on a laptop.
 #   deploy/wfp/tests/shopdemo-ai-search-mutations.sh
 #   MUT_APPLY_ONLY=1 deploy/wfp/tests/shopdemo-ai-search-mutations.sh   checks only that every edit loads (cheap; no test run)
+#   deploy/wfp/tests/shopdemo-ai-search-mutations.sh main [i/n]    the guards of N6, N9, N10 and the gateway script
+#   deploy/wfp/tests/shopdemo-ai-search-mutations.sh close [i/n]   the guards of window-close (#3113)
+#   deploy/wfp/tests/shopdemo-ai-search-mutations.sh check-shards <main|close> <n>   the n shards are disjoint, together every
+#       mutant of the group once, and ci.yml runs each (no test run; a CI line of its own)
+#   CI runs the groups as shards, one par_run line each, each with its own 900 s limit (two lines for the two groups passed it,
+#   twice: ci-rest-b). A mutant run stops at its first red case (SHOPDEMO_FAILFAST); the originals run every case.
+#   No argument runs both groups (for a reader; not on a laptop).
 #   search = shopdemo-ai-search.sh  (tested by shopdemo-ai-search-test.sh)
 #   gw     = shopdemo-ai-gateway.sh (tested by shopdemo-ai-gateway-test.sh)
 # shellcheck disable=SC2016,SC2015,SC2181
@@ -14,9 +21,60 @@ ROOT=$(cd "$HERE/../../.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/shopdemo-mut.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 JOBS=${MUT_JOBS:-4}
-"$HERE/shopdemo-ai-search-test.sh" > "$T/before1" 2>&1 || { echo "FAIL the search test is not green before the mutations"; tail -5 "$T/before1"; exit 1; }
+GROUP=${1:-all}
+# An optional shard "i/n" (1 <= i <= n): the group's mutants in file order, mutant k (from 0) belongs to shard (k mod n) + 1, so
+# the shards are disjoint and their union is the whole group. `check-shards <group> <n>` proves that on the real list.
+SHARD=${2:-}
+SHARD_I=1; SHARD_N=1
+if [ -n "$SHARD" ] && [ "$GROUP" != check-shards ]; then
+  case "$SHARD" in [1-9]*/[1-9]*) SHARD_I=${SHARD%/*}; SHARD_N=${SHARD#*/} ;; *) echo "usage: $0 [main | close] [i/n]" >&2; exit 2 ;; esac
+  case "$SHARD_I$SHARD_N" in *[!0-9]*) echo "usage: $0 [main | close] [i/n]" >&2; exit 2 ;; esac
+  if [ "$SHARD_I" -gt "$SHARD_N" ]; then echo "shard $SHARD: i is more than n" >&2; exit 2; fi
+fi
+if [ "$GROUP" = check-shards ]; then
+  # check-shards <group> <n>: list the group whole, then every shard i/n; the shards must be disjoint and together the whole
+  # list, each mutant exactly once. Needs no test run. Exit 0 only when that holds and the list is not empty.
+  g=${2:-}; sn=${3:-}
+  case "$g" in main | close) ;; *) echo "usage: $0 check-shards <main | close> <n>" >&2; exit 2 ;; esac
+  case "$sn" in '' | *[!0-9]* | 0) echo "usage: $0 check-shards <main | close> <n>" >&2; exit 2 ;; esac
+  whole=$(MUT_LIST=1 bash "$0" "$g") || { echo "FAIL check-shards: the list of $g failed"; exit 1; }
+  [ -n "$whole" ] || { echo "FAIL check-shards: the list of $g is empty"; exit 1; }
+  got=""
+  si=1
+  while [ "$si" -le "$sn" ]; do
+    part=$(MUT_LIST=1 bash "$0" "$g" "$si/$sn") || { echo "FAIL check-shards: shard $si/$sn failed"; exit 1; }
+    echo "shard $si/$sn: $(printf '%s\n' "$part" | grep -c .) mutant(s)"
+    # ... and ci.yml runs this shard, once (a shard that no CI line runs is a set of mutants nobody kills).
+    if [ "$(grep -c -E "^ *bash deploy/wfp/tests/shopdemo-ai-search-mutations\.sh $g $si/$sn\$" "$ROOT/.github/workflows/ci.yml")" != 1 ]; then
+      echo "FAIL check-shards: .github/workflows/ci.yml does not run shard $g $si/$sn exactly once"; exit 1
+    fi
+    got="$got
+$part"
+    si=$((si + 1))
+  done
+  if [ "$(grep -c -E "^ *bash deploy/wfp/tests/shopdemo-ai-search-mutations\.sh $g " "$ROOT/.github/workflows/ci.yml")" != "$sn" ]; then
+    echo "FAIL check-shards: .github/workflows/ci.yml runs $g with another number of lines than the $sn shards"; exit 1
+  fi
+  if [ "$(printf '%s\n' "$got" | grep . | sort)" = "$(printf '%s\n' "$whole" | sort)" ]; then
+    echo "PASS check-shards: $g in $sn shards is every one of its $(printf '%s\n' "$whole" | grep -c .) mutants exactly once"
+    exit 0
+  fi
+  echo "FAIL check-shards: the union of the $sn shards of $g is not the whole list exactly once"
+  exit 1
+fi
+case "$GROUP" in main | close | all) ;; *) echo "usage: $0 [main | close | check-shards] [i/n]" >&2; exit 2 ;; esac
+# The originals run the half of the search test the group's mutants run (main: before the window-close section; close: the
+# window-close cases). The full suite is its own line in CI.
+case "$GROUP" in main) SLICE=base ;; close) SLICE=close ;; *) SLICE= ;; esac
+# MUT_APPLY_ONLY (and MUT_LIST) run no test at all, the originals included: the header says "cheap; no test run".
+if [ -z "${MUT_LIST:-}" ] && [ -z "${MUT_APPLY_ONLY:-}" ]; then
+SHOPDEMO_ONLY=$SLICE "$HERE/shopdemo-ai-search-test.sh" > "$T/before1" 2>&1 || { echo "FAIL the search test is not green before the mutations"; tail -5 "$T/before1"; exit 1; }
+if [ "$GROUP" != close ]; then
 "$HERE/shopdemo-ai-gateway-test.sh" > "$T/before2" 2>&1 || { echo "FAIL the gateway test is not green before the mutations"; tail -5 "$T/before2"; exit 1; }
+fi
 echo "PASS the originals are green before the mutations"
+fi
+KMAIN=0; KCLOSE=0
 n=0; bad=0; running=0
 NAMES=()
 one() { # one <index> <which> <name> <old> <new>: runs in the background; writes $T/res.<index>
@@ -38,12 +96,20 @@ PY
   then echo "FAIL $name: the mutation did not apply (the text to break is not in $file exactly once)" > "$T/res.$i"; echo 1 > "$T/bad.$i"; return; fi
   if cmp -s "$ROOT/deploy/ai-search/$file" "$tree/deploy/ai-search/$file"; then echo "FAIL $name: the copy equals the original" > "$T/res.$i"; echo 1 > "$T/bad.$i"; return; fi
   if [ -n "${MUT_APPLY_ONLY:-}" ]; then echo "PASS $name: applies (MUT_APPLY_ONLY, tests not run)" > "$T/res.$i"; echo 0 > "$T/bad.$i"; rm -rf "$tree"; return; fi
-  env "$var=$tree/deploy/ai-search/$file" "$HERE/$test" > "$T/out.$i" 2>&1
+  env "$var=$tree/deploy/ai-search/$file" SHOPDEMO_FAILFAST=1 ${MUT_ONLY:+SHOPDEMO_ONLY=$MUT_ONLY} "$HERE/$test" > "$T/out.$i" 2>&1
   if [ $? != 0 ]; then echo "PASS $name: red ($(grep -c 'FAIL' "$T/out.$i") failure line(s))" > "$T/res.$i"; echo 0 > "$T/bad.$i"
   else echo "FAIL $name: the suite stayed GREEN on the mutant" > "$T/res.$i"; echo 1 > "$T/bad.$i"; fi
   rm -rf "$tree"
 }
 mutate() { # mutate <which> <name> <old> <new>
+  # A mutant belongs to the group "close" when its test half is the window-close one, else to "main".
+  local g=main
+  [ "${MUT_ONLY:-}" = close ] && g=close
+  if [ "$GROUP" != all ] && [ "$GROUP" != "$g" ]; then return 0; fi
+  local k
+  if [ "$g" = close ]; then k=$KCLOSE; KCLOSE=$((KCLOSE + 1)); else k=$KMAIN; KMAIN=$((KMAIN + 1)); fi
+  if [ $((k % SHARD_N)) -ne $((SHARD_I - 1)) ]; then return 0; fi
+  if [ -n "${MUT_LIST:-}" ]; then printf '%s %s %s\n' "$g" "$k" "$2"; return 0; fi
   n=$((n + 1))
   NAMES+=("$n")
   one "$n" "$1" "$2" "$3" "$4" &
@@ -51,6 +117,10 @@ mutate() { # mutate <which> <name> <old> <new>
   if [ "$running" -ge "$JOBS" ]; then wait; running=0; fi
 }
 
+# A mutant runs only the half of the search test that can kill it (MUT_ONLY, see SHOPDEMO_ONLY in the test): the cases before
+# the window-close section for the guards of N6, N9 and N10, the window-close cases for the guards of #3113. The full test runs
+# before and after (above and below). Without this the run passed the 900 s limit of par_run (ci-rest-b).
+MUT_ONLY=base
 # ---- shopdemo-ai-search.sh: the read-back (N9)
 mutate search "status accepts chat on (the normal read-back)" '    if state("chat_completions_endpoint") != "off":
         bad.append("chat is not off")' '    if False:
@@ -110,6 +180,7 @@ mutate search "window-open-chat reads back with the normal profile" 'report "$wa
 mutate search "a failed open does not warn" '[ "$want" = true ] && put_open=1' ':'
 mutate search "a non-200 with success true passes" '  if [ "$CODE" = 200 ] && success; then return 0; fi' '  if [ "$CODE" = 200 ] || success; then return 0; fi'
 mutate search "an answer with success false passes" '  if [ "$CODE" = 200 ] && success; then return 0; fi' '  if [ "$CODE" = 200 ]; then return 0; fi'
+MUT_ONLY=
 # ---- shopdemo-ai-gateway.sh (N8 path G, N10)
 mutate gw "the account check is gone" 'if [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && [ "$CLOUDFLARE_ACCOUNT_ID" != "$PIN_ACCOUNT" ]; then' 'if false; then'
 mutate gw "the account constant is the wiped 32ce account" 'PIN_ACCOUNT=fabcb25d9c7eb087110ec474a03e50d2' 'PIN_ACCOUNT=32ce15b8adb82f5a85b67d6c46b28177'
@@ -155,11 +226,81 @@ mutate gw "the gateway body turns the cache on" '"cache_ttl":null' '"cache_ttl":
 mutate gw "the policy body is disabled" '"condition":"true","enabled":true' '"condition":"true","enabled":false'
 mutate gw "a non-200 with success true passes" '  if [ "$CODE" = 200 ] && success; then return 0; fi' '  if [ "$CODE" = 200 ] || success; then return 0; fi'
 mutate gw "an answer with success false passes" '  if [ "$CODE" = 200 ] && success; then return 0; fi' '  if [ "$CODE" = 200 ]; then return 0; fi'
+MUT_ONLY=close
+# ---- shopdemo-ai-search.sh: window-close waits for the GET and probes the live endpoint (#3113)
+mutate search "window-close polls no longer than the first read" '    if [ "$waited" -ge "$CLOSE_POLL_MAX_S" ]; then return 1; fi
+    echo "window-close: the read-back does not agree' '    if true; then return 1; fi
+    echo "window-close: the read-back does not agree'
+mutate search "window-close takes any GET answer as agreeing" '    elif report false "" > "$T/rep" 2> "$T/why"; then' '    elif true; then'
+mutate search "window-close never sends the second PUT" '        call PUT "$url" "$T/body"
+        need200 "window-close (second PUT)"
+' ''
+mutate search "window-close passes when two PUTs never agree" '        if ! poll_closed; then
+          cat "$T/why" >&2
+          echo "shopdemo-ai-search: WARNING the window may still be OPEN' '        if false; then
+          cat "$T/why" >&2
+          echo "shopdemo-ai-search: WARNING the window may still be OPEN'
+mutate search "window-close exits 0 when two PUTs never agree" '          exit 1
+        fi
+        echo "shopdemo-ai-search: WARNING the close needed a second PUT" >&2' '          exit 0
+        fi
+        echo "shopdemo-ai-search: WARNING the close needed a second PUT" >&2'
+mutate search "window-close does not probe the live endpoint" '      if ! probe_closed; then' '      if false; then'
+mutate search "window-close passes on a live probe that answers 200" '      200) echo "a stranger POST to the public chat URL answered HTTP 200" > "$T/why" ;;' '      200) return 0 ;;'
+mutate search "window-close passes on a probe that never completed" '      000) echo "the live probe did not complete" > "$T/why" ;;' '      000) return 0 ;;'
+mutate search "the live probe is not retried" '    if [ "$waited" -ge "$CLOSE_POLL_MAX_S" ]; then return 1; fi
+    echo "window-close: the live endpoint' '    if true; then return 1; fi
+    echo "window-close: the live endpoint'
+mutate search "the live probe sends the token" 'pc=$(curl -q -s -m 20 -X POST' 'pc=$(CF_CURL_TOKEN=$SHOPDEMO_AI_SEARCH_TOKEN cf_curl -s -m 20 -X POST'
+mutate search "the live probe goes to another path" '.search.ai.cloudflare.com/chat/completions"' '.search.ai.cloudflare.com/search"'
+mutate search "the endpoint id goes into the URL unchecked" 're.fullmatch(r"[A-Za-z0-9-]{1,64}", v)' 're.fullmatch(r".*", v)'
+mutate search "a missing endpoint id is probed anyway" '  if [ -z "$epid" ]; then' '  if false; then'
+mutate search "the poll step is 0 s" 'CLOSE_POLL_S=15' 'CLOSE_POLL_S=0'
+mutate search "the poll lasts 0 s" 'CLOSE_POLL_MAX_S=300' 'CLOSE_POLL_MAX_S=0'
+mutate search "the live probe takes any code but 200 as closed (the review B1 defect)" '      404) echo "live probe:' '      [1-5][0-9][0-9]) echo "live probe:'
+mutate search "the live probe takes the first answer, whatever it is" '    case "$pc" in
+      000)' '    return 0
+    case "$pc" in
+      000)'
+mutate search "the live probe takes any 4xx as closed" '      404) echo "live probe:' '      4[0-9][0-9]) echo "live probe:'
+mutate search "the live probe takes a 5xx as closed" '      404) echo "live probe:' '      404 | 5[0-9][0-9]) echo "live probe:'
+mutate search "the live probe takes a 429 as closed" '      404) echo "live probe:' '      404 | 429) echo "live probe:'
+mutate search "a close that failed does not say the endpoint may still be OPEN (the trap)" '  if [ "$close_open" = 1 ]; then' '  if false; then'
+mutate search "the trap reads the status again: silent after a TERM or HUP (the review B2 defect)" 'finish() {
+  if [ "$put_open" = 1 ]; then
+    echo "shopdemo-ai-search: the endpoint can be ON: run window-close, then status" >&2
+  fi
+  if [ "$close_open" = 1 ]; then' 'finish() {
+  local rc=$?
+  if [ "$put_open" = 1 ] && [ "$rc" -ne 0 ]; then
+    echo "shopdemo-ai-search: the endpoint can be ON: run window-close, then status" >&2
+  fi
+  if [ "$close_open" = 1 ] && [ "$rc" -ne 0 ]; then'
+mutate search "the close flag is never set (a failed first PUT is silent)" '    if [ "$cmd" = window-close ]; then close_open=1; fi
+' ''
+mutate search "the close flag is cleared before the live probe (the early clear)" '      if ! probe_closed; then' '      close_open=0
+      if ! probe_closed; then'
+mutate search "the close flag is cleared when the GET agrees" '      echo "$cmd: read-back"
+      cat "$T/rep"' '      close_open=0
+      echo "$cmd: read-back"
+      cat "$T/rep"'
+mutate search "the close flag is cleared by a second PUT that answers 200" '        need200 "window-close (second PUT)"
+' '        need200 "window-close (second PUT)"
+        close_open=0
+'
+mutate search "a failed GET during the poll counts as agreeing" '    if [ "$CODE" != 200 ] || ! success; then
+      echo "read-back GET: HTTP $CODE, not a usable answer" > "$T/why"
+    elif' '    if false; then
+      echo "read-back GET: HTTP $CODE, not a usable answer" > "$T/why"
+    elif'
+if [ -n "${MUT_LIST:-}" ]; then exit 0; fi
 wait
 for i in "${NAMES[@]}"; do
   cat "$T/res.$i"
   bad=$((bad + $(cat "$T/bad.$i")))
 done
-"$HERE/shopdemo-ai-search-test.sh" > "$T/after1" 2>&1 && "$HERE/shopdemo-ai-gateway-test.sh" > "$T/after2" 2>&1 && echo "PASS the originals are green after the mutations" || { echo "FAIL the originals are not green after the mutations"; bad=$((bad + 1)); }
+# The after run is a guard on the original tree (mutants run in copies); one shard of a group runs it, so shards do not repeat it.
+if [ "$SHARD_I" != 1 ] || [ -n "${MUT_APPLY_ONLY:-}" ]; then echo "$n mutants, $bad problem(s)"; exit "$bad"; fi
+SHOPDEMO_ONLY=$SLICE "$HERE/shopdemo-ai-search-test.sh" > "$T/after1" 2>&1 && { [ "$GROUP" = close ] || "$HERE/shopdemo-ai-gateway-test.sh" > "$T/after2" 2>&1; } && echo "PASS the originals are green after the mutations" || { echo "FAIL the originals are not green after the mutations"; bad=$((bad + 1)); }
 echo "$n mutants, $bad problem(s)"
 exit "$bad"
