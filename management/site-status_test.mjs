@@ -1,0 +1,187 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { managementHandler } from './http.mjs';
+import { issueToken } from './auth.mjs';
+import { siteStatusService } from './site-status.mjs';
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function fixture() {
+  const dir = await Deno.makeTempDir({ prefix: 'pf-status-test-' });
+  await Deno.mkdir(join(dir, 'deploy/provision'), { recursive: true });
+  await Deno.writeTextFile(join(dir, 'package.json'), JSON.stringify({ name: 'pagefeather', version: '0.6.0', bin: { pagefeather: 'bin/pagefeather.mjs' } }));
+  await Deno.writeTextFile(join(dir, 'deploy/provision/grammar.mjs'), "export const SITE_VERBS = ['status']; export const WRITE_VERBS = [];");
+  await Deno.writeTextFile(join(dir, 'deploy/provision/cloudflare-edges.mjs'), "export const cloudflare = { verbs: { status: true } };");
+  const node = (await new Deno.Command('node', { args: ['-p', 'process.execPath'] }).output());
+  assert.equal(node.success, true);
+  const executable = new TextDecoder().decode(node.stdout).trim();
+  const wrapper = join(dir, 'runner.mjs');
+  const log = join(dir, 'starts');
+  const gate = join(dir, 'release');
+  const fail = join(dir, 'fail');
+  await Deno.writeTextFile(wrapper, `#!${executable}
+import { appendFileSync, existsSync } from 'node:fs';
+appendFileSync(${JSON.stringify(log)}, 'start ' + process.pid + '\\n');
+const deadline = Date.now() + 15000;
+while (!existsSync(${JSON.stringify(gate)}) && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+if (!existsSync(${JSON.stringify(gate)})) process.exit(1);
+if (existsSync(${JSON.stringify(fail)})) process.exit(1);
+console.log(JSON.stringify({ schema: 1, command: 'site status', code: 0, ok: true, error: null }));
+`);
+  await Deno.chmod(wrapper, 0o700);
+  const sites = ['a', 'b', 'c', 'd', 'e'].flatMap(tenant =>
+    ['s'].map(id => ({ tenant, id, name: 'site', edge: 'cloudflare', stateDir: dir,
+      tokenEnv: 'TOKEN', accountId: 'a'.repeat(32) })));
+  const siteStatus = await siteStatusService({ packageRoot: dir, version: '0.6.0',
+    node: wrapper, sites, environment: { TOKEN: 'offline' } });
+  const tokens = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map(tenant => [tenant, issueToken()]));
+  let lookups = 0;
+  const auth = { lookup: digest => {
+    lookups++;
+    const tenant = Object.keys(tokens).find(key => tokens[key].digest === digest);
+    return tenant ? { tenant, principal: 'p', revokedAt: null, expiresAt: Date.now() + 60000,
+      grants: [{ site: 's', action: 'sites.read' }] } : null;
+  } };
+  const handler = managementHandler({ auth, siteStatus });
+  const request = (tenant = 'a', bearer = tokens[tenant].token, signal) => handler(new Request(
+    'http://localhost/api/v1/tenants/' + tenant + '/sites/s/status',
+    { headers: { authorization: 'Bearer ' + bearer }, signal }));
+  const starts = async () => {
+    try { return (await Deno.readTextFile(log)).trim().split('\n').filter(Boolean).length; }
+    catch (error) { if (error instanceof Deno.errors.NotFound) return 0; throw error; }
+  };
+  const pids = async () => (await Deno.readTextFile(log)).trim().split('\n').map(line => Number(line.split(' ')[1]));
+  const waitFor = async condition => {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (await condition()) return;
+      await sleep(10);
+    }
+    assert.fail('timed out waiting for test barrier');
+  };
+  return { dir, gate, fail, tokens, handler, request, starts, pids, waitFor, lookups: () => lookups };
+}
+
+test('parallel authorized status reads share one process', async () => {
+  const f = await fixture();
+  const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, f.handler);
+  const url = 'http://127.0.0.1:' + server.addr.port + '/api/v1/tenants/a/sites/s/status';
+  const pending = Array.from({ length: 20 }, () => fetch(url, {
+    headers: { authorization: 'Bearer ' + f.tokens.a.token },
+  }));
+  try {
+    await f.waitFor(() => f.lookups() === 20);
+    await f.waitFor(async () => await f.starts() > 0);
+    await sleep(100);
+    const count = await f.starts();
+    await Deno.writeTextFile(f.gate, '');
+    const results = await Promise.all(pending);
+    assert.equal(count, 1);
+    assert.ok(results.every(response => response.status === 200));
+    await Promise.all(results.map(response => response.body?.cancel()));
+  } finally {
+    await Deno.writeTextFile(f.gate, '');
+    await Promise.allSettled(pending);
+    await server.shutdown();
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+test('status limit isolates tenants and joins existing work when full', async () => {
+  const f = await fixture();
+  const pending = ['a', 'b', 'c', 'd'].map(tenant => f.request(tenant));
+  try {
+    await f.waitFor(async () => await f.starts() === 4);
+    const busy = await f.request('e');
+    assert.equal(busy.status, 503);
+    assert.equal((await busy.json()).error.kind, 'busy');
+    const denied = await f.request('b', f.tokens.a.token);
+    assert.equal(denied.status, 403);
+    const joined = f.request('a');
+    await f.waitFor(() => f.lookups() === 7);
+    await sleep(50);
+    assert.equal(await f.starts(), 4);
+    await Deno.writeTextFile(f.gate, '');
+    const responses = await Promise.all([...pending, joined]);
+    assert.ok(responses.every(response => response.status === 200));
+    assert.equal((await f.request('e')).status, 200);
+    assert.equal(await f.starts(), 5);
+  } finally {
+    await Deno.writeTextFile(f.gate, '');
+    await Promise.allSettled(pending);
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+test('failed status execution releases its flight and capacity', async () => {
+  const f = await fixture();
+  try {
+    await Deno.writeTextFile(f.gate, '');
+    await Deno.writeTextFile(f.fail, '');
+    const failed = await f.request();
+    assert.equal(failed.status, 503);
+    assert.equal((await failed.json()).error.kind, 'unknown');
+    await Deno.remove(f.fail);
+    const retry = await f.request();
+    assert.equal(retry.status, 200);
+    assert.equal(await f.starts(), 2);
+  } finally {
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+test('disconnect cancels only after the last status caller leaves', async () => {
+  const f = await fixture();
+  const first = new AbortController(), second = new AbortController();
+  const a = f.request('a', f.tokens.a.token, first.signal);
+  const b = f.request('a', f.tokens.a.token, second.signal);
+  try {
+    await f.waitFor(async () => await f.starts() === 1);
+    const [pid] = await f.pids();
+    first.abort();
+    assert.equal((await a).status, 503);
+    assert.doesNotThrow(() => process.kill(pid, 0));
+    second.abort();
+    assert.equal((await b).status, 503);
+    await f.waitFor(() => {
+      try { process.kill(pid, 0); return false; } catch { return true; }
+    });
+    await Deno.writeTextFile(f.gate, '');
+    await f.waitFor(async () => {
+      const result = await f.request();
+      return result.status === 200;
+    });
+    assert.equal(await f.starts(), 2);
+  } finally {
+    first.abort();
+    second.abort();
+    await Deno.writeTextFile(f.gate, '');
+    await Promise.allSettled([a, b]);
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+test('a disconnected HTTP client stops its unshared status process', async () => {
+  const f = await fixture();
+  const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, f.handler);
+  const controller = new AbortController();
+  const response = fetch('http://127.0.0.1:' + server.addr.port + '/api/v1/tenants/a/sites/s/status', {
+    headers: { authorization: 'Bearer ' + f.tokens.a.token }, signal: controller.signal,
+  }).catch(() => null);
+  try {
+    await f.waitFor(async () => await f.starts() === 1);
+    const [pid] = await f.pids();
+    controller.abort();
+    await response;
+    await f.waitFor(() => {
+      try { process.kill(pid, 0); return false; } catch { return true; }
+    });
+  } finally {
+    controller.abort();
+    await Deno.writeTextFile(f.gate, '');
+    await response;
+    await server.shutdown();
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
