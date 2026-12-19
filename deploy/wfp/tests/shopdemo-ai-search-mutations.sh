@@ -5,9 +5,12 @@
 # before and after and must be green. Exit 0 only when every mutant is killed. CI runs it; do not run it on a laptop.
 #   deploy/wfp/tests/shopdemo-ai-search-mutations.sh
 #   MUT_APPLY_ONLY=1 deploy/wfp/tests/shopdemo-ai-search-mutations.sh   checks only that every edit loads (cheap; no test run)
-#   deploy/wfp/tests/shopdemo-ai-search-mutations.sh main    the guards of N6, N9, N10 and the gateway script
-#   deploy/wfp/tests/shopdemo-ai-search-mutations.sh close   the guards of window-close (#3113)
-#   CI runs "main" and "close" as two lines of par_run, each with its own 900 s limit (one script with both passed it, ci-rest-b).
+#   deploy/wfp/tests/shopdemo-ai-search-mutations.sh main [i/n]    the guards of N6, N9, N10 and the gateway script
+#   deploy/wfp/tests/shopdemo-ai-search-mutations.sh close [i/n]   the guards of window-close (#3113)
+#   deploy/wfp/tests/shopdemo-ai-search-mutations.sh check-shards <main|close> <n>   the n shards are disjoint, together every
+#       mutant of the group once, and ci.yml runs each (no test run; a CI line of its own)
+#   CI runs the groups as shards, one par_run line each, each with its own 900 s limit (two lines for the two groups passed it,
+#   twice: ci-rest-b). A mutant run stops at its first red case (SHOPDEMO_FAILFAST); the originals run every case.
 #   No argument runs both groups (for a reader; not on a laptop).
 #   search = shopdemo-ai-search.sh  (tested by shopdemo-ai-search-test.sh)
 #   gw     = shopdemo-ai-gateway.sh (tested by shopdemo-ai-gateway-test.sh)
@@ -19,15 +22,58 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/shopdemo-mut.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 JOBS=${MUT_JOBS:-4}
 GROUP=${1:-all}
-case "$GROUP" in main | close | all) ;; *) echo "usage: $0 [main | close]" >&2; exit 2 ;; esac
+# An optional shard "i/n" (1 <= i <= n): the group's mutants in file order, mutant k (from 0) belongs to shard (k mod n) + 1, so
+# the shards are disjoint and their union is the whole group. `check-shards <group> <n>` proves that on the real list.
+SHARD=${2:-}
+SHARD_I=1; SHARD_N=1
+if [ -n "$SHARD" ] && [ "$GROUP" != check-shards ]; then
+  case "$SHARD" in [1-9]*/[1-9]*) SHARD_I=${SHARD%/*}; SHARD_N=${SHARD#*/} ;; *) echo "usage: $0 [main | close] [i/n]" >&2; exit 2 ;; esac
+  case "$SHARD_I$SHARD_N" in *[!0-9]*) echo "usage: $0 [main | close] [i/n]" >&2; exit 2 ;; esac
+  if [ "$SHARD_I" -gt "$SHARD_N" ]; then echo "shard $SHARD: i is more than n" >&2; exit 2; fi
+fi
+if [ "$GROUP" = check-shards ]; then
+  # check-shards <group> <n>: list the group whole, then every shard i/n; the shards must be disjoint and together the whole
+  # list, each mutant exactly once. Needs no test run. Exit 0 only when that holds and the list is not empty.
+  g=${2:-}; sn=${3:-}
+  case "$g" in main | close) ;; *) echo "usage: $0 check-shards <main | close> <n>" >&2; exit 2 ;; esac
+  case "$sn" in '' | *[!0-9]* | 0) echo "usage: $0 check-shards <main | close> <n>" >&2; exit 2 ;; esac
+  whole=$(MUT_LIST=1 bash "$0" "$g") || { echo "FAIL check-shards: the list of $g failed"; exit 1; }
+  [ -n "$whole" ] || { echo "FAIL check-shards: the list of $g is empty"; exit 1; }
+  got=""
+  si=1
+  while [ "$si" -le "$sn" ]; do
+    part=$(MUT_LIST=1 bash "$0" "$g" "$si/$sn") || { echo "FAIL check-shards: shard $si/$sn failed"; exit 1; }
+    echo "shard $si/$sn: $(printf '%s\n' "$part" | grep -c .) mutant(s)"
+    # ... and ci.yml runs this shard, once (a shard that no CI line runs is a set of mutants nobody kills).
+    if [ "$(grep -c -E "^ *bash deploy/wfp/tests/shopdemo-ai-search-mutations\.sh $g $si/$sn\$" "$ROOT/.github/workflows/ci.yml")" != 1 ]; then
+      echo "FAIL check-shards: .github/workflows/ci.yml does not run shard $g $si/$sn exactly once"; exit 1
+    fi
+    got="$got
+$part"
+    si=$((si + 1))
+  done
+  if [ "$(grep -c -E "^ *bash deploy/wfp/tests/shopdemo-ai-search-mutations\.sh $g " "$ROOT/.github/workflows/ci.yml")" != "$sn" ]; then
+    echo "FAIL check-shards: .github/workflows/ci.yml runs $g with another number of lines than the $sn shards"; exit 1
+  fi
+  if [ "$(printf '%s\n' "$got" | grep . | sort)" = "$(printf '%s\n' "$whole" | sort)" ]; then
+    echo "PASS check-shards: $g in $sn shards is every one of its $(printf '%s\n' "$whole" | grep -c .) mutants exactly once"
+    exit 0
+  fi
+  echo "FAIL check-shards: the union of the $sn shards of $g is not the whole list exactly once"
+  exit 1
+fi
+case "$GROUP" in main | close | all) ;; *) echo "usage: $0 [main | close | check-shards] [i/n]" >&2; exit 2 ;; esac
 # The originals run the half of the search test the group's mutants run (main: before the window-close section; close: the
 # window-close cases). The full suite is its own line in CI.
 case "$GROUP" in main) SLICE=base ;; close) SLICE=close ;; *) SLICE= ;; esac
+if [ -z "${MUT_LIST:-}" ]; then
 SHOPDEMO_ONLY=$SLICE "$HERE/shopdemo-ai-search-test.sh" > "$T/before1" 2>&1 || { echo "FAIL the search test is not green before the mutations"; tail -5 "$T/before1"; exit 1; }
 if [ "$GROUP" != close ]; then
 "$HERE/shopdemo-ai-gateway-test.sh" > "$T/before2" 2>&1 || { echo "FAIL the gateway test is not green before the mutations"; tail -5 "$T/before2"; exit 1; }
 fi
 echo "PASS the originals are green before the mutations"
+fi
+KMAIN=0; KCLOSE=0
 n=0; bad=0; running=0
 NAMES=()
 one() { # one <index> <which> <name> <old> <new>: runs in the background; writes $T/res.<index>
@@ -49,7 +95,7 @@ PY
   then echo "FAIL $name: the mutation did not apply (the text to break is not in $file exactly once)" > "$T/res.$i"; echo 1 > "$T/bad.$i"; return; fi
   if cmp -s "$ROOT/deploy/ai-search/$file" "$tree/deploy/ai-search/$file"; then echo "FAIL $name: the copy equals the original" > "$T/res.$i"; echo 1 > "$T/bad.$i"; return; fi
   if [ -n "${MUT_APPLY_ONLY:-}" ]; then echo "PASS $name: applies (MUT_APPLY_ONLY, tests not run)" > "$T/res.$i"; echo 0 > "$T/bad.$i"; rm -rf "$tree"; return; fi
-  env "$var=$tree/deploy/ai-search/$file" ${MUT_ONLY:+SHOPDEMO_ONLY=$MUT_ONLY} "$HERE/$test" > "$T/out.$i" 2>&1
+  env "$var=$tree/deploy/ai-search/$file" SHOPDEMO_FAILFAST=1 ${MUT_ONLY:+SHOPDEMO_ONLY=$MUT_ONLY} "$HERE/$test" > "$T/out.$i" 2>&1
   if [ $? != 0 ]; then echo "PASS $name: red ($(grep -c 'FAIL' "$T/out.$i") failure line(s))" > "$T/res.$i"; echo 0 > "$T/bad.$i"
   else echo "FAIL $name: the suite stayed GREEN on the mutant" > "$T/res.$i"; echo 1 > "$T/bad.$i"; fi
   rm -rf "$tree"
@@ -59,6 +105,10 @@ mutate() { # mutate <which> <name> <old> <new>
   local g=main
   [ "${MUT_ONLY:-}" = close ] && g=close
   if [ "$GROUP" != all ] && [ "$GROUP" != "$g" ]; then return 0; fi
+  local k
+  if [ "$g" = close ]; then k=$KCLOSE; KCLOSE=$((KCLOSE + 1)); else k=$KMAIN; KMAIN=$((KMAIN + 1)); fi
+  if [ $((k % SHARD_N)) -ne $((SHARD_I - 1)) ]; then return 0; fi
+  if [ -n "${MUT_LIST:-}" ]; then printf '%s %s %s\n' "$g" "$k" "$2"; return 0; fi
   n=$((n + 1))
   NAMES+=("$n")
   one "$n" "$1" "$2" "$3" "$4" &
@@ -232,11 +282,14 @@ mutate search "a failed GET during the poll counts as agreeing" '    if [ "$CODE
     elif' '    if false; then
       echo "read-back GET: HTTP $CODE, not a usable answer" > "$T/why"
     elif'
+if [ -n "${MUT_LIST:-}" ]; then exit 0; fi
 wait
 for i in "${NAMES[@]}"; do
   cat "$T/res.$i"
   bad=$((bad + $(cat "$T/bad.$i")))
 done
+# The after run is a guard on the original tree (mutants run in copies); one shard of a group runs it, so shards do not repeat it.
+if [ "$SHARD_I" != 1 ]; then echo "$n mutants, $bad problem(s)"; exit "$bad"; fi
 SHOPDEMO_ONLY=$SLICE "$HERE/shopdemo-ai-search-test.sh" > "$T/after1" 2>&1 && { [ "$GROUP" = close ] || "$HERE/shopdemo-ai-gateway-test.sh" > "$T/after2" 2>&1; } && echo "PASS the originals are green after the mutations" || { echo "FAIL the originals are not green after the mutations"; bad=$((bad + 1)); }
 echo "$n mutants, $bad problem(s)"
 exit "$bad"

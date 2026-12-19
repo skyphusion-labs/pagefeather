@@ -8,7 +8,7 @@ The AI Search instance `shopdemo`, for the demo WooCommerce store of sprint sm12
 | `shopdemo-ai-search.sh` | `apply`, `window-open`, `window-open-chat`, `window-close`, `status`. |
 | `shopdemo-ai-gateway.sh` | The AI Gateway and its one policy: `gateways`, `apply`, `status`, `teardown` (N8 path G). |
 | `../wfp/tests/shopdemo-ai-search-test.sh`, `../wfp/tests/shopdemo-ai-gateway-test.sh` | Offline tests, a fake curl, no credential. Run by CI. |
-| `../wfp/tests/shopdemo-ai-search-mutations.sh` | One mutant per guard of both scripts, each must turn its test red. Run by CI only, as two lines (`main`, `close`) so each stays inside the 900 s limit of `par_run`. |
+| `../wfp/tests/shopdemo-ai-search-mutations.sh` | One mutant per guard of both scripts, each must turn its test red. Run by CI only, as five shards (`main 1/3` to `3/3`, `close 1/2` and `2/2`) so each stays inside the 900 s limit of `par_run`; a mutant run stops at its first red case, and `check-shards` proves the shards are every mutant exactly once and that ci.yml runs each. |
 
 ## What the instance is
 
