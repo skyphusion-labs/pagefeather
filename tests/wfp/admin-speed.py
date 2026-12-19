@@ -26,6 +26,8 @@ def pct(xs, p):
 
 
 EVICT_DROP = {"x-pf-evict-drop": "1"}  # #3294: the operator opt-in for a fresh runtime on the same build
+# #3294: /_evict answers first and aborts after a drain (at least 250 ms when idle); a page sent before the abort answers 503.
+EVICT_SETTLE_S = 1.0
 
 
 def run(label):
@@ -54,6 +56,7 @@ def run(label):
             for i in range(n):
                 if mode == "cold":
                     req(o, "/_evict", b"", EVICT_DROP, "POST")
+                    time.sleep(EVICT_SETTLE_S)
                 r = req(o, PATHS[sc] + "&nocache=%s-%d" % (label, int(time.time() * 1000)) if "?" in PATHS[sc] else PATHS[sc])
                 h = r.get("h") or {}
                 print(json.dumps({"run": label, "screen": sc, "mode": mode, "i": i, "build": bid, "code": r["code"], "s": r["s"], "boot": h.get("x-boot"),

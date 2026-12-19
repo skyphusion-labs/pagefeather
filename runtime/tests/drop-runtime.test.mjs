@@ -95,7 +95,7 @@ test('index.js: every drop retires synchronously, and every PHP run reaps in its
 	assert.ok(!/dropAndRelease/.test(code), 'the continuation-based release is gone');
 	// #3294: /_evict KEEPS the runtime (abort resets the object, not the isolate; a drop there left its memory resident).
 	const ev = code.indexOf("if (url.pathname === '/_evict') {");
-	assert.ok(ev >= 0 && /if \(plan\.drop\) dropRuntime\(\);/.test(code.slice(ev, code.indexOf('const maxBody', ev))), '/_evict drops only on the operator opt-in');
+	assert.ok(ev >= 0 && !/dropRuntime\(\)/.test(code.slice(ev, code.indexOf('const maxBody', ev))), '/_evict never drops the runtime itself (the opt-in drop runs in the drain, at the abort)');
 	assert.match(code, /const forceRecycle = spikeOk && req\.headers\.get\('x-runtime-recycle'\) === 'force';/, 'the forced recycle is spike-gated');
 	// #598: the decision is recycle-line.mjs's (tests/recycle-line.test.mjs); it still takes crashed, the forced
 	// recycle and PHP_RECYCLE, and the line is RECYCLE_WASM_MIB's.

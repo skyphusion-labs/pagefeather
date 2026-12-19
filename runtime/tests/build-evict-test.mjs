@@ -34,15 +34,26 @@ if (m) {
 	ok('PAGE_CACHE_NO_PATH matches /_evict', re.test('/_evict'));
 	ok('PAGE_CACHE_NO_PATH does not match a normal page', !re.test('/hello-world/'));
 }
-// #3294 (Part of #1572): the decision is evict.mjs's (tests/evict.test.mjs). The route hands it the abort test, the PHP
-// queue and the runs executing, and it never drops the runtime (#279 did, and the dropped memory stayed beside the next boot).
+// #3294 (Part of #1572): the decision and the drain are evict.mjs's (tests/evict.test.mjs). The route hands it the abort test and the
+// drain state, never drops the runtime itself (#279 did, and the dropped memory stayed beside the next boot), and passes the drop
+// opt-in to the drain, which runs it at the abort.
 {
 	const h = src.indexOf("if (url.pathname === '/_evict') {");
 	const end = src.indexOf('const maxBody', h);
 	const block = h >= 0 && end > h ? src.slice(h, end) : '';
-	ok('/_evict asks evictPlan, with typeof this.ctx.abort', /evictPlan\(\{ abortable: typeof this\.ctx\.abort === 'function', pending: workerState\.phpPending, running: workerState\.phpRunning/.test(block));
-	ok('/_evict drops the runtime only on the x-pf-evict-drop opt-in (#3294)', block.length > 0 && (block.match(/dropRuntime\(\)/g) || []).length === 1 && /if \(plan\.drop\) dropRuntime\(\);/.test(block) && /drop: req\.headers\.get\('x-pf-evict-drop'\) === '1'/.test(block));
-	ok('/_evict schedules the abort after the answer (scheduleAbort)', /if \(plan\.abort\) scheduleAbort\(/.test(block) && !/Promise\.resolve\(\)\.then\(\(\) => this\.ctx\.abort/.test(block));
+	ok('/_evict asks evictPlan, with typeof this.ctx.abort and the drain state', /evictPlan\(\{ abortable: typeof this\.ctx\.abort === 'function', draining: drain\.draining/.test(block));
+	ok('/_evict never drops the runtime itself (#3294)', block.length > 0 && !/dropRuntime\(\)/.test(block) && /drop: plan\.drop \? dropRuntime : null/.test(block) && /drop: req\.headers\.get\('x-pf-evict-drop'\) === '1'/.test(block));
+	ok('/_evict starts the drain, which aborts (no abort in the route)', /if \(plan\.start\) this\.ctx\.waitUntil\(drain\.start\(\{ abort: \(why\) => this\.ctx\.abort\(why\)/.test(block) && !/scheduleAbort|setTimeout/.test(block));
+}
+// #3294 F2: a page request that arrives while the object drains is refused before it writes (the origin, the alarm) and again right
+// before it counts as pending, with no await between that check and phpPending++.
+{
+	const arrive = src.indexOf("if (workerState.evictDrain.draining) { console.log(JSON.stringify({ m: 'evict-refused', at: 'arrive'");
+	const write = src.indexOf('await this.ctx.storage.put(ORIGIN_KEY, origin);');
+	const queue = src.indexOf("if (workerState.evictDrain.draining) { console.log(JSON.stringify({ m: 'evict-refused', at: 'queue'");
+	const count = src.indexOf('workerState.phpPending++;', queue);
+	ok('the drain refuses a request before its first write', arrive > 0 && write > arrive);
+	ok('the drain refuses again right before the pending count, with no await between', queue > write && count > queue && !/await/.test(src.slice(queue, count)));
 }
 console.log(`${fails} failing check(s)`);
 process.exit(fails ? 1 : 0);

@@ -25,7 +25,7 @@ import { DEAD_PREFIX, RETRY_PREFIX } from '../email-retry.mjs';
 import { lockBoundsFromEnv, phpShedResponse, isMediaUpload, quoteId } from './pure.mjs';
 import { bindPackStorage, endPackRequest } from './packs.mjs';
 import { headroomStream } from '../headroom.mjs';
-import { evictPlan, scheduleAbort } from '../evict.mjs';
+import { evictPlan, drainRefusal } from '../evict.mjs';
 import { faultArmed, sqlFailNeedle, sqlFailMessage, undoFailSet, endFailNow, killNow, sqlFailSticky, stallNeedle, stallReleaseNow, releaseStalledStatements } from '../fault-inject.mjs';
 import { bootTestDelayMs } from '../memory-reuse.mjs';
 import { PHP_SHED } from '../php-lock.mjs';
@@ -272,18 +272,20 @@ export async function fetchRuntimeObject(workerState, raw) {
 		this.ctx.waitUntil(job.finally(() => { workerState.phpPending--; }));
 		return response;
 	}
-	// Reset this object so the next request boots the new code (issue #35 slice 5). #3294 (Part of #1572): the runtime is
-	// KEPT (a drop left its memory resident beside the next boot), a reset under a live PHP run is refused (409), and the abort
-	// runs after the answer (evict.mjs). ctx.abort() may not exist on an older compat date: then 501.
+	// Reset this object so the next request boots the new code (issue #35 slice 5). #3294 (Part of #1572): the runtime is KEPT
+	// (a drop left its memory resident beside the next boot), and the reset waits for a bounded drain: new page requests are refused
+	// (503, retryable) and the abort runs only when no PHP run is queued or running, or at the bound (evict.mjs). ctx.abort() may not
+	// exist on an older compat date: then 501.
 	if (url.pathname === '/_evict') {
 		const runEpochAtStart = workerState.runEpoch;
-		// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
+		// ab1210 (#2151, F1): end the pack request on every exit (endPackRequest, packs.mjs).
 		try {
-			const plan = evictPlan({ abortable: typeof this.ctx.abort === 'function', pending: workerState.phpPending, running: workerState.phpRunning, build: BUILD_ID, drop: req.headers.get('x-pf-evict-drop') === '1' });
-			console.log(JSON.stringify({ m: 'evict', status: plan.status, iso: ISOLATE_ID, pending: workerState.phpPending, running: workerState.phpRunning }));
-			if (plan.drop) dropRuntime(); // the opt-in only (evict.mjs): a probe that wants a fresh runtime on the same build
-			if (plan.abort) scheduleAbort((p) => this.ctx.waitUntil(p), (why) => this.ctx.abort(why));
-			return Response.json(plan.body, { status: plan.status, headers: plan.headers || {} });
+			const drain = workerState.evictDrain;
+			const plan = evictPlan({ abortable: typeof this.ctx.abort === 'function', draining: drain.draining, build: BUILD_ID, drop: req.headers.get('x-pf-evict-drop') === '1', pending: workerState.phpPending, running: workerState.phpRunning });
+			console.log(JSON.stringify({ m: 'evict', status: plan.status, start: plan.start, iso: ISOLATE_ID, pending: workerState.phpPending, running: workerState.phpRunning }));
+			// The opt-in drop runs at the abort, after the drain (never under a run): a probe that wants a fresh runtime on the same build.
+			if (plan.start) this.ctx.waitUntil(drain.start({ abort: (why) => this.ctx.abort(why), drop: plan.drop ? dropRuntime : null }));
+			return Response.json(plan.body, { status: plan.status, headers: { 'cache-control': 'private, no-store' } });
 		} finally {
 			endPackRequest(packs, runEpochAtStart, workerState.runEpoch);
 		}
@@ -356,6 +358,8 @@ export async function fetchRuntimeObject(workerState, raw) {
 		console.log(JSON.stringify({ m: 'php-lock', iso: ISOLATE_ID, event: 'shed', at: 'arrive', why: gone ? 'disconnect' : 'start-by', ...(callId ? { call: callId } : {}) }));
 		return startByResponse();
 	}
+	// #3294: the object drains for /_evict. A request that arrives now never writes, queues or runs PHP (REVIEW-3312-ERNST F2).
+	if (workerState.evictDrain.draining) { console.log(JSON.stringify({ m: 'evict-refused', at: 'arrive', iso: ISOLATE_ID, path: url.pathname })); return drainRefusal(); }
 	// #715 review3 2: a real request writes its origin and arms cron after the refusal (review2 5: a refused request
 	// writes nothing) and OUTSIDE the PHP lock, so this storage I/O never delays a grant. A request shed later in the
 	// queue has written only these two: the origin key and the alarm, never site data (x-write-loss is about the site).
@@ -381,9 +385,16 @@ export async function fetchRuntimeObject(workerState, raw) {
 	// #962: an idle lookup waits one beat so the templates list can take the lock first.
 	const lookupYield = templateLookupYield(req.method, url, phpLock);
 	if (lookupYield) await new Promise((resolve) => setTimeout(resolve, lookupYield));
+	// #3294 F2: a request that passed the check above before the drain began has awaited since (the origin write, the alarm, the
+	// beat); it is checked again here, with no await between this check and the count, so the drain sees every run it lets in.
+	if (workerState.evictDrain.draining) { console.log(JSON.stringify({ m: 'evict-refused', at: 'queue', iso: ISOLATE_ID, path: url.pathname })); return drainRefusal(); }
+	// #3294 F4: this request's pending hold ends exactly once: its run's end, a throw anywhere in the run (the setup below too),
+	// a shed, or abandonRun ending its run (runRelease).
+	let pendingHeld = true;
+	const releasePending = () => { if (pendingHeld) { pendingHeld = false; workerState.phpPending--; } };
 	workerState.phpPending++;
 	// #296: shed only with PHP_QUEUE_SHED_MS set (the default is never, on every path).
-	const objectRun = await withPhp(async () => {
+	const objectTurn = async () => {
 		const waitMs = Date.now() - tArrive;
 		dbState.sqlDb = sql;
 		dbState.sqlStorage = sql ? this.ctx.storage : null;
@@ -462,10 +473,21 @@ export async function fetchRuntimeObject(workerState, raw) {
 			if (realTxn && myEpoch === workerState.runEpoch) txnEnd(sql, this.ctx.storage, undo, fault); // bd1201 (#1571): never end a NEW run's frame
 			fault.endFailOn = false; // bd1201: after the close above, so a failing close fails here too, as a real one would (#1576, #1580)
 			fault.killMsg = null;
-			workerState.phpPending--;
+			releasePending();
 			// Hold cron off briefly so an externally-armed alarm cannot run runCron in the
 			// /_install -> /_activate gap, where /_activate would reuse the cron runtime (#185).
 			if (isSpikeLongOp) workerState.lastSpikeEndAt = Date.now();
+		}
+	};
+	// #3294 F4: the hold is released on every exit of the run, a throw in its setup included (txnRecover, the frame arm, the pack
+	// handle), and abandonRun can release it when it ends this run (its finally may never come).
+	const objectRun = await withPhp(async () => {
+		workerState.runRelease = releasePending;
+		try {
+			return await objectTurn();
+		} finally {
+			releasePending();
+			if (workerState.runRelease === releasePending) workerState.runRelease = null;
 		}
 	}, {
 		shedMs: plan.shedMs,
@@ -479,7 +501,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		staleAction: 'shed', // #1060: a stuck head sheds this waiter (503), never a second runtime beside it
 	});
 	if (objectRun !== PHP_SHED) return objectRun;
-	workerState.phpPending--; // a shed run never ran its finally
+	releasePending(); // a shed run never ran its finally
 	// A start-by shed says so: queued, never ran, safe to retry. The operator's PHP_QUEUE_SHED_MS keeps its own answer.
 	return plan.byStartBy || lateByClock ? startByResponse() : phpShedResponse();
 }
