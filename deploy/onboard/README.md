@@ -176,7 +176,12 @@ admin may on PlanetScale; an admin login can drop the database's tables). It goe
     PS_REGION           default us-east (AWS us-east-1; was us-west before ps1204)
     PS_CLUSTER_SIZE     default PS-10  (a paid plan; see Cost)
     PS_PASSWORD_NAME    default hyperdrive
-    PS_DIRECT_HOST      default <PS_REGION>.connect.psdb.cloud
+    PS_DIRECT_HOST      default <PS_REGION>.connect.psdb.cloud. It must be exactly <label>.connect.psdb.cloud
+                        (one label; the same rule as --tls-upgrade, PS_HOST_RE in hyperdrive.mjs), else the run
+                        exits 2 before any request, also with --dry-run (pagefeather#3112).
+    HYPERDRIVE_ID       only with --tls-upgrade (below). Set without the flag, the run exits 2 before any request
+                        or pscale call, also with --dry-run, and names the flag: without it the run would make a
+                        new database, which bills from creation (pagefeather#3111).
 
 The anycast "optimized" host `aws.connect.psdb.cloud` is about 27 ms per query
 slower through Hyperdrive (`docs/research/approach-a2.md`, result 1); the step REFUSES it. The Worker placement
@@ -221,7 +226,15 @@ To upgrade an existing PlanetScale config (made before this, with `mtls {}`):
     HYPERDRIVE_ID=<id> node deploy/onboard/onboard.mjs planetscale --name <config-name> --tls-upgrade [--dry-run]
 
 The origin host must be exactly `<label>.connect.psdb.cloud` (lower case, one label), or it is refused before any write. It is
-a no-op when the config already has `VERIFY_IDENTITY` with the X1 CA. Nothing is made on PlanetScale, and the `--out` file
+a no-op when the config already has `VERIFY_IDENTITY` with the X1 CA. The flag is required: `HYPERDRIVE_ID` without
+`--tls-upgrade` exits 2 before any request (pagefeather#3111).
+
+`PLACEMENT` in the result and the `--out` file comes from the existing config's host: its region label through the table in
+`derive.mjs` (`eu-west.connect.psdb.cloud` gives `aws:eu-west-1`), not from the `us-east` default (pagefeather#3112). The
+config is read before any upload or PATCH, so a `PS_REGION` other than the host's label, or a `<cloud>:<region>` `PLACEMENT`
+other than the host's, stops the run with nothing changed. `PLACEMENT=host` or `smart` names no region and is kept. A host
+label that is not in the table (a custom name) needs `PLACEMENT`. `PS_REGION` and `PLACEMENT` that name two places stop before
+any request. A `--dry-run` cannot read the host, so its plan shows the explicit placement, or says it is read at run time. Nothing is made on PlanetScale, and the `--out` file
 has no `PS_ORG`, `PS_DATABASE` or `MADE_BY`, so a later `site remove` deletes no database.
 
 **Limit: X1 is reached only through cross-signs.** Read 2026-12-18 with

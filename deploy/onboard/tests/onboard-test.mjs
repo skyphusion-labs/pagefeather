@@ -1272,5 +1272,83 @@ await ok('planetscale TLS upgrade: --dry-run makes no request and the plan says 
   return f.calls.length === 0 && r.dryRun === true && r.tls_upgrade === true && r.reuse_hyperdrive_id === UP_ID && /ISRG Root X1/.test(r.note);
 });
 
+
+// ---- pagefeather#3111: HYPERDRIVE_ID without --tls-upgrade is a refusal, never a billed create ----
+await ok('#3111 reproduction: env -i PATH HYPERDRIVE_ID=... onboard.mjs planetscale --name wp-x --dry-run exits 2, names --tls-upgrade, prints no create plan', () => {
+  const r = spawnSync(process.execPath, [join(repoRoot, 'deploy/onboard/onboard.mjs'), 'planetscale', '--name', 'wp-x', '--dry-run'],
+    { env: { PATH: process.env.PATH, HYPERDRIVE_ID: '00000000000000000000000000000001' }, encoding: 'utf8' });
+  return r.status === 2 && /--tls-upgrade/.test(r.stderr) && /HYPERDRIVE_ID/.test(r.stderr) && !/pscale database\+password create/.test(r.stdout + r.stderr) && r.stdout.trim() === '';
+});
+await ok('#3111: planetscale with HYPERDRIVE_ID and no --tls-upgrade stops before any request: zero fetch calls and zero pscale calls, for a real run and for --dry-run', async () => {
+  for (const dryRun of [false, true]) {
+    const f = fakeFetch(cfHandler), run = psRun();
+    let e = null;
+    try { await onboard('planetscale', makeIo({ env: { HYPERDRIVE_ID: UP_ID, PSCALE_ORG: 'org', PS_DB_NAME: 'wp-site' }, fetchImpl: f, run, dryRun })); } catch (x) { e = x; }
+    if (!e || e.exitCode !== 2 || !/--tls-upgrade/.test(e.message) || f.calls.length !== 0 || run.calls.length !== 0) return false;
+  }
+  return true;
+});
+
+// ---- pagefeather#3112: the upgrade PLACEMENT comes from the existing config host; one host rule for create and upgrade ----
+const EU_HOST = 'eu-west.connect.psdb.cloud';
+const psUpEnvIo = (fetchImpl, env, out) => ({ ...makeIo({ env: { HYPERDRIVE_ID: UP_ID, ...env }, fetchImpl, run: psRun(), out }), tlsUpgrade: true });
+await ok('#3112: an upgrade of a config on eu-west.connect.psdb.cloud with no PS_REGION reports PLACEMENT aws:eu-west-1 (result and --out), not the us-east default', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pf-ps-up-eu-'));
+  const out = join(dir, 'onboard.env');
+  const f = upgradeMock({ host: EU_HOST, caList: [X1_CA] });
+  const r = await onboard('planetscale', psUpEnvIo(f, {}, out));
+  const text = await readFile(out, 'utf8');
+  await rm(dir, { recursive: true, force: true });
+  return r.placement === 'aws:eu-west-1' && text.includes('PLACEMENT=aws:eu-west-1\n') && f.st.patched.length === 1;
+});
+await ok('#3112: an explicit PS_REGION or PLACEMENT that disagrees with the config host stops before any PATCH or upload; an agreeing one is accepted', async () => {
+  for (const env of [{ PS_REGION: 'us-east' }, { PLACEMENT: 'aws:us-east-1' }]) {
+    const f = upgradeMock({ host: EU_HOST, caList: [X1_CA] });
+    let m = null;
+    try { await onboard('planetscale', psUpEnvIo(f, env)); } catch (e) { m = e.message; }
+    if (!/disagrees with the existing config host eu-west\.connect\.psdb\.cloud/.test(m || '') || f.calls.some((c) => c.method === 'PATCH' || c.method === 'POST')) return false;
+  }
+  { // PS_REGION and PLACEMENT naming two places is a stop before any request at all (the host is not needed to see it)
+    const f = upgradeMock({ host: EU_HOST, caList: [X1_CA] });
+    let m = null;
+    try { await onboard('planetscale', psUpEnvIo(f, { PS_REGION: 'eu-west', PLACEMENT: 'aws:us-east-1' })); } catch (e) { m = e.message; }
+    if (!/PLACEMENT aws:us-east-1 disagrees with PS_REGION eu-west/.test(m || '') || f.calls.length !== 0) return false;
+  }
+  for (const env of [{ PS_REGION: 'eu-west' }, { PLACEMENT: 'aws:eu-west-1' }, { PS_REGION: 'eu-west', PLACEMENT: 'aws:eu-west-1' }]) {
+    const f = upgradeMock({ host: EU_HOST, caList: [X1_CA] });
+    const r = await onboard('planetscale', psUpEnvIo(f, env));
+    if (r.placement !== 'aws:eu-west-1' || f.st.patched.length !== 1) return false;
+  }
+  return true;
+});
+await ok('#3112: a config host whose label is not in the region table needs PLACEMENT: without it the run stops before any PATCH; with it the run goes on', async () => {
+  const host = 'custom-db.connect.psdb.cloud';
+  const a = upgradeMock({ host, caList: [X1_CA] });
+  let m = null;
+  try { await onboard('planetscale', psUpEnvIo(a, {})); } catch (e) { m = e.message; }
+  const b = upgradeMock({ host, caList: [X1_CA] });
+  const r = await onboard('planetscale', psUpEnvIo(b, { PLACEMENT: 'aws:us-west-2' }));
+  return /not in the placement table/.test(m || '') && !a.calls.some((c) => c.method === 'PATCH' || c.method === 'POST') && r.placement === 'aws:us-west-2' && b.st.patched.length === 1;
+});
+await ok('#3112: an upgrade --dry-run does not claim the default region placement; an explicit PS_REGION shows its placement', async () => {
+  const f = fakeFetch(cfHandler);
+  const a = await onboard('planetscale', { ...makeIo({ env: { HYPERDRIVE_ID: UP_ID }, fetchImpl: f, dryRun: true }), tlsUpgrade: true });
+  const b = await onboard('planetscale', { ...makeIo({ env: { HYPERDRIVE_ID: UP_ID, PS_REGION: 'eu-west' }, fetchImpl: f, dryRun: true }), tlsUpgrade: true });
+  return f.calls.length === 0 && a.placement !== 'aws:us-east-1' && /existing config host/.test(a.placement) && b.placement === 'aws:eu-west-1';
+});
+await ok('#3112: create refuses a PS_DIRECT_HOST that is not <label>.connect.psdb.cloud before any request or pscale call (real run and --dry-run); a direct host is accepted', async () => {
+  for (const host of ['db.example.com', 'us-east.connect.psdb.cloud.example.com', 'a.b.connect.psdb.cloud', 'connect.psdb.cloud']) {
+    for (const dryRun of [false, true]) {
+      const f = fakeFetch(cfHandler), run = psRun();
+      let m = null;
+      try { await onboard('planetscale', makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'd', PS_DIRECT_HOST: host }, fetchImpl: f, run, dryRun })); } catch (e) { m = e.message; }
+      if (!/PS_DIRECT_HOST/.test(m || '') || !/connect\.psdb\.cloud/.test(m) || f.calls.length !== 0 || run.calls.length !== 0) return false;
+    }
+  }
+  const f = fakeFetch(cfHandler);
+  const r = await onboard('planetscale', makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'd', PS_REGION: 'eu-west', PS_DIRECT_HOST: 'EU-WEST.connect.psdb.cloud' }, fetchImpl: f, run: psRun() }));
+  return r.host === EU_HOST && PS_HOST_RE.test(r.host);
+});
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
