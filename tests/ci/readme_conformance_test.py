@@ -211,5 +211,33 @@ with tempfile.TemporaryDirectory() as d:
     rc, out = run(d)
     ok("rc1212: a malformed tag is not a marker, exit 2 (1)", rc == 2)
 
+# #3133 (round cqx83u): an unclassified failure never reads "none", and a column with different totals says so.
+R3 = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #7 stock wp | stock | 2026-01-01 | n/a | x | **22 of 22 expected, 0 unexpected**, skipped 0. |
+| #8 tierx wp | Paid (x) | 2026-01-02 | 4 | Main 1234567 | **79 expected, 39 unexpected of 118**, skipped 0. |
+| #8 tierx wc | Paid (x) | 2026-01-02 | 4 | Main 1234567 | **214 expected, 15 unexpected of 229**, skipped 0. 5 SUITE, 10 LATENCY. |
+| #6 tierx wc-api | Paid (x) | 2026-01-01 | 4 | Main 7654321 | **213 expected, 1 unexpected of 214**, skipped 0. 1 OPEN. |
+| #8 tiery wp | Paid (y) | 2026-01-02 | 4 | Main 1234567 | **5 expected, 0 unexpected of 5**, skipped 0. |
+"""
+R3_README = "# T\n\n<!-- conformance:begin run=#7,#6,#8 -->\nold\n<!-- conformance:end -->\n"
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(R3)
+    open(os.path.join(d, "R.md"), "w").write(R3_README)
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("3133: a row with unexpected tests and no class reads N unclassified, never none", rc == 0 and "| tierx | Paid (x) | 79 of 118 | 214 of 229 | 213 of 214 | 39 unclassified; 1 suite" not in got and "39 unclassified" in got)
+    ok("3133: the classed failures of the same tier are still counted as classed", "5 suite; 10 latency; 1 unexplained; 39 unclassified" in got)
+    ok("3133: a tier with no unexpected test still reads none", "| tiery | Paid (y) | 5 of 5 | not measured | not measured | none |" in got)
+    ok("3133: a column whose totals differ is named as not like for like", "Not like for like, WordPress: the totals differ (stock 22; tierx 118; tiery 5)" in got)
+    ok("3133: a column whose totals agree is not named", "Not like for like, WooCommerce" not in got)
+    ok("3133: a tier whose cells come from two runs says so", "tierx mixes runs: wp from #8, wc from #8, wc-api from #6." in got)
+    rc, out = run(d, "--check")
+    ok("3133: --check is GREEN on the generated block", rc == 0)
+    open(os.path.join(d, "res.md"), "w").write(R3.replace("39 unexpected", "0 unexpected"))
+    rc, out = run(d)
+    got = open(os.path.join(d, "R.md")).read()
+    ok("3133: with no unexpected test the unclassified part is gone (the guard can go red both ways)", "unclassified" not in got)
+
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)

@@ -63,6 +63,7 @@ We run the official WordPress and WooCommerce test suites against every supporte
 | WfP kind a | Paid (WfP, kind a, Azure eastus) | 22 of 22 | 192 of 229 | 214 of 214 | 5 suite; 28 latency; 1 unexplained |
 | WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 19 of 22 | 171 of 229 | 239 of 244 | 9 suite; 40 latency; 7 unexplained; [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022), [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570) |
 
+Not like for like, WooCommerce REST API: the totals differ (stock 214; approach A 214; WfP kind a 214; WfP b-dosql 244), so the counts in that column are not comparable.
 Passed tests of expected, per suite. Stock: run #2068, 2026-12-09; Pagefeather: run rc1212-b11, 2026-12-13, build 5c54b93d; Pagefeather: run rc1212-b12, 2026-12-13, build 5c54b93d; Pagefeather: run rc1212-b13, 2026-12-13, build 5c54b93d. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/rc1212/README.md).
 <!-- conformance:end -->
 
