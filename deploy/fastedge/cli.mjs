@@ -28,7 +28,7 @@ const verb = (command, options, extra = {}) => ({
       // FastEdge keeps the database and cannot delete it: no flag means --keep-data, --delete-data is refused plainly.
       decideRemove({ label: 'FastEdge remove', site: basename(resolve(positionals[0])), keep: Boolean(values['keep-data']),
         del: Boolean(values['delete-data']), confirm: values.confirm, canDelete: false, noFlag: 'keep', warn: () => io.err(NO_FLAG_NOTE),
-        example: 'pagefeather fastedge remove <run-dir> --keep-data', refuse });
+        example: 'pagefeather site remove <site> --edge fastedge --state <run-dir> --keep-data', refuse });
     }
     if (!values['gcore-token-file']) refuse(USAGE);
     const { root, script } = await site.requireCheckout();

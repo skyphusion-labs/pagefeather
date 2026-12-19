@@ -9,11 +9,13 @@
 //   0 done   1 failed   2 refused before any write   3 partly done (something is left behind)
 // An adapter that spawns a child maps the child's code with mapChildExit: 0, 2 and 3 are themselves, anything else is 1.
 //
-// Two parse modes:
-//   parse: 'shell' (default)  the verb declares its own node:util parseArgs `options`; the shell parses, refuses a bad flag,
-//                             a repeated flag, an empty value and a wrong count of positionals, then calls verb.run(site).
-//   parse: 'edge'             the edge keeps a hand-written parser (the Cloudflare edges, until pagefeather#3157 changes the
-//                             grammar). The shell hands edge.run(site) the whole argv in site.argv.
+// One parse mode: every verb declares its own node:util parseArgs `options`; the shell parses, refuses a bad flag, a repeated
+// flag, an empty value and a wrong count of positionals, then calls verb.run(site). (The hand-written parse mode the two
+// Cloudflare edges used was removed with pagefeather#3157.)
+//
+// An edge may keep an older, richer refusal for a bad argv: `parseFailure(verb, args, io, env)` is called when the shell parse
+// fails. It may THROW (that error, with its own exit code, is the refusal), RETURN an exit code (it printed the refusal
+// itself) or RETURN text (the refusal, exit 2); if it returns nothing the shell's own text is used. It must never run the verb.
 import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -23,7 +25,6 @@ import { parseArgs } from 'node:util';
 
 export const EXIT = Object.freeze({ DONE: 0, FAILED: 1, REFUSED: 2, PARTIAL: 3 });
 export const TIERS = Object.freeze(['stable', 'preview', 'research']);
-export const PARSE_MODES = Object.freeze(['shell', 'edge']);
 const DB_ENGINES = ['sqlite', 'mysql'];
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -51,21 +52,22 @@ export function defineEdge(spec) {
   if (!isObject(spec.db) || !Object.keys(spec.db).every((k) => DB_ENGINES.includes(k)) || !Object.values(spec.db).every(isObject)) {
     bad(`db must map ${DB_ENGINES.join(' and ')} to objects`);
   }
-  const parse = spec.parse ?? 'shell';
-  if (!PARSE_MODES.includes(parse)) bad(`parse must be one of ${PARSE_MODES.join(', ')}`);
+  if (spec.parse !== undefined) bad('parse is gone: every edge uses the one shell parser');
+  if (spec.parseFailure !== undefined && typeof spec.parseFailure !== 'function') bad('parseFailure must be a function');
   if (!(typeof spec.usage === 'string' || typeof spec.usage === 'function')) bad('usage must be text or a function that returns text');
   if (!isObject(spec.verbs) || Object.keys(spec.verbs).length === 0) bad('verbs must name at least one verb');
-  if (parse === 'edge' && typeof spec.run !== 'function') bad('parse: edge needs a run function');
   for (const [verb, v] of Object.entries(spec.verbs)) {
     if (!isObject(v)) bad(`verb ${verb} must be an object`);
-    if (parse === 'shell') {
-      if (typeof v.run !== 'function') bad(`verb ${verb} needs a run function`);
-      if (!isObject(v.options)) bad(`verb ${verb} needs options (a node:util parseArgs options object)`);
-      if (v.positionals !== undefined && !(Number.isInteger(v.positionals) && v.positionals >= 0)) bad(`verb ${verb}: positionals must be a count`);
+    if (typeof v.run !== 'function') bad(`verb ${verb} needs a run function`);
+    if (!isObject(v.options)) bad(`verb ${verb} needs options (a node:util parseArgs options object)`);
+    const p = v.positionals;
+    const countOk = (n) => Number.isInteger(n) && n >= 0;
+    if (p !== undefined && !(countOk(p) || (Array.isArray(p) && p.length === 2 && countOk(p[0]) && countOk(p[1]) && p[0] <= p[1]))) {
+      bad(`verb ${verb}: positionals must be a count or a [min, max] pair`);
     }
     if (v.deletes !== undefined && typeof v.deletes !== 'boolean') bad(`verb ${verb}: deletes must be true or false`);
   }
-  return Object.freeze({ ...spec, parse });
+  return Object.freeze({ ...spec });
 }
 
 const textOf = async (u) => (typeof u === 'function' ? u() : u);
@@ -111,26 +113,32 @@ export function spawnChild(command, args, { cwd, env, io, notFound, buffered = f
 // The one parser. Every refusal here happens before the verb's run, so before any request or spawn.
 export async function runEdge(edge, argv, env, io) {
   const [verb, ...args] = argv;
-  if (edge.parse === 'edge') return edge.run({ edge: edge.edge, verb, argv, env, io });
   const usage = await usageOf(edge, verb);
-  if (!Object.hasOwn(edge.verbs, verb)) refuse(await textOf(edge.usage));
+  // A bad argv ends here. The edge's own older text (refusalOf) wins; it may throw its own error.
+  const fail = async (text) => {
+    const r = await edge.parseFailure?.(verb, args, io, env);
+    if (Number.isInteger(r)) return r;
+    return refuse(typeof r === 'string' ? r : text);
+  };
+  if (!Object.hasOwn(edge.verbs, verb)) return fail(await textOf(edge.usage));
   const spec = edge.verbs[verb];
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) { io.out(usage); return EXIT.DONE; }
   let parsed;
   try {
     parsed = parseArgs({ args, options: spec.options, allowPositionals: true, tokens: true });
   } catch (error) {
-    refuse(error.message);
+    return fail(error.message);
   }
   const { values, positionals, tokens } = parsed;
   const repeatable = new Set(Object.entries(spec.options).filter(([, o]) => o.multiple).map(([n]) => n));
   const flags = tokens.filter((t) => t.kind === 'option' && !repeatable.has(t.name)).map((t) => t.name);
   if (flags.length !== new Set(flags).size || Object.values(values).flat().includes('')) {
-    refuse(edge.repeatRefusal ?? usage);
+    return fail(edge.repeatRefusal ?? usage);
   }
-  if (positionals.length !== (spec.positionals ?? 1) || positionals.includes('')) refuse(usage);
+  const [least, most] = Array.isArray(spec.positionals) ? spec.positionals : [spec.positionals ?? 1, spec.positionals ?? 1];
+  if (positionals.length < least || positionals.length > most || positionals.includes('')) return fail(usage);
   const site = {
-    edge: edge.edge, verb, site: positionals[0], positionals, options: values, env, io,
+    edge: edge.edge, verb, site: positionals[0], positionals, options: values, args, env, io,
     usage, requireCheckout: () => findInstaller(edge, values.source),
   };
   return spec.run(site);

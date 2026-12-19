@@ -31,7 +31,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
+for (const f of ['site-grammar-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -45,10 +45,10 @@ mutant('wfp site no longer splits --flag=value', 'shell-test.mjs', [['deploy/pro
 // pagefeather#3153: the command surface is frozen by a golden record, and the docs command lines are read against the dispatch
 mutant('a changed refusal text of the dispatcher (golden record)', 'cli-golden-test.mjs', [['bin/shell.mjs', 'unknown command ${JSON', 'unknown cmd ${JSON']]);
 mutant('a dropped subcommand (golden record)', 'cli-golden-test.mjs', [['bin/shell.mjs', "  wasmer: edgeCommand(", "  wasmer2: edgeCommand("]]);
-mutant('a renamed subcommand that the docs name (docs command lines)', 'cli-docs-test.mjs', [['bin/shell.mjs', "  onboard: {\n    about:", "  onboard2: {\n    about:"]]);
+mutant('a renamed subcommand that the docs name (docs command lines)', 'cli-docs-test.mjs', [['bin/shell.mjs', "  edge: {\n    about:", "  edge2: {\n    about:"]]);
 
 // ernst #2020: the bin hands setup and teardown scrubbed sinks
-mutant('the bin passes raw sinks to setup and teardown', 'shell-test.mjs', [['bin/shell.mjs', 'out: (m) => out(scrubText(m, env)), err: (m) => err(scrubText(m, env))', 'out, err']]);
+mutant('the bin passes raw sinks to setup and teardown', 'shell-test.mjs', [['bin/shell.mjs', 'out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) });', 'out(m); }, err: (m) => err(m) });']]);
 
 // TM-NP1209-8: the exact list
 mutant('an injected .env', 'pack-files-test.mjs', [addFile('.env')], plant('.env'));
@@ -68,7 +68,7 @@ mutant('a version that differs from VERSION', 'pack-files-test.mjs', [['package.
 mutant('the bin catch no longer scrubs', 'shell-test.mjs', [['bin/shell.mjs', 'err(`error: ${scrubError(e, env)}`)', 'err(`error: ${e && e.message}`)']]);
 mutant('the secret-on-argv guard is off', 'shell-test.mjs', [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
 mutant('cli.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/provision/cli.mjs', "scrubError(e, process.env)", 'e.message']]);
-mutant('onboard.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/onboard/onboard.mjs', 'export const describeError = scrubError;', 'export const describeError = (e) => String((e && e.message) || e);']]);
+mutant('onboard.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/onboard/onboard.mjs', "m.run(['onboard', ...process.argv.slice(2)], process.env, { subcommands: door })", "m.run(['onboard', ...process.argv.slice(2)], {}, { subcommands: door })"]]);
 mutant('the scrub forgets the PlanetScale token id (and the pattern is off)', 'shell-test.mjs', [['deploy/provision/scrub.mjs', "'PLANETSCALE_SERVICE_TOKEN_ID',", ''], ['deploy/provision/scrub.mjs', 'export const CREDENTIAL_NAME_RE = /(TOKEN|PASSWORD|SECRET|_KEY|_PAT|CREDENTIAL)(_|$)/i;', 'export const CREDENTIAL_NAME_RE = /(?!)/;']]);
 
 mutant('the bin drops a numeric return of a subcommand main', 'shell-test.mjs', [['bin/shell.mjs', 'return exitCodeOf(code);', 'return 0;']]);
@@ -79,7 +79,7 @@ mutant('MYSQL_PASSWORD is dropped from the list (and the pattern is off)', 'shel
 mutant('the URL password decode is not guarded (a bad escape throws)', 'shell-test.mjs', [['deploy/provision/scrub.mjs', 'try { add(decodeURIComponent(m[2]), classMinLen); } catch { /* a bad percent escape: the raw form is already added */ }', 'add(decodeURIComponent(m[2]), classMinLen);']]);
 mutant('the password inside a URL with userinfo is not scrubbed', 'shell-test.mjs', [['deploy/provision/scrub.mjs', 'add(m[2], classMinLen); try { add(decodeURIComponent(m[2]), classMinLen); } catch { /* a bad percent escape: the raw form is already added */ }', '']]);
 mutant('the pscale token shape is dropped from the argv guard', 'shell-test.mjs', [['bin/shell.mjs', '|pscale_(tkn|pw)_[A-Za-z0-9_.-]{20,}/;', '/;']]);
-mutant('the argv guard runs after the unknown-command text', 'shell-test.mjs', [['bin/shell.mjs', '    if (secretOnArgv(argv, env)) throw new Error(SECRET_ARGV_MSG);\n', ''], ['bin/shell.mjs', '    if (!sub) throw new Error(', '    if (!sub && !secretOnArgv(argv, env)) throw new Error(']]);
+mutant('the argv guard runs after the unknown-command text', 'shell-test.mjs', [['bin/shell.mjs', '    if (secretOnArgv(argv, env)) throw Object.assign(new Error(SECRET_ARGV_MSG), { exitCode: 2 }); // a refusal: nothing was run\n', ''], ['bin/shell.mjs', '    if (!sub) throw Object.assign(new Error(`unknown command', '    if (!sub && !secretOnArgv(argv, env)) throw Object.assign(new Error(`unknown command']]);
 mutant('exit codes outside 1 to 255 become 0 again', 'shell-test.mjs', [['bin/shell.mjs', 'Number.isInteger(v) && v >= 1 && v <= 255 ? v : 1', 'Number.isInteger(v) && v > 0 ? v : 0']]);
 mutant('the Node 22 check is removed from the bin', 'shell-test.mjs', [['bin/pagefeather.mjs', 'if (!(major >= 22)) {', 'if (false) {']]);
 mutant('the onboard block loses PS_DIRECT_HOST', 'shell-test.mjs', [['deploy/onboard/onboard.mjs', "'PS_DIRECT_HOST', ", '']]);
@@ -195,7 +195,7 @@ mutant('worker add --kind a: the placement onboard derived is not used (O1)', SA
 mutant('worker add --kind a: a stop after onboard does not name the Hyperdrive config left behind (O1)', SA, [[SF, "      made.push(`Hyperdrive config ${hyperdriveId}`);", "      void (`Hyperdrive config ${hyperdriveId}`);"]]);
 mutant('worker add --kind a: onboard is called even with --hyperdrive (the config given is ignored) (O1)', SA, [[SF, "    if (a.kind === 'a' && a.planetscale) { // O2", "    if (a.kind === 'a') { // O2"]]);
 mutant('worker add --kind a: neither --hyperdrive nor --planetscale is accepted (#2301)', SA, [[SF, "if (!o.hyperdrive && !o.planetscale) refuse", "if (false) refuse"]]);
-mutant('onboard: a missing provider exits 1, not 2 (#2301)', 'shell-test.mjs', [['bin/shell.mjs', "{ exitCode: 2 }); // a refusal: nothing was run\n      }", "{ exitCode: 1 }); // a refusal: nothing was run\n      }"]]);
+mutant('onboard: a missing provider exits 1, not 2 (#2301)', 'shell-test.mjs', [['bin/shell.mjs', "{ exitCode: 2 }); // a refusal: nothing was run\n  }\n  return (await import", "{ exitCode: 1 }); // a refusal: nothing was run\n  }\n  return (await import"]]);
 mutant('worker add --kind a: onboard preflight (#1742) is skipped', 'standalone-test.mjs', [['deploy/onboard/onboard.mjs', "if (provider === 'planetscale' && !psUpgrade && !io.skipPreflight) {", "if (false) {"]]);
 mutant('worker add --kind a: onboard does not report the database the moment it is created (ernst 1a, 1b)', SA, [['deploy/onboard/onboard.mjs', "  if (io.onMade) io.onMade({ org, database: db });", "  if (false) io.onMade({ org, database: db });"], [SF, "  if (!named && r && r.ps_database) {", "  if (false) {"]]);
 mutant('worker add --kind a: onboard returning no id does not name the database (ernst 1c)', SA, [[SF, "  if (!named && r && r.ps_database) {", "  if (false) {"]]);
@@ -236,7 +236,7 @@ mutant('worker add: the default admin file is not ./<name>.admin.json', SA, [[SF
 
 mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import { randomBytes } from 'node:crypto';", "import { randomBytes } from 'node:crypto';\nimport { spawn } from 'node:child_process';"]]);
 mutant('worker: the secret-on-argv guard is off (T2)', SA, [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
-mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: edgeCommand(', '  workerx: edgeCommand(']]);
+mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: {\n    ...edgeCommand(', '  workerx: {\n    ...edgeCommand(']]);
 
 mutant('CLI preflight does not refuse a zone in another account', 'shell-test.mjs', [['deploy/provision/preflight-command.mjs',
   "if (z?.account?.id && z.account.id !== account)", "if (false)"]]);
@@ -306,9 +306,9 @@ mutant('a verb without a run function loads', 'edge-adapter-test.mjs', [[EA, "if
 mutant('a verb without options loads', 'edge-adapter-test.mjs', [[EA, 'if (!isObject(v.options)) bad(', 'if (false) bad(']]);
 mutant('exit codes 2 and 3 of a child collapse to 1', 'edge-adapter-test.mjs', [[EA, '(code === 0 || code === 2 || code === 3 ? code : 1)', '(code === 0 ? code : 1)']]);
 mutant('a child killed by a signal reads as done', 'edge-adapter-test.mjs', [[EA, 'done(mapChildExit(code))', 'done(code ?? 0)']]);
-mutant('an unknown verb reaches run', 'edge-adapter-test.mjs', [[EA, 'if (!Object.hasOwn(edge.verbs, verb)) refuse(await textOf(edge.usage));', '']]);
+mutant('an unknown verb reaches run', 'edge-adapter-test.mjs', [[EA, 'if (!Object.hasOwn(edge.verbs, verb)) return fail(await textOf(edge.usage));', '']]);
 mutant('a repeated flag reaches run', 'edge-adapter-test.mjs', [[EA, 'if (flags.length !== new Set(flags).size ||', 'if (false ||']]);
-mutant('an empty positional reaches run', 'edge-adapter-test.mjs', [[EA, "|| positionals.includes('')) refuse(usage);", ') refuse(usage);']]);
+mutant('an empty positional reaches run', 'edge-adapter-test.mjs', [[EA, "|| positionals.includes('')) return fail(usage);", ') return fail(usage);']]);
 mutant('a missing installer is not refused', 'edge-adapter-test.mjs', [[EA, 'if (!found?.isFile()) refuse(edge.checkout.refusal);', '']]);
 mutant('--help runs the verb', 'edge-adapter-test.mjs', [[EA, "if (args.length === 1 && ['--help', '-h'].includes(args[0])) { io.out(usage); return EXIT.DONE; }", '']]);
 mutant('a refusal exits 1, not 2', 'edge-adapter-test.mjs', [[EA, '{ exitCode: EXIT.REFUSED }', '{ exitCode: EXIT.FAILED }']]);
@@ -324,7 +324,7 @@ mutant('both flags are accepted', RR_T, [[RR, 'if (keep && del) refuse(', 'if (f
 mutant('an edge that cannot delete accepts --delete-data', RR_T, [[RR, 'if (del && !canDelete) refuse(', 'if (false) refuse(']]);
 mutant('a stray --confirm is accepted', RR_T, [[RR, '} else if (confirm !== undefined && !confirmAlways) {', '} else if (false) {']]);
 mutant('no flag is accepted where the edge has no default', RR_T, [[RR, "if (!keep && !del && noFlag === 'refuse') {", 'if (false) {']]);
-mutant('the old --keep-database spelling adds --delete-data', RR_T, [['deploy/provision/cli.mjs', 'del: deleteData, confirm: confirmName,', 'del: deleteData || keepDatabase, confirm: confirmName,']]);
+mutant('the old --keep-database spelling adds --delete-data', RR_T, [['deploy/provision/grammar.mjs', "'--edge', 'cloudflare-wfp', '--keep-data', ...keep];", "'--edge', 'cloudflare-wfp', '--delete-data', ...keep];"]]);
 mutant('the old --discard-database spelling is dropped', RR_T, [['deploy/wasmer/cli.mjs', "Boolean(values['delete-data'] || values['discard-database'])", "Boolean(values['delete-data'])"]]);
 mutant('the Wasmer keep forwards the deletion flag', RR_T, [['deploy/wasmer/cli.mjs', "values['discard-database'] = mode === 'delete';", "values['discard-database'] = true;"]]);
 mutant('worker remove checks the rule after the first request', RR_T, [['deploy/provision/standalone.mjs', "if (verb === 'remove') {\n    decideRemove(", "if (verb === 'remove-after-the-first-request') {\n    decideRemove("]]);
@@ -339,8 +339,34 @@ mutant('worker remove takes the last --confirm', RR_T, [['deploy/provision/stand
 mutant('wfp remove takes the last name', RR_T, [['deploy/provision/cli.mjs', "if (cmd === 'remove' && name !== undefined) throw", "if (false) throw"]]);
 mutant('wfp remove takes the last --confirm', RR_T, [['deploy/provision/cli.mjs', "if (confirmSeen) throw Object.assign(", "if (false) throw Object.assign("]]);
 mutant('the no-flag note is not printed by the worker', RR_T, [['deploy/provision/standalone.mjs', "if (a.noFlagNote) err(NO_FLAG_NOTE);", ""]]);
-mutant('the no-flag note is not printed by wfp', RR_T, [['deploy/provision/cli.mjs', "if (parsed.noFlagNote) (io.err || console.error)(NO_FLAG_NOTE);", ""]]);
+// wfp site remove with no data flag now runs as --keep-data through the alias (pagefeather#3157), so the legacy note in cli.mjs is not on the shell path.
+mutant('a wfp site remove with no flag is not translated to --keep-data', RR_T, [['deploy/provision/grammar.mjs', "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--keep-data']), ...tail];", "...tail];"]]);
 mutant('the no-flag note is not printed by FastEdge', 'cli-golden-test.mjs', [['deploy/fastedge/cli.mjs', "warn: () => io.err(NO_FLAG_NOTE),", ""]]);
 mutant('an empty site name is accepted', RR_T, [[RR, "if (del && site === '') refuse(", "if (false) refuse("]]);
+
+// pagefeather#3157: the site grammar, the record, the lock and the envelope. Each edit removes one check; site-grammar-test.mjs goes red.
+const SG_T = 'site-grammar-test.mjs';
+const SS = 'deploy/provision/site-state.mjs';
+const SC = 'deploy/provision/site-command.mjs';
+const GR = 'deploy/provision/grammar.mjs';
+mutant('MySQL with no database choice gets a default', SG_T, [[GR, "if ((attach === undefined) === (create === undefined)) fail(", "if (false) fail("]]);
+mutant('the record accepts a credential value', SG_T, [[SS, "if (!CREDENTIAL_REF.test(ref)) throw", "if (false) throw"]]);
+mutant('the record file is world readable', SG_T, [[SS, "openSync(tmp, 'wx', 0o600);", "openSync(tmp, 'wx', 0o644);"]]);
+mutant('the lock steals a live holder', SG_T, [[SS, "if (tries > 0 || !Number.isInteger(pid) || alive(pid)) {", "if (tries > 0 || !Number.isInteger(pid)) {"]]);
+mutant('a bad exit code is not a partial kind', SG_T, [[SS, "code === 3 ? 'partial' :", "false ? 'partial' :"]]);
+mutant('the envelope drops its schema version', SG_T, [[SC, "JSON.stringify({ schema: 1, ok: code === 0,", "JSON.stringify({ schema: 2, ok: code === 0,"]]);
+mutant('a token file with open permissions is accepted', SG_T, [[SC, "(st.mode & 0o077) !== 0) fail('auth'", "false) fail('auth'"]]);
+mutant('wfp site remove with no data flag deletes data', SG_T, [[GR, "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--keep-data']), ...tail];", "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--delete-data']), ...tail];"]]);
+mutant('the old --keep-database alias drops its meaning', SG_T, [[GR, "'--edge', 'cloudflare-wfp', '--keep-data', ...keep];", "'--edge', 'cloudflare-wfp', '--delete-data', ...keep];"]]);
+mutant('a worker alias names no edge', SG_T, [[GR, "const base = ['site', 'add', n, '--edge', 'cloudflare'];", "const base = ['site', 'add', n];"]]);
+mutant('the scrub uses the caller env, not the effective one', SG_T, [[SC, 'const eff = () => ctx.env ?? env;', 'const eff = () => env;']]);
+mutant('an unreadable lock is stolen', SG_T, [[SS, 'if (tries > 0 || !Number.isInteger(pid) || alive(pid)) {', 'if (tries > 0 || (Number.isInteger(pid) && alive(pid))) {'], [SS, 'if (pidOf(path) === pid) { try { unlinkSync(path); }', 'if (true) { try { unlinkSync(path); }']]);
+mutant('edge setup accepts --profile', SG_T, [[SC, "if (shell.profile !== undefined) fail('unsupported', `edge ${verb} does not use", "if (false) fail('unsupported', `edge ${verb} does not use"]]);
+mutant('a record with an unknown edge loads', SG_T, [[SS, '!EDGES.includes(rec.edge)) {', "typeof rec.edge !== 'string') {"]]);
+// lstat does not follow a link; on Linux a link also reads as mode 777, which a second guard refuses, so the mutant makes the check follow the link (stat).
+mutant('a symlinked state dir is used', SG_T, [[SS, 'import { closeSync, existsSync, linkSync, lstatSync,', 'import { closeSync, existsSync, linkSync, lstatSync, statSync,'], [SS, 'try { st = lstatSync(path); }', 'try { st = statSync(path); }']]);
+mutant('a shell-level refusal under --json prints no envelope', SG_T, [['bin/shell.mjs', "if (argv.includes('--json') && !printedObject) {", 'if (false) {']]);
+mutant('a thrown error without --json keeps the file token', SG_T, [[SC, 'e.message = scrubText(String(e.message), eff());', 'e.message = e.message;']]);
+mutant('a thrown error under --json loses its own code and prints a second object', SG_T, [['bin/shell.mjs', "exitCodeOf(e && e.exitCode) || 1;\n    if (argv.includes('--json') && !printedObject)", "2;\n    if (argv.includes('--json'))"]]);
 
 done();

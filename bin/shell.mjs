@@ -19,7 +19,10 @@ import { readFileSync } from 'node:fs';
 import { scrubError, scrubText, secretValues } from '../deploy/provision/scrub.mjs';
 import { PROVIDER_NAMES, providerCaps } from '../deploy/provision/provider-caps.mjs';
 import { runEdge, usageOf } from '../deploy/provision/edge-adapter.mjs';
+import { DB_USAGE, EDGE_USAGE, SITE_USAGE, rewriteAlias } from '../deploy/provision/grammar.mjs';
 
+const JSON_FAILED_MSG = 'the command failed or was partly done; the reason is on stderr';
+const JSON_REFUSED_MSG = 'the command was refused before it ran; the reason is on stderr';
 const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.';
 
 // A subcommand main's return, or a thrown exitCode, as a process exit code: 0 or nothing is 0, an integer 1 to 255 is itself,
@@ -74,11 +77,41 @@ export const WFP_SUBCOMMANDS = {
   teardown: edgeCommand('remove what setup made (a dry run unless --yes)', wfpEdge, 'teardown'), // 0 done or dry run, 2 refused, 3 not complete
 };
 
+const onboardRun = async (argv, env, io) => {
+  if (!ONBOARD_PROVIDERS.includes(argv[0])) {
+    const named = typeof argv[0] === 'string' && providerCaps(argv[0]) && !inPackage(argv[0]) ? `onboard ${argv[0]} is not available through the package. ` : '';
+    throw Object.assign(new Error(`${named}${ONBOARD_USAGE}`), { exitCode: 2 }); // a refusal: nothing was run
+  }
+  return (await import('../deploy/onboard/onboard.mjs')).main(argv, env, io && { out: (m) => io.out(m), err: (m) => io.err(m) });
+};
+
 export const SUBCOMMANDS = {
   auth: {
-    about: 'sign in to Cloudflare from this machine or check a local Wrangler session',
+    about: 'sign in to a provider from this machine (auth cloudflare login|status)',
     usage: async () => (await import('./cloudflare-auth.mjs')).AUTH_USAGE,
-    run: async (argv, env, io) => (await import('./cloudflare-auth.mjs')).authMain(argv, env, io),
+    run: async (argv, env, io) => {
+      const { machine } = await import('../deploy/provision/site-command.mjs');
+      return machine('auth', argv, env, io, async (cio, ctx) => {
+        const args = argv.filter((a) => a !== '--json');
+        ctx.command = `auth ${args.filter((a) => !a.startsWith('-')).slice(0, 2).join(' ')}`.trim();
+        return (await import('./cloudflare-auth.mjs')).authMain(args, env, cio);
+      });
+    },
+  },
+  site: {
+    about: 'add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)',
+    usage: async () => SITE_USAGE,
+    run: async (argv, env, io) => (await import('../deploy/provision/site-command.mjs')).siteMain(argv, env, io),
+  },
+  db: {
+    about: 'create or attach the MySQL database of a site (db create planetscale, db attach external)',
+    usage: async () => DB_USAGE,
+    run: async (argv, env, io) => (await import('../deploy/provision/site-command.mjs')).dbMain(argv, env, io, { onboard: onboardRun }),
+  },
+  edge: {
+    about: 'set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)',
+    usage: async () => EDGE_USAGE,
+    run: async (argv, env, io) => (await import('../deploy/provision/site-command.mjs')).edgeMain(argv, env, io),
   },
   azion: edgeCommand('operate a private Azion site with MySQL or SQLite (Preview)', adapterOf('../deploy/azion/cli.mjs')),
   wfp: { about: 'Workers for Platforms: setup, teardown and site (pagefeather wfp --help)', subcommands: WFP_SUBCOMMANDS },
@@ -92,13 +125,7 @@ export const SUBCOMMANDS = {
   onboard: {
     about: 'make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)',
     usage: async () => ONBOARD_USAGE,
-    run: async (argv, env) => {
-      if (!ONBOARD_PROVIDERS.includes(argv[0])) {
-        const named = typeof argv[0] === 'string' && providerCaps(argv[0]) && !inPackage(argv[0]) ? `onboard ${argv[0]} is not available through the package. ` : '';
-        throw Object.assign(new Error(`${named}${ONBOARD_USAGE}`), { exitCode: 2 }); // a refusal: nothing was run
-      }
-      return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
-    },
+    run: onboardRun,
   },
   wasmer: edgeCommand('operate a private experimental Wasmer Edge site', adapterOf('../deploy/wasmer/cli.mjs')),
   preflight: {
@@ -106,7 +133,10 @@ export const SUBCOMMANDS = {
     usage: async () => (await import('../deploy/provision/preflight-command.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/preflight-command.mjs')).main(argv, env, io),
   },
-  worker: edgeCommand('add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)', cloudflareEdge),
+  worker: {
+    ...edgeCommand('add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)', cloudflareEdge),
+    run: async (argv, env, io) => (await import('../deploy/provision/cloudflare-edges.mjs')).runCloudflare(argv, env, io),
+  },
   // The 0.4.x spelling, kept for one MINOR: one stderr line, then the same function as `wfp <name>`.
   ...(bareWfpSupported ? Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])) : {}),
 };
@@ -122,8 +152,8 @@ export function helpText(subcommands = SUBCOMMANDS) {
     '',
     'usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)',
     '',
-    'One WordPress site with built-in SQLite: npx pagefeather worker add my-blog',
-    'Many sites with Workers for Platforms: npx pagefeather wfp --help',
+    'One WordPress site with built-in SQLite: npx pagefeather site add my-blog',
+    'Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp',
     '',
     'commands:',
     ...Object.entries(subcommands).map(([k, v]) => `  ${k.padEnd(w)}  ${v.about}`),
@@ -148,24 +178,29 @@ export function secretOnArgv(argv, env) {
 
 // Returns the exit code. out and err are the two streams (injected for tests).
 export async function run(argv, env = process.env, { out = (m) => console.log(m), err = (m) => console.error(m), subcommands = SUBCOMMANDS } = {}) {
+  let printedObject = false; // a command that printed its own JSON object has said what it had to
   try {
     // The guard runs FIRST: before the version, the help, the unknown-command text or any echo of an argument.
-    if (secretOnArgv(argv, env)) throw new Error(SECRET_ARGV_MSG);
+    if (secretOnArgv(argv, env)) throw Object.assign(new Error(SECRET_ARGV_MSG), { exitCode: 2 }); // a refusal: nothing was run
+    // An old spelling that has a faithful new spelling runs as the new one, with one stderr note (design section 4). A --help
+    // keeps the old text; an old spelling with no faithful translation (rewriteAlias returns null) runs exactly as it did.
+    const alias = subcommands.site && !argv.includes('--help') && !argv.includes('-h') ? rewriteAlias(argv) : null;
+    if (alias) { err(scrubText(alias.note, env)); argv = alias.argv; }
     const [cmd, ...restArgs] = argv;
     let rest = restArgs;
     if (cmd === '--version' || cmd === '-v') { out(version()); return 0; }
     if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(helpText(subcommands)); return cmd ? 0 : 1; }
     let sub = subcommands[cmd];
     if (!sub && !bareWfpSupported && Object.hasOwn(WFP_SUBCOMMANDS, cmd)) {
-      throw new Error(`"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather wfp ${cmd}".`);
+      throw Object.assign(new Error(`"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather edge ${cmd} --edge cloudflare-wfp".`), { refusal: true });
     }
-    if (!sub) throw new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`);
+    if (!sub) throw Object.assign(new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`), { refusal: true });
     // A group (wfp) takes its own subcommand. The argv guard above already ran, so a secret never reaches this echo.
     if (sub.subcommands) {
       const [g, ...inner] = rest;
       if (!g || g === '--help' || g === '-h') { out(groupHelpText(cmd, sub)); return g ? 0 : 1; }
       const next = sub.subcommands[g];
-      if (!next) throw new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}\n${groupHelpText(cmd, sub)}`);
+      if (!next) throw Object.assign(new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}\n${groupHelpText(cmd, sub)}`), { refusal: true });
       sub = next; rest = inner;
     }
     const endOfOptions = rest.indexOf('--');
@@ -173,10 +208,18 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     if (options.includes('--help') || options.includes('-h')) { out(await sub.usage()); return 0; }
     // A numeric return from a subcommand's main is its exit code (setup returns 2 for a refusal, pagefeather#2005).
     // Every line a subcommand prints goes through the same scrub as the catch below, not only a thrown error (ernst #2020).
-    const code = await sub.run(rest, env, { out: (m) => out(scrubText(m, env)), err: (m) => err(scrubText(m, env)) });
+    const code = await sub.run(rest, env, { out: (m) => { if (/^\s*\{[\s\S]*\}\s*$/.test(String(m))) printedObject = true; out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) });
     return exitCodeOf(code);
   } catch (e) {
     err(`error: ${scrubError(e, env)}`);
-    return exitCodeOf(e && e.exitCode) || 1;
+    // With --json a shell-level refusal is still ONE envelope: fixed text, no argv field copied (a value on argv may be a secret).
+    // A shell-level refusal (unknown command, secret on argv) is code 2 under --json; any other error keeps its own code.
+    const refused = Boolean(e && e.refusal === true);
+    const code = refused && argv.includes('--json') ? 2 : exitCodeOf(e && e.exitCode) || 1;
+    if (argv.includes('--json') && !printedObject) {
+      const kind = code === 2 ? 'refused' : code === 3 ? 'partial' : 'provider';
+      out(JSON.stringify({ schema: 1, ok: false, code, command: null, site: null, result: null, error: { kind, message: code === 2 ? JSON_REFUSED_MSG : JSON_FAILED_MSG } }));
+    }
+    return code;
   }
 }
