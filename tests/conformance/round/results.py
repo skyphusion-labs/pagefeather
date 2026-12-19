@@ -58,6 +58,35 @@ def _suite_result(a, arm, note=""):
     return "**%d expected, %d unexpected of %d**, skipped %d%s." % (a["expected"], a["unexpected"], a["total"], a["skipped"], note)
 
 
+_FAMILY = re.compile(r"[a-z0-9_-]{1,40}")
+_ARM = re.compile(r"[a-z0-9-]{1,12}")
+
+
+def _num(v):
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 10 ** 9 else "?"
+
+
+def _scan_text(scan):
+    """pagefeather#3168: the families a scan hit named and their counts, so the issue says what hit. Names and counts only (MUST 25): a family name that is not a plain word is written OTHER, a value is never a key here."""
+    pats = (scan or {}).get("patterns") if isinstance(scan, dict) else None
+    if not pats:
+        return ""
+    items = ["%s %s" % (k if isinstance(k, str) and _FAMILY.fullmatch(k) else "OTHER", _num(n)) for k, n in sorted(pats.items())[:12]]
+    return "Scan families (names and counts only; the outputs are removed at teardown, never held): %s.\n" % ", ".join(items)
+
+
+def _arms_text(arms):
+    """pagefeather#3168: the measured arm totals the box reported (integers only, read by classify.parse_conditions), so a defect issue says how far each arm got."""
+    if not arms or not isinstance(arms, dict):
+        return ""
+    items = []
+    for a, r in sorted(arms.items())[:8]:
+        if not isinstance(r, dict) or not _ARM.fullmatch(str(a)):
+            continue
+        items.append("%s %s of %s (expected %s, unexpected %s, skipped %s)" % (a, _num(r.get("total")), _num(r.get("want")), _num(r.get("expected")), _num(r.get("unexpected")), _num(r.get("skipped"))))
+    return ("Measured arms (total of want): %s.\n" % "; ".join(items)) if items else ""
+
+
 def _row(rid, plan, date, command, result):
     return "| %s | %s | %s | n/a | %s | %s |" % (rid, plan, date, command, result)
 
@@ -81,7 +110,7 @@ def build_rows(rec):
         if e["end"] in ("defect", "transient"):
             line = ("```\n%s\n```" % e["line"]) if e.get("line") else ""
             issues.append({"title": "conformance round %s: %s ended in %s" % (rec["tag"], job, e["code"]), "code": e["code"],
-                           "body": "Round %s, box %s, class %s, code %s.\n%s\n" % (rec["tag"], stem, e["end"], e["code"], line)})
+                           "body": "Round %s, box %s, class %s, code %s.\n%s%s%s\n" % (rec["tag"], stem, e["end"], e["code"], _scan_text(b.get("scan")), _arms_text(e.get("arms")), line)})
             continue
         if e["end"] == "deadline":
             res = "**NOT RUN, deadline: the box was removed at its deadline without being read.**"

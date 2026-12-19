@@ -97,6 +97,43 @@ class Rows(unittest.TestCase):
         self.assertIn("```\narm wc seed failed\n```", issues[0]["body"])
         R.validate_out(out_of([], issues))
 
+    def test_a_scan_hit_issue_lists_each_family_and_count_and_no_value(self):   # pagefeather#3168
+        i = copy.deepcopy(INFO)
+        b = i["boxes"]["cq7k2mp-b01"]
+        b["end"] = {"end": "defect", "code": "SCAN_HIT", "line": "", "rc": None, "arms": {}}
+        b["scan"] = {"hits": 3, "patterns": {"password-assign": 1, "mysql-url-login": 2, "SECRET-VALUE-XYZ": 1}}   # the last key is a planted value-shaped name: never echoed
+        rows, issues = R.build_rows(i)
+        body = issues[0]["body"]
+        self.assertEqual(rows, [])
+        self.assertIn("mysql-url-login 2", body)
+        self.assertIn("password-assign 1", body)
+        self.assertIn("OTHER 1", body)
+        self.assertNotIn("SECRET-VALUE-XYZ", body)
+        self.assertIn("never held", body)   # the issue says the outputs are not kept, as the runbook does
+        R.validate_out(out_of([], issues))
+
+    def test_a_defect_issue_lists_the_measured_arm_totals_and_the_safe_line(self):   # pagefeather#3168
+        i = copy.deepcopy(INFO)
+        b = i["boxes"]["cq7k2mp-b01"]
+        arms = {"wp": {"expected": 80, "unexpected": 0, "skipped": 0, "total": 80, "want": 118, "match": False},
+                "wc": {"expected": 217, "unexpected": 12, "skipped": 0, "total": 229, "want": 229, "match": True}}
+        b["end"] = {"end": "defect", "code": "JOB_FAILED", "line": "job FAILED: arm serial exit 1", "rc": 22, "arms": arms}
+        rows, issues = R.build_rows(i)
+        body = issues[0]["body"]
+        self.assertIn("wp 80 of 118 (expected 80, unexpected 0, skipped 0)", body)
+        self.assertIn("wc 229 of 229 (expected 217, unexpected 12, skipped 0)", body)
+        self.assertIn("```\njob FAILED: arm serial exit 1\n```", body)
+        self.assertNotIn("Scan families", body)   # no scan entry: nothing about families
+        R.validate_out(out_of([], issues))
+
+    def test_an_arm_name_or_count_that_is_not_plain_is_not_echoed(self):   # pagefeather#3168
+        i = copy.deepcopy(INFO)
+        i["boxes"]["cq7k2mp-b01"]["end"] = {"end": "defect", "code": "JOB_FAILED", "line": "", "rc": 22,
+                                           "arms": {"wp SECRET-VALUE-XYZ": {"total": 1}, "wc": {"total": "SECRET-VALUE-XYZ", "want": True}}}
+        _, issues = R.build_rows(i)
+        self.assertNotIn("SECRET-VALUE-XYZ", issues[0]["body"])
+        R.validate_out(out_of([], issues))
+
 
 class Artifact(unittest.TestCase):
     def test_a_hostile_row_or_issue_is_refused_as_data(self):   # MUST 24

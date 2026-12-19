@@ -11,8 +11,9 @@
 ops.fetch_scan(stem, kindkey, azure_host) -> {"decision","files","hits","patterns"}, ops.start_box(stem, view) -> {"token_id","instance_id"} for the one re-run.
 
 Stem states are the record's: planned, minted, created (START died), released (the box runs), ended, kept, torn_down. Per box: past the round deadline the box, rule and token
-are removed WITHOUT reading the box (MUST 27); an ended box has its tokens revoked and the name read absent BEFORE any output is fetched (MUST 18), then fetch, scan (a hit holds the outputs
-in R2; family names and counts only, MUST 25), classify and score, and teardown item by item with read-back (MUST 29). A box START never finished (COLLECT only runs while START
+are removed WITHOUT reading the box (MUST 27); an ended box has its tokens revoked and the name read absent BEFORE any output is fetched (MUST 18), then fetch, scan (a hit is never
+held: the outputs are removed from R2 at teardown with the rest of the box prefix, because they may hold the very value that hit; the issue names the families and their counts
+only, MUST 25; pagefeather#3168), classify and score, and teardown item by item with read-back (MUST 29). A box START never finished (COLLECT only runs while START
 does not: one concurrency group, MUST 26) is swept by name (MUST 19). A transient end gets ONE re-run on a spare stem the record holds (MUST 26). The round closes only when every
 stem is torn_down and the final LISTING finds nothing of ours; one KEPT item past the retry limit holds it and opens an issue.
 Nothing here prints a box-typed string except through classify.safe_line, and nothing holds a secret value (MUST 25).
@@ -322,7 +323,7 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now):
         c = cs["boxes"][s]
         if e["state"] == "torn_down" and c["end"]:
             v = V[s]
-            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": c["end"], "rerun": bool(c["rerun_of"])}
+            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": c["end"], "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
     rows, issues = R.build_rows(info)
     out["rows"], out["issues"] = rows, out["issues"] + issues
     out["closed"], out["status"] = True, "closed"
