@@ -5,7 +5,7 @@
 // drop it first (#279), and a dropped runtime's WebAssembly.Memory stays resident until a major GC that does not come in time (#598,
 // 2026-11-20). The next boot then grew a second memory beside it, and the first PHP page after the evict hit the isolate memory
 // limit (#3294). The 128 MiB limit is per isolate on Free and on Paid. The stacking was measured live on Workers Paid (er1219-paid,
-// 2026-12-19, main 4cadf94e: memLive 2, a 74.5 MiB retired memory) and the reset on Free (teststrummer); it is not Free-only.
+// 2026-12-19, main 4cadf94e: memLive 2, a 74.5 MiB retired memory); the reset was first reported on Free (#1572). Not Free-only.
 //   - a NEW build: the object comes back on the new version, which is a new isolate; the old runtime goes with the old isolate.
 //   - the SAME build: the kept runtime is already the current code. The cron version abort (index.js alarm) keeps it the same way.
 //
