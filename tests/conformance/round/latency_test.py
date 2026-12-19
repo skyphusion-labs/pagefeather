@@ -18,6 +18,7 @@ sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
+import failures as FL  # noqa: E402
 import fakes as FK  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as L  # noqa: E402
@@ -229,6 +230,8 @@ class Verdict(unittest.TestCase):
         stem = F.TAG + "p-b01"
         cs["boxes"][stem] = CS.box_entry()
         e = C.classify_end(done_ctx({"latency.txt": cells_file()}))
+        if "failures" in e:   # the state keeps the counts of the failing-test verdict, never the names (#3215, ernst F1)
+            e["failures"] = FL.counts(e["failures"])
         cs["boxes"][stem]["end"] = e
         CS.validate(cs)
         e2 = dict(e)
@@ -460,7 +463,11 @@ def pr_out(kinds=("p-paid-dosql", "w-b-dosql"), tag=TAG):
 class Pr(unittest.TestCase):
     def files(self, out):
         path, text = R.latency_file(out)
-        return {path: text}, path, text
+        files = {path: text}
+        if out.get("failures"):   # the artifact names failing-test sections, so its file is among the files (open_pr refuses otherwise, #3219)
+            fp, ft = R.failures_file(out)
+            files[fp] = ft
+        return files, path, text
 
     def test_must_13_allowed_paths_stays_an_exact_tuple(self):
         self.assertEqual(R.ALLOWED_PATHS, ("docs/results.md", "README.md"))
@@ -474,7 +481,7 @@ class Pr(unittest.TestCase):
         n = R.open_pr(api, out, files)
         self.assertEqual(n, 4242)
         puts = {c[1].split("/contents/")[1]: c[2] for c in api.puts()}
-        self.assertEqual(sorted(puts), sorted(["README.md", "docs/results.md", path]))
+        self.assertEqual(sorted(puts), sorted(["README.md", "docs/results.md", path, R.failures_file(out)[0]]))
         self.assertEqual(base64.b64decode(puts[path]["content"]).decode(), text)
         self.assertEqual(LR.parse_text(base64.b64decode(puts[path]["content"]))["tag"], TAG)
         self.assertIn("one new latency run file is created", [c for c in api.calls if c[1].endswith("/pulls")][0][2]["body"])

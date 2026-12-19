@@ -750,7 +750,7 @@ export function resolveTlsUpgrade(opts, env) {
 }
 
 // The entry point. The bin (bin/shell.mjs) calls this directly; it never relies on the isMain guard below (#1733 T2).
-export async function main(argv = process.argv.slice(2), env = process.env) {
+export async function main(argv = process.argv.slice(2), env = process.env, sink = { out: (m) => console.log(m), err: (m) => console.error(m) }) {
   const { provider, opts } = parseArgs(argv);
   const here = dirname(fileURLToPath(import.meta.url));
   // --host is the azure server (a name, not a secret). It is the same input as AZ_MYSQL_HOST; the flag wins.
@@ -762,21 +762,26 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // needs the --tls-upgrade flag on the command line. Refused loudly, before any request.
   if (provider !== 'azure' && env.AZ_TLS_UPGRADE === '1') throw new Error(`AZ_TLS_UPGRADE=1 is for the azure provider only; unset it (onboard ${provider}${provider === 'planetscale' ? ' takes --tls-upgrade with HYPERDRIVE_ID' : ''})`);
   const io = {
-    env, run: makeRunner(), fetchImpl: fetch, log: (m) => console.error(m),
+    env, run: makeRunner(), fetchImpl: fetch, log: (m) => sink.err(m),
     acct: env.CLOUDFLARE_ACCOUNT_ID || env.ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
     name: opts.name || env.ONBOARD_NAME, out: opts.out || env.ONBOARD_OUT, dryRun: Boolean(opts.dryRun), check: Boolean(opts.check), tlsUpgrade,
     mysqlTfDir: join(here, '..', 'mysql'),
   };
   const result = await onboard(provider, io);
   if (result.check) {
-    console.log(formatReport(result));
+    sink.out(formatReport(result));
     if (!result.ok) process.exitCode = 1;
     return;
   }
-  console.log(JSON.stringify(result, null, 2));
+  sink.out(JSON.stringify(result, null, 2));
 }
 
 // Run as `node deploy/onboard/onboard.mjs`. A real-path compare, so a spaced or symlinked path still runs (#1733 T2).
 if (isMain(import.meta.url)) {
-  main().catch((e) => { console.error('error:', describeError(e, process.env)); process.exit(e && e.exitCode === 2 ? 2 : 1); });
+  // The program door goes through the shell's one catch (bin/shell.mjs run), which scrubs every line and returns the exit code,
+  // so no environment value is a source for a log call here. Every provider stays reachable: this is the shell's dispatcher
+  // with `onboard` bound to main, not the package's provider gate.
+  const door = { onboard: { about: 'onboard', usage: async () => PROVIDER_USAGE, run: (argv, env, io) => main(argv, env, io) } };
+  import('../../bin/shell.mjs').then((m) => m.run(['onboard', ...process.argv.slice(2)], process.env, { subcommands: door }))
+    .then((code) => { if (code) process.exitCode = code; });
 }

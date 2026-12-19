@@ -182,7 +182,7 @@ class FakeApi:
             return 201, {}
         if method == "GET" and "/git/trees/" in path:
             return 200, {"tree": [], "truncated": False}   # no `docs` tree yet: the latency run file may be created
-        if method == "GET" and "/contents/docs/results/latency/" in path and "ref=" in path and "conformance-results" not in path:
+        if method == "GET" and ("/contents/docs/results/latency/" in path or "/contents/docs/results/failures/" in path) and "ref=" in path and "conformance-results" not in path:
             return 404, {}   # create only (TM-LT1218 MUST 15): the file is absent at the head of the base
         if method == "GET" and "/contents/" in path:
             return 200, {"sha": "c" * 40}

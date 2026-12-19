@@ -1415,6 +1415,12 @@ record_build_inputs() {
   fi
   engine_ensure || return 1
   python3 -I "$WFP/build_inputs.py" env-json "$cid" "$key" "$id" > "$w/record.json" || return 1
+  # Keep the prior inventory until the new settings and build have been checked.
+  # A stale inventory remains readable for recovery and fails manifest-read.
+  if [ -f "$w/inputs.json" ]; then
+    python3 -I "$WFP/build_inputs.py" manifest-retain "$w/inputs.json" "$w/record.json" > "$w/retained.json" || return 1
+    mv "$w/retained.json" "$w/record.json" || return 1
+  fi
   python3 -I "$WFP/build_inputs.py" put "$b" "$w/record.json" || return 1
   echo "  build inputs recorded in $b/_build/inputs.json (content ${cid:-none}, tree ${key:-none})"
 }
@@ -2398,4 +2404,14 @@ down_empty_bucket() {
   rm -f "$cf" "$cf.flock" "$cf.minted"
   [ "$rc" = 0 ] || echo "  emptying $B failed (exit $rc); its temporary credential expires within $ttl s" >&2
   return "$rc"
+}
+
+# Carry an enrolled inventory only after both records have been written.
+# Legacy sites have no inventory and need no additional write.
+carry_package_manifest() {
+  local b=$1 w=$2
+  [ -f "$w/inputs.json" ] || return 0
+  python3 -I -c 'import json,sys; sys.exit(0 if "package_manifest" in json.load(open(sys.argv[1])) else 1)' "$w/inputs.json" || return 0
+  python3 -I "$WFP/build_inputs.py" manifest-carry "$w/inputs.json" "$w/record.json" "$w/settings-rec.json" > "$w/carried.json" || return 1
+  python3 -I "$WFP/build_inputs.py" put "$b" "$w/carried.json" || return 1
 }

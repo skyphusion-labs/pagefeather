@@ -41,6 +41,21 @@ class Line(unittest.TestCase):
         self.assertLessEqual(len(s), C.LINE_LEN)
         self.assertTrue(all(0x20 <= ord(c) <= 0x7e for c in s))
 
+    def test_safe_line_is_idempotent_whatever_the_cut_and_the_length(self):   # pagefeather#3256: the cut lands on a space, and the saved state must read back
+        for n in (120, 160, 7):
+            for k in range(0, 3 * n):
+                for t in ("x" * k + " tail words", "x" * k + "  tail", " " * k + "x y z", ("ab " * k)):
+                    s = C.safe_line(t, n)
+                    self.assertEqual(C.safe_line(s, n), s, (n, k))
+                    self.assertFalse(s.endswith(" "), (n, k))
+
+    def test_the_end_of_a_box_whose_last_failed_line_is_cut_on_a_space_passes_the_state_check(self):   # pagefeather#3256
+        import cstate as CS
+        r = C.classify_end(ctx({"job.log": "finalize start (job rc 22)\njob FAILED: " + "x" * 107 + " tail words past the cut"}, status="FAILED"))
+        self.assertEqual(len(r["line"]), len(C.safe_line(r["line"])))
+        r.pop("failures")   # the names section is the failures channel (failures_test), not the line
+        self.assertIsNone(CS._end_bad(r))
+
     def test_a_closing_keyword_cannot_make_a_reference_because_the_hash_is_gone(self):
         self.assertNotIn("#", C.safe_line("Closes #2548 resolves #1"))
 

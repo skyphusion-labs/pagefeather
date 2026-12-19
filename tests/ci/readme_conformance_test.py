@@ -239,5 +239,29 @@ with tempfile.TemporaryDirectory() as d:
     got = open(os.path.join(d, "R.md")).read()
     ok("3133: with no unexpected test the unclassified part is gone (the guard can go red both ways)", "unclassified" not in got)
 
+# #3215: the README block links the failing-test file of the newest round that has one, by name only, and never a symlink.
+RF = """| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #9 tierx wp | Paid (x) | 2026-01-02 | 4 | Main `1234567`, box `cq7k2mp-b01`, mode round | **4 expected, 1 unexpected of 5**, skipped 0. |
+"""
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "res.md"), "w").write(RF)
+    open(os.path.join(d, "R.md"), "w").write("# T\n\n<!-- conformance:begin run=#9 -->\nold\n<!-- conformance:end -->\n")
+    fd = os.path.join(d, "results", "failures")
+    rc, out = run(d)
+    ok("3215: no failing-test file, no link", rc == 0 and "failing tests" not in open(os.path.join(d, "R.md")).read())
+    os.makedirs(fd)
+    open(os.path.join(fd, "cq7k2m.md"), "w").write("x")
+    rc, out = run(d)
+    ok("3215: a failing-test file of the round is linked", rc == 0 and "[failing tests](docs/results/" + "failures/cq7k2m.md)" in open(os.path.join(d, "R.md")).read())
+    rc, out = run(d, "--check")
+    ok("3215: --check is green on the linked block", rc == 0)
+    os.remove(os.path.join(fd, "cq7k2m.md"))
+    rc, out = run(d, "--check")
+    ok("3215: --check is RED when the linked file is gone", rc == 1)
+    os.symlink("/etc/hostname", os.path.join(fd, "cq7k2m.md"))
+    rc, out = run(d)
+    ok("3215: a symlink is not a failing-test file", rc == 0 and "failing tests" not in open(os.path.join(d, "R.md")).read())
+
 print("%d failing case(s)" % fails)
 sys.exit(1 if fails else 0)

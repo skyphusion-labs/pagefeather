@@ -25,6 +25,7 @@ deploy/provision/data-teardown.mjs
 deploy/provision/dns-wait.mjs
 deploy/provision/edge-adapter.mjs
 deploy/provision/effective.mjs
+deploy/provision/grammar.mjs
 deploy/provision/hyperdrive-gate.mjs
 deploy/provision/hyperdrive-sql-modes.json
 deploy/provision/is-main.mjs
@@ -43,6 +44,8 @@ deploy/provision/server-config.mjs
 deploy/provision/setup.mjs
 deploy/provision/shared.mjs
 deploy/provision/site-check.mjs
+deploy/provision/site-command.mjs
+deploy/provision/site-state.mjs
 deploy/provision/standalone.mjs
 deploy/provision/worker-recovery.mjs
 deploy/provision/wp-site-config.mjs

@@ -13,10 +13,12 @@ ops.fetch_scan(stem, kindkey, azure_host) -> {"decision","files","hits","pattern
 Stem states are the record's: planned, minted, created (START died), released (the box runs), ended, kept, torn_down. Per box: past the round deadline the box, rule and token
 are removed WITHOUT reading the box (MUST 27); an ended box has its tokens revoked and the name read absent BEFORE any output is fetched (MUST 18), then fetch, scan (a hit is never
 held: the outputs are removed from R2 at teardown with the rest of the box prefix, because they may hold the very value that hit; the issue names the families and their counts
-only, MUST 25; pagefeather#3168), classify and score, and teardown item by item with read-back (MUST 29). A box START never finished (COLLECT only runs while START
+only, MUST 25; pagefeather#3168), classify and score (a released box's report-<arm>.json also gives the NAMES of its failing tests, which survive teardown in the artifact and the results PR
+as docs/results/failures/<tag>.md, only when they match the strict rule of tests/ci/failure_rows.py; names + unreadable must equal each arm's unexpected count or the code is FAILURES_INCOMPLETE and
+no PR opens; #3215; the names are NOT kept in the collect state: one signed object per box holds them, written before teardown, read when the round closes), and teardown item by item with read-back (MUST 29). A box START never finished (COLLECT only runs while START
 does not: one concurrency group, MUST 26) is swept by name (MUST 19). A transient end gets ONE re-run on a spare stem the record holds (MUST 26). The round closes only when every
 stem is torn_down and the final LISTING finds nothing of ours; one KEPT item past the retry limit holds it and opens an issue.
-Nothing here prints a box-typed string except through classify.safe_line, and nothing holds a secret value (MUST 25).
+Nothing here prints a box-typed string except through classify.safe_line, or, for a failing test name, through failure_rows.encode_name into a signed object and a code span (#3215); nothing holds a secret value (MUST 25).
 """
 import copy
 import os
@@ -29,6 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
 import cstate as CS  # noqa: E402
+import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import plan as P  # noqa: E402
 import results as R  # noqa: E402
@@ -153,11 +156,11 @@ def run_collect(store, ops, now, *, log_kept=None):
     errors = {}
     for stem in sorted(ent):
         try:
-            _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts)
+            _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts, store)
         except Exception as e:   # ONE box never stops the others (MUST 27, 29): the failure is a fixed code, the box is KEPT, the next pass tries again; never the exception text
             errors[stem] = (e.step, e.name) if isinstance(e, _StepError) else ("box", type(e).__name__)
             _one_failed(ent[stem], cs["boxes"][stem], stem, out)
-    _finish(rec, cs, V, ent, td, out, tag, firsts, now)
+    _finish(rec, cs, V, ent, td, out, tag, firsts, now, store)
     cs["hold"] = any(e["state"] == "kept" and cs["boxes"][s]["kept_tries"] > T.RETRY_LIMIT for s, e in ent.items())
     if _meaningful(rec, rec0, cs, cs0):
         cs["date"] = cs["date"] or _date(now)
@@ -187,7 +190,7 @@ def run_collect(store, ops, now, *, log_kept=None):
     return out
 
 
-def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts):
+def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts, store):
         e, c, v = ent[stem], cs["boxes"][stem], V[stem]
         st = e["state"]
         if st == "torn_down":
@@ -203,7 +206,7 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts):
                 st = e["state"] = "ended"
             elif now >= rec["deadline"]:
                 with _step("classify"):
-                    c["end"] = C.classify_end({"deadline": True, "arms": v["arms"]})   # MUST 27: nothing is read from the box
+                    c["end"] = _counted(C.classify_end({"deadline": True, "arms": v["arms"]}), None, rec["run_id"], stem)   # MUST 27: nothing is read from the box
                 st = e["state"] = "ended"
             else:
                 with _step("status"):
@@ -211,7 +214,7 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts):
                 if stt not in ("done", "FAILED"):
                     return
                 st = e["state"] = "ended"
-                _end_box(stem, e, c, v, stt, td, ops)
+                _end_box(stem, e, c, v, stt, td, ops, store, rec["run_id"])
         if st in ("ended", "kept"):
             with _step("teardown"):
                 _teardown(stem, e, c, v, td, tag, out)
@@ -229,7 +232,7 @@ def _one_failed(e, c, stem, out):
         c["kept_tries"] = min(c["kept_tries"] + 1, 99)
 
 
-def _end_box(stem, e, c, v, status, td, ops):
+def _end_box(stem, e, c, v, status, td, ops, store, run_id):
     """Revoke, fetch, scan, classify. A token name not proven absent stops the box here: nothing is fetched (MUST 18)."""
     with _step("revoke"):
         try:
@@ -244,9 +247,40 @@ def _end_box(stem, e, c, v, status, td, ops):
     with _step("fetch_scan"):
         r = ops.fetch_scan(stem, v["kindkey"], v["azure_host"])
     with _step("classify"):
-        c["end"] = C.classify_end({"scan": r["decision"], "status": status, "kind": v["site_kind"], "arm_secs": v["arm_secs"], "arms": v["arms"], "files": r.get("files") or {}})
+        end = C.classify_end({"scan": r["decision"], "status": status, "kind": v["site_kind"], "arm_secs": v["arm_secs"], "arms": v["arms"], "files": r.get("files") or {}})
+    with _step("names"):   # the names are stored BEFORE teardown purges the box prefix, and never in the collect state (ernst F1): a failed write leaves no end, the box is KEPT and the pass goes on
+        c["end"] = _counted(end, store, run_id, stem)
+    with _step("scan"):
         if r["decision"] != "release":
             c["scan"] = {"hits": int(r.get("hits") or 0), "patterns": {str(k)[:40]: int(n) for k, n in sorted((r.get("patterns") or {}).items())}}
+
+
+def _counted(end, store, run_id, stem):
+    """Split the failures verdict of an end: the names go to the box's own signed object (store.put_failures) and the end keeps only the counts. Nothing is written when no arm has a name."""
+    fv = end.get("failures")
+    if fv is None:
+        return end
+    if any(s["names"] for s in fv.values()):
+        store.put_failures(run_id, stem, fv)
+    end["failures"] = FL.counts(fv)
+    return end
+
+
+def _named(store, run_id, stem, end):
+    """The end with its names put back, for the rows and the file. An arm with no name needs no object. An object that cannot be read or does not match the counts of the state is PARSE for every
+    arm, never a guess: with unexpected tests that is FAILURES_INCOMPLETE and no PR."""
+    cnt = end.get("failures")
+    if cnt is None:
+        return end
+    if all(s["named"] == 0 for s in cnt.values()):
+        return dict(end, failures={a: {"state": s["state"], "names": [], "unreadable": s["unreadable"]} for a, s in cnt.items()})
+    try:
+        full = store.get_failures(run_id, stem)
+        if FL.counts(full) != cnt:
+            raise ValueError("counts")
+    except Exception:
+        full = {a: {"state": "PARSE", "names": [], "unreadable": 0} for a in cnt}
+    return dict(end, failures=full)
 
 
 def _teardown(stem, e, c, v, td, tag, out):
@@ -299,7 +333,7 @@ def _meaningful(rec, rec0, cs, cs0):
     return rec != rec0 or (keep, cs["log"], cs["hold"]) != (cs0["boxes"], cs0["log"], cs0["hold"])
 
 
-def _finish(rec, cs, V, ent, td, out, tag, firsts, now):
+def _finish(rec, cs, V, ent, td, out, tag, firsts, now, store):
     live = [s for s, e in ent.items() if e["state"] not in ("torn_down", "planned") or (e["state"] == "planned" and s in firsts)]
     if live:
         return
@@ -323,9 +357,16 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now):
         c = cs["boxes"][s]
         if e["state"] == "torn_down" and c["end"]:
             v = V[s]
-            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": c["end"], "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
+            info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": _named(store, rec["run_id"], s, c["end"]), "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
     rows, issues = R.build_rows(info)
     out["rows"], out["issues"] = rows, out["issues"] + issues
+    fl = R.build_failures(info)   # #3215: the failing test names of every suite arm of the latest box of each job, and the count each must add up to
+    if fl is not None:
+        out["failures"] = fl
+        short = R.failures_incomplete(fl)
+        if short:   # no partial file reaches a PR: open_pr refuses with the same code. The issue names the arms and the numbers, never a name
+            out["codes"].append("FAILURES_INCOMPLETE")
+            _issue(out, tag, "conformance round %s: failing test names incomplete" % tag, "FAILURES_INCOMPLETE", "\n".join(short))
     lat = R.build_latency(info)   # TM-LT1218 MUST 29: one cell for every box that carried the arm, also when every cell is not measured
     if lat is not None:
         out["latency"] = lat

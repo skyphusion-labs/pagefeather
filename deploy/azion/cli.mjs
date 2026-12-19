@@ -91,7 +91,7 @@ const edge = defineEdge({
           // Azion cannot delete its data: --delete-data is refused plainly, before the lookup and the child.
           decideRemove({ label: 'Azion remove', site: basename(resolve(positionals[0])), keep: Boolean(values['keep-data']),
             del: Boolean(values['delete-data']), confirm: values.confirm, canDelete: false,
-            example: 'pagefeather azion remove <run-dir> --keep-data', refuse });
+            example: 'pagefeather site remove <site> --edge azion --state <run-dir> --keep-data', refuse });
         }),
       deletes: true,
     },

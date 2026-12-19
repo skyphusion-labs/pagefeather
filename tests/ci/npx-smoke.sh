@@ -43,10 +43,10 @@ out=$(npx --yes "$spec" wfp site --help 2>&1); rc=$?
 check "npx file:<tarball> wfp site --help exits 0" 0 "$rc"
 case "$out" in *"site add"*) echo "PASS site --help prints the usage";; *) echo "FAIL site --help: $out"; fail=1;; esac
 if node -e 'const [major,minor] = process.argv[1].split(".").map(Number); process.exit(major > 0 || minor >= 6 ? 0 : 1)' "$want"; then
-  for legacy in site setup teardown; do
+  for legacy in setup teardown; do
     out=$(npx --yes "$spec" "$legacy" --help 2>&1); rc=$?
     check "compiled release refuses bare $legacy" 1 "$rc"
-    case "$out" in *"pagefeather wfp $legacy"*) echo "PASS bare $legacy gives its replacement";; *) echo "FAIL bare $legacy missed its replacement"; fail=1;; esac
+    case "$out" in *"pagefeather edge $legacy --edge cloudflare-wfp"*) echo "PASS bare $legacy gives its replacement";; *) echo "FAIL bare $legacy missed its replacement"; fail=1;; esac
   done
 fi
 out=$(npx --yes "$spec" onboard --help 2>&1); rc=$?
@@ -265,6 +265,7 @@ cat > "$work/auth-fetch.mjs" <<'JS'
 import assert from 'node:assert/strict';
 const provisioning = process.env.PF_AUTH_CASE === 'provision';
 const steps = [];
+let probe = '';
 const account = '/client/v4/accounts/' + '1'.repeat(32);
 const site = account + '/workers/scripts/fixture-blog';
 const ok = (result) => Response.json({success: true, result});
@@ -300,6 +301,16 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.pathname === account + '/workers/scripts' && init.method === 'GET') return ok([]);
   assert.equal(provisioning, true);
+  // The plan probe (pagefeather#2197): on Workers Paid Cloudflare takes the probe Worker (PUT 200), deletes it (DELETE 200) and then
+  // answers 404 code 10007 for it. The probe never touches the site steps, so the order check above stays exact.
+  if (url.pathname.startsWith(account + '/workers/scripts/pf-plancheck-')) {
+    if (init.method === 'PUT') { probe = 'put'; return ok({}); }
+    if (init.method === 'DELETE') { assert.equal(probe, 'put'); probe = 'deleted'; return ok({}); }
+    if (init.method === 'GET') {
+      assert.equal(probe, 'deleted');
+      return Response.json({success: false, errors: [{code: 10007}]}, {status: 404});
+    }
+  }
   switch (init.method + ' ' + url.pathname) {
     case 'GET ' + site + '/settings':
       if (steps.includes('upload')) return ok({tags: ['pagefeather-standalone']});
@@ -347,7 +358,7 @@ check "npx auth status leaves stdout empty on refusal" '' "$out"
 case "$(cat "$work/auth-err")" in *'fixture-oauth-value'*) echo "FAIL Wrangler token was printed"; fail=1;; *'HTTP 403'*) echo "PASS auth status identifies the inaccessible account";; *) echo "FAIL auth status refusal message"; fail=1;; esac
 out=$(LANG=pf_expired private_cli auth status --profile fixture); rc=$?
 check "npx auth status refuses a stale Wrangler session" 1 "$rc"
-case "$(cat "$work/auth-err")" in *'fixture-oauth-value'*) echo "FAIL Wrangler output leaked"; fail=1;; *'auth login'*) echo "PASS expired session guides the operator to login";; *) echo "FAIL stale session message"; fail=1;; esac
+case "$(cat "$work/auth-err")" in *'fixture-oauth-value'*) echo "FAIL Wrangler output leaked"; fail=1;; *'auth cloudflare login'*) echo "PASS expired session guides the operator to login";; *) echo "FAIL stale session message"; fail=1;; esac
 out=$(private_cli auth login --profile fixture </dev/null); rc=$?
 check "npx auth login refuses input without a terminal" 2 "$rc"
 out=$(env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_API_KEY -u CLOUDFLARE_EMAIL -u ACCOUNT_ID \
@@ -386,6 +397,7 @@ out=$(PF_AUTH_CASE=provision BDOSQL_BUNDLE_DIR="$work/local-bundle" \
   private_cli worker --profile fixture add --kind wp fixture-blog --admin-file "$work/auth-admin.json"); rc=$?
 check "npx worker add provisions WordPress through the verified browser session" 0 "$rc"
 case "$out" in *'https://fixture-blog.fixture-account.workers.dev'*) echo "PASS browser session provisions the expected site";; *) echo "FAIL browser session site result"; cat "$work/auth-err"; fail=1;; esac
+case "$(cat "$work/auth-err")" in *'object cache OBJECT_CACHE='*'The plan read is Workers Paid'*) echo "PASS browser session add reports the object cache on a Paid plan";; *) echo "FAIL browser session add reports the object cache on a Paid plan"; cat "$work/auth-err"; fail=1;; esac
 
 # Nothing was written inside the package folder: the npx copy holds exactly the golden list (plus what npm itself adds).
 pkgdir=$(find "$work/npm-cache/_npx" -type d -path '*/node_modules/pagefeather' | head -n 1)

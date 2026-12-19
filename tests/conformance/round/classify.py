@@ -18,6 +18,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import failures as FL  # noqa: E402
 import latency as LAT  # noqa: E402
 
 LINE_LEN = 120
@@ -50,7 +51,7 @@ def safe_line(text, n=LINE_LEN):
     t = _STRIP.sub("", t)
     t = re.sub(r":{2,}", ":", t)
     t = re.sub(r" +", " ", t).strip()
-    return t[:n]
+    return t[:n].rstrip()   # cut FIRST, strip after: a cut that lands on a space must not leave one, or safe_line(safe_line(x)) != safe_line(x) and cstate refuses the state (#3256)
 
 
 def expected_total(arm, kind):
@@ -155,6 +156,9 @@ def classify_end(ctx):
     out = _classify_suite(ctx)
     if LAT.ARM in (ctx.get("arms") or []):
         out["latency"] = LAT.box_verdict(deadline=bool(ctx.get("deadline")), scan=ctx.get("scan"), files=ctx.get("files"))
+    suite = [a for a in FL.SUITE_ARMS if a in (ctx.get("arms") or [])]
+    if suite:   # the failing test names (#3215): their own channel too, read only from a released box; it never changes `end` or `code`
+        out["failures"] = FL.box_verdict(suite, deadline=bool(ctx.get("deadline")), scan=ctx.get("scan"), files=ctx.get("files"))
     return out
 
 

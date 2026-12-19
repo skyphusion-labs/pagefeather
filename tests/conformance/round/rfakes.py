@@ -43,6 +43,20 @@ def stop_output(text, rc=None):
 class FakeStore:
     def __init__(self, rec_bytes=None, cs_bytes=None, key=KEY):
         self.key, self.rec_bytes, self.cs_bytes, self.saves, self.lock, self.history = key, rec_bytes, cs_bytes, 0, True, []
+        self.objs, self.put_log, self.put_fail, self.order = {}, [], set(), None   # the signed failing-test objects, one per box (#3215)
+
+    def put_failures(self, run_id, stem, verdict):
+        if stem in self.put_fail:
+            raise Refused("FAILURES_WRITE", "fake")
+        self.objs[stem] = CS.seal_failures(run_id, stem, verdict, self.key)   # the real size cap and schema run here
+        self.put_log.append(stem)
+        if self.order is not None:
+            self.order.append(("put_failures", stem))   # shares the log of the fake teardown calls: the test reads the ORDER
+
+    def get_failures(self, run_id, stem):
+        if stem not in self.objs:
+            raise Refused("FAILURES_READ", "fake")
+        return CS.open_failures(self.objs[stem], self.key, run_id, stem)
 
     def load(self):
         if not self.rec_bytes:
