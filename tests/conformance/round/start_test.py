@@ -787,6 +787,119 @@ buf = io.StringIO()
 LS.Out(stream=buf, summary_path="").refuse("preflight", "BROKER_REFUSED", "not-at-baseline unreadable-zones unreadable-vectorize left")
 check("the log line carries the whole fixed-word detail", buf.getvalue() == "REFUSED step=preflight code=BROKER_REFUSED detail=not-at-baseline unreadable-zones unreadable-vectorize left\n")
 
+# ============ 7c. the box log stream: bearer, KV registry, teardown (pf#3323; ernst TM-BS1219 N1, N2, N4, N9, SM-05, SM-10, SM-18 to SM-20) ============
+import hashlib
+import time
+import urllib.parse as _up
+_BL = b._bk()
+_kvkey = lambda stem: _up.quote("box:" + stem, safe="")
+PRIMARIES = ["cq7k2mp-b02", "cq7k2mp-b04"]
+
+# test 1: the deploy read ok
+w = World()
+res, log, ctx = run(w, env_for("p-paid-dosql,p-upgrade-paid-dosql"), workers=2)
+check("stream 1: control, the START for the stream tests finished (%s)" % (res if isinstance(res, T.Stop) else "ok"), isinstance(res, dict))
+seen = {s: w.creds_seen.get(s, {}) for s in PRIMARIES}
+bearers = [c.get("BOXLOG_TOKEN", "") for c in seen.values()]
+check("stream 1: each released box got a 64 lowercase hex BOXLOG_TOKEN and BOXLOG_URL equal to the contract constant, and no other BOXLOG key",
+      all(re.fullmatch(r"[0-9a-f]{64}", c.get("BOXLOG_TOKEN", "")) and c.get("BOXLOG_URL") == _BL.C.URL and sorted(k for k in c if k.startswith("BOXLOG")) == ["BOXLOG_TOKEN", "BOXLOG_URL"] for c in seen.values()))
+check("stream 1: the two boxes got two different bearers", len(set(bearers)) == 2)
+check("stream 1: KV holds box:<stem> for each primary and for no other stem", sorted(w.kv) == sorted(_kvkey(s) for s in PRIMARIES))
+ok_rec = True
+for stem in PRIMARIES:
+    val, exp = w.kv[_kvkey(stem)]
+    d = json.loads(val)
+    tok = [t for t in w.tokens.values() if t["name"] == stem + "-cf"][0]
+    ok_rec = ok_rec and sorted(d) == ["h", "run"] and d["h"] == hashlib.sha256(seen[stem]["BOXLOG_TOKEN"].encode()).hexdigest() and d["run"] == RUN \
+        and exp == int(b.parse_iso(tok["expires_on"])) and seen[stem]["BOXLOG_TOKEN"].encode() not in val
+check("stream 1: the key holds {h: sha256(bearer), run} only, expires with the box token, and never holds the bearer", ok_rec)
+check("stream 1: every KV call used the KV token and a key by the stem grammar", bool(w.kv_calls) and all(a == "Bearer " + SECRETS["CF_BOXLOG_KV_TOKEN"] for _, _, a in w.kv_calls)
+      and all(re.fullmatch(r"box%3Acq[a-z0-9]{4}[pw]-b[0-9]{2}", k) for _, k, _ in w.kv_calls))
+check("stream 1: each PUT is read back before the release (a GET follows the PUT)", [m for m, _, _ in w.kv_calls][:2] == ["PUT", "GET"])
+
+# test 5: the bearer and its sha256 are in no output
+shas = [hashlib.sha256(x.encode()).hexdigest() for x in bearers]
+check("stream 5: neither the bearer nor its sha256 is in the public log, in the signed record, or in any stored object, in plain or base64",
+      public_log_clean(log, bearers) and not any(v.encode() in w.r2[k] for v in bearers + shas for k in w.r2) and not any(v in log for v in shas))
+check("stream 5: the bearer left the broker memory with the token values", all(not b.LIVE.state(s)["tokvals"] for s in PRIMARIES))
+wn = World()
+b.configure_boxlog("ok", RUN, SECRETS["CF_BOXLOG_KV_TOKEN"], wn.kv_transport)
+b.PREFIX, b.JOB_ACCT = "cq7k2mp-", "a" * 32
+_before = len(b.LIVE["tokvals"])
+_cr = b.boxlog_creds("cq7k2mp-b02", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600)))
+_nd = b.prepare(list(b.LIVE["tokvals"]))[0]
+check("stream 5: a minted bearer joins the token values, so its value and its sha256 are scan needles while the box lives (SM-10)",
+      len(b.LIVE["tokvals"]) == _before + 1 and _cr.get("BOXLOG_TOKEN") in _nd and hashlib.sha256(_cr["BOXLOG_TOKEN"].encode()).hexdigest() in _nd)
+b.LIVE["tokvals"] = []
+b.configure_boxlog(None, None, None)
+
+# test 2: the deploy did not read ok
+for label, over in (("failed", {"START_BOXLOG_DEPLOY": "failed"}), ("empty", {"START_BOXLOG_DEPLOY": ""}), ("OK in capitals", {"START_BOXLOG_DEPLOY": "OK"}), ("absent", {"START_BOXLOG_DEPLOY": None})):
+    w2 = World()
+    e = env_for("p-paid-dosql", **over)
+    if e.get("START_BOXLOG_DEPLOY") is None:
+        e.pop("START_BOXLOG_DEPLOY")
+    res, log2, ctx = run(w2, e)
+    check("stream 2: deploy %s: START finishes, names BOXLOG_DEPLOY_FAILED, no creds file holds a BOXLOG key, no KV write" % label,
+          isinstance(res, dict) and "BOXLOG_DEPLOY_FAILED" in log2 and bool(w2.creds_seen) and not any(k.startswith("BOXLOG") for c in w2.creds_seen.values() for k in c) and not w2.kv
+          and not [c for c in w2.kv_calls if c[0] == "PUT"])
+
+# test 3: a failed register does not stop the box
+w3 = World(kv_put_fail=True)
+res, log3, ctx = run(w3, env_for("p-paid-dosql"))
+check("stream 3: a KV PUT that fails: the box is still released, has no BOXLOG key, leaves no key in KV",
+      isinstance(res, dict) and len(w3.creds_seen) == 1 and not any(k.startswith("BOXLOG") for c in w3.creds_seen.values() for k in c) and not w3.kv
+      and states(record_of(w3))["cq7k2mp-b02"] == "released")
+
+# validate_creds: the one place BOXLOG_* is allowed (N1, SM-03)
+b.PREFIX, b.JOB_ACCT = "cq7k2mp-", "a" * 32
+b.configure_boxlog("ok", RUN, "k" * 40)
+
+
+def _refused(**kw):
+    try:
+        b.validate_creds({"CLOUDFLARE_API_TOKEN": "t" * 40, "CLOUDFLARE_ACCOUNT_ID": b.JOB_ACCT, **kw}, stem="cq7k2mp-b02")
+        return False
+    except b.Refused:
+        return True
+
+
+check("stream: validate_creds refuses any other BOXLOG_URL, a lone key, and a bearer that is not 64 lowercase hex",
+      all(_refused(**kw) for kw in ({"BOXLOG_TOKEN": "a" * 64, "BOXLOG_URL": "https://example.invalid"}, {"BOXLOG_TOKEN": "a" * 64}, {"BOXLOG_URL": _BL.C.URL},
+                                    {"BOXLOG_TOKEN": "A" * 64, "BOXLOG_URL": _BL.C.URL}, {"BOXLOG_TOKEN": "a" * 63, "BOXLOG_URL": _BL.C.URL})))
+b.configure_boxlog("failed", RUN, "k" * 40)
+check("stream: validate_creds refuses BOXLOG_* when the deploy result is not ok", _refused(BOXLOG_TOKEN="a" * 64, BOXLOG_URL=_BL.C.URL))
+b.configure_boxlog(None, None, None)
+
+# teardown: every stem of the record (a planned spare too); a key that still reads 200 keeps the stem; a stem outside the record is refused before a call
+w4 = World()
+run(w4, env_for("p-paid-dosql"))
+w4.kv[_kvkey("cq7k2mp-b12")] = (b"x", None)    # a planned spare that holds a key
+res, log4, ctx = run(w4, env_for("p-paid-dosql", START_OUTCOME="failure"), fn=T.cleanup_cli)
+check("stream: cleanup deletes the registry key of every stem of the record, the planned spare too, and reads each back 404", res == 0 and not w4.kv)
+# test 4: the delete does not take
+w5 = World(kv_stuck=True)
+run(w5, env_for("p-paid-dosql"))
+w5.kv[_kvkey("cq7k2mp-b12")] = (b"x", None)    # the planned spare holds a key the DELETE will not remove
+res, log5, ctx = run(w5, env_for("p-paid-dosql", START_OUTCOME="failure"), fn=T.cleanup_cli)
+st5 = states(record_of(w5))
+check("stream 4: a key that still reads 200 after the DELETE keeps the stem: it is not torn_down", st5["cq7k2mp-b12"] == "kept" and any(m == "DELETE" for m, _, _ in w5.kv_calls))
+w6 = World()
+run(w6, env_for("p-paid-dosql"))
+w6.kv[_kvkey("cq7k2mp-b12")] = (b"x", None)
+res, log6, ctx = run(w6, env_for("p-paid-dosql", START_OUTCOME="failure"), fn=T.cleanup_cli)
+check("stream 4: control, the same cleanup with a delete that works leaves the stem closed (the keeping above is the KV read-back, nothing else)", states(record_of(w6))["cq7k2mp-b12"] == "torn_down" and not w6.kv)
+n_ = len(w6.kv_calls)
+b.configure_boxlog(None, RUN, SECRETS["CF_BOXLOG_KV_TOKEN"], w6.kv_transport)
+for bad_stem in ("postern-mail", "cq7k2mx-b01", "../x", ""):
+    try:
+        b.boxlog_unregister(bad_stem)
+        refused = False
+    except b.Refused:
+        refused = True
+    check("stream: boxlog_unregister refuses %r before any API call" % bad_stem, refused and len(w6.kv_calls) == n_)
+b.configure_boxlog(None, None, None)
+
 # ============ 8. the source ====================================================================================================
 src = "".join(open(os.path.join(HERE, f)).read() for f in ("start.py", "logsafe.py", "fw.py", "store.py"))
 check("no set -x, no curl -v, no response dump in START", not re.search(r"set -x|curl -v|--verbose", src))
