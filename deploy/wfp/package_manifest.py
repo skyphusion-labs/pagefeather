@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import re
+from urllib.parse import urlsplit
 
 
 def digest(value):
@@ -41,6 +42,14 @@ def validate(manifest):
         for field in ("version", "source"):
             if not isinstance(package.get(field), str) or not package[field]:
                 raise ValueError("missing package " + field)
+        source = package["source"]
+        if "://" in source:
+            try:
+                url = urlsplit(source)
+                if url.username is not None or url.password is not None or url.query or url.fragment:
+                    raise ValueError("package source must not contain credentials or URL parameters")
+            except ValueError as e:
+                raise ValueError("invalid package source reference") from e
         if not isinstance(package.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", package["sha256"]):
             raise ValueError("invalid package sha256")
         if "parent" in package and (kind != "theme" or not isinstance(package["parent"], str) or not package["parent"]):
@@ -152,6 +161,16 @@ def restore(build_record, settings_record):
         raise ValueError("manifest revision mismatch")
     if manifest["build_inputs"] != original or manifest["settings"] != settings_record:
         raise ValueError("site records changed")
+    # A matching hash does not establish that the saved record is complete.
+    # Reuse the original-input checks before allowing a recovered preview.
+    if not isinstance(original.get("build"), str) or not original["build"]:
+        raise ValueError("recorded build release required")
+    if manifest["base_release"] != original["build"]:
+        raise ValueError("recorded release changed")
+    if manifest["engine"] != (original.get("engine") or "npm"):
+        raise ValueError("recorded engine changed")
+    enroll(manifest["site"], original, settings_record, manifest["database"].get("ref"),
+           manifest["base_release"], manifest["wordpress"], manifest["packages"])
     return copy.deepcopy(manifest)
 
 
@@ -212,9 +231,12 @@ def verify_release(site_zip, packages, archives):
             expected.add(key)
             if key not in archives:
                 raise ValueError("original archive required: " + slug)
-            with open(archives[key], "rb") as f:
-                if file_hash(f) != package["sha256"]:
-                    raise ValueError("archive digest mismatch: " + slug)
+            try:
+                with open(archives[key], "rb") as f:
+                    if file_hash(f) != package["sha256"]:
+                        raise ValueError("archive digest mismatch: " + slug)
+            except FileNotFoundError as e:
+                raise ValueError("original archive required: " + slug) from e
             prefix = "wordpress/wp-content/" + roots[kind] + "/" + slug
             actual = {n[len(prefix):]: info for n, info in files.items()
                       if n == prefix or n.startswith(prefix + "/")}

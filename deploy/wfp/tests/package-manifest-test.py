@@ -122,6 +122,83 @@ class ManifestTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
                 verify_release(site, packages, archives)
 
+    def test_source_reference_does_not_store_url_credentials(self):
+        base = fixture()
+        for source in ("https://user:example@storage.invalid/alpha.zip",
+                       "https://storage.invalid/alpha.zip?signature=example"):
+            with self.subTest(source=source):
+                base["packages"][0]["source"] = source
+                with self.assertRaisesRegex(ValueError, "source reference"):
+                    validate(base)
+        base["packages"][0]["source"] = "private:alpha"
+        self.assertEqual(validate(base), base)
+
+    def test_recovery_replays_shared_changes_from_saved_record(self):
+        fixture_path = pathlib.Path(__file__).resolve().parents[3] / "tests/integration/fixtures/package-preview-v1.json"
+        shared = json.loads(fixture_path.read_text())
+        inputs = dict(PLUGINS="", THEMES="parent", IMPORT_PLUGINS="",
+                      IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="1",
+                      SUITE="", THEME_SUITE="")
+        build = dict(v=1, inputs=inputs, engine="engine-1", build="release-1",
+                     tree="", content_id="", written="old")
+        settings = dict(v=1, settings={"PHP_INI": "memory"}, secrets=[])
+        base = enroll("example", build, settings, "db-1", "release-1", "7.2",
+                      shared["manifest"]["packages"])
+        expected = plan(base, digest(base), shared["changes"])
+        with tempfile.TemporaryDirectory() as tmp:
+            record = pathlib.Path(tmp) / "inputs.json"
+            config = pathlib.Path(tmp) / "settings.json"
+            record.write_text(json.dumps(attach(build, base)))
+            config.write_text(json.dumps(settings))
+            script = pathlib.Path(__file__).resolve().parents[1] / "build_inputs.py"
+            result = subprocess.run(["python3", "-I", str(script), "manifest-read",
+                                     str(record), str(config)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            recovered = json.loads(result.stdout)
+            self.assertEqual(recovered, base)
+            self.assertEqual(plan(recovered, digest(recovered), shared["changes"]), expected)
+            self.assertEqual(expected["changes"], shared["expected_changes"])
+            changed = dict(recovered, base_release="release-2")
+            with self.assertRaisesRegex(ValueError, "stale"):
+                plan(changed, expected["base_revision"], shared["changes"])
+
+    def test_recovery_rejects_incomplete_and_mismatched_release(self):
+        inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="",
+                      IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="",
+                      SUITE="", THEME_SUITE="")
+        build = dict(v=1, inputs=inputs, engine="", build="r1")
+        settings = dict(v=1, settings={}, secrets=[])
+        base = enroll("example", build, settings, "db", "r1", "wp", [package("plugin", "alpha")])
+        incomplete = copy.deepcopy(base)
+        del incomplete["build_inputs"]["inputs"]["THEMES"]
+        saved = attach(incomplete["build_inputs"], incomplete)
+        with self.assertRaisesRegex(ValueError, "inputs"):
+            restore(saved, settings)
+        stale = dict(base, base_release="r0")
+        with self.assertRaisesRegex(ValueError, "release"):
+            restore(attach(build, stale), settings)
+        self.assertEqual(restore(attach(build, base), settings), base)
+
+    def test_recovery_requires_original_archive_not_site_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            original = root / "alpha.zip"
+            snapshot = root / "site.zip"
+            with zipfile.ZipFile(original, "w") as z:
+                z.writestr("alpha/main.php", "original")
+            with zipfile.ZipFile(snapshot, "w") as z:
+                z.writestr("wordpress/wp-content/plugins/alpha/main.php", "original")
+            pkg = dict(package("plugin", "alpha"), sha256=hashlib.sha256(original.read_bytes()).hexdigest())
+            key = ("plugin", "alpha")
+            self.assertTrue(verify_release(snapshot, [pkg], {key: original}))
+            original.unlink()
+            with self.assertRaisesRegex(ValueError, "original archive required"):
+                verify_release(snapshot, [pkg], {key: original})
+            with self.assertRaisesRegex(ValueError, "original archive required"):
+                verify_release(snapshot, [pkg], {})
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                verify_release(snapshot, [pkg], {key: snapshot})
+
     def test_carry_forward_only_unchanged_inputs(self):
         inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="",
                       IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="",
@@ -146,7 +223,7 @@ class ManifestTest(unittest.TestCase):
         inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="",
                       IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="",
                       SUITE="", THEME_SUITE="")
-        build = dict(v=1, inputs=inputs, engine="engine-1")
+        build = dict(v=1, inputs=inputs, engine="engine-1", build="release")
         settings = dict(v=1, settings={}, secrets=[])
         manifest = enroll("example", build, settings, "db", "release", "wp",
                           [package("plugin", "alpha")])
