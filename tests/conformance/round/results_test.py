@@ -227,14 +227,43 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 
 
 class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README and docs/results.md (pagefeather#3027)
+    def generate(self, readme, results):
+        """The README block the ONE generator (tests/ci/readme_conformance.py) writes for this marker and these rows, on copies; the same script and runs folder apply_readme uses."""
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            rp, sp = os.path.join(d, "README.md"), os.path.join(d, "results.md")
+            with open(rp, "w") as f:
+                f.write(readme)
+            with open(sp, "w") as f:
+                f.write(results)
+            r = subprocess.run([sys.executable, "-I", os.path.join(REPO_ROOT, "tests", "ci", "readme_conformance.py"), "--runs", os.path.join(REPO_ROOT, "docs", "results", "runs"), rp, sp],
+                               capture_output=True, text=True, timeout=120, cwd=d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(rp) as f:
+                return f.read()
+
     def setUp(self):
-        # Start from the real files, minus the round tag: once a full round lands, main holds #2548 in the marker and in docs/results.md (a no-op today).
+        # Start from the real files, minus the round tag and its rows. Once a full round lands, main holds #2548 in the marker, in docs/results.md AND in the README block, so the block of the
+        # stripped marker is regenerated here, not copied (pagefeather#3171: the copy kept the #2548 cells under a marker without #2548, and COLLECT's results PR for round cq23hy failed).
         readme = open(os.path.join(REPO_ROOT, "README.md")).read()
         m = re.search(r"<!-- conformance:begin run=([^ ]+) -->", readme)
         tags = [t for t in m.group(1).split(",") if t != "#2548"]
-        self.readme = readme.replace(m.group(0), "<!-- conformance:begin run=%s -->" % ",".join(tags), 1)
+        readme = readme.replace(m.group(0), "<!-- conformance:begin run=%s -->" % ",".join(tags), 1)
         results = open(os.path.join(REPO_ROOT, "docs", "results.md")).read()
         self.results = "\n".join(l for l in results.split("\n") if not l.startswith("| #2548 "))
+        self.readme = self.generate(readme, self.results)
+
+    def test_the_stripped_baseline_is_a_fixed_point_of_the_generator(self):   # pagefeather#3171
+        self.assertEqual(self.generate(self.readme, self.results), self.readme)
+
+    def test_the_readme_collect_wrote_is_a_fixed_point_of_the_generator(self):   # pagefeather#3171: a marker that keeps an older run covering the same cells as the new round
+        rows, _ = R.build_rows(INFO)
+        results = R.apply_rows(self.results, rows)
+        out = R.apply_readme(self.readme, results)
+        self.assertNotEqual(out, self.readme)
+        self.assertEqual(self.generate(out, results), out)   # regenerating what COLLECT wrote gives the same bytes
+        self.assertEqual(R.apply_readme(out, results), out)
 
     def test_canary_rows_leave_the_readme_unchanged(self):
         new = R.apply_rows(self.results, CANARY)
