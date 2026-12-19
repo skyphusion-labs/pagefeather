@@ -286,18 +286,18 @@ PYFIX
 python3 -I "$HERE/../build_inputs.py" manifest-retain "$M/inputs.json" "$M/record.json" > "$M/retained.json"
 mv "$M/retained.json" "$M/record.json"
 python3 -I "$HERE/../build_inputs.py" put "$B" "$M/record.json"
-carry_package_manifest "$B" "$M"; check "enrolled inventory carries to the new build" "$?" 0
+carry_package_manifest "$B" "$M" example db-ref; check "enrolled inventory carries to the new build" "$?" 0
 python3 -I "$HERE/../build_inputs.py" get "$B" "$M/read.json"
-python3 -I "$HERE/../build_inputs.py" manifest-read "$M/read.json" "$M/settings-rec.json" > "$M/read-manifest.json"
+python3 -I "$HERE/../build_inputs.py" manifest-read "$M/read.json" "$M/settings-rec.json" example db-ref > "$M/read-manifest.json"
 check "the stored inventory verifies" "$?" 0
 check "the stored inventory names the new release" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_release"])' "$M/read-manifest.json")" r2
 cp "$M/settings-rec.json" "$M/settings-original.json"
 cp "$M/changed.json" "$M/settings-rec.json"
-carry_package_manifest "$B" "$M" 2>"$M/error"; check "changed settings refuse carry" "$?" 1
+carry_package_manifest "$B" "$M" example db-ref 2>"$M/error"; check "changed settings refuse carry" "$?" 1
 python3 -I "$HERE/../build_inputs.py" get "$B" "$M/after.json"
 check "refusal leaves the stored record intact" "$(cmp -s "$M/read.json" "$M/after.json"; echo $?)" 0
 cp "$M/settings-original.json" "$M/settings-rec.json"
-( unset WFP_S3_SECRET; carry_package_manifest "$B" "$M" ) 2>"$M/error"
+( unset WFP_S3_SECRET; carry_package_manifest "$B" "$M" example db-ref ) 2>"$M/error"
 check "a failed storage write propagates" "$?" 1
 python3 -I "$HERE/../build_inputs.py" get "$B" "$M/after.json"
 check "failed write leaves the stored record intact" "$(cmp -s "$M/read.json" "$M/after.json"; echo $?)" 0

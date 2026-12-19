@@ -390,7 +390,7 @@ update_one_inner() {
     fi
     record_settings "$bucket" "$WDIR" || { echo "site $s: UPDATED, but its settings were NOT recorded (#558): run the update again with the same settings" >&2; rec_rc=1; }
     if [ "$rec_rc" = 0 ] && [ "${BUILD-}" != 0 ]; then
-      carry_package_manifest "$bucket" "$WDIR" || { echo "site $s: UPDATED, but the package inventory needs verification. The previous inventory was retained." >&2; rec_rc=1; }
+      carry_package_manifest "$bucket" "$WDIR" "$s" "${WFP_MANIFEST_DATABASE_REF:-}" || { echo "site $s: UPDATED, but the package inventory needs verification. The previous inventory was retained." >&2; rec_rc=1; }
     fi
     # The rollback artifact of the build now live (#466), also when the record failed: the code is
     # live either way. Keeps this one and $rollback.
