@@ -259,7 +259,7 @@ def validate_out(obj):
     """The artifact is data. Every field is re-checked by a fixed schema; any odd byte refuses the whole artifact (fixed code, no echo)."""
     if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures"}:
         raise ValueError("OUT_SHAPE")
-    if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused") or not isinstance(obj.get("closed"), bool):
+    if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused", "stopped") or not isinstance(obj.get("closed"), bool):
         raise ValueError("OUT_STATUS")
     if not isinstance(obj["tag"], str) or not re.fullmatch(r"cq[a-z0-9]{4}|\?", obj["tag"]):
         raise ValueError("OUT_TAG")

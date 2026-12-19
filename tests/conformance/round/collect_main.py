@@ -67,9 +67,9 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
         code = code if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= 40 else "COLLECT_ERROR"
         sub = getattr(e, "subject", None)
         sub = sub if isinstance(sub, str) and K.STEM_RE.fullmatch(sub) else ""   # the box stem a refusal names (#3256): only a string of the stem shape, never box data
-        write_out(out_dir, {"status": "record_bad", "tag": "?", "codes": [code], "rows": [], "closed": False,
-                            "issues": [{"title": "conformance COLLECT stopped", "code": code,
-                                        "body": "COLLECT stopped with code %s%s. A round may be open; teardown is retried by the next scheduled run.\n" % (code, (" at box " + sub) if sub else "")}]})
+        write_out(out_dir, {"status": "stopped", "tag": "?", "codes": [code], "rows": [], "closed": False,
+                            "issues": [{"title": "conformance COLLECT stopped: " + code, "code": code,
+                                        "body": "COLLECT stopped with code %s%s. A round may be open; the again job dispatches the next pass in about 13 minutes, and the chain goes on until a pass closes the round.\n" % (code, (" at box " + sub) if sub else "")}]})
         print("COLLECT STOPPED %s%s" % (code, (" box " + sub) if sub else ""))
         return 1
     write_out(out_dir, out)
@@ -184,8 +184,9 @@ def flag(in_dir):
     print("work=%s" % ("yes" if out["issues"] or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))) else "no"))
     # run_collect sets status "open" only after the record verified (collect.run_collect). A verified open round always needs another pass,
     # even if cloud exits 1 for LEFTOVERS_PAST_DEADLINE. The again job uses always() so it can dispatch after that failure.
+    # `stopped` (a pass that raised, for example a state refused at save or an R2 5xx) also dispatches again: the cron proved not to fire, so a stop must not end the chain, and the next pass tears down past the deadline (#3259).
     # Every other status (no_round, closed, record_bad, pin_refused) ends the chain: a refusal cannot close a round, and the cron and the MUST 28 alert cover it (#2850).
-    again = out["status"] == "open" and not out["closed"]
+    again = (out["status"] == "open" and not out["closed"]) or out["status"] == "stopped"
     print("again=%s" % ("yes" if again else "no"))
     return 0
 
