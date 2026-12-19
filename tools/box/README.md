@@ -18,10 +18,13 @@ export BOX_OUTPUTS="result.json run.log"          # files the job writes to /roo
 python3 -I tools/box/box.py create  <run> job.sh --creds   # BOX_CREDS_FILE=creds.env also checks its values against the user-data
 python3 -I tools/box/box.py release <run> creds.env        # exit 0 only when the box read them AND the object is 404
 python3 -I tools/box/box.py status  <run>                  # started / build-done / creds-read / wants-creds2 / creds2-read / done / FAILED
+python3 -I tools/box/box.py wait    <run> [--timeout S] [--interval S]   # exit 0 on done, 1 on FAILED, 3 on timeout; one line
 python3 -I tools/box/box.py fetch   <run> <out-dir>
 python3 -I tools/box/box.py destroy <run>                  # exit 0 only when both read back gone
 ```
 
+- The whole sequence is `create`, `wait`, `fetch`, `destroy` (with `release` between `create` and `wait` for a `--creds` run). Use `wait`, not a match on the `status` text: `status` prints a line for EVERY marker, so `done False` and `FAILED False` (marker not there) contain the words `done` and `FAILED` and match a loose pattern on the first poll. `wait` reads only the `done` and `FAILED` markers, the way `status` does (a marker is there only when its HEAD reads 200), and prints one final line. Exit 0 and `wait <run>: done`; exit 1 and `wait <run>: FAILED` (a box with both markers is a FAILED one); exit 3 and `wait <run>: timeout after <S>s, last HEAD done=<n> FAILED=<n>`; exit 2 for a bad argument. `--timeout` defaults to 18000 seconds (5 h) and `--interval` to 30. Run `fetch` after exit 0 or 1 (whatever a FAILED box measured still ships); after exit 3 read `status` before you decide, and always finish with `destroy`.
+- `fetch` saves each object of the run in `<out-dir>` with `/` turned into `_`, so the job's `out/out.tgz` is saved as `<out-dir>/out_out.tgz` and `box.log` as `<out-dir>/box.log`.
 - `<run>` is letters, digits and dashes. The box is labelled `pfbox-<run>`. Its ids go to `$BOX_STATE_DIR` (default `~/scratch/box/<run>`, mode 700).
 - Results go to `box/<run>/` in the bucket: the markers, `box.log`, and `out/<name>`.
 - Mint the R2 results key before you run `create`. Before it allocates a firewall or box, `create` writes a small test object, checks it, deletes it and checks that it is gone. If the check returns HTTP 403, confirm that the key has access to the results bucket. If the key is new, wait briefly and retry `create`.

@@ -24,6 +24,12 @@
                                                 `progress ...` from progress.json (the job puts it every 60 s: state, cfg, cell, elapsed, requests, 5xx, aborts,
                                                 client errors, age, a stop reason). A missing or unreadable object prints `progress none` or `progress unreadable`;
                                                 a lead's watcher stops on `state=stopped`, `state=cell-stopped` or a `stop=` field (#2571).
+  box.py wait    <run> [--timeout S] [--interval S]
+                                                poll the `done` and `FAILED` markers (only those two, read exactly as `status` reads them: a marker is there only
+                                                when its HEAD is 200) every --interval seconds (default 30) for at most --timeout seconds (default 18000, 5 h).
+                                                Exit 0 and the line `wait <run>: done` once `done` is there; exit 1 and `wait <run>: FAILED` once `FAILED` is there
+                                                (FAILED wins when both are); exit 3 and `wait <run>: timeout ...` (the last HEAD status of each marker) when neither
+                                                came in time; exit 2 for a bad argument. One line on stdout, nothing else. It reads markers only, it never fetches or destroys.
   box.py fetch   <run> <out-dir>                download the box's outputs
   box.py destroy <run>                          delete the instance, then the firewall; read both back gone; read the creds
                                                 objects (creds and creds2; delete any that is there) and fail unless each reads 404;
@@ -479,6 +485,23 @@ def run_markers(st, key):
     return [m for m in MARKERS if st.head("%s/%s" % (key, m)) != 404]
 
 
+def wait_run(st, key, timeout_s, interval_s, sleep=time.sleep, clock=time.monotonic):
+    """Poll the `done` and `FAILED` markers until one is there or timeout_s has passed. Returns (exit code, the one final line): 0 done, 1 FAILED, 3 timeout.
+    A marker is there only when its HEAD reads 200, exactly as `status` prints `<marker> True` (so a 403, a 5xx or a network error is NOT a marker, and the
+    timeout line shows the last status of each). A line that merely contains the word done, such as `done False`, is never read: no text is parsed.
+    FAILED is read first, so a box with both markers is a failure. The markers are checked once before the limit is tested, so a timeout of 0 is one look."""
+    deadline = clock() + timeout_s
+    while True:
+        failed, done = st.head("%s/FAILED" % key), st.head("%s/done" % key)
+        if failed == 200:
+            return 1, "wait %s: FAILED" % key.split("/")[-1]
+        if done == 200:
+            return 0, "wait %s: done" % key.split("/")[-1]
+        if clock() + interval_s > deadline:
+            return 3, "wait %s: timeout after %ss, last HEAD done=%s FAILED=%s (neither marker is there)" % (key.split("/")[-1], timeout_s, done, failed)
+        sleep(interval_s)
+
+
 def key_active_error(st, key, wait_s=120, poll_s=5, sleep=time.sleep, clock=time.monotonic):
     """A fresh R2 key answers 401 for a short while after it is minted, and run_markers would then read every marker as present (a run name used
     before), which names the wrong cause and burns a single-use name (box w7b). Wait, bounded, until a HEAD of <key>/keyprobe (never written by a run)
@@ -839,6 +862,16 @@ def main(argv):
         for m in MARKERS: print(m, st.head("%s/%s" % (key, m)) == 200)  # build-done is set only by --creds-late
         print(progress_line(st, key))
         return 0
+    if cmd == "wait":
+        flags = argv[3:]; vals = {"--timeout": 18000, "--interval": 30}
+        while flags:
+            if flags[0] not in vals or len(flags) < 2 or not re.fullmatch(r"[0-9]{1,6}", flags[1]):
+                print("usage: box.py wait <run> [--timeout S] [--interval S] (whole seconds): refused", file=sys.stderr); return 2
+            vals[flags[0]] = int(flags[1]); flags = flags[2:]
+        if vals["--interval"] < 1:
+            print("--interval must be at least 1 second: refused", file=sys.stderr); return 2
+        rc, line = wait_run(st, key, vals["--timeout"], vals["--interval"])
+        print(line); return rc
     if cmd == "fetch":
         outputs = os.environ.get("BOX_OUTPUTS", CONFORMANCE_OUTPUTS)
         why = outputs_error(outputs)

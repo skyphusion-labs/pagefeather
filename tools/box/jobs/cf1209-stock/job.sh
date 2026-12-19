@@ -11,6 +11,14 @@
 #   sed -i 's/^PF_SHA=__PF_SHA__$/PF_SHA=<40 hex>/' job.sh      (GNU sed; on macOS: sed -i '' ...)     grep -n '^PF_SHA=' job.sh
 # Anything that is not 40 lower-case hex (the placeholder included) ends the job at once, exit 9, with STOP.txt.
 #
+# Whole operator sequence (run name <run>, state in $BOX_STATE_DIR; the R2 results key and VULTR_API_KEY are minted and exported first, see tools/box/README.md):
+#   export BOX_OUTPUTS="out.tgz STOP.txt?"                          (the default for a job that names out.tgz)
+#   python3 -I tools/box/box.py create  <run> job.sh                (NO --creds: this job reads none)
+#   python3 -I tools/box/box.py wait    <run> --timeout 18000       (exit 0 on done, 1 on FAILED, 3 on timeout; match NOTHING in the `status` text:
+#                                                                    `done False` and `FAILED False` are lines of a box that is still running)
+#   python3 -I tools/box/box.py fetch   <run> <out-dir>             (after exit 0 or 1; the box's out/out.tgz is saved as <out-dir>/out_out.tgz, box.log as box.log, STOP.txt as out_STOP.txt)
+#   python3 -I tools/box/box.py destroy <run>                       (always, also after exit 1 or 3; exit 0 only when the instance and the firewall read back gone)
+#
 # Outputs: BOX_OUTPUTS="out.tgz STOP.txt?". /root/out stays EMPTY until the end: every file is written to /root/stage, which is
 # redacted (redact.py --enforce), scanned with a positive control first (scan.py check), tarred, and the tar is extracted and
 # scanned again. A failed redact or scan leaves only STOP.txt (exit 20 or more). Traces never leave the box.

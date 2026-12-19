@@ -1507,6 +1507,13 @@ MUTANTS = (
     ("P-names", "create asks for no progress.json put url", '["box.log", "progress.json"]', '["box.log"]'),
     ("P-ud-cfg", "the user-data makes no progress.cfg", '"printf \'url = \\"%%s\\"\\\\nupload-file = \\"/root/progress.json\\"\\\\n\' %s >> /root/progress.cfg" % _sh(puts["progress.json"])] if "progress.json" in puts else []', '"true"] if False else []'),
     ("P-ud-mode", "progress.cfg is not 0600", '": > /root/progress.cfg; chmod 600 /root/progress.cfg"', '": > /root/progress.cfg; chmod 644 /root/progress.cfg"'),
+    ('P-wait-notdone', 'wait takes any HEAD but 404 for done (a 403 reads as done)', '        if done == 200:\n', '        if done != 404:\n'),
+    ('P-wait-notfailed', 'wait takes any HEAD but 404 for FAILED', '        if failed == 200:\n', '        if failed != 404:\n'),
+    ('P-wait-order', 'wait reads done before FAILED (a box with both is done)', '        if failed == 200:\n', '        if failed == 200 and done != 200:\n'),
+    ('P-wait-failed-rc', 'wait exits 0 on FAILED', 'return 1, "wait %s: FAILED"', 'return 0, "wait %s: FAILED"'),
+    ('P-wait-timeout-rc', 'wait exits 0 on timeout', 'return 3, "wait %s: timeout', 'return 0, "wait %s: timeout'),
+    ('P-wait-overrun', 'wait sleeps past its limit', '        if clock() + interval_s > deadline:', '        if clock() > deadline:'),
+    ('P-wait-interval', 'wait accepts an interval of 0', '        if vals["--interval"] < 1:', '        if False:'),
     ("PB-ca", "prebox accepts a 32 hex CA id", '        if not CA_UUID.fullmatch(env["HD_CA_CERT_ID"]):', "        if False:"),
     ("PB-wfp", "prebox token-check never asks for --wfp", 'wfp = ["--wfp"] if any(c.startswith("wa-") for c in configs) else []', "wfp = []"),
     ("PB-caid", "prebox token-check never reads the CA id", '(["--ca-id", ca] if ca else [])', "[]"),
@@ -1537,6 +1544,7 @@ ROUTES = {
         "P-gate", "P-age", "P-sha", "P-run", "P-configs", "P-bypass-log", "P-bypass-reason", "P-status-404", "P-status-json", "P-status-clean", "P-names",
         "P-ud-cfg", "P-ud-mode", "PB-ca", "PB-wfp", "PB-caid", "PB-rm-marker", "PB-token-del", "PB-verify-del", "PB-inv", "CH-fetch-file", "CH-groups",
         "CH-account", "CH-life", "CH-policy-del", "CH-build-failed", "CH-ip", "CH-old-cap", "PB-limit-create", "PB-limit-verify",
+        "P-wait-notdone", "P-wait-notfailed", "P-wait-order", "P-wait-failed-rc", "P-wait-timeout-rc", "P-wait-overrun", "P-wait-interval",
     ),
     "core": (
         "M-r2-retry", "M-r2-start-gate", "M-r2-probe", "M-gate", "M-late-flag", "M-kill", "M-meta", "M-userdata-read", "M-root-read", "M-release-gate",
@@ -1556,9 +1564,9 @@ ROUTES = {
 # The pin (ernst TM-CT1216-6): how many mutants run and the sha256 of their sorted names, one line per name. A change to the table (a mutant added,
 # dropped or renamed) must change this line in the SAME PR, so a dropped mutant is a red check and the edit is the reviewed act (same pattern as
 # NIGHTLY_SHA256 in tests/ci/ci_split.py). The expected count is also derived from the table itself (len of todo), never typed twice.
-MUTANT_PIN = (132, "d47a3c59085d5a20565de59bf68d0659a69d4fd3149d583b060424b69e31a364")
+MUTANT_PIN = (139, "b3ae3a8235052e1449d8f9dbc06e29e2439ad35271ab5fc9c1eff24e37e31787")
 # The shards (#2691): which mutants each ci-box part runs. EXPLICIT lists, so a part is a plain read of this table and never a computed split. Part 1 (it carries the s2
-# suites, np1209 shard A and prebox) runs 4 core-routed mutants, part 2 (np1209 shard B and cf1209) runs the 30 prebox-routed mutants, part 3 (mr1214) runs the other 98
+# suites, np1209 shard A and prebox) runs 4 core-routed mutants, part 2 (np1209 shard B and cf1209) runs the 37 prebox-routed mutants, part 3 (mr1214) runs the other 98
 # core-routed ones. The core-routed mutants are 2678 of the 2774 mutant seconds (median of 5 runs, 2026-12-16); the 4 of part 1 are about 120 of them. The gate below proves the lists are
 # a partition of the table: a mutant in no shard, in two, or a name that is not in the table is a red check in every part, and a part run asserts it ran exactly its list.
 SHARDS = {
@@ -1568,7 +1576,8 @@ SHARDS = {
     "2": (
         "P-gate", "P-age", "P-sha", "P-run", "P-configs", "P-bypass-log", "P-bypass-reason", "P-status-404", "P-status-json", "P-status-clean", "P-names",
         "P-ud-cfg", "P-ud-mode", "PB-ca", "PB-wfp", "PB-caid", "PB-rm-marker", "PB-token-del", "PB-verify-del", "PB-inv", "CH-fetch-file", "CH-groups",
-        "CH-account", "CH-life", "CH-policy-del", "CH-build-failed", "CH-ip", "CH-old-cap", "PB-limit-create", "PB-limit-verify"
+        "CH-account", "CH-life", "CH-policy-del", "CH-build-failed", "CH-ip", "CH-old-cap", "PB-limit-create", "PB-limit-verify",
+        "P-wait-notdone", "P-wait-notfailed", "P-wait-order", "P-wait-failed-rc", "P-wait-timeout-rc", "P-wait-overrun", "P-wait-interval"
     ),
     "3": (
         "M8-sweep-ctl", "M8-sweep", "M-r2-probe",

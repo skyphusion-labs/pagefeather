@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of the fail-fast tools of tools/box (#2571): the pre-box check (prebox.py), the create gate and `status` progress line (box.py), and the chain (chain.py).
+"""Tests of the fail-fast tools of tools/box (#2571): the pre-box check (prebox.py), the create gate `status` progress line and `wait` (box.py), and the chain (chain.py).
   python3 -I tools/box/tests/prebox-test.py          (box-test.py runs it, so CI does; it needs nothing outside tools/box)
 No network, no Cloudflare, no Vultr, no Azure: lat_cf.py, the mint and delete commands, box.py's R2 and `az` are stand-ins written to a temp dir. They prove the
 decision paths (what each step does with a pass and with a refusal), never the live call: the first real run is the proof. Every guard has a control that PASSES
@@ -131,6 +131,63 @@ with contextlib.redirect_stdout(out):
     rc = box.main(["box.py", "status", "mr1214l-w5"])
 del os.environ["BOX_STATE_DIR"]; box._env_s3 = saved_env
 check("status through main: exit 0, every marker line, then the `progress none` line", (rc, out.getvalue().splitlines()[-1]), (0, "progress none (no progress.json yet)"))
+
+# ---- 3b. `wait` (#3142): exit 0 on `done`, 1 on `FAILED`, 3 on timeout, one final line, markers read as `status` reads them (HEAD 200), never text
+class Clock:  # a fake clock: sleep moves it, so no test waits
+    def __init__(self): self.t, self.slept = 1000.0, []
+    def now(self): return self.t
+    def sleep(self, s): self.slept.append(s); self.t += s
+class WaitSt:  # HEAD answers per marker from a script (a list: one answer per poll, the last repeats), 404 for a marker with no script
+    def __init__(self, **script): self.script, self.n, self.heads = script, {}, []
+    def head(self, k):
+        m = k.rsplit("/", 1)[1]; self.heads.append(m)
+        seq = self.script.get(m.replace("-", "_"), [404]); i = self.n.get(m, 0); self.n[m] = i + 1
+        return seq[min(i, len(seq) - 1)]
+def wait_via(st, timeout=100, interval=10):
+    ck = Clock(); rc, line = box.wait_run(st, "box/w1", timeout, interval, sleep=ck.sleep, clock=ck.now); return rc, line, ck
+rc, line, ck = wait_via(WaitSt(done=[404, 404, 200]))
+check("wait control: `done` appears on the third poll: exit 0, one line `wait w1: done`, two sleeps of the interval", (rc, line, ck.slept), (0, "wait w1: done", [10, 10]))
+rc, line, ck = wait_via(WaitSt(FAILED=[404, 200]))
+check("wait: `FAILED` appears on the second poll: exit 1 and the line `wait w1: FAILED`", (rc, line, ck.slept), (1, "wait w1: FAILED", [10]))
+rc, line, ck = wait_via(WaitSt(done=[200], FAILED=[200]))
+check("wait: both markers there: FAILED wins (exit 1), a box that failed is never read as done", (rc, line), (1, "wait w1: FAILED"))
+rc, line, ck = wait_via(WaitSt(), timeout=100, interval=30)
+check("wait RED: neither marker ever comes: exit 3, `timeout`, the last status of each marker is in the line, and the clock ran to the limit but not past it",
+      (rc, line.startswith("wait w1: timeout after 100s"), "done=404 FAILED=404" in line, sum(ck.slept)), (3, True, True, 90))
+rc, line, ck = wait_via(WaitSt(), timeout=0)
+check("wait: --timeout 0 is one look, then exit 3 with no sleep", (rc, ck.slept), (3, []))
+rc, line, ck = wait_via(WaitSt(done=[0]), timeout=0)
+check("wait RED (the lead's trap, 2026-12-19): the marker that is not there (`done False`, HEAD not 200) does NOT end the wait: timeout, not done", (rc, "timeout" in line), (3, True))
+rc, line, ck = wait_via(WaitSt(done=[403, 500, 0, 404], FAILED=[403, 500, 0, 404]), timeout=30, interval=10)
+check("wait RED (the lead's trap): `done False` and `FAILED False` on every poll (HEAD 403, 500, 0, 404) never end the wait early: it polls to the limit, exit 3, and the line shows the real last status",
+      (rc, len(ck.slept), "done=404 FAILED=404" in line), (3, 3, True))
+rc, line, ck = wait_via(WaitSt(done=[404, 404, 404, 404, 200]), timeout=30, interval=10)
+check("wait RED: a `done` that arrives after the limit is a timeout (exit 3), not done", (rc, "timeout" in line), (3, True))
+rc, line, ck = wait_via(WaitSt(done=[404, 404, 404, 200]), timeout=30, interval=10)
+check("wait control: a `done` that arrives at the last poll of the limit is done (exit 0)", (rc, line), (0, "wait w1: done"))
+st_ = WaitSt(done=[200]); wait_via(st_)
+check("wait reads the markers only: HEADs of FAILED and done, nothing else (no get, no put, no delete on this store)", sorted(set(st_.heads)), ["FAILED", "done"])
+class WaitMain:  # the command through main: markers by name, the store answers HEAD only
+    def __init__(self, got): self.got = got
+    def head(self, k): return 200 if k.rsplit("/", 1)[1] in self.got else 404
+def run_wait(got, *args):
+    out, err = io.StringIO(), io.StringIO()
+    box._env_s3 = lambda: WaitMain(got); os.environ["BOX_STATE_DIR"] = tmp()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = box.main(["box.py", "wait", "mr1214l-w5"] + list(args))
+    finally:
+        del os.environ["BOX_STATE_DIR"]; box._env_s3 = saved_env
+    return rc, out.getvalue(), err.getvalue()
+rc, o, e = run_wait({"started", "done"}, "--timeout", "5", "--interval", "1")
+check("wait through main: `done` is there: exit 0, exactly one stdout line `wait mr1214l-w5: done`, nothing on stderr", (rc, o, e), (0, "wait mr1214l-w5: done\n", ""))
+rc, o, e = run_wait({"started", "FAILED"}, "--timeout", "5", "--interval", "1")
+check("wait through main: `FAILED` is there: exit 1, one line", (rc, o), (1, "wait mr1214l-w5: FAILED\n"))
+rc, o, e = run_wait({"started", "build-done"}, "--timeout", "0")
+check("wait through main RED: only started and build-done are there: exit 3, one `timeout` line (a marker name that merely contains `done` is not `done`)", (rc, len(o.splitlines()), o.startswith("wait mr1214l-w5: timeout")), (3, 1, True))
+for bad in (("--timeout",), ("--timeout", "x"), ("--timeout", "-1"), ("--timeout", "0", "--interval", "0"), ("--bogus", "1"), ("--timeout", "5", "extra")):
+    rc, o, e = run_wait({"done"}, *bad)
+    check("wait RED: the bad argument %r is refused (exit 2), nothing is polled, nothing on stdout" % (bad,), (rc, o, "refused" in e), (2, "", True))
 
 # ---- 4. the user-data holds the progress url in a root-only curl -K file, nowhere else
 puts = {n: "https://r2.example/%s?X-Amz-Signature=sig%s" % (n, n) for n in ("started", "build-done", "creds-read", "done", "FAILED", "box.log", "progress.json", "out/out.tgz")}
