@@ -26,6 +26,21 @@ Approach B now uses HostlessWP's Workers Free design (issue #28, [approach-b.md]
 
 Approach A's userland mysqli (issue #29, `runtime/php/hyperdrive-mysqli.php`) follows HostlessWP `runtime/php/hostlesswp-mysqli.php` at `739e8e7`, GPL-2.0-or-later. The design is from it: a `mysqli` and a `mysqli_result` class in PHP for `$wpdb->dbh`, the procedural `mysqli_*` functions as thin wrappers, and every query on the same Worker bridge as `wpdb`. Ours runs on approach A's bridge (`skyphusion_hd_run()`, with the sql_mode handling of a strict server), turns `mysqli_report()` into exceptions as PHP 8.1 does, and leaves out prepared statements. HostlessWP also sends string literals that are not UTF-8 as hex literals; approach A does the same since issue #79 (`runtime/php/hyperdrive-literals.php`). Before, it stored such bytes doubled.
 
+## MonPress
+
+Repository: [saadkamal/monpress](https://github.com/saadkamal/monpress). GPL-2.0-or-later, the same licence as ours. Created 2026-12-09. Read on 2026-12-19 at commit `17088c0` (16 commits). MonstarX runs it as a hosted service on Workers for Platforms.
+
+- Stock WordPress on PHP 8.3 in WebAssembly, in one Durable Object per site, with one Worker script per site. Its README credits "ideas documented by Pagefeather and HostlessWP" and says it uses no code from either.
+- The data is WordPress's own SQLite file plus uploads, in 32 KB blocks in the object's storage, saved in one synchronous transaction after each request and before any outbound request (`src/file-store.ts`). PHP runs one unit of work at a time per site (`src/site.ts` `exclusive()`).
+- Code packs are copied once into the object's storage and read lazily, file by file, so a page is not a pack subrequest (`src/pack-store.ts`, `src/lazy-fs.ts`).
+- Plugins install from wp-admin into a chunked code store, after a host-side check of the session, capability and nonce (`src/admin-plugins.ts`, `src/php/plugin-permission.php`). We prototyped the same store in #2779; #458 stays in effect.
+- A source-site plugin on WordPress.org, Migrate to MonPress, packages a site for import into a fresh private site.
+- On a cross-origin redirect, outbound HTTP drops cookies, authorization and other custom headers.
+
+It publishes no WooCommerce, conformance or load figures. Its memory figure (64 MiB of WebAssembly memory through 9 wp-admin screens) is for core and Twenty Twenty-Five only.
+
+Issues that take its ideas: #3176 (packs in Durable Object storage), #3177 (one request at a time, one commit), #3178 (migration plugin), #3179 (credentials on a cross-origin redirect), #3180 (the #2779 pilot gaps). Any code we copy keeps its copyright notice. Thank you, MonPress.
+
 ## EmDash
 
 Cloudflare released EmDash 0.1 on 2026-04-01. It is a new CMS in TypeScript on Astro that runs on Workers. It is **not WordPress**. It imports WordPress content from a WXR export. It is here because people compare it with WordPress on Cloudflare, and so with Pagefeather.
