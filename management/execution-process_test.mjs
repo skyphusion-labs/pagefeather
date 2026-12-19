@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { execute } from './execution.mjs';
+
+test('isolated Node results, malformed output and timeout', async () => {
+  const entry = fileURLToPath(new URL('./execution-fixture.mjs', import.meta.url));
+  const node = Deno.env.get('PF_TEST_NODE') || '/usr/bin/env';
+  // Resolve node through the test environment, without using a shell.
+  const resolved = node === '/usr/bin/env'
+    ? (await new Deno.Command('/usr/bin/which', { args: ['node'] }).output()).stdout
+    : new TextEncoder().encode(node);
+  const executable = new TextDecoder().decode(resolved).trim();
+  const run = (mode, timeout = 5000) => execute({
+    node: executable, entry, args: [mode], cwd: Deno.cwd(), env: {}, timeout,
+  });
+  const results = await Promise.all(['0', '1', '2', '3'].map(mode => run(mode)));
+  assert.deepEqual(results.map(item => item.result.code), [0, 1, 2, 3]);
+  assert.equal((await run('bad')).kind, 'unknown');
+  assert.equal((await run('wait', 50)).kind, 'unknown');
+});
