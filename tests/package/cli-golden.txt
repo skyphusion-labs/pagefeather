@@ -24,9 +24,6 @@ commands:
   wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
-  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
-  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
-  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
 
   --version  print the version
 
@@ -55,9 +52,6 @@ commands:
   wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
-  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
-  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
-  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
 
   --version  print the version
 
@@ -86,9 +80,6 @@ commands:
   wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
-  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
-  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
-  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
 
   --version  print the version
 
@@ -117,9 +108,6 @@ commands:
   wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
-  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
-  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
-  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
 
   --version  print the version
 
@@ -165,9 +153,6 @@ commands:
   wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
-  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
-  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
-  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
 
   --version  print the version
 
@@ -197,9 +182,6 @@ commands:
   wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
-  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
-  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
-  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
 
   --version  print the version
 
@@ -226,9 +208,6 @@ commands:
   wasmer      operate a private experimental Wasmer Edge site
   preflight   check the Cloudflare account and target of a command before it writes
   worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
-  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
-  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
-  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
 
   --version  print the version
 
@@ -916,73 +895,49 @@ code: 1
 --- out
 
 --- err
-note: "pagefeather site" is now "pagefeather wfp site"; the bare form is removed in 0.6.0
-error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+error: "site" was removed in <VERSION>. Use "pagefeather wfp site".
 
 === ["site","--help"]
-code: 0
+code: 1
 --- out
-usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
---- err
 
+--- err
+error: "site" was removed in <VERSION>. Use "pagefeather wfp site".
 
 === ["site","add"]
 code: 1
 --- out
 
 --- err
-note: "pagefeather site" is now "pagefeather wfp site"; the bare form is removed in 0.6.0
-error: add needs --kind wp (b-dosql) or --kind a (approach A)
+error: "site" was removed in <VERSION>. Use "pagefeather wfp site".
 
 === ["setup"]
-code: 2
+code: 1
 --- out
 
 --- err
-note: "pagefeather setup" is now "pagefeather wfp setup"; the bare form is removed in 0.6.0
-REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
-usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
-env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
-optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
-  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
-Nothing was changed.
+error: "setup" was removed in <VERSION>. Use "pagefeather wfp setup".
 
 === ["setup","--help"]
-code: 0
+code: 1
 --- out
-usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
-env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
-optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
-  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
---- err
 
+--- err
+error: "setup" was removed in <VERSION>. Use "pagefeather wfp setup".
 
 === ["teardown"]
-code: 2
+code: 1
 --- out
 
 --- err
-note: "pagefeather teardown" is now "pagefeather wfp teardown"; the bare form is removed in 0.6.0
-REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
-usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
-env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
-optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
-  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
-Nothing was changed.
+error: "teardown" was removed in <VERSION>. Use "pagefeather wfp teardown".
 
 === ["teardown","--help"]
-code: 0
+code: 1
 --- out
-usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
-env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
-optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
-  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
-  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
---- err
 
+--- err
+error: "teardown" was removed in <VERSION>. Use "pagefeather wfp teardown".
 
 === ["onboard"]
 code: 2

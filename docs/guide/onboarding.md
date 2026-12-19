@@ -424,32 +424,32 @@ export CLOUDFLARE_ACCOUNT_ID=... PSCALE_ORG=...
 export PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
 export WFP_SAAS_ZONE_ID=... WFP_SAAS_FALLBACK=fallback.<your SaaS zone>
 
-npx pagefeather@0.4.2 --version
-npx pagefeather@0.4.2 onboard planetscale --name my-store --out onboard.env
-npx pagefeather@0.4.2 setup --zone-name <your SaaS zone>
+npx pagefeather@<version> --version
+npx pagefeather@<version> onboard planetscale --name my-store --out onboard.env
+npx pagefeather@<version> wfp setup --zone-name <your SaaS zone>
 ```
 
-`setup` prints `setup done. WFP_KV_ID=<id>`. Keep that id. Then add the site. `onboard.env` holds `HYPERDRIVE_ID`.
+`wfp setup` prints `setup done. WFP_KV_ID=<id>`. Keep that id. Then add the site. `onboard.env` holds `HYPERDRIVE_ID`.
 
 ```sh
 HYPERDRIVE_ID=$(sed -n 's/^HYPERDRIVE_ID=//p' onboard.env)   # read one value; never `source` onboard.env
-npx pagefeather@0.4.2 site add my-store --kind a --hyperdrive "$HYPERDRIVE_ID" --token-file ./my-store.token
+npx pagefeather@<version> wfp site add my-store --kind a --hyperdrive "$HYPERDRIVE_ID" --token-file ./my-store.token
 ```
 
-`site add` prints the admin address, the user and the password once. Copy the password then. The site is at `https://my-store.<your SaaS zone>/`.
+`wfp site add` prints the admin address, the user and the password once. Copy the password then. The site is at `https://my-store.<your SaaS zone>/`.
 
 To remove the site and its data, first change the PlanetScale token to the remove token. Then:
 
 ```sh
 export WFP_KV_ID=<the id from setup> WFP_NAMESPACE=wp-wfp DELETE_DATABASE=my-store
-npx pagefeather@0.4.2 site remove my-store --delete-data
+npx pagefeather@<version> wfp site remove my-store --delete-data
 ```
 
 With no PlanetScale token, no organization or no confirmation, the command keeps the database. It prints the hand command and exits 3. A database that is kept still bills. When no site is left in the zone, make the shared pieces go away:
 
 ```sh
-npx pagefeather@0.4.2 teardown --zone-name <your SaaS zone>          # a dry run
-npx pagefeather@0.4.2 teardown --zone-name <your SaaS zone> --yes
+npx pagefeather@<version> wfp teardown --zone-name <your SaaS zone>          # a dry run
+npx pagefeather@<version> wfp teardown --zone-name <your SaaS zone> --yes
 ```
 
 Teardown ends with the line `teardown done: every piece was deleted and read back gone.` Exit 3 means it deleted what it may and left the namespace or the site map behind. It refuses while a site is left. It deletes only pieces that carry setup's mark.
