@@ -33,7 +33,7 @@ FAIL_MAX_BYTES = len(FL.SUITE_ARMS) * FL.FR.MAX_NAMES * (2 * FL.FR.MAX_NAME + 3)
 ENDS = ("done", "arm_cut", "transient", "defect", "deadline")
 CODE_RE = re.compile(r"^[A-Z0-9_]{1,40}$")
 ITEM_RE = re.compile(r"^(gone|kept:[A-Z0-9_]{1,40})$")
-ITEM_KEYS = ("token", "instance", "firewall", "azure_rule", "creds", "r2", "cf")
+ITEM_KEYS = ("token", "instance", "firewall", "azure_rule", "creds", "r2", "cf", "boxlog")
 _STATS = ("expected", "unexpected", "skipped", "flaky", "duration_ms", "total", "want")
 
 

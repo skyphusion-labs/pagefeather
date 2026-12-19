@@ -49,7 +49,7 @@ def az(n):
 
 
 SECRETS = {"CF_MINT_TOKEN": "MINTtok" + "m" * 33, "CF_READ_TOKEN": "READtok" + "r" * 33, "VULTR_API_KEY": "VULTRkey" + "v" * 32, "RESULTS_R2_ACCESS_KEY_ID": "r2id" + "i" * 28,
-           "RESULTS_R2_SECRET_ACCESS_KEY": "r2sec" + "s" * 40, "RUN_RECORD_HMAC_KEY": "hmac" + "h" * 40, "AZURE_CLIENT_ID": CLI, "AZURE_TENANT_ID": TEN, "AZURE_SUBSCRIPTION_ID": SUB}
+           "RESULTS_R2_SECRET_ACCESS_KEY": "r2sec" + "s" * 40, "RUN_RECORD_HMAC_KEY": "hmac" + "h" * 40, "CF_BOXLOG_KV_TOKEN": "KVtok" + "k" * 35, "AZURE_CLIENT_ID": CLI, "AZURE_TENANT_ID": TEN, "AZURE_SUBSCRIPTION_ID": SUB}
 for i, srv in enumerate(K.AZURE_SERVERS):
     SECRETS[T.BC.azure_secret_name(srv)] = az(str(i + 1))
 assert set(SECRETS) == set(T.SECRET_NAMES)
@@ -75,6 +75,26 @@ class World:
         self.pending, self.arm_gets = {}, 0     # an ARM rule that is accepted (202) and appears only after `late_rule` reads
         self.arm_calls, self.sleeps = [], []
         self.elapsed = 0
+        self.kv, self.kv_calls, self.creds_seen = {}, [], {}   # the box log registry (pf#3323): key -> (value bytes, expiration); every call; the creds each box was released with
+
+    def kv_transport(self, method, url, headers, body=None):
+        """Fake of the Cloudflare KV values API the registry uses (boxlog_kv.urllib_transport)."""
+        self.calls += 1
+        self.kv_calls.append((method, url.split("?")[0].rsplit("/", 1)[1], headers.get("Authorization")))
+        key = url.split("?")[0].rsplit("/", 1)[1]
+        m = re.search(r"expiration=(\d+)", url)
+        if method == "PUT":
+            if self.opt.get("kv_put_fail"):
+                return 500, b""
+            self.kv[key] = (body, int(m.group(1)) if m else None)
+            return 200, b"{}"
+        if method == "GET":
+            return (200, self.kv[key][0]) if key in self.kv else (404, b"")
+        if method == "DELETE":
+            if not self.opt.get("kv_stuck"):
+                self.kv.pop(key, None)
+            return 200, b"{}"
+        return 405, b""
 
     def sleep(self, secs):
         self.sleeps.append(secs)
@@ -186,6 +206,8 @@ class World:
             if self.opt.get("fail_release"):
                 return 1, ""
             self.box_objs.pop("box/%s/creds.env" % run, None)
+            if len(args) > 2 and os.path.exists(args[2]):
+                self.creds_seen[run] = dict(l.rstrip("\n").split("=", 1) for l in open(args[2]) if "=" in l)
             return 0, ""
         if cmd == "destroy":
             for i in [i for i, v in self.instances.items() if v["label"] == "pfbox-" + run]:
@@ -286,7 +308,7 @@ def reset_broker():
 
 def env_for(kinds, **over):
     e = dict(SECRETS)
-    e.update(START_SHA=SHA, START_MODE="canary", START_KINDS=kinds, START_TAG=TAG, START_RUN_ID=RUN, START_MERGED="unmerged", START_OUTCOME="failure",
+    e.update(START_SHA=SHA, START_MODE="canary", START_KINDS=kinds, START_TAG=TAG, START_RUN_ID=RUN, START_MERGED="unmerged", START_OUTCOME="failure", START_BOXLOG_DEPLOY="ok",
              ACTIONS_ID_TOKEN_REQUEST_URL="https://token.example.invalid/x?a=1", ACTIONS_ID_TOKEN_REQUEST_TOKEN="req-token-value")
     e.update(over)
     return e
@@ -296,7 +318,8 @@ def make_ctx(world, env, out, workers=1):
     reset_broker()
     root = tempfile.mkdtemp(prefix="run-", dir=TMP)
     return T.Ctx(env, out, consts=CONSTS, run_root=root, r2_transport=world.r2_transport, arm_transport=world.arm_transport, oidc_transport=world.oidc_transport, sleep=world.sleep,
-                 workers=workers, preflight_fn=memo(T.run_preflight, "pf"), render_fn=memo(T.RN.render_jobs, "rd"), pins_path=PINS)
+                 workers=workers, preflight_fn=memo(T.run_preflight, "pf"), render_fn=memo(T.RN.render_jobs, "rd"), pins_path=PINS,
+                 boxlog_transport=world.kv_transport)
 
 
 def run(world, env, workers=1, fn=None):

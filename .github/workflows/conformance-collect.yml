@@ -48,6 +48,7 @@ jobs:
         env:
           CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}
           CF_SWEEP_TOKEN: ${{ secrets.CF_SWEEP_TOKEN }}
+          CF_BOXLOG_KV_TOKEN: ${{ secrets.CF_BOXLOG_KV_TOKEN }}
           VULTR_API_KEY: ${{ secrets.VULTR_API_KEY }}
           RESULTS_R2_ACCESS_KEY_ID: ${{ secrets.RESULTS_R2_ACCESS_KEY_ID }}
           RESULTS_R2_SECRET_ACCESS_KEY: ${{ secrets.RESULTS_R2_SECRET_ACCESS_KEY }}

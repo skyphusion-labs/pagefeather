@@ -295,6 +295,11 @@ class BrokerOps:
         self.lane(stem)
         return self.b.s3("GET", "box/%s/creds.env" % stem)[0]
 
+    def boxlog_delete(self, stem):
+        """pf#3323: delete the registry key of this box and read it back (the policy is teardown.Teardown._boxlog_gone)."""
+        self.lane(stem)
+        return self.b.boxlog_unregister(stem)
+
     def r2_purge(self, stem):
         self.lane(stem)
         return bool(self.b.purge_prefix("box/%s/" % stem).get("ok"))

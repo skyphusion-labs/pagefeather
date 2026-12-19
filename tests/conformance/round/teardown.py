@@ -32,10 +32,10 @@ AZURE_GONE_GAP = 5
 VULTR_ID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 TOKEN_ID = re.compile(r"^[0-9a-f]{32}$")
 LABEL_RE = re.compile(r"^pfbox-(cq[a-z0-9]{4}[pw]-b[0-9]{2})( sentinel)?$")
-ITEMS = ("token", "instance", "firewall", "azure_rule", "creds", "r2", "cf")
+ITEMS = ("token", "instance", "firewall", "azure_rule", "creds", "r2", "cf", "boxlog")
 KEPT_CODES = frozenset({
     "AZURE_HOST_REFUSED", "AZURE_NOT_GONE", "AZURE_RULE_REFUSED", "AZURE_RULE_UNPROVEN",
-    "AZURE_RULE_UNREADABLE", "CF_NOT_CLEAN", "CREDS_PRESENT", "OPS_ERROR", "R2_NOT_EMPTY",
+    "AZURE_RULE_UNREADABLE", "BOXLOG_NOT_GONE", "CF_NOT_CLEAN", "CREDS_PRESENT", "OPS_ERROR", "R2_NOT_EMPTY",
     "STEM_NOT_OWNED", "TOKEN_ID_REFUSED", "TOKEN_LIST_UNREADABLE", "TOKEN_NAME_REFUSED",
     "TOKEN_NOT_GONE", "VULTR_ID_BAD", "VULTR_LABEL_REFUSED", "VULTR_NOT_GONE",
 })
@@ -178,6 +178,7 @@ class Teardown:
         self._try(out, stem, "r2", lambda: self._r2_empty(stem))   # box/<stem>/ holds the creds object too: purge first, so the creds read below is right on the first pass
         self._try(out, stem, "creds", lambda: self._creds_gone(stem))
         self._try(out, stem, "cf", lambda: self._cf_clean(stem))
+        self._try(out, stem, "boxlog", lambda: self._boxlog_gone(stem))   # pf#3323: after the token is revoked (N10); every stem of the record, a planned one too
         return out
 
     def _token(self, stem, tid):
@@ -221,6 +222,14 @@ class Teardown:
                         except Kept:
                             return False
         return True
+
+    def _boxlog_gone(self, stem):
+        """The registry key `box:<stem>` is deleted and reads 404 (N9, SM-18 to SM-20). A 200 after the DELETE, an unreadable answer or no proof at all keeps the stem."""
+        self._own(stem)
+        r = self.ops.boxlog_delete(stem)
+        if not isinstance(r, dict) or r.get("gone") is not True or r.get("get") != 404:
+            raise Kept("BOXLOG_NOT_GONE")
+        return "gone"
 
     def _creds_gone(self, stem):
         if self.ops.creds_status(stem) != 404:

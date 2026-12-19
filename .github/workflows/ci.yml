@@ -880,6 +880,7 @@ jobs:
           python3 -I tests/conformance/scan-test.py
           python3 -I tests/conformance/boxlog/contract_test.py
           python3 -I tests/conformance/boxlog_ship_test.py
+          python3 -I tests/conformance/boxlog/register_test.py
           python3 -I tests/conformance/scan.py control
       - name: Conformance box job, offline (#759)
         # tests/conformance/box-job-test.sh, split out of the step above and below it, same command, same place in the order (#2635): it is 210 to 300 s of the old step.
