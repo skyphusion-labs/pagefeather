@@ -125,14 +125,16 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/shopdemo-ai-search.XXXXXX")
 # A window-open or window-open-chat that fails after its PUT was sent can leave the endpoint on (N1): say so on every such exit.
 put_open=0
 # window-close (#3113, review of #3115 B2): set before the FIRST close PUT, cleared only after the live probe proved the endpoint
-# closed. Every non-zero exit while it is set says the endpoint may still be open, whatever path ended the run.
+# closed. Every exit while it is set says the endpoint may still be open, whatever path ended the run. The line does NOT read $?:
+# when bash dies of a signal (TERM, HUP) it runs this trap with the status of the last finished command, which is 0, so a test
+# of the status is silent on the likeliest way a long close is cut short (review of #3115, B2). put_open and close_open are
+# set only while the outcome is unproven and cleared on every proven path, so a flag still set at exit is the whole test.
 close_open=0
 finish() {
-  local rc=$?
-  if [ "$put_open" = 1 ] && [ "$rc" -ne 0 ]; then
+  if [ "$put_open" = 1 ]; then
     echo "shopdemo-ai-search: the endpoint can be ON: run window-close, then status" >&2
   fi
-  if [ "$close_open" = 1 ] && [ "$rc" -ne 0 ]; then
+  if [ "$close_open" = 1 ]; then
     echo "shopdemo-ai-search: the endpoint may still be OPEN (the close was not proven): check the endpoint by hand now, then run window-close again" >&2
   fi
   rm -rf "$T"
@@ -352,6 +354,7 @@ CHK
     fi
     if [ "$want" = true ]; then
       echo "close by: $closeby ($mins minutes; run window-close at or before this time)"
+      put_open=0
     else
       put_open=0
     fi

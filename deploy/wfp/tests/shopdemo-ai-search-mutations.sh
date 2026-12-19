@@ -66,7 +66,8 @@ case "$GROUP" in main | close | all) ;; *) echo "usage: $0 [main | close | check
 # The originals run the half of the search test the group's mutants run (main: before the window-close section; close: the
 # window-close cases). The full suite is its own line in CI.
 case "$GROUP" in main) SLICE=base ;; close) SLICE=close ;; *) SLICE= ;; esac
-if [ -z "${MUT_LIST:-}" ]; then
+# MUT_APPLY_ONLY (and MUT_LIST) run no test at all, the originals included: the header says "cheap; no test run".
+if [ -z "${MUT_LIST:-}" ] && [ -z "${MUT_APPLY_ONLY:-}" ]; then
 SHOPDEMO_ONLY=$SLICE "$HERE/shopdemo-ai-search-test.sh" > "$T/before1" 2>&1 || { echo "FAIL the search test is not green before the mutations"; tail -5 "$T/before1"; exit 1; }
 if [ "$GROUP" != close ]; then
 "$HERE/shopdemo-ai-gateway-test.sh" > "$T/before2" 2>&1 || { echo "FAIL the gateway test is not green before the mutations"; tail -5 "$T/before2"; exit 1; }
@@ -264,7 +265,17 @@ mutate search "the live probe takes the first answer, whatever it is" '    case 
 mutate search "the live probe takes any 4xx as closed" '      404) echo "live probe:' '      4[0-9][0-9]) echo "live probe:'
 mutate search "the live probe takes a 5xx as closed" '      404) echo "live probe:' '      404 | 5[0-9][0-9]) echo "live probe:'
 mutate search "the live probe takes a 429 as closed" '      404) echo "live probe:' '      404 | 429) echo "live probe:'
-mutate search "a close that failed does not say the endpoint may still be OPEN (the trap)" '  if [ "$close_open" = 1 ] && [ "$rc" -ne 0 ]; then' '  if false; then'
+mutate search "a close that failed does not say the endpoint may still be OPEN (the trap)" '  if [ "$close_open" = 1 ]; then' '  if false; then'
+mutate search "the trap reads the status again: silent after a TERM or HUP (the review B2 defect)" 'finish() {
+  if [ "$put_open" = 1 ]; then
+    echo "shopdemo-ai-search: the endpoint can be ON: run window-close, then status" >&2
+  fi
+  if [ "$close_open" = 1 ]; then' 'finish() {
+  local rc=$?
+  if [ "$put_open" = 1 ] && [ "$rc" -ne 0 ]; then
+    echo "shopdemo-ai-search: the endpoint can be ON: run window-close, then status" >&2
+  fi
+  if [ "$close_open" = 1 ] && [ "$rc" -ne 0 ]; then'
 mutate search "the close flag is never set (a failed first PUT is silent)" '    if [ "$cmd" = window-close ]; then close_open=1; fi
 ' ''
 mutate search "the close flag is cleared before the live probe (the early clear)" '      if ! probe_closed; then' '      close_open=0
@@ -289,7 +300,7 @@ for i in "${NAMES[@]}"; do
   bad=$((bad + $(cat "$T/bad.$i")))
 done
 # The after run is a guard on the original tree (mutants run in copies); one shard of a group runs it, so shards do not repeat it.
-if [ "$SHARD_I" != 1 ]; then echo "$n mutants, $bad problem(s)"; exit "$bad"; fi
+if [ "$SHARD_I" != 1 ] || [ -n "${MUT_APPLY_ONLY:-}" ]; then echo "$n mutants, $bad problem(s)"; exit "$bad"; fi
 SHOPDEMO_ONLY=$SLICE "$HERE/shopdemo-ai-search-test.sh" > "$T/after1" 2>&1 && { [ "$GROUP" = close ] || "$HERE/shopdemo-ai-gateway-test.sh" > "$T/after2" 2>&1; } && echo "PASS the originals are green after the mutations" || { echo "FAIL the originals are not green after the mutations"; bad=$((bad + 1)); }
 echo "$n mutants, $bad problem(s)"
 exit "$bad"

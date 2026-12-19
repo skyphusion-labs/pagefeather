@@ -30,6 +30,9 @@ chmod +x "$T/bin/curl"
 cat > "$T/bin/sleep" <<'SH'
 #!/bin/sh
 echo "$1" >> "${FAKE_DIR:-/dev/null}/sleep.log"
+# FAKE_SLEEP_SIG=TERM|HUP: the wait is cut short by that signal sent to the script (the sleep's parent), as a tool timeout or a
+# kill would (review of #3115, B2). No timing is involved.
+[ -z "${FAKE_SLEEP_SIG:-}" ] || kill "-$FAKE_SLEEP_SIG" "$PPID"
 SH
 chmod +x "$T/bin/sleep"
 cat > "$T/fake.py" <<'PY'
@@ -488,6 +491,19 @@ ok "... and says the endpoint answered 404" "$(grep -c 'answered HTTP 404 (close
 closecase w-live6 "$TOKV" FAKE_PROBE=404 bash "$SCRIPT" window-close
 ok "a probe that answers 404 at once: exit 0 after 1 probe and no wait" "$RUN_RC/$(nprobe)/$(nsleep)" "0/1/0"
 
+# A signal in a wait (review of #3115, B2): bash runs the exit trap with $? of the last finished command (0), so the warning
+# must not depend on the status. The exit is the signal's: 143 for TERM, 129 for HUP.
+for sig in TERM HUP; do
+  want=$([ "$sig" = TERM ] && echo 143 || echo 129)
+  closecase "w-sig-$sig-get" "$TOKV" FAKE_STALE_GETS=999 FAKE_SLEEP_SIG=$sig bash "$SCRIPT" window-close
+  ok "red: $sig in the GET wait ends the close non-zero (the signal's status), 1 GET, no probe" "$RUN_RC/$(nverb GET)/$(nprobe)" "$want/1/0"
+  ok "... and says the endpoint may still be OPEN (once)" "$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1"
+  closecase "w-sig-$sig-probe" "$TOKV" FAKE_PROBE=503 FAKE_SLEEP_SIG=$sig bash "$SCRIPT" window-close
+  ok "red: $sig in the probe wait ends the close non-zero (the signal's status), 1 probe" "$RUN_RC/$(nprobe)" "$want/1"
+  ok "... and says the endpoint may still be OPEN (once)" "$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1"
+done
+closecase w-sig-none "$TOKV" FAKE_PROBE=503,404 bash "$SCRIPT" window-close
+ok "control: the same close without a signal exits 0 and says nothing about OPEN" "$RUN_RC/$(grep -c 'may still be OPEN' <<<"$RUN_OUT")" "0/0"
 closecase w-noid "$TOKV" FAKE_EPID=- bash "$SCRIPT" window-close
 ok "red: a read-back with no public_endpoint_id cannot be probed: exit non-zero, no probe" "$(yes_no "$RUN_RC")/$(nprobe)" "yes/0"
 closecase w-badid "$TOKV" FAKE_EPID=evil.example/x bash "$SCRIPT" window-close
