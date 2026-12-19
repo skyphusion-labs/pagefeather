@@ -1,7 +1,7 @@
 // The new grammar, the site record, the lock, the --json envelope and every alias row (pagefeather#3157, #3203; design
 // docs/engineering/cli-unification.md 3 and 4). Offline: the edges are stubbed, so this proves the decision path; the golden
 // test (cli-golden-test.mjs) proves the real refusals. tests/package/mutations-test.mjs turns each check red.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { harness, imp } from './lib.mjs';
@@ -16,11 +16,11 @@ const shell = await imp('bin/shell.mjs');
 const alias = (...argv) => G.rewriteAlias(argv)?.argv ?? null;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const rows = [
-  ['worker add <n>', ['worker', 'add', 'blog'], ['site', 'add', 'blog']],
-  ['worker add --kind a <n> --hyperdrive --placement', ['worker', 'add', 'blog', '--kind', 'a', '--hyperdrive', 'hd', '--placement', 'aws:us-east-1'], ['site', 'add', 'blog', '--db', 'mysql', '--attach', 'hd', '--placement', 'aws:us-east-1']],
-  ['worker add --kind a <n> --planetscale', ['worker', 'add', 'blog', '--kind', 'a', '--planetscale'], ['site', 'add', 'blog', '--db', 'mysql', '--create', 'planetscale']],
-  ['worker remove <n> --delete-data (no --confirm added)', ['worker', 'remove', 'blog', '--delete-data'], ['site', 'remove', 'blog', '--delete-data']],
-  ['worker remove <n> --delete-data --confirm <n> (the user confirm is kept)', ['worker', 'remove', 'blog', '--delete-data', '--confirm', 'blog'], ['site', 'remove', 'blog', '--delete-data', '--confirm', 'blog']],
+  ['worker add <n>', ['worker', 'add', 'blog'], ['site', 'add', 'blog', '--edge', 'cloudflare']],
+  ['worker add --kind a <n> --hyperdrive --placement', ['worker', 'add', 'blog', '--kind', 'a', '--hyperdrive', 'hd', '--placement', 'aws:us-east-1'], ['site', 'add', 'blog', '--edge', 'cloudflare', '--db', 'mysql', '--attach', 'hd', '--placement', 'aws:us-east-1']],
+  ['worker add --kind a <n> --planetscale', ['worker', 'add', 'blog', '--kind', 'a', '--planetscale'], ['site', 'add', 'blog', '--edge', 'cloudflare', '--db', 'mysql', '--create', 'planetscale']],
+  ['worker remove <n> --delete-data (no --confirm added)', ['worker', 'remove', 'blog', '--delete-data'], ['site', 'remove', 'blog', '--edge', 'cloudflare', '--delete-data']],
+  ['worker remove <n> --delete-data --confirm <n> (the user confirm is kept)', ['worker', 'remove', 'blog', '--delete-data', '--confirm', 'blog'], ['site', 'remove', 'blog', '--edge', 'cloudflare', '--delete-data', '--confirm', 'blog']],
   ['wfp site add --kind a <n> --hyperdrive', ['wfp', 'site', 'add', 'blog', '--kind', 'a', '--hyperdrive', 'hd'], ['site', 'add', 'blog', '--edge', 'cloudflare-wfp', '--db', 'mysql', '--attach', 'hd']],
   ['wfp site add --kind wp <n>', ['wfp', 'site', 'add', 'blog', '--kind', 'wp'], ['site', 'add', 'blog', '--edge', 'cloudflare-wfp']],
   ['wfp site remove <n> --keep-database', ['wfp', 'site', 'remove', 'blog', '--keep-database'], ['site', 'remove', 'blog', '--edge', 'cloudflare-wfp', '--keep-data']],
@@ -32,7 +32,7 @@ const rows = [
   ['bunny add --kind mysql <run-dir> --mysql-config', ['bunny', 'add', '--kind', 'mysql', '/w/run/blog', '--mysql-config', 'm.json', '--mysql-ca', 'ca.pem'], ['site', 'add', 'blog', '--edge', 'bunny', '--state', '/w/run/blog', '--db', 'mysql', '--attach', 'm.json', '--mysql-ca', 'ca.pem']],
   ['bunny-jobs start --ledger F', ['bunny-jobs', 'start', '--ledger', '/w/run/blog/run.json'], ['site', 'jobs', 'start', 'blog', '--edge', 'bunny', '--state', '/w/run/blog']],
   ['wasmer remove <run-dir> --confirm --discard-database', ['wasmer', 'remove', '/w/run/blog', '--confirm', 'o/a', '--discard-database'], ['site', 'remove', 'blog', '--edge', 'wasmer', '--state', '/w/run/blog', '--delete-data', '--confirm', 'o/a']],
-  ['preflight worker add', ['preflight', 'worker', 'add', 'blog'], ['site', 'add', 'blog', '--preflight']],
+  ['preflight worker add', ['preflight', 'worker', 'add', 'blog'], ['site', 'add', 'blog', '--edge', 'cloudflare', '--preflight']],
   ['preflight wfp site add', ['preflight', 'wfp', 'site', 'add', 'blog', '--kind', 'wp'], ['site', 'add', 'blog', '--edge', 'cloudflare-wfp', '--preflight']],
 ];
 for (const [name, from, want] of rows) ok(`alias: ${name}`, same(alias(...from), want), JSON.stringify(alias(...from)));
@@ -40,6 +40,16 @@ ok('every alias row prints one note naming the new spelling and the release it g
   const n = G.rewriteAlias(from)?.note;
   return typeof n === 'string' && !n.includes('\n') && n.includes(`"pagefeather ${want.join(' ')}"`) && n.includes(G.ALIAS_REMOVE_IN);
 }));
+// B1: an alias always names the edge its old command ran on, so a local record for another edge cannot redirect it.
+{
+  const want = { worker: 'cloudflare', wfp: 'cloudflare-wfp', bunny: 'bunny', 'bunny-jobs': 'bunny', wasmer: 'wasmer' };
+  for (const [name, from, to] of rows) {
+    const old = from[0] === 'preflight' ? from[1] : from[0];
+    if (!Object.hasOwn(want, old)) continue;
+    const i = to.indexOf('--edge');
+    ok(`B1 the alias names its edge: ${name}`, i > 0 && to[i + 1] === want[old], JSON.stringify(to));
+  }
+}
 // An old spelling that cannot be translated faithfully is NOT rewritten: it runs as it did.
 for (const [name, from] of [
   ['worker add with --kind wp and --hyperdrive (the old command refuses it)', ['worker', 'add', 'blog', '--kind', 'wp', '--hyperdrive', 'hd']],
@@ -65,6 +75,7 @@ ok('round trip: worker add (sqlite)', same(legacyOf(alias('worker', 'add', 'blog
 ok('round trip: bunny add --kind sqlite', same(legacyOf(alias('bunny', 'add', '--kind', 'sqlite', '/w/run/blog', '--assets', 'a')), ['add', '/w/run/blog', '--kind', 'sqlite', '--assets', 'a']));
 
 // ---------- the grammar
+const SiteErrorOf = () => S.SiteError;
 const refuses = (fn) => { try { fn(); return null; } catch (e) { return e; } };
 let e = refuses(() => G.parseSite(['add', 'blog', '--edge', 'nowhere']));
 ok('an unknown edge is a usage refusal, exit 2', e?.kind === 'usage' && e.exitCode === 2);
@@ -270,6 +281,88 @@ try {
   ok('edge setup --edge cloudflare-wfp runs the wfp setup', await C.edgeMain(['setup', '--edge', 'cloudflare-wfp', '--zone-name', 'z'], env, sink(), { load }) === 0 && same(calls.at(-1).argv, ['setup', '--zone-name', 'z']));
   ok('edge teardown on an edge without one is unsupported', (await C.edgeMain(['teardown', '--edge', 'azion', '--state', '/r', '--json'], env, (ioD = sink()), { load })) === 2 && JSON.parse(ioD.outL[0]).error.kind === 'unsupported');
 
+  // B1: with a cloudflare-wfp record for the site, each worker alias still runs the worker edge, or is refused
+  {
+    const b1 = join(tmp, 'b1');
+    S.writeRecord(b1, { schema: 1, site: 'blog', edge: 'cloudflare-wfp', db: { engine: 'sqlite' }, credentials: {} });
+    for (const [name, from] of rows.filter(([, f]) => f[0] === 'worker' || (f[0] === 'preflight' && f[1] === 'worker'))) {
+      const nv = G.rewriteAlias(from).argv.slice(1);
+      const before = calls.length;
+      const r = await site([...nv, '--state', b1]);
+      const ran = calls.slice(before).map((c) => c.command);
+      ok(`B1 a wfp record cannot redirect: ${name}`, !ran.includes('cloudflare-wfp') && (r.thrown?.kind === 'refused' || r.r === 2 || ran.every((c) => c === 'cloudflare')), `${ran} ${r.thrown?.message ?? ''}`);
+    }
+  }
+  // S1: a token read from --cloudflare-token-file is scrubbed from stdout, stderr and the envelope
+  {
+    chmodSync(tf, 0o600);
+    const echo = async () => async (a, cenv, io) => { io.out(`t:${cenv.CLOUDFLARE_API_TOKEN}`); io.err(`e:${cenv.CLOUDFLARE_API_TOKEN}`); throw new Error(`boom ${cenv.CLOUDFLARE_API_TOKEN}`); };
+    for (const json of [true, false]) {
+      const io = sink();
+      let thrown = null;
+      try { await C.siteMain(['update', 'blog', '--state', join(tmp, 's1'), '--cloudflare-token-file', tf, ...(json ? ['--json'] : [])], { HOME: tmp }, io, { load: echo }); } catch (x) { thrown = x; }
+      const all = [...io.outL, ...io.errL].join('\n');
+      ok(`S1 the file token never appears (json=${json})`, !all.includes(TOKEN) && (json ? all.includes('t:') && all.includes('e:') : true), all.slice(0, 200));
+      if (!json) ok('S1 the thrown error is scrubbed by the caller env too (the lines printed are clean)', !io.outL.join('').includes(TOKEN));
+    }
+  }
+  // S2: the lock is never seen empty; an unreadable lock is held; only the owner releases
+  {
+    const s2 = join(tmp, 's2');
+    mkdirSync(join(s2, 'sites'), { recursive: true, mode: 0o700 });
+    for (const [what, text] of [['empty', ''], ['unparseable', 'garbage\n']]) {
+      writeFileSync(join(s2, 'sites', 'x.lock'), text);
+      s = await site(['update', 'x', '--state', s2]);
+      ok(`S2 an ${what} lock is held, not stolen`, s.thrown?.kind === 'locked' && s.ran === 0 && existsSync(join(s2, 'sites', 'x.lock')));
+      rmSync(join(s2, 'sites', 'x.lock'));
+    }
+    await S.withLock(s2, 'y', async () => { writeFileSync(join(s2, 'sites', 'y.lock'), '2147483646\n'); });
+    ok('S2 a lock now held by another pid is not removed by the old owner', readFileSync(join(s2, 'sites', 'y.lock'), 'utf8').startsWith('2147483646'));
+    rmSync(join(s2, 'sites', 'y.lock'));
+    await S.withLock(s2, 'z', async () => {});
+    ok('S2 no temp file is left behind', readdirSync(join(s2, 'sites')).length === 0);
+  }
+  // S3: --profile on edge setup is refused
+  {
+    const n0 = calls.length;
+    const io = sink();
+    const r = await C.edgeMain(['setup', '--edge', 'cloudflare-wfp', '--profile', 'work', '--zone-name', 'z', '--json'], env, io, { load });
+    ok('S3 edge setup --profile is refused as unsupported and nothing runs', r === 2 && JSON.parse(io.outL[0]).error.kind === 'unsupported' && calls.length === n0);
+  }
+  // S4: records are validated
+  {
+    const s4 = join(tmp, 's4');
+    mkdirSync(join(s4, 'sites'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(s4, 'sites', 'odd.json'), JSON.stringify({ schema: 1, site: 'odd', edge: 'nowhere', credentials: {} }));
+    s = await site(['status', 'odd', '--state', s4]);
+    ok('S4 an unknown edge in a record is a refusal, not a TypeError', s.thrown instanceof SiteErrorOf() && s.thrown.kind === 'refused' && s.ran === 0, String(s.thrown));
+    writeFileSync(join(s4, 'sites', 'rel.json'), JSON.stringify({ schema: 1, site: 'rel', edge: 'bunny', runDir: 'relative/dir', credentials: {} }));
+    s = await site(['status', 'rel', '--state', s4]);
+    ok('S4 a relative runDir in a record is refused', s.thrown?.kind === 'refused' && s.ran === 0);
+    writeFileSync(join(s4, 'sites', 'nodir.json'), JSON.stringify({ schema: 1, site: 'nodir', edge: 'wasmer', credentials: {} }));
+    s = await site(['status', 'nodir', '--state', s4]);
+    ok('S4 a run-dir edge record with no runDir is refused', s.thrown?.kind === 'refused' && s.ran === 0);
+    s = await site(['status', 'rd', '--state', join(tmp, 'elsewhere')]);
+    ok('S4 --state that disagrees with the recorded runDir is refused', s.thrown?.kind === 'refused' && /run directory/.test(s.thrown.message) && s.ran === 0, String(s.thrown?.message));
+  }
+  // S5: the state dir must be ours, a real directory, and not writable by others
+  {
+    const real = join(tmp, 's5real'); mkdirSync(real, { mode: 0o700 });
+    const link = join(tmp, 's5link');
+    symlinkSync(real, link);
+    s = await site(['add', 'a1', '--state', link]);
+    ok('S5 a state dir that is a symlink is refused', s.thrown?.kind === 'refused' && s.ran === 0);
+    const dir2 = join(tmp, 's5b'); mkdirSync(join(dir2, 'sites'), { recursive: true, mode: 0o700 });
+    symlinkSync(real, join(dir2, 'sites2'));
+    rmSync(join(dir2, 'sites'), { recursive: true }); symlinkSync(real, join(dir2, 'sites'));
+    s = await site(['add', 'a2', '--state', dir2]);
+    ok('S5 a sites dir that is a symlink is refused and nothing is written through it', s.thrown?.kind === 'refused' && s.ran === 0 && readdirSync(real).length === 0);
+    const dir3 = join(tmp, 's5c'); mkdirSync(join(dir3, 'sites'), { recursive: true, mode: 0o700 }); chmodSync(dir3, 0o777);
+    s = await site(['add', 'a3', '--state', dir3]);
+    ok('S5 a world writable state dir is refused', s.thrown?.kind === 'refused' && s.ran === 0);
+    ok('S5 the same on a read', refuses(() => S.listRecords(dir3))?.kind === 'refused' && refuses(() => S.readRecord(dir3, 'a3'))?.kind === 'refused');
+    ok('S5 no temp record file is left in a good state dir', !readdirSync(join(state, 'sites')).some((f) => f.endsWith('.tmp')));
+  }
   // the dispatcher: old spellings get ONE note; auth is per provider
   const go = async (argv, e = { HOME: tmp }) => { const o = []; const er = []; const code2 = await shell.run(argv, e, { out: (m) => o.push(m), err: (m) => er.push(m) }); return { code: code2, out: o.join('\n'), err: er.join('\n'), errL: er }; };
   let g = await go(['bunny-jobs', 'check', '--ledger', join(tmp, 'run', 'nope', 'run.json')]);
@@ -288,6 +381,15 @@ try {
   ok('site through the dispatcher: a usage refusal is exit 2', g.code === 2);
   g = await go(['setup', '--zone-name', 'z']);
   ok('bare setup names the new spelling', g.code === 1 && g.err.includes('pagefeather edge setup --edge cloudflare-wfp'));
+  g = await go(['--json', 'frobnicate']);
+  ok('S6 a shell-level refusal under --json is ONE envelope, exit 2, kind refused, no argv copied', g.code === 2 && (() => { const j = JSON.parse(g.out); return j.ok === false && j.code === 2 && j.error.kind === 'refused' && !g.out.includes('frobnicate'); })(), g.out);
+  const KEY = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
+  g = await go(['worker', 'add', 'x', '--token', KEY]);
+  ok('S6 the secret-on-argv guard exits 2', g.code === 2 && !g.err.includes(KEY) && g.out === '');
+  g = await go(['worker', 'add', 'x', '--token', KEY, '--json']);
+  ok('S6 the secret-on-argv guard under --json is one envelope with no secret', g.code === 2 && JSON.parse(g.out).error.kind === 'refused' && !g.out.includes(KEY) && !g.err.includes(KEY));
+  g = await go(['db', 'create', 'planetscale', '--name', 'n', '--dry-run', '--json']);
+  ok('S6 db --json prints one object on stdout', (() => { try { const j = JSON.parse(g.out); return g.out.split('\n').length === 1 && j.schema === 1 && Array.isArray(j.result.output); } catch { return false; } })(), `${g.code} ${g.out.slice(0, 200)}`);
   g = await go(['site', '--help']);
   ok('site --help prints the grammar and exits 0', g.code === 0 && g.out.includes('--edge') && g.out.includes('Exit codes'));
   g = await go(['worker', 'add', '--help']);

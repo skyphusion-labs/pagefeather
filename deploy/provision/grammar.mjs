@@ -6,11 +6,10 @@
 //   ALIASES      the 0.x spellings, each a pure function from old argv to new argv (null when it cannot translate faithfully,
 //                so the old spelling then runs exactly as it did).
 import { basename } from 'node:path';
-import { fail, isSiteName } from './site-state.mjs';
+import { EDGES, RUN_DIR_EDGES, fail, isSiteName } from './site-state.mjs';
 
 export const ALIAS_REMOVE_IN = '0.8.0';
-export const EDGES = ['cloudflare', 'cloudflare-wfp', 'bunny', 'azion', 'fastedge', 'wasmer'];
-export const RUN_DIR_EDGES = ['bunny', 'azion', 'fastedge', 'wasmer'];
+export { EDGES, RUN_DIR_EDGES };
 export const DEFAULT_EDGE = 'cloudflare';
 export const DEFAULT_DB = 'sqlite';
 export const DBS = ['sqlite', 'mysql'];
@@ -196,7 +195,7 @@ const workerAdd = (args) => { // args after `add`
   if (kind === undefined) return null;
   const hd = flagIn(kind ? kind.rest : rest, '--hyperdrive');
   if (hd === undefined) return null;
-  const base = ['site', 'add', n];
+  const base = ['site', 'add', n, '--edge', 'cloudflare'];
   if (kind === null || kind.value === 'wp') {
     if (hd !== null || rest.includes('--planetscale')) return null;
     return [...base, ...(kind ? kind.rest : rest)];
@@ -214,7 +213,7 @@ const removeOf = (args, edgeFlags) => { // `<n> ...` -> `site remove <n> ...`; a
   return n ? ['site', 'remove', n, ...edgeFlags, ...args.slice(1)] : null;
 };
 
-const workerAlias = (args) => (args[0] === 'add' ? workerAdd(args.slice(1)) : args[0] === 'remove' ? removeOf(args.slice(1), []) : null);
+const workerAlias = (args) => (args[0] === 'add' ? workerAdd(args.slice(1)) : args[0] === 'remove' ? removeOf(args.slice(1), ['--edge', 'cloudflare']) : null);
 
 const wfpAlias = (args) => {
   const [group, verb, ...r] = args;

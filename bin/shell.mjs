@@ -21,6 +21,7 @@ import { PROVIDER_NAMES, providerCaps } from '../deploy/provision/provider-caps.
 import { runEdge, usageOf } from '../deploy/provision/edge-adapter.mjs';
 import { DB_USAGE, EDGE_USAGE, SITE_USAGE, rewriteAlias } from '../deploy/provision/grammar.mjs';
 
+const JSON_REFUSED_MSG = 'the command was refused before it ran; the reason is on stderr';
 const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.';
 
 // A subcommand main's return, or a thrown exitCode, as a process exit code: 0 or nothing is 0, an integer 1 to 255 is itself,
@@ -75,12 +76,12 @@ export const WFP_SUBCOMMANDS = {
   teardown: edgeCommand('remove what setup made (a dry run unless --yes)', wfpEdge, 'teardown'), // 0 done or dry run, 2 refused, 3 not complete
 };
 
-const onboardRun = async (argv, env) => {
+const onboardRun = async (argv, env, io) => {
   if (!ONBOARD_PROVIDERS.includes(argv[0])) {
     const named = typeof argv[0] === 'string' && providerCaps(argv[0]) && !inPackage(argv[0]) ? `onboard ${argv[0]} is not available through the package. ` : '';
     throw Object.assign(new Error(`${named}${ONBOARD_USAGE}`), { exitCode: 2 }); // a refusal: nothing was run
   }
-  return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
+  return (await import('../deploy/onboard/onboard.mjs')).main(argv, env, io && { out: (m) => io.out(m), err: (m) => io.err(m) });
 };
 
 export const SUBCOMMANDS = {
@@ -178,7 +179,7 @@ export function secretOnArgv(argv, env) {
 export async function run(argv, env = process.env, { out = (m) => console.log(m), err = (m) => console.error(m), subcommands = SUBCOMMANDS } = {}) {
   try {
     // The guard runs FIRST: before the version, the help, the unknown-command text or any echo of an argument.
-    if (secretOnArgv(argv, env)) throw new Error(SECRET_ARGV_MSG);
+    if (secretOnArgv(argv, env)) throw Object.assign(new Error(SECRET_ARGV_MSG), { exitCode: 2 }); // a refusal: nothing was run
     // An old spelling that has a faithful new spelling runs as the new one, with one stderr note (design section 4). A --help
     // keeps the old text; an old spelling with no faithful translation (rewriteAlias returns null) runs exactly as it did.
     const alias = subcommands.site && !argv.includes('--help') && !argv.includes('-h') ? rewriteAlias(argv) : null;
@@ -209,6 +210,11 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     return exitCodeOf(code);
   } catch (e) {
     err(`error: ${scrubError(e, env)}`);
+    // With --json a shell-level refusal is still ONE envelope: fixed text, no argv field copied (a value on argv may be a secret).
+    if (argv.includes('--json')) {
+      out(JSON.stringify({ schema: 1, ok: false, code: 2, command: null, site: null, result: null, error: { kind: 'refused', message: JSON_REFUSED_MSG } }));
+      return 2;
+    }
     return exitCodeOf(e && e.exitCode) || 1;
   }
 }

@@ -7,7 +7,7 @@
 // environment, a mode 600 file or a profile; --state names the state dir; a site lock refuses with exit 2 kind "locked".
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { scrubError } from './scrub.mjs';
+import { scrubError, scrubText } from './scrub.mjs';
 import {
   DEFAULT_STATE, SiteError, checkSiteName, fail, kindOfExit, listRecords, readRecord, removeRecord, stateDirOf, withLock, writeRecord,
 } from './site-state.mjs';
@@ -23,8 +23,10 @@ const FILE_FLAGS = { '--bunny-key-file': 'bunny', '--qstash-token-file': 'qstash
 export async function machine(command, argv, env, io, body) {
   const json = argv.includes('--json');
   const lines = [];
-  const cio = json ? { out: (m) => lines.push(String(m)), err: io.err } : io;
   const ctx = { site: null };
+  // Every line goes through the scrub with the EFFECTIVE env (ctx.env): a token read from --cloudflare-token-file is in it.
+  const eff = () => ctx.env ?? env;
+  const cio = { out: (m) => (json ? lines.push(scrubText(String(m), eff())) : io.out(scrubText(String(m), eff()))), err: (m) => io.err(scrubText(String(m), eff())) };
   let code;
   let error = null;
   try {
@@ -33,7 +35,7 @@ export async function machine(command, argv, env, io, body) {
   } catch (e) {
     if (!json) throw e;
     code = exitOf(e?.exitCode);
-    const message = scrubError(e, env);
+    const message = scrubError(e, eff());
     error = { kind: e instanceof SiteError ? e.kind : /Create a Cloudflare API token|No usable Cloudflare browser session/.test(message) ? 'auth' : kindOfExit(code), message };
     io.err(`error: ${error.message}`);
   }
@@ -42,7 +44,7 @@ export async function machine(command, argv, env, io, body) {
 }
 
 // The Cloudflare credential: the environment, or a mode 600 file, or a profile (the edge refuses when none is set). One source only.
-function cloudflareEnv(env, shell) {
+function cloudflareEnv(env, shell, ctx) {
   const out = { ...env };
   if (shell.tokenFile !== undefined) {
     if (env.CLOUDFLARE_API_TOKEN) fail('usage', 'CLOUDFLARE_API_TOKEN is set and --cloudflare-token-file is given. Use one credential source. Nothing was run.');
@@ -53,6 +55,7 @@ function cloudflareEnv(env, shell) {
     if (!st.isFile() || (st.mode & 0o077) !== 0) fail('auth', `The token file ${path} must be a regular file with mode 600. Nothing was run.`);
     out.CLOUDFLARE_API_TOKEN = readFileSync(path, 'utf8').trim();
   }
+  ctx.env = out;
   return out; // a missing credential is refused by the edge, at the place and with the text it always had; machine() names it kind "auth\"
 }
 
@@ -94,6 +97,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     if (site) {
       rec = edge ? readRecord(recDir(edge), site) : (readRecord(stateDirOf(shell.state), site) ?? (shell.state ? readRecord(stateDirOf(undefined), site) : null));
       if (rec && edge && rec.edge !== edge) fail('refused', `${site} is a ${rec.edge} site (its record says so), not ${edge}. Nothing was run.`);
+      if (rec?.runDir && shell.state !== undefined && resolve(shell.state) !== rec.runDir) fail('refused', `${site} has its run directory recorded as ${rec.runDir}; --state names ${resolve(shell.state)}. Nothing was run.`);
       edge ??= rec?.edge;
     }
     edge ??= DEFAULT_EDGE;
@@ -107,7 +111,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     if (shell.profile !== undefined && edge !== 'cloudflare') fail('unsupported', `--profile (a browser session) works with --edge cloudflare list and add. Nothing was run.`);
     let { command, argv: legacy } = toLegacy({ edge, verb, sub, site, shell, rest: p.rest }, runDir);
     if (edge === 'azion' && shell.tokenFile !== undefined) legacy = [...legacy, '--cloudflare-token-file', shell.tokenFile];
-    const cenv = CLOUDFLARE_EDGES.includes(edge) ? cloudflareEnv(env, shell) : env;
+    const cenv = CLOUDFLARE_EDGES.includes(edge) ? cloudflareEnv(env, shell, ctx) : env;
     if (shell.preflight && !CLOUDFLARE_EDGES.includes(edge)) fail('unsupported', `--preflight reads the Cloudflare account; ${edge} has no preflight. Nothing was run.`);
     const exec = async () => {
       let code;
@@ -162,9 +166,10 @@ export async function edgeMain(argv, env, io, { load = loadEdge } = {}) {
   return machine('edge', argv, env, io, async (cio, ctx) => {
     const { shell, verb, rest } = parseEdge(argv);
     ctx.command = `edge ${verb}`;
+    if (shell.profile !== undefined) fail('unsupported', `edge ${verb} does not use a browser session; --profile is not accepted. Nothing was run.`);
     const { command, argv: legacy } = toLegacyEdge({ edge: shell.edge, verb, shell, rest });
     if (shell.preflight && shell.edge !== 'cloudflare-wfp') fail('unsupported', `--preflight reads the Cloudflare account; ${shell.edge} has no preflight. Nothing was run.`);
-    const cenv = shell.edge === 'cloudflare-wfp' ? cloudflareEnv(env, { ...shell, profile: undefined }) : env;
+    const cenv = shell.edge === 'cloudflare-wfp' ? cloudflareEnv(env, shell, ctx) : env;
     if (shell.preflight) return (await import('./preflight-command.mjs')).main(['wfp', ...legacy], cenv, cio);
     return (await load(command))(legacy, cenv, cio);
   });
