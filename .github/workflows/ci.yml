@@ -648,6 +648,7 @@ jobs:
         # Its test plants an orphan and a glob entry, and shows both red.
         run: |
           python3 -I tests/ci/tests_wired_test.py
+          python3 -I tests/integration/package-preview-test.py FixtureTest
           python3 -I tests/ci/tests_wired.py
       - name: Engine tests read the engine source through one helper (#1994)
         # The engine is split into runtime/index/*.mjs (sp1209, #1320). engineSrc() (engine-src.mjs, with engine-src.sh and
