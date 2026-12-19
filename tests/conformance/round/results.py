@@ -145,12 +145,16 @@ def _has_suite_rows(results_text, tag):
     return False
 
 
-def apply_readme(readme_text, results_text, rule_script=None):
+def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None):
     """Runs tests/ci/readme_conformance.py (the one generator; the block is never typed by hand) on copies and returns the new README text. The run tag is added to the marker only when it is
-    not there AND the new results text has a row the generator reads for it (a canary, or a round with no suite rows, leaves the README as it was). Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR")."""
+    not there AND the new results text has a row the generator reads for it (a canary, or a round with no suite rows, leaves the README as it was). Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR").
+    The generator also reads the run files of docs/results/runs/ (#2993), so it is told the real folder with --runs (pagefeather#3146): `runs_dir`, or by default docs/results/runs of the checkout this
+    script sits in. The folder is read, never copied or written: COLLECT still writes only README.md and docs/results.md (MUST 24)."""
     import subprocess
     import tempfile
-    script = rule_script or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "tests", "ci", "readme_conformance.py")
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+    script = rule_script or os.path.join(repo_root, "tests", "ci", "readme_conformance.py")
+    runs = os.path.abspath(runs_dir if runs_dir is not None else os.path.join(repo_root, "docs", "results", "runs"))
     with tempfile.TemporaryDirectory() as d:
         rp, sp = os.path.join(d, "README.md"), os.path.join(d, "results.md")
         txt = readme_text
@@ -159,7 +163,7 @@ def apply_readme(readme_text, results_text, rule_script=None):
             txt = txt.replace(m.group(0), "<!-- conformance:begin run=%s,%s -->" % (m.group(1), ROUND_EPIC), 1)
         open(rp, "w").write(txt)
         open(sp, "w").write(results_text)
-        r = subprocess.run([sys.executable, "-I", script, rp, sp], capture_output=True, text=True, timeout=120, cwd=d)
+        r = subprocess.run([sys.executable, "-I", script, "--runs", runs, rp, sp], capture_output=True, text=True, timeout=120, cwd=d)
         if r.returncode != 0:
             raise ValueError("README_GENERATOR")
         return open(rp).read()
