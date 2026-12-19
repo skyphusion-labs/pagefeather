@@ -26,7 +26,9 @@ mkdir -p "$cache"
 [ "$(cat "$cache/wordpress-$WP_VERSION.zip.sha1")" = "$WP_SHA1" ] || { echo "build.sh: wordpress.org's sha1 for $WP_VERSION is not WP_SHA1" >&2; exit 1; }
 echo "$WP_SHA1  $cache/wordpress-$WP_VERSION.zip" | shasum -a 1 -c - >/dev/null
 if [ ! -d "$cache/sqlite-database-integration" ]; then
-  git clone -q https://github.com/WordPress/sqlite-database-integration "$cache/sqlite-database-integration"
+  # #3084: a dropped connection to github.com is retried, bounded (4 tries); a real failure still stops the build.
+  . ./git-clone-retry.sh
+  git_clone_retry https://github.com/WordPress/sqlite-database-integration "$cache/sqlite-database-integration"
 fi
 git -C "$cache/sqlite-database-integration" checkout -q "$SQLITE_DI_REF"
 if [ ! -f "$cache/woocommerce-$WOO_VERSION.zip" ]; then

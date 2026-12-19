@@ -146,7 +146,30 @@ check("first introduction: the base has neither file -> allowed", cg.base_floor_
 check("rename bypass: the base has the gate but not the floor file -> red", cg.base_floor_text(SHA, "pull_request", fake({cg.GATE_FILE}))[1] is not None)
 check("the base has both -> its floor text", cg.base_floor_text(SHA, "pull_request", fake({cg.GATE_FILE, cg.FLOOR_FILE})) == ("php 1\njs 1\n", None))
 check("the base has the floor file only -> its floor text", cg.base_floor_text(SHA, "pull_request", fake({cg.FLOOR_FILE}))[0] is not None)
-check("a failed fetch -> red", cg.base_floor_text(SHA, "pull_request", fake(set(), fetch_rc=1))[1] is not None)
+NOSLEEP = []
+check("a failed fetch -> red", cg.base_floor_text(SHA, "pull_request", fake(set(), fetch_rc=1), NOSLEEP.append)[1] is not None)
+
+
+def flaky(fail_first, calls):
+    """A runner whose fetch fails the first FAIL_FIRST times (a dropped connection), then answers like fake(set())."""
+    inner = fake({cg.GATE_FILE, cg.FLOOR_FILE})
+
+    def runner(cmd):
+        if cmd[1] == "fetch":
+            calls.append(1)
+            return R(1 if len(calls) <= fail_first else 0, "", "fatal: unable to access: Connection timed out after 300016 milliseconds")
+        return inner(cmd)
+    return runner
+
+
+# #3084: a dropped fetch of the base is retried, bounded; a fetch that fails on every try is still red.
+calls, waits = [], []
+check("a fetch that fails 3 times then works -> the floor text, 4 fetches, waits 5 10 15",
+      cg.base_floor_text(SHA, "pull_request", flaky(3, calls), waits.append) == ("php 1\njs 1\n", None) and len(calls) == 4 and waits == [5, 10, 15])
+calls, waits = [], []
+r = cg.base_floor_text(SHA, "pull_request", flaky(99, calls), waits.append)
+check("a fetch that fails on every try -> red after exactly 4 fetches, the failure text kept",
+      r[0] is None and r[1] is not None and "git fetch of the base" in r[1] and "Connection timed out" in r[1] and len(calls) == 4 and len(waits) == 3)
 check("a failed ls-tree is an error, not an absent file", cg.base_floor_text(SHA, "pull_request", lambda c: R(1, "", "boom") if c[1] == "ls-tree" else R(0))[1] is not None)
 
 print("coverage_gate_test: %d failure(s)" % fails)

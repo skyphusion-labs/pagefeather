@@ -8,6 +8,7 @@ Warm the Terraform provider cache (bounded retry, #2071)
 Fetch the SQLite driver
 Install the runtime locked dependencies, as the earlier engine steps leave them (#2635)
 HashiCorp downloads retry, and a bad sha256 still fails after the retries (#2071)
+Fetches from github.com retry, bounded, and a real failure still fails (#3084)
 PHP syntax
 JS syntax
 Shell syntax

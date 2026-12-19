@@ -29,6 +29,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FLOOR_FILE = "tests/ci/coverage-floor.txt"
@@ -202,11 +203,21 @@ def measure_errs(measured, floors):
     return errs
 
 
+FETCH_TRIES = 4  # #3084: github.com drops a connection now and then; the fetch of the base is tried 4 times, then it fails
+FETCH_DELAY_S = 5  # the wait after try N is 5 * N seconds
+FETCH_LIMIT_S = 120  # one try's limit (a dead connection otherwise waits 300 s)
+
+
 def run(cmd, **kw):
-    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, **kw)
+    if cmd[:2] == ["git", "fetch"]:
+        kw.setdefault("timeout", FETCH_LIMIT_S)
+    try:
+        return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, **kw)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", "timed out after %d s" % kw["timeout"])
 
 
-def base_floor_text(base_sha, event, runner=None):
+def base_floor_text(base_sha, event, runner=None, sleep=None):
     """(text or None, error or None). The floor file at the base commit. None with no error: schedule or workflow_dispatch (no base),
     or the first introduction (the base has neither the floor file nor this script). A base that has the script but not the
     floor file is a failure (a rename of the floor file must not skip the ratchet)."""
@@ -217,7 +228,13 @@ def base_floor_text(base_sha, event, runner=None):
         return None, "no BASE_SHA on a %r event: the floor cannot be compared with the base, which is a failure" % event
     if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
         return None, "BASE_SHA is not a 40 hex sha: %r" % base_sha
-    f = runner(["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", base_sha])
+    sleep = sleep or time.sleep
+    for attempt in range(1, FETCH_TRIES + 1):
+        f = runner(["git", "fetch", "-q", "--no-tags", "--depth=1", "origin", base_sha])
+        if f.returncode == 0 or attempt == FETCH_TRIES:
+            break
+        print("coverage_gate: git fetch of the base failed (try %d of %d); next in %d s" % (attempt, FETCH_TRIES, FETCH_DELAY_S * attempt), file=sys.stderr)
+        sleep(FETCH_DELAY_S * attempt)
     if f.returncode != 0:
         return None, "git fetch of the base %s failed: %s" % (base_sha, f.stderr.strip())
     present = {}

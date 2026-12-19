@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I drops the script directory
+from tf_init_retry import INIT_TIMEOUT_S, init_ok  # noqa: E402  (#3084)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WFP = os.path.normpath(os.path.join(HERE, ".."))
@@ -56,7 +58,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
 
 def configuration(tf, d, env):
     """init, plan a fresh stack with the SaaS zone set, show -json: the plan's `configuration` or (None, text)."""
-    p = subprocess.run([tf, "init", "-input=false", "-no-color"], cwd=d, env=env, capture_output=True, text=True)
+    p = init_ok(ok, "terraform init of a saas-order copy", lambda: subprocess.run([tf, "init", "-input=false", "-no-color"], cwd=d, env=env, capture_output=True, text=True, timeout=INIT_TIMEOUT_S))
     if p.returncode != 0:
         return None, p.stdout + p.stderr
     p = subprocess.run([tf, "plan", "-input=false", "-no-color", "-out=p.tfplan"], cwd=d, env=env, capture_output=True, text=True)
@@ -119,7 +121,7 @@ def main():
     # #1976: up.sh's stage 1 plans with these two -target args (lib.sh shared_apply). On a fresh state the plan holds the namespace and
     # the site map and NOTHING else: no route, no ruleset, no record, so no route exists before wp-dispatch is deployed.
     d1 = copy("stage1")
-    ci = subprocess.run([tf, "init", "-input=false", "-no-color"], cwd=d1, env=env, capture_output=True, text=True)
+    ci = init_ok(ok, "stage 1 (#1976): terraform init of the stage 1 copy succeeds (a timed-out or failed init must not pass on a later plan)", lambda: subprocess.run([tf, "init", "-input=false", "-no-color"], cwd=d1, env=env, capture_output=True, text=True, timeout=INIT_TIMEOUT_S))
     pl = subprocess.run([tf, "plan", "-input=false", "-no-color", "-out=p.tfplan", "-target=cloudflare_workers_for_platforms_dispatch_namespace.wfp",
                          "-target=cloudflare_workers_kv_namespace.sites", "-var", "namespace=wp-wfp"], cwd=d1, env=env, capture_output=True, text=True)
     sh = subprocess.run([tf, "show", "-json", "p.tfplan"], cwd=d1, env=env, capture_output=True, text=True)
