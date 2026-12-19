@@ -4,6 +4,7 @@
 The Worker test (tests/conformance/boxlog/worker) and the reader test load the same line_vectors.json."""
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -33,7 +34,7 @@ for s in V["refuse"]:
 
 # the real box-job.sh lines that carry a 40 hex sha (job start, pagefeather HEAD, upgrade deploy, local build id) are refused as logged
 for key in ("job start, pagefeather ", "pagefeather HEAD ", "upgrade deploy ", "local build id: "):
-    check("a refuse vector with the full sha shape of: " + key, any(key in s and any(len(w) == 40 and all(c in "0123456789abcdef" for c in w) for w in s.split()) for s in V["refuse"]))
+    check("a refuse vector with the full sha shape of: " + key, any(key in s and re.search(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])", s) for s in V["refuse"]))
 
 # the rule at its edges
 check("240 bytes is ok", C.line_ok("a " * 120))
