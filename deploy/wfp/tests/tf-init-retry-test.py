@@ -147,6 +147,39 @@ if mod is not None:
     ok("a try that times out every time: rc not 0 after exactly 4 calls, the text says it timed out", p.returncode != 0 and len(calls) == 4 and "timed out" in (p.stdout + p.stderr), (p.returncode, len(calls), p.stderr))
     ok("the per-try limit has a default (180 s) and a bound", mod.INIT_TIMEOUT_S == 180 or os.environ.get("PF_TF_INIT_TIMEOUT_S"), getattr(mod, "INIT_TIMEOUT_S", None))
 
+# #3093: the child env of a test's terraform init must carry TF_CLI_CONFIG_FILE (the CI warm step writes the provider mirror there),
+# or the init downloads from github.com on a cache hit. ONE helper, base_env(), builds the env; each of the five tests sets BASE_ENV from it.
+def env_of(setting):
+    """base_env() with TF_CLI_CONFIG_FILE set to `setting` (None: unset), the real environment restored after."""
+    old = os.environ.get("TF_CLI_CONFIG_FILE")
+    try:
+        if setting is None:
+            os.environ.pop("TF_CLI_CONFIG_FILE", None)
+        else:
+            os.environ["TF_CLI_CONFIG_FILE"] = setting
+        return mod.base_env()
+    finally:
+        if old is None:
+            os.environ.pop("TF_CLI_CONFIG_FILE", None)
+        else:
+            os.environ["TF_CLI_CONFIG_FILE"] = old
+
+
+ok("tf_init_retry.base_env exists", hasattr(mod, "base_env"))
+if hasattr(mod, "base_env"):
+    e = env_of("/x/mirror.tfrc")
+    ok("base_env passes TF_CLI_CONFIG_FILE to the child env when it is set", e.get("TF_CLI_CONFIG_FILE") == "/x/mirror.tfrc", e)
+    ok("base_env keeps PATH, HOME and TMPDIR", all(k in e for k in ("PATH", "HOME", "TMPDIR")), e)
+    e = env_of(None)
+    ok("base_env has no TF_CLI_CONFIG_FILE when it is unset (the control: the key is not invented)", "TF_CLI_CONFIG_FILE" not in e, e)
+    e = env_of("")
+    ok("base_env drops an EMPTY TF_CLI_CONFIG_FILE", "TF_CLI_CONFIG_FILE" not in e, e)
+for name in PY_TESTS:
+    text = open(os.path.join(HERE, name)).read()
+    m = re.search(r"^BASE_ENV = (.*)$", text, re.M)
+    ok("%s: BASE_ENV is built by base_env() (the one place that decides which variables reach terraform)" % name, m is not None and m.group(1).strip() == "base_env()", m and m.group(1))
+    ok("%s: it imports base_env" % name, re.search(r"^from tf_init_retry import .*\bbase_env\b", text, re.M) is not None)
+
 # Wiring. A line that runs a real init must go through the helper on the same line.
 for name in PY_TESTS:
     path = os.path.join(HERE, name)
