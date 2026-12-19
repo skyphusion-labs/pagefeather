@@ -235,6 +235,12 @@ def merge(record, env=os.environ):
             print("  settings: %s DROPPED on purpose (DROP_SETTINGS)" % k, file=sys.stderr)
         elif env.get(k):
             print("  settings: %s is set by this run%s" % (k, "" if env[k] == v else " (it replaces the recorded value)"), file=sys.stderr)
+        elif k == "OBJECT_CACHE_VERSIONS" and str(v) == "1" and env.get("HYPERDRIVE_PROVIDER") \
+                and env["HYPERDRIVE_PROVIDER"] != settings.get("HYPERDRIVE_PROVIDER"):
+            # #3143: a recorded ON came from the old provider. Not kept, so provider_apply derives it for this run's
+            # provider (0 with no triggers, else unset, which renders on). A recorded 0 is kept: off is always safe.
+            # No provider name is printed: neither value has passed its check yet.
+            print("  settings: the recorded OBJECT_CACHE_VERSIONS=1 is not kept: this run sets another HYPERDRIVE_PROVIDER than the record, so the provider derives it", file=sys.stderr)
         elif not valid_setting(k, v):
             # A recorded value is input: it must pass the check a value from the operator passes. It is not kept and not
             # dropped in silence: the update stops and names the key. (The value is never printed: it may hold a newline.)

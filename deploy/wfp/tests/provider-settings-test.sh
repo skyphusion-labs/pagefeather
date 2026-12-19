@@ -75,6 +75,21 @@ ok "DROP_SETTINGS=HYPERDRIVE_SQL_MODE drops it on purpose (an empty export), the
 out=$(envrun python3 -I "$SS" merge "$T/rec.json" 2>/dev/null)
 envrun bash -c 'eval "$1"; exec python3 -I "$2" env-json' _ "$out" "$SS" > "$T/rec2.json"
 ok "after a plain update the record is unchanged (keep, then record)" "$(cmp -s "$T/rec.json" "$T/rec2.json" && echo 1 || echo 0)"
+# #3143: a provider change re-derives a recorded versions ON; a recorded OFF is kept; a run's own value is untouched.
+envrun HYPERDRIVE_PROVIDER=azure OBJECT_CACHE_VERSIONS=1 python3 -I "$SS" env-json > "$T/az.json"
+amerge() { envrun "$@" python3 -I "$SS" merge "$T/az.json" > "$T/m.out" 2> "$T/m.err"; echo $? > "$T/m.rc"; }
+amerge HYPERDRIVE_PROVIDER=planetscale
+ok "azure -> planetscale: the recorded OBJECT_CACHE_VERSIONS=1 is not kept, and says why" "$([ "$(cat "$T/m.rc")" = 0 ] && ! grep -q 'export OBJECT_CACHE_VERSIONS' "$T/m.out" && grep -q 'OBJECT_CACHE_VERSIONS=1 is not kept: this run sets another HYPERDRIVE_PROVIDER' "$T/m.err" && echo 1 || echo 0)"
+r=$( ( set -- ; eval "$(envrun HYPERDRIVE_PROVIDER=planetscale python3 -I "$SS" merge "$T/az.json" 2>/dev/null)"; HYPERDRIVE_PROVIDER=planetscale; ROOT=$ROOT; . "$WFP/../lib/provider.sh"; provider_apply a >/dev/null 2>&1; echo "rc=$? ocv=${OBJECT_CACHE_VERSIONS:-}" ) )
+ok "azure -> planetscale end to end: provider_apply derives 0, not a refusal ($r)" "$([ "$r" = "rc=0 ocv=0" ] && echo 1 || echo 0)"
+amerge
+ok "azure, a plain update: the recorded 1 is kept" "$([ "$(cat "$T/m.rc")" = 0 ] && grep -q 'export OBJECT_CACHE_VERSIONS=1' "$T/m.out" && echo 1 || echo 0)"
+amerge HYPERDRIVE_PROVIDER=azure
+ok "azure, the same provider named again: the recorded 1 is kept" "$([ "$(cat "$T/m.rc")" = 0 ] && grep -q 'export OBJECT_CACHE_VERSIONS=1' "$T/m.out" && echo 1 || echo 0)"
+merge HYPERDRIVE_PROVIDER=azure
+ok "planetscale -> azure: the recorded 0 is kept (off is always safe)" "$([ "$(cat "$T/m.rc")" = 0 ] && grep -q 'export OBJECT_CACHE_VERSIONS=0' "$T/m.out" && echo 1 || echo 0)"
+r=$( ( eval "$(envrun HYPERDRIVE_PROVIDER=planetscale OBJECT_CACHE_VERSIONS=1 python3 -I "$SS" merge "$T/az.json" 2>/dev/null)"; HYPERDRIVE_PROVIDER=planetscale OBJECT_CACHE_VERSIONS=1; ROOT=$ROOT; . "$WFP/../lib/provider.sh"; provider_apply a >/dev/null 2>&1; echo "rc=$?" ) )
+ok "planetscale with this run's own OBJECT_CACHE_VERSIONS=1 is still refused ($r)" "$([ "$r" = "rc=2" ] && echo 1 || echo 0)"
 
 echo "3. a recorded value is input: one that fails the check stops the update and names the key"
 bad() { # bad <label> <key> <json value>
