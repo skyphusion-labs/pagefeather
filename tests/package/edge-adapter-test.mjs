@@ -31,7 +31,10 @@ ok('needsCheckout with checkout loads', loads({ ...good(), needsCheckout: true, 
 ok('a verb without run is refused', loads({ ...good(), verbs: { add: { options: {} } } }) instanceof TypeError);
 ok('a verb without options is refused (shell parse)', loads({ ...good(), verbs: { add: { run: async () => 0 } } }) instanceof TypeError);
 ok('an unknown db engine is refused', loads({ ...good(), db: { oracle: {} } }) instanceof TypeError);
-ok('parse: edge without a run function is refused', loads({ ...good(), parse: 'edge', verbs: { add: {} } }) instanceof TypeError);
+ok('the hand-written parse mode is gone: any parse field is refused (pagefeather#3157)', loads({ ...good(), parse: 'edge' }) instanceof TypeError && loads({ ...good(), parse: 'shell' }) instanceof TypeError);
+ok('a positionals pair that is backwards is refused', loads({ ...good(), verbs: { add: { options: {}, positionals: [2, 1], run: async () => 0 } } }) instanceof TypeError);
+ok('a positionals [min, max] pair loads', loads({ ...good(), verbs: { add: { options: {}, positionals: [0, 2], run: async () => 0 } } }) === null);
+ok('parseFailure that is not a function is refused', loads({ ...good(), parseFailure: 'x' }) instanceof TypeError);
 ok('a loaded adapter is frozen', Object.isFrozen(A.defineEdge(good())));
 
 // ---------- the six edges load and carry the same data
@@ -46,7 +49,7 @@ ok('every edge declares a tier from the list and a boolean needsCheckout', edges
 ok('the three installer edges need a checkout; wasmer and the Cloudflare edges do not',
   ['bunny', 'azion', 'fastedge'].every((n) => edges.find((e) => e.edge === n).needsCheckout)
   && ['wasmer', 'cloudflare', 'cloudflare-wfp'].every((n) => !edges.find((e) => e.edge === n).needsCheckout));
-ok('every shell-parsed verb has options and a run', edges.filter((e) => e.parse === 'shell').every((e) => Object.values(e.verbs).every((v) => v.options && typeof v.run === 'function')));
+ok('every verb of every edge has options and a run (no edge keeps its own parser)', edges.every((e) => Object.values(e.verbs).every((v) => v.options && typeof v.run === 'function')));
 ok('every edge that can delete data marks a remove verb deletes or has no data flag (fastedge keeps data)',
   ['bunny', 'azion', 'wasmer'].every((n) => edges.find((e) => e.edge === n).verbs.remove.deletes === true));
 
@@ -89,6 +92,40 @@ const helped = await A.runEdge(demo, ['add', '--help'], {}, s1).catch((e) => `th
 ok('--help prints the usage and runs nothing', helped === 0 && s1.outL.join('') === 'usage: demo add <dir>', String(helped));
 const code = await A.runEdge(demo, ['add', 'dir', '--name', 'x'], {}, sink());
 ok('the verb run code is the result', code === 5);
+
+// ---------- a [min, max] positional range, and the edge's own refusal for a bad argv (pagefeather#3157)
+{
+  let ranRange = 0;
+  const failures = [];
+  const ranged = A.defineEdge({
+    ...good(),
+    parseFailure: async (verb, args, io) => {
+      failures.push([verb, ...args].join(' '));
+      if (args.includes('--own-code')) { io.err('printed by the edge'); return 9; }
+      if (args.includes('--own-text')) return 'the edge text';
+      if (args.includes('--own-throw')) throw Object.assign(new Error('the edge threw'), { exitCode: 4 });
+      return undefined;
+    },
+    verbs: { pick: { options: { x: { type: 'string' } }, positionals: [0, 2], run: async () => { ranRange++; return 0; } } },
+  });
+  const tryRange = async (argv) => { const io = sink(); try { return { code: await A.runEdge(ranged, argv, {}, io), io }; } catch (e) { return { e, io }; } };
+  let q = await tryRange(['pick']);
+  ok('a [0, 2] range accepts none', q.code === 0 && ranRange === 1);
+  q = await tryRange(['pick', 'a', 'b']);
+  ok('a [0, 2] range accepts two', q.code === 0 && ranRange === 2);
+  q = await tryRange(['pick', 'a', 'b', 'c']);
+  ok('a [0, 2] range refuses three, run not called', q.e?.exitCode === 2 && ranRange === 2, String(q.e));
+  q = await tryRange(['pick', '--bogus']);
+  ok('parseFailure that returns nothing leaves the shell text, exit 2', q.e?.exitCode === 2 && /bogus/.test(q.e.message), String(q.e));
+  q = await tryRange(['pick', '--bogus', '--own-code']);
+  ok('parseFailure that returns a number is the exit code, and the run is not called', q.code === 9 && q.io.errL.join() === 'printed by the edge' && ranRange === 2, JSON.stringify([q.code, q.io.errL]));
+  q = await tryRange(['pick', '--bogus', '--own-text']);
+  ok('parseFailure that returns text is a refusal with that text, exit 2', q.e?.exitCode === 2 && q.e.message === 'the edge text', String(q.e));
+  q = await tryRange(['pick', '--bogus', '--own-throw']);
+  ok('parseFailure that throws is that error, with its own exit code', q.e?.exitCode === 4 && q.e.message === 'the edge threw', String(q.e));
+  q = await tryRange(['nope']);
+  ok('an unknown verb also goes to parseFailure', failures.includes('nope'), failures.join('|'));
+}
 
 // ---------- the checkout, once, for every edge
 const base = mkdtempSync(join(tmpdir(), 'pf-edge-adapter-'));

@@ -6,12 +6,21 @@ import { promisify } from 'node:util';
 import { CF_API, cfFetch, cfTokenShapeOk } from '../deploy/provision/cf.mjs';
 import { resolveAccount } from '../deploy/provision/preflight.mjs';
 import { scrubError, scrubText } from '../deploy/provision/scrub.mjs';
+import { ALIAS_REMOVE_IN } from '../deploy/provision/grammar.mjs';
 
-const WORKER_PROFILE_USAGE = 'Browser session: worker --profile <name> list | worker --profile <name> add --kind wp <name>';
-export const AUTH_USAGE = 'usage: pagefeather auth <login|status> [--profile <name>]\n'
+const WORKER_PROFILE_USAGE = 'Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)';
+export const AUTH_USAGE = 'usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]\n'
   + 'Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.\n'
   + 'Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.\n'
+  + 'Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.\n'
+  + 'auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.\n'
   + WORKER_PROFILE_USAGE;
+// The providers that will get their own `auth <provider>` (pagefeather#3202), and where each takes its credential today.
+const OTHER_PROVIDERS = {
+  azure: 'the Azure CLI session or the environment', aws: 'the AWS environment', gcp: 'the Google Cloud environment',
+  planetscale: 'PLANETSCALE_SERVICE_TOKEN_ID and PLANETSCALE_SERVICE_TOKEN', bunny: '--bunny-key-file <path>',
+  azion: '--azion-token-file <path>', gcore: '--gcore-token-file <path>', wasmer: 'WASMER_TOKEN',
+};
 const PROFILE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/;
 const ACCOUNT = /^[a-f0-9]{32}$/;
 const SCOPES = ['account:read', 'workers:write', 'workers_scripts:write', 'workers_kv:write'];
@@ -91,7 +100,7 @@ async function readToken(profile, env) {
     // Child errors can contain raw stdout and stderr, including a credential.
     wranglerMissing(error);
   }
-  throw new Error(`No usable Cloudflare browser session. Run pagefeather auth login --profile ${profile}.`);
+  throw new Error(`No usable Cloudflare browser session. Run pagefeather auth cloudflare login --profile ${profile}.`);
 }
 
 function cloudflareFetch(url, options) {
@@ -122,7 +131,15 @@ async function withSession(profile, env, io, run) {
   }
 }
 
-export async function authMain(argv, env, io) {
+export async function authMain(args, env, io) {
+  let argv = args;
+  if (['login', 'status'].includes(argv[0])) { // the old spelling: one stderr note, then the same command
+    io.err(`note: "pagefeather auth ${argv.join(' ')}" is now "pagefeather auth cloudflare ${argv.join(' ')}"; the old spelling is removed in ${ALIAS_REMOVE_IN}`);
+  } else if (argv[0] === 'cloudflare') {
+    argv = argv.slice(1);
+  } else if (Object.hasOwn(OTHER_PROVIDERS, argv[0] ?? '')) {
+    refuse(`pagefeather auth ${argv[0]} is not available yet (pagefeather#3202). Today ${argv[0]} reads its credential from ${OTHER_PROVIDERS[argv[0]]}. Nothing was run.`);
+  } else refuse(AUTH_USAGE);
   const [verb, flag, label, ...extra] = argv;
   if (!['login', 'status'].includes(verb) || extra.length ||
       (argv.length !== 1 && (flag !== '--profile' || !label))) refuse(AUTH_USAGE);

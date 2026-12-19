@@ -972,6 +972,7 @@ jobs:
           python3 -I tests/conformance/round/start_test.py
           python3 -I tests/conformance/round/preflight_canary_test.py
           python3 -I tests/conformance/round/latency_test.py
+          python3 -I tests/conformance/round/failures_test.py
           python3 -I tests/conformance/latency_arm_test.py
       - name: conformance upload persistence probe against a stub (#759)
         run: python3 -I tests/conformance/media_probe_test.py
@@ -2156,6 +2157,13 @@ jobs:
         run: |
           python3 -I tests/ci/latency_rows_test.py
           python3 -I tests/ci/latency_rows.py --check-dir docs/results/latency
+      - name: Failing-test run files are strict and carried over (#3215)
+        # tests/ci/failure_rows.py is the one reader of docs/results/failures/<tag>.md. --check-repo parses every file,
+        # then holds docs/results.md to them: a round with unexpected tests and no file, a row with no section, or a
+        # section whose names plus unreadable differ from the row goes red. Rounds from before the check are listed by tag.
+        run: |
+          python3 -I tests/ci/failure_rows_test.py
+          python3 -I tests/ci/failure_rows.py --check-repo .
       - name: Latency blocks on the start pages match their pinned run files (#2997)
         # tests/ci/latency_block.py renders each block between the latency markers from the one run file the
         # marker names. --check fails on a hand edit (1) or on any refusal (2). The test plants each defect.
@@ -2266,6 +2274,7 @@ jobs:
         run: |
           set -euo pipefail
           node tests/package/pack-files-test.mjs
+          node tests/package/packed-contract-test.mjs
           node tests/package/shell-test.mjs
           node tests/package/main-guard-test.mjs
           node tests/package/standalone-test.mjs
@@ -2280,6 +2289,7 @@ jobs:
           node tests/package/cli-docs-test.mjs
           node tests/package/edge-adapter-test.mjs
           node tests/package/remove-rule-test.mjs
+          node tests/package/site-grammar-test.mjs
       # secret-scan.sh is a git grep over tracked files and cannot see the tarball. This unpacks `npm pack` output and scans the files in it.
       - name: pagefeather npm package, tarball secret scan, with its negative control (pagefeather#2003)
         run: |

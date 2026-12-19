@@ -4,7 +4,7 @@ This page makes one WordPress site on your Cloudflare account with the MySQL opt
 
 You choose the database. There is no default. `worker add --kind a` needs one of two flags and exits 2, before it makes anything, if you give neither or both:
 
-- `--hyperdrive <id>`: your own MySQL, through a Hyperdrive config you already have. We recommend Azure Database for MySQL: make the config with `onboard azure` and the MySQL client ([onboarding](onboarding.md#step-1-choose-a-mysql-provider)). You can also get one from `pagefeather onboard external`, or make it by hand.
+- `--hyperdrive <id>`: your own MySQL, through a Hyperdrive config you already have. We recommend Azure Database for MySQL: make the config with `db create azure` and the MySQL client ([onboarding](onboarding.md#step-1-choose-a-mysql-provider)). You can also get one from `pagefeather onboard external`, or make it by hand.
 - `--planetscale`: the command makes a PlanetScale database and the Hyperdrive config first. PlanetScale is a supported option: one Cloudflare bill, but slower. It has no triggers, so the object cache versions are off and a page runs about twice the queries ([#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083), [table #2097](https://github.com/skyphusion-labs/pagefeather/issues/2097); measured 2026-12-12: 31 statements a request on Azure, 62 on PlanetScale, [#2300 pair](https://github.com/skyphusion-labs/pagefeather/issues/2300#issuecomment-7650106841)).
 
 On Workers Free, use [Start here (Workers Free)](start-here.md) instead. For every other way to install, see [Other ways to install](other-ways-to-install.md).
@@ -38,7 +38,7 @@ No automated run has measured this yet. Latency is being worked on, and it is on
 
 - A Cloudflare account on **Workers Paid**, with a **workers.dev** name chosen (Cloudflare asks the first time you open **Workers & Pages**). Check the plan first: see [Check the plan](#check-the-plan).
 - Node.js 22 or later. The command stops at once on an older Node and runs nothing.
-- A MySQL database you can reach, and its Hyperdrive config id. If you do not have one, `npx pagefeather@<version> onboard external --name <config-name>` makes the config for a MySQL you already run ([onboarding](onboarding.md)).
+- A MySQL database you can reach, and its Hyperdrive config id. If you do not have one, `npx pagefeather@<version> db attach external --name <config-name>` makes the config for a MySQL you already run ([onboarding](onboarding.md)).
 - Only if you choose `--planetscale`: `pscale`, the PlanetScale command line, and a PlanetScale account. The steps to get both are in [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare).
 - A Cloudflare API token and, for `--planetscale`, a service token. The permission list is in [Start here: MySQL, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). The groups this command calls are Workers Scripts, Workers KV Storage, Workers R2 Storage, Hyperdrive and Hyperdrive PlanetScale Setup, all Edit. They are named from the code, not measured with a token that has only these groups. Set an end date on the token and delete it when you are done. Cloudflare has no narrower scope than the account, so use a separate test account if the account holds other work.
 - A computer with macOS or Linux. On Windows, use WSL.
@@ -77,14 +77,14 @@ fi
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=...
 # Your own MySQL, through a Hyperdrive config you have:
-npx pagefeather@<version> worker add --kind a my-site --hyperdrive <config-id> --placement <aws|gcp|azure>:<region> --token-file ./my-site.token
+npx pagefeather@<version> site add my-site --db mysql --attach <config-id> --placement <aws|gcp|azure>:<region> --token-file ./my-site.token
 ```
 
 To make a PlanetScale database instead (a supported option: one Cloudflare bill, but slower), give `--planetscale` and the PlanetScale values in place of `--hyperdrive`:
 
 ```sh
 export PSCALE_ORG=... PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
-npx pagefeather@<version> worker add --kind a my-site --planetscale --token-file ./my-site.token
+npx pagefeather@<version> site add my-site --db mysql --create planetscale --token-file ./my-site.token
 ```
 
 - **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). Use `pagefeather@0.5.0` or later. The `worker` command first shipped in 0.5.0 ([#2230](https://github.com/skyphusion-labs/pagefeather/issues/2230); `npx -y pagefeather@0.5.0 worker --help` exits 0, run 2026-12-14). A release before 0.5.0 does not have it. Only for such a version, run it from a clone as `node bin/pagefeather.mjs worker add ...`. A clone has no pinned bundle, so first build one: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <folder>` (2 min 48 s on the laptop, measured 2026-12-11). Then set `A_BUNDLE_DIR=<folder>/modules` on the `worker add` line. Without it, the command refuses and makes nothing ([A_BUNDLE_DIR](onboarding.md#step-3-add-a-type-a-site)).
@@ -106,7 +106,7 @@ npx pagefeather@<version> worker add --kind a my-site --planetscale --token-file
 1. Delete the Worker:
 
    ```sh
-   npx pagefeather@<version> worker remove my-site
+   npx pagefeather@<version> site remove my-site
    ```
 
    It acts only on a Worker that carries the `pagefeather-standalone` mark. It deletes the Worker and its cache namespace. It never deletes the database, the Hyperdrive config or the media bucket, and it says so. `--delete-data` is refused for this kind. If you run it within 2 minutes of `worker add`, it may refuse because of the account's read lag. Wait 3 minutes and run it again.

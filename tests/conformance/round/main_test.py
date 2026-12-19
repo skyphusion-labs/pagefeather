@@ -105,6 +105,40 @@ class Cloud(unittest.TestCase):
         self.assertEqual((rc, out["status"], out["closed"], len(out["rows"])), (0, "closed", True, 3))
         no_secret_in(self, log + json.dumps(out))
 
+    def test_a_box_whose_last_failed_line_is_cut_on_a_space_does_not_stop_the_pass(self):   # pagefeather#3256: the real shape of round cqm3n5
+        stem = "cq7k2mp-b01"
+        st, ops, rec = F.build()
+        last = "x" * 107 + " tail words the cut drops"   # "job FAILED: " is 12 characters, so the 120th of the line is a space
+        ops.status[stem] = "FAILED"
+        ops.outputs[stem] = {"decision": "release", "hits": 0, "patterns": {}, "files": {"conditions.txt": b"", "job.log": ("finalize start (job rc 22)\njob FAILED: " + last + "\n").encode()}}
+        rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
+        self.assertNotIn("COLLECT STOPPED", log)
+        self.assertEqual(rc, 0)
+        line = st.cstate()["boxes"][stem]["end"]["line"]
+        self.assertEqual(line, M.CO.C.safe_line(line))
+        self.assertFalse(line.endswith(" "))
+
+    def test_a_refused_state_names_the_check_and_the_box_in_the_log_and_the_issue(self):   # pagefeather#3256
+        stem = "cq7k2mp-b01"
+        st, ops, rec = F.build()
+        cs = CO.CS.empty(rec["run_id"], "")
+        cs["boxes"][stem] = CO.CS.box_entry()
+        cs["boxes"][stem]["end"] = {"end": "defect", "code": "UNCLASSIFIED", "line": "ends with a space ", "arms": {}, "rc": None}
+        with self.assertRaises(CO.K.Refused) as cm:
+            CO.CS.validate(cs)
+        self.assertEqual((cm.exception.code, cm.exception.subject), ("CSTATE_BOX_END_LINE", stem))
+        self.assertNotIn("ends with a space", str(cm.exception))
+
+        def stops(sec):
+            raise cm.exception
+        rc, out, log = self.run_cloud(make_store=stops)
+        self.assertEqual((rc, out["codes"]), (1, ["CSTATE_BOX_END_LINE"]))
+        self.assertIn("COLLECT STOPPED CSTATE_BOX_END_LINE box " + stem, log)
+        self.assertIn("at box " + stem, out["issues"][0]["body"])
+        self.assertIn("the again job dispatches the next pass", out["issues"][0]["body"])
+        self.assertNotIn("scheduled run", out["issues"][0]["body"])   # the cron did not fire: the text must name the mechanism that does
+        self.assertEqual((out["status"], out["issues"][0]["title"]), ("stopped", "conformance COLLECT stopped: CSTATE_BOX_END_LINE"))   # pagefeather#3259: the chain goes on, and the code is in the dedup key
+
     def test_each_kept_pass_logs_one_line_per_box_until_cleanup(self):
         stem = "cq7k2mp-b01"
         st, ops, rec = F.build()

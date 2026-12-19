@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
 import collect as CO  # noqa: E402
+import kinds as K  # noqa: E402
 import results as R  # noqa: E402
 
 GH_APP_ID = 6258046   # the conformance GitHub App: a small public number, a CONSTANT here, not a secret (ernst MUST 31.5); same value as start.GH_APP_ID
@@ -64,9 +65,12 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
     except Exception as e:   # a code from our own fixed set, never str(e): an API exception string can hold a value (MUST 25e)
         code = getattr(e, "code", None) or e.__class__.__name__.upper()
         code = code if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= 40 else "COLLECT_ERROR"
-        write_out(out_dir, {"status": "record_bad", "tag": "?", "codes": [code], "rows": [], "closed": False,
-                            "issues": [{"title": "conformance COLLECT stopped", "code": code, "body": "COLLECT stopped with code %s. A round may be open; teardown is retried by the next scheduled run.\n" % code}]})
-        print("COLLECT STOPPED %s" % code)
+        sub = getattr(e, "subject", None)
+        sub = sub if isinstance(sub, str) and K.STEM_RE.fullmatch(sub) else ""   # the box stem a refusal names (#3256): only a string of the stem shape, never box data
+        write_out(out_dir, {"status": "stopped", "tag": "?", "codes": [code], "rows": [], "closed": False,
+                            "issues": [{"title": "conformance COLLECT stopped: " + code, "code": code,
+                                        "body": "COLLECT stopped with code %s%s. A round may be open; the again job dispatches the next pass in about 13 minutes, and the chain goes on until a pass closes the round.\n" % (code, (" at box " + sub) if sub else "")}]})
+        print("COLLECT STOPPED %s%s" % (code, (" box " + sub) if sub else ""))
         return 1
     write_out(out_dir, out)
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
@@ -143,17 +147,21 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
             continue
         seen.add(i["title"])
         print("issue", R.open_issue(api, i))
-    if out["closed"] and (out["rows"] or out.get("latency")):
+    if out["closed"] and (out["rows"] or out.get("latency") or out.get("failures")):
         files = {}
         if out["rows"]:
             new_results = R.apply_rows(open(results).read(), out["rows"])
             files["docs/results.md"] = new_results
             old_readme = open(readme).read()
-            new_readme = R.apply_readme(old_readme, new_results, runs_dir=os.path.join(os.path.dirname(results), "results", "runs"))   # the run files of the checkout the PR is built from (pagefeather#3146)
+            new_readme = R.apply_readme(old_readme, new_results, runs_dir=os.path.join(os.path.dirname(results), "results", "runs"),
+                                        failures_tag=out["tag"] if out.get("failures") else None, failures_dir=os.path.join(os.path.dirname(results), "results", "failures"))   # the run files of the checkout the PR is built from (pagefeather#3146)
             if new_readme != old_readme:   # a canary or a round with no suite rows leaves the README alone: the PR is docs/results.md only
                 files["README.md"] = new_readme
         if out.get("latency"):   # TM-LT1218 MUST 13 to 17: the one new file, built here from the validated cells
             path, text = R.latency_file(out)
+            files[path] = text
+        if out.get("failures"):   # #3215: the one failing-test file, built here from the validated names; open_pr refuses an incomplete one before any API call
+            path, text = R.failures_file(out)
             files[path] = text
         print("pr", R.open_pr(api, out, files))
     return 0
@@ -173,11 +181,12 @@ def flag(in_dir):
         print("work=no")
         print("again=no")
         return 0
-    print("work=%s" % ("yes" if out["issues"] or (out["closed"] and (out["rows"] or out.get("latency"))) else "no"))
+    print("work=%s" % ("yes" if out["issues"] or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))) else "no"))
     # run_collect sets status "open" only after the record verified (collect.run_collect). A verified open round always needs another pass,
     # even if cloud exits 1 for LEFTOVERS_PAST_DEADLINE. The again job uses always() so it can dispatch after that failure.
+    # `stopped` (a pass that raised, for example a state refused at save or an R2 5xx) also dispatches again: the cron proved not to fire, so a stop must not end the chain, and the next pass tears down past the deadline (#3259).
     # Every other status (no_round, closed, record_bad, pin_refused) ends the chain: a refusal cannot close a round, and the cron and the MUST 28 alert cover it (#2850).
-    again = out["status"] == "open" and not out["closed"]
+    again = (out["status"] == "open" and not out["closed"]) or out["status"] == "stopped"
     print("again=%s" % ("yes" if again else "no"))
     return 0
 

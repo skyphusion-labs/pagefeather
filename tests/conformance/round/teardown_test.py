@@ -177,7 +177,7 @@ class Token(unittest.TestCase):
         ops = SimpleNamespace(mark_revoked=revoked.add)
         state = {}
 
-        _end_box(STEM_P, {"token_id": tid}, state, {}, "done", td, ops)
+        _end_box(STEM_P, {"token_id": tid}, state, {}, "done", td, ops, None, "run000000000000")
 
         self.assertEqual(state["teardown"]["token"], "kept:TOKEN_LIST_UNREADABLE")
         self.assertNotIn(STEM_P, revoked)

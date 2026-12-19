@@ -932,7 +932,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const o = []; const e = [];
   let code;
   try { code = await shell.run(['worker', 'add', '--kind', 'wp', 'blog', TOKEN], baseEnv, { out: (m) => o.push(m), err: (m) => e.push(m) }); } finally { globalThis.fetch = realFetch; }
-  ok('a token on the worker command line: refused by the bin, exit 1, no request made, the value not echoed', code === 1 && calls.length === 0 && !o.concat(e).join('\n').includes(TOKEN) && /command line/.test(e.join('\n')), `${code} ${calls.length} ${e.join(' ')}`);
+  ok('a token on the worker command line: refused by the bin, exit 2, no request made, the value not echoed', code === 2 && calls.length === 0 && !o.concat(e).join('\n').includes(TOKEN) && /command line/.test(e.join('\n')), `${code} ${calls.length} ${e.join(' ')}`);
   const src = readFileSync(join(pkgRoot, 'deploy/provision/standalone.mjs'), 'utf8');
   ok('the module starts no child process (nothing for a token to be inherited by, or put on argv of)', !/child_process|\bspawn\b|\bexecFile\b|\bexecSync\b|\bfork\(/.test(src));
   const st = makeCf(); const r = await go(['add', '--kind', 'wp', 'blog'], st);

@@ -10,11 +10,14 @@ pagefeather <VERSION>
 
 usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
 
-One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
-Many sites with Workers for Platforms: npx pagefeather wfp --help
+One WordPress site with built-in SQLite: npx pagefeather site add my-blog
+Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
 
 commands:
-  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
+  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
+  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
   azion       operate a private Azion site with MySQL or SQLite (Preview)
   wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
   bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
@@ -38,11 +41,14 @@ pagefeather <VERSION>
 
 usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
 
-One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
-Many sites with Workers for Platforms: npx pagefeather wfp --help
+One WordPress site with built-in SQLite: npx pagefeather site add my-blog
+Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
 
 commands:
-  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
+  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
+  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
   azion       operate a private Azion site with MySQL or SQLite (Preview)
   wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
   bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
@@ -66,11 +72,14 @@ pagefeather <VERSION>
 
 usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
 
-One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
-Many sites with Workers for Platforms: npx pagefeather wfp --help
+One WordPress site with built-in SQLite: npx pagefeather site add my-blog
+Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
 
 commands:
-  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
+  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
+  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
   azion       operate a private Azion site with MySQL or SQLite (Preview)
   wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
   bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
@@ -94,11 +103,14 @@ pagefeather <VERSION>
 
 usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
 
-One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
-Many sites with Workers for Platforms: npx pagefeather wfp --help
+One WordPress site with built-in SQLite: npx pagefeather site add my-blog
+Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
 
 commands:
-  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
+  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
+  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
   azion       operate a private Azion site with MySQL or SQLite (Preview)
   wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
   bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
@@ -139,11 +151,14 @@ pagefeather <VERSION>
 
 usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
 
-One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
-Many sites with Workers for Platforms: npx pagefeather wfp --help
+One WordPress site with built-in SQLite: npx pagefeather site add my-blog
+Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
 
 commands:
-  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
+  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
+  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
   azion       operate a private Azion site with MySQL or SQLite (Preview)
   wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
   bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
@@ -168,11 +183,14 @@ pagefeather <VERSION>
 
 usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
 
-One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
-Many sites with Workers for Platforms: npx pagefeather wfp --help
+One WordPress site with built-in SQLite: npx pagefeather site add my-blog
+Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
 
 commands:
-  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
+  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
+  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
   azion       operate a private Azion site with MySQL or SQLite (Preview)
   wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
   bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
@@ -194,11 +212,14 @@ pagefeather <VERSION>
 
 usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
 
-One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
-Many sites with Workers for Platforms: npx pagefeather wfp --help
+One WordPress site with built-in SQLite: npx pagefeather site add my-blog
+Many sites with Workers for Platforms: npx pagefeather site add my-blog --edge cloudflare-wfp
 
 commands:
-  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  auth        sign in to a provider from this machine (auth cloudflare login|status)
+  site        add, list, check, update, back up, restore and remove a site on any edge (--edge, --db)
+  db          create or attach the MySQL database of a site (db create planetscale, db attach external)
+  edge        set up or tear down the shared pieces of an edge (edge setup --edge cloudflare-wfp)
   azion       operate a private Azion site with MySQL or SQLite (Preview)
   wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
   bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
@@ -216,7 +237,7 @@ Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never f
 
 
 === ["worker","add","my-blog","--token","<KEY-SHAPED>"]
-code: 1
+code: 2
 --- out
 
 --- err
@@ -410,6 +431,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather worker add my-blog" is now "pagefeather site add my-blog --edge cloudflare"; the old spelling is removed in 0.8.0
 Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
 
 === ["worker","add","my-blog","--kind","wp"]
@@ -417,6 +439,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather worker add my-blog --kind wp" is now "pagefeather site add my-blog --edge cloudflare"; the old spelling is removed in 0.8.0
 Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
 
 === ["worker","add","--kind=a","my-blog"]
@@ -454,6 +477,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather worker add my-blog --unknown-flag" is now "pagefeather site add my-blog --edge cloudflare --unknown-flag"; the old spelling is removed in 0.8.0
 an argument is not understood (an unknown flag, or a second name).
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
@@ -538,6 +562,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather worker remove my-blog" is now "pagefeather site remove my-blog --edge cloudflare"; the old spelling is removed in 0.8.0
 no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.
 Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
 
@@ -546,13 +571,15 @@ code: 2
 --- out
 
 --- err
-worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather worker remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+note: "pagefeather worker remove my-blog --delete-data" is now "pagefeather site remove my-blog --edge cloudflare --delete-data"; the old spelling is removed in 0.8.0
+worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
 
 === ["worker","remove","my-blog","--keep-data"]
 code: 2
 --- out
 
 --- err
+note: "pagefeather worker remove my-blog --keep-data" is now "pagefeather site remove my-blog --edge cloudflare --keep-data"; the old spelling is removed in 0.8.0
 Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
 
 === ["worker","backup","my-blog","--out","out-dir"]
@@ -595,18 +622,22 @@ code: 2
 --- out
 
 --- err
-error: usage: pagefeather auth <login|status> [--profile <name>]
+error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Browser session: worker --profile <name> list | worker --profile <name> add --kind wp <name>
+Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.
+auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
+Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 
 === ["auth","--help"]
 code: 0
 --- out
-usage: pagefeather auth <login|status> [--profile <name>]
+usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Browser session: worker --profile <name> list | worker --profile <name> add --kind wp <name>
+Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.
+auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
+Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 --- err
 
 
@@ -615,16 +646,19 @@ code: 2
 --- out
 
 --- err
-error: usage: pagefeather auth <login|status> [--profile <name>]
+error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
 Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
 Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
-Browser session: worker --profile <name> list | worker --profile <name> add --kind wp <name>
+Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.
+auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
+Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
 
 === ["auth","login","--profile","bad name"]
 code: 2
 --- out
 
 --- err
+note: "pagefeather auth login --profile bad name" is now "pagefeather auth cloudflare login --profile bad name"; the old spelling is removed in 0.8.0
 error: A Wrangler profile name needs 1 to 63 letters, digits, underscores or hyphens and must start with a letter or digit.
 
 === ["wfp"]
@@ -725,6 +759,7 @@ code: 1
 --- out
 
 --- err
+note: "pagefeather wfp site list" is now "pagefeather site list --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
 error: site list: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site list (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
 
 === ["wfp","site","remove"]
@@ -739,7 +774,7 @@ code: 1
 --- out
 
 --- err
-no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.
+note: "pagefeather wfp site remove my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data"; the old spelling is removed in 0.8.0
 error: site remove: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site remove my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--delete-data","--keep-database"]
@@ -747,7 +782,7 @@ code: 2
 --- out
 
 --- err
-error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather wfp site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --edge cloudflare-wfp --delete-data --confirm my-blog. Nothing was changed.
 
 === ["wfp","site","update"]
 code: 1
@@ -761,6 +796,7 @@ code: 1
 --- out
 
 --- err
+note: "pagefeather wfp site update my-blog" is now "pagefeather site update my-blog --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
 error: site update: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site update my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
 
 === ["wfp","site","hostname"]
@@ -775,6 +811,7 @@ code: 1
 --- out
 
 --- err
+note: "pagefeather wfp site hostname add" is now "pagefeather site hostname add --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
 error: site hostname needs a valid <name> (the tenant site, lower case, digits, hyphens, 1 to 30)
 
 === ["wfp","site","hostname","status"]
@@ -782,6 +819,7 @@ code: 1
 --- out
 
 --- err
+note: "pagefeather wfp site hostname status" is now "pagefeather site hostname status --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
 error: site hostname needs a valid <name> (the tenant site, lower case, digits, hyphens, 1 to 30)
 
 === ["wfp","setup"]
@@ -789,6 +827,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather wfp setup" is now "pagefeather edge setup --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
 REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -813,6 +852,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather wfp setup --zone-name" is now "pagefeather edge setup --edge cloudflare-wfp --zone-name"; the old spelling is removed in 0.8.0
 REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -826,6 +866,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather wfp setup --bogus" is now "pagefeather edge setup --edge cloudflare-wfp --bogus"; the old spelling is removed in 0.8.0
 REFUSED: an argument is not understood (positional values and unknown flags are refused).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -839,6 +880,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather wfp teardown" is now "pagefeather edge teardown --edge cloudflare-wfp"; the old spelling is removed in 0.8.0
 REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -863,6 +905,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather wfp teardown --yes" is now "pagefeather edge teardown --edge cloudflare-wfp --yes"; the old spelling is removed in 0.8.0
 REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
@@ -872,53 +915,87 @@ optional env: PF_READBACK_S, how long each read-back after a write or a delete i
 Nothing was changed.
 
 === ["site"]
-code: 1
+code: 2
 --- out
 
 --- err
-error: "site" was removed in <VERSION>. Use "pagefeather wfp site".
+error: usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|remove|jobs|hostname> [<site>] [--edge <edge>] [options]
+  --edge <cloudflare|cloudflare-wfp|bunny|azion|fastedge|wasmer>   default cloudflare; after add, read from the site record
+  --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
+  --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
+  --create <provider> make one: planetscale (cloudflare), wasmer (wasmer)
+  --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
+  --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
+  --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
+  --preflight         read-only checks, then stop
+  --json              print one JSON object {schema, ok, code, command, site, result, error} on stdout; text goes to stderr
+Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
+Every other flag is the edge's own (pagefeather site <verb> --edge <edge> --help).
 
 === ["site","--help"]
-code: 1
+code: 0
 --- out
-
+usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|remove|jobs|hostname> [<site>] [--edge <edge>] [options]
+  --edge <cloudflare|cloudflare-wfp|bunny|azion|fastedge|wasmer>   default cloudflare; after add, read from the site record
+  --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
+  --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
+  --create <provider> make one: planetscale (cloudflare), wasmer (wasmer)
+  --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
+  --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
+  --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
+  --preflight         read-only checks, then stop
+  --json              print one JSON object {schema, ok, code, command, site, result, error} on stdout; text goes to stderr
+Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
+Every other flag is the edge's own (pagefeather site <verb> --edge <edge> --help).
 --- err
-error: "site" was removed in <VERSION>. Use "pagefeather wfp site".
+
 
 === ["site","add"]
-code: 1
+code: 2
 --- out
 
 --- err
-error: "site" was removed in <VERSION>. Use "pagefeather wfp site".
+error: site add needs a <site> name first.
+usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|remove|jobs|hostname> [<site>] [--edge <edge>] [options]
+  --edge <cloudflare|cloudflare-wfp|bunny|azion|fastedge|wasmer>   default cloudflare; after add, read from the site record
+  --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
+  --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
+  --create <provider> make one: planetscale (cloudflare), wasmer (wasmer)
+  --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
+  --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
+  --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
+  --preflight         read-only checks, then stop
+  --json              print one JSON object {schema, ok, code, command, site, result, error} on stdout; text goes to stderr
+Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
+Every other flag is the edge's own (pagefeather site <verb> --edge <edge> --help).
 
 === ["setup"]
 code: 1
 --- out
 
 --- err
-error: "setup" was removed in <VERSION>. Use "pagefeather wfp setup".
+error: "setup" was removed in <VERSION>. Use "pagefeather edge setup --edge cloudflare-wfp".
 
 === ["setup","--help"]
 code: 1
 --- out
 
 --- err
-error: "setup" was removed in <VERSION>. Use "pagefeather wfp setup".
+error: "setup" was removed in <VERSION>. Use "pagefeather edge setup --edge cloudflare-wfp".
 
 === ["teardown"]
 code: 1
 --- out
 
 --- err
-error: "teardown" was removed in <VERSION>. Use "pagefeather wfp teardown".
+error: "teardown" was removed in <VERSION>. Use "pagefeather edge teardown --edge cloudflare-wfp".
 
 === ["teardown","--help"]
 code: 1
 --- out
 
 --- err
-error: "teardown" was removed in <VERSION>. Use "pagefeather wfp teardown".
+error: "teardown" was removed in <VERSION>. Use "pagefeather edge teardown --edge cloudflare-wfp".
 
 === ["onboard"]
 code: 2
@@ -989,6 +1066,7 @@ code: 1
 --- out
 
 --- err
+note: "pagefeather onboard aws" is now "pagefeather db attach aws"; the old spelling is removed in 0.8.0
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","gcp"]
@@ -996,6 +1074,7 @@ code: 1
 --- out
 
 --- err
+note: "pagefeather onboard gcp" is now "pagefeather db attach gcp"; the old spelling is removed in 0.8.0
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","azure"]
@@ -1003,6 +1082,7 @@ code: 1
 --- out
 
 --- err
+note: "pagefeather onboard azure" is now "pagefeather db create azure"; the old spelling is removed in 0.8.0
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","external"]
@@ -1010,6 +1090,7 @@ code: 1
 --- out
 
 --- err
+note: "pagefeather onboard external" is now "pagefeather db attach external"; the old spelling is removed in 0.8.0
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","planetscale"]
@@ -1017,6 +1098,7 @@ code: 1
 --- out
 
 --- err
+note: "pagefeather onboard planetscale" is now "pagefeather db create planetscale"; the old spelling is removed in 0.8.0
 error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","azure","--help"]
@@ -1040,6 +1122,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather onboard azure --name" is now "pagefeather db create azure --name"; the old spelling is removed in 0.8.0
 error: --name needs a value: <config-name>; nothing was run
 
 === ["onboard","external","--name","bad name"]
@@ -1047,6 +1130,7 @@ code: 1
 --- out
 
 --- err
+note: "pagefeather onboard external --name bad name" is now "pagefeather db attach external --name bad name"; the old spelling is removed in 0.8.0
 error: config name "bad name": lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen
 
 === ["bunny"]
@@ -1169,6 +1253,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather bunny add --kind sqlite run-dir" is now "pagefeather site add run-dir --edge bunny --state run-dir"; the old spelling is removed in 0.8.0
 error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
          [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
          [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
@@ -2032,6 +2117,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather worker remove my-blog --delete-data --confirm other" is now "pagefeather site remove my-blog --edge cloudflare --delete-data --confirm other"; the old spelling is removed in 0.8.0
 worker remove my-blog: --confirm names "other", but this site is "my-blog". Nothing was changed.
 
 === ["worker","remove","my-blog","--keep-data","--delete-data","--confirm","my-blog"]
@@ -2039,6 +2125,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather worker remove my-blog --keep-data --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --keep-data --delete-data --confirm my-blog"; the old spelling is removed in 0.8.0
 worker remove my-blog: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
 
 === ["worker","remove","my-blog","--confirm","my-blog"]
@@ -2046,6 +2133,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather worker remove my-blog --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --confirm my-blog"; the old spelling is removed in 0.8.0
 worker remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["worker","remove","my-blog","--keep-data","--confirm","my-blog"]
@@ -2053,6 +2141,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather worker remove my-blog --keep-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --keep-data --confirm my-blog"; the old spelling is removed in 0.8.0
 worker remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["worker","preview","remove","my-blog","--delete-data"]
@@ -2060,20 +2149,22 @@ code: 2
 --- out
 
 --- err
-worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather worker remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--delete-data"]
 code: 2
 --- out
 
 --- err
-error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather wfp site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+note: "pagefeather wfp site remove my-blog --delete-data" is now "pagefeather site remove my-blog --edge cloudflare-wfp --delete-data"; the old spelling is removed in 0.8.0
+error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --edge cloudflare-wfp --delete-data --confirm my-blog. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--delete-data","--confirm","other"]
 code: 2
 --- out
 
 --- err
+note: "pagefeather wfp site remove my-blog --delete-data --confirm other" is now "pagefeather site remove my-blog --edge cloudflare-wfp --delete-data --confirm other"; the old spelling is removed in 0.8.0
 error: site remove my-blog: --confirm names "other", but this site is "my-blog". Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--keep-data","--delete-data","--confirm","my-blog"]
@@ -2081,6 +2172,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather wfp site remove my-blog --keep-data --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data --delete-data --confirm my-blog"; the old spelling is removed in 0.8.0
 error: site remove my-blog: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--confirm","my-blog"]
@@ -2088,6 +2180,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather wfp site remove my-blog --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data --confirm my-blog"; the old spelling is removed in 0.8.0
 error: site remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--keep-database","--delete-data"]
@@ -2095,13 +2188,14 @@ code: 2
 --- out
 
 --- err
-error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather wfp site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --edge cloudflare-wfp --delete-data --confirm my-blog. Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--keep-database","--confirm","my-blog"]
 code: 2
 --- out
 
 --- err
+note: "pagefeather wfp site remove my-blog --keep-database --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data --confirm my-blog"; the old spelling is removed in 0.8.0
 error: site remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["bunny","remove","run-dir","--bunny-key-file","key","--delete-data"]
@@ -2173,20 +2267,23 @@ code: 2
 --- out
 
 --- err
-error: Wasmer remove: --delete-data also needs --confirm <owner/app>. Use: pagefeather wasmer remove <run-dir> --delete-data --confirm <owner/app>. Nothing was changed.
+note: "pagefeather wasmer remove run-dir --delete-data" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --delete-data"; the old spelling is removed in 0.8.0
+error: Wasmer remove: --delete-data also needs --confirm <owner/app>. Use: pagefeather site remove <site> --edge wasmer --state <run-dir> --delete-data --confirm <owner/app>. Nothing was changed.
 
 === ["wasmer","remove","run-dir","--discard-database"]
 code: 2
 --- out
 
 --- err
-error: Wasmer remove: --delete-data also needs --confirm <owner/app>. Use: pagefeather wasmer remove <run-dir> --delete-data --confirm <owner/app>. Nothing was changed.
+note: "pagefeather wasmer remove run-dir --discard-database" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --delete-data"; the old spelling is removed in 0.8.0
+error: Wasmer remove: --delete-data also needs --confirm <owner/app>. Use: pagefeather site remove <site> --edge wasmer --state <run-dir> --delete-data --confirm <owner/app>. Nothing was changed.
 
 === ["wasmer","remove","run-dir","--keep-data"]
 code: 2
 --- out
 
 --- err
+note: "pagefeather wasmer remove run-dir --keep-data" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --keep-data"; the old spelling is removed in 0.8.0
 error: Wasmer remove: needs --confirm <owner/app>. Use: pagefeather wasmer remove <run-dir> --keep-data --confirm <owner/app>. Nothing was changed.
 
 === ["wasmer","remove","run-dir","--keep-data","--delete-data","--confirm","a/b"]
@@ -2208,6 +2305,7 @@ code: 2
 --- out
 
 --- err
+note: "pagefeather wasmer remove run-dir --keep-data --discard-uploads --confirm a/b" is now "pagefeather site remove run-dir --edge wasmer --state run-dir --keep-data --discard-uploads --confirm a/b"; the old spelling is removed in 0.8.0
 error: Set WASMER_TOKEN in the environment.
 
 === ["fastedge","remove","run-dir"]
@@ -2306,7 +2404,7 @@ code: 2
   "writes": "unverified"
 }
 --- err
-
+note: "pagefeather preflight worker add my-blog" is now "pagefeather site add my-blog --edge cloudflare --preflight"; the old spelling is removed in 0.8.0
 
 === ["preflight","worker","list"]
 code: 2
@@ -2342,16 +2440,395 @@ code: 2
   "writes": "none"
 }
 --- err
-
+note: "pagefeather preflight wfp site list" is now "pagefeather site list --edge cloudflare-wfp --preflight"; the old spelling is removed in 0.8.0
 
 === ["preflight","wfp","setup"]
 code: 1
 --- out
 
 --- err
+note: "pagefeather preflight wfp setup" is now "pagefeather edge setup --edge cloudflare-wfp --preflight"; the old spelling is removed in 0.8.0
 error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
 usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
 optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
   (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
   (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+
+=== ["site","bogus"]
+code: 2
+--- out
+
+--- err
+error: "bogus" is not a site command.
+usage: pagefeather site <add|list|status|check|update|rollback|backup|restore|remove|jobs|hostname> [<site>] [--edge <edge>] [options]
+  --edge <cloudflare|cloudflare-wfp|bunny|azion|fastedge|wasmer>   default cloudflare; after add, read from the site record
+  --db sqlite|mysql   add only; default sqlite. MySQL needs --attach <ref> or --create <provider>; there is no default.
+  --attach <ref>      an existing database: a Hyperdrive id (cloudflare, cloudflare-wfp) or a config file (the other edges)
+  --create <provider> make one: planetscale (cloudflare), wasmer (wasmer)
+  --state <dir>       the site record directory (the run directory, for bunny, azion, fastedge and wasmer); default ./.pagefeather
+  --cloudflare-token-file <path>   a mode 600 file holding the Cloudflare API token (or set CLOUDFLARE_API_TOKEN)
+  --profile <name>    use a Cloudflare browser session (pagefeather auth cloudflare login --profile <name>)
+  --preflight         read-only checks, then stop
+  --json              print one JSON object {schema, ok, code, command, site, result, error} on stdout; text goes to stderr
+Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
+Every other flag is the edge's own (pagefeather site <verb> --edge <edge> --help).
+
+=== ["site","add","Bad_Name"]
+code: 2
+--- out
+
+--- err
+error: "Bad_Name" is not a valid <site> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.
+
+=== ["site","add","my-blog","--edge","nowhere"]
+code: 2
+--- out
+
+--- err
+error: --edge "nowhere" is not an edge. Use one of cloudflare, cloudflare-wfp, bunny, azion, fastedge, wasmer.
+
+=== ["site","add","my-blog","--db","mysql"]
+code: 2
+--- out
+
+--- err
+error: --db mysql needs exactly one of --attach <ref> or --create <provider>; there is no default. Nothing was run.
+
+=== ["site","add","my-blog","--db","mysql","--attach","x","--create","planetscale"]
+code: 2
+--- out
+
+--- err
+error: --db mysql needs exactly one of --attach <ref> or --create <provider>; there is no default. Nothing was run.
+
+=== ["site","add","my-blog","--kind","wp"]
+code: 2
+--- out
+
+--- err
+error: --kind is not a site flag: use --db sqlite|mysql with --attach <ref> or --create <provider> (pagefeather site --help). Nothing was run.
+
+=== ["site","add","my-blog"]
+code: 2
+--- out
+
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["site","add","my-blog","--json"]
+code: 2
+--- out
+{"schema":1,"ok":false,"code":2,"command":"site add","site":"my-blog","result":{"output":[]},"error":{"kind":"refused","message":"the command ended with exit code 2"}}
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["site","add","my-blog","--edge","cloudflare-wfp"]
+code: 1
+--- out
+
+--- err
+error: site add: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site add my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+
+=== ["site","add","my-blog","--edge","bunny","--preflight"]
+code: 2
+--- out
+
+--- err
+error: --preflight reads the Cloudflare account; bunny has no preflight. Nothing was run.
+
+=== ["site","jobs","start","my-blog"]
+code: 2
+--- out
+
+--- err
+error: cloudflare does not support site jobs (only bunny has schedules). Nothing was run.
+
+=== ["site","status","my-blog","--edge","bunny"]
+code: 2
+--- out
+
+--- err
+error: bunny does not support site status. Nothing was run.
+
+=== ["site","list"]
+code: 2
+--- out
+
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["site","list","--edge","bunny"]
+code: 0
+--- out
+
+--- err
+
+
+=== ["site","list","--edge","bunny","--json"]
+code: 0
+--- out
+{"schema":1,"ok":true,"code":0,"command":"site list","site":null,"result":{"output":[]},"error":null}
+--- err
+
+
+=== ["site","remove","my-blog","--delete-data"]
+code: 2
+--- out
+
+--- err
+worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+
+=== ["db"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather db create <planetscale|azure> --name <config-name> [--out FILE] [--dry-run] [--preflight] [--json]
+       pagefeather db attach <external|aws|gcp> --name <config-name> [--out FILE] [--dry-run] [--preflight] [--json]
+The provider is required. There is no default. --preflight is a read-only check (planetscale and azure).
+
+=== ["db","--help"]
+code: 0
+--- out
+usage: pagefeather db create <planetscale|azure> --name <config-name> [--out FILE] [--dry-run] [--preflight] [--json]
+       pagefeather db attach <external|aws|gcp> --name <config-name> [--out FILE] [--dry-run] [--preflight] [--json]
+The provider is required. There is no default. --preflight is a read-only check (planetscale and azure).
+--- err
+
+
+=== ["db","create","external"]
+code: 2
+--- out
+
+--- err
+error: db create takes planetscale, azure; "external" is not one of them.
+usage: pagefeather db create <planetscale|azure> --name <config-name> [--out FILE] [--dry-run] [--preflight] [--json]
+       pagefeather db attach <external|aws|gcp> --name <config-name> [--out FILE] [--dry-run] [--preflight] [--json]
+The provider is required. There is no default. --preflight is a read-only check (planetscale and azure).
+
+=== ["db","attach","external","--preflight"]
+code: 2
+--- out
+
+--- err
+error: db attach external has no read-only check. Nothing was run.
+
+=== ["db","create","planetscale"]
+code: 1
+--- out
+
+--- err
+error: set --name <config-name> (or ONBOARD_NAME)
+
+=== ["edge"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather edge <setup|teardown> --edge <cloudflare-wfp|azion|fastedge> [options] [--preflight] [--json]
+  cloudflare-wfp  the shared pieces of a SaaS zone: --zone-name <zone> (teardown is a dry run unless --yes)
+  azion, fastedge  the staging for a run directory: --state <run-dir> and the edge's own flags
+
+=== ["edge","--help"]
+code: 0
+--- out
+usage: pagefeather edge <setup|teardown> --edge <cloudflare-wfp|azion|fastedge> [options] [--preflight] [--json]
+  cloudflare-wfp  the shared pieces of a SaaS zone: --zone-name <zone> (teardown is a dry run unless --yes)
+  azion, fastedge  the staging for a run directory: --state <run-dir> and the edge's own flags
+--- err
+
+
+=== ["edge","setup"]
+code: 2
+--- out
+
+--- err
+error: edge setup needs --edge.
+usage: pagefeather edge <setup|teardown> --edge <cloudflare-wfp|azion|fastedge> [options] [--preflight] [--json]
+  cloudflare-wfp  the shared pieces of a SaaS zone: --zone-name <zone> (teardown is a dry run unless --yes)
+  azion, fastedge  the staging for a run directory: --state <run-dir> and the edge's own flags
+
+=== ["edge","setup","--edge","azion"]
+code: 2
+--- out
+
+--- err
+error: edge setup --edge azion needs --state <run-dir>. Nothing was run.
+
+=== ["edge","teardown","--edge","bunny"]
+code: 2
+--- out
+
+--- err
+error: bunny does not support edge teardown. Nothing was run.
+
+=== ["edge","setup","--edge","cloudflare-wfp"]
+code: 2
+--- out
+
+--- err
+REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+Nothing was changed.
+
+=== ["auth","cloudflare"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
+Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
+Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
+Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.
+auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
+Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
+
+=== ["auth","cloudflare","bogus"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather auth cloudflare <login|status> [--profile <name>] [--json]
+Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
+Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
+Sign-in is per provider: auth <provider>. Cloudflare is the first (pagefeather#3202); the rest take a token from the environment or a file.
+auth login and auth status still work as aliases of auth cloudflare login and auth cloudflare status.
+Browser session: site list --profile <name> | site add <name> --profile <name> (a SQLite site on the cloudflare edge)
+
+=== ["auth","azure","status"]
+code: 2
+--- out
+
+--- err
+error: pagefeather auth azure is not available yet (pagefeather#3202). Today azure reads its credential from the Azure CLI session or the environment. Nothing was run.
+
+=== ["auth","cloudflare","status","--profile","bad name"]
+code: 2
+--- out
+
+--- err
+error: A Wrangler profile name needs 1 to 63 letters, digits, underscores or hyphens and must start with a letter or digit.
+
+=== ["setup","--zone-name","z"]
+code: 1
+--- out
+
+--- err
+error: "setup" was removed in <VERSION>. Use "pagefeather edge setup --edge cloudflare-wfp".
+
+=== ["teardown","--zone-name","z"]
+code: 1
+--- out
+
+--- err
+error: "teardown" was removed in <VERSION>. Use "pagefeather edge teardown --edge cloudflare-wfp".
+
+=== ["worker","add","my-blog","--kind","a","--hyperdrive","hd","--placement","aws:us-east-1"]
+code: 2
+--- out
+
+--- err
+note: "pagefeather worker add my-blog --kind a --hyperdrive hd --placement aws:us-east-1" is now "pagefeather site add my-blog --edge cloudflare --db mysql --attach hd --placement aws:us-east-1"; the old spelling is removed in 0.8.0
+add --kind a: --hyperdrive is the Hyperdrive config id (32 hex characters) from `pagefeather onboard`.
+
+=== ["worker","add","my-blog","--kind","a","--planetscale"]
+code: 2
+--- out
+
+--- err
+note: "pagefeather worker add my-blog --kind a --planetscale" is now "pagefeather site add my-blog --edge cloudflare --db mysql --create planetscale"; the old spelling is removed in 0.8.0
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["worker","remove","my-blog","--delete-data","--confirm","my-blog"]
+code: 2
+--- out
+
+--- err
+note: "pagefeather worker remove my-blog --delete-data --confirm my-blog" is now "pagefeather site remove my-blog --edge cloudflare --delete-data --confirm my-blog"; the old spelling is removed in 0.8.0
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["wfp","site","add","my-blog","--kind","a","--hyperdrive","hd"]
+code: 1
+--- out
+
+--- err
+note: "pagefeather wfp site add my-blog --kind a --hyperdrive hd" is now "pagefeather site add my-blog --edge cloudflare-wfp --db mysql --attach hd"; the old spelling is removed in 0.8.0
+error: bundle: this copy of pagefeather has no pinned release bundle (a clone, not a published package). Set A_BUNDLE_DIR to a bundle built with BUNDLE_ENGINE=a deploy/release/build-bundle.sh (bundle-pin.json is a placeholder or malformed)
+
+=== ["wfp","site","remove","my-blog","--keep-database"]
+code: 1
+--- out
+
+--- err
+note: "pagefeather wfp site remove my-blog --keep-database" is now "pagefeather site remove my-blog --edge cloudflare-wfp --keep-data"; the old spelling is removed in 0.8.0
+error: site remove: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site remove my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+
+=== ["wfp","setup","--zone-name","z"]
+code: 2
+--- out
+
+--- err
+note: "pagefeather wfp setup --zone-name z" is now "pagefeather edge setup --edge cloudflare-wfp --zone-name z"; the old spelling is removed in 0.8.0
+REFUSED: --zone-name is not a lower-case DNS name
+Nothing was changed.
+
+=== ["onboard","external","--name","n"]
+code: 1
+--- out
+
+--- err
+note: "pagefeather onboard external --name n" is now "pagefeather db attach external --name n"; the old spelling is removed in 0.8.0
+error: CLOUDFLARE_API_TOKEN is not set, so the Cloudflare account cannot be derived
+
+=== ["onboard","planetscale","--name","n"]
+code: 1
+--- out
+
+--- err
+note: "pagefeather onboard planetscale --name n" is now "pagefeather db create planetscale --name n"; the old spelling is removed in 0.8.0
+error: CLOUDFLARE_API_TOKEN is not set, so the Cloudflare account cannot be derived
+
+=== ["bunny","add","--kind","sqlite","my-blog","--assets","a"]
+code: 2
+--- out
+
+--- err
+note: "pagefeather bunny add --kind sqlite my-blog --assets a" is now "pagefeather site add my-blog --edge bunny --state my-blog --assets a"; the old spelling is removed in 0.8.0
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny-jobs","start","--ledger","my-blog/run.json"]
+code: 1
+--- out
+
+--- err
+note: "pagefeather bunny-jobs start --ledger my-blog/run.json" is now "pagefeather site jobs start my-blog --edge bunny --state my-blog"; the old spelling is removed in 0.8.0
+error: ENOENT: no such file or directory, open '<HOME>/my-blog/run.json'
+
+=== ["wasmer","remove","my-blog","--confirm","o/a","--discard-database"]
+code: 2
+--- out
+
+--- err
+note: "pagefeather wasmer remove my-blog --confirm o/a --discard-database" is now "pagefeather site remove my-blog --edge wasmer --state my-blog --delete-data --confirm o/a"; the old spelling is removed in 0.8.0
+error: Set WASMER_TOKEN in the environment.

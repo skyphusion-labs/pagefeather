@@ -18,15 +18,19 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
+import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
 LR = LAT.LR   # tests/ci/latency_rows.py: the one reader and writer of the latency run file
+FR = FL.FR    # tests/ci/failure_rows.py: the one reader and writer of the failing-test run file (#3215)
 
 REPO = "skyphusion-labs/pagefeather"
 ROUND_EPIC = "#2548"        # the run tag of a full round in docs/results.md (the epic whose items 7 and 8 wait for this)
 ALLOWED_PATHS = ("docs/results.md", "README.md")   # the PR may change only these (MUST 24) ...
 LATENCY_PATH_RE = re.compile(r"docs/results/latency/cq[a-z0-9]{4}\.md", re.ASCII)   # ... and CREATE one latency run file, a second check, never a prefix test (TM-LT1218 MUST 13, 14)
 LATENCY_REFS = ("docs", "results", "latency")
+FAILURES_PATH_RE = re.compile(r"docs/results/failures/cq[a-z0-9]{4}\.md", re.ASCII)   # ... and CREATE one failing-test file, checked the same way (#3215; MUST 24 extended by name)
+FAILURES_REFS = ("docs", "results", "failures")
 RETENTION_DAYS = 7          # artifact retention, in the workflow (MUST 25d); tested there
 TIER = {   # kind -> (Id tier text, plan cell). The plan cells equal the existing rc1212 rows so the README tiers do not split.
     "p-approach-a": ("approach A", "Paid (approach A, Hyperdrive, Azure eastus)"),
@@ -190,11 +194,72 @@ def latency_file(out):
     return "%s/%s.md" % (LR.LATENCY_DIR, out["tag"]), data.decode("ascii")
 
 
+def build_failures(info):
+    """The failing-test run of a closed round (#3215): one section per suite arm of each job's latest box, in the order of the file form. None when no job carried a suite arm.
+    From the box come only validated names and counts (round/failures.py); the tier and arm come from code. `expected` is the unexpected count the box's conditions.txt gave for the arm,
+    read only from a released box and only when the arm's total matched; it is the number the names plus `unreadable` must add up to (failures_incomplete)."""
+    latest = {}
+    for stem, b in sorted(info["boxes"].items()):
+        if b["job"] not in latest or int(stem[-2:]) > int(latest[b["job"]][0][-2:]):
+            latest[b["job"]] = (stem, b)
+    secs = []
+    for job in FR.TIERS:
+        if job not in latest:
+            continue
+        b = latest[job][1]
+        arms = [a for a in FL.SUITE_ARMS if a in b["arms"]]
+        if not arms:
+            continue
+        got = FL.box_sections(b["end"], arms)
+        for a in arms:
+            sec = got[a]
+            r = (b["end"].get("arms") or {}).get(a) or {}
+            exp = r.get("unexpected") if sec["state"] in (FR.READ, "NO_REPORT", "PARSE") and r.get("match") and type(r.get("unexpected")) is int else None
+            secs.append({"tier": job, "arm": a, "state": sec["state"], "names": list(sec["names"]), "unreadable": sec["unreadable"], "expected": exp})
+    if not secs:
+        return None
+    return {"date": _date(info, {}), "sha": info["sha"], "mode": info["mode"], "sections": secs}
+
+
+def failures_incomplete(f):
+    """The sections whose names plus unreadable do not add up to the unexpected count of the arm, as fixed text with numbers only (#3215). Empty when the file carries every failure."""
+    bad = []
+    for s in f["sections"]:
+        if s["expected"] is not None and len(s["names"]) + s["unreadable"] != s["expected"]:
+            bad.append("%s %s: %d written, %d unreadable, %d unexpected" % (s["tier"], s["arm"], len(s["names"]), s["unreadable"], s["expected"]))
+    return bad
+
+
+def _failures_run(tag, f):
+    """The run dict of the file form from the artifact's failures object. Raises ValueError("OUT_FAILURES") on any deviation (a key, a type, a repeated section, a bad name)."""
+    if not isinstance(f, dict) or set(f) != {"date", "sha", "mode", "sections"} or not isinstance(f["sections"], list) or not 1 <= len(f["sections"]) <= len(FR.TIERS) * len(FR.ARMS):
+        raise ValueError("OUT_FAILURES")
+    secs = {}
+    for s in f["sections"]:
+        if not isinstance(s, dict) or set(s) != {"tier", "arm", "state", "names", "unreadable", "expected"}:
+            raise ValueError("OUT_FAILURES")
+        key = (s["tier"], s["arm"])
+        if key in secs or key not in FR._ORDER or not (s["expected"] is None or (type(s["expected"]) is int and 0 <= s["expected"] <= 99999)):
+            raise ValueError("OUT_FAILURES")
+        secs[key] = {"state": s["state"], "names": s["names"], "unreadable": s["unreadable"]}
+    return {"tag": tag, "date": f["date"], "sha": f["sha"], "mode": f["mode"], "sections": secs}
+
+
+def failures_file(out):
+    """(path, text) of the failing-test file the artifact describes, built here from validated names with the row form's own writer, which parses the bytes again before it returns (#3215).
+    The tag in the path and in the header is the tag of the artifact, which the cloud job took from the verified run record. Raises ValueError("OUT_FAILURES")."""
+    try:
+        data = FR.render_file(_failures_run(out["tag"], out["failures"]))
+    except (FR.RowError, KeyError, TypeError):
+        raise ValueError("OUT_FAILURES") from None
+    return "%s/%s.md" % (FR.FAILURES_DIR, out["tag"]), data.decode("ascii")
+
+
 def validate_out(obj):
     """The artifact is data. Every field is re-checked by a fixed schema; any odd byte refuses the whole artifact (fixed code, no echo)."""
-    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency"}:
+    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency", "failures"}:
         raise ValueError("OUT_SHAPE")
-    if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused") or not isinstance(obj.get("closed"), bool):
+    if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused", "stopped") or not isinstance(obj.get("closed"), bool):
         raise ValueError("OUT_STATUS")
     if not isinstance(obj["tag"], str) or not re.fullmatch(r"cq[a-z0-9]{4}|\?", obj["tag"]):
         raise ValueError("OUT_TAG")
@@ -205,6 +270,10 @@ def validate_out(obj):
         if not obj["closed"] or obj["tag"] == "?":
             raise ValueError("OUT_LATENCY")
         latency_file(obj)
+    if "failures" in obj:   # #3215: checked by building the file the row form writes. Completeness (names plus unreadable against the unexpected count) is open_pr's check, which refuses with its own code
+        if not obj["closed"] or obj["tag"] == "?":
+            raise ValueError("OUT_FAILURES")
+        failures_file(obj)
     if len(obj["rows"]) > 60 or len(obj["issues"]) > 30:
         raise ValueError("OUT_SIZE")
     for i in obj["issues"]:
@@ -234,7 +303,7 @@ def _has_suite_rows(results_text, tag):
     return False
 
 
-def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None):
+def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None, failures_tag=None, failures_dir=None):
     """Runs tests/ci/readme_conformance.py (the one generator; the block is never typed by hand) on copies and returns the new README text. The run tag is added to the marker only when it is
     not there AND the new results text has a row the generator reads for it (a canary, or a round with no suite rows, leaves the README as it was). Exit 2 from the script (a row it cannot read) raises ValueError("README_GENERATOR").
     The generator also reads the run files of docs/results/runs/ (#2993), so it is told the real folder with --runs (pagefeather#3146): `runs_dir`, or by default docs/results/runs of the checkout this
@@ -252,41 +321,70 @@ def apply_readme(readme_text, results_text, rule_script=None, runs_dir=None):
             txt = txt.replace(m.group(0), "<!-- conformance:begin run=%s,%s -->" % (m.group(1), ROUND_EPIC), 1)
         open(rp, "w").write(txt)
         open(sp, "w").write(results_text)
-        r = subprocess.run([sys.executable, "-I", script, "--runs", runs, rp, sp], capture_output=True, text=True, timeout=120, cwd=d)
+        fl = os.path.join(d, "failures")   # the generator links a failing-test file by its NAME only (#3215): placeholders for the names in the checkout, and the one this PR creates
+        os.mkdir(fl)
+        real = os.path.abspath(failures_dir if failures_dir is not None else os.path.join(repo_root, "docs", "results", "failures"))
+        names = [n for n in (os.listdir(real) if os.path.isdir(real) else []) if FR._FILE_NAME.fullmatch(n)]
+        if failures_tag is not None and FR.TAG_RE.fullmatch(failures_tag):
+            names.append(failures_tag + ".md")
+        for n in names:
+            open(os.path.join(fl, n), "w").close()
+        r = subprocess.run([sys.executable, "-I", script, "--runs", runs, "--failures", fl, rp, sp], capture_output=True, text=True, timeout=120, cwd=d)
         if r.returncode != 0:
             raise ValueError("README_GENERATOR")
         return open(rp).read()
 
 
 def open_pr(api, out, files, base="main", now_tag="0"):
-    """files: {path: new text}. Refuses any path outside ALLOWED_PATHS (MUST 24) BEFORE any API call. Creates a branch from the head of `base`, commits each file through the
+    """files: {path: new text}. Refuses any path outside ALLOWED_PATHS (MUST 24) BEFORE any API call, except at most one latency run file and at most one failing-test file, each by regex AND the tag of this run.
+    Refuses a failing-test list that does not carry every failure (FAILURES_INCOMPLETE) before any API call (#3215). Creates a branch from the head of `base`, commits each file through the
     contents API (the App's commits are signed by GitHub), opens the PR. Never approves, never enables auto-merge, never merges. Returns the PR number."""
     import base64
     tag = out.get("tag") if isinstance(out, dict) else None
-    lat_paths = [p for p in files if p not in ALLOWED_PATHS]
-    for p in lat_paths:   # MUST 14: the second check, by regex AND the tag of this run; at most one such file, before any API call
-        if not isinstance(p, str) or LATENCY_PATH_RE.fullmatch(p) is None or not isinstance(tag, str) or p != "%s/%s.md" % (LR.LATENCY_DIR, tag):
+    extra = [p for p in files if p not in ALLOWED_PATHS]
+    lat_paths, fail_paths = [], []
+    for p in extra:   # MUST 14: the second check, by regex AND the tag of this run; at most one file of each kind, before any API call
+        if not isinstance(p, str) or not isinstance(tag, str):
             raise ValueError("PATH_NOT_ALLOWED")
-    if len(lat_paths) > 1:
+        if LATENCY_PATH_RE.fullmatch(p) is not None and p == "%s/%s.md" % (LR.LATENCY_DIR, tag):
+            lat_paths.append(p)
+        elif FAILURES_PATH_RE.fullmatch(p) is not None and p == "%s/%s.md" % (FR.FAILURES_DIR, tag):
+            fail_paths.append(p)
+        else:
+            raise ValueError("PATH_NOT_ALLOWED")
+    if len(lat_paths) > 1 or len(fail_paths) > 1:
         raise ValueError("PATH_NOT_ALLOWED")
     validate_out(out)
     if lat_paths:   # the file must be exactly the one the validated cells render to (MUST 17)
         want_path, want_text = latency_file(out)
         if lat_paths[0] != want_path or files[want_path] != want_text:
             raise ValueError("LATENCY_BAD")
+    if "failures" in out and failures_incomplete(out["failures"]):
+        raise ValueError("FAILURES_INCOMPLETE")   # no PR is opened with a partial file (#3215)
+    if "failures" in out and not fail_paths:
+        raise ValueError("FAILURES_BAD")   # the artifact names failing tests and the file is not among the files: refused before any API call (#3219)
+    if fail_paths:   # the file must be exactly the one the validated names render to
+        if "failures" not in out:
+            raise ValueError("FAILURES_BAD")
+        want_path, want_text = failures_file(out)
+        if fail_paths[0] != want_path or files[want_path] != want_text:
+            raise ValueError("FAILURES_BAD")
     c, ref = api("GET", "/repos/%s/git/ref/heads/%s" % (REPO, base), None)
     if c != 200 or not isinstance(ref, dict):
         raise ValueError("API_BASE_REF")
     sha = ref["object"]["sha"]
     if lat_paths:
         _latency_preflight(api, sha, lat_paths[0], base)
+    if fail_paths:
+        _latency_preflight(api, sha, fail_paths[0], base, FAILURES_REFS, "FAILURES")
     branch = "conformance-results/%s" % out["tag"]
     c, _ = api("POST", "/repos/%s/git/refs" % REPO, {"ref": "refs/heads/" + branch, "sha": sha})
     if c not in (200, 201):
         raise ValueError("API_BRANCH")
     for p, text in sorted(files.items()):
-        if p in lat_paths:   # create only (MUST 15): the PUT has no `sha`, so GitHub itself refuses when the file exists
-            c, _ = api("PUT", "/repos/%s/contents/%s" % (REPO, p), {"message": "docs(conformance): latency of round %s" % out["tag"], "branch": branch,
+        if p in lat_paths or p in fail_paths:   # create only (MUST 15): the PUT has no `sha`, so GitHub itself refuses when the file exists
+            what = "latency" if p in lat_paths else "failing tests"
+            c, _ = api("PUT", "/repos/%s/contents/%s" % (REPO, p), {"message": "docs(conformance): %s of round %s" % (what, out["tag"]), "branch": branch,
                                                                   "content": base64.b64encode(text.encode()).decode()})
             if c not in (200, 201):
                 raise ValueError("API_COMMIT")
@@ -299,19 +397,20 @@ def open_pr(api, out, files, base="main", now_tag="0"):
         if c not in (200, 201):
             raise ValueError("API_COMMIT")
     body = ("Results of conformance round %s, written by the COLLECT workflow from a verified run record.\n\nPart of #2548 and Part of #2762.\n\n"
-            "Rows: %d. Only docs/results.md and the README block change%s. Nothing here was read by a person before it was written.\n"
-            % (out["tag"], len(out["rows"]), ", and one new latency run file is created" if lat_paths else ""))
+            "Rows: %d. Only docs/results.md and the README block change%s%s. Nothing here was read by a person before it was written.\n"
+            % (out["tag"], len(out["rows"]), ", and one new latency run file is created" if lat_paths else "",
+               ", and one new failing-test file is created (names that matched the strict rule, and a count of those that did not)" if fail_paths else ""))
     c, pr = api("POST", "/repos/%s/pulls" % REPO, {"title": "docs(conformance): results of round %s" % out["tag"], "head": branch, "base": base, "body": body})
     if c not in (200, 201):
         raise ValueError("API_PR")
     return pr["number"]
 
 
-def _latency_preflight(api, sha, path, base):
+def _latency_preflight(api, sha, path, base, refs=None, word="LATENCY"):
     """Before the branch exists (MUST 15, 16): `docs`, `docs/results` and `docs/results/latency` are trees or absent at the head of the base (a symlink there, mode 120000, is refused),
     and the file is ABSENT there: a 404 and nothing else. A 200 is LATENCY_EXISTS, any other answer refuses (an error is not "absent")."""
     cur = sha
-    for name in LATENCY_REFS:
+    for name in (refs or LATENCY_REFS):
         c, t = api("GET", "/repos/%s/git/trees/%s" % (REPO, cur), None)
         if c != 200 or not isinstance(t, dict) or not isinstance(t.get("tree"), list) or t.get("truncated"):
             raise ValueError("API_TREE")
@@ -319,11 +418,11 @@ def _latency_preflight(api, sha, path, base):
         if not hit:
             break
         if len(hit) != 1 or hit[0].get("mode") != "040000" or hit[0].get("type") != "tree" or not isinstance(hit[0].get("sha"), str):
-            raise ValueError("LATENCY_TREE")
+            raise ValueError(word + "_TREE")
         cur = hit[0]["sha"]
     c, _ = api("GET", "/repos/%s/contents/%s?ref=%s" % (REPO, path, urllib.parse.quote(base, safe="")), None)
     if c == 200:
-        raise ValueError("LATENCY_EXISTS")
+        raise ValueError(word + "_EXISTS")
     if c != 404:
         raise ValueError("API_READ")
 

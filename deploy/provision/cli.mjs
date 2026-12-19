@@ -203,7 +203,7 @@ export function parseArgs(argv) {
     // pagefeather#3156: the one remove rule, before any request. --keep-database, alone, is the old spelling of --keep-data. Next to
     // --delete-data it stays what it was (#2053): delete the site, keep the Hyperdrive config and the database onboarding made.
     decideRemove({ label: `site remove ${name}`, site: name, keep: keepData || (keepDatabase && !deleteData), del: deleteData, confirm: confirmName,
-      noFlag: 'keep', warn: () => { noFlagNote = true; }, example: `pagefeather wfp site remove ${name} --delete-data --confirm ${name}`,
+      noFlag: 'keep', warn: () => { noFlagNote = true; }, example: `pagefeather site remove ${name} --edge cloudflare-wfp --delete-data --confirm ${name}`,
       refuse: (message) => { throw Object.assign(new Error(message), { exitCode: 2 }); } });
     return { cmd, name, deleteData, noEntry, keepDatabase, noFlagNote };
   }
