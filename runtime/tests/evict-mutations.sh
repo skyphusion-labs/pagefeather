@@ -40,11 +40,11 @@ mutant() { # mutant <label> <words of the test title that must be not ok> <old> 
     echo "FAIL $1: \"$2\" is not a failing test"; grep -E '^ *not ok|Error' "$T/out" | head -3; fails=$((fails + 1))
   fi
 }
-rmutant() { # rmutant <label> <check name that must FAIL> <old> <new>
+rmutant() { # rmutant <label> <words of the check name that must FAIL (any part of it)> <old> <new>
   cp "$ENGINE" "$T/engine-m.txt"
   edit "$T/engine-m.txt" "$3" "$4" || { echo "FAIL $1: the mutation text is not in the engine exactly once"; fails=$((fails + 1)); return; }
   node "$HERE/build-evict-test.mjs" "$T/engine-m.txt" > "$T/rout" 2>&1
-  if grep -qF -- "FAIL $2" "$T/rout"; then echo "PASS $1: FAIL -- $2"; else echo "FAIL $1: \"$2\" did not fail"; grep FAIL "$T/rout" | head -3; fails=$((fails + 1)); fi
+  if grep '^FAIL ' "$T/rout" | grep -qF -- "$2"; then echo "PASS $1: FAIL -- $2"; else echo "FAIL $1: \"$2\" did not fail"; grep FAIL "$T/rout" | head -3; fails=$((fails + 1)); fi
 }
 
 # F3: the old 409 hold is back (steady traffic holds the evict off for good).
