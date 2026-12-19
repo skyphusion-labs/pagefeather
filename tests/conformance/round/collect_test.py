@@ -454,7 +454,81 @@ class Idempotent(unittest.TestCase):
         st, ops, rec = F.build()
         ops.status[STEM], ops.outputs[STEM] = "FAILED", F.stop_output("apt failed", 10)
         run(st, ops)
-        self.assertEqual(st.record()["counter"], rec["counter"] + 1)   # exactly one step per pass (record.check_advance ran in FakeStore.save)
+        self.assertEqual(st.saves, 2)   # the end is saved before teardown (#3319), then the pass saves again
+        self.assertEqual(st.record()["counter"], rec["counter"] + st.saves)   # exactly one step per save (record.check_advance ran in FakeStore.save)
+
+
+class EndBeforeTeardown(unittest.TestCase):
+    """#3319 (round cqm3n5, box p-b01): the end was classified and the box torn down, then store.save refused the state (CSTATE_BOX). The prefix was purged, so every later pass read `running`
+    and the deadline pass filed DEADLINE. The end is saved BEFORE teardown now: a refused save leaves the box alive, and the next pass classifies it again."""
+
+    def setUp(self):
+        self.st, self.ops, self.rec = F.build()
+        self.ops.status[STEM], self.ops.outputs[STEM] = "done", F.good_output()
+        ops = self.ops
+
+        def status(stem):   # the box prefix is purged with the instance: a box already torn down reads `running`, as the live box of cqm3n5 did
+            ops.log.append(("box_status", stem))
+            return "done" if ops.td.vultr["instance"] else "running"
+
+        ops.box_status = status
+
+    def refuse_saves(self, flag):
+        real = self.st.save
+
+        def save(rec, cs):
+            if flag[0]:
+                raise Refused("CSTATE_BOX_END_LINE", "fake")
+            return real(rec, cs)
+        self.st.save = save
+
+    def test_a_refused_save_leaves_the_box_up_and_the_next_pass_reads_it_not_a_deadline(self):   # red without _persist_end
+        flag = [True]
+        self.refuse_saves(flag)
+        with self.assertRaises(Refused):
+            run(self.st, self.ops)
+        self.assertEqual(len(self.ops.td.vultr["instance"]), 1, "the box was torn down before its end was saved")
+        flag[0] = False
+        o = run(self.st, self.ops)
+        self.assertEqual((o["status"], o["closed"]), ("closed", True))
+        self.assertFalse([r for r in o["rows"] if "NOT RUN, deadline" in r], o["rows"])
+        self.assertIn("**22 expected, 0 unexpected of 22**", o["rows"][0])
+
+    def test_one_failed_end_save_stops_nothing_the_next_save_lands_and_the_next_pass_tears_the_box_down(self):   # red at ed9e42dc: the counters stayed stepped, so the final save was refused ADVANCE_COUNTER (ernst F1)
+        real, calls = self.st.save, []
+
+        def save(rec, cs):
+            calls.append(rec["counter"])
+            if len(calls) == 1:
+                raise CO.RecordBad("WRITE_FAILED")   # one short R2 error, the store is fine after it
+            return real(rec, cs)
+        self.st.save = save
+        o = run(self.st, self.ops)   # must return: no Refused
+        self.assertEqual(o["status"], "open")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1], "the failed save's step was not taken back")
+        self.assertEqual(self.st.saves, 1, "exactly one save is stored")
+        self.assertEqual(len(self.ops.td.vultr["instance"]), 1, "the box was torn down although its end was not saved before")
+        cs = self.st.cstate()["boxes"][STEM]
+        self.assertEqual(cs["end"]["code"], "DONE")
+        self.assertEqual([e["state"] for e in self.st.record()["stems"] if e["stem"] == STEM], ["kept"])
+        o2 = run(self.st, self.ops)   # the next pass: the saved end stands, the box is torn down, the row is a DONE row
+        self.assertEqual((o2["status"], o2["closed"]), ("closed", True))
+        self.assertFalse([r for r in o2["rows"] if "NOT RUN, deadline" in r], o2["rows"])
+        self.assertIn("**22 expected, 0 unexpected of 22**", o2["rows"][0])
+        self.assertEqual(len(self.ops.td.vultr["instance"]), 0)
+
+    def test_the_end_is_in_the_saved_state_when_teardown_starts(self):   # red without _persist_end: the state holds no end at the teardown call
+        seen = []
+        real = self.ops.td.vultr_delete if hasattr(self.ops.td, "vultr_delete") else None
+        self.assertIsNotNone(real)
+
+        def spy(what, vid):
+            seen.append(self.st.cstate()["boxes"][STEM]["end"])
+            return real(what, vid)
+        self.ops.td.vultr_delete = spy
+        run(self.st, self.ops)
+        self.assertTrue(seen and seen[0] and seen[0]["code"] == "DONE", seen)
 
 
 class KeptGuards(unittest.TestCase):
