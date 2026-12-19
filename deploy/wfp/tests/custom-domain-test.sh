@@ -86,8 +86,10 @@ ok "down.sh removes the shared dispatcher in phase B" "$(grep -qF 'deploy/wr" de
 # #3084: the provider download on init is a fetch from github.com; a transient failure is retried, bounded (4 tries, 5 s, 10 s, 15 s apart).
 # shellcheck source=../../lib/retry.sh
 . "$HERE/../../lib/retry.sh"
+# One init has no time limit of its own: each try runs under timeout (180 s; TF_INIT_TIMEOUT_S), or the test refuses under CI without it.
+TF_LIM=$(retry_limit_words "${TF_INIT_TIMEOUT_S:-180}") || { echo "FAIL no per-try time limit for the provider download (see the line above)"; exit 1; }
 if command -v terraform >/dev/null 2>&1; then
-	if (cd "$HERE/../terraform/site" && retry_bounded "${TF_INIT_TRIES:-4}" "${TF_INIT_DELAY_S:-5}" terraform init -backend=false -input=false && terraform validate) >"$T/tf.log" 2>&1; then
+	if (cd "$HERE/../terraform/site" && retry_bounded "${TF_INIT_TRIES:-4}" "${TF_INIT_DELAY_S:-5}" $TF_LIM terraform init -backend=false -input=false && terraform validate) >"$T/tf.log" 2>&1; then
 		ok "terraform validate (site)" 1
 	else
 		ok "terraform validate (site)" 0; sed 's/^/    /' "$T/tf.log"

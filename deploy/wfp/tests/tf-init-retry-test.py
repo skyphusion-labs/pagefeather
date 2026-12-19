@@ -171,6 +171,11 @@ for name in SH_TESTS:
     ok("%s: it sources deploy/lib/retry.sh" % name, "lib/retry.sh" in text)
     ok("%s: it runs init (the control)" % name, len(init_lines) >= 1, len(init_lines))
     ok("%s: no init runs outside retry_bounded" % name, not bare, bare)
+    # #3092 round 5: one terraform init has no time limit of its own, so a stall eats the job before try 2. Each try runs under
+    # `timeout` (or gtimeout) through retry_limit_words (deploy/lib/retry.sh): the init line carries $TF_LIM and the file sets it.
+    nolim = [l.strip() for l in init_lines if "$TF_LIM" not in l]
+    ok("%s: every init try has the per-try limit ($TF_LIM on the init line)" % name, not nolim, nolim)
+    ok("%s: TF_LIM comes from retry_limit_words, and a refusal stops the test" % name, re.search(r'^\s*TF_LIM=\$\(retry_limit_words [^\n]*\) \|\|', text, re.M) is not None)
 
 print("%d failed" % fails)
 sys.exit(1 if fails else 0)

@@ -115,7 +115,19 @@ curl_opt_count() { printf '%s\n' "$1" | grep -oE -e "$2([[:space:]]+|=)[0-9]+" |
 curl_opt_val() { printf '%s\n' "$1" | sed -nE "s/.*$2([[:space:]]+|=)([0-9]+).*/\2/p"; }
 # curl_good <line>: 0 when the line meets every rule.
 curl_good() {
-  local line=$1 o v
+  local line=$1 o v tok
+  # curl's short options override the long ones (a trailing `-m 0` beats `--max-time 30`), and a long option may be an abbreviation or
+  # come from a config file. So every option word on the line must be on this allowlist: no other short option, no abbreviation, no -K.
+  set -f
+  for tok in $line; do
+    case $tok in
+      -q | -fsSL | -o) ;;
+      --retry | --retry=* | --retry-all-errors | --retry-delay | --retry-delay=* | --retry-max-time | --retry-max-time=* | --connect-timeout | --connect-timeout=* | --max-time | --max-time=*) ;;
+      -*) set +f; return 1 ;;
+    esac
+  done
+  set +f
+  [ "$(printf '%s\n' "$line" | grep -oE -e '--retry-all-errors([[:space:]]|$)' | wc -l | tr -d ' ')" = 1 ] || return 1
   for o in --retry --max-time --retry-max-time --connect-timeout; do
     [ "$(curl_opt_count "$line" "$o")" = 1 ] || return 1
   done
@@ -140,6 +152,8 @@ curl_good "curl -q -fsSL --retry 3 $G" && r=1 || r=0
 ok "the checker accepts a good line" "$r"
 for bad in "curl -q -fsSL --retry 0 $G" "curl -q -fsSL --retry 3 --retry 0 $G" "curl -q -fsSL --retry 3 --retry  0 $G" "curl -q -fsSL --retry 3 --retry=0 $G" \
            "curl -q -fsSL --retry=0 $G" "curl -q -fsSL --retry  0 $G" "curl -q -fsSL --retry 3 $G --max-time 600" "curl -q -fsSL --retry 3 $G --max-time  600" \
+           "curl -q -fsSL --retry 3 $G -m 0" "curl -q -fsSL --retry 3 $G -m0" "curl -q -fsSLm0 --retry 3 $G" "curl -q -fsSL --retry 3 $G -K cfg" "curl -q -fsSL --retry 3 $G --config cfg" \
+           "curl -q -fsSL --retry 3 $G --max 0" "curl -q -fsSL --retry 3 $G --retry-all-errors" "curl -q -fsSL --retry 3 --retry-all-errors --retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 x" \
            "curl -q -fsSL --retry 3 $G --max-time=600" "curl -q -fsSL --retry 3 $G --retry-max-time 900" \
            'curl -q -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --retry-max-time 90 x raw.githubusercontent.com' \
            'curl -q -fsSL --retry 3 --retry-all-errors --max-time 30 --retry-max-time 90 x raw.githubusercontent.com' \
@@ -184,6 +198,30 @@ ok "no timeout command, CI unset: clones, rc 0, the files are there" "$([ "$RC" 
 ok "no timeout command, CI unset: exactly one warning line about git's low-speed limit" "$([ "$(grep -c "no timeout command; this clone is bounded only by git's low-speed limit" "$T/log")" = 1 ] && echo 1 || echo 0)" "$(cat "$T/log")"
 nt_run n3 CI=
 ok "no timeout command, CI set but empty counts as unset: clones" "$([ "$RC" = 0 ] && [ "$CALLS" = 1 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS"
+# The timeout stub LOGS its args. Each clone must go through it, with the configured limit as its first argument and git after it.
+# (a) `timeout` on PATH; (b) only `gtimeout` on PATH. A try that skips the wrapper leaves no line, so the count would be short.
+for kind in timeout gtimeout; do
+  TD="$T/lim-$kind"; mkdir -p "$TD"; cp -P "$NT"/* "$TD/"
+  printf '#!/bin/bash\necho "$*" >> "$STUB_TLOG"\nshift\nexec "$@"\n' > "$TD/$kind"; chmod +x "$TD/$kind"
+  rm -f "$T/count" "$T/tlog"
+  # git fails twice (a stub that counts and fails the clone, then the real git), so there are 3 tries.
+  cat > "$TD/git" <<STUB
+#!/bin/bash
+case " \$* " in *" clone "*)
+  n=\$(cat "\$STUB_COUNT" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "\$STUB_COUNT"
+  if [ "\$n" -le 2 ]; then for tgt; do :; done; mkdir -p "\$tgt/.git"; echo "fatal: unable to access: Connection timed out" >&2; exit 128; fi ;;
+esac
+exec "$REAL_GIT" "\$@"
+STUB
+  chmod +x "$TD/git"
+  "$ENV_BIN" -u CI PATH="$TD" STUB_COUNT="$T/count" STUB_TLOG="$T/tlog" GIT_CLONE_TRIES=4 GIT_CLONE_DELAY_S=0 GIT_CLONE_TIMEOUT_S=37 \
+    "$BASH_BIN" -c ". '$ROOT/runtime/git-clone-retry.sh' && git_clone_retry 'file://$T/src' '$T/out/L$kind'" >"$T/log" 2>&1
+  rc=$?
+  nl=$(wc -l < "$T/tlog" 2>/dev/null | tr -d ' ' || echo 0)
+  good=$(grep -c '^37 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone ' "$T/tlog" 2>/dev/null || true)
+  ok "$kind on PATH: 3 tries, each one went through $kind with limit 37 and git after it (log lines $nl, good $good)" "$([ "$rc" = 0 ] && [ "$(cat "$T/count")" = 3 ] && [ "$nl" = 3 ] && [ "$good" = 3 ] && [ -f "$T/out/L$kind/f.txt" ] && echo 1 || echo 0)" "rc=$rc $(cat "$T/tlog" 2>/dev/null)"
+done
+
 # With a timeout command present there is no warning and no refusal, even under CI.
 mkdir -p "$T/wt"; cp -P "$NT"/* "$T/wt/"; printf '#!/bin/bash\nshift\nexec "$@"\n' > "$T/wt/timeout"; chmod +x "$T/wt/timeout"
 rm -f "$T/count"
