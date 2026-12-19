@@ -66,8 +66,15 @@ A confirmation string cannot grant approval.
 
 The record holds the approval ID, approver, requester, tenant, site,
 operation ID, expiry, consumed time, digest and configuration revision.
+Approval expires within five minutes of issuance. Both the requester and
+approver credentials and site grants must remain valid at claim. The server
+derives the required write action from the validated request. The record
+stores credential digests, never bearer tokens. Revocation or expiry of
+either credential blocks claim. Legacy approvals without these bindings
+are refused.
+
 The digest is lowercase SHA-256 hex of the UTF-8 JSON encoding of
-`[1, tenant, requester, site, operationId, expiresAt, request, configRevision]`.
+`[2, tenant, requester, site, operationId, expiresAt, request, configRevision, action]`.
 The request is the exact validated canonical JSON string stored with the
 operation. The server supplies the configuration revision at approval
 and dispatch. It must change when execution configuration changes.

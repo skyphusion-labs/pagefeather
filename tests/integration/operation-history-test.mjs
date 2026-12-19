@@ -26,13 +26,15 @@ test('management HTTP: retry identity and site-scoped history beyond 50', async 
   let claim;
   if (approvalStore) {
     db.exec(readFileSync(resolve(dir, 'schema.sql'), 'utf8'));
-    db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','p'),('t','approver'); INSERT INTO sites VALUES ('t','s'); INSERT INTO grants VALUES ('t','approver','s','operations.approve')");
+    db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','p'),('t','approver'); INSERT INTO sites VALUES ('t','s'); INSERT INTO grants VALUES ('t','approver','s','operations.approve'),('t','p','s','sites.restore')");
+    const requester = issueToken();
+    db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(requester.digest, 't', 'p', 1000);
     const approver = issueToken();
     db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(approver.digest, 't', 'approver', 1000);
     const approvals = approvalStore(db);
     claim = id => {
       const scope = { tenant: 't', site: 's', operationId: id, configRevision: 'fixture-revision' };
-      const approval = approvals.issue({ ...scope, token: approver.token, expiresAt: 500 }, 100);
+      const approval = approvals.issue({ ...scope, token: approver.token, requesterToken: requester.token, action: 'sites.restore', expiresAt: 500 }, 100);
       // A repeated claim must not issue or consume another approval.
       if (approval.kind !== 'approved') return false;
       const first = approvals.claim({ ...scope, ...approval }, 200);

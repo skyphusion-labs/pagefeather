@@ -12,7 +12,7 @@ import { approvalStore } from './approvals.mjs';
 function fixture(path = ':memory:') {
   const store = sqliteStore(path);
   store.db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-  store.db.exec("INSERT INTO tenants VALUES ('t'),('u'); INSERT INTO principals VALUES ('t','p'),('t','q'),('u','p'),('u','q'); INSERT INTO sites VALUES ('t','s'),('u','s'); INSERT INTO grants VALUES ('t','p','s','operations.approve'),('t','q','s','operations.approve'),('u','q','s','operations.approve')");
+  store.db.exec("INSERT INTO tenants VALUES ('t'),('u'); INSERT INTO principals VALUES ('t','p'),('t','q'),('u','p'),('u','q'); INSERT INTO sites VALUES ('t','s'),('u','s'); INSERT INTO grants VALUES ('t','p','s','sites.restore'),('t','p','s','operations.approve'),('t','q','s','operations.approve'),('u','q','s','operations.approve')");
   const requester = issueToken(), approver = issueToken(), other = issueToken();
   const token = store.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)');
   token.run(requester.digest, 't', 'p', 1000);
@@ -22,7 +22,7 @@ function fixture(path = ':memory:') {
   const request = { tenant: 't', principal: 'p', site: 's', key: 'k', request: '{"command":"restore"}' };
   const operation = operations.submit(request, 10).operation;
   const approvals = approvalStore(store.db);
-  const input = { tenant: 't', site: 's', operationId: operation.id, configRevision: 'revision-1' };
+  const input = { tenant: 't', site: 's', operationId: operation.id, configRevision: 'revision-1', action: 'sites.restore', requesterToken: requester.token };
   return { ...store, operations, approvals, request, input, requester, approver, other };
 }
 
@@ -126,4 +126,66 @@ test('approval requires a current site grant and a valid separate token', () => 
     assert.equal(issue().kind, 'refused');
     assert.equal(f.db.prepare('SELECT count(*) AS n FROM approvals').get().n, 0);
   } finally { f.close(); }
+});
+
+test('approval lifetime is bounded and both credentials and grants remain current', () => {
+  const f = fixture();
+  try {
+    const issue = expiresAt => f.approvals.issue({ ...f.input, token: f.approver.token, expiresAt }, 100);
+    assert.equal(issue(300101).kind, 'refused');
+    assert.equal(issue(Number.MAX_SAFE_INTEGER).kind, 'refused');
+    assert.equal(issue(300100).kind, 'approved');
+    const a = issue(500);
+    const claim = () => f.approvals.claim({ ...f.input, ...a }, 200);
+    for (const [credential, principal, action] of [
+      [f.requester, 'p', 'sites.restore'], [f.approver, 'q', 'operations.approve'],
+    ]) {
+      f.db.prepare('UPDATE tokens SET revoked_at = 150 WHERE digest = ?').run(credential.digest);
+      assert.equal(claim().kind, 'refused');
+      f.db.prepare('UPDATE tokens SET revoked_at = NULL, expires_at = 200 WHERE digest = ?').run(credential.digest);
+      assert.equal(claim().kind, 'refused');
+      f.db.prepare('UPDATE tokens SET expires_at = 1000 WHERE digest = ?').run(credential.digest);
+      f.db.prepare('DELETE FROM grants WHERE tenant = ? AND principal = ? AND action = ?').run('t', principal, action);
+      assert.equal(claim().kind, 'refused');
+      assert.equal(f.operations.get('t', 's', f.input.operationId).state, 'queued');
+      assert.equal(f.db.prepare('SELECT consumed_at FROM approvals WHERE id = ?').get(a.approvalId).consumed_at, null);
+      f.db.prepare('INSERT INTO grants VALUES (?, ?, ?, ?)').run('t', principal, 's', action);
+    }
+    assert.equal(claim().kind, 'claimed');
+  } finally { f.close(); }
+});
+
+test('issuance requires requester authority and a queued operation with a request', () => {
+  const f = fixture();
+  try {
+    const issue = () => f.approvals.issue({ ...f.input, token: f.approver.token, expiresAt: 500 }, 100);
+    f.db.exec("DELETE FROM grants WHERE tenant='t' AND principal='p' AND action='sites.restore'");
+    assert.equal(issue().kind, 'refused');
+    f.db.exec("INSERT INTO grants VALUES ('t','p','s','sites.restore')");
+    f.db.prepare("UPDATE operations SET state='running' WHERE id=?").run(f.input.operationId);
+    assert.equal(issue().kind, 'refused');
+    f.db.prepare("UPDATE operations SET state='queued', request='' WHERE id=?").run(f.input.operationId);
+    assert.equal(issue().kind, 'refused');
+  } finally { f.close(); }
+});
+
+test('claim refuses inconsistent approval records without changing state', () => {
+  for (const field of ['consumed_at', 'requester', 'approver', 'config_revision', 'digest', 'state']) {
+    const f = fixture();
+    try {
+      const a = f.approvals.issue({ ...f.input, token: f.approver.token, expiresAt: 500 }, 100);
+      if (field === 'consumed_at') f.db.prepare('UPDATE approvals SET consumed_at=150 WHERE id=?').run(a.approvalId);
+      if (field === 'requester') f.db.prepare("UPDATE approvals SET requester='other' WHERE id=?").run(a.approvalId);
+      if (field === 'approver') {
+        f.db.exec("INSERT INTO grants VALUES ('t','p','s','operations.approve')");
+        f.db.prepare("UPDATE approvals SET approver='p', approver_token=? WHERE id=?").run(f.requester.digest, a.approvalId);
+      }
+      if (field === 'config_revision') f.db.prepare("UPDATE approvals SET config_revision='other' WHERE id=?").run(a.approvalId);
+      if (field === 'digest') a.approvalDigest = '0'.repeat(64);
+      if (field === 'state') f.db.prepare("UPDATE operations SET state='running' WHERE id=?").run(f.input.operationId);
+      assert.equal(f.approvals.claim({ ...f.input, ...a }, 200).kind, 'refused', field);
+      assert.equal(f.db.prepare('SELECT consumed_at FROM approvals WHERE id=?').get(a.approvalId).consumed_at,
+        field === 'consumed_at' ? 150 : null);
+    } finally { f.close(); }
+  }
 });
