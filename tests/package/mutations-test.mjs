@@ -351,4 +351,6 @@ mutant('worker add wp: a bad PACK_STORE value is not refused (pagefeather#3212)'
 mutant('worker add wp: the PACK_STORE binding is never sent (pagefeather#3212)', SA, [[SF, "if (packStore) vars.push(", "if (false) vars.push("]]);
 mutant('worker add wp: the PACK_STORE choice is not said in the notice (pagefeather#3212)', SA, [[SF, "line: `${line} ${ps.note}.` };", "line };"]]);
 
+mutant('worker add wp: the early check is gone, so a bad PACK_STORE is refused only after the plan probe wrote (pagefeather#3258)', SA, [[SF, "objectCacheDefaults('paid', env); // a bad OBJECT_CACHE value is refused before the probe writes anything\n    const plan", "const plan"]]);
+
 done();
