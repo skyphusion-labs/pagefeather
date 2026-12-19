@@ -145,6 +145,15 @@ mutant('worker remove: something left behind exits 0 (R7)', SA, [[SF, "return le
 mutant('worker: the two account ids may differ (R5)', SA, [[SF, "  if (env.ACCOUNT_ID && env.CLOUDFLARE_ACCOUNT_ID && env.ACCOUNT_ID !== env.CLOUDFLARE_ACCOUNT_ID) {", "  if (false) {"], [SF, "  if (env.ACCOUNT_ID && env.ACCOUNT_ID !== acct.value) refuse(", "  if (false) refuse("]]);
 mutant('worker: kindOf reads a Hyperdrive binding as approach A before the PhpRuntime class (R4, ernst F1)', SA, [[SF, "  return wp && a ? null : wp ? 'wp' : a ? 'a' : null;", "  return a ? 'a' : wp ? 'wp' : null;"]]);
 mutant('worker add: the name is not read again before the upload (R2, ernst F2)', SA, [[SF, "if (again.state !== 'absent') refuse(", "if (false) refuse("]]);
+mutant('worker add wp: the Free branch is dropped, the object cache stays on (pagefeather#3201)', SA, [[SF, "const cache = set('OBJECT_CACHE') ?? (paid ? undefined : 'off');", "const cache = set('OBJECT_CACHE');"]]);
+mutant('worker add wp: L2 defaults on whatever the plan (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? (paid ? 'on' : 'off');", "const l2 = set('OBJECT_CACHE_L2') ?? 'on';"]]);
+mutant('worker add wp: an unknown plan defaults the object cache ON (pagefeather#3201)', SA, [[SF, "const paid = state === 'paid';", "const paid = state !== 'free';"]]);
+mutant('worker add wp: the OBJECT_CACHE_L2 environment value is ignored (pagefeather#3201)', SA, [[SF, "const l2 = set('OBJECT_CACHE_L2') ?? (paid ? 'on' : 'off');", "const l2 = (paid ? 'on' : 'off');"]]);
+mutant('worker add wp: the OBJECT_CACHE environment value is ignored (pagefeather#3201)', SA, [[SF, "set('OBJECT_CACHE') ?? (paid ? undefined : 'off')", "(paid ? undefined : 'off')"]]);
+mutant('worker add wp: the OC_KV namespace is made when L2 is off (pagefeather#3201)', SA, [[SF, "if (ocDefaults.l2 === 'on') {", 'if (true) {']]);
+mutant('worker add wp: the OC_KV binding stays when L2 is off (pagefeather#3201)', SA, [[SF, "if (l2 === 'off') out = out.filter(", 'if (false) out = out.filter(']]);
+mutant('worker add wp: the plan is not probed (pagefeather#3201)', SA, [[SF, "if (a.kind === 'wp') { // pagefeather#3201", "if (a.kind === 'wpx') { // pagefeather#3201"]]);
+mutant('worker add wp: a value that is not on or off is accepted (pagefeather#3201)', SA, [[SF, '!CACHE_SWITCH.test(v)', 'false']]);
 mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!t.ok || !t.result || t.result.title !== retryName(ocKvTitleFor(name), nonce) ?", "!t.ok || !t.result ?"]]);
 mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "return others.complete ? null : 'another script could not be read, so sharing is not ruled out';", "return null;"]]);
 mutant('worker add: an existing KV namespace is adopted (R2)', SA, [[SF, "refuseAdoption('kv', title, kv.created !== true, retry);", "refuseAdoption('kv', title, false, retry);"]]);

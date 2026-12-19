@@ -618,6 +618,38 @@ function requireAbsent(own, a) {
   }
 }
 
+// pagefeather#3201: the object cache default by plan. Workers Free caps KV at 1,000 PUTs and 1,000 DELETEs a day, and the L2 object cache
+// spends them, so on Free (or an unknown plan, the safe side of the cap) both switches default OFF and no OC_KV namespace is made.
+// Paid is unchanged. OBJECT_CACHE and OBJECT_CACHE_L2 in the environment win over the default, each on its own; there is no new flag.
+const CACHE_SWITCH = /^(on|off)$/;
+export function objectCacheDefaults(state, env = {}) {
+  for (const name of ['OBJECT_CACHE', 'OBJECT_CACHE_L2']) {
+    const v = env[name];
+    if (v !== undefined && v !== '' && !CACHE_SWITCH.test(v)) refuse(`${name} must be on or off, not ${v}. Nothing was run.`);
+  }
+  const set = (name) => (env[name] === 'on' || env[name] === 'off' ? env[name] : undefined);
+  const paid = state === 'paid';
+  const cache = set('OBJECT_CACHE') ?? (paid ? undefined : 'off'); // undefined: the var is not sent, as today
+  const l2 = set('OBJECT_CACHE_L2') ?? (paid ? 'on' : 'off');
+  const chose = (name, value, fromEnv) => (fromEnv ? `${name}=${value} (from your environment)` : `${name}=${value}`);
+  const line = `worker add: object cache ${chose('OBJECT_CACHE', cache ?? 'on', set('OBJECT_CACHE') !== undefined)}, ${chose('OBJECT_CACHE_L2', l2, set('OBJECT_CACHE_L2') !== undefined)}. `
+    + (state === 'paid' ? 'The plan read is Workers Paid: the defaults are unchanged.'
+      : state === 'free' ? 'The plan read is Workers Free, whose KV allows 1,000 writes and 1,000 deletes a day and the object cache spends them, so it defaults off here (docs/guide/start-here.md).'
+        : 'The plan could not be read, so the object cache defaults off, the safe side of the KV daily cap.');
+  return { cache, l2, line };
+}
+
+// Applies the switches to a b-dosql binding set: the L2 var, the optional OBJECT_CACHE var, and no OC_KV binding when L2 is off.
+export function applyObjectCache(bindings, { cache, l2 }) {
+  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2')));
+  if (l2 === 'off') out = out.filter((b) => !(b.type === 'kv_namespace' && b.name === 'OC_KV'));
+  const vars = [{ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: l2 }];
+  if (cache) vars.unshift({ type: 'plain_text', name: 'OBJECT_CACHE', text: cache });
+  const at = out.findIndex((b) => b.type !== 'plain_text');
+  out.splice(at < 0 ? out.length : at, 0, ...vars);
+  return out;
+}
+
 async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   const out = io.out; const err = io.err;
   const nowOf = io.now || Date.now;
@@ -636,6 +668,13 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
   const origin = `https://${a.name}.${sub}.workers.dev`;
   const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io); // before onboard: a bundle that cannot be had must not cost a database
   const remote = packConfigOf(a.kind, bundle, env); // also before onboard: a refusal must not cost a database
+  let ocDefaults = null;
+  if (a.kind === 'wp') { // pagefeather#3201: the plan is read before the first create (after the refusals that make no write), as for kind a; Free is allowed here
+    objectCacheDefaults('paid', env); // a bad OBJECT_CACHE value is refused before the probe writes anything
+    const plan = await planProbe(ctx, io, err);
+    ocDefaults = objectCacheDefaults(plan.state, env);
+    err(ocDefaults.line);
+  }
   let onboarded = null; let versionsOn = false;
   const fd = openTokenFile(a.tokenFile);
   const spike = genSecret(24);
@@ -677,13 +716,16 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       bindings = bDosqlBindings({ mediaBucket: bucket, siteOrigin: origin, siteName: a.name, siteTitle: env.SITE_TITLE || undefined, location: env.PHP_LOCATION || 'enam' });
       // pagefeather#2564: the default b-dosql set binds OC_KV (the object-cache L2) with no id, because an id exists only after the namespace is
       // made. Cloudflare refuses the upload without it (10021). Make the namespace now, as kind a does, and inject its id into the binding by name.
-      const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
-      const kv = await ensureKVNamespace(ctx, title);
-      refuseAdoption('kv', title, kv.created !== true, retry);
-      made.push(`KV namespace ${title} (${kv.id})`);
-      const ocKv = bindings.find((x) => x.type === 'kv_namespace' && x.name === 'OC_KV');
-      if (!ocKv) throw new Error('worker add: the b-dosql bindings have no OC_KV kv_namespace binding to inject the namespace id into');
-      ocKv.namespace_id = kv.id;
+      bindings = applyObjectCache(bindings, ocDefaults);
+      if (ocDefaults.l2 === 'on') {
+        const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
+        const kv = await ensureKVNamespace(ctx, title);
+        refuseAdoption('kv', title, kv.created !== true, retry);
+        made.push(`KV namespace ${title} (${kv.id})`);
+        const ocKv = bindings.find((x) => x.type === 'kv_namespace' && x.name === 'OC_KV');
+        if (!ocKv) throw new Error('worker add: the b-dosql bindings have no OC_KV kv_namespace binding to inject the namespace id into');
+        ocKv.namespace_id = kv.id;
+      }
     } else {
       const title = retryName(ocKvTitleFor(a.name), retry?.nonce);
       const kv = await ensureKVNamespace(ctx, title);
@@ -780,14 +822,15 @@ async function resumeInstall(ctx, a, env, io, retry) {
   const kvTitle = retryName(ocKvTitleFor(a.name), retry.nonce);
   const bindings = active.bindings;
   const kv = bindings.find((b) => b.name === 'OC_KV' && b.type === 'kv_namespace');
+  // pagefeather#3201: a wp site made on Free has no OC_KV binding by design; kind a always has one
   if (kindOf(bindings) !== a.kind ||
       !bindings.some((b) => b.name === 'MEDIA' && b.type === 'r2_bucket' && b.bucket_name === bucket) ||
-      !kv?.namespace_id || (a.kind === 'a' &&
+      (a.kind === 'a' && !kv?.namespace_id) || (a.kind === 'a' &&
       !bindings.some((b) => b.name === 'HYPERDRIVE' && b.type === 'hyperdrive' && b.id === a.hyperdrive))) {
     refuse('Resume refused because the active Worker bindings do not match the saved target.');
   }
   const media = await call(ctx, 'GET', `/accounts/${ctx.acct}/r2/buckets/${bucket}`);
-  const cache = await call(ctx, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces/${encodeURIComponent(kv.namespace_id)}`);
+  const cache = kv ? await call(ctx, 'GET', `/accounts/${ctx.acct}/storage/kv/namespaces/${encodeURIComponent(kv.namespace_id)}`) : { ok: true, result: { title: kvTitle } };
   if (!media.ok || media.result?.name !== bucket || !cache.ok || cache.result?.title !== kvTitle) {
     refuse('Resume could not verify the original media bucket and cache namespace.');
   }

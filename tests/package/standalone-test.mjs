@@ -517,7 +517,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const r = await go(['add', '--kind', 'wp', 'blog', '--token-file', tf], st);
   const s = st.scripts.get('blog');
   ok('add --kind wp: exit 0 and the Worker exists with the mark', r.code === 0 && s && s.tags.includes(sa.TAG), `${r.code} ${r.thrown && r.thrown.message} ${r.err}`);
-  ok('add --kind wp: no plan probe (b-dosql never probes)', !st.calls.some((c) => c.includes('pf-plancheck-')));
+  ok('add --kind wp (pagefeather#3201): the plan probe is the first write, before the bucket, and its Worker is deleted', /PUT .*pf-plancheck-/.test(st.writes()[0]) && st.calls.some((c) => /^DELETE .*pf-plancheck-/.test(c)) && ![...st.scripts.keys()].some((k) => k.startsWith('pf-plancheck-')), st.writes().join(' | '));
   const putIdx = st.calls.findIndex((c) => c.startsWith('PUT ') && c.endsWith('/workers/scripts/blog'));
   const tagIdx = st.calls.findIndex((c, i) => i > putIdx && c.endsWith('/workers/scripts/blog/settings'));
   ok('add: the mark is read back after the upload', putIdx > 0 && tagIdx > putIdx);
@@ -533,6 +533,46 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('add: the token file is mode 600 and holds the site token the install used', (statSync(tf).mode & 0o777) === 0o600 && readFileSync(tf, 'utf8').trim() === r.installs[0].spikeToken);
   ok('add: the site token is not printed', !r.out.includes(r.installs[0].spikeToken) && !r.err.includes(r.installs[0].spikeToken));
 }
+// ---- pagefeather#3201: the object cache default follows the plan (Free: off, no OC_KV; Paid: today; unknown: off); the environment wins
+{
+  const varOf = (st, n) => st.scripts.get('blog').meta.bindings.find((b) => b.type === 'plain_text' && b.name === n)?.text;
+  const hasKvBinding = (st) => st.scripts.get('blog').meta.bindings.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV');
+  const probeOk = (st) => /PUT .*pf-plancheck-/.test(st.writes()[0]) && (st.plan === 'free' || st.calls.some((c) => /^DELETE .*pf-plancheck-/.test(c))) && // a Free probe is refused (100328), so no Worker was made to delete
+     ![...st.scripts.keys()].some((k) => k.startsWith('pf-plancheck-'));
+  const cases = [
+    // [label, plan, env, OBJECT_CACHE, OBJECT_CACHE_L2, OC_KV bound, note]
+    ['Free', 'free', {}, 'off', 'off', false, /Workers Free.*1,000 writes and 1,000 deletes.*defaults off/],
+    ['Paid', 'paid', {}, undefined, 'on', true, /Workers Paid: the defaults are unchanged/],
+    ['unknown plan', 'weird', {}, 'off', 'off', false, /plan could not be read.*defaults off/],
+    ['Free with OBJECT_CACHE_L2=on in the environment', 'free', { OBJECT_CACHE_L2: 'on' }, 'off', 'on', true, /OBJECT_CACHE_L2=on \(from your environment\)/],
+    ['Free with OBJECT_CACHE=on in the environment', 'free', { OBJECT_CACHE: 'on' }, 'on', 'off', false, /OBJECT_CACHE=on \(from your environment\)/],
+    ['unknown plan with OBJECT_CACHE_L2=on in the environment', 'weird', { OBJECT_CACHE_L2: 'on' }, 'off', 'on', true, /OBJECT_CACHE_L2=on \(from your environment\)/],
+    ['Paid with both switches off in the environment', 'paid', { OBJECT_CACHE: 'off', OBJECT_CACHE_L2: 'off' }, 'off', 'off', false, /OBJECT_CACHE=off \(from your environment\), OBJECT_CACHE_L2=off \(from your environment\)/],
+    ['Paid with OBJECT_CACHE=on in the environment', 'paid', { OBJECT_CACHE: 'on' }, 'on', 'on', true, /OBJECT_CACHE=on \(from your environment\)/],
+  ];
+  for (const [label, plan, extraEnv, wantCache, wantL2, wantKv, note] of cases) {
+    const st = makeCf({ plan });
+    const r = await go(['add', '--kind', 'wp', 'blog'], st, { env: { ...baseEnv, ...extraEnv } });
+    const good = r.code === 0 && st.scripts.has('blog') && varOf(st, 'OBJECT_CACHE') === wantCache && varOf(st, 'OBJECT_CACHE_L2') === wantL2
+      && hasKvBinding(st) === wantKv && (st.kvs.size === (wantKv ? 1 : 0)) && probeOk(st) && note.test(r.err) && st.buckets.has('pf-sa-blog-media');
+    ok(`add --kind wp on ${label}: OBJECT_CACHE=${wantCache ?? '(unset)'}, OBJECT_CACHE_L2=${wantL2}, OC_KV ${wantKv ? 'bound and made' : 'not bound, no namespace made'}, probe deleted, one line says why`, good,
+      `${r.code} ${r.thrown && r.thrown.message} ${r.err} cache=${varOf(st, 'OBJECT_CACHE')} l2=${varOf(st, 'OBJECT_CACHE_L2')} kv=${st.kvs.size}`);
+  }
+  const paid = makeCf({ plan: 'paid' }); await go(['add', '--kind', 'wp', 'blog'], paid);
+  const free = makeCf({ plan: 'free' }); await go(['add', '--kind', 'wp', 'blog'], free);
+  ok('Free keeps the SQLite Durable Object, the bucket, the DO binding and the page cache config', free.scripts.get('blog').meta.migrations.new_sqlite_classes[0] === 'PhpRuntime' && free.buckets.has('pf-sa-blog-media')
+    && free.scripts.get('blog').meta.bindings.some((b) => b.type === 'durable_object_namespace') && JSON.stringify(free.scripts.get('blog').meta.cache) === JSON.stringify(paid.scripts.get('blog').meta.cache), JSON.stringify(free.scripts.get('blog').meta.cache));
+  ok('Paid binds exactly the old set plus nothing: the only difference to Free is the two switches and OC_KV',
+    JSON.stringify(free.scripts.get('blog').meta.bindings.filter((b) => !['OBJECT_CACHE', 'OBJECT_CACHE_L2', 'OC_KV'].includes(b.name)).map((b) => b.name).filter((n) => !/^(WP_SALT|SPIKE_TOKEN)$/.test(n)))
+      === JSON.stringify(paid.scripts.get('blog').meta.bindings.filter((b) => !['OBJECT_CACHE', 'OBJECT_CACHE_L2', 'OC_KV'].includes(b.name)).map((b) => b.name).filter((n) => !/^(WP_SALT|SPIKE_TOKEN)$/.test(n))));
+  const badv = makeCf({ plan: 'free' });
+  const rb = await go(['add', '--kind', 'wp', 'blog'], badv, { env: { ...baseEnv, OBJECT_CACHE_L2: 'maybe' } });
+  ok('a value that is not on or off is refused before any write', rb.code === 2 && /OBJECT_CACHE_L2 must be on or off/.test(rb.err) && badv.writes().length === 0, `${rb.code} ${rb.err}`);
+  // a Free site has no OC_KV: remove leaves nothing behind and exits 0
+  const rem = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], free);
+  ok('a Free site (no OC_KV) is removed whole: Worker and bucket deleted, exit 0', rem.code === 0 && !free.scripts.has('blog') && !free.buckets.has('pf-sa-blog-media') && !/LEFT BEHIND/.test(rem.err), `${rem.code} ${rem.err}`);
+}
+
 // ---- the admin password goes to a new file (mode 600), never to stdout or stderr
 {
   const af = join(work, 'given.admin.json');
