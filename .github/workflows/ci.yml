@@ -648,7 +648,6 @@ jobs:
         # Its test plants an orphan and a glob entry, and shows both red.
         run: |
           python3 -I tests/ci/tests_wired_test.py
-          python3 -I tests/integration/package-preview-test.py FixtureTest
           python3 -I tests/ci/tests_wired.py
       - name: Engine tests read the engine source through one helper (#1994)
         # The engine is split into runtime/index/*.mjs (sp1209, #1320). engineSrc() (engine-src.mjs, with engine-src.sh and
@@ -2332,6 +2331,13 @@ jobs:
           unzip -q "$deno_dir/deno.zip" -d "$deno_dir"
           export PATH="$deno_dir:$PATH"
           bash management/run-tests.sh
+      - name: Independent integration checks on merged components
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/pagefeather-deno:$PATH"
+          node --test tests/integration/operation-history-test.mjs
+          python3 -I tests/integration/package-preview-test.py
+          bash tests/integration/run-packed.sh tests/integration/packed-parity_test.mjs
   ci:
     # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or
     # skipped part still runs this job; each result is compared to success by name, so only a part that succeeded is green.
