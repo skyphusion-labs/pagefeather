@@ -689,6 +689,54 @@ mutate "$here/box-job.sh" "$T/m/v1.sh" '; exit 22; fi
   log "job end"'
 R=$T/m-v1; v "$R" wc 229 1 3 0 1; vrun "$R" "$T/m/v1.sh" SITE_KIND=a
 ok "MUTANT job_verdict never exits non-zero: a failed run exits 0 (the test can go red)" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
+# ---- #3376 canary fail-fast: in a canary (MODE=canary) the first defect ends the job at the next gate, the next arm does not run; a round runs every arm ----
+cbody() {  # cbody <root> <mode> <seed ok 1|0> <run rc> <summarize rc> <total>: a stand-in wc arm, the gate, then a marker for the next arm, then job_verdict
+  local r=$1 mode=$2 seedok=$3 runrc=$4 sumrc=$5 total=$6
+  cat > "$r/body.sh" <<EOT
+ADDED=""
+. "\$BOX_ROOT/runarm.src"
+SUB=s; ARM_SECS=9000; MODE=$mode; ARMS="wc wc-api"
+( site_secrets() { APW=x; STOK=x; }
+  timeout() { shift 2; "\$@"; }
+  python3() { case "\$*" in *seed.py*) [ $seedok = 1 ] && printf x > "\$3/creds.env";; *summarize*) return $sumrc;; esac; return 0; }
+  bash() { if [ "\${2:-}" = run ]; then return $runrc; fi; return 0; }
+  cp() { printf '{"stats":{"expected":$total,"unexpected":0,"skipped":0,"flaky":0}}' > "\$2"; return 0; }
+  runarm wc sitex wc SEED_X=1 )
+canary_gate
+echo ran > "\$BOX_ROOT/next.ran"
+job_verdict
+EOT
+}
+c() { local R=$1; shift; mkroot "$R" "$here"; mysql_creds "$R"; cbody "$R" "$@"; vrun "$R" "${CSCRIPT:-}" SITE_KIND=a; }
+R=$T/c-seed; c "$R" canary 0 0 0 229
+ok "#3376: a canary whose wc seed fails ends rc 22 at the gate, the next arm does not run, the log names the fail-fast" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && grep -rqF 'canary fail-fast (#3376)' "$R" && echo 0 || echo 1)"
+R=$T/c-run3; c "$R" canary 1 3 0 229
+ok "#3376: a canary whose wc run exits 3 does not run the next arm" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
+R=$T/c-round; c "$R" round 0 0 0 229
+ok "#3376: a round whose wc seed fails still runs the next arm and ends rc 22 at job_verdict" "$([ "$(cat "$R/rc")" = 22 ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
+R=$T/c-good; c "$R" canary 1 0 0 229
+ok "#3376: a clean canary arm passes the gate (rc 0, next arm ran)" "$([ "$(cat "$R/rc")" = 0 ] && [ -e "$R/next.ran" ] && echo 0 || echo 1)"
+R=$T/c-cut; c "$R" canary 1 124 1 100
+ok "#3376: a canary arm cut by the time cap (run exit 124, short total) is no defect: the next arm runs" "$([ -e "$R/next.ran" ] && echo 0 || echo 1)"
+R=$T/c-cut3; c "$R" canary 1 124 3 100
+ok "#3376: a summarize STOP (exit 3) is a defect also on a cut canary arm: the next arm does not run" "$([ "$(cat "$R/rc")" = 22 ] && [ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
+R=$T/c-total; c "$R" canary 1 0 0 100
+ok "#3376: a short total on an arm the cap did not cut is a defect: the next arm does not run" "$([ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/cgate.sh" '  canary_mode || return 0
+  d=$(canary_defect) || return 0' '  return 0
+  d=$(canary_defect) || return 0'
+R=$T/m-cgate; CSCRIPT=$T/m/cgate.sh c "$R" canary 0 0 0 229
+ok "MUTANT canary_gate is a no-op: the canary runs the next arm after a failed seed (the test can go red)" "$([ -e "$R/next.ran" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/ccut.sh" '    [ -n "$a" ] && grep -qF "arm ${a}_run_exit:124 end" "$RAW" 2>/dev/null && continue
+' ''
+R=$T/m-ccut; CSCRIPT=$T/m/ccut.sh c "$R" canary 1 124 1 100
+ok "MUTANT no cut exception: a capped canary arm stops the job (the test can go red)" "$([ ! -e "$R/next.ran" ] && echo 0 || echo 1)"
+for x in 'canary_install wp $rc wp' 'canary_install wc $rc "wc wc-api"'; do
+  ok "#3376: the job calls $x after its install" "$(grep -qF "; canary_install ${x#canary_install }" "$here/box-job.sh" && echo 0 || echo 1)"
+done
+R=$T/c-arm; c "$R" round 0 0 0 229
+ok "#3376: MODE, not the arm cap, makes a canary: a round at any ARM_SECS still runs the next arm" "$([ -e "$R/next.ran" ] && echo 0 || echo 1)"
+ok "#3376: a canary gate follows the wp arm, the wc arm and the wc-api arm" "$([ "$(grep -c '^canary_gate$' "$here/box-job.sh")" = 3 ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/m/v2.sh" '|| jobfail "arm $label run exit $rx"' '|| :'
 R=$T/m-v2; v "$R" wc 229 1 3 0 1; vrun "$R" "$T/m/v2.sh" SITE_KIND=a
 ok "MUTANT a run exit of 3 is not a failure: rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
@@ -1230,6 +1278,15 @@ for v in 1799 36001 0 01800 abc "1800;x" armSecsFixture2232 ""; do
   R=$T/p-arms-bad-x$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded ARM_SECS="$v"
   [ -z "$v" ] && { ok "ARM_SECS set empty takes the default 36000 and passes the preflight" "$(wentOn "$R")"; continue; }
   ok "ARM_SECS=$v is refused before any API call and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'ARM_SECS must be a whole number' "$R/out/STOP.txt" && ! grep -Fq 'armSecsFixture2232' "$R/out/STOP.txt" && echo 0 || echo 1)"
+done
+echo "-- #3376: MODE is a bounded job input (canary or round); empty takes the default round"
+for v in canary round ""; do
+  R=$T/p-mode-x$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded MODE="$v"
+  ok "MODE=$v passes the preflight (reaches apt-get)" "$(wentOn "$R")"
+done
+for v in soak Canary "canary;x" modeFixture3376; do
+  R=$T/p-mode-bad-x$v; mkroot "$R" "$here"; mysql_creds "$R"; prerun "$R" "$here/box-job.sh" $MYSITES SITE_KIND=approach-a WP_STORE=preloaded MODE="$v"
+  ok "MODE=$v is refused before any API call and STOP.txt names the variable only" "$(refused "$R" && grep -Fq 'MODE must be canary or round' "$R/out/STOP.txt" && ! grep -Fq 'modeFixture3376' "$R/out/STOP.txt" && echo 0 || echo 1)"
 done
 budget_of() { ( ARMS=$1; ARM_SECS=$2; eval "$(grep -E '^NSUITE=0; XTRA=0; for a in|^BUDGET=\$\(\(NSUITE' "$here/box-job.sh")"; echo "$BUDGET" ); }
 ok "budget: serial wp wc wc-api at ARM_SECS=14400 is 52200 s (fits a 24 h token)" "$([ "$(budget_of 'serial wp wc wc-api' 14400)" = 52200 ] && echo 0 || echo 1)"

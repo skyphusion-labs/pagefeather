@@ -336,5 +336,37 @@ with tempfile.TemporaryDirectory() as d:
     check("main refuses a bad tag with rc 1 and writes nothing", P.main(["--out", os.path.join(d, "x")], {"PLAN_TAG": "bad", "PLAN_SHA": SHA, "PLAN_MODE": "round"}) == 1 and not os.path.exists(os.path.join(d, "x")))
     check("main refuses a missing PF_SHA with rc 1", P.main(["--out", os.path.join(d, "y")], {"PLAN_TAG": TAG, "PLAN_MODE": "round"}) == 1)
 
+# #3376: the box knows a canary by the MODE input, never by ARM_SECS (the canary cap moved from 1800 to 9000 in #3320). Every planned job carries MODE = its plan mode, the box reads
+# MODE and no ARM_SECS literal, and a moved canary cap leaves MODE canary (a box gate keyed on the cap would fail open the day the cap moves).
+_src = open(os.path.join(HERE, "..", "box-job.sh")).read()
+for _m in K.MODES:
+    _p = P.make_plan(TAG, SHA, _m, list(K.KIND_NAMES))
+    check("every %s job has MODE=%s" % (_m, _m), all(j["inputs"].get("MODE") == _m for j in _p["plan"]["jobs"]))
+_cap = K.ARM_SECS["canary"]
+try:
+    K.ARM_SECS["canary"] = K.ARM_SECS["round"]   # the canary cap moved to the round value: the mode must not follow it
+    _p = P.make_plan(TAG, SHA, "canary", list(K.KIND_NAMES))
+    check("a canary whose cap equals the round cap is still MODE=canary", all(j["inputs"].get("MODE") == "canary" for j in _p["plan"]["jobs"]))
+finally:
+    K.ARM_SECS["canary"] = _cap
+check("box-job.sh canary_mode reads MODE, not ARM_SECS", re.search(r'^canary_mode\(\) \{ \[ "\$MODE" = canary \]; \}$', _src, re.M) is not None and "CANARY_ARM_SECS" not in _src)
+check("box-job.sh refuses a MODE that is not canary or round", "case $MODE in canary|round) ;; *)" in _src)
+# The drift guard: the values the box accepts are exactly kinds.MODES, the box default is one of them, the key the box reads is a planner key, and the gate reads that key.
+_acc = re.findall(r"^  case \$MODE in ([a-z|]+)\) ;; \*\)", _src, re.M)
+check("box-job.sh tier_preflight accepts exactly kinds.MODES (one case line)", len(_acc) == 1 and set(_acc[0].split("|")) == set(K.MODES))
+_dflt = re.findall(r"^MODE=\$\{MODE:-([a-z]+)\}", _src, re.M)
+check("box-job.sh reads MODE once, and its default is a mode", len(_dflt) == 1 and _dflt[0] in K.MODES and "MODE" in K.INPUT_KEYS)
+check("canary_gate starts with canary_mode, so a round never fails fast", re.search(r"^canary_gate\(\) \{[^\n]*\n  local d\n  canary_mode \|\| return 0$", _src, re.M) is not None)
+_good = P.make_plan(TAG, SHA, "canary")["plan"]
+refuses("a job without MODE", "MODE_BAD", P.validate_plan, mutated(_good, lambda p: p["jobs"][0]["inputs"].pop("MODE")))
+refuses("a job whose MODE is not canary or round", "MODE_BAD", P.validate_plan, mutated(_good, lambda p: p["jobs"][0]["inputs"].update(MODE="soak")))
+refuses("a plan whose jobs carry two modes", "MODE_MIXED", P.validate_plan, mutated(_good, lambda p: p["jobs"][-1]["inputs"].update(MODE="round")))
+for _m in K.MODES:
+    _rp = P.make_plan(TAG, SHA, _m)["plan"]
+    check("%s: every rendered text holds MODE='%s'" % (_m, _m), all(("MODE='%s'" % _m) in t.splitlines() for t, _h in R.render_jobs(_rp).values()))
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, "preflight.py"), "w").write("import json\ndef build_text(job, plan_dir):\n    return '#!/bin/bash\\nPF_SHA=\\'%s\\'\\n' % job['inputs']['PF_SHA']\n")
+    refuses("a rendered text without the MODE line", "RENDER_NO_MODE", R.render_jobs, _good, d)
+
 print("plan_test: %d failure(s)" % len(FAILS))
 sys.exit(1 if FAILS else 0)

@@ -82,6 +82,7 @@ def _job(k, tag, sha, mode):
         i["MYSQL_PROVIDER"] = "azure"
     i.update(dict(k.extra))
     i["PF_SHA"] = sha
+    i["MODE"] = mode   # #3376: the box knows a canary by this key alone (its first defect ends the job), never by the ARM_SECS value
     life, reason = K.life_for(i, mode)
     j = {"name": k.name, "lane": k.lane, "box": stem_of(tag, k.lane, k.n), "token_ttl_s": life, "token_life_reason": reason, "inputs": i}
     if k.server:
@@ -120,12 +121,12 @@ def make_plan(tag, sha, mode, kinds=None, other_users_hyperdrive=K.OTHER_USERS_H
 
 # ---- the check any plan dict must pass -------------------------------------------------------------------------------
 def validate_plan(plan):
-    """Raises Refused with the FIRST problem. Fixed codes: PLAN_SHAPE, TAG_BAD, JOB_UNKNOWN, JOB_DUPLICATE, STEM_BAD, PF_SHA_MISSING, SHA_BAD, SHA_MIXED,
+    """Raises Refused with the FIRST problem. Fixed codes: PLAN_SHAPE, TAG_BAD, JOB_UNKNOWN, JOB_DUPLICATE, STEM_BAD, PF_SHA_MISSING, SHA_BAD, SHA_MIXED, MODE_BAD, MODE_MIXED,
     AZURE_NO_HOST, HOST_ON_NON_AZURE, HOST_DENIED, HOST_NOT_FIXED, HOST_WRONG_LANE, INPUT_UNKNOWN, ARMS_BAD, LIFE_*, CAP_*."""
     if not isinstance(plan, dict) or not isinstance(plan.get("jobs"), list) or not plan["jobs"] or not isinstance(plan.get("lanes"), dict):
         raise Refused("PLAN_SHAPE", "the plan has no jobs or no lanes")
     tag = parse_tag(plan.get("round"))
-    seen, shas, count = set(), set(), {}
+    seen, shas, modes, count = set(), set(), set(), {}
     for j in plan["jobs"]:
         if not isinstance(j, dict) or not isinstance(j.get("inputs"), dict):
             raise Refused("PLAN_SHAPE", "a job is not an object with inputs")
@@ -148,6 +149,9 @@ def validate_plan(plan):
         if not S.is_sha(i["PF_SHA"]):
             raise Refused("SHA_BAD", "PF_SHA is not 40 lowercase hex", name)
         shas.add(i["PF_SHA"])
+        if i.get("MODE") not in K.MODES:   # #3376: the box knows a canary by MODE alone; a job without it would run as a round (box-job.sh default) and never fail fast
+            raise Refused("MODE_BAD", "MODE is not canary or round", name)
+        modes.add(i["MODE"])
         # the host (MUST 14, 17, 30): azure jobs name exactly one host of the fixed set; the deny of pf-mysql* wins first
         az = i.get("MYSQL_PROVIDER") == "azure"
         has = "mysql_host" in j
@@ -170,6 +174,8 @@ def validate_plan(plan):
         count[k.lane] = count.get(k.lane, 0) + 1
     if len(shas) != 1:
         raise Refused("SHA_MIXED", "the jobs do not all carry one PF_SHA")
+    if len(modes) != 1:
+        raise Refused("MODE_MIXED", "the jobs do not all carry one MODE")
     # caps (MUST 26): the plan's own retries are read back and held to the code constants
     retries = {}
     for ln, n in count.items():

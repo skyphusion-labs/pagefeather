@@ -35,7 +35,7 @@ LATENCY_ARM = "latency"
 # A test computes it from FIXED and the profile and compares: a larger number is a reviewed change to this line.
 LATENCY_ROUND_REQ_MAX = 4 * 3 * 2 * 30000
 # The only keys a job input may hold (MUST 1): the planner writes these and nothing else, so no dispatcher value, B, SITES, LEVELS, SECONDS or LOAD_MODE can reach a box job.
-INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA"})
+INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA", "MODE"})   # MODE: canary or round (#3376)
 INSTALL_S = 7200            # installs, adds and the finalize (box-job.sh BUDGET)
 
 # ARM_SECS of a suite arm, per mode. A round gives each suite arm 14400 s (the mr1214 value). The canary used to give 1800 s, the smallest value box-job.sh accepts
