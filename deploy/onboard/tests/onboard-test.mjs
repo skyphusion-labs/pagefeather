@@ -1350,5 +1350,30 @@ await ok('#3112: create refuses a PS_DIRECT_HOST that is not <label>.connect.psd
   return r.host === EU_HOST && PS_HOST_RE.test(r.host);
 });
 
+await ok('#3112: PS_REGION=us-east with PLACEMENT=smart on an eu-west config stops on PS_REGION (the only check that sees it), with no PATCH and no POST', async () => {
+  const f = upgradeMock({ host: EU_HOST, caList: [X1_CA] });
+  let m = null;
+  try { await onboard('planetscale', psUpEnvIo(f, { PS_REGION: 'us-east', PLACEMENT: 'smart' })); } catch (e) { m = e.message; }
+  return /^PS_REGION us-east disagrees with the existing config host eu-west\.connect\.psdb\.cloud/.test(m || '') && !f.calls.some((c) => c.method === 'PATCH' || c.method === 'POST');
+});
+await ok('#3112: a config whose host is different on the last read throws, and the --out file is not written', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pf-ps-up-moved-'));
+  const out = join(dir, 'onboard.env');
+  // Config reads: 1 onboard's own, 2 upgradeTls, 3 its read-back, 4 the final read. The 4th answers another host.
+  const base = upgradeMock({ host: EU_HOST, caList: [X1_CA] });
+  let gets = 0;
+  const both = async (url, opts) => {
+    if (opts.method === 'GET' && url.includes('/hyperdrive/configs/') && ++gets === 4) {
+      return { status: 200, ok: true, text: async () => JSON.stringify({ success: true, result: { id: UP_ID, origin: { host: PS_HOST, database: 'wpsite', user: SITE_USER } }, errors: [] }) };
+    }
+    return base(url, opts);
+  };
+  let m = null;
+  try { await onboard('planetscale', psUpEnvIo(both, {}, out)); } catch (e) { m = e.message; }
+  const wrote = existsSync(out);
+  await rm(dir, { recursive: true, force: true });
+  return /origin host changed during the run/.test(m || '') && !wrote && gets === 4;
+});
+
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
