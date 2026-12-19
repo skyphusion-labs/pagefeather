@@ -25,3 +25,27 @@ test('submission, claim, isolation and recovery', () => {
     assert.equal(store.get('t', 's', second.id).state, 'partial');
   } finally { db.close(); }
 });
+
+test('retention preserves retry identity and unresolved effects', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const store = operationStore(db);
+    const request = { tenant: 't', principal: 'p', site: 's', key: 'k', request: '{}' };
+    for (const state of ['completed', 'refused', 'failed', 'partial', 'unknown']) {
+      const input = { ...request, key: state };
+      const id = store.submit(input, 1).operation.id;
+      store.claim(id, 2);
+      store.finish(id, state, { code: 3 }, 3);
+    }
+    assert.equal(store.prune(4), 2);
+    assert.equal(store.prune(4), 0);
+    for (const state of ['completed', 'refused', 'failed', 'partial', 'unknown']) {
+      const input = { ...request, key: state };
+      const row = store.submit(input).operation;
+      assert.equal(row.state, state);
+      assert.equal(store.claim(row.id), false);
+      assert.equal(row.request, ['completed', 'refused'].includes(state) ? '' : '{}');
+      assert.equal(store.submit({ ...input, request: '[]' }).kind, 'conflict');
+    }
+  } finally { db.close(); }
+});

@@ -44,7 +44,9 @@ export function operationStore(db) {
     },
     prune(before) {
       if (!Number.isSafeInteger(before)) throw new Error('Invalid retention cutoff');
-      return db.prepare("DELETE FROM operations WHERE updated < ? AND state IN ('completed', 'refused', 'failed', 'partial')")
+      // Keep the key, digest, ID and outcome for the lifetime of the store.
+      // Partial and unknown effects remain available for reconciliation.
+      return db.prepare("UPDATE operations SET request = '', result = NULL WHERE updated < ? AND request != '' AND state IN ('completed', 'refused')")
         .run(before).changes;
     },
     history(tenant, site, limit = 50) {
