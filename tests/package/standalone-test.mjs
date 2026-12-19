@@ -144,6 +144,8 @@ function makeCf(init = {}) {
         return okJ({ id: n });
       }
     }
+    // pagefeather#3103: a planetscale onboard reuses or uploads the ISRG Root X1 CA before it makes the database.
+    if (path === `${A}/mtls_certificates`) return okJ(method === 'GET' ? [] : { id: 'c'.repeat(32), ca: true });
     if (path === `${A}/hyperdrive/integrationsOperations/planetScale/createDatabaseSignature` && method === 'POST') return okJ({ account_id: ACCT, timestamp: 1, signature: 'SIG' });
     if (path === `${A}/hyperdrive/configs` && method === 'POST') { if (st.hdFail) return bad(500, 10001); return okJ({ id: 'e'.repeat(32), name: 'x' }); }
     if (path === `${A}/hyperdrive/configs/${HD}` && method === 'GET') {

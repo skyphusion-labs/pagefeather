@@ -12,7 +12,8 @@ import { readFile, rm, stat, symlink, writeFile, mkdir, mkdtemp } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CF_API } from '../../provision/cf.mjs';
-import { WP_SQL_MODE, pemFingerprints, upgradeAzureTls } from '../hyperdrive.mjs';
+import { WP_SQL_MODE, pemFingerprints, upgradeAzureTls, upgradePlanetscaleTls, PS_HOST_RE } from '../hyperdrive.mjs';
+import { PS_CA_PEM, PS_CA_SHA256, PS_CA_NAME } from '../ps-ca.mjs';
 import { AZURE_CA_PEM, AZURE_CA_SHA256, AZURE_CA_NAME } from '../azure-ca.mjs';
 import { X509Certificate } from 'node:crypto';
 import { SITE_CONNECTION_LIMIT, SITE_CONNECTION_HEADROOM, siteUserCap } from '../site-connections.mjs';
@@ -1154,8 +1155,121 @@ await ok('AZ_TLS_UPGRADE=1 turns the upgrade on (env form); the flag still works
 await ok('AZ_TLS_UPGRADE=1 left exported makes onboard planetscale throw (loud, never silent), with zero fetch calls', async () => {
   const r = await runMain(['planetscale', '--name', 'wp-site'], { PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'TOKEN', CLOUDFLARE_ACCOUNT_ID: 'ACCT', AZ_TLS_UPGRADE: '1' });
   const f = fakeFetch(cfHandler);
-  const direct = await rejects(() => onboard('planetscale', { ...makeIo({ env: { HYPERDRIVE_ID: UP_ID }, fetchImpl: f }), tlsUpgrade: true }));
-  return /needs the azure provider and HYPERDRIVE_ID/.test(r.err || '') && r.calls === 0 && direct && f.calls.length === 0;
+  const direct = await rejects(() => onboard('planetscale', { ...makeIo({ env: {}, fetchImpl: f }), tlsUpgrade: true }));
+  return /AZ_TLS_UPGRADE=1 is for the azure provider only/.test(r.err || '') && r.calls === 0 && direct && f.calls.length === 0;
+});
+
+// ---- planetscale TLS: ISRG Root X1 with VERIFY_IDENTITY (pagefeather#3103) ----
+const PS_HOST = 'us-east.connect.psdb.cloud';
+const X1_CA = { id: 'ca0000000000000000000000000000x1', ca: true, certificates: PS_CA_PEM };
+const G2_ON_ACCT = { id: 'ca0000000000000000000000000000g2', ca: true, certificates: AZURE_CA_PEM };
+const psNewIo = (fetchImpl, run = psRun(), out) => makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'wp-site' }, fetchImpl, run, out });
+const psUpIo = (fetchImpl, run = psRun(), out) => ({ ...makeIo({ env: { HYPERDRIVE_ID: UP_ID }, fetchImpl, run, out }), tlsUpgrade: true });
+await ok('planetscale CA: the vendored PEM is ISRG Root X1, pinned 96BCEC06...08C6 (the node X509 parser and the Web Crypto path agree)', async () => {
+  const x = new X509Certificate(PS_CA_PEM.trim());
+  return x.fingerprint256 === PS_CA_SHA256 && (await pemFingerprints(PS_CA_PEM)).join() === PS_CA_SHA256
+    && PS_CA_SHA256.replace(/:/g, '').toLowerCase() === '96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6'
+    && x.subject.includes('CN=ISRG Root X1') && x.ca === true && PS_CA_NAME === 'pagefeather-isrg-root-x1';
+});
+await ok('planetscale new config: no CA on the account uploads X1 once (ca true), BEFORE pscale makes the database; the create body has mtls VERIFY_IDENTITY with that id', async () => {
+  const run = psRun();
+  let runCallsAtUpload = null;
+  const f = fakeFetch((m, p, b) => { if (m === 'POST' && p.endsWith('/mtls_certificates')) runCallsAtUpload = run.calls.length; return cfHandler(m, p, b); });
+  await onboard('planetscale', psNewIo(f, run));
+  const up = f.calls.filter((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates'));
+  const post = f.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return up.length === 1 && up[0].body.name === PS_CA_NAME && up[0].body.ca === true && (await pemFingerprints(up[0].body.certificates)).join() === PS_CA_SHA256
+    && runCallsAtUpload === 0 && run.calls.some((c) => c.cmd === 'pscale' && c.args[0] === 'database')
+    && JSON.stringify(post.body.mtls) === JSON.stringify({ ca_certificate_id: CA_ID, sslmode: 'VERIFY_IDENTITY' }) && post.body.caching.disabled === true;
+});
+await ok('planetscale new config: an X1 CA on the account (any name) is REUSED; the G2 CA next to it is not used; nothing is uploaded', async () => {
+  const f = fakeFetch(caList([G2_ON_ACCT, { ...X1_CA, name: 'someone-elses-name' }]));
+  await onboard('planetscale', psNewIo(f));
+  const post = f.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return !f.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates')) && post.body.mtls.ca_certificate_id === X1_CA.id && post.body.mtls.sslmode === 'VERIFY_IDENTITY';
+});
+await ok('planetscale new config: only the G2 CA on the account is NOT reused for PlanetScale (X1 is uploaded)', async () => {
+  const f = fakeFetch(caList([G2_ON_ACCT]));
+  await onboard('planetscale', psNewIo(f));
+  const post = f.calls.find((c) => c.method === 'POST' && c.path.endsWith('/hyperdrive/configs'));
+  return f.calls.some((c) => c.method === 'POST' && c.path.endsWith('/mtls_certificates')) && post.body.mtls.ca_certificate_id === CA_ID;
+});
+await ok('planetscale new config: a token without SSL and Certificates stops BEFORE the signature or pscale makes a (billed) database, and names the permission', async () => {
+  const run = psRun();
+  const f = fakeFetch((m, p, b) => (p.split('?')[0].endsWith('/mtls_certificates') ? { status: 403, obj: { success: false, errors: [{ code: 10000, message: 'Authentication error' }], result: null } } : cfHandler(m, p, b)));
+  let msg = null;
+  try { await onboard('planetscale', psNewIo(f, run)); } catch (e) { msg = e.message; }
+  return /SSL and Certificates, Write/.test(msg || '') && run.calls.length === 0 && !f.calls.some((c) => c.path.endsWith('/createDatabaseSignature') || c.path.endsWith('/hyperdrive/configs'));
+});
+await ok('planetscale TLS upgrade: parseArgs takes --tls-upgrade for planetscale (and still refuses it for external and with --check)', async () =>
+  parseArgs(['planetscale', '--tls-upgrade']).opts.tlsUpgrade === true && throws(() => parseArgs(['vultr', '--tls-upgrade'])) && throws(() => parseArgs(['planetscale', '--check', '--tls-upgrade'])));
+await ok('planetscale TLS upgrade: needs HYPERDRIVE_ID; without it nothing is called', async () => {
+  const f = fakeFetch(cfHandler);
+  const threw = await rejects(() => onboard('planetscale', { ...makeIo({ env: {}, fetchImpl: f, run: psRun() }), tlsUpgrade: true }));
+  return threw && f.calls.length === 0;
+});
+await ok('planetscale TLS upgrade: mtls {} (the common-thread-ps shape) is PATCHed with { mtls } only to X1 + VERIFY_IDENTITY; no pscale, no signature, no config create, no PS_ORG or MADE_BY in --out', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pf-ps-up-'));
+  const out = join(dir, 'onboard.env');
+  const f = upgradeMock({ host: PS_HOST, mtls: {}, caList: [X1_CA] });
+  const run = psRun();
+  const io = psUpIo(f, run, out);
+  const r = await onboard('planetscale', io);
+  const text = await readFile(out, 'utf8');
+  await rm(dir, { recursive: true, force: true });
+  const body = f.st.patched[0];
+  return f.st.patched.length === 1 && Object.keys(body).join() === 'mtls' && JSON.stringify(body.mtls) === JSON.stringify({ ca_certificate_id: X1_CA.id, sslmode: 'VERIFY_IDENTITY' })
+    && run.calls.length === 0 && !f.calls.some((c) => c.method === 'POST') && r.reused === true && r.hyperdrive_id === UP_ID
+    && text.includes(`HYPERDRIVE_ID=${UP_ID}\n`) && text.includes('PROVIDER=planetscale\n') && !/PS_ORG|PS_DATABASE|MADE_BY/.test(text)
+    && io._logs.some((l) => /upgraded to VERIFY_IDENTITY.*reused/.test(l));
+});
+await ok('planetscale TLS upgrade: no-op when already VERIFY_IDENTITY with the X1 CA (no PATCH, no upload)', async () => {
+  const f = upgradeMock({ host: PS_HOST, mtls: { ca_certificate_id: X1_CA.id, sslmode: 'VERIFY_IDENTITY' }, caList: [X1_CA] });
+  const io = psUpIo(f);
+  await onboard('planetscale', io);
+  return !f.calls.some((c) => c.method === 'PATCH' || c.method === 'POST') && io._logs.some((l) => /already uses VERIFY_IDENTITY with the ISRG Root X1/.test(l));
+});
+await ok('planetscale TLS upgrade: VERIFY_IDENTITY with the G2 CA (wrong root for PlanetScale) is upgraded to X1, not skipped', async () => {
+  const f = upgradeMock({ host: PS_HOST, mtls: { ca_certificate_id: G2_ON_ACCT.id, sslmode: 'VERIFY_IDENTITY' }, caList: [G2_ON_ACCT, X1_CA] });
+  await onboard('planetscale', psUpIo(f));
+  return f.st.patched.length === 1 && f.st.patched[0].mtls.ca_certificate_id === X1_CA.id;
+});
+await ok('planetscale TLS upgrade: no X1 on the account uploads it once, then PATCHes that id', async () => {
+  const f = upgradeMock({ host: PS_HOST });
+  await onboard('planetscale', psUpIo(f));
+  const posts = f.calls.filter((c) => c.method === 'POST');
+  return posts.length === 1 && posts[0].path.endsWith('/mtls_certificates') && posts[0].body.name === PS_CA_NAME && f.st.patched[0].mtls.ca_certificate_id === CA_ID;
+});
+await ok('planetscale TLS upgrade: refuses an Azure host, a look-alike and a missing host before any PATCH or upload; the azure upgrade refuses a PlanetScale host', async () => {
+  const bad = [AZ_HOST, 'us-east.connect.psdb.cloud.example.com', 'evil-psdb.cloud', 'connect.psdb.cloud', 'US-EAST.connect.psdb.cloud', 'us-east.connect.psdb.cloud.', undefined];
+  for (const host of bad) {
+    const f = upgradeMock({ host });
+    let m = null;
+    try { await onboard('planetscale', psUpIo(f)); } catch (e) { m = e.message; }
+    if (!/not a PlanetScale host/.test(m || '') || f.calls.some((c) => c.method === 'PATCH' || c.method === 'POST')) return false;
+  }
+  const f = upgradeMock({ host: PS_HOST });
+  const azRefused = await rejects(() => upgradeAzureTls({ acct: 'ACCT', token: 'TOKEN', fetchImpl: f }, UP_ID));
+  return azRefused && !f.calls.some((c) => c.method === 'PATCH' || c.method === 'POST') && PS_HOST_RE.test(PS_HOST) && PS_HOST_RE.test('aws.connect.psdb.cloud');
+});
+await ok('planetscale TLS upgrade: a read-back that does not show X1 + VERIFY_IDENTITY throws and claims no success', async () => {
+  const f = upgradeMock({ host: PS_HOST, caList: [X1_CA], patchApplies: false });
+  const io = psUpIo(f);
+  let m = null;
+  try { await onboard('planetscale', io); } catch (e) { m = e.message; }
+  return /upgradePlanetscaleTls.*did not take/.test(m || '') && !io._logs.some((l) => /upgraded to/.test(l));
+});
+await ok('planetscale TLS upgrade: a PATCH failure surfaces the Cloudflare error and claims no success', async () => {
+  const f = upgradeMock({ host: PS_HOST, caList: [X1_CA], patchStatus: 400 });
+  const io = psUpIo(f);
+  let m = null;
+  try { await upgradePlanetscaleTls({ acct: 'ACCT', token: 'TOKEN', fetchImpl: f }, UP_ID); } catch (e) { m = e.message; }
+  return /patchHyperdriveMtls/.test(m || '') && /2010/.test(m || '');
+});
+await ok('planetscale TLS upgrade: --dry-run makes no request and the plan says tls_upgrade with the X1 CA', async () => {
+  const f = fakeFetch(cfHandler);
+  const r = await onboard('planetscale', { ...makeIo({ env: { HYPERDRIVE_ID: UP_ID }, fetchImpl: f, dryRun: true }), tlsUpgrade: true });
+  return f.calls.length === 0 && r.dryRun === true && r.tls_upgrade === true && r.reuse_hyperdrive_id === UP_ID && /ISRG Root X1/.test(r.note);
 });
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);

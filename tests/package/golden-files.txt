@@ -12,6 +12,7 @@ deploy/onboard/derive.mjs
 deploy/onboard/hyperdrive.mjs
 deploy/onboard/onboard.mjs
 deploy/onboard/preflight.mjs
+deploy/onboard/ps-ca.mjs
 deploy/onboard/site-connections.mjs
 deploy/onboard/tools.json
 deploy/provision/bundle-fetch.mjs

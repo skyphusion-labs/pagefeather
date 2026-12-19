@@ -28,6 +28,7 @@ This is ONE step with ONE output contract. It does not build or deploy a Worker.
   refused) and mode 600 from the first byte, and each value is checked as it is written. Phase 2 PARSES it
   (`deploy/wfp/adopt_env.py`); never `source` it. Delete it after `site add`. The name `onboard.env` is in `.gitignore`.
 - `--dry-run`: print the plan (no secrets, no API calls, no spend) and exit.
+- `--tls-upgrade` (azure or planetscale, with `HYPERDRIVE_ID`): upgrade an EXISTING config to TLS mode `VERIFY_IDENTITY` with the provider's vendored CA. It PATCHes only the `mtls` setting and reads it back; it makes no database or user. For azure the env form `AZ_TLS_UPGRADE=1` also works; for planetscale only the flag does (a left-over `AZ_TLS_UPGRADE=1` with `planetscale` is refused).
 
 Output on stdout is one JSON object. Progress goes to stderr. No secret value is
 ever printed or written.
@@ -35,7 +36,9 @@ ever printed or written.
 ### Always needed
 
     CLOUDFLARE_API_TOKEN    a token that can create Hyperdrive configs (and, for
-                            planetscale, call the PlanetScale integration)
+                            planetscale, call the PlanetScale integration; for
+                            azure and planetscale, also Account: SSL and
+                            Certificates, Write, for the CA certificate)
     CLOUDFLARE_ACCOUNT_ID   the Cloudflare account (or ACCOUNT_ID). OPTIONAL: when it is
                             not set, it is derived from the token (see below).
 
@@ -198,6 +201,40 @@ a re-run.
 
     node deploy/onboard/onboard.mjs planetscale --name wp-a2 --out build/a2.onboard.env
 
+#### PlanetScale TLS: ISRG Root X1 with VERIFY_IDENTITY (pagefeather#3103)
+
+Without an `mtls` block, Hyperdrive checks the server's chain but NOT its host name (measured on Azure, pagefeather#2371). A
+new PlanetScale config is made with `mtls { ca_certificate_id, sslmode: VERIFY_IDENTITY }`. The CA is ISRG Root X1, vendored
+in [`ps-ca.mjs`](ps-ca.mjs) and pinned by SHA-256
+`96:BC:EC:06:26:49:76:F3:74:60:77:9A:CF:28:C5:A7:CF:E8:A3:C0:AA:E1:1A:8F:FC:EE:05:C0:BD:DF:08:C6` (the tests assert it). The
+account's CA certificates are listed and one whose single certificate has that fingerprint is reused, whatever its name;
+else the PEM is uploaded once as `pagefeather-isrg-root-x1`. This happens BEFORE the signature and `pscale database create`,
+so a token without Account: SSL and Certificates, Write stops before a billed database exists. A CA a config has used cannot
+be deleted.
+
+Measured 2026-12-18 on throwaway Hyperdrive configs to `us-east.connect.psdb.cloud` (ggc#119, ggc PR #120): X1 with
+`VERIFY_IDENTITY` connects; the DigiCert Global Root G2 CA is refused; the bare IP address is refused (the name is checked).
+Only the `us-east` direct host was measured.
+
+To upgrade an existing PlanetScale config (made before this, with `mtls {}`):
+
+    HYPERDRIVE_ID=<id> node deploy/onboard/onboard.mjs planetscale --name <config-name> --tls-upgrade [--dry-run]
+
+The origin host must be exactly `<label>.connect.psdb.cloud` (lower case, one label), or it is refused before any write. It is
+a no-op when the config already has `VERIFY_IDENTITY` with the X1 CA. Nothing is made on PlanetScale, and the `--out` file
+has no `PS_ORG`, `PS_DATABASE` or `MADE_BY`, so a later `site remove` deletes no database.
+
+**Limit: X1 is reached only through cross-signs.** Read 2026-12-18 with
+`openssl s_client -connect us-east.connect.psdb.cloud:3306 -starttls mysql -showcerts`, the server sends:
+leaf (`CN=aws.connect.psdb.cloud`) issued by Let's Encrypt `YE1`; `YE1` issued by `ISRG Root YE`; `ISRG Root YE` cross-signed
+by `ISRG Root X2`; `ISRG Root X2` cross-signed by `ISRG Root X1`. So X1 validates the chain only while PlanetScale serves those
+two cross-signs. If PlanetScale stops sending them (Let's Encrypt retires a cross-sign, or PlanetScale trims the chain or
+changes CA), the chain stops reaching X1 and Hyperdrive refuses the origin: every site on such a config fails to connect.
+The fix is then a new vendored root in `ps-ca.mjs` (with its pinned hash and tests) and `--tls-upgrade` on each config. Run
+the command above and read the last `i:` line to learn the NAME of the root. That output is not authenticated, so never vendor
+a certificate from it: take the root from a system bundle (`/etc/ssl/cert.pem`) or the CA's own site, and compare its SHA-256
+with the value the CA publishes.
+
 Then add the site by ADOPTING the config this step made: `ONBOARD_ENV=build/a2.onboard.env KIND=a
 deploy/wfp/site add <name>` (the placement is in the file). No `MYSQL_USER` or `MYSQL_PASSWORD` is needed: the login stays inside Hyperdrive. The
 steps are in [docs/guide/onboarding.md](../../docs/guide/onboarding.md#planetscale-for-a-new-site).
@@ -249,7 +286,8 @@ name, local by default.
 All are offline: a fake CF fetch and a fake CLI runner drive every provider
 path, so no network, no `az`, no `pscale`, no `terraform`, no spend. They assert
 the CF request shape, caching always disabled, the SQL_MODE contract, the Azure
-reuse branch, the Azure per-site user (the admin login is in no origin and no out file), the PlanetScale direct-host guard, the Vultr small-plan warning,
+reuse branch, the Azure per-site user (the admin login is in no origin and no out file), the PlanetScale direct-host guard, the
+vendored CA pins (G2 for Azure, X1 for PlanetScale) and the TLS upgrade of each, the Vultr small-plan warning,
 and that a password never reaches a log or stdout. CI runs both.
 
 ## Live check (operator, once)

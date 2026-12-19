@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, upgradeAzureTls, AZURE_SSLMODE, AZ_HOST_RE,
+  ensurePlanetscaleCa, upgradePlanetscaleTls, PS_SSLMODE,
 } from './hyperdrive.mjs';
 import { AZ_NAME_RE, createAzureSiteDb, dropAzureSiteDb } from './azure-site-db.mjs';
 import { SITE_CONNECTION_LIMIT, siteUserCap } from './site-connections.mjs';
@@ -54,7 +55,7 @@ export const PROVIDER_NOTES = {
   planetscale: 'supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)',
   vultr: 'a MySQL host made with Terraform in deploy/mysql',
 };
-export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check] [--tls-upgrade (azure, with HYPERDRIVE_ID)] [--host <server>.mysql.database.azure.com (azure only)]\nprovider is required. There is no default. It is one of:\n${PROVIDERS.map((p) => `  ${p}: ${PROVIDER_NOTES[p]}`).join('\n')}`;
+export const PROVIDER_USAGE = `usage: onboard <provider> --name <config-name> [--out FILE] [--dry-run | --check] [--tls-upgrade (azure or planetscale, with HYPERDRIVE_ID)] [--host <server>.mysql.database.azure.com (azure only)]\nprovider is required. There is no default. It is one of:\n${PROVIDERS.map((p) => `  ${p}: ${PROVIDER_NOTES[p]}`).join('\n')}`;
 
 // A Hyperdrive config name: lower case, digits, hyphens, 1 to 40, no leading or
 // trailing hyphen. It is the only operator-supplied label that reaches the CF
@@ -92,7 +93,7 @@ export function parseArgs(argv) {
     else if (a === '--out') opts.out = rest[++i];
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--check') opts.check = true;
-    else if (a === '--tls-upgrade') { if (provider !== 'azure') throw new Error('--tls-upgrade is only for the azure provider'); opts.tlsUpgrade = true; }
+    else if (a === '--tls-upgrade') { if (provider !== 'azure' && provider !== 'planetscale') throw new Error('--tls-upgrade is only for the azure and planetscale providers'); opts.tlsUpgrade = true; }
     else if (a === '--host') { if (provider !== 'azure') throw new Error('--host is only for the azure provider'); opts.host = rest[++i]; if (!opts.host || opts.host.startsWith('--')) throw new Error('--host needs a value: <server>.mysql.database.azure.com'); }
     else if (a === '--placement') { if (provider !== 'azure') throw new Error('--placement is only for the azure provider (the others use PLACEMENT in the environment or derive it)'); opts.placement = rest[++i]; if (!opts.placement || opts.placement.startsWith('--')) throw new Error('--placement needs a value: azure:<region>'); }
     else throw new Error(`unknown option: ${a} (secrets and provider params come from the environment, see README)`);
@@ -407,7 +408,8 @@ function planFor(provider, name, env, tlsUpgrade = false) {
   if (provider === 'external') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', user: env.MYSQL_USER || '(MYSQL_USER)', access: Boolean(env.MYSQL_ACCESS_CLIENT_ID) };
   if (provider === 'vultr') return { ...base, hostname: env.MYSQL_HOST || '(MYSQL_HOST)', region: envOr(env, 'MYSQL_REGION', 'ord'), plan: envOr(env, 'MYSQL_PLAN', 'vc2-2c-4gb'), note: 'would terraform apply deploy/mysql, then create a config to the host' };
   const dbPlan = psDerive(name, env);
-  return { ...base, org: env.PSCALE_ORG || '(derived from pscale org list at run time)', database: dbPlan.db, placement: dbPlan.placement, region: envOr(env, 'PS_REGION', PS_DEFAULT_REGION), direct_host: env.PS_DIRECT_HOST || psDirectHost(envOr(env, 'PS_REGION', PS_DEFAULT_REGION)), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: 'would CF-sign, pscale database+password create, then a config to the direct host' };
+  if (env.HYPERDRIVE_ID && tlsUpgrade) return { ...base, reuse_hyperdrive_id: env.HYPERDRIVE_ID, placement: dbPlan.placement, tls_upgrade: true, note: `would read the existing Hyperdrive config, refuse it unless its host is exactly <region>.connect.psdb.cloud, and if it is not already ${PS_SSLMODE} with the ISRG Root X1 CA, reuse or upload that CA, PATCH only the mtls setting, and read it back (no PlanetScale database or password is made)` };
+  return { ...base, org: env.PSCALE_ORG || '(derived from pscale org list at run time)', database: dbPlan.db, placement: dbPlan.placement, region: envOr(env, 'PS_REGION', PS_DEFAULT_REGION), direct_host: env.PS_DIRECT_HOST || psDirectHost(envOr(env, 'PS_REGION', PS_DEFAULT_REGION)), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: `would reuse or upload the ISRG Root X1 CA certificate (by fingerprint), CF-sign, pscale database+password create, then a config to the direct host with TLS mode ${PS_SSLMODE}` };
 }
 
 // Orchestrate one onboarding. io: { env, run, fetchImpl, log, acct, token, name,
@@ -420,7 +422,9 @@ export async function onboard(provider, io) {
     return { check: true, ...(await preflight(io, { provider, scope: 'install' })) };
   }
   const name = io.name;
-  if (io.tlsUpgrade && (provider !== 'azure' || !io.env.HYPERDRIVE_ID)) throw new Error('the TLS upgrade (--tls-upgrade or AZ_TLS_UPGRADE=1) needs the azure provider and HYPERDRIVE_ID: it changes an existing config');
+  if (io.tlsUpgrade && ((provider !== 'azure' && provider !== 'planetscale') || !io.env.HYPERDRIVE_ID)) throw new Error('the TLS upgrade (--tls-upgrade or AZ_TLS_UPGRADE=1) needs the azure or planetscale provider and HYPERDRIVE_ID: it changes an existing config');
+  // pagefeather#3103: a PlanetScale TLS upgrade changes one existing config and makes nothing: no org, no preflight, no pscale.
+  const psUpgrade = provider === 'planetscale' && Boolean(io.tlsUpgrade);
   if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
   const sqlMode = providerSqlMode(provider);
@@ -456,7 +460,7 @@ export async function onboard(provider, io) {
     io.acct = a.value;
     shown.push(`CLOUDFLARE_ACCOUNT_ID=${a.value}${a.name ? ` (${a.name})` : ''} (the only account this token sees)`);
   }
-  if (provider === 'planetscale') {
+  if (provider === 'planetscale' && !psUpgrade) {
     let org = io.env.PSCALE_ORG;
     if (!org) {
       const g = await deriveOrg(io);
@@ -471,7 +475,7 @@ export async function onboard(provider, io) {
   for (const s of shown) io.log(`derived: ${s}`);
 
   // The preflight runs BEFORE anything is created and reports every failure at once. skipPreflight is for tests.
-  if (provider === 'planetscale' && !io.skipPreflight) {
+  if (provider === 'planetscale' && !psUpgrade && !io.skipPreflight) {
     const rep = await preflight(io, { provider, scope: 'onboard' });
     if (!rep.ok) throw new Error(`${formatReport(rep)}\n(run: node deploy/onboard/onboard.mjs planetscale --check, for the full list)`);
     io.log('preflight: ok');
@@ -508,18 +512,34 @@ export async function onboard(provider, io) {
     return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, placement: azPlacement, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'reused existing Azure config; nothing was made on the server', reused: true });
   }
 
+  // pagefeather#3103: a PlanetScale TLS upgrade of an existing config. The host must be exactly <label>.connect.psdb.cloud; the
+  // PATCH carries { mtls } only and is read back. The contract file carries no PS_ORG, PS_DATABASE or MADE_BY: this run made nothing.
+  if (psUpgrade) {
+    const up = await upgradePlanetscaleTls(ctx, io.env.HYPERDRIVE_ID);
+    io.log(up.changed ? `planetscale: config ${io.env.HYPERDRIVE_ID} upgraded to ${PS_SSLMODE} with CA ${up.ca_id} (${up.reused_ca ? 'reused' : 'uploaded'}); read back and confirmed` : `planetscale: config ${io.env.HYPERDRIVE_ID} already uses ${PS_SSLMODE} with the ISRG Root X1 CA ${up.ca_id}; nothing changed`);
+    const existing = await getHyperdriveConfig(ctx, io.env.HYPERDRIVE_ID);
+    return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, placement: derived.placement, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'existing PlanetScale config; only its TLS setting was checked or changed; nothing was made on PlanetScale', reused: true });
+  }
+
   // pagefeather#2371: the CA first, so a token without Account: SSL and Certificates, Write stops here, before a database or user is made.
-  let azureTls;
+  let caTls;
   if (provider === 'azure') {
     requireEnv(io.env, ['AZ_MYSQL_ADMIN_USER', 'AZ_MYSQL_ADMIN_PASSWORD'], 'azure'); // the cheap input checks first, as resolveAzure does
     const ca = await ensureAzureCa(ctx);
-    azureTls = { ca_certificate_id: ca.id, sslmode: AZURE_SSLMODE };
+    caTls = { ca_certificate_id: ca.id, sslmode: AZURE_SSLMODE };
     io.log(`azure: ${ca.reused ? 'reusing' : 'uploaded'} the DigiCert Global Root G2 CA certificate ${ca.id}; the config will use ${AZURE_SSLMODE}`);
+  }
+  // pagefeather#3103: the same for PlanetScale, before the database is made (it bills from creation). Without an mtls block
+  // Hyperdrive checks the chain but not the host name.
+  if (provider === 'planetscale') {
+    const ca = await ensurePlanetscaleCa(ctx);
+    caTls = { ca_certificate_id: ca.id, sslmode: PS_SSLMODE };
+    io.log(`planetscale: ${ca.reused ? 'reusing' : 'uploaded'} the ISRG Root X1 CA certificate ${ca.id}; the config will use ${PS_SSLMODE}`);
   }
   const resolver = provider === 'vultr' ? (x) => resolveVultr(x, name) : provider === 'azure' ? (x) => resolveAzure(x, name, azLimit) : RESOLVERS[provider];
   const { origin, host, database, user, note, org, mtls, nativeAzure } = provider === 'aws' || provider === 'gcp'
     ? await resolveManagedMysql(io, provider) : await resolver(io);
-  const tls = azureTls ?? mtls;
+  const tls = caTls ?? mtls;
   let cfg;
   try { cfg = await createHyperdriveConfig(ctx, { name, origin, ...(tls ? { mtls: tls } : {}), ...(azLimit ? { originConnectionLimit: azLimit } : {}) }); }
   catch (e) {
@@ -636,6 +656,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // --placement is the azure region of the server (a name, not a secret). The same input as PLACEMENT; the flag wins (#2367).
   if (opts.placement !== undefined) env = { ...env, PLACEMENT: opts.placement };
   const tlsUpgrade = resolveTlsUpgrade(opts, env);
+  // pagefeather#3103: the env form is the azure one. A left-over AZ_TLS_UPGRADE=1 must not change a PlanetScale config: that
+  // needs the --tls-upgrade flag on the command line. Refused loudly, before any request.
+  if (provider !== 'azure' && env.AZ_TLS_UPGRADE === '1') throw new Error(`AZ_TLS_UPGRADE=1 is for the azure provider only; unset it (onboard ${provider}${provider === 'planetscale' ? ' takes --tls-upgrade with HYPERDRIVE_ID' : ''})`);
   const io = {
     env, run: makeRunner(), fetchImpl: fetch, log: (m) => console.error(m),
     acct: env.CLOUDFLARE_ACCOUNT_ID || env.ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,

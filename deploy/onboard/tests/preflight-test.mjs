@@ -44,6 +44,8 @@ function cfFake(over = {}) {
     if (over[path]) return over[path];
     if (path.endsWith('/tokens/verify')) return reply(200, { success: true, result: { id: 'x', status: 'active' }, errors: [] });
     if (path.endsWith('/hyperdrive/configs')) return reply(200, { success: true, result: [{ id: 'a' }], errors: [] });
+    // pagefeather#3103: a real planetscale run reuses or uploads the ISRG Root X1 CA before it makes the database.
+    if (path.split('?')[0].endsWith('/mtls_certificates')) return reply(200, { success: true, result: opts.method === 'GET' ? [] : { id: 'ca000000000000000000000000000001', ca: true }, errors: [] });
     if (path.endsWith('/createDatabaseSignature')) return reply(200, { success: true, result: { account_id: 'ACCT', timestamp: 1, signature: 'SIGSECRET' }, errors: [] });
     return reply(404, { success: false, errors: [{ code: 7003, message: 'no route' }] });
   };

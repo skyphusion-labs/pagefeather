@@ -9,6 +9,7 @@
 import { cfFetch, opError } from '../provision/cf.mjs';
 import { WP_SQL_MODE, providerSqlMode } from '../provision/provider-caps.mjs';
 import { AZURE_CA_NAME, AZURE_CA_SHA256, AZURE_CA_PEM } from './azure-ca.mjs';
+import { PS_CA_NAME, PS_CA_SHA256, PS_CA_PEM } from './ps-ca.mjs';
 
 // The provider-capabilities table and the sql_mode allowlist live in ONE place (#1721):
 // deploy/provision/provider-caps.mjs, so deploy/wfp, deploy.sh, aVars and every other door read the same table.
@@ -125,24 +126,31 @@ async function listMtlsCertificates(ctx) {
 // Returns { id, reused }. Needs Account: SSL and Certificates, Write (account scope, not the zone group of the same name).
 // Reuse only when the certificate text is exactly ONE certificate and it is the vendored root: a bundle that holds it
 // next to another root is not that CA (Hyperdrive refuses a bundle of more than one CA anyway).
-async function azureCaIds(ctx) {
+// One vendored root per provider (pagefeather#3103): the same find, reuse and upload rules for each.
+export const AZURE_CA = Object.freeze({ name: AZURE_CA_NAME, sha256: AZURE_CA_SHA256, pem: AZURE_CA_PEM, label: 'the DigiCert Global Root G2 CA' });
+export const PS_CA = Object.freeze({ name: PS_CA_NAME, sha256: PS_CA_SHA256, pem: PS_CA_PEM, label: 'the ISRG Root X1 CA' });
+
+async function caIds(ctx, spec) {
   const ids = [];
   for (const c of await listMtlsCertificates(ctx)) {
     if (!c || c.ca !== true || !c.id) continue;
     const fps = await pemFingerprints(c.certificates);
-    if (fps.length === 1 && fps[0] === AZURE_CA_SHA256) ids.push(c.id);
+    if (fps.length === 1 && fps[0] === spec.sha256) ids.push(c.id);
   }
   return ids;
 }
 
-export async function ensureAzureCa(ctx) {
-  const ids = await azureCaIds(ctx);
+export async function ensureCa(ctx, spec) {
+  const ids = await caIds(ctx, spec);
   if (ids.length) return { id: ids[0], reused: true };
-  const body = { name: AZURE_CA_NAME, ca: true, certificates: `${AZURE_CA_PEM.trim()}\n` };
+  const body = { name: spec.name, ca: true, certificates: `${spec.pem.trim()}\n` };
   const r = await cfFetch(ctx.token, 'POST', `/accounts/${ctx.acct}/mtls_certificates`, { body, fetchImpl: ctx.fetchImpl });
-  if (!r.ok || !r.result || !r.result.id) throw opError('uploadMtlsCertificate (the token needs Account: SSL and Certificates, Write)', AZURE_CA_NAME, r);
+  if (!r.ok || !r.result || !r.result.id) throw opError('uploadMtlsCertificate (the token needs Account: SSL and Certificates, Write)', spec.name, r);
   return { id: r.result.id, reused: false };
 }
+
+export const ensureAzureCa = (ctx) => ensureCa(ctx, AZURE_CA);
+export const ensurePlanetscaleCa = (ctx) => ensureCa(ctx, PS_CA);
 
 // ---- upgrade an EXISTING config to VERIFY_IDENTITY (pagefeather#2380) ----------------------------------------------------
 // PATCH carries { mtls } ONLY: never the origin and never the password (Cloudflare never returns the password, so a body that
@@ -162,24 +170,33 @@ export async function patchHyperdriveMtls(ctx, id, mtls) {
 // onboard.mjs imports it (and re-exports it); it lives here because onboard.mjs imports this file.
 export const AZ_HOST_RE = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.mysql\.database\.azure\.com$/;
 
-// Azure only (host is exactly <server>.mysql.database.azure.com, AZ_HOST_RE). No-op when the config already has VERIFY_IDENTITY with the vendored G2 CA.
-// Otherwise: reuse or upload the CA, PATCH, then READ BACK and throw unless the config now says VERIFY_IDENTITY with that CA.
-// Returns { changed, ca_id, reused_ca }.
-export async function upgradeAzureTls(ctx, id) {
+// The ONE definition of a PlanetScale direct host for the TLS upgrade (pagefeather#3103): a single DNS label (the region, e.g.
+// us-east, or a custom name), then exactly .connect.psdb.cloud, whole string, lower case. The same shape rules as AZ_HOST_RE.
+export const PS_HOST_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.connect\.psdb\.cloud$/;
+export const PS_SSLMODE = 'VERIFY_IDENTITY';
+
+// No-op when the config already has VERIFY_IDENTITY with the vendored CA. Otherwise: reuse or upload the CA, PATCH, then READ
+// BACK and throw unless the config now says VERIFY_IDENTITY with that CA. Returns { changed, ca_id, reused_ca }.
+async function upgradeTls(ctx, id, { spec, hostRe, hostWhat, fn }) {
   const cfg = await getHyperdriveConfig(ctx, id);
   const host = cfg.origin && cfg.origin.host;
-  if (typeof host !== 'string' || !AZ_HOST_RE.test(host)) {
-    throw new Error(`refusing to upgrade TLS on config ${id}: origin host ${JSON.stringify(host)} is not an Azure MySQL host (<server>.mysql.database.azure.com)`);
+  if (typeof host !== 'string' || !hostRe.test(host)) {
+    throw new Error(`refusing to upgrade TLS on config ${id}: origin host ${JSON.stringify(host)} is not ${hostWhat}`);
   }
   const cur = cfg.mtls || {};
-  if (cur.sslmode === AZURE_SSLMODE && cur.ca_certificate_id && (await azureCaIds(ctx)).includes(cur.ca_certificate_id)) {
+  if (cur.sslmode === 'VERIFY_IDENTITY' && cur.ca_certificate_id && (await caIds(ctx, spec)).includes(cur.ca_certificate_id)) {
     return { changed: false, ca_id: cur.ca_certificate_id, reused_ca: true };
   }
-  const ca = await ensureAzureCa(ctx);
-  await patchHyperdriveMtls(ctx, id, { ca_certificate_id: ca.id, sslmode: AZURE_SSLMODE });
+  const ca = await ensureCa(ctx, spec);
+  await patchHyperdriveMtls(ctx, id, { ca_certificate_id: ca.id, sslmode: 'VERIFY_IDENTITY' });
   const after = await getHyperdriveConfig(ctx, id);
-  if (!after.mtls || after.mtls.sslmode !== AZURE_SSLMODE || after.mtls.ca_certificate_id !== ca.id) {
-    throw new Error(`upgradeAzureTls: config ${id} read back as sslmode ${JSON.stringify(after.mtls && after.mtls.sslmode)}, CA ${JSON.stringify(after.mtls && after.mtls.ca_certificate_id)}; expected ${AZURE_SSLMODE} with CA ${ca.id}. The change did not take.`);
+  if (!after.mtls || after.mtls.sslmode !== 'VERIFY_IDENTITY' || after.mtls.ca_certificate_id !== ca.id) {
+    throw new Error(`${fn}: config ${id} read back as sslmode ${JSON.stringify(after.mtls && after.mtls.sslmode)}, CA ${JSON.stringify(after.mtls && after.mtls.ca_certificate_id)}; expected VERIFY_IDENTITY with CA ${ca.id}. The change did not take.`);
   }
   return { changed: true, ca_id: ca.id, reused_ca: ca.reused };
 }
+
+// Azure only (host is exactly <server>.mysql.database.azure.com, AZ_HOST_RE), with the vendored G2 CA.
+export const upgradeAzureTls = (ctx, id) => upgradeTls(ctx, id, { spec: AZURE_CA, hostRe: AZ_HOST_RE, hostWhat: 'an Azure MySQL host (<server>.mysql.database.azure.com)', fn: 'upgradeAzureTls' });
+// PlanetScale only (host is exactly <label>.connect.psdb.cloud, PS_HOST_RE), with the vendored ISRG Root X1 CA (pagefeather#3103).
+export const upgradePlanetscaleTls = (ctx, id) => upgradeTls(ctx, id, { spec: PS_CA, hostRe: PS_HOST_RE, hostWhat: 'a PlanetScale host (<region>.connect.psdb.cloud)', fn: 'upgradePlanetscaleTls' });
