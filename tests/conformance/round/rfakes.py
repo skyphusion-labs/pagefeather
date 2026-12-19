@@ -15,7 +15,12 @@ from fakes import FakeOps, UUID, TID  # noqa: E402
 from kinds import Refused  # noqa: E402
 
 TAG, SHA, KEY, RUN = "cq7k2m", "a" * 40, b"k" * 32, "run000000000001"
-CREATED, DEADLINE_OFF = 1_000_000, 36000
+import kinds as K  # noqa: E402
+import start as ST  # noqa: E402
+CREATED = 1_000_000
+# The fixture deadline is START's own rule (start.py: now + the longest job life + DEADLINE_SLACK_S), taken as the widest over every kind and both modes, so it does not
+# depend on any one ARM_SECS: a rerun fits while the box died inside the slack, whatever the canary cap is (pagefeather#3320). The tests that need no room pass deadline_off.
+DEADLINE_OFF = max(j["token_ttl_s"] for _m in K.MODES for j in P.make_plan("cq7k2m", "a" * 40, _m, list(K.KIND_NAMES))["plan"]["jobs"]) + ST.DEADLINE_SLACK_S
 NOW = CREATED + 5000
 
 
