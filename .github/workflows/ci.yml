@@ -504,6 +504,7 @@ jobs:
           bash deploy/tests/pdf-invoice-wiring-test.sh
           bash deploy/tests/frames-default-test.sh
           bash deploy/tests/a-render-test.sh
+          bash deploy/tests/pack-store-test.sh
           bash deploy/tests/page-cache-product-test.sh
           bash deploy/tests/observability-test.sh
           bash deploy/tests/media-guard-test.sh

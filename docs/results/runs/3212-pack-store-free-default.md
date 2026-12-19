@@ -1,10 +1,10 @@
 ## PACK_STORE default on Workers Free, live (#3212)
 
-| Id | Plan | Date (UTC) | Command | Result |
-| --- | --- | --- | --- | --- |
-| #3212 default on Free | Workers Free (account test2) | 2026-12-19 | `VARIANT=b-dosql MEDIA=1 BENCH=0 WOO_ACTIVE=1 NAME=mp1219-dflt ./deploy/deploy.sh` (PACK_STORE unset), from PR #3216 head 54348189 | plan probe: Free (code 100328, nothing made); printed `PACK_STORE default: on, because the plan is Workers Free`; WooCommerce active on try 1; binding `PACK_STORE` read back from the settings API: `on` |
-| #3212 operator off | Workers Free | 2026-12-19 | the same with `PACK_STORE=off NAME=mp1219-optout` | printed `PACK_STORE=off: set by the operator, so the plan is not probed`; no probe call; binding reads `off`; WooCommerce did not activate in 4 of 4 tries (`Cannot load the body of ... Manifest_Reader::__construct()`), deploy exit 1, as pagefeather#3196 measured with the store off |
-| #3212 bogus value | Workers Free | 2026-12-19 | `PACK_STORE=bogus NAME=mp1219-bogus` | exit 2, `PACK_STORE must be on, off or unset, not bogus`; the Worker and bucket lists were empty before and after |
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #3212 default on Free | Workers Free (account test2) | 2026-12-19 | 4.107.0 | `VARIANT=b-dosql MEDIA=1 BENCH=0 WOO_ACTIVE=1 NAME=mp1219-dflt ./deploy/deploy.sh` (PACK_STORE unset), from PR #3216 head 54348189 | plan probe: Free (code 100328, nothing made); printed `PACK_STORE default: on, because the plan is Workers Free`; WooCommerce active on try 1; binding `PACK_STORE` read back from the settings API: `on` |
+| #3212 operator off | Workers Free | 2026-12-19 | 4.107.0 | the same with `PACK_STORE=off NAME=mp1219-optout` | printed `PACK_STORE=off: set by the operator, so the plan is not probed`; no probe call; binding reads `off`; WooCommerce did not activate in 4 of 4 tries (`Cannot load the body of ... Manifest_Reader::__construct()`), deploy exit 1, as pagefeather#3196 measured with the store off |
+| #3212 bogus value | Workers Free | 2026-12-19 | 4.107.0 | `PACK_STORE=bogus NAME=mp1219-bogus` | exit 2, `PACK_STORE must be on, off or unset, not bogus`; the Worker and bucket lists were empty before and after |
 
 Cold `/shop/` pages on the three default sites (each `POST /_evict`, 12 s, then `GET /shop/?nocache=N`, `x-perf` read with the spike token). `rf` and `rs` are remote and site fetches; `ps` are store hit, put and bad.
 
