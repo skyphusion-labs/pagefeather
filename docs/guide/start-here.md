@@ -4,19 +4,25 @@
 
 ## Install one WordPress site with npm
 
-**This path needs Pagefeather 0.6.0, which is not released yet.** npm lists
-versions up to 0.5.0 only, so the commands in this section fail today. Use the
-[source install](#1-how-do-i-install-it) below until 0.6.0 is published.
-The published 0.5.0 package refuses an SQLite install without a local build
-([install check](https://github.com/skyphusion-labs/pagefeather/issues/2956)).
+Use this path for a small WordPress site with built-in SQLite. It runs on the
+published package, Pagefeather 0.6.0. You need Node.js 22 or later, a Workers
+Free or Workers Paid account with a workers.dev name, and R2 enabled. Free runs
+plain WordPress with the [plan limits below](#free-or-paid).
 
-Use this path for a small WordPress site with built-in SQLite. You need Node.js
-22 or later, a Workers Free or Workers Paid account with a workers.dev name,
-and R2 enabled. Free runs plain WordPress with the [plan limits below](#free-or-paid).
-Make a Cloudflare API token for that account using [step 1](#step-1-set-up-cloudflare-in-your-browser).
-For the npm command, give the token Workers Scripts Edit, Workers R2 Storage
-Edit, and Workers KV Storage Edit. The CLI creates a KV namespace for the
-object cache. Copy your Cloudflare Account ID.
+**The token.** Make a Cloudflare API token for that account using
+[step 1](#step-1-set-up-cloudflare-in-your-browser). These are the permissions
+each step needs. They are read from the code, and we did not run the command
+with a token that has fewer:
+
+- To make the site: Workers Scripts Edit, Workers R2 Storage Edit and Workers
+  KV Storage Edit. On Workers Paid the command makes a KV namespace for the
+  object cache. On Workers Free it makes none.
+- To remove the site with `--delete-data`: the same three, and Cloudflare Pages
+  Read. The command reads your Workers and your Pages projects to prove that no
+  other script uses the bucket or the KV namespace. Without Pages Read it
+  cannot prove that, so it keeps them (see the end of this section).
+
+Copy your Cloudflare Account ID too.
 
 Open an empty directory. Use Bash or Zsh. Enter the token at the prompt and
 replace the example account ID with yours. Choose a site name with lowercase
@@ -25,20 +31,51 @@ letters, numbers, and hyphens.
 ```sh
 printf 'Cloudflare API token: '; IFS= read -r -s CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN; printf '\n'
 export CLOUDFLARE_ACCOUNT_ID=your-account-id
-npx --yes pagefeather@0.6.0 site add my-blog --token-file ./my-blog.token
+npx --yes pagefeather@0.6.0 worker add my-blog --token-file ./my-blog.token
 ```
 
-The last command downloads the pinned SQLite bundle and prints the site and
-login URLs. The first install waits at least two minutes to confirm the Worker
-name is unused ([npm limits](limits.md#the-npm-package-npx-pagefeather)).
-Read the admin password from `my-blog.admin.json`, log in, and change the
-password. Keep `my-blog.token` private. Both files are saved with mode 600.
+`--token-file` names a NEW file where the command saves the site token. It is
+not your Cloudflare token: that one stays in `CLOUDFLARE_API_TOKEN`. With no
+`--token-file`, the file is `./my-blog.token`.
+
+The command downloads the pinned SQLite bundle, then waits at least two minutes
+to confirm the Worker name is unused ([npm limits](limits.md#the-npm-package-npx-pagefeather)).
+It prints one line that says it is waiting, and nothing more for about two
+minutes. That is normal. On a Workers Free account the run took 179 seconds
+(version 0.6.0, 2026-12-19). When it ends, it prints a JSON summary with the
+site address. Read the admin password from `my-blog.admin.json`, log in, and
+change the password. Keep `my-blog.token` private. Both files are saved with
+mode 600.
+
+To look at your sites, run these:
+
+```sh
+npx --yes pagefeather@0.6.0 worker list
+npx --yes pagefeather@0.6.0 worker status my-blog
+npx --yes pagefeather@0.6.0 worker doctor my-blog
+```
+
+`worker doctor` is the check command in 0.6.0.
 
 To remove this site and its built-in database, run
-`npx --yes pagefeather@0.6.0 site remove my-blog --delete-data --confirm my-blog`. This
-deletes the SQLite database with the Worker. The command can leave media or
-cache in place if Cloudflare reads cannot prove they are safe to delete.
-See [npm removal limits](limits.md#the-npm-package-npx-pagefeather).
+`npx --yes pagefeather@0.6.0 worker remove my-blog --delete-data`. This
+deletes the SQLite database with the Worker. It also deletes the media bucket
+and the cache namespace, but only when it can prove that nothing else uses
+them. With a token that cannot read your Pages projects (no Pages Read), the
+command deletes the Worker and the database, keeps the bucket and the KV
+namespace, prints `LEFT BEHIND` for each with the command to delete it by hand,
+and exits 3. The 0.6.0 message does not name the missing permission
+([#3297](https://github.com/skyphusion-labs/pagefeather/issues/3297)). The
+0.6.0 command has no `--confirm` flag. See
+[npm removal limits](limits.md#the-npm-package-npx-pagefeather).
+
+<!-- not-released:begin -->
+**From 0.7.0 (not released yet)** the same commands are
+`npx --yes pagefeather@0.7.0 site add my-blog --token-file ./my-blog.token` and
+`npx --yes pagefeather@0.7.0 site remove my-blog --delete-data --confirm my-blog`.
+`worker` is then the old spelling. It works with a note and is removed in
+0.8.0. Do not run `site` on 0.6.0: it prints `"site" was removed in 0.6.0`.
+<!-- not-released:end -->
 
 For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
 
@@ -52,7 +89,7 @@ For a WooCommerce store, choose [MySQL on Workers Paid](start-paid.md).
   - The built-in database passes 82 of 229 WooCommerce tests (run #1682), against 196 to 219 for the MySQL option ([limits](limits.md#which-tier-and-the-b-dosql-limits)).
   - A site resets under heavy WooCommerce load ([limits: #1022](limits.md#woocommerce-on-the-built-in-database-option-the-site-resets-under-heavy-load-a-tracked-limit-1022)). Memory decides how many plugins fit ([limits](limits.md#how-many-plugins-fit)).
   - More: [3. What are my limits?](#3-what-are-my-limits) and the [known limitations](limits.md).
-- **Remove it.** [Remove a site](#remove-a-site): one command, and it deletes everything.
+- **Remove it.** [Remove a site](#remove-a-site): one command. On the npm path it needs a token that can read Pages projects to delete everything.
 
 We use two names on this page:
 
@@ -105,8 +142,10 @@ Limit of this page: Free was measured on 2026-11-15 for the memory limit ([#638]
 5. Make an API token: go to **My Profile**, then **API Tokens**, then **Create Token**, then **Create Custom Token**. Give it these permissions, for your account:
    - Account, **Workers Scripts**, Edit
    - Account, **Workers R2 Storage**, Edit
+   - Account, **Workers KV Storage**, Edit (the npm command only)
+   - Account, **Cloudflare Pages**, Read (the npm command only, and only to remove a site with `--delete-data`)
 
-   There is no D1 permission: this option has no D1 database. Measured on Free at RC2: a token with exactly these two permissions was enough for `VARIANT=b-dosql MEDIA=1 BENCH=0`, from deploy to login to destroy ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7673759519)). No Cloudflare call in the deploy and destroy scripts needs Account Settings Read. An earlier run also had that permission ([row plain1](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870)); it is not needed.
+   There is no D1 permission: this option has no D1 database. The clone steps 2 to 5 need only the first two. Measured on Free at RC2: a token with exactly those two permissions was enough for `VARIANT=b-dosql MEDIA=1 BENCH=0`, from deploy to login to destroy ([row](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7673759519)). No Cloudflare call in the deploy and destroy scripts needs Account Settings Read. An earlier run also had that permission ([row plain1](https://github.com/skyphusion-labs/pagefeather/issues/1861#issuecomment-7617141870)); it is not needed.
 
    The dashboard calls a permission **Edit**. The account's permission group list (`GET /accounts/{id}/tokens/permission_groups`) calls the same group **Write**: Workers Scripts Edit is the group `Workers Scripts Write`. [deploy/wfp/README.md](../../deploy/wfp/README.md#the-deploy-token) uses the API names.
 

@@ -60,6 +60,8 @@ check "No em or en dashes" bash tests/ci/no-em-en-dash.sh
 check "Secret scan" bash tests/ci/secret-scan.sh
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links_test.py
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links.py .
+check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_pins_test.py
+check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_pins.py .
 check "The ci split gate, every part behind the one ci check (#1844)" python3 -I tests/ci/ci_split_test.py
 check "The ci split gate, every part behind the one ci check (#1844)" python3 -I tests/ci/ci_balance_test.py
 check "deploy/tests/precheck.sh lists only checks that are ci steps (#1845)" python3 -I tests/ci/precheck_wired.py

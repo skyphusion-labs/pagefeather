@@ -93,7 +93,7 @@ It is OFF by default, because the writes are metered and analytics has a privacy
 
 ```sh
 export WP_ANALYTICS=on
-node deploy/provision/cli.mjs add --kind wp news   # the SaaS-zone CLI; or: npx pagefeather site add news --edge cloudflare-wfp
+node deploy/provision/cli.mjs add --kind wp news   # the SaaS-zone CLI; or: npx pagefeather@0.6.0 wfp site add --kind wp news
 ```
 
 `deploy/wfp/site` does not read `WP_ANALYTICS`.
@@ -157,7 +157,7 @@ WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=sites.your-domain.com WFP_ZONE_ID=... ./deploy
 To check a WfP custom hostname without changing the site map, use:
 
 ```sh
-npx pagefeather@<version> site hostname status my-blog --edge cloudflare-wfp --read-only
+npx pagefeather@0.6.0 wfp site hostname status my-blog --read-only
 ```
 
 Without `--read-only`, status saves the current provider state when it
@@ -187,11 +187,11 @@ If the shared state holds a SaaS home (the route, record and WAF rulesets), `dow
 
 ## Check the Cloudflare target before deploying
 
-Run the intended standalone or WfP command after `preflight`:
+Put `preflight` in front of the verb of the command you plan to run (the 0.6.0 spelling):
 
 ```sh
-npx pagefeather@<version> site add my-blog --preflight
-npx pagefeather@<version> site list --edge cloudflare-wfp --preflight
+npx pagefeather@0.6.0 preflight worker add my-blog
+npx pagefeather@0.6.0 preflight wfp site list
 ```
 
 Use the same environment and account you plan to deploy to. The JSON
@@ -216,14 +216,14 @@ and resource IDs before it starts deleting. For SQLite, this command
 also removes the database with the Worker.
 
 ```sh
-npx pagefeather@<version> site remove my-blog --delete-data --confirm my-blog --report my-blog.remove.json
+npx pagefeather@0.6.0 worker remove my-blog --delete-data --report my-blog.remove.json
 ```
 
 Exit status 3 means the removal could not confirm all of its work. Use
 the saved report after the Worker is gone:
 
 ```sh
-npx pagefeather@<version> worker remove-status my-blog --report my-blog.remove.json
+npx pagefeather@0.6.0 worker remove-status my-blog --report my-blog.remove.json
 ```
 
 The follow-up reads the Worker, media bucket and cache namespace. It
@@ -315,7 +315,7 @@ The order is: the site code, then the Hyperdrive config, then the database. Each
 
 If the removal stops part way (an error from Cloudflare, or a read-back that is not yet gone), the command still names the Hyperdrive config and the database with their hand commands and exits 3; a removal that throws before the data step deletes neither. With no token, no organization, or no confirmation, the database is **kept**, not skipped without a word: the command deletes the Hyperdrive config, prints `LEFT BEHIND: PlanetScale database <name>` with the hand command (`pscale database delete <name> --org <org>`), says the database keeps billing, and exits 3 (PARTIAL). A config that is not on PlanetScale is kept and named. `--keep-database` removes the site and leaves the Hyperdrive config and the database alone (the way out of a refusal). The PlanetScale delete call is unit-tested against a stand-in API and is not measured on a live account; the reads use the contract the repo path measured (pscale 0.360.0, 2026-12-08).
 
-The same commands run with no clone as `npx pagefeather@<version> wfp site ...` (0.4.x spells it `site ...`; 0.5.x keeps that as an alias), from version 0.4.2 with the data delete above. See [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone) and its [limits](limits.md#the-npm-package-npx-pagefeather).
+The same commands run with no clone as `npx pagefeather@0.6.0 wfp site ...` (0.4.x spells it `site ...`; 0.5.x keeps that as an alias), from version 0.4.2 with the data delete above. See [Onboarding, the npm package](onboarding.md#the-npm-package-no-clone) and its [limits](limits.md#the-npm-package-npx-pagefeather).
 
 This CLI path is built and unit-tested, and measured on a live throwaway 2026-11-24 (results.md row "#782 update round-trip"). The reference path's update, with its snapshot and its rollback, stays `deploy/wfp/site update`.
 
