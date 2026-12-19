@@ -1258,6 +1258,10 @@ async function removeCmd(ctx, a, io) {
   const latest = await ownership(ctx, name);
   requireOurs(latest, 'remove', name);
   if (nonce && !latest.tags.includes(retryTagPrefix + nonce)) refuse('The Worker retry tag changed during removal. Nothing was deleted.');
+  // pagefeather#3206: read the kind again. A Worker replaced or edited since the first read may now hold its database in the Durable Object.
+  const again = await activeVersionBindings(ctx, name, 'worker remove');
+  const kindNow = Array.isArray(again) ? kindOf(again) : null;
+  if (kindNow !== kind) refuse(`worker remove: ${name} changed while this command ran. It was kind ${kind}; its bindings now read as ${kindNow ? `kind ${kindNow}` : 'a kind that cannot be told'}. Nothing was deleted. Check the Worker (pagefeather worker status ${name}), then run worker remove again.`);
   if (a.report) {
     try {
       newRetryRecord(resolve(a.report), { version: 1, account: ctx.acct, name, kind,

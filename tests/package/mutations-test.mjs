@@ -369,4 +369,7 @@ mutant('a shell-level refusal under --json prints no envelope', SG_T, [['bin/she
 mutant('a thrown error without --json keeps the file token', SG_T, [[SC, 'e.message = scrubText(String(e.message), eff());', 'e.message = e.message;']]);
 mutant('a thrown error under --json loses its own code and prints a second object', SG_T, [['bin/shell.mjs', "exitCodeOf(e && e.exitCode) || 1;\n    if (argv.includes('--json') && !printedObject)", "2;\n    if (argv.includes('--json'))"]]);
 
+mutant('worker remove: the kind is not read again before the DELETE (pagefeather#3206)', SA, [[SF, 'if (kindNow !== kind) refuse(', 'if (false) refuse(']]);
+mutant('worker remove: the second kind read only checks that it is some kind (pagefeather#3206)', SA, [[SF, 'if (kindNow !== kind) refuse(', 'if (!kindNow) refuse(']]);
+
 done();

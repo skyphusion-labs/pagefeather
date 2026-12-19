@@ -117,7 +117,11 @@ function makeCf(init = {}) {
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v1$`).exec(path))) {
       if (st.unreadable && st.unreadable.includes(m[1])) return bad(500, 10001);
-      const s = st.scripts.get(m[1]); return okJ({ resources: { bindings: s.bindings || [] } });
+      const s = st.scripts.get(m[1]);
+      // pagefeather#3206: swapAfter { name, reads, bindings } answers other bindings once the name was read that many times.
+      st.verReads = st.verReads || {}; st.verReads[m[1]] = (st.verReads[m[1]] || 0) + 1;
+      if (st.swapAfter && st.swapAfter.name === m[1] && st.verReads[m[1]] > st.swapAfter.reads) return okJ({ resources: { bindings: st.swapAfter.bindings } });
+      return okJ({ resources: { bindings: s.bindings || [] } });
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)$`).exec(path))) {
       const n = m[1]; const s = st.scripts.get(n);
@@ -1470,6 +1474,28 @@ for (const [kind, inventory] of [
       r.code === 3 && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && !deletes(cf).some((c) => c.includes('/r2/') || c.includes('/storage/kv/'))
       && /could not be read/.test(r.err), `${r.code} ${r.err}`);
   }
+}
+
+// pagefeather#3206: the kind is read again right before the DELETE. A name that turns into another kind between the two reads is refused,
+// exit 2, nothing deleted, and nothing is sent after the first read of the kind changed.
+{
+  const HDB = [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }];
+  const flips = [
+    ['an approach A site that becomes a kind wp Worker (--keep-data)', A, WP, ['remove', 'mystore', '--keep-data'], 'mystore'],
+    ['a kind wp Worker that becomes approach A (--delete-data)', WP, A, ['remove', 'blog', '--delete-data', '--confirm', 'blog'], 'blog'],
+    ['an approach A site whose Hyperdrive binding is replaced by a PhpRuntime and a Hyperdrive binding (no kind)', A, [...WP, ...HDB], ['remove', 'mystore', '--keep-data'], 'mystore'],
+  ];
+  for (const [label, before, after, argv, name] of flips) {
+    const cf = makeCf({ swapAfter: { name, reads: 1, bindings: after } });
+    seed(cf, name, [sa.TAG], before);
+    const r = await go(argv, cf);
+    ok(`worker remove refuses ${label} between the reads: exit 2, no DELETE, names the change`,
+      r.code === 2 && deletes(cf).length === 0 && /changed|kind/.test(r.err) && /Nothing was deleted/.test(r.err), `${r.code} ${r.err}`);
+  }
+  const same = makeCf();
+  seed(same, 'mystore', [sa.TAG], A);
+  const rs = await go(['remove', 'mystore', '--keep-data'], same);
+  ok('worker remove still deletes when the kind is the same on the second read', !/changed/.test(rs.err) && deletes(same).some((c) => c.includes('/workers/scripts/mystore')), `${rs.code} ${rs.err}`);
 }
 
 // The explicit retry file scopes resource names to a single add and survives a refusal before upload.
