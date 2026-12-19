@@ -289,9 +289,9 @@ function holdEndedRunMail() {
 }
 async function abandonRun(info = {}) {
 	runEpoch++;
+	holdEndedRunMail();
 	liveRuns = 0; // #3294 F4: the ended run no longer counts as running
 	if (runRelease) { const release = runRelease; runRelease = null; release(); } // #3294 F4: nor its request as pending
-	holdEndedRunMail();
 	let rb = null;
 	try { rb = dbState.undoLog && dbState.sqlDb ? dbState.undoLog.rollbackFrame(dbState.sqlDb, dbState.sqlStorage) : null; } catch (e) { console.log(JSON.stringify({ m: 'frame-rollback-failed', error: String((e && e.message) || e).slice(0, 160) })); }
 	try { if (dbState.undoLog) await dbState.undoLog.finishCacheDrops(); } catch { /* the rows are back; a cache miss reads them */ }
@@ -503,6 +503,7 @@ export class PhpRuntime extends DurableObject {
 			await this.ctx.storage.put(CRON_VERSION_ABORT_KEY, Date.now());
 			await this.ctx.storage.delete(CRON_VERSION_PENDING_KEY);
 			console.log(JSON.stringify({ '@event': 'cron-version-abort', m: 'cron-version-abort', own: BUILD_ID, tick: vp.build }));
+			evictDrain.cancel(); // #3294 (REVIEW-3312-ERNST F6): this reset ends a drain too; its own abort must not follow
 			this.ctx.abort('cron-version');
 			return;
 		}
@@ -1004,6 +1005,7 @@ const objectRequestContext = {
 
 const runtimeAlarmContext = {
 	dbState, stats, rt, dropRuntime, sqlMeter, ledgerLog, SPIKE_CRON_GRACE_MS, lfs, cronCtx, boot,
+	evictDrain, // #3294 (REVIEW-3312-ERNST F7): no cron leg starts while the object drains for /_evict
 	mailState, PURGE_STATE_KEY, ORIGIN_KEY, deleteFrameR2, undo,
 	get ENV() { return ENV; },
 	set ENV(value) { ENV = value; },

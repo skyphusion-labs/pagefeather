@@ -398,7 +398,6 @@ export async function fetchRuntimeObject(workerState, raw) {
 		const waitMs = Date.now() - tArrive;
 		dbState.sqlDb = sql;
 		dbState.sqlStorage = sql ? this.ctx.storage : null;
-		bindPackStorage(packs, this.ctx); // pagefeather#3221: the pack store's handle, inside the PHP turn only, as the database handle (REVIEW-3255-ERNST F2)
 		const realTxn = sql && env.REAL_TRANSACTIONS !== 'off';
 		// #809's seam, read BEFORE the recovery: the request that turns it off is the one whose recovery succeeds.
 		const uf = undoFailSet(env, spikeOk, req.headers);
@@ -484,6 +483,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 	const objectRun = await withPhp(async () => {
 		workerState.runRelease = releasePending;
 		try {
+			bindPackStorage(packs, this.ctx); // pagefeather#3221: the pack store's handle, inside the PHP turn only, as the database handle (REVIEW-3255-ERNST F2)
 			return await objectTurn();
 		} finally {
 			releasePending();

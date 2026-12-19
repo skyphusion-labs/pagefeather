@@ -55,5 +55,17 @@ if (m) {
 	ok('the drain refuses a request before its first write', arrive > 0 && write > arrive);
 	ok('the drain refuses again right before the pending count, with no await between', queue > write && count > queue && !/await/.test(src.slice(queue, count)));
 }
+// REVIEW-3312-ERNST F6, F7: the cron version abort ends a drain (its own abort must not follow), and no cron leg starts while the
+// object drains. The next tick is armed before the leg (armBeforeRun), so a skipped leg runs at the next alarm.
+{
+	const va = src.indexOf("this.ctx.abort('cron-version');");
+	const before = va > 0 ? src.slice(src.lastIndexOf('if (vp && phpPending === 0', va), va) : '';
+	ok('the cron version abort cancels the drain first', /evictDrain\.cancel\(\);/.test(before));
+	ok('the alarm context carries the drain', /const runtimeAlarmContext = \{[^}]*\n\tevictDrain,/.test(src));
+	const go = src.indexOf('const cronGo = (legDue || emailRush)');
+	const decl = src.lastIndexOf('const evicting = !!(workerState.evictDrain && workerState.evictDrain.draining);', go);
+	const line = go > 0 ? src.slice(go, src.indexOf('\n', go)) : '';
+	ok('no cron leg starts while the object drains', decl > 0 && go - decl < 400 && /&& !evicting;$/.test(line));
+}
 console.log(`${fails} failing check(s)`);
 process.exit(fails ? 1 : 0);

@@ -1,7 +1,7 @@
 // #3294 (Part of #1572): the /_evict decision and its bounded drain (evict.mjs), on a fake clock. The e2e is tests/evict-stack-e2e.sh.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evictPlan, createEvictDrain, drainRefusal, EVICT_ABORT_REASON, EVICT_DRAIN_BOUND_MS, EVICT_MIN_DELAY_MS } from '../evict.mjs';
+import { evictPlan, createEvictDrain, drainRefusal, EVICT_ABORT_REASON, EVICT_DRAIN_BOUND_MS, EVICT_DRAIN_STALE_MS, EVICT_MIN_DELAY_MS } from '../evict.mjs';
 
 // A fake clock: sleep(ms) moves time forward when the test calls tick(). counts is a live object the test changes.
 function rig({ pending = 0, running = 0, boundMs } = {}) {
@@ -26,13 +26,13 @@ function rig({ pending = 0, running = 0, boundMs } = {}) {
 			sleepers.sort((a, b) => a.at - b.at);
 			if (!sleepers.length || sleepers[0].at > end) break;
 			const s = sleepers.shift();
-			t = s.at;
+			t = Math.max(t, s.at); // a sleeper older than a skip wakes now, never in the past
 			s.ok();
 		}
 		t = end;
 		await flush();
 	};
-	return { c, drain, aborts, logs, drops, tick, abort: (why) => aborts.push({ why, at: t, draining: drain.draining, counts: { ...c } }), drop: () => drops.push(t) };
+	return { c, drain, aborts, logs, drops, tick, abort: (why) => aborts.push({ why, at: t, draining: drain.draining, counts: { ...c } }), drop: () => drops.push(t), skip: (ms) => { t += ms; } }; // skip: time passes, no timer fires (a lost continuation)
 }
 
 test('an idle evict answers 200, keeps the runtime, and starts the drain', () => {
@@ -142,4 +142,42 @@ test('the drain refusal is a retryable, uncached 503', async () => {
 	assert.equal(res.headers.get('retry-after'), '1');
 	assert.match(res.headers.get('cache-control'), /no-store/);
 	assert.equal(res.headers.get('x-pf-evicting'), '1');
+});
+
+// REVIEW-3312-ERNST F6: another path (the cron version abort) resets the object; the drain's timer never fires, and module state
+// outlives the reset. The flag must not stick: every later page of the isolate would be a 503, and /_evict would answer already.
+test('the drain flag expires by the clock when its continuation is lost, with no timer', async () => {
+	const r = rig({ running: 1 });
+	assert.ok(r.drain.start({ abort: r.abort }));
+	assert.ok(EVICT_DRAIN_STALE_MS > EVICT_DRAIN_BOUND_MS, 'the stale age is past the bound');
+	r.skip(EVICT_DRAIN_STALE_MS);
+	assert.equal(r.drain.draining, true, 'still draining at the stale age itself');
+	r.skip(1);
+	assert.equal(r.drain.draining, false, 'expired by the clock, on read');
+	assert.equal(r.logs.filter((l) => l.m === 'evict-drain-expired').length, 1, 'the expiry is logged once');
+	assert.ok(r.drain.start({ abort: r.abort }), 'a later evict starts a new drain');
+});
+
+test('a lost continuation that wakes late never aborts, and never clears the new drain', async () => {
+	const r = rig({ running: 1 });
+	r.drain.start({ abort: r.abort }); // A: its timer is pending
+	r.skip(EVICT_DRAIN_STALE_MS + 1);
+	assert.equal(r.drain.draining, false);
+	r.c.running = 0;
+	r.drain.start({ abort: r.abort }); // B
+	await r.tick(1); // A wakes now: it is stale
+	assert.equal(r.aborts.length, 0, 'the stale drain did not abort');
+	assert.equal(r.drain.draining, true, 'nor clear the new one');
+	await r.tick(EVICT_MIN_DELAY_MS);
+	assert.equal(r.aborts.length, 1, 'only the new drain aborts');
+});
+
+test('cancel ends the drain at once, and its continuation never aborts', async () => {
+	const r = rig();
+	r.drain.start({ abort: r.abort });
+	r.drain.cancel();
+	assert.equal(r.drain.draining, false);
+	await r.tick(EVICT_DRAIN_BOUND_MS * 2);
+	assert.equal(r.aborts.length, 0);
+	assert.ok(r.drain.start({ abort: r.abort }), 'a later evict starts a new drain');
 });

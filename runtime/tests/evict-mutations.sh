@@ -52,9 +52,11 @@ mutant "the 409 hold" 'is never refused (no 409 hold)' \
   'if (draining) return' 'if ((pending | 0) > 0 || (running | 0) > 0) return { status: 409, body: { evicted: false }, start: false }; if (draining) return'
 # F2: the abort does not read the counts again: it trusts the counts from the start of the drain.
 mutant "stale counts at the abort" 'read again at the abort' \
-  'for (;;) {
-					const c = counts();' 'const c0 = counts(); for (;;) {
-					const c = c0;'
+  "for (;;) {
+					if (mine !== gen) return; // expired or cancelled: another path reset the object
+					const c = counts();" "const c0 = counts(); for (;;) {
+					if (mine !== gen) return; // expired or cancelled: another path reset the object
+					const c = c0;"
 # F2: a wait between the idle read and the abort (a run can start in it).
 mutant "a wait before the abort" 'none before the minimum delay' \
   "if ((c.pending | 0) === 0 && (c.running | 0) === 0) break;" "if ((c.pending | 0) === 0 && (c.running | 0) === 0) { await sleep(pollMs); break; }"
@@ -72,7 +74,7 @@ mutant "the drain never clears" 'clears itself before the abort' \
   'since = null; // the reset' '// the reset'
 # A second evict starts a second drain (two aborts).
 mutant "a second drain" 'does not start another drain' \
-  'if (since !== null) return null;' ''
+  'if (draining()) return null;' ''
 # #3294 stacking: the opt-in drop at the answer, under a run.
 mutant "drop at the answer" 'drops at the abort, never at the answer' \
   'const t0 = (since = now());' 'const t0 = (since = now()); if (drop) drop();'
@@ -102,6 +104,28 @@ rmutant "the route drops" 'never drops the runtime itself' \
 			return Response.json(plan.body, { status: plan.status, headers: { 'cache-control': 'private, no-store' } });
 		} finally {
 			endPackRequest"
+
+# REVIEW-3312-ERNST F6: the flag never expires by the clock (only the lost continuation could clear it).
+mutant "the flag never expires" 'expires by the clock when its continuation is lost' \
+  'if (since !== null && now() - since > staleMs)' 'if (false)'
+# F6: a stale continuation is not stopped, so it aborts the object under the new drain.
+mutant "a stale drain still aborts" 'a lost continuation that wakes late never aborts' \
+  "					if (mine !== gen) return; // expired or cancelled: another path reset the object
+" ""
+# F6: cancel does nothing.
+mutant "cancel is a no-op" 'cancel ends the drain at once' \
+  'cancel() { if (since !== null) { since = null; gen++; } },' 'cancel() {},'
+# F6: the cron version abort leaves the drain set.
+rmutant "the version abort keeps the drain" 'the cron version abort cancels the drain first' \
+  "			evictDrain.cancel(); // #3294 (REVIEW-3312-ERNST F6): this reset ends a drain too; its own abort must not follow
+" ""
+# F7: the cron gate ignores the drain.
+rmutant "a cron leg starts while draining" 'no cron leg starts while the object drains' \
+  '&& !(idle && idle.idle) && !evicting;' '&& !(idle && idle.idle);'
+# F7: the alarm never sees the drain (the gate reads undefined, so it is never set).
+rmutant "the alarm has no drain" 'the alarm context carries the drain' \
+  "	evictDrain, // #3294 (REVIEW-3312-ERNST F7): no cron leg starts while the object drains for /_evict
+" ""
 
 if [ "$fails" -ne 0 ]; then echo "evict-mutations: $fails failure(s)"; exit 1; fi
 echo "evict-mutations: all mutants red, each on its named test"
