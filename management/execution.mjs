@@ -1,0 +1,103 @@
+import { fileURLToPath } from 'node:url';
+import { isAbsolute } from 'node:path';
+// Internal executor. Only a server-owned command compiler may supply args.
+export function validateResult(text, exitCode) {
+  let result;
+  try { result = JSON.parse(text); } catch { return { kind: 'invalid_result' }; }
+  if (!result || result.schema !== 1 || ![0, 1, 2, 3].includes(exitCode) ||
+      result.code !== exitCode || result.ok !== (exitCode === 0) ||
+      (typeof result.command !== 'string' && !(result.command === null && exitCode === 2 && result.error?.kind === 'refused')) ||
+      (exitCode !== 0 && typeof result.error?.kind !== 'string')) {
+    return { kind: 'invalid_result' };
+  }
+  return { kind: 'result', result };
+}
+
+export async function execute(config) {
+  const { node, entry, args, cwd, env, allowedEnv = [], timeout = 30000, maxBytes = 1048576, signal } = config ?? {};
+  if (![node, entry, cwd].every(path => typeof path === 'string' && isAbsolute(path)) ||
+      !Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0')) ||
+      !env || typeof env !== 'object' || Array.isArray(env) || !Array.isArray(allowedEnv) ||
+      Object.entries(env).some(([key, value]) => !allowedEnv.includes(key) ||
+        /^(PATH|NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*|BASH_ENV|ENV)$/i.test(key) ||
+        typeof value !== 'string' || value.includes('\0')) ||
+      !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000 ||
+      !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16777216) {
+    return { kind: 'invalid_configuration' };
+  }
+  if (signal?.aborted) return { kind: 'unknown' };
+  let child;
+  try {
+    const runner = fileURLToPath(new URL('./node-runner.mjs', import.meta.url));
+    child = new Deno.Command(node, {
+      args: [runner, String(timeout), entry, ...args], cwd, clearEnv: true, env,
+      stdin: 'null', stdout: 'piped', stderr: 'piped',
+    }).spawn();
+  } catch {
+    return { kind: 'spawn_failed' };
+  }
+  const readers = [];
+  let stopped = false;
+  let deadline;
+  let interrupt;
+  const interruption = new Promise(resolve => {
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      try { child.kill('SIGTERM'); } catch { /* already exited */ }
+      for (const reader of readers) void reader.cancel().catch(() => {});
+      // Keep the execution slot until the supervisor has exited.
+      const force = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* already exited */ }
+      }, 1000);
+      void child.status.then(() => {
+        clearTimeout(force);
+        resolve({ kind: 'unknown' });
+      }, () => {
+        clearTimeout(force);
+        resolve({ kind: 'unknown' });
+      });
+    };
+    deadline = setTimeout(stop, timeout + 1000);
+    interrupt = stop;
+  });
+  const onAbort = () => interrupt();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) onAbort();
+  async function capture(stream, retain) {
+    const reader = stream.getReader();
+    readers.push(reader);
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > maxBytes) { interrupt(); return ''; }
+      if (retain) chunks.push(value);
+    }
+    if (!retain || stopped) return '';
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    return new TextDecoder().decode(bytes);
+  }
+  async function collect() {
+    try {
+      const [stdout, , status] = await Promise.all([
+        capture(child.stdout, true), capture(child.stderr, false), child.status,
+      ]);
+      if (stopped || !status.success && status.code >= 124 || status.signal) return { kind: 'unknown' };
+      const result = validateResult(stdout, status.code);
+      return result.kind === 'result' ? result : { kind: 'unknown' };
+    } catch {
+      interrupt();
+      return await interruption;
+    }
+  }
+  try { return await Promise.race([collect(), interruption]); }
+  finally {
+    clearTimeout(deadline);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}

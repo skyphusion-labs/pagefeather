@@ -92,7 +92,7 @@ run() { # run <scenario> [port override] ; sets rc, $T/out, $T/calls, $T/api.log
   fi
   rm -f "$T/bin/od"; [ -z "${ODFAIL:-}" ] || { printf '#!/bin/bash\nexit 1\n' > "$T/bin/od"; chmod +x "$T/bin/od"; }
   ( cd "$ROOT" && SIGNAL_METHOD="$signal_method" SIGNAL_API_LOG="$T/api.log" ${SIG:+python3 "$T/drv.py" $SIG} env -i HOME="$T" PATH="$T/bin:$PATH" TMPDIR="$T" GONE_WAIT_S=${GW:-2} GONE_POLL_S=0.3 CLOUDFLARE_API_TOKEN=test-token ACCOUNT_ID=acct0000 NAME=plancheck \
-      VARIANT=a MYSQL=external MYSQL_HOST=db.example.com MYSQL_USER=u MYSQL_PASSWORD=p MYSQL_DATABASE=d PLACEMENT=smart PHP_ENGINE=npm \
+      VARIANT=a ${DBENV-MYSQL=external MYSQL_HOST=db.example.com MYSQL_USER=u MYSQL_PASSWORD=p MYSQL_DATABASE=d PLACEMENT=smart} PHP_ENGINE=npm \
       PF_CF_API_BASE="http://127.0.0.1:$port" CF_RETRY_BASE_S=0 CF_RETRY_TRIES=2 ${XENV:-} \
       "$BASH" deploy/deploy.sh ) > "$T/out" 2>&1; rc=$?
   [ -z "${SIG:-}" ] || return 0 # the signalled run leaves an orphaned cleanup that still needs the stub; stopsrv ends it
@@ -198,6 +198,33 @@ for config in "aws wp.cluster-abc123.us-east-1.rds.amazonaws.com" "gcp 203.0.113
 done
 XENV="MYSQL_HOST=wp.abc123.us-east-1.rds.amazonaws.com" run free
 ok "an existing unlabelled RDS origin needs no new input" "$(alog | grep -q '^PUT' && grep -q 'Workers Free' "$T/out" && echo 1 || echo 0)"
-ok "the check runs only for variant a: b-dosql never calls it" "$(grep -q 'if \[ "\$VARIANT" = a \]; then' "$ROOT/deploy/deploy.sh" && grep -B1 -A3 'plan-check.sh' "$ROOT/deploy/deploy.sh" | grep -q 'plan_check_a' && echo 1 || echo 0)"
+ok "plan_check_a (the refusal) runs only for variant a: b-dosql only asks plan_state_b, which never refuses" "$(grep -q 'if \[ "\$VARIANT" = a \]; then' "$ROOT/deploy/deploy.sh" && grep -B1 -A3 'plan-check.sh' "$ROOT/deploy/deploy.sh" | grep -q 'plan_check_a' && echo 1 || echo 0)"
+# #3212: VARIANT=b-dosql asks the same probe for the PACK_STORE default (deploy/lib/plan-check.sh plan_state_b). It never refuses on Free.
+# The stub terraform exits 97, so a run that gets past the probe and the local checks ends at the first terraform call.
+echo "PACK_STORE default (#3212): b-dosql"
+bd() { XENV="VARIANT=b-dosql ${1:-}"; DBENV=; }  # b-dosql takes no MySQL input and no PLACEMENT
+bd; run free; XENV=; unset DBENV
+ok "B-DOSQL FREE: default on, says Workers Free, goes on to Terraform (rc $rc)" "$([ "$(has 'PACK_STORE default: on, because the plan is Workers Free')" = 1 ] && calls | grep -q '^terraform' && ! grep -q 'Variant a needs Workers Paid' "$T/out" && echo 1 || echo 0)"
+ok "B-DOSQL FREE: one probe PUT and no DELETE (nothing was made)" "$([ "$(alog | grep -c '^PUT')" = 1 ] && ! alog | grep -q '^DELETE' && echo 1 || echo 0)"
+nolefts "B-DOSQL FREE"
+bd; run paid; XENV=; unset DBENV
+ok "B-DOSQL PAID: default off, says Workers Paid, probe deleted and read back 404 before Terraform" "$([ "$(has 'PACK_STORE default: off, because the plan is Workers Paid')" = 1 ] && [ "$(alog | sed -n 1p | cut -d' ' -f1)$(alog | sed -n 2p | cut -d' ' -f1)$(alog | sed -n 3p | cut -d' ' -f1)" = PUTDELETEGET ] && calls | grep -q '^terraform' && echo 1 || echo 0)"
+nolefts "B-DOSQL PAID"
+bd; run other; XENV=; unset DBENV
+ok "B-DOSQL UNKNOWN (403): default on, says the plan could not be read, goes on (rc $rc)" "$([ "$(has 'PACK_STORE default: on, because the plan could not be read')" = 1 ] && calls | grep -q '^terraform' && echo 1 || echo 0)"
+bd; run html; XENV=; unset DBENV
+ok "B-DOSQL UNKNOWN (not JSON): default on, goes on" "$([ "$(has 'PACK_STORE default: on, because the plan could not be read')" = 1 ] && calls | grep -q '^terraform' && echo 1 || echo 0)"
+bd; run delfail; XENV=; unset DBENV
+ok "B-DOSQL PAID, probe delete fails: the deploy STOPS (rc $rc), names the probe, nothing ran" "$([ $rc = 1 ] && grep -q 'by hand' "$T/out" && [ -z "$(calls)" ] && ! grep -q 'PACK_STORE default' "$T/out" && echo 1 || echo 0)"
+bd "PACK_STORE=off"; run free; XENV=; unset DBENV
+ok "B-DOSQL PACK_STORE=off: the operator wins, no probe call at all, says so" "$([ -z "$(alog)" ] && [ "$(has 'PACK_STORE=off: set by the operator')" = 1 ] && calls | grep -q '^terraform' && echo 1 || echo 0)"
+bd "PACK_STORE=on"; run paid; XENV=; unset DBENV
+ok "B-DOSQL PACK_STORE=on: the operator wins on Paid, no probe call" "$([ -z "$(alog)" ] && [ "$(has 'PACK_STORE=on: set by the operator')" = 1 ] && echo 1 || echo 0)"
+for v in b-dosql a; do
+  XENV="VARIANT=$v PACK_STORE=bogus"; [ "$v" = a ] || DBENV=; run free; XENV=; unset DBENV
+  ok "$v PACK_STORE=bogus: exit 2 naming PACK_STORE, no API call, nothing ran (rc $rc)" "$([ $rc = 2 ] && [ "$(has 'PACK_STORE must be on, off or unset, not bogus')" = 1 ] && [ -z "$(alog)" ] && [ -z "$(calls)" ] && echo 1 || echo 0)"
+done
+XENV="VARIANT=a PACK_STORE=on" run paid; XENV=
+ok "VARIANT=a never prints a PACK_STORE default (no Durable Object; the runtime logs the no-op)" "$([ "$(has 'PACK_STORE default')" = 0 ] && echo 1 || echo 0)"
 [ "$fails" = 0 ] && echo "plan-check-test: all passed" || echo "plan-check-test: $fails FAILED"
 exit $((fails > 0))

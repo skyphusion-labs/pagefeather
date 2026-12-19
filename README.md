@@ -12,17 +12,17 @@ You build WordPress sites and you are tired of looking after a server. Pagefeath
 
 | Platform | Status | Start |
 | --- | --- | --- |
-| **Cloudflare Workers** | **Supported.** Released (0.6.0), and measured against stock WordPress with the official test suites. | [Install on Cloudflare](#install-on-cloudflare-the-supported-path) |
-| **Bunny.net Edge Scripting** | **Preview.** On `main`; the `pagefeather bunny` command installs a site | [Guide](deploy/bunny/README.md) |
-| **Azion Functions** | **Preview.** On `main`; the `pagefeather azion` command installs a site | [CLI](deploy/azion/README.md) |
-| **Wasmer Edge (WASIX)** | **Research.** On `main` | [Guide](research/wasmer-edge/README.md) |
-| **Gcore FastEdge (standard WASI)** | **Research.** On `main` | [CLI](deploy/fastedge/README.md) |
-| **Deno (local)** | **Research.** On `main`, local only | [Guide](runtime/deno/README.md) |
+| **Cloudflare Workers** | **Supported.** In release 0.6.0: `npx pagefeather@0.6.0 worker add <site>`. Measured against stock WordPress with the official test suites. | [Guide](#install-on-cloudflare-the-supported-path) |
+| **Bunny.net Edge Scripting** | **Preview.** In 0.6.0 the `pagefeather bunny` command installs a site. From 0.7.0 (not released yet): `site add --edge bunny`. | [Guide](deploy/bunny/README.md) |
+| **Azion Functions** | **Preview.** In 0.6.0 the `pagefeather azion` command installs a site. From 0.7.0 (not released yet): `site add --edge azion`. | [Guide](deploy/azion/README.md) |
+| **Wasmer Edge (WASIX)** | **Research.** In 0.6.0 the `pagefeather wasmer` command is experimental. From 0.7.0 (not released yet): `site add --edge wasmer`. | [Guide](research/wasmer-edge/README.md) |
+| **Gcore FastEdge (standard WASI)** | **Research.** In 0.6.0 the `pagefeather fastedge` command is experimental. From 0.7.0 (not released yet): `site add --edge fastedge`. | [Guide](deploy/fastedge/README.md) |
+| **Deno (local)** | **Research.** Not released. Run it from a clone, on your own machine only. | [Guide](runtime/deno/README.md) |
 
 Each platform has one of three tiers:
 
 - **Supported.** In a release. Measured against stock WordPress with the official test suites, installed by a stranger from the docs alone, and a results row for every claim. Cloudflare is the reference target.
-- **Preview.** A `pagefeather` command installs a site in your own account, and installs, checkouts and recovery are measured. The conformance suites have not run on it yet, and it is not in a release. Read its limits and keep a backup.
+- **Preview.** A `pagefeather` command installs a site in your own account, and installs, checkouts and recovery are measured. The conformance suites have not run on it yet, and it is not on the supported path. Read its limits and keep a backup.
 - **Research.** The engine runs there and we measure it, but there is no install path for a real site yet. Each guide says what blocks it.
 
 A platform moves up a tier the way Cloudflare did: conformance against stock, a stranger run from the docs alone, and a results row for every claim. Details: [other edge platforms](#other-edge-platforms-preview-and-research).
@@ -33,8 +33,12 @@ Pick the plan your Cloudflare account is on. Each start page states its plan, it
 
 | Your plan | Start | Cost a month |
 | --- | --- | --- |
-| **Workers Free** | [Start here (Workers Free)](docs/guide/start-here.md): a site with the built-in database, the try-it path. A plain WordPress site installs. WooCommerce does not ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)). | $0 for Workers Free ([cost](docs/guide/cost.md#plan-limits)) |
-| **Workers Paid** | [Start here (Workers Paid)](docs/guide/start-paid.md): one command, `npx pagefeather@<version> site add <site> --db mysql`, with your database choice: `--hyperdrive <id>` for your own MySQL (we recommend Azure Database for MySQL), or `--planetscale` (one Cloudflare bill, but slower, [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). | $5 for Workers Paid, plus your database. Azure bills apart; PlanetScale is about $39 a month ([cost](docs/guide/cost.md#the-mysql-option-the-database-server)) |
+| **Workers Free** | [Start here (Workers Free)](docs/guide/start-here.md): one command, `npx pagefeather@0.6.0 worker add <site>`, makes a site with the built-in database, the try-it path. A plain WordPress site installs. WooCommerce does not ([#2178](https://github.com/skyphusion-labs/pagefeather/issues/2178)). | $0 for Workers Free ([cost](docs/guide/cost.md#plan-limits)) |
+| **Workers Paid** | [Start here (Workers Paid)](docs/guide/start-paid.md): one command, `npx pagefeather@0.6.0 worker add --kind a <site>`, with your database choice: `--hyperdrive <id> --placement <aws|gcp|azure>:<region>` for your own MySQL (we recommend Azure Database for MySQL), or `--planetscale` (one Cloudflare bill, but slower, [#2083](https://github.com/skyphusion-labs/pagefeather/issues/2083)). | $5 for Workers Paid, plus your database. Azure bills apart; PlanetScale is about $39 a month ([cost](docs/guide/cost.md#the-mysql-option-the-database-server)) |
+
+<!-- not-released:begin -->
+**From 0.7.0 (not released yet)** `worker` is spelled `site`: `site add <site>` on Workers Free, and `site add <site> --db mysql --attach <id> --placement <aws|gcp|azure>:<region>` on Workers Paid. The old spelling works with a note and is removed in 0.8.0. The commands in the table run on npm today.
+<!-- not-released:end -->
 
 Coming from cPanel or a LAMP host? Read [From a LAMP host](docs/guide/from-lamp.md) first. Every other way to install (many sites, a clone with `deploy.sh`, import, the site manager, a SaaS zone) is on [Other ways to install](docs/guide/other-ways-to-install.md).
 
@@ -94,7 +98,7 @@ Pagefeather runs PHP as WebAssembly inside Workers, not in a container. We expec
 
 ## Other edge platforms: Preview and Research
 
-Each platform runs the same WordPress on a different host layer, in accounts you own, with no hosted Pagefeather service. None is in a release yet, and no conformance suite has run on any of them yet. Preview platforms install from a `pagefeather` command; read the limits in the table and keep a backup. Research platforms are for people who want to help build the path. Some still lean on Cloudflare pieces (a D1 bridge, a Workers gateway, Hyperdrive); the table says where.
+Each platform runs the same WordPress on a different host layer, in accounts you own, with no hosted Pagefeather service. None is on the supported path yet, and no conformance suite has run on any of them yet. Preview platforms install from a `pagefeather` command; read the limits in the table and keep a backup. Research platforms are for people who want to help build the path. Some still lean on Cloudflare pieces (a D1 bridge, a Workers gateway, Hyperdrive); the table says where.
 
 | Platform | What it runs | Measured so far | What is not done |
 | --- | --- | --- | --- |
@@ -117,7 +121,7 @@ Full figures: [cost](docs/guide/cost.md).
 - [Guide](docs/guide/README.md): install, log in, day-to-day work, limits, cost.
 - [Engineering](docs/engineering/README.md): how it works, conformance, measured results, IaC.
 - [Docs map](docs/README.md) and the [deploy reference](deploy/README.md).
-- Other edge platforms, not in a release yet. Preview: [Bunny.net](deploy/bunny/README.md) and [Azion Functions](deploy/azion/README.md). Research: [Wasmer Edge](research/wasmer-edge/README.md), [Gcore FastEdge](deploy/fastedge/README.md) and [local Deno](runtime/deno/README.md). Each guide states its measured limits. Each platform bills through its own provider.
+- Other edge platforms, not supported yet. Preview: [Bunny.net](deploy/bunny/README.md) and [Azion Functions](deploy/azion/README.md). Research: [Wasmer Edge](research/wasmer-edge/README.md), [Gcore FastEdge](deploy/fastedge/README.md) and [local Deno](runtime/deno/README.md). Each guide states its measured limits. Each platform bills through its own provider.
 
 If you use an engine mirror, keep logins out of `LEAN_BASE_URL` and `PF_ENGINE_BASE_URL`. Use a public base URL. See [engine download settings](deploy/README.md#engine-download-settings).
 
@@ -131,4 +135,4 @@ Contributions are welcome, from a typo fix to a newly measured result. A failed 
 
 GPL-2.0-or-later: the terms of the GNU General Public License version 2, or (at your option) any later version. See [LICENSE](LICENSE) for the version 2 text.
 
-The pagefeather engine includes PHP and the Zend Engine. See [NOTICE](NOTICE) for the required acknowledgment lines and the list of linked components. The licence texts are in [engine/notices/LICENSES](engine/notices/LICENSES). Each GitHub Release that ships the engine carries `NOTICE`, `SOURCE`, and `LICENSES.tar.gz`. A version tag ships the pinned lean engine (`runtime/engine.lock`). `PHP_ENGINE=npm` builds the npm Playground engine instead. The custom engine (variant s1-lean) is a separate prerelease; its notices are `engine/notices/lean/`.
+The Pagefeather engine includes PHP and the Zend Engine. See [NOTICE](NOTICE) for the required acknowledgment lines and the list of linked components. The license texts are in [engine/notices/LICENSES](engine/notices/LICENSES). Each GitHub Release that ships the engine carries `NOTICE`, `SOURCE`, and `LICENSES.tar.gz`. A version tag ships the pinned lean engine (`runtime/engine.lock`). `PHP_ENGINE=npm` builds the npm Playground engine instead. The custom engine (variant s1-lean) is a separate prerelease; its notices are `engine/notices/lean/`.

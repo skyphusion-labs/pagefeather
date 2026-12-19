@@ -38,9 +38,15 @@ No automated run has measured this yet. Latency is being worked on, and it is on
 
 - A Cloudflare account on **Workers Paid**, with a **workers.dev** name chosen (Cloudflare asks the first time you open **Workers & Pages**). Check the plan first: see [Check the plan](#check-the-plan).
 - Node.js 22 or later. The command stops at once on an older Node and runs nothing.
-- A MySQL database you can reach, and its Hyperdrive config id. If you do not have one, `npx pagefeather@<version> db attach external --name <config-name>` makes the config for a MySQL you already run ([onboarding](onboarding.md)).
+- A MySQL database you can reach, and its Hyperdrive config id. If you do not have one, `npx pagefeather@0.6.0 onboard external --name <config-name>` makes the config for a MySQL you already run ([onboarding](onboarding.md)).
 - Only if you choose `--planetscale`: `pscale`, the PlanetScale command line, and a PlanetScale account. The steps to get both are in [Get PlanetScale through Cloudflare](onboarding.md#get-planetscale-through-cloudflare).
-- A Cloudflare API token and, for `--planetscale`, a service token. The permission list is in [Start here: MySQL, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). The groups this command calls are Workers Scripts, Workers KV Storage, Workers R2 Storage, Hyperdrive and Hyperdrive PlanetScale Setup, all Edit. They are named from the code, not measured with a token that has only these groups. Set an end date on the token and delete it when you are done. Cloudflare has no narrower scope than the account, so use a separate test account if the account holds other work.
+- A Cloudflare API token and, for `--planetscale`, a service token. This is what each step needs. The lists are named from the code (`deploy/provision/standalone.mjs`), not measured with a token that has only these groups:
+  - **Make the Hyperdrive config** (`onboard`): Hyperdrive Edit. With `--planetscale` also Hyperdrive PlanetScale Setup Edit.
+  - **Make the site** (`worker add --kind a`): Workers Scripts Edit, Workers KV Storage Edit and Workers R2 Storage Edit. With `--hyperdrive <id>` also Hyperdrive (the command reads the config you give it; Edit includes read). With `--planetscale` also Hyperdrive Edit and Hyperdrive PlanetScale Setup Edit.
+  - **Remove the site** (`worker remove`): the same three, and Cloudflare Pages Read. The command reads your Workers and your Pages projects to prove that nothing else uses the cache namespace. Without Pages Read it exits 3 ("another script could not be read") and keeps the namespace.
+  - **Delete the bucket and the Hyperdrive config by hand** (step 3 of [Remove the site](#remove-the-site)): Workers R2 Storage Edit and Hyperdrive Edit.
+
+  The full permission list for the clone path is in [Start here: MySQL, step 1](start-here-mysql.md#step-1-set-up-cloudflare-in-your-browser). Set an end date on the token and delete it when you are done. Cloudflare has no narrower scope than the account, so use a separate test account if the account holds other work.
 - A computer with macOS or Linux. On Windows, use WSL.
 
 Every secret comes from the environment. The command refuses a secret on the command line.
@@ -77,17 +83,21 @@ fi
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=...
 # Your own MySQL, through a Hyperdrive config you have:
-npx pagefeather@<version> site add my-site --db mysql --attach <config-id> --placement <aws|gcp|azure>:<region> --token-file ./my-site.token
+npx pagefeather@0.6.0 worker add --kind a my-site --hyperdrive <config-id> --placement <aws|gcp|azure>:<region> --token-file ./my-site.token
 ```
 
-To make a PlanetScale database instead (a supported option: one Cloudflare bill, but slower), give `--planetscale` and the PlanetScale values in place of `--hyperdrive`:
+To make a PlanetScale database instead (a supported option: one Cloudflare bill, but slower), give `--planetscale` and the PlanetScale values in place of `--hyperdrive` and `--placement`:
 
 ```sh
 export PSCALE_ORG=... PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
-npx pagefeather@<version> site add my-site --db mysql --create planetscale --token-file ./my-site.token
+npx pagefeather@0.6.0 worker add --kind a my-site --planetscale --token-file ./my-site.token
 ```
 
-- **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). Use `pagefeather@0.5.0` or later. The `worker` command first shipped in 0.5.0 ([#2230](https://github.com/skyphusion-labs/pagefeather/issues/2230); `npx -y pagefeather@0.5.0 worker --help` exits 0, run 2026-12-14). A release before 0.5.0 does not have it. Only for such a version, run it from a clone as `node bin/pagefeather.mjs worker add ...`. A clone has no pinned bundle, so first build one: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <folder>` (2 min 48 s on the laptop, measured 2026-12-11). Then set `A_BUNDLE_DIR=<folder>/modules` on the `worker add` line. Without it, the command refuses and makes nothing ([A_BUNDLE_DIR](onboarding.md#step-3-add-a-type-a-site)).
+<!-- not-released:begin -->
+**From 0.7.0 (not released yet)** the same commands are `npx pagefeather@0.7.0 site add my-site --db mysql --attach <config-id> --placement <aws|gcp|azure>:<region>` and `npx pagefeather@0.7.0 site add my-site --db mysql --create planetscale`. `worker` is then the old spelling. It works with a note and is removed in 0.8.0. Do not run `site` on 0.6.0.
+<!-- not-released:end -->
+
+- **The version.** Put a pinned `pagefeather@<version>` on every command, never a bare `npx pagefeather` ([why](onboarding.md#the-npm-package-no-clone)). Use `pagefeather@0.6.0`, the release these commands were run against. The `worker` command first shipped in 0.5.0 ([#2230](https://github.com/skyphusion-labs/pagefeather/issues/2230); `npx -y pagefeather@0.5.0 worker --help` exits 0, run 2026-12-14). A release before 0.5.0 does not have it. Only for such a version, run it from a clone as `node bin/pagefeather.mjs worker add ...`. A clone has no pinned bundle, so first build one: `BUNDLE_ENGINE=a deploy/release/build-bundle.sh <folder>` (2 min 48 s on the laptop, measured 2026-12-11). Then set `A_BUNDLE_DIR=<folder>/modules` on the `worker add` line. Without it, the command refuses and makes nothing ([A_BUNDLE_DIR](onboarding.md#step-3-add-a-type-a-site)).
 - The one command checks the plan, fetches the bundle, then (with `--planetscale` only) makes the PlanetScale database and the Hyperdrive config (named after the site), then makes the Worker, marks it as yours (the tag `pagefeather-standalone`), installs WordPress and checks the site. It prints no secret. It prints a JSON summary with the site address and the check result (and the database name, with `--planetscale`), and the login page last.
 - With `--hyperdrive <id>`, no database is made and the placement is required.
 - **It never prints the admin password.** It writes `my-site.admin.json` (mode 600) with the user and the password. Log in, change the password, then delete that file.
@@ -106,7 +116,7 @@ npx pagefeather@<version> site add my-site --db mysql --create planetscale --tok
 1. Delete the Worker:
 
    ```sh
-   npx pagefeather@<version> site remove my-site
+   npx pagefeather@0.6.0 worker remove my-site
    ```
 
    It acts only on a Worker that carries the `pagefeather-standalone` mark. It deletes the Worker and its cache namespace. It never deletes the database, the Hyperdrive config or the media bucket, and it says so. `--delete-data` is refused for this kind. If you run it within 2 minutes of `worker add`, it may refuse because of the account's read lag. Wait 3 minutes and run it again.

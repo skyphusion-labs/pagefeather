@@ -61,6 +61,7 @@ deploy/lib/live-site.sh
 deploy/lib/cf-api.sh
 deploy/lib/gone-wait.sh
 deploy/lib/memory-reuse.sh
+deploy/lib/pack-store.sh
 deploy/lib/provider.sh
 deploy/lib/remote-packs.sh
 deploy/lib/retry.sh
