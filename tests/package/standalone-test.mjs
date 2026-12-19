@@ -73,6 +73,8 @@ function makeCf(init = {}) {
     }
     if (method === 'GET' && path === `${A}/pages/projects`) return st.pagesDenied ? bad(403, 10000) : okJ(st.pages || []);
     if (method === 'GET' && path === `${A}/workers/dispatch/namespaces`) {
+      if (st.dispatchAnswer === 'network') throw new TypeError('fetch failed');
+      if (st.dispatchAnswer) return bad(st.dispatchAnswer.status, st.dispatchAnswer.code); // pagefeather#3208: a refused list
       return okJ(st.dispatch ? [{ namespace_name: 'namespace', script_count: 1 }] : []);
     }
     if (method === 'GET' && path === `${A}/workers/dispatch/namespaces/namespace/scripts`) return okJ([{ script: { id: 'foreign' } }]);
@@ -1435,6 +1437,39 @@ for (const [kind, inventory] of [
   const result = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
   ok(`worker remove retains media when sharing is found or unproven in ${kind}`,
     result.code === 3 && cf.buckets.has('pf-sa-blog-media') && !deletes(cf).some((line) => line.includes('/r2/')), result.err);
+}
+
+// pagefeather#3208: an account without Workers for Platforms answers the dispatch namespaces list 403 with code 10121 (measured
+// 2026-12-19 on a Free account; recorded in pagefeather#2182). That means no namespaces, so the bucket and KV are deleted. Any other
+// refusal of that list leaves sharing unproven: kept, exit 3.
+{
+  const kvId = 'kv' + '1'.padStart(30, '0');
+  const setup = (init) => {
+    const cf = makeCf(init); seed(cf, 'blog', [sa.TAG], [...WP, { type: 'kv_namespace', name: 'OC_KV', namespace_id: kvId }]);
+    cf.buckets.add('pf-sa-blog-media'); cf.kvs.set(kvId, 'pf-sa-blog-oc');
+    return cf;
+  };
+  const free = setup({ dispatchAnswer: { status: 403, code: 10121 } });
+  const rf = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], free);
+  ok('Free account (dispatch list 403 code 10121): the Worker, the bucket and the KV namespace are deleted, exit 0',
+    rf.code === 0 && !free.scripts.has('blog') && !free.buckets.has('pf-sa-blog-media') && !free.kvs.has(kvId) && !/LEFT BEHIND/.test(rf.err), `${rf.code} ${rf.err}`);
+  const foreign = setup({ dispatchAnswer: { status: 403, code: 10121 } });
+  seed(foreign, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
+  const rfo = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], foreign);
+  ok('Free account: an account Worker that binds the bucket is still found, the bucket is kept (the other reads still run)',
+    rfo.code === 3 && foreign.buckets.has('pf-sa-blog-media') && /another script binds it/.test(rfo.err), `${rfo.code} ${rfo.err}`);
+  for (const [label, answer] of [
+    ['403 with another code (10000)', { status: 403, code: 10000 }],
+    ['404 with code 10121 (not the entitlement answer)', { status: 404, code: 10121 }],
+    ['a 500', { status: 500, code: 10121 }],
+    ['a network error', 'network'],
+  ]) {
+    const cf = setup({ dispatchAnswer: answer });
+    const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
+    ok(`dispatch list refused as ${label}: bucket and KV kept, exit 3, names the unproven sharing`,
+      r.code === 3 && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && !deletes(cf).some((c) => c.includes('/r2/') || c.includes('/storage/kv/'))
+      && /could not be read/.test(r.err), `${r.code} ${r.err}`);
+  }
 }
 
 // The explicit retry file scopes resource names to a single add and survives a refusal before upload.

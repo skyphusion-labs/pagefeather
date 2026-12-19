@@ -206,7 +206,8 @@ async function call(ctx, method, path, body, idempotent = false) {
   catch (e) { return { status: 0, ok: false, result: null, json: null, raw: '', errors: [{ code: 0, message: `the request failed (${safeErrCode(e)})` }] }; }
 }
 // Follow only pagination parameters from the response. Every request keeps the original account path and filter.
-async function listInventory(ctx, path) {
+// `noneWhen(r)` (optional) names ONE failed first answer that means "this list is empty" (pagefeather#3208). Every other failure is null.
+async function listInventory(ctx, path, noneWhen = null) {
   const [base, query] = path.split('?');
   const params = new URLSearchParams(query);
   const seen = new Set();
@@ -216,6 +217,7 @@ async function listInventory(ctx, path) {
     if (seen.has(key) || seen.size >= 1000) return null;
     seen.add(key);
     const r = await call(ctx, 'GET', seen.size === 1 ? path : `${base}?${key}`);
+    if (seen.size === 1 && !r.ok && noneWhen && noneWhen(r)) return [];
     if (!r.ok || !Array.isArray(r.result)) return null;
     values.push(...r.result);
     const info = r.json?.result_info;
@@ -1119,11 +1121,18 @@ async function listCmd(ctx, io) {
 
 export const R4_TEXT = (name) => `worker remove ${name}: this is a b-dosql site. Its database lives inside the Worker's Durable Object, so removing the Worker DELETES all its content (posts, users, orders). There is no undo. Run it again with --delete-data --confirm ${name} to do that on purpose. Nothing was deleted.`;
 
+// pagefeather#3208: an account without Workers for Platforms answers the dispatch namespaces list with HTTP 403 and Cloudflare code
+// 10121 ("You do not have access to dispatch namespaces. You can purchase it within the Cloudflare dashboard", recorded in
+// pagefeather#2182; measured again 2026-12-19 on a Free account). No namespace can exist there, so no user Worker can bind the bucket
+// or the KV namespace. It must be BOTH the status 403 AND the code 10121: any other 403 code, a 5xx and a network error stay unread.
+const NO_WFP_CODE = 10121;
+const noDispatchEntitlement = (r) => r.status === 403 && Array.isArray(r.errors) && r.errors.some((e) => e.code === NO_WFP_CODE);
+
 async function bindingsOfOthers(ctx, name) {
   const base = `/accounts/${ctx.acct}`;
   const [workers, namespaces, pages] = await Promise.all([
     listInventory(ctx, `${base}/workers/scripts`),
-    listInventory(ctx, `${base}/workers/dispatch/namespaces`),
+    listInventory(ctx, `${base}/workers/dispatch/namespaces`, noDispatchEntitlement),
     listInventory(ctx, `${base}/pages/projects?per_page=10`),
   ]);
   if (!workers || !namespaces || !pages) return { complete: false, bindings: [] };
