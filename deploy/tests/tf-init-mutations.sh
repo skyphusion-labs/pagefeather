@@ -10,6 +10,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/tfinit-mut.XXXXXX"); trap 'rm -rf "$T"' EXIT
 fails=0
 H=$ROOT/deploy/lib/tf-init.sh
+cp "$ROOT/deploy/lib/retry.sh" "$T/retry.sh"  # #3140: the helper sources retry.sh from its own directory
 
 # unit <name> <sed script>: edit a copy of the helper, check the edit loaded, run tf-init-test.sh against it.
 unit() {
@@ -38,6 +39,10 @@ unit d-unbounded-attempts 's/tries=\$\(_tf_init_int PF_TF_INIT_TRIES 4 1 6\) \|\
 unit e-lock-break-kept 's/unset TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE;?//'
 # (f) the readonly lockfile flag is dropped.
 unit f-no-readonly-lockfile 's/ -lockfile=readonly//'
+# (l) #3140: the per-try limit is dropped from the init command.
+unit l-no-per-try-limit 's/\$lim terraform init/terraform init/'
+# (m) #3140: a try the limit stopped (status 124) is not retried.
+unit m-timeout-not-retried '/^    \[ "\$rc" != 124 \]/d'
 
 # (j) N1: trailing slashes are not cut, so a symlink named with a trailing slash passes the symlink check.
 unit j-trailing-slash-not-cut 's/^  while \[ "\$\{#p\}" -gt 1 \].*$/  :/'
