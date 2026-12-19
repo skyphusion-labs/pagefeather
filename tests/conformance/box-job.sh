@@ -159,12 +159,13 @@ mysql_tier() { case $SITE_KIND in b-dosql|paid-dosql) return 1;; esac; return 0;
 STACK_SITEMAP=""
 export SITE_KIND STATE_BUCKET_NAME
 SAMPLE_STATUS="not run (the wp site was not added)"; ADDED=""; ADDOK=""; PRESEED_RAN=""; CREDS_LOADED=""   # ADDOK: sites whose add exited 0 or that an arm read from (they must give 5 values); sites this run started to add (the trap removes each); the site a preseed ran on
-log() { echo "$(date -u +%FT%TZ) $*"; }
+SPOOL=$ROOT/stream.spool; ( umask 077; : >> "$SPOOL"; : >> "$ROOT/stream.err" ) 2>/dev/null; BOXLOG_PID=""   # pf#3324: the log stream; the spool and its error file are mode 600 from the first line
+log() { local l; l="$(date -u +%FT%TZ) $*"; echo "$l"; printf '%s\n' "$l" >> "$SPOOL" 2>/dev/null; return 0; }   # the spool holds log lines only; raw step output NEVER goes to it (boxlog_ship.py filters it before any POST)
 addval() { printf '%s\n' "$1" >> "$ROOT/vals.extra"; }   # a secret value learned mid-run, masked by value at the end
 regname() { grep -qx "$2" "$ROOT/reg.$1" 2>/dev/null || echo "$2" >> "$ROOT/reg.$1"; }   # regname <site> <output name>: a name only, never a value
 regcount() { sort -u "$ROOT/reg.$1" 2>/dev/null | grep -c . || true; }   # distinct outputs of <site> registered so far
 # RV-1629c start: a stale stage or out from an earlier run on this root is emptied before anything is written (a value the new run does not know would ship)
-start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/jobfail.txt" "$ROOT/arm-tier.txt" "$ROOT/resources.txt" "$ROOT/tier.stop"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; }
+start_clean() { find "$O" "$OUT" -mindepth 1 -delete 2>/dev/null; rm -f "$ROOT"/reg.* "$ROOT/vals.extra" "$ROOT/jobfail.txt" "$ROOT/arm-tier.txt" "$ROOT/resources.txt" "$ROOT/tier.stop" "$ROOT/stream.stop" "$ROOT/stream.stats"; touch "$ROOT/vals.extra"; chmod 600 "$ROOT/vals.extra"; : > "$SPOOL"; : > "$ROOT/stream.err"; }
 
 acct_check() {  # acct_check <id>: the ONE account check (RV-2072 B1), used by the preflight on the creds.env value AND by stack_env on the value it exports. Prints the refusal, never more than 8 characters of the id
   local a=$1 n ok=""
@@ -210,7 +211,7 @@ cred() { grep -E "^(export )?$1=" "$ROOT/creds.env" 2>/dev/null | head -1 | cut 
 mysql_pw() { cred "MYSQL_PASSWORD_$1"; }
 load_creds() {  # MUST 7: every creds.env line EXCEPT MYSQL_PASSWORD_* is loaded for the whole job; a password is read by mysql_pw into one deploy subshell only
   CREDS_LOADED=1   # set BEFORE the first read: finalize ships no log tail once this is set (the no-clone STOP, below)
-  local f=$ROOT/creds.nopw; grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)' "$ROOT/creds.env" > "$f"; chmod 600 "$f"
+  local f=$ROOT/creds.nopw; grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)' "$ROOT/creds.env" > "$f"; chmod 600 "$f"
   set -a
   # shellcheck disable=SC1090
   . "$f"
@@ -565,6 +566,28 @@ failed_site_remove() {  # failed_site_remove <site>: a MySQL site whose add fail
   if [ $rx = 0 ]; then for n in $ADDED; do [ "$n" = "$s" ] || keep="$keep $n"; done; ADDED=$keep   # gone: finalize does not remove it again
   else log "site $s: the remove after the failed add did NOT finish; finalize tries again"; fi
 }
+boxlog_start() {  # pf#3324: start the shipper once the creds are loaded, only when both keys are present; a failed stream never fails the job
+  [ -n "$(cred BOXLOG_TOKEN)" ] && [ -n "$(cred BOXLOG_URL)" ] || { log "boxlog: BOXLOG_TOKEN and BOXLOG_URL are not both in creds.env: the log stream is off"; return 0; }
+  [ -f "$S/boxlog_ship.py" ] && [ -f "$S/boxlog/contract.py" ] || { log "boxlog: this PF_SHA has no boxlog_ship.py: the log stream is off"; return 0; }
+  python3 -I "$S/boxlog_ship.py" --root "$ROOT" >/dev/null 2>>"$ROOT/stream.err" &
+  BOXLOG_PID=$!
+  log "boxlog: the log stream is on"
+  return 0
+}
+boxlog_stop() {  # pf#3324: the EXIT flush, once, bounded to 10 s (contract EXIT_FLUSH_SECONDS); never changes the exit code
+  [ -n "${BOXLOG_PID:-}" ] || return 0
+  : > "$ROOT/stream.stop"
+  local i=0
+  while kill -0 "$BOXLOG_PID" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+  ! kill -0 "$BOXLOG_PID" 2>/dev/null || kill -9 "$BOXLOG_PID" 2>/dev/null
+  BOXLOG_PID=""
+  return 0
+}
+boxlog_stop_lines() {  # boxlog_stop_lines <arm>: the first 3 'STOP: ' lines of summarize-<arm>.log become log lines of our own (they ship; the raw log never does)
+  local l
+  grep -a '^STOP: ' "$O/summarize-$1.log" 2>/dev/null | head -3 | while IFS= read -r l; do log "arm $1 summarize: $l"; done
+  return 0
+}
 creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY NAME on the allowlist of the tier; any other key refuses the job. Prints names only, never a value
   local f=$ROOT/creds.env ln=0 line k bad=0 seen=""
   [ -s "$f" ] || { echo "creds.env is missing or empty"; return 1; }
@@ -577,6 +600,7 @@ creds_keys_check() {  # RV-1685 m5: every creds.env line is KEY=value with a KEY
     seen="$seen $k"
     case $k in
       CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID|BROWSER_RUN_TOKEN) ;;
+      BOXLOG_TOKEN|BOXLOG_URL) ;;   # pf#3324: the log stream's bearer and URL; boxlog_ship.py reads them, load_creds never exports them
       NAMESPACE|WFP_OUTBOUND|WFP_SITEMAP_TITLE|WFP_PROBE|WFP_STATE_BUCKET) ;;   # mr1214 #2548: the broker's box names (parallel.box_env); broker_names makes them THE names of the job
       WFP_SAAS_ZONE_ID) ;;   # a broker public key (kinds.json "public"); stack_env unsets it (phase A, workers.dev), so it changes nothing here
       AZ_MYSQL_HOST|AZ_MYSQL_ADMIN_USER|AZ_MYSQL_ADMIN_PASSWORD)
@@ -846,6 +870,7 @@ finalize() {
     printf 'STOPPED: %s\n%s\n%s\n' "$stop" "$lv" "$detail" > "$OUT/STOP.txt"
     [ -z "$lv" ] || echo "box-job: $lv" >&2
     echo "box-job: STOP: $stop; /root/out holds only STOP.txt" >&2
+    boxlog_stop
     exit $(( rc > 20 ? rc : 20 ))
   fi
   local mf   # nothing is in /root/out before this point. /root/out gets the EXTRACTED copy the last scan read: new inodes, so a
@@ -854,6 +879,7 @@ finalize() {
   rm -rf "$x"; find "$O" -mindepth 1 -delete
   mv "$ROOT/out.tgz.tmp" "$OUT/out.tgz"
   log "finalize ok: redacted, allowlisted, scanned with a control, tar scanned (not in job.log, which was copied before this line)"
+  boxlog_stop
   exit "$rc"
 }
 load_sample() {  # load_sample <site>: the sample store into <site>; returns non-zero on any failure (#1656)
@@ -1027,6 +1053,7 @@ log "pagefeather HEAD $(git rev-parse HEAD)"
 if want_arm upgrade; then upgrade_resolve > "$ROOT/upgrade-resolve.out" 2>&1 || { why=$(tr '\n' ';' < "$ROOT/upgrade-resolve.out" | LC_ALL=C tr -cd '[:print:]' | cut -c1-600); log "upgrade arm refused before any API call: $why"; printf 'STOPPED: the upgrade arm refused (exit 26, no API call was made): %s\n' "$why" > "$OUT/STOP.txt"; exit 26; }; log "upgrade arm: from ${UPGRADE_FROM_TAG:-the named commit} $UPGRADE_FROM_SHA, expected db_version $UPGRADE_DB_VERSION ($UPGRADE_DB_MODE)"; fi
 [ -f "$S/scan.py" ] && [ -f "$S/redact.py" ] && [ -f "$S/token-expiry.py" ] || { log "PF_SHA has no scan.py/redact.py/token-expiry.py: refusing to run a job whose outputs cannot be redacted"; exit 17; }
 load_creds
+boxlog_start
 if [ -z "${BROWSER_RUN_TOKEN:-}" ]; then   # mr1214 #2548 (ernst sweep 2): the broker hands one token per box, with Browser Run Write on it (lead kinds.json); a hand-made creds.env may still name its own
   BROWSER_RUN_TOKEN=$CLOUDFLARE_API_TOKEN; export BROWSER_RUN_TOKEN; log "Browser Run: creds.env has no BROWSER_RUN_TOKEN, the box token is used for Browser Run"
 fi   # here, right after load_creds: finalize (scan.py gather --need BROWSER_RUN_TOKEN) runs on every exit after this line, exit 24 included
@@ -1154,6 +1181,7 @@ runarm() {  # runarm <label> <site> <suite> <seed-extra-env> [theme]
   [ $rx = 0 ] || [ $rx = 1 ] || jobfail "arm $label run exit $rx"
   python3 -I $C/runner.py summarize --report "$R/report.json" --out "$O/results-$label.json" > $O/summarize-$label.log 2>&1
   local sm=$?; log "arm ${label}_summarize_exit:$sm"; [ $sm = 0 ] || jobfail "arm $label summarize exit $sm"
+  boxlog_stop_lines "$label"
   cp "$R/report.json" "$O/report-$label.json" 2>/dev/null
   [ -s "$O/report-$label.json" ] || jobfail "arm $label: no report"
   [ ! -s "$O/report-$label.json" ] || total_ok "$label" "$O/report-$label.json" || jobfail "arm $label: test total $(report_total "$O/report-$label.json") is not the expected $(expected_total "$label" "$SITE_KIND") for tier $SITE_KIND: not measured"
