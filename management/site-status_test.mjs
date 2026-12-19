@@ -20,8 +20,11 @@ async function fixture() {
   const log = join(dir, 'starts');
   const gate = join(dir, 'release');
   const fail = join(dir, 'fail');
+  const ignoreTerm = join(dir, 'ignore-term');
+  const termSeen = join(dir, 'term-seen');
   await Deno.writeTextFile(wrapper, `#!${executable}
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+if (existsSync(${JSON.stringify(ignoreTerm)})) process.on('SIGTERM', () => writeFileSync(${JSON.stringify(termSeen)}, ''));
 appendFileSync(${JSON.stringify(log)}, 'start ' + process.pid + '\\n');
 const deadline = Date.now() + 15000;
 while (!existsSync(${JSON.stringify(gate)}) && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
@@ -60,7 +63,7 @@ console.log(JSON.stringify({ schema: 1, command: 'site status', code: 0, ok: tru
     }
     assert.fail('timed out waiting for test barrier');
   };
-  return { dir, gate, fail, tokens, handler, request, starts, pids, waitFor, lookups: () => lookups };
+  return { dir, gate, fail, ignoreTerm, termSeen, tokens, handler, request, starts, pids, waitFor, lookups: () => lookups };
 }
 
 test('parallel authorized status reads share one process', async () => {
@@ -182,6 +185,68 @@ test('a disconnected HTTP client stops its unshared status process', async () =>
     await Deno.writeTextFile(f.gate, '');
     await response;
     await server.shutdown();
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+test('a remaining caller receives the shared result after another disconnects', async () => {
+  const f = await fixture();
+  const first = new AbortController();
+  const a = f.request('a', f.tokens.a.token, first.signal);
+  const b = f.request();
+  try {
+    await f.waitFor(async () => await f.starts() === 1);
+    first.abort();
+    assert.equal((await a).status, 503);
+    await sleep(100);
+    await Deno.writeTextFile(f.gate, '');
+    const response = await b;
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).outcome, 'completed');
+    assert.equal(await f.starts(), 1);
+  } finally {
+    first.abort();
+    await Deno.writeTextFile(f.gate, '');
+    await Promise.allSettled([a, b]);
+    await Deno.remove(f.dir, { recursive: true });
+  }
+});
+
+test('a cancelling flight holds its slot until the supervisor exits', async () => {
+  const f = await fixture();
+  const caller = new AbortController();
+  await Deno.writeTextFile(f.ignoreTerm, '');
+  const pending = f.request('a', f.tokens.a.token, caller.signal);
+  let next;
+  try {
+    await f.waitFor(async () => await f.starts() === 1);
+    const [pid] = await f.pids();
+    caller.abort();
+    assert.equal((await pending).status, 503);
+    // Wait for the supervisor to acknowledge SIGTERM without exiting.
+    await f.waitFor(async () => {
+      try { await Deno.stat(f.termSeen); return true; }
+      catch (error) { if (error instanceof Deno.errors.NotFound) return false; throw error; }
+    });
+    assert.doesNotThrow(() => process.kill(pid, 0));
+    next = f.request();
+    const response = await Promise.race([next, sleep(400).then(() => null)]);
+    assert.ok(response, 'a cancelling flight must return busy without starting again');
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error.kind, 'busy');
+    assert.doesNotThrow(() => process.kill(pid, 0));
+    assert.equal(await f.starts(), 1);
+    await f.waitFor(() => {
+      try { process.kill(pid, 0); return false; } catch { return true; }
+    });
+    await Deno.remove(f.ignoreTerm);
+    await Deno.writeTextFile(f.gate, '');
+    await f.waitFor(async () => (await f.request()).status === 200);
+    assert.equal(await f.starts(), 2);
+  } finally {
+    caller.abort();
+    await Deno.writeTextFile(f.gate, '');
+    await Promise.allSettled([pending, ...(next ? [next] : [])]);
     await Deno.remove(f.dir, { recursive: true });
   }
 });
