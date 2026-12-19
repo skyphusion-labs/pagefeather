@@ -48,7 +48,8 @@ if ( ! function_exists( 'post_message_to_js' ) || defined( 'SKYPHUSION_HTTP_BRID
  * an IPv4 literal in core's private ranges plus link-local 169.254/16 (cloud metadata), and names
  * that are not public (localhost, *.localhost, *.local, *.internal, and any name with no dot),
  * each unless http_request_host_is_external says otherwise. The real gate stays the Worker's host
- * allowlist (HTTP_ALLOW_HOSTS, http-allow.mjs), and a Worker's fetch() never reaches a private network.
+ * allowlist (HTTP_ALLOW_HOSTS, http-allow.mjs). The Worker also refuses a literal non-public address on every hop, and with
+ * reject_unsafe_urls (the 'safe' flag) each hop's host must resolve to public addresses only (TM-MP1219 N5, pagefeather#3179).
  */
 function skyphusion_http_validate_url( $url ) {
 	if ( ! is_string( $url ) || '' === $url || is_numeric( $url ) ) {
@@ -179,6 +180,8 @@ add_filter(
 							'redirection' => (int) $args['redirection'],
 							'limit'       => empty( $args['limit_response_size'] ) ? 0 : (int) $args['limit_response_size'],
 							'blocking'    => $blocking,
+							// TM-MP1219 N5(b): the caller set reject_unsafe_urls, so the Worker checks each hop's host as public.
+							'safe'        => ! empty( $args['reject_unsafe_urls'] ),
 						),
 					)
 				)
