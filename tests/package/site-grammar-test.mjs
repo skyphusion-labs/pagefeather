@@ -54,6 +54,9 @@ for (const [name, from] of [
   ['onboard vultr (not a package provider)', ['onboard', 'vultr']],
   ['a command with no alias', ['azion', 'add', 'x']],
 ]) ok(`no alias (the old spelling runs unchanged): ${name}`, alias(...from) === null);
+ok('a run dir with a trailing slash names the site', alias('bunny', 'add', '--kind', 'sqlite', '/w/run/blog/')?.[2] === 'blog');
+{ const t0 = Date.now(); const r = alias('bunny', 'add', '--kind', 'sqlite', `/w/run/blog${'/'.repeat(200000)}x`); ok('a long run of slashes is answered at once', Date.now() - t0 < 1000 && (r === null || Array.isArray(r))); }
+ok('a long run of trailing slashes still names the site', alias('bunny', 'add', '--kind', 'sqlite', `/w/run/blog${'/'.repeat(200000)}`)?.[2] === 'blog');
 // A round trip: the new argv gives the legacy argv the old command would have run.
 const legacyOf = (argv) => { const p = G.parseSite(argv.slice(1)); return G.toLegacy({ edge: p.shell.edge ?? 'cloudflare', ...p }, p.shell.state)?.argv; };
 ok('round trip: worker add --kind a', same(legacyOf(alias('worker', 'add', 'blog', '--kind', 'a', '--hyperdrive', 'hd', '--placement', 'aws:us-east-1')), ['add', 'blog', '--kind', 'a', '--hyperdrive', 'hd', '--placement', 'aws:us-east-1']));

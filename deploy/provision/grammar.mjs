@@ -248,7 +248,8 @@ const onboardAlias = (args) => {
   return null;
 };
 
-const dirName = (dir) => { const n = basename(String(dir).replace(/\/+$/, '')); return isSiteName(n) ? n : null; };
+// basename ignores trailing slashes, so no regex runs on the input (js/polynomial-redos).
+const dirName = (dir) => { const n = basename(String(dir)); return isSiteName(n) ? n : null; };
 
 const bunnyAlias = (args) => {
   if (args[0] !== 'add') return null;
