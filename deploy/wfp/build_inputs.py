@@ -146,6 +146,25 @@ def safe_extract(blob, outdir):
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd in ("manifest-retain", "manifest-carry"):
+        import package_manifest
+        try:
+            with open(argv[2]) as f:
+                previous = json.load(f)
+            with open(argv[3]) as f:
+                current = json.load(f)
+            if cmd == "manifest-retain":
+                if "package_manifest" in previous:
+                    current["package_manifest"] = previous["package_manifest"]
+            else:
+                with open(argv[4]) as f:
+                    settings = json.load(f)
+                current = package_manifest.carry_forward(previous, current, settings)
+            print(json.dumps(current, sort_keys=True))
+            return 0
+        except (ValueError, OSError, IndexError) as e:
+            print("build inputs: " + str(e), file=sys.stderr)
+            return 2
     if cmd in ("manifest-read", "manifest-attach"):
         # The script also runs with python3 -I, so use the explicit module path.
         import package_manifest

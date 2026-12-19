@@ -164,6 +164,8 @@ def carry_forward(previous, current, settings_record):
     original.pop("package_manifest", None)
     if not isinstance(current, dict) or current.get("v") != 1:
         raise ValueError("invalid current build record")
+    current = copy.deepcopy(current)
+    current.pop("package_manifest", None)
     # These fields describe the build event, not its inputs.
     event_fields = {"written", "build"}
     if ({k: v for k, v in original.items() if k not in event_fields}

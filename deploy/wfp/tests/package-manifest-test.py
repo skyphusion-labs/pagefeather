@@ -63,7 +63,7 @@ class ManifestTest(unittest.TestCase):
                           [package("plugin", "alpha")])
         previous = attach(build, manifest)
         current = dict(build, build="r2", written="new")
-        carried = carry_forward(previous, current, settings)
+        carried = carry_forward(previous, dict(current, package_manifest=previous["package_manifest"]), settings)
         self.assertEqual(restore(carried, settings)["base_release"], "r2")
         self.assertEqual(restore(previous, settings)["base_release"], "r1")
         with self.assertRaisesRegex(ValueError, "new inventory"):
@@ -95,6 +95,15 @@ class ManifestTest(unittest.TestCase):
             a = run("manifest-attach", b, m)
             self.assertEqual(a.returncode, 0, a.stderr)
             attached = save("attached.json", json.loads(a.stdout))
+            current = save("current.json", dict(build, build="next"))
+            retained = run("manifest-retain", attached, current)
+            self.assertEqual(retained.returncode, 0, retained.stderr)
+            retained_path = save("retained.json", json.loads(retained.stdout))
+            carried = subprocess.run(["python3", "-I", str(script), "manifest-carry", attached,
+                                      retained_path, save("settings.json", settings)],
+                                     text=True, capture_output=True)
+            self.assertEqual(carried.returncode, 0, carried.stderr)
+            self.assertEqual(json.loads(carried.stdout)["package_manifest"]["manifest"]["base_release"], "next")
             restored = run("manifest-read", attached, save("settings.json", settings))
             self.assertEqual(restored.returncode, 0, restored.stderr)
             self.assertEqual(json.loads(restored.stdout), manifest)
