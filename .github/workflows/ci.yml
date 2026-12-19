@@ -2278,6 +2278,8 @@ jobs:
           node tests/package/shell-test.mjs
           node tests/package/main-guard-test.mjs
           node tests/package/standalone-test.mjs
+          node tests/package/mutants-static-check.mjs
+          node tests/package/mutants-static-check-test.mjs
           node tests/package/mutations-test.mjs
       # pagefeather#3153: the golden record of the npx command surface, and every `npx pagefeather` docs line read against the dispatch.
       # Both run offline with fetch and child_process stubbed. Each goes red by hand edit (tests/package/mutations-test.mjs lists the mutants).
