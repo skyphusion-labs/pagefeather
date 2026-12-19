@@ -11,6 +11,7 @@ What it does, and what it never does:
    (a lock file or checksum mismatch, a config error, a core version, a state or access error). Any other failure returns at once.
  - It never hides a failure. After the last try it returns the LAST attempt's result, and the caller's own check (rc == 0) fails.
  - The command is the caller's own. Every try runs the same argv with the same checks.
+ - One try is limited to PF_TF_INIT_TIMEOUT_S (default 180, 30 to 900) seconds; a timeout is retried like a network error.
  - Bounds: PF_TF_INIT_TRIES (default 4, 1 to 6) tries; PF_TF_INIT_DELAY_S (default 5, 0 to 20) is the base wait; the wait after try N
    is base * N. A value that is not a plain integer falls back to the default; one out of range is clamped to the bound.
  - It is the same rule as deploy/lib/tf-init.sh (the deploy helper). It is a Python copy because these tests run init in a COPY
@@ -19,6 +20,7 @@ A test of this file is deploy/wfp/tests/tf-init-retry-test.py.
 """
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -52,6 +54,12 @@ def bound_int(name, default, lo, hi):
     return max(lo, min(hi, int(v)))
 
 
+INIT_TIMEOUT_S = bound_int("PF_TF_INIT_TIMEOUT_S", 180, 30, 900)
+# The limit of ONE try, in seconds. Each test passes it as `timeout=INIT_TIMEOUT_S` to the subprocess call inside the lambda; a try that
+# runs longer is killed, raises subprocess.TimeoutExpired, and init_retry counts it as a retryable failure (one stalled download no longer
+# eats the job before the second try). Worst case of one init: 4 tries x 180 s + 30 s of waits = 12.5 min.
+
+
 def init_retry(run, tries=None, delay=None, sleep=time.sleep, log=None):
     """Call run() (it returns a subprocess.CompletedProcess of one `terraform init`) until it passes, a failure is not
     transient, or the tries run out. Returns the last CompletedProcess."""
@@ -60,10 +68,16 @@ def init_retry(run, tries=None, delay=None, sleep=time.sleep, log=None):
     log = log or (lambda m: print(m, file=sys.stderr))
     i = 1
     while True:
-        p = run()
+        timed_out = False
+        try:
+            p = run()
+        except subprocess.TimeoutExpired as e:
+            timed_out = True
+            out = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            p = subprocess.CompletedProcess(e.cmd, 124, out, "terraform init timed out after %s s (the per-try limit)" % e.timeout)
         if p.returncode == 0:
             return p
-        if not transient((p.stdout or "") + (p.stderr or "")):
+        if not timed_out and not transient((p.stdout or "") + (p.stderr or "")):
             return p
         if i >= tries:
             log("tf_init_retry: terraform init failed after %d tries (registry or network error); giving up" % i)

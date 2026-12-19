@@ -9,6 +9,7 @@
 #   GIT_CLONE_TRIES       tries, default 4, 1 to 6
 #   GIT_CLONE_DELAY_S     base wait, default 5, 0 to 20; the wait after try N is base * N
 #   GIT_CLONE_TIMEOUT_S   one try's limit, default 120, 10 to 600, applied when `timeout` or `gtimeout` is on PATH
+#                         (every try also has git's low-speed limit: under 1000 bytes/s for 60 s ends it; a stalled CONNECT is not covered without `timeout`)
 # A real failure still fails: after the last try the function returns the status of the last git clone, never 0.
 # It does not hide the failure: git's own message is printed on every try. <dest> must not exist (exit 2 if it does).
 # Bash 3.2 (macOS /bin/bash) safe. No `set -e` or `set -u` here: the caller decides, and checks the status.
@@ -37,7 +38,9 @@ git_clone_retry() {
   while :; do
     tmp=$(mktemp -d "$dest.try.XXXXXX") || return 1
     rc=0
-    if [ -n "$to" ]; then "$to" "$lim" git clone -q "$url" "$tmp/c" || rc=$?; else git clone -q "$url" "$tmp/c" || rc=$?; fi
+    # The low-speed options end a transfer that stalls (under 1000 bytes/s for 60 s) even where no timeout command exists (macOS has none).
+    if [ -n "$to" ]; then "$to" "$lim" git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone -q "$url" "$tmp/c" || rc=$?
+    else git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 clone -q "$url" "$tmp/c" || rc=$?; fi
     if [ "$rc" = 0 ]; then
       if mv "$tmp/c" "$dest"; then rm -rf "$tmp"; return 0; fi
       rc=1

@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I drops the script directory
-from tf_init_retry import init_retry  # noqa: E402  (#3084)
+from tf_init_retry import INIT_TIMEOUT_S, init_retry  # noqa: E402  (#3084)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WFP = os.path.normpath(os.path.join(HERE, ".."))
@@ -183,7 +183,7 @@ def tf_dir(name, mutate=None):
 
 
 def tf_init(d):
-    p = init_retry(lambda: subprocess.run([TF, "init", "-input=false", "-no-color"], cwd=d, env=dict(BASE_ENV, **TFENV), capture_output=True, text=True))
+    p = init_retry(lambda: subprocess.run([TF, "init", "-input=false", "-no-color"], cwd=d, env=dict(BASE_ENV, **TFENV), capture_output=True, text=True, timeout=INIT_TIMEOUT_S))
     return p.returncode == 0, p.stdout + p.stderr
 
 

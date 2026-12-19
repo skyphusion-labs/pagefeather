@@ -23,7 +23,8 @@ mkdir -p "$T/src" "$T/stub"
 cat > "$T/stub/git" <<STUB
 #!/bin/bash
 # Fails the first \$STUB_FAIL clone calls (a half-made target, a timeout message); otherwise the real git.
-if [ "\${1:-}" = clone ]; then
+case " \$* " in *" clone "*) echo "\$*" >> "\${STUB_ARGV:-/dev/null}" ;; esac
+if [ "\${1:-}" = clone ] || [ "\${3:-}" = clone ] || [ "\${5:-}" = clone ]; then
   n=\$(cat "\$STUB_COUNT" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "\$STUB_COUNT"
   if [ "\$n" -le "\${STUB_FAIL:-0}" ]; then
     eval "tgt=\\\${\$#}"; mkdir -p "\$tgt/.git"; echo partial > "\$tgt/.git/HEAD"
@@ -45,6 +46,11 @@ run() {
   LEFT=$(find "$T/out" -name '*.try.*' 2>/dev/null | wc -l | tr -d ' ')
 }
 
+# #3092 review item 3: every clone carries a low-speed limit, so a stalled transfer ends even where no timeout command exists.
+rm -f "$T/argv"; export STUB_ARGV="$T/argv"
+DEST=lim; run 0 GIT_CLONE_TRIES=1
+ok "every clone has -c http.lowSpeedLimit=1000 and -c http.lowSpeedTime=60 (a bound with no timeout command)" "$(grep -q 'http.lowSpeedLimit=1000' "$T/argv" && grep -q 'http.lowSpeedTime=60' "$T/argv" && echo 1 || echo 0)" "$(cat "$T/argv" 2>/dev/null)"
+unset STUB_ARGV
 DEST=a; run 2 GIT_CLONE_TRIES=4
 ok "two failures then success: rc 0" "$([ "$RC" = 0 ] && echo 1 || echo 0)" "rc=$RC"
 ok "two failures then success: three clones" "$([ "$CALLS" = 3 ] && echo 1 || echo 0)" "calls=$CALLS"
@@ -94,15 +100,31 @@ ok "ci.yml: no step runs a bare git clone ($nbare found)" "$([ "$nbare" = 0 ] &&
 ok "ci.yml: every Fetch the SQLite driver step clones through git_clone_retry ($nretry of $nstep)" "$([ "$nretry" = "$nstep" ] && echo 1 || echo 0)"
 ok "ci.yml: every one of them sources runtime/git-clone-retry.sh ($nsrc of $nstep)" "$([ "$nsrc" = "$nstep" ] && echo 1 || echo 0)"
 ok "runtime/build.sh clones through git_clone_retry" "$(grep -qE '^[[:space:]]*git_clone_retry https://github\.com/WordPress/sqlite-database-integration ' "$ROOT/runtime/build.sh" && ! grep -qE '^[[:space:]]*git clone ' "$ROOT/runtime/build.sh" && echo 1 || echo 0)"
-# The curl fetches of a github.com file: each carries --retry, --retry-all-errors and a connect timeout.
+# The curl fetches of a github.com file: each carries --retry N (N from 1 to 9), --retry-all-errors, --connect-timeout, --max-time and
+# --retry-max-time, and the numbers keep one file's worst case small: --max-time 60 or less, --retry-max-time 120 or less.
 for spec in "$CI:raw.githubusercontent.com" "$ROOT/.github/workflows/workflow-lint.yml:github.com/rhysd/actionlint"; do
   f=${spec%%:*}; pat=${spec#*:}
   n=$(grep -c "curl .*$pat" "$f")
-  good=$(grep "curl .*$pat" "$f" | grep -c -e '--retry [0-9]' | tr -d ' ')
-  all=$(grep "curl .*$pat" "$f" | grep -c -e '--retry-all-errors')
-  ct=$(grep "curl .*$pat" "$f" | grep -c -e '--connect-timeout')
   ok "$(basename "$f"): the curl of $pat is there (the control; $n found)" "$([ "$n" -ge 1 ] && echo 1 || echo 0)"
-  ok "$(basename "$f"): every curl of $pat has --retry N, --retry-all-errors and --connect-timeout" "$([ "$good" = "$n" ] && [ "$all" = "$n" ] && [ "$ct" = "$n" ] && echo 1 || echo 0)" "n=$n retry=$good all=$all ct=$ct"
+  while IFS= read -r line; do
+    good=1
+    printf '%s\n' "$line" | grep -qE -e '--retry [1-9]( |$)' || good=0
+    printf '%s\n' "$line" | grep -q -e '--retry-all-errors' || good=0
+    printf '%s\n' "$line" | grep -qE -e '--connect-timeout [0-9]+' || good=0
+    mt=$(printf '%s\n' "$line" | sed -n 's/.*--max-time \([0-9][0-9]*\).*/\1/p')
+    rm_=$(printf '%s\n' "$line" | sed -n 's/.*--retry-max-time \([0-9][0-9]*\).*/\1/p')
+    { [ -n "$mt" ] && [ "$mt" -ge 1 ] && [ "$mt" -le 60 ]; } || good=0
+    { [ -n "$rm_" ] && [ "$rm_" -ge 1 ] && [ "$rm_" -le 120 ]; } || good=0
+    ok "$(basename "$f"): the curl of $pat has --retry 1-9, --retry-all-errors, --connect-timeout, --max-time <= 60, --retry-max-time <= 120" "$good" "$line"
+  done < <(grep "curl .*$pat" "$f")
+done
+# The control of the checker: a line with --retry 0, or with no --max-time, is refused by the same tests.
+for bad in 'curl -q -fsSL --retry 0 --retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 x raw.githubusercontent.com' \
+           'curl -q -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --retry-max-time 90 x raw.githubusercontent.com'; do
+  good=1
+  printf '%s\n' "$bad" | grep -qE -e '--retry [1-9]( |$)' || good=0
+  mt=$(printf '%s\n' "$bad" | sed -n 's/.*--max-time \([0-9][0-9]*\).*/\1/p'); [ -n "$mt" ] || good=0
+  ok "the checker refuses: ${bad:0:60}..." "$([ "$good" = 0 ] && echo 1 || echo 0)"
 done
 
 echo "$fails failed"

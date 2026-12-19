@@ -27,7 +27,7 @@ import tempfile
 import threading
 import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I drops the script directory
-from tf_init_retry import init_retry  # noqa: E402  (#3084)
+from tf_init_retry import INIT_TIMEOUT_S, init_retry  # noqa: E402  (#3084)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WFP = os.path.normpath(os.path.join(HERE, ".."))
@@ -196,10 +196,10 @@ TFENV = {"CLOUDFLARE_API_TOKEN": "0" * 40, "CLOUDFLARE_BASE_URL": API + "/client
 os.makedirs(TFENV["TF_PLUGIN_CACHE_DIR"], exist_ok=True)
 
 
-def tf_run(d, args, env=None):
+def tf_run(d, args, env=None, timeout=None):
     e = dict(BASE_ENV, **TFENV)
     e.update(env or {})
-    return subprocess.run([TF] + args, cwd=d, env=e, capture_output=True, text=True)
+    return subprocess.run([TF] + args, cwd=d, env=e, capture_output=True, text=True, timeout=timeout)
 
 
 def plan(d, env, extra=()):
@@ -224,7 +224,7 @@ elif TF is None:
 else:
     d = os.path.join(T, "shared")
     shutil.copytree(TFSRC, d, ignore=shutil.ignore_patterns(".terraform", "*.tfstate*", "backend_override.tf", ".terraform.lock.hcl"))
-    i = init_retry(lambda: tf_run(d, ["init", "-input=false", "-no-color"]))
+    i = init_retry(lambda: tf_run(d, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
     ok("terraform init of the shared root", i.returncode == 0, i.stdout + i.stderr)
     if i.returncode == 0:
         zone = {"TF_VAR_account_id": ACC, "TF_VAR_saas_zone_id": Z, "TF_VAR_saas_fallback_hostname": FB}

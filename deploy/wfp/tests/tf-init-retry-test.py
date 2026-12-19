@@ -111,6 +111,28 @@ if mod is not None:
     ok("a PF_TF_INIT_TRIES that is not an integer falls back to the default", mod.bound_int("PF_TF_INIT_TRIES", 4, 1, 6) == 4, mod.bound_int("PF_TF_INIT_TRIES", 4, 1, 6))
     del os.environ["PF_TF_INIT_TRIES"]
 
+# #3092 review item 3: one stalled try is cut off at a limit and counts as a retryable failure.
+if mod is not None:
+    def stall_then(n_stall, final_rc):
+        calls = []
+
+        def run():
+            calls.append(1)
+            if len(calls) <= n_stall:
+                raise subprocess.TimeoutExpired(["terraform", "init"], 5, output=b"Initializing provider plugins...")
+            return subprocess.CompletedProcess(["terraform", "init"], final_rc, "ok", "")
+        return run, calls
+
+    sleeps.clear()
+    run, calls = stall_then(2, 0)
+    p = mod.init_retry(run, **kw)
+    ok("a try that times out twice then works: rc 0 after 3 calls (a timeout is retried)", p.returncode == 0 and len(calls) == 3, (p.returncode, len(calls)))
+    sleeps.clear()
+    run, calls = stall_then(99, 0)
+    p = mod.init_retry(run, **kw)
+    ok("a try that times out every time: rc not 0 after exactly 4 calls, the text says it timed out", p.returncode != 0 and len(calls) == 4 and "timed out" in (p.stdout + p.stderr), (p.returncode, len(calls), p.stderr))
+    ok("the per-try limit has a default (180 s) and a bound", mod.INIT_TIMEOUT_S == 180 or os.environ.get("PF_TF_INIT_TIMEOUT_S"), getattr(mod, "INIT_TIMEOUT_S", None))
+
 # Wiring. A line that runs a real init must go through the helper on the same line.
 for name in PY_TESTS:
     path = os.path.join(HERE, name)
@@ -121,6 +143,11 @@ for name in PY_TESTS:
     ok("%s: it imports tf_init_retry" % name, re.search(r"^import tf_init_retry|^from tf_init_retry import", text, re.M) is not None)
     ok("%s: it runs init (the control: the scan sees at least one init line)" % name, len(init_lines) >= 1, len(init_lines))
     ok("%s: no init runs outside init_retry (%d init lines)" % (name, len(init_lines)), not bare, bare)
+    # #3092 review items 1 and 3: the result of init_retry is used (a bare statement drops a failed init), and every try has a limit.
+    dropped = [l.strip() for l in lines if l.lstrip().startswith("init_retry(")]
+    ok("%s: no init_retry result is dropped" % name, not dropped, dropped)
+    nolimit = [l.strip() for l in init_lines if "timeout=INIT_TIMEOUT_S" not in l]
+    ok("%s: every init try has the per-try limit (timeout=INIT_TIMEOUT_S)" % name, not nolimit, nolimit)
 
 for name in SH_TESTS:
     text = open(os.path.join(HERE, name)).read()
