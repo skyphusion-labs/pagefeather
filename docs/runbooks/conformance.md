@@ -75,7 +75,7 @@ Limit: no alert from outside GitHub Actions exists yet. MUST 28 asks for one fro
 
 ### Reading a round's state for a defect's cause
 
-A refusal code tells you the class. The cause is often in the round's state: `run/<id>/collect.json` in the results bucket. The lead reads it with `pf-round-state <tag>` (fleet-chezmoi#2982). The command uses a short, scoped, read-only token for that prefix. Read it before you guess. The token is short and scoped to reading, so the command cannot change or delete the state. If it cannot read (`CSTATE_UNREADABLE`, section 12), say so; an unread state is not an empty one.
+A refusal code tells you the class. The cause is often in the round's state: `run/<id>/collect.json` in the results bucket. The lead reads it with `pf-round-state <tag>` (fleet-chezmoi#2982). The command makes a short-lived token with only R2 read on the results bucket, and deletes it when the command ends. (An R2 token cannot be scoped to a key prefix, so it can read the whole bucket.) Read the state before you guess. The token is read only, so the command cannot change or delete the state. If it cannot read (`CSTATE_UNREADABLE`, section 12), say so; an unread state is not an empty one.
 
 ### Limits of the round
 
