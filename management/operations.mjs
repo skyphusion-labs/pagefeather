@@ -44,8 +44,33 @@ export function operationStore(db) {
     },
     prune(before) {
       if (!Number.isSafeInteger(before)) throw new Error('Invalid retention cutoff');
-      return db.prepare("DELETE FROM operations WHERE updated < ? AND state IN ('completed', 'refused', 'failed', 'partial')")
+      // Keep the key, digest, ID and outcome for the lifetime of the store.
+      // Partial and unknown effects remain available for reconciliation.
+      return db.prepare("UPDATE operations SET request = '', result = NULL WHERE updated < ? AND request != '' AND state IN ('completed', 'refused')")
         .run(before).changes;
+    },
+    historyPage(tenant, site, { limit = 50, cursor = null } = {}) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid limit');
+      let position = null;
+      if (cursor !== null) {
+        if (typeof cursor !== 'string' || cursor.length > 256 || !/^[A-Za-z0-9_-]+$/.test(cursor)) {
+          throw new Error('Invalid cursor');
+        }
+        try { position = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')); }
+        catch { throw new Error('Invalid cursor'); }
+        if (!Array.isArray(position) || position.length !== 2 ||
+            !Number.isSafeInteger(position[0]) || typeof position[1] !== 'string' ||
+            !/^[a-f0-9-]{36}$/.test(position[1])) throw new Error('Invalid cursor');
+      }
+      const rows = position
+        ? db.prepare('SELECT * FROM operations WHERE tenant = ? AND site = ? AND (created < ? OR (created = ? AND id > ?)) ORDER BY created DESC, id ASC LIMIT ?')
+          .all(tenant, site, position[0], position[0], position[1], limit + 1)
+        : db.prepare('SELECT * FROM operations WHERE tenant = ? AND site = ? ORDER BY created DESC, id ASC LIMIT ?')
+          .all(tenant, site, limit + 1);
+      const more = rows.length > limit;
+      if (more) rows.pop();
+      const last = rows.at(-1);
+      return { operations: rows, nextCursor: more ? Buffer.from(JSON.stringify([last.created, last.id])).toString('base64url') : null };
     },
     history(tenant, site, limit = 50) {
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid limit');

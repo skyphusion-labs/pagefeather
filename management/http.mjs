@@ -24,7 +24,7 @@ export function openapi() {
 }
 
 function publicOperation(row) {
-  return { id: row.id, state: row.state, created: row.created, updated: row.updated,
+  return { operationId: row.id, state: row.state, created: row.created, updated: row.updated,
     result: row.result ? JSON.parse(row.result) : null };
 }
 
@@ -53,7 +53,24 @@ export function managementHandler({ auth, operations }) {
         const operation = operations.get(tenant, site, id);
         return operation ? json(200, publicOperation(operation)) : json(404, { error: { kind: 'not_found' } });
       }
-      return json(200, { operations: operations.history(tenant, site).map(publicOperation) });
+      const query = new URL(request.url).searchParams;
+      const rawLimit = query.get('limit');
+      if ([...query.keys()].some(key => !['limit', 'cursor'].includes(key)) ||
+          (rawLimit !== null && !/^[0-9]{1,3}$/.test(rawLimit))) {
+        return json(400, { error: { kind: 'invalid_query' } });
+      }
+      let page;
+      try {
+        page = operations.historyPage(tenant, site, {
+          limit: rawLimit === null ? 50 : Number(rawLimit), cursor: query.get('cursor'),
+        });
+      } catch (error) {
+        if (['Invalid limit', 'Invalid cursor'].includes(error.message)) {
+          return json(400, { error: { kind: 'invalid_query' } });
+        }
+        throw error;
+      }
+      return json(200, { operations: page.operations.map(publicOperation), nextCursor: page.nextCursor });
     } catch {
       return json(503, { error: { kind: 'store_unavailable' } });
     }

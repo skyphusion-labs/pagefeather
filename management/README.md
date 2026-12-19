@@ -31,3 +31,13 @@ The service binds to loopback on port 8080 unless PF_MANAGEMENT_PORT is
 set. The current routes expose health, OpenAPI and authorized operation
 reads. Submission and execution remain disabled until the CLI metadata
 and approval contracts are available.
+
+## Operation retention
+
+Idempotency keys and request digests remain valid for the lifetime of the
+operation store. Pruning removes payloads from completed and refused
+operations only. It retains their IDs, keys, digests and states so a
+retry cannot enqueue another operation. Failed, partial and unknown
+operations retain their evidence for reconciliation. Removing a store
+also removes its retry protection. An operator must reconcile outstanding
+operations before replacing the store.
