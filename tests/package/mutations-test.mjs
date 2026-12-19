@@ -68,7 +68,7 @@ mutant('a version that differs from VERSION', 'pack-files-test.mjs', [['package.
 mutant('the bin catch no longer scrubs', 'shell-test.mjs', [['bin/shell.mjs', 'err(`error: ${scrubError(e, env)}`)', 'err(`error: ${e && e.message}`)']]);
 mutant('the secret-on-argv guard is off', 'shell-test.mjs', [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
 mutant('cli.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/provision/cli.mjs', "scrubError(e, process.env)", 'e.message']]);
-mutant('onboard.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/onboard/onboard.mjs', 'export const describeError = scrubError;', 'export const describeError = (e) => String((e && e.message) || e);']]);
+mutant('onboard.mjs run directly no longer scrubs', 'main-guard-test.mjs', [['deploy/onboard/onboard.mjs', "m.run(['onboard', ...process.argv.slice(2)], process.env, { subcommands: door })", "m.run(['onboard', ...process.argv.slice(2)], {}, { subcommands: door })"]]);
 mutant('the scrub forgets the PlanetScale token id (and the pattern is off)', 'shell-test.mjs', [['deploy/provision/scrub.mjs', "'PLANETSCALE_SERVICE_TOKEN_ID',", ''], ['deploy/provision/scrub.mjs', 'export const CREDENTIAL_NAME_RE = /(TOKEN|PASSWORD|SECRET|_KEY|_PAT|CREDENTIAL)(_|$)/i;', 'export const CREDENTIAL_NAME_RE = /(?!)/;']]);
 
 mutant('the bin drops a numeric return of a subcommand main', 'shell-test.mjs', [['bin/shell.mjs', 'return exitCodeOf(code);', 'return 0;']]);

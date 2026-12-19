@@ -778,5 +778,10 @@ export async function main(argv = process.argv.slice(2), env = process.env, sink
 
 // Run as `node deploy/onboard/onboard.mjs`. A real-path compare, so a spaced or symlinked path still runs (#1733 T2).
 if (isMain(import.meta.url)) {
-  main().catch((e) => { console.error('error:', describeError(e, process.env)); process.exit(e && e.exitCode === 2 ? 2 : 1); });
+  // The program door goes through the shell's one catch (bin/shell.mjs run), which scrubs every line and returns the exit code,
+  // so no environment value is a source for a log call here. Every provider stays reachable: this is the shell's dispatcher
+  // with `onboard` bound to main, not the package's provider gate.
+  const door = { onboard: { about: 'onboard', usage: async () => PROVIDER_USAGE, run: (argv, env, io) => main(argv, env, io) } };
+  import('../../bin/shell.mjs').then((m) => m.run(['onboard', ...process.argv.slice(2)], process.env, { subcommands: door }))
+    .then((code) => { if (code) process.exitCode = code; });
 }
