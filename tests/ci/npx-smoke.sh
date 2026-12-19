@@ -162,7 +162,7 @@ check "npx bunny remove exits 0" 0 "$rc"
 check "npx bunny remove forwards the run directory and QStash credential path" "down|$empty/run|--bunny-key-file|$empty/keyfile|--qstash-token-file|$empty/qstash-token" "$out"
 touch "$source_dir/stop-installer"
 out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --delete-data 2>&1); rc=$?
-check "npx bunny propagates a failed installer exit" 7 "$rc"
+check "npx bunny maps a failed installer exit (7) to exit 1" 1 "$rc"
 check "npx bunny shows the installer error" "installer failed" "$out"
 unset CLOUDFLARE_API_TOKEN BUNNYNET_API_KEY
 
