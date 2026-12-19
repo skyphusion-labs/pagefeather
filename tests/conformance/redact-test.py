@@ -136,6 +136,7 @@ for label, line, want in [
     ("B2 a single-quoted password with a space", "curl -" + "u 'admin:" + PW + " tail9' https://h.example/x", "curl -" + "u 'admin:***' https://h.example/x"),
     ("B3 bare user:pw@[::1]", "dial admin:" + PW + "@[::1]:3306 now", "dial admin:***@[::1]:3306 now"),
     ("B3 bare user:pw@localhost", "dial admin:" + PW + "@localhost now", "dial admin:***@localhost now"),
+    ("B4 an opening quote with no closing quote keeps the JSON valid", 'x {"cmd":"curl -' + 'u \\"admin:' + PW + '","rc":0}', 'x {"cmd":"curl -' + 'u \\"admin:***","rc":0}'),
     ("user:pw@host, no scheme", "mysql at admin:" + PW + "@db.example:3306 ready", "mysql at admin:***@db.example:3306 ready"),
 ]:
     got, n = redact.redact_text(line)
