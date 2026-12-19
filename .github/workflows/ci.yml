@@ -1277,7 +1277,9 @@ jobs:
       - name: On a cron-off approach A build the cron object's alarm deletes itself, and nothing arms it (#1186)
         run: node --test runtime/tests/a-cron-off.test.mjs
       - name: A request to the site own URL runs on a pool object, or is refused with one self-fetch line (#1157, #1226)
-        run: node --test runtime/tests/self-fetch.test.mjs
+        run: |
+          node --test runtime/tests/self-fetch.test.mjs
+          node --test runtime/tests/http-redirect.test.mjs
       - name: x-pf-probe links one request's events at the gateway, Pages and PHP (issue #1328)
         # probe-trace.mjs: one m: probe-trace line per entrypoint for a valid id; no line and one header read on normal traffic.
         run: node --test runtime/tests/probe-trace.test.mjs

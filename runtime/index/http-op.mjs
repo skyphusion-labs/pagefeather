@@ -6,6 +6,7 @@ import { pageCacheRoute } from '../page-copy.mjs';
 import { pageVersionsOn } from '../page-versions.mjs';
 import { schedulePurge, versionedPagesRequest } from './page-cache.mjs';
 import { b64decode, b64encode } from './pure.mjs';
+import { hostIsPublic, isPublicAddress, literalAddress } from '../dns-public.mjs';
 
 // Outbound HTTP for PHP (php/http-bridge.php, issue #26). WordPress's wp_remote_*()
 // requests come here and go out with fetch(). The design is WordPress
@@ -14,6 +15,8 @@ import { b64decode, b64encode } from './pure.mjs';
 // - redirection: redirects are followed here, up to WordPress's count, so each
 //   hop is checked like the first (loopback, allowlist). 303, and 301 or 302 on
 //   a POST, become a GET without a body, as browsers do.
+// - A redirect to another origin (scheme, host or port) keeps only accept, accept-language, user-agent and, while the body
+//   goes, content-type (TM-MP1219 N2, pagefeather#3179). A literal non-public address is refused on every hop (N5).
 // - limit: the body is read up to WordPress's limit_response_size, and never
 //   past HTTP_MAX_BYTES (default 8 MB): the answer crosses the bridge as base64.
 // - HTTP_ALLOW_HOSTS (comma list; a host or ".suffix"): unset uses the default
@@ -25,6 +28,30 @@ import { b64decode, b64encode } from './pure.mjs';
 //   pool object runs never calls the pool again (the recursion guard). Anywhere else it is refused at once, and
 //   WordPress treats the error like any failed request (Site Health's loopback check, the plugin editor's check).
 const HTTP_MAX_BYTES = 8 * 1024 * 1024;
+// TM-MP1219 N6: a constant ceiling on the chain, whatever PHP asks for (WordPress's own default is 5).
+const HTTP_MAX_REDIRECTS = 10;
+// TM-MP1219 N2: the headers a cross-origin hop keeps (an allow list, not a deny list). content-type stays only while the
+// body does. Everything else PHP set (authorization, cookie, proxy-authorization, x-api-key and any custom header) is
+// dropped, and a dropped header never comes back. Requests 2.0.21 (WordPress 7.2) re-sends every request header on a
+// redirect, so this list is stricter than the library on purpose; the list wins.
+const CROSS_ORIGIN_KEEP = ['accept', 'accept-language', 'user-agent'];
+// SM-11: a refusal of a redirect is fixed text with a code, never an exception message.
+const REDIRECT_BAD_LOCATION = 'Redirect refused: the Location is not a valid URL (pf_redirect_bad_location)';
+const REDIRECT_DOWNGRADE_BODY = 'Redirect refused: https to http would send a body (pf_redirect_downgrade_body)';
+const REFUSE_PRIVATE_ADDRESS = 'Refused: the host is a non-public address (pf_http_private_address)';
+const REFUSE_PRIVATE_HOST = 'Refused: the host does not resolve to a public address (pf_http_private_host)';
+function crossOriginHeaders(headers, keepBody) {
+	for (const k of Array.from(headers.keys())) {
+		if (CROSS_ORIGIN_KEEP.includes(k)) continue;
+		if (k === 'content-type' && keepBody) continue;
+		headers.delete(k);
+	}
+}
+// TM-MP1219 N5(a): a literal address is named by an EXACT HTTP_ALLOW_HOSTS item to be sent to; "*" and ".suffix" never count.
+function literalNamed(hostname, list) {
+	const bare = hostname.replace(/^\[|\]$/g, '');
+	return String(list == null ? '' : list).split(',').map((x) => x.trim().toLowerCase()).some((x) => x && x !== '*' && !x.startsWith('.') && (x === hostname || x === bare));
+}
 function isSelfHost(url, ctx) {
 	return Boolean(ctx.bootOrigin) && url.hostname === new URL(ctx.bootOrigin).hostname;
 }
@@ -98,6 +125,9 @@ async function selfFetchOnPool(url, method, headers, body, signal, ctx) {
 function httpRefusal(url, ctx) {
 	if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'only http and https';
 	const raw = ctx.env && ctx.env.HTTP_ALLOW_HOSTS !== undefined ? ctx.env.HTTP_ALLOW_HOSTS : undefined;
+	// TM-MP1219 N5(a): judged from url.hostname after parsing (2130706433 and 0x7f.1 are already 127.0.0.1), by the address bytes.
+	const lit = literalAddress(url.hostname);
+	if (lit !== null && !isPublicAddress(lit) && !literalNamed(url.hostname, resolveHttpAllowHosts(raw))) return REFUSE_PRIVATE_ADDRESS;
 	if (!httpHostAllowed(url.hostname, resolveHttpAllowHosts(raw))) return 'host not in HTTP_ALLOW_HOSTS: ' + url.hostname;
 	return null;
 }
@@ -170,17 +200,28 @@ async function httpOpRun(op, ctx) {
 				out = httpErrorReply(why);
 				return out;
 			}
+			// TM-MP1219 N5(b): PHP set reject_unsafe_urls, so every hop's host must resolve to public addresses only (a failed
+			// lookup refuses). A literal address was judged by httpRefusal. DNS cannot pin what fetch() connects to (docs/limits).
+			// A throw, not a second exit: the refusal exit above is pinned to one (self-fetch.test.mjs, #1226); the catch builds the reply.
+			if (op.safe && self.route === 'out' && literalAddress(url.hostname) === null && !(await hostIsPublic(url.hostname))) throw new Error(REFUSE_PRIVATE_HOST);
 			res = self.route === 'pool' ? (await selfFetchFromCache(url, method, headers, signal, ctx)) || (await selfFetchOnPool(url, method, headers, body, signal, ctx)) : self.route === 'cache' ? await selfFetchCacheOrRefuse(url, method, headers, signal, self.missWhy, ctx) : await fetch(url, { method, headers, body, redirect: 'manual', signal });
 			const loc = res.headers.get('location');
 			if ([301, 302, 303, 307, 308].includes(res.status) && loc && (op.redirection || 0) > 0) {
 				// As Requests does: redirection 0 returns the redirect itself; past the count is an error.
-				if (redirects >= op.redirection) {
+				if (redirects >= Math.min(op.redirection, HTTP_MAX_REDIRECTS)) {
 					await res.body?.cancel().catch(() => {}); // discarding a body must not fail the request (it threw in the object)
 					out = { error: 'Too many redirects' };
 					return out;
 				}
 				await res.body?.cancel().catch(() => {}); // discarding a body must not fail the request (it threw in the object)
-				url = new URL(loc, url);
+				// TM-MP1219 N4: the one parsed URL goes to fetch(); a Location that does not parse is a fixed-code refusal.
+				let next;
+				try {
+					next = new URL(loc, url);
+				} catch {
+					out = httpErrorReply(REDIRECT_BAD_LOCATION);
+					return out;
+				}
 				redirects++;
 				if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) {
 					method = 'GET';
@@ -188,6 +229,15 @@ async function httpOpRun(op, ctx) {
 					headers.delete('content-type');
 					headers.delete('content-length');
 				}
+				// TM-MP1219 N3: an https to http hop never carries a body.
+				if (url.protocol === 'https:' && next.protocol === 'http:' && body !== undefined) {
+					out = httpErrorReply(REDIRECT_DOWNGRADE_BODY);
+					return out;
+				}
+				// TM-MP1219 N1, N2: origin (scheme, host, port) is compared hop to hop on the parsed URLs; a header dropped on a
+				// cross-origin hop is gone for the rest of the chain (A to B to A arrives at A bare).
+				if (next.origin !== url.origin) crossOriginHeaders(headers, body !== undefined);
+				url = next;
 				continue;
 			}
 			break;

@@ -73,3 +73,14 @@ test('#1156 review: no new SSRF surface: names resolving to loopback or private 
 		assert.equal(await hostIsPublic(name, { fetch: v6 ? fv6 : f, cache: new Map(), now: 0 }), false, name + ' -> ' + addr);
 	}
 });
+
+// pagefeather#3179, TM-MP1219 N5: IPv6 is classified from the 16 parsed bytes, not from its text. Each spelling below is one
+// address that a text pattern missed; new URL('http://[::ffff:127.0.0.1]/').hostname is '[::ffff:7f00:1]'.
+test('TM-MP1219 N5: every spelling of loopback, and a private address behind an IPv4-carrying IPv6 form, is not public', () => {
+	assert.equal(new URL('http://[::ffff:127.0.0.1]/').hostname, '[::ffff:7f00:1]');
+	for (const ip of ['::ffff:7f00:1', '::7f00:1', '0:0:0:0:0:0:0:1', '64:ff9b::a00:1', '2002:a00:1::', '[::ffff:7f00:1]', '::ffff:127.0.0.1', '::127.0.0.1', '0000:0000:0000:0000:0000:0000:0000:0001', '64:ff9b::7f00:1', '2002:7f00:1::', '2002:c0a8:101::', '::ffff:a9fe:a9fe', '64:ff9b::a9fe:a9fe', 'fc00::1', 'fe80::1%eth0', 'fec0::1', 'ff02::1', '2001::1', '2001:db8::1', '100::1', '[::1]']) assert.equal(isPublicAddress(ip), false, ip);
+});
+test('TM-MP1219 N5: an IPv6 form that carries a public IPv4 address, and global unicast, stay public; malformed text is not', () => {
+	for (const ip of ['::ffff:101:101', '64:ff9b::101:101', '2002:101:101::', '2606:4700::1111', '2a00:1450:4001::200e', '[2606:4700::1111]']) assert.equal(isPublicAddress(ip), true, ip);
+	for (const ip of ['1::2::3', ':::', '1:2:3:4:5:6:7:8:9', '12345::1', 'g::1', '::ffff:999.1.1.1', '1:2:3:4:5:6:7::8:9']) assert.equal(isPublicAddress(ip), false, ip);
+});
