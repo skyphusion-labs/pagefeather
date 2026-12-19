@@ -25,7 +25,7 @@ letters, numbers, and hyphens.
 ```sh
 printf 'Cloudflare API token: '; IFS= read -r -s CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN; printf '\n'
 export CLOUDFLARE_ACCOUNT_ID=your-account-id
-npx --yes pagefeather@0.6.0 worker add --kind wp my-blog --token-file ./my-blog.token
+npx --yes pagefeather@0.6.0 site add my-blog --token-file ./my-blog.token
 ```
 
 The last command downloads the pinned SQLite bundle and prints the site and
@@ -35,7 +35,7 @@ Read the admin password from `my-blog.admin.json`, log in, and change the
 password. Keep `my-blog.token` private. Both files are saved with mode 600.
 
 To remove this site and its built-in database, run
-`npx --yes pagefeather@0.6.0 worker remove my-blog --delete-data --confirm my-blog`. This
+`npx --yes pagefeather@0.6.0 site remove my-blog --delete-data --confirm my-blog`. This
 deletes the SQLite database with the Worker. The command can leave media or
 cache in place if Cloudflare reads cannot prove they are safe to delete.
 See [npm removal limits](limits.md#the-npm-package-npx-pagefeather).

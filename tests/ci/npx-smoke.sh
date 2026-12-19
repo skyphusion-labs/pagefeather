@@ -43,10 +43,10 @@ out=$(npx --yes "$spec" wfp site --help 2>&1); rc=$?
 check "npx file:<tarball> wfp site --help exits 0" 0 "$rc"
 case "$out" in *"site add"*) echo "PASS site --help prints the usage";; *) echo "FAIL site --help: $out"; fail=1;; esac
 if node -e 'const [major,minor] = process.argv[1].split(".").map(Number); process.exit(major > 0 || minor >= 6 ? 0 : 1)' "$want"; then
-  for legacy in site setup teardown; do
+  for legacy in setup teardown; do
     out=$(npx --yes "$spec" "$legacy" --help 2>&1); rc=$?
     check "compiled release refuses bare $legacy" 1 "$rc"
-    case "$out" in *"pagefeather wfp $legacy"*) echo "PASS bare $legacy gives its replacement";; *) echo "FAIL bare $legacy missed its replacement"; fail=1;; esac
+    case "$out" in *"pagefeather edge $legacy --edge cloudflare-wfp"*) echo "PASS bare $legacy gives its replacement";; *) echo "FAIL bare $legacy missed its replacement"; fail=1;; esac
   done
 fi
 out=$(npx --yes "$spec" onboard --help 2>&1); rc=$?

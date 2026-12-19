@@ -93,7 +93,7 @@ It is OFF by default, because the writes are metered and analytics has a privacy
 
 ```sh
 export WP_ANALYTICS=on
-node deploy/provision/cli.mjs add --kind wp news   # the SaaS-zone CLI; or: npx pagefeather wfp site add --kind wp news
+node deploy/provision/cli.mjs add --kind wp news   # the SaaS-zone CLI; or: npx pagefeather site add news --edge cloudflare-wfp
 ```
 
 `deploy/wfp/site` does not read `WP_ANALYTICS`.
@@ -157,7 +157,7 @@ WFP_CUSTOM_DOMAIN=1 WFP_SUBDOMAIN=sites.your-domain.com WFP_ZONE_ID=... ./deploy
 To check a WfP custom hostname without changing the site map, use:
 
 ```sh
-npx pagefeather@<version> wfp site hostname status my-blog --read-only
+npx pagefeather@<version> site hostname status my-blog --edge cloudflare-wfp --read-only
 ```
 
 Without `--read-only`, status saves the current provider state when it
@@ -190,8 +190,8 @@ If the shared state holds a SaaS home (the route, record and WAF rulesets), `dow
 Run the intended standalone or WfP command after `preflight`:
 
 ```sh
-npx pagefeather@<version> preflight worker add --kind wp my-blog
-npx pagefeather@<version> preflight wfp site list
+npx pagefeather@<version> site add my-blog --preflight
+npx pagefeather@<version> site list --edge cloudflare-wfp --preflight
 ```
 
 Use the same environment and account you plan to deploy to. The JSON
@@ -216,7 +216,7 @@ and resource IDs before it starts deleting. For SQLite, this command
 also removes the database with the Worker.
 
 ```sh
-npx pagefeather@<version> worker remove my-blog --delete-data --confirm my-blog --report my-blog.remove.json
+npx pagefeather@<version> site remove my-blog --delete-data --confirm my-blog --report my-blog.remove.json
 ```
 
 Exit status 3 means the removal could not confirm all of its work. Use
@@ -251,7 +251,7 @@ install. Supply an existing Hyperdrive configuration and explicit placement
 when using `--kind a`.
 
 ```sh
-pagefeather worker add --kind wp blog --retry-file blog.retry.json --token-file blog.token --admin-file blog.admin.json
+pagefeather site add blog --retry-file blog.retry.json --token-file blog.token --admin-file blog.admin.json
 ```
 
 If the command stops before upload, rerun the same command with the original
@@ -333,10 +333,10 @@ file from `worker add --token-file` for SQLite. The directory must be new and
 private to the operator. Copy the complete directory to storage you control.
 
 ```sh
-pagefeather worker backup blog --out blog.backup --writes-paused --token-file blog.token
-pagefeather worker doctor blog --backup
-pagefeather worker restore blog-recovered --from blog.backup --keep-source --token-file blog-recovered.token
-pagefeather worker rollback blog --version <version-id> --keep-data
+pagefeather site backup blog --out blog.backup --writes-paused --token-file blog.token
+pagefeather site check blog --backup
+pagefeather site restore blog-recovered --from blog.backup --keep-source --token-file blog-recovered.token
+pagefeather site rollback blog --version <version-id> --keep-data
 ```
 
 Backup checks the database export and every R2 upload. The manifest records
@@ -374,7 +374,7 @@ refuses encrypted or explicitly content-encoded media objects.
 If restore fails after provisioning, the CLI tries to disable the target's
 workers.dev route. Check that the route is off. Inspect the target before
 you discard anything. The Worker, R2 bucket and any KV namespace can remain.
-For MySQL, run `pagefeather worker remove <target>` to discard the Worker.
+For MySQL, run `pagefeather site remove <target>` to discard the Worker.
 For SQLite, add `--delete-data` only if you can discard the target database.
 Check the removal output for retained storage. Remove it only if unshared.
 

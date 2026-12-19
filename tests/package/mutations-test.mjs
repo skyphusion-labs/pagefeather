@@ -31,7 +31,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
+for (const f of ['site-grammar-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -330,5 +330,20 @@ mutant('the no-flag note is not printed by the worker', RR_T, [['deploy/provisio
 mutant('the no-flag note is not printed by wfp', RR_T, [['deploy/provision/cli.mjs', "if (parsed.noFlagNote) (io.err || console.error)(NO_FLAG_NOTE);", ""]]);
 mutant('the no-flag note is not printed by FastEdge', 'cli-golden-test.mjs', [['deploy/fastedge/cli.mjs', "warn: () => io.err(NO_FLAG_NOTE),", ""]]);
 mutant('an empty site name is accepted', RR_T, [[RR, "if (del && site === '') refuse(", "if (false) refuse("]]);
+
+// pagefeather#3157: the site grammar, the record, the lock and the envelope. Each edit removes one check; site-grammar-test.mjs goes red.
+const SG_T = 'site-grammar-test.mjs';
+const SS = 'deploy/provision/site-state.mjs';
+const SC = 'deploy/provision/site-command.mjs';
+const GR = 'deploy/provision/grammar.mjs';
+mutant('MySQL with no database choice gets a default', SG_T, [[GR, "if ((attach === undefined) === (create === undefined)) fail(", "if (false) fail("]]);
+mutant('the record accepts a credential value', SG_T, [[SS, "if (!CREDENTIAL_REF.test(ref)) throw", "if (false) throw"]]);
+mutant('the record file is world readable', SG_T, [[SS, "{ mode: 0o600 });\n", "{ mode: 0o644 });\n"]]);
+mutant('the lock steals a live holder', SG_T, [[SS, "if (tries > 0 || (Number.isInteger(pid) && alive(pid))) {", "if (tries > 0) {"]]);
+mutant('a bad exit code is not a partial kind', SG_T, [[SS, "code === 3 ? 'partial' :", "false ? 'partial' :"]]);
+mutant('the envelope drops its schema version', SG_T, [[SC, "JSON.stringify({ schema: 1, ok: code === 0,", "JSON.stringify({ schema: 2, ok: code === 0,"]]);
+mutant('a token file with open permissions is accepted', SG_T, [[SC, "(st.mode & 0o077) !== 0) fail('auth'", "false) fail('auth'"]]);
+mutant('wfp site remove with no data flag deletes data', SG_T, [[GR, "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--keep-data']), ...tail];", "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--delete-data']), ...tail];"]]);
+mutant('the old --keep-database alias drops its meaning', SG_T, [[GR, "'--edge', 'cloudflare-wfp', '--keep-data', ...keep];", "'--edge', 'cloudflare-wfp', '--delete-data', ...keep];"]]);
 
 done();

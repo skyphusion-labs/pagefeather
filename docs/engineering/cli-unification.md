@@ -99,7 +99,7 @@ pagefeather db attach <provider> --name <n>      (today's onboard, when it point
 pagefeather edge setup    --edge <edge> ...      (wfp setup, azion setup, fastedge setup)
 pagefeather edge teardown --edge <edge> ...
 
-pagefeather auth <provider> <login|status> [--profile <name>]
+pagefeather auth <provider> <login|status> [--profile <name>]   (cloudflare ships first; other providers: #3202)
 
 --preflight on any write command: run the read-only checks and stop (replaces the `preflight` prefix).
 --json on any command: machine output on stdout.
@@ -197,7 +197,7 @@ prints one stderr note naming the new spelling. They are removed one MINOR after
 | `worker add <n>` | `site add <n>` |
 | `worker add --kind a <n> --hyperdrive <id> --placement <p>` | `site add <n> --db mysql --attach <id> --placement <p>` |
 | `worker add --kind a <n> --planetscale` | `site add <n> --db mysql --create planetscale` |
-| `worker remove <n> --delete-data` | `site remove <n> --delete-data --confirm <n>` |
+| `worker remove <n> --delete-data` | `site remove <n> --delete-data` (the alias does not add `--confirm`; the edge refuses and names it, ruling 3) |
 | `wfp site add --kind a <n> --hyperdrive <id>` | `site add <n> --edge cloudflare-wfp --db mysql --attach <id>` |
 | `wfp site remove <n> --keep-database` | `site remove <n> --keep-data` |
 | `wfp setup --zone-name <z>` | `edge setup --edge cloudflare-wfp --zone-name <z>` |
@@ -205,7 +205,7 @@ prints one stderr note naming the new spelling. They are removed one MINOR after
 | `onboard external --name <n>` | `db attach external --name <n>` |
 | `bunny add --kind sqlite <run-dir> ...` | `site add <n> --edge bunny --state <run-dir> ...` |
 | `bunny-jobs start --ledger F` | `site jobs start <n>` |
-| `wasmer remove <run-dir> --confirm o/a --discard-database` | `site remove <n> --delete-data --confirm <n>` |
+| `wasmer remove <run-dir> --confirm o/a --discard-database` | `site remove <n> --edge wasmer --state <run-dir> --delete-data --confirm o/a` |
 | `preflight worker add ...` | `site add ... --preflight` |
 
 **One change in meaning, flagged on purpose:** an alias of a remove that today runs with no data flag (`worker remove`
@@ -246,6 +246,23 @@ Each step is one PR and leaves main releasable.
    sites are no longer named by path. On Cloudflare the account stays the source of truth.
 5. **Auth grammar: RULED 2026-12-19.** Sign-in is per provider: `auth <provider> <login|status> [--profile <name>]`, with
    `cloudflare` first (#3202). `auth login` and `auth status` stay as aliases of `auth cloudflare` for one MINOR.
+
+## 6a. The CLI as an engine (#3203)
+
+An application that drives the CLI as a library of operations (a hosting panel, a CI job) gets the same grammar plus a
+machine contract, shipped with #3157:
+
+- `--json` prints ONE object on stdout, `{schema:1, ok, code, command, site, result, error:{kind,message}}`; all human
+  text goes to stderr.
+- Exit codes: 0 done, 1 failed, 2 refused before any change, 3 partly done.
+- No prompt without a TTY: a command that would ask refuses with `usage`.
+- Credentials come from an env var, a mode 600 `--x-file`, or an `auth` profile; the record stores the reference, never the value.
+- `--state <dir>` holds the site record (`<dir>/sites/<site>.json`, dirs 700, files 600). For the run-dir edges (bunny,
+  azion, fastedge, wasmer) `--state` is the run dir and the record stays in `./.pagefeather/sites`. The default is
+  `./.pagefeather`; #3203 point 5 names `~/.pagefeather`, which this design does not adopt (a per-project record is
+  what the ruled design asks for).
+- A per-site lock refuses a second write on the same site with exit 2 and kind `locked`; a lock whose process is gone is stolen.
+- Error kinds: `usage`, `refused`, `locked`, `unsupported`, `auth`, `provider`, `partial`.
 
 ## 7. What this does not cover
 
