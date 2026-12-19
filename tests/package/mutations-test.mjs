@@ -364,5 +364,7 @@ mutant('edge setup accepts --profile', SG_T, [[SC, "if (shell.profile !== undefi
 mutant('a record with an unknown edge loads', SG_T, [[SS, '!EDGES.includes(rec.edge)) {', "typeof rec.edge !== 'string') {"]]);
 mutant('a symlinked state dir is used', SG_T, [[SS, 'if (st.isSymbolicLink() || !st.isDirectory()) fail(', 'if (false) fail(']]);
 mutant('a shell-level refusal under --json prints no envelope', SG_T, [['bin/shell.mjs', "if (argv.includes('--json')) {", 'if (false) {']]);
+mutant('a thrown error without --json keeps the file token', SG_T, [[SC, 'e.message = scrubText(String(e.message), eff());', 'e.message = e.message;']]);
+mutant('a thrown error under --json loses its own code and prints a second object', SG_T, [['bin/shell.mjs', "exitCodeOf(e && e.exitCode) || 1;\n    if (argv.includes('--json') && !printedObject)", "2;\n    if (argv.includes('--json'))"]]);
 
 done();

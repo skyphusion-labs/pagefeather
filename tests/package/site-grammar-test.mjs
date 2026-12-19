@@ -147,6 +147,7 @@ try {
     try { r = await C.siteMain(argv, o.env ?? env, io, { load }); } catch (x) { thrown = x; }
     return { r, thrown, io, ran: calls.length - before, last: calls.at(-1) };
   };
+  const go2 = async (m) => m; // the message is what the shell prints after its own scrub
   const state = join(tmp, 'state');
   let s = await site(['add', 'blog', '--state', state]);
   ok('site add runs the edge once with the legacy argv', s.r === 0 && s.ran === 1 && s.last.command === 'cloudflare' && same(s.last.argv, ['add', 'blog']), JSON.stringify(s.last));
@@ -306,6 +307,19 @@ try {
       if (!json) ok('S1 the thrown error is scrubbed by the caller env too (the lines printed are clean)', !io.outL.join('').includes(TOKEN));
     }
   }
+  // S1b: a thrown error WITHOUT --json is scrubbed with the effective env too (no file token on stderr)
+  {
+    const thrower = async () => async (a, cenv) => { throw new Error(`fetch failed: Bearer ${cenv.CLOUDFLARE_API_TOKEN}`); };
+    for (const [name, run] of [
+      ['site status', (io) => C.siteMain(['status', 'blog', '--state', join(tmp, 's1b'), '--cloudflare-token-file', tf], { HOME: tmp }, io, { load: thrower })],
+      ['edge setup', (io) => C.edgeMain(['setup', '--edge', 'cloudflare-wfp', '--cloudflare-token-file', tf, '--zone-name', 'z'], { HOME: tmp }, io, { load: thrower })],
+    ]) {
+      const io = sink(); let msg = '';
+      try { await run(io); } catch (x) { msg = String(x.message); }
+      const g = await go2(msg);
+      ok(`S1b ${name}: the thrown message carries no file token`, msg.includes('fetch failed') && !msg.includes(TOKEN) && !g.includes(TOKEN), msg);
+    }
+  }
   // S2: the lock is never seen empty; an unreadable lock is held; only the owner releases
   {
     const s2 = join(tmp, 's2');
@@ -390,6 +404,17 @@ try {
   ok('S6 the secret-on-argv guard under --json is one envelope with no secret', g.code === 2 && JSON.parse(g.out).error.kind === 'refused' && !g.out.includes(KEY) && !g.err.includes(KEY));
   g = await go(['db', 'create', 'planetscale', '--name', 'n', '--dry-run', '--json']);
   ok('S6 db --json prints one object on stdout', (() => { try { const j = JSON.parse(g.out); return g.out.split('\n').length === 1 && j.schema === 1 && Array.isArray(j.result.output); } catch { return false; } })(), `${g.code} ${g.out.slice(0, 200)}`);
+  // N-new-1: a thrown error keeps its own code under --json; a command that printed its own object gets no second one
+  {
+    const thrower = (code, printed) => ({ x: { about: 'x', usage: async () => '', run: async (a, e, io) => { if (printed) io.out(JSON.stringify({ own: true })); throw Object.assign(new Error('nope'), { exitCode: code }); } } });
+    for (const code of [1, 3]) {
+      const o = []; const c = await shell.run(['x', '--json'], { HOME: tmp }, { out: (m) => o.push(m), err: () => {}, subcommands: thrower(code, false) });
+      const j = JSON.parse(o.join('\n'));
+      ok(`N-new-1 a thrown exit ${code} under --json keeps its code and names its kind`, c === code && j.code === code && j.error.kind === (code === 3 ? 'partial' : 'provider') && !/refused before/.test(o.join('')), o.join('|'));
+      const o2 = []; const c2 = await shell.run(['x', '--json'], { HOME: tmp }, { out: (m) => o2.push(m), err: () => {}, subcommands: thrower(code, true) });
+      ok(`N-new-1 exit ${code} after the command printed its own object: no second object`, c2 === code && o2.length === 1 && JSON.parse(o2[0]).own === true, o2.join('|'));
+    }
+  }
   g = await go(['site', '--help']);
   ok('site --help prints the grammar and exits 0', g.code === 0 && g.out.includes('--edge') && g.out.includes('Exit codes'));
   g = await go(['worker', 'add', '--help']);

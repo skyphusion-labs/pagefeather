@@ -33,7 +33,10 @@ export async function machine(command, argv, env, io, body) {
     code = exitOf(await body(cio, ctx));
     if (code !== 0) error = { kind: kindOfExit(code), message: `the command ended with exit code ${code}` };
   } catch (e) {
-    if (!json) throw e;
+    if (!json) { // the shell scrubs with the caller env; the effective env (a token read from a file) is scrubbed here
+      if (e instanceof Error) { try { e.message = scrubText(String(e.message), eff()); } catch { /* a read-only message */ } }
+      throw e;
+    }
     code = exitOf(e?.exitCode);
     const message = scrubError(e, eff());
     error = { kind: e instanceof SiteError ? e.kind : /Create a Cloudflare API token|No usable Cloudflare browser session/.test(message) ? 'auth' : kindOfExit(code), message };

@@ -21,6 +21,7 @@ import { PROVIDER_NAMES, providerCaps } from '../deploy/provision/provider-caps.
 import { runEdge, usageOf } from '../deploy/provision/edge-adapter.mjs';
 import { DB_USAGE, EDGE_USAGE, SITE_USAGE, rewriteAlias } from '../deploy/provision/grammar.mjs';
 
+const JSON_FAILED_MSG = 'the command failed or was partly done; the reason is on stderr';
 const JSON_REFUSED_MSG = 'the command was refused before it ran; the reason is on stderr';
 const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.';
 
@@ -177,6 +178,7 @@ export function secretOnArgv(argv, env) {
 
 // Returns the exit code. out and err are the two streams (injected for tests).
 export async function run(argv, env = process.env, { out = (m) => console.log(m), err = (m) => console.error(m), subcommands = SUBCOMMANDS } = {}) {
+  let printedObject = false; // a command that printed its own JSON object has said what it had to
   try {
     // The guard runs FIRST: before the version, the help, the unknown-command text or any echo of an argument.
     if (secretOnArgv(argv, env)) throw Object.assign(new Error(SECRET_ARGV_MSG), { exitCode: 2 }); // a refusal: nothing was run
@@ -190,15 +192,15 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') { out(helpText(subcommands)); return cmd ? 0 : 1; }
     let sub = subcommands[cmd];
     if (!sub && !bareWfpSupported && Object.hasOwn(WFP_SUBCOMMANDS, cmd)) {
-      throw new Error(`"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather edge ${cmd} --edge cloudflare-wfp".`);
+      throw Object.assign(new Error(`"${cmd}" was removed in ${REMOVE_IN}. Use "pagefeather edge ${cmd} --edge cloudflare-wfp".`), { refusal: true });
     }
-    if (!sub) throw new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`);
+    if (!sub) throw Object.assign(new Error(`unknown command ${JSON.stringify(cmd.slice(0, 40))}\n${helpText(subcommands)}`), { refusal: true });
     // A group (wfp) takes its own subcommand. The argv guard above already ran, so a secret never reaches this echo.
     if (sub.subcommands) {
       const [g, ...inner] = rest;
       if (!g || g === '--help' || g === '-h') { out(groupHelpText(cmd, sub)); return g ? 0 : 1; }
       const next = sub.subcommands[g];
-      if (!next) throw new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}\n${groupHelpText(cmd, sub)}`);
+      if (!next) throw Object.assign(new Error(`unknown ${cmd} command ${JSON.stringify(g.slice(0, 40))}\n${groupHelpText(cmd, sub)}`), { refusal: true });
       sub = next; rest = inner;
     }
     const endOfOptions = rest.indexOf('--');
@@ -206,15 +208,18 @@ export async function run(argv, env = process.env, { out = (m) => console.log(m)
     if (options.includes('--help') || options.includes('-h')) { out(await sub.usage()); return 0; }
     // A numeric return from a subcommand's main is its exit code (setup returns 2 for a refusal, pagefeather#2005).
     // Every line a subcommand prints goes through the same scrub as the catch below, not only a thrown error (ernst #2020).
-    const code = await sub.run(rest, env, { out: (m) => out(scrubText(m, env)), err: (m) => err(scrubText(m, env)) });
+    const code = await sub.run(rest, env, { out: (m) => { if (/^\s*\{[\s\S]*\}\s*$/.test(String(m))) printedObject = true; out(scrubText(m, env)); }, err: (m) => err(scrubText(m, env)) });
     return exitCodeOf(code);
   } catch (e) {
     err(`error: ${scrubError(e, env)}`);
     // With --json a shell-level refusal is still ONE envelope: fixed text, no argv field copied (a value on argv may be a secret).
-    if (argv.includes('--json')) {
-      out(JSON.stringify({ schema: 1, ok: false, code: 2, command: null, site: null, result: null, error: { kind: 'refused', message: JSON_REFUSED_MSG } }));
-      return 2;
+    // A shell-level refusal (unknown command, secret on argv) is code 2 under --json; any other error keeps its own code.
+    const refused = Boolean(e && e.refusal === true);
+    const code = refused && argv.includes('--json') ? 2 : exitCodeOf(e && e.exitCode) || 1;
+    if (argv.includes('--json') && !printedObject) {
+      const kind = code === 2 ? 'refused' : code === 3 ? 'partial' : 'provider';
+      out(JSON.stringify({ schema: 1, ok: false, code, command: null, site: null, result: null, error: { kind, message: code === 2 ? JSON_REFUSED_MSG : JSON_FAILED_MSG } }));
     }
-    return exitCodeOf(e && e.exitCode) || 1;
+    return code;
   }
 }
