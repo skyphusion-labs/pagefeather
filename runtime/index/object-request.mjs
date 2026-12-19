@@ -23,7 +23,7 @@ import { d1ping, txnRecover, txnEndStrict, txnEnd, dbping, dumpTo, importInto } 
 import { MAIL_RETRY_PATH, MAIL_RETRY_HEADER, sendPending, mailDeadCount, mailRetryStore } from './email.mjs';
 import { DEAD_PREFIX, RETRY_PREFIX } from '../email-retry.mjs';
 import { lockBoundsFromEnv, phpShedResponse, isMediaUpload, quoteId } from './pure.mjs';
-import { endPackRequest } from './packs.mjs';
+import { bindPackStorage, endPackRequest } from './packs.mjs';
 import { headroomStream } from '../headroom.mjs';
 import { faultArmed, sqlFailNeedle, sqlFailMessage, undoFailSet, endFailNow, killNow, sqlFailSticky, stallNeedle, stallReleaseNow, releaseStalledStatements } from '../fault-inject.mjs';
 import { bootTestDelayMs } from '../memory-reuse.mjs';
@@ -390,6 +390,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		const waitMs = Date.now() - tArrive;
 		dbState.sqlDb = sql;
 		dbState.sqlStorage = sql ? this.ctx.storage : null;
+		bindPackStorage(packs, this.ctx); // pagefeather#3221: the pack store's handle, inside the PHP turn only, as the database handle (REVIEW-3255-ERNST F2)
 		const realTxn = sql && env.REAL_TRANSACTIONS !== 'off';
 		// #809's seam, read BEFORE the recovery: the request that turns it off is the one whose recovery succeeds.
 		const uf = undoFailSet(env, spikeOk, req.headers);

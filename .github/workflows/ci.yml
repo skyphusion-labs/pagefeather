@@ -2248,6 +2248,12 @@ jobs:
         # loader copy without the import-pattern edit must NOT use the pack; no hook, no wrapped open().
         working-directory: runtime
         run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/pack-store.test.mjs tests/remote-segments.test.mjs tests/boot-node-budget.test.mjs
+      - name: The pack store follows the object's storage per PHP turn, mutants (pagefeather#3221, REVIEW-3255-ERNST)
+        # Nine mutants, each must make its NAMED test not ok: the store keeps its first handle, a null handle is read, a partial marker
+        # list is kept (the byte cap), a late fetch goes to the next turn's object or is thrown away, no usable storage is silent, the
+        # cron leg or the request binds outside the lock, a failed late write logs the object of now.
+        working-directory: runtime
+        run: bash tests/pack-store-mutations.sh
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
         # The real loader, PHP and attachLazyContents: an open file read half, then other packs, must come
         # back whole with the pin and must NOT without it; a 40,000-call stat storm makes 0 fetches.

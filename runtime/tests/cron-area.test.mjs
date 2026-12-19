@@ -147,7 +147,7 @@ test('CRON_TEST_FATAL: a context with no getEnv throws, it never reads as silent
 test('index.js: the call sites pass cronCtx, the gate is cron.cronMoreGate, no bare cronMoreGate or tickMail binding is left', () => {
 	const src = engineSrc();
 	assert.equal((src.match(/^const cron = createCronState\(\);/gm) || []).length, 1);
-	assert.ok(src.includes('cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);'), 'the alarm leg');
+	assert.ok(src.includes('cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, cronCtx);'), 'the alarm leg (ctx: the pack store handle, bound inside the lock, pagefeather#3221)');
 	assert.ok(src.includes('false, mail, { held: true }, cronCtx);'), '/_runcron');
 	assert.ok(src.includes("const why = cron.cronMoreGate ? cron.cronMoreGate() : 'stop'"), 'the PHP cronMore op reads the one gate');
 	assert.ok(/getEnv: \(\) => ENV,/.test(src), 'the env accessor reads the live ENV');
@@ -155,4 +155,16 @@ test('index.js: the call sites pass cronCtx, the gate is cron.cronMoreGate, no b
 	assert.ok(/cron, oc, fault, stats, lfs, packs,/.test(src), 'lfs and packs are the state objects of the earlier moves');
 	const code = src.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n').replace(/cron\.cronMoreGate/g, '').replace('({ cronMoreGate: null })', '');
 	assert.ok(!/(?<![\w$.])cronMoreGate(?![\w$])/.test(code.replace(/\/\/.*$/gm, '')), 'no bare cronMoreGate');
+});
+
+test('pagefeather#3221 (REVIEW-3255-ERNST F2): the cron leg binds the alarm object\'s pack storage INSIDE the PHP lock, not before it', async () => {
+	const { x } = ctx();
+	const storage = { kv: {}, transactionSync: () => {} };
+	let atLock = 'unset', atBoot = 'unset';
+	x.withPhp = async (fn) => { atLock = x.packs.storage; return fn(); };
+	const php = fakePhp({ during: () => {} });
+	await runCron(async () => { atBoot = x.packs.storage; return { php }; }, false, null, { frame: { realTxn: false, ctx: { storage, id: { name: 'php-0' } } } }, x);
+	assert.equal(atLock, null, 'not set when the lock is taken');
+	assert.equal(atBoot, storage, 'set before the leg boots or reuses the runtime');
+	assert.equal(x.packs.storageOf, 'php-0');
 });
