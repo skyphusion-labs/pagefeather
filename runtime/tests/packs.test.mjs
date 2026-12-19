@@ -46,11 +46,11 @@ test('the module exports exactly the moved names', () => {
 	]);
 });
 
-test('createPacks: the starting values of the ten fields, and a fresh state per call', () => {
+test('createPacks: the starting values of the eleven fields, and a fresh state per call', () => {
 	const a = createPacks();
 	const b = createPacks();
-	assert.deepEqual(Object.keys(a).sort(), ['bootPackPaths', 'fetchBudget', 'l1State', 'materialize', 'remotePacks', 'remoteState', 'segFiles', 'siteHooks', 'sitePacks', 'siteState']);
-	for (const k of ['bootPackPaths', 'remotePacks', 'sitePacks', 'siteHooks', 'fetchBudget', 'materialize']) assert.equal(a[k], null, k);
+	assert.deepEqual(Object.keys(a).sort(), ['bootPackPaths', 'fetchBudget', 'l1State', 'materialize', 'remotePacks', 'remoteState', 'segFiles', 'siteHooks', 'sitePacks', 'siteState', 'storage']);
+	for (const k of ['bootPackPaths', 'remotePacks', 'sitePacks', 'siteHooks', 'fetchBudget', 'materialize', 'storage']) assert.equal(a[k], null, k);
 	for (const k of ['siteState', 'remoteState', 'l1State']) assert.equal(a[k], 'none', k);
 	assert.ok(a.segFiles instanceof Map);
 	assert.notEqual(a.segFiles, b.segFiles);

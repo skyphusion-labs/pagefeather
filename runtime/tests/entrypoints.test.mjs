@@ -30,11 +30,12 @@ test('the object can answer a frame probe before it has a public origin', async 
 	const env = { DB_IN_DO: 'off' };
 	const object = { env, ctx: { storage: {} } };
 	let lockConfigured = false;
-	const state = { mailState: {}, phpLock: { configure() { lockConfigured = true; } } };
+	const state = { mailState: {}, packs: { storage: null }, phpLock: { configure() { lockConfigured = true; } } };
 	const response = await fetchRuntimeObject.call(object, state, new Request('https://do.internal/_frame'));
 	assert.deepEqual(await response.json(), { frame: null, reason: 'no undo log' });
 	assert.equal(state.ENV, env);
 	assert.equal(state.mailState.objStorage, object.ctx.storage);
+	assert.equal(state.packs.storage, object.ctx.storage, 'pagefeather#3221: the pack store takes this object\'s handle on every request');
 	assert.equal(lockConfigured, true);
 });
 
@@ -52,8 +53,9 @@ test('an alarm that is not due still sends purges and leaves the next alarm in p
 		} },
 		async sendDuePurge() { purgeSent = true; },
 	};
-	const state = { phpPending: 0, lastSpikeEndAt: 0 };
+	const state = { phpPending: 0, lastSpikeEndAt: 0, packs: { storage: null } };
 	await runRuntimeAlarm.call(object, state);
+	assert.equal(state.packs.storage, object.ctx.storage, 'pagefeather#3221: the pack store takes this object\'s handle on every alarm');
 	assert.equal(values.get(CRON_SKIP_KEY).notDue, true);
 	assert.equal(purgeSent, true);
 	assert.equal(state.ENV, env);
@@ -83,7 +85,7 @@ test('a move hold set during the cron idle check prevents a new cron leg', async
 	};
 	const state = {
 		phpPending: 0, lastSpikeEndAt: 0, SPIKE_CRON_GRACE_MS: 0, dbState: {}, stats: {}, lfs: {}, rt: {},
-		sqlMeter: { reset() {} }, mailState: { pendingEmails: [] },
+		sqlMeter: { reset() {} }, mailState: { pendingEmails: [] }, packs: { storage: null },
 		cronCtx: { getEnv: () => env, withPhp: async () => { legs++; return { deferred: 'fixture' }; } },
 	};
 	const alarm = runRuntimeAlarm.call(object, state);

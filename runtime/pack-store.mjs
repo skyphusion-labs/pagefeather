@@ -61,13 +61,30 @@ export function parseMarkerKey(key) {
 const asBytes = (v) => (v instanceof Uint8Array ? v : v instanceof ArrayBuffer ? new Uint8Array(v) : null);
 
 // kv: the object's ctx.storage.kv (get, put, delete, list(options) -> iterable of [key, value]). atomically: ctx.storage.transactionSync.
-export function createPackStore({ kv, atomically, id, maxBytes = PACK_STORE_MAX_BYTES, keepBuilds = KEEP_BUILDS, now = Date.now }) {
-	if (!kv || typeof atomically !== 'function') throw new Error('createPackStore needs kv and atomically');
-	let listing = null; // markers seen: key -> { id, bytes, at, n }; built once per store, kept up to date by write()
-	function markers() {
-		if (listing) return listing;
+// handle (pagefeather#3221): instead of kv and atomically, a function that returns the storage of the object serving the request
+// NOW ({ kv, transactionSync }, or null). It is read again on every call. The runtime is module scope and outlives its object
+// (ctx.abort() and a platform reset make a new object in the same isolate), so a handle taken once at boot goes dead: every
+// call threw, and every pack of the request counted Bad twice and cost a fetch (psBad 88 on the first cold page, #3212).
+// No handle now: a miss, and nothing is written (no Bad).
+export function createPackStore({ kv, atomically, handle, id, maxBytes = PACK_STORE_MAX_BYTES, keepBuilds = KEEP_BUILDS, now = Date.now }) {
+	if (typeof handle !== 'function' && (!kv || typeof atomically !== 'function')) throw new Error('createPackStore needs kv and atomically, or a handle');
+	const fixed = typeof handle === 'function' ? null : { kv, atomically, of: kv };
+	let last = null; // the storage the current listing was read from
+	let viaOf = null;
+	function cur() {
+		if (fixed) return fixed;
+		const s = handle();
+		if (!s || !s.kv || typeof s.transactionSync !== 'function') return null;
+		if (viaOf && viaOf.of === s) return viaOf;
+		viaOf = { kv: s.kv, atomically: (f) => s.transactionSync(f), of: s };
+		return viaOf;
+	}
+	let listing = null; // markers seen: key -> { id, bytes, at, n }; built once per storage handle, kept up to date by write()
+	function markers(h) {
+		if (listing && last === h.of) return listing;
+		last = h.of;
 		listing = new Map();
-		for (const [key, m] of kv.list({ prefix: MARK })) {
+		for (const [key, m] of h.kv.list({ prefix: MARK })) {
 			const p = parseMarkerKey(key);
 			if (!p || !m || typeof m !== 'object' || !Number.isInteger(m.len) || !Number.isInteger(m.n) || m.n < 1 || m.n > 4096) continue; // not ours to read or to delete
 			listing.set(key, { ...p, bytes: m.len, n: m.n, at: Number(m.at) || 0 });
@@ -76,6 +93,9 @@ export function createPackStore({ kv, atomically, id, maxBytes = PACK_STORE_MAX_
 	}
 	function read(pk) {
 		const key = markerKey(id, pk.name, pk.sha256);
+		const h = cur();
+		if (!h) return null; // no object storage for this request: a miss
+		const kv = h.kv;
 		const m = kv.get(key);
 		if (m === undefined) return null; // a miss, the normal first boot
 		const bad = (why) => { throw new PackStoreError(pk.name + ': ' + why); };
@@ -102,7 +122,10 @@ export function createPackStore({ kv, atomically, id, maxBytes = PACK_STORE_MAX_
 	function write(pk, bytes) {
 		if (!(bytes instanceof Uint8Array) || bytes.length !== pk.bytes || bytes.length < 1) throw new PackStoreError(pk.name + ': not the index length, nothing stored');
 		const key = markerKey(id, pk.name, pk.sha256);
-		const seen = markers();
+		const h = cur();
+		if (!h) return 'off'; // no object storage for this request: not stored
+		const { kv, atomically } = h;
+		const seen = markers(h);
 		if (seen.has(key)) return 'have';
 		const stale = [];
 		const ids = new Map(); // build id -> newest write
@@ -118,7 +141,7 @@ export function createPackStore({ kv, atomically, id, maxBytes = PACK_STORE_MAX_
 		const parts = [];
 		for (let i = 0; i < n; i++) parts.push(Math.min(PACK_PART_BYTES, bytes.length - i * PACK_PART_BYTES));
 		atomically(() => {
-			for (const k of drop) remove(k, seen.get(k));
+			for (const k of drop) remove(kv, k, seen.get(k));
 			for (let i = 0; i < n; i++) kv.put(partKey(id, pk.name, pk.sha256, i), bytes.slice(i * PACK_PART_BYTES, i * PACK_PART_BYTES + parts[i]));
 			kv.put(key, { v: 1, id, name: pk.name, sha: pk.sha256, len: bytes.length, n, parts, at, complete: true });
 		});
@@ -130,38 +153,48 @@ export function createPackStore({ kv, atomically, id, maxBytes = PACK_STORE_MAX_
 	// again: without this a bad pack stays 'have' for good and costs a hash and a budget unit on every boot (pagefeather#3194, 1).
 	function drop(pk) {
 		const key = markerKey(id, pk.name, pk.sha256);
-		const seen = markers();
+		const h = cur();
+		if (!h) return;
+		const { kv, atomically } = h;
+		const seen = markers(h);
 		let v = seen.get(key);
 		if (!v) {
 			const m = kv.get(key);
 			const n = m && typeof m === 'object' && Number.isInteger(m.n) && m.n >= 1 && m.n <= 4096 ? m.n : 4096;
 			v = { id, name: pk.name, sha: pk.sha256, n };
 		}
-		atomically(() => remove(key, v));
+		atomically(() => remove(kv, key, v));
 		seen.delete(key);
 	}
-	function remove(key, v) {
+	function remove(kv, key, v) {
 		for (let i = 0; i < v.n; i++) kv.delete(partKey(v.id, v.name, v.sha, i));
 		kv.delete(key); // the marker last: a cut leaves parts with no marker, which no read trusts
 	}
 	function stats() {
 		let bytes = 0;
 		const ids = new Set();
-		for (const v of markers().values()) { bytes += v.bytes; ids.add(v.id); }
-		return { packs: markers().size, bytes, builds: ids.size };
+		const h = cur();
+		if (!h) return { packs: 0, bytes: 0, builds: 0 };
+		const seen = markers(h);
+		for (const v of seen.values()) { bytes += v.bytes; ids.add(v.id); }
+		return { packs: seen.size, bytes, builds: ids.size };
 	}
 	return { read, write, drop, stats };
 }
 
 // The boot's switch (pagefeather#3176): the store when PACK_STORE=on and this object has the key-value API, else null (off, or off with a loud
 // log when the API is missing). `remote` is the pack index (its id keys the store). PACK_STORE_MAX_MIB raises or lowers the byte cap (1 to 4096).
+// storage: a function that returns the storage of the object serving the request now (pagefeather#3221; read again on every store call),
+// or a storage object (kept as is: tests and callers that have one object for good).
 export function openPackStore(env, storage, remote, log) {
 	if (env.PACK_STORE !== 'on' || !remote) return null;
-	if (!(storage && storage.kv && typeof storage.transactionSync === 'function')) {
-		log({ m: 'pack-store', off: 'this object has no ctx.storage.kv or transactionSync', kv: typeof (storage && storage.kv), txn: typeof (storage && storage.transactionSync) });
+	const getStorage = typeof storage === 'function' ? storage : () => storage;
+	const now = getStorage();
+	if (!(now && now.kv && typeof now.transactionSync === 'function')) {
+		log({ m: 'pack-store', off: 'this object has no ctx.storage.kv or transactionSync', kv: typeof (now && now.kv), txn: typeof (now && now.transactionSync) });
 		return null;
 	}
 	const mib = Number(env.PACK_STORE_MAX_MIB);
 	const maxMib = Number.isInteger(mib) && mib >= 1 && mib <= 4096 ? mib : PACK_STORE_MAX_BYTES / 1048576;
-	return createPackStore({ kv: storage.kv, atomically: (f) => storage.transactionSync(f), id: remote.id, maxBytes: maxMib * 1048576 });
+	return createPackStore({ handle: getStorage, id: remote.id, maxBytes: maxMib * 1048576 });
 }

@@ -21,6 +21,7 @@ export function createPacks() {
 		remoteState: 'none',
 		l1State: 'none',
 		segFiles: new Map(),
+		storage: null, // pagefeather#3221: the storage of the object serving the request now (the pack store reads it per call)
 		materialize: null, // mr1214 (#2151): (path) makes the lazy node of a remote OPcache file now (boot.mjs sets it)
 	};
 }

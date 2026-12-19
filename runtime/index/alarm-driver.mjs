@@ -14,7 +14,7 @@ import { SEND_TIMEOUT_MS, tickMailFor, sendPending } from './email.mjs';
 
 export async function runRuntimeAlarm(workerState) {
 	const {
-		dbState, stats, rt, dropRuntime, sqlMeter, ledgerLog, SPIKE_CRON_GRACE_MS, lfs, cronCtx, boot,
+		dbState, stats, rt, dropRuntime, packs, sqlMeter, ledgerLog, SPIKE_CRON_GRACE_MS, lfs, cronCtx, boot,
 		mailState, PURGE_STATE_KEY, ORIGIN_KEY, deleteFrameR2, undo,
 	} = workerState;
 	// Phase 2 (#185): run due background work (Action Scheduler + WP-Cron) off the request
@@ -27,6 +27,7 @@ export async function runRuntimeAlarm(workerState) {
 		// this.env (always present on the DO) and SITE_ORIGIN (deploy.sh always emits it), with
 		// the persisted origin as a fallback, and gate on the resolved values, not the globals.
 		workerState.ENV = this.env;
+		packs.storage = this.ctx.storage; // pagefeather#3221: the pack store's handle, per alarm (the runtime can outlive the object)
 		// A test seam (CRON_SIMULATE_COLD=1): a real Cloudflare alarm wakes a hibernated DO into a
 		// fresh isolate where the module globals are gone, which no single persistent local isolate
 		// reproduces. Nulling them here makes the local alarm take the same cold path, so the bind
@@ -105,6 +106,7 @@ export async function runRuntimeAlarm(workerState) {
 			const sql = this.env.DB_IN_DO === 'on' ? this.ctx.storage.sql : null;
 			dbState.sqlDb = sql;
 			dbState.sqlStorage = sql ? this.ctx.storage : null;
+			packs.storage = this.ctx.storage; // pagefeather#3221: again before the cron leg boots or reuses the runtime
 			const realTxn = sql && this.env.REAL_TRANSACTIONS !== 'off';
 			if (realTxn) await txnRecover(sql, this.ctx.storage, undo, deleteFrameR2);
 			let cr;

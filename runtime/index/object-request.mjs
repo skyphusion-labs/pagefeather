@@ -43,6 +43,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		OVERFLOW_BUSY_OK_HEADER, handle,
 	} = workerState;
 	mailState.objStorage = this.ctx.storage; // #1057: this object's durable mail store (mailStoreFor decides whether it is the one)
+	packs.storage = this.ctx.storage; // pagefeather#3221: the pack store's handle, per request (the runtime can outlive the object)
 	const env = this.env;
 	workerState.ENV = env;
 	{ const b = lockBoundsFromEnv(env); phpLock.configure({ staleMs: b.staleMs, stallMs: b.stallMs }); } // bd1201 (#1571)
@@ -390,6 +391,7 @@ export async function fetchRuntimeObject(workerState, raw) {
 		const waitMs = Date.now() - tArrive;
 		dbState.sqlDb = sql;
 		dbState.sqlStorage = sql ? this.ctx.storage : null;
+		packs.storage = this.ctx.storage; // pagefeather#3221: again inside the PHP turn, as the database handle
 		const realTxn = sql && env.REAL_TRANSACTIONS !== 'off';
 		// #809's seam, read BEFORE the recovery: the request that turns it off is the one whose recovery succeeds.
 		const uf = undoFailSet(env, spikeOk, req.headers);

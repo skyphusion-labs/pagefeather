@@ -172,6 +172,52 @@ test('#3194 item 1: a stored pack that fails a check is repaired: the next reque
 	assert.equal([...kv.m.keys()].filter((k) => k.startsWith('pfpk-d:')).length, 1);
 });
 
+// pagefeather#3221: the object's storage, as the platform hands it out. When the object is made again (ctx.abort(), a reset) the
+// old handle is dead: every call throws, as workerd does. The rows are the object's, so the new handle sees the same rows.
+function objectStorage(rows) {
+	let dead = false;
+	const die = () => { if (dead) throw new Error('Cannot perform I/O on behalf of a different Durable Object'); };
+	const kv = {
+		get: (k) => (die(), rows.get(k)),
+		put: (k, v) => (die(), rows.put(k, v)),
+		delete: (k) => (die(), rows.delete(k)),
+		*list(o) { die(); yield* rows.list(o); },
+	};
+	return { kv, transactionSync: (f) => (die(), rows.atomically(f)), kill() { dead = true; } };
+}
+
+test('#3221: the object is made again under a runtime that stays: the store follows the new handle (Hit, no Bad, no fetch)', async () => {
+	const { openPackStore } = await import('../pack-store.mjs');
+	const rows = fakeKv();
+	const objects = { now: objectStorage(rows) };
+	// ONE store for the life of the runtime, as boot.mjs opens it; the getter is the per-request handle (packs.storage).
+	const s = openPackStore({ PACK_STORE: 'on' }, () => objects.now, { id: 'b1' }, () => {});
+	const w1 = wired(s); await open(w1.r, 'f0');
+	assert.equal(w1.stats.rfPut, 1, 'request 1 stores the pack');
+	objects.now.kill(); // the old object is gone ...
+	objects.now = objectStorage(rows); // ... and the next request runs on the new one, in the same isolate and runtime
+	const w2 = wired(s); await open(w2.r, 'f0'); await open(w2.r, 'f1');
+	assert.deepEqual(w2.fetched, ['oc-1.zip'], 'the stored pack is read from the new handle; only the new pack is fetched');
+	assert.equal(w2.stats.rfHit, 1);
+	assert.equal(w2.stats.rfBad, 0, 'a dead handle counted 2 Bad per pack (#3212: psBad 88 for 44 packs)');
+	assert.equal(w2.stats.rfPut, 1, 'and the new pack is stored through the new handle');
+	const w3 = wired(s); await open(w3.r, 'f0'); await open(w3.r, 'f1');
+	assert.deepEqual(w3.fetched, []);
+	assert.equal(w3.stats.rfHit, 2);
+});
+
+test('#3221: a request with no object storage (null handle) is a miss and stores nothing, never a Bad', async () => {
+	const { openPackStore } = await import('../pack-store.mjs');
+	const objects = { now: objectStorage(fakeKv()) };
+	const s = openPackStore({ PACK_STORE: 'on' }, () => objects.now, { id: 'b1' }, () => {});
+	objects.now = null;
+	const w = wired(s); await open(w.r, 'f0');
+	assert.deepEqual(w.fetched, ['oc-0.zip']);
+	assert.equal(w.stats.rfBad, 0);
+	assert.equal(w.stats.rfPut, 0);
+	assert.deepEqual(s.stats(), { packs: 0, bytes: 0, builds: 0 });
+});
+
 test('openPackStore: off unless PACK_STORE=on and the index is built; loud when the object has no kv API; cap from PACK_STORE_MAX_MIB', async () => {
 	const { openPackStore } = await import('../pack-store.mjs');
 	const { remoteCounters, storeDeltas } = await import('../index/packs.mjs');
