@@ -23,7 +23,40 @@ export function ocL2Allowed(k) { return !OC_L2_NEVER_GROUPS.includes(ocGroupOf(k
 export function ocGroupOf(k) { const i = k.indexOf(OC_SEP); return i < 0 ? k : k.slice(0, i); }
 export function dbTableOf(sql) { const m = /\b(?:FROM|INTO|UPDATE|JOIN)\s+`?([A-Za-z0-9_]+)`?/i.exec(sql); if (m) return m[1].toLowerCase(); const w = /^\s*([A-Za-z]+)/.exec(sql); return w ? w[1].toLowerCase() : "?"; }
 export function diffCounts(now, was) { const o = {}; for (const k in now) { const dv = now[k] - (was[k] || 0); if (dv) o[k] = dv; } return o; }
-export function ocKvKey(k) { return 'oc:' + encodeURIComponent(k); } // NUL-safe KV key from the pkey
+// pagefeather#3357: the ONE key function of every persistent object-cache store (KV and Redis). A key is
+// oc:<name>@<host>:<encodeURIComponent(pkey)>. The namespace comes only from the deploy-time vars SITE_NAME and the host
+// of SITE_ORIGIN, never from a request header or PHP, and each part is checked by full match here, in the runtime, because
+// not every deploy path validates it. Neither part holds ':' or '*', and encodeURIComponent turns ':' in a key into %3A, so
+// no namespace and key pair equals another site's, and no namespace is a prefix of another (it ends at the first ':'
+// after 'oc:'). An invalid or absent namespace is null: the caller turns L2 off, nothing is repaired or defaulted.
+export const OC_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$/;
+export const OC_HOST_RE = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
+// Upper bound on the life of any persistent entry (N6): a name reused by a new tenant can read an old entry no longer than
+// this, and a set that lands after a drop is gone by it.
+export const OC_L2_TTL_CEILING_S = 86400;
+export const OC_L2_TTL_FLOOR_S = 60; // Workers KV minimum expirationTtl
+let nsMemo = { n: undefined, o: undefined, ns: null };
+export function ocNamespace(env) {
+	const n = env && env.SITE_NAME, o = env && env.SITE_ORIGIN;
+	if (nsMemo.n === n && nsMemo.o === o) return nsMemo.ns;
+	let ns = null;
+	if (typeof n === 'string' && typeof o === 'string' && OC_NAME_RE.test(n)) {
+		let host = '';
+		try { host = new URL(o).hostname; } catch {}
+		if (OC_HOST_RE.test(host)) ns = n + '@' + host;
+	}
+	nsMemo = { n, o, ns };
+	return ns;
+}
+export function ocL2Key(env, k) { const ns = ocNamespace(env); return ns === null ? null : 'oc:' + ns + ':' + encodeURIComponent(k); }
+// The prefix of every L2 key of one group of this site (group 'options' gives oc:<ns>:options%00), for the KV list.
+export function ocL2GroupPrefix(env, group) { const ns = ocNamespace(env); return ns === null ? null : 'oc:' + ns + ':' + encodeURIComponent(group + OC_SEP); }
+// Redis layout: one hash per group. hash = oc:<ns>:<encoded group>, field = the encoded pkey. Both are read from the L2 key.
+export function ocL2HashOf(l2key) { const i = l2key.indexOf('%00'); return i < 0 ? l2key : l2key.slice(0, i); }
+export function ocL2FieldOf(l2key) { return l2key.slice(l2key.indexOf(':', 3) + 1); }
+// True when k is a key of THIS site's namespace: every L2 get, set and delete checks it (SM-18).
+export function ocOwnKey(env, k) { const ns = ocNamespace(env); return ns !== null && typeof k === 'string' && k.startsWith('oc:' + ns + ':'); }
+export function ocL2GroupHash(env, group) { const ns = ocNamespace(env); return ns === null ? null : 'oc:' + ns + ':' + encodeURIComponent(group); }
 export class RunEnded extends Error { constructor() { super('this PHP run was ended by the lock after it made no progress (php-lock stuck, #1571)'); this.runEnded = true; } }
 export const RUN_ENDED_REPLY = JSON.stringify({ ok: false, error: 'this PHP run was ended by the lock (php-lock stuck, #1571)' });
 // The lock's bounds from the site settings (a deployed site keeps the defaults; the e2e shortens them).

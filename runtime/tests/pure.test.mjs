@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { zipSync } from 'fflate';
 import * as pure from '../index/pure.mjs';
 import {
-	tablePrefix, readFailed, OC_SEP, ocGroupOf, dbTableOf, diffCounts, ocKvKey, RunEnded, RUN_ENDED_REPLY,
+	tablePrefix, readFailed, OC_SEP, ocGroupOf, dbTableOf, diffCounts, ocL2Key, RunEnded, RUN_ENDED_REPLY,
 	lockBoundsFromEnv, phpShedResponse, isMediaUpload, newStats, zipEntries, siteRefusal, buildZipIndex,
 	lazyEntryData, lazyEntrySize, domainOfAddress, cleanAlt, disposeRpc, b64encode, b64decode, sqlChanges,
 	sqlParams, sqlRow, quoteId,
@@ -18,9 +18,10 @@ const dec = (b) => new TextDecoder().decode(b);
 
 test('the module exports exactly the moved names', () => {
 	assert.deepEqual(Object.keys(pure).sort(), [
-		'OC_L2_NEVER_GROUPS', 'OC_SEP', 'RUN_ENDED_REPLY', 'RunEnded', 'b64decode', 'b64encode', 'buildZipIndex', 'cleanAlt', 'dbTableOf', 'diffCounts',
-		'disposeRpc', 'domainOfAddress', 'isMediaUpload', 'lazyEntryData', 'lazyEntrySize', 'lockBoundsFromEnv', 'newStats',
-		'ocGroupOf', 'ocKvKey', 'ocL2Allowed', 'phpShedResponse', 'quoteId', 'readFailed', 'siteRefusal', 'sqlChanges', 'sqlParams', 'sqlRow',
+		'OC_HOST_RE', 'OC_L2_NEVER_GROUPS', 'OC_L2_TTL_CEILING_S', 'OC_L2_TTL_FLOOR_S', 'OC_NAME_RE', 'OC_SEP', 'RUN_ENDED_REPLY', 'RunEnded', 'b64decode',
+		'b64encode', 'buildZipIndex', 'cleanAlt', 'dbTableOf', 'diffCounts', 'disposeRpc', 'domainOfAddress', 'isMediaUpload', 'lazyEntryData',
+		'lazyEntrySize', 'lockBoundsFromEnv', 'newStats', 'ocGroupOf', 'ocL2Allowed', 'ocL2FieldOf', 'ocL2GroupHash', 'ocL2GroupPrefix', 'ocL2HashOf',
+		'ocL2Key', 'ocNamespace', 'ocOwnKey', 'phpShedResponse', 'quoteId', 'readFailed', 'siteRefusal', 'sqlChanges', 'sqlParams', 'sqlRow',
 		'tablePrefix', 'zipEntries',
 	]);
 });
@@ -42,11 +43,13 @@ test('readFailed: only a failed SELECT or WITH counts', () => {
 	assert.equal(readFailed(null), false);
 });
 
-test('OC_SEP is NUL; ocGroupOf and ocKvKey read a pkey', () => {
+test('OC_SEP is NUL; ocGroupOf and ocL2Key read a pkey', () => {
 	assert.equal(OC_SEP, '\0');
 	assert.equal(ocGroupOf('options' + OC_SEP + 'siteurl'), 'options');
 	assert.equal(ocGroupOf('nogroup'), 'nogroup');
-	assert.equal(ocKvKey('options' + OC_SEP + 'a b'), 'oc:options%00a%20b');
+	const env = { SITE_NAME: 'shop', SITE_ORIGIN: 'https://shop.example.com' };
+	assert.equal(ocL2Key(env, 'options' + OC_SEP + 'a b'), 'oc:shop@shop.example.com:options%00a%20b');
+	assert.equal(ocL2Key({}, 'options' + OC_SEP + 'a b'), null, 'no namespace, no key');
 });
 
 test('dbTableOf: the table of a statement, lower-cased, else its first word, else ?', () => {

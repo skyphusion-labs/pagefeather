@@ -320,7 +320,7 @@ export const B_DOSQL_DESCRIPTORS = [
   // recomputing from SQLite. index.js ocL2On() turns L2 on from OBJECT_CACHE_L2=on
   // plus the OC_KV binding (the base object cache is already on via PHP_IN_DO +
   // DB_IN_DO). PER-SITE, not a shared platform namespace: the object-cache key
-  // (object-cache-js.php pkey, and index.js ocKvKey) carries NO tenant id, so one
+  // (object-cache-js.php pkey, and runtime ocL2Key) carries NO tenant id, so one
   // shared namespace would cross-serve another site's alloptions. This mirrors
   // approach A's proven per-site OC_KV (wp-wfp-<name>-oc). The resourceCreateOp
   // creates the namespace (idempotent by title) and injects its assigned id into the

@@ -2258,6 +2258,14 @@ jobs:
         # cron leg or the request binds outside the lock, a failed late write logs the object of now.
         working-directory: runtime
         run: bash tests/pack-store-mutations.sh
+      - name: The persistent object cache keeps a site namespace and drops options on every store, mutants (pagefeather#3357, #3358, TM-CC1219)
+        # The fakes of Workers KV and Upstash Redis, then nineteen mutants, each must make its NAMED test not ok: no namespace in the
+        # key, the name alone, the namespace from a header, no name or host validation, a skipped Redis or KV drop, a writer that
+        # keeps dropped keys, a foreign KV key deleted, no TTL ceiling, an open backend set, an unchecked Redis reply, a followed
+        # redirect, a prefix match of the endpoint, a retry after a failure, a flag that outlives the request, an error text in the
+        # log, a silent L2 off, a key built by hand.
+        working-directory: runtime
+        run: bash tests/object-cache-mutations.sh
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
         # The real loader, PHP and attachLazyContents: an open file read half, then other packs, must come
         # back whole with the pin and must NOT without it; a 40,000-call stat storm makes 0 fetches.

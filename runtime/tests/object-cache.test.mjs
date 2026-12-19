@@ -7,7 +7,10 @@ import assert from 'node:assert/strict';
 import { engineSrc } from './engine-src.mjs';
 import { OBJECT_CACHE_BYTES, objectCacheClear, ocReqBegin, ocReqForget, objectCacheDrop, ocCount, ocL2Writer, ocL2On, ocTtlMs, ocStore, objectCacheOp } from '../index/object-cache.mjs';
 import { httpHop } from '../index/http-op.mjs';
-import { OC_L2_NEVER_GROUPS, ocKvKey } from '../index/pure.mjs';
+import { OC_L2_NEVER_GROUPS, ocL2Key } from '../index/pure.mjs';
+
+// pagefeather#3357: L2 needs a site namespace, from SITE_NAME and the host of SITE_ORIGIN.
+const SITE = { SITE_NAME: 'shop', SITE_ORIGIN: 'https://shop.example.com' };
 
 const newOc = () => ({ objectCache: new Map(), objectCacheBytes: 0, objectCacheCap: OBJECT_CACHE_BYTES, ocReq: null, ocCtx: null, ocL2W: null, ocvMissLogged: false });
 const newStats = () => ({ ocCalls: 0, ocHits: 0, ocGroups: {}, l2N: 0, l2Ms: 0, l2Hits: 0 });
@@ -40,7 +43,7 @@ test('an oversized replacement invalidates the old value in both cache layers', 
 		const oc = newOc(), store = kv(), waits = [];
 		oc.ocCtx = { waitUntil: (p) => waits.push(p) };
 		oc.objectCacheCap = 64;
-		const getEnv = () => l2 ? { OC_KV: store, OBJECT_CACHE_L2: 'on' } : {};
+		const getEnv = () => l2 ? { ...SITE, OC_KV: store, OBJECT_CACHE_L2: 'on' } : {};
 		const options = { oc, getEnv };
 		const key = 'g:x';
 		assert.deepEqual(await run({ op: 'set', k: key, v: 'old', ttl: 0 }, options), { ok: true });
@@ -64,14 +67,14 @@ test('an oversized replacement cancels only the matching deferred L2 write', asy
 		defer(fn, hold, key) { deferred.push({ fn, key }); return true; },
 		cancelDeferred(matches) { deferred = deferred.filter(({ key }) => !matches(key)); },
 	};
-	const options = { oc, getEnv: () => ({ OC_KV: store, OBJECT_CACHE_L2: 'on' }), getUndoLog: () => undo };
+	const options = { oc, getEnv: () => ({ ...SITE, OC_KV: store, OBJECT_CACHE_L2: 'on' }), getUndoLog: () => undo };
 	await run({ op: 'set', k: 'g:x', v: 'old', ttl: 0 }, options);
 	await run({ op: 'set', k: 'g:y', v: 'keep', ttl: 0 }, options);
 	assert.deepEqual(await run({ op: 'set', k: 'g:x', v: 'x'.repeat(32), ttl: 0 }, options), { ok: false });
 	await Promise.all(waits);
 	for (const { fn } of deferred) await fn();
 	const puts = store.calls.filter(([op]) => op === 'put').map(([, key]) => key);
-	assert.deepEqual(puts, ['oc:' + encodeURIComponent('g:y')]);
+	assert.deepEqual(puts, [ocL2Key(SITE, 'g:y')]);
 });
 
 test('cap: a lower cap evicts the oldest first; ocReqBegin restores the default cap', async () => {
@@ -131,7 +134,7 @@ test('ocReqForget: a request that wrote keys takes them back and poisons its hel
 test('the L2 gate: ON writes through the KV writer by the request ctx; OFF and a missing env touch no KV', async () => {
 	const oc = newOc(), stats = newStats(); const K = kv(); const waits = [];
 	oc.ocCtx = { waitUntil: (p) => waits.push(p) };
-	const on = { OC_KV: K, OBJECT_CACHE_L2: 'on' };
+	const on = { ...SITE, OC_KV: K, OBJECT_CACHE_L2: 'on' };
 	await run({ op: 'set', k: 'options:x', v: 'v', ttl: 120 }, { oc, stats, getEnv: () => on });
 	await Promise.all(waits);
 	assert.ok(K.calls.some((c) => c[0] === 'put'), 'a set wrote through');
@@ -142,18 +145,17 @@ test('the L2 gate: ON writes through the KV writer by the request ctx; OFF and a
 	const oc3 = newOc(); oc3.ocCtx = { waitUntil: (p) => waits.push(p) };
 	assert.deepEqual(await run({ op: 'set', k: 'options:x', v: 'v', ttl: 120 }, { oc: oc3, getEnv: () => undefined }), { ok: true }, 'a missing env reads as L2 off, not an error');
 	assert.equal(ocL2On(undefined), false);
-	assert.equal(ocL2On({ OBJECT_CACHE_L2: 'on' }), false, 'on without the binding');
+	assert.equal(ocL2On({ ...SITE, OBJECT_CACHE_L2: 'on' }), false, 'on without the binding');
 	assert.equal(ocL2On(on), true);
 });
 
 test('an L2 get hit warms L1 and counts; the env is read through the accessor at the point of use', async () => {
 	const oc = newOc(), stats = newStats(); const K = kv();
-	const env = { OC_KV: K, OBJECT_CACHE_L2: 'on' };
+	const env = { ...SITE, OC_KV: K, OBJECT_CACHE_L2: 'on' };
 	await run({ op: 'set', k: 'options:y', v: 'VV', ttl: 120 }, { oc: Object.assign(newOc(), { ocCtx: { waitUntil: () => {} } }), getEnv: () => env });
 	for (const [k, v] of [...K.m]) K.m.set(k, v);
 	// seed KV directly under the writer's key, then read it from a cold oc
-	const { ocKvKey } = await import('../index/pure.mjs');
-	K.m.set(ocKvKey('options:z'), 'ZZ');
+	K.m.set(ocL2Key(SITE, 'options:z'), 'ZZ');
 	let cur = { OBJECT_CACHE_L2: 'off' };
 	const getEnv = () => cur;
 	assert.deepEqual(await run({ op: 'get', k: ['options:z'] }, { oc, stats, getEnv }), { v: [null] }, 'L2 off at the first read');
@@ -168,7 +170,7 @@ test('the undo log is read live through its accessor: touch on set and del, defe
 	let undo = { touch: (k) => touched.push(k), pluginStatusHeld: () => false, cancelDeferred() {}, defer: (fn) => { deferred.push(fn); return true; } };
 	const getUndoLog = () => undo;
 	oc.ocCtx = { waitUntil: () => {} };
-	const getEnv = () => ({ OC_KV: kv(), OBJECT_CACHE_L2: 'on' });
+	const getEnv = () => ({ ...SITE, OC_KV: kv(), OBJECT_CACHE_L2: 'on' });
 	await run({ op: 'set', k: 'options:u', v: 'v', ttl: 120 }, { oc, getEnv, getUndoLog });
 	assert.deepEqual(touched, ['options:u']);
 	assert.equal(deferred.length, 1, 'the L2 set is held by the frame until it is kept');
@@ -245,8 +247,8 @@ test('#2646: identity groups never reach L2: no KV put, and a get never reads a 
 		const key = group + '\0' + 'wp_' + '7';
 		const oc = newOc(), store = staleKv(), waits = [];
 		oc.ocCtx = { waitUntil: (p) => waits.push(p) };
-		const options = { oc, getEnv: () => ({ OC_KV: store, OBJECT_CACHE_L2: 'on' }) };
-		store.m.set(ocKvKey(key), 'STALE'); // an old copy in KV, as after a login whose delete has not landed
+		const options = { oc, getEnv: () => ({ ...SITE, OC_KV: store, OBJECT_CACHE_L2: 'on' }) };
+		store.m.set(ocL2Key(SITE, key), 'STALE'); // an old copy in KV, as after a login whose delete has not landed
 		await run({ op: 'set', k: key, v: 'FRESH', ttl: 0 }, options);
 		await Promise.all(waits.splice(0));
 		assert.equal(store.calls.filter((c) => c[0] === 'put').length, 0, group + ': no KV put');
@@ -261,7 +263,7 @@ test('#2646: the list holds the groups that carry sessions, logins and capabilit
 	for (const g of ['users', 'user_meta', 'userlogins', 'useremail', 'usernicename', 'userslugs']) assert.ok(OC_L2_NEVER_GROUPS.includes(g), g);
 	const oc = newOc(), store = staleKv(), waits = [];
 	oc.ocCtx = { waitUntil: (p) => waits.push(p) };
-	const options = { oc, getEnv: () => ({ OC_KV: store, OBJECT_CACHE_L2: 'on' }) };
+	const options = { oc, getEnv: () => ({ ...SITE, OC_KV: store, OBJECT_CACHE_L2: 'on' }) };
 	await run({ op: 'set', k: 'posts\0wp_1', v: 'P', ttl: 0 }, options);
 	await Promise.all(waits.splice(0));
 	assert.equal(store.calls.filter((c) => c[0] === 'put').length, 1);

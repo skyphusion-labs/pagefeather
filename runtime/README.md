@@ -104,7 +104,8 @@ WooCommerce is in the build (`WOO_VERSION` in `build.sh`). `tests/woo.py` runs a
 | `index/pure.mjs` | Helpers with no state: zip index and entry reads, base64, SQL parameter and row helpers, and small parsers. |
 | `index/email.mjs` | Outbound mail: the `EMAIL` send, the retry store, the mail queue and the mail tick. State: `mailState`. |
 | `index/page-cache.mjs` | Page cache headers, versioned page requests and the purge schedule. State: `purge`. |
-| `index/object-cache.mjs` | The WordPress object cache for PHP, in the isolate, with an optional KV tier (`OC_KV`). State: `oc`. |
+| `index/object-cache.mjs` | The WordPress object cache for PHP, in the isolate, with an optional KV tier (`OC_KV`). State: `oc`. The persistent tier (L2) is KV or Upstash Redis; see "Persistent object cache" below. |
+| `index/redis-object-cache.mjs` | The Upstash Redis REST client for that tier: one hash per group, HSETEX, HGET, HDEL, DEL. Coded errors only. |
 | `index/lazy-fs.mjs` | Unzips WordPress files into PHP's memory when PHP first reads them. State: `lfs`. |
 | `index/packs.mjs` | The boot pack, the remote OPcache packs and the site packs, fetched on demand under a per-request budget. State: `packs`. |
 | `index/db-bridge.mjs` | Runs PHP's SQL on the object's SQLite, the undo log of real transactions, the dump and import of a site, and the fault seams. State: `dbState`, `fault`. |
@@ -123,3 +124,25 @@ A test that reads the engine source reads `index.js` and every `index/*.mjs` tog
 | Refuses unknown pragmas | Answers the driver's empty-result pragma locally. |
 | Has no SQL transactions | Accepts BEGIN, COMMIT, SAVEPOINT, RELEASE without sending them. A ROLLBACK undoes nothing. |
 | Cannot run PHP functions | `php/d1-dialect.php` rewrites them to plain SQLite, or computes them in PHP when the arguments are constant. |
+
+## Persistent object cache (pagefeather#3357, pagefeather#3358)
+
+The in-isolate object cache (L1) has an optional persistent tier (L2). It is on only when `OBJECT_CACHE_L2` is `on`.
+
+| Var | Meaning |
+| --- | --- |
+| `OBJECT_CACHE_BACKEND` | Unset or `kv`: the `OC_KV` binding. `redis`: Upstash Redis REST (`UPSTASH_REDIS_REST_URL`, secret `UPSTASH_REDIS_REST_TOKEN`). Any other value turns L2 off and logs `oc-l2-off` with code `backend`. No deploy path renders this var or the Upstash names; set them by hand. |
+| `SITE_NAME`, `SITE_ORIGIN` | The site namespace. Every L2 key is `oc:<SITE_NAME>@<host of SITE_ORIGIN>:<encoded key>`. Both come from deploy-time vars only, never from a header or PHP, and both are full-match validated. Missing or invalid: L2 is off for reads, writes, deletes and the options drop, with one `oc-l2-off` line (code `namespace`) per isolate. |
+
+Redis layout: one hash per group (`oc:<ns>:<encoded group>`), one field per key, a TTL per field (HSETEX). Dropping the options group is one `DEL`, whatever the number of keys. There is no SCAN.
+
+Every persistent write has a TTL of at most `OC_L2_TTL_CEILING_S` (86400 s, a constant in `index/pure.mjs`) and at least 60 s (the KV minimum).
+
+When a plugin or an option write changes options, `dropOptionsGroup` drops the options group on every bound store: KV (list and delete by this site's prefix) and Redis (`DEL`). One failing store is logged with a fixed code (no key, URL or token) and does not skip the other.
+
+**Migration.** The KV key format changed (it now carries the site namespace), so old KV entries go cold and expire. No data is lost: it is a cache. `worker add` on Workers Paid turns L2 on by default (`deploy/provision/standalone.mjs`); a site that has no `SITE_NAME` or no valid `SITE_ORIGIN` loses L2 and logs one `oc-l2-off` line until the vars are set.
+
+**Limits.**
+- One Redis database may serve several sites, but the token is not per site: a holder of the token can read and write every site's cache. A cache write is code-execution grade in WordPress (a cached value can be a serialised object). Give each trust domain its own database.
+- A site name that is reused (a deleted site, then a new site with the same name and origin host) can read the old site's entries until the TTL ceiling passes.
+- After one Redis failure in a request, no more Redis calls are made in that request. The options drop is the one exception: it is one bounded call, and skipping it would serve stale options.
