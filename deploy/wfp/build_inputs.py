@@ -25,7 +25,7 @@ _snapshots/:
     build_inputs.py tree-put <bucket> <key> <tar.gz>           write and read back (size)
     build_inputs.py tree-get <bucket> <key> <out dir>          into <out dir>/wp-content
     build_inputs.py exports <record.json> <wp-content dir>     the shell lines that set the inputs
-    build_inputs.py manifest-read <record.json> <settings.json>
+    build_inputs.py manifest-read <record.json> <settings.json> <site> <database-ref>
                                                               read and verify an enrolled inventory
     build_inputs.py manifest-attach <record.json> <manifest.json>
                                                               print a record with the inventory attached
@@ -147,6 +147,9 @@ def safe_extract(blob, outdir):
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd in ("manifest-retain", "manifest-carry"):
+        if cmd == "manifest-carry" and len(argv) != 7:
+            print("build inputs: manifest-carry requires site and database reference", file=sys.stderr)
+            return 2
         import package_manifest
         try:
             with open(argv[2]) as f:
@@ -159,13 +162,19 @@ def main(argv):
             else:
                 with open(argv[4]) as f:
                     settings = json.load(f)
-                current = package_manifest.carry_forward(previous, current, settings)
+                current = package_manifest.carry_forward(previous, current, settings, argv[5], argv[6])
             print(json.dumps(current, sort_keys=True))
             return 0
-        except (ValueError, OSError, IndexError) as e:
+        except (OSError, TypeError, AttributeError, RecursionError, IndexError):
+            print("build inputs: invalid or unreadable manifest record", file=sys.stderr)
+            return 2
+        except ValueError as e:
             print("build inputs: " + str(e), file=sys.stderr)
             return 2
     if cmd in ("manifest-read", "manifest-attach"):
+        if len(argv) != (6 if cmd == "manifest-read" else 4):
+            print("build inputs: invalid manifest command arguments", file=sys.stderr)
+            return 2
         # The script also runs with python3 -I, so use the explicit module path.
         import package_manifest
         try:
@@ -173,11 +182,14 @@ def main(argv):
                 record = json.load(f)
             with open(argv[3]) as f:
                 other = json.load(f)
-            result = (package_manifest.restore(record, other) if cmd == "manifest-read"
+            result = (package_manifest.restore(record, other, argv[4], argv[5]) if cmd == "manifest-read"
                       else package_manifest.attach(record, other))
             print(json.dumps(result, sort_keys=True))
             return 0
-        except (ValueError, OSError, IndexError) as e:
+        except (OSError, TypeError, AttributeError, RecursionError, IndexError):
+            print("build inputs: invalid or unreadable manifest record", file=sys.stderr)
+            return 2
+        except ValueError as e:
             print("build inputs: " + str(e), file=sys.stderr)
             return 2
     if cmd == "env-json":

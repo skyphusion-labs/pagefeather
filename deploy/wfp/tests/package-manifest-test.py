@@ -10,7 +10,15 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from package_manifest import attach, carry_forward, digest, enroll, plan, restore, validate, verify_release, enroll_verified
+from package_manifest import attach, carry_forward as carry_record, digest, enroll, plan, restore as restore_record, validate, verify_release, enroll_verified
+
+
+def restore(record, settings, db="db"):
+    return restore_record(record, settings, "example", db)
+
+
+def carry_forward(previous, current, settings):
+    return carry_record(previous, current, settings, "example", "db")
 
 
 def package(kind, slug, **extra):
@@ -74,11 +82,11 @@ class ManifestTest(unittest.TestCase):
         settings = dict(v=1, settings={"PHP_INI": "memory"}, secrets=["TURNSTILE_SECRET"])
         manifest = enroll("example", build, settings, "db-1", "release-1", "7.2", fixture()["packages"])
         stored = attach(build, manifest)
-        self.assertEqual(restore(stored, settings), manifest)
+        self.assertEqual(restore(stored, settings, "db-1"), manifest)
         self.assertNotIn("package_manifest", build)
         stored["inputs"]["WOO_ACTIVE"] = "0"
         with self.assertRaisesRegex(ValueError, "changed"):
-            restore(stored, settings)
+            restore(stored, settings, "db-1")
 
     def test_release_inventory_includes_builtin_and_mu(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -122,6 +130,204 @@ class ManifestTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
                 verify_release(site, packages, archives)
 
+    def test_source_reference_does_not_store_url_credentials(self):
+        refused = (
+            "https://user:example@storage.invalid/alpha.zip",
+            "s3://bucket/a.zip?X-Amz-Signature=example",
+            "user:example@storage.invalid/a.zip",
+            "//user:example@storage.invalid/a.zip",
+            "storage.invalid/a.zip?X-Amz-Signature=example",
+            "https://storage.invalid/a.zip;sig=example",
+            "private:alpha?signature=example",
+            "private:alpha#fragment",
+            "private:alpha;sig=example",
+            "private:user@example",
+            "https://storage.invalid/a.zip#fragment",
+            "https://storage.invalid/a%40b.zip",
+            "file:///etc/passwd",
+            "../../../etc/passwd",
+            "/etc/passwd",
+            "private:alpha\n",
+            "private:",
+            " https://storage.invalid/a.zip",
+        )
+        for source in refused:
+            with self.subTest(source=source):
+                base = fixture()
+                base["packages"][0]["source"] = source
+                with self.assertRaisesRegex(ValueError, "source reference"):
+                    validate(base)
+        for source in ("private:alpha", "local:alpha", "https://storage.invalid/packages/alpha-1.zip"):
+            with self.subTest(source=source):
+                base = fixture()
+                base["packages"][0]["source"] = source
+                self.assertEqual(validate(base), base)
+
+    def test_manifest_rejects_unknown_fields_and_unsafe_identifiers(self):
+        cases = {
+            "manifest field": lambda m: m.update(token="synthetic"),
+            "database field": lambda m: m["database"].update(password="synthetic"),
+            "package field": lambda m: m["packages"][0].update(token="synthetic"),
+            "database reference": lambda m: m["database"].update(ref="mysql://user:synthetic@db.invalid/wp"),
+            "package version": lambda m: m["packages"][0].update(version="https://h.invalid/a.zip?sig=synthetic"),
+            "wordpress": lambda m: m.update(wordpress="https://u:synthetic@h.invalid/wp.zip"),
+            "site": lambda m: m.update(site="example/other"),
+            "release": lambda m: m.update(base_release="r1;sig=synthetic"),
+            "engine": lambda m: m.update(engine="engine\nsynthetic"),
+        }
+        for label, change in cases.items():
+            with self.subTest(case=label):
+                base = fixture()
+                change(base)
+                with self.assertRaises(ValueError) as error:
+                    validate(base)
+                self.assertNotIn("synthetic", str(error.exception))
+        self.assertEqual(validate(fixture()), fixture())
+
+    def test_recovery_binds_expected_site_and_database(self):
+        build = dict(v=1, inputs=dict(PLUGINS="", THEMES="", IMPORT_PLUGINS="",
+                                     IMPORT_THEMES="", IMPORT_MU_PLUGINS="",
+                                     WOO_ACTIVE="", SUITE="", THEME_SUITE=""),
+                     engine="engine-1", build="r1")
+        settings = dict(v=1, settings={}, secrets=[])
+        base = enroll("example", build, settings, "db", "r1", "wp", [])
+        saved = attach(build, base)
+        self.assertEqual(restore_record(saved, settings, "example", "db"), base)
+        for site, db in (("other", "db"), ("example", "other"), ("", "db"), ("example", "")):
+            with self.subTest(site=site, db=db):
+                with self.assertRaisesRegex(ValueError, "site|database"):
+                    restore_record(saved, settings, site, db)
+        with tempfile.TemporaryDirectory() as tmp:
+            record = pathlib.Path(tmp) / "inputs.json"
+            config = pathlib.Path(tmp) / "settings.json"
+            record.write_text(json.dumps(saved))
+            config.write_text(json.dumps(settings))
+            script = pathlib.Path(__file__).resolve().parents[1] / "build_inputs.py"
+            result = subprocess.run(["python3", "-I", str(script), "manifest-read",
+                                     str(record), str(config), "other", "db"],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("site or database", result.stderr)
+
+    def test_manifest_read_refuses_malformed_records_without_path_details(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            record = root / "record.json"
+            settings = root / "settings.json"
+            settings.write_text("{}")
+            script = pathlib.Path(__file__).resolve().parents[1] / "build_inputs.py"
+            for value in ("null", "[]", "{", None):
+                with self.subTest(value=value):
+                    if value is not None:
+                        record.write_text(value)
+                    path = record if value is not None else root / "synthetic-private-name"
+                    result = subprocess.run(["python3", "-I", str(script), "manifest-read",
+                                             str(path), str(settings), "example", "db"],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, "")
+                    self.assertNotIn("synthetic-private-name", result.stderr)
+                    self.assertNotIn(str(root), result.stderr)
+
+    def test_recovery_replays_shared_changes_from_saved_record(self):
+        fixture_path = pathlib.Path(__file__).resolve().parents[3] / "tests/integration/fixtures/package-preview-v1.json"
+        shared = json.loads(fixture_path.read_text())
+        inputs = dict(PLUGINS="", THEMES="parent", IMPORT_PLUGINS="",
+                      IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="1",
+                      SUITE="", THEME_SUITE="")
+        build = dict(v=1, inputs=inputs, engine="engine-1", build="release-1",
+                     tree="", content_id="", written="old")
+        settings = dict(v=1, settings={"PHP_INI": "memory"}, secrets=[])
+        base = enroll("example", build, settings, "db-1", "release-1", "7.2",
+                      shared["manifest"]["packages"])
+        expected = plan(base, digest(base), shared["changes"])
+        with tempfile.TemporaryDirectory() as tmp:
+            record = pathlib.Path(tmp) / "inputs.json"
+            config = pathlib.Path(tmp) / "settings.json"
+            record.write_text(json.dumps(attach(build, base)))
+            config.write_text(json.dumps(settings))
+            script = pathlib.Path(__file__).resolve().parents[1] / "build_inputs.py"
+            result = subprocess.run(["python3", "-I", str(script), "manifest-read",
+                                     str(record), str(config), "example", "db-1"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            recovered = json.loads(result.stdout)
+            self.assertEqual(recovered, base)
+            self.assertEqual(plan(recovered, digest(recovered), shared["changes"]), expected)
+            self.assertEqual(expected["changes"], shared["expected_changes"])
+            changed = dict(recovered, base_release="release-2")
+            with self.assertRaisesRegex(ValueError, "stale"):
+                plan(changed, expected["base_revision"], shared["changes"])
+
+    def test_recovery_rejects_incomplete_and_mismatched_release(self):
+        inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="",
+                      IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="",
+                      SUITE="", THEME_SUITE="")
+        build = dict(v=1, inputs=inputs, engine="", build="r1")
+        settings = dict(v=1, settings={}, secrets=[])
+        base = enroll("example", build, settings, "db", "r1", "wp", [package("plugin", "alpha")])
+        incomplete = copy.deepcopy(base)
+        del incomplete["build_inputs"]["inputs"]["THEMES"]
+        saved = attach(incomplete["build_inputs"], incomplete)
+        with self.assertRaisesRegex(ValueError, "inputs"):
+            restore(saved, settings)
+        stale = dict(base, base_release="r0")
+        with self.assertRaisesRegex(ValueError, "release"):
+            restore(attach(build, stale), settings)
+        self.assertEqual(restore(attach(build, base), settings), base)
+
+    def test_recovery_requires_build_release(self):
+        build = dict(v=1, inputs=dict(PLUGINS="", THEMES="", IMPORT_PLUGINS="",
+                                     IMPORT_THEMES="", IMPORT_MU_PLUGINS="",
+                                     WOO_ACTIVE="", SUITE="", THEME_SUITE=""),
+                     engine="", build="r1")
+        settings = dict(v=1, settings={}, secrets=[])
+        base = enroll("example", build, settings, "db", "r1", "wp", [])
+        self.assertEqual(restore(attach(build, base), settings), base)
+        missing = dict(build)
+        del missing["build"]
+        changed = dict(base, build_inputs=missing)
+        with self.assertRaisesRegex(ValueError, "build release required"):
+            restore(attach(missing, changed), settings)
+
+    def test_recovery_rejects_changed_engine(self):
+        build = dict(v=1, inputs=dict(PLUGINS="", THEMES="", IMPORT_PLUGINS="",
+                                     IMPORT_THEMES="", IMPORT_MU_PLUGINS="",
+                                     WOO_ACTIVE="", SUITE="", THEME_SUITE=""),
+                     engine="engine-1", build="r1")
+        settings = dict(v=1, settings={}, secrets=[])
+        base = enroll("example", build, settings, "db", "r1", "wp", [])
+        self.assertEqual(restore(attach(build, base), settings), base)
+        changed = dict(base, engine="engine-2")
+        with self.assertRaisesRegex(ValueError, "engine changed"):
+            restore(attach(build, changed), settings)
+
+    def test_recovery_requires_original_archive_not_site_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            original = root / "alpha.zip"
+            snapshot = root / "site.zip"
+            with zipfile.ZipFile(original, "w") as z:
+                z.writestr("alpha/main.php", "original")
+            with zipfile.ZipFile(snapshot, "w") as z:
+                z.writestr("wordpress/wp-content/plugins/alpha/main.php", "original")
+            pkg = dict(package("plugin", "alpha"), sha256=hashlib.sha256(original.read_bytes()).hexdigest())
+            key = ("plugin", "alpha")
+            self.assertTrue(verify_release(snapshot, [pkg], {key: original}))
+            original.unlink()
+            with self.assertRaisesRegex(ValueError, "original archive required"):
+                verify_release(snapshot, [pkg], {key: original})
+            with self.assertRaisesRegex(ValueError, "original archive required"):
+                verify_release(snapshot, [pkg], {})
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                verify_release(snapshot, [pkg], {key: snapshot})
+            with self.assertRaisesRegex(ValueError, "original archive required"):
+                verify_release(snapshot, [pkg], {key: root})
+            from unittest.mock import patch
+            with patch("package_manifest.open", side_effect=PermissionError("synthetic"), create=True):
+                with self.assertRaisesRegex(ValueError, "original archive required"):
+                    verify_release(snapshot, [pkg], {key: original})
+
     def test_carry_forward_only_unchanged_inputs(self):
         inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="",
                       IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="",
@@ -146,7 +352,7 @@ class ManifestTest(unittest.TestCase):
         inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="",
                       IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="",
                       SUITE="", THEME_SUITE="")
-        build = dict(v=1, inputs=inputs, engine="engine-1")
+        build = dict(v=1, inputs=inputs, engine="engine-1", build="release")
         settings = dict(v=1, settings={}, secrets=[])
         manifest = enroll("example", build, settings, "db", "release", "wp",
                           [package("plugin", "alpha")])
@@ -157,8 +363,10 @@ class ManifestTest(unittest.TestCase):
                 return str(path)
 
             def run(command, first, second):
-                return subprocess.run(["python3", "-I", str(script), command, first, second],
-                                      text=True, capture_output=True)
+                args = ["python3", "-I", str(script), command, first, second]
+                if command == "manifest-read":
+                    args += ["example", "db"]
+                return subprocess.run(args, text=True, capture_output=True)
 
             b = save("build.json", build)
             m = save("manifest.json", manifest)
@@ -173,7 +381,7 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(stale_retained.returncode, 2)
             self.assertIn("changed", stale_retained.stderr)
             carried = subprocess.run(["python3", "-I", str(script), "manifest-carry", attached,
-                                      retained_path, save("settings.json", settings)],
+                                      retained_path, save("settings.json", settings), "example", "db"],
                                      text=True, capture_output=True)
             self.assertEqual(carried.returncode, 0, carried.stderr)
             self.assertEqual(json.loads(carried.stdout)["package_manifest"]["manifest"]["base_release"], "next")
@@ -224,7 +432,7 @@ class ManifestTest(unittest.TestCase):
     def test_incomplete_and_parent(self):
         base = fixture()
         del base["database"]
-        with self.assertRaisesRegex(ValueError, "database"):
+        with self.assertRaisesRegex(ValueError, "manifest shape"):
             validate(base)
         base = fixture()
         with self.assertRaisesRegex(ValueError, "parent"):

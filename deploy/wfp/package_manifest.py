@@ -17,21 +17,32 @@ def digest(value):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def identifier(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,256}", value) is not None
+
+
 def validate(manifest):
-    if not isinstance(manifest, dict) or manifest.get("version") != 1:
-        raise ValueError("unsupported manifest version")
+    fields = {"version", "site", "base_release", "engine", "wordpress",
+              "build_inputs", "settings", "database", "packages"}
+    if not isinstance(manifest, dict) or set(manifest) != fields or manifest.get("version") != 1:
+        raise ValueError("unsupported manifest shape or version")
     for field in ("site", "base_release", "engine", "wordpress"):
-        if not isinstance(manifest.get(field), str) or not manifest[field]:
-            raise ValueError("missing " + field)
+        if not identifier(manifest[field]):
+            raise ValueError("invalid " + field)
     for field in ("build_inputs", "settings", "database"):
-        if not isinstance(manifest.get(field), dict):
+        if not isinstance(manifest[field], dict):
             raise ValueError("missing " + field)
-    if not isinstance(manifest.get("packages"), list):
+    if set(manifest["database"]) != {"ref"} or not identifier(manifest["database"]["ref"]):
+        raise ValueError("invalid database reference")
+    if not isinstance(manifest["packages"], list):
         raise ValueError("missing packages")
     seen = set()
     for package in manifest["packages"]:
-        if not isinstance(package, dict):
+        if (not isinstance(package, dict)
+                or set(package) - {"kind", "slug", "version", "source", "sha256", "parent"}):
             raise ValueError("invalid package")
+        if not identifier(package.get("version")):
+            raise ValueError("invalid package version")
         kind, slug = package.get("kind"), package.get("slug")
         if kind not in ("plugin", "theme", "mu-plugin") or not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*(?:\.php)?", slug):
             raise ValueError("invalid package identity")
@@ -41,6 +52,19 @@ def validate(manifest):
         for field in ("version", "source"):
             if not isinstance(package.get(field), str) or not package[field]:
                 raise ValueError("missing package " + field)
+        source = package["source"]
+        # Accept only stable opaque IDs or plain HTTPS paths. Never echo the
+        # supplied source in errors, since a rejected value may contain a secret.
+        opaque = re.fullmatch(r"(?:private|local):[a-z0-9][a-z0-9_-]*(?:\.php)?", source)
+        https = re.fullmatch(r"https://([A-Za-z0-9.-]+)/([A-Za-z0-9._~/-]+)", source)
+        if https:
+            host, path = https.groups()
+            labels = host.split(".")
+            https = (all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                         for label in labels)
+                     and all(part not in ("", ".", "..") for part in path.split("/")))
+        if not opaque and not https:
+            raise ValueError("invalid package source reference")
         if not isinstance(package.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", package["sha256"]):
             raise ValueError("invalid package sha256")
         if "parent" in package and (kind != "theme" or not isinstance(package["parent"], str) or not package["parent"]):
@@ -141,27 +165,43 @@ def attach(build_record, manifest):
     return original
 
 
-def restore(build_record, settings_record):
+def restore(build_record, settings_record, expected_site, expected_database_ref):
     """Read an attached inventory and reject stale surrounding records."""
+    if not isinstance(build_record, dict):
+        raise ValueError("invalid build record")
+    if not identifier(expected_site) or not identifier(expected_database_ref):
+        raise ValueError("expected site and database reference required")
     original = copy.deepcopy(build_record)
     entry = original.pop("package_manifest", None)
-    if not isinstance(entry, dict) or "manifest" not in entry:
+    if not isinstance(entry, dict) or set(entry) != {"manifest", "revision"}:
         raise ValueError("site requires enrollment")
     manifest = validate(entry["manifest"])
+    if manifest["site"] != expected_site or manifest["database"]["ref"] != expected_database_ref:
+        raise ValueError("site or database reference changed")
     if digest(manifest) != entry.get("revision"):
         raise ValueError("manifest revision mismatch")
     if manifest["build_inputs"] != original or manifest["settings"] != settings_record:
         raise ValueError("site records changed")
+    # A matching hash does not establish that the saved record is complete.
+    # Reuse the original-input checks before allowing a recovered preview.
+    if not isinstance(original.get("build"), str) or not original["build"]:
+        raise ValueError("recorded build release required")
+    if manifest["base_release"] != original.get("build"):
+        raise ValueError("recorded release changed")
+    if manifest["engine"] != (original.get("engine") or "npm"):
+        raise ValueError("recorded engine changed")
+    enroll(manifest["site"], original, settings_record, manifest["database"].get("ref"),
+           manifest["base_release"], manifest["wordpress"], manifest["packages"])
     return copy.deepcopy(manifest)
 
 
-def carry_forward(previous, current, settings_record):
+def carry_forward(previous, current, settings_record, expected_site, expected_database_ref):
     """Carry an inventory to a new build only when its recorded inputs match.
 
     A changed build needs a newly verified inventory. The caller retains the
     previous record for recovery and decides when to persist the result.
     """
-    manifest = restore(previous, settings_record)
+    manifest = restore(previous, settings_record, expected_site, expected_database_ref)
     original = copy.deepcopy(previous)
     original.pop("package_manifest", None)
     if not isinstance(current, dict) or current.get("v") != 1:
@@ -212,30 +252,37 @@ def verify_release(site_zip, packages, archives):
             expected.add(key)
             if key not in archives:
                 raise ValueError("original archive required: " + slug)
-            with open(archives[key], "rb") as f:
-                if file_hash(f) != package["sha256"]:
-                    raise ValueError("archive digest mismatch: " + slug)
-            prefix = "wordpress/wp-content/" + roots[kind] + "/" + slug
-            actual = {n[len(prefix):]: info for n, info in files.items()
-                      if n == prefix or n.startswith(prefix + "/")}
-            with zipfile.ZipFile(archives[key]) as archive:
-                original = {}
-                for info in archive.infolist():
-                    if info.is_dir():
-                        continue
-                    n = info.filename
-                    if n != slug and not n.startswith(slug + "/"):
-                        raise ValueError("unexpected package root: " + slug)
-                    relative = n[len(slug):]
-                    if relative in original:
-                        raise ValueError("duplicate package entry: " + slug)
-                    original[relative] = info
-                if not original or set(original) != set(actual):
-                    raise ValueError("release files differ: " + slug)
-                for relative, info in original.items():
-                    with archive.open(info) as a, site.open(actual[relative]) as b:
-                        if file_hash(a) != file_hash(b):
-                            raise ValueError("release content differs: " + slug)
+            try:
+                # Hash and compare the same open file. Do not reopen its path.
+                with open(archives[key], "rb") as original_file:
+                    if file_hash(original_file) != package["sha256"]:
+                        raise ValueError("archive digest mismatch: " + slug)
+                    original_file.seek(0)
+                    prefix = "wordpress/wp-content/" + roots[kind] + "/" + slug
+                    actual = {n[len(prefix):]: info for n, info in files.items()
+                              if n == prefix or n.startswith(prefix + "/")}
+                    with zipfile.ZipFile(original_file) as archive:
+                        original = {}
+                        for info in archive.infolist():
+                            if info.is_dir():
+                                continue
+                            n = info.filename
+                            if n != slug and not n.startswith(slug + "/"):
+                                raise ValueError("unexpected package root: " + slug)
+                            relative = n[len(slug):]
+                            if relative in original:
+                                raise ValueError("duplicate package entry: " + slug)
+                            original[relative] = info
+                        if not original or set(original) != set(actual):
+                            raise ValueError("release files differ: " + slug)
+                        for relative, info in original.items():
+                            with archive.open(info) as a, site.open(actual[relative]) as b:
+                                if file_hash(a) != file_hash(b):
+                                    raise ValueError("release content differs: " + slug)
+            except OSError:
+                raise ValueError("original archive required or unreadable: " + slug) from None
+            except zipfile.BadZipFile:
+                raise ValueError("invalid original archive: " + slug) from None
         found = set()
         for name in files:
             for kind, folder in roots.items():
