@@ -24,10 +24,16 @@ V = json.load(open(os.path.join(HERE, "line_vectors.json")))
 check("the vector file holds exactly accept and refuse", sorted(V) == ["accept", "refuse"])
 check("accept has vectors", len(V["accept"]) >= 10)
 check("refuse has vectors", len(V["refuse"]) >= 20)
+# The accept vectors that carry a 12 hex sha are the SHORTENED shape the shipper sends (boxlog_ship.shorten_shas, pf#3324): box-job.sh logs a
+# full 40 hex sha in job.log, and the same line with the full sha is a refuse vector below (the run clause withholds it).
 for s in V["accept"]:
     check("accept %r" % s[:50], C.line_ok(s) is True)
 for s in V["refuse"]:
     check("refuse %r" % s[:50], C.line_ok(s) is False)
+
+# the real box-job.sh lines that carry a 40 hex sha (job start, pagefeather HEAD, upgrade deploy, local build id) are refused as logged
+for key in ("job start, pagefeather ", "pagefeather HEAD ", "upgrade deploy ", "local build id: "):
+    check("a refuse vector with the full sha shape of: " + key, any(key in s and any(len(w) == 40 and all(c in "0123456789abcdef" for c in w) for w in s.split()) for s in V["refuse"]))
 
 # the rule at its edges
 check("240 bytes is ok", C.line_ok("a " * 120))
