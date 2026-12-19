@@ -20,5 +20,6 @@ runtime/index/php-message.mjs
 runtime/index/php-request.mjs
 runtime/index/pure.mjs
 runtime/index/r2-ops.mjs
+runtime/index/redis-object-cache.mjs
 runtime/index/runtime-life.mjs
 runtime/index/service-ops.mjs
