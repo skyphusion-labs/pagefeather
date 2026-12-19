@@ -19,3 +19,20 @@ test('isolated Node results, malformed output and timeout', async () => {
   assert.equal((await run('bad')).kind, 'unknown');
   assert.equal((await run('wait', 50)).kind, 'unknown');
 });
+
+test('timeout and output cap bound inherited pipes', async () => {
+  const entry = fileURLToPath(new URL('./execution-fixture.mjs', import.meta.url));
+  const executable = new TextDecoder().decode(
+    (await new Deno.Command('/usr/bin/which', { args: ['node'] }).output()).stdout,
+  ).trim();
+  const config = { node: executable, entry, cwd: Deno.cwd(), env: {}, timeout: 300 };
+  for (const mode of ['grandchild', 'volume']) {
+    const start = performance.now();
+    const result = await execute({ ...config, args: [mode], maxBytes: 1024 });
+    assert.equal(result.kind, 'unknown');
+    assert.ok(performance.now() - start < 2500, mode + ' exceeded the wall time limit');
+  }
+  assert.equal((await execute({ ...config, args: [], timeout: 0 })).kind, 'invalid_configuration');
+  assert.equal((await execute({ ...config, args: [], env: { NODE_OPTIONS: 'x' }, allowedEnv: ['NODE_OPTIONS'] })).kind, 'invalid_configuration');
+  assert.equal((await execute({ ...config, args: [], node: '/missing/node' })).kind, 'spawn_failed');
+});

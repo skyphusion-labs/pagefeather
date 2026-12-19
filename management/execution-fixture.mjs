@@ -1,5 +1,12 @@
+import { spawn } from 'node:child_process';
 const mode = process.argv[2];
-if (mode === 'wait') {
+if (mode === 'grandchild') {
+  spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'inherit' });
+  setTimeout(() => {}, 5000);
+} else if (mode === 'volume') {
+  process.stderr.write('x'.repeat(100000));
+  setTimeout(() => {}, 5000);
+} else if (mode === 'wait') {
   setTimeout(() => {}, 10000);
 } else if (mode === 'bad') {
   console.log('not json');
