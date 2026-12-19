@@ -446,8 +446,7 @@ class Store(unittest.TestCase):
             n[0] += 1
             return None if n[0] == 1 else real(k, d)
         r.put_if_absent = flaky
-        with self.assertRaises(CO.RecordBad):
-            CO.run_collect(st, ops, F.NOW)   # the state is saved, the history create answers nothing usable
+        CO.run_collect(st, ops, F.NOW)   # the end save: the state is saved, the history create answers nothing usable. The pass goes on (the counters are stepped back, #3319 F1), the box stays up and the final save lands
         reads = len([c for c in ops.log if c[0] == "box_status"])
         o = CO.run_collect(st, ops, F.CREATED + F.DEADLINE_OFF + 1)   # the next pass is past the deadline: the saved end still stands
         self.assertTrue(o["closed"], o)
@@ -913,6 +912,9 @@ class Ops(unittest.TestCase):
         self.assertEqual(got, {})   # not released: not read
         got = IO._read_members(tgz(["summarize-wp.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, rel, {"summarize-wp.log"})
         self.assertEqual(got, {})   # held back: not read, and the row is not held
+        for alias in ("./summarize-wp.log", "x/../summarize-wp.log"):   # #3347: the function normalises `held` itself, as it says
+            got = IO._read_members(tgz(["summarize-wp.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, rel, {alias})
+            self.assertEqual(got, {}, alias)
         got = IO._read_members(tgz(["summarize-wp.log", "summarize-wp.log", "summarize-wc.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, rel)
         self.assertEqual(sorted(got), ["summarize-wc.log"])   # a repeated name is dropped
 

@@ -197,6 +197,14 @@ class SummarizeStop(unittest.TestCase):
         self.assertLessEqual(len(r["line"]), C.LINE_LEN)
         self.assertEqual(CS._end_bad({k: r[k] for k in ("end", "code", "line", "arms", "rc")}), None)
 
+    def test_the_summarize_line_is_used_only_when_the_stop_names_a_summarize_exit(self):   # #3347, red before: the line won for every cause
+        files = dict(self.FILES, **{"STOP.txt": "STOPPED: job exit code 22", "job.log": "finalize start (job rc 22)\nnode v18.1 is too old\n"})
+        r = C.classify_end(ctx(files, status="FAILED"))
+        self.assertEqual(r["code"], "NODE_V18")
+        self.assertFalse(r["line"].startswith("wp summarize STOP"), r["line"])
+        r = C.classify_end(ctx(dict(files, **{"STOP.txt": "STOPPED: arm wc summarize exit 3; job exit code 22"}), status="FAILED"))
+        self.assertFalse(r["line"].startswith("wp summarize STOP"), r["line"])   # the wc arm names the cause, the wp log is not it
+
     def test_a_summarize_log_with_no_stop_line_leaves_the_old_line(self):
         r = C.classify_end(ctx(dict(self.FILES, **{"summarize-wp.log": "summarize: 12 tests: expected 12\n"}), status="FAILED"))
         self.assertTrue(r["line"].startswith("STOPPED: arm wp summarize exit 3"), r["line"])

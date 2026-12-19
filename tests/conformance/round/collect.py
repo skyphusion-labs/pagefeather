@@ -215,7 +215,7 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts, store):
                     return
                 st = e["state"] = "ended"
                 _end_box(stem, e, c, v, stt, td, ops, store, rec["run_id"])
-                _persist_end(rec, cs, store, now)   # #3319: the end is SAVED before teardown purges the box prefix; a refused save leaves the box alive and the next pass reads it again
+                _persist_end(rec, cs, store, now)   # #3319: the end is SAVED before teardown purges the box prefix; a refused save leaves the box alive and the next pass reads it again; the counters are stepped back, so the pass goes on and its later saves land
         if st in ("ended", "kept"):
             with _step("teardown"):
                 _teardown(stem, e, c, v, td, tag, out)
@@ -230,7 +230,12 @@ def _persist_end(rec, cs, store, now):
     cs["date"] = cs["date"] or _date(now)
     cs["counter"] += 1
     rec["counter"] += 1
-    store.save(rec, cs)
+    try:
+        store.save(rec, cs)
+    except Exception:
+        cs["counter"] -= 1   # the step is taken back: a save that did not land is no step, so the next save of the pass (the final one, or another box's end) is still the counter + 1 and is not refused ADVANCE_COUNTER (ernst F1)
+        rec["counter"] -= 1
+        raise
 
 
 def _one_failed(e, c, stem, out):

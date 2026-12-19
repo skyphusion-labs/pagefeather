@@ -494,6 +494,30 @@ class EndBeforeTeardown(unittest.TestCase):
         self.assertFalse([r for r in o["rows"] if "NOT RUN, deadline" in r], o["rows"])
         self.assertIn("**22 expected, 0 unexpected of 22**", o["rows"][0])
 
+    def test_one_failed_end_save_stops_nothing_the_next_save_lands_and_the_next_pass_tears_the_box_down(self):   # red at ed9e42dc: the counters stayed stepped, so the final save was refused ADVANCE_COUNTER (ernst F1)
+        real, calls = self.st.save, []
+
+        def save(rec, cs):
+            calls.append(rec["counter"])
+            if len(calls) == 1:
+                raise CO.RecordBad("WRITE_FAILED")   # one short R2 error, the store is fine after it
+            return real(rec, cs)
+        self.st.save = save
+        o = run(self.st, self.ops)   # must return: no Refused
+        self.assertEqual(o["status"], "open")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1], "the failed save's step was not taken back")
+        self.assertEqual(self.st.saves, 1, "exactly one save is stored")
+        self.assertEqual(len(self.ops.td.vultr["instance"]), 1, "the box was torn down although its end was not saved before")
+        cs = self.st.cstate()["boxes"][STEM]
+        self.assertEqual(cs["end"]["code"], "DONE")
+        self.assertEqual([e["state"] for e in self.st.record()["stems"] if e["stem"] == STEM], ["kept"])
+        o2 = run(self.st, self.ops)   # the next pass: the saved end stands, the box is torn down, the row is a DONE row
+        self.assertEqual((o2["status"], o2["closed"]), ("closed", True))
+        self.assertFalse([r for r in o2["rows"] if "NOT RUN, deadline" in r], o2["rows"])
+        self.assertIn("**22 expected, 0 unexpected of 22**", o2["rows"][0])
+        self.assertEqual(len(self.ops.td.vultr["instance"]), 0)
+
     def test_the_end_is_in_the_saved_state_when_teardown_starts(self):   # red without _persist_end: the state holds no end at the teardown call
         seen = []
         real = self.ops.td.vultr_delete if hasattr(self.ops.td, "vultr_delete") else None

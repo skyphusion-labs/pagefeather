@@ -37,7 +37,7 @@ ARM_API = "2023-12-30"
 ARM_HOST = "https://management.azure.com"
 MEMBERS = ("conditions.txt", "job.log", "latency.txt")   # the only members read from out.tgz, after the scan released the outputs (latency.txt: 4 KiB at most, TM-LT1218 MUST 20)
 MEMBER_MAX = 2 * 1024 * 1024
-SUMMARIZE_MAX = 16 * 1024   # the head of summarize-<arm>.log: its STOP line is the first line it prints (#3319)
+SUMMARIZE_MAX = 16 * 1024   # a log of any size: only its first 16 KiB is read (the scan read the whole member); the head of summarize-<arm>.log: its STOP line is the first line it prints (#3319)
 REPORTS = FL.MEMBERS   # report-wp.json, report-wc.json, report-wc-api.json (#3215): read only when released, and a held, repeated or oversize one is PARSE for its arm, never a hold of the row
 
 
@@ -353,7 +353,8 @@ def _held_reads(held):
 def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
     """conditions.txt and job.log from out.tgz plus STOP.txt, each at most MEMBER_MAX bytes, by exact member name (no path, no link): everything else is ignored. `released` is the broker release list: a member is read only when its release name (results/<name>, STOP.txt) is in it.
     Safe on its own (pagefeather#3010): a release list holds NAMES, not members, so a clean alias of a held name would release it. `held` (normalised names the broker held back) is refused here too, and a repeated member name is refused outright (a last-wins read would take the held one)."""
-    if _held_reads({_norm(n) for n in held}):
+    held = {_norm(n) for n in held}   # once, and every test of `held` below uses this set (#3347)
+    if _held_reads(held):
         raise Refused("MEMBER_HELD", "a member this round reads was held back")
     files = {}
     st = os.path.join(out, stop_file)
@@ -378,7 +379,7 @@ def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
                     else:
                         files[n] = t.extractfile(m).read(FL.MAX_REPORT)
                     continue
-                if n in C.SUMMARIZE_LOGS:   # #3319: its own rules like a report: a held, repeated, oversize or unreleased log costs the STOP line of one arm, never the row
+                if n in C.SUMMARIZE_LOGS:   # #3319: its own rules like a report: a held, repeated or unreleased log costs the STOP line of one arm, never the row
                     if n in sseen:
                         files.pop(n, None)
                         continue
