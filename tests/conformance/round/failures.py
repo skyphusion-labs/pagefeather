@@ -18,7 +18,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "ci"))
 import failure_rows as FR  # noqa: E402
 
-MAX_REPORT = 2 * 1024 * 1024        # the same bound as every member COLLECT reads (collect_io.MEMBER_MAX)
+# Sized from MEASURED reports (#3218), the committed real ones in docs/results-raw: `stock-wc` is 417,948 bytes with 5 failing tests and `kinda-wc` is 648,579 bytes with 45, so a wc
+# report is about 389,118 bytes of base plus 5,766 bytes per failing test. At MAX_NAMES (400) failing tests that is 389,118 + 400 * 5,766 = 2,695,518 bytes, over the old 2 MiB (2,097,152),
+# which read PARSE and so made FAILURES_INCOMPLETE and no PR for a round that failed the most. 4 MiB (4,194,304) holds the base plus 660 failing tests, 1.65 times MAX_NAMES, so a round
+# that fails past the name cap still reads (the names over the cap are counted `unreadable`). Parse cost is linear in the size and the walk is iterative with a node cap: measured 0.21 s
+# at 2 MiB, so about 0.5 s at 4 MiB (a test at the 400-failure size bounds it). Memory: one report in RAM at a time per arm, 3 arms per box.
+MAX_REPORT = 4 * 1024 * 1024
 MAX_DEPTH = 16
 MAX_NODES = 100000
 SUITE_ARMS = FR.ARMS

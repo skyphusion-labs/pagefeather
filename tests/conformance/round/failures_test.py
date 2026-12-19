@@ -201,6 +201,34 @@ class CollectEndToEnd(unittest.TestCase):
             self.assertFalse(FL.verdict_ok(m))
 
 
+class Size(unittest.TestCase):
+    """The report cap holds a wc arm that fails as many tests as the names cap (#3218)."""
+
+    def test_the_arithmetic_of_the_cap(self):
+        base, per = 389118, 5766   # from the measured stock-wc (417,948 bytes, 5 failing) and kinda-wc (648,579 bytes, 45 failing)
+        self.assertEqual(base + 5 * per, 417948)
+        self.assertGreater(base + FR.MAX_NAMES * per, 2 * 1024 * 1024)   # the old cap was too small for a wc arm at MAX_NAMES
+        self.assertGreater(FL.MAX_REPORT, base + FR.MAX_NAMES * per)
+        self.assertGreaterEqual(FL.MAX_REPORT, 4 * 1024 * 1024)
+
+    def test_a_report_of_a_wc_arm_at_the_names_cap_reads_and_stays_cheap(self):
+        import time
+        pad = "p" * 5200   # about the weight of one failing test of a real wc report (stack, steps, attachments)
+        specs = []
+        for i in range(FR.MAX_NAMES):
+            specs.append({"title": "t%04d" % i, "file": "wp-site.spec.ts", "tests": [{"status": "unexpected", "results": [{"status": "failed", "error": {"message": pad}}]}]})
+        base = json.dumps({"stats": {"unexpected": FR.MAX_NAMES}, "suites": [{"title": "wp-site.spec.ts", "file": "wp-site.spec.ts", "specs": [], "suites": [{"title": "Posts", "specs": specs, "suites": []}]}],
+                           "pad": "b" * 389118}).encode()
+        self.assertGreater(len(base), 2 * 1024 * 1024)
+        self.assertLessEqual(len(base), FL.MAX_REPORT)
+        t0 = time.monotonic()
+        r = FL.read_report(base)
+        dt = time.monotonic() - t0
+        self.assertEqual((r["state"], len(r["names"]), r["unreadable"]), ("READ", FR.MAX_NAMES, 0))
+        self.assertLess(dt, 5.0)   # measured about 0.5 s; the bound is loose on purpose, it only catches a quadratic walk
+        self.assertEqual(FL.read_report(b"x" * (FL.MAX_REPORT + 1))["state"], "PARSE")
+
+
 class PrJob(unittest.TestCase):
     def pr(self, out, files=None):
         api = F.FakeGitApi() if hasattr(F, "FakeGitApi") else __import__("fakes").FakeGitApi()
@@ -240,6 +268,15 @@ class PrJob(unittest.TestCase):
             R.open_pr(api, out, {path: text.replace("fails 0", "fails 9")})
         self.assertEqual(str(c.exception), "FAILURES_BAD")
         self.assertEqual(api.calls, [])
+
+    def test_an_artifact_with_failures_and_no_file_in_the_files_is_refused_before_any_api_call(self):
+        out = self.good()
+        for files in ({}, {"docs/results.md": "x"}):
+            api = __import__("fakes").FakeGitApi()
+            with self.assertRaises(ValueError) as c:
+                R.open_pr(api, out, files)
+            self.assertEqual(str(c.exception), "FAILURES_BAD")
+            self.assertEqual(api.calls, [])
 
     def test_an_artifact_with_failures_and_no_file_in_the_files_is_refused_before_any_api_call(self):
         out = self.good()
