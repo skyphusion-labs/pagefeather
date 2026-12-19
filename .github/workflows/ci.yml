@@ -2141,6 +2141,9 @@ jobs:
           python3 --version
           python3 -I tests/ci/doc_links_test.py
           python3 -I tests/ci/doc_links.py .
+          # #3303: a doc may not pin a pagefeather version with a verb or flag that version does not have.
+          python3 -I tests/ci/doc_pins_test.py
+          python3 -I tests/ci/doc_pins.py .
       - name: README conformance table matches docs/results.md (#1541)
         # tests/ci/readme_conformance.py regenerates the block between the conformance markers
         # from the results rows (docs/results.md and docs/results/runs/*.md, #2993); --check fails on a
