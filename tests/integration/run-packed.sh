@@ -29,3 +29,5 @@ PF_TEST_NODE=$(command -v node)
 deno --version
 test_file=${1:?pass the packed parity test path}
 deno test -A "$root/$test_file"
+
+deno run -A "$root/tests/integration/status-parity.mjs" "$scratch" "$PF_TEST_NODE"
