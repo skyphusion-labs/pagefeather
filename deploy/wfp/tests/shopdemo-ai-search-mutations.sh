@@ -245,14 +245,17 @@ mutate search "window-close exits 0 when two PUTs never agree" '          exit 1
         echo "shopdemo-ai-search: WARNING the close needed a second PUT" >&2' '          exit 0
         fi
         echo "shopdemo-ai-search: WARNING the close needed a second PUT" >&2'
-mutate search "window-close does not probe the live endpoint" '      if ! probe_closed; then' '      if false; then'
-mutate search "window-close passes on a live probe that answers 200" '      200) echo "a stranger POST to the public chat URL answered HTTP 200" > "$T/why" ;;' '      200) return 0 ;;'
-mutate search "window-close passes on a probe that never completed" '      000) echo "the live probe did not complete" > "$T/why" ;;' '      000) return 0 ;;'
+mutate search "window-close does not probe the live endpoint" '      if ! probe_closed /chat/completions chat || ! probe_closed /search search; then' '      if false; then'
+mutate search "window-close passes on a live probe that answers 200" '      200) echo "a stranger POST to the public $label URL answered HTTP 200" > "$T/why" ;;' '      200) return 0 ;;'
+mutate search "window-close passes on a probe that never completed" '      000) echo "the live probe did not complete (the $label URL)" > "$T/why" ;;' '      000) return 0 ;;'
 mutate search "the live probe is not retried" '    if [ "$waited" -ge "$CLOSE_POLL_MAX_S" ]; then return 1; fi
     echo "window-close: the live endpoint' '    if true; then return 1; fi
     echo "window-close: the live endpoint'
 mutate search "the live probe sends the token" 'pc=$(curl -q -s -m 20 -X POST' 'pc=$(CF_CURL_TOKEN=$SHOPDEMO_AI_SEARCH_TOKEN cf_curl -s -m 20 -X POST'
-mutate search "the live probe goes to another path" '.search.ai.cloudflare.com/chat/completions"' '.search.ai.cloudflare.com/search"'
+mutate search "the chat probe goes to the search path" '! probe_closed /chat/completions chat' '! probe_closed /search chat'
+mutate search "the search probe is not run (the #3116 defect)" ' || ! probe_closed /search search; then' '; then'
+mutate search "the search probe goes to the chat path" '! probe_closed /search search' '! probe_closed /chat/completions search'
+mutate search "the search probe result is ignored" '|| ! probe_closed /search search; then' '|| { probe_closed /search search || true; false; }; then'
 mutate search "the endpoint id goes into the URL unchecked" 're.fullmatch(r"[A-Za-z0-9-]{1,64}", v)' 're.fullmatch(r".*", v)'
 mutate search "a missing endpoint id is probed anyway" '  if [ -z "$epid" ]; then' '  if false; then'
 mutate search "the poll step is 0 s" 'CLOSE_POLL_S=15' 'CLOSE_POLL_S=0'
@@ -278,8 +281,9 @@ mutate search "the trap reads the status again: silent after a TERM or HUP (the 
   if [ "$close_open" = 1 ] && [ "$rc" -ne 0 ]; then'
 mutate search "the close flag is never set (a failed first PUT is silent)" '    if [ "$cmd" = window-close ]; then close_open=1; fi
 ' ''
-mutate search "the close flag is cleared before the live probe (the early clear)" '      if ! probe_closed; then' '      close_open=0
-      if ! probe_closed; then'
+mutate search "the close flag is cleared before the live probes (the early clear)" '      if ! probe_closed /chat/completions chat || ! probe_closed /search search; then' '      close_open=0
+      if ! probe_closed /chat/completions chat || ! probe_closed /search search; then'
+mutate search "the close flag is cleared between the chat probe and the /search probe" '      if ! probe_closed /chat/completions chat || ! probe_closed /search search; then' '      if ! probe_closed /chat/completions chat || { close_open=0; ! probe_closed /search search; }; then'
 mutate search "the close flag is cleared when the GET agrees" '      echo "$cmd: read-back"
       cat "$T/rep"' '      close_open=0
       echo "$cmd: read-back"
