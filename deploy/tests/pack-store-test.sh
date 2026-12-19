@@ -2,8 +2,8 @@
 # PACK_STORE_DEFAULT is checked at the one function that prints it (deploy/lib/pack-store.sh pack_store_var), so no door
 # can render a hostile value (pagefeather#3222, found in review of #3216). The hostile value is a quote plus a newline plus a
 # second TOML line: unchecked, it became two lines at rc 0 in a kind a render of deploy/wfp.
-# Doors: pack_store_var itself; render_conf (deploy.sh's variants and the wfp kind a core); render_user_a (wfp kind a);
-# pack_store_wfp_var (wfp kind b, which clears the default before it renders).
+# Doors: pack_store_var itself (refuses a bad default); render_conf (deploy.sh's variants); render_user_a (wfp kind a) and
+# pack_store_wfp_var (wfp kind b), which both clear the default before they render: deploy/wfp renders only a value the operator set.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 fails=0
@@ -39,17 +39,19 @@ for v in a b-dosql; do
   ok "$v: render_conf refuses (rc $rc), no EVIL line, the variable named" "$([ $rc != 0 ] && [ "$(injected "$T/o")" = 0 ] && grep -q 'PACK_STORE_DEFAULT must be on, off or unset' "$T/e" && echo 1 || echo 0)"
 done
 
-echo "3. deploy/wfp kind a (render_user_a): the hostile default in the environment fails the render"
+echo "3. deploy/wfp kind a (render_user_a): deploy.sh's default is cleared first, as for kind b; only an operator PACK_STORE renders"
 wa() { env -i PATH="$PATH" HOME="$T" ACCOUNT_ID=x MYSQL_HOST=h.example MYSQL_DATABASE=d MYSQL_USER=u MYSQL_PASSWORD=p PLACEMENT=azure:westus2 \
   WFP_NAMESPACE=wp-wfp ROOT="$ROOT" "$@" bash -c '
   cd "$ROOT"; . deploy/wfp/lib.sh >/dev/null 2>&1; out() { echo stub; }
   render_user_a pfps https://pfps.example.workers.dev'; }
-wa PACK_STORE_DEFAULT="$HOSTILE" > "$T/o" 2> "$T/e"; rc=$?
-ok "kind a: refused (rc $rc), no EVIL line, the variable named" "$([ $rc != 0 ] && [ "$(injected "$T/o")" = 0 ] && grep -q 'PACK_STORE_DEFAULT must be on, off or unset' "$T/e" && echo 1 || echo 0)"
-wa PACK_STORE_DEFAULT=yes > "$T/o" 2> "$T/e"; rc=$?
-ok "kind a: PACK_STORE_DEFAULT=yes is refused too (rc $rc)" "$([ $rc != 0 ] && ! grep -q 'PACK_STORE' "$T/o" && echo 1 || echo 0)"
-wa PACK_STORE=on > "$T/o" 2> "$T/e"; rc=$?
-ok "kind a: the control, PACK_STORE=on, still renders (rc $rc): the refusal above is the default's, not the harness's" "$([ $rc = 0 ] && grep -qx 'PACK_STORE = "on"' "$T/o" && echo 1 || echo 0)"
+for d in on off "$HOSTILE" yes; do
+  wa PACK_STORE_DEFAULT="$d" > "$T/o" 2> "$T/e"; rc=$?
+  ok "kind a: PACK_STORE_DEFAULT=$(printf %q "$d") renders no PACK_STORE line and no EVIL line (rc $rc)" "$([ $rc = 0 ] && ! grep -q 'PACK_STORE' "$T/o" && [ "$(injected "$T/o")" = 0 ] && echo 1 || echo 0)"
+done
+wa PACK_STORE=on PACK_STORE_DEFAULT=off > "$T/o" 2> "$T/e"; rc=$?
+ok "kind a: the control, an operator PACK_STORE=on, renders PACK_STORE = \"on\" whatever the default (rc $rc): the checks above are not the harness's" "$([ $rc = 0 ] && grep -qx 'PACK_STORE = "on"' "$T/o" && echo 1 || echo 0)"
+wa PACK_STORE=bogus > "$T/o" 2> "$T/e"; rc=$?
+ok "kind a: a bad operator PACK_STORE is still refused (rc $rc)" "$([ $rc != 0 ] && grep -q 'PACK_STORE must be on, off or unset' "$T/e" && echo 1 || echo 0)"
 
 echo "4. deploy/wfp kind b (pack_store_wfp_var): Workers for Platforms is Paid, the default is cleared first, nothing hostile prints"
 wb() { env -i PATH="$PATH" HOME="$T" ROOT="$ROOT" "$@" bash -c 'cd "$ROOT"; . deploy/wfp/lib.sh >/dev/null 2>&1; pack_store_wfp_var'; }

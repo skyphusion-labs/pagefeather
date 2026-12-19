@@ -986,7 +986,8 @@ render_user_a() {
   if wfp_demo_site "$s"; then demo_lock=on; fi
   # #1526: site update's local -x turns an unset HTTP_ALLOW_HOSTS into an empty one, and render-conf.sh writes a
   # set-but-empty value (empty denies every host). http_allow_mode=unset (#564) means the list is unset: hide it here, as render_user does.
-  conf=$( { [ "${http_allow_mode:-env}" != unset ] || unset HTTP_ALLOW_HOSTS; } && . "$WFP/../a-settings.sh" && . "$WFP/../observability.sh" && . "$WFP/../render-conf.sh" &&
+  # PACK_STORE_DEFAULT is deploy.sh's, never this door's (Workers for Platforms is Paid): clear it here, as pack_store_wfp_var does for kind b (#3222).
+  conf=$( { [ "${http_allow_mode:-env}" != unset ] || unset HTTP_ALLOW_HOSTS; } && PACK_STORE_DEFAULT= && . "$WFP/../a-settings.sh" && . "$WFP/../observability.sh" && . "$WFP/../render-conf.sh" &&
     DEMO_LOCK=$demo_lock NAME=$s VARIANT=a LOCATION=${PHP_LOCATION:-enam} SITE_ORIGIN=$origin COMPAT=$(compat_date) BUCKET=$(media_bucket "$s") AI=0 \
       RENDER_WFP=1 RENDER_SCRIPT=$(user_script "$s") && cd "$APP" && render_conf ) || rc=$?
   [ "$rc" = 0 ] || return "$rc"
