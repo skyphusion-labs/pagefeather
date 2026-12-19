@@ -1,6 +1,6 @@
 # Design: one command grammar for `npx pagefeather`
 
-Status: ruled (Conrad, 2026-12-19). All four decisions in section 6 are settled as written. Measured at `origin/main` `41be9d7c` (package `0.5.0`). Design issue [#3152](https://github.com/skyphusion-labs/pagefeather/issues/3152). Fits under epic #2885 and the
+Status: ruled (Conrad, 2026-12-19). All five decisions in section 6 are settled as written. Measured at `origin/main` `41be9d7c` (package `0.5.0`). Design issue [#3152](https://github.com/skyphusion-labs/pagefeather/issues/3152). Fits under epic #2885 and the
 lifecycle matrix #2889. It does not replace #2890 (auth and preflight) or #2923 (retire the bare WfP commands); it gives
 both a single place to land.
 
@@ -99,7 +99,7 @@ pagefeather db attach <provider> --name <n>      (today's onboard, when it point
 pagefeather edge setup    --edge <edge> ...      (wfp setup, azion setup, fastedge setup)
 pagefeather edge teardown --edge <edge> ...
 
-pagefeather auth <login|status> [--edge <edge>] [--profile <name>]
+pagefeather auth <provider> <login|status> [--profile <name>]
 
 --preflight on any write command: run the read-only checks and stop (replaces the `preflight` prefix).
 --json on any command: machine output on stdout.
@@ -116,6 +116,10 @@ FastEdge) or `--create <provider>` (PlanetScale, Azure, Wasmer managed). That ke
 **Remove:** every edge requires exactly one of `--keep-data` or `--delete-data`. An edge that cannot delete its data
 refuses `--delete-data` with a plain message, rather than having no flag at all. `--delete-data` on any edge also needs
 `--confirm <site>` (Wasmer's rule, made general). This is the one place the design makes the CLI stricter.
+
+**Auth:** `<provider>` names whoever holds the credential, an edge or a database provider (`cloudflare`, `azure`, `aws`,
+`gcp`, `planetscale`, `bunny`, `azion`, `gcore`, `wasmer`). #3157 ships `auth cloudflare`; the others follow one per PR
+(#3202). `auth login` and `auth status` stay as aliases of `auth cloudflare` for one MINOR.
 
 ### 3.3 Naming a site
 
@@ -224,7 +228,8 @@ Each step is one PR and leaves main releasable.
    proves nothing moved.
 4. **Unify remove** ([#3156](https://github.com/skyphusion-labs/pagefeather/issues/3156)) across all edges (`--keep-data | --delete-data`, `--confirm`). This is the safety step, so it goes
    before the new grammar; old flags become aliases.
-5. **New grammar** ([#3157](https://github.com/skyphusion-labs/pagefeather/issues/3157)) (`site`, `db`, `edge`), the site record, aliases from section 4, `--preflight` and `--json` everywhere.
+5. **New grammar** ([#3157](https://github.com/skyphusion-labs/pagefeather/issues/3157)) (`site`, `db`, `edge`), the site record, aliases from section 4, `--preflight` and `--json` everywhere. Sign-in is per provider (`auth <provider>`, cloudflare first; the other providers
+   follow one per PR, [#3202](https://github.com/skyphusion-labs/pagefeather/issues/3202)).
 6. **Capability table** ([#3158](https://github.com/skyphusion-labs/pagefeather/issues/3158)) generating help and the support matrix; feeds #2889's packed-CLI lifecycle smokes.
 7. **Remove the aliases** ([#3159](https://github.com/skyphusion-labs/pagefeather/issues/3159)) one MINOR later.
 
@@ -239,6 +244,8 @@ Each step is one PR and leaves main releasable.
    with `--delete-data` is refused with the new spelling in the message.
 4. **Local site record: RULED 2026-12-19.** `./.pagefeather/sites/<site>.json` (or `--state <dir>`), as in 3.3. Run-dir
    sites are no longer named by path. On Cloudflare the account stays the source of truth.
+5. **Auth grammar: RULED 2026-12-19.** Sign-in is per provider: `auth <provider> <login|status> [--profile <name>]`, with
+   `cloudflare` first (#3202). `auth login` and `auth status` stay as aliases of `auth cloudflare` for one MINOR.
 
 ## 7. What this does not cover
 
