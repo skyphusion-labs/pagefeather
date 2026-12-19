@@ -38,11 +38,23 @@ LATENCY_ROUND_REQ_MAX = 4 * 3 * 2 * 30000
 INPUT_KEYS = frozenset({"SITE_KIND", "SITE_TAG", "SITE_WP", "SITE_WC", "SITE_WCAPI", "ARMS", "ARM_SECS", "MYSQL_PROVIDER", "WP_STORE", "PF_SHA"})
 INSTALL_S = 7200            # installs, adds and the finalize (box-job.sh BUDGET)
 
-# ARM_SECS of a suite arm, per mode. A round gives each suite arm 14400 s (the mr1214 value). The canary gives 1800 s, the smallest value box-job.sh accepts
-# (line 628: ARM_SECS must be 1800 to 36000, refused below). The canary keeps EVERY arm of the job (serial, wp, wc, wc-api, import, upgrade), so each arm
-# still starts and runs; only the three suite arms are cut at 1800 s (the lead's arm_cut_only treats that as a pass). Import and upgrade arms have their own
-# fixed bounds and no ARM_SECS, so they run as they are.
-ARM_SECS = {"round": 14400, "canary": 1800}
+# ARM_SECS of a suite arm, per mode. A round gives each suite arm 14400 s (the mr1214 value). The canary used to give 1800 s, the smallest value box-job.sh accepts
+# (line 628: ARM_SECS must be 1800 to 36000, refused below); round cqm3n5 cut the wp arm of w-kind-a and w-b-dosql at it, and the wc arm alone ran 3580 to 6694 s on
+# every full round on record, so a 1800 s canary could never finish its arms (pagefeather#3320). The canary now caps each suite arm at 9000 s: 1.34 x the longest
+# arm ever measured (wc on w-kind-a, 6694 s), under the round's 14400 s. The canary keeps EVERY arm of the job (serial, wp, wc, wc-api, import, upgrade). Import and
+# upgrade arms have their own fixed bounds and no ARM_SECS, so they run as they are. A cut is still classed ARM_CUT (classify.arm_cut_only), but now only a real overrun is one.
+ARM_SECS = {"round": 14400, "canary": 9000}
+# The measured suite-arm durations behind the canary cap, in seconds: Playwright's `duration` of the `arm <arm> tests:` line of conditions.txt, one full round each
+# (round rc1212, sha 5c54b93d, ARM_SECS 14400, wp suite of 22 tests): docs/results-raw/rc1212/conditions-b11.txt (approach A), -b12.txt (WfP kind a), -b13.txt (WfP b-dosql;
+# its wc and wc-api arms are no longer planned there, #1572). Paid dosql (docs/results-raw/az1212/conditions-p1.txt, -p2.txt, wp only) ran the wp arm in 350 and 306 s.
+# LIMIT: no shipped record holds a duration of the wp arm at the 118 test pin (#3033; round cq23hyw kept none, and cqm3n5 read none: its arms were cut or removed
+# unread), so the wp rows are the 22 test figures. At 5.4 x the tests, linear, wp would run about 2600 s on kind a, inside the cap. Re-measure when a round reports it.
+MEASURED_ARM_S = {
+    "p-approach-a": {"wp": 451, "wc": 6273, "wc-api": 829},
+    "w-kind-a": {"wp": 477, "wc": 6694, "wc-api": 885},
+    "w-b-dosql": {"wp": 314},
+}
+CANARY_MARGIN = 1.25   # the canary cap must stay at least this far above the longest measured suite arm (a test pins it)
 
 # Caps (MUST 26): boxes per round are the planned boxes plus retries, one automatic re-run per box, and never more than these numbers.
 RERUNS_PER_BOX = 1

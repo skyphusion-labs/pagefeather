@@ -14,6 +14,7 @@ from kinds import Refused  # noqa: E402
 import rfakes as F  # noqa: E402
 
 STEM, SPARE = "cq7k2mp-b01", "cq7k2mp-b11"
+ARMCAP = int(F.P.make_plan(F.TAG, F.SHA, "canary", ["p-approach-a"])["plan"]["jobs"][0]["inputs"]["ARM_SECS"])   # the canary cap from the plan, never a literal
 CUT = "arm wp: test total 12 is not the expected 22 for tier approach-a: not measured"
 
 
@@ -143,14 +144,14 @@ class Classes(unittest.TestCase):
 
     def test_arm_cut_is_classified_and_scored(self):
         st, ops, rec = F.build()
-        cut = {"wp": (10, 2, 0, 0, 1800 * 1000, 22), "wc": (229, 0, 0, 0, 100000, 229), "wc-api": (214, 0, 0, 0, 90000, 214)}
+        cut = {"wp": (10, 2, 0, 0, ARMCAP * 1000, 22), "wc": (229, 0, 0, 0, 100000, 229), "wc-api": (214, 0, 0, 0, 90000, 214)}
         ops.status[STEM] = "FAILED"
         ops.outputs[STEM] = {"decision": "release", "hits": 0, "patterns": {}, "files": {"conditions.txt": F.conditions(cut, CUT), "job.log": b"arm wp_run_exit:124 end\njob FAILED: " + CUT.encode() + b";\nfinalize start (job rc 22)\n"}}
         o = run(st, ops)
         self.assertEqual(st.cstate()["boxes"][STEM]["end"]["end"], "arm_cut")
         self.assertTrue(o["closed"])
         self.assertEqual(sum("NOT RUN" in r for r in o["rows"]), 1)   # only the cut arm; wc and wc-api matched and keep their counts
-        self.assertTrue(any("NOT RUN, arm cut by the 1800 s time cap; 10 expected, 2 unexpected of 12 seen." in r for r in o["rows"]), o["rows"])
+        self.assertTrue(any("NOT RUN, arm cut by the %d s time cap" % ARMCAP + "; 10 expected, 2 unexpected of 12 seen." in r for r in o["rows"]), o["rows"])
 
     def test_early_transient_death_gets_one_logged_rerun_on_the_spare_stem(self):
         st, ops, rec = F.build()
