@@ -50,6 +50,7 @@ TEST_PATTERNS = (
 # the runner must contain)]. The runner must be wired, and its text must hold the third item (the pattern it globs, or the
 # Terraform root it runs `terraform test` in), so a renamed pattern or root turns this red instead of leaving the tests unrun.
 DISCOVERED = {
+    "management/run-tests.sh": [("management", "*_test.mjs", "*_test.mjs")],
     "tests/conformance/broker/run_tests.py": [("tests/conformance/broker/tests", "test_*.py", "test_*.py")],
     "deploy/tests/tftest-roots-test.sh": [
         ("deploy/bunny/terraform", "*.tftest.hcl", "deploy/bunny/terraform"),

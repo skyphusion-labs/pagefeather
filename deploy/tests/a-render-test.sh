@@ -88,6 +88,18 @@ render "$T/w.toml" WOO_EXTRAS=off; rc=$?
 ok "WOO_EXTRAS=off renders vars WOO_EXTRAS = \"off\" (rc $rc)" "$([ $rc = 0 ] && python3 -I "$HERE/canon.py" "$T/w.toml" | grep -qx 'vars WOO_EXTRAS = "off"' && echo 1 || echo 0)"
 ok "unset renders no WOO_EXTRAS line" "$(python3 -I "$HERE/canon.py" "$T/a.toml" | grep -q WOO_EXTRAS && echo 0 || echo 1)"
 
+echo "4a. PACK_STORE (#3212): on and off render, unset renders nothing, the b-dosql Free default renders, the operator wins, anything else is refused"
+render "$T/ps-on.toml" PACK_STORE=on; rc=$?
+ok "PACK_STORE=on renders vars PACK_STORE = \"on\" (rc $rc)" "$([ $rc = 0 ] && python3 -I "$HERE/canon.py" "$T/ps-on.toml" | grep -qx 'vars PACK_STORE = "on"' && echo 1 || echo 0)"
+render "$T/ps-off.toml" PACK_STORE=off; rc=$?
+ok "PACK_STORE=off renders vars PACK_STORE = \"off\" (rc $rc)" "$([ $rc = 0 ] && python3 -I "$HERE/canon.py" "$T/ps-off.toml" | grep -qx 'vars PACK_STORE = "off"' && echo 1 || echo 0)"
+ok "unset renders no PACK_STORE line" "$(python3 -I "$HERE/canon.py" "$T/a.toml" | grep -q PACK_STORE && echo 0 || echo 1)"
+render "$T/ps-def.toml" PACK_STORE_DEFAULT=on; rc=$?
+ok "the default deploy.sh derives (PACK_STORE_DEFAULT=on) renders vars PACK_STORE = \"on\" (rc $rc)" "$([ $rc = 0 ] && python3 -I "$HERE/canon.py" "$T/ps-def.toml" | grep -qx 'vars PACK_STORE = "on"' && echo 1 || echo 0)"
+render "$T/ps-win.toml" PACK_STORE=off PACK_STORE_DEFAULT=on; rc=$?
+ok "an operator PACK_STORE=off beats the derived default on (rc $rc)" "$([ $rc = 0 ] && python3 -I "$HERE/canon.py" "$T/ps-win.toml" | grep -qx 'vars PACK_STORE = "off"' && echo 1 || echo 0)"
+for bad in 1 yes ON true bogus; do render "$T/ps-bad.toml" PACK_STORE=$bad; rc=$?; ok "PACK_STORE=$bad fails the render and names the variable (rc $rc)" "$([ $rc != 0 ] && grep -q 'PACK_STORE must be on, off or unset' "$T/render.err" && echo 1 || echo 0)"; done
+
 echo "4b. OBJECT_CACHE_L2 (#1078): unset renders off (the approach A default), 1 renders on, anything else is refused"
 render "$T/l0.toml"; ok "OBJECT_CACHE_L2 unset renders off" "$(grep -c '^OBJECT_CACHE_L2 = "off"$' "$T/l0.toml")"
 render "$T/l1.toml" OBJECT_CACHE_L2=1; ok "OBJECT_CACHE_L2=1 renders on" "$(grep -c '^OBJECT_CACHE_L2 = "on"$' "$T/l1.toml")"

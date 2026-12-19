@@ -21,8 +21,18 @@ export function createPacks() {
 		remoteState: 'none',
 		l1State: 'none',
 		segFiles: new Map(),
+		storage: null, // pagefeather#3221: the storage of the object whose PHP turn runs now (the pack store reads it per call)
+		storageOf: null, // its name, for the store's logs
 		materialize: null, // mr1214 (#2151): (path) makes the lazy node of a remote OPcache file now (boot.mjs sets it)
 	};
+}
+// pagefeather#3221 (REVIEW-3255-ERNST F2): the pack store's handle. Called ONLY inside the PHP lock (the object's turn, the cron leg), as
+// the database handle is: the runtime and packs are module scope, so an assignment outside the lock let another object in the same
+// isolate swap the handle under a turn that waits on a pack.
+export function bindPackStorage(packs, ctx) {
+	packs.storage = ctx.storage;
+	const id = ctx.id;
+	packs.storageOf = id ? String(id.name || String(id).slice(0, 12)) : null;
 }
 // ab1210 (#2151, REVIEW-2158-ERNST F1): the ONE end of a pack request. Every route that boots or reuses the runtime and keeps it calls
 // this in a finally (tests/boot-routes-end-packs.test.mjs fails when one does not): held packs live for one request, a kicked or

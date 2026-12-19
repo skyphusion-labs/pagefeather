@@ -207,18 +207,19 @@ async function call(ctx, method, path, body, idempotent = false) {
 }
 // Follow only pagination parameters from the response. Every request keeps the original account path and filter.
 // `noneWhen(r)` (optional) names ONE failed first answer that means "this list is empty" (pagefeather#3208). Every other failure is null.
-async function listInventory(ctx, path, noneWhen = null) {
+// `onFail(r, note)` (optional, pagefeather#3214) is told the failed response, or a note for a list that read but did not add up.
+async function listInventory(ctx, path, noneWhen = null, onFail = null) {
   const [base, query] = path.split('?');
   const params = new URLSearchParams(query);
   const seen = new Set();
   const values = [];
   for (;;) {
     const key = params.toString();
-    if (seen.has(key) || seen.size >= 1000) return null;
+    if (seen.has(key) || seen.size >= 1000) { onFail?.(null, 'its pages did not end'); return null; }
     seen.add(key);
     const r = await call(ctx, 'GET', seen.size === 1 ? path : `${base}?${key}`);
     if (seen.size === 1 && !r.ok && noneWhen && noneWhen(r)) return [];
-    if (!r.ok || !Array.isArray(r.result)) return null;
+    if (!r.ok || !Array.isArray(r.result)) { onFail?.(r, r.ok ? 'the answer was not a list' : null); return null; }
     values.push(...r.result);
     const info = r.json?.result_info;
     if (!info) return values;
@@ -227,16 +228,16 @@ async function listInventory(ctx, path, noneWhen = null) {
       continue;
     }
     const page = Number(params.get('page') || 1);
-    if (info.page !== undefined && info.page !== page) return null;
+    if (info.page !== undefined && info.page !== page) { onFail?.(null, 'a page came back out of order'); return null; }
     const morePages = Number.isInteger(info.total_pages)
       ? page < info.total_pages
       : Number.isInteger(info.total_count) && Number.isInteger(info.page) && values.length < info.total_count;
-    if (morePages && !Number.isInteger(info.total_pages) && r.result.length === 0) return null;
+    if (morePages && !Number.isInteger(info.total_pages) && r.result.length === 0) { onFail?.(null, 'a page came back empty before the count was reached'); return null; }
     if (morePages) {
       params.set('page', String(page + 1));
       continue;
     }
-    if (Number.isInteger(info.total_count) && values.length !== info.total_count) return null;
+    if (Number.isInteger(info.total_count) && values.length !== info.total_count) { onFail?.(null, 'the count did not match the items read'); return null; }
     return values;
   }
 }
@@ -624,6 +625,18 @@ function requireAbsent(own, a) {
 // spends them, so on Free (or an unknown plan, the safe side of the cap) both switches default OFF and no OC_KV namespace is made.
 // Paid is unchanged. OBJECT_CACHE and OBJECT_CACHE_L2 in the environment win over the default, each on its own; there is no new flag.
 const CACHE_SWITCH = /^(on|off)$/;
+// pagefeather#3212: the PACK_STORE default by plan, the CLI copy of deploy/deploy.sh's rule (deploy/lib/pack-store.sh; the message below is
+// that file's, word for word). Free or an unknown plan: on (the store is what lets WooCommerce activate under the fetch cap of 50, #3196).
+// Paid: not sent, as today (off). PACK_STORE in the environment, on or off, always wins. It rides the object cache notice; no new flag.
+export function packStoreDefault(state, env = {}) {
+  const v = env.PACK_STORE;
+  if (v !== undefined && v !== '' && !CACHE_SWITCH.test(v)) refuse(`PACK_STORE must be on, off or unset, not ${v}`);
+  if (v === 'on' || v === 'off') return { value: v, note: `PACK_STORE=${v} (from your environment)` };
+  if (state === 'paid') return { value: undefined, note: 'PACK_STORE is unchanged (off) on Workers Paid; PACK_STORE=on turns the pack store on and bills its storage' };
+  return { value: 'on', note: state === 'free'
+    ? 'PACK_STORE defaults on (the pack store lets WooCommerce activate under the Free fetch cap of 50; PACK_STORE=off turns it off)'
+    : 'PACK_STORE defaults on because the plan could not be read (the Free side, which can bill a Paid account for the stored packs; PACK_STORE=off turns it off)' };
+}
 export function objectCacheDefaults(state, env = {}) {
   for (const name of ['OBJECT_CACHE', 'OBJECT_CACHE_L2']) {
     const v = env[name];
@@ -638,15 +651,17 @@ export function objectCacheDefaults(state, env = {}) {
     + (state === 'paid' ? 'The plan read is Workers Paid: the defaults are unchanged.'
       : state === 'free' ? 'The plan read is Workers Free, whose KV allows 1,000 writes and 1,000 deletes a day and the object cache spends them, so it defaults off here (docs/guide/start-here.md).'
         : 'The plan could not be read, so the object cache defaults off, the safe side of the KV daily cap.');
-  return { cache, l2, line };
+  const ps = packStoreDefault(state, env);
+  return { cache, l2, packStore: ps.value, line: `${line} ${ps.note}.` };
 }
 
 // Applies the switches to a b-dosql binding set: the L2 var, the optional OBJECT_CACHE var, and no OC_KV binding when L2 is off.
-export function applyObjectCache(bindings, { cache, l2 }) {
-  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2')));
+export function applyObjectCache(bindings, { cache, l2, packStore }) {
+  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2' || b.name === 'PACK_STORE')));
   if (l2 === 'off') out = out.filter((b) => !(b.type === 'kv_namespace' && b.name === 'OC_KV'));
   const vars = [{ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: l2 }];
   if (cache) vars.unshift({ type: 'plain_text', name: 'OBJECT_CACHE', text: cache });
+  if (packStore) vars.push({ type: 'plain_text', name: 'PACK_STORE', text: packStore }); // #3212
   const at = out.findIndex((b) => b.type !== 'plain_text');
   out.splice(at < 0 ? out.length : at, 0, ...vars);
   return out;
@@ -1022,6 +1037,15 @@ async function readHomepage(url, io) {
   } catch { return null; }
 }
 
+// pagefeather#2967: the backup field of `worker status`. It is the record `doctor --backup` reads (inspectWorkerBackup), never a second parser.
+// verified (with its time), unrecorded (no record in the site bucket), or unreadable (with the reason). A read that fails never fails status.
+async function backupRecord(ctx, name, kind, bindings) {
+  const bucket = bindings.find((b) => b.type === 'r2_bucket' && b.name === 'MEDIA')?.bucket_name;
+  if (typeof bucket !== 'string' || !bucket) return { state: 'unreadable', reason: 'The active bindings have no MEDIA bucket, so the backup record cannot be read.' };
+  try { return (await inspectWorkerBackup(ctx, { name, bucket, kind })).backup; }
+  catch (e) { return { state: 'unreadable', reason: String((e && e.message) || 'the backup record could not be read').slice(0, 300) }; }
+}
+
 async function statusCmd(ctx, a, io) {
   const site = { accountId: ctx.acct, name: a.name };
   const report = (state, details, code) => {
@@ -1048,7 +1072,7 @@ async function statusCmd(ctx, a, io) {
   const httpStatus = url ? await readHomepage(url, io) : null;
   const health = { check: 'public-homepage', state: httpStatus === null ? 'unreachable' : httpStatus >= 200 && httpStatus < 300 ? 'healthy' : 'unhealthy', httpStatus };
   return report('present', {
-    edge: { provider: 'cloudflare', url }, database, deployment, health, backup: { state: 'unrecorded' },
+    edge: { provider: 'cloudflare', url }, database, deployment, health, backup: await backupRecord(ctx, a.name, kind, active.bindings),
   }, health.state === 'healthy' ? 0 : health.state === 'unreachable' ? EXIT_INCOMPLETE : 1);
 }
 
@@ -1128,14 +1152,29 @@ export const R4_TEXT = (name) => `worker remove ${name}: this is a b-dosql site.
 const NO_WFP_CODE = 10121;
 const noDispatchEntitlement = (r) => r.status === 403 && Array.isArray(r.errors) && r.errors.some((e) => e.code === NO_WFP_CODE);
 
+// pagefeather#3214: each unread list is named with its HTTP status, its Cloudflare code and the token permission that would let it be read.
+const UNREAD_LISTS = {
+  workers: ['the Workers scripts list', 'Workers Scripts Read'],
+  namespaces: ['the Workers for Platforms dispatch namespaces list', 'Workers Scripts Read'],
+  pages: ['the Pages projects list', 'Pages Read'],
+};
+const unreadText = (key, r, note) => {
+  const [label, grant] = UNREAD_LISTS[key];
+  const codes = r && Array.isArray(r.errors) ? r.errors.map((e) => e && e.code).filter((c) => c !== undefined && c !== null) : [];
+  const got = r ? `HTTP ${r.status}${codes.length ? `, Cloudflare code ${codes.join(', ')}` : ''}${r.status === 0 ? ' (no answer)' : ''}` : note;
+  return `${label} could not be read (${got}). If the token lacks the permission, give it "${grant}" and run again`;
+};
+
 async function bindingsOfOthers(ctx, name) {
   const base = `/accounts/${ctx.acct}`;
+  const unread = [];
+  const failed = (key) => (r, note) => unread.push(unreadText(key, r, note));
   const [workers, namespaces, pages] = await Promise.all([
-    listInventory(ctx, `${base}/workers/scripts`),
-    listInventory(ctx, `${base}/workers/dispatch/namespaces`, noDispatchEntitlement),
-    listInventory(ctx, `${base}/pages/projects?per_page=10`),
+    listInventory(ctx, `${base}/workers/scripts`, null, failed('workers')),
+    listInventory(ctx, `${base}/workers/dispatch/namespaces`, noDispatchEntitlement, failed('namespaces')),
+    listInventory(ctx, `${base}/pages/projects?per_page=10`, null, failed('pages')),
   ]);
-  if (!workers || !namespaces || !pages) return { complete: false, bindings: [] };
+  if (!workers || !namespaces || !pages) return { complete: false, bindings: [], unread };
   const bindings = [];
   try {
     for (const worker of workers) {
@@ -1173,9 +1212,14 @@ async function bindingsOfOthers(ctx, name) {
         }
       }
     }
-  } catch { return { complete: false, bindings }; }
+  } catch (e) {
+    unread.push(`a script or project in those lists could not be read${e && e.message ? ` (${String(e.message).slice(0, 200)})` : ''}. Give the token Workers Scripts Read and Pages Read, and run again`);
+    return { complete: false, bindings, unread };
+  }
   // Project settings can change before a redeploy. The Pages deployment API does not expose historical bindings.
-  return { complete: !pages.some((p) => p.latest_deployment || p.canonical_deployment), bindings };
+  const deployed = pages.some((p) => p.latest_deployment || p.canonical_deployment);
+  if (deployed) unread.push('a Pages project has deployments, and Cloudflare does not expose the bindings of past deployments, so sharing cannot be ruled out from the project settings');
+  return { complete: !deployed, bindings, unread };
 }
 
 const removalResourceTypes = { 'R2 bucket': 'r2_bucket', 'KV namespace': 'kv_namespace' };
@@ -1230,7 +1274,7 @@ async function readRemoval(ctx, a) {
   const others = await bindingsOfOthers(ctx, name);
   const shared = (pred) => {
     if (others.bindings.some(pred)) return 'another script binds it';
-    return others.complete ? null : 'another script could not be read, so sharing is not ruled out';
+    return others.complete ? null : `another script could not be read, so sharing is not ruled out: ${others.unread.join('; ')}`;
   };
   const items = []; // { part, id, del, keep (why not) }
   const bucketB = live.find((b) => b.type === 'r2_bucket' && b.name === 'MEDIA');
@@ -1258,6 +1302,10 @@ async function removeCmd(ctx, a, io) {
   const latest = await ownership(ctx, name);
   requireOurs(latest, 'remove', name);
   if (nonce && !latest.tags.includes(retryTagPrefix + nonce)) refuse('The Worker retry tag changed during removal. Nothing was deleted.');
+  // pagefeather#3206: read the kind again. A Worker replaced or edited since the first read may now hold its database in the Durable Object.
+  const again = await activeVersionBindings(ctx, name, 'worker remove');
+  const kindNow = Array.isArray(again) ? kindOf(again) : null;
+  if (kindNow !== kind) refuse(`worker remove: ${name} changed while this command ran. It was kind ${kind}; its bindings now read as ${kindNow ? `kind ${kindNow}` : 'a kind that cannot be told'}. Nothing was deleted. Check the Worker (pagefeather worker status ${name}), then run worker remove again.`);
   if (a.report) {
     try {
       newRetryRecord(resolve(a.report), { version: 1, account: ctx.acct, name, kind,

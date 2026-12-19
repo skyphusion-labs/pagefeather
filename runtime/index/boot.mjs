@@ -236,7 +236,7 @@ export async function boot(origin, ctx) {
 	packs.fetchBudget = createFetchBudget({ soft: softCap, hard: hardCap });
 	// pagefeather#3176: the local pack store, off unless PACK_STORE=on. A copy of each pack the runtime fetched, in this object's own
 	// key-value storage (see pack-store.mjs), so a later boot spends no subrequest on it. Any trouble leaves it off, loudly.
-	packs.store = openPackStore(ctx.env, ctx.storage, OPCACHE_REMOTE || SITE_REMOTE, (o) => console.error(JSON.stringify(o)));
+	packs.store = openPackStore(ctx.env, ctx.storage, OPCACHE_REMOTE || SITE_REMOTE, (o) => console.error(JSON.stringify(o)), ctx.storageOf);
 	packs.sitePacks = null;
 	packs.siteState = SITE_REMOTE ? 'none' : 'none:not-built';
 	if (SITE_REMOTE) {

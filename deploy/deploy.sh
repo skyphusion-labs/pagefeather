@@ -200,6 +200,10 @@ case "${WOO_EXTRAS:-}" in
   off) ;;
   *) echo "WOO_EXTRAS must be off or unset, not ${WOO_EXTRAS}" >&2; exit 2 ;;
 esac
+# PACK_STORE (#3212): on, off or unset, every variant, before any Terraform or build step (deploy/lib/pack-store.sh).
+# shellcheck source=lib/pack-store.sh
+. "$ROOT/deploy/lib/pack-store.sh"
+pack_store_check || exit 2
 # OBJECT_CALL_DEADLINE_S, OBJECT_START_BY_S (#703, #708): checked before any step; render_conf renders them.
 # shellcheck source=SCRIPTDIR/object-time.sh
 . "$ROOT/deploy/object-time.sh"
@@ -287,6 +291,25 @@ if [ "$VARIANT" = a ]; then
   # shellcheck source=lib/plan-check.sh
   . "$ROOT/deploy/lib/plan-check.sh"
   plan_check_a || exit $?
+fi
+
+# #3212: the PACK_STORE default of b-dosql (the Workers Free path). With PACK_STORE unset the store is ON when the plan is Free and when
+# the plan cannot be read (the store is what lets WooCommerce activate under the fetch cap of 50: pagefeather#3196), and OFF on Paid.
+# An operator PACK_STORE (on or off) always wins and costs no probe. The probe is the one of variant a (deploy/lib/plan-check.sh).
+PACK_STORE_DEFAULT=
+if [ "$VARIANT" = b-dosql ]; then
+  if [ -n "${PACK_STORE:-}" ]; then
+    echo "PACK_STORE=$PACK_STORE: set by the operator, so the plan is not probed"
+  else
+    # shellcheck source=lib/plan-check.sh
+    . "$ROOT/deploy/lib/plan-check.sh"
+    plan_state=$(plan_state_b) || exit 1
+    case "$plan_state" in
+      free) PACK_STORE_DEFAULT=on; echo "PACK_STORE default: on, because the plan is Workers Free (the store lets WooCommerce activate under the fetch cap of 50; PACK_STORE=off turns it off)" ;;
+      paid) echo "PACK_STORE default: off, because the plan is Workers Paid (PACK_STORE=on turns it on)" ;;
+      *) PACK_STORE_DEFAULT=on; echo "PACK_STORE default: on, because the plan could not be read (the Free side; PACK_STORE=off turns it off)" ;;
+    esac
+  fi
 fi
 
 # Terraform state: local by default; DEPLOY_STATE=r2 writes a backend override

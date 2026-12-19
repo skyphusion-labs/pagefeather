@@ -351,15 +351,19 @@ For a single site with built-in SQLite, set `CLOUDFLARE_API_TOKEN` with access
 to your Workers account and use the standalone command:
 
 ```sh
-npx pagefeather@<version> site add my-blog
+npx pagefeather@0.6.0 worker add my-blog
 ```
 
-This short form needs a release after 0.5.0 (the first one that ships it); put that version for `<version>`. It saves `my-blog.token` for later site
+This short form runs on 0.6.0. It saves `my-blog.token` for later site
 operations and `my-blog.admin.json` for the first login. It refuses to
 overwrite an existing file. MySQL still requires an explicit database
 choice.
 
-**Pin the version.** Put `pagefeather@<version>` on every command, with `<version>` set to the current release. Do not use a bare `npx pagefeather`: a pinned version is the one you can read about and check. `npm view pagefeather@<version> version dist.integrity` shows what npm serves.
+**Pin the version.** Put `pagefeather@0.6.0` on every command (0.6.0 is the current release). Do not use a bare `npx pagefeather`: a pinned version is the one you can read about and check. `npm view pagefeather@0.6.0 version dist.integrity` shows what npm serves.
+
+<!-- not-released:begin -->
+**From 0.7.0 (not released yet)** the SaaS-zone commands move into the `site`, `db` and `edge` groups, for example `npx pagefeather@0.7.0 edge setup --edge cloudflare-wfp --zone-name <your SaaS zone>` and `npx pagefeather@0.7.0 site add my-store --edge cloudflare-wfp --db mysql --attach "$HYPERDRIVE_ID"`. The steps below use the spellings that run on 0.6.0.
+<!-- not-released:end -->
 
 **What 0.4.2 changed** (the first version with both):
 
@@ -424,16 +428,16 @@ export CLOUDFLARE_ACCOUNT_ID=... PSCALE_ORG=...
 export PLANETSCALE_SERVICE_TOKEN_ID=... PLANETSCALE_SERVICE_TOKEN=...
 export WFP_SAAS_ZONE_ID=... WFP_SAAS_FALLBACK=fallback.<your SaaS zone>
 
-npx pagefeather@<version> --version
-npx pagefeather@<version> db create planetscale --name my-store --out onboard.env
-npx pagefeather@<version> edge setup --edge cloudflare-wfp --zone-name <your SaaS zone>
+npx pagefeather@0.6.0 --version
+npx pagefeather@0.6.0 onboard planetscale --name my-store --out onboard.env
+npx pagefeather@0.6.0 wfp setup --zone-name <your SaaS zone>
 ```
 
 `wfp setup` prints `setup done. WFP_KV_ID=<id>`. Keep that id. Then add the site. `onboard.env` holds `HYPERDRIVE_ID`.
 
 ```sh
 HYPERDRIVE_ID=$(sed -n 's/^HYPERDRIVE_ID=//p' onboard.env)   # read one value; never `source` onboard.env
-npx pagefeather@<version> site add my-store --edge cloudflare-wfp --db mysql --attach "$HYPERDRIVE_ID" --token-file ./my-store.token
+npx pagefeather@0.6.0 wfp site add --kind a my-store --hyperdrive "$HYPERDRIVE_ID" --token-file ./my-store.token
 ```
 
 `wfp site add` prints the admin address, the user and the password once. Copy the password then. The site is at `https://my-store.<your SaaS zone>/`.
@@ -442,14 +446,14 @@ To remove the site and its data, first change the PlanetScale token to the remov
 
 ```sh
 export WFP_KV_ID=<the id from setup> WFP_NAMESPACE=wp-wfp DELETE_DATABASE=my-store
-npx pagefeather@<version> site remove my-store --edge cloudflare-wfp --delete-data --confirm my-store
+npx pagefeather@0.6.0 wfp site remove my-store --delete-data
 ```
 
 With no PlanetScale token, no organization or no confirmation, the command keeps the database. It prints the hand command and exits 3. A database that is kept still bills. When no site is left in the zone, make the shared pieces go away:
 
 ```sh
-npx pagefeather@<version> edge teardown --edge cloudflare-wfp --zone-name <your SaaS zone>          # a dry run
-npx pagefeather@<version> edge teardown --edge cloudflare-wfp --zone-name <your SaaS zone> --yes
+npx pagefeather@0.6.0 wfp teardown --zone-name <your SaaS zone>          # a dry run
+npx pagefeather@0.6.0 wfp teardown --zone-name <your SaaS zone> --yes
 ```
 
 Teardown ends with the line `teardown done: every piece was deleted and read back gone.` Exit 3 means it deleted what it may and left the namespace or the site map behind. It refuses while a site is left. It deletes only pieces that carry setup's mark.

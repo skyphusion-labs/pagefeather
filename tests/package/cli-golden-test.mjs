@@ -133,7 +133,7 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = async (u) => { live.push(`${current}: fetch ${String(u).slice(0, 60)}`); throw new Error('network call refused by the golden test'); };
 const realCp = { ...childProcess };
 for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
-  childProcess[name] = (...a) => { live.push(`${current}: ${name} ${String(a[0]).slice(0, 60)}`); throw new Error('spawn refused by the golden test'); };
+  childProcess[name] = (...a) => { if (name === 'spawnSync' && a[0] === 'ps') return realCp.spawnSync(...a); /* the site lock reads a start time with ps (#3250); not an edge call */ live.push(`${current}: ${name} ${String(a[0]).slice(0, 60)}`); throw new Error('spawn refused by the golden test'); };
 }
 syncBuiltinESMExports();
 

@@ -29,6 +29,10 @@
 # DELETE read back 404. Then the probe stays and nothing says so (it has a random pf-plancheck- name and no data).
 # Temp files: this subshell's TMPDIR is its own temp dir, removed by the cleanup, so cf_curl leaves nothing behind.
 # PF_CF_API_BASE is a hook for deploy/tests/plan-check-test.sh ONLY (cf_curl holds it to loopback); never set it in a deploy.
+# plan_state_b (pagefeather#3212): the SAME probe, asked by VARIANT=b-dosql to choose the PACK_STORE default (Free: on).
+# It never refuses: it prints free, paid or unknown on stdout and returns 0. Free and unknown mean the same thing to its
+# caller (the store is what makes WooCommerce work under the fetch cap of 50); only a probe Worker that could NOT be deleted
+# and read back 404 stops the deploy (return 1), as it does for variant a.
 # Test: deploy/tests/plan-check-test.sh.
 
 # The cpu_ms deploy writes, read from render-conf.sh so there is one copy. Empty when it cannot be read.
@@ -51,6 +55,8 @@ plan_check_a() {
     # No `local` here: the EXIT trap reads w, name, url and made, and under bash 3.2 started as `bash -c` it can run after
     # a function scope is gone. The subshell already scopes these names.
     made=0
+    # PLAN_CHECK_FOR=b (plan_state_b): 3 tells a probe left behind from an unclear answer (1). Variant a keeps 1.
+    cleanup_rc=1; [ "${PLAN_CHECK_FOR:-a}" != b ] || cleanup_rc=3
     w=$(mktemp -d "${TMPDIR:-/tmp}/pf-plancheck.XXXXXX") || exit 1
     # Every cf_curl temp dir of this probe lives under $w, so the cleanup's rm -rf takes any leftover (bash 3.2 runs no
     # EXIT trap for a cf_curl subshell started from inside the cleanup trap).
@@ -65,10 +71,10 @@ plan_check_a() {
       trap '' HUP INT QUIT TERM
       if [ "$made" = 1 ]; then
         d=$(cf_curl -s -o "$w/del" -w '%{http_code}' -X DELETE "$url")
-        case "$d" in 2??|404) ;; *) echo "plan check (#2197): the probe Worker $name could NOT be deleted (HTTP ${d:-none}). Remove the Worker script $name from account $ACCOUNT_ID by hand before you go on." >&2; rm -rf "$w"; exit 1 ;; esac
+        case "$d" in 2??|404) ;; *) echo "plan check (#2197): the probe Worker $name could NOT be deleted (HTTP ${d:-none}). Remove the Worker script $name from account $ACCOUNT_ID by hand before you go on." >&2; rm -rf "$w"; exit "$cleanup_rc" ;; esac
         GONE_POLL_S=${GONE_POLL_S:-2} wait_gone plan_check_gone_probe
         g=$?
-        [ "$g" = 0 ] || { echo "plan check (#2197): the probe Worker $name did not read back 404 after the delete (last answer ${GONE_LAST:-none}). Remove the Worker script $name from account $ACCOUNT_ID by hand before you go on." >&2; rm -rf "$w"; exit 1; }
+        [ "$g" = 0 ] || { echo "plan check (#2197): the probe Worker $name did not read back 404 after the delete (last answer ${GONE_LAST:-none}). Remove the Worker script $name from account $ACCOUNT_ID by hand before you go on." >&2; rm -rf "$w"; exit "$cleanup_rc"; }
       fi
       rm -rf "$w"
       exit "$rc"
@@ -96,6 +102,10 @@ except Exception:
       free)
         case "$code" in 4??)
           made=0 # the one answer that proves nothing was made
+          if [ "${PLAN_CHECK_FOR:-a}" = b ]; then
+            echo "plan check (#3212): this account is on Workers Free (Cloudflare refused the probe with code 100328). Nothing was made." >&2
+            exit 2
+          fi
           echo "plan check (#2197): this account is on Workers Free. Variant a needs Workers Paid: Cloudflare refuses the Worker upload with code 100328 (CPU limits are not supported for the Free plan)." >&2
           echo "  Nothing was made. On Workers Free use VARIANT=b-dosql (PHP and the database in one Durable Object, no MySQL)." >&2
           exit 2 ;; esac ;;
@@ -106,7 +116,27 @@ except Exception:
     fi
     # Not a clean answer either way: the upload may have been accepted, so the cleanup deletes and reads back.
     [ "$cf_code" != free ] || cf_code=100328 # shown as the number; reached with free only when the HTTP status was not 4xx
+    if [ "${PLAN_CHECK_FOR:-a}" = b ]; then
+      echo "plan check (#3212): could not tell Free from Paid: HTTP ${code:-none}, Cloudflare error code(s) $cf_code (transfer exit $rc)." >&2
+      exit 1
+    fi
     echo "plan check (#2197): could not tell Free from Paid: HTTP ${code:-none}, Cloudflare error code(s) $cf_code (transfer exit $rc). Failing closed; nothing else was started." >&2
     exit 1
   )
+}
+
+# plan_state_b: prints free, paid or unknown; returns 0, or 1 when the probe Worker could not be removed (the deploy stops).
+# The probe's own lines go to stderr, so the caller's $(...) holds only the state.
+plan_state_b() {
+  local out rc
+  out=$(PLAN_CHECK_FOR=b plan_check_a 2>&1)
+  rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out" >&2
+  case "$rc" in
+    0) echo paid ;;
+    2) echo free ;;
+    3) return 1 ;;
+    *) echo unknown ;;
+  esac
+  return 0
 }

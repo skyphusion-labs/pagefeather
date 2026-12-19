@@ -34,14 +34,18 @@ try {
   for (const [name, rel, usage] of [['cli.mjs', 'deploy/provision/cli.mjs', /usage: site add/], ['onboard.mjs', 'deploy/onboard/onboard.mjs', /usage: onboard/]]) {
     for (const [label, file] of layouts(name.replace('.mjs', ''), rel)) {
       const r = run(file, []);
-      ok(`${name} from ${label} runs: usage on stderr, exit 1 for site add, 2 for onboard (a refusal, #2301) (it did nothing and exited 0 before)`, r.status === (name === 'onboard.mjs' ? 2 : 1) && usage.test(r.stderr), `status ${r.status} stderr ${r.stderr}`);
+      ok(`${name} from ${label} runs: usage on stderr, exit 2 (a usage refusal, pagefeather#3207) for site add and for onboard (a refusal, #2301) (it did nothing and exited 0 before)`, r.status === 2 && usage.test(r.stderr), `status ${r.status} stderr ${r.stderr}`);
     }
   }
   // The error door of each entry point scrubs a token it is handed back (a flag that echoes it).
   const c = run(join(spaced, 'deploy/provision/cli.mjs'), ['add', '--kind', 'wp', 'x', '--tokval'], { CLOUDFLARE_API_TOKEN: 'tokval' });
-  ok('cli.mjs run directly scrubs the token out of its error', c.status === 1 && /unknown flag/.test(c.stderr) && !c.stderr.includes('tokval') && /\[hidden\]/.test(c.stderr), c.stderr);
+  ok('cli.mjs run directly scrubs the token out of its error', c.status === 2 && /unknown flag/.test(c.stderr) && !c.stderr.includes('tokval') && /\[hidden\]/.test(c.stderr), c.stderr);
   const o = run(join(spaced, 'deploy/onboard/onboard.mjs'), ['planetscale', '--tokval'], { CLOUDFLARE_API_TOKEN: 'tokval' });
   ok('onboard.mjs run directly scrubs the token out of its error', o.status === 1 && /unknown option/.test(o.stderr) && !o.stderr.includes('tokval'), o.stderr);
+
+  // pagefeather#3250 D-3: onboard has no --json; the program door refuses it, it does not answer with an envelope.
+  const oj = run(join(spaced, 'deploy/onboard/onboard.mjs'), ['azure', '--json']);
+  ok('onboard.mjs run directly refuses --json: exit 2, a plain message on stderr, nothing on stdout', oj.status === 2 && /no --json/.test(oj.stderr) && /Nothing was run/.test(oj.stderr) && oj.stdout === '', `${oj.status} ${oj.stderr} ${oj.stdout}`);
 
   // The bin, laid out as npx lays it out: node_modules/.bin/pagefeather is a symlink to the package's bin file.
   const proj = join(tmp, 'npx dir', 'node_modules');
@@ -51,7 +55,7 @@ try {
   const viaNode = run(join(proj, '.bin', 'pagefeather'), ['--version']);
   ok('the bin through the .bin symlink, in a spaced path, prints the version', viaNode.status === 0 && /^\d+\.\d+\.\d+/.test(viaNode.stdout), viaNode.stderr);
   const viaSite = run(join(proj, '.bin', 'pagefeather'), ['wfp', 'site']);
-  ok('the bin through the .bin symlink: `wfp site` prints the usage and exits 1, never silence with exit 0', viaSite.status === 1 && /usage: site add/.test(viaSite.stderr), `${viaSite.status} ${viaSite.stderr}`);
+  ok('the bin through the .bin symlink: `wfp site` prints the usage and exits 2, never silence with exit 0', viaSite.status === 2 && /usage: site add/.test(viaSite.stderr), `${viaSite.status} ${viaSite.stderr}`);
   const direct = spawnSync(join(proj, '.bin', 'pagefeather'), ['wfp', 'site', '--help'], { encoding: 'utf8' });
   ok('the bin run as a program (its shebang) through the symlink works', direct.status === 0 && /site add/.test(direct.stdout), `${direct.status} ${direct.stderr}`);
 } finally { rmSync(tmp, { recursive: true, force: true }); }
