@@ -145,6 +145,8 @@ for label, data in (("the bearer", BEARER.encode()), ("its sha256", hashlib.sha2
     check("a planted copy of %s is found by the output scan" % label, b.scan(data, nd) > 0)
 check("clean output is not a hit", b.scan(b"ordinary output\n", nd) == 0)
 
+check("BOXLOG_TOKEN is in the broker SECRET_KEYS and BOXLOG_URL is not (SM-10)", "BOXLOG_TOKEN" in b.SECRET_KEYS and "BOXLOG_URL" not in b.SECRET_KEYS)
+
 # a BOXLOG register with no KV token proves nothing (teardown still reads back)
 b.configure_boxlog(None, RUN, None)
 check("boxlog_unregister with no KV token is not gone", b.boxlog_unregister(STEM)["gone"] is False)
