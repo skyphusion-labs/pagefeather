@@ -24,13 +24,15 @@ const ALLOWED = new Set(ALLOWED_SQL_MODES);
 // sqlMode: the per-statement mode the provider needs ('' none). triggers: whether the backend can
 // make the options-versions triggers (Vitess cannot, so versions are off: with the flag on, every
 // request reads a table that does not exist and the page cache never stores, ps1204 #1713).
+// inPackage (pagefeather#3154): `npx pagefeather onboard <provider>` runs from the npm package. vultr is the one that does
+// not: it runs Terraform in deploy/mysql, which the package does not ship. bin/shell.mjs reads this flag; it keeps no list.
 export const PROVIDER_CAPS = new Map([
-  ['planetscale', Object.freeze({ sqlMode: WP_SQL_MODE, triggers: false })],
-  ['aws', Object.freeze({ sqlMode: '', triggers: true })],
-  ['gcp', Object.freeze({ sqlMode: '', triggers: true })],
-  ['azure', Object.freeze({ sqlMode: '', triggers: true })],
-  ['vultr', Object.freeze({ sqlMode: '', triggers: true })],
-  ['external', Object.freeze({ sqlMode: '', triggers: true })],
+  ['planetscale', Object.freeze({ sqlMode: WP_SQL_MODE, triggers: false, inPackage: true })],
+  ['aws', Object.freeze({ sqlMode: '', triggers: true, inPackage: true })],
+  ['gcp', Object.freeze({ sqlMode: '', triggers: true, inPackage: true })],
+  ['azure', Object.freeze({ sqlMode: '', triggers: true, inPackage: true })],
+  ['vultr', Object.freeze({ sqlMode: '', triggers: true, inPackage: false })],
+  ['external', Object.freeze({ sqlMode: '', triggers: true, inPackage: true })],
 ]);
 export const PROVIDER_NAMES = Object.freeze([...PROVIDER_CAPS.keys()]);
 

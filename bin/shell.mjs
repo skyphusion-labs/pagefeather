@@ -7,12 +7,14 @@
 //   * No secret on the command line. A value that looks like a key, or equals a secret in the environment, is refused.
 //     Secrets come from the environment, or a mode 600 file the operator names.
 //   * Nothing is written inside the package folder (the npx cache). This file writes no file at all.
-//   * `onboard` takes azure, external and planetscale. Azure needs an explicit host and placement.
-//     The package runs the MySQL client directly to create the database and user.
-//     vultr runs Terraform in deploy/mysql, which the package does not ship.
+//   * `onboard` takes every provider that provider-caps.mjs marks inPackage: aws, azure, external, gcp and planetscale.
+//     Azure needs an explicit host and placement. The package runs the MySQL client directly to create the database and user.
+//     aws and gcp take an existing MySQL from MYSQL_* in the environment and call only the Cloudflare API.
+//     vultr runs Terraform in deploy/mysql, which the package does not ship (inPackage false; pagefeather#3154).
 // To add a subcommand (setup, teardown: pagefeather#2005), add ONE line to SUBCOMMANDS.
 import { readFileSync } from 'node:fs';
 import { scrubError, scrubText, secretValues } from '../deploy/provision/scrub.mjs';
+import { PROVIDER_NAMES, providerCaps } from '../deploy/provision/provider-caps.mjs';
 
 const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.';
 
@@ -20,14 +22,18 @@ const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and t
 // anything else (negative, 256 or more, a string, null) is 1. Never 0 by accident, never a modulo of 256.
 export const exitCodeOf = (v) => ((v === undefined || v === 0) ? 0 : (Number.isInteger(v) && v >= 1 && v <= 255 ? v : 1));
 
-export const ONBOARD_PROVIDERS = ['azure', 'external', 'planetscale']; // plain order; no provider is the default (#2301)
+// The one provider table is provider-caps.mjs (pagefeather#3154): the shell accepts what it marks inPackage. Plain order; no provider is the default (#2301).
+const inPackage = (p) => providerCaps(p)?.inPackage === true;
+const ONBOARD_PROVIDERS = [...PROVIDER_NAMES].filter(inPackage).sort();
 const KEY_SHAPE = /AKIA[0-9A-Z]{16}|cfut_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN [A-Z ]*PRIVATE KEY|xox[bap]-[A-Za-z0-9-]{10,}|pscale_(tkn|pw)_[A-Za-z0-9_.-]{20,}/;
 
 const ONBOARD_USAGE = `usage: pagefeather onboard <${ONBOARD_PROVIDERS.join('|')}> --name <config-name> [--out FILE] [--dry-run | --check]\n`
   + 'The provider is required. There is no default.\n'
+  + '  aws          an existing RDS MySQL instance or Aurora MySQL writer, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)\n'
   + '  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.\n'
   + '               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.\n'
   + '  external     your own MySQL, reached through Hyperdrive\n'
+  + '  gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)\n'
   + '  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)\n'
   + 'The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.\n'
   + 'vultr is not available through the package: it needs a clone of the repository (deploy/onboard).';
@@ -97,7 +103,7 @@ export const SUBCOMMANDS = {
     usage: async () => ONBOARD_USAGE,
     run: async (argv, env) => {
       if (!ONBOARD_PROVIDERS.includes(argv[0])) {
-        const named = ['vultr'].includes(argv[0]) ? `onboard ${argv[0]} is not available through the package. ` : '';
+        const named = typeof argv[0] === 'string' && providerCaps(argv[0]) && !inPackage(argv[0]) ? `onboard ${argv[0]} is not available through the package. ` : '';
         throw Object.assign(new Error(`${named}${ONBOARD_USAGE}`), { exitCode: 2 }); // a refusal: nothing was run
       }
       return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);

@@ -37,6 +37,11 @@ for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs',
   finally { rmSync(copy, { recursive: true, force: true }); }
 }
 
+// pagefeather#3154: the shell reads the one provider table, and wfp site reads --flag=value
+mutant('aws is no longer marked inPackage in provider-caps.mjs', 'shell-test.mjs', [['deploy/provision/provider-caps.mjs', "['aws', Object.freeze({ sqlMode: '', triggers: true, inPackage: true })]", "['aws', Object.freeze({ sqlMode: '', triggers: true, inPackage: false })]"]]);
+mutant('vultr is marked inPackage', 'shell-test.mjs', [['deploy/provision/provider-caps.mjs', "['vultr', Object.freeze({ sqlMode: '', triggers: true, inPackage: false })]", "['vultr', Object.freeze({ sqlMode: '', triggers: true, inPackage: true })]"]]);
+mutant('wfp site no longer splits --flag=value', 'shell-test.mjs', [['deploy/provision/cli.mjs', "const eq = a.startsWith('--') ? a.indexOf('=') : -1;\n  if (eq > 0) {\n    inline", "const eq = -1;\n  if (eq > 0) {\n    inline"]]);
+
 // ernst #2020: the bin hands setup and teardown scrubbed sinks
 mutant('the bin passes raw sinks to setup and teardown', 'shell-test.mjs', [['bin/shell.mjs', 'out: (m) => out(scrubText(m, env)), err: (m) => err(scrubText(m, env))', 'out, err']]);
 

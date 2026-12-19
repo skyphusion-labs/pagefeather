@@ -34,7 +34,7 @@ const go = async (argv, env = {}, subcommands) => {
     ['worker', 'add'], ['worker', 'update'], ['worker', 'remove'], ['worker', 'doctor'], ['worker', 'list'],
     ['wfp', 'setup'], ['wfp', 'teardown'],
     ...['add', 'list', 'remove', 'update', 'hostname add', 'hostname status'].map((op) => ['wfp', 'site', ...op.split(' ')]),
-    ...['azure', 'external', 'planetscale'].map((op) => ['onboard', op]),
+    ...['aws', 'azure', 'external', 'gcp', 'planetscale'].map((op) => ['onboard', op]),
     ...['add', 'check', 'update', 'rollback', 'remove'].map((op) => ['fastedge', op]),
     ...['add', 'remove'].map((op) => ['bunny', op]),
     ...['start', 'check', 'stop'].map((op) => ['bunny-jobs', op]),
@@ -56,6 +56,9 @@ const go = async (argv, env = {}, subcommands) => {
   const wfp = await go(['wfp', 'site', 'add', '--kind', 'wp', 'my-blog']);
   ok('WfP site add with no zone names the setting without fabricating a hostname', wfp.code === 1 &&
     wfp.err.includes('WFP_SAAS_ZONE_ID') && !wfp.err.includes('undefined.workers.dev'));
+  // pagefeather#3154: wfp site reads --flag=value, as worker does. Same refusal, at the same place, for both spellings.
+  const wfpEq = await go(['wfp', 'site', 'add', '--kind=wp', 'my-blog']);
+  ok('wfp site add --kind=wp reaches the same refusal as --kind wp (--flag=value is accepted)', wfpEq.code === wfp.code && wfpEq.err === wfp.err && wfpEq.out === wfp.out, wfpEq.err);
 }
 
 // --version, --help, unknown
@@ -70,7 +73,7 @@ const go = async (argv, env = {}, subcommands) => {
   const sh = await go(['wfp', 'site', '--help']);
   ok('site --help prints the site usage and exits 0', sh.code === 0 && /site add/.test(sh.out), sh.out);
   const oh = await go(['onboard', '--help']);
-  ok('onboard --help names azure, external and planetscale as providers, not vultr', oh.code === 0 && /<azure\|external\|planetscale>/.test(oh.out) && !/vultr\|/.test(oh.out) && !/\|vultr/.test(oh.out), oh.out);
+  ok('onboard --help names aws, azure, external, gcp and planetscale as providers, not vultr', oh.code === 0 && /<aws\|azure\|external\|gcp\|planetscale>/.test(oh.out) && !/vultr\|/.test(oh.out) && !/\|vultr/.test(oh.out), oh.out);
   ok('npm Azure help names the actual no-clone prerequisites', oh.code === 0 &&
     oh.out.includes('MySQL client') && oh.out.includes('AZ_MYSQL_HOST') &&
     oh.out.includes('--placement azure:<region>') && !/real run needs a clone/i.test(oh.out), oh.out);
@@ -164,7 +167,7 @@ const go = async (argv, env = {}, subcommands) => {
   }
 }
 
-// TM-NP1209-23: onboard takes azure, external and planetscale; vultr is refused by name (#2306 adds azure)
+// TM-NP1209-23: onboard takes every provider that runs from the package (provider-caps.mjs inPackage); vultr is refused by name (#2306 adds azure, pagefeather#3154 aws and gcp)
 {
   for (const p of ['vultr']) {
     const r = await go(['onboard', p, '--name', 'x', '--dry-run'], {});
@@ -180,6 +183,15 @@ const go = async (argv, env = {}, subcommands) => {
   ok('onboard with no provider exits 2 with the usage and names no default', none.code === 2 && /usage: pagefeather onboard/.test(none.err) && /no default/.test(none.err));
   const ps = await go(['onboard', 'planetscale', '--name', 'shop-db', '--dry-run'], {});
   ok('onboard planetscale --dry-run runs the real main and prints a plan (no network)', ps.code === 0 && /"dryRun": true/.test(ps.out) && /planetscale/.test(ps.out), `${ps.code} ${ps.err}`);
+  // pagefeather#3154: aws and gcp ran from onboard.mjs but the shell refused them (a list written before they existed).
+  for (const p of ['aws', 'gcp']) {
+    const r = await go(['onboard', p, '--name', 'shop-db', '--dry-run'], {});
+    ok(`onboard ${p} --dry-run runs the real main and prints a plan (no network)`, r.code === 0 && /"dryRun": true/.test(r.out) && new RegExp(`"provider": "${p}"`).test(r.out) && !/is not available/.test(r.err), `${r.code} ${r.err} ${r.out.slice(0, 200)}`);
+  }
+  // The shell reads the one table: the providers it accepts are exactly the names in provider-caps.mjs with inPackage set.
+  const caps = await imp('deploy/provision/provider-caps.mjs');
+  const inPkg = caps.PROVIDER_NAMES.filter((n) => caps.providerCaps(n).inPackage === true).sort().join('|');
+  ok('the shell accepts the providers that provider-caps.mjs marks inPackage, and only vultr is not', inPkg === 'aws|azure|external|gcp|planetscale' && caps.providerCaps('vultr').inPackage === false, inPkg);
   const ex = await go(['onboard', 'external', '--name', 'shop-db', '--dry-run'], {});
   ok('onboard external --dry-run runs the real main', ex.code === 0 && /"dryRun": true/.test(ex.out), `${ex.code} ${ex.err}`);
 }
