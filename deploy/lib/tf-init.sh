@@ -19,6 +19,9 @@
 #    5 + 10 + 15 = 30 s of waiting. The time of one attempt is Terraform's own (its registry timeouts; this helper does
 #    not change TF_REGISTRY_CLIENT_TIMEOUT or the retry count). One command that fails for good ends the caller, so the
 #    worst case of one command is one cycle.
+#  - Per-try limit (#3140). Each attempt runs under `timeout` (or `gtimeout`): PF_TF_INIT_TIMEOUT_S, default 180, 30 to 900 (a value
+#    that is not a plain integer in range is REFUSED, exit 2). A try that hits the limit (status 124) is retried like a registry
+#    failure. With neither command on PATH, CI (CI set) is REFUSED (exit 2); off CI the init runs unbounded, with one warning.
 #  - The plugin cache. TF_PLUGIN_CACHE_DIR is set for the init child ONLY. The default is $HOME/.pagefeather/tf-plugin-cache,
 #    mode 0700, never under /tmp or $TMPDIR. A cache path (the default or the operator's own TF_PLUGIN_CACHE_DIR) that is a
 #    symlink, is owned by another user, or is writable by group or other is REFUSED (exit 2): the provider binary in it runs
@@ -36,6 +39,10 @@
 #    stderr is captured in a mode 0600 temp file (removed on every exit path, never copied anywhere else) and replayed once to
 #    the caller's stderr, unchanged. Terraform's stdout passes through. No `env`, no `set -x`, no backend values.
 # Bash 3.2 (macOS /bin/bash) safe. No `set -e` here: the caller decides, and checks the status in the line.
+
+# #3140: the per-try time limit comes from retry_limit_words, beside this file.
+# shellcheck source=retry.sh
+. "$(dirname "${BASH_SOURCE[0]}")/retry.sh"
 
 # _tf_init_int <name> <default> <min> <max>: prints the value; status 2 and a line on stderr when it is not a plain integer in range.
 _tf_init_int() {
@@ -151,7 +158,7 @@ _tf_init_platform() {
 
 # _tf_init_main <root dir> [flags]: the body, run in a subshell by tf_init (its traps are its own).
 _tf_init_main() {
-  local dir=${1:-} a tries delay cache err="" rc i=1 slept=0 wait root cls txt
+  local dir=${1:-} a tries delay cache err="" rc i=1 slept=0 wait root cls txt tlim lim
   [ -n "$dir" ] || { echo "tf_init: usage: tf_init <root dir> [init flags]" >&2; return 2; }
   shift
   for a in "$@"; do
@@ -164,6 +171,11 @@ _tf_init_main() {
   root=$(basename "$dir")
   tries=$(_tf_init_int PF_TF_INIT_TRIES 4 1 6) || return 2
   delay=$(_tf_init_int PF_TF_INIT_DELAY_S 5 0 20) || return 2
+  tlim=$(_tf_init_int PF_TF_INIT_TIMEOUT_S 180 30 900) || return 2
+  # Each attempt runs under `timeout <s>` (or gtimeout) so a stalled try cannot use the whole job. The default is generous (180 s)
+  # because operator deploys run this too; PF_TF_INIT_TIMEOUT_S sets it, 30 to 900. In CI with neither command the init is refused
+  # (rc 2); off CI it runs unbounded with one warning. A try the limit stopped (status 124) is retried like a registry failure.
+  lim=$(retry_limit_words "$tlim") || return 2
   cache=$(_tf_init_cache) || return 2
   if ! err=$(mktemp "${TMPDIR:-/tmp}/tf-init.XXXXXX" 2>/dev/null) || [ -z "$err" ]; then
     # No capture file means no classifier: one attempt, no retry, Terraform's stderr straight through.
@@ -182,18 +194,19 @@ _tf_init_main() {
         if [ -n "$cache" ]; then export TF_PLUGIN_CACHE_DIR="$cache"; else unset TF_PLUGIN_CACHE_DIR; fi
         cd "$dir" || exit 127
         _tf_init_clean
-        terraform init "$@" -lockfile=readonly ) 2>"$err" || rc=$?
+        $lim terraform init "$@" -lockfile=readonly ) 2>"$err" || rc=$?
       cat "$err" >&2
     else
       ( unset TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE
         if [ -n "$cache" ]; then export TF_PLUGIN_CACHE_DIR="$cache"; else unset TF_PLUGIN_CACHE_DIR; fi
         cd "$dir" || exit 127
         _tf_init_clean
-        terraform init "$@" -lockfile=readonly ) || rc=$?
+        $lim terraform init "$@" -lockfile=readonly ) || rc=$?
     fi
     [ "$rc" = 0 ] && return 0
     cls=stop
     [ -z "$err" ] || cls=$(_tf_init_classify "$err")
+    [ "$rc" != 124 ] || [ -z "$lim" ] || cls=retry
     if [ "$cls" != retry ]; then
       echo "tf_init: terraform init in $root failed (status $rc) and it is not a registry or network error; not retried" >&2
       if [ -n "$err" ]; then

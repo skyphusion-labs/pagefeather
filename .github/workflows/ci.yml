@@ -424,10 +424,12 @@ jobs:
         run: bash tests/ci/hashicorp-retry-test.sh
       - name: Fetches from github.com retry, bounded, and a real failure still fails (#3084)
         # runtime/tests/git-clone-retry-test.sh: a stub git drops the first clones; the clone passes after the retries, fails after the last one, and leaves nothing half-made.
+        # deploy/tests/tf-init-limit-wired-test.sh (#3140): the warm step, the lock test and deploy/lib/tf-init.sh run each try under a per-try time limit.
         # deploy/wfp/tests/tf-init-retry-test.py: the terraform init of the WfP reference tests retries a registry or network failure only, and each test runs init through it.
         run: |
           bash runtime/tests/git-clone-retry-test.sh
           bash deploy/tests/retry-bounded-test.sh
+          bash deploy/tests/tf-init-limit-wired-test.sh
           python3 -I deploy/wfp/tests/tf-init-retry-test.py
       - name: PHP syntax
         run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l "$f"; done

@@ -22,13 +22,15 @@ check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got [$2],
 # Under CI (GitHub sets CI=true) a missing terraform is a failure: each ci part installs it, and a SKIP exits 0 (#1844).
 command -v terraform >/dev/null 2>&1 || { [ -z "${CI:-}" ] || { echo "FAIL: no terraform on PATH under CI"; exit 1; }; echo "SKIP: no terraform on PATH (this is not a pass)"; exit 0; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# #3140: each try of `providers lock` runs under a per-try time limit (retry_limit_words); CI with no timeout command is refused.
+TF_LIM=$(retry_limit_words "${TF_INIT_TIMEOUT_S:-180}") || { rc=$?; echo "FAIL no per-try time limit for the registry call (see the line above)"; exit "$rc"; }
 args=""; for p in $PLATFORMS; do args="$args -platform=$p"; done
 for r in $ROOTS; do
   check "$r: its lock file is tracked" "$(git -C "$ROOT" ls-files --error-unmatch "$r/.terraform.lock.hcl" >/dev/null 2>&1 && echo yes || echo no)" yes
   mkdir -p "$T/$r"; cp "$ROOT/$r"/*.tf "$ROOT/$r/.terraform.lock.hcl" "$T/$r/"
   # shellcheck disable=SC2086
   # `providers lock` asks the registry for every platform's hashes, so the plugin cache cannot serve it: a bounded retry (#2071).
-  (cd "$T/$r" && retry_bounded 4 5 terraform providers lock $args > "$T/out" 2>&1); rc=$?
+  (cd "$T/$r" && retry_bounded 4 5 $TF_LIM terraform providers lock $args > "$T/out" 2>&1); rc=$?
   check "$r: terraform providers lock ran" "$rc" 0
   [ "$rc" = 0 ] || { tail -3 "$T/out" | sed 's/^/   /'; continue; }
   added=$(diff "$ROOT/$r/.terraform.lock.hcl" "$T/$r/.terraform.lock.hcl" | grep -c '^>')

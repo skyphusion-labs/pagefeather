@@ -116,6 +116,8 @@ curl_opt_val() { printf '%s\n' "$1" | sed -nE "s/.*$2([[:space:]]+|=)([0-9]+).*/
 # curl_good <line>: 0 when the line meets every rule.
 curl_good() {
   local line=$1 o v tok
+  # Bash removes shell quotes before curl sees the words: `"-m" 0` is `-m 0`. So strip them first and judge the words curl gets.
+  line=${line//\"/}; line=${line//\'/}
   # curl's short options override the long ones (a trailing `-m 0` beats `--max-time 30`), and a long option may be an abbreviation or
   # come from a config file. So every option word on the line must be on this allowlist: no other short option, no abbreviation, no -K.
   set -f
@@ -152,7 +154,7 @@ curl_good "curl -q -fsSL --retry 3 $G" && r=1 || r=0
 ok "the checker accepts a good line" "$r"
 for bad in "curl -q -fsSL --retry 0 $G" "curl -q -fsSL --retry 3 --retry 0 $G" "curl -q -fsSL --retry 3 --retry  0 $G" "curl -q -fsSL --retry 3 --retry=0 $G" \
            "curl -q -fsSL --retry=0 $G" "curl -q -fsSL --retry  0 $G" "curl -q -fsSL --retry 3 $G --max-time 600" "curl -q -fsSL --retry 3 $G --max-time  600" \
-           "curl -q -fsSL --retry 3 $G -m 0" "curl -q -fsSL --retry 3 $G -m0" "curl -q -fsSLm0 --retry 3 $G" "curl -q -fsSL --retry 3 $G -K cfg" "curl -q -fsSL --retry 3 $G --config cfg" \
+           "curl -q -fsSL --retry 3 $G -m 0" "curl -q -fsSL --retry 3 $G \"-m\" 0" "curl -q -fsSL --retry 3 $G '-m' 0" "curl -q -fsSL --retry 3 $G -m0" "curl -q -fsSLm0 --retry 3 $G" "curl -q -fsSL --retry 3 $G -K cfg" "curl -q -fsSL --retry 3 $G --config cfg" \
            "curl -q -fsSL --retry 3 $G --max 0" "curl -q -fsSL --retry 3 $G --retry-all-errors" "curl -q -fsSL --retry 3 --retry-all-errors --retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 x" \
            "curl -q -fsSL --retry 3 $G --max-time=600" "curl -q -fsSL --retry 3 $G --retry-max-time 900" \
            'curl -q -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --retry-max-time 90 x raw.githubusercontent.com' \

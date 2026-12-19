@@ -38,6 +38,19 @@ cat "$FAKE_ERRDIR/$w" >&2
 exit "${FAKE_RC:-1}"
 SH
 chmod +x "$T/bin/terraform"
+# A stand-in timeout (#3140): logs its limit, fails with 124 (the real status of a try that hit the limit) for the first
+# FAKE_TIMEOUT_FAILS calls without running the command, else runs the command like the real one.
+cat > "$T/bin/timeout" <<'SH'
+#!/bin/sh
+[ -z "${FAKE_TLOG-}" ] || echo "$1" >> "$FAKE_TLOG"
+if [ "${FAKE_TIMEOUT_FAILS:-0}" -gt 0 ]; then
+  n=$(grep -c . "$FAKE_TLOG")
+  [ "$n" -gt "$FAKE_TIMEOUT_FAILS" ] || exit 124
+fi
+shift
+exec "$@"
+SH
+chmod +x "$T/bin/timeout"
 # A stand-in sleep that only logs, so the waits are measured and not slept.
 cat > "$T/bin/sleep" <<'SH'
 #!/bin/sh
@@ -89,14 +102,14 @@ printf 'Error: CANARY-TF-STDERR-9f3a registry failed: could not query provider r
 PF_TF_INIT_DELAY_S=0
 run_tf() {
   local plan=$1; shift
-  local e=(PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T/tmp" FAKE_LOG="$T/log" FAKE_PLAN="$plan" FAKE_ERRDIR="$T/e" FAKE_SLEEPS="$T/sleeps")
+  local e=(PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T/tmp" FAKE_LOG="$T/log" FAKE_PLAN="$plan" FAKE_ERRDIR="$T/e" FAKE_SLEEPS="$T/sleeps" FAKE_TLOG="$T/tlog")
   [ "$PF_TF_INIT_DELAY_S" = UNSET ] || e+=(PF_TF_INIT_DELAY_S="$PF_TF_INIT_DELAY_S")
   [ -z "${PF_TF_INIT_TRIES+x}" ] || e+=(PF_TF_INIT_TRIES="$PF_TF_INIT_TRIES")
   [ -z "${FAKE_RC+x}" ] || e+=(FAKE_RC="$FAKE_RC")
   [ -z "${FAKE_SLEEP+x}" ] || e+=(FAKE_SLEEP="$FAKE_SLEEP")
   [ -z "${EXTRA1-}" ] || e+=("$EXTRA1")
   [ -z "${EXTRA2-}" ] || e+=("$EXTRA2")
-  : > "$T/log"; : > "$T/sleeps"
+  : > "$T/log"; : > "$T/sleeps"; : > "$T/tlog"
   env -i "${e[@]}" bash "$HELPER" "$@" > "$T/out" 2> "$T/err"
   RC=$?
 }
@@ -283,6 +296,34 @@ env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T/no-such-dir" FAKE_L
 check "no temp file (the classifier cannot run): one attempt, no retry, exit 1 (R2)" "$RC/$(grep -c '^init' "$T/log")" "1/1"
 check "...and the registry text still reaches stderr" "$(grep -c 'could not query provider registry' "$T/err")" 1
 check "the helper has no set -x and no env command (R19)" "$(grep -vE '^[[:space:]]*#' "$HELPER" | grep -cE '(^|[;&|(])[[:space:]]*(env([[:space:]]|$)|set[[:space:]]+-[a-z]*x)')" 0
+
+# #3140: every attempt runs under a per-try limit, `timeout <s>`: 180 by default, PF_TF_INIT_TIMEOUT_S overrides it (30 to 900, else refused).
+run_tf "ok" "$IN" -input=false
+check "the default per-try limit is 180 s, and the one attempt ran under it" "$(cat "$T/tlog")/$(attempts)" "180/1"
+EXTRA1=PF_TF_INIT_TIMEOUT_S=45 run_tf "ok" "$IN" -input=false
+check "PF_TF_INIT_TIMEOUT_S=45 sets the limit of each attempt" "$(cat "$T/tlog")/$RC" "45/0"
+run_tf "reg reg ok" "$IN" -input=false
+check "every one of three attempts ran under the limit" "$(grep -c '^180$' "$T/tlog")/$(attempts)" "3/3"
+EXTRA1=FAKE_TIMEOUT_FAILS=2 run_tf "ok" "$IN" -input=false
+check "a try the limit stopped (status 124) is retried: exit 0 on the third try, two stopped and one run" "$RC/$(grep -c . "$T/tlog")/$(attempts)" "0/3/1"
+EXTRA1=FAKE_TIMEOUT_FAILS=9 PF_TF_INIT_TRIES=3 run_tf "ok" "$IN" -input=false
+check "a limit that stops every try ends after the bound (3 tries) with status 124" "$RC/$(grep -c . "$T/tlog")/$(attempts)" "124/3/0"
+for bad in 29 901 abc 0180 1.5; do
+  EXTRA1=PF_TF_INIT_TIMEOUT_S=$bad run_tf "ok" "$IN" -input=false
+  check "PF_TF_INIT_TIMEOUT_S=$bad is refused: exit 2 and terraform never runs" "$RC/$(attempts)/$(grep -c . "$T/tlog")" "2/0/0"
+done
+# No timeout and no gtimeout on PATH: CI (CI set) is refused, off CI it runs with one warning. PATH holds links to the tools the helper uses.
+NT="$T/nt"; mkdir -p "$NT"
+for tool in mktemp dirname basename grep sed awk tr cat rm chmod stat id sleep mkdir cut head sort uname date wc; do
+  src=$(command -v "$tool" 2>/dev/null) && [ -x "$src" ] && ln -sf "$src" "$NT/$tool"
+done
+ln -sf "$T/bin/terraform" "$NT/terraform"
+: > "$T/log"
+env -i PATH="$NT" CI=true HOME="$T/home" TMPDIR="$T/tmp" FAKE_LOG="$T/log" FAKE_PLAN=ok FAKE_ERRDIR="$T/e" "$(command -v bash)" "$HELPER" "$IN" -input=false > "$T/out" 2> "$T/err"; RC=$?
+check "no timeout command under CI: refused, exit 2, terraform never runs" "$RC/$(attempts)/$(grep -c 'CI never runs a try with no time limit' "$T/err")" "2/0/1"
+: > "$T/log"
+env -i PATH="$NT" PF_TF_PLUGIN_CACHE=off HOME="$T/home" TMPDIR="$T/tmp" FAKE_LOG="$T/log" FAKE_PLAN=ok FAKE_ERRDIR="$T/e" "$(command -v bash)" "$HELPER" "$IN" -input=false > "$T/out" 2> "$T/err"; RC=$?
+check "no timeout command off CI: one warning, init runs once and passes" "$RC/$(attempts)/$(grep -c 'this try has no time limit' "$T/err")" "0/1/1"
 
 # R4 at the real call sites: the argv one deploy/ site and one deploy/wfp site pass, on a COPY of the tree (backend_override.tf lands there).
 C="$T/copy"; mkdir -p "$C"; cp -R "$ROOT/deploy" "$C/deploy"
