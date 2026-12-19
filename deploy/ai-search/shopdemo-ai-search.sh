@@ -15,7 +15,7 @@
 # GET of `apply`, which means "create it".
 # window-close does not trust the PUT answer or one GET (skyphusion-labs/pagefeather#3113): the GET can lag the PUT for minutes
 # and the live endpoint can stay open for seconds. It polls the GET read-back until it agrees, then a stranger POST (no token)
-# to the public chat URL must answer 404 (deny by default: any other code is not proof). The wait constants are below and nothing a caller passes changes them. PUT replaces public_endpoint_params and source_params whole, so every write
+# to the public chat URL AND to the public search URL must each answer 404 (deny by default: any other code is not proof). The wait constants are below and nothing a caller passes changes them. PUT replaces public_endpoint_params and source_params whole, so every write
 # sends the whole contract. Field names are from the Cloudflare AI Search API reference (see README.md).
 set -euo pipefail
 
@@ -185,12 +185,13 @@ poll_closed() {
   done
 }
 
-# probe_closed: a stranger POST (no token) to the public chat URL, retried the same way. DENY BY DEFAULT: only HTTP 404, the
+# probe_closed <path> <label>: a stranger POST (no token) to the public URL of one endpoint, retried the same way. The caller probes
+# /chat/completions and /search: after a search-only window chat was never on, so a chat probe alone cannot go red (#3116). DENY BY DEFAULT: only HTTP 404, the
 # measured answer of a closed endpoint (#3113, code 60004), is proof. Every other code (200, 000, 5xx, 429, 3xx, 403 ...) is
 # "not proven closed": keep waiting until the deadline, then fail. The endpoint id comes from the read-back and
 # must look like an id before it goes into a URL. An open endpoint answers this probe, so the body is one short message.
 probe_closed() {
-  local epid waited=0 pc
+  local path=$1 label=$2 epid waited=0 pc
   epid=$(python3 -I -c 'import json,re,sys
 try:
     v = (json.load(open(sys.argv[1])).get("result") or {}).get("public_endpoint_id")
@@ -199,12 +200,12 @@ except Exception:
 print(v if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9-]{1,64}", v) else "")' "$T/resp")
   if [ -z "$epid" ]; then echo "no usable public_endpoint_id in the read-back: the live endpoint cannot be probed" > "$T/why"; return 1; fi
   while :; do
-    pc=$(curl -q -s -m 20 -X POST -H 'Content-Type: application/json' --data '{"messages":[{"role":"user","content":"ping"}]}' -o /dev/null -w '%{http_code}' "https://$epid.search.ai.cloudflare.com/chat/completions" </dev/null) || pc=000
+    pc=$(curl -q -s -m 20 -X POST -H 'Content-Type: application/json' --data '{"messages":[{"role":"user","content":"ping"}]}' -o /dev/null -w '%{http_code}' "https://$epid.search.ai.cloudflare.com$path" </dev/null) || pc=000
     case "$pc" in
-      000) echo "the live probe did not complete" > "$T/why" ;;
-      200) echo "a stranger POST to the public chat URL answered HTTP 200" > "$T/why" ;;
-      404) echo "live probe: a stranger POST to the public chat URL answered HTTP 404 (closed)"; return 0 ;;
-      *) echo "the live probe answered HTTP '$pc', which is not the 404 of a closed endpoint" > "$T/why" ;;
+      000) echo "the live probe did not complete (the $label URL)" > "$T/why" ;;
+      200) echo "a stranger POST to the public $label URL answered HTTP 200" > "$T/why" ;;
+      404) echo "live probe: a stranger POST to the public $label URL answered HTTP 404 (closed)"; return 0 ;;
+      *) echo "the live probe answered HTTP '$pc' (the $label URL), which is not the 404 of a closed endpoint" > "$T/why" ;;
     esac
     if [ "$waited" -ge "$CLOSE_POLL_MAX_S" ]; then return 1; fi
     echo "window-close: the live endpoint is not closed yet; waiting ${CLOSE_POLL_S}s (${waited}s of ${CLOSE_POLL_MAX_S}s)" >&2
@@ -342,7 +343,7 @@ CHK
       fi
       echo "$cmd: read-back"
       cat "$T/rep"
-      if ! probe_closed; then
+      if ! probe_closed /chat/completions chat || ! probe_closed /search search; then
         cat "$T/why" >&2
         echo "shopdemo-ai-search: WARNING the stored config says closed but the LIVE endpoint is not proven closed. Do not trust the close: check the endpoint by hand now." >&2
         exit 1

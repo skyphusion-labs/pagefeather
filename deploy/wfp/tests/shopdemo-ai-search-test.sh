@@ -52,10 +52,12 @@ open(d + "/argv.log", "a").write(" ".join(a) + "\n")
 open(d + "/stdin.log", "a").write(sys.stdin.read())
 if ".search.ai.cloudflare.com/" in url:
     # The public endpoint, probed by a stranger (#3113): FAKE_PROBE is a comma list of codes, the last one repeats.
-    n = int(open(d + "/probe.n").read()) if os.path.exists(d + "/probe.n") else 0
-    open(d + "/probe.n", "w").write(str(n + 1))
-    open(d + "/probe.log", "a").write("%s %s\n" % (method, url))
-    seq = os.environ.get("FAKE_PROBE", "404").split(",")
+    # /search has its own counter, log and FAKE_PROBE_SEARCH (default 404), so the chat counts of the older cases stay as they were (#3116).
+    tag = "-search" if url.endswith("/search") else ""
+    n = int(open(d + "/probe%s.n" % tag).read()) if os.path.exists(d + "/probe%s.n" % tag) else 0
+    open(d + "/probe%s.n" % tag, "w").write(str(n + 1))
+    open(d + "/probe%s.log" % tag, "a").write("%s %s\n" % (method, url))
+    seq = os.environ.get("FAKE_PROBE_SEARCH" if tag else "FAKE_PROBE", "404").split(",")
     sys.stdout.write(seq[min(n, len(seq) - 1)])
     sys.exit(0)
 open(d + "/calls.log", "a").write("%s %s\n" % (method, url))
@@ -411,12 +413,13 @@ closecase() { # closecase <name> <env...> -- args
     ok "control: the seed instance for the close cases is OPEN" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["public_endpoint_params"]["enabled"])' "$T/open-seed/state.json")" "True"
   fi
   cp "$T/open-seed/state.json" "$FAKE_DIR/state.json"
-  rm -f "$FAKE_DIR/calls.log" "$FAKE_DIR/stdin.log" "$FAKE_DIR/sleep.log" "$FAKE_DIR/probe.n" "$FAKE_DIR/probe.log" "$FAKE_DIR/put.n"
+  rm -f "$FAKE_DIR/calls.log" "$FAKE_DIR/stdin.log" "$FAKE_DIR/sleep.log" "$FAKE_DIR/probe.n" "$FAKE_DIR/probe.log" "$FAKE_DIR/probe-search.n" "$FAKE_DIR/probe-search.log" "$FAKE_DIR/put.n"
   run "$name" "$@"
   unset FAKE_DIR
 }
 nsleep() { if [ -f "$RUN_DIR/sleep.log" ]; then grep -c '^15$' "$RUN_DIR/sleep.log" | tr -d ' '; else echo 0; fi; }
 nprobe() { if [ -f "$RUN_DIR/probe.n" ]; then cat "$RUN_DIR/probe.n"; else echo 0; fi; }
+nprobe_s() { if [ -f "$RUN_DIR/probe-search.n" ]; then cat "$RUN_DIR/probe-search.n"; else echo 0; fi; }
 nverb() { if [ -f "$RUN_DIR/calls.log" ]; then grep -c "^$1 " "$RUN_DIR/calls.log" | tr -d ' '; else echo 0; fi; }
 yes_no() { [ "$1" -ne 0 ] && echo yes || echo no; }
 
@@ -426,6 +429,8 @@ ok "green: ... with 1 PUT, 1 GET, no wait, 1 probe" "$(nverb PUT)/$(nverb GET)/$
 ok "green: ... and prints the closed read-back" "$(grep -c '^enabled: False$' <<<"$RUN_OUT")" "1"
 ok "green: ... and a proven close does not say the endpoint may still be OPEN" "$(grep -c 'may still be OPEN' <<<"$RUN_OUT")" "0"
 ok "green: the probe is a POST to the chat URL of the endpoint id from the read-back" "$(cat "$RUN_DIR/probe.log")" "POST https://epfake0123.search.ai.cloudflare.com/chat/completions"
+ok "green: the close also probes /search of the same endpoint id, once (#3116)" "$(cat "$RUN_DIR/probe-search.log")/$(nprobe_s)" "POST https://epfake0123.search.ai.cloudflare.com/search/1"
+ok "green: ... and the success output says both URLs answered 404" "$(grep -c 'public chat URL answered HTTP 404 (closed)' <<<"$RUN_OUT")/$(grep -c 'public search URL answered HTTP 404 (closed)' <<<"$RUN_OUT")" "1/1"
 ok "the probe carries no token (every token on stdin belongs to an API call)" "$(grep -c "$TOK" "$RUN_DIR/stdin.log")" "$(grep -c . "$RUN_DIR/calls.log")"
 ok "the probe puts no token in argv" "$(grep -c "$TOK" "$RUN_DIR/argv.log")" "0"
 
@@ -466,6 +471,7 @@ ok "red: a live probe that answers 200 exits non-zero" "$(yes_no "$RUN_RC")" "ye
 ok "... 1 probe, then 20 more after 20 waits (21 probes)" "$(nprobe)/$(nsleep)" "21/20"
 ok "... the warning says the LIVE endpoint is not proven closed" "$(grep -c 'the stored config says closed but the LIVE endpoint is not proven closed' <<<"$RUN_OUT")" "1"
 ok "... and says the probe got 200" "$(grep -c 'answered HTTP 200' <<<"$RUN_OUT")" "1"
+ok "... and /search is never probed while the chat probe is not proof" "$(nprobe_s)" "0"
 ok "... and the exit trap says the endpoint may still be OPEN (once)" "$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1"
 ok "... and no PUT beyond the first (the stored config already says closed)" "$(nverb PUT)" "1"
 
@@ -488,7 +494,18 @@ for code in 503 429 302 403 520 201; do
 done
 closecase w-live5 "$TOKV" FAKE_PROBE=503,503,404 bash "$SCRIPT" window-close
 ok "a probe that answers 503, 503, then 404: exit 0 after 3 probes and 2 waits" "$RUN_RC/$(nprobe)/$(nsleep)" "0/3/2"
-ok "... and says the endpoint answered 404" "$(grep -c 'answered HTTP 404 (closed)' <<<"$RUN_OUT")" "1"
+ok "... and says both URLs answered 404 (chat and search)" "$(grep -c 'answered HTTP 404 (closed)' <<<"$RUN_OUT")" "2"
+
+# The /search probe (#3116): after a search-only window chat was never on, so the chat probe alone cannot go red. Same rule:
+# only a 404 is proof, anything else is retried to the deadline and fails; the chat probe passes first (1 probe).
+for code in 200 503 429 302 000; do
+  closecase "w-s-$code" "$TOKV" FAKE_PROBE_SEARCH=$code bash "$SCRIPT" window-close
+  ok "red: /search that answers $code forever (chat answers 404) exits non-zero: 1 chat probe, 21 search probes, 20 waits" "$(yes_no "$RUN_RC")/$(nprobe)/$(nprobe_s)/$(nsleep)" "yes/1/21/20"
+  ok "... the failure names the search URL" "$(grep -c "(the search URL)\|public search URL answered HTTP 200" <<<"$RUN_OUT")" "1"
+  ok "... the warning says the LIVE endpoint is not proven closed and the endpoint may still be OPEN" "$(grep -c 'the LIVE endpoint is not proven closed' <<<"$RUN_OUT")/$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1/1"
+done
+closecase w-s-late "$TOKV" FAKE_PROBE_SEARCH=200,503,404 bash "$SCRIPT" window-close
+ok "/search that answers 200, 503, then 404: exit 0 after 1 chat probe, 3 search probes, 2 waits" "$RUN_RC/$(nprobe)/$(nprobe_s)/$(nsleep)" "0/1/3/2"
 closecase w-live6 "$TOKV" FAKE_PROBE=404 bash "$SCRIPT" window-close
 ok "a probe that answers 404 at once: exit 0 after 1 probe and no wait" "$RUN_RC/$(nprobe)/$(nsleep)" "0/1/0"
 
