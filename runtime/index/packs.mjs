@@ -67,11 +67,16 @@ export function remoteOpenHook(path, packs, OPCACHE_DIR) {
 // #569: the remote pack counters, read BEFORE a request awaits its boot, so x-perf counts the fetches
 // the boot itself made (the site self-check). The post-boot start snapshot missed them (pf570m: rsN 13
 // against rsPacks 14 on a booting request).
-export function remoteCounters(stats) {
-	return { rfN: stats.rfN, rfBytes: stats.rfBytes, rfMs: stats.rfMs, rfFail: stats.rfFail, rfCapped: stats.rfCapped, rsN: stats.rsN, rsBytes: stats.rsBytes, rsMs: stats.rsMs, rsFail: stats.rsFail, rsCapped: stats.rsCapped, rsRetry: stats.rsRetry, psHit: (stats.rfHit || 0) + (stats.rsHit || 0), psPut: (stats.rfPut || 0) + (stats.rsPut || 0), psBad: (stats.rfBad || 0) + (stats.rsBad || 0) };
+// pagefeather#3176: the pack store counters (rf* for the OPcache packs, rs* for the site packs), summed; zero when the store is off.
+function storeCounts(stats) {
+	return { psHit: (stats.rfHit || 0) + (stats.rsHit || 0), psPut: (stats.rfPut || 0) + (stats.rsPut || 0), psBad: (stats.rfBad || 0) + (stats.rsBad || 0) };
 }
-// pagefeather#3176: the x-perf deltas of the pack store counters between two remoteCounters() snapshots.
-export function storeDeltas(now, then) {
+export function remoteCounters(stats) {
+	return { rfN: stats.rfN, rfBytes: stats.rfBytes, rfMs: stats.rfMs, rfFail: stats.rfFail, rfCapped: stats.rfCapped, rsN: stats.rsN, rsBytes: stats.rsBytes, rsMs: stats.rsMs, rsFail: stats.rsFail, rsCapped: stats.rsCapped, rsRetry: stats.rsRetry, ...storeCounts(stats) };
+}
+// pagefeather#3176: the x-perf deltas of the pack store counters between the stats and an earlier remoteCounters snapshot.
+export function storeDeltas(stats, then) {
+	const now = storeCounts(stats);
 	return { psHit: now.psHit - then.psHit, psPut: now.psPut - then.psPut, psBad: now.psBad - then.psBad };
 }
 export function remoteReadHook(stream, kind, position, length, packs) {

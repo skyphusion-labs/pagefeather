@@ -42,7 +42,7 @@ const quiet = async (fn) => {
 test('the module exports exactly the moved names', () => {
 	assert.deepEqual(Object.keys(packsMod).sort(), [
 		'createPacks', 'dropBootPack', 'endPackRequest', 'fetchRemotePack', 'loadBootPacks', 'mountRemoteOpcache', 'mountRemoteSite',
-		'remoteCounters', 'remoteFile', 'remoteOpenHook', 'remoteReadHook', 'remoteSegFile', 'remoteSiteFile', 'remoteTree',
+		'remoteCounters', 'remoteFile', 'remoteOpenHook', 'remoteReadHook', 'remoteSegFile', 'remoteSiteFile', 'remoteTree', 'storeDeltas',
 	]);
 });
 
@@ -58,7 +58,7 @@ test('createPacks: the starting values of the ten fields, and a fresh state per 
 
 test('remoteCounters: the counters of the stats it is given, no others', () => {
 	const stats = { ...newStats(), rfN: 1, rfBytes: 2, rfMs: 3, rfFail: 4, rfCapped: 5, rsN: 6, rsBytes: 7, rsMs: 8, rsFail: 9, rsCapped: 10, rsRetry: 11, inflates: 99 };
-	assert.deepEqual(remoteCounters(stats), { rfN: 1, rfBytes: 2, rfMs: 3, rfFail: 4, rfCapped: 5, rsN: 6, rsBytes: 7, rsMs: 8, rsFail: 9, rsCapped: 10, rsRetry: 11 });
+	assert.deepEqual(remoteCounters(stats), { rfN: 1, rfBytes: 2, rfMs: 3, rfFail: 4, rfCapped: 5, rsN: 6, rsBytes: 7, rsMs: 8, rsFail: 9, rsCapped: 10, rsRetry: 11, psHit: 0, psPut: 0, psBad: 0 });
 });
 
 test('remoteOpenHook: an OPcache path asks the OPcache packs; any other path asks the site hooks; no packs, no wait', () => {

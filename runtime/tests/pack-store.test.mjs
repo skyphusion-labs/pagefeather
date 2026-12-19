@@ -202,5 +202,5 @@ test('openPackStore: off unless PACK_STORE=on and the index is built; loud when 
 	const a = remoteCounters(st);
 	assert.deepEqual([a.psHit, a.psPut, a.psBad], [0, 0, 0], 'no store counters: zero');
 	Object.assign(st, { rfHit: 3, rsHit: 2, rfPut: 1, rsPut: 4, rfBad: 1 });
-	assert.deepEqual(storeDeltas(remoteCounters(st), a), { psHit: 5, psPut: 5, psBad: 1 });
+	assert.deepEqual(storeDeltas(st, a), { psHit: 5, psPut: 5, psBad: 1 });
 });

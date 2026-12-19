@@ -769,7 +769,7 @@ export async function handleInner(workerState, req, env, url, spikeOk, maxBody, 
 					// rfN minus rfPacks is the refetch count, the held budget thrashing.
 					...(OPCACHE_REMOTE ? { rfN: stats.rfN - remote0.rfN, rfKiB: Math.round((stats.rfBytes - remote0.rfBytes) / 1024), rfMs: stats.rfMs - remote0.rfMs, rfFail: stats.rfFail - remote0.rfFail, rfCapped: stats.rfCapped - remote0.rfCapped, rfHeldKiB: packs.remotePacks ? Math.round(packs.remotePacks.lastHeldMax() / 1024) : 0, rfPacks: packs.remotePacks ? packs.remotePacks.lastDistinct() : 0 } : {}),
 					// pagefeather#3176: the pack store, only when it is on (PACK_STORE=on): packs read from it, copied into it, and refused by a check.
-					...(packs.store ? storeDeltas(remoteCounters(stats), remote0) : {}),
+					...(packs.store ? storeDeltas(stats, remote0) : {}),
 					...(workerState.ledgerActive ? { mem: ledgerSnapshot('end') } : {}), // #394: the isolate memory ledger
 					bytes: r.bytes.length,
 					httpCalls: stats.httpCalls - start.httpCalls,
