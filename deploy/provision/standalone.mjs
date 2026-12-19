@@ -207,18 +207,19 @@ async function call(ctx, method, path, body, idempotent = false) {
 }
 // Follow only pagination parameters from the response. Every request keeps the original account path and filter.
 // `noneWhen(r)` (optional) names ONE failed first answer that means "this list is empty" (pagefeather#3208). Every other failure is null.
-async function listInventory(ctx, path, noneWhen = null) {
+// `onFail(r, note)` (optional, pagefeather#3214) is told the failed response, or a note for a list that read but did not add up.
+async function listInventory(ctx, path, noneWhen = null, onFail = null) {
   const [base, query] = path.split('?');
   const params = new URLSearchParams(query);
   const seen = new Set();
   const values = [];
   for (;;) {
     const key = params.toString();
-    if (seen.has(key) || seen.size >= 1000) return null;
+    if (seen.has(key) || seen.size >= 1000) { onFail?.(null, 'its pages did not end'); return null; }
     seen.add(key);
     const r = await call(ctx, 'GET', seen.size === 1 ? path : `${base}?${key}`);
     if (seen.size === 1 && !r.ok && noneWhen && noneWhen(r)) return [];
-    if (!r.ok || !Array.isArray(r.result)) return null;
+    if (!r.ok || !Array.isArray(r.result)) { onFail?.(r, r.ok ? 'the answer was not a list' : null); return null; }
     values.push(...r.result);
     const info = r.json?.result_info;
     if (!info) return values;
@@ -227,16 +228,16 @@ async function listInventory(ctx, path, noneWhen = null) {
       continue;
     }
     const page = Number(params.get('page') || 1);
-    if (info.page !== undefined && info.page !== page) return null;
+    if (info.page !== undefined && info.page !== page) { onFail?.(null, 'a page came back out of order'); return null; }
     const morePages = Number.isInteger(info.total_pages)
       ? page < info.total_pages
       : Number.isInteger(info.total_count) && Number.isInteger(info.page) && values.length < info.total_count;
-    if (morePages && !Number.isInteger(info.total_pages) && r.result.length === 0) return null;
+    if (morePages && !Number.isInteger(info.total_pages) && r.result.length === 0) { onFail?.(null, 'a page came back empty before the count was reached'); return null; }
     if (morePages) {
       params.set('page', String(page + 1));
       continue;
     }
-    if (Number.isInteger(info.total_count) && values.length !== info.total_count) return null;
+    if (Number.isInteger(info.total_count) && values.length !== info.total_count) { onFail?.(null, 'the count did not match the items read'); return null; }
     return values;
   }
 }
@@ -1142,14 +1143,29 @@ export const R4_TEXT = (name) => `worker remove ${name}: this is a b-dosql site.
 const NO_WFP_CODE = 10121;
 const noDispatchEntitlement = (r) => r.status === 403 && Array.isArray(r.errors) && r.errors.some((e) => e.code === NO_WFP_CODE);
 
+// pagefeather#3214: each unread list is named with its HTTP status, its Cloudflare code and the token permission that would let it be read.
+const UNREAD_LISTS = {
+  workers: ['the Workers scripts list', 'Workers Scripts Read'],
+  namespaces: ['the Workers for Platforms dispatch namespaces list', 'Workers Scripts Read'],
+  pages: ['the Pages projects list', 'Pages Read'],
+};
+const unreadText = (key, r, note) => {
+  const [label, grant] = UNREAD_LISTS[key];
+  const codes = r && Array.isArray(r.errors) ? r.errors.map((e) => e && e.code).filter((c) => c !== undefined && c !== null) : [];
+  const got = r ? `HTTP ${r.status}${codes.length ? `, Cloudflare code ${codes.join(', ')}` : ''}${r.status === 0 ? ' (no answer)' : ''}` : note;
+  return `${label} could not be read (${got}). If the token lacks the permission, give it "${grant}" and run again`;
+};
+
 async function bindingsOfOthers(ctx, name) {
   const base = `/accounts/${ctx.acct}`;
+  const unread = [];
+  const failed = (key) => (r, note) => unread.push(unreadText(key, r, note));
   const [workers, namespaces, pages] = await Promise.all([
-    listInventory(ctx, `${base}/workers/scripts`),
-    listInventory(ctx, `${base}/workers/dispatch/namespaces`, noDispatchEntitlement),
-    listInventory(ctx, `${base}/pages/projects?per_page=10`),
+    listInventory(ctx, `${base}/workers/scripts`, null, failed('workers')),
+    listInventory(ctx, `${base}/workers/dispatch/namespaces`, noDispatchEntitlement, failed('namespaces')),
+    listInventory(ctx, `${base}/pages/projects?per_page=10`, null, failed('pages')),
   ]);
-  if (!workers || !namespaces || !pages) return { complete: false, bindings: [] };
+  if (!workers || !namespaces || !pages) return { complete: false, bindings: [], unread };
   const bindings = [];
   try {
     for (const worker of workers) {
@@ -1187,9 +1203,14 @@ async function bindingsOfOthers(ctx, name) {
         }
       }
     }
-  } catch { return { complete: false, bindings }; }
+  } catch (e) {
+    unread.push(`a script or project in those lists could not be read${e && e.message ? ` (${String(e.message).slice(0, 200)})` : ''}. Give the token Workers Scripts Read and Pages Read, and run again`);
+    return { complete: false, bindings, unread };
+  }
   // Project settings can change before a redeploy. The Pages deployment API does not expose historical bindings.
-  return { complete: !pages.some((p) => p.latest_deployment || p.canonical_deployment), bindings };
+  const deployed = pages.some((p) => p.latest_deployment || p.canonical_deployment);
+  if (deployed) unread.push('a Pages project has deployments, and Cloudflare does not expose the bindings of past deployments, so sharing cannot be ruled out from the project settings');
+  return { complete: !deployed, bindings, unread };
 }
 
 const removalResourceTypes = { 'R2 bucket': 'r2_bucket', 'KV namespace': 'kv_namespace' };
@@ -1244,7 +1265,7 @@ async function readRemoval(ctx, a) {
   const others = await bindingsOfOthers(ctx, name);
   const shared = (pred) => {
     if (others.bindings.some(pred)) return 'another script binds it';
-    return others.complete ? null : 'another script could not be read, so sharing is not ruled out';
+    return others.complete ? null : `another script could not be read, so sharing is not ruled out: ${others.unread.join('; ')}`;
   };
   const items = []; // { part, id, del, keep (why not) }
   const bucketB = live.find((b) => b.type === 'r2_bucket' && b.name === 'MEDIA');

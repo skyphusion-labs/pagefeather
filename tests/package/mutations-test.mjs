@@ -168,7 +168,7 @@ mutant('worker remove: any failure of the dispatch list reads as no namespaces (
 mutant('worker remove: the entitlement code is not checked, only the status and an any-code match (pagefeather#3208)', SA, [[SF, "r.errors.some((e) => e.code === NO_WFP_CODE)", "r.errors.length >= 0"]]);
 mutant('worker remove: the 10121 answer with another status reads as no namespaces (pagefeather#3208)', SA, [[SF, "r.status === 403 && Array.isArray(r.errors) &&", "Array.isArray(r.errors) &&"]]);
 mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!t.ok || !t.result || t.result.title !== retryName(ocKvTitleFor(name), nonce) ?", "!t.ok || !t.result ?"]]);
-mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "return others.complete ? null : 'another script could not be read, so sharing is not ruled out';", "return null;"]]);
+mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "return others.complete ? null : `another script could not be read, so sharing is not ruled out: ${others.unread.join('; ')}`;", "return null;"]]);
 mutant('worker add: an existing KV namespace is adopted (R2)', SA, [[SF, "refuseAdoption('kv', title, kv.created !== true, retry);", "refuseAdoption('kv', title, false, retry);"]]);
 mutant('worker: the mark read back after the settings PATCH is skipped (a PATCH that drops tags passes)', SA, [[SF, "    if (await poll(io, READBACK_BOUND_MS, has)) return;\n    throw new Error(`tagWorker(${name}): the mark did not read back", "    return;\n    throw new Error(`tagWorker(${name}): the mark did not read back"]]);
 mutant('worker: the list filter disagreement is not a refusal (settings cross-check)', SA, [[SF, ".some((s) => s && s.id === name) !== tags.includes(TAG)) {", ".some((s) => s && s.id === name) !== tags.includes(TAG) && false) {"]]);
@@ -382,6 +382,11 @@ mutant('a symlinked state dir is used', SG_T, [[SS, 'import { closeSync, existsS
 mutant('a shell-level refusal under --json prints no envelope', SG_T, [['bin/shell.mjs', "if (argv.includes('--json') && !printedObject) {", 'if (false) {']]);
 mutant('a thrown error without --json keeps the file token', SG_T, [[SC, 'e.message = scrubText(String(e.message), eff());', 'e.message = e.message;']]);
 mutant('a thrown error under --json loses its own code and prints a second object', SG_T, [['bin/shell.mjs', "exitCodeOf(e && e.exitCode) || 1;\n    if (argv.includes('--json') && !printedObject)", "2;\n    if (argv.includes('--json'))"]]);
+
+mutant('worker remove: an unread list is not named in the message (pagefeather#3214)', SA, [[SF, "sharing is not ruled out: ${others.unread.join('; ')}`", "sharing is not ruled out`"]]);
+mutant('worker remove: the unread list message drops the HTTP status and the Cloudflare code (pagefeather#3214)', SA, [[SF, "const got = r ? `HTTP ${r.status}", "const got = r ? `HTTP"]]);
+mutant('worker remove: the Pages list message names the wrong permission (pagefeather#3214)', SA, [[SF, "'Pages Read']", "'Workers Scripts Read']"]]);
+mutant('worker remove: the Pages list failure is not recorded (pagefeather#3214)', SA, [[SF, "null, failed('pages')", "null, null"]]);
 
 mutant('worker remove: the kind is not read again before the DELETE (pagefeather#3206)', SA, [[SF, 'if (kindNow !== kind) refuse(', 'if (false) refuse(']]);
 mutant('worker remove: the second kind read only checks that it is some kind (pagefeather#3206)', SA, [[SF, 'if (kindNow !== kind) refuse(', 'if (!kindNow) refuse(']]);
