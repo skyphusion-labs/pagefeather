@@ -269,6 +269,7 @@ class Workflow(unittest.TestCase):
             ("closed", True, [], "no", "no"),
             ("pin_refused", False, ["PIN_MISMATCH"], "yes", "no"),
             ("record_bad", False, ["COLLECT_ERROR"], "yes", "no"),
+            ("stopped", False, ["CSTATE_BOX_END_LINE"], "yes", "yes"),   # a stopped pass must not end the chain (#3259)
             (None, False, [], "no", "no"),  # No artifact from a failed pass.
         ):
             with self.subTest(status=status, closed=closed, codes=codes), TemporaryDirectory() as d:
