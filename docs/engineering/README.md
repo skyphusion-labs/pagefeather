@@ -90,6 +90,7 @@ Put a deploy script and a test in `tests/<id>/`. Deploy to an account on the pla
 - [engine map](engine-map.md). A map of `runtime/index.js`: its sections, module state, pure functions, imports, and a proposed order for splitting it into modules (#1320, step 1).
 - [Cloudflare API calls](cloudflare-api-calls.md). The one retrying helper every deploy script uses for the Cloudflare API, its rule, its audit and its limits (#2078).
 - [Layout inventory](layout.md). Every top-level, deploy, tests, spikes and docs entry, classed as product, tooling, research or docs, with the invocation paths checked (#1841, step 1).
+- [One site command](cli-unification.md). The design for one `npx pagefeather site` command with `--edge`: the measured surface on main, the adapter contract, the capability table and the migration steps (#3152).
 
 ## Results
 
