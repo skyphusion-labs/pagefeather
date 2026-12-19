@@ -9,11 +9,16 @@ import { spawnSync } from 'node:child_process';
 import { copyPackage, repoRoot, harness } from './lib.mjs';
 
 const { ok, done } = harness();
+// PF_MUTANTS_STATIC=1 (set by tests/package/mutants-static-check.mjs): import this file to read the mutant list, run nothing, exit nothing.
+const STATIC = process.env.PF_MUTANTS_STATIC === '1';
+export const mutants = [];
 const T = (f) => join(repoRoot, 'tests', 'package', f);
 const testRun = (file, copy, args = []) => spawnSync(process.execPath, [T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
 
 // edits: [[file, from, to]]. extra(copy): optional planted files.
 function mutant(label, file, edits, extra) {
+  mutants.push({ label, file, edits });
+  if (STATIC) return;
   const copy = mkdtempSync(join(tmpdir(), 'pf-mut-'));
   try {
     copyPackage(repoRoot, copy);
@@ -31,7 +36,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of ['site-grammar-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
+for (const f of STATIC ? [] : ['site-grammar-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -378,4 +383,4 @@ mutant('a shell-level refusal under --json prints no envelope', SG_T, [['bin/she
 mutant('a thrown error without --json keeps the file token', SG_T, [[SC, 'e.message = scrubText(String(e.message), eff());', 'e.message = e.message;']]);
 mutant('a thrown error under --json loses its own code and prints a second object', SG_T, [['bin/shell.mjs', "exitCodeOf(e && e.exitCode) || 1;\n    if (argv.includes('--json') && !printedObject)", "2;\n    if (argv.includes('--json'))"]]);
 
-done();
+if (!STATIC) done();
