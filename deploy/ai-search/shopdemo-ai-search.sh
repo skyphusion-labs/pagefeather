@@ -161,7 +161,10 @@ except Exception:
     sys.exit(1)' "$T/resp"; }
 
 # nap <seconds>: the one place the script sleeps. The offline test puts a fake sleep first on PATH; there is no flag or variable.
-nap() { sleep "$1"; }
+# A sleep that fails (not on PATH, killed, a bad build) stops the script with exit 1 (#3117): `set -e` is off inside a function that
+# runs as an `if` condition (poll_closed, probe_closed), so without this the loops would go on with no wait while the output
+# counts seconds that never passed. On the close path the exit trap then warns that the endpoint may still be OPEN.
+nap() { sleep "$1" || { echo "shopdemo-ai-search: sleep failed (exit $?): the wait cannot be kept, so the script stops here" >&2; exit 1; }; }
 
 # poll_closed: GET the instance until the read-back agrees with a closed window (enabled false, chat off, 60 per 60000 ms, and
 # the rest of report). 0 = agrees (the read-back is in $T/rep). 1 = it never agreed within CLOSE_POLL_MAX_S (the last reason is
