@@ -1,0 +1,5 @@
+# WordPress version (runtime/build.sh WP_VERSION) and the wp_db_version of that release ($wp_db_version in wp-includes/version.php).
+# The upgrade arm (box-job.sh upgrade_resolve, pagefeather#3165) reads the db_version it expects after the upgrade from here; a version not listed is refused, never guessed.
+# Add a line in the same change that moves WP_VERSION. 7.1.5: measured on a v0.5.0 site (61833); 7.2: measured on the build (64486).
+7.1.5 61833
+7.2 64486

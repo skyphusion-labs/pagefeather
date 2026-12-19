@@ -2,7 +2,7 @@
 """The upgrade rows of #2547: a site that an older release built, upgraded to the release under test (epic #2548).
 
     B=<site origin> ADMIN_PASSWORD=<admin> python3 -I tests/conformance/upgrade-check.py seed  <before.json>
-    B=<site origin> ADMIN_PASSWORD=<admin> [EXPECT_DB_VERSION=64486] python3 -I tests/conformance/upgrade-check.py check <before.json> <after.json>
+    B=<site origin> ADMIN_PASSWORD=<admin> EXPECT_DB_VERSION=64486 EXPECT_DB_MODE=moved|same python3 -I tests/conformance/upgrade-check.py check <before.json> <after.json>
 
 `seed` runs on the site the OLD release built. It logs in through the form, adds content over REST (posts, pages, users, media, and a
 WooCommerce product; a site where WooCommerce does not answer FAILS), then READS BACK what it wrote: the counts of posts, pages, users and media (and products),
@@ -11,9 +11,11 @@ the `db_version` option, the status of the front page and of the product page. E
 redirects to wp-admin/upgrade.php; the check follows it and runs step 1, as an administrator's first load does), then reads the same
 things back and compares. It exits 1 and names each failed check:
 
-  db-version-moved   `db_version` after is not the one before: a check that cannot see a change proves nothing, so a site that was
-                     ALREADY at the new version (the old release was not old) fails here
-  db-version         `db_version` after equals EXPECT_DB_VERSION (the code's $wp_db_version; default 64486, WordPress 7.2)
+  db-version-moved   (EXPECT_DB_MODE=moved, the old release builds an older WordPress) `db_version` after is not the one before: a check that
+                     cannot see a change proves nothing, so a site that was ALREADY at the new version fails here
+  db-version-same    (EXPECT_DB_MODE=same, both releases build the same WordPress) `db_version` after EQUALS the one before; a move fails
+  db-version         `db_version` after equals EXPECT_DB_VERSION (the code's $wp_db_version). EXPECT_DB_VERSION and EXPECT_DB_MODE are both
+                     required: with either missing the check refuses to run, so neither expectation can pass by default
   counts-equal       the post, page, user and media counts (and the product count) after equal the counts before
   front-page         GET / answers 200
   product-made       (seed) the product was made, status 201; WooCommerce missing FAILS, it is not a skip
@@ -216,7 +218,10 @@ def check_after(before_path, out):
     pw = os.environ.get("ADMIN_PASSWORD", "")
     if not B or not pw:
         sys.exit("upgrade-check: B and ADMIN_PASSWORD are required")
-    expect = int(os.environ.get("EXPECT_DB_VERSION", "64486"))
+    mode = os.environ.get("EXPECT_DB_MODE", "")
+    if mode not in ("moved", "same") or not re.fullmatch(r"[1-9][0-9]{4,6}", os.environ.get("EXPECT_DB_VERSION", "")):
+        sys.exit("upgrade-check: EXPECT_DB_MODE (moved or same) and EXPECT_DB_VERSION (a whole number) are required")
+    expect = int(os.environ["EXPECT_DB_VERSION"])
     before = json.load(open(before_path))
     o, why = login(pw)
     if not o:
@@ -229,7 +234,10 @@ def check_after(before_path, out):
         return finish(out, {})
     st = read_state(o, n)
     b_ver, a_ver = before.get("db_version"), st["db_version"]
-    check("db-version-moved", a_ver is not None and b_ver is not None and a_ver != b_ver, "before %s, after %s" % (b_ver, a_ver))
+    if mode == "moved":
+        check("db-version-moved", a_ver is not None and b_ver is not None and a_ver != b_ver, "before %s, after %s" % (b_ver, a_ver))
+    else:
+        check("db-version-same", a_ver is not None and b_ver is not None and a_ver == b_ver, "before %s, after %s" % (b_ver, a_ver))
     check("db-version", a_ver == expect, "after %s, expected %s%s" % (a_ver, expect, "" if a_ver is not None else " (could not measure: wp-admin/options.php does not show db_version)"))
     bc, ac = before.get("counts", {}), st["counts"]
     keys = ["posts", "pages", "users", "media", "products"]   # a count that is None on either side is could-not-measure: it FAILS

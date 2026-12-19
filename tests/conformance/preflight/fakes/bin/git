@@ -4,7 +4,17 @@ dir=.; [ "${1:-}" != "-C" ] || { dir=$2; shift 2; }
 case "${1:-}" in
   clone) dest=""; for a in "$@"; do dest=$a; done; mkdir -p "$dest" && cp -R "$PF_PREFLIGHT_TREE/." "$dest/" && exit 0; exit 1 ;;
   checkout) [ "$dir" = . ] && dir=$PWD; [ "${2:-}" = -q ] && echo "$3" > "$dir/.fake-checkout"; exit 0 ;;   # the upgrade row's old clone: rev-parse answers the commit it was asked for
-  rev-parse) [ "$dir" != . ] || dir=$PWD; if [ -f "$dir/.fake-checkout" ]; then cat "$dir/.fake-checkout"; else echo "${PF_SHA:-0000000000000000000000000000000000000001}"; fi; exit 0 ;;
+  # pagefeather#3165: upgrade_resolve derives the old release from a tag. The tree has no .git, so the fake owns a v0.6.0 below PF_SHA, a 40-hex commit for it, and the WordPress each commit builds
+  # (PF_SHA: the tree's own runtime/build.sh, the old release: 7.1.5, so the dry run takes the "moved" mode). The stable-tag filter itself is proved by box-job-test.sh on a real repository.
+  describe) echo v0.6.0; exit 0 ;;
+  show) case "${2:-}" in
+          "$PF_SHA":runtime/build.sh) [ "$dir" != . ] || dir=$PWD; cat "$dir/runtime/build.sh" 2>/dev/null; exit 0 ;;
+          *:runtime/build.sh) echo "WP_VERSION=7.1.5"; exit 0 ;;
+        esac; exit 0 ;;
+  rev-parse) case "${2:-}" in
+               --verify) case "${3:-}" in v0.6.0^\{commit\}) echo 0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f; exit 0 ;; esac ;;
+             esac
+             [ "$dir" != . ] || dir=$PWD; if [ -f "$dir/.fake-checkout" ]; then cat "$dir/.fake-checkout"; else echo "${PF_SHA:-0000000000000000000000000000000000000001}"; fi; exit 0 ;;
   grep) exit 1 ;;
   *) exit 0 ;;
 esac
