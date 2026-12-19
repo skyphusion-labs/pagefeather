@@ -1328,6 +1328,20 @@ Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather c
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
 Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
 
+=== ["bunny","remove","run-dir","--bunny-key-file","key","--keep-data","--delete-data"]
+code: 2
+--- out
+
+--- err
+error: Bunny remove requires exactly one of --keep-data or --delete-data.
+
+=== ["bunny","remove","run-dir","--bunny-key-file","key"]
+code: 2
+--- out
+
+--- err
+error: Bunny remove requires exactly one of --keep-data or --delete-data.
+
 === ["bunny-jobs"]
 code: 1
 --- out
@@ -2019,6 +2033,20 @@ code: 2
 
 --- err
 error: Wasmer remove requires --confirm <owner/app> and exactly one of --discard-database and --keep-data.
+
+=== ["wasmer","add","run-dir","--owner","a","--owner","b"]
+code: 2
+--- out
+
+--- err
+error: Each Wasmer option takes one non-empty setting.
+
+=== ["wasmer","add","run-dir","--owner",""]
+code: 2
+--- out
+
+--- err
+error: Each Wasmer option takes one non-empty setting.
 
 === ["preflight"]
 code: 2
