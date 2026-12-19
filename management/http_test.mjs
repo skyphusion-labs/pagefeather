@@ -75,3 +75,28 @@ test('real store denies revoked, expired and cross-scope requests and projects r
     assert.equal((await call(b.token)).status, 401);
   } finally { auth.close(); }
 });
+
+test('status checks site grants before execution and describes its response', async () => {
+  const { token } = issueToken();
+  let calls = 0;
+  const handler = managementHandler({
+    auth: { lookup: () => ({ tenant: 't', principal: 'p', revokedAt: null, expiresAt: Date.now() + 10000,
+      grants: [{ site: 's', action: 'sites.read' }] }) },
+    siteStatus: async (tenant, site) => {
+      calls++;
+      assert.equal(tenant, 't');
+      return { kind: 'status', siteId: site, outcome: 'refused',
+        cli: { schema: 1, command: 'site status', code: 2, ok: false, error: { kind: 'refused' } } };
+    },
+  });
+  const call = (site, query = '') => handler(new Request(
+    'http://localhost/api/v1/tenants/t/sites/' + site + '/status' + query,
+    { headers: { authorization: 'Bearer ' + token } },
+  ));
+  assert.equal((await call('other')).status, 403);
+  assert.equal((await call('s', '?argv=x')).status, 400);
+  assert.equal(calls, 0);
+  assert.equal((await (await call('s')).json()).outcome, 'refused');
+  assert.equal(calls, 1);
+  assert.equal(openapi().components.schemas.SiteStatus.properties.cli.properties.schema.const, 1);
+});
