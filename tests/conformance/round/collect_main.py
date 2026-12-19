@@ -103,7 +103,7 @@ def _ops(sec, store):
     ops = IO.BrokerOps(broker, tag, inputs, os.path.join(root, "pf-collect"), arm)
     ops.arm = arm
     broker.configure_boxlog(None, rec["run_id"], sec["CF_BOXLOG_KV_TOKEN"])   # teardown deletes the registry key of every stem (pf#3323)
-    ops.obs_token, ops.kv_token = sec["CF_OBS_READ_TOKEN"], sec["CF_SWEEP_TOKEN"]   # pf#3325 part 2: the log reader, and the KV-404 proof (unproven when the sweep token lacks KV read)
+    ops.obs_token = sec["CF_OBS_READ_TOKEN"]   # pf#3325 part 2: the log reader. ops.kv_token (CF_BOXLOG_KV_TOKEN) is wired by #3362; until then the KV-404 proof is unproven and the stream is withheld
     return ops.prime()
 
 

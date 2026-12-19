@@ -222,8 +222,8 @@ class BrokerOps:
 
     # ---- the box log stream (pf#3325 part 2): the two calls _stream_fill needs; no policy here ----
     def boxlog_key_absent(self, stem):
-        """True only when the box log key reads 404 NOW, in this process (ernst N10). Any other answer, an error, or no token for it is False: unproven. The sweep token may not hold KV read; then this is
-        always False and the stream is withheld (fc/pf#3323 owns the grant)."""
+        """True only when the box log key reads 404 NOW, in this process (ernst N10). Any other answer, an error, or no token for it is False: unproven. The token is CF_BOXLOG_KV_TOKEN, wired by #3362; until it is set this is
+        always False and the stream is withheld."""
         tok = getattr(self, "kv_token", None)
         if not tok:
             return False
