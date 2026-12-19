@@ -9,11 +9,16 @@ import { spawnSync } from 'node:child_process';
 import { copyPackage, repoRoot, harness } from './lib.mjs';
 
 const { ok, done } = harness();
+// PF_MUTANTS_STATIC=1 (set by tests/package/mutants-static-check.mjs): import this file to read the mutant list, run nothing, exit nothing.
+const STATIC = process.env.PF_MUTANTS_STATIC === '1';
+export const mutants = [];
 const T = (f) => join(repoRoot, 'tests', 'package', f);
 const testRun = (file, copy, args = []) => spawnSync(process.execPath, [T(file), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, PKG_ROOT: copy, PACK_ROOT: copy } });
 
 // edits: [[file, from, to]]. extra(copy): optional planted files.
 function mutant(label, file, edits, extra) {
+  mutants.push({ label, file, edits });
+  if (STATIC) return;
   const copy = mkdtempSync(join(tmpdir(), 'pf-mut-'));
   try {
     copyPackage(repoRoot, copy);
@@ -31,7 +36,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of ['site-grammar-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
+for (const f of STATIC ? [] : ['site-grammar-test.mjs', 'pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -153,7 +158,7 @@ mutant('worker add wp: the OBJECT_CACHE environment value is ignored (pagefeathe
 mutant('worker add wp: the OC_KV namespace is made when L2 is off (pagefeather#3201)', SA, [[SF, "if (ocDefaults.l2 === 'on') {", 'if (true) {']]);
 mutant('worker add wp: the OC_KV binding stays when L2 is off (pagefeather#3201)', SA, [[SF, "if (l2 === 'off') out = out.filter(", 'if (false) out = out.filter(']]);
 mutant('worker add wp: the plan is not probed (pagefeather#3201)', SA, [[SF, "if (a.kind === 'wp') { // pagefeather#3201", "if (a.kind === 'wpx') { // pagefeather#3201"]]);
-mutant('worker add wp: a value that is not on or off is accepted (pagefeather#3201)', SA, [[SF, '!CACHE_SWITCH.test(v)', 'false']]);
+mutant('worker add wp: a value that is not on or off is accepted (pagefeather#3201)', SA, [[SF, '!CACHE_SWITCH.test(v)) refuse(`${name}', 'false) refuse(`${name}']]); // the OBJECT_CACHE guard, not the PACK_STORE one of packStoreDefault (the first match is mutated)
 mutant('worker preview wp: the KV namespace is not said to be Paid only (pagefeather#3211)', SA, [[SF, "kvRow.action = 'create on Workers Paid only';", "kvRow.action = 'create';"]]);
 mutant('worker preview wp: OBJECT_CACHE_L2=off still lists the KV namespace (pagefeather#3211)', SA, [[SF, "const kvWanted = l2Env !== 'off';", 'const kvWanted = true;']]);
 mutant('worker preview wp: a bad OBJECT_CACHE value is not refused (pagefeather#3211)', SA, [[SF, "if (a.kind === 'wp') objectCacheDefaults('paid', env);\n  const l2Env", 'const l2Env']]);
@@ -344,6 +349,15 @@ mutant('a wfp site remove with no flag is not translated to --keep-data', RR_T, 
 mutant('the no-flag note is not printed by FastEdge', 'cli-golden-test.mjs', [['deploy/fastedge/cli.mjs', "warn: () => io.err(NO_FLAG_NOTE),", ""]]);
 mutant('an empty site name is accepted', RR_T, [[RR, "if (del && site === '') refuse(", "if (false) refuse("]]);
 
+// pagefeather#3212: the CLI PACK_STORE default (packStoreDefault in standalone.mjs).
+mutant('worker add wp: Free and an unknown plan no longer default PACK_STORE on (pagefeather#3212)', SA, [[SF, "return { value: 'on', note: state === 'free'", "return { value: undefined, note: state === 'free'"]]);
+mutant('worker add wp: Paid turns PACK_STORE on (pagefeather#3212)', SA, [[SF, "if (state === 'paid') return { value: undefined,", "if (state === 'paid') return { value: 'on',"]]);
+mutant('worker add wp: the PACK_STORE environment value is ignored (pagefeather#3212)', SA, [[SF, "if (v === 'on' || v === 'off') return {", "if (false) return {"]]);
+mutant('worker add wp: a bad PACK_STORE value is not refused (pagefeather#3212)', SA, [[SF, "if (v !== undefined && v !== '' && !CACHE_SWITCH.test(v)) refuse(`PACK_STORE", "if (false) refuse(`PACK_STORE"]]);
+mutant('worker add wp: the PACK_STORE binding is never sent (pagefeather#3212)', SA, [[SF, "if (packStore) vars.push(", "if (false) vars.push("]]);
+mutant('worker add wp: the PACK_STORE choice is not said in the notice (pagefeather#3212)', SA, [[SF, "line: `${line} ${ps.note}.` };", "line };"]]);
+
+mutant('worker add wp: the early check is gone, so a bad PACK_STORE is refused only after the plan probe wrote (pagefeather#3258)', SA, [[SF, "objectCacheDefaults('paid', env); // a bad OBJECT_CACHE value is refused before the probe writes anything\n    const plan", "const plan"]]);
 // pagefeather#3157: the site grammar, the record, the lock and the envelope. Each edit removes one check; site-grammar-test.mjs goes red.
 const SG_T = 'site-grammar-test.mjs';
 const SS = 'deploy/provision/site-state.mjs';
@@ -372,4 +386,4 @@ mutant('a thrown error under --json loses its own code and prints a second objec
 mutant('worker remove: the kind is not read again before the DELETE (pagefeather#3206)', SA, [[SF, 'if (kindNow !== kind) refuse(', 'if (false) refuse(']]);
 mutant('worker remove: the second kind read only checks that it is some kind (pagefeather#3206)', SA, [[SF, 'if (kindNow !== kind) refuse(', 'if (!kindNow) refuse(']]);
 
-done();
+if (!STATIC) done();

@@ -1,0 +1,30 @@
+{
+  "fixture_version": 1,
+  "manifest": {
+    "version": 1,
+    "site": "example",
+    "base_release": "release-1",
+    "engine": "engine-1",
+    "wordpress": "7.2",
+    "build_inputs": {"WOO_ACTIVE": "1"},
+    "settings": {"PHP_INI": "memory"},
+    "database": {"ref": "db-1"},
+    "packages": [
+      {"kind": "theme", "slug": "parent", "version": "1", "source": "private:parent", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    ]
+  },
+  "changes": [
+    {"kind": "plugin", "slug": "alpha", "version": "1", "source": "private:alpha", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    {"kind": "theme", "slug": "parent", "version": "2", "source": "private:parent", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+  ],
+  "expected_changes": [
+    {"kind": "plugin", "slug": "alpha", "action": "add"},
+    {"kind": "theme", "slug": "parent", "action": "update"}
+  ],
+  "workflow_cases": {
+    "stale_base": "refuse_without_deployment",
+    "changed_candidate": "refuse_old_approval",
+    "identical_retry": "same_operation_id",
+    "history_count": 61
+  }
+}

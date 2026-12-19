@@ -648,6 +648,7 @@ jobs:
         # Its test plants an orphan and a glob entry, and shows both red.
         run: |
           python3 -I tests/ci/tests_wired_test.py
+          python3 -I tests/integration/package-preview-test.py FixtureTest
           python3 -I tests/ci/tests_wired.py
       - name: Engine tests read the engine source through one helper (#1994)
         # The engine is split into runtime/index/*.mjs (sp1209, #1320). engineSrc() (engine-src.mjs, with engine-src.sh and
@@ -2248,6 +2249,12 @@ jobs:
         # loader copy without the import-pattern edit must NOT use the pack; no hook, no wrapped open().
         working-directory: runtime
         run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/pack-store.test.mjs tests/remote-segments.test.mjs tests/boot-node-budget.test.mjs
+      - name: The pack store follows the object's storage per PHP turn, mutants (pagefeather#3221, REVIEW-3255-ERNST)
+        # Nine mutants, each must make its NAMED test not ok: the store keeps its first handle, a null handle is read, a partial marker
+        # list is kept (the byte cap), a late fetch goes to the next turn's object or is thrown away, no usable storage is silent, the
+        # cron leg or the request binds outside the lock, a failed late write logs the object of now.
+        working-directory: runtime
+        run: bash tests/pack-store-mutations.sh
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
         # The real loader, PHP and attachLazyContents: an open file read half, then other packs, must come
         # back whole with the pin and must NOT without it; a 40,000-call stat storm makes 0 fetches.
@@ -2279,6 +2286,8 @@ jobs:
           node tests/package/shell-test.mjs
           node tests/package/main-guard-test.mjs
           node tests/package/standalone-test.mjs
+          node tests/package/mutants-static-check.mjs
+          node tests/package/mutants-static-check-test.mjs
           node tests/package/mutations-test.mjs
       # pagefeather#3153: the golden record of the npx command surface, and every `npx pagefeather` docs line read against the dispatch.
       # Both run offline with fetch and child_process stubbed. Each goes red by hand edit (tests/package/mutations-test.mjs lists the mutants).
@@ -2315,6 +2324,16 @@ jobs:
           python3 -I deploy/wfp/tests/fresh-test.py
           python3 -I deploy/wfp/tests/tempdir-clean-test.py
           deploy/wfp/tests/r2-temp-test.sh
+      - name: Management API tests (Deno)
+        run: |
+          set -euo pipefail
+          deno_dir="$RUNNER_TEMP/pagefeather-deno"
+          mkdir -p "$deno_dir"
+          curl -q -fsSL --retry 3 -o "$deno_dir/deno.zip" https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip
+          echo "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909  $deno_dir/deno.zip" | sha256sum -c -
+          unzip -q "$deno_dir/deno.zip" -d "$deno_dir"
+          export PATH="$deno_dir:$PATH"
+          bash management/run-tests.sh
   ci:
     # The required check. No `name:` and no matrix, so the context is exactly `ci`. `if: always()` so a failed, cancelled or
     # skipped part still runs this job; each result is compared to success by name, so only a part that succeeded is green.

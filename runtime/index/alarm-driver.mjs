@@ -118,7 +118,7 @@ export async function runRuntimeAlarm(workerState) {
 					if (realTxn && undo().stranded()) {
 						console.log(JSON.stringify({ m: 'cron', deferred: 'frame-stranded' }));
 						cr = { deferred: 'frame-stranded' };
-					} else cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx); // bd1201 (#1581): the leg's frame lives inside runCron's lock
+					} else cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, cronCtx); // bd1201 (#1581): the leg's frame lives inside runCron's lock
 				} catch (e) {
 					if (!(e && e.bootRefused)) throw e;
 					// #598 part 2: the leg is deferred, not a death: it ran nothing, the run record closes as done
