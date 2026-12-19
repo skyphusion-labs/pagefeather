@@ -170,7 +170,7 @@ mutant('worker add --kind a: a stop after onboard does not name the Hyperdrive c
 mutant('worker add --kind a: onboard is called even with --hyperdrive (the config given is ignored) (O1)', SA, [[SF, "    if (a.kind === 'a' && a.planetscale) { // O2", "    if (a.kind === 'a') { // O2"]]);
 mutant('worker add --kind a: neither --hyperdrive nor --planetscale is accepted (#2301)', SA, [[SF, "if (!o.hyperdrive && !o.planetscale) refuse", "if (false) refuse"]]);
 mutant('onboard: a missing provider exits 1, not 2 (#2301)', 'shell-test.mjs', [['bin/shell.mjs', "{ exitCode: 2 }); // a refusal: nothing was run\n      }", "{ exitCode: 1 }); // a refusal: nothing was run\n      }"]]);
-mutant('worker add --kind a: onboard preflight (#1742) is skipped', 'standalone-test.mjs', [['deploy/onboard/onboard.mjs', "if (provider === 'planetscale' && !io.skipPreflight) {", "if (false) {"]]);
+mutant('worker add --kind a: onboard preflight (#1742) is skipped', 'standalone-test.mjs', [['deploy/onboard/onboard.mjs', "if (provider === 'planetscale' && !psUpgrade && !io.skipPreflight) {", "if (false) {"]]);
 mutant('worker add --kind a: onboard does not report the database the moment it is created (ernst 1a, 1b)', SA, [['deploy/onboard/onboard.mjs', "  if (io.onMade) io.onMade({ org, database: db });", "  if (false) io.onMade({ org, database: db });"], [SF, "  if (!named && r && r.ps_database) {", "  if (false) {"]]);
 mutant('worker add --kind a: onboard returning no id does not name the database (ernst 1c)', SA, [[SF, "  if (!named && r && r.ps_database) {", "  if (false) {"]]);
 mutant('worker add --kind a: the database line does not say it bills (ernst 1)', SA, [[SF, "it may exist and it BILLS until you delete it", "it may exist"]]);
