@@ -369,4 +369,7 @@ mutant('a shell-level refusal under --json prints no envelope', SG_T, [['bin/she
 mutant('a thrown error without --json keeps the file token', SG_T, [[SC, 'e.message = scrubText(String(e.message), eff());', 'e.message = e.message;']]);
 mutant('a thrown error under --json loses its own code and prints a second object', SG_T, [['bin/shell.mjs', "exitCodeOf(e && e.exitCode) || 1;\n    if (argv.includes('--json') && !printedObject)", "2;\n    if (argv.includes('--json'))"]]);
 
+mutant('worker status: the backup field is always unrecorded (pagefeather#2967)', SA, [[SF, 'backup: await backupRecord(ctx, a.name, kind, active.bindings),', "backup: { state: 'unrecorded' },"]]);
+mutant('worker status: an unreadable backup record is reported as unrecorded (pagefeather#2967)', SA, [[SF, "catch (e) { return { state: 'unreadable', reason: String((e && e.message)", "catch (e) { return { state: 'unrecorded', reason: String((e && e.message)"]]);
+
 done();

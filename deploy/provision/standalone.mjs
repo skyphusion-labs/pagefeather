@@ -1022,6 +1022,15 @@ async function readHomepage(url, io) {
   } catch { return null; }
 }
 
+// pagefeather#2967: the backup field of `worker status`. It is the record `doctor --backup` reads (inspectWorkerBackup), never a second parser.
+// verified (with its time), unrecorded (no record in the site bucket), or unreadable (with the reason). A read that fails never fails status.
+async function backupRecord(ctx, name, kind, bindings) {
+  const bucket = bindings.find((b) => b.type === 'r2_bucket' && b.name === 'MEDIA')?.bucket_name;
+  if (typeof bucket !== 'string' || !bucket) return { state: 'unreadable', reason: 'The active bindings have no MEDIA bucket, so the backup record cannot be read.' };
+  try { return (await inspectWorkerBackup(ctx, { name, bucket, kind })).backup; }
+  catch (e) { return { state: 'unreadable', reason: String((e && e.message) || 'the backup record could not be read').slice(0, 300) }; }
+}
+
 async function statusCmd(ctx, a, io) {
   const site = { accountId: ctx.acct, name: a.name };
   const report = (state, details, code) => {
@@ -1048,7 +1057,7 @@ async function statusCmd(ctx, a, io) {
   const httpStatus = url ? await readHomepage(url, io) : null;
   const health = { check: 'public-homepage', state: httpStatus === null ? 'unreachable' : httpStatus >= 200 && httpStatus < 300 ? 'healthy' : 'unhealthy', httpStatus };
   return report('present', {
-    edge: { provider: 'cloudflare', url }, database, deployment, health, backup: { state: 'unrecorded' },
+    edge: { provider: 'cloudflare', url }, database, deployment, health, backup: await backupRecord(ctx, a.name, kind, active.bindings),
   }, health.state === 'healthy' ? 0 : health.state === 'unreachable' ? EXIT_INCOMPLETE : 1);
 }
 
