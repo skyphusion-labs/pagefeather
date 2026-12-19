@@ -4,7 +4,7 @@ export function validateResult(text, exitCode) {
   try { result = JSON.parse(text); } catch { return { kind: 'invalid_result' }; }
   if (!result || result.schema !== 1 || ![0, 1, 2, 3].includes(exitCode) ||
       result.code !== exitCode || result.ok !== (exitCode === 0) ||
-      typeof result.command !== 'string' ||
+      (typeof result.command !== 'string' && !(result.command === null && exitCode === 2 && result.error?.kind === 'refused')) ||
       (exitCode !== 0 && typeof result.error?.kind !== 'string')) {
     return { kind: 'invalid_result' };
   }
