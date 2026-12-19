@@ -23,6 +23,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
+import boxlog as BL  # noqa: E402
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
 import failures as FL  # noqa: E402
@@ -218,6 +219,25 @@ class BrokerOps:
         self.cur = None
         self.td = self
         self.protected_tokens = frozenset()
+
+    # ---- the box log stream (pf#3325 part 2): the two calls _stream_fill needs; no policy here ----
+    def boxlog_key_absent(self, stem):
+        """True only when the box log key reads 404 NOW, in this process (ernst N10). Any other answer, an error, or no token for it is False: unproven. The sweep token may not hold KV read; then this is
+        always False and the stream is withheld (fc/pf#3323 owns the grant)."""
+        tok = getattr(self, "kv_token", None)
+        if not tok:
+            return False
+        try:
+            code = self.b.cf(tok, "GET", "/accounts/%s/storage/kv/namespaces/%s/values/box:%s" % (BL.C.ACCOUNT, BL.C.KV_NAMESPACE_ID, stem))[0]
+        except Exception:   # noqa: BLE001
+            return False
+        return code == 404
+
+    def boxlog_read(self, stem, run_id, since, now):
+        tok = getattr(self, "obs_token", None)
+        if not tok:
+            raise BL.ApiError("NO_TOKEN")
+        return BL.read(stem, tok, run=run_id, since=since, now=lambda: now)
 
     def prime(self):
         """Configure each lane once before the pass, so the protected token ids (the broker's own and the baseline's) are known to Teardown before it deletes anything."""

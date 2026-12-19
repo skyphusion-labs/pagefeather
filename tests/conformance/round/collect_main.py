@@ -23,7 +23,7 @@ GH_APP_ID = 6258046   # the conformance GitHub App: a small public number, a CON
 CLOUD_SECRETS = ("CF_MINT_TOKEN", "CF_SWEEP_TOKEN", "CF_BOXLOG_KV_TOKEN", "VULTR_API_KEY", "RESULTS_R2_ACCESS_KEY_ID", "RESULTS_R2_SECRET_ACCESS_KEY", "RUN_RECORD_HMAC_KEY",
                  "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
                  "AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_1", "AZ_MYSQL_ADMIN_PASSWORD_MR1214P_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_1",
-                 "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3")
+                 "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_2", "AZ_MYSQL_ADMIN_PASSWORD_MR1214W_MYSQL_3", "CF_OBS_READ_TOKEN")
 PR_SECRETS = ("GH_APP_PRIVATE_KEY",)
 ALL_SECRET_NAMES = CLOUD_SECRETS + PR_SECRETS
 
@@ -103,6 +103,7 @@ def _ops(sec, store):
     ops = IO.BrokerOps(broker, tag, inputs, os.path.join(root, "pf-collect"), arm)
     ops.arm = arm
     broker.configure_boxlog(None, rec["run_id"], sec["CF_BOXLOG_KV_TOKEN"])   # teardown deletes the registry key of every stem (pf#3323)
+    ops.obs_token, ops.kv_token = sec["CF_OBS_READ_TOKEN"], sec["CF_SWEEP_TOKEN"]   # pf#3325 part 2: the log reader, and the KV-404 proof (unproven when the sweep token lacks KV read)
     return ops.prime()
 
 
