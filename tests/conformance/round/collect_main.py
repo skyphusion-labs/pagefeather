@@ -69,7 +69,7 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
         sub = sub if isinstance(sub, str) and K.STEM_RE.fullmatch(sub) else ""   # the box stem a refusal names (#3256): only a string of the stem shape, never box data
         write_out(out_dir, {"status": "stopped", "tag": "?", "codes": [code], "rows": [], "closed": False,
                             "issues": [{"title": "conformance COLLECT stopped: " + code, "code": code,
-                                        "body": "COLLECT stopped with code %s%s. A round may be open; teardown is retried by the next scheduled run.\n" % (code, (" at box " + sub) if sub else "")}]})
+                                        "body": "COLLECT stopped with code %s%s. A round may be open; the again job dispatches the next pass in about 13 minutes, and the chain goes on until a pass closes the round.\n" % (code, (" at box " + sub) if sub else "")}]})
         print("COLLECT STOPPED %s%s" % (code, (" box " + sub) if sub else ""))
         return 1
     write_out(out_dir, out)
