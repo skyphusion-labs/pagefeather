@@ -58,6 +58,8 @@ function makeCf(init = {}) {
       }
     }
     if (path === `${A}/workers/scripts` && method === 'GET') {
+      // pagefeather#3214: scriptsListDeniedOnce answers the first plain list read after a version read with 403 code 10000 (the others-read of worker remove).
+      if (st.scriptsListDeniedOnce && !query && st.calls.some((c) => c.includes('/versions/'))) { st.scriptsListDeniedOnce = false; return bad(403, 10000); }
       if (st.listFail && !query) return bad(500, 10001);
       if (st.filterFail && query) return bad(500, 10001);
       const want = /tags=([^:]+):yes/.exec(query);
@@ -1470,6 +1472,30 @@ for (const [kind, inventory] of [
       r.code === 3 && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && !deletes(cf).some((c) => c.includes('/r2/') || c.includes('/storage/kv/'))
       && /could not be read/.test(r.err), `${r.code} ${r.err}`);
   }
+}
+
+// pagefeather#3214: a list that could not be read is named (which list, the HTTP status, the Cloudflare code, the token permission to
+// grant). The behavior is unchanged: the bucket and the KV namespace are kept, exit 3.
+{
+  const kvId = 'kv' + '1'.padStart(30, '0');
+  const cases = [
+    ['the Workers scripts list', { scriptsListDeniedOnce: true }, /the Workers scripts list could not be read \(HTTP 403, Cloudflare code 10000\)/, /Workers Scripts Read/],
+    ['the dispatch namespaces list', { dispatchAnswer: { status: 403, code: 10000 } }, /dispatch namespaces list could not be read \(HTTP 403, Cloudflare code 10000\)/, /Workers Scripts Read/],
+    ['the dispatch namespaces list (a 500)', { dispatchAnswer: { status: 500, code: 10001 } }, /dispatch namespaces list could not be read \(HTTP 500, Cloudflare code 10001\)/, /Workers Scripts Read/],
+    ['the Pages projects list', { pagesDenied: true }, /the Pages projects list could not be read \(HTTP 403, Cloudflare code 10000\)/, /"Pages Read"/],
+  ];
+  for (const [label, init, shape, grant] of cases) {
+    const cf = makeCf(init); seed(cf, 'blog', [sa.TAG], [...WP, { type: 'kv_namespace', name: 'OC_KV', namespace_id: kvId }]);
+    cf.buckets.add('pf-sa-blog-media'); cf.kvs.set(kvId, 'pf-sa-blog-oc');
+    const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
+    ok(`${label} unread: kept, exit 3, and the message names the list, the status, the code and the permission`,
+      r.code === 3 && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && shape.test(r.err) && grant.test(r.err), `${r.code} ${r.err}`);
+  }
+  const pagesDeployed = makeCf({ pages: [{ deployment_configs: {}, latest_deployment: { id: 'd' } }] });
+  seed(pagesDeployed, 'blog', [sa.TAG], WP); pagesDeployed.buckets.add('pf-sa-blog-media');
+  const rp = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], pagesDeployed);
+  ok('a Pages project with deployments is named as the reason sharing cannot be ruled out',
+    rp.code === 3 && pagesDeployed.buckets.has('pf-sa-blog-media') && /Pages project has deployments/.test(rp.err), `${rp.code} ${rp.err}`);
 }
 
 // The explicit retry file scopes resource names to a single add and survives a refusal before upload.
