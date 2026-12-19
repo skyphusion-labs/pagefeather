@@ -787,7 +787,7 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   let placementNote = '';
   if (placement && entry.placementRegion !== placement.region) {
     try { await updateSite(ctx, { kvId, hostname, patch: { placementRegion: placement.region } }); }
-    catch (e) { placementNote = `  warning: the registry entry could not record placementRegion ${placement.region}: ${e && e.message ? e.message : e}`; }
+    catch { placementNote = `  warning: the registry entry could not record placementRegion ${placement.region}. The upload itself succeeded; rerun site update to record it.`; }
   }
   out(`site update ${parsed.name} (${hostname}): uploaded ${r.script}`);
   out(`  kept bindings: ${r.bindings.map((b) => b.name).join(' ')}`);

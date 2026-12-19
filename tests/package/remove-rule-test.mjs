@@ -170,13 +170,14 @@ r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--delete-data', '--con
 ok('wasmer --delete-data --confirm --discard-uploads passes the rule', pastRule(r), `${r.code} ${r.text}`);
 // S1: an external-MySQL site with persistent uploads: --keep-data --discard-uploads is allowed and forwards --discard-uploads, never --discard-database
 const wasmer = (await imp('deploy/wasmer/cli.mjs')).default;
-const wcheck = (flags) => { const values = { confirm: 'o/a', ...flags }; wasmer.verbs.remove.check(values); return values; };
+// a refusal thrown by the check is returned as a marker, so the named check below fails by name instead of crashing the file
+const wcheck = (flags) => { const values = { confirm: 'o/a', ...flags }; try { wasmer.verbs.remove.check(values); } catch (e) { return { refused: String(e && e.message) }; } return values; };
 let wv = wcheck({ 'keep-data': true, 'discard-uploads': true });
-ok('wasmer --keep-data --discard-uploads keeps --discard-uploads and sets no --discard-database', wv['discard-uploads'] === true && !wv['discard-database'], JSON.stringify(wv));
+ok('wasmer --keep-data --discard-uploads keeps --discard-uploads and sets no --discard-database', !wv.refused && wv['discard-uploads'] === true && !wv['discard-database'], JSON.stringify(wv));
 r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--keep-data', '--discard-uploads', '--confirm', 'o/a']);
 ok('wasmer --keep-data --discard-uploads --confirm passes the rule', pastRule(r), `${r.code} ${r.text}`);
 wv = wcheck({ 'keep-data': true });
-ok('wasmer --keep-data sets no --discard-database', !wv['discard-database'], JSON.stringify(wv));
+ok('wasmer --keep-data sets no --discard-database', !wv.refused && !wv['discard-database'], JSON.stringify(wv));
 wv = wcheck({ 'discard-database': true });
 ok('wasmer old --discard-database with --confirm becomes --discard-database for the installer', wv['discard-database'] === true, JSON.stringify(wv));
 
