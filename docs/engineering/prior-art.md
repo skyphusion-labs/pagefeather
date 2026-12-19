@@ -28,13 +28,13 @@ Approach A's userland mysqli (issue #29, `runtime/php/hyperdrive-mysqli.php`) fo
 
 ## MonPress
 
-Repository: [saadkamal/monpress](https://github.com/saadkamal/monpress). GPL-2.0-or-later, the same licence as ours. Created 2026-12-09. Read on 2026-12-19 at commit `17088c0` (16 commits). MonstarX runs it as a hosted service on Workers for Platforms.
+Repository: [saadkamal/monpress](https://github.com/saadkamal/monpress). GPL-2.0-or-later, the same licence as ours. First commit 2026-12-08 (UTC). Read on 2026-12-19 at commit `17088c0` (16 commits). MonstarX runs it as a hosted service on Workers for Platforms.
 
 - Stock WordPress on PHP 8.3 in WebAssembly, in one Durable Object per site, with one Worker script per site. Its README credits "ideas documented by Pagefeather and HostlessWP" and says it uses no code from either.
 - The data is WordPress's own SQLite file plus uploads, in 32 KB blocks in the object's storage, saved in one synchronous transaction after each request and before any outbound request (`src/file-store.ts`). PHP runs one unit of work at a time per site (`src/site.ts` `exclusive()`).
 - Code packs are copied once into the object's storage and read lazily, file by file, so a page is not a pack subrequest (`src/pack-store.ts`, `src/lazy-fs.ts`).
 - Plugins install from wp-admin into a chunked code store, after a host-side check of the session, capability and nonce (`src/admin-plugins.ts`, `src/php/plugin-permission.php`). We prototyped the same store in #2779; #458 stays in effect.
-- A source-site plugin on WordPress.org, Migrate to MonPress, packages a site for import into a fresh private site.
+- A source-site plugin, Migrate to MonPress, packages a site for import into a fresh private site. It installs by ZIP upload; at `17088c0` it was being prepared for the WordPress.org directory but was not listed there.
 - On a cross-origin redirect, outbound HTTP drops cookies, authorization and other custom headers.
 
 It publishes no WooCommerce, conformance or load figures. Its memory figure (64 MiB of WebAssembly memory through 9 wp-admin screens) is for core and Twenty Twenty-Five only.
