@@ -66,7 +66,7 @@ in_dir() { local d=$1; shift; echo "+ (cd $d && $*)"; [ "${DRY:-0}" = 1 ] || (cd
 # Playwright's call log for a failed request prints the request headers, Authorization included (the seed's
 # application password, sb1120 cf759hl). Each Playwright command runs through pw: its output passes a filter that masks
 # Authorization values before any log file sees them, synchronously, and pw returns Playwright's own exit status.
-redact_auth() { perl -pe 'BEGIN { $| = 1 } s/(authorization["'"'"']?\s*[:=]\s*["'"'"']?)(basic|bearer)\s+[A-Za-z0-9+\/=._~-]+/$1$2 <redacted>/gi'; }
+redact_auth() { perl -pe 'BEGIN { $| = 1; $SIG{INT} = "IGNORE"; $SIG{TERM} = "IGNORE" } s/(authorization["'"'"']?\s*[:=]\s*["'"'"']?)(basic|bearer)\s+[A-Za-z0-9+\/=._~-]+/$1$2 <redacted>/gi'; }
 pw() { "$@" 2>&1 | redact_auth; return "${PIPESTATUS[0]}"; }
 need_run_dir() { run=${1:?run-dir}; x mkdir -p "$run"; }
 # run and baseline refuse a checkout whose HEAD is not the pin. install checks it once; this closes the drift after

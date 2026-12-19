@@ -943,6 +943,7 @@ jobs:
         # The rest of the old "Conformance content and runner" step, after box-job-test.sh, in the same order (#2635).
         run: |
           bash tests/conformance/vps-gb-browsers-test.sh
+          bash tests/conformance/vps-pw-cut-test.sh
           python3 -I tests/conformance/runner_test.py
           python3 -I tests/conformance/matrix_test.py
           python3 -I tests/conformance/gaps_test.py

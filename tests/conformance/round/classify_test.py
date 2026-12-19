@@ -102,6 +102,11 @@ class ArmCut(unittest.TestCase):
     def test_a_cut_arm_that_ran_zero_tests_is_not_a_cut(self):
         self.assertFalse(self.cut(arms=dict(self.C1, wp=(0, 0, 0, 0, 1800 * 1000, 22))))
 
+    def test_a_cut_with_no_report_is_not_a_cut_but_a_cut_with_a_partial_report_is(self):   # #3317: cqm3n5 lost the report in the pw pipe
+        none = "arm wp run exit 124;arm wp summarize exit 1;arm wp: no report"
+        self.assertFalse(C.arm_cut_only(C.parse_conditions(b"job failures: " + none.encode() + b"\n"), self.CAP, self.LOG))
+        self.assertTrue(self.cut())   # the same cut, with the partial report counted (10 + 2 of 22): ARM_CUT
+
     def test_zero_or_two_job_FAILED_lines_is_not_a_cut(self):
         self.assertFalse(self.cut(log="arm wp_run_exit:124 end\n"))
         self.assertFalse(self.cut(log=self.LOG + "job FAILED: again\n"))
