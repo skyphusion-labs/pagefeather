@@ -24,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
 import boxlog as BL  # noqa: E402
+KV_TITLE = "pf-box-log-live"   # the pinned title of BL.C.KV_NAMESPACE_ID (pf#3384)
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
 import failures as FL  # noqa: E402
@@ -227,11 +228,32 @@ class BrokerOps:
         tok = getattr(self, "kv_token", None)
         if not tok:
             return False
+        base = "/accounts/%s/storage/kv/namespaces/%s" % (BL.C.ACCOUNT, BL.C.KV_NAMESPACE_ID)
         try:
-            code = self.b.cf(tok, "GET", "/accounts/%s/storage/kv/namespaces/%s/values/box:%s" % (BL.C.ACCOUNT, BL.C.KV_NAMESPACE_ID, stem))[0]
+            # pf#3384: a 404 from a wrong namespace is no proof. The namespace must answer 200 as the pinned id with the pinned title BEFORE a 404 on the key counts.
+            code, ns = self.b.cf(tok, "GET", base)
+            if code != 200 or not isinstance(ns, dict) or not isinstance(ns.get("result"), dict) or ns["result"].get("id") != BL.C.KV_NAMESPACE_ID or ns["result"].get("title") != KV_TITLE:
+                return False
+            code = self.b.cf(tok, "GET", base + "/values/box:" + stem)[0]
         except Exception:   # noqa: BLE001
             return False
         return code == 404
+
+    def boxlog_scan(self, stem, azure_host, data):
+        """-> (control_ok, value_hits, pattern_hits) of `data` (bytes) under the SAME scan the fetched outputs get (broker.scan_outputs): the long-lived values and the per-box values as needles, the
+        Azure admin password of the box's host among the required ones, the positive controls first, then every pattern family. No halt, no release: the caller only reads the three numbers
+        (ernst #3379 B1). Raises when the scan cannot be set up; the caller treats that as unproven."""
+        b = self.b
+        self.lane(stem)
+        b._stem_of_lane(stem)
+        with b.LIVE.using(b.LIVE.state(stem)):
+            sec, ids = b.secrets(list(b.LIVE["tokvals"]), b.LIVE["tokids"])
+            nd = b.needles(sec, ids)
+            az = b.load_azure_admin(azure_host)[b.AZ_SECRET_KEY] if azure_host else None
+            req = b.required_secrets(list(b.LIVE["tokvals"]), b.LIVE["tokids"], az)
+            if not b.control_ok(sec, nd, ids, required=req):
+                return False, 0, 0
+            return True, b.scan(data, nd), sum(b.scan_patterns(data).values())
 
     def boxlog_read(self, stem, run_id, since, now):
         tok = getattr(self, "obs_token", None)

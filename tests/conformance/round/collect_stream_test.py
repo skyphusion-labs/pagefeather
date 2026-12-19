@@ -16,17 +16,23 @@ import results as R  # noqa: E402
 import rfakes as F  # noqa: E402
 
 STEM = "cq7k2mp-b01"
+KNOWN = "Zq8vN2pLmK4xRt7wYc3h"   # a shapeless long-lived value (no pattern family matches it): only the value scan can find it
 PLANTED = ["finalize start (job rc 0)", "node v18", "grants 404", "arm wp total: 118 of expected 118 for tier wfp (MATCH"]   # N3: each one would flip a verdict if it were read as one
 
 
 class StreamOps(F.FakeRoundOps):
-    def __init__(self, lines=(), key_absent=True, read_error=None, capped=False):
+    def __init__(self, lines=(), key_absent=True, read_error=None, capped=False, control=True):
         super().__init__()
+        self.control = control
         self.lines, self.key_absent, self.read_error, self.capped, self.reads = list(lines), key_absent, read_error, capped, 0
 
     def boxlog_key_absent(self, stem):
         self.log.append(("boxlog_key_absent", stem))
         return self.key_absent
+
+    def boxlog_scan(self, stem, azure_host, data):
+        self.log.append(("boxlog_scan", stem))
+        return self.control, data.count(KNOWN.encode()), 0
 
     def boxlog_read(self, stem, run_id, since, now):
         self.log.append(("boxlog_read", stem))
@@ -129,11 +135,30 @@ class Gate(unittest.TestCase):
 
 
 class Scan(unittest.TestCase):
-    def test_a_line_that_hits_the_scan_is_never_shown_and_the_next_clean_one_is(self):
-        st, ops, rec = empty_end_round(StreamOps(["clean earlier", "login password=hunter22 failed"]))
+    def test_a_hit_means_no_line_at_all_never_the_next_older_clean_one(self):   # ernst #3379 B2
+        for hit in ("login password=hunter22 failed", "using key " + KNOWN + " now"):
+            st, ops, rec = empty_end_round(StreamOps(["clean earlier", hit, "clean later"]))
+            CO.run_collect(st, ops, F.NOW)
+            e = st.cstate()["boxes"][STEM]["end"]
+            self.assertEqual((e["line"], e.get("stream")), ("", "STREAM_WITHHELD"), hit)
+            self.assertNotIn("clean", repr(st.cstate()["boxes"][STEM]["end"]))
+
+    def test_a_shapeless_known_value_is_caught_by_the_broker_scan_not_the_patterns(self):   # ernst #3379 B1
+        import redact
+        self.assertEqual(redact.redact_text("using key " + KNOWN + " now")[1], 0)   # the instrument: redact_text alone would let it through
+        st, ops, rec = empty_end_round(StreamOps(["using key " + KNOWN + " now"]))
+        o = CO.run_collect(st, ops, F.NOW)
+        self.assertEqual(st.cstate()["boxes"][STEM]["end"].get("stream"), "STREAM_WITHHELD")
+        self.assertNotIn(KNOWN, repr(st.cstate()) + repr(o))
+
+    def test_a_failed_scan_control_or_an_unwired_scan_shows_nothing(self):
+        st, ops, rec = empty_end_round(StreamOps(["fine line"], control=False))
         CO.run_collect(st, ops, F.NOW)
-        e = st.cstate()["boxes"][STEM]["end"]
-        self.assertEqual(e["line"], "clean earlier")
+        self.assertEqual(st.cstate()["boxes"][STEM]["end"].get("stream"), "STREAM_WITHHELD")
+        st, ops, rec = empty_end_round(StreamOps(["fine line"]))
+        ops.boxlog_scan = None
+        CO.run_collect(st, ops, F.NOW)
+        self.assertEqual(st.cstate()["boxes"][STEM]["end"].get("stream"), "STREAM_WITHHELD")
 
     def test_only_scan_hits_give_withheld_and_the_text_is_nowhere(self):
         st, ops, rec = empty_end_round(StreamOps(["login password=hunter22 failed"]))
@@ -167,6 +192,71 @@ class Proof(unittest.TestCase):
         p = CO.round_proof(closed, None, ops)
         self.assertTrue(p["closed"] and p["sha_on_main"] and STEM in p["torn_down"])
         self.assertTrue(BL.public_ok(p, STEM))
+
+
+class RealOps(unittest.TestCase):
+    """BrokerOps.boxlog_scan and boxlog_key_absent over the REAL broker scan functions (needles, scan, scan_patterns) and a fake for the rest."""
+
+    def _ops(self, cf=None, control=True):
+        import contextlib
+        import types
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
+        import broker as BR
+        import collect_io as IO
+        live = {"tokvals": [], "tokids": []}
+
+        class Live(dict):
+            @contextlib.contextmanager
+            def using(self, d):
+                yield
+
+            def state(self, stem):
+                return {}
+        lv = Live(live)
+        az_calls = []
+        fb = types.SimpleNamespace(
+            LIVE=lv, _stem_of_lane=lambda stem: None, configure_round=lambda *a: None, load_round_state=lambda: None, OWN_IDS=(), BASE_TOKEN_IDS=(),
+            secrets=lambda extra=(), ids=(): ([KNOWN, "AzAdminPw-" + "q9" * 9], []), needles=BR.needles, scan=BR.scan, scan_patterns=BR.scan_patterns,
+            load_azure_admin=lambda h: az_calls.append(h) or {"pw": "AzAdminPw-" + "q9" * 9}, AZ_SECRET_KEY="pw", required_secrets=lambda tv, ti, az: [az] if az else [],
+            control_ok=lambda sec, nd, ids=(), required=(): control and all(r.encode() in nd for r in required), cf=cf)
+        ops = IO.BrokerOps(fb, "cq7k2m", {}, "/nonexistent", None)
+        return ops, az_calls
+
+    def test_the_azure_admin_password_and_a_known_value_are_hits_and_a_clean_blob_is_not(self):
+        ops, az = self._ops()
+        self.assertEqual(ops.boxlog_scan(STEM, "h1", b"nothing here"), (True, 0, 0))
+        self.assertEqual(ops.boxlog_scan(STEM, "h1", b"x " + KNOWN.encode() + b" y")[:2], (True, 1))
+        self.assertEqual(ops.boxlog_scan(STEM, "h1", b"pw AzAdminPw-" + b"q9" * 9)[:2], (True, 1))
+        self.assertEqual(az[0], "h1")   # the host of this box
+        self.assertEqual(ops.boxlog_scan(STEM, "h1", b"password=hunter22 here")[2], 1)   # a pattern family
+
+    def test_a_failed_control_is_not_a_clean_scan(self):
+        ops, _ = self._ops(control=False)
+        self.assertEqual(ops.boxlog_scan(STEM, None, b"clean"), (False, 0, 0))
+
+    def test_the_log_key_404_counts_only_from_the_pinned_namespace(self):   # pf#3384
+        import boxlog
+        ns = boxlog.C.KV_NAMESPACE_ID
+        calls = []
+
+        def good(tok, method, path, body=None):
+            calls.append(path)
+            return (200, {"result": {"id": ns, "title": "pf-box-log-live"}}) if path.endswith(ns) else (404, {})
+
+        def wrong_ns(tok, method, path, body=None):
+            return (404, {})   # a wrong namespace answers 404 for the namespace AND for any key in it
+
+        def other_title(tok, method, path, body=None):
+            return (200, {"result": {"id": ns, "title": "other"}}) if path.endswith(ns) else (404, {})
+
+        def present(tok, method, path, body=None):
+            return (200, {"result": {"id": ns, "title": "pf-box-log-live"}}) if path.endswith(ns) else (200, {})
+        for fn, want in ((good, True), (wrong_ns, False), (other_title, False), (present, False)):
+            ops, _ = self._ops(cf=fn)
+            ops.kv_token = "t"
+            self.assertIs(ops.boxlog_key_absent(STEM), want, fn.__name__)
+        ops, _ = self._ops(cf=good)
+        self.assertIs(ops.boxlog_key_absent(STEM), False)   # no token: unproven
 
 
 class Schema(unittest.TestCase):

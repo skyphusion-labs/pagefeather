@@ -197,7 +197,7 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts, store):
         e, c, v = ent[stem], cs["boxes"][stem], V[stem]
         st = e["state"]
         if st == "torn_down":
-            _stream_fill(stem, rec, e, c, td, ops, now, out)   # pf#3325 part 2: a box torn down by an earlier pass whose end still lacks a line is filled now, after its token is proven gone again
+            _stream_fill(stem, rec, e, c, td, ops, now, out, v)   # pf#3325 part 2: a box torn down by an earlier pass whose end still lacks a line is filled now, after its token is proven gone again
             return
         if st in PRE or (st == "planned" and stem in firsts):   # MUST 19: START died; sweep by name, the ids of the record are not trusted to be complete
             c["end"] = {"end": "defect", "code": "START_KILLED", "line": "", "arms": {}, "rc": None}
@@ -226,7 +226,7 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts, store):
         if e["state"] == "torn_down":
             with _step("rerun"):
                 _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag)
-        _stream_fill(stem, rec, e, c, td, ops, now, out)
+        _stream_fill(stem, rec, e, c, td, ops, now, out, v)
 
 
 # ---- the box log stream (pf#3325 part 2; ernst TM-BS1219 N3, N10, N11, SM-11) ----
@@ -241,33 +241,45 @@ def _stream_scan_works():
     return RD.redact_text(STREAM_PROBE)[1] >= 1
 
 
-def _stream_pick(rows):
-    """The last usable line of the rows, or (None, reason). A line is usable when it is not the shipper's own, survives classify.safe_line unchanged in kind, and has zero scan hits."""
-    if not _stream_scan_works():
-        return None, "STREAM_WITHHELD"   # the control did not hit: a clean result of this scan proves nothing
-    held = 0
+def _stream_clean(rows, stem, azure_host, ops):
+    """True only when the WHOLE stream passes the scan the fetched outputs get: the broker scan (long-lived values, per-box values, the Azure admin password, every pattern family, controls first) through
+    ops.boxlog_scan, and redact_text with its positive control. Any hit anywhere, a failed control, an unwired scan or any error is False: the caller shows no line at all (ernst #3379 B1, B2)."""
+    scan = getattr(ops, "boxlog_scan", None)
+    if scan is None or not _stream_scan_works():
+        return False
+    try:
+        blob = "\n".join(line for _ts, _seq, line in rows).encode("utf-8", "replace")
+        control, value_hits, pattern_hits = scan(stem, azure_host, blob)
+    except Exception:   # noqa: BLE001
+        return False
+    if control is not True or value_hits != 0 or pattern_hits != 0:
+        return False
+    return all(RD.redact_text(line)[1] == 0 for _ts, _seq, line in rows)
+
+
+def _stream_pick(rows, stem, azure_host, ops):
+    """The last usable line of the rows, or (None, reason). Nothing is shown unless the whole stream is clean (_stream_clean): a hit means no line, never the next older one. A line is usable
+    when it is not the shipper's own and survives classify.safe_line."""
+    if not _stream_clean(rows, stem, azure_host, ops):
+        return None, "STREAM_WITHHELD"
     for _ts, _seq, line in reversed(rows):
         if line.startswith(STREAM_SKIP):
             continue
         text = C.safe_line(line)
-        if not text:
-            continue
-        if RD.redact_text(text)[1] != 0:
-            held += 1
-            continue
-        return text, None
-    return None, ("STREAM_WITHHELD" if held else "STREAM_LOST")
+        if text:
+            return text, None
+    return None, "STREAM_LOST"
 
 
-def _stream_fill(stem, rec, e, c, td, ops, now, out):
+def _stream_fill(stem, rec, e, c, td, ops, now, out, v):
     """Never raises: a stream failure is never a box failure (exit criterion 5). Whatever goes wrong here leaves the end as it was."""
     try:
-        _stream_fill_inner(stem, rec, e, c, td, ops, now, out)
+        _stream_fill_inner(stem, rec, e, c, td, ops, now, out, v)
     except Exception:   # noqa: BLE001
         pass
 
 
-def _stream_fill_inner(stem, rec, e, c, td, ops, now, out):
+def _stream_fill_inner(stem, rec, e, c, td, ops, now, out, v):
     en = c["end"]
     if not en or en["end"] == "done" or en["line"] or en.get("stream") in ("STREAM_LOST", "STREAM_READ_FAILED") or getattr(ops, "boxlog_read", None) is None:
         return
@@ -284,7 +296,7 @@ def _stream_fill_inner(stem, rec, e, c, td, ops, now, out):
             if counts.get("capped"):
                 code = "STREAM_READ_FAILED"   # a read at the row cap may have lost rows (ernst #3360 item 4): not silence, not a line
             else:
-                line, code = _stream_pick(rows)
+                line, code = _stream_pick(rows, stem, v.get("azure_host"), ops)
         except Exception:
             code = "STREAM_READ_FAILED"
     if line:
