@@ -73,6 +73,10 @@ An open round is a record in R2 that is not closed. GitHub can delay or drop a s
 
 Limit: no alert from outside GitHub Actions exists yet. MUST 28 asks for one from `skyphusion-monitor`, which needs read access to the record prefix and no delete power. I searched the open issues of this repository on 2026-12-18 and found none. Until it exists, the steps above are the only watch on an open round.
 
+### Reading a round's state for a defect's cause
+
+A refusal code tells you the class. The cause is often in the round's state: `run/<id>/collect.json` in the results bucket. The lead reads it with `pf-round-state <tag>` (fleet-chezmoi#2982). The command makes a short-lived token with only R2 read on the results bucket, and deletes it when the command ends. (An R2 token cannot be scoped to a key prefix, so it can read the whole bucket.) Read the state before you guess. The token is read only, so the command cannot change or delete the state. If it cannot read (`CSTATE_UNREADABLE`, section 12), say so; an unread state is not an empty one.
+
 ### Limits of the round
 
 - The fakes prove the decision path, not the shipped artifact. They cannot show the R2 conditional PUT answer, the Azure firewall calls, the GitHub OIDC exchange or the Vultr API shapes. The first canary round is the real check of every item.
@@ -268,6 +272,13 @@ Order per box: past the round deadline the box, rule and token are removed witho
 Secrets: each is checked against its pin in `tests/conformance/round/secret_pins.json` (pin = sha256 of `pf-conformance-pin-v1`, NUL, NAME, NUL, value; `python3 -I tests/conformance/broker/pins.py NAME < value`) before any network call. A mismatch or an absent secret writes a refusal artifact (code and NAME), opens an issue that says a round may be open, and makes no cloud call. `GH_APP_ID` is public and is the constant `GH_APP_ID` in `collect_main.py` (a PR sets it); it is not a secret (supersedes the `GH_APP_ID` row of 11.2, ernst MUST 31.5). The App key pin is checked in the `results-pr` job.
 
 The lead's duty while a round is open (MUST 28, no outside alert yet): see "Open round: the lead's duty" at the top of this file.
+
+**A red results PR after `main` moves.** The App opens the results PR from its own branch, not a crew branch. When `main` gets a fix after the PR opened, the PR can go red. It then needs the new `main`. Do not rebase it by hand with a lead push (see below). A lead push to the branch voids the lead's own approval (the last pusher cannot approve), so use one of two ways:
+
+1. **A crew seat updates it.** The seat runs `gh api -X PUT repos/skyphusion-labs/pagefeather/pulls/<n>/update-branch -f expected_head_sha=<head> -f update_method=rebase`. The call is refused when the head moved. Then the lead reads the new head, approves it, and runs `pr-requeue <repo> <n> --no-rebase`. `--no-rebase` keeps the new head, so the approval stays valid.
+2. **The lead rebases with a seat as reviewer.** The lead runs `pr-requeue <repo> <n> --reviewer <seat>`. The seat approves the rebased head, because the lead pushed last.
+
+Why: GitHub counts the last push. The approver must be someone other than the last pusher. So whoever pushes last cannot give the approval that merges it. Worked for results PR #3167 onto fix #3173 (2026-12-19).
 
 | Class (#2763) | Detected by | Code | Handling |
 |---|---|---|---|

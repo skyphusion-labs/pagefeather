@@ -64,9 +64,24 @@ git push origin vX.Y.Z
 
 Write the notes to a file first. Never put the notes in a quoted shell string.
 
+Scan the notes for secrets BEFORE you create the Release. A Release is public at once, and you cannot take back what it shows. The scan has a positive control: a planted fake key that the scan MUST catch. A scan that cannot go red proves nothing. Put the control, the scan and the create in ONE chain with `&&`, so a blind scan or a hit stops the upload.
+
 ```sh
-gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file notes.md
+# Keep control.md in a scratch folder, apart from notes.md.
+# The key is built from two parts, so this page never holds a full key.
+mkdir -p ~/scratch/release-notes-control
+printf 'token ghp_%s\n' aB3dE5fG7hJ9kL2mN4pQ6rS8tU1vW3xY5zA7 > ~/scratch/release-notes-control/control.md
+{ gitleaks dir --no-banner --redact ~/scratch/release-notes-control/control.md; test $? -eq 1; } \
+  && gitleaks dir --no-banner --redact notes.md \
+  && gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file notes.md
+rm -f ~/scratch/release-notes-control/control.md
 ```
+
+The chain stops at the first part that fails. gitleaks exits 1 on a hit. If the control exits 0, the scan is blind: nothing else runs, so fix the scan. If the scan of `notes.md` finds a hit, nothing is created: remove the secret from `notes.md` and run the whole chain again. Remove `control.md` after the run.
+
+Once fleet-chezmoi#2981 lands, the lead runs `pf-release-create <repo> <tag> <notes>`. It does exactly this: the control, the scan and the create, chained.
+
+**Why.** For v0.6.0 the scan did not pass before the upload (pagefeather#2758, comment 7865249740). The notes went up first. The scan was a separate step that nothing forced to run first.
 
 `--verify-tag` refuses a tag that is not on the remote. Publishing the Release starts `release-bundle.yml`.
 
