@@ -12,7 +12,7 @@ You build WordPress sites and you are tired of looking after a server. Pagefeath
 
 | Platform | Status | Start |
 | --- | --- | --- |
-| **Cloudflare Workers** | **Supported.** Released (0.5.0), and measured against stock WordPress with the official test suites. | [Install on Cloudflare](#install-on-cloudflare-the-supported-path) |
+| **Cloudflare Workers** | **Supported.** Released (0.6.0), and measured against stock WordPress with the official test suites. | [Install on Cloudflare](#install-on-cloudflare-the-supported-path) |
 | **Bunny.net Edge Scripting** | **Preview.** On `main`; the `pagefeather bunny` command installs a site | [Guide](deploy/bunny/README.md) |
 | **Azion Functions** | **Preview.** On `main`; the `pagefeather azion` command installs a site | [CLI](deploy/azion/README.md) |
 | **Wasmer Edge (WASIX)** | **Research.** On `main` | [Guide](research/wasmer-edge/README.md) |
