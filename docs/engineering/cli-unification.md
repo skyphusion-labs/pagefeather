@@ -106,7 +106,7 @@ pagefeather auth <login|status> [--edge <edge>] [--profile <name>]
 ```
 
 **Edges:** `cloudflare` (standalone Worker), `cloudflare-wfp`, `bunny`, `azion`, `fastedge`, `wasmer`. The default is
-`cloudflare`, so the headline in `helpText` stays one line: `npx pagefeather site add my-blog`.
+`cloudflare`, so the headline in `helpText` stays one line: `site add my-blog`.
 
 **Database:** the default is `sqlite`, as `worker add <name>` is today. MySQL has no default (#2301 stands): it needs
 `--attach` (a Hyperdrive id on Cloudflare and Azion, a `--mysql-config` file with `--mysql-ca` on Bunny, Wasmer and
