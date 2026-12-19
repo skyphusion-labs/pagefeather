@@ -127,6 +127,9 @@ def filter_line(raw, forms):
     if hits or any(p.search(s) for p in EXTRA_SHAPES):
         return SCAN_HIT, "scan"
     s = shorten_shas(s)
+    # the run clause of N6 reads the WHOLE cleaned line, before the cut (ernst pf#3363 item 4): a cut at 240 must never leave the head of a long token on the wire
+    if re.search(r"[A-Za-z0-9_-]{%d,}" % C.RUN_CLAUSE, classify.safe_line(s, 1 << 20)):
+        return LONG_TOKEN, "long"
     s = classify.safe_line(s, C.MAX_LINE)
     if not s:
         return None, "empty"

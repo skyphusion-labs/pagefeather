@@ -2628,6 +2628,19 @@ R=$T/bl-mut2; bl_serve mut2; bl_root "$R" "$BLPORT"; bl_body "$R"; run "$R" "$T/
 ok "MUTANT finalize does not flush at exit: BL8 goes red (finalize start is not on the wire when the job exits)" "$(bl_lines "$BLWIRE" | grep -q 'finalize start' && echo 1 || echo 0)"
 mutate "$here/box-job.sh" "$T/bl-nomask.sh" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)'" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)'"
 ok "MUTANT load_creds sources BOXLOG_*: BL13 goes red" "$(grep -qF 'MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)' "$T/bl-nomask.sh" && echo 1 || echo 0)"
+# ernst B2: a shipper that ignores stream.stop (a hung socket) must not hold the job: boxlog_stop waits its 10 s, kills it, and the job exits with its real rc
+mkdir -p "$T/bl-stubconf"; for f in "$here"/*; do [ "$(basename "$f")" = boxlog_ship.py ] || ln -s "$f" "$T/bl-stubconf/$(basename "$f")"; done
+printf 'import time\ntime.sleep(25)\n' > "$T/bl-stubconf/boxlog_ship.py"   # ignores stream.stop: only kill -9 ends it early
+bl_timed() {  # bl_timed <name> <script>: run the stub-shipper job; prints elapsed seconds
+  local R=$T/$1 t0; bl_serve "$1"; mkroot "$R" "$T/bl-stubconf"; printf 'NAMESPACE=%s\n' "$BLSTEM" >> "$R/creds.env"
+  printf 'BOXLOG_TOKEN=%s\nBOXLOG_URL=http://127.0.0.1:%s\n' "$BLTOK" "$BLPORT" >> "$R/creds.env"; bl_body "$R"
+  t0=$(date +%s); run "$R" "$2" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"; echo $(( $(date +%s) - t0 ))
+}
+BLT=$(bl_timed bl-hung "$here/box-job.sh")
+ok "BL14: a shipper that ignores stream.stop: the job still exits with its real rc in under 15 s (took ${BLT} s)" "$([ "$BLT" -lt 15 ] && [ "$(cat "$T/bl-hung/rc")" = "$BLRC_LIVE" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/bl-nobound.sh" ' && [ "$i" -lt 50 ]; do sleep 0.2' '; do sleep 0.2'
+BLT=$(bl_timed bl-hung2 "$T/bl-nobound.sh")
+ok "MUTANT boxlog_stop without the loop bound: BL14 goes red (the job waits for the shipper, took ${BLT} s)" "$([ "$BLT" -lt 15 ] && echo 1 || echo 0)"
 for p in $BLPIDS; do kill "$p" 2>/dev/null; done
 
 echo "$fails failing case(s)"; [ "$fails" = 0 ]

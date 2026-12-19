@@ -299,6 +299,44 @@ sh.final()
 check("hb: both reach the wire in order, then the counters line", [x for x in f.lines() if x.startswith("hb ")] == ["hb 1", "hb 2"])
 f.close()
 
+# 17. ernst B1 (N8 order): mask by value comes BEFORE safe_line. A value that safe_line would change (# @ ` :: two spaces) must be masked as typed.
+#     With safe_line first, safe_line(value) is no longer the value, the mask misses it, and the cleaned value reaches the wire.
+import classify  # noqa: E402
+HARD = ["pw#abc@def`gh::ij  kk", "tok@en::with#hash`tick  x", "p4ss  with  spaces#and@at"]
+EDGE = "Zq9xK4mW2vRt8Yn"                       # a value that starts at byte 230 of a line: a cut before the mask leaves its first 10 bytes
+f = Fake(); r = mkroot(f.base); tmp.append(r)
+open(os.path.join(r, "creds.env"), "a").write("ADMIN_PASSWORD=%s\nSOME_NOTE=%s\n" % (HARD[0], HARD[1]))
+open(os.path.join(r, "vals.extra"), "a").write(HARD[2] + "\n" + EDGE + "\n")
+ship(r, [TS + "x " + h + " tail" for h in HARD] + [("a " * 115) + EDGE + " end"])
+w = f.wire().decode("ascii", "replace")
+for h in HARD:
+    check("hard value %r: neither it nor safe_line(it) is on the wire" % h[:8], h not in w and classify.safe_line(h, 240) not in w and classify.safe_line(h, 240).replace(" ", "") not in w.replace(" ", ""))
+check("a value that starts at byte 230: not its first 10 bytes, not the whole", EDGE not in w and EDGE[:10] not in w)
+check("the lines still shipped (masked, not lost)", len(f.lines()) >= 4)
+f.close()
+
+# 18. ernst pf#3363 item 4: the run clause reads the WHOLE line before the 240 cut
+f = Fake(); r = mkroot(f.base); tmp.append(r)
+long_tok = "Qw3rTy7uIo9pAs5dFg1hJk8lZx2cVb4nMq6wErT0y"   # 41 characters
+line300 = ("a " * 110) + long_tok + " " + ("b " * 17)    # the token starts at byte 220; the line is 295 bytes; a cut at 240 leaves 20 of its characters
+check("the test line is as the ruling says", len(line300) >= 290 and line300.index(long_tok) == 220)
+ship(r, [TS + line300[:0] + line300])
+check("a 300 byte line whose token run starts at byte 220 is withheld whole", long_tok[:12] not in f.wire().decode() and B.LONG_TOKEN in f.lines())
+check("filter_line says long, not ok", B.filter_line(line300, [])[1] == "long")
+f.close()
+
+# 19. ernst B2 (10 s exit bound): a socket that never answers cannot hold final() past EXIT_FLUSH_SECONDS
+import socket  # noqa: E402
+srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(16)   # accepts the connection (the backlog), never reads, never answers
+base = "http://127.0.0.1:%d" % srv.getsockname()[1]
+r = mkroot(base); tmp.append(r)
+spool(r, TS + "one", TS + "two")
+sh = B.Shipper(r); sh.configure(); sh.intake()
+t0 = time.monotonic(); sh.final(); took = time.monotonic() - t0
+check("final() against a socket that never answers returns in under EXIT_FLUSH_SECONDS (took %.1f s)" % took, took < C.EXIT_FLUSH_SECONDS)
+check("it did try (the bound cut it, it did not skip it)", took >= 3)
+srv.close()
+
 for t in tmp:
     shutil.rmtree(t, ignore_errors=True)
 print("FAIL %d: %s" % (len(FAILS), FAILS) if FAILS else "boxlog_ship_test: all ok")
