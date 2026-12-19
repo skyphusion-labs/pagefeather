@@ -550,8 +550,8 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 }
 // ---- pagefeather#3201: the object cache default follows the plan (Free: off, no OC_KV; Paid: today; unknown: off); the environment wins
 {
-  const varOf = (st, n) => st.scripts.get('blog').meta.bindings.find((b) => b.type === 'plain_text' && b.name === n)?.text;
-  const hasKvBinding = (st) => st.scripts.get('blog').meta.bindings.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV');
+  const varOf = (st, n) => st.scripts.get('blog')?.meta.bindings.find((b) => b.type === 'plain_text' && b.name === n)?.text; // ?. : a failed add leaves no script, and the case must go red by name, not crash
+  const hasKvBinding = (st) => st.scripts.get('blog')?.meta.bindings.some((b) => b.type === 'kv_namespace' && b.name === 'OC_KV');
   const probeOk = (st) => /PUT .*pf-plancheck-/.test(st.writes()[0]) && (st.plan === 'free' || st.calls.some((c) => /^DELETE .*pf-plancheck-/.test(c))) && // a Free probe is refused (100328), so no Worker was made to delete
      ![...st.scripts.keys()].some((k) => k.startsWith('pf-plancheck-'));
   const cases = [
