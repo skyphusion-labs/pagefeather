@@ -168,7 +168,7 @@ teardown_site() {  # teardown_site <name> <kind a|wp>: worker remove, the media 
   local name=$1 kind=$2 rc=0 hid
   log "teardown $name"
   if [ "$kind" = wa ]; then teardown_wa "$name"; return 0; fi
-  if [ "$kind" = wp ]; then node "$PFD/bin/pagefeather.mjs" worker remove "$name" --delete-data > "$O/teardown-$name.log" 2>&1 || rc=$?
+  if [ "$kind" = wp ]; then node "$PFD/bin/pagefeather.mjs" worker remove "$name" --delete-data --confirm "$name" > "$O/teardown-$name.log" 2>&1 || rc=$?
   else node "$PFD/bin/pagefeather.mjs" worker remove "$name" >> "$O/teardown-$name.log" 2>&1 || rc=$?; fi
   if [ "$rc" != 0 ] || [ "$(status_of "workers/scripts/$name")" != 404 ]; then
     note "teardown $name: worker remove rc $rc; the owned-name fallback deletes the Worker"

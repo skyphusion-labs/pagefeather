@@ -230,7 +230,7 @@ code: 2
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
        pagefeather worker preview <add|update|remove> [operation arguments] [--json]
        pagefeather worker list
@@ -246,7 +246,7 @@ A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its data
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
   --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
 
 === ["worker","--help"]
@@ -255,7 +255,7 @@ code: 0
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
        pagefeather worker preview <add|update|remove> [operation arguments] [--json]
        pagefeather worker list
@@ -271,7 +271,7 @@ A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its data
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
   --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
 --- err
 
@@ -282,7 +282,7 @@ code: 0
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
        pagefeather worker preview <add|update|remove> [operation arguments] [--json]
        pagefeather worker list
@@ -298,7 +298,7 @@ A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its data
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
   --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
 --- err
 
@@ -311,7 +311,7 @@ code: 2
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
        pagefeather worker preview <add|update|remove> [operation arguments] [--json]
        pagefeather worker list
@@ -327,7 +327,7 @@ A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its data
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
   --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
 
 === ["worker","bogus","--help"]
@@ -336,7 +336,7 @@ code: 0
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
        pagefeather worker preview <add|update|remove> [operation arguments] [--json]
        pagefeather worker list
@@ -352,7 +352,7 @@ A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its data
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
   --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
 --- err
 
@@ -370,7 +370,7 @@ code: 0
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
        pagefeather worker preview <add|update|remove> [operation arguments] [--json]
        pagefeather worker list
@@ -386,7 +386,7 @@ A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its data
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
   --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
 --- err
 
@@ -430,7 +430,7 @@ add --kind a needs one explicit choice for the database. Nothing was run.
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
        pagefeather worker preview <add|update|remove> [operation arguments] [--json]
        pagefeather worker list
@@ -446,7 +446,7 @@ A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its data
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
   --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
 
 === ["worker","add","my-blog","--unknown-flag"]
@@ -458,7 +458,7 @@ an argument is not understood (an unknown flag, or a second name).
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
        pagefeather worker preview <add|update|remove> [operation arguments] [--json]
        pagefeather worker list
@@ -474,7 +474,7 @@ A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its data
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
   --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
 
 === ["worker","add","my-blog","--hyperdrive"]
@@ -486,7 +486,7 @@ code: 2
 usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
        pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
        pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]
        pagefeather worker remove-status <name> --report <file>
        pagefeather worker preview <add|update|remove> [operation arguments] [--json]
        pagefeather worker list
@@ -502,7 +502,7 @@ A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its data
   --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
   --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
   With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).
 env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
 
 === ["worker","list"]
@@ -545,35 +545,14 @@ code: 2
 --- out
 
 --- err
-Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather worker remove my-blog --delete-data --confirm my-blog. Nothing was changed.
 
 === ["worker","remove","my-blog","--keep-data"]
 code: 2
 --- out
 
 --- err
-an argument is not understood (an unknown flag, or a second name).
-usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
-       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
-       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
-       pagefeather worker remove <name> [--delete-data] [--report <new file>]
-       pagefeather worker remove-status <name> --report <file>
-       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
-       pagefeather worker list
-       pagefeather worker status <name>
-       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
-       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
-       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
-       pagefeather worker rollback <name> --version <id> --keep-data
-A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
-add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
-To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
-A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
-  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
-  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
-  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
-remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
-env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
 
 === ["worker","backup","my-blog","--out","out-dir"]
 code: 2
@@ -689,12 +668,12 @@ code: 1
 --- out
 
 --- err
-error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--keep-data | --delete-data --confirm <name>] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
 
 === ["wfp","site","--help"]
 code: 0
 --- out
-usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--keep-data | --delete-data --confirm <name>] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
 --- err
 
 
@@ -703,7 +682,7 @@ code: 1
 --- out
 
 --- err
-error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--keep-data | --delete-data --confirm <name>] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
 
 === ["wfp","site","add"]
 code: 1
@@ -762,11 +741,11 @@ code: 1
 error: site remove: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site remove my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--delete-data","--keep-database"]
-code: 1
+code: 2
 --- out
 
 --- err
-error: site remove: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site remove my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather wfp site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
 
 === ["wfp","site","update"]
 code: 1
@@ -1085,7 +1064,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1106,7 +1085,7 @@ usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunn
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1131,7 +1110,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1154,7 +1133,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1177,7 +1156,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1200,7 +1179,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1223,7 +1202,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1253,7 +1232,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1276,7 +1255,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1299,7 +1278,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1322,7 +1301,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1333,7 +1312,7 @@ code: 2
 --- out
 
 --- err
-error: Bunny remove requires exactly one of --keep-data or --delete-data.
+error: Bunny remove: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
 
 === ["bunny","remove","run-dir","--bunny-key-file","key"]
 code: 2
@@ -1671,25 +1650,7 @@ code: 2
 --- out
 
 --- err
-error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
-         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
-       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
-         --snapshot <file> --login-file <file> [--site-url <url>]
-         [--woocommerce-archive <file> --woocommerce-url <url>]
-       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
-         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
-       pagefeather azion add|update <run-dir> --source <checkout>
-         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
-       pagefeather azion status <run-dir> --source <checkout>
-       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
-       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
-       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
-       pagefeather azion remove <run-dir> --source <checkout> --keep-data
-         --azion-token-file <file> --cloudflare-token-file <file>
-
-Private Azion staging (Preview). Set up SQLite from an archive or supply a
-dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
-run. Removal keeps database, snapshot, media, and backup data.
+error: Azion remove requires --keep-data: this edge cannot delete its data.
 
 === ["azion","remove","run-dir","--keep-data"]
 code: 2
@@ -1726,6 +1687,7 @@ error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact 
          SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
        pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
        pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
        pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
 
 FastEdge fixtures (Research). Supply an existing dedicated relay and database.
@@ -1739,6 +1701,7 @@ usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> 
          SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
        pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
        pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
        pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
 
 FastEdge fixtures (Research). Supply an existing dedicated relay and database.
@@ -1756,6 +1719,7 @@ error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact 
          SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
        pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
        pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
        pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
 
 FastEdge fixtures (Research). Supply an existing dedicated relay and database.
@@ -1771,6 +1735,7 @@ error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact 
          SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
        pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
        pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
        pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
 
 FastEdge fixtures (Research). Supply an existing dedicated relay and database.
@@ -1786,6 +1751,7 @@ error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact 
          SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
        pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
        pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
        pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
 
 FastEdge fixtures (Research). Supply an existing dedicated relay and database.
@@ -1801,6 +1767,7 @@ error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact 
          SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
        pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
        pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
        pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
 
 FastEdge fixtures (Research). Supply an existing dedicated relay and database.
@@ -1816,6 +1783,7 @@ error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact 
          SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
        pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
        pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
        pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
 
 FastEdge fixtures (Research). Supply an existing dedicated relay and database.
@@ -1831,6 +1799,7 @@ error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact 
          SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
        pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
        pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
        pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
 
 FastEdge fixtures (Research). Supply an existing dedicated relay and database.
@@ -1851,7 +1820,8 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+         (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
 Managed MySQL requires TLS with certificate-chain verification disabled.
@@ -1872,7 +1842,8 @@ usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-e
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+         (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
 Managed MySQL requires TLS with certificate-chain verification disabled.
@@ -1897,7 +1868,8 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+         (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
 Managed MySQL requires TLS with certificate-chain verification disabled.
@@ -1920,7 +1892,8 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+         (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
 Managed MySQL requires TLS with certificate-chain verification disabled.
@@ -1950,7 +1923,8 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+         (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
 Managed MySQL requires TLS with certificate-chain verification disabled.
@@ -1973,7 +1947,8 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+         (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
 Managed MySQL requires TLS with certificate-chain verification disabled.
@@ -1996,7 +1971,8 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+         (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
 Managed MySQL requires TLS with certificate-chain verification disabled.
@@ -2019,7 +1995,8 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+         (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
 Managed MySQL requires TLS with certificate-chain verification disabled.
@@ -2032,7 +2009,7 @@ code: 2
 --- out
 
 --- err
-error: Wasmer remove requires --confirm <owner/app> and exactly one of --discard-database and --keep-data.
+error: Wasmer remove requires exactly one of --keep-data or --delete-data.
 
 === ["wasmer","add","run-dir","--owner","a","--owner","b"]
 code: 2
@@ -2047,6 +2024,188 @@ code: 2
 
 --- err
 error: Each Wasmer option takes one non-empty setting.
+
+=== ["worker","remove","my-blog","--delete-data","--confirm","other"]
+code: 2
+--- out
+
+--- err
+worker remove my-blog: --confirm names "other", but this site is "my-blog". Nothing was changed.
+
+=== ["worker","remove","my-blog","--keep-data","--delete-data","--confirm","my-blog"]
+code: 2
+--- out
+
+--- err
+worker remove my-blog: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
+
+=== ["worker","remove","my-blog","--confirm","my-blog"]
+code: 2
+--- out
+
+--- err
+worker remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
+
+=== ["worker","remove","my-blog","--keep-data","--confirm","my-blog"]
+code: 2
+--- out
+
+--- err
+worker remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
+
+=== ["worker","preview","remove","my-blog","--delete-data"]
+code: 2
+--- out
+
+--- err
+worker remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather worker remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+
+=== ["wfp","site","remove","my-blog","--delete-data"]
+code: 2
+--- out
+
+--- err
+error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather wfp site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+
+=== ["wfp","site","remove","my-blog","--delete-data","--confirm","other"]
+code: 2
+--- out
+
+--- err
+error: site remove my-blog: --confirm names "other", but this site is "my-blog". Nothing was changed.
+
+=== ["wfp","site","remove","my-blog","--keep-data","--delete-data","--confirm","my-blog"]
+code: 2
+--- out
+
+--- err
+error: site remove my-blog: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
+
+=== ["wfp","site","remove","my-blog","--confirm","my-blog"]
+code: 2
+--- out
+
+--- err
+error: site remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
+
+=== ["wfp","site","remove","my-blog","--keep-database","--delete-data"]
+code: 2
+--- out
+
+--- err
+error: site remove my-blog: --delete-data also needs --confirm my-blog. Use: pagefeather wfp site remove my-blog --delete-data --confirm my-blog. Nothing was changed.
+
+=== ["wfp","site","remove","my-blog","--keep-database","--confirm","my-blog"]
+code: 2
+--- out
+
+--- err
+error: site remove my-blog: --confirm goes only with --delete-data. Nothing was changed.
+
+=== ["bunny","remove","run-dir","--bunny-key-file","key","--delete-data"]
+code: 2
+--- out
+
+--- err
+error: Bunny remove: --delete-data also needs --confirm run-dir. Use: pagefeather bunny remove <run-dir> --delete-data --confirm run-dir. Nothing was changed.
+
+=== ["bunny","remove","run-dir","--bunny-key-file","key","--delete-data","--confirm","other"]
+code: 2
+--- out
+
+--- err
+error: Bunny remove: --confirm names "other", but this site is "run-dir". Nothing was changed.
+
+=== ["bunny","remove","run-dir","--bunny-key-file","key","--keep-data","--confirm","run-dir"]
+code: 2
+--- out
+
+--- err
+error: Bunny remove: --confirm goes only with --delete-data. Nothing was changed.
+
+=== ["azion","remove","run-dir","--delete-data"]
+code: 2
+--- out
+
+--- err
+error: Azion remove: this edge cannot delete its data, so --delete-data is not available. Use --keep-data. Nothing was changed.
+
+=== ["azion","remove","run-dir","--keep-data","--delete-data"]
+code: 2
+--- out
+
+--- err
+error: Azion remove: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
+
+=== ["azion","remove","run-dir","--keep-data","--confirm","run-dir"]
+code: 2
+--- out
+
+--- err
+error: Azion remove: --confirm goes only with --delete-data. Nothing was changed.
+
+=== ["fastedge","remove","run-dir","--delete-data"]
+code: 2
+--- out
+
+--- err
+error: FastEdge remove: this edge cannot delete its data, so --delete-data is not available. Use --keep-data. Nothing was changed.
+
+=== ["fastedge","remove","run-dir","--keep-data","--delete-data"]
+code: 2
+--- out
+
+--- err
+error: FastEdge remove: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
+
+=== ["fastedge","remove","run-dir","--confirm","run-dir"]
+code: 2
+--- out
+
+--- err
+error: FastEdge remove: --confirm goes only with --delete-data. Nothing was changed.
+
+=== ["wasmer","remove","run-dir","--delete-data"]
+code: 2
+--- out
+
+--- err
+error: Wasmer remove: --delete-data also needs --confirm <owner/app>. Use: pagefeather wasmer remove <run-dir> --delete-data --confirm <owner/app>. Nothing was changed.
+
+=== ["wasmer","remove","run-dir","--discard-database"]
+code: 2
+--- out
+
+--- err
+error: Wasmer remove: --delete-data also needs --confirm <owner/app>. Use: pagefeather wasmer remove <run-dir> --delete-data --confirm <owner/app>. Nothing was changed.
+
+=== ["wasmer","remove","run-dir","--keep-data"]
+code: 2
+--- out
+
+--- err
+error: Wasmer remove: needs --confirm <owner/app>. Use: pagefeather wasmer remove <run-dir> --keep-data --confirm <owner/app>. Nothing was changed.
+
+=== ["wasmer","remove","run-dir","--keep-data","--delete-data","--confirm","a/b"]
+code: 2
+--- out
+
+--- err
+error: Wasmer remove: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
+
+=== ["wasmer","remove","run-dir","--keep-data","--discard-database","--confirm","a/b"]
+code: 2
+--- out
+
+--- err
+error: Wasmer remove: --keep-data and --delete-data are opposites. Give one. Nothing was changed.
+
+=== ["wasmer","remove","run-dir","--keep-data","--discard-uploads","--confirm","a/b"]
+code: 2
+--- out
+
+--- err
+error: Wasmer remove: --discard-uploads goes only with --delete-data. Nothing was changed.
 
 === ["preflight"]
 code: 2

@@ -61,11 +61,11 @@ on_exit() {
   if [ "${DONE:-0}" != 1 ] && [ "$rc" -eq 0 ]; then echo "the script stopped before its verdict; counting it as a failure" >&2; rc=1; fi
   if [ "$ADDED_WP" = 1 ] && [ "$REMOVED_WP" != 1 ] && [ -n "$WP_NAME" ]; then
     echo "cleanup: site remove --delete-data $WP_NAME" >&2
-    WP_HOSTNAME="$WP_HOST" node "$CLI" remove "$WP_NAME" --delete-data || true
+    WP_HOSTNAME="$WP_HOST" node "$CLI" remove "$WP_NAME" --delete-data --confirm "$WP_NAME" || true
   fi
   if [ "$ADDED_A" = 1 ] && [ "$REMOVED_A" != 1 ] && [ -n "$A_NAME" ]; then
     echo "cleanup: site remove --delete-data $A_NAME" >&2
-    WP_HOSTNAME="$A_HOST" node "$CLI" remove "$A_NAME" --delete-data || true
+    WP_HOSTNAME="$A_HOST" node "$CLI" remove "$A_NAME" --delete-data --confirm "$A_NAME" || true
   fi
   [ -n "$AUTH_HDR" ] && rm -f "$AUTH_HDR"
   [ "${HAVE_LOCK:-0}" = 1 ] && [ -n "${LOCK:-}" ] && rm -rf "${LOCK:?}"
@@ -501,7 +501,7 @@ remove_site() {
   local name=$1 host=$2
   local rc
   set +e
-  WP_HOSTNAME="$host" node "$CLI" remove "$name" --delete-data
+  WP_HOSTNAME="$host" node "$CLI" remove "$name" --delete-data --confirm "$name"
   rc=$?
   set -e
   if [ "$rc" -ne 0 ]; then

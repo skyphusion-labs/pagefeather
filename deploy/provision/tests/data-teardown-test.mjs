@@ -97,7 +97,7 @@ async function run(w, argv, env, extra = {}) {
   try { r = await cli.removeCommand(w.ctx, cli.parseArgs(argv), env, { out: (x) => lines.push(String(x)), psFetch: w.psFetch, ...extra }); } catch (e) { threw = e; }
   return { r, threw, lines, text: lines.join('\n') + '\n' + (threw ? threw.message : '') };
 }
-const DEL = ['remove', 'acme', '--delete-data'];
+const DEL = ['remove', 'acme', '--delete-data', '--confirm', 'acme'];
 const cfDeletes = (w) => w.calls.filter((c) => c.startsWith('DELETE'));
 const idx = (arr, f) => arr.findIndex(f);
 
@@ -205,7 +205,7 @@ await refused('the organization is not a plain name', {}, ENV({ PSCALE_ORG: '../
   const w = world(); const x = await run(w, ['remove', 'acme'], ENV());
   ok('5 a dry run: no Hyperdrive or PlanetScale call, names what is kept', !w.calls.some((c) => /hyperdrive/.test(c)) && w.ps.length === 0 && /kept: the Hyperdrive config and the PlanetScale database/.test(x.text) && cfDeletes(w).length === 0);
 }
-ok('5 parseArgs: --keep-database parses on remove only', cli.parseArgs(['remove', 'acme', '--delete-data', '--keep-database']).keepDatabase === true && cli.parseArgs(['remove', 'acme']).keepDatabase === false && (() => { try { cli.parseArgs(['update', 'acme', '--keep-database']); return false; } catch { return true; } })());
+ok('5 parseArgs: --keep-database parses on remove only', cli.parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme', '--keep-database']).keepDatabase === true && cli.parseArgs(['remove', 'acme']).keepDatabase === false && (() => { try { cli.parseArgs(['update', 'acme', '--keep-database']); return false; } catch { return true; } })());
 
 // ---- 6. read-back failures: reported, never "done", exit 3 ----
 {

@@ -24,7 +24,7 @@ ok('update <name> parses, with an optional placement', (() => { const a = parseA
   const eq = parseArgs(['add', '--kind=a', 'astore', `--hyperdrive=${'d'.repeat(32)}`, '--placement=aws:us-east-1', '--token-file=/x/t.token']);
   ok('--flag=value parses to the same result as --flag value (add)', JSON.stringify(eq) === JSON.stringify(sp) && eq.kind === 'a' && eq.hyperdrive === 'd'.repeat(32));
   ok('--flag=value keeps a later = in the value (split at the first =)', parseArgs(['add', '--kind=wp', 'blog', '--token-file=/x/a=b.token']).tokenFile === '/x/a=b.token');
-  ok('--flag=value works on update and remove', parseArgs(['update', 'acme', '--placement=azure:westus2', '--compat-date=2025-01-01']).placement === 'azure:westus2' && parseArgs(['remove', 'x', '--delete-data']).deleteData === true);
+  ok('--flag=value works on update and remove', parseArgs(['update', 'acme', '--placement=azure:westus2', '--compat-date=2025-01-01']).placement === 'azure:westus2' && parseArgs(['remove', 'x', '--delete-data', '--confirm', 'x']).deleteData === true);
   ok('an empty value after = is refused like a missing value (--kind=)', throws(() => parseArgs(['add', '--kind=', 'blog'])) && throws(() => parseArgs(['add', '--kind', 'wp', 'blog', '--token-file='])));
   ok('an empty --hyperdrive= is refused for --kind a like a missing one', throws(() => parseArgs(['add', '--kind=a', 'astore', '--hyperdrive=', '--placement=none'])));
   ok('a switch with =value is refused, not read as a name', throws(() => parseArgs(['remove', 'x', '--delete-data=yes'])) && throws(() => parseArgs(['remove', 'x', '--no-entry=1'])));

@@ -139,7 +139,7 @@ Stage the app before running backup or restore. The workstation
 needs network access to the managed database endpoint. The transfer
 commands retrieve its credentials from the recorded app. Removing
 the app also removes its database. After exporting its data, use
-`remove --discard-database` in addition to any upload removal option.
+`remove --delete-data --confirm <owner/app>` (`--discard-database` is the old spelling of `--delete-data`) in addition to any upload removal option.
 
 ## Prepare and deploy
 

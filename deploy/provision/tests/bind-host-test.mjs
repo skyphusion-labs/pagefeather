@@ -171,24 +171,24 @@ const addRun = (a, env, tokenFile) => cli.addCommand(a.ctx, { ...addParsed, toke
 const BETA = { script: 'site-beta', kind: 'wp', customHostnameId: 'CH-BETA', mediaBucket: 'wp-wfp-beta-media' };
 for (const mode of ['--delete-data', null]) {
   const a = api({ entries: { 'beta.skyphusionwp.dev': BETA } });
-  const argv = mode ? ['remove', 'alpha', mode] : ['remove', 'alpha'];
+  const argv = mode ? ['remove', 'alpha', mode, '--confirm', 'alpha'] : ['remove', 'alpha'];
   const msg = await rej(() => cli.removeCommand(a.ctx, cli.parseArgs(argv), ENV({ WP_HOSTNAME: 'beta.skyphusionwp.dev' }), { out: () => {} }));
   ok(`remove ${mode || '(dry run)'}: another site's entry is refused by the CLI naming both scripts`, /site-beta/.test(msg || '') && /not site-alpha/.test(msg || '') && /another site's entry/.test(msg || ''));
   ok(`remove ${mode || '(dry run)'}: zero delete calls and zero writes`, a.deletes().length === 0 && a.writes().length === 0);
 }
 {
   const a = api({ entries: { 'beta.skyphusionwp.dev': { kind: 'wp' } } });
-  const msg = await rej(() => cli.removeCommand(a.ctx, cli.parseArgs(['remove', 'alpha', '--delete-data']), ENV({ WP_HOSTNAME: 'beta.skyphusionwp.dev' }), { out: () => {} }));
+  const msg = await rej(() => cli.removeCommand(a.ctx, cli.parseArgs(['remove', 'alpha', '--delete-data', '--confirm', 'alpha']), ENV({ WP_HOSTNAME: 'beta.skyphusionwp.dev' }), { out: () => {} }));
   ok('remove: an entry with no script is refused too, zero deletes', msg !== null && a.deletes().length === 0);
 }
 {
   const a = api();
-  const msg = await rej(() => cli.removeCommand(a.ctx, cli.parseArgs(['remove', 'alpha', '--delete-data', '--no-entry']), ENV({ WP_HOSTNAME: 'alpha.attacker.example' }), { out: () => {} }));
+  const msg = await rej(() => cli.removeCommand(a.ctx, cli.parseArgs(['remove', 'alpha', '--delete-data', '--confirm', 'alpha', '--no-entry']), ENV({ WP_HOSTNAME: 'alpha.attacker.example' }), { out: () => {} }));
   ok('remove --no-entry: a host outside the zone is refused, zero deletes, no non-API host', /not inside the SaaS zone/.test(msg || '') && a.deletes().length === 0 && a.nonCf().length === 0);
 }
 {
   const a = api({ entries: { 'alpha.skyphusionwp.dev': { script: 'site-alpha', kind: 'wp' } } });
-  const r = await cli.removeCommand(a.ctx, cli.parseArgs(['remove', 'alpha', '--delete-data']), ENV({ WP_HOSTNAME: 'alpha.skyphusionwp.dev', PF_KV_WAIT_MS: '0' }), { out: () => {} }).catch((e) => e);
+  const r = await cli.removeCommand(a.ctx, cli.parseArgs(['remove', 'alpha', '--delete-data', '--confirm', 'alpha']), ENV({ WP_HOSTNAME: 'alpha.skyphusionwp.dev', PF_KV_WAIT_MS: '0' }), { out: () => {} }).catch((e) => e);
   ok('remove: the site\'s own entry still reaches its deletes (the check is not a blanket refusal)', a.deletes().some((c) => /scripts\/site-alpha$/.test(c.url)) && !/not site-alpha/.test(String(r && r.message)));
 }
 {

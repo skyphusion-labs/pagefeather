@@ -154,14 +154,17 @@ case "$out" in *'--source'*'checkout'*) echo "PASS the package explains the chec
 out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile 2>&1); rc=$?
 check "npx bunny remove requires a data retention choice" 2 "$rc"
 case "$out" in *'requires exactly one of --keep-data or --delete-data'*) echo "PASS remove refuses before the installer without the deletion flag";; *) echo "FAIL remove refusal: $out"; fail=1;; esac
+out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --delete-data 2>&1); rc=$?
+check "npx bunny remove --delete-data without --confirm exits 2" 2 "$rc"
+case "$out" in *'--delete-data also needs --confirm run'*) echo "PASS delete without --confirm is refused and names the new spelling";; *) echo "FAIL delete refusal: $out"; fail=1;; esac
 out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --keep-data); rc=$?
 check "npx bunny remove can retain data" 0 "$rc"
 check "npx bunny retain does not pass the deletion mode" "down|$empty/run|--bunny-key-file|$empty/keyfile|--keep-data" "$out"
-out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --qstash-token-file qstash-token --delete-data); rc=$?
+out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --qstash-token-file qstash-token --delete-data --confirm run); rc=$?
 check "npx bunny remove exits 0" 0 "$rc"
 check "npx bunny remove forwards the run directory and QStash credential path" "down|$empty/run|--bunny-key-file|$empty/keyfile|--qstash-token-file|$empty/qstash-token" "$out"
 touch "$source_dir/stop-installer"
-out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --delete-data 2>&1); rc=$?
+out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile --delete-data --confirm run 2>&1); rc=$?
 check "npx bunny maps a failed installer exit (7) to exit 1" 1 "$rc"
 check "npx bunny shows the installer error" "installer failed" "$out"
 unset CLOUDFLARE_API_TOKEN BUNNYNET_API_KEY

@@ -37,6 +37,7 @@ deploy/provision/provision.mjs
 deploy/provision/recovery-mysql.mjs
 deploy/provision/registry.mjs
 deploy/provision/remote-packs.mjs
+deploy/provision/remove-rule.mjs
 deploy/provision/scrub.mjs
 deploy/provision/server-config.mjs
 deploy/provision/setup.mjs

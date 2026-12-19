@@ -1,5 +1,6 @@
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { defineEdge, refuse, runEdge, spawnChild } from '../provision/edge-adapter.mjs';
+import { decideRemove } from '../provision/remove-rule.mjs';
 
 export const USAGE = 'usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>\n'
   + '         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]\n'
@@ -13,7 +14,7 @@ export const USAGE = 'usage: pagefeather bunny add --kind mysql|sqlite <run-dir>
   + '       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]\n'
   + '       pagefeather bunny rollback <run-dir> --bunny-key-file <file>\n'
   + '       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]\n'
-  + '       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]\n\n'
+  + '       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]\n\n'
   + 'Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.\n'
   + 'Add installs WordPress by default. Use a fresh private run path and keep it for removal.\n'
   + 'Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.';
@@ -44,7 +45,7 @@ const addOptions = {
   snapshot: { type: 'boolean' },
   woocommerce: { type: 'boolean' },
 };
-const removeOptions = { ...shared, 'delete-data': { type: 'boolean' }, 'keep-data': { type: 'boolean' } };
+const removeOptions = { ...shared, 'delete-data': { type: 'boolean' }, 'keep-data': { type: 'boolean' }, confirm: { type: 'string' } };
 
 // The installer reads credentials from files. Pass only local tool and network settings to it.
 const TOOL_ENV = [
@@ -67,7 +68,7 @@ const verb = (action, options, extend) => ({
       if (!values.assets) refuse(USAGE);
       installerArgs.push('--assets', resolve(values.assets));
     }
-    extend(values, installerArgs);
+    extend(values, installerArgs, resolve(positionals[0]));
 
     const { root, script } = await site.requireCheckout();
     const childEnv = Object.fromEntries(TOOL_ENV.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
@@ -118,11 +119,11 @@ const edge = defineEdge({
       if (!values.woocommerce) installerArgs.push('--wordpress-only');
     }),
     remove: {
-      ...verb('down', removeOptions, (values, installerArgs) => {
-        if (Boolean(values['delete-data']) === Boolean(values['keep-data'])) {
-          refuse('Bunny remove requires exactly one of --keep-data or --delete-data.');
-        }
-        if (values['keep-data']) installerArgs.push('--keep-data');
+      ...verb('down', removeOptions, (values, installerArgs, runDir) => {
+        const site = basename(runDir);
+        const mode = decideRemove({ label: 'Bunny remove', site, keep: Boolean(values['keep-data']), del: Boolean(values['delete-data']),
+          confirm: values.confirm, example: `pagefeather bunny remove <run-dir> --delete-data --confirm ${site}`, refuse });
+        if (mode === 'keep') installerArgs.push('--keep-data');
       }),
       deletes: true,
     },

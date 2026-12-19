@@ -13,7 +13,7 @@
 //   R2  add refuses unless the account answers "absent" for the name, from the Worker list AND the settings read; add reads it again right before the script PUT. An answer that is
 //       not a clean absence (a 5xx, a disagreement, an unmarked or a marked Worker) is a refusal, never a write.
 //   R1  remove and update read the tags first; no mark, no write and no delete.
-//   R4  on b-dosql the database is the Worker's Durable Object. remove refuses without --delete-data and names the flag.
+//   R4  on b-dosql the database is the Worker's Durable Object. remove refuses without --delete-data (and --confirm <name>) and names them.
 //   R3  the ids of the bucket and the KV namespace come from the Worker's own bindings, and each is proven (the name Pagefeather
 //       made for this site, and no other script binds it) before it is deleted. Anything not proven is left and reported.
 //   R5  one account id per run: CLOUDFLARE_ACCOUNT_ID and ACCOUNT_ID must agree.
@@ -54,6 +54,7 @@ import { pageCacheMetadata } from './ops.mjs';
 import { VERSION_ID, inspectWorkerBackup, restoreWorkerData, rollbackWorker, withRestoreBackup, workerBackup } from './worker-recovery.mjs';
 import { withRecoveryMysql } from './recovery-mysql.mjs';
 import { overridesSet } from './effective.mjs';
+import { decideRemove } from './remove-rule.mjs';
 
 export const TAG = 'pagefeather-standalone';
 export const PROBE_PREFIX = 'pf-plancheck-';
@@ -79,7 +80,7 @@ const refuse = (m) => { throw new Refusal(m); };
 export const USAGE = 'usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)\n'
   + '       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]\n'
   + '       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]\n'
-  + '       pagefeather worker remove <name> [--delete-data] [--report <new file>]\n'
+  + '       pagefeather worker remove <name> [--keep-data | --delete-data --confirm <name>] [--report <new file>]\n'
   + '       pagefeather worker remove-status <name> --report <file>\n'
   + '       pagefeather worker preview <add|update|remove> [operation arguments] [--json]\n'
   + '       pagefeather worker list\n'
@@ -95,7 +96,7 @@ export const USAGE = 'usage: pagefeather worker add <name>   (built-in SQLite wi
   + '  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)\n'
   + '  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).\n'
   + '  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.\n'
-  + 'remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).\n'
+  + 'remove of a --kind wp site needs --delete-data --confirm <name>: its database is inside the Worker and is deleted with it (there is no undo).\n'
   + 'env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.';
 
 export const FREE_TEXT = 'this account is on Workers Free. Approach A (MySQL through Hyperdrive) needs Workers Paid: Cloudflare refuses its Worker upload with code 100328 (CPU limits are not supported for the Free plan), and without that limit PHP stops at the 10 ms CPU limit.\n'
@@ -119,8 +120,8 @@ export function parseArgs(argv) {
   const o = { verb, preview, json: false, name: '', kind: '', hyperdrive: '', placement: '', deleteData: false, tokenFile: '', adminFile: '', planetscale: false };
   const switches = { backup: ['--writes-paused'], restore: ['--keep-source'], rollback: ['--keep-data'], doctor: ['--backup'] }[verb] || [];
   const fields = { '--token-file': 'tokenFile', '--out': 'backupOut', '--from': 'backupFrom', '--version': 'version',
-    '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--admin-file': 'adminFile', '--retry-file': 'retryFile', '--report': 'report' };
-  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file', '--retry-file'], update: ['--placement'], remove: ['--report'], 'remove-status': ['--report'], list: [], status: [], doctor: ['--kind'], backup: ['--out', '--token-file'],
+    '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--admin-file': 'adminFile', '--retry-file': 'retryFile', '--report': 'report', '--confirm': 'confirm' };
+  const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file', '--retry-file'], update: ['--placement'], remove: ['--report', '--confirm'], 'remove-status': ['--report'], list: [], status: [], doctor: ['--kind'], backup: ['--out', '--token-file'],
     restore: ['--from', '--token-file', '--hyperdrive', '--placement'], rollback: ['--version'] }[verb];
   for (let i = 0; i < rest.length; i++) {
     let a = rest[i]; let val;
@@ -130,6 +131,7 @@ export function parseArgs(argv) {
     else if (a === '--resume' && verb === 'add' && val === undefined && !o.resume) o.resume = true;
     else if (switches.includes(a) && val === undefined) o[a] = true;
     else if (a === '--delete-data' && verb === 'remove' && val === undefined) o.deleteData = true;
+    else if (a === '--keep-data' && verb === 'remove' && val === undefined) o.keepData = true;
     else if (a === '--planetscale' && verb === 'add' && val === undefined) o.planetscale = true;
     else if (a === '--sample-store' && verb === 'add') refuse('--sample-store is not available through the package: the sample store is a maintainer fixture that a clone cannot fetch (#2173). The command never loads it. Nothing was run.');
     else if (takes.includes(a)) {
@@ -171,6 +173,12 @@ export function parseArgs(argv) {
         placementOf(o.placement, 'add --kind a');
       } else if (o.placement) placementOf(o.placement, 'add --kind a');
     } else if (o.hyperdrive || o.placement || o.planetscale) refuse('--hyperdrive, --planetscale and --placement are for --kind a only.');
+  }
+  // pagefeather#3156: the one remove rule, before any request. A site on MySQL (kind a) keeps its data when no flag is given;
+  // a wp site (its database is inside the Worker) is refused later, once its kind is read, unless --delete-data is confirmed.
+  if (verb === 'remove') {
+    decideRemove({ label: `worker remove ${o.name}`, site: o.name, keep: Boolean(o.keepData), del: o.deleteData, confirm: o.confirm, noFlag: 'keep',
+      example: `pagefeather worker remove ${o.name} --delete-data --confirm ${o.name}`, refuse });
   }
   if (verb === 'remove-status' && !o.report) refuse('worker remove-status needs the original --report <file>.');
   if (verb === 'backup' && (!o.backupOut || !o['--writes-paused'])) refuse('worker backup requires --out <new directory> and --writes-paused.');
@@ -744,7 +752,7 @@ async function addRun(ctx, a, env, io, adminPassword, retry, onInstallStart) {
       const disabled = await call(ctx, 'POST', `/accounts/${ctx.acct}/workers/scripts/${a.name}/subdomain`, { enabled: false }, true);
       const cleanup = a.kind === 'a'
         ? `To discard the partial target, run pagefeather worker remove ${a.name}. Check for leftover R2 and KV resources. Use a fresh, empty MySQL database for the next restore. Remove the partial schema separately only after confirming it is safe to discard.`
-        : `To discard the partial target and its SQLite data, run pagefeather worker remove ${a.name} --delete-data. Check for leftover R2 objects.`;
+        : `To discard the partial target and its SQLite data, run pagefeather worker remove ${a.name} --delete-data --confirm ${a.name}. Check for leftover R2 objects.`;
       throw new Error(`Restore to ${a.name} stopped. ${disabled.ok ? 'Cloudflare accepted disabling the workers.dev route.' : 'Check the workers.dev route before using the site.'} Inspect the partial target. ${cleanup} ${e.message}`);
     }
   }
@@ -1063,7 +1071,7 @@ async function listCmd(ctx, io) {
 
 // ---------------------------------------------------------------- remove
 
-export const R4_TEXT = (name) => `worker remove ${name}: this is a b-dosql site. Its database lives inside the Worker's Durable Object, so removing the Worker DELETES all its content (posts, users, orders). There is no undo. Run it again with --delete-data to do that on purpose. Nothing was deleted.`;
+export const R4_TEXT = (name) => `worker remove ${name}: this is a b-dosql site. Its database lives inside the Worker's Durable Object, so removing the Worker DELETES all its content (posts, users, orders). There is no undo. Run it again with --delete-data --confirm ${name} to do that on purpose. Nothing was deleted.`;
 
 async function bindingsOfOthers(ctx, name) {
   const base = `/accounts/${ctx.acct}`;
@@ -1162,7 +1170,7 @@ async function readRemoval(ctx, a) {
   const kind = kindOf(live);
   if (!kind) refuse(`worker remove: the kind of ${name} could not be told from its bindings. Nothing was deleted.`);
   if (kind === 'wp' && !a.deleteData) refuse(R4_TEXT(name));
-  if (kind === 'a' && a.deleteData) refuse(`worker remove ${name} --delete-data: the database of an approach A site is a Hyperdrive config and a MySQL database, which this command does not delete. Remove the Worker without --delete-data, then delete the database by hand. Nothing was deleted.`);
+  if (kind === 'a' && a.deleteData) refuse(`worker remove ${name} --delete-data: the database of an approach A site is a Hyperdrive config and a MySQL database, which this command does not delete. Remove the Worker with --keep-data, then delete the database by hand. Nothing was deleted.`);
   // The proofs (R3): ids from the Worker's own bindings, the name Pagefeather made, and no other script binds them.
   const others = await bindingsOfOthers(ctx, name);
   const shared = (pred) => {

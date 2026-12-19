@@ -35,7 +35,7 @@ Read the admin password from `my-blog.admin.json`, log in, and change the
 password. Keep `my-blog.token` private. Both files are saved with mode 600.
 
 To remove this site and its built-in database, run
-`npx --yes pagefeather@0.6.0 worker remove my-blog --delete-data`. This
+`npx --yes pagefeather@0.6.0 worker remove my-blog --delete-data --confirm my-blog`. This
 deletes the SQLite database with the Worker. The command can leave media or
 cache in place if Cloudflare reads cannot prove they are safe to delete.
 See [npm removal limits](limits.md#the-npm-package-npx-pagefeather).

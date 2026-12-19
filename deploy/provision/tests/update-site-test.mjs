@@ -116,7 +116,7 @@ const at = (calls, s) => calls.findIndex((c) => c.startsWith(s));
   const A = account();
   const lines = [];
   let threw = null;
-  try { await removeCommand(A.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); }
+  try { await removeCommand(A.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: (x) => lines.push(String(x)) }); }
   catch (e) { threw = e; }
   const i = {
     ch: at(A.calls, 'DELETE /zones/ZONE/custom_hostnames/CH1'),

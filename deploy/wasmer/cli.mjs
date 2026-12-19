@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { defineEdge, refuse, runEdge, spawnChild } from '../provision/edge-adapter.mjs';
+import { decideRemove } from '../provision/remove-rule.mjs';
 
 export const USAGE = `usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-email <email>
                             (--managed-mysql | --mysql-config <file> --mysql-ca <pem>)
@@ -17,7 +18,8 @@ export const USAGE = `usage: pagefeather wasmer add <run-dir> --owner <account> 
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+         (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
 Managed MySQL requires TLS with certificate-chain verification disabled.
@@ -164,15 +166,20 @@ const edge = defineEdge({
     'restore-uploads': verb('restore-uploads', { 'verify-only': { type: 'boolean' } }, { positionals: 2 }),
     remove: verb('remove', {
       confirm: { type: 'string' },
-      'discard-database': { type: 'boolean' },
+      'discard-database': { type: 'boolean' }, // the old spelling of --delete-data
+      'delete-data': { type: 'boolean' },
       'keep-data': { type: 'boolean' },
       'discard-uploads': { type: 'boolean' },
     }, {
       deletes: true,
       check: (values) => {
-        if (!values.confirm || Boolean(values['discard-database']) === Boolean(values['keep-data'])) {
-          refuse('Wasmer remove requires --confirm <owner/app> and exactly one of --discard-database and --keep-data.');
-        }
+        // The installer reads --confirm <owner/app> on every remove and checks it itself, so the value is not compared here.
+        const del = Boolean(values['delete-data'] || values['discard-database']);
+        const mode = decideRemove({ label: 'Wasmer remove', site: null, keep: Boolean(values['keep-data']), del, confirm: values.confirm,
+          confirmAlways: true, siteHint: '<owner/app>', example: 'pagefeather wasmer remove <run-dir> --delete-data --confirm <owner/app>',
+          keepExample: 'pagefeather wasmer remove <run-dir> --keep-data --confirm <owner/app>', refuse });
+        if (mode === 'keep' && values['discard-uploads']) refuse('Wasmer remove: --discard-uploads goes only with --delete-data. Nothing was changed.');
+        if (mode === 'delete') values['discard-database'] = true; // what the installer takes
       },
     }),
   },

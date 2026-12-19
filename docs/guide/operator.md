@@ -216,7 +216,7 @@ and resource IDs before it starts deleting. For SQLite, this command
 also removes the database with the Worker.
 
 ```sh
-npx pagefeather@<version> worker remove my-blog --delete-data --report my-blog.remove.json
+npx pagefeather@<version> worker remove my-blog --delete-data --confirm my-blog --report my-blog.remove.json
 ```
 
 Exit status 3 means the removal could not confirm all of its work. Use
@@ -295,13 +295,13 @@ The commands above are `deploy/wfp/site`. They manage a site that has a Terrafor
 ```sh
 node deploy/provision/cli.mjs update blog
 node deploy/provision/cli.mjs remove blog                 # deletes nothing; exits non-zero
-node deploy/provision/cli.mjs remove blog --delete-data   # removes the site, including its database and media
-node deploy/provision/cli.mjs remove blog --delete-data --keep-database   # the same, but leaves the Hyperdrive config and the PlanetScale database
+node deploy/provision/cli.mjs remove blog --delete-data --confirm blog   # removes the site, including its database and media
+node deploy/provision/cli.mjs remove blog --delete-data --confirm blog --keep-database   # the same, but leaves the Hyperdrive config and the PlanetScale database
 ```
 
 `update` re-uploads the user Worker from the bundle directory you set (`BDOSQL_BUNDLE_DIR`, or `A_BUNDLE_DIR` for approach A). It keeps the bindings that are live now, and it keeps the secret names. It does not send the secret values again. It does not send a migrations block, so the database inside the Durable Object stays. It refuses when that Worker is not in the namespace. It does not snapshot the database, and it does not roll back a bad upload. An approach A site also needs `--placement <aws|gcp|azure>:<region>`, so the upload does not leave the Worker unplaced. `--placement none` is refused. The compatibility date and the compatibility flags come from the live script (its script details), not from the bundle on disk. `--compat-date <YYYY-MM-DD>` and `--compat-flags <a,b>` change them on purpose, and the command prints the old and new values.
 
-`remove` without `--delete-data` deletes nothing. It prints the parts, names the data it kept (the site code, which holds the database, and the media bucket), and exits non-zero. With `--delete-data` it removes the custom hostname, the DNS record, the user Worker (and the database in it), the cache namespace, the email queues, the search index, the media bucket, and the site-map entry last. The Analytics Engine dataset has no delete, so it stays. A name that is not in the site map is refused before any delete.
+Every remove takes one rule on every edge: exactly one of `--keep-data` or `--delete-data`, and `--delete-data` also needs `--confirm <name>` with the site's own name. A wrong or missing `--confirm` is refused before any request. `--keep-database` alone is the old spelling of `--keep-data`; it never adds `--delete-data` or `--confirm`. `remove` without `--delete-data` deletes nothing. It prints the parts, names the data it kept (the site code, which holds the database, and the media bucket), and exits non-zero. With `--delete-data` it removes the custom hostname, the DNS record, the user Worker (and the database in it), the cache namespace, the email queues, the search index, the media bucket, and the site-map entry last. The Analytics Engine dataset has no delete, so it stays. A name that is not in the site map is refused before any delete.
 
 For a kind a site that onboarding made, `--delete-data` also deletes the site's Hyperdrive config and its PlanetScale database (#2053). The command proves they are this site's before it deletes anything (the whole remove is refused, and nothing is deleted, when it cannot):
 
