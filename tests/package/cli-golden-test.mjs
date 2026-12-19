@@ -101,11 +101,30 @@ export const CORPUS = [
   // preflight
   ['preflight'], ['preflight', '--help'], ['preflight', 'bogus'], ['preflight', 'worker'], ['preflight', 'worker', 'add', 'my-blog'],
   ['preflight', 'worker', 'list'], ['preflight', 'wfp', 'site', 'list'], ['preflight', 'wfp', 'setup'],
+  // the new grammar (pagefeather#3157): usage, refusals and the exit codes of the machine contract
+  ['site', 'bogus'], ['site', 'add', 'Bad_Name'], ['site', 'add', 'my-blog', '--edge', 'nowhere'],
+  ['site', 'add', 'my-blog', '--db', 'mysql'], ['site', 'add', 'my-blog', '--db', 'mysql', '--attach', 'x', '--create', 'planetscale'],
+  ['site', 'add', 'my-blog', '--kind', 'wp'], ['site', 'add', 'my-blog'], ['site', 'add', 'my-blog', '--json'], ['site', 'add', 'my-blog', '--edge', 'cloudflare-wfp'],
+  ['site', 'add', 'my-blog', '--edge', 'bunny', '--preflight'], ['site', 'jobs', 'start', 'my-blog'], ['site', 'status', 'my-blog', '--edge', 'bunny'],
+  ['site', 'list'], ['site', 'list', '--edge', 'bunny'], ['site', 'list', '--edge', 'bunny', '--json'], ['site', 'remove', 'my-blog', '--delete-data'],
+  ['db'], ['db', '--help'], ['db', 'create', 'external'], ['db', 'attach', 'external', '--preflight'], ['db', 'create', 'planetscale'],
+  ['edge'], ['edge', '--help'], ['edge', 'setup'], ['edge', 'setup', '--edge', 'azion'], ['edge', 'teardown', '--edge', 'bunny'], ['edge', 'setup', '--edge', 'cloudflare-wfp'],
+  ['auth', 'cloudflare'], ['auth', 'cloudflare', 'bogus'], ['auth', 'azure', 'status'], ['auth', 'cloudflare', 'status', '--profile', 'bad name'],
+  ['setup', '--zone-name', 'z'], ['teardown', '--zone-name', 'z'],
+  // every alias row (design section 4): the old spelling runs as the new one and prints one note
+  ['worker', 'add', 'my-blog', '--kind', 'a', '--hyperdrive', 'hd', '--placement', 'aws:us-east-1'], ['worker', 'add', 'my-blog', '--kind', 'a', '--planetscale'],
+  ['worker', 'remove', 'my-blog', '--delete-data', '--confirm', 'my-blog'],
+  ['wfp', 'site', 'add', 'my-blog', '--kind', 'a', '--hyperdrive', 'hd'], ['wfp', 'site', 'remove', 'my-blog', '--keep-database'], ['wfp', 'setup', '--zone-name', 'z'],
+  ['onboard', 'external', '--name', 'n'], ['onboard', 'planetscale', '--name', 'n'],
+  ['bunny', 'add', '--kind', 'sqlite', 'my-blog', '--assets', 'a'], ['bunny-jobs', 'start', '--ledger', 'my-blog/run.json'],
+  ['wasmer', 'remove', 'my-blog', '--confirm', 'o/a', '--discard-database'],
 ];
 
 const tmpHome = mkdtempSync(join(tmpdir(), 'pf-golden-'));
 const emptyPath = join(tmpHome, 'empty-path');
 const env = { HOME: tmpHome, PATH: emptyPath };
+const cwd0 = process.cwd();
+process.chdir(tmpHome); // a record or a lock, if a case ever wrote one, lands here and not in the checkout
 
 // The two guards. A call is recorded under the case that made it, then thrown, so the case also shows a refusal-shaped result.
 let current = null;
@@ -136,6 +155,7 @@ for (const argv of CORPUS) {
   cases.push(`=== ${norm(current)}\ncode: ${code}\n--- out\n${norm(o.join('\n'))}\n--- err\n${norm(e.join('\n'))}\n`);
 }
 current = null;
+process.chdir(cwd0);
 Object.assign(childProcess, realCp);
 syncBuiltinESMExports();
 globalThis.fetch = realFetch;

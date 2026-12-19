@@ -161,7 +161,8 @@ r = await runReal(['bunny', 'remove', ledgerRun, '--bunny-key-file', keyFile, '-
 ok('bunny delete without --confirm never runs the installer', r.code === 2 && argsSeen() === null, `${r.code} ${r.text}`);
 
 // wasmer: a pass gets PAST the rule to the next stage (a dev tree has no operator pin, so that stage refuses by name); a rule refusal never says that
-const pastRule = (r) => /no Wasmer operator pin/.test(r.text) && !/--keep-data|--delete-data|--confirm/.test(r.text);
+// The alias note (stderr) names the new spelling and so carries the data flags; the rule's own text is what this looks for.
+const pastRule = (r) => /no Wasmer operator pin/.test(r.text) && !/--keep-data|--delete-data|--confirm/.test(r.text.split('\n').filter((l) => !l.startsWith('note:')).join('\n'));
 r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--discard-database', '--confirm', 'a/b']);
 ok('wasmer old --discard-database WITH --confirm passes the rule', pastRule(r), `${r.code} ${r.text}`);
 r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--keep-data', '--confirm', 'a/b']);
@@ -195,7 +196,7 @@ ok('wfp --confirm=<name> passes the rule and reaches a request', r.fetched > 0 &
 r = await runCf(['worker', 'remove', 'blog']);
 ok('worker remove with no flag keeps data, prints the note once on stderr, and reaches a request', r.fetched > 0 && r.text.split(NOTE).length === 2, `${r.code} ${r.fetched} ${r.text.slice(0, 300)}`);
 r = await runCf(['wfp', 'site', 'remove', 'blog']);
-ok('wfp site remove with no flag prints the note once', r.text.split(NOTE).length === 2, `${r.code} ${r.text.slice(0, 300)}`);
+ok('wfp site remove with no flag is translated to --keep-data (pagefeather#3157), so the data is kept and #3159 cannot refuse it', r.text.includes('"pagefeather site remove blog --edge cloudflare-wfp --keep-data"') && !r.text.includes('--delete-data'), `${r.code} ${r.text.slice(0, 300)}`);
 r = await runCf(['worker', 'remove', 'blog', '--keep-data']);
 ok('worker --keep-data prints no note', !r.text.includes(NOTE) && r.fetched > 0, `${r.code} ${r.text.slice(0, 200)}`);
 r = await runCf(['wfp', 'site', 'remove', 'blog', '--keep-data']);

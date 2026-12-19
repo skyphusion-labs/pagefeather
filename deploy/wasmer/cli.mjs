@@ -177,7 +177,7 @@ const edge = defineEdge({
         // The installer reads --confirm <owner/app> on every remove and checks it itself, so the value is not compared here.
         const del = Boolean(values['delete-data'] || values['discard-database']);
         const mode = decideRemove({ label: 'Wasmer remove', site: null, keep: Boolean(values['keep-data']), del, confirm: values.confirm,
-          confirmAlways: true, siteHint: '<owner/app>', example: 'pagefeather wasmer remove <run-dir> --delete-data --confirm <owner/app>',
+          confirmAlways: true, siteHint: '<owner/app>', example: 'pagefeather site remove <site> --edge wasmer --state <run-dir> --delete-data --confirm <owner/app>',
           keepExample: 'pagefeather wasmer remove <run-dir> --keep-data --confirm <owner/app>', refuse });
         // --discard-uploads is allowed with --keep-data: an external-MySQL site with persistent uploads needs it (the installer, deploy-example.py:115).
         // It is forwarded as given. --discard-database is set only when the operator deleted data, never by an alias or a keep.

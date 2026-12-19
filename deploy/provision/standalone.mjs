@@ -181,7 +181,7 @@ export function parseArgs(argv) {
   // a wp site (its database is inside the Worker) is refused later, once its kind is read, unless --delete-data is confirmed.
   if (verb === 'remove') {
     decideRemove({ label: `worker remove ${o.name}`, site: o.name, keep: Boolean(o.keepData), del: o.deleteData, confirm: o.confirm, noFlag: 'keep', warn: () => { o.noFlagNote = true; },
-      example: `pagefeather worker remove ${o.name} --delete-data --confirm ${o.name}`, refuse });
+      example: `pagefeather site remove ${o.name} --delete-data --confirm ${o.name}`, refuse });
   }
   if (verb === 'remove-status' && !o.report) refuse('worker remove-status needs the original --report <file>.');
   if (verb === 'backup' && (!o.backupOut || !o['--writes-paused'])) refuse('worker backup requires --out <new directory> and --writes-paused.');

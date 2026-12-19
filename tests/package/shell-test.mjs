@@ -45,7 +45,7 @@ const go = async (argv, env = {}, subcommands) => {
     ok(`help succeeds without credentials for ${path.join(' ')}`, help.code === 0 && /usage:/i.test(help.out));
   }
   const help = await go(['--help']);
-  ok('top-level help shows the single-site command', help.out.includes('npx pagefeather worker add my-blog'));
+  ok('top-level help shows the single-site command', help.out.includes('npx pagefeather site add my-blog'));
 }
 
 // These are the first failures a new npm operator sees in an empty shell.
@@ -646,13 +646,15 @@ const go = async (argv, env = {}, subcommands) => {
     writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: '0.6.0' }));
     const run = (...args) => spawnSync(process.execPath, [join(checkout, 'bin/pagefeather.mjs'), ...args], { encoding: 'utf8' });
     const top = run('--help');
-    ok('0.6.0 help lists wfp and omits all three retired aliases', top.status === 0 &&
-      /^\s+wfp\s/m.test(top.stdout) && !/^\s+(site|setup|teardown)\s/m.test(top.stdout));
-    for (const name of ['site', 'setup', 'teardown']) {
+    ok('0.6.0 help lists wfp and the new site, and omits the retired bare setup and teardown', top.status === 0 &&
+      /^\s+wfp\s/m.test(top.stdout) && /^\s+site\s/m.test(top.stdout) && !/^\s+(setup|teardown)\s/m.test(top.stdout));
+    const site = run('site', '--help');
+    ok('0.6.0 bare site is the new command (pagefeather#3157), not a refusal', site.status === 0 && site.stdout.includes('usage: pagefeather site'));
+    for (const name of ['setup', 'teardown']) {
       const old = run(name, '--help');
       const current = run('wfp', name, '--help');
       ok(`0.6.0 refuses bare ${name} and shows the replacement command`, old.status === 1 &&
-        old.stdout === '' && old.stderr.includes(`pagefeather wfp ${name}`) && current.status === 0);
+        old.stdout === '' && old.stderr.includes(`pagefeather edge ${name} --edge cloudflare-wfp`) && current.status === 0);
     }
   } finally {
     rmSync(checkout, { recursive: true, force: true });
