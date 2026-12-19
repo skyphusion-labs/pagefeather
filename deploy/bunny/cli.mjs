@@ -130,7 +130,7 @@ const edge = defineEdge({
           if (typeof site !== 'string' || site === '') refuse('Bunny remove: this run directory has no run.json with a site name, so --confirm cannot be checked. Nothing was changed.');
         }
         const mode = decideRemove({ label: 'Bunny remove', site, keep, del, confirm: values.confirm,
-          example: `pagefeather bunny remove <run-dir> --delete-data --confirm ${site ?? '<site>'}`, refuse });
+          example: `pagefeather site remove ${site ?? '<site>'} --edge bunny --state <run-dir> --delete-data --confirm ${site ?? '<site>'}`, refuse });
         if (mode === 'keep') installerArgs.push('--keep-data');
       }),
       deletes: true,
