@@ -443,7 +443,7 @@ async function runWith(api, tf, over = {}) {
     const late = await runCap(failing(fakeApi(), (u, m) => m === 'PUT' && /\/scripts\/site-atest$/.test(u), how), tf2);
     ok(`1802 ${label}: the provision fails`, late.msg !== null);
     ok(`3207 ${label}: the site may exist, so it is PARTLY done: exit 3 and a made: list`, late.code === 3 && /made:/.test(late.errText) && /PARTIAL/.test(late.msg));
-    ok(`1802 ${label}: the token file is KEPT, mode 600, and the message names it`, existsSync(tf2) && (statSync(tf2).mode & 0o777) === 0o600 && late.errText.includes(tf2) && /KEEP/.test(late.errText));
+    ok(`1802 ${label}: the token file is KEPT, mode 600, and the message names it`, existsSync(tf2) && (statSync(tf2).mode & 0o777) === 0o600 && late.errText.includes(`so the site may exist with the token in ${tf2}. KEEP that file.`));
     ok(`1802 ${label}: the message does not say the file was removed`, !/was removed/.test(late.errText));
   }
 }

@@ -79,7 +79,7 @@ mutate "a shared binding on page two is missed" $D 'if (r.result.length < 100) r
 mutate "a config that is already gone reports the database of unknown state" cli.mjs "dataLeft = [...dataPlan.preLeft, ...t.leftBehind];" "dataLeft = t.leftBehind;"
 mutate "what is left is printed before any read-back that can throw" cli.mjs "for (const l of leftLines(dataLeft)) out(l); // before" "// before"
 mutate "a read-back that is not yet gone still reports what is left (exit 3)" cli.mjs "if (dataLeft.length) throw dataPartial(\`\${m} ALSO:\`, dataLeft);" ""
-mutate "a removal that throws part way still names the config and the database" cli.mjs "if (!items.length) throw e;" "throw e;"
+mutate "a removal that throws part way still names the config and the database" cli.mjs "if (!items.length) throw removalPartial(parsed.name, e, out);" "throw removalPartial(parsed.name, e, out);"
 mutate "PlanetScale redirects are never followed" $D "redirect: 'manual'" "redirect: 'follow'"
 mutate "the token goes out as id:token" $D "authorization: \`\${cred.id}:\${cred.token}\`" "authorization: cred.token"
 mutate "six full namespace pages must refuse" $D "throw new Error('too many');" "return out;"
