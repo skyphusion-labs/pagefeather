@@ -194,10 +194,10 @@ prints one stderr note naming the new spelling. They are removed one MINOR after
 
 | Today | New |
 | --- | --- |
-| `worker add <n>` | `site add <n>` |
-| `worker add --kind a <n> --hyperdrive <id> --placement <p>` | `site add <n> --db mysql --attach <id> --placement <p>` |
-| `worker add --kind a <n> --planetscale` | `site add <n> --db mysql --create planetscale` |
-| `worker remove <n> --delete-data` | `site remove <n> --delete-data` (the alias does not add `--confirm`; the edge refuses and names it, ruling 3) |
+| `worker add <n>` | `site add <n> --edge cloudflare` |
+| `worker add --kind a <n> --hyperdrive <id> --placement <p>` | `site add <n> --edge cloudflare --db mysql --attach <id> --placement <p>` |
+| `worker add --kind a <n> --planetscale` | `site add <n> --edge cloudflare --db mysql --create planetscale` |
+| `worker remove <n> --delete-data` | `site remove <n> --edge cloudflare --delete-data` (the alias does not add `--confirm`; the edge refuses and names it, ruling 3) |
 | `wfp site add --kind a <n> --hyperdrive <id>` | `site add <n> --edge cloudflare-wfp --db mysql --attach <id>` |
 | `wfp site remove <n> --keep-database` | `site remove <n> --keep-data` |
 | `wfp setup --zone-name <z>` | `edge setup --edge cloudflare-wfp --zone-name <z>` |
@@ -206,7 +206,7 @@ prints one stderr note naming the new spelling. They are removed one MINOR after
 | `bunny add --kind sqlite <run-dir> ...` | `site add <n> --edge bunny --state <run-dir> ...` |
 | `bunny-jobs start --ledger F` | `site jobs start <n>` |
 | `wasmer remove <run-dir> --confirm o/a --discard-database` | `site remove <n> --edge wasmer --state <run-dir> --delete-data --confirm o/a` |
-| `preflight worker add ...` | `site add ... --preflight` |
+| `preflight worker add ...` | `site add ... --edge cloudflare --preflight` |
 
 **One change in meaning, flagged on purpose:** an alias of a remove that today runs with no data flag (`worker remove`
 of a MySQL site, `wfp site remove`, `fastedge remove`) translates to `--keep-data`, which is what those commands do
@@ -263,6 +263,9 @@ machine contract, shipped with #3157:
   what the ruled design asks for).
 - A per-site lock refuses a second write on the same site with exit 2 and kind `locked`; a lock whose process is gone is stolen.
 - Error kinds: `usage`, `refused`, `locked`, `unsupported`, `auth`, `provider`, `partial`.
+
+An alias always names the edge its old command ran on (`--edge cloudflare` for `worker`), so a local site record for another
+edge cannot send an old spelling to a different edge.
 
 ## 7. What this does not cover
 

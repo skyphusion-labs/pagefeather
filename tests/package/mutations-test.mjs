@@ -357,5 +357,12 @@ mutant('the envelope drops its schema version', SG_T, [[SC, "JSON.stringify({ sc
 mutant('a token file with open permissions is accepted', SG_T, [[SC, "(st.mode & 0o077) !== 0) fail('auth'", "false) fail('auth'"]]);
 mutant('wfp site remove with no data flag deletes data', SG_T, [[GR, "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--keep-data']), ...tail];", "...(tail.includes('--delete-data') || tail.includes('--keep-data') ? [] : ['--delete-data']), ...tail];"]]);
 mutant('the old --keep-database alias drops its meaning', SG_T, [[GR, "'--edge', 'cloudflare-wfp', '--keep-data', ...keep];", "'--edge', 'cloudflare-wfp', '--delete-data', ...keep];"]]);
+mutant('a worker alias names no edge', SG_T, [[GR, "const base = ['site', 'add', n, '--edge', 'cloudflare'];", "const base = ['site', 'add', n];"]]);
+mutant('the scrub uses the caller env, not the effective one', SG_T, [[SC, 'const eff = () => ctx.env ?? env;', 'const eff = () => env;']]);
+mutant('an unreadable lock is stolen', SG_T, [[SS, 'if (tries > 0 || !Number.isInteger(pid) || alive(pid)) {', 'if (tries > 0 || (Number.isInteger(pid) && alive(pid))) {'], [SS, 'if (pidOf(path) === pid) { try { unlinkSync(path); }', 'if (true) { try { unlinkSync(path); }']]);
+mutant('edge setup accepts --profile', SG_T, [[SC, "if (shell.profile !== undefined) fail('unsupported', `edge ${verb} does not use", "if (false) fail('unsupported', `edge ${verb} does not use"]]);
+mutant('a record with an unknown edge loads', SG_T, [[SS, '!EDGES.includes(rec.edge)) {', "typeof rec.edge !== 'string') {"]]);
+mutant('a symlinked state dir is used', SG_T, [[SS, 'if (st.isSymbolicLink() || !st.isDirectory()) fail(', 'if (false) fail(']]);
+mutant('a shell-level refusal under --json prints no envelope', SG_T, [['bin/shell.mjs', "if (argv.includes('--json')) {", 'if (false) {']]);
 
 done();

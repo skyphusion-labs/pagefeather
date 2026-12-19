@@ -229,12 +229,12 @@ const go = async (argv, env = {}, subcommands) => {
   const shapes = ['cfut_' + 'a'.repeat(30), 'ghp_' + 'b'.repeat(36), 'AKIA' + 'C'.repeat(16)];
   for (const s of shapes) {
     const r = await go(['site', 'add', s], {}, spy);
-    ok(`a key shaped argument (${s.slice(0, 4)}...) is refused, never echoed, nothing run`, r.code === 1 && called === 0 && !r.err.includes(s) && /secret value is on the command line/.test(r.err), r.err);
+    ok(`a key shaped argument (${s.slice(0, 4)}...) is refused, never echoed, nothing run`, r.code === 2 && called === 0 && !r.err.includes(s) && /secret value is on the command line/.test(r.err), r.err);
   }
   const eq = await go(['site', 'add', TOKEN], env0, spy);
-  ok('an argument equal to a secret in the environment is refused, never echoed', eq.code === 1 && called === 0 && !eq.err.includes(TOKEN));
+  ok('an argument equal to a secret in the environment is refused, never echoed', eq.code === 2 && called === 0 && !eq.err.includes(TOKEN));
   const flag = await go(['site', 'add', `--x=${PSTOK}`], env0, spy);
-  ok('a flag value that carries a secret is refused', flag.code === 1 && called === 0);
+  ok('a flag value that carries a secret is refused', flag.code === 2 && called === 0);
   const fine = await go(['site', 'add', '--kind', 'wp', 'blog', '--token-file', '/tmp/site.token'], env0, spy);
   ok('an ordinary argument list, with a token FILE path, is not refused', fine.code === 0 && called === 1);
 }
@@ -305,7 +305,7 @@ const go = async (argv, env = {}, subcommands) => {
     const r = await go(['x'], { [name]: v }, boom);
     ok(`${name} is scrubbed out of an error`, !r.err.includes(v) && /\[hidden\]/.test(r.err), r.err);
     const a = await go(['site', 'add', v], { [name]: v });
-    ok(`${name} equal to an argument is refused, and the argument is never echoed`, a.code === 1 && !a.err.includes(v) && /secret value is on the command line/.test(a.err), a.err);
+    ok(`${name} equal to an argument is refused, and the argument is never echoed`, a.code === 2 && !a.err.includes(v) && /secret value is on the command line/.test(a.err), a.err);
   }
 }
 
@@ -324,10 +324,10 @@ const go = async (argv, env = {}, subcommands) => {
   ok('teardown with no --zone-name is a refusal, exit 2', t.code === 2, `${t.code} ${t.err}`);
   for (const c of ['setup', 'teardown']) {
     const g = await go([c, '--zone-name', TOKEN], { CLOUDFLARE_API_TOKEN: TOKEN });
-    ok(`${c}: a secret on the command line is refused before anything runs (exit 1), and is in no output`, g.code === 1 && /secret value is on the command line/.test(g.err) && !g.err.includes(TOKEN) && !g.out.includes(TOKEN), g.err);
+    ok(`${c}: a secret on the command line is refused before anything runs (exit 2), and is in no output`, g.code === 2 && /secret value is on the command line/.test(g.err) && !g.err.includes(TOKEN) && !g.out.includes(TOKEN), g.err);
     const k = 'cfut_' + 'k'.repeat(30);
     const g2 = await go([c, '--zone-name', k], {});
-    ok(`${c}: a key shaped value on argv is refused`, g2.code === 1 && !g2.err.includes(k), g2.err);
+    ok(`${c}: a key shaped value on argv is refused`, g2.code === 2 && !g2.err.includes(k), g2.err);
   }
   const boom = (m) => ({ about: 'x', usage: async () => '', run: async () => { throw new Error(m); } });
   for (const c of ['setup', 'teardown']) {
@@ -374,12 +374,12 @@ const go = async (argv, env = {}, subcommands) => {
     const tag = t.slice(0, 10);
     for (const [label, argv] of [['--flag=value', ['onboard', 'planetscale', `--service-token=${t}`]], ['a bare positional', ['onboard', 'planetscale', '--name', t]], ['an unknown first word', [t]], ['a first word with a flag', [t, '--help']]]) {
       const r = await go(argv, {});
-      ok(`${tag}... as ${label}: refused, and the token is in no output`, r.code === 1 && !r.err.includes(t) && !r.out.includes(t) && /secret value is on the command line/.test(r.err), `${r.code} ${r.err}`);
+      ok(`${tag}... as ${label}: refused, and the token is in no output`, r.code === 2 && !r.err.includes(t) && !r.out.includes(t) && /secret value is on the command line/.test(r.err), `${r.code} ${r.err}`);
     }
   }
   const cf = 'cfut_' + 'k'.repeat(30);
   const r = await go([cf], {});
-  ok('a key shaped unknown first word is in no output (the guard is before the unknown-command text)', r.code === 1 && !r.err.includes(cf.slice(0, 20)) && !/unknown command/.test(r.err), r.err);
+  ok('a key shaped unknown first word is in no output (the guard is before the unknown-command text)', r.code === 2 && !r.err.includes(cf.slice(0, 20)) && !/unknown command/.test(r.err), r.err);
 }
 
 // The class: every credential input the shipped code reads, planted with a random value, is absent from every output
@@ -404,10 +404,10 @@ const go = async (argv, env = {}, subcommands) => {
   ok(`a random value planted in each of ${inputs.length} credential inputs and 2 URLs with a password is absent from stdout and stderr after a forced error`, r.code === 1 && leaked.length === 0 && /\[hidden\]/.test(r.err), `LEAKED: ${leaked.join(' ')}`);
   const spy = { x: { about: 'x', usage: async () => '', run: async () => { throw new Error('ran'); } } };
   const bad = [];
-  for (const [k, v] of Object.entries(env)) { const a = await go(['x', `--opt=${v}`], env, spy); if (!(a.code === 1 && /secret value/.test(a.err) && !a.err.includes(v))) bad.push(k); }
+  for (const [k, v] of Object.entries(env)) { const a = await go(['x', `--opt=${v}`], env, spy); if (!(a.code === 2 && /secret value/.test(a.err) && !a.err.includes(v))) bad.push(k); }
   ok('each of them on the command line is refused and never echoed', bad.length === 0, bad.join(' '));
   const urlArg = await go(['x', `--db=${pw}`], env, spy);
-  ok('the password inside a URL with userinfo, on the command line, is refused', urlArg.code === 1 && /secret value/.test(urlArg.err));
+  ok('the password inside a URL with userinfo, on the command line, is refused', urlArg.code === 2 && /secret value/.test(urlArg.err));
 }
 
 // N1: a bad percent escape in a URL value must not crash the bin; the raw and the decoded forms are scrubbed
@@ -690,7 +690,7 @@ if (/^0\.[0-5]\./.test(shell.version())) {
     const KEY = 'cfut_' + 'A1b2C3d4E5'.repeat(3);
     for (const argv of [['wfp', 'site', 'add', '--token', KEY], ['wfp', KEY], ['site', 'add', '--token', KEY], ['wfp', '--help', KEY]]) {
       const r = await go(argv, {});
-      ok(`the argv guard fires first for: ${argv[0]} ${argv[1] === KEY ? '<key>' : argv[1]}`, r.code === 1 && /a secret value is on the command line/.test(r.err) && !r.err.includes(KEY) && r.out === '' && calls.length === 0, `${r.code} ${r.err}`);
+      ok(`the argv guard fires first for: ${argv[0]} ${argv[1] === KEY ? '<key>' : argv[1]}`, r.code === 2 && /a secret value is on the command line/.test(r.err) && !r.err.includes(KEY) && r.out === '' && calls.length === 0, `${r.code} ${r.err}`);
     }
   } finally { for (const [k, v] of Object.entries(saved)) shell.WFP_SUBCOMMANDS[k].run = v; }
   const top = await go(['--help']);
