@@ -33,7 +33,7 @@ export function openapi() {
       content: { 'application/json': { schema: { $ref: '#/components/schemas/SiteStatus' } } } },
     '400': { description: 'Unexpected query or request body' },
     '401': { description: 'Invalid token' }, '403': { description: 'Permission denied' },
-    '404': { description: 'Site unavailable' }, '503': { description: 'Execution outcome unknown or service unavailable' },
+    '404': { description: 'Site unavailable' }, '503': { description: 'Execution outcome unknown, service unavailable, or busy' },
   };
   return { openapi: '3.1.0', info: { title: 'Pagefeather management API', version: '1.0.0' },
     components: { securitySchemes: { bearer: { type: 'http', scheme: 'bearer' } },
@@ -82,7 +82,7 @@ export function managementHandler({ auth, operations, siteStatus }) {
       if (new URL(request.url).search || request.body) return json(400, { error: { kind: 'invalid_query' } });
       if (!siteStatus) return json(503, { error: { kind: 'unavailable' } });
       try {
-        const result = await siteStatus(tenant, site);
+        const result = await siteStatus(tenant, site, { signal: request.signal });
         if (result.kind === 'not_found') return json(404, { error: { kind: 'not_found' } });
         if (result.kind !== 'status') return json(503, { error: { kind: result.kind } });
         return json(200, result);
