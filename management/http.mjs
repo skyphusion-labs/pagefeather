@@ -1,10 +1,12 @@
+import { actions } from './actions.mjs';
+import { publicResult } from './public-result.mjs';
 import { authorize } from './auth.mjs';
 
 const routes = [
   { method: 'GET', path: '/api/v1/health', public: true },
   { method: 'GET', path: '/api/v1/openapi.json', public: true },
-  { method: 'GET', path: '/api/v1/tenants/{tenant}/sites/{site}/operations', action: 'operations.read' },
-  { method: 'GET', path: '/api/v1/tenants/{tenant}/sites/{site}/operations/{id}', action: 'operations.read' },
+  { method: 'GET', path: '/api/v1/tenants/{tenant}/sites/{site}/operations', action: actions.operationsRead },
+  { method: 'GET', path: '/api/v1/tenants/{tenant}/sites/{site}/operations/{id}', action: actions.operationsRead },
 ];
 
 export function openapi() {
@@ -29,9 +31,10 @@ export function openapi() {
     components: { securitySchemes: { bearer: { type: 'http', scheme: 'bearer' } } }, paths };
 }
 
-function publicOperation(row) {
-  return { id: row.id, state: row.state, created: row.created, updated: row.updated,
-    result: row.result ? JSON.parse(row.result) : null };
+function publicOperation(row, includeResult = false) {
+  const view = { operationId: row.id, state: row.state, created: row.created, updated: row.updated };
+  if (includeResult) view.result = row.result ? publicResult(JSON.parse(row.result)) : null;
+  return view;
 }
 
 function json(status, body) {
@@ -48,8 +51,8 @@ export function managementHandler({ auth, operations }) {
     const match = /^\/api\/v1\/tenants\/([a-zA-Z0-9_-]+)\/sites\/([a-zA-Z0-9_-]+)\/operations(?:\/([a-zA-Z0-9_-]+))?$/.exec(path);
     if (request.method !== 'GET' || !match) return json(404, { error: { kind: 'not_found' } });
     const [, tenant, site, id] = match;
-    const token = /^Bearer ([A-Za-z0-9_-]+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
-    const decision = await authorize(auth, token, { tenant, site, action: 'operations.read' });
+    const token = /^Bearer ([A-Za-z0-9_-]+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
+    const decision = await authorize(auth, token, { tenant, site, action: actions.operationsRead });
     if (!decision.allowed) {
       const status = { unauthenticated: 401, forbidden: 403, store_unavailable: 503 }[decision.kind];
       return json(status ?? 503, { error: { kind: decision.kind } });
@@ -57,9 +60,26 @@ export function managementHandler({ auth, operations }) {
     try {
       if (id) {
         const operation = operations.get(tenant, site, id);
-        return operation ? json(200, publicOperation(operation)) : json(404, { error: { kind: 'not_found' } });
+        return operation ? json(200, publicOperation(operation, true)) : json(404, { error: { kind: 'not_found' } });
       }
-      return json(200, { operations: operations.history(tenant, site).map(publicOperation) });
+      const query = new URL(request.url).searchParams;
+      const rawLimit = query.get('limit');
+      if ([...query.keys()].some(key => !['limit', 'cursor'].includes(key)) ||
+          (rawLimit !== null && !/^[0-9]{1,3}$/.test(rawLimit))) {
+        return json(400, { error: { kind: 'invalid_query' } });
+      }
+      let page;
+      try {
+        page = operations.historyPage(tenant, site, {
+          limit: rawLimit === null ? 50 : Number(rawLimit), cursor: query.get('cursor'),
+        });
+      } catch (error) {
+        if (['Invalid limit', 'Invalid cursor'].includes(error.message)) {
+          return json(400, { error: { kind: 'invalid_query' } });
+        }
+        throw error;
+      }
+      return json(200, { operations: page.operations.map(row => publicOperation(row)), nextCursor: page.nextCursor });
     } catch {
       return json(503, { error: { kind: 'store_unavailable' } });
     }
