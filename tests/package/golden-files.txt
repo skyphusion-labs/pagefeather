@@ -20,8 +20,10 @@ deploy/provision/bundle-pin.json
 deploy/provision/bunny-jobs.mjs
 deploy/provision/cf.mjs
 deploy/provision/cli.mjs
+deploy/provision/cloudflare-edges.mjs
 deploy/provision/data-teardown.mjs
 deploy/provision/dns-wait.mjs
+deploy/provision/edge-adapter.mjs
 deploy/provision/effective.mjs
 deploy/provision/hyperdrive-gate.mjs
 deploy/provision/hyperdrive-sql-modes.json

@@ -12,9 +12,13 @@
 //     aws and gcp take an existing MySQL from MYSQL_* in the environment and call only the Cloudflare API.
 //     vultr runs Terraform in deploy/mysql, which the package does not ship (inPackage false; pagefeather#3154).
 // To add a subcommand (setup, teardown: pagefeather#2005), add ONE line to SUBCOMMANDS.
+// An edge (the Cloudflare edges, bunny, azion, fastedge, wasmer) is an adapter module (deploy/provision/edge-adapter.mjs,
+// pagefeather#3155): it exports data, and this file's edgeCommand hands its argv to the one parser. Nothing about how a
+// command is typed moved: tests/package/cli-golden-test.mjs records it.
 import { readFileSync } from 'node:fs';
 import { scrubError, scrubText, secretValues } from '../deploy/provision/scrub.mjs';
 import { PROVIDER_NAMES, providerCaps } from '../deploy/provision/provider-caps.mjs';
+import { runEdge, usageOf } from '../deploy/provision/edge-adapter.mjs';
 
 const SECRET_ARGV_MSG = 'a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.';
 
@@ -46,6 +50,17 @@ const aliasOf = (k, v) => ({
   run: async (argv, env, io) => { io.err(aliasNote(k)); return v.run(argv, env, io); },
 });
 
+// A subcommand backed by an edge adapter. loadEdge returns the adapter (lazy: a command loads only its own module).
+// verb is the first word this entry has already consumed (the wfp group), or undefined when argv still starts with it.
+const edgeCommand = (about, loadEdge, verb) => ({
+  about,
+  usage: async () => usageOf(await loadEdge(), verb),
+  run: async (argv, env, io) => runEdge(await loadEdge(), verb === undefined ? argv : [verb, ...argv], env, io),
+});
+const cloudflareEdge = async () => (await import('../deploy/provision/cloudflare-edges.mjs')).cloudflare;
+const wfpEdge = async () => (await import('../deploy/provision/cloudflare-edges.mjs')).cloudflareWfp;
+const adapterOf = (path) => async () => (await import(path)).default;
+
 // name -> { about, usage(): text, run(argv, env): promise }. One line each.
 // WFP_SUBCOMMANDS are the commands that work with the dispatch Worker (Workers for Platforms). They are nested under
 // `pagefeather wfp` (pagefeather#2234, design #2183). The bare spelling stays for one MINOR as an alias (REMOVE_IN).
@@ -54,21 +69,9 @@ const [major, minor] = version().split('.').map(Number);
 const [removeMajor, removeMinor] = REMOVE_IN.split('.').map(Number);
 const bareWfpSupported = major < removeMajor || (major === removeMajor && minor < removeMinor);
 export const WFP_SUBCOMMANDS = {
-  site: {
-    about: 'add, remove, update, hostname and list sites (a SaaS-zone site)',
-    usage: async () => { const m = await import('../deploy/provision/cli.mjs'); try { m.parseArgs([]); } catch (e) { return e.message; } return 'usage: pagefeather site <add|remove|update|hostname|list> ...'; },
-    run: async (argv, env) => (await import('../deploy/provision/cli.mjs')).main(argv, env),
-  },
-  setup: {
-    about: 'make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route)',
-    usage: async () => (await import('../deploy/provision/setup.mjs')).USAGE,
-    run: async (argv, env, io) => (await import('../deploy/provision/setup.mjs')).main(['setup', ...argv], env, io), // 0 done, 2 refused
-  },
-  teardown: {
-    about: 'remove what setup made (a dry run unless --yes)',
-    usage: async () => (await import('../deploy/provision/setup.mjs')).USAGE,
-    run: async (argv, env, io) => (await import('../deploy/provision/setup.mjs')).main(['teardown', ...argv], env, io), // 0 done or dry run, 2 refused, 3 not complete
-  },
+  site: edgeCommand('add, remove, update, hostname and list sites (a SaaS-zone site)', wfpEdge, 'site'),
+  setup: edgeCommand('make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route)', wfpEdge, 'setup'), // 0 done, 2 refused
+  teardown: edgeCommand('remove what setup made (a dry run unless --yes)', wfpEdge, 'teardown'), // 0 done or dry run, 2 refused, 3 not complete
 };
 
 export const SUBCOMMANDS = {
@@ -77,22 +80,10 @@ export const SUBCOMMANDS = {
     usage: async () => (await import('./cloudflare-auth.mjs')).AUTH_USAGE,
     run: async (argv, env, io) => (await import('./cloudflare-auth.mjs')).authMain(argv, env, io),
   },
-  azion: {
-    about: 'operate a private Azion site with MySQL or SQLite (Preview)',
-    usage: async () => (await import('../deploy/azion/cli.mjs')).USAGE,
-    run: async (argv, env, io) => (await import('../deploy/azion/cli.mjs')).main(argv, env, io),
-  },
+  azion: edgeCommand('operate a private Azion site with MySQL or SQLite (Preview)', adapterOf('../deploy/azion/cli.mjs')),
   wfp: { about: 'Workers for Platforms: setup, teardown and site (pagefeather wfp --help)', subcommands: WFP_SUBCOMMANDS },
-  bunny: {
-    about: 'add or remove a Bunny Edge site with MySQL or SQLite (Preview)',
-    usage: async () => (await import('../deploy/bunny/cli.mjs')).USAGE,
-    run: async (argv, env, io) => (await import('../deploy/bunny/cli.mjs')).main(argv, env, io),
-  },
-  fastedge: {
-    about: 'operate a FastEdge WordPress fixture (Research)',
-    usage: async () => (await import('../deploy/fastedge/cli.mjs')).USAGE,
-    run: async (argv, env, io) => (await import('../deploy/fastedge/cli.mjs')).main(argv, env, io),
-  },
+  bunny: edgeCommand('add or remove a Bunny Edge site with MySQL or SQLite (Preview)', adapterOf('../deploy/bunny/cli.mjs')),
+  fastedge: edgeCommand('operate a FastEdge WordPress fixture (Research)', adapterOf('../deploy/fastedge/cli.mjs')),
   'bunny-jobs': {
     about: 'start, check, and stop schedules for a Bunny site',
     usage: async () => (await import('../deploy/provision/bunny-jobs.mjs')).USAGE,
@@ -109,25 +100,13 @@ export const SUBCOMMANDS = {
       return (await import('../deploy/onboard/onboard.mjs')).main(argv, env);
     },
   },
-  wasmer: {
-    about: 'operate a private experimental Wasmer Edge site',
-    usage: async () => (await import('../deploy/wasmer/cli.mjs')).USAGE,
-    run: async (argv, env, io) => (await import('../deploy/wasmer/cli.mjs')).main(argv, env, io),
-  },
+  wasmer: edgeCommand('operate a private experimental Wasmer Edge site', adapterOf('../deploy/wasmer/cli.mjs')),
   preflight: {
     about: 'check the Cloudflare account and target of a command before it writes',
     usage: async () => (await import('../deploy/provision/preflight-command.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/preflight-command.mjs')).main(argv, env, io),
   },
-  worker: {
-    about: 'add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)',
-    usage: async () => (await import('../deploy/provision/standalone.mjs')).USAGE,
-    run: async (argv, env, io) => {
-      const worker = await import('../deploy/provision/standalone.mjs');
-      if (argv[0] === '--profile') return (await import('./cloudflare-auth.mjs')).workerWithProfile(argv, env, io, worker);
-      return worker.main(argv, env, io);
-    },
-  },
+  worker: edgeCommand('add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)', cloudflareEdge),
   // The 0.4.x spelling, kept for one MINOR: one stderr line, then the same function as `wfp <name>`.
   ...(bareWfpSupported ? Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])) : {}),
 };

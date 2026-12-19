@@ -31,7 +31,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs']) {
+for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -278,5 +278,24 @@ mutant('worker preview accepts a reservation that already has a deployment', SA,
   "if (claimed && !isEmptyReservation(", "if (false && !isEmptyReservation("]]);
 mutant('worker preview ignores an existing --report path', SA, [[SF,
   "if (a.report) checkNewPath(resolve(a.report), '--report');", 'if (false) checkNewPath();']]);
+
+// pagefeather#3155: the edge adapter contract and the one shell parser. Each edit removes one check; edge-adapter-test.mjs (or the golden record) goes red.
+const EA = 'deploy/provision/edge-adapter.mjs';
+mutant('an adapter with an unknown tier loads', 'edge-adapter-test.mjs', [[EA, 'if (!TIERS.includes(spec.tier)) bad(', 'if (false) bad(']]);
+mutant('an adapter without needsCheckout loads', 'edge-adapter-test.mjs', [[EA, "if (typeof spec.needsCheckout !== 'boolean') bad(", 'if (false) bad(']]);
+mutant('an adapter without credentials loads', 'edge-adapter-test.mjs', [[EA, 'if (!Array.isArray(spec.credentials)', 'if (false && !Array.isArray(spec.credentials)']]);
+mutant('a verb without a run function loads', 'edge-adapter-test.mjs', [[EA, "if (typeof v.run !== 'function') bad(", 'if (false) bad(']]);
+mutant('a verb without options loads', 'edge-adapter-test.mjs', [[EA, 'if (!isObject(v.options)) bad(', 'if (false) bad(']]);
+mutant('exit codes 2 and 3 of a child collapse to 1', 'edge-adapter-test.mjs', [[EA, '(code === 0 || code === 2 || code === 3 ? code : 1)', '(code === 0 ? code : 1)']]);
+mutant('a child killed by a signal reads as done', 'edge-adapter-test.mjs', [[EA, 'done(mapChildExit(code))', 'done(code ?? 0)']]);
+mutant('an unknown verb reaches run', 'edge-adapter-test.mjs', [[EA, 'if (!Object.hasOwn(edge.verbs, verb)) refuse(await textOf(edge.usage));', '']]);
+mutant('a repeated flag reaches run', 'edge-adapter-test.mjs', [[EA, 'if (flags.length !== new Set(flags).size ||', 'if (false ||']]);
+mutant('an empty positional reaches run', 'edge-adapter-test.mjs', [[EA, "|| positionals.includes('')) refuse(usage);", ') refuse(usage);']]);
+mutant('a missing installer is not refused', 'edge-adapter-test.mjs', [[EA, 'if (!found?.isFile()) refuse(edge.checkout.refusal);', '']]);
+mutant('--help runs the verb', 'edge-adapter-test.mjs', [[EA, "if (args.length === 1 && ['--help', '-h'].includes(args[0])) { io.out(usage); return EXIT.DONE; }", '']]);
+mutant('a refusal exits 1, not 2', 'edge-adapter-test.mjs', [[EA, '{ exitCode: EXIT.REFUSED }', '{ exitCode: EXIT.FAILED }']]);
+mutant('the shell drops the verb the wfp group already consumed', 'cli-golden-test.mjs', [['bin/shell.mjs', 'verb === undefined ? argv : [verb, ...argv]', 'argv']]);
+mutant('a changed Bunny remove refusal (golden record)', 'cli-golden-test.mjs', [['deploy/bunny/cli.mjs', 'Bunny remove requires exactly one', 'Bunny remove wants one']]);
+mutant('a changed Wasmer repeat refusal (golden record)', 'cli-golden-test.mjs', [['deploy/wasmer/cli.mjs', 'Each Wasmer option takes one non-empty setting.', 'Each Wasmer option takes one setting.']]);
 
 done();
