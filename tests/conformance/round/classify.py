@@ -138,6 +138,22 @@ def job_rc(job_log, stop_txt):
     return None
 
 
+SUMMARIZE_LOGS = tuple("summarize-%s.log" % a for a in SUITE_ARMS)   # box-job.sh writes `runner.py summarize` stdout and stderr here; teardown purges it (#3319)
+_SUMMARIZE_STOP = re.compile(r"^STOP: (.+)$", re.M)   # the fixed form of runner.py main: `STOP: <reason>` on stderr, exit 3
+
+
+def summarize_stop(files, cause):
+    """The first fixed-form STOP line of the first summarize log that has one, as `<arm> summarize STOP: <reason>` through safe_line, or "" (#3319). The reason is box text: only safe_line output leaves here.
+    `cause` is the STOP.txt and job.log text: an arm's line is used only when that text names the arm's summarize exit ("arm wp summarize exit 3"), so a box that stopped for another cause (NODE_V18, a wc arm failure) keeps its own line (#3347)."""
+    for a, n in zip(SUITE_ARMS, SUMMARIZE_LOGS):
+        if ("arm %s summarize exit" % a) not in cause:
+            continue
+        m = _SUMMARIZE_STOP.search(_text(files.get(n, b"")))
+        if m:
+            return safe_line("%s summarize STOP: %s" % (a, m.group(1)))
+    return ""
+
+
 def _text(b):
     return b.decode("utf-8", "replace") if isinstance(b, (bytes, bytearray)) else (b or "")
 
@@ -185,7 +201,7 @@ def _classify_suite(ctx):
             out.update(end="done", code="DONE")
             return out
     text = _text(stop) + "\n" + _text(log)
-    out["line"] = safe_line(_text(stop).splitlines()[0] if _text(stop).strip() else _last_line(log))
+    out["line"] = summarize_stop(files, text) or safe_line(_text(stop).splitlines()[0] if _text(stop).strip() else _last_line(log))   # #3319: a setup STOP of summarize is the cause, and teardown purges its log
     if arm_cut_only(cond, ctx.get("arm_secs") or 0, log):
         out.update(end="arm_cut", code="ARM_CUT")
         return out

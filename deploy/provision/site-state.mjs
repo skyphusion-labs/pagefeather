@@ -4,8 +4,9 @@
 // A record holds REFERENCES to credentials (env:NAME, file:/abs/path, profile:name), never a value (#2890). The state dir is
 // mode 700 and every file in it is mode 600. A record is a cache for Cloudflare (the account is the source of truth) and the
 // pointer to the run dir for the run-dir edges.
-import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { isAbsolute, join, resolve } from 'node:path';
 import { SITE_NAME_RE } from './shared.mjs';
 
@@ -105,30 +106,90 @@ export function removeRecord(dir, site) {
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
-// A per-site lock. The pid is written to a private file and linked into place, so the lock is never seen empty. A lock that
-// cannot be read is held, not stolen. One whose process is gone is stolen once. The owner removes it only while it still holds its pid.
-const pidOf = (path) => { try { return Number.parseInt(readFileSync(path, 'utf8'), 10); } catch { return NaN; } };
-export async function withLock(dir, site, fn) {
+// A pid names a process only together with its start time: after a reboot or a wrap a different process can hold the same pid
+// (pagefeather#3250 N1). Every start time, ours and a holder's, is read the same way, from ps, in UTC: ps prints the start in the
+// zone of ITS environment and Date.parse would read it in the zone of this one, so two commands with different TZ would disagree
+// (and a derived start would drift, since process.uptime() does not count sleep on macOS). NaN when it cannot be read.
+const SAME_START_MS = 3000;
+export const startOf = (pid) => {
+  try {
+    const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { PATH: '/bin:/usr/bin', LC_ALL: 'C', TZ: 'UTC' }, timeout: 3000 });
+    return r.status === 0 && r.stdout.trim() ? Date.parse(`${r.stdout.trim().replace(/\s+/g, ' ')} UTC`) : NaN;
+  } catch { return NaN; }
+};
+export const ownStart = () => { const t = startOf(process.pid); return Number.isNaN(t) ? '' : new Date(t).toISOString(); };
+
+// A lock file holds three lines: the pid, the start time of that process and a token that is the owner's alone. A file that
+// cannot be read or has no pid is HELD, never stolen. The older one-line form (a pid only) still counts, with no start time.
+const readLock = (path) => {
+  let text;
+  try { text = readFileSync(path, 'utf8'); } catch { return null; }
+  const [a, start = '', token = ''] = text.split('\n');
+  const pid = Number.parseInt(a, 10);
+  return { pid: Number.isInteger(pid) && pid > 0 ? pid : NaN, start, token };
+};
+// Stale: the process is gone, or a process with that pid started at another time than the one that took the lock.
+const isStale = (l, start = startOf) => {
+  if (!Number.isInteger(l.pid)) return false;
+  if (!alive(l.pid)) return true;
+  const recorded = Date.parse(l.start);
+  const now = Number.isNaN(recorded) ? NaN : start(l.pid);
+  return !Number.isNaN(now) && Math.abs(now - recorded) > SAME_START_MS; // unknown start counts as held
+};
+const LINK_UNSUPPORTED = ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK'];
+const STEAL_GUARD_MAX_MS = 30_000;
+
+// A per-site lock. The lock is written to a private file and linked into place, so it is never seen empty (a file system that
+// cannot link gets a create-exclusive file instead, pagefeather#3250 N-new-4). A stale lock is stolen by ONE command at a time:
+// the stealer holds a guard file, reads the lock again, and removes it only if it is still the stale one it judged, so it can
+// never remove a lock another command made after it looked. The owner removes the lock only while it still holds its token.
+// opts.link and opts.between (called once the steal guard is held, before the lock is read again) are for tests.
+export async function withLock(dir, site, fn, { link = linkSync, between } = {}) {
   const made = mkdir700(sitesDir(dir));
   secureState(dir);
   const path = lockPath(dir, site);
+  const guard = `${path}.steal`;
+  const token = randomBytes(8).toString('hex');
+  const body = `${process.pid}\n${ownStart()}\n${token}\n`;
   const mine = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   const fd = openSync(mine, 'wx', 0o600);
-  try { writeSync(fd, `${process.pid}\n`); } finally { closeSync(fd); }
+  try { writeSync(fd, body); } finally { closeSync(fd); }
+  const held = (l) => fail('locked', `Another pagefeather command holds the lock for ${site} (${path}${l && Number.isInteger(l.pid) ? `, process ${l.pid}` : ''}). Wait for it to finish. If no pagefeather command is running, remove ${path} and run again. Nothing was run.`);
+  const take = () => {
+    try { link(mine, path); return true; } catch (e) {
+      if (e.code === 'EEXIST') return false;
+      if (!LINK_UNSUPPORTED.includes(e.code)) fail('refused', `The lock for ${site} cannot be made in ${sitesDir(dir)} (${e.code ?? 'error'}). Nothing was run.`);
+    }
+    try { const f = openSync(path, 'wx', 0o600); try { writeSync(f, body); } finally { closeSync(f); } return true; } catch (e) {
+      if (e.code === 'EEXIST') return false;
+      fail('refused', `The lock for ${site} cannot be made in ${sitesDir(dir)} (${e.code ?? 'error'}). Nothing was run.`);
+    }
+  };
   try {
-    for (let tries = 0; ; tries++) {
-      try { linkSync(mine, path); break; } catch (e) {
+    for (let stole = false; ;) {
+      if (take()) break;
+      const l = readLock(path);
+      if (stole || !l || !isStale(l)) held(l);
+      // One stealer at a time. A guard older than STEAL_GUARD_MAX_MS belongs to a command that died and is cleared once.
+      let g;
+      try { g = openSync(guard, 'wx', 0o600); } catch (e) {
         if (e.code !== 'EEXIST') throw e;
-        const pid = pidOf(path);
-        if (tries > 0 || !Number.isInteger(pid) || alive(pid)) {
-          fail('locked', `Another pagefeather command holds the lock for ${site} (${path}${Number.isInteger(pid) ? `, process ${pid}` : ''}). Wait for it to finish. Nothing was run.`);
-        }
-        if (pidOf(path) === pid) { try { unlinkSync(path); } catch { /* a racing steal */ } }
+        let old = false;
+        try { old = Date.now() - statSync(guard).mtimeMs > STEAL_GUARD_MAX_MS; } catch { /* gone */ }
+        if (!old) held(l);
+        try { unlinkSync(guard); } catch { /* a racing clear */ }
+        continue;
       }
+      try {
+        between?.();
+        const again = readLock(path);
+        if (again && again.token === l.token && again.pid === l.pid && isStale(again)) { try { unlinkSync(path); } catch { /* gone */ } }
+        stole = true; // one steal per take: a second stale lock after it is refused, never looped on
+      } finally { closeSync(g); try { unlinkSync(guard); } catch { /* gone */ } }
     }
   } finally { try { unlinkSync(mine); } catch { /* gone */ } }
   try { return await fn(); } finally {
-    if (pidOf(path) === process.pid) { try { unlinkSync(path); } catch { /* already gone */ } }
+    if (readLock(path)?.token === token) { try { unlinkSync(path); } catch { /* already gone */ } }
     for (const d of made.reverse()) { try { rmdirSync(d); } catch { break; } } // only what this lock made, and only when empty
   }
 }

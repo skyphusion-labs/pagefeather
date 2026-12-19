@@ -12,6 +12,12 @@ action requires one matching site grant and the token's tenant must
 match the route tenant. A tenant-level grant cannot authorize a site
 action. Missing grants deny access.
 
+Applying schema.sql adds the action vocabulary and insert and update
+triggers to existing stores. Existing grant rows are preserved. Operators
+should inspect legacy rows whose action is absent from grant_actions and
+reconcile them before relying on those grants. Unknown actions do not
+match the actions used by the service.
+
 | Action | Scope | Status |
 | --- | --- | --- |
 | operations.read | Site | Enforced by HTTP read routes |

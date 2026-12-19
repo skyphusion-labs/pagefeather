@@ -485,7 +485,7 @@ loadcheck() {  # loadcheck <script> <root>: the real load_creds; prints <MYSQL_P
 }
 R=$T/ld; mkroot "$R" "$here"; mysql_creds "$R"
 ok "MUST 7: after load_creds no MYSQL_PASSWORD name is in the env; mysql_pw still reads the value; the public keys did load" "$([ "$(loadcheck "$here/box-job.sh" "$R")" = "0|$MYPW1|us-east.connect.psdb.cloud" ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/ld.sh" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)' \"\$ROOT/creds.env\" > \"\$f\"" 'cat "$ROOT/creds.env" > "$f"'
+mutate "$here/box-job.sh" "$T/m/ld.sh" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)' \"\$ROOT/creds.env\" > \"\$f\"" 'cat "$ROOT/creds.env" > "$f"'
 ok "MUTANT the loader sources the whole creds file: the env holds 3 MYSQL_PASSWORD names (the test can go red)" "$([ "$(loadcheck "$T/m/ld.sh" "$R" | cut -d'|' -f1)" = 3 ] && echo 0 || echo 1)"
 
 echo "-- MUST 6, 7, 14: the add (kind a and approach A): resources first, password in the deploy only, grants guard fails closed"
@@ -1916,7 +1916,7 @@ ok "MUTANT a failed create does not stop the provision: AZD10 goes red (exit 0, 
 mutate "$here/box-job.sh" "$T/m/azm6.sh" '  az_admin_check || return 1   # the pf-mysql* deny and the shape rules at THIS point of use (create and drop); 1 = a refusal, nothing was run' ''
 R=$T/m-azm6; azroot "$R" pf-mysql-2.mysql.database.azure.com; azrun "$R" "$T/m/azm6.sh"
 ok "MUTANT the guard at the point of use removed: AZD12 goes red (site_db.py is called against a pf-mysql* host)" "$([ -s "$R/sitedb.calls" ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/azm7.sh" "(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)" "(MYSQL_PASSWORD)"
+mutate "$here/box-job.sh" "$T/m/azm7.sh" "(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)" "(MYSQL_PASSWORD|BOXLOG_)"
 ok "MUTANT load_creds loads the admin password again: AZD13 goes red (it is in the job env)" "$([ "$(loadaz "$T/m/azm7.sh" "$ld")" != "0|$AZH" ] && echo 0 || echo 1)"
 
 echo "-- mr1214 azdb: the box waits (bounded) for the firewall rule the lead adds for its IP, before it makes anything"
@@ -2547,5 +2547,100 @@ mutate "$here/box-job.sh" "$T/upg-m3.sh" 'if [ "$do_" = "$UPGRADE_DB_VERSION" ];
 r=$(upg "$T/upg-m3.sh" c5)
 ok "MUTANT the same-WordPress branch removed (always moved): UPR3 goes red" "$([[ $r == "0 "*" moved |"* ]] && echo 0 || echo 1)"
 ok "the default is not a hand-set sha any more: box-job.sh holds no d0b44f8e (v0.5.0) default" "$(grep -q 'UPGRADE_FROM_SHA:-d0b44f8e' "$here/box-job.sh" && echo 1 || echo 0)"
+
+echo "-- pf#3324 (ernst TM-BS1219 N6, N8): the log stream. log() fills a mode 600 spool, boxlog_ship.py filters and POSTs it, a failed stream changes nothing"
+BLTOK=$(printf 'cd%.0s' $(seq 1 32))   # a 64 hex bearer
+BLSTEM=cq7k2mp-b01
+cat > "$T/boxlog-fake.py" <<'PY'
+import http.server, sys
+out, portf, status = sys.argv[1], sys.argv[2], int(sys.argv[3])
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        b = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        with open(out, "ab") as f: f.write(self.path.encode() + b"\t" + self.headers.get("Authorization", "").encode() + b"\t" + b + b"\n")
+        self.send_response(status); self.send_header("Content-Length", "0"); self.end_headers()
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(portf, "w").write(str(s.server_address[1]))
+s.serve_forever()
+PY
+BLPIDS=""
+bl_serve() {  # bl_serve <name> [status]: a fake endpoint on a free loopback port; sets BLPORT and BLWIRE
+  BLWIRE=$T/$1.wire; : > "$BLWIRE"; rm -f "$T/$1.port"
+  python3 -I "$T/boxlog-fake.py" "$BLWIRE" "$T/$1.port" "${2:-204}" >/dev/null 2>&1 &
+  BLPIDS="$BLPIDS $!"; local i=0; while [ ! -s "$T/$1.port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; BLPORT=$(cat "$T/$1.port")
+}
+cat > "$T/boxlog-lines.py" <<'PY'
+import json, sys
+for row in open(sys.argv[1], "rb").read().splitlines():
+    try: print("\n".join(json.loads(row.split(b"\t", 2)[2])["lines"]))
+    except Exception: pass
+PY
+bl_lines() { python3 -I "$T/boxlog-lines.py" "$1"; }   # the log lines of every POST body in a wire file, in order
+bl_root() {  # bl_root <dir> <port> [no]: a root whose creds.env names the box stem and the stream
+  mkroot "$1" "$here"
+  printf 'NAMESPACE=%s\n' "$BLSTEM" >> "$1/creds.env"
+  printf '%s\n' "$SEED" >> "$1/vals.extra"   # a value the job learned at run time (vals.extra), masked by value like creds.env
+  [ "${3:-}" = no ] || printf 'BOXLOG_TOKEN=%s\nBOXLOG_URL=http://127.0.0.1:%s\n' "$BLTOK" "$2" >> "$1/creds.env"
+}
+BLSHA=0123456789abcdef0123456789abcdef01234567
+BLSHA2=89abcdef0123456789abcdef0123456789abcdef
+bl_body() {  # bl_body <root>: start the shipper, log, raw output, STOP lines, the four sha lines, a curl basic-auth line
+  cat > "$1/body.sh" <<EOT
+load_creds
+boxlog_start
+log "arm wp run start"
+log "cred in a log line: $CF and $SEED"
+echo "RAWSTEP-OUTPUT-NOT-A-LOG-LINE"
+printf 'STOP: sample store not loaded\nSTOP: second reason\nSTOP: third reason\nSTOP: fourth must not ship\nplain summarize line\n' > "\$O/summarize-wp.log"
+boxlog_stop_lines wp
+log "job start, pagefeather $BLSHA"
+log "pagefeather HEAD $BLSHA"
+log "upgrade deploy cq7k2mp-wp start ($BLSHA over $BLSHA2, tier paid-dosql)"
+log "local build id: $BLSHA"
+log "curl -""u admin:""pw https://h.example/x"
+EOT
+}
+bl_serve live; R=$T/bl-live; bl_root "$R" "$BLPORT"; bl_body "$R"; run "$R" "$here/box-job.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"; BLRC_LIVE=$(cat "$R/rc"); BLW=$BLWIRE
+bl_lines "$BLW" > "$T/bl-live.lines"
+ok "BL1: log() fills the spool (mode 600) with the job's own log lines" "$(grep -q 'arm wp run start' "$R/stream.spool" && grep -q 'finalize start' "$R/stream.spool" && [ "$(stat -c %a "$R/stream.spool" 2>/dev/null || stat -f %Lp "$R/stream.spool")" = 600 ] && echo 0 || echo 1)"
+ok "BL2: raw step output never reaches the spool or the wire" "$(grep -q RAWSTEP "$R/stream.spool" || grep -q RAWSTEP "$T/bl-live.lines" && echo 1 || echo 0)"
+ok "BL3: the lines reach the fake endpoint with the bearer, on /v1/lines/<stem>" "$(grep -q 'arm wp run start' "$T/bl-live.lines" && head -1 "$BLW" | grep -q "^/v1/lines/$BLSTEM.Bearer $BLTOK." && echo 0 || echo 1)"
+ok "BL4: a creds.env value in a log line never reaches the wire (masked by value)" "$(grep -q 'cred in a log line' "$T/bl-live.lines" && ! grep -qF "$CF" "$BLW" && ! grep -qF "$SEED" "$BLW" && echo 0 || echo 1)"
+ok "BL5: a curl basic-auth shape line is withheld whole" "$(grep -q 'admin:pw' "$BLW" && echo 1 || { grep -qF '[withheld: scan hit]' "$T/bl-live.lines" && echo 0 || echo 1; })"
+ok "BL6: the first 3 STOP lines of summarize-wp.log ship as 'arm wp summarize: STOP: ...'; the 4th and the plain line do not" "$(grep -q 'arm wp summarize: STOP: sample store not loaded' "$T/bl-live.lines" && grep -q 'STOP: third reason' "$T/bl-live.lines" && ! grep -q 'fourth must not ship' "$T/bl-live.lines" && ! grep -q 'plain summarize line' "$T/bl-live.lines" && echo 0 || echo 1)"
+ok "BL7: each of the four sha lines reaches the wire cut to 12 characters, none withheld, no 40 hex run on the wire; job.raw keeps the full sha" "$(n=0; for w in "job start, pagefeather ${BLSHA:0:12}" "pagefeather HEAD ${BLSHA:0:12}" "upgrade deploy cq7k2mp-wp start (${BLSHA:0:12} over ${BLSHA2:0:12}, tier paid-dosql)" "local build id: ${BLSHA:0:12}"; do grep -qF "$w" "$T/bl-live.lines" || n=1; done; grep -qE '[0-9a-f]{40}' "$T/bl-live.lines" && n=1; grep -qF "$BLSHA" "$R/job.raw" || n=1; echo $n)"
+ok "BL8: the exit flush is done before the job exits: finalize's first line and the counters line are on the wire" "$(grep -q 'finalize start' "$T/bl-live.lines" && grep -q '^boxlog: sent=' "$T/bl-live.lines" && echo 0 || echo 1)"
+ok "BL9: the bearer is in no job output: box.log, the spool, the shipped files" "$(grep -rqF "$BLTOK" "$R/box.log" "$R/job.raw" "$R/stream.spool" "$R/out" 2>/dev/null && echo 1 || echo 0)"
+R=$T/bl-dead; bl_root "$R" 9; bl_body "$R"; run "$R" "$here/box-job.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:9"
+ok "BL10: a dead endpoint: the job rc and the shipped file names are those of the live run (the stream never changes a verdict)" "$([ "$(cat "$R/rc")" = "$BLRC_LIVE" ] && [ "$(ls "$R/out" | sort | tr '\n' ' ')" = "$(ls "$T/bl-live/out" | sort | tr '\n' ' ')" ] && echo 0 || echo 1)"
+R=$T/bl-off; bl_serve off; bl_root "$R" "$BLPORT" no; bl_body "$R"; run "$R" "$here/box-job.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"
+ok "BL11: no BOXLOG_TOKEN: no shipper, one log line saying so, nothing on the wire, the same rc" "$([ ! -s "$BLWIRE" ] && grep -q 'boxlog: BOXLOG_TOKEN and BOXLOG_URL are not both in creds.env: the log stream is off' "$R/stream.spool" && [ "$(cat "$R/rc")" = "$BLRC_LIVE" ] && echo 0 || echo 1)"
+mkdir -p "$T/bl-key"; printf 'BOXLOG_TOKEN=%s\nBOXLOG_URL=https://x.example\n' "$BLTOK" > "$T/bl-key/creds.env"
+ok "BL12: creds_keys_check allows BOXLOG_TOKEN and BOXLOG_URL, and still refuses another key" "$( ( ROOT=$T/bl-key; eval "$(fn "$here/box-job.sh" creds_keys_check)"; creds_keys_check >/dev/null 2>&1 || exit 1; echo 'EVIL_KEY=1' >> "$ROOT/creds.env"; creds_keys_check >/dev/null 2>&1 && exit 1; exit 0 ) && echo 0 || echo 1)"
+ok "BL13: load_creds never sources BOXLOG_*: the bearer is not in any child process environment" "$(grep -qF 'MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)' "$here/box-job.sh" && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/bl-nospool.sh" 'printf '"'"'%s\n'"'"' "$l" >> "$SPOOL" 2>/dev/null; return 0; }' 'return 0; }'
+R=$T/bl-mut1; bl_serve mut1; bl_root "$R" "$BLPORT"; bl_body "$R"; run "$R" "$T/bl-nospool.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"
+ok "MUTANT log() does not fill the spool: BL3 goes red (nothing on the wire)" "$(bl_lines "$BLWIRE" | grep -q 'arm wp run start' && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/bl-nostop.sh" '  boxlog_stop
+  exit "$rc"' '  exit "$rc"'
+R=$T/bl-mut2; bl_serve mut2; bl_root "$R" "$BLPORT"; bl_body "$R"; run "$R" "$T/bl-nostop.sh" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"
+ok "MUTANT finalize does not flush at exit: BL8 goes red (finalize start is not on the wire when the job exits)" "$(bl_lines "$BLWIRE" | grep -q 'finalize start' && echo 1 || echo 0)"
+mutate "$here/box-job.sh" "$T/bl-nomask.sh" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)'" "grep -vE '^(export )?(MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD)'"
+ok "MUTANT load_creds sources BOXLOG_*: BL13 goes red" "$(grep -qF 'MYSQL_PASSWORD|AZ_MYSQL_ADMIN_PASSWORD|BOXLOG_)' "$T/bl-nomask.sh" && echo 1 || echo 0)"
+# ernst B2: a shipper that ignores stream.stop (a hung socket) must not hold the job: boxlog_stop waits its 10 s, kills it, and the job exits with its real rc
+mkdir -p "$T/bl-stubconf"; for f in "$here"/*; do [ "$(basename "$f")" = boxlog_ship.py ] || ln -s "$f" "$T/bl-stubconf/$(basename "$f")"; done
+printf 'import time\ntime.sleep(25)\n' > "$T/bl-stubconf/boxlog_ship.py"   # ignores stream.stop: only kill -9 ends it early
+bl_timed() {  # bl_timed <name> <script>: run the stub-shipper job; prints elapsed seconds
+  local R=$T/$1 t0; bl_serve "$1"; mkroot "$R" "$T/bl-stubconf"; printf 'NAMESPACE=%s\n' "$BLSTEM" >> "$R/creds.env"
+  printf 'BOXLOG_TOKEN=%s\nBOXLOG_URL=http://127.0.0.1:%s\n' "$BLTOK" "$BLPORT" >> "$R/creds.env"; bl_body "$R"
+  t0=$(date +%s); run "$R" "$2" "BOXLOG_TEST_BASE=http://127.0.0.1:$BLPORT"; echo $(( $(date +%s) - t0 ))
+}
+BLT=$(bl_timed bl-hung "$here/box-job.sh")
+ok "BL14: a shipper that ignores stream.stop: the job still exits with its real rc in under 15 s (took ${BLT} s)" "$([ "$BLT" -lt 15 ] && [ "$(cat "$T/bl-hung/rc")" = "$BLRC_LIVE" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/bl-nobound.sh" ' && [ "$i" -lt 50 ]; do sleep 0.2' '; do sleep 0.2'
+BLT=$(bl_timed bl-hung2 "$T/bl-nobound.sh")
+ok "MUTANT boxlog_stop without the loop bound: BL14 goes red (the job waits for the shipper, took ${BLT} s)" "$([ "$BLT" -lt 15 ] && echo 1 || echo 0)"
+for p in $BLPIDS; do kill "$p" 2>/dev/null; done
 
 echo "$fails failing case(s)"; [ "$fails" = 0 ]

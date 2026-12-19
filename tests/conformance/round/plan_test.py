@@ -87,7 +87,29 @@ for mode in K.MODES:
     check("%s: assign and kinds templates cover every job" % mode, set(r["assign"]) == set(K.KIND_NAMES) and sum(len(t) for t in r["kinds"].values()) == 9)
     check("%s: planned plus retries are inside the caps" % mode, K.check_caps({"p": 4, "w": 5}, {"p": 2, "w": 2}) == 13)
 conf = {m: [j["inputs"]["ARM_SECS"] for j in P.make_plan(TAG, SHA, m)["plan"]["jobs"] if "ARM_SECS" in j["inputs"]] for m in K.MODES}
-check("round: suite arms get 14400 s, canary: 1800 s (the smallest box-job.sh accepts)", set(conf["round"]) == {"14400"} and set(conf["canary"]) == {"1800"} and K.ARM_SECS["canary"] == 1800)
+check("round: suite arms get 14400 s, canary: 9000 s (the measured longest arm times the margin, pagefeather#3320)", set(conf["round"]) == {"14400"} and set(conf["canary"]) == {"9000"} and K.ARM_SECS["canary"] == 9000)
+# #3320: the canary cap comes from measured arm durations, and the budget arithmetic is pinned: life = suite arms x cap + the named arm bounds + installs + margin, inside the 24 h token cap,
+# and the round deadline is the longest life plus START's slack, so it covers every arm plus the latency arm of every canary job.
+import start as S  # noqa: E402
+_longest = max(d for arms in K.MEASURED_ARM_S.values() for d in arms.values())
+check("the longest measured suite arm is wc on w-kind-a, 6694 s (rc1212-b12)", _longest == 6694 and K.MEASURED_ARM_S["w-kind-a"]["wc"] == 6694)
+check("the canary cap is at least %.2f x the longest measured arm and not above the round cap" % K.CANARY_MARGIN, K.ARM_SECS["canary"] >= K.CANARY_MARGIN * _longest and K.ARM_SECS["canary"] <= K.ARM_SECS["round"])
+_cj = P.make_plan(TAG, SHA, "canary")["plan"]["jobs"]
+for _j in _cj:
+    _arms = _j["inputs"]["ARMS"].split()
+    _suite = [x for x in _arms if x in K.SUITE_ARMS]
+    if not _suite:
+        continue
+    _want = len(_suite) * 9000 + sum(K.ARM_BOUND_S[x] for x in _arms if x in K.ARM_BOUND_S) + 7200 + 3600
+    check("canary %s: token life %d s is suite arms x 9000 + named arm bounds + 7200 installs + 3600 margin" % (_j["name"], _want), _j["token_ttl_s"] == _want and _want <= K.TOKEN_CAP_S)
+    for _a in _suite:
+        _m = K.MEASURED_ARM_S.get(_j["name"], {}).get(_a)
+        if _m is not None:
+            check("canary %s arm %s: the cap 9000 s covers the measured %d s with the margin" % (_j["name"], _a, _m), 9000 >= K.CANARY_MARGIN * _m)
+_dl = max(j["token_ttl_s"] for j in _cj) + S.DEADLINE_SLACK_S
+_need = max(len([x for x in j["inputs"]["ARMS"].split() if x in K.SUITE_ARMS]) * 9000 + sum(K.ARM_BOUND_S[x] for x in j["inputs"]["ARMS"].split() if x in K.ARM_BOUND_S) + 7200 for j in _cj if "ARMS" in j["inputs"])
+check("the canary round deadline (longest life %d s plus START's slack) is past the longest job's full work (%d s: every arm at its cap, latency, installs)" % (max(j["token_ttl_s"] for j in _cj), _need), _dl > _need and _dl - _need >= K.MARGIN_S)
+check("control: the old 1800 s cap would sit below the measured wc arm of every kind that plans one", all(1800 < K.MEASURED_ARM_S[n]["wc"] for n in ("p-approach-a", "w-kind-a")))
 a = P.make_plan(TAG, SHA, "canary")["plan"]
 b = P.make_plan(TAG, SHA, "round")["plan"]
 check("canary keeps every arm of every job (only the suite arms are cut)", [j["inputs"]["ARMS"] for j in a["jobs"]] == [j["inputs"]["ARMS"] for j in b["jobs"]])

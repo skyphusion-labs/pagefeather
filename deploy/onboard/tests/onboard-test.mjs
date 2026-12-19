@@ -17,7 +17,7 @@ import { PS_CA_PEM, PS_CA_SHA256, PS_CA_NAME } from '../ps-ca.mjs';
 import { AZURE_CA_PEM, AZURE_CA_SHA256, AZURE_CA_NAME } from '../azure-ca.mjs';
 import { X509Certificate } from 'node:crypto';
 import { SITE_CONNECTION_LIMIT, SITE_CONNECTION_HEADROOM, siteUserCap } from '../site-connections.mjs';
-import { parseArgs, onboard, main, resolveTlsUpgrade, azureConnectionLimit, AZ_HOST_RE, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION, psUpgradePlacement } from '../onboard.mjs';
+import { parseArgs, onboard, main, doorExitCode, resolveTlsUpgrade, azureConnectionLimit, AZ_HOST_RE, contractFile, PROVIDERS, azureHost, azureDatabaseFor, PS_ANYCAST_HOST, PS_DEFAULT_REGION, psUpgradePlacement } from '../onboard.mjs';
 import { existsSync } from 'node:fs';
 import { derivePlacement, placementFromHost, checkDbName, deriveAccount, deriveOrg, PS_REGION_PLACEMENT } from '../derive.mjs';
 
@@ -1487,6 +1487,22 @@ await ok('#3112: a config whose host is different on the last read throws, and t
   await rm(dir, { recursive: true, force: true });
   return /origin host changed during the run/.test(m || '') && !wrote && gets === 4;
 });
+
+// pagefeather#3250 N-new-3: a failed --check is the RETURN value of main (1), not a side effect on the process, so the shell's
+// --json envelope for `db create <provider> --preflight` says code 1 and ok false, not code 0.
+await ok('a failed --check returns 1 from main and leaves process.exitCode alone', async () => {
+  const realFetch = globalThis.fetch, realLog = console.log, realErr = console.error, realExit = process.exitCode;
+  let code;
+  globalThis.fetch = async () => ({ status: 401, ok: false, text: async () => '{"success":false,"result":null,"errors":[]}' });
+  console.log = () => {}; console.error = () => {};
+  process.exitCode = undefined;
+  let touched;
+  try { code = await main(['azure', '--check'], { PATH: process.env.PATH, AZ_MYSQL_HOST: AZ_HOST, CLOUDFLARE_API_TOKEN: 'TOKEN', CLOUDFLARE_ACCOUNT_ID: 'ACCT' }); touched = process.exitCode; }
+  finally { globalThis.fetch = realFetch; console.log = realLog; console.error = realErr; process.exitCode = realExit; }
+  return code === 1 && touched === undefined;
+});
+// pagefeather#3250 D-4: the program door answers 0, 2 (a refusal) or 1, the codes it had before the shell ran it.
+await ok('doorExitCode maps 0 to 0, 2 to 2 and anything else to 1', () => [[0, 0], [undefined, 0], [2, 2], [1, 1], [3, 1], [130, 1], [255, 1]].every(([from, to]) => doorExitCode(from) === to));
 
 console.log(fail === 0 ? `all passed (${pass})` : `${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

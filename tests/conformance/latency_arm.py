@@ -106,8 +106,51 @@ def run_child(env, timeout):
     return p.returncode, out[:MAX_OUT]
 
 
+def _last_json(text, pred):
+    """The last line of `text` that is a JSON object and passes `pred`, as a dict, or None."""
+    got = None
+    for x in text.splitlines():
+        if x.startswith("{"):
+            try:
+                o = json.loads(x)
+            except ValueError:
+                continue
+            if isinstance(o, dict) and pred(o):
+                got = o
+    return got
+
+
+def drops_from(result):
+    """The pages load.py left out of the profile (#3318): {label: status word}, from its `plain-probe` line. Read also when load.py ended with an error, because it prints the line before it
+    stops for want of any page that answered 2xx. A line that is not of the closed shape gives None: the step is then not measured, the pages are never guessed."""
+    if not result:
+        return {}
+    o = _last_json(result[1].decode("utf-8", "replace"), lambda o: o.get("@event") == "plain-probe")
+    if o is None:
+        return {}
+    kept, dropped = o.get("kept"), o.get("dropped")
+    if not isinstance(kept, list) or not isinstance(dropped, dict) or any(k not in L.PATH_LABELS for k in kept):
+        return None
+    out = {}
+    for lb, c in dropped.items():
+        if lb not in L.PATH_LABELS or lb in kept:
+            return None
+        word = "EXC" if c == "EXC" else str(c) if type(c) is int and 100 <= c <= 599 else None
+        if word is None or not L._DROP.fullmatch("drop %s %s" % (lb, word)):
+            return None
+        out[lb] = word
+    return out
+
+
 def cell_from(result):
     """The six integers of one step from the output of load.py, or None. Never a clamp: a number that fails the rules of the row form gives no cell."""
+    got = parse_cell(result)
+    return None if got is None else got[0]
+
+
+def parse_cell(result):
+    """(the six integers, {label: 4xx count}) of one step, or None. The counts per page are the ones load.py made by the label of each request; they must add up to the 4xx of the cell
+    (every request of this profile is a browse request, so no 4xx is left without a page), and a label outside PATH_LABELS gives no cell (#3318)."""
     if not result or result[0] != 0:
         return None
     last = [x for x in result[1].decode("utf-8", "replace").splitlines() if x.startswith("{")]
@@ -115,6 +158,7 @@ def cell_from(result):
         step = json.loads(last[-1])["steps"][0]
         req, status, ans = step["requests"], step["status"], step["answered"]
         n, p50, p95 = ans["n"], ans["p50"], ans["p95"]
+        p4 = step["p4xx"]
     except (IndexError, KeyError, TypeError, ValueError):
         return None
     if type(req) is not int or not isinstance(status, dict) or type(n) is not int or n < 1 or not isinstance(p50, (int, float)) or not isinstance(p95, (int, float)):
@@ -129,25 +173,43 @@ def cell_from(result):
     ok2 = sum(v for k, v in codes.items() if k.isdigit() and 200 <= int(k) <= 299)
     if ok2 < 1:   # a site that answers no 2xx is down or not the site: its error times are not latency
         return None
+    if not isinstance(p4, dict) or any(k not in L.PATH_LABELS or type(v) is not int or v < 0 for k, v in p4.items()) or sum(p4.values()) != e4:
+        return None
     vals = [int(round(p50 * 1000)), int(round(p95 * 1000)), req, e4, e5, codes.get("EXC", 0)]
-    return None if L._cell_ok(vals) == "PARSE" else vals
+    return None if L._cell_ok(vals) == "PARSE" else (vals, dict(p4))
 
 
 def measure(base, out_path, runner=None, woo="0"):
-    """The six steps, one at a time. Appends a `cell` line after each measured step, and one `state ARM_FAILED` line at the end when any step gave no cell.
-    Returns True when all six are measured. `runner(env, timeout)` is a seam for the tests; the arm passes none."""
+    """The six steps, one at a time. Appends a `cell` line after each measured step. At the end it appends one `p4xx <label> <n>` line for every page a measured step asked (the 4xx answers of
+    that page, over the measured cells), one `drop <label> <status>` line for every page a step left out of the profile because it did not answer 2xx (#3318), and one `state ARM_FAILED`
+    line when any step gave no cell. A dropped page is named, never hidden. Returns True when all six are measured. `runner(env, timeout)` is a seam for the tests; the arm passes none."""
     runner = runner or run_child
     ok = True
+    p4, drops = {}, {}
     fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
     try:
         for route, clients in L.cells():
-            vals = cell_from(runner(child_env(base, route, clients, woo), L.STEP_TIMEOUT_S))
-            if vals is None:
+            res = runner(child_env(base, route, clients, woo), L.STEP_TIMEOUT_S)
+            dr = drops_from(res)
+            got = parse_cell(res) if dr is not None else None
+            if dr:
+                for lb, w in dr.items():
+                    drops.setdefault(lb, w)
+            if got is None:
                 ok = False
                 print("latency_arm: cell %s %d not measured" % (route, clients))
                 continue
+            vals, p4step = got
+            for lb, n in p4step.items():
+                p4[lb] = p4.get(lb, 0) + n
             os.write(fd, ("cell %s %d %d %d %d %d %d %d\n" % ((route, clients) + tuple(vals))).encode("ascii"))
             print("latency_arm: cell %s %d measured" % (route, clients))
+        for lb in L.PATH_LABELS:
+            if lb in p4:
+                os.write(fd, ("p4xx %s %d\n" % (lb, p4[lb])).encode("ascii"))
+        for lb in L.PATH_LABELS:
+            if lb in drops:
+                os.write(fd, ("drop %s %s\n" % (lb, drops[lb])).encode("ascii"))
         if not ok:
             os.write(fd, b"state ARM_FAILED\n")
     finally:

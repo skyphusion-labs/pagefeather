@@ -5,7 +5,7 @@
 // The machine contract (pagefeather#3203): with --json stdout holds ONE object {schema:1, ok, code, command, site, result,
 // error:{kind,message}} and every human line goes to stderr; without a TTY nothing prompts; a credential comes from the
 // environment, a mode 600 file or a profile; --state names the state dir; a site lock refuses with exit 2 kind "locked".
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { scrubError, scrubText } from './scrub.mjs';
 import {
@@ -34,8 +34,11 @@ export async function machine(command, argv, env, io, body) {
     if (code !== 0) error = { kind: kindOfExit(code), message: `the command ended with exit code ${code}` };
   } catch (e) {
     if (!json) { // the shell scrubs with the caller env; the effective env (a token read from a file) is scrubbed here
-      if (e instanceof Error) { try { e.message = scrubText(String(e.message), eff()); } catch { /* a read-only message */ } }
-      throw e;
+      // Whatever was thrown (an Error, a frozen Error, a string, a plain object) leaves as a NEW Error that holds the scrubbed
+      // text and the old exit code and kind, so the rethrow never fails open (pagefeather#3250 N-a).
+      const out = Object.assign(new Error(scrubError(e, eff())), { exitCode: e?.exitCode });
+      if (e instanceof SiteError) { out.kind = e.kind; Object.setPrototypeOf(out, SiteError.prototype); }
+      throw out;
     }
     code = exitOf(e?.exitCode);
     const message = scrubError(e, eff());
@@ -46,20 +49,58 @@ export async function machine(command, argv, env, io, body) {
   return code;
 }
 
+// A token file is opened ONCE: the checks and the read use the same open file, so the file cannot be swapped between them
+// (pagefeather#3250 N5). fsx is for tests.
+export function readTokenFile(file, fsx = { openSync, fstatSync, readFileSync, closeSync }) {
+  const path = resolve(file);
+  let fd;
+  try { fd = fsx.openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)); } catch { fail('auth', `The token file ${path} cannot be read. Nothing was run.`); }
+  try {
+    const st = fsx.fstatSync(fd);
+    if (!st.isFile() || (st.mode & 0o077) !== 0) fail('auth', `The token file ${path} must be a regular file with mode 600. Nothing was run.`);
+    return String(fsx.readFileSync(fd, 'utf8')).trim();
+  } finally { fsx.closeSync(fd); }
+}
+
 // The Cloudflare credential: the environment, or a mode 600 file, or a profile (the edge refuses when none is set). One source only.
 function cloudflareEnv(env, shell, ctx) {
   const out = { ...env };
   if (shell.tokenFile !== undefined) {
     if (env.CLOUDFLARE_API_TOKEN) fail('usage', 'CLOUDFLARE_API_TOKEN is set and --cloudflare-token-file is given. Use one credential source. Nothing was run.');
     if (shell.profile !== undefined) fail('usage', '--profile and --cloudflare-token-file are both given. Use one credential source. Nothing was run.');
-    const path = resolve(shell.tokenFile);
-    let st;
-    try { st = statSync(path); } catch { fail('auth', `The token file ${path} cannot be read. Nothing was run.`); }
-    if (!st.isFile() || (st.mode & 0o077) !== 0) fail('auth', `The token file ${path} must be a regular file with mode 600. Nothing was run.`);
-    out.CLOUDFLARE_API_TOKEN = readFileSync(path, 'utf8').trim();
+    out.CLOUDFLARE_API_TOKEN = readTokenFile(shell.tokenFile);
   }
   ctx.env = out;
   return out; // a missing credential is refused by the edge, at the place and with the text it always had; machine() names it kind "auth\"
+}
+
+// No --edge: the record is looked up in the --state dir, and then in the default one. A --state that is a run directory (a run-dir
+// edge keeps its records in the default dir, and --state IS the run dir) is not a state dir: when it fails the state dir checks,
+// the default dir is read, and if that has no record the refusal says so (pagefeather#3250 N-new-2).
+function recordWithoutEdge(site, state) {
+  if (state === undefined) return readRecord(stateDirOf(undefined), site);
+  try {
+    return readRecord(stateDirOf(state), site) ?? readRecord(stateDirOf(undefined), site);
+  } catch (e) {
+    if (!(e instanceof SiteError) || e.kind !== 'refused' || !/state directory/.test(e.message)) throw e;
+    const rec = readRecord(stateDirOf(undefined), site);
+    if (rec) return rec;
+    throw Object.assign(e, { message: `${e.message.replace(/ Nothing was run\.$/, '')} If ${state} is the run directory of a Bunny, Azion, FastEdge or Wasmer site, add --edge <edge>. Nothing was run.` });
+  }
+}
+
+// What may be recorded as the database reference: a Hyperdrive id, a path or a provider name. A DSN or a URL never is (#3250 N2).
+const looksLikeDsn = (v) => /^[a-z][a-z0-9+.-]*:\/\//i.test(v) || /[^/\s]+:[^/\s]*@[^/\s]/.test(v);
+function checkAttachShape(edge, attach) {
+  if (attach === undefined) return;
+  if (looksLikeDsn(attach)) fail('usage', '--attach takes a reference (a Hyperdrive id or the path of a config file), never a connection string. Put the connection in the file or the environment. Nothing was run.');
+}
+
+// The database reference the record keeps: what the edge accepted, and only if it has the shape of a reference (#3250 N2).
+function dbRef(edge, shell) {
+  if (shell.attach === undefined) return shell.create;
+  if (looksLikeDsn(shell.attach) || (CLOUDFLARE_EDGES.includes(edge) && !/^[0-9a-f]{32}$/.test(shell.attach))) return undefined;
+  return RUN_DIR_EDGES.includes(edge) ? resolve(shell.attach) : shell.attach;
 }
 
 const refsOf = (edge, shell, rest, env) => {
@@ -69,7 +110,12 @@ const refsOf = (edge, shell, rest, env) => {
     else if (shell.profile !== undefined) refs.cloudflare = `profile:${shell.profile}`;
     else if (env.CLOUDFLARE_API_TOKEN) refs.cloudflare = 'env:CLOUDFLARE_API_TOKEN';
   }
-  for (let i = 0; i < rest.length - 1; i++) if (Object.hasOwn(FILE_FLAGS, rest[i])) refs[FILE_FLAGS[rest[i]]] = `file:${resolve(rest[i + 1])}`;
+  for (let i = 0; i < rest.length; i++) {
+    const eq = rest[i].startsWith('--') ? rest[i].indexOf('=') : -1; // --x-file=path is the same flag as --x-file path (pagefeather#3250 N3)
+    const name = eq > 0 ? rest[i].slice(0, eq) : rest[i];
+    const value = eq > 0 ? rest[i].slice(eq + 1) : rest[i + 1];
+    if (Object.hasOwn(FILE_FLAGS, name) && value) refs[FILE_FLAGS[name]] = `file:${resolve(value)}`;
+  }
   if (edge === 'wasmer' && env.WASMER_TOKEN) refs.wasmer = 'env:WASMER_TOKEN';
   return refs;
 };
@@ -98,7 +144,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     let edge = shell.edge;
     let rec = null;
     if (site) {
-      rec = edge ? readRecord(recDir(edge), site) : (readRecord(stateDirOf(shell.state), site) ?? (shell.state ? readRecord(stateDirOf(undefined), site) : null));
+      rec = edge ? readRecord(recDir(edge), site) : recordWithoutEdge(site, shell.state);
       if (rec && edge && rec.edge !== edge) fail('refused', `${site} is a ${rec.edge} site (its record says so), not ${edge}. Nothing was run.`);
       if (rec?.runDir && shell.state !== undefined && resolve(shell.state) !== rec.runDir) fail('refused', `${site} has its run directory recorded as ${rec.runDir}; --state names ${resolve(shell.state)}. Nothing was run.`);
       edge ??= rec?.edge;
@@ -113,7 +159,12 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
     if (shell.tokenFile !== undefined && edge !== 'azion' && !CLOUDFLARE_EDGES.includes(edge)) fail('usage', `--cloudflare-token-file is not a ${edge} flag. Nothing was run.`);
     if (shell.profile !== undefined && edge !== 'cloudflare') fail('unsupported', `--profile (a browser session) works with --edge cloudflare list and add. Nothing was run.`);
     let { command, argv: legacy } = toLegacy({ edge, verb, sub, site, shell, rest: p.rest }, runDir);
-    if (edge === 'azion' && shell.tokenFile !== undefined) legacy = [...legacy, '--cloudflare-token-file', shell.tokenFile];
+    checkAttachShape(edge, shell.attach); // after the grammar's own checks, before anything runs or is recorded
+    if (edge === 'azion' && shell.tokenFile !== undefined) {
+      legacy = [...legacy, '--cloudflare-token-file', shell.tokenFile];
+      // The azion code reads this file itself; the token is read here too, only so the scrub knows it (pagefeather#3250).
+      ctx.env = { ...env, CLOUDFLARE_API_TOKEN: readTokenFile(shell.tokenFile) };
+    }
     const cenv = CLOUDFLARE_EDGES.includes(edge) ? cloudflareEnv(env, shell, ctx) : env;
     if (shell.preflight && !CLOUDFLARE_EDGES.includes(edge)) fail('unsupported', `--preflight reads the Cloudflare account; ${edge} has no preflight. Nothing was run.`);
     const exec = async () => {
@@ -126,7 +177,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
         const lines = [];
         const rio = verb === 'list' && edge === 'cloudflare' ? { ...cio, out: (m) => { lines.push(String(m)); cio.out(m); } } : cio;
         code = exitOf(await runner(shell.profile !== undefined ? ['--profile', shell.profile, ...legacy] : legacy, cenv, rio));
-        if (code === 0 && verb === 'list' && edge === 'cloudflare') rebuild(dir, lines);
+        if (code === 0 && verb === 'list' && edge === 'cloudflare') await rebuild(dir, lines);
       }
       code = exitOf(code);
       if (shell.preflight || !site) return code;
@@ -134,7 +185,7 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
         const db = shell.db ?? DEFAULT_DB;
         writeRecord(dir, {
           schema: 1, site, edge,
-          db: db === 'sqlite' ? { engine: 'sqlite' } : { engine: 'mysql', mode: shell.attach !== undefined ? 'attach' : 'create', ref: shell.attach !== undefined && RUN_DIR_EDGES.includes(edge) ? resolve(shell.attach) : (shell.attach ?? shell.create) },
+          db: db === 'sqlite' ? { engine: 'sqlite' } : { engine: 'mysql', mode: shell.attach !== undefined ? 'attach' : 'create', ref: dbRef(edge, shell) },
           ...(runDir ? { runDir } : {}),
           credentials: refsOf(edge, shell, p.rest, cenv),
         });
@@ -145,12 +196,18 @@ export async function siteMain(argv, env, io, { load = loadEdge } = {}) {
   });
 }
 
-// `site list` on a Cloudflare account: a missing record is made from the account, an existing one is never touched.
-function rebuild(dir, lines) {
+// `site list` on a Cloudflare account: a missing record is made from the account, an existing one is never touched. Each record is
+// made under the site's own lock (a site that another command holds is skipped: that command writes its own record).
+async function rebuild(dir, lines) {
   for (const line of lines) {
     const m = /^([a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?)\t(wp|a)$/.exec(line);
     if (!m || readRecord(dir, m[1])) continue;
-    writeRecord(dir, { schema: 1, site: m[1], edge: 'cloudflare', db: { engine: m[3] === 'wp' ? 'sqlite' : 'mysql' }, credentials: {} });
+    try {
+      await withLock(dir, m[1], async () => {
+        if (readRecord(dir, m[1])) return;
+        writeRecord(dir, { schema: 1, site: m[1], edge: 'cloudflare', db: { engine: m[3] === 'wp' ? 'sqlite' : 'mysql' }, credentials: {} });
+      });
+    } catch (e) { if (!(e instanceof SiteError && e.kind === 'locked')) throw e; }
   }
 }
 

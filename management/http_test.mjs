@@ -100,3 +100,22 @@ test('status checks site grants before execution and describes its response', as
   assert.equal(calls, 1);
   assert.equal(openapi().components.schemas.SiteStatus.properties.cli.properties.schema.const, 1);
 });
+
+test('real store rechecks removed grants and rejects tenant grants on site routes', async () => {
+  const auth = sqliteStore(':memory:');
+  try {
+    auth.db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+    auth.db.exec("INSERT INTO tenants VALUES ('t'); INSERT INTO principals VALUES ('t','p'); INSERT INTO sites VALUES ('t','s'); INSERT INTO grants VALUES ('t','p','s','operations.read')");
+    const { token, digest } = issueToken();
+    auth.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(digest, 't', 'p', Date.now() + 10000);
+    const handler = managementHandler({ auth, operations: { historyPage: () => ({ operations: [], nextCursor: null }) } });
+    const call = () => handler(new Request('http://localhost/api/v1/tenants/t/sites/s/operations', {
+      headers: { authorization: 'Bearer ' + token },
+    }));
+    assert.equal((await call()).status, 200);
+    auth.db.exec("DELETE FROM grants WHERE tenant = 't' AND principal = 'p'");
+    assert.equal((await call()).status, 403);
+    auth.db.exec("INSERT INTO grants VALUES ('t','p',NULL,'operations.read')");
+    assert.equal((await call()).status, 403);
+  } finally { auth.close(); }
+});

@@ -878,6 +878,8 @@ jobs:
           bash tests/conformance/vps-collect-test.sh
           python3 -I tests/conformance/redact-test.py
           python3 -I tests/conformance/scan-test.py
+          python3 -I tests/conformance/boxlog/contract_test.py
+          python3 -I tests/conformance/boxlog_ship_test.py
           python3 -I tests/conformance/scan.py control
       - name: Conformance box job, offline (#759)
         # tests/conformance/box-job-test.sh, split out of the step above and below it, same command, same place in the order (#2635): it is 210 to 300 s of the old step.
@@ -944,6 +946,7 @@ jobs:
         # The rest of the old "Conformance content and runner" step, after box-job-test.sh, in the same order (#2635).
         run: |
           bash tests/conformance/vps-gb-browsers-test.sh
+          bash tests/conformance/vps-pw-cut-test.sh
           python3 -I tests/conformance/runner_test.py
           python3 -I tests/conformance/matrix_test.py
           python3 -I tests/conformance/gaps_test.py

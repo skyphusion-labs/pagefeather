@@ -8,12 +8,12 @@ test('SQLite grants, expiry and revocation', async () => {
   const store = sqliteStore(':memory:');
   try {
     store.db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
-    store.db.exec("INSERT INTO tenants VALUES ('a'), ('b'); INSERT INTO principals VALUES ('a','p'); INSERT INTO sites VALUES ('a','s'); INSERT INTO grants VALUES ('a','p','s','read')");
+    store.db.exec("INSERT INTO tenants VALUES ('a'), ('b'); INSERT INTO principals VALUES ('a','p'); INSERT INTO sites VALUES ('a','s'); INSERT INTO grants VALUES ('a','p','s','operations.read')");
     const { token, digest } = issueToken();
     store.db.prepare('INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)').run(digest, 'a', 'p', 100);
-    const request = { tenant: 'a', site: 's', action: 'read' };
+    const request = { tenant: 'a', site: 's', action: 'operations.read' };
     assert.equal((await authorize(store, token, request, 99)).allowed, true);
-    for (const changed of [{ tenant: 'b' }, { site: 'other' }, { action: 'write' }]) {
+    for (const changed of [{ tenant: 'b' }, { site: 'other' }, { action: 'sites.write' }]) {
       assert.equal((await authorize(store, token, { ...request, ...changed }, 99)).kind, 'forbidden');
     }
     assert.equal((await authorize(store, token, request, 100)).kind, 'unauthenticated');

@@ -8,8 +8,10 @@ The file has two line shapes and nothing else:
 
     cell <route> <clients> <p50 ms> <p95 ms> <requests> <4xx> <5xx> <timeouts>      one per measured cell
     state <ARM_TIMEOUT|ARM_FAILED>                                                   at most once: why the cells it lacks are missing
+    p4xx <label> <count>                                                             at most once per label: the 4xx answers of that page over the measured cells (#3318)
+    drop <label> <status|EXC>                                                        at most once per label: a page the profile did NOT measure, and what it answered (#3318)
 
-Each line is read by ONE fullmatch regex. A line of any other shape, a blank line, a CR, a tab or a byte over 126 refuses the whole file (code PARSE for every cell).
+A label is one word of PATH_LABELS, a constant of this repo, never text from the site. Each line is read by ONE fullmatch regex. A line of any other shape, a blank line, a CR, a tab or a byte over 126 refuses the whole file (code PARSE for every cell).
 A cell line with a bad number makes that one cell PARSE. A cell named twice is PARSE (never "last wins"). No number is repaired or clamped.
 Every expected cell has a result: a number, or `not measured` with a code of the closed list in latency_rows.CODES (MUST 29). Nothing is copied from an older run.
 Stdlib only; runs under `python3 -I`.
@@ -38,13 +40,18 @@ LOAD_SECONDS = STEP_S * len(ROUTES) * len(CLIENTS)   # 360 s of load; the arm bo
 #   uncached : LOAD_MODE=nocache, a unique ?nocache= on every request: the page cache is bypassed and the request reaches PHP and the database.
 ROUTE_MODE = {"browse": "cached-sbjs", "cached": "cached", "uncached": "nocache"}
 FIXED_ENV = (("SETUP", "0"), ("BUYERS", "0"), ("ADMINS", "0"), ("CLEANUP", "0"),
-             ("SECONDS", str(STEP_S)), ("MAX_REQUESTS", str(REQ_CEILING)))   # no login, no cart, no checkout, no admin page; ERRLOG and ADMIN_PASSWORD stay unset
+             ("SECONDS", str(STEP_S)), ("MAX_REQUESTS", str(REQ_CEILING)),
+             ("PLAIN_PROBE", "1"))   # no login, no cart, no checkout, no admin page; ERRLOG and ADMIN_PASSWORD stay unset
 ENV_NAMES = frozenset({"PATH", "B", "LEVELS", "LOAD_MODE", "WOO"} | {k for k, _ in FIXED_ENV})   # the whole environment of a load.py child (MUST 5)
 
 BOX_CODES = ("ARM_TIMEOUT", "ARM_FAILED")           # what a box may say for itself
 _INT = re.compile(r"0|[1-9][0-9]{0,5}", re.ASCII)
 _CELL = re.compile(r"cell (browse|cached|uncached) (1|100)((?: [\x21-\x7e]{1,20}){6})", re.ASCII)
 _STATE = re.compile(r"state (ARM_TIMEOUT|ARM_FAILED)", re.ASCII)
+PATH_LABELS = ("home", "p1", "page2", "search", "cat", "feed", "shop", "product")   # tests/load/load.py PLAIN_LABELS and WOO_LABELS (a test compares)
+_LBL = "(" + "|".join(PATH_LABELS) + ")"
+_P4XX = re.compile(r"p4xx " + _LBL + r" (0|[1-9][0-9]{0,5})", re.ASCII)
+_DROP = re.compile(r"drop " + _LBL + r" ([1-5][0-9]{2}|EXC)", re.ASCII)
 _FIELDS = ("p50", "p95", "requests", "e4xx", "e5xx", "timeouts")
 
 
@@ -69,18 +76,28 @@ def _cell_ok(vals):
     return LR.MEASURED
 
 
+def no_paths():
+    return {"p4xx": {}, "drop": {}}
+
+
 def read_box(data):
     """data: the bytes of latency.txt, or None when the box shipped none. Returns {(route, clients): {"state", "v"}} for EVERY expected cell.
     `v` is six ints for MEASURED and [] for every other state."""
+    return read_all(data)[0]
+
+
+def read_all(data):
+    """(cells, paths): the cells of read_box and the page lines (#3318): {"p4xx": {label: count}, "drop": {label: status}}. A file that is refused as a whole has no paths either."""
     if data is None or len(data) == 0:
-        return not_measured("ARM_NOT_RUN")
+        return not_measured("ARM_NOT_RUN"), no_paths()
     if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_FILE:
-        return not_measured("PARSE")
+        return not_measured("PARSE"), no_paths()
     data = bytes(data)
     if data[-1:] != b"\n" or any(b < 32 and b != 10 or b > 126 for b in data):
-        return not_measured("PARSE")
+        return not_measured("PARSE"), no_paths()
     lines = data.decode("ascii").split("\n")[:-1]
     got, dup, state = {}, set(), None
+    paths = no_paths()
     for ln in lines:
         m = _CELL.fullmatch(ln)
         if m:
@@ -95,7 +112,14 @@ def read_box(data):
         if s and state is None:
             state = s.group(1)
             continue
-        return not_measured("PARSE")   # a line of no shape, an unasked cell, or a second state line refuses the whole file (MUST 20)
+        pm, dm = _P4XX.fullmatch(ln), _DROP.fullmatch(ln)
+        if pm and pm.group(1) not in paths["p4xx"]:
+            paths["p4xx"][pm.group(1)] = int(pm.group(2))
+            continue
+        if dm and dm.group(1) not in paths["drop"]:
+            paths["drop"][dm.group(1)] = dm.group(2)
+            continue
+        return not_measured("PARSE"), no_paths()   # a line of no shape, an unasked cell, a second state line or a page named twice refuses the whole file (MUST 20)
     miss = state or "ARM_FAILED"      # a file with cells missing and no word says: the arm ended without finishing
     out = {}
     for key in cells():
@@ -110,14 +134,30 @@ def read_box(data):
             out[key] = {"state": st, "v": vals if st == LR.MEASURED else []}
         else:
             out[key] = {"state": miss, "v": []}
-    return out
+    if not paths_ok(paths, [x["v"] for x in out.values() if x["state"] == LR.MEASURED]):
+        return not_measured("PARSE"), no_paths()   # more 4xx named by page than the cells count is a file that disagrees with itself
+    return out, paths
 
 
-def verdict(cell_map):
+def paths_ok(paths, measured):
+    """The page lines of a verdict (#3318): only the closed labels, counts in range, drop words of the closed shape, and the 4xx counted by page
+    not above the 4xx the measured cells count (`measured`: the six-int lists of the MEASURED cells; the 4xx column is index 3)."""
+    if not isinstance(paths, dict) or set(paths) != {"p4xx", "drop"} or not isinstance(paths["p4xx"], dict) or not isinstance(paths["drop"], dict):
+        return False
+    for lb, n in paths["p4xx"].items():
+        if lb not in PATH_LABELS or type(n) is not int or n < 0 or n > 999999:
+            return False
+    for lb, w in paths["drop"].items():
+        if lb not in PATH_LABELS or not isinstance(w, str) or _DROP.fullmatch("drop %s %s" % (lb, w)) is None:
+            return False
+    return sum(paths["p4xx"].values()) <= sum(v[3] for v in measured)
+
+
+def verdict(cell_map, paths=None):
     """The latency verdict of one box: a code from the closed list (MEASURED when all six cells are numbers, else the first cell's code) and the six cells as a list."""
     lst = [{"r": r, "c": c, "s": cell_map[(r, c)]["state"], "v": list(cell_map[(r, c)]["v"])} for (r, c) in cells()]
     code = next((x["s"] for x in lst if x["s"] != LR.MEASURED), LR.MEASURED)
-    return {"code": code, "cells": lst}
+    return {"code": code, "cells": lst, "paths": paths if paths is not None else no_paths()}
 
 
 def box_verdict(deadline=False, scan="release", files=None):
@@ -129,12 +169,15 @@ def box_verdict(deadline=False, scan="release", files=None):
     files = files or {}
     if files.get("latency.big"):
         return verdict(not_measured("PARSE"))
-    return verdict(read_box(files.get(FILE_NAME)))
+    cells_, paths = read_all(files.get(FILE_NAME))
+    return verdict(cells_, paths)
 
 
 def verdict_ok(v):
     """A stored verdict (collect state) is well formed: the closed code, the six cells in order, numbers only for MEASURED and in range."""
-    if not isinstance(v, dict) or set(v) != {"code", "cells"} or not isinstance(v["cells"], list) or len(v["cells"]) != len(cells()):
+    if isinstance(v, dict) and "paths" in v and not paths_ok(v["paths"], [x["v"] for x in v["cells"] if isinstance(x, dict) and x.get("s") == LR.MEASURED and isinstance(x.get("v"), list) and len(x["v"]) == 6 and all(type(n) is int for n in x["v"])] if isinstance(v.get("cells"), list) else []):
+        return False
+    if not isinstance(v, dict) or set(v) - {"paths"} != {"code", "cells"} or not isinstance(v["cells"], list) or len(v["cells"]) != len(cells()):
         return False
     for x, (r, c) in zip(v["cells"], cells()):
         if not isinstance(x, dict) or set(x) != {"r", "c", "s", "v"} or x["r"] != r or x["c"] != c or not isinstance(x["v"], list):
