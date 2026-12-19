@@ -698,7 +698,7 @@ ok "MUTANT the total check removed: 214 tests on wc passes as measured" "$([ "$(
 mutate "$here/box-job.sh" "$T/m/v4.sh" '[ $sm = 0 ] || jobfail "arm $label summarize exit $sm"' '[ $sm = 0 ] || :'
 R=$T/m-v4; v "$R" wc 229 1 0 3 1; vrun "$R" "$T/m/v4.sh" SITE_KIND=a
 ok "MUTANT a failed summarize is not a failure: rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/m/v5.sh" '  for a in $ARMS; do case $a in serial|cache|import|upgrade) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done
+mutate "$here/box-job.sh" "$T/m/v5.sh" '  for a in $ARMS; do case $a in serial|cache|import|upgrade|latency) ;; *) [ -s "$O/report-$a.json" ] || jobfail "arm $a: no report";; esac; done   # latency is no verdict arm: its failure is its own state in latency.txt (TM-LT1218 MUST 22)
 ' ''
 R=$T/m-v5; v "$R" wc 229 1 0 0 1 "wc wc-api"; vrun "$R" "$T/m/v5.sh" SITE_KIND=a
 ok "MUTANT the requested-arm report check removed: a requested arm with no report ends rc 0" "$([ "$(cat "$R/rc")" = 0 ] && echo 0 || echo 1)"
@@ -708,6 +708,41 @@ vtot b-dosql wc-api 244 0; vtot a wc-api 214 0; vtot approach-a wc-api 214 0; vt
 mutate "$here/box-job.sh" "$T/m/tot.sh" 'if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 244; else echo 214; fi' 'if [ "$2" = b-dosql ] || [ "$2" = paid-dosql ]; then echo 214; else echo 244; fi'
 R=$T/m-t; v "$R" wc-api 244 1 0 0 1; vrun "$R" "$T/m/tot.sh" SITE_KIND=b-dosql
 ok "MUTANT the wc-api totals swapped (214 and 244): b-dosql with 244 tests is now a MISMATCH (the test can go red)" "$([ "$(cat "$R/rc")" = 22 ] && echo 0 || echo 1)"
+
+echo "-- lt1218 #2996 (ernst review of #3014 F2): the latency arm in the job: ships latency.txt (MUST 17), a hang ends ARM_TIMEOUT with rc 0 (MUST 8), the arm never fails the job (MUST 22)"
+latbody() {  # latbody <root> <ok|fail|sleep>: a stand-in latency_arm.py (the real latency_arm_run runs it through tmo and env -i), then job_verdict
+  local r=$1 mode=$2
+  mkdir -p "$r/fakec"
+  cat > "$r/fakec/latency_arm.py" <<EOT
+import sys, time
+a = sys.argv[1:]
+out = a[a.index("--out") + 1]
+if "$mode" == "sleep":
+    time.sleep(60)
+if "$mode" == "fail":
+    sys.exit(3)
+open(out, "w").write("cell browse 1 note $SEED\\nstate MEASURED\\n")
+EOT
+  cat > "$r/body.sh" <<'EOT'
+. "$BOX_ROOT/latrun.src"
+. "$BOX_ROOT/jv.src"
+ARMS=latency; SUB=s; C=$BOX_ROOT/fakec; ADDED=" $SITE_WP"; ADDOK=" $SITE_WP"; LATENCY_SITE_READY=1   # the wp site was added: the trap reads its 5 outputs (the tfvals of mkroot) and removes it
+tmo() { if [ "$1" = -k ]; then shift 3; timeout -k 1 2 "$@"; else timeout "$@"; fi; }   # the box tmo, but the arm call (tmo -k 30 900) is cut to 2 s; every other call (the finalize reads) is the real one
+latency_arm_run
+job_verdict
+EOT
+}
+latrun() { local R=$1 mode=$2 sc=${3:-$here/box-job.sh}; mkroot "$R" "$here"; latbody "$R" "$mode"; fn "$sc" latency_arm_run > "$R/latrun.src"; fn "$sc" job_verdict > "$R/jv.src"; run "$R" "$sc"; }
+R=$T/lat-ok; latrun "$R" ok
+ok "latency: a job with latency in ARMS ends rc 0, ships latency.txt, 0 canaries in out, tar and box.log (the canary in the arm output was redacted)" "$(mkdir -p "$R/x" && tar -xzf "$R/out/out.tgz" -C "$R/x" && [ "$(cat "$R/rc")" = 0 ] && [ -s "$R/out/latency.txt" ] && [ -s "$R/x/latency.txt" ] && grep -q 'state MEASURED' "$R/out/latency.txt" && ! leak "$R/x" "$R/out" "$R/box.log" && grep -q 'finalize start (job rc 0)' "$R/out/job.log" && echo 0 || echo 1)"
+R=$T/lat-sleep; latrun "$R" sleep
+ok "MUST 8: a sleeping arm is killed, latency.txt says state ARM_TIMEOUT, the job ends rc 0 and the finalize ran to its end" "$([ "$(cat "$R/rc")" = 0 ] && [ "$(cat "$R/out/latency.txt")" = "state ARM_TIMEOUT" ] && grep -Eq 'arm latency_exit:(124|137)' "$R/out/job.log" && grep -q 'finalize start (job rc 0)' "$R/out/job.log" && [ -s "$R/out/out.tgz" ] && [ ! -s "$R/jobfail.txt" ] && echo 0 || echo 1)"
+R=$T/lat-fail; latrun "$R" fail
+ok "MUST 22: an arm that exits 3 gives state ARM_FAILED and the job ends rc 0, no jobfail line" "$([ "$(cat "$R/rc")" = 0 ] && [ "$(cat "$R/out/latency.txt")" = "state ARM_FAILED" ] && [ ! -s "$R/jobfail.txt" ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/m/latjf.sh" '  log "arm latency_exit:$rc window end $(date -u +%FT%TZ)"' '  log "arm latency_exit:$rc window end $(date -u +%FT%TZ)"
+  [ $rc = 0 ] || jobfail "arm latency: exit $rc"'
+R=$T/m-lat-fail; latrun "$R" fail "$T/m/latjf.sh"
+ok "MUTANT the arm calls jobfail on a failed run: the job ends rc 22 (the MUST 22 check can go red)" "$([ "$(cat "$R/rc")" = 22 ] && grep -q 'arm latency: exit 3' "$R/jobfail.txt" && echo 0 || echo 1)"
 
 echo "-- RV-1685 m1, m4: ANY failed or refused MySQL add stops the tier and takes the site down at once (real deploy/wfp/site exits: 2 after its own refusal, 1 when its remove did not finish)"
 removed_once() { [ "$(grep -cx bl1203a "$1/removes" 2>/dev/null)" = 1 ]; }

@@ -1,0 +1,44 @@
+# The latency arm of a conformance round (#2996)
+
+The arm adds latency numbers to a conformance round. It is an arm of four existing jobs (`p-approach-a`, `p-paid-dosql`, `w-kind-a`, `w-b-dosql`), never a job of its own and never part of the upgrade or import jobs. The rules come from the threat model TM-LT1218 (epic #2998). The tests are `tests/conformance/round/latency_test.py` and `tests/conformance/latency_arm_test.py`; each test that answers a MUST has `MUST n:` in its name.
+
+## What the arm sends
+
+After the last suite arm, on one site the job added (see the next section), `tests/conformance/latency_arm.py` runs six steps one after the other: three routes, each with 1 client and 100 clients, 60 s per step (360 s of load). Each step is one run of `tests/load/load.py` with a fixed profile. Every request is an anonymous GET; which pages depends on the tier (next section).
+
+| Route | load.py mode | What it sends |
+| --- | --- | --- |
+| `browse` | `cached-sbjs` | no query buster, plus the order attribution cookies a real browser sends; a cache that varies on the Cookie header misses |
+| `cached` | `cached` | no query buster, no cookie; the page cache may answer |
+| `uncached` | `nocache` | a unique `?nocache=` on every request; the page cache is bypassed and the request reaches PHP and the database |
+
+The profile has no login, no POST, no cart, no checkout and no admin page (`SETUP=0 BUYERS=0 ADMINS=0 CLEANUP=0`, `ERRLOG` unset). Each step stops at 30000 started requests (`MAX_REQUESTS`) or at its seconds, whichever comes first. `load.py` follows no redirect. The ceiling counts the profile's own requests. It does not count the products read (1 request, on the `WOO=1` path) or the `resolve_plain` hops before each `load.py` run (30 at most); those are small and are outside `MAX_REQUESTS`. `load.py` also refuses a product permalink whose path does not start with `/`, and `req()` refuses any URL whose host and port are not those of the target.
+
+The target is built from the site name this job added and the workers subdomain, then held to one regex (`https://<label>.<subdomain>.workers.dev`, first label the site). The child process has a clean environment: the target, the fixed profile and PATH.
+
+## Which site and which pages each tier measures
+
+The arm always sets `WOO` for `load.py` (`0` or `1`, never unset, so the site never decides). `box-job.sh` picks the site from the job's own arms: a job that has a WooCommerce site (the `wc` arm, `SITE_WC`) is measured on that site with `WOO=1`; every other job is measured on `SITE_WP` with `WOO=0`. A `wc` job whose wc site was not added runs no arm (the cells read `ARM_NOT_RUN`); it never falls back to the wp site, which would be other pages under the same tier name.
+
+| Tier | Site | WOO | Pages (anonymous GET) |
+| --- | --- | --- | --- |
+| `p-approach-a` | `SITE_WC` (the WooCommerce store as the wc suite left it) | 1 | home page, shop page, one product page (a purchasable product that is in stock and has no stock limit) |
+| `w-kind-a` | `SITE_WC` (the WooCommerce store as the wc suite left it) | 1 | the same three pages |
+| `p-paid-dosql` | `SITE_WP` (sample store) | 0 | plain WordPress pages: `/`, `/?p=1`, `/?page_id=2`, `/?s=hello`, `/?cat=1`, `/?feed=rss2` |
+| `w-b-dosql` | `SITE_WP` (sample store) | 0 | the same six plain pages |
+
+The arm runs after the last suite arm, so on the two `WOO=1` tiers the store is the one the wc suite has already used (it is not reset), not a fresh install.
+
+The two `WOO=1` tiers need a product the Store API lists as purchasable; if the site has none, `load.py` ends and all six cells read `ARM_FAILED` (an honest "not measured", not a number). The `WOO=0` tiers ask the Store API nothing.
+
+## What ships and what COLLECT does
+
+The box ships one file, `latency.txt`, 4 KiB at most: one `cell <route> <clients> <p50 ms> <p95 ms> <requests> <4xx> <5xx> <timeouts>` line per measured cell and at most one `state ARM_TIMEOUT` or `state ARM_FAILED` line. `round/latency.py` reads it after the output scan released it, one fullmatch regex per line. "Timeouts" counts requests that got no answer (a timeout or a broken connection).
+
+A cell with no valid numbers reads `not measured` with a code (`ARM_NOT_RUN`, `ARM_TIMEOUT`, `ARM_FAILED`, `LOW_SAMPLE`, `PARSE`, `SCAN_HOLD`, `DEADLINE`). COLLECT writes `docs/results/latency/<tag>.md` in the row form of `docs/engineering/latency-rows.md` whenever the round carried the arm. The results PR creates that file (create only: the path must be absent at the head of `main`, and the commit has no `sha`).
+
+## Failure channel and time
+
+The arm never calls `jobfail`. A failed or killed arm leaves a `state` line in `latency.txt`; the suite verdict of the box is the same with and without the arm. The bound is 900 s, written in three places that a test compares: `kinds.ARM_BOUND_S["latency"]`, the `XTRA` term of the budget in `box-job.sh` (and `preflight.py`), and the `tmo -k 30 900` around the arm.
+
+The worst case of one round is 4 jobs x 3 routes x 2 levels x 30000 requests; that number is `kinds.LATENCY_ROUND_REQ_MAX`.

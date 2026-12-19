@@ -29,6 +29,8 @@
 tools/box/
 # read by box-test.py (finalize test, scan.py, redact.py), cf1209-test.py, prebox-test.py; copytree copies the whole directory
 tests/conformance/
+# imported by tests/conformance/round/latency.py (classify.py loads it), which cf1209-test.py reads for the round's totals (#2996)
+tests/ci/latency_rows.py
 # loaded by mr1214-test.py
 tests/load/attrib.py
 # the s2 shell tests, and pc_lib.py, which s2-test.sh imports

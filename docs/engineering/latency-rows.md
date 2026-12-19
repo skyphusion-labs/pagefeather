@@ -54,7 +54,7 @@ A `MEASURED` row with the words, or a code with a number, is refused.
 
 ## What the percentiles cover
 
-p50 and p95 cover answered requests, with any HTTP status. A timeout has no latency. It counts only under Timeouts.
+p50 and p95 cover answered requests, with any HTTP status. A request with no HTTP answer (a timeout or a broken connection) has no latency. It counts only under Timeouts.
 So a fast 500 lowers the percentiles; read the 4xx and 5xx columns with them.
 
 ## What a refusal says

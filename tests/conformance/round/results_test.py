@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -179,6 +180,10 @@ class FakeApi:
             return 200, {"object": {"sha": "b" * 40}}
         if method == "POST" and path.endswith("/git/refs"):
             return 201, {}
+        if method == "GET" and "/git/trees/" in path:
+            return 200, {"tree": [], "truncated": False}   # no `docs` tree yet: the latency run file may be created
+        if method == "GET" and "/contents/docs/results/latency/" in path and "ref=" in path and "conformance-results" not in path:
+            return 404, {}   # create only (TM-LT1218 MUST 15): the file is absent at the head of the base
         if method == "GET" and "/contents/" in path:
             return 200, {"sha": "c" * 40}
         if method == "PUT":
@@ -314,6 +319,40 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         out = R.apply_readme(self.readme, R.apply_rows(self.results, rows))
         self.assertNotEqual(out, self.readme)
         self.assertIn(",#2548 -->", out)
+
+    def run_file_split(self, d, tag="rc1212-b13"):
+        """Moves the rows of one README tag out of docs/results.md into a run file under d/runs/. Returns (results without them, runs dir, base dir). Both dirs hold a copy of the repo's
+        own docs/results/runs/ files, because the README marker may name a run that lives only there (#3133:stock); the base dir lacks only the moved tag."""
+        import shutil
+        rows = [l for l in self.results.split("\n") if l.startswith("| %s " % tag)]
+        self.assertTrue(rows)
+        runs, empty = os.path.join(d, "runs"), os.path.join(d, "empty")
+        real = os.path.join(REPO_ROOT, "docs", "results", "runs")
+        shutil.copytree(real, runs)
+        shutil.copytree(real, empty)
+        with open(os.path.join(runs, "1212-%s.md" % tag), "w") as f:
+            f.write("# %s\n\n| Id | Tier | Date | Build | Setup | Result |\n| --- | --- | --- | --- | --- | --- |\n%s\n" % (tag, "\n".join(rows)))
+        rest = "\n".join(l for l in self.results.split("\n") if l not in rows)
+        return rest, runs, empty
+
+    def test_a_tag_whose_rows_live_only_in_a_run_file_is_read_from_the_runs_folder(self):   # #3007
+        with tempfile.TemporaryDirectory() as d:
+            rest, runs, empty = self.run_file_split(d)
+            want = R.apply_readme(self.readme, self.results, runs_dir=empty)
+            with self.assertRaises(ValueError):   # what COLLECT did before #3007: the copy of results.md alone, no run files
+                R.apply_readme(self.readme, rest, runs_dir=empty)
+            self.assertEqual(R.apply_readme(self.readme, rest, runs_dir=runs), want)
+
+    def test_a_relative_runs_folder_is_the_callers_not_the_temp_dirs(self):   # the generator runs with cwd in its temp dir
+        with tempfile.TemporaryDirectory() as d:
+            rest, runs, _ = self.run_file_split(d)
+            cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                out = R.apply_readme(self.readme, rest, runs_dir="runs")
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(out, R.apply_readme(self.readme, rest, runs_dir=runs))
 
     def test_the_tag_is_not_added_twice(self):
         rows, _ = R.build_rows(INFO)

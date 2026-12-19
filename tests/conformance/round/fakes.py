@@ -105,3 +105,55 @@ class FakeOps:
     def r2_purge(self, stem):
         self.calls.append(("r2_purge", stem))
         return self.r2_ok
+
+
+class FakeGitApi:
+    """A fake of the GitHub contents, git ref and git tree calls the results PR job makes (TM-LT1218 MUST 14 to 17). It records every call.
+    `files`: paths that exist at the head of the base. `modes`: the git mode of `docs`, `docs/results` and `docs/results/latency` at the base head
+    (None = absent; "040000" a tree; "120000" a symlink). `status`: {(method, path fragment): http status} overrides an answer, for a 500."""
+    BASE = "b" * 40
+
+    def __init__(self, files=(), modes=None, status=None):
+        self.files = set(files)
+        m = {"docs": None, "results": None, "latency": None}
+        m.update(modes or {})
+        self.modes = m
+        self.status = dict(status or {})
+        self.calls = []
+
+    def __call__(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        for (m, frag), code in self.status.items():
+            if m == method and frag in path:
+                return code, {}
+        if method == "GET" and "/git/ref/" in path:
+            return 200, {"object": {"sha": self.BASE}}
+        if method == "GET" and "/git/trees/" in path:
+            sha = path.rsplit("/", 1)[1]
+            chain = (("docs", self.BASE, "d" * 40), ("results", "d" * 40, "e" * 40), ("latency", "e" * 40, "f" * 40))
+            for name, parent, child in chain:
+                if sha == parent:
+                    mode = self.modes[name]
+                    ent = [{"path": "README.md", "mode": "100644", "type": "blob", "sha": "1" * 40}]
+                    if mode:
+                        ent.append({"path": name, "mode": mode, "type": "tree" if mode == "040000" else "blob", "sha": child})
+                    return 200, {"tree": ent, "truncated": False}
+            return 404, {}
+        if method == "GET" and "/contents/" in path:
+            p = path.split("/contents/", 1)[1].split("?", 1)[0]
+            if "ref=conformance-results" in path:
+                return 200, {"sha": "c" * 40}
+            return (200, {"sha": "c" * 40}) if p in self.files else (404, {})
+        if method == "POST" and path.endswith("/git/refs"):
+            return 201, {}
+        if method == "PUT":
+            return 200, {}
+        if method == "POST" and path.endswith("/pulls"):
+            return 201, {"number": 4242}
+        return 404, {}
+
+    def puts(self):
+        return [c for c in self.calls if c[0] == "PUT"]
+
+    def writes(self):
+        return [c for c in self.calls if c[0] in ("POST", "PUT", "DELETE", "PATCH")]

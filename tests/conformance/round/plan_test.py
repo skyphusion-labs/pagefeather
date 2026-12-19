@@ -215,14 +215,14 @@ for _mode in ("canary", "round"):
     _jobs = P.make_plan(TAG, SHA, _mode)["plan"]["jobs"]
     for _n in ("p-paid-dosql", "w-b-dosql"):
         _a = job({"jobs": _jobs}, _n)["inputs"]["ARMS"].split()
-        check("%s plans only the wp arm in %s mode (no wc, no wc-api on b-dosql, #1572)" % (_n, _mode), _a == ["wp"] and not {"wc", "wc-api"} & set(_a))
-        check("%s token life is one suite arm budget plus margin in %s mode" % (_n, _mode),
-              job({"jobs": _jobs}, _n)["token_ttl_s"] == K.ARM_SECS[_mode] + K.INSTALL_S + K.MARGIN_S)
+        check("%s plans only the wp suite arm (and the latency arm) in %s mode (no wc, no wc-api on b-dosql, #1572)" % (_n, _mode), _a == ["wp", "latency"] and not {"wc", "wc-api"} & set(_a))
+        check("%s token life is one suite arm budget plus the latency bound plus margin in %s mode" % (_n, _mode),
+              job({"jobs": _jobs}, _n)["token_ttl_s"] == K.ARM_SECS[_mode] + K.ARM_BOUND_S["latency"] + K.INSTALL_S + K.MARGIN_S)
 check("a b-dosql kind in the fixed table (conf row) carries no wc arm",
       all(not {"wc", "wc-api"} & set(k.arms.split()) for k in K.FIXED if k.row == "conf" and k.site_kind in ("b-dosql", "paid-dosql")))
 check("control: the non-dosql conf kinds still plan wc and wc-api", all({"wc", "wc-api"} <= set(K.BY_NAME[n].arms.split()) for n in ("p-approach-a", "w-kind-a")))
 check("box-job.sh still accepts wc and wc-api (the #1572 proof run is a dispatched box-job with ARMS=\"wc wc-api\" on b-dosql)",
-      "wp|wc|wc-api|serial|cache|import|upgrade) ;;" in open(os.path.join(HERE, "..", "box-job.sh")).read())
+      "wp|wc|wc-api|serial|cache|import|upgrade|latency) ;;" in open(os.path.join(HERE, "..", "box-job.sh")).read())
 
 
 def codes(problems):

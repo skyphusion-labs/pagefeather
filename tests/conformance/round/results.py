@@ -19,10 +19,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
 import kinds as K  # noqa: E402
+import latency as LAT  # noqa: E402
+LR = LAT.LR   # tests/ci/latency_rows.py: the one reader and writer of the latency run file
 
 REPO = "skyphusion-labs/pagefeather"
 ROUND_EPIC = "#2548"        # the run tag of a full round in docs/results.md (the epic whose items 7 and 8 wait for this)
-ALLOWED_PATHS = ("docs/results.md", "README.md")   # the PR may change only these (MUST 24)
+ALLOWED_PATHS = ("docs/results.md", "README.md")   # the PR may change only these (MUST 24) ...
+LATENCY_PATH_RE = re.compile(r"docs/results/latency/cq[a-z0-9]{4}\.md", re.ASCII)   # ... and CREATE one latency run file, a second check, never a prefix test (TM-LT1218 MUST 13, 14)
+LATENCY_REFS = ("docs", "results", "latency")
 RETENTION_DAYS = 7          # artifact retention, in the workflow (MUST 25d); tested there
 TIER = {   # kind -> (Id tier text, plan cell). The plan cells equal the existing rc1212 rows so the README tiers do not split.
     "p-approach-a": ("approach A", "Paid (approach A, Hyperdrive, Azure eastus)"),
@@ -134,9 +138,61 @@ def build_rows(rec):
     return rows, issues
 
 
+def build_latency(info):
+    """The latency run of a closed round (TM-LT1218 MUST 17, 29): one entry per job that carried the arm, its latest box, six cells each, in the row form's order. None when no job carried the arm.
+    From the box come only the integers of round/latency.py; the tier, route and clients come from code. A cell that was not measured keeps its code and no number is copied from anywhere else."""
+    latest = {}
+    for stem, b in sorted(info["boxes"].items()):
+        if b["job"] not in latest or int(stem[-2:]) > int(latest[b["job"]][0][-2:]):
+            latest[b["job"]] = (stem, b)
+    cells = []
+    for job in LR.TIERS:
+        if job not in latest or LAT.ARM not in latest[job][1]["arms"]:
+            continue
+        got = LAT.box_cells(latest[job][1]["end"])
+        for (route, clients) in LAT.cells():
+            c = got[(route, clients)]
+            cells.append({"tier": job, "route": route, "clients": clients, "state": c["state"], "v": list(c["v"])})
+    if not cells:
+        return None
+    return {"date": _date(info, {}), "sha": info["sha"], "mode": info["mode"], "step_s": LAT.STEP_S, "cells": cells}
+
+
+def _latency_run(tag, lat):
+    """The run dict of the row form from the artifact's latency object. Raises ValueError("OUT_LATENCY") on any deviation (a key, a type, a repeated cell)."""
+    if not isinstance(lat, dict) or set(lat) != {"date", "sha", "mode", "step_s", "cells"} or not isinstance(lat["cells"], list) or not 1 <= len(lat["cells"]) <= len(LR.TIERS) * 6:
+        raise ValueError("OUT_LATENCY")
+    cells = {}
+    for c in lat["cells"]:
+        if not isinstance(c, dict) or set(c) != {"tier", "route", "clients", "state", "v"} or not isinstance(c["v"], list):
+            raise ValueError("OUT_LATENCY")
+        key = (c["tier"], c["route"], c["clients"])
+        if key in cells or type(c["clients"]) is not int:
+            raise ValueError("OUT_LATENCY")
+        cell = {"state": c["state"]}
+        if c["state"] == LR.MEASURED:
+            if len(c["v"]) != 6:
+                raise ValueError("OUT_LATENCY")
+            cell.update(zip(("p50", "p95", "requests", "e4xx", "e5xx", "timeouts"), c["v"]))
+        elif c["v"] != []:
+            raise ValueError("OUT_LATENCY")
+        cells[key] = cell
+    return {"tag": tag, "date": lat["date"], "sha": lat["sha"], "mode": lat["mode"], "step_s": lat["step_s"], "cells": cells}
+
+
+def latency_file(out):
+    """(path, text) of the latency run file the artifact describes, built here from validated cells with the row form's own writer, which parses the bytes again before it returns
+    (TM-LT1218 MUST 17). The tag in the path and in the header is the tag of the artifact, which the cloud job took from the verified run record. Raises ValueError("OUT_LATENCY")."""
+    try:
+        data = LR.render_file(_latency_run(out["tag"], out["latency"]))
+    except (LR.RowError, KeyError, TypeError):
+        raise ValueError("OUT_LATENCY") from None
+    return "%s/%s.md" % (LR.LATENCY_DIR, out["tag"]), data.decode("ascii")
+
+
 def validate_out(obj):
     """The artifact is data. Every field is re-checked by a fixed schema; any odd byte refuses the whole artifact (fixed code, no echo)."""
-    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed"}:
+    if not isinstance(obj, dict) or set(obj) - {"status", "tag", "codes", "rows", "issues", "closed", "latency"}:
         raise ValueError("OUT_SHAPE")
     if obj["status"] not in ("no_round", "open", "closed", "record_bad", "pin_refused") or not isinstance(obj.get("closed"), bool):
         raise ValueError("OUT_STATUS")
@@ -145,6 +201,10 @@ def validate_out(obj):
     for r in obj["rows"]:
         if not isinstance(r, str) or _ROW.fullmatch(r) is None:
             raise ValueError("OUT_ROW")
+    if "latency" in obj:   # the one new key (TM-LT1218 MUST 17): checked by building the file the row form writes, so one row too many, a row twice or a bad number refuses the artifact
+        if not obj["closed"] or obj["tag"] == "?":
+            raise ValueError("OUT_LATENCY")
+        latency_file(obj)
     if len(obj["rows"]) > 60 or len(obj["issues"]) > 30:
         raise ValueError("OUT_SIZE")
     for i in obj["issues"]:
@@ -202,19 +262,35 @@ def open_pr(api, out, files, base="main", now_tag="0"):
     """files: {path: new text}. Refuses any path outside ALLOWED_PATHS (MUST 24) BEFORE any API call. Creates a branch from the head of `base`, commits each file through the
     contents API (the App's commits are signed by GitHub), opens the PR. Never approves, never enables auto-merge, never merges. Returns the PR number."""
     import base64
-    for p in files:
-        if p not in ALLOWED_PATHS:
+    tag = out.get("tag") if isinstance(out, dict) else None
+    lat_paths = [p for p in files if p not in ALLOWED_PATHS]
+    for p in lat_paths:   # MUST 14: the second check, by regex AND the tag of this run; at most one such file, before any API call
+        if not isinstance(p, str) or LATENCY_PATH_RE.fullmatch(p) is None or not isinstance(tag, str) or p != "%s/%s.md" % (LR.LATENCY_DIR, tag):
             raise ValueError("PATH_NOT_ALLOWED")
+    if len(lat_paths) > 1:
+        raise ValueError("PATH_NOT_ALLOWED")
     validate_out(out)
+    if lat_paths:   # the file must be exactly the one the validated cells render to (MUST 17)
+        want_path, want_text = latency_file(out)
+        if lat_paths[0] != want_path or files[want_path] != want_text:
+            raise ValueError("LATENCY_BAD")
     c, ref = api("GET", "/repos/%s/git/ref/heads/%s" % (REPO, base), None)
     if c != 200 or not isinstance(ref, dict):
         raise ValueError("API_BASE_REF")
     sha = ref["object"]["sha"]
+    if lat_paths:
+        _latency_preflight(api, sha, lat_paths[0], base)
     branch = "conformance-results/%s" % out["tag"]
     c, _ = api("POST", "/repos/%s/git/refs" % REPO, {"ref": "refs/heads/" + branch, "sha": sha})
     if c not in (200, 201):
         raise ValueError("API_BRANCH")
     for p, text in sorted(files.items()):
+        if p in lat_paths:   # create only (MUST 15): the PUT has no `sha`, so GitHub itself refuses when the file exists
+            c, _ = api("PUT", "/repos/%s/contents/%s" % (REPO, p), {"message": "docs(conformance): latency of round %s" % out["tag"], "branch": branch,
+                                                                  "content": base64.b64encode(text.encode()).decode()})
+            if c not in (200, 201):
+                raise ValueError("API_COMMIT")
+            continue
         c, cur = api("GET", "/repos/%s/contents/%s?ref=%s" % (REPO, p, branch), None)
         if c != 200:
             raise ValueError("API_READ")
@@ -223,11 +299,33 @@ def open_pr(api, out, files, base="main", now_tag="0"):
         if c not in (200, 201):
             raise ValueError("API_COMMIT")
     body = ("Results of conformance round %s, written by the COLLECT workflow from a verified run record.\n\nPart of #2548 and Part of #2762.\n\n"
-            "Rows: %d. Only docs/results.md and the README block change. Nothing here was read by a person before it was written.\n" % (out["tag"], len(out["rows"])))
+            "Rows: %d. Only docs/results.md and the README block change%s. Nothing here was read by a person before it was written.\n"
+            % (out["tag"], len(out["rows"]), ", and one new latency run file is created" if lat_paths else ""))
     c, pr = api("POST", "/repos/%s/pulls" % REPO, {"title": "docs(conformance): results of round %s" % out["tag"], "head": branch, "base": base, "body": body})
     if c not in (200, 201):
         raise ValueError("API_PR")
     return pr["number"]
+
+
+def _latency_preflight(api, sha, path, base):
+    """Before the branch exists (MUST 15, 16): `docs`, `docs/results` and `docs/results/latency` are trees or absent at the head of the base (a symlink there, mode 120000, is refused),
+    and the file is ABSENT there: a 404 and nothing else. A 200 is LATENCY_EXISTS, any other answer refuses (an error is not "absent")."""
+    cur = sha
+    for name in LATENCY_REFS:
+        c, t = api("GET", "/repos/%s/git/trees/%s" % (REPO, cur), None)
+        if c != 200 or not isinstance(t, dict) or not isinstance(t.get("tree"), list) or t.get("truncated"):
+            raise ValueError("API_TREE")
+        hit = [e for e in t["tree"] if isinstance(e, dict) and e.get("path") == name]
+        if not hit:
+            break
+        if len(hit) != 1 or hit[0].get("mode") != "040000" or hit[0].get("type") != "tree" or not isinstance(hit[0].get("sha"), str):
+            raise ValueError("LATENCY_TREE")
+        cur = hit[0]["sha"]
+    c, _ = api("GET", "/repos/%s/contents/%s?ref=%s" % (REPO, path, urllib.parse.quote(base, safe="")), None)
+    if c == 200:
+        raise ValueError("LATENCY_EXISTS")
+    if c != 404:
+        raise ValueError("API_READ")
 
 
 def open_issue(api, issue):

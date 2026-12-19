@@ -114,7 +114,7 @@ def render(root, tag, tier):
             vals = [cell_text(c, f, i == 0) for i, f in enumerate(FIELDS)]
             out.append("| %s | %s | %s |" % (route, clients, " | ".join(vals)))
     out.append("")
-    out.append("The p50 and p95 cover answered requests (any HTTP status). Timeouts have no latency and are counted apart.")
+    out.append("The p50 and p95 cover answered requests (any HTTP status). A request with no HTTP answer (a timeout or a broken connection) has no latency and counts only under Timeouts.")
     out.append("")
     out.append("The numbers come from one test box in one region at one time. The run file: %s." % link)
     out.append("")
