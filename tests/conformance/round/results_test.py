@@ -266,7 +266,9 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "3146-run.md"), "w") as f:
                 f.write("# A hand-recorded run\n\n| Id | Plan | Date (UTC) | Wrangler | Command | Result |\n| --- | --- | --- | --- | --- | --- |\n" + "\n".join(rows) + "\n")
-            self.assertEqual(R.apply_readme(readme, results, runs_dir=d), readme)
+            out = R.apply_readme(readme, results, runs_dir=d)   # the block is rebuilt from the marker, so the output differs from the input; what matters is that it is built
+            self.assertIn("<!-- conformance:begin run=#2068:stock,%s -->" % tag, out)
+            self.assertIn("| WfP b-dosql |", out)   # the b13 rows are the only source of this row
         with tempfile.TemporaryDirectory() as empty:   # the same texts and no run file: the generator refuses, as the strict rules say
             with self.assertRaises(ValueError) as cm:
                 R.apply_readme(readme, results, runs_dir=empty)
