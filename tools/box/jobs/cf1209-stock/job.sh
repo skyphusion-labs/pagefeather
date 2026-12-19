@@ -1,5 +1,5 @@
 #!/bin/bash
-# cf1209 (epic #2068): the STOCK conformance arms on one throwaway box, the way the #1558 stock rows were run.
+# cf1209 (epic #2068): the STOCK conformance arms on one throwaway box, the way the #1558 stock rows were run (wp total now the 7.2 pin's 118, see expected_total).
 # Stock wp-env in Docker (no Pagefeather), the suites at the pins in tests/conformance/pins.env, `vps-run.sh install` then
 # `vps-run.sh baseline` for wp, wc and wc-api in that order, 1 worker, the suite's own local headless Chromium, PF_TIER only on wc-api (Hyperdrive, as #1558 ran it)
 # (the #1558 stock logs show no --tier for wp and wc, --tier Hyperdrive for wc-api), the exclude lists in tests/conformance/exclude/ unchanged.
@@ -35,8 +35,9 @@ exec >> "$RAW" 2>&1
 utc() { date -u +%FT%TZ; }
 log() { echo "$(utc) $*"; }
 jobfail() { echo "$*" >> "$FAILS"; log "FAIL: $*"; }
-# The expected test totals of the #1558 stock rows (docs/results.md): wp 22, wc 229, wc-api 214.
-expected_total() { case $1 in wp) echo 22 ;; wc) echo 229 ;; wc-api) echo 214 ;; *) echo 0 ;; esac; }
+# The expected test totals of a stock row at the pins of tests/conformance/pins.env: wp 118 (the WordPress 7.2 suite; 22 at the 7.1.5 pin of the #1558 row), wc 229, wc-api 214 (Hyperdrive).
+# They MUST equal expected_total of tests/conformance/box-job.sh for kind a (Hyperdrive/stock) and of round/classify.py: tools/box/tests/cf1209-test.py fails when they differ (#3133).
+expected_total() { case $1 in wp) echo 118 ;; wc) echo 229 ;; wc-api) echo 214 ;; *) echo 0 ;; esac; }
 report_total() { jq -r '.stats | (.expected + .unexpected + .skipped + .flaky)' "$1" 2>/dev/null || echo unreadable; }
 total_ok() { [ "$(report_total "$2")" = "$(expected_total "$1")" ]; }
 

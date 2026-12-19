@@ -79,7 +79,7 @@ case $act in
     echo "installed $suite" ;;
   baseline)
     mkdir -p "$run"; [ -z "${FAKE_WAIT:-}" ] || sleep 1
-    case $suite in wp) e=22 ;; wc) e=224 ;; wc-api) e=211 ;; esac
+    case $suite in wp) e=118 ;; wc) e=224 ;; wc-api) e=211 ;; esac
     u=0; [ "$suite" = wc ] && u=5; [ "$suite" = wc-api ] && u=3
     eval "t=\${FAKE_TOTAL_$k:-}"; [ -z "$t" ] || { e=$t; u=0; }
     export E=$e U=$u
@@ -214,6 +214,16 @@ def suite(text, label):
     check(label + "a failed wc install fails the job and wc-api does not retry it", (rc, sum(1 for l in calls.splitlines() if l.startswith("vps-run install wc"))), (22, 1))
     rc, root, calls, p = run_job(text, env={"FAKE_HEAD": "f" * 40})
     check(label + "a HEAD that is not the pin: exit 12, no suite run", (rc, "vps-run" in calls), (12, False))
+    # 3b. #3133: the job's totals cannot drift from the totals the round uses (box-job.sh expected_total, kind a = Hyperdrive = stock; classify.py)
+    m = re.search(r"^expected_total\(\) \{.*\}$", text, re.M)
+    mb = re.search(r"^expected_total\(\) \{.*\n(?P<body>  case .*)\n\}$", open(os.path.join(CONF, "box-job.sh")).read(), re.M)
+    def tot(defn, arm, *kind): return subprocess.run([BASH, "-c", defn + "\nexpected_total \"$@\"", "x", arm, *kind], capture_output=True, text=True).stdout.strip()
+    check(label + "expected_total is found in job.sh and box-job.sh", (m is not None, mb is not None), (True, True))
+    if m and mb:
+        bj = "expected_total() {\n%s\n}" % mb.group("body")
+        for arm in ("wp", "wc", "wc-api"):
+            check(label + "job.sh expected_total(%s) equals box-job.sh for the stock kind a" % arm, tot(m.group(0), arm), tot(bj, arm, "a"))
+            check(label + "job.sh expected_total(%s) equals classify.py for kind a" % arm, tot(m.group(0), arm), subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import classify; print(classify.expected_total(sys.argv[2], 'a'))", os.path.join(CONF, "round"), arm], capture_output=True, text=True).stdout.strip())
     # 4. a scan that fails ships NOTHING but STOP.txt
     rc, root, calls, p = run_job(text, scan_ok=False)
     check(label + "a failed scan: exit 20 or more, /root/out holds only STOP.txt", (rc >= 20, os.listdir(os.path.join(root, "out"))), (True, ["STOP.txt"]))
@@ -232,6 +242,7 @@ suite(text, "")
 MUT = os.environ.get("BOX_NO_MUTANTS") is None
 MUTANTS = (
     ("M-sha", "the 40-hex pin check", 'if ! [[ $PF_SHA =~ ^[0-9a-f]{40}$ ]]; then', 'if false; then'),
+    ("M-drift", "the wp total equals the round's", 'wp) echo 118 ;;', 'wp) echo 22 ;;'),
     ("M-total", "the expected-total check", '  total_ok "$suite" "$O/report-$suite.json" || jobfail', '  true || jobfail'),
     ("M-rc", "the baseline exit status check", '[ "$rx" = 0 ] || [ "$rx" = 1 ] || jobfail', 'true || jobfail'),
     ("M-tier", "PF_TIER is cleared", 'env -u PF_TIER -u PF_SPECS', 'env -u PF_SPECS'),
