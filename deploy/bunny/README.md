@@ -357,7 +357,7 @@ when you use Terraform-managed storage.
 ## Remove a fixture
 
 ```sh
-npx --yes "$package_spec" bunny remove "$run_dir" --delete-data --confirm "$(basename "$run_dir")" \
+npx --yes "$package_spec" bunny remove "$run_dir" --delete-data --confirm "$(jq -r .name "$run_dir/run.json")" \
   --source "$source_dir" --bunny-key-file "$bunny_key_file"
 ```
 

@@ -401,6 +401,6 @@ python3 research/wasmer-edge/deploy-example.py remove "$scratch/site" \
   --confirm your-account/your-app
 ```
 
-For a run with a volume, removal also requires `--discard-uploads`.
+For a run with a volume, removal also requires `--discard-uploads`. Through the npm package that is `--keep-data --discard-uploads` for external MySQL, or `--delete-data --discard-uploads` for managed MySQL (the installer refuses `--discard-database` for external MySQL; that line is unchanged here, pagefeather#3156).
 Removal checks the recorded app ID and confirms that the app disappeared
 from Wasmer. The Azure resources remain available for a later deployment.

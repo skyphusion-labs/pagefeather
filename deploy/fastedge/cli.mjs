@@ -1,6 +1,6 @@
 import { basename, resolve } from 'node:path';
 import { defineEdge, refuse, runEdge, spawnChild } from '../provision/edge-adapter.mjs';
-import { decideRemove } from '../provision/remove-rule.mjs';
+import { decideRemove, NO_FLAG_NOTE } from '../provision/remove-rule.mjs';
 
 export const USAGE = `usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
          --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
@@ -27,7 +27,7 @@ const verb = (command, options, extra = {}) => ({
     if (command === 'remove') {
       // FastEdge keeps the database and cannot delete it: no flag means --keep-data, --delete-data is refused plainly.
       decideRemove({ label: 'FastEdge remove', site: basename(resolve(positionals[0])), keep: Boolean(values['keep-data']),
-        del: Boolean(values['delete-data']), confirm: values.confirm, canDelete: false, noFlag: 'keep',
+        del: Boolean(values['delete-data']), confirm: values.confirm, canDelete: false, noFlag: 'keep', warn: () => io.err(NO_FLAG_NOTE),
         example: 'pagefeather fastedge remove <run-dir> --keep-data', refuse });
     }
     if (!values['gcore-token-file']) refuse(USAGE);

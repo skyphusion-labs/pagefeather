@@ -151,6 +151,8 @@ bunny_refuses "npx bunny rejects an empty option" "one non-empty setting" --kind
 out=$(npx --yes "$spec" bunny add --kind sqlite run --bunny-key-file keyfile --assets assets 2>&1); rc=$?
 check "npx bunny without a checkout exits 2" 2 "$rc"
 case "$out" in *'--source'*'checkout'*) echo "PASS the package explains the checkout requirement";; *) echo "FAIL missing checkout: $out"; fail=1;; esac
+# The site a delete names is the one in the run dir ledger (pagefeather#3156).
+mkdir -p run && printf '{"name": "run"}\n' > run/run.json
 out=$(npx --yes "$spec" bunny remove run --source "$source_dir" --bunny-key-file keyfile 2>&1); rc=$?
 check "npx bunny remove requires a data retention choice" 2 "$rc"
 case "$out" in *'requires exactly one of --keep-data or --delete-data'*) echo "PASS remove refuses before the installer without the deletion flag";; *) echo "FAIL remove refusal: $out"; fail=1;; esac

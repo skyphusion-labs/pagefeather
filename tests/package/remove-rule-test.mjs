@@ -48,6 +48,14 @@ ok('confirmAlways lets a keep carry --confirm', d.got === 'keep', JSON.stringify
 d = decide({ site: null, keep: true, confirmAlways: true, siteHint: '<owner/app>', keepExample: 'KEEPEX' });
 ok('confirmAlways without --confirm is refused with the keep spelling', d.code === 2 && /needs --confirm <owner\/app>\. Use: KEEPEX/.test(d.err), JSON.stringify(d));
 
+d = decide({ site: '', del: true, confirm: '' });
+ok('an empty site name is refused by name', d.code === 2 && /site name is empty/.test(d.err), JSON.stringify(d));
+let warned = 0;
+d = decide({ noFlag: 'keep', warn: () => { warned++; } });
+ok('no flag on a keeping edge calls warn once', d.got === 'keep' && warned === 1, JSON.stringify(d));
+warned = 0; decide({ keep: true, noFlag: 'keep', warn: () => { warned++; } });
+ok('--keep-data does not warn', warned === 0);
+
 // ---------- every edge: guard fetch and spawn, run the shell, read the result
 const tmp = mkdtempSync(join(tmpdir(), 'pf-remove-rule-'));
 const live = [];
@@ -67,6 +75,13 @@ const shell = await imp('bin/shell.mjs');
 const env = { HOME: tmp, PATH: join(tmp, 'empty-path') };
 const keyFile = join(tmp, 'bunny.key');
 writeFileSync(keyFile, 'k\n');
+// A Bunny run dir: the site is the name in its ledger (run.json), never the last segment of the path. The path ends in "run"; the site is "prod-site".
+const ledgerRun = join(tmp, 'prod', 'run');
+mkdirSync(ledgerRun, { recursive: true });
+writeFileSync(join(ledgerRun, 'run.json'), JSON.stringify({ name: 'prod-site' }) + '\n');
+const nameless = join(tmp, 'nameless', 'run');
+mkdirSync(nameless, { recursive: true });
+writeFileSync(join(nameless, 'run.json'), '{}\n');
 
 async function run(argv) {
   const o = [], e = [];
@@ -92,10 +107,19 @@ await refused('wfp mismatched --confirm', ['wfp', 'site', 'remove', 'blog', '--d
 await refused('wfp both flags', ['wfp', 'site', 'remove', 'blog', '--keep-data', '--delete-data', '--confirm', 'blog'], /opposites/);
 await refused('wfp old --keep-database does not add --delete-data (it is only --keep-data), so --confirm is stray', ['wfp', 'site', 'remove', 'blog', '--keep-database', '--confirm', 'blog'], /goes only with --delete-data/);
 await refused('wfp old --keep-database with --delete-data still needs --confirm', ['wfp', 'site', 'remove', 'blog', '--keep-database', '--delete-data'], NEW_DEL);
-await refused('bunny --delete-data without --confirm', ['bunny', 'remove', 'run', '--bunny-key-file', keyFile, '--delete-data'], /--delete-data also needs --confirm run/);
-await refused('bunny mismatched --confirm', ['bunny', 'remove', 'run', '--bunny-key-file', keyFile, '--delete-data', '--confirm', 'other'], /names "other", but this site is "run"/);
-await refused('bunny both flags', ['bunny', 'remove', 'run', '--bunny-key-file', keyFile, '--keep-data', '--delete-data', '--confirm', 'run'], /opposites/);
-await refused('bunny no flag', ['bunny', 'remove', 'run', '--bunny-key-file', keyFile], /requires exactly one of --keep-data or --delete-data/);
+await refused('bunny --delete-data without --confirm', ['bunny', 'remove', ledgerRun, '--bunny-key-file', keyFile, '--delete-data'], /--delete-data also needs --confirm prod-site/);
+await refused('bunny --confirm that names the path basename, not the ledger site', ['bunny', 'remove', ledgerRun, '--bunny-key-file', keyFile, '--delete-data', '--confirm', 'run'], /names "run", but this site is "prod-site"/);
+await refused('bunny --delete-data with no run.json', ['bunny', 'remove', join(tmp, 'absent'), '--bunny-key-file', keyFile, '--delete-data', '--confirm', 'absent'], /no run\.json with a site name/);
+await refused('bunny --delete-data with a run.json that has no name', ['bunny', 'remove', nameless, '--bunny-key-file', keyFile, '--delete-data', '--confirm', 'run'], /no run\.json with a site name/);
+await refused('bunny --delete-data on run dir /', ['bunny', 'remove', '/', '--bunny-key-file', keyFile, '--delete-data', '--confirm', 'x'], /no run\.json with a site name/);
+await refused('bunny both flags', ['bunny', 'remove', ledgerRun, '--bunny-key-file', keyFile, '--keep-data', '--delete-data', '--confirm', 'prod-site'], /opposites/);
+await refused('bunny no flag', ['bunny', 'remove', ledgerRun, '--bunny-key-file', keyFile], /requires exactly one of --keep-data or --delete-data/);
+await refused('worker a second name', ['worker', 'remove', 'blog', 'other', '--delete-data', '--confirm', 'other'], /second name/);
+await refused('worker a repeated --confirm', ['worker', 'remove', 'blog', '--delete-data', '--confirm', 'other', '--confirm', 'blog'], /--confirm is given once/);
+await refused('worker --confirm= (empty)', ['worker', 'remove', 'blog', '--delete-data', '--confirm='], /--confirm needs a value/);
+await refused('wfp a second name', ['wfp', 'site', 'remove', 'aaa', '--delete-data', '--confirm', 'bbb', 'bbb'], /one site name only/);
+await refused('wfp a repeated --confirm', ['wfp', 'site', 'remove', 'blog', '--delete-data', '--confirm', 'other', '--confirm', 'blog'], /--confirm is given once/);
+await refused('wfp --confirm= (empty)', ['wfp', 'site', 'remove', 'blog', '--delete-data', '--confirm='], /--delete-data also needs --confirm blog/);
 await refused('azion --delete-data', ['azion', 'remove', 'run', '--delete-data'], /cannot delete its data/);
 await refused('azion no flag', ['azion', 'remove', 'run'], /requires --keep-data/);
 await refused('azion both flags', ['azion', 'remove', 'run', '--keep-data', '--delete-data'], /opposites/);
@@ -105,7 +129,6 @@ await refused('wasmer --delete-data without --confirm', ['wasmer', 'remove', 'ru
 await refused('wasmer old --discard-database without --confirm is not turned into a delete', ['wasmer', 'remove', 'run', '--discard-database'], /--delete-data also needs --confirm/);
 await refused('wasmer no flag', ['wasmer', 'remove', 'run'], /requires exactly one of --keep-data or --delete-data/);
 await refused('wasmer both flags', ['wasmer', 'remove', 'run', '--keep-data', '--delete-data', '--confirm', 'a/b'], /opposites/);
-await refused('wasmer --discard-uploads with a keep', ['wasmer', 'remove', 'run', '--keep-data', '--discard-uploads', '--confirm', 'a/b'], /--discard-uploads goes only with --delete-data/);
 ok('the guards saw no call across every refusal', live.length === 0, live.join('; '));
 
 // ---------- positive: a clean remove passes the rule and reaches the spawn (bunny) or the request (wasmer), with the right arguments
@@ -124,17 +147,17 @@ const runReal = async (argv) => {
   return { code, text: o.join('\n') + '\n' + e.join('\n') };
 };
 const argsSeen = () => (existsSync(argLog) ? readFileSync(argLog, 'utf8').split('\n').filter(Boolean) : null);
-let r = await runReal(['bunny', 'remove', join(tmp, 'run'), '--bunny-key-file', keyFile, '--keep-data', '--source', src]);
+let r = await runReal(['bunny', 'remove', ledgerRun, '--bunny-key-file', keyFile, '--keep-data', '--source', src]);
 let args = argsSeen();
 ok('bunny --keep-data reaches the installer, exit 0', r.code === 0 && args !== null, `${r.code} ${r.text}`);
 ok('bunny --keep-data forwards --keep-data and never --delete-data or --confirm', args && args.includes('--keep-data') && !args.includes('--delete-data') && !args.includes('--confirm'), String(args));
 rmSync(argLog, { force: true });
-r = await runReal(['bunny', 'remove', join(tmp, 'run'), '--bunny-key-file', keyFile, '--delete-data', '--confirm', 'run', '--source', src]);
+r = await runReal(['bunny', 'remove', ledgerRun, '--bunny-key-file', keyFile, '--delete-data', '--confirm', 'prod-site', '--source', src]);
 args = argsSeen();
-ok('bunny --delete-data --confirm <site> reaches the installer, exit 0', r.code === 0 && args !== null, `${r.code} ${r.text}`);
+ok('bunny --delete-data --confirm <ledger site> reaches the installer, exit 0', r.code === 0 && args !== null, `${r.code} ${r.text}`);
 ok('bunny delete does not forward --keep-data or --confirm', args && !args.includes('--keep-data') && !args.includes('--confirm'), String(args));
 rmSync(argLog, { force: true });
-r = await runReal(['bunny', 'remove', join(tmp, 'run'), '--bunny-key-file', keyFile, '--delete-data', '--source', src]);
+r = await runReal(['bunny', 'remove', ledgerRun, '--bunny-key-file', keyFile, '--delete-data', '--source', src]);
 ok('bunny delete without --confirm never runs the installer', r.code === 2 && argsSeen() === null, `${r.code} ${r.text}`);
 
 // wasmer: a pass gets PAST the rule to the next stage (a dev tree has no operator pin, so that stage refuses by name); a rule refusal never says that
@@ -145,6 +168,37 @@ r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--keep-data', '--confi
 ok('wasmer --keep-data --confirm passes the rule', pastRule(r), `${r.code} ${r.text}`);
 r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--delete-data', '--confirm', 'a/b', '--discard-uploads']);
 ok('wasmer --delete-data --confirm --discard-uploads passes the rule', pastRule(r), `${r.code} ${r.text}`);
+// S1: an external-MySQL site with persistent uploads: --keep-data --discard-uploads is allowed and forwards --discard-uploads, never --discard-database
+const wasmer = (await imp('deploy/wasmer/cli.mjs')).default;
+const wcheck = (flags) => { const values = { confirm: 'o/a', ...flags }; wasmer.verbs.remove.check(values); return values; };
+let wv = wcheck({ 'keep-data': true, 'discard-uploads': true });
+ok('wasmer --keep-data --discard-uploads keeps --discard-uploads and sets no --discard-database', wv['discard-uploads'] === true && !wv['discard-database'], JSON.stringify(wv));
+r = await runReal(['wasmer', 'remove', join(tmp, 'run'), '--keep-data', '--discard-uploads', '--confirm', 'o/a']);
+ok('wasmer --keep-data --discard-uploads --confirm passes the rule', pastRule(r), `${r.code} ${r.text}`);
+wv = wcheck({ 'keep-data': true });
+ok('wasmer --keep-data sets no --discard-database', !wv['discard-database'], JSON.stringify(wv));
+wv = wcheck({ 'discard-database': true });
+ok('wasmer old --discard-database with --confirm becomes --discard-database for the installer', wv['discard-database'] === true, JSON.stringify(wv));
+
+// the inline --confirm=<name> and the no-flag note: past the rule means a request was reached (the stub refuses it), never a rule message
+const fetched = [];
+globalThis.fetch = async (u) => { fetched.push(String(u)); throw new Error('stop at the first request'); };
+const NOTE = 'no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.';
+const cfEnv = { HOME: tmp, PATH: join(tmp, 'empty-path'), CLOUDFLARE_API_TOKEN: 'stand-in', CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef', WFP_KV_ID: '0123456789abcdef0123456789abcdef', WFP_NAMESPACE: 'NS', WFP_SAAS_ZONE_ID: '0123456789abcdef0123456789abcdef', WP_HOSTNAME: 'blog.skyphusionwp.dev' };
+const runCf = async (argv) => { const o = [], e = []; fetched.length = 0; let code; const realErr = console.error; console.error = () => {}; try { code = await shell.run(argv, cfEnv, { out: (m) => o.push(m), err: (m) => e.push(m) }); } catch (x) { code = `threw: ${x.message}`; } finally { console.error = realErr; } return { code, text: o.join('\n') + '\n' + e.join('\n'), fetched: fetched.length }; };
+const ruleMsg = /--delete-data also needs|names "|opposites|goes only with|is given once/;
+r = await runCf(['worker', 'remove', 'blog', '--delete-data', '--confirm=blog']);
+ok('worker --confirm=<name> passes the rule and reaches a request', r.fetched > 0 && !ruleMsg.test(r.text), `${r.code} ${r.fetched} ${r.text.slice(0, 200)}`);
+r = await runCf(['wfp', 'site', 'remove', 'blog', '--delete-data', '--confirm=blog']);
+ok('wfp --confirm=<name> passes the rule and reaches a request', r.fetched > 0 && !ruleMsg.test(r.text), `${r.code} ${r.fetched} ${r.text.slice(0, 200)}`);
+r = await runCf(['worker', 'remove', 'blog']);
+ok('worker remove with no flag keeps data, prints the note once on stderr, and reaches a request', r.fetched > 0 && r.text.split(NOTE).length === 2, `${r.code} ${r.fetched} ${r.text.slice(0, 300)}`);
+r = await runCf(['wfp', 'site', 'remove', 'blog']);
+ok('wfp site remove with no flag prints the note once', r.text.split(NOTE).length === 2, `${r.code} ${r.text.slice(0, 300)}`);
+r = await runCf(['worker', 'remove', 'blog', '--keep-data']);
+ok('worker --keep-data prints no note', !r.text.includes(NOTE) && r.fetched > 0, `${r.code} ${r.text.slice(0, 200)}`);
+r = await runCf(['wfp', 'site', 'remove', 'blog', '--keep-data']);
+ok('wfp --keep-data prints no note', !r.text.includes(NOTE), `${r.code} ${r.text.slice(0, 200)}`);
 globalThis.fetch = realFetch;
 rmSync(tmp, { recursive: true, force: true });
 done();

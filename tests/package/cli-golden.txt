@@ -538,6 +538,7 @@ code: 2
 --- out
 
 --- err
+no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.
 Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
 
 === ["worker","remove","my-blog","--delete-data"]
@@ -738,6 +739,7 @@ code: 1
 --- out
 
 --- err
+no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.
 error: site remove: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site remove my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
 
 === ["wfp","site","remove","my-blog","--delete-data","--keep-database"]
@@ -1064,7 +1066,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1085,7 +1087,7 @@ usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunn
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1110,7 +1112,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1133,7 +1135,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1156,7 +1158,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1179,7 +1181,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1202,7 +1204,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1232,7 +1234,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1255,7 +1257,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1278,7 +1280,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1301,7 +1303,7 @@ error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir>
        pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
        pagefeather bunny rollback <run-dir> --bunny-key-file <file>
        pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
-       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site>) [--source <checkout>] [--qstash-token-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]
 
 Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
 Add installs WordPress by default. Use a fresh private run path and keep it for removal.
@@ -1820,7 +1822,7 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data) [--discard-uploads]
          (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
@@ -1842,7 +1844,7 @@ usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-e
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data) [--discard-uploads]
          (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
@@ -1868,7 +1870,7 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data) [--discard-uploads]
          (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
@@ -1892,7 +1894,7 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data) [--discard-uploads]
          (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
@@ -1923,7 +1925,7 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data) [--discard-uploads]
          (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
@@ -1947,7 +1949,7 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data) [--discard-uploads]
          (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
@@ -1971,7 +1973,7 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data) [--discard-uploads]
          (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
@@ -1995,7 +1997,7 @@ error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data) [--discard-uploads]
          (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
@@ -2107,14 +2109,14 @@ code: 2
 --- out
 
 --- err
-error: Bunny remove: --delete-data also needs --confirm run-dir. Use: pagefeather bunny remove <run-dir> --delete-data --confirm run-dir. Nothing was changed.
+error: Bunny remove: this run directory has no run.json with a site name, so --confirm cannot be checked. Nothing was changed.
 
 === ["bunny","remove","run-dir","--bunny-key-file","key","--delete-data","--confirm","other"]
 code: 2
 --- out
 
 --- err
-error: Bunny remove: --confirm names "other", but this site is "run-dir". Nothing was changed.
+error: Bunny remove: this run directory has no run.json with a site name, so --confirm cannot be checked. Nothing was changed.
 
 === ["bunny","remove","run-dir","--bunny-key-file","key","--keep-data","--confirm","run-dir"]
 code: 2
@@ -2163,6 +2165,7 @@ code: 2
 --- out
 
 --- err
+no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.
 error: FastEdge remove: --confirm goes only with --delete-data. Nothing was changed.
 
 === ["wasmer","remove","run-dir","--delete-data"]
@@ -2205,7 +2208,47 @@ code: 2
 --- out
 
 --- err
-error: Wasmer remove: --discard-uploads goes only with --delete-data. Nothing was changed.
+error: Set WASMER_TOKEN in the environment.
+
+=== ["fastedge","remove","run-dir"]
+code: 2
+--- out
+
+--- err
+no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.
+error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
+         --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
+         SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
+       pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
+       pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
+Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.
+
+=== ["fastedge","remove","run-dir","--keep-data"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
+         --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
+         SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
+       pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+         remove also takes --keep-data (the default; FastEdge cannot delete data)
+       pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
+Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.
+
+=== ["bunny","remove","/","--bunny-key-file","key","--delete-data","--confirm","x"]
+code: 2
+--- out
+
+--- err
+error: Bunny remove: this run directory has no run.json with a site name, so --confirm cannot be checked. Nothing was changed.
 
 === ["preflight"]
 code: 2

@@ -18,7 +18,7 @@ export const USAGE = `usage: pagefeather wasmer add <run-dir> --owner <account> 
        pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
        pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
        pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
-       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data [--discard-uploads])
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--keep-data | --delete-data) [--discard-uploads]
          (--discard-database is the old spelling of --delete-data)
 
 Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
@@ -63,6 +63,7 @@ async function downloadOperator(tag, digest, archive) {
 const verb = (command, options, { positionals = 1, check = () => {}, ...extra } = {}) => ({
   options,
   positionals,
+  check, // exposed so a test reads what the rule leaves in the options
   ...extra,
   run: async (site) => {
     const { verb: name, options: values, positionals: paths, env, io } = site;
@@ -178,8 +179,9 @@ const edge = defineEdge({
         const mode = decideRemove({ label: 'Wasmer remove', site: null, keep: Boolean(values['keep-data']), del, confirm: values.confirm,
           confirmAlways: true, siteHint: '<owner/app>', example: 'pagefeather wasmer remove <run-dir> --delete-data --confirm <owner/app>',
           keepExample: 'pagefeather wasmer remove <run-dir> --keep-data --confirm <owner/app>', refuse });
-        if (mode === 'keep' && values['discard-uploads']) refuse('Wasmer remove: --discard-uploads goes only with --delete-data. Nothing was changed.');
-        if (mode === 'delete') values['discard-database'] = true; // what the installer takes
+        // --discard-uploads is allowed with --keep-data: an external-MySQL site with persistent uploads needs it (the installer, deploy-example.py:115).
+        // It is forwarded as given. --discard-database is set only when the operator deleted data, never by an alias or a keep.
+        values['discard-database'] = mode === 'delete'; // what the installer takes
       },
     }),
   },

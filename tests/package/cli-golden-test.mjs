@@ -97,6 +97,7 @@ export const CORPUS = [
   ['wasmer', 'remove', 'run-dir', '--delete-data'], ['wasmer', 'remove', 'run-dir', '--discard-database'], ['wasmer', 'remove', 'run-dir', '--keep-data'],
   ['wasmer', 'remove', 'run-dir', '--keep-data', '--delete-data', '--confirm', 'a/b'], ['wasmer', 'remove', 'run-dir', '--keep-data', '--discard-database', '--confirm', 'a/b'],
   ['wasmer', 'remove', 'run-dir', '--keep-data', '--discard-uploads', '--confirm', 'a/b'],
+  ['fastedge', 'remove', 'run-dir'], ['fastedge', 'remove', 'run-dir', '--keep-data'], ['bunny', 'remove', '/', '--bunny-key-file', 'key', '--delete-data', '--confirm', 'x'],
   // preflight
   ['preflight'], ['preflight', '--help'], ['preflight', 'bogus'], ['preflight', 'worker'], ['preflight', 'worker', 'add', 'my-blog'],
   ['preflight', 'worker', 'list'], ['preflight', 'wfp', 'site', 'list'], ['preflight', 'wfp', 'setup'],

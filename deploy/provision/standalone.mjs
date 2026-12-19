@@ -54,7 +54,7 @@ import { pageCacheMetadata } from './ops.mjs';
 import { VERSION_ID, inspectWorkerBackup, restoreWorkerData, rollbackWorker, withRestoreBackup, workerBackup } from './worker-recovery.mjs';
 import { withRecoveryMysql } from './recovery-mysql.mjs';
 import { overridesSet } from './effective.mjs';
-import { decideRemove } from './remove-rule.mjs';
+import { decideRemove, NO_FLAG_NOTE } from './remove-rule.mjs';
 
 export const TAG = 'pagefeather-standalone';
 export const PROBE_PREFIX = 'pf-plancheck-';
@@ -123,6 +123,7 @@ export function parseArgs(argv) {
     '--kind': 'kind', '--hyperdrive': 'hyperdrive', '--placement': 'placement', '--admin-file': 'adminFile', '--retry-file': 'retryFile', '--report': 'report', '--confirm': 'confirm' };
   const takes = { add: ['--kind', '--hyperdrive', '--placement', '--token-file', '--admin-file', '--retry-file'], update: ['--placement'], remove: ['--report', '--confirm'], 'remove-status': ['--report'], list: [], status: [], doctor: ['--kind'], backup: ['--out', '--token-file'],
     restore: ['--from', '--token-file', '--hyperdrive', '--placement'], rollback: ['--version'] }[verb];
+  let confirmSeen = false;
   for (let i = 0; i < rest.length; i++) {
     let a = rest[i]; let val;
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
@@ -135,6 +136,8 @@ export function parseArgs(argv) {
     else if (a === '--planetscale' && verb === 'add' && val === undefined) o.planetscale = true;
     else if (a === '--sample-store' && verb === 'add') refuse('--sample-store is not available through the package: the sample store is a maintainer fixture that a clone cannot fetch (#2173). The command never loads it. Nothing was run.');
     else if (takes.includes(a)) {
+      if (a === '--confirm' && confirmSeen) refuse('--confirm is given once. Nothing was run.');
+      if (a === '--confirm') confirmSeen = true;
       if (val === undefined) val = rest[++i];
       if (val === undefined || val === '' || String(val).startsWith('--')) refuse(`${a} needs a value.\n${USAGE}`);
       o[fields[a]] = String(val);
@@ -177,7 +180,7 @@ export function parseArgs(argv) {
   // pagefeather#3156: the one remove rule, before any request. A site on MySQL (kind a) keeps its data when no flag is given;
   // a wp site (its database is inside the Worker) is refused later, once its kind is read, unless --delete-data is confirmed.
   if (verb === 'remove') {
-    decideRemove({ label: `worker remove ${o.name}`, site: o.name, keep: Boolean(o.keepData), del: o.deleteData, confirm: o.confirm, noFlag: 'keep',
+    decideRemove({ label: `worker remove ${o.name}`, site: o.name, keep: Boolean(o.keepData), del: o.deleteData, confirm: o.confirm, noFlag: 'keep', warn: () => { o.noFlagNote = true; },
       example: `pagefeather worker remove ${o.name} --delete-data --confirm ${o.name}`, refuse });
   }
   if (verb === 'remove-status' && !o.report) refuse('worker remove-status needs the original --report <file>.');
@@ -1467,6 +1470,7 @@ export async function main(argv, env = process.env, io = {}) {
   const full = { ...io, out, err };
   try {
     const a = parseArgs(argv);
+    if (a.noFlagNote) err(NO_FLAG_NOTE);
     const ctx = await inputs(a, env, full);
     if (a.preview) return await previewCmd(ctx, a, env, { ...full, preview: true });
     if (a.verb === 'add') return await addCmd(ctx, a, env, full);

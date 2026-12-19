@@ -309,11 +309,21 @@ mutant('a stray --confirm is accepted', RR_T, [[RR, '} else if (confirm !== unde
 mutant('no flag is accepted where the edge has no default', RR_T, [[RR, "if (!keep && !del && noFlag === 'refuse') {", 'if (false) {']]);
 mutant('the old --keep-database spelling adds --delete-data', RR_T, [['deploy/provision/cli.mjs', 'del: deleteData, confirm: confirmName,', 'del: deleteData || keepDatabase, confirm: confirmName,']]);
 mutant('the old --discard-database spelling is dropped', RR_T, [['deploy/wasmer/cli.mjs', "Boolean(values['delete-data'] || values['discard-database'])", "Boolean(values['delete-data'])"]]);
-mutant('the Wasmer keep forwards the deletion flag', RR_T, [['deploy/wasmer/cli.mjs', "if (mode === 'delete') values['discard-database'] = true;", "values['discard-database'] = true;"]]);
+mutant('the Wasmer keep forwards the deletion flag', RR_T, [['deploy/wasmer/cli.mjs', "values['discard-database'] = mode === 'delete';", "values['discard-database'] = true;"]]);
 mutant('worker remove checks the rule after the first request', RR_T, [['deploy/provision/standalone.mjs', "if (verb === 'remove') {\n    decideRemove(", "if (verb === 'remove-after-the-first-request') {\n    decideRemove("]]);
 mutant('Bunny remove checks the rule after the installer is found', RR_T, [['deploy/bunny/cli.mjs', 'extend(values, installerArgs, resolve(positionals[0]));\n\n    const { root, script } = await site.requireCheckout();', 'const { root, script } = await site.requireCheckout();\n    extend(values, installerArgs, resolve(positionals[0]));']]);
 mutant('FastEdge remove skips the rule', RR_T, [['deploy/fastedge/cli.mjs', "if (command === 'remove') {\n      // FastEdge", "if (command === 'remove-never') {\n      // FastEdge"]]);
 mutant('Azion remove skips the rule', RR_T, [['deploy/azion/cli.mjs', "decideRemove({ label: 'Azion remove',", "void ({ label: 'Azion remove',"]]);
 mutant('Bunny forwards --confirm to the installer', RR_T, [['deploy/bunny/cli.mjs', "installerArgs.push('--keep-data')", "installerArgs.push('--keep-data', '--confirm', 'x')"]]);
+mutant('Bunny --confirm is compared to the path basename, not the ledger name', RR_T, [['deploy/bunny/cli.mjs', "site = JSON.parse(readFileSync(resolve(runDir, 'run.json'), 'utf8')).name;", "site = basename(runDir);"], ['deploy/bunny/cli.mjs', "import { resolve } from 'node:path';", "import { basename, resolve } from 'node:path';"]]);
+mutant('Bunny delete with no ledger name goes on', RR_T, [['deploy/bunny/cli.mjs', "if (typeof site !== 'string' || site === '') refuse(", "if (false) refuse("]]);
+mutant('Wasmer refuses --keep-data with --discard-uploads again', RR_T, [['deploy/wasmer/cli.mjs', "values['discard-database'] = mode === 'delete';", "if (mode === 'keep' && values['discard-uploads']) refuse('no');\n        values['discard-database'] = mode === 'delete';"]]);
+mutant('worker remove takes the last --confirm', RR_T, [['deploy/provision/standalone.mjs', "if (a === '--confirm' && confirmSeen) refuse(", "if (false) refuse("]]);
+mutant('wfp remove takes the last name', RR_T, [['deploy/provision/cli.mjs', "if (cmd === 'remove' && name !== undefined) throw", "if (false) throw"]]);
+mutant('wfp remove takes the last --confirm', RR_T, [['deploy/provision/cli.mjs', "if (confirmSeen) throw Object.assign(", "if (false) throw Object.assign("]]);
+mutant('the no-flag note is not printed by the worker', RR_T, [['deploy/provision/standalone.mjs', "if (a.noFlagNote) err(NO_FLAG_NOTE);", ""]]);
+mutant('the no-flag note is not printed by wfp', RR_T, [['deploy/provision/cli.mjs', "if (parsed.noFlagNote) (io.err || console.error)(NO_FLAG_NOTE);", ""]]);
+mutant('the no-flag note is not printed by FastEdge', 'cli-golden-test.mjs', [['deploy/fastedge/cli.mjs', "warn: () => io.err(NO_FLAG_NOTE),", ""]]);
+mutant('an empty site name is accepted', RR_T, [[RR, "if (del && site === '') refuse(", "if (false) refuse("]]);
 
 done();

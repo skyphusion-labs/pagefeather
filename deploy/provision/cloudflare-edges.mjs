@@ -47,7 +47,7 @@ export const cloudflareWfp = defineEdge({
   },
   run: async ({ verb, argv, env, io }) => {
     const rest = argv.slice(1);
-    if (verb === 'site') return (await import('./cli.mjs')).main(rest, env);
+    if (verb === 'site') return (await import('./cli.mjs')).main(rest, env, io);
     return (await import('./setup.mjs')).main([verb, ...rest], env, io); // setup: 0 done, 2 refused. teardown: 0 done or dry run, 2 refused, 3 not complete
   },
 });

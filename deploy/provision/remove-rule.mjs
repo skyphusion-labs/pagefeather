@@ -23,16 +23,22 @@
  * @param {boolean} [p.confirmAlways=false]  the edge's installer needs --confirm on a keep as well (Wasmer)
  * @param {string} [p.siteHint]   what to call the --confirm value when `site` is null (Wasmer: <owner/app>)
  * @param {string} [p.keepExample]  the full spelling of a keep, shown when --confirm is missing and confirmAlways is set
+ * @param {() => void} [p.warn]   called once when neither flag is given and noFlag is 'keep' (the caller prints NO_FLAG_NOTE)
  * @param {(message: string) => never} p.refuse
  * @returns {'keep'|'delete'}
  */
-export function decideRemove({ label, site, keep, del, confirm, canDelete = true, noFlag = 'refuse', example, confirmAlways = false, siteHint = '<site>', keepExample = example, refuse }) {
+// What a remove with no data flag prints on edges where no flag still keeps data (pagefeather#3156, #3159 makes it a refusal).
+export const NO_FLAG_NOTE = 'no data flag given; this keeps data. Pass --keep-data; a remove with no flag is refused from the release that ships #3159.';
+
+export function decideRemove({ label, site, keep, del, confirm, canDelete = true, noFlag = 'refuse', example, confirmAlways = false, siteHint = '<site>', keepExample = example, warn = () => {}, refuse }) {
   if (keep && del) refuse(`${label}: --keep-data and --delete-data are opposites. Give one. Nothing was changed.`);
   if (!keep && !del && noFlag === 'refuse') {
     refuse(canDelete
       ? `${label} requires exactly one of --keep-data or --delete-data.`
       : `${label} requires --keep-data: this edge cannot delete its data.`);
   }
+  if (!keep && !del && noFlag === 'keep') warn();
+  if (del && site === '') refuse(`${label}: the site name is empty, so --confirm cannot name it. Nothing was changed.`);
   if (del && !canDelete) refuse(`${label}: this edge cannot delete its data, so --delete-data is not available. Use --keep-data. Nothing was changed.`);
   if (del) {
     if (confirm === undefined || confirm === '') refuse(`${label}: --delete-data also needs --confirm ${site ?? siteHint}. Use: ${example}. Nothing was changed.`);

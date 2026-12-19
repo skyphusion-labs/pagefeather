@@ -386,7 +386,7 @@ site_remove() (  # a SUBSHELL: the remove token is in the environment of the one
   pg_check_account "$CLOUDFLARE_ACCOUNT_ID" && pg_check_sitemap "$KVID" || exit 23   # #2067: in this subshell, before the write
   . "$RT/creds2.env"
   rc=0
-  env WFP_KV_ID="$KVID" WFP_NAMESPACE=wp-wfp PLANETSCALE_SERVICE_TOKEN_ID="$PS_REMOVE_TOKEN_ID" PLANETSCALE_SERVICE_TOKEN="$PS_REMOVE_TOKEN" DELETE_DATABASE="$SITE" npx --yes "$SPEC" site remove "$SITE" --delete-data || rc=$?
+  env WFP_KV_ID="$KVID" WFP_NAMESPACE=wp-wfp PLANETSCALE_SERVICE_TOKEN_ID="$PS_REMOVE_TOKEN_ID" PLANETSCALE_SERVICE_TOKEN="$PS_REMOVE_TOKEN" DELETE_DATABASE="$SITE" npx --yes "$SPEC" site remove "$SITE" --delete-data --confirm "$SITE" || rc=$?
   rm -f "$RT/creds2.env"
   exit "$rc"
 )
