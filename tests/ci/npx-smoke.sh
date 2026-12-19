@@ -358,7 +358,7 @@ check "npx auth status leaves stdout empty on refusal" '' "$out"
 case "$(cat "$work/auth-err")" in *'fixture-oauth-value'*) echo "FAIL Wrangler token was printed"; fail=1;; *'HTTP 403'*) echo "PASS auth status identifies the inaccessible account";; *) echo "FAIL auth status refusal message"; fail=1;; esac
 out=$(LANG=pf_expired private_cli auth status --profile fixture); rc=$?
 check "npx auth status refuses a stale Wrangler session" 1 "$rc"
-case "$(cat "$work/auth-err")" in *'fixture-oauth-value'*) echo "FAIL Wrangler output leaked"; fail=1;; *'auth login'*) echo "PASS expired session guides the operator to login";; *) echo "FAIL stale session message"; fail=1;; esac
+case "$(cat "$work/auth-err")" in *'fixture-oauth-value'*) echo "FAIL Wrangler output leaked"; fail=1;; *'auth cloudflare login'*) echo "PASS expired session guides the operator to login";; *) echo "FAIL stale session message"; fail=1;; esac
 out=$(private_cli auth login --profile fixture </dev/null); rc=$?
 check "npx auth login refuses input without a terminal" 2 "$rc"
 out=$(env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_API_KEY -u CLOUDFLARE_EMAIL -u ACCOUNT_ID \
