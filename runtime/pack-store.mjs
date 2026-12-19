@@ -10,7 +10,7 @@
 // grammar, in the key-value API, and every read is checked again.
 //
 // TM-MP1219 (pagefeather#3182) N7 to N14, as built here:
-//  N7  the store is in the object's key-value API (ctx.storage.kv), which keeps its rows in the hidden table __cf_kv. The SQL
+//  N7  the store is in the object's key-value API (ctx.storage.kv), which keeps its rows in the platform table _cf_KV (workerd src/workerd/util/sqlite-kv.c++). The SQL
 //      handle the database bridge holds cannot read that content (Cloudflare Durable Objects docs, sqlite-storage-api,
 //      footnote 2), and the bridge sends no key-value call. The live proof is tests/pack-store-e2e.sh.
 //  N8  a stored pack is found by build id, pack name and SHA-256 TOGETHER (markerKey), all three read from the index in the
@@ -126,6 +126,20 @@ export function createPackStore({ kv, atomically, id, maxBytes = PACK_STORE_MAX_
 		seen.set(key, { id, name: pk.name, sha: pk.sha256, bytes: bytes.length, n, at });
 		return 'ok';
 	}
+	// A pack that failed a check on read is removed (parts, then the marker, in one transaction) so the next checked fetch stores it
+	// again: without this a bad pack stays 'have' for good and costs a hash and a budget unit on every boot (pagefeather#3194, 1).
+	function drop(pk) {
+		const key = markerKey(id, pk.name, pk.sha256);
+		const seen = markers();
+		let v = seen.get(key);
+		if (!v) {
+			const m = kv.get(key);
+			const n = m && typeof m === 'object' && Number.isInteger(m.n) && m.n >= 1 && m.n <= 4096 ? m.n : 4096;
+			v = { id, name: pk.name, sha: pk.sha256, n };
+		}
+		atomically(() => remove(key, v));
+		seen.delete(key);
+	}
 	function remove(key, v) {
 		for (let i = 0; i < v.n; i++) kv.delete(partKey(v.id, v.name, v.sha, i));
 		kv.delete(key); // the marker last: a cut leaves parts with no marker, which no read trusts
@@ -136,5 +150,5 @@ export function createPackStore({ kv, atomically, id, maxBytes = PACK_STORE_MAX_
 		for (const v of markers().values()) { bytes += v.bytes; ids.add(v.id); }
 		return { packs: markers().size, bytes, builds: ids.size };
 	}
-	return { read, write, stats };
+	return { read, write, drop, stats };
 }

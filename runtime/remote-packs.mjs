@@ -186,7 +186,16 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		} catch (e) {
 			stats[K('Bad')]++;
 			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
+			localDrop(pk);
 			return null;
+		}
+	}
+	// A pack that failed a check is removed from the store, so the checked fetch that follows stores a good copy (#3194, 1).
+	function localDrop(pk) {
+		try {
+			if (local && typeof local.drop === 'function') local.drop(pk);
+		} catch (e) {
+			log({ m: 'remote', kind: prefix, store: 'drop: ' + String((e && e.message) || e).slice(0, 200) });
 		}
 	}
 	function localWrite(pk, bytes) {
@@ -230,6 +239,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 				} catch (e) {
 					stats[K('Bad')]++;
 					log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
+					localDrop(pk);
 					if (!bud.take(lm)) throw capped(pk, lm);
 					stats[K('N')]++;
 					distinct.add(packNo);

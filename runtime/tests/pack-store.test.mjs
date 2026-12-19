@@ -150,3 +150,24 @@ test('the cap still holds for packs that are not stored', async () => {
 	await open(w.r, 'f0'); await open(w.r, 'f1');
 	await assert.rejects(open(w.r, 'f2'), /cap/);
 });
+
+test('#3194 item 1: a stored pack that fails a check is repaired: the next request fetches and stores it, the one after reads it with 0 fetches', async () => {
+	const kv = fakeKv();
+	const w1 = wired(store(kv)); await open(w1.r, 'f0');
+	const sha0 = w1.index.packs[0].sha256;
+	kv.m.set(partKey('b1', 'oc-0.zip', sha0, 0), new Uint8Array(1000).fill(9)); // right length, one pack of wrong bytes
+	const w2 = wired(store(kv)); await open(w2.r, 'f0');
+	assert.deepEqual(w2.fetched, ['oc-0.zip'], 'request 2 fetches the pack');
+	assert.equal(w2.stats.rfPut, 1, 'and stores a good copy');
+	const w3 = wired(store(kv)); await open(w3.r, 'f0');
+	assert.deepEqual(w3.fetched, [], 'request 3 reads it from the store');
+	assert.equal(w3.stats.rfHit, 1);
+	assert.equal(w3.stats.rfBad, 0);
+	// A structure failure (a part missing) is repaired the same way, and leaves no orphan part behind.
+	kv.m.delete(partKey('b1', 'oc-0.zip', sha0, 0));
+	const w4 = wired(store(kv)); await open(w4.r, 'f0');
+	assert.deepEqual(w4.fetched, ['oc-0.zip']);
+	const w5 = wired(store(kv)); await open(w5.r, 'f0');
+	assert.deepEqual(w5.fetched, []);
+	assert.equal([...kv.m.keys()].filter((k) => k.startsWith('pfpk-d:')).length, 1);
+});
