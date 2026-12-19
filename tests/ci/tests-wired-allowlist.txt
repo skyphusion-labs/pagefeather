@@ -20,3 +20,7 @@ tests/a2/destroy-probe.sh | live teardown of the approach A probe on a Cloudflar
 #
 # Builds the control and socket fixtures for the operator's live FastEdge permission check.
 research/wasi-edge/socket-probe.sh | builds WASI binaries for the live FastEdge socket permission check; performs no hosted assertion itself
+
+# #3284: remove these entries when #3282 wires the merged producers into required CI.
+tests/integration/operation-history-test.mjs | Requires the unmerged management HTTP and operation store from #3282; pinned experiment recorded on #3284
+tests/integration/packed-parity_test.mjs | Requires the unmerged CLI machine contract and Deno executor; #3282 coordinates the required CI run
