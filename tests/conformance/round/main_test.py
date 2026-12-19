@@ -897,6 +897,25 @@ class Ops(unittest.TestCase):
             got = IO._read_members(d, FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, {"results/job.log"})
         self.assertEqual(got, {"job.log": b"j"})
 
+    def test_a_released_summarize_log_is_read_a_held_or_repeated_one_costs_only_itself(self):   # #3319
+        def tgz(names):
+            d = tempfile.mkdtemp()
+            with tarfile.open(os.path.join(d, FakeBroker.RESULTS_TGZ), "w:gz") as t:
+                for name in names:
+                    ti = tarfile.TarInfo(name)
+                    ti.size = 8
+                    t.addfile(ti, io.BytesIO(b"STOP: x\n"))
+            return d
+        rel = {"results/summarize-wp.log", "results/summarize-wc.log", "results/job.log"}
+        got = IO._read_members(tgz(["summarize-wp.log", "job.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, rel)
+        self.assertEqual(sorted(got), ["job.log", "summarize-wp.log"])
+        got = IO._read_members(tgz(["summarize-wp.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, {"results/job.log"})
+        self.assertEqual(got, {})   # not released: not read
+        got = IO._read_members(tgz(["summarize-wp.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, rel, {"summarize-wp.log"})
+        self.assertEqual(got, {})   # held back: not read, and the row is not held
+        got = IO._read_members(tgz(["summarize-wp.log", "summarize-wp.log", "summarize-wc.log"]), FakeBroker.RESULTS_TGZ, FakeBroker.STOP_FILE, rel)
+        self.assertEqual(sorted(got), ["summarize-wc.log"])   # a repeated name is dropped
+
     def test_released_job_log_and_conditions_still_reach_classify(self):
         members = {"job.log": b"finalize start (job rc 0)\n", "conditions.txt": b"job failures: none\n"}
         r = self._fetch(members)

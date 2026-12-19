@@ -22,6 +22,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import classify as C  # noqa: E402
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
 import failures as FL  # noqa: E402
@@ -36,6 +37,7 @@ ARM_API = "2023-12-30"
 ARM_HOST = "https://management.azure.com"
 MEMBERS = ("conditions.txt", "job.log", "latency.txt")   # the only members read from out.tgz, after the scan released the outputs (latency.txt: 4 KiB at most, TM-LT1218 MUST 20)
 MEMBER_MAX = 2 * 1024 * 1024
+SUMMARIZE_MAX = 16 * 1024   # the head of summarize-<arm>.log: its STOP line is the first line it prints (#3319)
 REPORTS = FL.MEMBERS   # report-wp.json, report-wc.json, report-wc-api.json (#3215): read only when released, and a held, repeated or oversize one is PARSE for its arm, never a hold of the row
 
 
@@ -359,7 +361,7 @@ def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
         files["STOP.txt"] = open(st, "rb").read(MEMBER_MAX)
     tg = os.path.join(out, results_tgz)
     if os.path.isfile(tg) and not os.path.islink(tg):
-        seen, rseen = set(), set()
+        seen, rseen, sseen = set(), set(), set()
         with tarfile.open(tg, "r:gz") as t:
             for m in t.getmembers():
                 n = _norm(m.name)
@@ -375,6 +377,14 @@ def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
                         files[n + ".bad"] = b"1"
                     else:
                         files[n] = t.extractfile(m).read(FL.MAX_REPORT)
+                    continue
+                if n in C.SUMMARIZE_LOGS:   # #3319: its own rules like a report: a held, repeated, oversize or unreleased log costs the STOP line of one arm, never the row
+                    if n in sseen:
+                        files.pop(n, None)
+                        continue
+                    sseen.add(n)
+                    if ("results/" + n) in released and n not in held and ("results/" + n) not in held and m.isfile():
+                        files[n] = t.extractfile(m).read(SUMMARIZE_MAX)
                     continue
                 if n in MEMBERS:
                     if n in seen:

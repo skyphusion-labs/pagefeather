@@ -215,12 +215,22 @@ def _one(stem, rec, cs, V, ent, td, ops, out, now, tag, firsts, store):
                     return
                 st = e["state"] = "ended"
                 _end_box(stem, e, c, v, stt, td, ops, store, rec["run_id"])
+                _persist_end(rec, cs, store, now)   # #3319: the end is SAVED before teardown purges the box prefix; a refused save leaves the box alive and the next pass reads it again
         if st in ("ended", "kept"):
             with _step("teardown"):
                 _teardown(stem, e, c, v, td, tag, out)
         if e["state"] == "torn_down":
             with _step("rerun"):
                 _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag)
+
+
+def _persist_end(rec, cs, store, now):
+    """Save the record and the state with the end just classified, BEFORE teardown (#3319). A save that fails after the teardown loses the end for good: the prefix is purged, the box
+    reads `running` on every later pass and the deadline files it as DEADLINE. Saved first, a refusal raises here, the box is not torn down, and the next pass classifies it again."""
+    cs["date"] = cs["date"] or _date(now)
+    cs["counter"] += 1
+    rec["counter"] += 1
+    store.save(rec, cs)
 
 
 def _one_failed(e, c, stem, out):
