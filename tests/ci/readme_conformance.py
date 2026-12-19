@@ -135,13 +135,34 @@ COUNTS = (re.compile(r"(\d+) (%s)\b" % CLASS_ALT), re.compile(r"All (\d+) are (%
 OURS_RE = re.compile(r"(?:(\d+) |All (\d+) are )?OURS\b(?!-new)")
 
 
+def unexpected_of(result):
+    """The unexpected count a result cell states, 0 when it states none (a STOP row)."""
+    m = RAN_OF.match(result)
+    if m:
+        return int(m.group(3))
+    m = RAN_UN.match(result)
+    return int(m.group(2)) if m else 0
+
+
+def classified_of(txt):
+    """How many failures one result cell classes: every counted class, one per prose form, and one per OURS."""
+    n = sum(int(c) for c, _k in COUNTS[0].findall(txt)) + sum(int(c) for c, _k in COUNTS[1].findall(txt)) + len(COUNTS[2].findall(txt))
+    for m in OURS_RE.finditer(txt):
+        c = m.group(1) or m.group(2)
+        n += int(c) if c is not None else 1
+    return n
+
+
 def notes(rows, skip_issues=()):
-    """Failure classes and our open bugs, read from the result cells of the rows a tier's cells came from."""
+    """Failure classes and our open bugs, read from the result cells of the rows a tier's cells came from.
+    A row with unexpected tests that its cell does not class is counted as unclassified (#3133): a tier never reads "none" while a test failed."""
     classes = {}
     ours = False
     issues = []
+    unclassified = 0
     for r in rows:
         txt = r["result"]
+        unclassified += max(0, unexpected_of(txt) - classified_of(txt))
         for n, k in COUNTS[0].findall(txt) + COUNTS[1].findall(txt):
             classes[k] = classes.get(k, 0) + int(n)
         for k in COUNTS[2].findall(txt):
@@ -161,6 +182,8 @@ def notes(rows, skip_issues=()):
     for k in ("SUITE", "LATENCY", "OPEN", "NOT REPRODUCED"):
         if k in classes:
             parts.append("%d %s" % (classes[k], CLASS_NAMES[k]))
+    if unclassified:
+        parts.append("%d unclassified" % unclassified)
     if issues:
         parts.append(", ".join("[#%s](%s%s)" % (i, REPO, i) for i in issues))
     return "; ".join(parts) if parts else "none"
@@ -183,6 +206,8 @@ def build(results_text, tags):
     stock = [p for p in order if names[p].startswith("stock")]
     order = stock + [p for p in order if p not in stock]
     used = []
+    totals = {s: {} for s in SUITES}    # suite -> plan -> the T of "N of T" (#3133: a column is like for like only when every T is the same)
+    mixed = []                          # (tier, [(suite, run tag)]): a tier whose cells come from more than one run
     out = ["| Tier | Plan | " + " | ".join(SUITE_NAMES[s] for s in SUITES) + " | Failures by class, our open bugs |",
            "| --- | --- | " + " | ".join("---" for _ in SUITES) + " | --- |"]
     for p in order:
@@ -198,9 +223,22 @@ def build(results_text, tags):
                 if pick not in chosen:
                     chosen.append(pick)
         used += chosen
+        for s in SUITES:
+            m = re.search(r" of (\d+)(?: |$)", by.get(s, ""))
+            if m:
+                totals[s][p] = m.group(1)
+        src = [(s, r["tag"]) for s in SUITES for r in chosen if s in r["suites"] and cell(r["result"]) == by.get(s)]
+        if len({t for _s, t in src}) > 1:
+            mixed.append((names[p], src))
         note = "reference" if names[p].startswith("stock") else notes(chosen, tags)
         out.append("| %s | %s | %s | %s |" % (names[p], p, " | ".join(by.get(s, "not measured") for s in SUITES), note))
     out.append("")
+    for s in SUITES:
+        if len(set(totals[s].values())) > 1:
+            out.append("Not like for like, %s: the totals differ (%s), so the counts in that column are not comparable." % (
+                SUITE_NAMES[s], "; ".join("%s %s" % (names[p], t) for p, t in totals[s].items())))
+    for tier, src in mixed:
+        out.append("%s mixes runs: %s." % (tier, ", ".join("%s from %s" % (s, t) for s, t in src)))
     parts = []
     for t in tags:
         rows = [r for r in used if r["tag"] == t]
