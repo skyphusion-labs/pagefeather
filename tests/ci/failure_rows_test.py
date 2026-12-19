@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""tests/ci/failure_rows.py (#3215): the name rule, every refusal shape of the run file, a round trip, the path cases on a real disk, no refusal text that holds a byte of the input,
+and the carry-over check (a round of docs/results.md with unexpected tests must have its file, with a section and an exact count for every row; a mutated row goes red)."""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import failure_rows as fr  # noqa: E402
+
+MOD = os.path.join(HERE, "failure_rows.py")
+SHA = "0123456789abcdef0123456789abcdef01234567"
+HEAD = "# Failing tests of round cq7k2m: date 2026-12-18, main %s, mode round" % SHA
+fails = 0
+
+
+def ok(name, cond):
+    global fails
+    print(("  ok   " if cond else "  FAIL ") + name)
+    fails += 0 if cond else 1
+
+
+def sec(tier="p-approach-a", arm="wp", state="READ", names=(), un=0):
+    return ["## %s %s: %s, %d named, %d unreadable" % (tier, arm, state, len(names), un)] + ["- `%s`" % n for n in names]
+
+
+def doc(lines=None, head=HEAD):
+    lines = lines if lines is not None else sec(names=["a.spec.ts > S > one", "a.spec.ts > S > two"], un=1)
+    return ("\n".join([head] + lines) + "\n").encode("ascii")
+
+
+def refused(data, code):
+    try:
+        fr.parse_text(data)
+    except fr.RowError as e:
+        return e.code == code
+    return False
+
+
+def run_cli(*args):
+    p = subprocess.run([sys.executable, "-I", MOD] + list(args), capture_output=True, text=True, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+# ---- the name rule
+GOOD_NAMES = ["a.spec.ts > Suite > works", "dir/a-b_c.spec.ts > Suite A > Nested > it can (do) 'x', \"y\" & z + 1 = 2 / 3 %"]
+for n in GOOD_NAMES:
+    ok("name accepted: %s" % n[:30], fr.valid_name(n))
+for label, n in (("backtick", "a.ts > S > a`b"), ("at sign", "a.ts > S > a@b"), ("double colon", "a.ts > S > a::b"), ("newline", "a.ts > S > a\nb"), ("CR", "a.ts > S > a\rb"),
+                 ("non-ASCII", "a.ts > S > a\u00e9b"), ("em dash", "a.ts > S > a\u2014b"), ("arrow", "a.ts > S > a -> b"), ("pipe", "a.ts > S > a|b"), ("lt", "a.ts > S > <b>"),
+                 ("bracket", "a.ts > S > [x](y)"), ("hash", "a.ts > S > #3"), ("dollar", "a.ts > S > $x"), ("star", "a.ts > S > *x*"), ("backslash", "a.ts > S > a\\b"),
+                 ("dotdot", "../a.ts > S > b"), ("double space", "a.ts > S > a  b"), ("no suite", "a.ts"), ("file starts with dot", ".a.ts > S > b"), ("NUL", "a.ts > S > a\x00b"),
+                 ("too long", "a.ts > S > " + "x" * 300), ("empty", ""), ("not a string", None), ("bytes", b"a.ts > S > b")):
+    ok("name refused: %s" % label, fr.valid_name(n) is False)
+
+# ---- round trip and shape
+good = doc()
+run = fr.parse_text(good)
+ok("a good file parses", run["tag"] == "cq7k2m" and len(run["sections"][("p-approach-a", "wp")]["names"]) == 2 and run["sections"][("p-approach-a", "wp")]["unreadable"] == 1)
+ok("render_file of the parsed run gives the same bytes", fr.render_file(run) == good)
+all_states = []
+for t in fr.TIERS:
+    for a in fr.ARMS:
+        all_states += sec(t, a, "NO_REPORT")
+ok("every state of every section parses", len(fr.parse_text(doc(all_states))["sections"]) == len(fr.TIERS) * len(fr.ARMS))
+ok("an empty READ section parses", fr.parse_text(doc(sec(names=[])))["sections"][("p-approach-a", "wp")]["names"] == [])
+
+CASES = [
+    ("EMPTY", b""), ("NOT_BYTES", "text"), ("NO_FINAL_NEWLINE", good[:-1]), ("BLANK_LINE", good + b"\n"), ("NOT_ASCII", good.replace(b"one", "\u00e9".encode())),
+    ("CONTROL_CHAR", good.replace(b"one", b"o\tne")), ("TOO_LARGE", b"x" * (fr.MAX_BYTES + 1)),
+    ("BAD_HEADER", doc(head=HEAD.replace("round cq7k2m", "round cq7k2"))), ("BAD_HEADER", doc(head=HEAD.replace("mode round", "mode other"))),
+    ("BAD_HEADER", doc(head=HEAD.replace(SHA, "g" * 40))), ("BAD_DATE", doc(head=HEAD.replace("2026-12-18", "2026-13-18"))),
+    ("NO_SECTIONS", (HEAD + "\n").encode()), ("BAD_SECTION", doc(["## nonsense"])),
+    ("BAD_SECTION", doc(sec("p-other", "wp"))), ("BAD_SECTION", doc(sec("p-approach-a", "wx"))),
+    ("DUPLICATE_SECTION", doc(sec() + sec())), ("OUT_OF_ORDER", doc(sec("p-approach-a", "wc") + sec("p-approach-a", "wp"))),
+    ("BAD_STATE", doc(["## p-approach-a wp: DONE, 0 named, 0 unreadable"])),
+    ("STATE_HAS_NAMES", doc(["## p-approach-a wp: NO_REPORT, 1 named, 0 unreadable", "- `a.ts > S > b`"])),
+    ("STATE_HAS_NAMES", doc(["## p-approach-a wp: PARSE, 0 named, 4 unreadable"])),
+    ("BAD_NAME_LINE", doc(["## p-approach-a wp: READ, 1 named, 0 unreadable", "- a.ts > S > b"])),
+    ("BAD_NAME", doc(sec(names=["a.ts > S > a`b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a@b"]))), ("BAD_NAME", doc(sec(names=["a.ts > S > a::b"]))),
+    ("NAMES_NOT_SORTED", doc(sec(names=["a.ts > S > b", "a.ts > S > a"]))), ("NAMES_NOT_SORTED", doc(sec(names=["a.ts > S > a", "a.ts > S > a"]))),
+    ("NAME_COUNT", doc(["## p-approach-a wp: READ, 2 named, 0 unreadable", "- `a.ts > S > a`"])),
+    ("NAME_COUNT", doc(["## p-approach-a wp: READ, 0 named, 0 unreadable", "- `a.ts > S > a`"])),
+    ("TOO_MANY_NAMES", doc(["## p-approach-a wp: READ, %d named, 0 unreadable" % (fr.MAX_NAMES + 1)] + ["- `a.ts > S > n%04d`" % i for i in range(fr.MAX_NAMES + 1)])),
+]
+for code, data in CASES:
+    ok("refused %s" % code, refused(data, code))
+
+# the refusal text never holds a byte of the input
+try:
+    fr.parse_text(doc(sec(names=["a.ts > S > ::add-mask::SECRET`x"])))
+    leak = True
+except fr.RowError as e:
+    leak = "SECRET" in str(e) or "add-mask" in str(e)
+ok("a refusal holds no byte of the input", not leak)
+
+# ---- disk: the dir check
+def tree(root, files=None, symlink=None):
+    d = os.path.join(root, "docs", "results", "failures")
+    os.makedirs(d)
+    for n, data in (files or {}).items():
+        open(os.path.join(d, n), "wb").write(data)
+    return d
+
+
+with tempfile.TemporaryDirectory() as t:
+    ok("an absent dir is fine", run_cli("--check-dir", os.path.join(t, "docs", "results", "failures"))[0] == 0)
+with tempfile.TemporaryDirectory() as t:
+    d = tree(t, {"cq7k2m.md": good})
+    ok("a good file passes the dir check", run_cli("--check-dir", d)[0] == 0)
+for label, files in (("a bad name", {"x.md": good}), ("an empty file", {"cq7k2m.md": b""}), ("a mutated row", {"cq7k2m.md": good.replace(b"2 named", b"1 named")}),
+                     ("a tag that is not the file name", {"cq0000.md": good}), ("a name with a backtick", {"cq7k2m.md": doc(sec(names=["a.ts > S > a`b"]))})):
+    with tempfile.TemporaryDirectory() as t:
+        d = tree(t, files)
+        rc, out = run_cli("--check-dir", d)
+        ok("the dir check goes red on %s" % label, rc == 2 and "refused" in out)
+with tempfile.TemporaryDirectory() as t:
+    d = tree(t, {"cq7k2m.md": good})
+    os.symlink(os.path.join(d, "cq7k2m.md"), os.path.join(d, "cq0000.md"))
+    ok("a symlink is refused", run_cli("--check-dir", d)[0] == 2)
+with tempfile.TemporaryDirectory() as t:
+    d = tree(t)
+    os.mkdir(os.path.join(d, "sub"))
+    ok("a subdirectory is refused", run_cli("--check-dir", d)[0] == 2)
+
+# ---- carry-over: docs/results.md against docs/results/failures
+def row(tier_job, arm, unexp, tag="cq7k2m", nr=False):
+    stem = {"p-approach-a": ("p", "approach-a"), "p-paid-dosql": ("p", "paid-dosql"), "w-kind-a": ("w", "a"), "w-b-dosql": ("w", "b-dosql")}[tier_job]
+    res = "**NOT RUN**" if nr else "**%d expected, %d unexpected of %d**, skipped 0." % (10, unexp, 10 + unexp)
+    return "| #2548 X %s | Paid | 2026-12-18 | n/a | Main `abcdef12`, box `%s%s-b01`, mode round, SITE_KIND %s, ARMS wp wc wc-api | %s |" % (arm, tag, stem[0], stem[1], res)
+
+
+def repo(rows, files=None):
+    t = tempfile.mkdtemp(prefix="fr-test-")
+    os.makedirs(os.path.join(t, "docs", "results"))
+    open(os.path.join(t, "docs", "results.md"), "w").write("# Results\n\n" + "\n".join(rows) + "\n")
+    if files is not None:
+        d = tree(t, files)
+    return t
+
+
+def carry(rows, files=None):
+    t = repo(rows, files)
+    try:
+        return run_cli("--check-repo", t)
+    finally:
+        import shutil
+        shutil.rmtree(t)
+
+
+ROWS = [row("p-approach-a", "wp", 3), row("p-approach-a", "wc", 0), row("p-approach-a", "wc-api", 0)]
+FILE = doc(sec(names=["a.ts > S > one", "a.ts > S > two"], un=1) + sec("p-approach-a", "wc", "READ") + sec("p-approach-a", "wc-api", "READ"))
+rc, out = carry(ROWS, {"cq7k2m.md": FILE})
+ok("a round whose file carries every row passes, and the tag is listed as checked", rc == 0 and "cq7k2m" in out)
+rc, out = carry(ROWS)
+ok("a round with failures and NO file is red", rc == 2 and "FAILURES_MISSING" in out and "cq7k2m" in out)
+rc, out = carry(ROWS, {})
+ok("a round with failures and an empty failures dir is red", rc == 2 and "FAILURES_MISSING" in out)
+rc, out = carry([row("p-approach-a", "wp", 0), row("p-approach-a", "wc", 0), row("p-approach-a", "wc-api", 0)])
+ok("a round with no unexpected test needs no file", rc == 0)
+rc, out = carry(ROWS, {"cq7k2m.md": doc(sec(names=["a.ts > S > one", "a.ts > S > two"], un=1) + sec("p-approach-a", "wc", "READ"))})
+ok("a file that lacks the section of a row is red", rc == 2 and "SECTION_MISSING" in out)
+rc, out = carry(ROWS, {"cq7k2m.md": FILE.replace(b"2 named, 1 unreadable", b"2 named, 0 unreadable").replace(b"- `a.ts > S > one`\n- `a.ts > S > two`\n", b"- `a.ts > S > one`\n- `a.ts > S > two`\n")})
+ok("a file whose names plus unreadable fall short of the row is red", rc == 2 and "COUNT_MISMATCH" in out)
+rc, out = carry(ROWS, {"cq7k2m.md": FILE.replace(b"- `a.ts > S > two`\n", b"").replace(b"2 named, 1 unreadable", b"1 named, 1 unreadable")})
+ok("a file with one name row removed is red", rc == 2 and "COUNT_MISMATCH" in out)
+rc, out = carry([row("p-approach-a", "wp", 4)] + ROWS[1:], {"cq7k2m.md": FILE})
+ok("a row whose count grew past the file is red", rc == 2 and "COUNT_MISMATCH" in out)
+rc, out = carry(ROWS, {"cq7k2m.md": FILE.replace(b"## p-approach-a wc: READ", b"## p-approach-a wc: NO_REPORT")})
+ok("a NO_REPORT section does not satisfy a row of 0 unexpected unless the counts agree", rc == 0)
+rc, out = carry([row("p-approach-a", "wp", 3, nr=True)] + ROWS[1:], {"cq7k2m.md": FILE})
+ok("a row that reads NOT RUN is not count-checked", rc == 0)
+rc, out = carry([row("p-approach-a", "wp", 3, tag="cq23hy")] + ROWS[1:], {})
+ok("a known-gap tag (cq23hy) is listed by name and does not go red", rc == 0 and "known gaps" in out and "cq23hy" in out)
+rc, out = carry([row("p-approach-a", "wp", 3, tag="cq0000")], {})
+ok("a tag that is not a known gap is red", rc == 2)
+ok("KNOWN_GAPS is the one round that ran before this check", fr.KNOWN_GAPS == ("cq23hy",))
+mut = open(os.path.join(HERE, "..", "..", "docs", "results.md")).read()
+rc, out = run_cli("--check-repo", os.path.join(HERE, "..", ".."))
+ok("the repo today passes and lists its known gaps", rc == 0 and "known gaps" in out and "cq23hy" in out)
+
+print("FAILURE ROWS TESTS: %d failing case(s)" % fails)
+sys.exit(1 if fails else 0)

@@ -13,7 +13,9 @@ ops.fetch_scan(stem, kindkey, azure_host) -> {"decision","files","hits","pattern
 Stem states are the record's: planned, minted, created (START died), released (the box runs), ended, kept, torn_down. Per box: past the round deadline the box, rule and token
 are removed WITHOUT reading the box (MUST 27); an ended box has its tokens revoked and the name read absent BEFORE any output is fetched (MUST 18), then fetch, scan (a hit is never
 held: the outputs are removed from R2 at teardown with the rest of the box prefix, because they may hold the very value that hit; the issue names the families and their counts
-only, MUST 25; pagefeather#3168), classify and score, and teardown item by item with read-back (MUST 29). A box START never finished (COLLECT only runs while START
+only, MUST 25; pagefeather#3168), classify and score (a released box's report-<arm>.json also gives the NAMES of its failing tests, which survive teardown in the artifact and the results PR
+as docs/results/failures/<tag>.md, only when they match the strict rule of tests/ci/failure_rows.py; names + unreadable must equal each arm's unexpected count or the code is FAILURES_INCOMPLETE and
+no PR opens; #3215), and teardown item by item with read-back (MUST 29). A box START never finished (COLLECT only runs while START
 does not: one concurrency group, MUST 26) is swept by name (MUST 19). A transient end gets ONE re-run on a spare stem the record holds (MUST 26). The round closes only when every
 stem is torn_down and the final LISTING finds nothing of ours; one KEPT item past the retry limit holds it and opens an issue.
 Nothing here prints a box-typed string except through classify.safe_line, and nothing holds a secret value (MUST 25).
@@ -326,6 +328,13 @@ def _finish(rec, cs, V, ent, td, out, tag, firsts, now):
             info["boxes"][s] = {"job": v["job"], "site_kind": v["site_kind"], "arms": v["arms"], "arm_secs": v["arm_secs"], "end": c["end"], "rerun": bool(c["rerun_of"]), "scan": c["scan"]}
     rows, issues = R.build_rows(info)
     out["rows"], out["issues"] = rows, out["issues"] + issues
+    fl = R.build_failures(info)   # #3215: the failing test names of every suite arm of the latest box of each job, and the count each must add up to
+    if fl is not None:
+        out["failures"] = fl
+        short = R.failures_incomplete(fl)
+        if short:   # no partial file reaches a PR: open_pr refuses with the same code. The issue names the arms and the numbers, never a name
+            out["codes"].append("FAILURES_INCOMPLETE")
+            _issue(out, tag, "conformance round %s: failing test names incomplete" % tag, "FAILURES_INCOMPLETE", "\n".join(short))
     lat = R.build_latency(info)   # TM-LT1218 MUST 29: one cell for every box that carried the arm, also when every cell is not measured
     if lat is not None:
         out["latency"] = lat

@@ -16,6 +16,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
+import failures as FL  # noqa: E402
 import latency as LAT  # noqa: E402
 from kinds import Refused, STEM_RE  # noqa: E402
 import record as REC  # noqa: E402
@@ -48,9 +49,11 @@ def _int(x, hi=10 ** 9):
 def _end_ok(e):
     if e is None:
         return True
-    if not isinstance(e, dict) or set(e) - {"latency"} != {"end", "code", "line", "arms", "rc"}:   # "latency" is optional: a state written before the latency arm has none
+    if not isinstance(e, dict) or set(e) - {"latency", "failures"} != {"end", "code", "line", "arms", "rc"}:   # "latency" and "failures" are optional: a state written before them has none
         return False
     if "latency" in e and not LAT.verdict_ok(e["latency"]):
+        return False
+    if "failures" in e and not FL.verdict_ok(e["failures"]):
         return False
     if e["end"] not in ENDS or not isinstance(e["code"], str) or not CODE_RE.fullmatch(e["code"]):
         return False

@@ -18,6 +18,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import failures as FL  # noqa: E402
 import latency as LAT  # noqa: E402
 
 LINE_LEN = 120
@@ -155,6 +156,9 @@ def classify_end(ctx):
     out = _classify_suite(ctx)
     if LAT.ARM in (ctx.get("arms") or []):
         out["latency"] = LAT.box_verdict(deadline=bool(ctx.get("deadline")), scan=ctx.get("scan"), files=ctx.get("files"))
+    suite = [a for a in FL.SUITE_ARMS if a in (ctx.get("arms") or [])]
+    if suite:   # the failing test names (#3215): their own channel too, read only from a released box; it never changes `end` or `code`
+        out["failures"] = FL.box_verdict(suite, deadline=bool(ctx.get("deadline")), scan=ctx.get("scan"), files=ctx.get("files"))
     return out
 
 
