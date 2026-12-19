@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import copy
+import hashlib
 import json
+import zipfile
 import subprocess
 import tempfile
 import pathlib
@@ -8,7 +10,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from package_manifest import attach, carry_forward, digest, enroll, plan, restore, validate
+from package_manifest import attach, carry_forward, digest, enroll, plan, restore, validate, verify_release, enroll_verified
 
 
 def package(kind, slug, **extra):
@@ -51,6 +53,46 @@ class ManifestTest(unittest.TestCase):
         stored["inputs"]["WOO_ACTIVE"] = "0"
         with self.assertRaisesRegex(ValueError, "changed"):
             restore(stored, settings)
+
+    def test_release_inventory_includes_builtin_and_mu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            specs = [("plugin", "woocommerce", "plugins"),
+                     ("theme", "parent", "themes"),
+                     ("mu-plugin", "site.php", "mu-plugins")]
+            packages, archives, files = [], {}, {}
+            for kind, slug, folder in specs:
+                archive = root / (slug + ".zip")
+                name = slug if kind == "mu-plugin" else slug + "/main.php"
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr(name, "original " + slug)
+                packages.append(dict(kind=kind, slug=slug, version="1", source="local:" + slug,
+                                     sha256=hashlib.sha256(archive.read_bytes()).hexdigest()))
+                archives[kind, slug] = archive
+                files["wordpress/wp-content/" + folder + "/" + name] = "original " + slug
+            site = root / "site.zip"
+            def write_site():
+                with zipfile.ZipFile(site, "w") as z:
+                    for name, data in files.items():
+                        z.writestr(name, data)
+            write_site()
+            self.assertTrue(verify_release(site, packages, archives))
+            inputs = dict(PLUGINS="woocommerce", THEMES="parent", IMPORT_PLUGINS="",
+                          IMPORT_THEMES="", IMPORT_MU_PLUGINS="site.php", WOO_ACTIVE="1",
+                          SUITE="", THEME_SUITE="")
+            manifest = enroll_verified("example", dict(v=1, inputs=inputs),
+                                       dict(v=1, settings={}), "db", "r1", "wp",
+                                       packages, site, archives)
+            self.assertEqual(len(manifest["packages"]), 3)
+            with self.assertRaisesRegex(ValueError, "inventory differs"):
+                verify_release(site, packages[:-1], archives)
+            files["wordpress/wp-content/mu-plugins/site.php"] = "changed"
+            write_site()
+            with self.assertRaisesRegex(ValueError, "content differs"):
+                verify_release(site, packages, archives)
+            packages[0]["sha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                verify_release(site, packages, archives)
 
     def test_carry_forward_only_unchanged_inputs(self):
         inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="",

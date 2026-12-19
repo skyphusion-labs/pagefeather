@@ -33,7 +33,7 @@ def validate(manifest):
         if not isinstance(package, dict):
             raise ValueError("invalid package")
         kind, slug = package.get("kind"), package.get("slug")
-        if kind not in ("plugin", "theme") or not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", slug):
+        if kind not in ("plugin", "theme", "mu-plugin") or not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*(?:\.php)?", slug):
             raise ValueError("invalid package identity")
         if (kind, slug) in seen:
             raise ValueError("duplicate package")
@@ -118,7 +118,8 @@ def enroll(site, build_record, settings_record, database_ref, base_release, word
     validate(manifest)
     available = {(p["kind"], p["slug"]) for p in packages}
     for kind, keys in (("plugin", ("PLUGINS", "IMPORT_PLUGINS")),
-                       ("theme", ("THEMES", "IMPORT_THEMES"))):
+                       ("theme", ("THEMES", "IMPORT_THEMES")),
+                       ("mu-plugin", ("IMPORT_MU_PLUGINS",))):
         for key in keys:
             for slug in inputs[key].split():
                 if slug == "sqlite-database-integration" and key == "IMPORT_PLUGINS":
@@ -176,3 +177,79 @@ def carry_forward(previous, current, settings_record):
     manifest["build_inputs"] = copy.deepcopy(current)
     manifest["base_release"] = current["build"]
     return attach(current, manifest)
+
+
+def verify_release(site_zip, packages, archives):
+    """Compare a trusted site ZIP with the original package ZIPs.
+
+    archives maps (kind, slug) to local original ZIP paths. MU packages use
+    a single named PHP file or a directory. No archive is extracted or run.
+    """
+    import zipfile
+
+    def file_hash(stream):
+        h = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(chunk)
+        return h.hexdigest()
+
+    roots = {"plugin": "plugins", "theme": "themes", "mu-plugin": "mu-plugins"}
+    expected = set()
+    with zipfile.ZipFile(site_zip) as site:
+        files = {}
+        for info in site.infolist():
+            if info.is_dir():
+                continue
+            if info.filename in files:
+                raise ValueError("duplicate release entry")
+            files[info.filename] = info
+        for package in packages:
+            kind, slug = package["kind"], package["slug"]
+            key = (kind, slug)
+            if key in expected:
+                raise ValueError("duplicate package")
+            expected.add(key)
+            if key not in archives:
+                raise ValueError("original archive required: " + slug)
+            with open(archives[key], "rb") as f:
+                if file_hash(f) != package["sha256"]:
+                    raise ValueError("archive digest mismatch: " + slug)
+            prefix = "wordpress/wp-content/" + roots[kind] + "/" + slug
+            actual = {n[len(prefix):]: info for n, info in files.items()
+                      if n == prefix or n.startswith(prefix + "/")}
+            with zipfile.ZipFile(archives[key]) as archive:
+                original = {}
+                for info in archive.infolist():
+                    if info.is_dir():
+                        continue
+                    n = info.filename
+                    if n != slug and not n.startswith(slug + "/"):
+                        raise ValueError("unexpected package root: " + slug)
+                    relative = n[len(slug):]
+                    if relative in original:
+                        raise ValueError("duplicate package entry: " + slug)
+                    original[relative] = info
+                if not original or set(original) != set(actual):
+                    raise ValueError("release files differ: " + slug)
+                for relative, info in original.items():
+                    with archive.open(info) as a, site.open(actual[relative]) as b:
+                        if file_hash(a) != file_hash(b):
+                            raise ValueError("release content differs: " + slug)
+        found = set()
+        for name in files:
+            for kind, folder in roots.items():
+                prefix = "wordpress/wp-content/" + folder + "/"
+                if name.startswith(prefix):
+                    found.add((kind, name[len(prefix):].split("/", 1)[0]))
+        if found != expected:
+            raise ValueError("release inventory differs")
+    return True
+
+
+def enroll_verified(site, build_record, settings_record, database_ref, base_release,
+                    wordpress, packages, site_zip, archives):
+    """Enroll only after the supplied originals match the recorded site artifact."""
+    manifest = enroll(site, build_record, settings_record, database_ref, base_release,
+                      wordpress, packages)
+    verify_release(site_zip, manifest["packages"], archives)
+    return manifest
