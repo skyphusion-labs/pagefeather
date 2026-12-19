@@ -53,27 +53,34 @@ def _int(x, hi=10 ** 9):
     return isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= hi
 
 
-def _end_ok(e):
+def _end_bad(e):
+    """None when the end is well formed, else a FIXED word naming the first check that failed (#3256): never a value of the end."""
     if e is None:
-        return True
+        return None
     if not isinstance(e, dict) or set(e) - {"latency", "failures"} != {"end", "code", "line", "arms", "rc"}:   # "latency" and "failures" are optional: a state written before them has none
-        return False
+        return "END_KEYS"
     if "latency" in e and not LAT.verdict_ok(e["latency"]):
-        return False
+        return "END_LATENCY"
     if "failures" in e and not FL.counts_ok(e["failures"]):
-        return False
-    if e["end"] not in ENDS or not isinstance(e["code"], str) or not CODE_RE.fullmatch(e["code"]):
-        return False
+        return "END_FAILURES"
+    if e["end"] not in ENDS:
+        return "END_END"
+    if not isinstance(e["code"], str) or not CODE_RE.fullmatch(e["code"]):
+        return "END_CODE"
     if not isinstance(e["line"], str) or e["line"] != C.safe_line(e["line"]):   # already clean: a state cannot carry a line safe_line would change
-        return False
+        return "END_LINE"
     if e["rc"] is not None and not _int(e["rc"], 999):
-        return False
+        return "END_RC"
     if not isinstance(e["arms"], dict) or any(a not in C.SUITE_ARMS for a in e["arms"]):
-        return False
+        return "END_ARMS"
     for r in e["arms"].values():
         if not isinstance(r, dict) or not set(r) <= set(_STATS) | {"match"} or any(k != "match" and not _int(v) for k, v in r.items()) or ("match" in r and not isinstance(r["match"], bool)):
-            return False
-    return True
+            return "END_ROW"
+    return None
+
+
+def _end_ok(e):
+    return _end_bad(e) is None
 
 
 def validate(cs, run_id=None):
@@ -88,12 +95,21 @@ def validate(cs, run_id=None):
     if not isinstance(cs["boxes"], dict) or len(cs["boxes"]) > 16:
         raise Refused("CSTATE_BOXES", "the collect boxes are not a map of 16 or fewer")
     for s, b in cs["boxes"].items():
-        if STEM_RE.fullmatch(s) is None or not isinstance(b, dict) or set(b) != set(box_entry()):
-            raise Refused("CSTATE_BOX", "a collect box entry has a bad stem or an unknown key")
-        if not _end_ok(b["end"]) or not _int(b["kept_tries"], 99) or not _int(b["reruns"], 9) or not isinstance(b["issue_opened"], bool):
-            raise Refused("CSTATE_BOX", "a collect box entry has a bad field")
-        if b["rerun_of"] != "" and STEM_RE.fullmatch(b["rerun_of"]) is None:
-            raise Refused("CSTATE_BOX", "a collect box entry has a bad rerun_of")
+        if STEM_RE.fullmatch(s) is None:
+            raise Refused("CSTATE_BOX_STEM", "a collect box entry has a bad stem")
+        if not isinstance(b, dict) or set(b) != set(box_entry()):
+            raise Refused("CSTATE_BOX_KEYS", "a collect box entry has an unknown key", s)   # the stem passed STEM_RE: a fixed-shape name
+        bad = _end_bad(b["end"])
+        if bad:
+            raise Refused("CSTATE_BOX_" + bad, "a collect box entry has a bad end", s)
+        if not _int(b["kept_tries"], 99):
+            raise Refused("CSTATE_BOX_KEPT_TRIES", "a collect box entry has a bad kept_tries", s)
+        if not _int(b["reruns"], 9):
+            raise Refused("CSTATE_BOX_RERUNS", "a collect box entry has a bad reruns", s)
+        if not isinstance(b["issue_opened"], bool):
+            raise Refused("CSTATE_BOX_ISSUE_OPENED", "a collect box entry has a bad issue_opened", s)
+        if not isinstance(b["rerun_of"], str) or (b["rerun_of"] != "" and STEM_RE.fullmatch(b["rerun_of"]) is None):
+            raise Refused("CSTATE_BOX_RERUN_OF", "a collect box entry has a bad rerun_of", s)
         if not isinstance(b["teardown"], dict) or any(k.split(":")[0] not in ITEM_KEYS + ("instance", "firewall", "azure_rule") or not isinstance(v, str) or not ITEM_RE.fullmatch(v) for k, v in b["teardown"].items()):
             raise Refused("CSTATE_TEARDOWN", "a teardown entry is not gone or kept with a code")
         sc = b["scan"]

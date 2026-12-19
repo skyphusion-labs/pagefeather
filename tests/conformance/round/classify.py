@@ -51,7 +51,7 @@ def safe_line(text, n=LINE_LEN):
     t = _STRIP.sub("", t)
     t = re.sub(r":{2,}", ":", t)
     t = re.sub(r" +", " ", t).strip()
-    return t[:n]
+    return t[:n].rstrip()   # cut FIRST, strip after: a cut that lands on a space must not leave one, or safe_line(safe_line(x)) != safe_line(x) and cstate refuses the state (#3256)
 
 
 def expected_total(arm, kind):
