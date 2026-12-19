@@ -70,6 +70,8 @@ class ManifestTest(unittest.TestCase):
                                      sha256=hashlib.sha256(archive.read_bytes()).hexdigest()))
                 archives[kind, slug] = archive
                 files["wordpress/wp-content/" + folder + "/" + name] = "original " + slug
+            files["wordpress/wp-content/plugins/index.php"] = "<?php // directory guard"
+            files["wordpress/wp-content/themes/index.php"] = "<?php // directory guard"
             site = root / "site.zip"
             def write_site():
                 with zipfile.ZipFile(site, "w") as z:
