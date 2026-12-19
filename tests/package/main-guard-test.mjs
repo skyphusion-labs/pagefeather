@@ -43,6 +43,10 @@ try {
   const o = run(join(spaced, 'deploy/onboard/onboard.mjs'), ['planetscale', '--tokval'], { CLOUDFLARE_API_TOKEN: 'tokval' });
   ok('onboard.mjs run directly scrubs the token out of its error', o.status === 1 && /unknown option/.test(o.stderr) && !o.stderr.includes('tokval'), o.stderr);
 
+  // pagefeather#3250 D-3: onboard has no --json; the program door refuses it, it does not answer with an envelope.
+  const oj = run(join(spaced, 'deploy/onboard/onboard.mjs'), ['azure', '--json']);
+  ok('onboard.mjs run directly refuses --json: exit 2, a plain message on stderr, nothing on stdout', oj.status === 2 && /no --json/.test(oj.stderr) && /Nothing was run/.test(oj.stderr) && oj.stdout === '', `${oj.status} ${oj.stderr} ${oj.stdout}`);
+
   // The bin, laid out as npx lays it out: node_modules/.bin/pagefeather is a symlink to the package's bin file.
   const proj = join(tmp, 'npx dir', 'node_modules');
   copyPackage(pkgRoot, join(proj, 'pagefeather'));

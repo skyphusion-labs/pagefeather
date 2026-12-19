@@ -366,7 +366,7 @@ const GR = 'deploy/provision/grammar.mjs';
 mutant('MySQL with no database choice gets a default', SG_T, [[GR, "if ((attach === undefined) === (create === undefined)) fail(", "if (false) fail("]]);
 mutant('the record accepts a credential value', SG_T, [[SS, "if (!CREDENTIAL_REF.test(ref)) throw", "if (false) throw"]]);
 mutant('the record file is world readable', SG_T, [[SS, "openSync(tmp, 'wx', 0o600);", "openSync(tmp, 'wx', 0o644);"]]);
-mutant('the lock steals a live holder', SG_T, [[SS, "if (tries > 0 || !Number.isInteger(pid) || alive(pid)) {", "if (tries > 0 || !Number.isInteger(pid)) {"]]);
+mutant('the lock steals a live holder', SG_T, [[SS, "if (stole || !l || !isStale(l)) held(l);", "if (stole || !l) held(l);"], [SS, "again.pid === l.pid && isStale(again)) {", "again.pid === l.pid) {"]]);
 mutant('a bad exit code is not a partial kind', SG_T, [[SS, "code === 3 ? 'partial' :", "false ? 'partial' :"]]);
 mutant('the envelope drops its schema version', SG_T, [[SC, "JSON.stringify({ schema: 1, ok: code === 0,", "JSON.stringify({ schema: 2, ok: code === 0,"]]);
 mutant('a token file with open permissions is accepted', SG_T, [[SC, "(st.mode & 0o077) !== 0) fail('auth'", "false) fail('auth'"]]);
@@ -374,14 +374,43 @@ mutant('wfp site remove with no data flag deletes data', SG_T, [[GR, "...(tail.i
 mutant('the old --keep-database alias drops its meaning', SG_T, [[GR, "'--edge', 'cloudflare-wfp', '--keep-data', ...keep];", "'--edge', 'cloudflare-wfp', '--delete-data', ...keep];"]]);
 mutant('a worker alias names no edge', SG_T, [[GR, "const base = ['site', 'add', n, '--edge', 'cloudflare'];", "const base = ['site', 'add', n];"]]);
 mutant('the scrub uses the caller env, not the effective one', SG_T, [[SC, 'const eff = () => ctx.env ?? env;', 'const eff = () => env;']]);
-mutant('an unreadable lock is stolen', SG_T, [[SS, 'if (tries > 0 || !Number.isInteger(pid) || alive(pid)) {', 'if (tries > 0 || (Number.isInteger(pid) && alive(pid))) {'], [SS, 'if (pidOf(path) === pid) { try { unlinkSync(path); }', 'if (true) { try { unlinkSync(path); }']]);
+mutant('an unreadable lock is stolen', SG_T, [[SS, "if (!Number.isInteger(l.pid)) return false;", "if (!Number.isInteger(l.pid)) return true;"], [SS, "again.pid === l.pid && isStale(again)", "(again.pid === l.pid || Number.isNaN(l.pid)) && isStale(again)"]]);
 mutant('edge setup accepts --profile', SG_T, [[SC, "if (shell.profile !== undefined) fail('unsupported', `edge ${verb} does not use", "if (false) fail('unsupported', `edge ${verb} does not use"]]);
 mutant('a record with an unknown edge loads', SG_T, [[SS, '!EDGES.includes(rec.edge)) {', "typeof rec.edge !== 'string') {"]]);
 // lstat does not follow a link; on Linux a link also reads as mode 777, which a second guard refuses, so the mutant makes the check follow the link (stat).
-mutant('a symlinked state dir is used', SG_T, [[SS, 'import { closeSync, existsSync, linkSync, lstatSync,', 'import { closeSync, existsSync, linkSync, lstatSync, statSync,'], [SS, 'try { st = lstatSync(path); }', 'try { st = statSync(path); }']]);
+mutant('a symlinked state dir is used', SG_T, [[SS, 'try { st = lstatSync(path); }', 'try { st = statSync(path); }']]);
 mutant('a shell-level refusal under --json prints no envelope', SG_T, [['bin/shell.mjs', "if (argv.includes('--json') && !printedObject) {", 'if (false) {']]);
-mutant('a thrown error without --json keeps the file token', SG_T, [[SC, 'e.message = scrubText(String(e.message), eff());', 'e.message = e.message;']]);
+mutant('a thrown error without --json keeps the file token', SG_T, [[SC, "const out = Object.assign(new Error(scrubError(e, eff())), { exitCode: e?.exitCode });", "const out = e;"]]);
 mutant('a thrown error under --json loses its own code and prints a second object', SG_T, [['bin/shell.mjs', "exitCodeOf(e && e.exitCode) || 1;\n    if (argv.includes('--json') && !printedObject)", "2;\n    if (argv.includes('--json'))"]]);
+
+// pagefeather#3250: the review nits of #3241. Each edit removes one guard; the named test goes red.
+mutant('a reused pid counts as the lock holder', SG_T, [[SS, 'return !Number.isNaN(now) && Math.abs(now - recorded) > SAME_START_MS;', 'return false;']]);
+mutant('a start time that cannot be read counts as stale', SG_T, [[SS, 'return !Number.isNaN(now) && Math.abs(now - recorded) > SAME_START_MS;', 'return Number.isNaN(now) || Math.abs(now - recorded) > SAME_START_MS;']]);
+mutant('the steal guard is ignored', SG_T, [[SS, 'if (!old) held(l);', 'if (false) held(l);']]);
+mutant('a steal guard left by a dead command is never cleared', SG_T, [[SS, 'old = Date.now() - statSync(guard).mtimeMs > STEAL_GUARD_MAX_MS;', 'old = false;']]);
+mutant('the stealer does not look at the lock again under the guard', SG_T, [[SS, 'if (again && again.token === l.token && again.pid === l.pid && isStale(again)) {', 'if (again) {']]);
+mutant('the lock owner removes a lock it no longer holds', SG_T, [[SS, 'if (readLock(path)?.token === token) {', 'if (true) {']]);
+mutant('EPERM on link is not a fallback', SG_T, [[SS, "const LINK_UNSUPPORTED = ['EPERM',", "const LINK_UNSUPPORTED = ['EXXX',"]]);
+mutant('any link error falls back to a create', SG_T, [[SS, 'if (!LINK_UNSUPPORTED.includes(e.code)) fail(', 'if (false) fail(']]);
+mutant('a connection string as --attach is accepted', SG_T, [[SC, 'if (looksLikeDsn(attach)) fail(', 'if (false) fail(']]);
+mutant('a non-id --attach is recorded as db.ref', SG_T, [[SC, "if (looksLikeDsn(shell.attach) || (CLOUDFLARE_EDGES.includes(edge) && !/^[0-9a-f]{32}$/.test(shell.attach))) return undefined;", "if (false) return undefined;"]]);
+mutant('--x-file=path is not read as the flag', SG_T, [[SC, "const name = eq > 0 ? rest[i].slice(0, eq) : rest[i];", "const name = rest[i];"]]);
+mutant('site list writes a record without the lock', SG_T, [[SC, "await withLock(dir, m[1], async () => {", "await ((_d, _s, f) => f())(dir, m[1], async () => {"]]);
+mutant('the token file mode is checked on a path, not the open file', SG_T, [[SC, 'const st = fsx.fstatSync(fd);', 'const st = { isFile: () => true, mode: 0o100600 };']]);
+mutant('a run dir given as --state is refused as a state dir', SG_T, [[SC, '!/state directory/.test(e.message)) throw e;', 'true) throw e;']]);
+mutant('the run-dir refusal does not say to add --edge', SG_T, [[SC, ', add --edge <edge>. Nothing was run.`', '. Nothing was run.`']]);
+mutant('an azion token file is not known to the scrub', SG_T, [[SC, 'ctx.env = { ...env, CLOUDFLARE_API_TOKEN: readTokenFile(shell.tokenFile) };', 'ctx.env = env;']]);
+mutant('a shell-level refusal marker can be forged by a subcommand error', SG_T, [['bin/shell.mjs', "const REFUSAL = Symbol('pagefeather.refusal');", "const REFUSAL = 'refusal';"]]);
+mutant('a line that only starts with a brace stops the envelope', SG_T, [['bin/shell.mjs', 'try { const v = JSON.parse(String(m));', 'try { const v = /^\\s*\\{/.test(String(m)) ? {} : null;']]);
+mutant('a multi-line JSON object does not count as printed', SG_T, [['bin/shell.mjs', "return v !== null && typeof v === 'object' && !Array.isArray(v);", 'return false;']]);
+mutant('a command name is looked up on the prototype', SG_T, [['bin/shell.mjs', 'let sub = Object.hasOwn(subcommands, cmd) ? subcommands[cmd] : undefined;', 'let sub = subcommands[cmd];']]);
+mutant('a group subcommand name is looked up on the prototype', SG_T, [['bin/shell.mjs', 'const next = Object.hasOwn(sub.subcommands, g) ? sub.subcommands[g] : undefined;', 'const next = sub.subcommands[g];']]);
+mutant('onboard.mjs run directly accepts --json', 'main-guard-test.mjs', [['deploy/onboard/onboard.mjs', "if (process.argv.slice(2).includes('--json')) {", 'if (false) {']]);
+// The direct door of cli.mjs: the shell rewrites the old spellings first, so these are reached only by calling main.
+mutant('the old --keep-database spelling adds --delete-data', RR_T, [['deploy/provision/cli.mjs', 'del: deleteData, confirm: confirmName,', 'del: deleteData || keepDatabase, confirm: confirmName,']]);
+mutant('the no-flag note is not printed by wfp', RR_T, [['deploy/provision/cli.mjs', 'if (parsed.noFlagNote) (io.err || console.error)(NO_FLAG_NOTE);', '']]);
+
+mutant('ps prints a start time in the system zone and it is read in the zone of the command', SG_T, [[SS, "LC_ALL: 'C', TZ: 'UTC' }", "LC_ALL: 'C' }"], [SS, "Date.parse(`${r.stdout.trim().replace(/\\s+/g, ' ')} UTC`)", "Date.parse(r.stdout.trim().replace(/\\s+/g, ' '))"]]);
 
 mutant('worker status: the backup field is always unrecorded (pagefeather#2967)', SA, [[SF, 'backup: await backupRecord(ctx, a.name, kind, active.bindings),', "backup: { state: 'unrecorded' },"]]);
 mutant('worker status: an unreadable backup record is reported as unrecorded (pagefeather#2967)', SA, [[SF, "catch (e) { return { state: 'unreadable', reason: String((e && e.message)", "catch (e) { return { state: 'unrecorded', reason: String((e && e.message)"]]);

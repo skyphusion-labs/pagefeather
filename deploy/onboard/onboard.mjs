@@ -770,18 +770,25 @@ export async function main(argv = process.argv.slice(2), env = process.env, sink
   const result = await onboard(provider, io);
   if (result.check) {
     sink.out(formatReport(result));
-    if (!result.ok) process.exitCode = 1;
-    return;
+    return result.ok ? undefined : 1; // the caller (the shell, a --json envelope) gets the code, not a side effect on the process (#3250 N-new-3)
   }
   sink.out(JSON.stringify(result, null, 2));
 }
+
+// The exit code of the program door: 0, 2 for a refusal, 1 for anything else (the codes the door had before the shell ran it, #3250 D-4).
+export const doorExitCode = (code) => (code === 0 || code === undefined ? 0 : code === 2 ? 2 : 1);
 
 // Run as `node deploy/onboard/onboard.mjs`. A real-path compare, so a spaced or symlinked path still runs (#1733 T2).
 if (isMain(import.meta.url)) {
   // The program door goes through the shell's one catch (bin/shell.mjs run), which scrubs every line and returns the exit code,
   // so no environment value is a source for a log call here. Every provider stays reachable: this is the shell's dispatcher
   // with `onboard` bound to main, not the package's provider gate.
+  // onboard has no --json; the shell would answer it with an envelope the program never had, so the door refuses it first (#3250 D-3).
+  if (process.argv.slice(2).includes('--json')) {
+    process.stderr.write('error: onboard has no --json option. Use `pagefeather db create|attach <provider> --json` for the machine form. Nothing was run.\n');
+    process.exit(2);
+  }
   const door = { onboard: { about: 'onboard', usage: async () => PROVIDER_USAGE, run: (argv, env, io) => main(argv, env, io) } };
   import('../../bin/shell.mjs').then((m) => m.run(['onboard', ...process.argv.slice(2)], process.env, { subcommands: door }))
-    .then((code) => { if (code) process.exitCode = code; });
+    .then((code) => { if (code) process.exitCode = doorExitCode(code); });
 }
