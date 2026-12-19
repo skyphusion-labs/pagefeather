@@ -269,6 +269,19 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('human preview identifies the SQLite database, R2 and KV',
     wp.code === 0 && ['SQLite', 'pf-sa-blog-media', 'pf-sa-blog-oc'].every((v) => wp.out.includes(v))
       && st.writes().length === 0, wp.err);
+  // pagefeather#3211: the preview stays write-free (no probe), says the KV namespace is Paid only, and follows OBJECT_CACHE_L2 when set
+  ok('preview of kind wp says the KV namespace and the L2 object cache apply only on Workers Paid, add reads the plan first, and writes nothing',
+    /create on Workers Paid only KV cache namespace pf-sa-blog-oc.*only on Workers Paid.*worker add reads the plan first/.test(wp.out)
+      && !st.calls.some((c) => c.includes('pf-plancheck-')) && st.writes().length === 0, wp.out);
+  const pOn = makeCf(); const pOnR = await go(['preview', 'add', '--kind', 'wp', 'blog'], pOn, { env: { ...baseEnv, OBJECT_CACHE_L2: 'on' } });
+  ok('preview with OBJECT_CACHE_L2=on lists the KV namespace as a plain create', pOnR.code === 0 && /create KV cache namespace pf-sa-blog-oc/.test(pOnR.out) && !/Workers Paid only/.test(pOnR.out) && pOn.writes().length === 0, pOnR.out + pOnR.err);
+  const pOff = makeCf(); const pOffR = await go(['preview', 'add', '--kind', 'wp', 'blog', '--json'], pOff, { env: { ...baseEnv, OBJECT_CACHE_L2: 'off' } });
+  ok('preview with OBJECT_CACHE_L2=off lists no KV namespace, reads no KV inventory, and an existing namespace of that title is not refused',
+    pOffR.code === 0 && !JSON.parse(pOffR.out).resources.some((r) => r.type === 'KV cache namespace') && !pOff.calls.some((c) => c.includes('/storage/kv/')) && pOff.writes().length === 0, pOffR.out + pOffR.err);
+  const pBad = makeCf(); const pBadR = await go(['preview', 'add', '--kind', 'wp', 'blog'], pBad, { env: { ...baseEnv, OBJECT_CACHE: 'maybe' } });
+  ok('preview refuses a value that is not on or off, as add does, before any request', pBadR.code === 2 && /OBJECT_CACHE must be on or off/.test(pBadR.err) && pBad.calls.length === 0, pBadR.err);
+  const pA = makeCf(); const pAR = await go(['preview', 'add', '--kind', 'a', 'mystore', '--hyperdrive', HD, '--placement', 'none'], pA, { env: { ...baseEnv, OBJECT_CACHE_L2: 'off' } });
+  ok('preview of kind a is unchanged by OBJECT_CACHE_L2: its KV namespace is still created', pAR.code === 0 && /create KV cache namespace pf-sa-mystore-oc/.test(pAR.out) && !/Workers Paid only/.test(pAR.out), pAR.out + pAR.err);
   const occupied = makeCf({ buckets: new Set(['pf-sa-blog-media']) });
   const collision = await go(['preview', 'add', '--kind', 'wp', 'blog', '--json'], occupied);
   ok('preview refuses an existing bucket and makes no writes', collision.code === 2 && /already exists/.test(collision.err)

@@ -154,6 +154,9 @@ mutant('worker add wp: the OC_KV namespace is made when L2 is off (pagefeather#3
 mutant('worker add wp: the OC_KV binding stays when L2 is off (pagefeather#3201)', SA, [[SF, "if (l2 === 'off') out = out.filter(", 'if (false) out = out.filter(']]);
 mutant('worker add wp: the plan is not probed (pagefeather#3201)', SA, [[SF, "if (a.kind === 'wp') { // pagefeather#3201", "if (a.kind === 'wpx') { // pagefeather#3201"]]);
 mutant('worker add wp: a value that is not on or off is accepted (pagefeather#3201)', SA, [[SF, '!CACHE_SWITCH.test(v)', 'false']]);
+mutant('worker preview wp: the KV namespace is not said to be Paid only (pagefeather#3211)', SA, [[SF, "kvRow.action = 'create on Workers Paid only';", "kvRow.action = 'create';"]]);
+mutant('worker preview wp: OBJECT_CACHE_L2=off still lists the KV namespace (pagefeather#3211)', SA, [[SF, "const kvWanted = l2Env !== 'off';", 'const kvWanted = true;']]);
+mutant('worker preview wp: a bad OBJECT_CACHE value is not refused (pagefeather#3211)', SA, [[SF, "if (a.kind === 'wp') objectCacheDefaults('paid', env);\n  const l2Env", 'const l2Env']]);
 mutant('worker remove: the KV title proof is gone (R3)', SA, [[SF, "!t.ok || !t.result || t.result.title !== retryName(ocKvTitleFor(name), nonce) ?", "!t.ok || !t.result ?"]]);
 mutant('worker remove: an unreadable other script does not count as sharing (R3)', SA, [[SF, "return others.complete ? null : 'another script could not be read, so sharing is not ruled out';", "return null;"]]);
 mutant('worker add: an existing KV namespace is adopted (R2)', SA, [[SF, "refuseAdoption('kv', title, kv.created !== true, retry);", "refuseAdoption('kv', title, false, retry);"]]);

@@ -1401,6 +1401,11 @@ async function previewAdd(ctx, a, env, io) {
   if (new Set(paths).size !== paths.length) refuse('worker preview: use separate paths for the admin, token and retry files.');
   checkNewPath(a.adminFile, '--admin-file');
   checkNewPath(resolve(a.tokenFile), '--token-file');
+  // pagefeather#3211: a preview writes nothing, so it cannot run the plan probe. For kind wp the KV namespace (OC_KV, the L2 object cache) exists
+  // only on Workers Paid: add reads the plan first. OBJECT_CACHE_L2 in the environment, when set, decides it here as it does for add (a bad value is refused).
+  if (a.kind === 'wp') objectCacheDefaults('paid', env);
+  const l2Env = a.kind === 'wp' && (env.OBJECT_CACHE_L2 === 'on' || env.OBJECT_CACHE_L2 === 'off') ? env.OBJECT_CACHE_L2 : undefined;
+  const kvWanted = l2Env !== 'off';
   const { nonce, claimed } = await previewRetry(ctx, a);
   if (!claimed) requireAbsent(await ownership(ctx, a.name), a);
   const accountPath = `/accounts/${ctx.acct}`;
@@ -1409,7 +1414,7 @@ async function previewAdd(ctx, a, env, io) {
   const title = retryName(ocKvTitleFor(a.name), nonce);
   const [r2, kv] = await Promise.all([
     call(ctx, 'GET', `${accountPath}/r2/buckets/${bucket}`),
-    listInventory(ctx, `${accountPath}/storage/kv/namespaces?per_page=100`),
+    kvWanted ? listInventory(ctx, `${accountPath}/storage/kv/namespaces?per_page=100`) : [],
   ]);
   const hasBucket = r2.ok && r2.result?.name === bucket;
   if (!hasBucket && !(r2.status === 404 && r2.errors.some((e) => e.code === 10006))) {
@@ -1420,10 +1425,15 @@ async function previewAdd(ctx, a, env, io) {
   }
   const hasKv = kv.some((n) => n.title === title);
   refuseAdoption('r2', bucket, hasBucket, a.retryFile);
-  refuseAdoption('kv', title, hasKv, a.retryFile);
+  if (kvWanted) refuseAdoption('kv', title, hasKv, a.retryFile);
+  const kvRow = { type: 'KV cache namespace', id: title + suffix, action: nonce && hasKv ? 'reuse' : 'create' };
+  if (a.kind === 'wp' && l2Env === undefined) {
+    kvRow.action = 'create on Workers Paid only';
+    kvRow.reason = 'the object cache L2 and this KV namespace apply only on Workers Paid; worker add reads the plan first and makes neither on Workers Free; set OBJECT_CACHE_L2 on or off to decide here';
+  }
   const resources = [
     { type: 'R2 media bucket', id: bucket + suffix, action: nonce && hasBucket ? 'reuse' : 'create' },
-    { type: 'KV cache namespace', id: title + suffix, action: nonce && hasKv ? 'reuse' : 'create' },
+    ...(kvWanted ? [kvRow] : []),
   ];
   const database = await previewDatabase(ctx, a.name, a.kind, a.hyperdrive, a.kind === 'wp' ? 'create' : 'reuse');
   const bundle = await (io.loadBundle || defaultLoadBundle)(a.kind, env, io);
