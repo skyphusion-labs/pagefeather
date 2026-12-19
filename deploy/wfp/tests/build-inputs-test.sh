@@ -261,6 +261,47 @@ check "the bytecode probe ran" "$?" 0
 check "build_inputs.py writes no __pycache__ next to snapshot.py" "$([ -e "$PYC/__pycache__" ] && echo present || echo none)" none
 check "build_inputs.py writes no __pycache__ beside its shared imports" "$([ -e "$T/lib/__pycache__" ] && echo present || echo none)" none
 
+# An enrolled site retains its inventory across a verified record update.
+M="$T/enrolled"
+mkdir -p "$M"
+python3 -I - "$HERE/.." "$M" <<'PYFIX'
+import json, pathlib, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+from package_manifest import enroll, attach
+out = pathlib.Path(sys.argv[2])
+def save(name, data):
+    (out / name).write_text(json.dumps(data))
+inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="", IMPORT_THEMES="",
+              IMPORT_MU_PLUGINS="", WOO_ACTIVE="", SUITE="", THEME_SUITE="")
+build = dict(v=1, inputs=inputs, engine="", build="r1", written="old", tree="", content_id="")
+settings = dict(v=1, settings={}, secrets=[])
+packages = [dict(kind="plugin", slug="alpha", version="1", source="private:alpha", sha256="a"*64)]
+manifest = enroll("example", build, settings, "db-ref", "r1", "wp", packages)
+save("inputs.json", attach(build, manifest))
+save("record.json", dict(build, build="r2", written="new"))
+save("settings-rec.json", settings)
+save("changed.json", dict(settings, settings={"PHP_INI": "changed"}))
+PYFIX
+python3 -I "$HERE/../build_inputs.py" manifest-retain "$M/inputs.json" "$M/record.json" > "$M/retained.json"
+mv "$M/retained.json" "$M/record.json"
+python3 -I "$HERE/../build_inputs.py" put "$B" "$M/record.json"
+carry_package_manifest "$B" "$M"; check "enrolled inventory carries to the new build" "$?" 0
+python3 -I "$HERE/../build_inputs.py" get "$B" "$M/read.json"
+python3 -I "$HERE/../build_inputs.py" manifest-read "$M/read.json" "$M/settings-rec.json" > "$M/read-manifest.json"
+check "the stored inventory verifies" "$?" 0
+check "the stored inventory names the new release" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_release"])' "$M/read-manifest.json")" r2
+cp "$M/settings-rec.json" "$M/settings-original.json"
+cp "$M/changed.json" "$M/settings-rec.json"
+carry_package_manifest "$B" "$M" 2>"$M/error"; check "changed settings refuse carry" "$?" 1
+python3 -I "$HERE/../build_inputs.py" get "$B" "$M/after.json"
+check "refusal leaves the stored record intact" "$(cmp -s "$M/read.json" "$M/after.json"; echo $?)" 0
+cp "$M/settings-original.json" "$M/settings-rec.json"
+( unset WFP_S3_SECRET; carry_package_manifest "$B" "$M" ) 2>"$M/error"
+check "a failed storage write propagates" "$?" 1
+python3 -I "$HERE/../build_inputs.py" get "$B" "$M/after.json"
+check "failed write leaves the stored record intact" "$(cmp -s "$M/read.json" "$M/after.json"; echo $?)" 0
+
 # 7. The wiring in deploy/wfp/site: read before the refusals and the snapshot, recorded after a good update.
 S="$HERE/../site"
 l_use=$(grep -n '  use_recorded_inputs "$bucket" "$WDIR"' "$S" | cut -d: -f1)
