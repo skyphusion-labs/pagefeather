@@ -256,6 +256,22 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         twice = R.apply_readme(once, results)
         self.assertEqual(re.search(r"conformance:begin run=([^ ]+) -->", twice).group(1).split(",").count("#2548"), 1)
 
+    def test_a_marker_run_that_exists_only_in_a_run_file_is_read(self):   # pagefeather#3146: the generator must see docs/results/runs
+        import tempfile
+        tag = "rc1212-b13"
+        rows = [l for l in self.results.split("\n") if l.startswith("| %s " % tag)]
+        self.assertTrue(rows)
+        results = "\n".join(l for l in self.results.split("\n") if l not in rows)
+        self.assertIn(tag, self.readme)
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "3146-run.md"), "w") as f:
+                f.write("# A hand-recorded run\n\n| Id | Plan | Date (UTC) | Wrangler | Command | Result |\n| --- | --- | --- | --- | --- | --- |\n" + "\n".join(rows) + "\n")
+            self.assertEqual(R.apply_readme(self.readme, results, runs_dir=d), self.readme)
+        with tempfile.TemporaryDirectory() as empty:   # the same texts and no run file: the generator refuses, as the strict rules say
+            with self.assertRaises(ValueError) as cm:
+                R.apply_readme(self.readme, results, runs_dir=empty)
+            self.assertEqual(str(cm.exception), "README_GENERATOR")
+
 
 if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
