@@ -13,7 +13,7 @@ import {
 import { createLfs, evictLazy } from '../index/lazy-fs.mjs';
 import { newStats } from '../index/pure.mjs';
 import { createFetchBudget, createRemotePacks } from '../remote-packs.mjs';
-import { engineSrc } from './engine-src.mjs';
+import { engineSrc, engineModuleSrc } from './engine-src.mjs';
 
 const enc = (s) => new TextEncoder().encode(s);
 const dec = (b) => new TextDecoder().decode(b);
@@ -41,16 +41,16 @@ const quiet = async (fn) => {
 
 test('the module exports exactly the moved names', () => {
 	assert.deepEqual(Object.keys(packsMod).sort(), [
-		'createPacks', 'dropBootPack', 'endPackRequest', 'fetchRemotePack', 'loadBootPacks', 'mountRemoteOpcache', 'mountRemoteSite',
+		'bindPackStorage', 'createPacks', 'dropBootPack', 'endPackRequest', 'fetchRemotePack', 'loadBootPacks', 'mountRemoteOpcache', 'mountRemoteSite',
 		'remoteCounters', 'remoteFile', 'remoteOpenHook', 'remoteReadHook', 'remoteSegFile', 'remoteSiteFile', 'remoteTree', 'storeDeltas',
 	]);
 });
 
-test('createPacks: the starting values of the ten fields, and a fresh state per call', () => {
+test('createPacks: the starting values of the twelve fields, and a fresh state per call', () => {
 	const a = createPacks();
 	const b = createPacks();
-	assert.deepEqual(Object.keys(a).sort(), ['bootPackPaths', 'fetchBudget', 'l1State', 'materialize', 'remotePacks', 'remoteState', 'segFiles', 'siteHooks', 'sitePacks', 'siteState']);
-	for (const k of ['bootPackPaths', 'remotePacks', 'sitePacks', 'siteHooks', 'fetchBudget', 'materialize']) assert.equal(a[k], null, k);
+	assert.deepEqual(Object.keys(a).sort(), ['bootPackPaths', 'fetchBudget', 'l1State', 'materialize', 'remotePacks', 'remoteState', 'segFiles', 'siteHooks', 'sitePacks', 'siteState', 'storage', 'storageOf']);
+	for (const k of ['bootPackPaths', 'remotePacks', 'sitePacks', 'siteHooks', 'fetchBudget', 'materialize', 'storage', 'storageOf']) assert.equal(a[k], null, k);
 	for (const k of ['siteState', 'remoteState', 'l1State']) assert.equal(a[k], 'none', k);
 	assert.ok(a.segFiles instanceof Map);
 	assert.notEqual(a.segFiles, b.segFiles);
@@ -293,4 +293,21 @@ test("an abandoned run cannot end the next run's pack fetch", async () => {
 	endPackRequest(packs, 1, 1);
 	assert.equal(packs.remotePacks.data('entry'), null);
 	assert.equal(packs.fetchBudget.n, 0);
+});
+
+test('pagefeather#3221 (REVIEW-3255-ERNST F2): packs.storage is set only by bindPackStorage, and that only inside the PHP lock', async () => {
+	// The whole engine through the helper (index.js and every index/*.mjs, #1994), then the modules that must hold the lines.
+	const all = engineSrc();
+	const writes = /packs\.storage\s*=[^=]/g;
+	assert.equal((all.match(writes) || []).length, 1, 'one writer of packs.storage in the engine');
+	assert.equal((engineModuleSrc('packs').match(writes) || []).length, 1, 'and it is index/packs.mjs');
+	const call = /bindPackStorage\((?!packs, ctx\) \{)/g;
+	assert.equal((all.match(call) || []).length, 2, 'two callers in the engine');
+	for (const [name, open] of [['cron', 'return x.withPhp(async () => {'], ['object-request', 'const objectRun = await withPhp(async () => {']]) {
+		const s = engineModuleSrc(name);
+		const at = [...s.matchAll(call)].map((m) => m.index);
+		const lock = s.indexOf(open);
+		assert.equal(at.length, 1, 'index/' + name + '.mjs calls bindPackStorage once');
+		assert.ok(lock > 0 && at[0] > lock && at[0] - lock < 400, 'index/' + name + '.mjs: bindPackStorage is the first lines of the PHP lock callback');
+	}
 });

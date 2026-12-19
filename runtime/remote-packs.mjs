@@ -185,27 +185,32 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			return local.read(pk);
 		} catch (e) {
 			stats[K('Bad')]++;
-			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
+			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where() });
 			localDrop(pk);
 			return null;
 		}
 	}
 	// A pack that failed a check is removed from the store, so the checked fetch that follows stores a good copy (#3194, 1).
-	function localDrop(pk) {
+	function localDrop(pk, at) {
 		try {
-			if (local && typeof local.drop === 'function') local.drop(pk);
+			if (local && typeof local.drop === 'function') local.drop(pk, at);
 		} catch (e) {
-			log({ m: 'remote', kind: prefix, store: 'drop: ' + String((e && e.message) || e).slice(0, 200) });
+			log({ m: 'remote', kind: prefix, store: 'drop: ' + String((e && e.message) || e).slice(0, 200), ...where(at) });
 		}
 	}
-	function localWrite(pk, bytes) {
+	function localWrite(pk, bytes, at) {
 		if (!local) return;
 		try {
-			if (local.write(pk, bytes) === 'ok') stats[K('Put')]++;
+			if (local.write(pk, bytes, at) === 'ok') stats[K('Put')]++;
 		} catch (e) {
 			stats[K('Bad')]++;
-			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
+			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where(at) });
 		}
+	}
+	// pagefeather#3221: the handle and object of the store call, on every store log line (a store without where() adds nothing).
+	// at: the handle this load pinned (D3); a write or drop after an await logs THAT object, never the turn's of now.
+	function where(at) {
+		try { return local && typeof local.where === 'function' ? local.where(at) : {}; } catch { return {}; }
 	}
 	const specs = new Set(); // packNo fetches started by a read-ahead, not by an open
 	function load(packNo, speculative = false) {
@@ -219,6 +224,9 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		// A COLD pack (a lazy file's bodies, #582 E2) has no compile fallback: past the cap it is a PHP fatal, so it takes the
 		// hard cap, never the soft one (pagefeather#1560).
 		const lm = pk.cold ? 'hard' : lim;
+		// REVIEW-3255-ERNST D3: the store handle of THIS load, taken now (inside the PHP turn that started it). A write or a drop after
+		// the await goes to this object only: a late read-ahead is still stored in its own object, never in the next turn's.
+		const at = local && typeof local.pin === 'function' ? local.pin() : undefined;
 		const stored = localRead(pk);
 		if (!stored) {
 			if (!bud.take(lm)) return Promise.reject(capped(pk, lm));
@@ -238,8 +246,8 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 					stats[K('Hit')]++;
 				} catch (e) {
 					stats[K('Bad')]++;
-					log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
-					localDrop(pk);
+					log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where(at) });
+					localDrop(pk, at);
 					if (!bud.take(lm)) throw capped(pk, lm);
 					stats[K('N')]++;
 					distinct.add(packNo);
@@ -248,7 +256,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			for (let attempt = 0; !fromStore; attempt++) {
 				try {
 					bytes = await fetchChecked(pk);
-					localWrite(pk, bytes);
+					localWrite(pk, bytes, at); // the handle of this load (D3), not the one of the turn that runs now
 					break;
 				} catch (e) {
 					if (attempt >= retries) throw e;
