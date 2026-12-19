@@ -33,6 +33,7 @@ echo "$1" >> "${FAKE_DIR:-/dev/null}/sleep.log"
 # FAKE_SLEEP_SIG=TERM|HUP: the wait is cut short by that signal sent to the script (the sleep's parent), as a tool timeout or a
 # kill would (review of #3115, B2). No timing is involved.
 [ -z "${FAKE_SLEEP_SIG:-}" ] || kill "-$FAKE_SLEEP_SIG" "$PPID"
+[ -z "${FAKE_SLEEP_FAIL:-}" ] || exit "$FAKE_SLEEP_FAIL"
 SH
 chmod +x "$T/bin/sleep"
 cat > "$T/fake.py" <<'PY'
@@ -504,6 +505,17 @@ for sig in TERM HUP; do
 done
 closecase w-sig-none "$TOKV" FAKE_PROBE=503,404 bash "$SCRIPT" window-close
 ok "control: the same close without a signal exits 0 and says nothing about OPEN" "$RUN_RC/$(grep -c 'may still be OPEN' <<<"$RUN_OUT")" "0/0"
+# A sleep that fails is an error, not a wait of zero (#3117): the loops must stop at the first failed nap.
+closecase w-nap1 "$TOKV" FAKE_STALE_GETS=999 FAKE_SLEEP_FAIL=1 bash "$SCRIPT" window-close
+ok "red: a failing sleep in the GET wait stops the close: exit non-zero, 1 PUT, 1 GET, 1 sleep call, no probe" "$(yes_no "$RUN_RC")/$(nverb PUT)/$(nverb GET)/$(nsleep)/$(nprobe)" "yes/1/1/1/0"
+ok "... it says the sleep failed and the wait cannot be kept" "$(grep -c 'sleep failed (exit 1): the wait cannot be kept' <<<"$RUN_OUT")" "1"
+ok "... it does not print a wait of 300 s that never happened" "$(grep -c 'WARNING the GET read-back did not agree' <<<"$RUN_OUT")" "0"
+ok "... and says the endpoint may still be OPEN" "$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1"
+closecase w-nap2 "$TOKV" FAKE_PROBE=503 FAKE_SLEEP_FAIL=1 bash "$SCRIPT" window-close
+ok "red: a failing sleep in the live probe wait stops the close: exit non-zero, 1 probe, 1 sleep call" "$(yes_no "$RUN_RC")/$(nprobe)/$(nsleep)" "yes/1/1"
+ok "... and says the endpoint may still be OPEN" "$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1"
+closecase w-nap3 "$TOKV" FAKE_SLEEP_FAIL=1 bash "$SCRIPT" window-close
+ok "control: a failing sleep that is never called changes nothing (a close that agrees and probes 404 at once: exit 0, no sleep call)" "$RUN_RC/$(nsleep)" "0/0"
 closecase w-noid "$TOKV" FAKE_EPID=- bash "$SCRIPT" window-close
 ok "red: a read-back with no public_endpoint_id cannot be probed: exit non-zero, no probe" "$(yes_no "$RUN_RC")/$(nprobe)" "yes/0"
 closecase w-badid "$TOKV" FAKE_EPID=evil.example/x bash "$SCRIPT" window-close

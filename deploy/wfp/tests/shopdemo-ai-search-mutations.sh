@@ -288,6 +288,8 @@ mutate search "the close flag is cleared by a second PUT that answers 200" '    
 ' '        need200 "window-close (second PUT)"
         close_open=0
 '
+mutate search "a failing sleep is ignored (the #3117 defect)" 'nap() { sleep "$1" || {' 'nap() { sleep "$1" || true || {'
+mutate search "a failing sleep stops the script with exit 0" 'the wait cannot be kept, so the script stops here" >&2; exit 1; }; }' 'the wait cannot be kept, so the script stops here" >&2; exit 0; }; }'
 mutate search "a failed GET during the poll counts as agreeing" '    if [ "$CODE" != 200 ] || ! success; then
       echo "read-back GET: HTTP $CODE, not a usable answer" > "$T/why"
     elif' '    if false; then
