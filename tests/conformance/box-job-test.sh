@@ -2479,38 +2479,38 @@ UG=$T/upg-repo; mkdir -p "$UG"
   mk 7.2 c5; git tag at-c5
   mk 9.9 c6; git tag at-c6 )
 sha() { case $1 in c[0-9]) git -C "$UG" rev-parse "at-$1^{commit}";; *) git -C "$UG" rev-parse "$1^{commit}";; esac; }
-upg() {  # upg <PF ref> [UPGRADE_FROM_SHA] [UPGRADE_DB_VERSION]: the real upgrade_resolve on the fixture repo; prints "rc from db tag | message"
+upg() {  # upg <script> <PF ref> [UPGRADE_FROM_SHA] [UPGRADE_DB_VERSION]: the real upgrade_resolve on the fixture repo; prints "rc from db tag mode | message"
   local sc=$1 pf; pf=$(sha "$2")
-  ( PFD=$UG; PF_SHA=$pf; UPGRADE_FROM_SHA=${3:-}; UPGRADE_DB_VERSION=${4:-}; UPGRADE_FROM_TAG=""
+  ( PFD=$UG; PF_SHA=$pf; UPGRADE_FROM_SHA=${3:-}; UPGRADE_DB_VERSION=${4:-}; UPGRADE_FROM_TAG=""; UPGRADE_DB_MODE=""
     eval "$(fn "$sc" upgrade_resolve)"
     upgrade_resolve > "$T/upg.out" 2>&1; rc=$?   # not in $( ): the variables it sets must survive
-    echo "$rc $UPGRADE_FROM_SHA $UPGRADE_DB_VERSION ${UPGRADE_FROM_TAG:-none} | $(cat "$T/upg.out")" )
+    echo "$rc $UPGRADE_FROM_SHA $UPGRADE_DB_VERSION ${UPGRADE_FROM_TAG:-none} ${UPGRADE_DB_MODE:-nomode} | $(cat "$T/upg.out")" )
 }
 r=$(upg "$here/box-job.sh" c4)
-ok "UPR1: PF_SHA is the v0.6.0 commit: the old release is v0.5.0 (the stable tag below it), expected db_version 64486" "$([ "$r" = "0 $(sha v0.5.0) 64486 v0.5.0 | " ] && echo 0 || echo 1)"
+ok "UPR1: PF_SHA is the v0.6.0 commit: the old release is v0.5.0 (the stable tag below it), expected db_version 64486" "$([ "$r" = "0 $(sha v0.5.0) 64486 v0.5.0 moved | " ] && echo 0 || echo 1)"
 r=$(upg "$here/box-job.sh" c3)
-ok "UPR2: only an -rc tag lies between: the old release is still v0.5.0, never v0.6.0-rc.1 or -rc.2" "$([ "$r" = "0 $(sha v0.5.0) 64486 v0.5.0 | " ] && echo 0 || echo 1)"
+ok "UPR2: only an -rc tag lies between: the old release is still v0.5.0, never v0.6.0-rc.1 or -rc.2" "$([ "$r" = "0 $(sha v0.5.0) 64486 v0.5.0 moved | " ] && echo 0 || echo 1)"
 r=$(upg "$here/box-job.sh" c5)
-ok "UPR3: PF_SHA after v0.6.0 on the same WordPress: refused (the same wp_db_version cannot move), no sha is kept as a result" "$([[ $r == "1 "*"refused"* ]] && echo 0 || echo 1)"
+ok "UPR3: PF_SHA after v0.6.0 on the same WordPress: the old release is v0.6.0 and the expectation is SAME (db_version stays 64486)" "$([ "$r" = "0 $(sha v0.6.0) 64486 v0.6.0 same | " ] && echo 0 || echo 1)"
 r=$(upg "$here/box-job.sh" c5 "$(sha v0.5.0)")
-ok "UPR4: an explicit UPGRADE_FROM_SHA is kept (no tag read) and the db_version still follows PF_SHA" "$([ "$r" = "0 $(sha v0.5.0) 64486 none | " ] && echo 0 || echo 1)"
+ok "UPR4: an explicit UPGRADE_FROM_SHA is kept (no tag read) and the db_version still follows PF_SHA" "$([ "$r" = "0 $(sha v0.5.0) 64486 none moved | " ] && echo 0 || echo 1)"
 r=$(upg "$here/box-job.sh" c5 "$(sha c5)")
 ok "UPR5: UPGRADE_FROM_SHA equal to PF_SHA is refused" "$([[ $r == "1 "*"is PF_SHA"* ]] && echo 0 || echo 1)"
 r=$(upg "$here/box-job.sh" c6)
 ok "UPR6: PF_SHA builds a WordPress that wp-db-versions.txt does not list: refused, never a guess" "$([[ $r == "1 "*"wp-db-versions.txt"* ]] && echo 0 || echo 1)"
 r=$(upg "$here/box-job.sh" c6 "" 70000)
-ok "UPR7: an explicit UPGRADE_DB_VERSION is kept even when the table has no row" "$([ "$r" = "0 $(sha v0.6.0) 70000 v0.6.0 | " ] && echo 0 || echo 1)"
+ok "UPR7: an explicit UPGRADE_DB_VERSION is kept even when the table has no row" "$([ "$r" = "0 $(sha v0.6.0) 70000 v0.6.0 moved | " ] && echo 0 || echo 1)"
 r=$(upg "$here/box-job.sh" c1)
 ok "UPR8: PF_SHA with no parent (no tag below it) is refused" "$([[ $r == "1 "*"no stable v* tag"* ]] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/upg-m1.sh" "--match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*'" "--match 'v[0-9]*.[0-9]*.[0-9]*'"
 r=$(upg "$T/upg-m1.sh" c3)
-ok "MUTANT the -rc exclude removed: UPR2 goes red (v0.6.0-rc.2 is picked as the old release)" "$([ "$r" != "0 $(sha v0.5.0) 64486 v0.5.0 | " ] && echo 0 || echo 1)"
+ok "MUTANT the -rc exclude removed: UPR2 goes red (v0.6.0-rc.2 is picked as the old release)" "$([ "$r" != "0 $(sha v0.5.0) 64486 v0.5.0 moved | " ] && echo 0 || echo 1)"
 mutate "$here/box-job.sh" "$T/upg-m2.sh" '"$PF_SHA^" 2>/dev/null) || tag=""' '"$PF_SHA" 2>/dev/null) || tag=""'
 r=$(upg "$T/upg-m2.sh" c4)
-ok "MUTANT describe from PF_SHA, not its parent: UPR1 goes red (a PF_SHA that is a release tag upgrades from itself)" "$([ "$r" != "0 $(sha v0.5.0) 64486 v0.5.0 | " ] && echo 0 || echo 1)"
-mutate "$here/box-job.sh" "$T/upg-m3.sh" '[ -z "$do_" ] || [ "$do_" != "$UPGRADE_DB_VERSION" ] ||' 'true ||'
+ok "MUTANT describe from PF_SHA, not its parent: UPR1 goes red (a PF_SHA that is a release tag upgrades from itself)" "$([ "$r" != "0 $(sha v0.5.0) 64486 v0.5.0 moved | " ] && echo 0 || echo 1)"
+mutate "$here/box-job.sh" "$T/upg-m3.sh" 'if [ "$do_" = "$UPGRADE_DB_VERSION" ]; then UPGRADE_DB_MODE=same;' 'if false; then UPGRADE_DB_MODE=same;'
 r=$(upg "$T/upg-m3.sh" c5)
-ok "MUTANT the same-db_version refusal removed: UPR3 goes red" "$([[ $r == "0 "* ]] && echo 0 || echo 1)"
+ok "MUTANT the same-WordPress branch removed (always moved): UPR3 goes red" "$([[ $r == "0 "*" moved |"* ]] && echo 0 || echo 1)"
 ok "the default is not a hand-set sha any more: box-job.sh holds no d0b44f8e (v0.5.0) default" "$(grep -q 'UPGRADE_FROM_SHA:-d0b44f8e' "$here/box-job.sh" && echo 1 || echo 0)"
 
 echo "$fails failing case(s)"; [ "$fails" = 0 ]

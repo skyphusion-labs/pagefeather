@@ -52,7 +52,7 @@
 #   UPGRADE_FROM_SHA (default: the newest stable v* tag below PF_SHA, read in the clone, pagefeather#3165; or 40 hex named by the job, never PF_SHA) builds the site with the same inputs as any arm (the wc content, so WooCommerce is
 #   in), tests/conformance/upgrade-check.py seed adds content and reads back counts, db_version and the pages, then PF_SHA is deployed OVER the site
 #   (approach-a: the same deploy.sh run on the same state; a, b-dosql: deploy/wfp/site update), then upgrade-check.py check loads wp-admin (the DB upgrade),
-#   reads the same things back and compares them (db_version == UPGRADE_DB_VERSION, default the wp_db_version of the WordPress PF_SHA builds, from tests/conformance/wp-db-versions.txt; counts equal; front and product page 200). Needs
+#   reads the same things back and compares them (db_version == UPGRADE_DB_VERSION, default the wp_db_version of the WordPress PF_SHA builds, from tests/conformance/wp-db-versions.txt; the same WordPress as the old release: it must stay equal, else it must move to it; counts equal; front and product page 200). Needs
 #   no WP_STORE (a fresh store). The arm time bound is 3600 s (seed and check 1800 s each) in the token budget. Evidence: upgrade-before.json, upgrade-after.json,
 #   upgrade-seed.log, upgrade-check.log. It runs no suite and no other arm.
 # pq1210 (#2101 for #2100, #2083), approach-a only, both set at the top of the job script text (never a secret):
@@ -134,7 +134,7 @@ SITE_KIND=${SITE_KIND:-b-dosql}; ARMS=${ARMS:-wp wc wc-api}; WP_STORE=${WP_STORE
 OBJECT_CACHE_SEQLOCK=${OBJECT_CACHE_SEQLOCK:-}; OBJECT_CACHE_L2=${OBJECT_CACHE_L2:-}; CACHE_WIN_START=""; CACHE_WIN_END=""; IMPORT_WIN_START=""; IMPORT_WIN_END=""   # ab1210 #2154
 BOOT_SQL_PREFETCH=${BOOT_SQL_PREFETCH:-}   # bq1211 #2201 item 3, #2246
 ARM_SECS=${ARM_SECS:-36000}   # rc1212 #2232: the time limit of each suite arm (wp, wc, wc-api), a job input; 1800 to 36000 s, so the token budget below can fit a 24 h token
-UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-}; UPGRADE_FROM_TAG=""; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
+UPGRADE_FROM_SHA=${UPGRADE_FROM_SHA:-}; UPGRADE_DB_VERSION=${UPGRADE_DB_VERSION:-}; UPGRADE_FROM_TAG=""; UPGRADE_DB_MODE=""; PFD_OLD=$ROOT/pf-old; UPG_WIN_START=""; UPG_WIN_END=""   # mr1214 #2547
 DB_CLOCK_TICK=${DB_CLOCK_TICK:-}; SERIAL_ROUNDS=${SERIAL_ROUNDS:-10}; SERIAL_WIN_START=""; SERIAL_WIN_END=""; WP_WIN_START=""; WP_WIN_END=""   # pq1210 #2101
 FORBID_TAG=pc1202; STATE_BUCKET_IN=${STATE_BUCKET_NAME:-}; STATE_BUCKET_NAME=${STATE_BUCKET_NAME:-wp-on-cf-tfstate}   # STATE_BUCKET_IN: the job input as given, before the default (broker_names compares it)   # TM-BL1203 MUST 3: names carry the sprint tag, never pc1202
 TAG_RE='^([a-z]{2}[0-9]{4}[a-z]?|cq[a-z0-9]{4}[pw])$'   # the mr1214 form, and the automated round form cq + 4 letters or digits + the lane p or w (#2761); nothing wider
@@ -926,7 +926,8 @@ upgrade_resolve() {  # pagefeather#3165, #3166: fill UPGRADE_FROM_SHA (the newes
     [ -n "$dn" ] || { echo "UPGRADE_DB_VERSION is not set and the wp_db_version of WordPress ${wn:-unreadable} (runtime/build.sh at PF_SHA) is not in tests/conformance/wp-db-versions.txt: refused"; return 1; }
     UPGRADE_DB_VERSION=$dn
   fi
-  [ -z "$do_" ] || [ "$do_" != "$UPGRADE_DB_VERSION" ] || { echo "the old release builds WordPress $wo and PF_SHA builds WordPress $wn: the same wp_db_version $do_, so no upgrade can move it and the row would fail on its own design: refused"; return 1; }
+  [ -n "$do_" ] || { echo "the wp_db_version of the old release (WordPress ${wo:-unreadable}, runtime/build.sh at UPGRADE_FROM_SHA) is not in tests/conformance/wp-db-versions.txt: the expectation (moved or same) cannot be set: refused"; return 1; }
+  if [ "$do_" = "$UPGRADE_DB_VERSION" ]; then UPGRADE_DB_MODE=same; else UPGRADE_DB_MODE=moved; fi   # same WordPress: db_version must stay equal; else it must move to UPGRADE_DB_VERSION
   return 0
 }
 upgrade_arm_run() {  # mr1214 #2547: the old release builds the site, content goes in, the release under test is deployed over it, upgrade-check.py reads it back; non-zero = it failed, and the job fails
@@ -941,7 +942,7 @@ upgrade_arm_run() {  # mr1214 #2547: the old release builds the site, content go
   rc=$?; log "arm upgrade_seed_exit:$rc"
   [ $rc = 0 ] || { jobfail "arm upgrade: the seed on the old release failed (exit $rc)"; return 1; }
   upgrade_redeploy "$SITE_WP" "$t" || { jobfail "arm upgrade: the deploy of $PF_SHA over the site failed"; return 1; }
-  ( ADMIN_PASSWORD="$APW" B="$base" EXPECT_DB_VERSION="$UPGRADE_DB_VERSION"; export ADMIN_PASSWORD B EXPECT_DB_VERSION; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py check "$O/upgrade-before.json" "$O/upgrade-after.json" ) > "$O/upgrade-check.log" 2>&1
+  ( ADMIN_PASSWORD="$APW" B="$base" EXPECT_DB_VERSION="$UPGRADE_DB_VERSION" EXPECT_DB_MODE="$UPGRADE_DB_MODE"; export ADMIN_PASSWORD B EXPECT_DB_VERSION EXPECT_DB_MODE; cd "$PFD" && tmo 1800 python3 -I $C/upgrade-check.py check "$O/upgrade-before.json" "$O/upgrade-after.json" ) > "$O/upgrade-check.log" 2>&1
   rc=$?; UPG_WIN_END=$(date -u +%FT%TZ); log "arm upgrade_check_exit:$rc window end $UPG_WIN_END"
   [ $rc = 0 ] || jobfail "arm upgrade: the check after the upgrade failed (exit $rc)"
   return $rc
@@ -1022,7 +1023,7 @@ unzip -oq /tmp/tf.zip -d /usr/local/bin terraform
 log "versions: node $(node --version) npm $(npm --version) $(terraform version | head -1) $(python3 --version) $(php --version | head -1) $(uname -r)"
 git clone -q https://github.com/skyphusion-labs/pagefeather.git "$PFD" && cd "$PFD" && git checkout -q "$PF_SHA" || { log "clone FAILED"; exit 13; }
 log "pagefeather HEAD $(git rev-parse HEAD)"
-if want_arm upgrade; then upgrade_resolve > "$ROOT/upgrade-resolve.out" 2>&1 || { why=$(tr '\n' ';' < "$ROOT/upgrade-resolve.out" | LC_ALL=C tr -cd '[:print:]' | cut -c1-600); log "upgrade arm refused before any API call: $why"; printf 'STOPPED: the upgrade arm refused (exit 26, no API call was made): %s\n' "$why" > "$OUT/STOP.txt"; exit 26; }; log "upgrade arm: from ${UPGRADE_FROM_TAG:-the named commit} $UPGRADE_FROM_SHA, expected db_version $UPGRADE_DB_VERSION"; fi
+if want_arm upgrade; then upgrade_resolve > "$ROOT/upgrade-resolve.out" 2>&1 || { why=$(tr '\n' ';' < "$ROOT/upgrade-resolve.out" | LC_ALL=C tr -cd '[:print:]' | cut -c1-600); log "upgrade arm refused before any API call: $why"; printf 'STOPPED: the upgrade arm refused (exit 26, no API call was made): %s\n' "$why" > "$OUT/STOP.txt"; exit 26; }; log "upgrade arm: from ${UPGRADE_FROM_TAG:-the named commit} $UPGRADE_FROM_SHA, expected db_version $UPGRADE_DB_VERSION ($UPGRADE_DB_MODE)"; fi
 [ -f "$S/scan.py" ] && [ -f "$S/redact.py" ] && [ -f "$S/token-expiry.py" ] || { log "PF_SHA has no scan.py/redact.py/token-expiry.py: refusing to run a job whose outputs cannot be redacted"; exit 17; }
 load_creds
 if [ -z "${BROWSER_RUN_TOKEN:-}" ]; then   # mr1214 #2548 (ernst sweep 2): the broker hands one token per box, with Browser Run Write on it (lead kinds.json); a hand-made creds.env may still name its own

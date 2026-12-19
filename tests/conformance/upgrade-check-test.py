@@ -84,7 +84,7 @@ def handler(site):
 def run(site, mode, *paths, env=None):
     srv = HTTPServer(("127.0.0.1", 0), handler(site))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    e = {"PATH": os.environ.get("PATH", ""), "B": "http://127.0.0.1:%d" % srv.server_port, "ADMIN_PASSWORD": "pw-for-the-stub", "UPGRADE_RETRY_S": "0"}
+    e = {"PATH": os.environ.get("PATH", ""), "B": "http://127.0.0.1:%d" % srv.server_port, "ADMIN_PASSWORD": "pw-for-the-stub", "UPGRADE_RETRY_S": "0", "EXPECT_DB_VERSION": "64486", "EXPECT_DB_MODE": "moved"}
     e.update(env or {})
     try:
         r = subprocess.run([sys.executable, "-I", CHECK, mode] + list(paths), env=e, capture_output=True, text=True, timeout=120)
@@ -93,8 +93,10 @@ def run(site, mode, *paths, env=None):
     return r
 
 
-def case(name, mutate, expect_fail=None, env=None):
+def case(name, mutate, expect_fail=None, env=None, pre=None):
     site = Site()
+    if pre:
+        pre(site)   # the state of the site the OLD release built, before the seed reads it
     with tempfile.TemporaryDirectory() as d:
         b, a = os.path.join(d, "before.json"), os.path.join(d, "after.json")
         r = run(site, "seed", b)
@@ -134,6 +136,20 @@ def main():
     case("a dead product page fails", lambda s: setattr(s, "product_status", 500), "product-page")
     case("an options page that hides db_version is could-not-measure, never a pass", lambda s: setattr(s, "hide_db", True), "db-version")
     case_no_woo()
+    at_new = lambda s: setattr(s, "db", 64486)   # the old release builds the same WordPress: db_version is already the code's
+    same = {"EXPECT_DB_MODE": "same"}
+    case("same WordPress: an upgrade that leaves db_version equal passes in mode same", lambda s: None, env=same, pre=at_new)
+    case("same WordPress: a db_version that moved fails in mode same", lambda s: None, "db-version-same", env=same)
+    case("same WordPress: a db_version equal to before but not the expected number fails", lambda s: setattr(s, "code", 64000), "db-version", env=same, pre=lambda s: (at_new(s), setattr(s, "db", 64000)))
+    case("different WordPress: an unchanged db_version fails in mode moved (a same-WordPress site cannot pass as moved)", lambda s: None, "db-version-moved", pre=at_new)
+    for name, env in (("no mode", {"EXPECT_DB_MODE": ""}), ("a mode that is neither", {"EXPECT_DB_MODE": "either"}), ("no expected number", {"EXPECT_DB_VERSION": ""})):
+        site = Site()
+        with tempfile.TemporaryDirectory() as d:
+            b, a = os.path.join(d, "before.json"), os.path.join(d, "after.json")
+            run(site, "seed", b)
+            r = run(site, "check", b, a, env=env)
+            assert r.returncode != 0 and "are required" in r.stdout + r.stderr and "PASS" not in r.stdout, "%s: the check must refuse to run: %s" % (name, r.stdout[-300:] + r.stderr[-300:])
+        print("ok  ", "the check refuses to run with " + name)
     print("all upgrade-check tests passed")
 
 
