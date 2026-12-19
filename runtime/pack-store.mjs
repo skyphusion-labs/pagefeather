@@ -152,3 +152,16 @@ export function createPackStore({ kv, atomically, id, maxBytes = PACK_STORE_MAX_
 	}
 	return { read, write, drop, stats };
 }
+
+// The boot's switch (pagefeather#3176): the store when PACK_STORE=on and this object has the key-value API, else null (off, or off with a loud
+// log when the API is missing). `remote` is the pack index (its id keys the store). PACK_STORE_MAX_MIB raises or lowers the byte cap (1 to 4096).
+export function openPackStore(env, storage, remote, log) {
+	if (env.PACK_STORE !== 'on' || !remote) return null;
+	if (!(storage && storage.kv && typeof storage.transactionSync === 'function')) {
+		log({ m: 'pack-store', off: 'this object has no ctx.storage.kv or transactionSync', kv: typeof (storage && storage.kv), txn: typeof (storage && storage.transactionSync) });
+		return null;
+	}
+	const mib = Number(env.PACK_STORE_MAX_MIB);
+	const maxMib = Number.isInteger(mib) && mib >= 1 && mib <= 4096 ? mib : PACK_STORE_MAX_BYTES / 1048576;
+	return createPackStore({ kv: storage.kv, atomically: (f) => storage.transactionSync(f), id: remote.id, maxBytes: maxMib * 1048576 });
+}

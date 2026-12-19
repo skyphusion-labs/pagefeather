@@ -70,6 +70,10 @@ export function remoteOpenHook(path, packs, OPCACHE_DIR) {
 export function remoteCounters(stats) {
 	return { rfN: stats.rfN, rfBytes: stats.rfBytes, rfMs: stats.rfMs, rfFail: stats.rfFail, rfCapped: stats.rfCapped, rsN: stats.rsN, rsBytes: stats.rsBytes, rsMs: stats.rsMs, rsFail: stats.rsFail, rsCapped: stats.rsCapped, rsRetry: stats.rsRetry, psHit: (stats.rfHit || 0) + (stats.rsHit || 0), psPut: (stats.rfPut || 0) + (stats.rsPut || 0), psBad: (stats.rfBad || 0) + (stats.rsBad || 0) };
 }
+// pagefeather#3176: the x-perf deltas of the pack store counters between two remoteCounters() snapshots.
+export function storeDeltas(now, then) {
+	return { psHit: now.psHit - then.psHit, psPut: now.psPut - then.psPut, psBad: now.psBad - then.psBad };
+}
 export function remoteReadHook(stream, kind, position, length, packs) {
 	const sf = stream && stream.node && stream.node.pfSeg;
 	if (sf) {

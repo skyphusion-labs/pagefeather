@@ -171,3 +171,36 @@ test('#3194 item 1: a stored pack that fails a check is repaired: the next reque
 	assert.deepEqual(w5.fetched, []);
 	assert.equal([...kv.m.keys()].filter((k) => k.startsWith('pfpk-d:')).length, 1);
 });
+
+test('openPackStore: off unless PACK_STORE=on and the index is built; loud when the object has no kv API; cap from PACK_STORE_MAX_MIB', async () => {
+	const { openPackStore } = await import('../pack-store.mjs');
+	const { remoteCounters, storeDeltas } = await import('../index/packs.mjs');
+	const kv = fakeKv();
+	const storage = { kv, transactionSync: (f) => f() };
+	const logs = [];
+	const log = (o) => logs.push(o);
+	assert.equal(openPackStore({}, storage, { id: 'b1' }, log), null, 'default off');
+	assert.equal(openPackStore({ PACK_STORE: 'off' }, storage, { id: 'b1' }, log), null);
+	assert.equal(openPackStore({ PACK_STORE: 'on' }, storage, null, log), null, 'no remote index');
+	assert.equal(logs.length, 0, 'those are quiet');
+	assert.equal(openPackStore({ PACK_STORE: 'on' }, undefined, { id: 'b1' }, log), null, 'no DO_STORAGE handle');
+	assert.equal(openPackStore({ PACK_STORE: 'on' }, { kv }, { id: 'b1' }, log), null, 'no transactionSync');
+	assert.equal(logs.length, 2);
+	assert.equal(logs[0].m, 'pack-store');
+	assert.equal(logs[0].kv, 'undefined');
+	assert.equal(logs[1].txn, 'undefined');
+	const s = openPackStore({ PACK_STORE: 'on' }, storage, { id: 'b1' }, log);
+	assert.equal(typeof s.read, 'function');
+	assert.equal(typeof s.write, 'function');
+	for (const v of ['0', '4097', 'x', '1.5']) assert.equal(typeof openPackStore({ PACK_STORE: 'on', PACK_STORE_MAX_MIB: v }, storage, { id: 'b1' }, log).read, 'function', 'a bad cap falls back to the default: ' + v);
+	// a 1 MiB cap refuses a 2 MiB pack ('cap'); the default cap takes it
+	const big = new Uint8Array(2 * 1024 * 1024);
+	const tiny = openPackStore({ PACK_STORE: 'on', PACK_STORE_MAX_MIB: '1' }, storage, { id: 'b1' }, log);
+	assert.equal(tiny.write({ name: 'a.zip', sha256: 'a'.repeat(64), bytes: big.length }, big), 'cap');
+	// x-perf: counters sum rf* and rs*; deltas subtract
+	const st = { rfN: 0, rfBytes: 0, rfMs: 0, rfFail: 0, rfCapped: 0, rsN: 0, rsBytes: 0, rsMs: 0, rsFail: 0, rsCapped: 0, rsRetry: 0 };
+	const a = remoteCounters(st);
+	assert.deepEqual([a.psHit, a.psPut, a.psBad], [0, 0, 0], 'no store counters: zero');
+	Object.assign(st, { rfHit: 3, rsHit: 2, rfPut: 1, rsPut: 4, rfBad: 1 });
+	assert.deepEqual(storeDeltas(remoteCounters(st), a), { psHit: 5, psPut: 5, psBad: 1 });
+});

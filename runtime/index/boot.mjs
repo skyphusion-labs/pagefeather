@@ -23,7 +23,7 @@ import { gateSettings, decide, BootRefused } from '../boot-gate.mjs';
 import { bootTestDelayMs, bootTestDelayAt } from '../memory-reuse.mjs';
 import { splitUnitIni, readAheadDefault, planAheadDefault, holdDefault, fetchCapDefault } from '../remote-segments.mjs';
 import { createRemotePacks, createFetchBudget, createSiteHooks, selfCheckCode, checkSelfCheck, REMOTE_FETCH_CAP, REMOTE_FETCH_TIMEOUT_MS, REMOTE_HOLD_BYTES, REMOTE_AHEAD, SITE_FETCH_CAP, SITE_HOLD_BYTES } from '../remote-packs.mjs';
-import { createPackStore, PACK_STORE_MAX_BYTES } from '../pack-store.mjs';
+import { openPackStore } from '../pack-store.mjs';
 import { wpSaltLines } from '../wp-salts.mjs';
 
 export const OPCACHE_DIR = '/internal/shared/opcache';
@@ -236,12 +236,7 @@ export async function boot(origin, ctx) {
 	packs.fetchBudget = createFetchBudget({ soft: softCap, hard: hardCap });
 	// pagefeather#3176: the local pack store, off unless PACK_STORE=on. A copy of each pack the runtime fetched, in this object's own
 	// key-value storage (see pack-store.mjs), so a later boot spends no subrequest on it. Any trouble leaves it off, loudly.
-	packs.store = null;
-	if (ctx.env.PACK_STORE === 'on' && (OPCACHE_REMOTE || SITE_REMOTE)) {
-		if (ctx.storage && ctx.storage.kv && typeof ctx.storage.transactionSync === 'function') {
-			packs.store = createPackStore({ kv: ctx.storage.kv, atomically: (f) => ctx.storage.transactionSync(f), id: (OPCACHE_REMOTE || SITE_REMOTE).id, maxBytes: intEnv(ctx.env.PACK_STORE_MAX_MIB, 1, 4096, PACK_STORE_MAX_BYTES / 1048576) * 1048576 });
-		} else console.error(JSON.stringify({ m: 'pack-store', off: 'this object has no ctx.storage.kv or transactionSync', kv: typeof (ctx.storage && ctx.storage.kv), txn: typeof (ctx.storage && ctx.storage.transactionSync) }));
-	}
+	packs.store = openPackStore(ctx.env, ctx.storage, OPCACHE_REMOTE || SITE_REMOTE, (o) => console.error(JSON.stringify(o)));
 	packs.sitePacks = null;
 	packs.siteState = SITE_REMOTE ? 'none' : 'none:not-built';
 	if (SITE_REMOTE) {
