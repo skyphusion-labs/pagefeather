@@ -343,4 +343,12 @@ mutant('the no-flag note is not printed by wfp', RR_T, [['deploy/provision/cli.m
 mutant('the no-flag note is not printed by FastEdge', 'cli-golden-test.mjs', [['deploy/fastedge/cli.mjs', "warn: () => io.err(NO_FLAG_NOTE),", ""]]);
 mutant('an empty site name is accepted', RR_T, [[RR, "if (del && site === '') refuse(", "if (false) refuse("]]);
 
+// pagefeather#3212: the CLI PACK_STORE default (packStoreDefault in standalone.mjs).
+mutant('worker add wp: Free and an unknown plan no longer default PACK_STORE on (pagefeather#3212)', SA, [[SF, "return { value: 'on', note: state === 'free'", "return { value: undefined, note: state === 'free'"]]);
+mutant('worker add wp: Paid turns PACK_STORE on (pagefeather#3212)', SA, [[SF, "if (state === 'paid') return { value: undefined,", "if (state === 'paid') return { value: 'on',"]]);
+mutant('worker add wp: the PACK_STORE environment value is ignored (pagefeather#3212)', SA, [[SF, "if (v === 'on' || v === 'off') return {", "if (false) return {"]]);
+mutant('worker add wp: a bad PACK_STORE value is not refused (pagefeather#3212)', SA, [[SF, "if (v !== undefined && v !== '' && !CACHE_SWITCH.test(v)) refuse(`PACK_STORE", "if (false) refuse(`PACK_STORE"]]);
+mutant('worker add wp: the PACK_STORE binding is never sent (pagefeather#3212)', SA, [[SF, "if (packStore) vars.push(", "if (false) vars.push("]]);
+mutant('worker add wp: the PACK_STORE choice is not said in the notice (pagefeather#3212)', SA, [[SF, "line: `${line} ${ps.note}.` };", "line };"]]);
+
 done();
