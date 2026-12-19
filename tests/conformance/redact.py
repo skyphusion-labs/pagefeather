@@ -33,6 +33,9 @@ import sys
 import urllib.parse
 
 URL = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@\"'<>]+):(?!\*\*\*@)([^@\s\"'<>/]+)@")
+# pf#3361: a curl or wget line whose user flag carries a user and password (short or long flag, space, = or quote), and the same pair before an @host with no scheme. Only the password goes.
+CURL_U = re.compile(r"(?i)(\b(?:curl|wget)\b[^\n]*?\s(?:-[A-Za-z]*u|--user|--http-user|--ftp-user)(?:\s+|=)?[\"']?[^\s:\"']*:)(?!\*\*\*)([^\s\"']+)")
+BARE_USERINFO = re.compile(r"(?<![\w/.:@%-])([A-Za-z0-9._~%-]+:)(?!\*\*\*@)([^\s@:/\"'<>]+)@(?=[A-Za-z0-9._-]+)")
 AUTH = re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?\s*(?:basic|bearer)\s+)([A-Za-z0-9+/=._~-]{4,})")
 COOKIE_NAMED = re.compile(r"(\bwordpress_[a-z_]*?_?[0-9a-f]{16,}=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
 COOKIE_SETTINGS = re.compile(r"(\bwp-settings(?:-time)?-\d+=)(?!\*\*\*)([^;\s\"'<>,\\]+)")
@@ -59,6 +62,8 @@ MIN_VALUE = 6
 def redact_text(s):
     """Returns (text, count). Only the secret part changes; a clean text comes back identical."""
     s, a = URL.subn(lambda m: m.group(1) + m.group(2) + ":***@", s)
+    s, h = CURL_U.subn(lambda m: m.group(1) + "***", s)
+    s, i = BARE_USERINFO.subn(lambda m: m.group(1) + "***@", s)
     s, b = AUTH.subn(lambda m: m.group(1) + "***", s)
     s, c = COOKIE_NAMED.subn(lambda m: m.group(1) + "***", s)
     s, d = COOKIE_SETTINGS.subn(lambda m: m.group(1) + "***", s)
@@ -72,7 +77,7 @@ def redact_text(s):
         e += k
         return m.group(1) + v
     s = COOKIE_HDR.sub(hdr, s)
-    return s, a + b + c + d + e + f + g
+    return s, a + b + c + d + e + f + g + h + i
 
 
 def b64_alignments(v):
