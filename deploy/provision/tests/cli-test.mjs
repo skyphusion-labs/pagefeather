@@ -18,6 +18,18 @@ ok('add rejects a missing name', throws(() => parseArgs(['add', '--kind', 'wp'])
 ok('unknown command rejected', throws(() => parseArgs(['frobnicate'])));
 ok('list and remove are recognized commands', parseArgs(['list']).cmd === 'list' && parseArgs(['remove', 'x']).cmd === 'remove');
 ok('update <name> parses, with an optional placement', (() => { const a = parseArgs(['update', 'acme']); const b = parseArgs(['update', 'acme', '--placement', 'azure:westus2']); return a.cmd === 'update' && a.name === 'acme' && a.placement === undefined && b.placement === 'azure:westus2'; })());
+// pagefeather#3154: --flag=value, as deploy/provision/standalone.mjs parseArgs reads it (split at the first =).
+{
+  const sp = parseArgs(['add', '--kind', 'a', 'astore', '--hyperdrive', 'd'.repeat(32), '--placement', 'aws:us-east-1', '--token-file', '/x/t.token']);
+  const eq = parseArgs(['add', '--kind=a', 'astore', `--hyperdrive=${'d'.repeat(32)}`, '--placement=aws:us-east-1', '--token-file=/x/t.token']);
+  ok('--flag=value parses to the same result as --flag value (add)', JSON.stringify(eq) === JSON.stringify(sp) && eq.kind === 'a' && eq.hyperdrive === 'd'.repeat(32));
+  ok('--flag=value keeps a later = in the value (split at the first =)', parseArgs(['add', '--kind=wp', 'blog', '--token-file=/x/a=b.token']).tokenFile === '/x/a=b.token');
+  ok('--flag=value works on update and remove', parseArgs(['update', 'acme', '--placement=azure:westus2', '--compat-date=2025-01-01']).placement === 'azure:westus2' && parseArgs(['remove', 'x', '--delete-data']).deleteData === true);
+  ok('an empty value after = is refused like a missing value (--kind=)', throws(() => parseArgs(['add', '--kind=', 'blog'])) && throws(() => parseArgs(['add', '--kind', 'wp', 'blog', '--token-file='])));
+  ok('an empty --hyperdrive= is refused for --kind a like a missing one', throws(() => parseArgs(['add', '--kind=a', 'astore', '--hyperdrive=', '--placement=none'])));
+  ok('a switch with =value is refused, not read as a name', throws(() => parseArgs(['remove', 'x', '--delete-data=yes'])) && throws(() => parseArgs(['remove', 'x', '--no-entry=1'])));
+  ok('an unknown --flag=value is still refused', throws(() => parseArgs(['add', '--kind=wp', 'blog', '--bogus=1'])));
+}
 ok('update refuses a bad name', throws(() => parseArgs(['update', 'Bad_Name'])));
 ok('genSecret is hex of the requested length', /^[0-9a-f]{64}$/.test(genSecret(32)) && /^[0-9a-f]{48}$/.test(genSecret(24)));
 ok('two genSecret calls differ', genSecret() !== genSecret());

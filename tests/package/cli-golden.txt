@@ -731,7 +731,7 @@ code: 1
 --- out
 
 --- err
-error: unknown flag --kind=wp
+error: site add: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site add my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
 
 === ["wfp","site","add","--kind","zz","my-blog"]
 code: 1
@@ -944,11 +944,13 @@ code: 2
 --- out
 
 --- err
-error: usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+error: usage: pagefeather onboard <aws|azure|external|gcp|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
 The provider is required. There is no default.
+  aws          an existing RDS MySQL instance or Aurora MySQL writer, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
   azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
                For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
   external     your own MySQL, reached through Hyperdrive
+  gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
   planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
 The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
 vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
@@ -956,11 +958,13 @@ vultr is not available through the package: it needs a clone of the repository (
 === ["onboard","--help"]
 code: 0
 --- out
-usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+usage: pagefeather onboard <aws|azure|external|gcp|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
 The provider is required. There is no default.
+  aws          an existing RDS MySQL instance or Aurora MySQL writer, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
   azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
                For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
   external     your own MySQL, reached through Hyperdrive
+  gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
   planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
 The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
 vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
@@ -972,11 +976,13 @@ code: 2
 --- out
 
 --- err
-error: usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+error: usage: pagefeather onboard <aws|azure|external|gcp|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
 The provider is required. There is no default.
+  aws          an existing RDS MySQL instance or Aurora MySQL writer, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
   azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
                For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
   external     your own MySQL, reached through Hyperdrive
+  gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
   planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
 The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
 vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
@@ -986,42 +992,30 @@ code: 2
 --- out
 
 --- err
-error: onboard vultr is not available through the package. usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+error: onboard vultr is not available through the package. usage: pagefeather onboard <aws|azure|external|gcp|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
 The provider is required. There is no default.
+  aws          an existing RDS MySQL instance or Aurora MySQL writer, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
   azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
                For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
   external     your own MySQL, reached through Hyperdrive
+  gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
   planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
 The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
 vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
 
 === ["onboard","aws"]
-code: 2
+code: 1
 --- out
 
 --- err
-error: usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
-The provider is required. There is no default.
-  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
-               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
-  external     your own MySQL, reached through Hyperdrive
-  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
-The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
-vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","gcp"]
-code: 2
+code: 1
 --- out
 
 --- err
-error: usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
-The provider is required. There is no default.
-  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
-               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
-  external     your own MySQL, reached through Hyperdrive
-  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
-The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
-vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+error: set --name <config-name> (or ONBOARD_NAME)
 
 === ["onboard","azure"]
 code: 1
@@ -1047,11 +1041,13 @@ error: set --name <config-name> (or ONBOARD_NAME)
 === ["onboard","azure","--help"]
 code: 0
 --- out
-usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+usage: pagefeather onboard <aws|azure|external|gcp|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
 The provider is required. There is no default.
+  aws          an existing RDS MySQL instance or Aurora MySQL writer, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
   azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
                For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
   external     your own MySQL, reached through Hyperdrive
+  gcp          an existing Cloud SQL for MySQL instance, with an uploaded CA (MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE)
   planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
 The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
 vultr is not available through the package: it needs a clone of the repository (deploy/onboard).

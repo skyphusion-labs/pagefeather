@@ -116,6 +116,23 @@ export function operatorSiteRefusal(cmd, name, env) {
 }
 
 // Pure, so it is unit-tested without IO.
+// pagefeather#3154: `--flag=value`, read as deploy/provision/standalone.mjs parseArgs reads it: split at the FIRST = of a `--` token.
+// An empty value after = is a missing value (undefined), so the refusal downstream is the one a missing value gets. A switch
+// (a flag that takes no value) given `=value` is refused here, never read as a name. Returns the flag, and a function that
+// reads the flag's value: the inline one, else the next word.
+const SWITCHES = new Set(['--delete-data', '--no-entry', '--keep-database', '--read-only', '--dcv-delegation']);
+function splitFlag(words, i) {
+  let a = words[i];
+  let inline;
+  const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+  if (eq > 0) {
+    inline = a.slice(eq + 1);
+    a = a.slice(0, eq);
+    if (SWITCHES.has(a)) throw new Error(`${a} does not take a value`);
+  }
+  return { a, value: (cursor) => (inline !== undefined ? (inline === '' ? undefined : inline) : words[++cursor.i]) };
+}
+
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === 'hostname') return parseHostnameArgs(rest);
@@ -128,16 +145,18 @@ export function parseArgs(argv) {
   }
   let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, keepDatabase = false, compatDate, compatFlags, tokenFile, adminFile;
   for (let i = 0; i < rest.length; i++) {
-    const a = rest[i];
-    if (a === '--kind') kind = rest[++i];
-    else if (a === '--hyperdrive') hyperdrive = rest[++i];
-    else if (a === '--hyperdrive-sql-mode') hyperdriveSqlMode = rest[++i];
-    else if (a === '--provider') provider = rest[++i];
-    else if (a === '--placement') placement = rest[++i];
-    else if (cmd === 'add' && a === '--token-file') tokenFile = rest[++i] ?? '';
-    else if (cmd === 'add' && a === '--admin-file') adminFile = rest[++i] ?? '';
-    else if (cmd === 'update' && a === '--compat-date') compatDate = rest[++i];
-    else if (cmd === 'update' && a === '--compat-flags') compatFlags = rest[++i];
+    const cur = { i };
+    const { a, value } = splitFlag(rest, i);
+    const next = () => { const v = value(cur); i = cur.i; return v; };
+    if (a === '--kind') kind = next();
+    else if (a === '--hyperdrive') hyperdrive = next();
+    else if (a === '--hyperdrive-sql-mode') hyperdriveSqlMode = next();
+    else if (a === '--provider') provider = next();
+    else if (a === '--placement') placement = next();
+    else if (cmd === 'add' && a === '--token-file') tokenFile = next() ?? '';
+    else if (cmd === 'add' && a === '--admin-file') adminFile = next() ?? '';
+    else if (cmd === 'update' && a === '--compat-date') compatDate = next();
+    else if (cmd === 'update' && a === '--compat-flags') compatFlags = next();
     else if (cmd === 'remove' && a === '--delete-data') deleteData = true;
     else if (cmd === 'remove' && a === '--no-entry') noEntry = true;
     else if (cmd === 'remove' && a === '--keep-database') keepDatabase = true; // #2053
@@ -199,12 +218,14 @@ export function parseHostnameArgs(rest) {
   }
   let name, domain, mode, dcvDelegation = false, custZone, readOnly = false;
   for (let i = 0; i < rr.length; i++) {
-    const a = rr[i];
+    const cur = { i };
+    const { a, value } = splitFlag(rr, i);
+    const next = () => { const v = value(cur); i = cur.i; return v; };
     if (a === '--read-only' && sub === 'status') readOnly = true;
-    else if (a === '--domain') domain = rr[++i];
-    else if (a === '--mode') mode = rr[++i];
+    else if (a === '--domain') domain = next();
+    else if (a === '--mode') mode = next();
     else if (a === '--dcv-delegation') dcvDelegation = true;
-    else if (a === '--cust-zone') custZone = rr[++i];
+    else if (a === '--cust-zone') custZone = next();
     else if (!a.startsWith('--')) name = a;
     else throw new Error(`unknown flag ${a}`);
   }

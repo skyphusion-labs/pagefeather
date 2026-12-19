@@ -37,6 +37,11 @@ for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs',
   finally { rmSync(copy, { recursive: true, force: true }); }
 }
 
+// pagefeather#3154: the shell reads the one provider table, and wfp site reads --flag=value
+mutant('aws is no longer marked inPackage in provider-caps.mjs', 'shell-test.mjs', [['deploy/provision/provider-caps.mjs', "['aws', Object.freeze({ sqlMode: '', triggers: true, inPackage: true })]", "['aws', Object.freeze({ sqlMode: '', triggers: true, inPackage: false })]"]]);
+mutant('vultr is marked inPackage', 'shell-test.mjs', [['deploy/provision/provider-caps.mjs', "['vultr', Object.freeze({ sqlMode: '', triggers: true, inPackage: false })]", "['vultr', Object.freeze({ sqlMode: '', triggers: true, inPackage: true })]"]]);
+mutant('wfp site no longer splits --flag=value', 'shell-test.mjs', [['deploy/provision/cli.mjs', "const eq = a.startsWith('--') ? a.indexOf('=') : -1;\n  if (eq > 0) {\n    inline", "const eq = -1;\n  if (eq > 0) {\n    inline"]]);
+
 // pagefeather#3153: the command surface is frozen by a golden record, and the docs command lines are read against the dispatch
 mutant('a changed refusal text of the dispatcher (golden record)', 'cli-golden-test.mjs', [['bin/shell.mjs', 'unknown command ${JSON', 'unknown cmd ${JSON']]);
 mutant('a dropped subcommand (golden record)', 'cli-golden-test.mjs', [['bin/shell.mjs', "  wasmer: {\n    about: 'operate a private experimental Wasmer Edge site',", "  wasmer2: {\n    about: 'operate a private experimental Wasmer Edge site',"]]);
@@ -87,7 +92,6 @@ mutant('a failed name read fails the command', 'shell-test.mjs', [['deploy/provi
 mutant('the account name read is fatal in main (printEffective throws when it is not read)', 'shell-test.mjs', [['deploy/provision/effective.mjs', "  const zoneId = env.WFP_SAAS_ZONE_ID || '';", "  if (ctx.acct && !acctName) throw new Error('account name not read');\n  const zoneId = env.WFP_SAAS_ZONE_ID || '';"]]);
 
 // TM-NP1209-23: azure, external and planetscale only (#2306)
-mutant('onboard accepts vultr through the bin', 'shell-test.mjs', [['bin/shell.mjs', "['azure', 'external', 'planetscale']; // plain", "['azure', 'external', 'planetscale', 'vultr']; // plain"]]);
 
 // TM-NP1209-24: the effective settings before the first write
 mutant('site remove prints no effective settings', 'shell-test.mjs', [['deploy/provision/cli.mjs', "await effective(env); await removeCommand", 'await removeCommand']]);

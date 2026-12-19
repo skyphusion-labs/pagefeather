@@ -53,6 +53,8 @@ const sink = () => { const lines = []; const fn = (s) => lines.push(String(s)); 
 // ---- pure arg parse ---------------------------------------------------------
 ok('parseArgs routes hostname add to parseHostnameArgs', (() => { const a = parseArgs(['hostname', 'add', 'blog', '--domain', 'shop.customer.com', '--mode', 'delegated']); return a.cmd === 'hostname' && a.sub === 'add' && a.name === 'blog' && a.domain === 'shop.customer.com' && a.mode === 'delegated'; })());
 ok('hostname status <name> parses', (() => { const a = parseHostnameArgs(['status', 'blog']); return a.sub === 'status' && a.name === 'blog'; })());
+ok('hostname add accepts --flag=value (pagefeather#3154)', (() => { const a = parseHostnameArgs(['add', 'blog', '--domain=a.b.com', '--mode=managed', '--cust-zone=Z']); return a.domain === 'a.b.com' && a.mode === 'managed' && a.custZone === 'Z'; })());
+ok('hostname add refuses an empty --domain= like a missing value, and a switch with =value', throws(() => parseHostnameArgs(['add', 'blog', '--domain=', '--mode', 'delegated'])) && throws(() => parseHostnameArgs(['status', 'blog', '--read-only=1'])));
 ok('hostname add --dcv-delegation is a boolean flag', parseHostnameArgs(['add', 'blog', '--domain', 'a.b.com', '--mode', 'delegated', '--dcv-delegation']).dcvDelegation === true);
 ok('hostname add managed parses --cust-zone', (() => { const a = parseHostnameArgs(['add', 'blog', '--domain', 'a.b.com', '--mode', 'managed', '--cust-zone', 'Z']); return a.mode === 'managed' && a.custZone === 'Z'; })());
 ok('hostname rejects an unknown sub', throws(() => parseHostnameArgs(['frob', 'blog'])));
