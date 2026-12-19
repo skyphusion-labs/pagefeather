@@ -24,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
+import failures as FL  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as LAT  # noqa: E402
 import plan as P  # noqa: E402
@@ -35,6 +36,7 @@ ARM_API = "2023-12-30"
 ARM_HOST = "https://management.azure.com"
 MEMBERS = ("conditions.txt", "job.log", "latency.txt")   # the only members read from out.tgz, after the scan released the outputs (latency.txt: 4 KiB at most, TM-LT1218 MUST 20)
 MEMBER_MAX = 2 * 1024 * 1024
+REPORTS = FL.MEMBERS   # report-wp.json, report-wc.json, report-wc-api.json (#3215): read only when released, and a held, repeated or oversize one is PARSE for its arm, never a hold of the row
 
 
 class RoundStore:
@@ -94,6 +96,19 @@ class RoundStore:
         except Refused as e:
             raise CO.RecordBad(e.code)
         return rec, cs
+
+    def put_failures(self, run_id, stem, verdict):
+        """The signed failing-test object of one box (cstate.seal_failures). Raises when it is not written: COLLECT stores it BEFORE the box is torn down (ernst F1)."""
+        body = CS.seal_failures(run_id, stem, verdict, self.key)
+        if self.r2.put(CS.failures_key(run_id, stem), body) not in (200, 201, 204):
+            raise Refused("FAILURES_WRITE", "the failing-test object was not written")
+
+    def get_failures(self, run_id, stem):
+        """The verified verdict of one box. Raises Refused when it is absent, unreadable or does not verify."""
+        c, b = self.r2.get(CS.failures_key(run_id, stem))
+        if c != 200:
+            raise Refused("FAILURES_READ", "the failing-test object could not be read")
+        return CS.open_failures(b, self.key, run_id, stem)
 
     def save(self, rec, cs):
         """The collect state first (an overwrite, repeatable), then the record: ONE exclusive create of the next history object (record.write_record). A crash between the two leaves
@@ -344,10 +359,23 @@ def _read_members(out, results_tgz, stop_file, released, held=frozenset()):
         files["STOP.txt"] = open(st, "rb").read(MEMBER_MAX)
     tg = os.path.join(out, results_tgz)
     if os.path.isfile(tg) and not os.path.islink(tg):
-        seen = set()
+        seen, rseen = set(), set()
         with tarfile.open(tg, "r:gz") as t:
             for m in t.getmembers():
                 n = _norm(m.name)
+                if n in REPORTS:   # the failing test names (#3215): its own rules, so a bad report costs the names of one arm and never the suite row
+                    if n in rseen:
+                        files.pop(n, None)
+                        files[n + ".bad"] = b"1"
+                        continue
+                    rseen.add(n)
+                    if ("results/" + n) not in released or n in held or ("results/" + n) in held or not m.isfile():
+                        continue
+                    if m.size > FL.MAX_REPORT:
+                        files[n + ".bad"] = b"1"
+                    else:
+                        files[n] = t.extractfile(m).read(FL.MAX_REPORT)
+                    continue
                 if n in MEMBERS:
                     if n in seen:
                         raise Refused("MEMBER_DUPLICATE", "the archive names a member twice")

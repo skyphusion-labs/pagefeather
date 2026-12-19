@@ -33,7 +33,9 @@ Every docs/results.md row whose Id starts with `<tag> limit ` is read. Its bold 
 docs/results.md does not.
 
 The classification link is the first raw-run directory (`docs/results-raw/<dir>/`) cited by a row the table
-used: the newest tag's rows first, then earlier tags, newest first. The build is `Main <sha>` in a row's
+used: the newest tag's rows first, then earlier tags, newest first. The failing test names are linked too (#3215): a round's rows name their box (`box cq7k2mw-b01`), and the newest round whose file
+`docs/results/failures/<cq tag>.md` exists is linked after the classification (the folder is `results/failures/` next to RESULTS, or the one given by `--failures DIR`;
+only the file NAME is read here, the file itself is checked by tests/ci/failure_rows.py). The build is `Main <sha>` in a row's
 command cell, with or without a backtick before the sha.
 
 Rows come from RESULTS (docs/results.md, the history) and from every `*.md` file in the runs folder
@@ -42,7 +44,7 @@ RESULTS. A row in a run file is read by the same code and the same strict rules 
 folder is `results/runs/` next to RESULTS, or the folder given by `--runs DIR`. A missing folder holds no rows.
 
 Usage:
-  readme_conformance.py [--check] [--runs DIR] [README] [RESULTS]
+  readme_conformance.py [--check] [--runs DIR] [--failures DIR] [README] [RESULTS]
 Without --check the block is rewritten in place. With --check the script exits 1 when the block
 differs from what docs/results.md gives, and prints the expected block.
 Exit 2 when the markers, the run tag or any row is missing or cannot be read.
@@ -189,7 +191,7 @@ def notes(rows, skip_issues=()):
     return "; ".join(parts) if parts else "none"
 
 
-def build(results_text, tags):
+def build(results_text, tags, failures_dir=None):
     """One table from several runs. Tier identity is the plan text. A cell comes from the last run with a row
     for that tier and suite, and inside that run a ', repeat' row wins. Tier names come from the first run."""
     specs = [t.split(":", 1) if ":" in t else [t, None] for t in tags]
@@ -257,8 +259,16 @@ def build(results_text, tags):
                 m = RAW_DIR.search(r["result"] + " " + r["command"])
                 if m:
                     raw = "docs/results-raw/%s/README.md" % m.group(1)
+    fail_tag = None   # the newest round of the used rows that has a failing-test file (#3215); a symlink or a non-file is not one
+    if failures_dir is not None:
+        for r in used:   # `used` runs newest tag first, so the first file found is the newest round's
+            for q in re.findall(r"box `(cq[a-z0-9]{4})[pw]-b[0-9]{2}`", r["command"]):
+                fp = os.path.join(failures_dir, q + ".md")
+                if fail_tag is None and os.path.isfile(fp) and not os.path.islink(fp):
+                    fail_tag = q
     out.append("Passed tests of expected, per suite. %s. Every row and its command: [results](docs/results.md)." % "; ".join(parts)
-               + (" Why each test failed: [classification](%s)." % raw if raw else ""))
+               + (" Why each test failed: [classification](%s)." % raw if raw else "")
+               + (" Which tests failed: [failing tests](docs/results/failures/%s.md)." % fail_tag if fail_tag else ""))
     return "\n".join(out) + "\n"
 
 
@@ -300,6 +310,7 @@ def load_results(results, runs_dir=None):
 def main(argv):
     check = "--check" in argv
     runs_dir = None
+    failures_dir = None
     args = []
     it = iter([a for a in argv if a != "--check"])
     for a in it:
@@ -307,6 +318,10 @@ def main(argv):
             runs_dir = next(it, None)
             if runs_dir is None:
                 die("--runs needs a folder")
+        elif a == "--failures":
+            failures_dir = next(it, None)
+            if failures_dir is None:
+                die("--failures needs a folder")
         else:
             args.append(a)
     readme = args[0] if len(args) > 0 else "README.md"
@@ -319,7 +334,9 @@ def main(argv):
     m = BEGIN.search(text)
     if not m or END not in text[m.end():]:
         die("markers not found in " + readme)
-    blocks = [(m, END, build(rtext, m.group(1).split(",")), "conformance")]
+    if failures_dir is None:
+        failures_dir = os.path.join(os.path.dirname(os.path.abspath(results)), "results", "failures")
+    blocks = [(m, END, build(rtext, m.group(1).split(","), failures_dir), "conformance")]
     lm = LIMIT_BEGIN.search(text)
     if lm:
         if LIMIT_END not in text[lm.end():]:

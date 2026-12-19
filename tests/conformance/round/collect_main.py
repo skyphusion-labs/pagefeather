@@ -143,17 +143,21 @@ def pr(in_dir, environ=None, api=None, readme="README.md", results="docs/results
             continue
         seen.add(i["title"])
         print("issue", R.open_issue(api, i))
-    if out["closed"] and (out["rows"] or out.get("latency")):
+    if out["closed"] and (out["rows"] or out.get("latency") or out.get("failures")):
         files = {}
         if out["rows"]:
             new_results = R.apply_rows(open(results).read(), out["rows"])
             files["docs/results.md"] = new_results
             old_readme = open(readme).read()
-            new_readme = R.apply_readme(old_readme, new_results, runs_dir=os.path.join(os.path.dirname(results), "results", "runs"))   # the run files of the checkout the PR is built from (pagefeather#3146)
+            new_readme = R.apply_readme(old_readme, new_results, runs_dir=os.path.join(os.path.dirname(results), "results", "runs"),
+                                        failures_tag=out["tag"] if out.get("failures") else None, failures_dir=os.path.join(os.path.dirname(results), "results", "failures"))   # the run files of the checkout the PR is built from (pagefeather#3146)
             if new_readme != old_readme:   # a canary or a round with no suite rows leaves the README alone: the PR is docs/results.md only
                 files["README.md"] = new_readme
         if out.get("latency"):   # TM-LT1218 MUST 13 to 17: the one new file, built here from the validated cells
             path, text = R.latency_file(out)
+            files[path] = text
+        if out.get("failures"):   # #3215: the one failing-test file, built here from the validated names; open_pr refuses an incomplete one before any API call
+            path, text = R.failures_file(out)
             files[path] = text
         print("pr", R.open_pr(api, out, files))
     return 0
@@ -173,7 +177,7 @@ def flag(in_dir):
         print("work=no")
         print("again=no")
         return 0
-    print("work=%s" % ("yes" if out["issues"] or (out["closed"] and (out["rows"] or out.get("latency"))) else "no"))
+    print("work=%s" % ("yes" if out["issues"] or (out["closed"] and (out["rows"] or out.get("latency") or out.get("failures"))) else "no"))
     # run_collect sets status "open" only after the record verified (collect.run_collect). A verified open round always needs another pass,
     # even if cloud exits 1 for LEFTOVERS_PAST_DEADLINE. The again job uses always() so it can dispatch after that failure.
     # Every other status (no_round, closed, record_bad, pin_refused) ends the chain: a refusal cannot close a round, and the cron and the MUST 28 alert cover it (#2850).
