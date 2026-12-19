@@ -155,6 +155,41 @@ mutate gw "the gateway body turns the cache on" '"cache_ttl":null' '"cache_ttl":
 mutate gw "the policy body is disabled" '"condition":"true","enabled":true' '"condition":"true","enabled":false'
 mutate gw "a non-200 with success true passes" '  if [ "$CODE" = 200 ] && success; then return 0; fi' '  if [ "$CODE" = 200 ] || success; then return 0; fi'
 mutate gw "an answer with success false passes" '  if [ "$CODE" = 200 ] && success; then return 0; fi' '  if [ "$CODE" = 200 ]; then return 0; fi'
+# ---- shopdemo-ai-search.sh: window-close waits for the GET and probes the live endpoint (#3113)
+mutate search "window-close polls no longer than the first read" '    if [ "$waited" -ge "$CLOSE_POLL_MAX_S" ]; then return 1; fi
+    echo "window-close: the read-back does not agree' '    if true; then return 1; fi
+    echo "window-close: the read-back does not agree'
+mutate search "window-close takes any GET answer as agreeing" '    elif report false "" > "$T/rep" 2> "$T/why"; then' '    elif true; then'
+mutate search "window-close never sends the second PUT" '        call PUT "$url" "$T/body"
+        need200 "window-close (second PUT)"
+' ''
+mutate search "window-close passes when two PUTs never agree" '        if ! poll_closed; then
+          cat "$T/why" >&2
+          echo "shopdemo-ai-search: WARNING the window may still be OPEN' '        if false; then
+          cat "$T/why" >&2
+          echo "shopdemo-ai-search: WARNING the window may still be OPEN'
+mutate search "window-close exits 0 when two PUTs never agree" '          exit 1
+        fi
+        echo "shopdemo-ai-search: WARNING the close needed a second PUT" >&2' '          exit 0
+        fi
+        echo "shopdemo-ai-search: WARNING the close needed a second PUT" >&2'
+mutate search "window-close does not probe the live endpoint" '      if ! probe_closed; then' '      if false; then'
+mutate search "window-close passes on a live probe that answers 200" '      200) echo "a stranger POST to the public chat URL answered HTTP 200" > "$T/why" ;;' '      200) return 0 ;;'
+mutate search "window-close passes on a probe that never completed" '      000) echo "the live probe did not complete" > "$T/why" ;;' '      000) return 0 ;;'
+mutate search "the live probe is not retried" '    if [ "$waited" -ge "$CLOSE_POLL_MAX_S" ]; then return 1; fi
+    echo "window-close: the live endpoint' '    if true; then return 1; fi
+    echo "window-close: the live endpoint'
+mutate search "the live probe sends the token" 'pc=$(curl -q -s -m 20 -X POST' 'pc=$(CF_CURL_TOKEN=$SHOPDEMO_AI_SEARCH_TOKEN cf_curl -s -m 20 -X POST'
+mutate search "the live probe goes to another path" '.search.ai.cloudflare.com/chat/completions"' '.search.ai.cloudflare.com/search"'
+mutate search "the endpoint id goes into the URL unchecked" 're.fullmatch(r"[A-Za-z0-9-]{1,64}", v)' 're.fullmatch(r".*", v)'
+mutate search "a missing endpoint id is probed anyway" '  if [ -z "$epid" ]; then' '  if false; then'
+mutate search "the poll step is 0 s" 'CLOSE_POLL_S=15' 'CLOSE_POLL_S=0'
+mutate search "the poll lasts 0 s" 'CLOSE_POLL_MAX_S=300' 'CLOSE_POLL_MAX_S=0'
+mutate search "a failed GET during the poll counts as agreeing" '    if [ "$CODE" != 200 ] || ! success; then
+      echo "read-back GET: HTTP $CODE, not a usable answer" > "$T/why"
+    elif' '    if false; then
+      echo "read-back GET: HTTP $CODE, not a usable answer" > "$T/why"
+    elif'
 wait
 for i in "${NAMES[@]}"; do
   cat "$T/res.$i"
