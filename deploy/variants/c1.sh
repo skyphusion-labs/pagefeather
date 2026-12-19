@@ -510,5 +510,5 @@ c1_main() {
   c1_wait
   c1_check
   [ "${BENCH:-1}" = 0 ] || c1_measure
-  echo "$URL  (admin; password: cd deploy/terraform && terraform workspace select $NAME && terraform output -raw admin_password)"
+  echo "$URL  (admin; to read the password, run: cd deploy/terraform && terraform workspace select $NAME && terraform output -raw admin_password)"
 }

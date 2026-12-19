@@ -561,7 +561,7 @@ if [ "$VARIANT" = a ] && [ "${OBJECT_CACHE_VERSIONS:-1}" != 0 ]; then a_ocv_inst
 # #1360: that readback wakes the cron alarm once first (/_cron-wake). A failed wake never fails the deploy.
 cron_version_readback "$URL" "$SPIKE_TOKEN"
 
-PW_HINT="(admin; password: cd deploy/terraform && terraform workspace select $NAME && terraform output -raw admin_password)"
+PW_HINT="(admin; to read the password, run: cd deploy/terraform && terraform workspace select $NAME && terraform output -raw admin_password)"
 [ "${BENCH:-1}" = 0 ] && { echo "$URL $PW_HINT"; exit 0; }
 
 # 6. Measure: database time per statement from where PHP runs, e2e.sh, pages.
