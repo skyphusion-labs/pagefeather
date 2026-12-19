@@ -78,7 +78,8 @@ def plan(manifest, revision, changes):
                 raise ValueError("package to remove is missing")
             del packages[key]
         else:
-            packages[key] = copy.deepcopy(change)
+            fields = ("kind", "slug", "version", "source", "sha256", "parent")
+            packages[key] = {field: copy.deepcopy(change[field]) for field in fields if field in change}
     candidate = copy.deepcopy(manifest)
     candidate["packages"] = [packages[k] for k in sorted(packages)]
     validate(candidate)

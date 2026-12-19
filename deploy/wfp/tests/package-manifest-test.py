@@ -143,6 +143,9 @@ class ManifestTest(unittest.TestCase):
             retained = run("manifest-retain", attached, current)
             self.assertEqual(retained.returncode, 0, retained.stderr)
             retained_path = save("retained.json", json.loads(retained.stdout))
+            stale_retained = run("manifest-read", retained_path, save("settings.json", settings))
+            self.assertEqual(stale_retained.returncode, 2)
+            self.assertIn("changed", stale_retained.stderr)
             carried = subprocess.run(["python3", "-I", str(script), "manifest-carry", attached,
                                       retained_path, save("settings.json", settings)],
                                      text=True, capture_output=True)
@@ -166,6 +169,15 @@ class ManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "metadata required"):
             enroll("example", dict(v=1, inputs=inputs), dict(v=1, settings={}),
                    "db", "r", "wp", [])
+
+    def test_change_does_not_store_command_fields(self):
+        base = fixture()
+        update = dict(package("plugin", "alpha"), version="2", remove=False, note="request only")
+        result = plan(base, digest(base), [update])
+        stored = next(p for p in result["manifest"]["packages"] if p["slug"] == "alpha")
+        self.assertEqual(stored, package("plugin", "alpha") | {"version": "2"})
+        self.assertNotIn("remove", stored)
+        self.assertNotIn("note", stored)
 
     def test_noop_keeps_revision(self):
         base = fixture()
