@@ -135,6 +135,9 @@ class Cloud(unittest.TestCase):
         self.assertEqual((rc, out["codes"]), (1, ["CSTATE_BOX_END_LINE"]))
         self.assertIn("COLLECT STOPPED CSTATE_BOX_END_LINE box " + stem, log)
         self.assertIn("at box " + stem, out["issues"][0]["body"])
+        self.assertIn("the again job dispatches the next pass", out["issues"][0]["body"])
+        self.assertNotIn("scheduled run", out["issues"][0]["body"])   # the cron did not fire: the text must name the mechanism that does
+        self.assertEqual((out["status"], out["issues"][0]["title"]), ("stopped", "conformance COLLECT stopped: CSTATE_BOX_END_LINE"))   # pagefeather#3259: the chain goes on, and the code is in the dedup key
 
     def test_each_kept_pass_logs_one_line_per_box_until_cleanup(self):
         stem = "cq7k2mp-b01"
