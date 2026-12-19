@@ -470,7 +470,7 @@ class KeptGuards(unittest.TestCase):
                         raise T.Kept(bad)
 
                 c = {"end": None, "teardown": {}}
-                CO._end_box(STEM, {"token_id": F.TID("1")}, c, {}, "done", TD(), ops)
+                CO._end_box(STEM, {"token_id": F.TID("1")}, c, {}, "done", TD(), ops, F.FakeStore(None), F.RUN)
                 self.assertEqual(c["teardown"], {"token": "kept:OPS_ERROR"})
                 self.assertEqual(c["end"]["code"], "REVOKE_NOT_PROVEN")
 
@@ -480,7 +480,7 @@ class KeptGuards(unittest.TestCase):
                 raise T.Kept("TOKEN_NOT_GONE")
 
         c = {"end": None, "teardown": {}}
-        CO._end_box(STEM, {"token_id": F.TID("1")}, c, {}, "done", Known(), F.build()[1])
+        CO._end_box(STEM, {"token_id": F.TID("1")}, c, {}, "done", Known(), F.build()[1], F.FakeStore(None), F.RUN)
         self.assertEqual(c["teardown"], {"token": "kept:TOKEN_NOT_GONE"})
 
     def test_the_kept_log_line_is_cut_at_300_characters(self):   # red without [:300] in run_collect

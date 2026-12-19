@@ -4,6 +4,9 @@
 The run record (record.py) is START's: its stem states and ids are all it may hold. What COLLECT learns about each box (what ended it, the scores, the scan hit counts, the
 teardown items and their retries, the one re-run) lives here, in `run/<run_id>/collect.json`, signed with the same key under another domain, so a forged state cannot change a
 row of the results PR. Every field is a fixed schema: integers, listed words, and the `line` that classify.safe_line made. An unknown key at any level refuses the document.
+The failing test NAMES are box-typed text of a size a third-party suite decides, so they are NOT in this state (#3215, ernst F1): the state holds only per arm the closed state, a count of names and a count
+of unreadable (failures.counts). The names live in one signed object per box, `run/<run_id>/failures-<stem>.json` (seal_failures, domain `pf-conformance-failures-v1`, its own cap FAIL_MAX_BYTES), written by
+COLLECT BEFORE the box is torn down and read back when the round closes. A name reaches a file only through failure_rows.encode_name.
 Stdlib only; runs under `python3 -I`.
 """
 import hashlib
@@ -23,6 +26,10 @@ import record as REC  # noqa: E402
 
 COLLECT_DOMAIN = b"pf-conformance-collect-v1"
 MAX_BYTES = 65536
+FAIL_DOMAIN = b"pf-conformance-failures-v1"
+# One box: at most 3 arms, MAX_NAMES names an arm, each at most MAX_NAME escaped characters. In canonical JSON every backslash of an escape is doubled, so a name takes at most 2 * MAX_NAME + 3 bytes
+# (two quotes and a comma). 3 * 400 * 1203 = 1,443,600 bytes; the rest (keys, counts, the mac, the ids) is under 4 KiB.
+FAIL_MAX_BYTES = len(FL.SUITE_ARMS) * FL.FR.MAX_NAMES * (2 * FL.FR.MAX_NAME + 3) + 4096
 ENDS = ("done", "arm_cut", "transient", "defect", "deadline")
 CODE_RE = re.compile(r"^[A-Z0-9_]{1,40}$")
 ITEM_RE = re.compile(r"^(gone|kept:[A-Z0-9_]{1,40})$")
@@ -53,7 +60,7 @@ def _end_ok(e):
         return False
     if "latency" in e and not LAT.verdict_ok(e["latency"]):
         return False
-    if "failures" in e and not FL.verdict_ok(e["failures"]):
+    if "failures" in e and not FL.counts_ok(e["failures"]):
         return False
     if e["end"] not in ENDS or not isinstance(e["code"], str) or not CODE_RE.fullmatch(e["code"]):
         return False
@@ -100,8 +107,8 @@ def _canon(o):
     return json.dumps(o, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
 
 
-def _mac(key, cs):
-    return hmac.new(key, COLLECT_DOMAIN + b"\x00" + _canon(cs), hashlib.sha256).hexdigest()
+def _mac(key, cs, domain=COLLECT_DOMAIN):
+    return hmac.new(key, domain + b"\x00" + _canon(cs), hashlib.sha256).hexdigest()
 
 
 def seal(cs, key):
@@ -131,3 +138,41 @@ def open_signed(data, key, run_id):
         raise Refused("CSTATE_MAC", "the collect state signature does not verify")
     return validate(env["state"], run_id)
 
+
+
+def failures_key(run_id, stem):
+    if not isinstance(run_id, str) or REC.RUN_ID_RE.fullmatch(run_id) is None or not isinstance(stem, str) or STEM_RE.fullmatch(stem) is None:
+        raise Refused("FAILURES_KEY", "the failing-test object key needs a run id and a stem")
+    return "%s%s/failures-%s.json" % (REC.RECORD_PREFIX, run_id, stem)
+
+
+def seal_failures(run_id, stem, verdict, key):
+    """The signed object of one box: its failures verdict with the names, bound to the run and the stem. Refuses a verdict that is not well formed or an object over FAIL_MAX_BYTES."""
+    failures_key(run_id, stem)
+    if not FL.verdict_ok(verdict):
+        raise Refused("FAILURES_VERDICT", "the failing-test verdict is not well formed")
+    body = {"v": 1, "run_id": run_id, "stem": stem, "arms": verdict}
+    out = _canon({"state": body, "mac": _mac(REC._key_bytes(key), body, FAIL_DOMAIN)})
+    if len(out) > FAIL_MAX_BYTES:
+        raise Refused("FAILURES_BIG", "the failing-test object is over the size cap")
+    return out
+
+
+def open_failures(data, key, run_id, stem):
+    """The verdict of one box, verified: the mac (its own domain), the run, the stem and the schema. Raises Refused; never returns a half-read object."""
+    failures_key(run_id, stem)
+    k = REC._key_bytes(key)
+    if not isinstance(data, (bytes, bytearray)) or len(data) > FAIL_MAX_BYTES:
+        raise Refused("FAILURES_SIZE", "the failing-test object is not bytes or is over the size cap")
+    try:
+        env = json.loads(bytes(data).decode("utf-8"), object_pairs_hook=REC._no_dup_pairs, parse_constant=REC._no_const)
+        ok = isinstance(env, dict) and set(env) == {"state", "mac"} and isinstance(env["mac"], str) and isinstance(env["state"], dict)
+        want = _mac(k, env["state"], FAIL_DOMAIN) if ok else ""
+    except (ValueError, UnicodeDecodeError, RecursionError, TypeError):
+        raise Refused("FAILURES_PARSE", "the failing-test object is not valid JSON") from None
+    if not ok or not hmac.compare_digest(want.encode("ascii"), env["mac"].encode("utf-8", "replace")):
+        raise Refused("FAILURES_MAC", "the failing-test object signature does not verify")
+    b = env["state"]
+    if set(b) != {"v", "run_id", "stem", "arms"} or b["v"] != 1 or b["run_id"] != run_id or b["stem"] != stem or not FL.verdict_ok(b["arms"]):
+        raise Refused("FAILURES_BODY", "the failing-test object is for another box or is not well formed")
+    return b["arms"]

@@ -135,3 +135,21 @@ def box_sections(end, arms):
         return {a: v[a] for a in arms if a in v} | {a: {"state": "NO_REPORT", "names": [], "unreadable": 0} for a in arms if a not in v}
     code = (end or {}).get("code") if isinstance(end, dict) else None
     return not_read({"DEADLINE": "DEADLINE", "SCAN_HIT": "SCAN_HOLD"}.get(code, "NO_REPORT"), arms)
+
+
+def counts(v):
+    """The part of a verdict the signed collect state keeps: state, how many names and how many unreadable, per arm. The names themselves live in the box's own signed object (cstate.seal_failures), never in the 64 KiB state (#3215, ernst F1)."""
+    return {a: {"state": s["state"], "named": len(s["names"]), "unreadable": s["unreadable"]} for a, s in v.items()}
+
+
+def counts_ok(c):
+    """A stored counts record is well formed: arms of the closed list, a closed state, small integers, nothing else; a state other than READ holds no count."""
+    if not isinstance(c, dict) or not c or not set(c) <= set(SUITE_ARMS):
+        return False
+    for s in c.values():
+        if not isinstance(s, dict) or set(s) != {"state", "named", "unreadable"} or s["state"] not in FR.STATES:
+            return False
+        n, u = s["named"], s["unreadable"]
+        if type(n) is not int or type(u) is not int or not 0 <= n <= FR.MAX_NAMES or not 0 <= u <= 9999 or (s["state"] != FR.READ and (n or u)):
+            return False
+    return True

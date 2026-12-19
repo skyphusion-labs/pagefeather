@@ -18,6 +18,7 @@ sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
 import collect as CO  # noqa: E402
 import cstate as CS  # noqa: E402
+import failures as FL  # noqa: E402
 import fakes as FK  # noqa: E402
 import kinds as K  # noqa: E402
 import latency as L  # noqa: E402
@@ -229,6 +230,8 @@ class Verdict(unittest.TestCase):
         stem = F.TAG + "p-b01"
         cs["boxes"][stem] = CS.box_entry()
         e = C.classify_end(done_ctx({"latency.txt": cells_file()}))
+        if "failures" in e:   # the state keeps the counts of the failing-test verdict, never the names (#3215, ernst F1)
+            e["failures"] = FL.counts(e["failures"])
         cs["boxes"][stem]["end"] = e
         CS.validate(cs)
         e2 = dict(e)

@@ -13,6 +13,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import classify as C  # noqa: E402
+import cstate as CS  # noqa: E402
+from kinds import Refused  # noqa: E402
 import collect as CO  # noqa: E402
 import collect_io as IO  # noqa: E402
 import failures as FL  # noqa: E402
@@ -20,6 +22,7 @@ import results as R  # noqa: E402
 import rfakes as F  # noqa: E402
 
 FR = FL.FR
+CS_SMALL = 24 * 1024   # the state of a whole round at the cap: counts only
 TAG = F.TAG
 TIERS = ("p-approach-a", "p-paid-dosql", "w-kind-a", "w-b-dosql")
 OK = "wp-site.spec.ts > Posts > can publish"
@@ -201,6 +204,132 @@ class CollectEndToEnd(unittest.TestCase):
             self.assertFalse(FL.verdict_ok(m))
 
 
+def hostile(i):
+    """A name at the cap in the worst shape: backslashes are four characters each when escaped and doubled again in JSON. Unique by its leading number. The whole name is 600 escaped characters."""
+    head = "%04d" % i
+    title = head + "\\" * 130
+    return title
+
+
+def cap_names(n=FR.MAX_NAMES):
+    """The escaped, sorted names a reader gives for n hostile specs."""
+    return FL.read_report(report([(hostile(i), ["unexpected"]) for i in range(n)]))["names"]
+
+
+def cap_output(per_arm=FR.MAX_NAMES, arms=("wp", "wc", "wc-api")):
+    specs = [(hostile(i), ["unexpected"]) for i in range(per_arm)]
+    return output({a: report(specs) for a in arms}, {a: per_arm for a in arms})
+
+
+class NamesObject(unittest.TestCase):
+    """The names are kept in one signed object per box, never in the 64 KiB collect state (#3215, ernst F1)."""
+
+    def test_the_cap_name_is_a_name_of_the_cap_length(self):
+        r = FL.read_report(report([(hostile(1), ["unexpected"])]))
+        self.assertEqual((len(r["names"]), r["unreadable"]), (1, 0))
+        self.assertGreater(len(r["names"][0]), FR.MAX_NAME - 100)
+        self.assertLessEqual(len(r["names"][0]), FR.MAX_NAME)
+
+    def test_a_full_four_tier_round_at_the_cap_seals_closes_and_keeps_every_name(self):
+        out, st = closed_round(lambda k: cap_output(), kinds=TIERS)
+        self.assertEqual((out["status"], out["closed"]), ("closed", True))
+        self.assertNotIn("OPS_ERROR", out["codes"])
+        self.assertNotIn("FAILURES_INCOMPLETE", out["codes"])
+        self.assertEqual(R.failures_incomplete(out["failures"]), [])
+        secs = out["failures"]["sections"]
+        self.assertGreaterEqual(len(secs), 4)
+        for s in secs:
+            self.assertEqual((len(s["names"]), s["unreadable"], s["expected"]), (FR.MAX_NAMES, 0, FR.MAX_NAMES))
+        self.assertLess(len(st.cs_bytes), CS_SMALL)   # the state holds counts only, however long the names are
+        self.assertEqual(len(st.objs), len(TIERS))
+        for b in st.objs.values():
+            self.assertLessEqual(len(b), CS.FAIL_MAX_BYTES)
+        R.validate_out(out)
+        R.failures_file(out)
+
+    def test_the_state_of_sixteen_boxes_at_the_cap_seals_in_counts_only(self):
+        cs = CS.empty(F.RUN, "2026-12-19")
+        full = {a: {"state": "READ", "names": cap_names(), "unreadable": 0} for a in FL.SUITE_ARMS}
+        for n in range(16):
+            stem = sorted(F.build(kinds=TIERS)[2]["stems"], key=lambda e: e["stem"])[n % 8]["stem"]
+            b = CS.box_entry()
+            b["end"] = {"end": "done", "code": "DONE", "line": "", "arms": {}, "rc": 0, "failures": FL.counts(full)}
+            cs["boxes"][stem] = b   # 8 stems, each at the cap; the bound of 16 boxes is 2 x this
+        body = CS.seal(cs, F.KEY)
+        self.assertLess(len(body), CS_SMALL)
+
+    def test_the_names_do_not_sit_in_the_state_and_the_old_shape_is_refused(self):
+        full = {"wp": {"state": "READ", "names": ["a.ts > S > x"], "unreadable": 0}}
+        self.assertTrue(FL.verdict_ok(full) and not FL.counts_ok(full))
+        self.assertTrue(FL.counts_ok(FL.counts(full)))
+        for bad in ({"wp": {"state": "READ", "named": 401, "unreadable": 0}}, {"wp": {"state": "SCAN_HOLD", "named": 1, "unreadable": 0}}, {"wp": {"state": "READ", "named": 1}}, {}, {"x": {"state": "READ", "named": 0, "unreadable": 0}}):
+            self.assertFalse(FL.counts_ok(bad))
+
+    def test_the_object_is_bound_to_its_run_stem_and_key_and_its_cap_holds_three_arms_at_the_cap(self):
+        full = {a: {"state": "READ", "names": cap_names(), "unreadable": 0} for a in FL.SUITE_ARMS}
+        stem = sorted(F.build(kinds=TIERS)[2]["stems"], key=lambda e: e["stem"])[0]["stem"]
+        body = CS.seal_failures(F.RUN, stem, full, F.KEY)
+        self.assertLessEqual(len(body), CS.FAIL_MAX_BYTES)
+        self.assertEqual(CS.open_failures(body, F.KEY, F.RUN, stem), full)
+        other = sorted(F.build(kinds=TIERS)[2]["stems"], key=lambda e: e["stem"])[1]["stem"]
+        for args in ((body, F.KEY, F.RUN, other), (body, F.KEY, "run000000000002", stem), (body, b"j" * 32, F.RUN, stem), (body[:-3] + b"00}", F.KEY, F.RUN, stem)):
+            with self.assertRaises(Refused):
+                CS.open_failures(*args)
+        with self.assertRaises(Refused):   # the state domain does not open it and it does not open as a state
+            CS.open_signed(body, F.KEY, F.RUN)
+        too_big = {"wp": {"state": "READ", "names": ["x" * FR.MAX_NAME] * (FR.MAX_NAMES + 1), "unreadable": 0}}
+        with self.assertRaises(Refused):
+            CS.seal_failures(F.RUN, stem, too_big, F.KEY)
+
+    def test_one_box_that_cannot_store_its_names_does_not_stop_the_others(self):
+        st, ops, rec = F.build(kinds=("p-paid-dosql", "w-kind-a"), mode="round")
+        stems = [e["stem"] for e in rec["stems"] if e["state"] == "released"]
+        for s in stems:
+            ops.status[s] = "done"
+            ops.outputs[s] = good(3)
+        bad = stems[0]
+        st.put_fail.add(bad)
+        out = CO.run_collect(st, ops, F.NOW)
+        ent = {e["stem"]: e["state"] for e in st.record()["stems"]}
+        self.assertEqual(ent[bad], "kept")   # not torn down: its names are not safe, the outputs are not purged by this pass
+        self.assertEqual(ent[stems[1]], "torn_down")
+        self.assertIn("OPS_ERROR", out["codes"])
+        self.assertFalse(out["closed"])
+        self.assertNotIn(("r2_purge", bad), ops.td.calls)
+
+    def test_the_names_are_stored_before_the_box_is_purged(self):
+        st, ops, rec = F.build(kinds=("p-paid-dosql",), mode="round")
+        st.order = ops.td.calls
+        s = [e["stem"] for e in rec["stems"] if e["state"] == "released"][0]
+        ops.status[s] = "done"
+        ops.outputs[s] = good(3)
+        CO.run_collect(st, ops, F.NOW)
+        calls = ops.td.calls
+        self.assertIn(("put_failures", s), calls)
+        self.assertIn(("r2_purge", s), calls)
+        self.assertLess(calls.index(("put_failures", s)), calls.index(("r2_purge", s)))
+        self.assertLess(calls.index(("put_failures", s)), min(i for i, c in enumerate(calls) if c[0] == "vultr_delete"))
+
+    def test_an_object_that_is_lost_or_does_not_match_the_counts_is_FAILURES_INCOMPLETE_never_a_guess(self):
+        for how in ("lost", "swapped"):
+            st, ops, rec = F.build(kinds=("p-paid-dosql",), mode="round")
+            s = [e["stem"] for e in rec["stems"] if e["state"] == "released"][0]
+            ops.status[s] = "done"
+            ops.outputs[s] = good(3)
+            orig = st.get_failures
+
+            def get(run_id, stem, orig=orig, how=how):
+                if how == "lost":
+                    raise Refused("FAILURES_READ", "fake")
+                v = orig(run_id, stem)
+                v["wp"]["names"] = v["wp"]["names"][:1]
+                return v
+            st.get_failures = get
+            out = CO.run_collect(st, ops, F.NOW)
+            self.assertIn("FAILURES_INCOMPLETE", out["codes"], how)
+            self.assertNotEqual(R.failures_incomplete(out["failures"]), [])
+
+
 class Size(unittest.TestCase):
     """The report cap holds a wc arm that fails as many tests as the names cap (#3218)."""
 
@@ -268,15 +397,6 @@ class PrJob(unittest.TestCase):
             R.open_pr(api, out, {path: text.replace("fails 0", "fails 9")})
         self.assertEqual(str(c.exception), "FAILURES_BAD")
         self.assertEqual(api.calls, [])
-
-    def test_an_artifact_with_failures_and_no_file_in_the_files_is_refused_before_any_api_call(self):
-        out = self.good()
-        for files in ({}, {"docs/results.md": "x"}):
-            api = __import__("fakes").FakeGitApi()
-            with self.assertRaises(ValueError) as c:
-                R.open_pr(api, out, files)
-            self.assertEqual(str(c.exception), "FAILURES_BAD")
-            self.assertEqual(api.calls, [])
 
     def test_an_artifact_with_failures_and_no_file_in_the_files_is_refused_before_any_api_call(self):
         out = self.good()

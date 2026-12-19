@@ -97,6 +97,19 @@ class RoundStore:
             raise CO.RecordBad(e.code)
         return rec, cs
 
+    def put_failures(self, run_id, stem, verdict):
+        """The signed failing-test object of one box (cstate.seal_failures). Raises when it is not written: COLLECT stores it BEFORE the box is torn down (ernst F1)."""
+        body = CS.seal_failures(run_id, stem, verdict, self.key)
+        if self.r2.put(CS.failures_key(run_id, stem), body) not in (200, 201, 204):
+            raise Refused("FAILURES_WRITE", "the failing-test object was not written")
+
+    def get_failures(self, run_id, stem):
+        """The verified verdict of one box. Raises Refused when it is absent, unreadable or does not verify."""
+        c, b = self.r2.get(CS.failures_key(run_id, stem))
+        if c != 200:
+            raise Refused("FAILURES_READ", "the failing-test object could not be read")
+        return CS.open_failures(b, self.key, run_id, stem)
+
     def save(self, rec, cs):
         """The collect state first (an overwrite, repeatable), then the record: ONE exclusive create of the next history object (record.write_record). A crash between the two leaves
         the state ahead of the record, and the next pass keeps every end the state holds (collect._one reads no box that has one); the other order would lose the ends of boxes already torn down."""
