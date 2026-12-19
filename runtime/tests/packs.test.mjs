@@ -13,7 +13,7 @@ import {
 import { createLfs, evictLazy } from '../index/lazy-fs.mjs';
 import { newStats } from '../index/pure.mjs';
 import { createFetchBudget, createRemotePacks } from '../remote-packs.mjs';
-import { engineSrc } from './engine-src.mjs';
+import { engineSrc, engineModuleSrc } from './engine-src.mjs';
 
 const enc = (s) => new TextEncoder().encode(s);
 const dec = (b) => new TextDecoder().decode(b);
@@ -296,15 +296,18 @@ test("an abandoned run cannot end the next run's pack fetch", async () => {
 });
 
 test('pagefeather#3221 (REVIEW-3255-ERNST F2): packs.storage is set only by bindPackStorage, and that only inside the PHP lock', async () => {
-	const { readFileSync, readdirSync } = await import('node:fs');
-	const dir = new URL('../index/', import.meta.url);
-	const files = [...readdirSync(dir).filter((f) => f.endsWith('.mjs')).map((f) => ['index/' + f, readFileSync(new URL(f, dir), 'utf8')]), ['index.js', readFileSync(new URL('../index.js', import.meta.url), 'utf8')]];
-	const sets = files.filter(([, s]) => /packs\.storage\s*=[^=]/.test(s)).map(([f]) => f);
-	assert.deepEqual(sets, ['index/packs.mjs'], 'one writer of packs.storage');
-	const calls = files.flatMap(([f, s]) => [...s.matchAll(/bindPackStorage\((?!packs, ctx\) \{)/g)].map((m) => [f, m.index, s]));
-	assert.deepEqual(calls.map(([f]) => f).sort(), ['index/cron.mjs', 'index/object-request.mjs']);
-	for (const [f, at, s] of calls) {
-		const lock = f === 'index/cron.mjs' ? s.indexOf('return x.withPhp(async () => {') : s.indexOf('const objectRun = await withPhp(async () => {');
-		assert.ok(lock > 0 && at > lock && at - lock < 400, f + ': bindPackStorage is the first lines of the PHP lock callback');
+	// The whole engine through the helper (index.js and every index/*.mjs, #1994), then the modules that must hold the lines.
+	const all = engineSrc();
+	const writes = /packs\.storage\s*=[^=]/g;
+	assert.equal((all.match(writes) || []).length, 1, 'one writer of packs.storage in the engine');
+	assert.equal((engineModuleSrc('packs').match(writes) || []).length, 1, 'and it is index/packs.mjs');
+	const call = /bindPackStorage\((?!packs, ctx\) \{)/g;
+	assert.equal((all.match(call) || []).length, 2, 'two callers in the engine');
+	for (const [name, open] of [['cron', 'return x.withPhp(async () => {'], ['object-request', 'const objectRun = await withPhp(async () => {']]) {
+		const s = engineModuleSrc(name);
+		const at = [...s.matchAll(call)].map((m) => m.index);
+		const lock = s.indexOf(open);
+		assert.equal(at.length, 1, 'index/' + name + '.mjs calls bindPackStorage once');
+		assert.ok(lock > 0 && at[0] > lock && at[0] - lock < 400, 'index/' + name + '.mjs: bindPackStorage is the first lines of the PHP lock callback');
 	}
 });

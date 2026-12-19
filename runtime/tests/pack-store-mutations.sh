@@ -73,5 +73,10 @@ mutant "the cron leg binds no handle" index/cron.mjs tests/cron-area.test.mjs 'b
 mutant "the request binds outside the lock" index/object-request.mjs tests/packs.test.mjs 'packs.storage is set only by bindPackStorage' \
   '	mailState.objStorage = this.ctx.storage;' '	bindPackStorage(packs, this.ctx); mailState.objStorage = this.ctx.storage;'
 
+# The log (REVIEW-3255-ERNST, a3631412): a late write that fails names the object of NOW, not the one it went to.
+mutant "a failed pinned write logs the handle of now" remote-packs.mjs tests/pack-store.test.mjs 'logs the object it went to (the pinned one)' \
+  $'\t\t\tif (local.write(pk, bytes, at) === \'ok\') stats[K(\'Put\')]++;\n\t\t} catch (e) {\n\t\t\tstats[K(\'Bad\')]++;\n\t\t\tlog({ m: \'remote\', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where(at) });' \
+  $'\t\t\tif (local.write(pk, bytes, at) === \'ok\') stats[K(\'Put\')]++;\n\t\t} catch (e) {\n\t\t\tstats[K(\'Bad\')]++;\n\t\t\tlog({ m: \'remote\', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where() });'
+
 if [ "$fails" -ne 0 ]; then echo "pack-store-mutations: $fails failure(s)"; exit 1; fi
 echo "pack-store-mutations: all mutants red, each on its named test"

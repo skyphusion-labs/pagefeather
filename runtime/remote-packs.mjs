@@ -195,7 +195,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		try {
 			if (local && typeof local.drop === 'function') local.drop(pk, at);
 		} catch (e) {
-			log({ m: 'remote', kind: prefix, store: 'drop: ' + String((e && e.message) || e).slice(0, 200), ...where() });
+			log({ m: 'remote', kind: prefix, store: 'drop: ' + String((e && e.message) || e).slice(0, 200), ...where(at) });
 		}
 	}
 	function localWrite(pk, bytes, at) {
@@ -204,12 +204,13 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			if (local.write(pk, bytes, at) === 'ok') stats[K('Put')]++;
 		} catch (e) {
 			stats[K('Bad')]++;
-			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where() });
+			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where(at) });
 		}
 	}
 	// pagefeather#3221: the handle and object of the store call, on every store log line (a store without where() adds nothing).
-	function where() {
-		try { return local && typeof local.where === 'function' ? local.where() : {}; } catch { return {}; }
+	// at: the handle this load pinned (D3); a write or drop after an await logs THAT object, never the turn's of now.
+	function where(at) {
+		try { return local && typeof local.where === 'function' ? local.where(at) : {}; } catch { return {}; }
 	}
 	const specs = new Set(); // packNo fetches started by a read-ahead, not by an open
 	function load(packNo, speculative = false) {
@@ -245,7 +246,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 					stats[K('Hit')]++;
 				} catch (e) {
 					stats[K('Bad')]++;
-					log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where() });
+					log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where(at) });
 					localDrop(pk, at);
 					if (!bud.take(lm)) throw capped(pk, lm);
 					stats[K('N')]++;

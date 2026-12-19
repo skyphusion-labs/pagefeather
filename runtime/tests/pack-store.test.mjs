@@ -356,3 +356,29 @@ test('#3221 D3 (REVIEW-3255-ERNST): a read-ahead that lands after its request is
 	assert.equal(stats.rfPut, 2);
 	assert.equal([...rows.m.keys()].filter((k) => k.startsWith('pfpk-m:')).length, 2);
 });
+
+test('#3221 (REVIEW-3255-ERNST, a3631412): a late write that fails logs the object it went to (the pinned one), not the turn of now', async () => {
+	const { openPackStore } = await import('../pack-store.mjs');
+	const rowsA = fakeKv(), rowsB = fakeKv();
+	const A = objectStorage(rowsA), B = objectStorage(rowsB);
+	A.transactionSync = () => { throw new Error('Cannot perform I/O on behalf of a different Durable Object'); };
+	const packs = { storage: A, storageOf: 'php-0' };
+	const logs = [];
+	const s = openPackStore({ PACK_STORE: 'on' }, () => packs.storage, { id: 'b1' }, (o) => logs.push(o), () => packs.storageOf);
+	const bytes = [pack(1, 1000)];
+	const index = { id: 'b1', packs: [pk('oc-0.zip', bytes[0])], files: { f0: [0, 4] } };
+	const gates = []; const stats = {};
+	const r = createRemotePacks({ index, parse: (b) => [{ name: 'f0', data: () => b.subarray(0, 4) }], stats, local: s, budget: createFetchBudget({ soft: 4, hard: 4 }),
+		fetchPack: () => new Promise((res) => gates.push(() => res(bytes[0].slice()))), log: (o) => logs.push(o) });
+	const p = r.open('f0'); p.catch(() => {});
+	r.endRequest();
+	packs.storage = B; packs.storageOf = 'php-1';
+	s.read(index.packs[0]); // B's turn touches the store: the handle of now is B (handle 2)
+	gates.shift()();
+	await assert.rejects(p, /its request ended/);
+	const bad = logs.filter((o) => o.m === 'remote' && o.store);
+	assert.equal(bad.length, 1, 'one store error line');
+	assert.equal(bad[0].obj, 'php-0', 'names A, the object the write went to');
+	assert.equal(bad[0].handle, 1);
+	assert.equal(rowsB.m.size, 0);
+});

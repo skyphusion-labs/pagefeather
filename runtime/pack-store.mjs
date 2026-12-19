@@ -91,8 +91,11 @@ export function createPackStore({ kv, atomically, handle, id, maxBytes = PACK_ST
 		return viaOf;
 	}
 	// For the caller's logs: the handle and object of the store call that just ran (pagefeather#3221 live repro).
-	function where() {
-		return viaOf ? { handle: viaOf.seq, obj: viaOf.obj } : { handle: 0, obj: null };
+	// pinned (optional): a handle from pin(), so a log line after an await names the object the call went to, not the one of now
+	// (REVIEW-3255-ERNST, a3631412). undefined means the handle of now; null means no handle.
+	function where(pinned) {
+		const h = pinned === undefined ? viaOf : pinned;
+		return h ? { handle: h.seq, obj: h.obj } : { handle: 0, obj: null };
 	}
 	let listing = null; // markers seen: key -> { id, bytes, at, n }; built once per storage handle, kept up to date by write()
 	function markers(h) {
