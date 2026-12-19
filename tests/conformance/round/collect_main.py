@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "broker"))
 import collect as CO  # noqa: E402
+import kinds as K  # noqa: E402
 import results as R  # noqa: E402
 
 GH_APP_ID = 6258046   # the conformance GitHub App: a small public number, a CONSTANT here, not a secret (ernst MUST 31.5); same value as start.GH_APP_ID
@@ -64,9 +65,12 @@ def cloud(out_dir, environ=None, now=None, make_ops=None, make_store=None, pins_
     except Exception as e:   # a code from our own fixed set, never str(e): an API exception string can hold a value (MUST 25e)
         code = getattr(e, "code", None) or e.__class__.__name__.upper()
         code = code if isinstance(code, str) and code.replace("_", "").isalnum() and len(code) <= 40 else "COLLECT_ERROR"
+        sub = getattr(e, "subject", None)
+        sub = sub if isinstance(sub, str) and K.STEM_RE.fullmatch(sub) else ""   # the box stem a refusal names (#3256): only a string of the stem shape, never box data
         write_out(out_dir, {"status": "record_bad", "tag": "?", "codes": [code], "rows": [], "closed": False,
-                            "issues": [{"title": "conformance COLLECT stopped", "code": code, "body": "COLLECT stopped with code %s. A round may be open; teardown is retried by the next scheduled run.\n" % code}]})
-        print("COLLECT STOPPED %s" % code)
+                            "issues": [{"title": "conformance COLLECT stopped", "code": code,
+                                        "body": "COLLECT stopped with code %s%s. A round may be open; teardown is retried by the next scheduled run.\n" % (code, (" at box " + sub) if sub else "")}]})
+        print("COLLECT STOPPED %s%s" % (code, (" box " + sub) if sub else ""))
         return 1
     write_out(out_dir, out)
     print("COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]) or "-", len(out["rows"]), len(out["issues"])))
