@@ -86,7 +86,7 @@ check "FORCE and a new build: both reasons" "$(FORCE_UPLOAD=1 update_upload_reas
 
 # The real `site update`, with the build, terraform, S3 and the upload stubbed.
 # Nothing here talks to Cloudflare.
-unset PHP_INI PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE MEM_LEDGER CRON_INTERVAL_MS OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS OBJECT_START_BY_S OBJECT_CALL_DEADLINE_S OBJECT_DISCONNECT_SHED DB_QUERY_TIMEOUT_MS TURNSTILE_SITEKEY TURNSTILE_SECRET \
+unset PHP_INI PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE MEM_LEDGER CRON_INTERVAL_MS OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PACK_STORE OBJECT_START_BY_S OBJECT_CALL_DEADLINE_S OBJECT_DISCONNECT_SHED DB_QUERY_TIMEOUT_MS TURNSTILE_SITEKEY TURNSTILE_SECRET \
   TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD OBSERVABILITY MAIL_FROM MAIL_FROM_NAME SITE_TITLE HTTP_ALLOW_HOSTS \
   WFP_PHP_ENV PHP_LOCATION LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB HEADROOM_PROBE PAGE_CACHE_PRODUCT_TTL WP_VECTORIZE_SEARCH FORCE_UPLOAD PLUGINS IMPORT_CONTENT IMPORT_THEMES \
   IMPORT_PLUGINS IMPORT_MU_PLUGINS FORCE_FAIL COUNT_ROWS WFP_CUSTOM_DOMAIN REPLACE_INPUTS THROWAWAY FAULT_INJECT || true
@@ -659,6 +659,21 @@ DROP_SETTINGS=WOO_EXTRAS run_update
 ok "#667 DROP_SETTINGS=WOO_EXTRAS drops it: no var, and the record does not keep it" "$([ "$RC" = 0 ] && [ "$(conf_has WOO_EXTRAS)" = 0 ] && srec_get | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if "WOO_EXTRAS" not in d.get("settings",{}) else 1)' && printf '%s' "$OUT" | grep -Fq 'WOO_EXTRAS DROPPED on purpose' && echo 1 || echo 0)"
 [ "$RC" = 0 ] || { echo "$OUT" | tail -8 | sed 's/^/   /'; }
 unset WOO_EXTRAS DROP_SETTINGS
+
+# 9o. PACK_STORE (#3212): on is a recorded setting; an update that does not export it keeps the record.
+srec_del
+live '[{"type":"plain_text","name":"SITE_ORIGIN","text":"y"}]'
+set_entry bld-other "$(last_hash)"
+PACK_STORE=on run_update
+ok "#3212 PACK_STORE=on renders the var and records on" "$([ "$RC" = 0 ] && grep -Fqx 'PACK_STORE = "on"' "$APP/wrangler.deploy.wfp-shop.toml" && srec_get | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("settings",{}).get("PACK_STORE")=="on" else 1)' && echo 1 || echo 0)"
+[ "$RC" = 0 ] || { echo "$OUT" | tail -8 | sed 's/^/   /'; }
+Hps=$(last_hash)
+unset PACK_STORE
+set_entry bld-same "$Hps"
+run_update
+ok "#3212 an update without PACK_STORE keeps the recorded on" "$([ "$RC" = 0 ] && [ "$(conf_has PACK_STORE)" = 1 ] && printf '%s' "$OUT" | grep -Fq 'settings: PACK_STORE kept from the record' && echo 1 || echo 0)"
+[ "$RC" = 0 ] || { echo "$OUT" | tail -8 | sed 's/^/   /'; }
+unset PACK_STORE
 
 # 9o. #715 review2 2: OBJECT_START_BY_S (the #708 escape hatch) is a recorded setting: set once, an update
 # without it keeps it, so the next deploy never silently re-enables the start-by.

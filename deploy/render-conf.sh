@@ -163,6 +163,10 @@ render_conf() {
   if [ "${RENDER_WFP:-0}" = 1 ] && a_cron_on; then echo 'CRON_SELF_TICK = "on"'; fi
   # WOO_EXTRAS (#667): off only. Checked above, before any step. Unset writes nothing.
   [ -z "${WOO_EXTRAS:-}" ] || echo 'WOO_EXTRAS = "off"'
+  # PACK_STORE (#3212): on, off or unset (deploy/lib/pack-store.sh). deploy.sh sets PACK_STORE_DEFAULT=on for b-dosql on a Free or unreadable plan.
+  # shellcheck source=lib/pack-store.sh
+  . "$ROOT/deploy/lib/pack-store.sh"
+  pack_store_var || return 1
   # DEMO_LOCK: on marks a public demo store (PAGEFEATHER_DEMO_STORE + no outbound mail). Unset writes nothing.
   case "${DEMO_LOCK:-}" in
     "") ;;

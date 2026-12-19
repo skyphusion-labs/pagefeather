@@ -70,6 +70,10 @@ refuse "PF_ENGINE_JS is not a file with content" VARIANT=a PF_ENGINE_JS="$T/engi
 refuse "PF_ENGINE_WASM is not a file with content" VARIANT=a PF_ENGINE_JS="$T/engine.wasm" PF_ENGINE_WASM="$T/missing.wasm"
 for bad in on yes 0 1 NO; do refuse "WOO_EXTRAS must be off or unset" VARIANT=b-dosql WOO_EXTRAS=$bad; done
 refuse "WOO_EXTRAS must be off or unset" VARIANT=a WOO_EXTRAS=on
+# PACK_STORE (#3212): on, off or unset, every variant, and the message names the variable.
+for bad in 1 yes ON true bogus; do refuse "PACK_STORE must be on, off or unset" VARIANT=b-dosql PACK_STORE=$bad; done
+refuse "PACK_STORE must be on, off or unset" VARIANT=a PACK_STORE=bogus
+refuse "PACK_STORE must be on, off or unset" VARIANT=c1 PACK_STORE=bogus
 refuse "A_CRON is for variant a only" VARIANT=b-dosql A_CRON=1
 for bad in yes on 2 always; do refuse "A_CRON must be 0 or 1" VARIANT=a "A_CRON=$bad"; done
 
@@ -271,6 +275,7 @@ ok "deploy.sh runs the guard on variant a before the deploy" "$(awk '/remote_ass
 # WOO_EXTRAS (#667) is every variant, so it is the render's own [vars] line, not a_vars (render-conf.sh since #666;
 # a-render-test.sh checks the rendered line itself).
 ok "the render writes WOO_EXTRAS = \"off\" into [vars]" "$(grep -c 'WOO_EXTRAS = "off"' "$ROOT/deploy/render-conf.sh" | grep -qx 1 && echo 1 || echo 0)"
+ok "deploy.sh checks PACK_STORE before its first terraform step and before the plan probe" "$(awk '/^pack_store_check/ {c=NR} /log "terraform:/ && !t {t=NR} /plan_state_b\)/ {p=NR} END {print (c && t && p && c < p && p < t) ? 1 : 0}' "$ROOT/deploy/deploy.sh")"
 ok "deploy.sh checks WOO_EXTRAS before its first terraform step" "$(awk '/WOO_EXTRAS must be off or unset/ {c=NR} /log "terraform:/ && !t {t=NR} END {print (c && t && c < t) ? 1 : 0}' "$ROOT/deploy/deploy.sh")"
 
 # #1022: b-dosql and b-do take RECYCLE_WASM_MIB and PHP_MEMORY_REUSE through the SAME rules as deploy/wfp
