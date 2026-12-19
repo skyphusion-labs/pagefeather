@@ -1257,6 +1257,8 @@ jobs:
         run: node --test runtime/tests/headroom.test.mjs
       - name: b-dosql a dropped runtime is released once nothing uses it (issue #566)
         run: node --expose-gc --test runtime/tests/drop-runtime.test.mjs
+      - name: b-dosql /_evict keeps the runtime and drains before it aborts; the run counts end on every exit (issue #3294)
+        run: node --test runtime/tests/evict.test.mjs runtime/tests/run-counts.test.mjs
       - name: WordPress uses the selected Hyperdrive origin schema (#1501)
         run: bash tests/a/db-name-test.sh
       - name: Approach A's MySQL connection lives exactly one PHP run, never shared across contexts (#1087)
@@ -2266,6 +2268,11 @@ jobs:
         # cron leg or the request binds outside the lock, a failed late write logs the object of now.
         working-directory: runtime
         run: bash tests/pack-store-mutations.sh
+      - name: The /_evict drain and route, mutants (pagefeather#3294)
+        # Five mutants, each must make its NAMED test not ok: no busy refusal, a running run ignored, the abort in the same turn as
+        # the answer, every evict drops the runtime, no 501 without ctx.abort.
+        working-directory: runtime
+        run: bash tests/evict-mutations.sh
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
         # The real loader, PHP and attachLazyContents: an open file read half, then other packs, must come
         # back whole with the pin and must NOT without it; a 40,000-call stat storm makes 0 fetches.

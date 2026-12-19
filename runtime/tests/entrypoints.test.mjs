@@ -102,6 +102,36 @@ test('a move hold set during the cron idle check prevents a new cron leg', async
 	assert.equal(purges, 1);
 });
 
+// #3294 (REVIEW-3312-ERNST F7): while the object drains for /_evict, no cron leg starts (the next tick is armed already), so the
+// drain never waits on a leg to its bound. The control arm runs the same tick with no drain and starts the leg.
+for (const draining of [true, false]) {
+	test('a cron leg ' + (draining ? 'does not start while the object drains for /_evict' : 'starts when no drain is set (the control)'), async () => {
+		const values = new Map();
+		const storage = {
+			get: async (key) => values.get(key),
+			put: async (key, value) => values.set(key, value),
+			delete: async (key) => values.delete(key),
+			getAlarm: async () => Date.now() + 30_000,
+		};
+		const env = { SITE_ORIGIN: 'https://site.example', A_CRON: 'on' };
+		let legs = 0;
+		const object = { env, ctx: { storage }, cronIdle: async () => ({ idle: false }), async sendDuePurge() {} };
+		const state = {
+			phpPending: 0, lastSpikeEndAt: 0, SPIKE_CRON_GRACE_MS: 0, dbState: {}, stats: {}, lfs: {}, rt: {},
+			sqlMeter: { reset() {} }, mailState: { pendingEmails: [] }, packs: { storage: null },
+			cronCtx: { getEnv: () => env, withPhp: async () => { legs++; return { deferred: 'fixture' }; } },
+			evictDrain: { draining },
+		};
+		await runRuntimeAlarm.call(object, state);
+		if (draining) {
+			assert.equal(legs, 0, 'no leg while draining');
+			assert.equal(values.get(CRON_SKIP_KEY).evicting, true, 'the skip says why');
+		} else {
+			assert.equal(legs, 1, 'the rig starts a leg when nothing holds it');
+		}
+	});
+}
+
 test('a stale PHP message can report progress but cannot reach the transaction handler', async () => {
 	let progress = 0;
 	const state = {

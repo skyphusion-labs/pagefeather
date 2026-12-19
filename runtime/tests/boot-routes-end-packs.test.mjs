@@ -65,7 +65,9 @@ export function violations(src) {
 test('every route that boots and keeps the runtime ends the pack request', () => {
 	const { bad, checked } = violations(engineSrc());
 	assert.deepEqual(bad, []);
-	assert.ok(checked >= 7, 'the gate looked at the boot routes (denominator ' + checked + ')');
+	// 6 routes boot or reuse the runtime. /_evict left the count in #3294 (REVIEW-3312-ERNST F1): it no longer touches the runtime
+	// (no boot, no drop; the opt-in drop is dropRuntime, which no pack fetch outlives), and it still ends its pack request.
+	assert.ok(checked >= 6, 'the gate looked at the boot routes (denominator ' + checked + ')');
 });
 
 test('the gate goes red when one route loses its end (a mutant, in the text)', () => {

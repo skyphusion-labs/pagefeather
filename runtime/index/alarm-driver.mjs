@@ -66,9 +66,13 @@ export async function runRuntimeAlarm(workerState) {
 			moveHeld = cronHeld(await this.ctx.storage.get(MOVE_HOLD_KEY), Date.now());
 			if (moveHeld) console.log(JSON.stringify({ m: 'cron', held: 'move' }));
 		}
-		const cronGo = (legDue || emailRush) && !bo.waitMs && !importHeld && !moveHeld && workerState.phpPending === 0 && Date.now() - workerState.lastSpikeEndAt > SPIKE_CRON_GRACE_MS && cronOrigin && this.env && !(idle && idle.idle);
+		// #3294 (REVIEW-3312-ERNST F7): no leg STARTS while the object drains for /_evict. The next tick is armed already, so the
+		// leg runs at the next alarm, and the drain never waits on a leg to its bound.
+		const evicting = !!(workerState.evictDrain && workerState.evictDrain.draining);
+		if (evicting && (legDue || emailRush)) console.log(JSON.stringify({ m: 'cron', skipped: 'evict-drain' }));
+		const cronGo = (legDue || emailRush) && !bo.waitMs && !importHeld && !moveHeld && workerState.phpPending === 0 && Date.now() - workerState.lastSpikeEndAt > SPIKE_CRON_GRACE_MS && cronOrigin && this.env && !(idle && idle.idle) && !evicting;
 		// Why a tick skipped the cron, for /_purgestate cronSkip (#291: a skip was invisible).
-		if (!cronGo) await this.ctx.storage.put(CRON_SKIP_KEY, { t: Date.now(), notDue: !legDue, sinceLastMs: lastCron ? Date.now() - Number(lastCron) : null, backoff: bo.waitMs ? { deaths: bo.deaths, waitMs: bo.waitMs } : null, importHeld, moveHeld, phpPending: workerState.phpPending, sinceSpikeMs: Date.now() - workerState.lastSpikeEndAt, origin: !!cronOrigin });
+		if (!cronGo) await this.ctx.storage.put(CRON_SKIP_KEY, { t: Date.now(), notDue: !legDue, sinceLastMs: lastCron ? Date.now() - Number(lastCron) : null, backoff: bo.waitMs ? { deaths: bo.deaths, waitMs: bo.waitMs } : null, importHeld, moveHeld, evicting, phpPending: workerState.phpPending, sinceSpikeMs: Date.now() - workerState.lastSpikeEndAt, origin: !!cronOrigin });
 		if (!legDue && !emailRush) console.log(JSON.stringify({ m: 'cron', skipped: 'not-due', sinceLastMs: Date.now() - Number(lastCron) }));
 		else if (bo.waitMs) console.log(JSON.stringify({ m: 'cron', skipped: 'backoff', deaths: bo.deaths, waitMs: bo.waitMs, lastMark: (prevRun && prevRun.lastMark) || null, lastFatal: (prevRun && prevRun.lastFatal) || null }));
 		// The poll holds the PHP lock. Try again in a moment instead of waiting out the full interval (#969).
