@@ -151,3 +151,26 @@ def restore(build_record, settings_record):
     if manifest["build_inputs"] != original or manifest["settings"] != settings_record:
         raise ValueError("site records changed")
     return copy.deepcopy(manifest)
+
+
+def carry_forward(previous, current, settings_record):
+    """Carry an inventory to a new build only when its recorded inputs match.
+
+    A changed build needs a newly verified inventory. The caller retains the
+    previous record for recovery and decides when to persist the result.
+    """
+    manifest = restore(previous, settings_record)
+    original = copy.deepcopy(previous)
+    original.pop("package_manifest", None)
+    if not isinstance(current, dict) or current.get("v") != 1:
+        raise ValueError("invalid current build record")
+    # These fields describe the build event, not its inputs.
+    event_fields = {"written", "build"}
+    if ({k: v for k, v in original.items() if k not in event_fields}
+            != {k: v for k, v in current.items() if k not in event_fields}):
+        raise ValueError("build inputs changed; new inventory required")
+    if not isinstance(current.get("build"), str) or not current["build"]:
+        raise ValueError("missing current build")
+    manifest["build_inputs"] = copy.deepcopy(current)
+    manifest["base_release"] = current["build"]
+    return attach(current, manifest)

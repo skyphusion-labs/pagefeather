@@ -8,7 +8,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from package_manifest import attach, digest, enroll, plan, restore, validate
+from package_manifest import attach, carry_forward, digest, enroll, plan, restore, validate
 
 
 def package(kind, slug, **extra):
@@ -51,6 +51,25 @@ class ManifestTest(unittest.TestCase):
         stored["inputs"]["WOO_ACTIVE"] = "0"
         with self.assertRaisesRegex(ValueError, "changed"):
             restore(stored, settings)
+
+    def test_carry_forward_only_unchanged_inputs(self):
+        inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="",
+                      IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="",
+                      SUITE="", THEME_SUITE="")
+        build = dict(v=1, inputs=inputs, engine="engine-1", build="r1",
+                     content_id="", tree="", written="old")
+        settings = dict(v=1, settings={}, secrets=[])
+        manifest = enroll("example", build, settings, "db", "r1", "wp",
+                          [package("plugin", "alpha")])
+        previous = attach(build, manifest)
+        current = dict(build, build="r2", written="new")
+        carried = carry_forward(previous, current, settings)
+        self.assertEqual(restore(carried, settings)["base_release"], "r2")
+        self.assertEqual(restore(previous, settings)["base_release"], "r1")
+        with self.assertRaisesRegex(ValueError, "new inventory"):
+            carry_forward(previous, dict(current, engine="engine-2"), settings)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            carry_forward(previous, current, dict(settings, settings={"x": "y"}))
 
     def test_build_inputs_cli_roundtrip(self):
         script = pathlib.Path(__file__).resolve().parents[1] / "build_inputs.py"
