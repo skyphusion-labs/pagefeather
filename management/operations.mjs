@@ -1,0 +1,56 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+export function operationStore(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS operations (
+      id TEXT PRIMARY KEY, tenant TEXT NOT NULL, principal TEXT NOT NULL,
+      site TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL,
+      state TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL, request TEXT NOT NULL,
+      result TEXT, UNIQUE(tenant, principal, key)
+    );
+    CREATE INDEX IF NOT EXISTS operations_site ON operations(tenant, site, created);
+  `);
+  const find = db.prepare('SELECT * FROM operations WHERE tenant = ? AND principal = ? AND key = ?');
+  const get = db.prepare('SELECT * FROM operations WHERE tenant = ? AND site = ? AND id = ?');
+  const insert = db.prepare('INSERT OR IGNORE INTO operations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)');
+  return {
+    // request is the validated, canonical JSON string from the transport.
+    submit({ tenant, principal, site, key, request }, now = Date.now()) {
+      if (![tenant, principal, site, key, request].every(x => typeof x === 'string' && x.length > 0) ||
+          key.length > 128 || request.length > 65536) throw new Error('Invalid submission');
+      const digest = createHash('sha256').update(JSON.stringify([site, request])).digest('hex');
+      insert.run(randomUUID(), tenant, principal, site, key, digest, 'queued', now, now, request);
+      const row = find.get(tenant, principal, key);
+      if (!row || row.digest !== digest) return { kind: 'conflict' };
+      return { kind: 'accepted', operation: row };
+    },
+    get(tenant, site, id) { return get.get(tenant, site, id) ?? null; },
+    claim(id, now = Date.now()) {
+      return db.prepare("UPDATE operations SET state = 'running', updated = ? WHERE id = ? AND state = 'queued'")
+        .run(now, id).changes === 1;
+    },
+    finish(id, state, result, now = Date.now()) {
+      if (!['completed', 'refused', 'failed', 'partial', 'unknown'].includes(state)) {
+        throw new Error('Invalid terminal state');
+      }
+      // The executor must provide a sanitized structured result.
+      return db.prepare("UPDATE operations SET state = ?, result = ?, updated = ? WHERE id = ? AND state = 'running'")
+        .run(state, JSON.stringify(result), now, id).changes === 1;
+    },
+    recover(now = Date.now()) {
+      // Call only after exclusive ownership of the executor is established.
+      return db.prepare("UPDATE operations SET state = 'unknown', updated = ? WHERE state = 'running'")
+        .run(now).changes;
+    },
+    prune(before) {
+      if (!Number.isSafeInteger(before)) throw new Error('Invalid retention cutoff');
+      return db.prepare("DELETE FROM operations WHERE updated < ? AND state IN ('completed', 'refused', 'failed', 'partial')")
+        .run(before).changes;
+    },
+    history(tenant, site, limit = 50) {
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid limit');
+      return db.prepare('SELECT * FROM operations WHERE tenant = ? AND site = ? ORDER BY created DESC, id LIMIT ?')
+        .all(tenant, site, limit);
+    },
+  };
+}
