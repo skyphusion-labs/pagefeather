@@ -59,6 +59,7 @@ deploy/lib/gone-wait.sh
 deploy/lib/memory-reuse.sh
 deploy/lib/provider.sh
 deploy/lib/remote-packs.sh
+deploy/lib/retry.sh
 deploy/lib/tf-init.sh
 deploy/lib/wp-cli-endpoint.sh
 deploy/purge-budget/budget.sh
