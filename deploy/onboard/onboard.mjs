@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   buildOrigin, providerSqlMode, createHyperdriveConfig, getHyperdriveConfig, ensureAzureCa, upgradeAzureTls, AZURE_SSLMODE, AZ_HOST_RE,
-  ensurePlanetscaleCa, upgradePlanetscaleTls, PS_SSLMODE,
+  ensurePlanetscaleCa, upgradePlanetscaleTls, PS_SSLMODE, PS_HOST_RE,
 } from './hyperdrive.mjs';
 import { AZ_NAME_RE, createAzureSiteDb, dropAzureSiteDb } from './azure-site-db.mjs';
 import { SITE_CONNECTION_LIMIT, siteUserCap } from './site-connections.mjs';
@@ -39,7 +39,7 @@ import { scrubError } from '../provision/scrub.mjs';
 import { isMain } from '../provision/is-main.mjs';
 import { overridesSet } from '../provision/effective.mjs';
 import { preflight, formatReport, checkTool, loadTools } from './preflight.mjs';
-import { deriveAccount, deriveOrg, derivePlacement, checkDbName, PLACEMENT_RE, pscaleEnv, azDbEnv, tfInitEnv, terraformEnv } from './derive.mjs';
+import { deriveAccount, deriveOrg, derivePlacement, placementFromHost, checkDbName, PLACEMENT_RE, pscaleEnv, azDbEnv, tfInitEnv, terraformEnv } from './derive.mjs';
 
 // Variables that move an onboard write target or a credential (names only are printed).
 const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME', 'ONBOARD_OUT', 'PS_DB_NAME', 'PSCALE_ORG', 'PS_REGION', 'PLACEMENT', 'HYPERDRIVE_ID', 'HYPERDRIVE_SQL_MODE', 'PLANETSCALE_SERVICE_TOKEN', 'PLANETSCALE_SERVICE_TOKEN_ID',
@@ -295,11 +295,7 @@ async function resolvePlanetscale(io) {
   const region = envOr(env, 'PS_REGION', PS_DEFAULT_REGION);
   const clusterSize = envOr(env, 'PS_CLUSTER_SIZE', 'PS-10');
   const pwName = envOr(env, 'PS_PASSWORD_NAME', 'hyperdrive');
-  const host = normalizeHost(env.PS_DIRECT_HOST || psDirectHost(region));
-  if (!host) throw new Error('PS_DIRECT_HOST must be a hostname in plain form');
-  if (host === PS_ANYCAST_HOST) {
-    throw new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host`);
-  }
+  const host = psCreateHost(env); // #3112: the same host rule as the TLS upgrade; onboard() has checked it before any request too
   // 1. CF-billed signature (one Cloudflare bill). Works with the CF API token.
   log('cf: createDatabaseSignature (one Cloudflare bill)');
   const sigRes = await cfFetch(io.token, 'POST',
@@ -390,6 +386,61 @@ export function psDerive(name, env) {
   return { db, placement, dbDerived, placementDerived };
 }
 
+// pagefeather#3112: the ONE host rule for both PlanetScale doors. The create host (PS_DIRECT_HOST, else the region host) must be
+// <label>.connect.psdb.cloud (PS_HOST_RE, the rule the TLS upgrade applies), and never the anycast host. Pure: it runs before any
+// request, so a host that the upgrade would later refuse, or whose chain may not reach ISRG Root X1, stops before the billed create.
+export function psCreateHost(env) {
+  const raw = env.PS_DIRECT_HOST || psDirectHost(envOr(env, 'PS_REGION', PS_DEFAULT_REGION));
+  const host = normalizeHost(raw);
+  if (!host) throw new Error('PS_DIRECT_HOST must be a hostname in plain form');
+  if (host === PS_ANYCAST_HOST) {
+    throw new Error(`refusing the anycast host ${PS_ANYCAST_HOST}: ~27 ms slower per query through Hyperdrive; set PS_DIRECT_HOST to the direct region host`);
+  }
+  if (!PS_HOST_RE.test(host)) {
+    throw Object.assign(new Error(`PS_DIRECT_HOST ${JSON.stringify(String(raw).slice(0, 80))} is not a PlanetScale direct host (<region>.connect.psdb.cloud); nothing was made`), { exitCode: 2 });
+  }
+  return host;
+}
+
+// pagefeather#3112: the explicit placement inputs of a TLS upgrade, checked before any request. Returns the placement they name
+// (PLACEMENT, else from PS_REGION), or null when neither is set. Both set and naming different places is a stop.
+function psUpgradeExplicitPlacement(env) {
+  let fromRegion = null;
+  if (env.PS_REGION) {
+    const p = derivePlacement(env.PS_REGION);
+    if (p.stop) throw Object.assign(new Error(p.stop), { exitCode: 2 });
+    fromRegion = p.value;
+  }
+  if (env.PLACEMENT) {
+    if (!PLACEMENT_RE.test(env.PLACEMENT)) throw Object.assign(new Error(`PLACEMENT ${JSON.stringify(String(env.PLACEMENT).slice(0, 60))} is not host, smart, or <aws|gcp|azure>:<region>`), { exitCode: 2 });
+    if (fromRegion && fromRegion !== env.PLACEMENT && env.PLACEMENT.includes(':')) {
+      throw Object.assign(new Error(`PLACEMENT ${env.PLACEMENT} disagrees with PS_REGION ${env.PS_REGION} (${fromRegion}); set one of them, or both to the same place. Nothing was changed.`), { exitCode: 2 });
+    }
+    return env.PLACEMENT;
+  }
+  return fromRegion;
+}
+
+// pagefeather#3112: the placement of a TLS upgrade comes from the existing config's origin host (its region label, through the
+// region table in derive.mjs), because that is where the database is. An explicit PS_REGION or <cloud>:<region> PLACEMENT that
+// names another place is a stop; PLACEMENT host or smart names no region and is kept. A host label not in the table needs PLACEMENT.
+export function psUpgradePlacement(host, env) {
+  const explicit = psUpgradeExplicitPlacement(env);
+  const label = String(host).slice(0, -'.connect.psdb.cloud'.length);
+  if (env.PS_REGION && env.PS_REGION !== label) {
+    throw Object.assign(new Error(`PS_REGION ${env.PS_REGION} disagrees with the existing config host ${host} (region ${label}); unset PS_REGION, or set it to ${label}. Nothing was changed.`), { exitCode: 2 });
+  }
+  const fromHost = placementFromHost(host);
+  if (fromHost.value) {
+    if (explicit && explicit.includes(':') && explicit !== fromHost.value) {
+      throw Object.assign(new Error(`PLACEMENT ${explicit} disagrees with the existing config host ${host} (${fromHost.value}); unset PLACEMENT, or set it to ${fromHost.value}. Nothing was changed.`), { exitCode: 2 });
+    }
+    return explicit || fromHost.value;
+  }
+  if (explicit) return explicit;
+  throw Object.assign(new Error(`${fromHost.stop || `the host ${host} names no PlanetScale region`}. The existing config host is ${host}. Nothing was changed.`), { exitCode: 2 });
+}
+
 // A dry-run PLAN: no secrets, no create, no side effects. It states the provider,
 // the non-secret target it would use, and that caching is disabled.
 function planFor(provider, name, env, tlsUpgrade = false) {
@@ -407,9 +458,9 @@ function planFor(provider, name, env, tlsUpgrade = false) {
   if (provider === 'aws' || provider === 'gcp') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', tls: provider === 'gcp' && !env.MYSQL_HOST ? '(depends on MYSQL_HOST)' : managedMysqlTlsMode(provider, env.MYSQL_HOST), note: 'requires MYSQL_CA_CERTIFICATE_ID' };
   if (provider === 'external') return { ...base, host: env.MYSQL_HOST || '(MYSQL_HOST)', database: env.MYSQL_DATABASE || '(MYSQL_DATABASE)', user: env.MYSQL_USER || '(MYSQL_USER)', access: Boolean(env.MYSQL_ACCESS_CLIENT_ID) };
   if (provider === 'vultr') return { ...base, hostname: env.MYSQL_HOST || '(MYSQL_HOST)', region: envOr(env, 'MYSQL_REGION', 'ord'), plan: envOr(env, 'MYSQL_PLAN', 'vc2-2c-4gb'), note: 'would terraform apply deploy/mysql, then create a config to the host' };
+  if (env.HYPERDRIVE_ID && tlsUpgrade) return { ...base, reuse_hyperdrive_id: env.HYPERDRIVE_ID, placement: psUpgradeExplicitPlacement(env) || '(from the existing config host, read at run time)', tls_upgrade: true, note: `would read the existing Hyperdrive config, refuse it unless its host is exactly <region>.connect.psdb.cloud, take PLACEMENT from that host's region (and stop if PS_REGION or PLACEMENT names another place), and if it is not already ${PS_SSLMODE} with the ISRG Root X1 CA, reuse or upload that CA, PATCH only the mtls setting, and read it back (no PlanetScale database or password is made)` };
   const dbPlan = psDerive(name, env);
-  if (env.HYPERDRIVE_ID && tlsUpgrade) return { ...base, reuse_hyperdrive_id: env.HYPERDRIVE_ID, placement: dbPlan.placement, tls_upgrade: true, note: `would read the existing Hyperdrive config, refuse it unless its host is exactly <region>.connect.psdb.cloud, and if it is not already ${PS_SSLMODE} with the ISRG Root X1 CA, reuse or upload that CA, PATCH only the mtls setting, and read it back (no PlanetScale database or password is made)` };
-  return { ...base, org: env.PSCALE_ORG || '(derived from pscale org list at run time)', database: dbPlan.db, placement: dbPlan.placement, region: envOr(env, 'PS_REGION', PS_DEFAULT_REGION), direct_host: env.PS_DIRECT_HOST || psDirectHost(envOr(env, 'PS_REGION', PS_DEFAULT_REGION)), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: `would reuse or upload the ISRG Root X1 CA certificate (by fingerprint), CF-sign, pscale database+password create, then a config to the direct host with TLS mode ${PS_SSLMODE}` };
+  return { ...base, org: env.PSCALE_ORG || '(derived from pscale org list at run time)', database: dbPlan.db, placement: dbPlan.placement, region: envOr(env, 'PS_REGION', PS_DEFAULT_REGION), direct_host: psCreateHost(env), cluster_size: envOr(env, 'PS_CLUSTER_SIZE', 'PS-10'), note: `would reuse or upload the ISRG Root X1 CA certificate (by fingerprint), CF-sign, pscale database+password create, then a config to the direct host with TLS mode ${PS_SSLMODE}` };
 }
 
 // Orchestrate one onboarding. io: { env, run, fetchImpl, log, acct, token, name,
@@ -425,6 +476,11 @@ export async function onboard(provider, io) {
   if (io.tlsUpgrade && ((provider !== 'azure' && provider !== 'planetscale') || !io.env.HYPERDRIVE_ID)) throw new Error('the TLS upgrade (--tls-upgrade or AZ_TLS_UPGRADE=1) needs the azure or planetscale provider and HYPERDRIVE_ID: it changes an existing config');
   // pagefeather#3103: a PlanetScale TLS upgrade changes one existing config and makes nothing: no org, no preflight, no pscale.
   const psUpgrade = provider === 'planetscale' && Boolean(io.tlsUpgrade);
+  // pagefeather#3111: for planetscale, HYPERDRIVE_ID has a meaning only with --tls-upgrade. Without the flag the run would make a
+  // new (billed) database, so a set HYPERDRIVE_ID is a refusal here, before any request, secret or pscale call (dry run too).
+  if (provider === 'planetscale' && io.env.HYPERDRIVE_ID && !io.tlsUpgrade) {
+    throw Object.assign(new Error('planetscale with HYPERDRIVE_ID set changes an existing config only with --tls-upgrade. Add --tls-upgrade to upgrade the TLS of that config, or unset HYPERDRIVE_ID to make a new database (it bills from creation). Nothing was made.'), { exitCode: 2 });
+  }
   if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
   if (!CONFIG_NAME_RE.test(name)) throw new Error(`config name ${JSON.stringify(name)}: lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen`);
   const sqlMode = providerSqlMode(provider);
@@ -442,7 +498,11 @@ export async function onboard(provider, io) {
   // psi1205 (#1745): the pure PlanetScale derivations first (a stop here costs no request): the database name and the
   // placement. An explicit PS_DB_NAME or PLACEMENT wins.
   let derived = null;
-  if (provider === 'planetscale') derived = psDerive(name, io.env);
+  // #3112: an upgrade takes its placement from the existing config host, so the region default is not derived for it; its explicit
+  // PS_REGION and PLACEMENT are checked here (shape, and against each other), and against the host once it is read. A create
+  // checks its host with the upgrade's rule (PS_HOST_RE) here, before the CA step, the signature and the billed database.
+  if (psUpgrade) psUpgradeExplicitPlacement(io.env);
+  else if (provider === 'planetscale') { derived = psDerive(name, io.env); psCreateHost(io.env); }
 
   if (io.dryRun) {
     return { dryRun: true, ...planFor(provider, name, io.env, Boolean(io.tlsUpgrade)) };
@@ -515,10 +575,21 @@ export async function onboard(provider, io) {
   // pagefeather#3103: a PlanetScale TLS upgrade of an existing config. The host must be exactly <label>.connect.psdb.cloud; the
   // PATCH carries { mtls } only and is read back. The contract file carries no PS_ORG, PS_DATABASE or MADE_BY: this run made nothing.
   if (psUpgrade) {
+    // #3112: read the config first and settle the placement from its host, so a disagreeing PS_REGION or PLACEMENT stops before
+    // any upload or PATCH. upgradePlanetscaleTls reads it again and keeps its own host check (the door does not trust this one).
+    const before = await getHyperdriveConfig(ctx, io.env.HYPERDRIVE_ID);
+    const beforeHost = before.origin && before.origin.host;
+    if (typeof beforeHost !== 'string' || !PS_HOST_RE.test(beforeHost)) {
+      throw new Error(`refusing to upgrade TLS on config ${io.env.HYPERDRIVE_ID}: origin host ${JSON.stringify(beforeHost)} is not a PlanetScale host (<region>.connect.psdb.cloud)`);
+    }
+    const placement = psUpgradePlacement(beforeHost, io.env);
+    io.log(`derived: PLACEMENT=${placement} (${io.env.PLACEMENT ? 'set; checked against' : 'from'} the existing config host ${beforeHost})`);
     const up = await upgradePlanetscaleTls(ctx, io.env.HYPERDRIVE_ID);
     io.log(up.changed ? `planetscale: config ${io.env.HYPERDRIVE_ID} upgraded to ${PS_SSLMODE} with CA ${up.ca_id} (${up.reused_ca ? 'reused' : 'uploaded'}); read back and confirmed` : `planetscale: config ${io.env.HYPERDRIVE_ID} already uses ${PS_SSLMODE} with the ISRG Root X1 CA ${up.ca_id}; nothing changed`);
     const existing = await getHyperdriveConfig(ctx, io.env.HYPERDRIVE_ID);
-    return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, placement: derived.placement, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'existing PlanetScale config; only its TLS setting was checked or changed; nothing was made on PlanetScale', reused: true });
+    // The placement was settled from the host read first; a config whose host moved during the run gets no contract file.
+    if (!existing.origin || existing.origin.host !== beforeHost) throw new Error(`config ${io.env.HYPERDRIVE_ID}: origin host changed during the run (was ${JSON.stringify(beforeHost)}, now ${JSON.stringify(existing.origin && existing.origin.host)}); no contract file written. Run again.`);
+    return finish(io, { provider, hyperdrive_id: existing.id, sql_mode: sqlMode, placement, host: existing.origin && existing.origin.host, database: existing.origin && existing.origin.database, user: existing.origin && existing.origin.user, note: 'existing PlanetScale config; only its TLS setting was checked or changed; nothing was made on PlanetScale', reused: true });
   }
 
   // pagefeather#2371: the CA first, so a token without Account: SSL and Certificates, Write stops here, before a database or user is made.
