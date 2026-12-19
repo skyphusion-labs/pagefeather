@@ -189,7 +189,9 @@ admin may on PlanetScale; an admin login can drop the database's tables). It goe
                         (HYPERDRIVE_ID=) is refused the same way, exit 2, never read as unset (pagefeather#3121).
 
 The anycast "optimized" host `aws.connect.psdb.cloud` is about 27 ms per query
-slower through Hyperdrive (`docs/research/approach-a2.md`, result 1); the step REFUSES it. The Worker placement
+slower through Hyperdrive (`docs/research/approach-a2.md`, result 1); the step REFUSES it. Every refusal of the create
+host (not in plain form, the anycast host, not `<label>.connect.psdb.cloud`, a region label that is not `PS_REGION`)
+exits 2 before any request, also with `--dry-run` (pagefeather#3123). The Worker placement
 next to the direct host is derived from the region (`PLACEMENT`, above; `aws:us-east-1` for `us-east`). The measurement used a PlanetScale organization in `us-east` with `PS-10` on 2026-12-04.
 
 Every derived value is printed to stderr (`derived: NAME=value (why)`) before anything is created, and an explicit
