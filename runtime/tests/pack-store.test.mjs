@@ -250,3 +250,86 @@ test('openPackStore: off unless PACK_STORE=on and the index is built; loud when 
 	Object.assign(st, { rfHit: 3, rsHit: 2, rfPut: 1, rsPut: 4, rfBad: 1 });
 	assert.deepEqual(storeDeltas(st, a), { psHit: 5, psPut: 5, psBad: 1 });
 });
+
+test('#3221 F1 (REVIEW-3255-ERNST): a marker list that throws part way is not kept; the byte cap still holds on the next call', () => {
+	const rows = fakeKv();
+	const objects = { now: objectStorage(rows) };
+	const s = createPackStore({ handle: () => objects.now, id: 'b1', maxBytes: 250 });
+	const a = pack(1, 100), b = pack(2, 100), c = pack(3, 100);
+	assert.equal(s.write(pk('oc-0.zip', a), a), 'ok');
+	assert.equal(s.write(pk('oc-1.zip', b), b), 'ok');
+	// The next object's handle: its first list throws once (a reset in flight), then it works.
+	let throwOnce = true;
+	const next = objectStorage(rows);
+	const list = next.kv.list;
+	next.kv.list = function* (o) { if (throwOnce) { throwOnce = false; yield* []; throw new Error('Cannot perform I/O on behalf of a different Durable Object'); } yield* list(o); };
+	objects.now = next;
+	assert.throws(() => s.stats(), /different Durable Object/);
+	assert.deepEqual(s.stats(), { packs: 2, bytes: 200, builds: 1 }, 'the list is read again, whole');
+	assert.equal(s.write(pk('oc-2.zip', c), c), 'cap', 'N14: 300 bytes is over the 250 byte cap');
+	assert.equal([...rows.m.keys()].filter((k) => k.startsWith('pfpk-m:')).length, 2);
+	assert.equal(s.write(pk('oc-0.zip', a), a), 'have', 'a stored pack is still known');
+});
+
+test('#3221 F2 (REVIEW-3255-ERNST): a fetch that ends after its request writes into no object, the next object turn least of all', async () => {
+	const { openPackStore } = await import('../pack-store.mjs');
+	const rowsA = fakeKv(), rowsB = fakeKv();
+	const A = objectStorage(rowsA), B = objectStorage(rowsB);
+	const packs = { storage: A, storageOf: 'php-0' }; // what bindPackStorage sets inside each PHP turn
+	const logs = [];
+	const s = openPackStore({ PACK_STORE: 'on' }, () => packs.storage, { id: 'b1' }, (o) => logs.push(o), () => packs.storageOf);
+	const bytes = [pack(1, 1000)];
+	const index = { id: 'b1', packs: [pk('oc-0.zip', bytes[0])], files: { f0: [0, 4] } };
+	const gates = []; const stats = {};
+	const r = createRemotePacks({ index, parse: (b) => [{ name: 'f0', data: () => b.subarray(0, 4) }], stats, local: s, budget: createFetchBudget({ soft: 4, hard: 4 }),
+		fetchPack: (name) => new Promise((res) => gates.push(() => res(bytes[0].slice()))), log: (o) => logs.push(o) });
+	// Object A's turn: PHP opens f0, the fetch is in flight, and the request ends (the epoch moves) before it lands.
+	const p = r.open('f0'); p.catch(() => {});
+	r.endRequest();
+	// Object B's turn in the same isolate: the handle is B's now. A's late fetch lands.
+	packs.storage = B; packs.storageOf = 'php-1';
+	gates.shift()();
+	await assert.rejects(p, /its request ended/);
+	assert.equal(rowsA.m.size, 0, 'nothing stored in A');
+	assert.equal(rowsB.m.size, 0, 'and nothing in B: the late pack is not B\'s request');
+	assert.equal(stats.rfPut || 0, 0);
+	assert.equal(stats.rfBad || 0, 0);
+	// B's own request stores the pack in B, and the log names B.
+	const q = r.open('f0'); gates.shift()(); await q;
+	assert.equal(stats.rfPut, 1);
+	assert.ok(rowsB.m.has(markerKey('b1', 'oc-0.zip', index.packs[0].sha256)));
+	assert.equal(rowsA.m.size, 0);
+	assert.deepEqual(logs.filter((l) => l.m === 'pack-store').map((l) => [l.handle, l.obj]).at(-1), [logs.filter((l) => l.m === 'pack-store').length, 'php-1']);
+});
+
+test('#3221: a store error log names the handle and the object the call used (the live repro reads it)', async () => {
+	const { openPackStore } = await import('../pack-store.mjs');
+	const rows = fakeKv();
+	const objects = { now: objectStorage(rows), name: 'php-0' };
+	const logs = [];
+	const s = openPackStore({ PACK_STORE: 'on' }, () => objects.now, { id: 'b1' }, (o) => logs.push(o), () => objects.name);
+	objects.now.kill();
+	const bytes = pack(1, 1000);
+	const index = { id: 'b1', packs: [pk('oc-0.zip', bytes)], files: { f0: [0, 4] } };
+	const stats = {};
+	const r = createRemotePacks({ index, parse: (b) => [{ name: 'f0', data: () => b.subarray(0, 4) }], stats, local: s, budget: createFetchBudget({ soft: 4, hard: 4 }), fetchPack: async () => bytes.slice(), log: (o) => logs.push(o) });
+	await r.open('f0');
+	const err = logs.find((l) => l.m === 'remote' && l.store);
+	assert.ok(err && /different Durable Object/.test(err.store));
+	assert.equal(err.handle, 1);
+	assert.equal(err.obj, 'php-0');
+	assert.deepEqual(logs.find((l) => l.m === 'pack-store'), { m: 'pack-store', handle: 1, obj: 'php-0' });
+});
+
+test('#3221: openPackStore with a getter that has no storage yet makes the store (each call a miss), and stays quiet', async () => {
+	const { openPackStore } = await import('../pack-store.mjs');
+	const packs = { storage: null };
+	const logs = [];
+	const s = openPackStore({ PACK_STORE: 'on' }, () => packs.storage, { id: 'b1' }, (o) => logs.push(o));
+	assert.equal(typeof s.read, 'function');
+	assert.equal(s.read(pk('oc-0.zip', pack(1, 10))), null);
+	assert.equal(s.write(pk('oc-0.zip', pack(1, 10)), pack(1, 10)), 'off');
+	assert.deepEqual(logs, []);
+	packs.storage = { kv: fakeKv(), transactionSync: (f) => f() };
+	assert.equal(s.write(pk('oc-0.zip', pack(1, 10)), pack(1, 10)), 'ok', 'the first object turn gives it a handle');
+});

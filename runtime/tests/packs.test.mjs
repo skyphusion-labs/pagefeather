@@ -41,16 +41,16 @@ const quiet = async (fn) => {
 
 test('the module exports exactly the moved names', () => {
 	assert.deepEqual(Object.keys(packsMod).sort(), [
-		'createPacks', 'dropBootPack', 'endPackRequest', 'fetchRemotePack', 'loadBootPacks', 'mountRemoteOpcache', 'mountRemoteSite',
+		'bindPackStorage', 'createPacks', 'dropBootPack', 'endPackRequest', 'fetchRemotePack', 'loadBootPacks', 'mountRemoteOpcache', 'mountRemoteSite',
 		'remoteCounters', 'remoteFile', 'remoteOpenHook', 'remoteReadHook', 'remoteSegFile', 'remoteSiteFile', 'remoteTree', 'storeDeltas',
 	]);
 });
 
-test('createPacks: the starting values of the eleven fields, and a fresh state per call', () => {
+test('createPacks: the starting values of the twelve fields, and a fresh state per call', () => {
 	const a = createPacks();
 	const b = createPacks();
-	assert.deepEqual(Object.keys(a).sort(), ['bootPackPaths', 'fetchBudget', 'l1State', 'materialize', 'remotePacks', 'remoteState', 'segFiles', 'siteHooks', 'sitePacks', 'siteState', 'storage']);
-	for (const k of ['bootPackPaths', 'remotePacks', 'sitePacks', 'siteHooks', 'fetchBudget', 'materialize', 'storage']) assert.equal(a[k], null, k);
+	assert.deepEqual(Object.keys(a).sort(), ['bootPackPaths', 'fetchBudget', 'l1State', 'materialize', 'remotePacks', 'remoteState', 'segFiles', 'siteHooks', 'sitePacks', 'siteState', 'storage', 'storageOf']);
+	for (const k of ['bootPackPaths', 'remotePacks', 'sitePacks', 'siteHooks', 'fetchBudget', 'materialize', 'storage', 'storageOf']) assert.equal(a[k], null, k);
 	for (const k of ['siteState', 'remoteState', 'l1State']) assert.equal(a[k], 'none', k);
 	assert.ok(a.segFiles instanceof Map);
 	assert.notEqual(a.segFiles, b.segFiles);
@@ -293,4 +293,18 @@ test("an abandoned run cannot end the next run's pack fetch", async () => {
 	endPackRequest(packs, 1, 1);
 	assert.equal(packs.remotePacks.data('entry'), null);
 	assert.equal(packs.fetchBudget.n, 0);
+});
+
+test('pagefeather#3221 (REVIEW-3255-ERNST F2): packs.storage is set only by bindPackStorage, and that only inside the PHP lock', async () => {
+	const { readFileSync, readdirSync } = await import('node:fs');
+	const dir = new URL('../index/', import.meta.url);
+	const files = [...readdirSync(dir).filter((f) => f.endsWith('.mjs')).map((f) => ['index/' + f, readFileSync(new URL(f, dir), 'utf8')]), ['index.js', readFileSync(new URL('../index.js', import.meta.url), 'utf8')]];
+	const sets = files.filter(([, s]) => /packs\.storage\s*=[^=]/.test(s)).map(([f]) => f);
+	assert.deepEqual(sets, ['index/packs.mjs'], 'one writer of packs.storage');
+	const calls = files.flatMap(([f, s]) => [...s.matchAll(/bindPackStorage\((?!packs, ctx\) \{)/g)].map((m) => [f, m.index, s]));
+	assert.deepEqual(calls.map(([f]) => f).sort(), ['index/cron.mjs', 'index/object-request.mjs']);
+	for (const [f, at, s] of calls) {
+		const lock = f === 'index/cron.mjs' ? s.indexOf('return x.withPhp(async () => {') : s.indexOf('const objectRun = await withPhp(async () => {');
+		assert.ok(lock > 0 && at > lock && at - lock < 400, f + ': bindPackStorage is the first lines of the PHP lock callback');
+	}
 });

@@ -35,7 +35,7 @@ test('the object can answer a frame probe before it has a public origin', async 
 	assert.deepEqual(await response.json(), { frame: null, reason: 'no undo log' });
 	assert.equal(state.ENV, env);
 	assert.equal(state.mailState.objStorage, object.ctx.storage);
-	assert.equal(state.packs.storage, object.ctx.storage, 'pagefeather#3221: the pack store takes this object\'s handle on every request');
+	assert.equal(state.packs.storage, null, 'pagefeather#3221 (REVIEW-3255-ERNST F2): no pack store handle outside the PHP turn');
 	assert.equal(lockConfigured, true);
 });
 
@@ -55,7 +55,7 @@ test('an alarm that is not due still sends purges and leaves the next alarm in p
 	};
 	const state = { phpPending: 0, lastSpikeEndAt: 0, packs: { storage: null } };
 	await runRuntimeAlarm.call(object, state);
-	assert.equal(state.packs.storage, object.ctx.storage, 'pagefeather#3221: the pack store takes this object\'s handle on every alarm');
+	assert.equal(state.packs.storage, null, 'pagefeather#3221 (REVIEW-3255-ERNST F2): the alarm sets no pack store handle outside the cron lock');
 	assert.equal(values.get(CRON_SKIP_KEY).notDue, true);
 	assert.equal(purgeSent, true);
 	assert.equal(state.ENV, env);

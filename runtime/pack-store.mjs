@@ -65,30 +65,42 @@ const asBytes = (v) => (v instanceof Uint8Array ? v : v instanceof ArrayBuffer ?
 // NOW ({ kv, transactionSync }, or null). It is read again on every call. The runtime is module scope and outlives its object
 // (ctx.abort() and a platform reset make a new object in the same isolate), so a handle taken once at boot goes dead: every
 // call threw, and every pack of the request counted Bad twice and cost a fetch (psBad 88 on the first cold page, #3212).
-// No handle now: a miss, and nothing is written (no Bad).
-export function createPackStore({ kv, atomically, handle, id, maxBytes = PACK_STORE_MAX_BYTES, keepBuilds = KEEP_BUILDS, now = Date.now }) {
+// No handle now: a miss, and nothing is written (no Bad). The handle is set only inside the PHP lock (REVIEW-3255-ERNST F2).
+// tag (optional): () => a short name of the object serving the request now, for the logs. log (optional): told once each time the
+// handle changes ({ m: 'pack-store', handle: n, obj }), so a live tail shows which object each store call used.
+export function createPackStore({ kv, atomically, handle, id, maxBytes = PACK_STORE_MAX_BYTES, keepBuilds = KEEP_BUILDS, now = Date.now, tag = null, log = null }) {
 	if (typeof handle !== 'function' && (!kv || typeof atomically !== 'function')) throw new Error('createPackStore needs kv and atomically, or a handle');
 	const fixed = typeof handle === 'function' ? null : { kv, atomically, of: kv };
 	let last = null; // the storage the current listing was read from
 	let viaOf = null;
+	let seq = 0; // handles seen by this store
 	function cur() {
 		if (fixed) return fixed;
 		const s = handle();
 		if (!s || !s.kv || typeof s.transactionSync !== 'function') return null;
 		if (viaOf && viaOf.of === s) return viaOf;
-		viaOf = { kv: s.kv, atomically: (f) => s.transactionSync(f), of: s };
+		seq++;
+		viaOf = { kv: s.kv, atomically: (f) => s.transactionSync(f), of: s, seq, obj: tag ? tag() : null };
+		if (log) log({ m: 'pack-store', handle: seq, obj: viaOf.obj });
 		return viaOf;
+	}
+	// For the caller's logs: the handle and object of the store call that just ran (pagefeather#3221 live repro).
+	function where() {
+		return viaOf ? { handle: viaOf.seq, obj: viaOf.obj } : { handle: 0, obj: null };
 	}
 	let listing = null; // markers seen: key -> { id, bytes, at, n }; built once per storage handle, kept up to date by write()
 	function markers(h) {
 		if (listing && last === h.of) return listing;
-		last = h.of;
-		listing = new Map();
+		// Built whole, then kept (REVIEW-3255-ERNST F1): a list that throws part way keeps NOTHING, so the next call lists again. Kept
+		// as it was, an empty or partial list read as complete: the byte cap and the kept builds (N14) were judged against it.
+		const fresh = new Map();
 		for (const [key, m] of h.kv.list({ prefix: MARK })) {
 			const p = parseMarkerKey(key);
 			if (!p || !m || typeof m !== 'object' || !Number.isInteger(m.len) || !Number.isInteger(m.n) || m.n < 1 || m.n > 4096) continue; // not ours to read or to delete
-			listing.set(key, { ...p, bytes: m.len, n: m.n, at: Number(m.at) || 0 });
+			fresh.set(key, { ...p, bytes: m.len, n: m.n, at: Number(m.at) || 0 });
 		}
+		listing = fresh;
+		last = h.of;
 		return listing;
 	}
 	function read(pk) {
@@ -179,22 +191,24 @@ export function createPackStore({ kv, atomically, handle, id, maxBytes = PACK_ST
 		for (const v of seen.values()) { bytes += v.bytes; ids.add(v.id); }
 		return { packs: seen.size, bytes, builds: ids.size };
 	}
-	return { read, write, drop, stats };
+	return { read, write, drop, stats, where };
 }
 
 // The boot's switch (pagefeather#3176): the store when PACK_STORE=on and this object has the key-value API, else null (off, or off with a loud
 // log when the API is missing). `remote` is the pack index (its id keys the store). PACK_STORE_MAX_MIB raises or lowers the byte cap (1 to 4096).
 // storage: a function that returns the storage of the object serving the request now (pagefeather#3221; read again on every store call),
-// or a storage object (kept as is: tests and callers that have one object for good).
-export function openPackStore(env, storage, remote, log) {
+// or a storage object (kept as is: tests and callers that have one object for good). With a function that gives null NOW (no object
+// turn has set it yet), the store is made and each call with no storage is a miss; the kv check is then made on an object we have.
+// tag: () => the name of that object, for the logs.
+export function openPackStore(env, storage, remote, log, tag = null) {
 	if (env.PACK_STORE !== 'on' || !remote) return null;
 	const getStorage = typeof storage === 'function' ? storage : () => storage;
 	const now = getStorage();
-	if (!(now && now.kv && typeof now.transactionSync === 'function')) {
+	if (!(typeof storage === 'function' && now == null) && !(now && now.kv && typeof now.transactionSync === 'function')) {
 		log({ m: 'pack-store', off: 'this object has no ctx.storage.kv or transactionSync', kv: typeof (now && now.kv), txn: typeof (now && now.transactionSync) });
 		return null;
 	}
 	const mib = Number(env.PACK_STORE_MAX_MIB);
 	const maxMib = Number.isInteger(mib) && mib >= 1 && mib <= 4096 ? mib : PACK_STORE_MAX_BYTES / 1048576;
-	return createPackStore({ handle: getStorage, id: remote.id, maxBytes: maxMib * 1048576 });
+	return createPackStore({ handle: getStorage, id: remote.id, maxBytes: maxMib * 1048576, tag, log });
 }

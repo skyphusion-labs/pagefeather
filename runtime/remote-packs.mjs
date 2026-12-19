@@ -185,7 +185,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			return local.read(pk);
 		} catch (e) {
 			stats[K('Bad')]++;
-			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
+			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where() });
 			localDrop(pk);
 			return null;
 		}
@@ -195,7 +195,7 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 		try {
 			if (local && typeof local.drop === 'function') local.drop(pk);
 		} catch (e) {
-			log({ m: 'remote', kind: prefix, store: 'drop: ' + String((e && e.message) || e).slice(0, 200) });
+			log({ m: 'remote', kind: prefix, store: 'drop: ' + String((e && e.message) || e).slice(0, 200), ...where() });
 		}
 	}
 	function localWrite(pk, bytes) {
@@ -204,8 +204,12 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			if (local.write(pk, bytes) === 'ok') stats[K('Put')]++;
 		} catch (e) {
 			stats[K('Bad')]++;
-			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
+			log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where() });
 		}
+	}
+	// pagefeather#3221: the handle and object of the store call, on every store log line (a store without where() adds nothing).
+	function where() {
+		try { return local && typeof local.where === 'function' ? local.where() : {}; } catch { return {}; }
 	}
 	const specs = new Set(); // packNo fetches started by a read-ahead, not by an open
 	function load(packNo, speculative = false) {
@@ -237,8 +241,10 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 					fromStore = true;
 					stats[K('Hit')]++;
 				} catch (e) {
+					// REVIEW-3255-ERNST F2: a check that ends after its request touches no storage: the handle may be the next turn's.
+					if (mine !== epoch) throw new Error(pk.name + ': its request ended before the fetch did');
 					stats[K('Bad')]++;
-					log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200) });
+					log({ m: 'remote', kind: prefix, store: String((e && e.message) || e).slice(0, 200), ...where() });
 					localDrop(pk);
 					if (!bud.take(lm)) throw capped(pk, lm);
 					stats[K('N')]++;
@@ -248,6 +254,9 @@ export function createRemotePacks({ index, fetchPack, parse, stats, cap = REMOTE
 			for (let attempt = 0; !fromStore; attempt++) {
 				try {
 					bytes = await fetchChecked(pk);
+					// REVIEW-3255-ERNST F2: a fetch (a read-ahead most of all) that ends after its request is not stored: the store's
+					// handle is set per PHP turn and may now be another object's. Thrown away below, as before.
+					if (mine !== epoch) throw new Error(pk.name + ': its request ended before the fetch did');
 					localWrite(pk, bytes);
 					break;
 				} catch (e) {

@@ -18,7 +18,7 @@ import { DEDUPE_PREFIX } from '../email-handoff.mjs';
 import { ocReqForget } from './object-cache.mjs';
 import { txnEnd } from './db-bridge.mjs';
 import { evictLazy } from './lazy-fs.mjs';
-import { dropBootPack, endPackRequest } from './packs.mjs';
+import { bindPackStorage, dropBootPack, endPackRequest } from './packs.mjs';
 
 // #1120: the running cron leg's gate (cronMore with its clock, budget and heap), or null outside a leg.
 export const createCronState = () => ({ cronMoreGate: null });
@@ -88,6 +88,7 @@ export async function runCron(getBooted, cleanDue = false, mail = null, { held =
 		const { actions, wpEvents } = cronBounds(x.getEnv(), { approachA: approachACronEnabled(x.getEnv()) });
 		const asBudgetMs = cronAsBudgetMs(x.getEnv());
 		return x.withPhp(async () => {
+		if (frame && frame.ctx) bindPackStorage(x.packs, frame.ctx); // pagefeather#3221: the alarm's object, inside the lock (REVIEW-3255-ERNST F2)
 		return cronFrame(frame, async () => { // bd1201 (#1581): the leg's frame, inside this lock
 		const runEpochAtStart = x.runEpoch();
 		const legT0 = Date.now(); // #1120: the leg's wall time and its PHP heap, on the cron line
