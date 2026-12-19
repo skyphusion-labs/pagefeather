@@ -977,6 +977,7 @@ const objectRequestContext = {
 	get dbHandler() { return dbHandler; },
 	get phpPending() { return phpPending; },
 	set phpPending(value) { phpPending = value; },
+	get phpRunning() { return rt.retirer.running; }, // #3294: PHP runs executing now (cron legs too), for /_evict
 	get lastSpikeEndAt() { return lastSpikeEndAt; },
 	set lastSpikeEndAt(value) { lastSpikeEndAt = value; },
 	get runEpoch() { return runEpoch; },

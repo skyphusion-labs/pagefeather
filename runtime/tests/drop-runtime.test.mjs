@@ -93,8 +93,9 @@ test('index.js: every drop retires synchronously, and every PHP run reaps in its
 	const late = code.slice(code.indexOf('if (gen !== rt.bootGen) {', code.indexOf('async function boot(origin, ctx) {')), code.indexOf('return { php, handler,'));
 	assert.match(late, /if \(reuseActive\(\)\) \{[\s\S]*?rt\.retirer\.retire\(php, true\);\n\t+rt\.retirer\.releaseNow\(php\);\n\t+return handOff\(origin, ctx\);\n\t+\}\n(\t+\/\/[^\n]*\n)*\t+rt\.retirer\.retire\(php, true\);\n\t\}/, 'a boot that finished after a drop is queued (reuse off), or released and handed off (reuse on)');
 	assert.ok(!/dropAndRelease/.test(code), 'the continuation-based release is gone');
+	// #3294: /_evict KEEPS the runtime (abort resets the object, not the isolate; a drop there left its memory resident).
 	const ev = code.indexOf("if (url.pathname === '/_evict') {");
-	assert.ok(code.indexOf('dropRuntime();', ev) < code.indexOf("this.ctx.abort('evict", ev), '/_evict drops (and so releases, when idle) before it schedules the abort');
+	assert.ok(ev >= 0 && /if \(plan\.drop\) dropRuntime\(\);/.test(code.slice(ev, code.indexOf('const maxBody', ev))), '/_evict drops only on the operator opt-in');
 	assert.match(code, /const forceRecycle = spikeOk && req\.headers\.get\('x-runtime-recycle'\) === 'force';/, 'the forced recycle is spike-gated');
 	// #598: the decision is recycle-line.mjs's (tests/recycle-line.test.mjs); it still takes crashed, the forced
 	// recycle and PHP_RECYCLE, and the line is RECYCLE_WASM_MIB's.

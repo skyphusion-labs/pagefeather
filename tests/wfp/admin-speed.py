@@ -25,6 +25,9 @@ def pct(xs, p):
     return round(xs[lo] + (xs[hi] - xs[lo]) * (k - lo), 2)
 
 
+EVICT_DROP = {"x-pf-evict-drop": "1"}  # #3294: the operator opt-in for a fresh runtime on the same build
+
+
 def run(label):
     import break_lib
     from break_lib import opener, req
@@ -43,13 +46,14 @@ def run(label):
             bid = (json.loads(req(o, "/_build")["body"] or b"{}") or {}).get("build")
         except ValueError:
             bid = None
-        can_evict = req(o, "/_evict", b"", None, "POST")["code"] == 200
+        # #3294: /_evict keeps the runtime now; x-pf-evict-drop: 1 asks for the old drop, so a "cold" load still boots.
+        can_evict = req(o, "/_evict", b"", EVICT_DROP, "POST")["code"] == 200
         if not can_evict:
             print("admin-speed: /_evict does not answer 200 on this site; warm loads only", file=sys.stderr)
         for mode in (("cold", "warm") if can_evict else ("warm",)):
             for i in range(n):
                 if mode == "cold":
-                    req(o, "/_evict", b"", None, "POST")
+                    req(o, "/_evict", b"", EVICT_DROP, "POST")
                 r = req(o, PATHS[sc] + "&nocache=%s-%d" % (label, int(time.time() * 1000)) if "?" in PATHS[sc] else PATHS[sc])
                 h = r.get("h") or {}
                 print(json.dumps({"run": label, "screen": sc, "mode": mode, "i": i, "build": bid, "code": r["code"], "s": r["s"], "boot": h.get("x-boot"),

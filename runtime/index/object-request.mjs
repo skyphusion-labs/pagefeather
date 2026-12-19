@@ -25,6 +25,7 @@ import { DEAD_PREFIX, RETRY_PREFIX } from '../email-retry.mjs';
 import { lockBoundsFromEnv, phpShedResponse, isMediaUpload, quoteId } from './pure.mjs';
 import { bindPackStorage, endPackRequest } from './packs.mjs';
 import { headroomStream } from '../headroom.mjs';
+import { evictPlan, scheduleAbort } from '../evict.mjs';
 import { faultArmed, sqlFailNeedle, sqlFailMessage, undoFailSet, endFailNow, killNow, sqlFailSticky, stallNeedle, stallReleaseNow, releaseStalledStatements } from '../fault-inject.mjs';
 import { bootTestDelayMs } from '../memory-reuse.mjs';
 import { PHP_SHED } from '../php-lock.mjs';
@@ -271,22 +272,18 @@ export async function fetchRuntimeObject(workerState, raw) {
 		this.ctx.waitUntil(job.finally(() => { workerState.phpPending--; }));
 		return response;
 	}
-	// Reset this object so the next request boots the new code (issue #35
-	// slice 5). ctx.abort() may not exist on an older compat date: then 501,
-	// and the caller falls back to waiting for the idle sleep.
+	// Reset this object so the next request boots the new code (issue #35 slice 5). #3294 (Part of #1572): the runtime is
+	// KEPT (a drop left its memory resident beside the next boot), a reset under a live PHP run is refused (409), and the abort
+	// runs after the answer (evict.mjs). ctx.abort() may not exist on an older compat date: then 501.
 	if (url.pathname === '/_evict') {
 		const runEpochAtStart = workerState.runEpoch;
 		// ab1210 (#2151, F1): this route keeps the runtime; end the pack request on every exit (endPackRequest, packs.mjs).
 		try {
-			if (typeof this.ctx.abort !== 'function') return Response.json({ evicted: false, reason: 'ctx.abort is not available on this compatibility date', build: BUILD_ID }, { status: 501 });
-			// Drop the PHP runtime too (#279). It lives in module scope (rt.bootPromise), and abort()
-			// resets the object, not the isolate: on fdprobe1112e (2026-11-12) the next request ran on
-			// the same isolate and the same runtime (x-perf rt 1, rtServed counting on), so
-			// plugin-memory.py never read a fresh runtime. Like /_activate, this is a restart on
-			// purpose and is not counted in runtimeDrops. #566: released once the PHP queue settles.
-			dropRuntime();
-			this.ctx.waitUntil(Promise.resolve().then(() => this.ctx.abort('evict for a new build (issue #35)')));
-			return Response.json({ evicting: true, build: BUILD_ID });
+			const plan = evictPlan({ abortable: typeof this.ctx.abort === 'function', pending: workerState.phpPending, running: workerState.phpRunning, build: BUILD_ID, drop: req.headers.get('x-pf-evict-drop') === '1' });
+			console.log(JSON.stringify({ m: 'evict', status: plan.status, iso: ISOLATE_ID, pending: workerState.phpPending, running: workerState.phpRunning }));
+			if (plan.drop) dropRuntime(); // the opt-in only (evict.mjs): a probe that wants a fresh runtime on the same build
+			if (plan.abort) scheduleAbort((p) => this.ctx.waitUntil(p), (why) => this.ctx.abort(why));
+			return Response.json(plan.body, { status: plan.status, headers: plan.headers || {} });
 		} finally {
 			endPackRequest(packs, runEpochAtStart, workerState.runEpoch);
 		}

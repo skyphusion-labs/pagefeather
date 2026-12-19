@@ -63,7 +63,7 @@ def row(label, state, step, i, bid, r, trace, after, extra=None):
 
 def measured(o, req, label, state, step, i, method, path, data, headers, evict):
     if evict:
-        req(o, "/_evict", b"", None, "POST")
+        req(o, "/_evict", b"", {"x-pf-evict-drop": "1"}, "POST")
         time.sleep(float(os.environ.get("EVICT_WAIT") or 0))  # time for the retired runtime to be collected before the measured request
         if os.environ.get("PRE_GET"): req(o, os.environ["PRE_GET"])  # a cold isolate first served a read, then the measured request
     bid = build_id(o, req)
@@ -86,7 +86,7 @@ def run(label, n):
     states = set((os.environ.get("STATES") or "boot-rest,boot,dashboard,batch5").split(","))
     # the boot-rest state: a runtime booted, no request served
     for i in range(n if "boot-rest" in states else 0):
-        req(o, "/_evict", b"", None, "POST")
+        req(o, "/_evict", b"", {"x-pf-evict-drop": "1"}, "POST")
         bid = build_id(o, req)
         a = jbody(req(o, "/_heap?boot=1"))
         print(json.dumps(row(label, "boot-rest", "rest", i, bid, {"code": 200}, None, a)), flush=True)

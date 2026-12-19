@@ -2100,7 +2100,7 @@ site_title_ok() { # site_title_ok <url> <want>
 # Poll the deployed build. Exit 4 if the final probe could not resolve or connect
 # to the host. Other verification failures keep exit 1.
 wait_build_probe() { # <origin> <token> <want> <path> <field> <label>
-  local t0=$SECONDS b evicted=0 text response curl_rc
+  local t0=$SECONDS b evicted=0 evict_code text response curl_rc
   text=$(printf 'header = "x-spike-token: %s"\n' "$2")
   while :; do
     curl_rc=0
@@ -2129,8 +2129,9 @@ if isinstance(value, str):
       *)
         if [ "$4" = "_build" ] && [ "$evicted" = 0 ] && [ $((SECONDS - t0)) -ge "${BUILD_EVICT_AFTER:-20}" ]; then
           echo "  the old build still runs after $((SECONDS - t0)) s; calling /_evict (best-effort)" >&2
-          curl_cfg "$text" -s -o /dev/null -m 30 "$1/_evict" || true
-          evicted=1
+          # #3294: 409 is a refusal (a PHP run holds the lock, so the object is not reset under it): call again at the next poll.
+          evict_code=$(curl_cfg "$text" -s -o /dev/null -w '%{http_code}' -m 30 "$1/_evict" 2>/dev/null) || evict_code=000
+          if [ "$evict_code" = 409 ]; then echo "  /_evict: busy (409), trying again at the next poll" >&2; else evicted=1; fi
         fi
         if [ $((SECONDS - t0)) -ge "${BUILD_WAIT:-60}" ]; then
           echo "the new $6 $3 did not go live in ${BUILD_WAIT:-60} s (last: ${b:-none})" >&2
@@ -2143,7 +2144,7 @@ if isinstance(value, str):
 }
 
 # Poll the object's running build. If it has not flipped by BUILD_EVICT_AFTER,
-# call /_evict once, then keep polling to BUILD_WAIT (#35).
+# call /_evict once (again at each poll while it answers 409 busy, #3294), then keep polling to BUILD_WAIT (#35).
 wait_build() { # <origin> <token> <want>
   wait_build_probe "$@" _build build build
 }
