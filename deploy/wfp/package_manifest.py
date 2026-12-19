@@ -239,6 +239,8 @@ def verify_release(site_zip, packages, archives):
         for name in files:
             for kind, folder in roots.items():
                 prefix = "wordpress/wp-content/" + folder + "/"
+                if name == prefix + "index.php" and kind in ("plugin", "theme"):
+                    continue  # WordPress directory guard, not a package.
                 if name.startswith(prefix):
                     found.add((kind, name[len(prefix):].split("/", 1)[0]))
         if found != expected:
