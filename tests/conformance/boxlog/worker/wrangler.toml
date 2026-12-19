@@ -1,0 +1,42 @@
+# pf-box-log: the conformance box log ingest Worker (pagefeather #3322, epic #3327, ernst TM-BS1219).
+# Account: the conformance PAID account 32ce15b8 only (N1). Production is in no box path.
+# No routes, no custom domain, no zone, no service binding, no secret, no var that decides anything (N1, N2, N5).
+# The only bindings are the KV registry and one ratelimit. tests/static.test.mjs fails on anything else.
+# Deployed by the boxlog-deploy job of .github/workflows/conformance-start.yml, from the workflow's own commit, never the dashboard.
+name = "pf-box-log"
+main = "src/index.js"
+compatibility_date = "2026-07-01"
+account_id = "32ce15b8adb82f5a85b67d6c46b28177"
+workers_dev = true
+
+# N14: written out so a Worker left by an older round cannot keep a consumer. deploy.py reads the deployed settings back and fails on any other value.
+tail_consumers = []
+streaming_tail_consumers = []
+logpush = false
+
+# Workers Logs keep our one console.log per line. Invocation logs are OFF: no automatic request log (a path holds the stem,
+# and a request log would be a second, unfiltered record). No tail consumer, no logpush (N5).
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+# A trace span would be a second record that no line rule filters: off by name (the top-level enabled turns traces on at a later date).
+[observability.traces]
+enabled = false
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = false
+persist = true
+
+# The live-stem registry. START writes box:<stem>, teardown deletes it. The namespace id is a repo constant (SM-03).
+[[kv_namespaces]]
+binding = "BOXLOG_LIVE"
+id = "567fbbdcfcb641fcaa5c2d5cd7699356"
+
+# 12 requests per 60 s, keyed by stem (N7). The namespace id is this Worker's own (a number unique inside the account).
+[[ratelimits]]
+name = "BOXLOG_RATE"
+namespace_id = "3322"
+simple = { limit = 12, period = 60 }

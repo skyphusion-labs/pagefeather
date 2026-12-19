@@ -1,0 +1,16 @@
+{
+  "name": "pf-box-log",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "The conformance box log ingest Worker (pagefeather #3322, epic #3327). Dev tools only: the Worker has no runtime dependency.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260702.1",
+    "typescript": "5.9.3",
+    "wrangler": "4.107.0"
+  }
+}

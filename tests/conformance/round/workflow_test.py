@@ -3,6 +3,7 @@
 
 A line-level reading (no YAML library: the CI step runs with the stdlib only). Each rule is also run against a MUTATED copy of the file to prove the rule can fail.
 """
+import json
 import os
 import re
 import sys
@@ -17,6 +18,7 @@ WF = os.path.join(HERE, "..", "..", "..", ".github", "workflows", "conformance-s
 CONCURRENCY = "concurrency:\n  group: conformance-round\n  cancel-in-progress: false\n"
 JOB_CONCURRENCY = indent(CONCURRENCY, "    ")
 KICK_CONDITION = "!cancelled() && needs.start.result == 'success'"
+DEPLOY_SECRET = "CF_BOXLOG_DEPLOY_TOKEN"
 FAILS = []
 
 
@@ -44,7 +46,7 @@ def problems(text):
     if re.search(r"\bvars\.", body):
         bad.append("vars-context-used")
     names = set(re.findall(r"secrets\.([A-Z0-9_]+)", body))
-    if not names <= set(T.SECRET_NAMES) | {"GITHUB_TOKEN"}:
+    if not names <= set(T.SECRET_NAMES) | {"GITHUB_TOKEN", DEPLOY_SECRET}:
         bad.append("secret-not-in-pin-set")
     if not set(T.SECRET_NAMES) <= names:
         bad.append("pinned-secret-never-passed")
@@ -56,7 +58,7 @@ def problems(text):
         bad.append("expression-in-run-line")
     jobs = re.split(r"^  ([a-z_-]+):\n", body.split("\njobs:\n", 1)[1] if "\njobs:\n" in body else "", flags=re.M)
     J = {jobs[i]: jobs[i + 1] for i in range(1, len(jobs) - 1, 2)}
-    if set(J) != {"gate", "approve", "start", "notify", "kick-collect"} or list(J)[-1:] != ["kick-collect"]:
+    if set(J) != {"gate", "approve", "boxlog-deploy", "start", "notify", "kick-collect"} or list(J)[-1:] != ["kick-collect"]:
         bad.append("jobs-or-kick-collect-order")
     kick = J.get("kick-collect", "")
     if not re.search(r"^" + re.escape("    needs: start\n    if: ${{ " + KICK_CONDITION + " }}") + r"$", kick, re.M):
@@ -87,6 +89,26 @@ def problems(text):
         bad.append("start-environment")
     if "secrets." in J.get("approve", "") or "secrets." in J.get("notify", ""):
         bad.append("secret-outside-start")
+    # N4, N13 (pagefeather #3322): the box log Worker is deployed by its OWN job, before the mint job, holding one secret and contents: read
+    dep, st0 = J.get("boxlog-deploy", ""), J.get("start", "")
+    if set(re.findall(r"secrets\.([A-Z0-9_]+)", dep)) != {DEPLOY_SECRET}:
+        bad.append("boxlog-deploy-secrets-not-only-the-deploy-token")
+    if DEPLOY_SECRET in st0 or any(DEPLOY_SECRET in J.get(n, "") for n in ("gate", "approve", "notify", "kick-collect")):
+        bad.append("deploy-token-outside-boxlog-deploy")
+    if not re.search(r"^    permissions:\n      contents: read\n    outputs:", dep, re.M) or "id-token" in dep or "write" in dep:
+        bad.append("boxlog-deploy-permissions-not-contents-read")
+    if not re.search(r"^    needs: \[gate, approve, boxlog-deploy\]$", st0, re.M):
+        bad.append("start-does-not-wait-for-boxlog-deploy")
+    if not re.search(r"^    needs: \[gate, approve\]$", dep, re.M):
+        bad.append("boxlog-deploy-needs")
+    if re.search(r"\bnpx\b", dep) or not re.search(r"run: npm ci --prefix tests/conformance/boxlog/worker --ignore-scripts\b", dep) or re.search(r"run:.*\bwrangler\b", dep):
+        bad.append("boxlog-deploy-npm")
+    if re.search(r"\b(npm|npx|pnpm|yarn)\b", st0):
+        bad.append("start-runs-npm-or-npx")
+    if not re.search(r"START_BOXLOG_DEPLOY: \$\{\{ needs\.boxlog-deploy\.outputs\.result \}\}", st0):
+        bad.append("start-not-given-the-deploy-result")
+    if not re.search(r"^" + re.escape(JOB_CONCURRENCY), dep, re.M):
+        bad.append("boxlog-deploy-concurrency")
     if re.search(r"^\s+ref:", J.get("start", ""), re.M):
         bad.append("start-checks-out-the-sha-under-test")
     if "if: ${{ always() }}" not in J.get("start", "") or "start.py cleanup" not in J.get("start", ""):
@@ -141,6 +163,13 @@ mutations = {
     "tracing": ("run: python3 -I tests/conformance/round/start.py cleanup", "run: set -x; python3 -I tests/conformance/round/start.py cleanup"),
     "start-checkout-shallow": ("          fetch-depth: 0     # check_sha reads the floor commit and the first-parent line of main: a depth 1 clone refuses every merged sha\n          persist-credentials: false\n      - name: START", "          persist-credentials: false\n      - name: START"),
     "cleanup-not-given-the-start-outcome": ("START_OUTCOME: ${{ steps.start.outcome }}", "START_OUTCOME: success"),
+    "boxlog-deploy-secrets-not-only-the-deploy-token": ("CF_BOXLOG_DEPLOY_TOKEN: ${{ secrets.CF_BOXLOG_DEPLOY_TOKEN }}", "CF_BOXLOG_DEPLOY_TOKEN: ${{ secrets.CF_BOXLOG_DEPLOY_TOKEN }}\n          X: ${{ secrets.CF_MINT_TOKEN }}"),
+    "deploy-token-outside-boxlog-deploy": ("          CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}\n", "          CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}\n          X: ${{ secrets.CF_BOXLOG_DEPLOY_TOKEN }}\n"),
+    "boxlog-deploy-permissions-not-contents-read": ("    permissions:\n      contents: read\n    outputs:\n      result:", "    permissions:\n      contents: read\n      id-token: write\n    outputs:\n      result:"),
+    "start-does-not-wait-for-boxlog-deploy": ("needs: [gate, approve, boxlog-deploy]", "needs: [gate, approve]"),
+    "boxlog-deploy-npm": ("npm ci --prefix tests/conformance/boxlog/worker --ignore-scripts", "npx" + " wrangler"),   # split: deploy/tests/wrangler-pin-test.sh scans every tracked file
+    "start-runs-npm-or-npx": ("run: python3 -I tests/conformance/round/start.py start", "run: npm ci && python3 -I tests/conformance/round/start.py start"),
+    "start-not-given-the-deploy-result": ("START_BOXLOG_DEPLOY: ${{ needs.boxlog-deploy.outputs.result }}", "START_BOXLOG_DEPLOY: ok"),
     "no-timeout-gate": ("    timeout-minutes: 10\n", ""),
     "kick-collect-start-success": ("needs.start.result == 'success'", "always()"),
     "kick-collect-permissions": ("      actions: write\n", "      actions: write\n      id-token: write\n"),
@@ -158,11 +187,26 @@ for job in ("gate", "approve", "notify", "kick-collect"):
     job_mutations.append((job + "-concurrency", heading, heading + JOB_CONCURRENCY))
 for line in ("    environment: conformance\n", "    env:\n      EXTRA: ${{ secrets.OTHER }}\n"):
     job_mutations.append(("kick-collect-isolation", "  kick-collect:\n", "  kick-collect:\n" + line))
+job_mutations.append(("boxlog-deploy-concurrency", "    timeout-minutes: 15\n    environment: conformance\n    concurrency:\n      group: conformance-round\n      cancel-in-progress: false\n", "    timeout-minutes: 15\n    environment: conformance\n"))
+job_mutations.append(("boxlog-deploy-needs", "needs: [gate, approve]\n    if: ${{ !cancelled() && needs.gate.result == 'success' && (needs.approve.result == 'success' || needs.approve.result == 'skipped') }}\n    runs-on: ubuntu-latest\n    timeout-minutes: 15", "needs: [gate]\n    if: ${{ !cancelled() && needs.gate.result == 'success' && (needs.approve.result == 'success' || needs.approve.result == 'skipped') }}\n    runs-on: ubuntu-latest\n    timeout-minutes: 15"))
 job_mutations.append(("kick-collect-dispatch", "conformance-collect.yml/dispatches", "conformance-start.yml/dispatches"))
 for rule, a, b in [(rule, a, b) for rule, (a, b) in mutations.items()] + job_mutations:
     ok = a in text
     check("mutation %s: the needle exists in the workflow" % rule, ok)
     if ok:
         check("mutation %s: the rule goes red" % rule, rule in problems(text.replace(a, b)))
+_pins = os.path.join(HERE, "secret_pins.json")
+
+
+def pin_problems(text, pins):
+    """Every secret the workflow passes has a pin in secret_pins.json, the deploy token too (a missing pin must fail, not print a note)."""
+    names = set(re.findall(r"secrets\.([A-Z0-9_]+)", text)) - {"GITHUB_TOKEN"}
+    return ["no-pin-for-" + n for n in sorted(names) if not pins.get(n)]
+
+
+_pj = json.load(open(_pins))
+check("every secret the workflow passes has a pin, the deploy token included" + (": " + ", ".join(pin_problems(text, _pj)) if pin_problems(text, _pj) else ""), not pin_problems(text, _pj))
+check("mutation: the deploy token without its pin goes red", pin_problems(text, {k: v for k, v in _pj.items() if k != DEPLOY_SECRET}) == ["no-pin-for-" + DEPLOY_SECRET])
+check("mutation: a deploy token with an empty pin list goes red", pin_problems(text, dict(_pj, **{DEPLOY_SECRET: []})) == ["no-pin-for-" + DEPLOY_SECRET])
 print("\n%s: %d failed" % ("FAILED" if FAILS else "all passed", len(FAILS)))
 sys.exit(1 if FAILS else 0)
