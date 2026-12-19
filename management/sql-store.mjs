@@ -8,6 +8,9 @@ export function authStore(query) {
       );
       if (rows.length !== 1) return null;
       const token = rows[0];
+      if (!['tenant', 'principal', 'expires_at', 'revoked_at'].every(key => Object.hasOwn(token, key))) {
+        throw new Error('Invalid token row');
+      }
       const grants = await query(
         'SELECT site, action FROM grants WHERE tenant = ? AND principal = ?',
         [token.tenant, token.principal],
