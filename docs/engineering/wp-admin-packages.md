@@ -1,0 +1,93 @@
+# Deploy packages from wp-admin
+
+Epic [#3242](https://github.com/skyphusion-labs/pagefeather/issues/3242) adds a
+site-scoped deployment request to WordPress. The running site stays code-locked.
+The CLI owns deployment. The management API owns authorization and operation
+tracking. The MU plugin presents the request and its status.
+
+## Current build path
+
+[build.sh](../../runtime/build.sh) downloads WordPress with a pinned SHA-1 and
+WooCommerce with a pinned SHA-256. [fetch.sh](../../tests/plugins/fetch.sh)
+uses the slug, version and SHA-256 in the plugin and theme pin lists. The
+[content importer](../../deploy/import/content.sh) copies named custom packages
+from a local wp-content tree. It refuses unsafe names and links. Uploads and
+database drop-ins are outside that import.
+
+The build writes site.zip and initializes an empty opcache.zip. The
+[OPcache build](../../runtime/opcache.sh) boots local workerd, primes the cache
+and checks the resulting archive. The split and remote pack tools produce
+additional assets from the same build. Keep those assets together. The engine
+has its own [lock](../../runtime/engine.lock) and can be reused when its version
+and hashes match. Package changes require new site files and matching cache
+artifacts. Reusing arbitrary cache files can run old code.
+
+WfP records inputs and the custom content tree under private per-site storage
+using [build_inputs.py](../../deploy/wfp/build_inputs.py). It also records site
+settings separately. These records do not establish that every older site has
+all original inputs. Enrollment must check for missing inputs and request
+operator-supplied originals when needed. Never infer a complete manifest from
+the currently active plugin list.
+
+## Proposed contract
+
+Extend the existing site record with a versioned manifest reference. Record the
+base release and engine hashes, WordPress version, build settings, database
+reference, hosting target, package type, slug, version, SHA-256, private source
+reference and theme dependencies. Store credential references only. Record the
+base revision, candidate digest, previous verified release and operation IDs.
+Keep immutable revisions and update the current reference after live verification.
+Use the existing operation service for history and retries.
+
+The API grants one short-lived upload to a server-selected private R2 object.
+The validation service checks archive limits and identity and computes the
+digest. The builder verifies the bytes again. It receives no production database
+or deployment credentials. The operator controls enrollment and revocation.
+A dedicated WordPress capability and nonce protect the UI request. A site
+credential alone must not authorize unrestricted deployments.
+
+Build a candidate from the full base manifest plus the reviewed changes. Refuse
+a stale base. Serialize deployment per site and deduplicate submissions. The
+CLI checks the candidate digest and preserves existing bindings and data.
+Record success only after checking the serving release. Report partial and
+unknown outcomes separately. Keep the last verified release for recovery through
+the management service if wp-admin cannot load. Code rollback cannot undo
+database migrations. Require a backup and an explicit recovery plan when
+migration effects are unknown.
+
+## Execution and targets
+
+The existing [hosted build](../../.github/workflows/opcache-build.yml) uses
+GitHub-hosted runners. The scripts need shell tools, Python, zip and local
+workerd. A permanent server is unnecessary. A disposable container can provide
+stronger isolation, but its startup, memory, cost and build time need measurement
+against the hosted runner. A runner needs narrowly scoped artifact access.
+Deployment credentials belong only to the deployment step. Record cold and
+warm build times, peak memory, artifact sizes and costs before choosing a target.
+
+The npm CLI consumes a pinned release bundle or a local bundle through
+[standalone provisioning](../../deploy/provision/standalone.mjs). Local
+bundles must include matching remote packs when used. Standalone SQLite uses a
+Durable Object, MySQL uses Hyperdrive, and WfP uses dispatch namespace bindings
+and site records. Each target needs a separate deployment and recovery test.
+The one-click manager and shell deploy paths need separate verification before
+claiming support. Start with one disposable Cloudflare site.
+
+## Delivery order
+
+- [#3243](https://github.com/skyphusion-labs/pagefeather/issues/3243) reviews
+  trust boundaries before security-sensitive implementation.
+- [#3244](https://github.com/skyphusion-labs/pagefeather/issues/3244) records
+  complete inputs. [#3245](https://github.com/skyphusion-labs/pagefeather/issues/3245)
+  stages and validates packages.
+- [#3246](https://github.com/skyphusion-labs/pagefeather/issues/3246) builds
+  candidates. [#3247](https://github.com/skyphusion-labs/pagefeather/issues/3247)
+  adds CLI operations after the unified grammar and result contract.
+- [#3248](https://github.com/skyphusion-labs/pagefeather/issues/3248) adds
+  the UI through the shared API. [#3249](https://github.com/skyphusion-labs/pagefeather/issues/3249)
+  proves recovery and records the support matrix.
+
+Reuse #3229 for authorization, #3230 for command metadata, #3231 for grants,
+#3232 for isolated CLI execution, #3233 for operation tracking and #3234 for
+REST. The console in #3237 can provide a recovery interface. WordPress.org
+discovery follows the ZIP milestone and uses the same pinned pipeline.
