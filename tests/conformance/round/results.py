@@ -361,6 +361,8 @@ def open_pr(api, out, files, base="main", now_tag="0"):
             raise ValueError("LATENCY_BAD")
     if "failures" in out and failures_incomplete(out["failures"]):
         raise ValueError("FAILURES_INCOMPLETE")   # no PR is opened with a partial file (#3215)
+    if "failures" in out and not fail_paths:
+        raise ValueError("FAILURES_BAD")   # the artifact names failing tests and the file is not among the files: refused before any API call (#3219)
     if fail_paths:   # the file must be exactly the one the validated names render to
         if "failures" not in out:
             raise ValueError("FAILURES_BAD")

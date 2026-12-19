@@ -241,6 +241,15 @@ class PrJob(unittest.TestCase):
         self.assertEqual(str(c.exception), "FAILURES_BAD")
         self.assertEqual(api.calls, [])
 
+    def test_an_artifact_with_failures_and_no_file_in_the_files_is_refused_before_any_api_call(self):
+        out = self.good()
+        for files in ({}, {"docs/results.md": "x"}):
+            api = __import__("fakes").FakeGitApi()
+            with self.assertRaises(ValueError) as c:
+                R.open_pr(api, out, files)
+            self.assertEqual(str(c.exception), "FAILURES_BAD")
+            self.assertEqual(api.calls, [])
+
     def test_the_path_check_refuses_every_other_path(self):
         out = self.good()
         path, text = R.failures_file(out)
