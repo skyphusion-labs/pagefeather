@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""deploy.py against fakes (pagefeather #3322, ernst TM-BS1219 N4, N13). python3 -I tests/conformance/boxlog/deploy_test.py"""
+import io
+import json
+import os
+import sys
+import tempfile
+from contextlib import redirect_stdout
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+import deploy as D  # noqa: E402
+import pins  # noqa: E402
+
+TOKEN = "t0ken-" + "q" * 34
+TMP = tempfile.mkdtemp(prefix="boxlog-deploy-test-")
+PINS = os.path.join(TMP, "pins.json")
+json.dump({D.SECRET: [pins.pin_of(D.SECRET, TOKEN)]}, open(PINS, "w"))
+BUNDLE = b"export default {};\n"
+FAILS = []
+
+
+def check(label, cond):
+    print(("ok   " if cond else "FAIL ") + label)
+    if not cond:
+        FAILS.append(label)
+
+
+class Fake:
+    def __init__(self, dry=0, dep=0, status=200, body=BUNDLE, write=True):
+        self.calls, self.dry, self.dep, self.status, self.body, self.write, self.envs = [], dry, dep, status, body, write, []
+
+    def wrangler(self, args, env):
+        self.calls.append(args)
+        self.envs.append(env)
+        if "--dry-run" in args:
+            if self.write:
+                open(os.path.join(args[3], "index.js"), "wb").write(BUNDLE)
+            return self.dry
+        return self.dep
+
+    def get(self, url, token):
+        self.calls.append(["GET", url])
+        return self.status, self.body
+
+
+def go(f, environ=None, pins_path=PINS):
+    return D.deploy({"PATH": "/usr/bin", "HOME": "/h", D.SECRET: TOKEN} if environ is None else environ, f.wrangler, f.get, pins_path, TMP)
+
+
+f = Fake()
+check("a good deploy reads back the same bytes: ok", go(f) == ("ok", "BOXLOG_DEPLOYED"))
+check("it builds, then deploys, then reads the script of the constant account and name",
+      [c[0:2] for c in f.calls][:2] == [["deploy", "--dry-run"], ["deploy"]] and f.calls[-1] == ["GET", "https://api.cloudflare.com/client/v4/accounts/%s/workers/scripts/%s/content/v2" % (D.C.ACCOUNT, D.C.SCRIPT)])
+check("wrangler gets the token and the constant account and no other secret-shaped variable",
+      all(set(e) <= {"PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "WRANGLER_SEND_METRICS", "CI", "NO_COLOR"} and e["CLOUDFLARE_ACCOUNT_ID"] == D.C.ACCOUNT for e in f.envs))
+for label, fk, want in (("a build failure", Fake(dry=1), "build"), ("a missing bundle", Fake(write=False), "build"), ("a deploy failure", Fake(dep=1), "deploy"),
+                        ("a read-back that is not 200", Fake(status=404), "readback"), ("a read-back of other bytes (an older Worker)", Fake(body=b"old"), "readback"),
+                        ("a read-back of an empty body", Fake(body=b""), "readback")):
+    r = go(fk)
+    check("%s is failed, not an exception, and names its step" % label, r == ("failed", "BOXLOG_DEPLOY_FAILED:" + want))
+check("a failed build never reaches the deploy", len([c for c in (lambda x: (go(x), x.calls)[1])(Fake(dry=1)) if c == ["deploy"]]) == 0)
+for label, environ in (("a missing token", {"PATH": "/usr/bin"}), ("an empty token", {D.SECRET: ""}), ("a token that is not pinned", {D.SECRET: TOKEN + "x"})):
+    fk = Fake()
+    check("%s is failed at the pin, before wrangler and before any call" % label, go(fk, environ) == ("failed", "BOXLOG_DEPLOY_FAILED:pin") and fk.calls == [])
+fk = Fake()
+check("no pin file entry is failed at the pin (the lead adds the pin when it mints)", go(fk, pins_path=os.path.join(TMP, "nope.json")) == ("failed", "BOXLOG_DEPLOY_FAILED:pin") and fk.calls == [])
+buf = io.StringIO()
+os.environ[D.SECRET] = "x"
+out_file = os.path.join(TMP, "out")
+os.environ["GITHUB_OUTPUT"] = out_file
+with redirect_stdout(buf):
+    rc = D.main()
+check("main exits 0 on a failed deploy (the round goes on) and writes result=failed", rc == 0 and open(out_file).read() == "result=failed\n")
+check("what main prints holds no token", TOKEN not in buf.getvalue() and "x" * 3 not in buf.getvalue().replace("boxlog", ""))
+print("\n%s: %d failed" % ("FAILED" if FAILS else "all passed", len(FAILS)))
+sys.exit(1 if FAILS else 0)

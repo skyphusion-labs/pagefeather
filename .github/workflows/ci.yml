@@ -956,6 +956,11 @@ jobs:
           python3 -I tests/conformance/upgrade-check-test.py
           python3 -I tests/conformance/broker/run_tests.py
           python3 -I tests/conformance/broker/broker.py --selftest
+          npm ci --prefix tests/conformance/boxlog/worker --ignore-scripts --no-audit --no-fund
+          npm --prefix tests/conformance/boxlog/worker run typecheck
+          node --test tests/conformance/boxlog/worker/tests/worker.test.mjs
+          python3 -I tests/conformance/boxlog/worker_static_test.py
+          python3 -I tests/conformance/boxlog/deploy_test.py
           python3 -I tests/conformance/preflight-test.py
           python3 -I tests/conformance/round/plan_test.py
           python3 -I tests/conformance/round/sha_test.py
