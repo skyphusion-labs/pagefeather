@@ -12,7 +12,7 @@ You build WordPress sites and you are tired of looking after a server. Pagefeath
 
 | Platform | Status | Start |
 | --- | --- | --- |
-| **Cloudflare Workers** | **Supported.** Released (0.5.0), and measured against stock WordPress with the official test suites. | [Install on Cloudflare](#install-on-cloudflare-the-supported-path) |
+| **Cloudflare Workers** | **Supported.** Released (0.6.0), and measured against stock WordPress with the official test suites. | [Install on Cloudflare](#install-on-cloudflare-the-supported-path) |
 | **Bunny.net Edge Scripting** | **Preview.** On `main`; the `pagefeather bunny` command installs a site | [Guide](deploy/bunny/README.md) |
 | **Azion Functions** | **Preview.** On `main`; the `pagefeather azion` command installs a site | [CLI](deploy/azion/README.md) |
 | **Wasmer Edge (WASIX)** | **Research.** On `main` | [Guide](research/wasmer-edge/README.md) |
@@ -55,16 +55,17 @@ This is pre-alpha. Some parts are measured and solid, some are still being built
 
 We run the official WordPress and WooCommerce test suites against every supported way of running a site on Cloudflare, and against stock WordPress with the same versions. The goal is to match stock. CI builds this table from the [measured results](docs/results.md), so it cannot drift.
 
-<!-- conformance:begin run=#2068:stock,rc1212-b11,rc1212-b12,rc1212-b13 -->
+<!-- conformance:begin run=#3133:stock,rc1212-b11,rc1212-b12,rc1212-b13 -->
 | Tier | Plan | WordPress | WooCommerce | WooCommerce REST API | Failures by class, our open bugs |
 | --- | --- | --- | --- | --- | --- |
-| stock | stock wp-env (Docker, WP 7.1.5), no Pagefeather | 22 of 22 | 224 of 229 | 211 of 214 | reference |
+| stock | stock wp-env (Docker, WP 7.2), no Pagefeather | 118 of 118 | 218 of 229 | 211 of 214 | reference |
 | approach A | Paid (approach A, Hyperdrive, Azure eastus) | 19 of 22 | 193 of 229 | 214 of 214 | 6 suite; 31 latency; 2 unexplained |
 | WfP kind a | Paid (WfP, kind a, Azure eastus) | 22 of 22 | 192 of 229 | 214 of 214 | 5 suite; 28 latency; 1 unexplained |
 | WfP b-dosql | Paid (WfP, b-dosql, built-in Durable Object SQLite) | 19 of 22 | 171 of 229 | 239 of 244 | 9 suite; 40 latency; 7 unexplained; [#2089](https://github.com/skyphusion-labs/pagefeather/issues/2089), [#1572](https://github.com/skyphusion-labs/pagefeather/issues/1572), [#1022](https://github.com/skyphusion-labs/pagefeather/issues/1022), [#1570](https://github.com/skyphusion-labs/pagefeather/issues/1570) |
 
+Not like for like, WordPress: the totals differ (stock 118; approach A 22; WfP kind a 22; WfP b-dosql 22), so the counts in that column are not comparable.
 Not like for like, WooCommerce REST API: the totals differ (stock 214; approach A 214; WfP kind a 214; WfP b-dosql 244), so the counts in that column are not comparable.
-Passed tests of expected, per suite. Stock: run #2068, 2026-12-09; Pagefeather: run rc1212-b11, 2026-12-13, build 5c54b93d; Pagefeather: run rc1212-b12, 2026-12-13, build 5c54b93d; Pagefeather: run rc1212-b13, 2026-12-13, build 5c54b93d. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/rc1212/README.md).
+Passed tests of expected, per suite. Stock: run #3133, 2026-12-19; Pagefeather: run rc1212-b11, 2026-12-13, build 5c54b93d; Pagefeather: run rc1212-b12, 2026-12-13, build 5c54b93d; Pagefeather: run rc1212-b13, 2026-12-13, build 5c54b93d. Every row and its command: [results](docs/results.md). Why each test failed: [classification](docs/results-raw/rc1212/README.md).
 <!-- conformance:end -->
 
 c1 (the container path) was not run: `tests/conformance/box-job.sh` has no c1 kind ([#2489](https://github.com/skyphusion-labs/pagefeather/issues/2489)).

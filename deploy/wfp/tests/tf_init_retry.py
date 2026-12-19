@@ -46,6 +46,17 @@ def transient(text):
     return not DENY.search(t) and bool(DOOR.search(t)) and bool(CAUSE.search(t))
 
 
+def base_env():
+    """The base child env of a test's `terraform init` (#3093): PATH, HOME and TMPDIR, plus TF_CLI_CONFIG_FILE when it is set and not empty.
+    The CI warm step (deploy/tests/tf-warm-cache.sh) writes the provider mirror there; without it init downloads from github.com on a
+    cache hit. This is the ONE place that decides which variables reach terraform; each test sets BASE_ENV = base_env().
+    (TF_PLUGIN_CACHE_DIR is not passed: ci.yml does not set it, and each test sets its own.)"""
+    e = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
+    if os.environ.get("TF_CLI_CONFIG_FILE"):
+        e["TF_CLI_CONFIG_FILE"] = os.environ["TF_CLI_CONFIG_FILE"]
+    return e
+
+
 def bound_int(name, default, lo, hi):
     """The integer in the environment variable NAME, clamped to lo..hi; the default when it is unset or not a plain integer."""
     v = os.environ.get(name, "")

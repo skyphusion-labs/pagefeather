@@ -424,10 +424,12 @@ jobs:
         run: bash tests/ci/hashicorp-retry-test.sh
       - name: Fetches from github.com retry, bounded, and a real failure still fails (#3084)
         # runtime/tests/git-clone-retry-test.sh: a stub git drops the first clones; the clone passes after the retries, fails after the last one, and leaves nothing half-made.
+        # deploy/tests/tf-init-limit-wired-test.sh (#3140): the warm step, the lock test and deploy/lib/tf-init.sh run each try under a per-try time limit.
         # deploy/wfp/tests/tf-init-retry-test.py: the terraform init of the WfP reference tests retries a registry or network failure only, and each test runs init through it.
         run: |
           bash runtime/tests/git-clone-retry-test.sh
           bash deploy/tests/retry-bounded-test.sh
+          bash deploy/tests/tf-init-limit-wired-test.sh
           python3 -I deploy/wfp/tests/tf-init-retry-test.py
       - name: PHP syntax
         run: for f in runtime/php/*.php runtime/tests/*.php deploy/import/*.php; do php -l "$f"; done
@@ -2262,6 +2264,13 @@ jobs:
           node tests/package/main-guard-test.mjs
           node tests/package/standalone-test.mjs
           node tests/package/mutations-test.mjs
+      # pagefeather#3153: the golden record of the npx command surface, and every `npx pagefeather` docs line read against the dispatch.
+      # Both run offline with fetch and child_process stubbed. Each goes red by hand edit (tests/package/mutations-test.mjs lists the mutants).
+      - name: pagefeather npm package, command surface golden record and docs command lines (pagefeather#3153)
+        run: |
+          set -euo pipefail
+          node tests/package/cli-golden-test.mjs
+          node tests/package/cli-docs-test.mjs
       # secret-scan.sh is a git grep over tracked files and cannot see the tarball. This unpacks `npm pack` output and scans the files in it.
       - name: pagefeather npm package, tarball secret scan, with its negative control (pagefeather#2003)
         run: |

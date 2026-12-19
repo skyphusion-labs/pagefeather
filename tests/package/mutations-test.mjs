@@ -31,7 +31,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs']) {
+for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -41,6 +41,11 @@ for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs',
 mutant('aws is no longer marked inPackage in provider-caps.mjs', 'shell-test.mjs', [['deploy/provision/provider-caps.mjs', "['aws', Object.freeze({ sqlMode: '', triggers: true, inPackage: true })]", "['aws', Object.freeze({ sqlMode: '', triggers: true, inPackage: false })]"]]);
 mutant('vultr is marked inPackage', 'shell-test.mjs', [['deploy/provision/provider-caps.mjs', "['vultr', Object.freeze({ sqlMode: '', triggers: true, inPackage: false })]", "['vultr', Object.freeze({ sqlMode: '', triggers: true, inPackage: true })]"]]);
 mutant('wfp site no longer splits --flag=value', 'shell-test.mjs', [['deploy/provision/cli.mjs', "const eq = a.startsWith('--') ? a.indexOf('=') : -1;\n  if (eq > 0) {\n    inline", "const eq = -1;\n  if (eq > 0) {\n    inline"]]);
+
+// pagefeather#3153: the command surface is frozen by a golden record, and the docs command lines are read against the dispatch
+mutant('a changed refusal text of the dispatcher (golden record)', 'cli-golden-test.mjs', [['bin/shell.mjs', 'unknown command ${JSON', 'unknown cmd ${JSON']]);
+mutant('a dropped subcommand (golden record)', 'cli-golden-test.mjs', [['bin/shell.mjs', "  wasmer: {\n    about: 'operate a private experimental Wasmer Edge site',", "  wasmer2: {\n    about: 'operate a private experimental Wasmer Edge site',"]]);
+mutant('a renamed subcommand that the docs name (docs command lines)', 'cli-docs-test.mjs', [['bin/shell.mjs', "  onboard: {\n    about:", "  onboard2: {\n    about:"]]);
 
 // ernst #2020: the bin hands setup and teardown scrubbed sinks
 mutant('the bin passes raw sinks to setup and teardown', 'shell-test.mjs', [['bin/shell.mjs', 'out: (m) => out(scrubText(m, env)), err: (m) => err(scrubText(m, env))', 'out, err']]);
