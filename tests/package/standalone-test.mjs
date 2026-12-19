@@ -338,7 +338,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
       && updated.resources.some((r) => r.id === 'pf-sa-mystore-media' && r.action === 'retain'), update.err);
 
   seed(st, 'other', [], WP);
-  const remove = await go(['preview', 'remove', 'blog', '--delete-data', '--json'], st);
+  const remove = await go(['preview', 'remove', 'blog', '--delete-data', '--confirm', 'blog', '--json'], st);
   const removed = remove.out ? JSON.parse(remove.out) : {};
   ok('preview remove reports deletion of SQLite and retains shared media',
     remove.code === 0 && removed.database.action === 'delete'
@@ -348,7 +348,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
     retained.code === 0 && JSON.parse(retained.out).database.action === 'retain'
       && JSON.parse(retained.out).resources.some((r) => r.id === 'pf-sa-mystore-media' && r.action === 'retain'), retained.err);
   const reportFile = join(work, 'preview-existing-report.json'); writeFileSync(reportFile, '{}\n');
-  const reportTaken = await go(['preview', 'remove', 'blog', '--delete-data', '--report', reportFile], st);
+  const reportTaken = await go(['preview', 'remove', 'blog', '--delete-data', '--confirm', 'blog', '--report', reportFile], st);
   ok('preview remove refuses an existing --report path, as remove does', reportTaken.code === 2 && /--report already exists/.test(reportTaken.err), reportTaken.err);
   const refused = await go(['preview', 'remove', 'blog'], st);
   ok('preview remove requires --delete-data for SQLite', refused.code === 2 && /--delete-data/.test(refused.err), refused.err);
@@ -356,7 +356,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const foreign = await go(['preview', 'update', 'unowned'], st);
   const unreadable = makeCf({ tagsFail: true });
   seed(unreadable, 'blog', [sa.TAG], WP);
-  const cannotRead = await go(['preview', 'remove', 'blog', '--delete-data'], unreadable);
+  const cannotRead = await go(['preview', 'remove', 'blog', '--delete-data', '--confirm', 'blog'], unreadable);
   ok('preview rejects foreign or unreadable ownership and makes no writes',
     foreign.code === 2 && cannotRead.code === 2 && st.writes().length === 0 && unreadable.writes().length === 0);
 }
@@ -451,7 +451,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('a settings PATCH that drops the tags is caught by the read back: an error naming the Worker, no silent success', rb.thrown && /did not read back/.test(rb.thrown.message) && /blog/.test(rb.thrown.message) && rb.out === '', `${rb.code} ${rb.thrown && rb.thrown.message}`);
   // the list filter is a cross-check: a disagreement is a refusal
   const dis = makeCf({ filterOmits: true }); seed(dis, 'blog', [sa.TAG], WP); dis.buckets.add('pf-sa-blog-media');
-  const rd = await go(['remove', 'blog', '--delete-data'], dis);
+  const rd = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], dis);
   ok('the settings read says marked but the tag filter omits the Worker: refused, zero DELETE', rd.code === 2 && deletes(dis).length === 0 && /disagree/.test(rd.err), `${rd.code} ${rd.err}`);
   const dis2 = makeCf({ filterAll: true }); seed(dis2, 'blog', [], WP);
   const rd2 = await go(['add', '--kind', 'wp', 'blog'], dis2);
@@ -489,10 +489,10 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const t3 = makeCf({ tagsNull: ['blog'] }); seed(t3, 'blog', [], WP);
   const r3 = await go(['add', '--kind', 'wp', 'blog'], t3);
   ok('T3: listed and its tags unreadable is not absence: add refuses, zero writes', r3.code === 2 && t3.writes().length === 0, `${r3.code} ${r3.err}`);
-  const r3b = await go(['remove', 'blog', '--delete-data'], t3);
+  const r3b = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], t3);
   ok('T3: remove of a Worker whose tags are unreadable refuses, zero DELETE', r3b.code === 2 && deletes(t3).length === 0, `${r3b.code} ${r3b.err}`);
   const t4 = makeCf({ breakOnDelete: true }); seed(t4, 'blog', [sa.TAG], WP); t4.buckets.add('pf-sa-blog-media');
-  const r4 = await go(['remove', 'blog', '--delete-data'], t4);
+  const r4 = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], t4);
   ok('T4: after the Worker delete a settings read that cannot be judged is not "gone": exit 3 and the bucket is not deleted', r4.thrown && r4.thrown.exitCode === 3 && t4.buckets.has('pf-sa-blog-media') && !deletes(t4).some((c) => c.includes('/r2/')), `${r4.code} ${r4.thrown && r4.thrown.message}`);
   const t5 = makeCf();
   const r5 = await go(['add', '--kind', 'wp', 'blog'], t5, { extra: { loadBundle: async () => { t5.tagsFail = true; return bundle(); } } });
@@ -625,24 +625,24 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 // ---- R1: remove and update act only on a marked Worker, read at that moment
 {
   const st = makeCf(); seed(st, 'blog', [], WP);
-  const r = await go(['remove', 'blog', '--delete-data'], st);
+  const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], st);
   ok('remove of an UNMARKED Worker of that name: exit 2, zero DELETE calls, the Worker stays', r.code === 2 && deletes(st).length === 0 && st.scripts.has('blog'), `${r.code} ${deletes(st)}`);
-  const none = makeCf(); const r0 = await go(['remove', 'blog', '--delete-data'], none);
+  const none = makeCf(); const r0 = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], none);
   ok('remove of a name that is not on the account: exit 2, zero DELETE calls', r0.code === 2 && deletes(none).length === 0);
   const flaky = makeCf({ tagsFail: true }); seed(flaky, 'blog', [sa.TAG], WP);
-  const rf = await go(['remove', 'blog', '--delete-data'], flaky);
+  const rf = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], flaky);
   ok('remove when the tags cannot be read: refused, zero DELETE calls', rf.code === 2 && deletes(flaky).length === 0, `${rf.code} ${rf.err}`);
   const race = makeCf({ untag: { name: 'blog', afterReads: 1 } }); seed(race, 'blog', [sa.TAG], WP); race.buckets.add('pf-sa-blog-media');
-  const rr = await go(['remove', 'blog', '--delete-data'], race);
+  const rr = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], race);
   ok('remove: the mark is read AGAIN right before the delete (a mark that vanished in between stops it)', rr.code === 2 && deletes(race).length === 0 && race.scripts.has('blog'), `${rr.code} ${rr.err} ${deletes(race)}`);
   const good = makeCf(); seed(good, 'blog', [sa.TAG], WP); good.buckets.add('pf-sa-blog-media');
-  const rg = await go(['remove', 'blog', '--delete-data'], good);
+  const rg = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], good);
   const firstDel = good.calls.findIndex((c) => c.startsWith('DELETE '));
   const lastTagBefore = good.calls.map((c, i) => [c, i]).filter(([c, i]) => i < firstDel && c.endsWith('/blog/settings')).length;
   ok('remove of a marked Worker: tags read BEFORE the first DELETE, exit 0, Worker and bucket gone', rg.code === 0 && lastTagBefore >= 1 && !good.scripts.has('blog') && !good.buckets.has('pf-sa-blog-media'), `${rg.code} ${rg.err} ${rg.thrown && rg.thrown.message}`);
   ok('remove --delete-data of b-dosql sends a plain DELETE, never force (measured: it succeeds unforced when the class is unshared)', good.calls.some((c) => c === `DELETE /accounts/${ACCT}/workers/scripts/blog`) && !good.calls.some((c) => c.includes('force')));
   const sh = makeCf({ doShared: ['blog'] }); seed(sh, 'blog', [sa.TAG], WP); sh.buckets.add('pf-sa-blog-media');
-  const rsh = await go(['remove', 'blog', '--delete-data'], sh);
+  const rsh = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], sh);
   ok('a DELETE answered 403 code 10064 (another Worker binds the Durable Object class): refused naming the sharing, never forced, nothing deleted', rsh.code === 2 && /10064/.test(rsh.err) && /another Worker binds/.test(rsh.err) && sh.scripts.has('blog') && sh.buckets.has('pf-sa-blog-media') && !sh.calls.some((c) => c.includes('force')) && deletes(sh).length === 1, `${rsh.code} ${rsh.err} ${deletes(sh)}`);
   const u = makeCf(); seed(u, 'blog', [], WP);
   const ru = await go(['update', 'blog'], u);
@@ -675,7 +675,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   cf.buckets.add('pf-sa-blog-media');
   seed(cf, 'other', [], [{ type: 'r2_bucket', name: 'MEDIA', bucket_name: 'pf-sa-blog-media' }]);
   const report = join(work, 'removal.json');
-  const removed = await go(['remove', 'blog', '--delete-data', '--report', report], cf);
+  const removed = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog', '--report', report], cf);
   ok('remove reports partial progress with a saved read-only follow-up',
     removed.code === 3 && existsSync(report) && removed.err.includes('worker remove-status blog') && !cf.scripts.has('blog'));
   const before = cf.writes().length;
@@ -722,7 +722,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('remove of b-dosql without --delete-data: exit 2, names --delete-data, zero DELETE, the Worker stays', r.code === 2 && /--delete-data/.test(r.err) && deletes(st).length === 0 && st.scripts.has('blog'), `${r.code} ${r.err}`);
   // F1: a Worker with the PhpRuntime class AND a Hyperdrive binding is neither kind add makes: refused, never read as approach A
   const both = [...WP, { type: 'hyperdrive', name: 'HD2', id: HD }];
-  for (const args of [['remove', 'blog'], ['remove', 'blog', '--delete-data'], ['update', 'blog']]) {
+  for (const args of [['remove', 'blog'], ['remove', 'blog', '--delete-data', '--confirm', 'blog'], ['update', 'blog']]) {
     const b = makeCf(); seed(b, 'blog', [sa.TAG], both); b.buckets.add('pf-sa-blog-media');
     const rb = await go(args, b);
     ok(`${args.join(' ')} of a Worker with the PhpRuntime class and a Hyperdrive binding: exit 2, zero DELETE, zero writes`, rb.code === 2 && deletes(b).length === 0 && b.writes().length === 0 && b.scripts.has('blog'), `${rb.code} ${rb.err} ${b.writes()}`);
@@ -733,32 +733,32 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
 // ---- R3, R7: what remove deletes besides the Worker is proven first, and what stays is reported with its id and exit 3
 {
   const st = makeCf(); seed(st, 'blog', [sa.TAG], WP); st.buckets.add('pf-sa-blog-media'); seed(st, 'other', [], [{ type: 'r2_bucket', name: 'X', bucket_name: 'pf-sa-blog-media' }]);
-  const r = await go(['remove', 'blog', '--delete-data'], st);
+  const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], st);
   ok('a bucket another script binds is kept, reported with its name, exit 3 (the Worker is still deleted)', r.code === 3 && st.buckets.has('pf-sa-blog-media') && !st.scripts.has('blog') && /LEFT BEHIND: R2 bucket pf-sa-blog-media.*by hand: wrangler r2 bucket delete pf-sa-blog-media/.test(r.err), `${r.code} ${r.err}`);
   const odd = makeCf(); seed(odd, 'blog', [sa.TAG], [WP[0], { type: 'r2_bucket', name: 'MEDIA', bucket_name: 'someone-elses-bucket' }]); odd.buckets.add('someone-elses-bucket');
-  const ro = await go(['remove', 'blog', '--delete-data'], odd);
+  const ro = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], odd);
   ok('a bucket that is not the one pagefeather made for this name is never deleted (not built from the argument either)', ro.code === 3 && odd.buckets.has('someone-elses-bucket') && !deletes(odd).some((c) => c.includes('someone-elses-bucket')), `${ro.code} ${ro.err}`);
   const kvA = 'kv' + '1'.padStart(30, '0');
   const kt = makeCf(); seed(kt, 'mystore', [sa.TAG], A); kt.kvs.set(kvA, 'someone-elses-cache');
   const rk = await go(['remove', 'mystore'], kt);
   ok('a KV namespace whose title is not the one made for this site is kept, reported, exit 3 (R3 title proof)', rk.code === 3 && kt.kvs.has(kvA) && !deletes(kt).some((c) => c.includes('/storage/kv/')) && /LEFT BEHIND: KV namespace/.test(rk.err), `${rk.code} ${rk.err}`);
   const ru = makeCf({ unreadable: ['other'] }); seed(ru, 'blog', [sa.TAG], WP); ru.buckets.add('pf-sa-blog-media'); seed(ru, 'other', [], []);
-  const rru = await go(['remove', 'blog', '--delete-data'], ru);
+  const rru = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], ru);
   ok('another script whose bindings cannot be read counts as sharing: the bucket is kept, exit 3 (R3)', rru.code === 3 && ru.buckets.has('pf-sa-blog-media') && !deletes(ru).some((c) => c.includes('/r2/')) && /could not be read/.test(rru.err), `${rru.code} ${rru.err}`);
   const missing = makeCf({ delete404: true });
   seed(missing, 'blog', [sa.TAG], [...WP, A[2]]);
   missing.buckets.add('pf-sa-blog-media');
   missing.kvs.set(kvA, 'pf-sa-blog-oc');
-  const rm = await go(['remove', 'blog', '--delete-data'], missing);
+  const rm = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], missing);
   ok('a Worker DELETE 404 stops with exit 3 and sends no data DELETE', (rm.thrown?.exitCode ?? rm.code) === 3 && deletes(missing).length === 1 && missing.buckets.has('pf-sa-blog-media') && missing.kvs.has(kvA) && !rm.out.includes('database went with it'), JSON.stringify(deletes(missing)));
   const stuck = makeCf({ deleteStuck: true }); seed(stuck, 'blog', [sa.TAG], WP);
-  const rs = await go(['remove', 'blog', '--delete-data'], stuck);
+  const rs = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], stuck);
   ok('a Worker that does not read back gone: an error with exit code 3, and no data delete', rs.thrown && rs.thrown.exitCode === 3 && /did not read back gone/.test(rs.thrown.message) && deletes(stuck).length === 1, `${rs.code} ${rs.thrown && rs.thrown.message}`);
   const a = makeCf(); seed(a, 'mystore', [sa.TAG], A); a.buckets.add('pf-sa-mystore-media'); a.kvs.set('kv' + '1'.padStart(30, '0'), 'pf-sa-mystore-oc');
   const ra = await go(['remove', 'mystore'], a);
   ok('remove of approach A: Worker and KV cache deleted, media bucket kept by design, exit 0, the database is named as untouched', ra.code === 0 && !a.scripts.has('mystore') && a.kvs.size === 0 && a.buckets.has('pf-sa-mystore-media') && /Hyperdrive config and the MySQL database/.test(ra.err), `${ra.code} ${ra.err}`);
   const a2 = makeCf(); seed(a2, 'mystore', [sa.TAG], A);
-  const ra2 = await go(['remove', 'mystore', '--delete-data'], a2);
+  const ra2 = await go(['remove', 'mystore', '--delete-data', '--confirm', 'mystore'], a2);
   ok('remove --delete-data of approach A is refused before any delete (the database is not this command\'s)', ra2.code === 2 && deletes(a2).length === 0);
 }
 
@@ -1379,7 +1379,7 @@ for (const [kind, inventory] of [
   seed(cf, 'blog', [sa.TAG], WP);
   if (inventory.listPages) seed(cf, 'other', [], [{ type: 'r2_bucket', name: 'ALIAS', bucket_name: 'pf-sa-blog-media' }]);
   cf.buckets.add('pf-sa-blog-media');
-  const result = await go(['remove', 'blog', '--delete-data'], cf);
+  const result = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
   ok(`worker remove retains media when sharing is found or unproven in ${kind}`,
     result.code === 3 && cf.buckets.has('pf-sa-blog-media') && !deletes(cf).some((line) => line.includes('/r2/')), result.err);
 }
@@ -1401,7 +1401,7 @@ for (const [kind, inventory] of [
   const second = await go(args, cf);
   ok('worker add retries using the same R2 bucket and completes once', second.code === 0 && cf.buckets.size === 1
     && cf.scripts.get('blog')?.bindings.find((b) => b.name === 'MEDIA')?.bucket_name === bucket && !existsSync(stateFile), second.err);
-  const removed = await go(['remove', 'blog', '--delete-data'], cf);
+  const removed = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
   ok('worker remove recognizes and cleans up the resources recorded on the resumed Worker',
     removed.code === 0 && cf.buckets.size === 0 && cf.kvs.size === 0, removed.err);
 }

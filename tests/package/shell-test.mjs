@@ -262,7 +262,7 @@ const go = async (argv, env = {}, subcommands) => {
   const bundle = mkdtempSync(join(tmpdir(), 'pf-bundle-'));
   writeFileSync(join(bundle, 'index.js'), 'export default {};\n');
   env.BDOSQL_BUNDLE_DIR = bundle;
-  const argvs = [['add', '--kind', 'wp', 'blog'], ['remove', 'blog', '--delete-data'], ['update', 'blog'], ['hostname', 'add', 'blog', '--domain', 'shop.example.com', '--mode', 'delegated']];
+  const argvs = [['add', '--kind', 'wp', 'blog'], ['remove', 'blog', '--delete-data', '--confirm', 'blog'], ['update', 'blog'], ['hostname', 'add', 'blog', '--domain', 'shop.example.com', '--mode', 'delegated']];
   const realFetch = globalThis.fetch, realErr = console.error;
   try {
     for (const argv of argvs) {
@@ -497,7 +497,7 @@ const go = async (argv, env = {}, subcommands) => {
   };
   const cases = [
     ['site remove (dry run)', ['remove', 'acme'], (w, o) => o.startsWith('threw: site remove: stopped before deleting data') && w === ''],
-    ['site remove --delete-data', ['remove', 'acme', '--delete-data'], (w, o) => /DELETE .*scripts\/site-acme/.test(w) && o === 'ok'],
+    ['site remove --delete-data', ['remove', 'acme', '--delete-data', '--confirm', 'acme'], (w, o) => /DELETE .*scripts\/site-acme/.test(w) && o === 'ok'],
     ['site update', ['update', 'acme'], (w, o) => /PUT .*scripts\/site-acme/.test(w) && o === 'ok'],
     ['site hostname add --domain', ['hostname', 'add', 'acme', '--domain', 'shop.customer.com', '--mode', 'delegated'], (w, o) => /POST .*custom_hostnames/.test(w) && o === 'ok'],
   ];

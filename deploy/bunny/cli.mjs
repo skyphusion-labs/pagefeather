@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineEdge, refuse, runEdge, spawnChild } from '../provision/edge-adapter.mjs';
+import { decideRemove } from '../provision/remove-rule.mjs';
 
 export const USAGE = 'usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>\n'
   + '         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]\n'
@@ -13,7 +15,7 @@ export const USAGE = 'usage: pagefeather bunny add --kind mysql|sqlite <run-dir>
   + '       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]\n'
   + '       pagefeather bunny rollback <run-dir> --bunny-key-file <file>\n'
   + '       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]\n'
-  + '       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]\n\n'
+  + '       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data --confirm <site-in-run.json>) [--source <checkout>] [--qstash-token-file <file>]\n\n'
   + 'Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.\n'
   + 'Add installs WordPress by default. Use a fresh private run path and keep it for removal.\n'
   + 'Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.';
@@ -44,7 +46,7 @@ const addOptions = {
   snapshot: { type: 'boolean' },
   woocommerce: { type: 'boolean' },
 };
-const removeOptions = { ...shared, 'delete-data': { type: 'boolean' }, 'keep-data': { type: 'boolean' } };
+const removeOptions = { ...shared, 'delete-data': { type: 'boolean' }, 'keep-data': { type: 'boolean' }, confirm: { type: 'string' } };
 
 // The installer reads credentials from files. Pass only local tool and network settings to it.
 const TOOL_ENV = [
@@ -67,7 +69,7 @@ const verb = (action, options, extend) => ({
       if (!values.assets) refuse(USAGE);
       installerArgs.push('--assets', resolve(values.assets));
     }
-    extend(values, installerArgs);
+    extend(values, installerArgs, resolve(positionals[0]));
 
     const { root, script } = await site.requireCheckout();
     const childEnv = Object.fromEntries(TOOL_ENV.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
@@ -118,11 +120,18 @@ const edge = defineEdge({
       if (!values.woocommerce) installerArgs.push('--wordpress-only');
     }),
     remove: {
-      ...verb('down', removeOptions, (values, installerArgs) => {
-        if (Boolean(values['delete-data']) === Boolean(values['keep-data'])) {
-          refuse('Bunny remove requires exactly one of --keep-data or --delete-data.');
+      ...verb('down', removeOptions, (values, installerArgs, runDir) => {
+        // The site is the name in the run dir ledger (run.json), not the path the operator typed (two run dirs can share a last segment).
+        // It is read only when a delete is asked for, after the flag structure is checked, and its absence is a refusal before any spawn.
+        const del = Boolean(values['delete-data']), keep = Boolean(values['keep-data']);
+        let site = null;
+        if (del && !keep) {
+          try { site = JSON.parse(readFileSync(resolve(runDir, 'run.json'), 'utf8')).name; } catch { site = null; }
+          if (typeof site !== 'string' || site === '') refuse('Bunny remove: this run directory has no run.json with a site name, so --confirm cannot be checked. Nothing was changed.');
         }
-        if (values['keep-data']) installerArgs.push('--keep-data');
+        const mode = decideRemove({ label: 'Bunny remove', site, keep, del, confirm: values.confirm,
+          example: `pagefeather bunny remove <run-dir> --delete-data --confirm ${site ?? '<site>'}`, refuse });
+        if (mode === 'keep') installerArgs.push('--keep-data');
       }),
       deletes: true,
     },

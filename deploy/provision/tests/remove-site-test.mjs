@@ -124,7 +124,7 @@ const at = (calls, s) => calls.findIndex((c) => c.startsWith(s));
 // ---- the CLI: site remove <name> [--delete-data] [--no-entry] ----
 const throws = (f) => { try { f(); return false; } catch { return true; } };
 ok('cli: remove <name> parses, a dry run by default', (() => { const a = parseArgs(['remove', 'acme']); return a.cmd === 'remove' && a.name === 'acme' && !a.deleteData && !a.noEntry; })());
-ok('cli: --delete-data and --no-entry parse', (() => { const a = parseArgs(['remove', 'acme', '--delete-data', '--no-entry']); return a.deleteData === true && a.noEntry === true; })());
+ok('cli: --delete-data and --no-entry parse', (() => { const a = parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme', '--no-entry']); return a.deleteData === true && a.noEntry === true; })());
 ok('cli: remove needs a name', throws(() => parseArgs(['remove'])));
 ok('cli: remove refuses a bad name', throws(() => parseArgs(['remove', 'Bad_Name'])));
 ok('cli: remove refuses an unknown flag', throws(() => parseArgs(['remove', 'acme', '--force'])));
@@ -171,24 +171,24 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
 }
 {
   const L = live({ entry: false }); L.st.script = false; let threw = null; // #1481: no entry AND no site code
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('cli: no registry entry is refused, naming --no-entry', threw && /--no-entry/.test(threw.message));
   ok('cli: that refusal deletes nothing', !L.calls.some((c) => c.startsWith('DELETE')));
 }
 {
   const L = live(); const lines = [];
-  const r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) });
+  const r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: (x) => lines.push(String(x)) });
   ok('cli delete: the entry and the script are gone, read back', L.st.entry === false && L.st.script === false && r.checked === true);
   ok('cli delete: the read-back is GETs after the deletes', L.calls.lastIndexOf('GET /accounts/ACCT/storage/kv/namespaces/MAP/values/acme.skyphusionwp.dev') > L.calls.findIndex((c) => c.startsWith('DELETE /accounts/ACCT/storage/kv/namespaces/MAP/values/')));
 }
 {
   const L = live({ sticky: true }); let threw = null;
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('cli delete: an entry still present after its delete is a failure, not a success', threw && /still/.test(threw.message));
 }
 {
   const L = live({ entry: false });
-  const r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--no-entry']), ENV, { out: () => {} });
+  const r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme', '--no-entry']), ENV, { out: () => {} });
   ok('cli --no-entry: a half-made site is removed by derived names', L.st.script === false && r.dryRun === false);
 }
 // #1481: KV is eventually consistent. A fresh entry that reads absent is not "no site" while the site code is there; a deleted
@@ -196,68 +196,68 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
 {
   const L = live({ hideGets: 3 });
   let threw = null; let r = null;
-  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 an entry that reads absent while the site code is there is removed by derived names', threw === null && r && r.checked === true && L.st.script === false);
   ok('#1481 ... and its key is deleted anyway (idempotent)', L.calls.some((c) => c.startsWith('DELETE /accounts/ACCT/storage/kv/namespaces/MAP/values/acme.skyphusionwp.dev')));
 }
 {
   const L = live({ staleGets: 4 });
   let threw = null;
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 a deleted entry that reads present for a few reads is waited out, not a failed removal', threw === null && L.st.entry === false);
 }
 {
   const L = live({ staleGets: 400 });
   let threw = null;
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 an entry that never reads absent within the bound is still a failure', threw !== null && /still present/.test(threw.message));
 }
 {
   const L = live({ entry: false }); L.st.script = false;
   let threw = null;
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 no entry and no site code is refused, nothing deleted', threw !== null && /no registry entry/.test(threw.message) && !L.calls.some((c) => c.startsWith('DELETE')));
 }
 // ernst B1: an entry that holds customHostnameId reads absent. It must not be removed by derived names while the hostname stays live.
 {
   const body = { script: 'site-acme', kind: 'wp', customHostnameId: 'CH1' };
   const L = live({ hideGets: 2, body }); let threw = null;
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 B1 an entry that reads absent once or twice is waited for, and its custom hostname IS deleted', threw === null && L.calls.some((c) => c.startsWith('DELETE') && /custom_hostnames\/CH1/.test(c)));
 }
 {
   const body = { script: 'site-acme', kind: 'wp', customHostnameId: 'CH1' };
   const L = live({ hideGets: 400, body }); let threw = null;
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1481 B1 an entry that never shows while the site code is there is refused, naming the custom hostname, nothing deleted', threw !== null && /custom hostname/.test(threw.message) && /Nothing was changed/.test(threw.message) && !L.calls.some((c) => c.startsWith('DELETE')));
 }
 // pagefeather#1806 (TM-FR1208-ERNST 22): the read-back judges absence from TWO reads (the value GET and the key list), never says
 // "checked: gone" on a timeout or an unreadable read, and never steers to a second --delete-data (a re-added name would be deleted).
 {
   const L = live({ listStale: 400 }); let threw = null; const lines = [];
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
   ok('#1806 the value GET reads absent but the key list still names it: not gone (two reads must agree)', threw !== null && /not yet gone, read again/.test(threw.message));
   ok('#1806 ... no "checked" line is printed', !lines.some((x) => /checked:/.test(x)));
 }
 {
   const L = live({ staleGets: 400 }); let threw = null; const lines = [];
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
   ok('#1806 after the bound: "not yet gone, read again", exit non-zero', threw !== null && /not yet gone, read again/.test(threw.message) && threw.exitCode !== 3);
   ok('#1806 ... never steers to a rerun of --delete-data, and never prints "checked"', !/rerun site remove/.test(threw.message) && !lines.some((x) => /checked:/.test(x)) && /do not rerun --delete-data/.test(threw.message));
 }
 {
   const L = live({ readFails: true }); let threw = null; const lines = [];
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
   ok('#1806 a read-back that cannot read (500) is not "gone": not yet gone, no "checked"', threw !== null && /not yet gone, read again/.test(threw.message) && !lines.some((x) => /checked:/.test(x)));
 }
 {
   const L = live({ scriptGhost: true }); let threw = null; let r = null;
-  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1806 the script: null ghost (HTTP 200 for a deleted script) counts as gone', threw === null && r && r.checked === true);
 }
 {
   const L = live({ scriptStays: true }); let threw = null;
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1806 a script that is still listed after the bound is "not yet gone", naming the site code', threw !== null && /not yet gone, read again/.test(threw.message) && /site code site-acme/.test(threw.message));
 }
 // #1484: the restricted provisioning token has no Vectorize scope (Cloudflare 10000, an authentication error). The removal
@@ -266,7 +266,7 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
 {
   const L = live({ vectorize: { status: 403, code: 10000 } });
   let threw = null; let r = null; const lines = [];
-  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
+  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: (x) => lines.push(String(x)) }); } catch (e) { threw = e; }
   ok('#1484 a 10000 on the Vectorize delete ends the removal as PARTIAL (exit code 3), not success', threw !== null && threw.exitCode === 3 && r === null);
   ok('#1484 ... after every other part is gone (code, entry)', L.st.script === false && L.st.entry === false);
   ok('#1484 ... naming the index and the command that finishes it', threw !== null && /wp-wfp-acme-search/.test(threw.message) && /vectorize delete wp-wfp-acme-search/.test(threw.message) && /PARTIAL/.test(threw.message));
@@ -276,18 +276,18 @@ const ENV = { WFP_SAAS_ZONE_ID: 'ZONE', WFP_KV_ID: 'MAP', WFP_NAMESPACE: 'NS', W
 {
   const L = live({ vectorize: { status: 500, code: 10001 } });
   let threw = null;
-  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1484 any other Vectorize error still stops the removal as an ordinary failure (exit code 1)', threw !== null && /deleteVectorizeIndex/.test(threw.message) && threw.exitCode !== 3);
 }
 {
   const L = live();
   let threw = null; let r = null;
-  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data']), ENV, { out: () => {} }); } catch (e) { threw = e; }
+  try { r = await removeCommand(L.ctx, parseArgs(['remove', 'acme', '--delete-data', '--confirm', 'acme']), ENV, { out: () => {} }); } catch (e) { threw = e; }
   ok('#1484 a removal with nothing left behind still returns normally', threw === null && r && r.checked === true && (r.leftBehind || []).length === 0);
 }
 // ernst B3: the exit code is a process property. Run the CLI as a process against the stand-in (tests/stub-cf-fetch.mjs) and read $?.
 {
-  const run = (mode) => spawnSync(process.execPath, ['--import', new URL('./stub-cf-fetch.mjs', import.meta.url).pathname, new URL('../cli.mjs', import.meta.url).pathname, 'remove', 'acme', '--delete-data'], {
+  const run = (mode) => spawnSync(process.execPath, ['--import', new URL('./stub-cf-fetch.mjs', import.meta.url).pathname, new URL('../cli.mjs', import.meta.url).pathname, 'remove', 'acme', '--delete-data', '--confirm', 'acme'], {
     encoding: 'utf8', env: { PATH: process.env.PATH, STUB_VECTORIZE: mode, CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef', CLOUDFLARE_API_TOKEN: 'tok', WFP_KV_ID: '0123456789abcdef0123456789abcdef', WFP_NAMESPACE: 'NS', WFP_SAAS_ZONE_ID: '0123456789abcdef0123456789abcdef', WP_HOSTNAME: 'acme.skyphusionwp.dev', PF_KV_WAIT_MS: '0' },
   });
   const a = run('denied'), b = run('ok'), c = run('fail');

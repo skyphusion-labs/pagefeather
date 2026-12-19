@@ -110,7 +110,7 @@ Limits: the GET alone is not proof that the endpoint is closed, and the live end
 1. `window-close`: endpoint off.
 2. Delete the instance `shopdemo` (and its vector index with it). Read back: the instance GET returns 404, and a stranger request to the old `/search` URL does not return 200.
 2b. `shopdemo-ai-gateway.sh teardown`: NEVER run it while chat is on (it deletes the policy first, and a gateway with zero policies allows everything); run `window-close` and read back chat off first. It deletes the policy and the gateway, then reads back 404 (base N7, SM-20). Run it after step 2 so no instance points at a deleted gateway.
-3. Remove the site and its namespace parts: `deploy/provision/cli.mjs remove <name> --delete-data`, or the `deploy/wfp/site` teardown. That takes the namespace script, the site map key, site data, any media bucket, the custom hostname and DNS record, and the marker files; read each back absent. Remove the admin credential file.
+3. Remove the site and its namespace parts: `deploy/provision/cli.mjs remove <name> --delete-data --confirm <name>`, or the `deploy/wfp/site` teardown. That takes the namespace script, the site map key, site data, any media bucket, the custom hostname and DNS record, and the marker files; read each back absent. Remove the admin credential file.
 4. Revoke the script token. Remove the usage notification.
 
 Keep or remove is decided 7 days after the #259 results comment; owner the sm1218 lead, recorded on skyphusion-labs/skyphusion-ai#272.

@@ -83,6 +83,21 @@ export const CORPUS = [
   ['wasmer', 'remove'], ['wasmer', 'remove', 'run-dir'],
   // a repeated option, and an empty value: the repeat refusal
   ['wasmer', 'add', 'run-dir', '--owner', 'a', '--owner', 'b'], ['wasmer', 'add', 'run-dir', '--owner', ''],
+  // remove (pagefeather#3156): the one rule on every edge. Each case ends in a refusal BEFORE the first request or spawn.
+  ['worker', 'remove', 'my-blog', '--delete-data', '--confirm', 'other'], ['worker', 'remove', 'my-blog', '--keep-data', '--delete-data', '--confirm', 'my-blog'],
+  ['worker', 'remove', 'my-blog', '--confirm', 'my-blog'], ['worker', 'remove', 'my-blog', '--keep-data', '--confirm', 'my-blog'],
+  ['worker', 'preview', 'remove', 'my-blog', '--delete-data'],
+  ['wfp', 'site', 'remove', 'my-blog', '--delete-data'], ['wfp', 'site', 'remove', 'my-blog', '--delete-data', '--confirm', 'other'],
+  ['wfp', 'site', 'remove', 'my-blog', '--keep-data', '--delete-data', '--confirm', 'my-blog'], ['wfp', 'site', 'remove', 'my-blog', '--confirm', 'my-blog'],
+  ['wfp', 'site', 'remove', 'my-blog', '--keep-database', '--delete-data'], ['wfp', 'site', 'remove', 'my-blog', '--keep-database', '--confirm', 'my-blog'],
+  ['bunny', 'remove', 'run-dir', '--bunny-key-file', 'key', '--delete-data'], ['bunny', 'remove', 'run-dir', '--bunny-key-file', 'key', '--delete-data', '--confirm', 'other'],
+  ['bunny', 'remove', 'run-dir', '--bunny-key-file', 'key', '--keep-data', '--confirm', 'run-dir'],
+  ['azion', 'remove', 'run-dir', '--delete-data'], ['azion', 'remove', 'run-dir', '--keep-data', '--delete-data'], ['azion', 'remove', 'run-dir', '--keep-data', '--confirm', 'run-dir'],
+  ['fastedge', 'remove', 'run-dir', '--delete-data'], ['fastedge', 'remove', 'run-dir', '--keep-data', '--delete-data'], ['fastedge', 'remove', 'run-dir', '--confirm', 'run-dir'],
+  ['wasmer', 'remove', 'run-dir', '--delete-data'], ['wasmer', 'remove', 'run-dir', '--discard-database'], ['wasmer', 'remove', 'run-dir', '--keep-data'],
+  ['wasmer', 'remove', 'run-dir', '--keep-data', '--delete-data', '--confirm', 'a/b'], ['wasmer', 'remove', 'run-dir', '--keep-data', '--discard-database', '--confirm', 'a/b'],
+  ['wasmer', 'remove', 'run-dir', '--keep-data', '--discard-uploads', '--confirm', 'a/b'],
+  ['fastedge', 'remove', 'run-dir'], ['fastedge', 'remove', 'run-dir', '--keep-data'], ['bunny', 'remove', '/', '--bunny-key-file', 'key', '--delete-data', '--confirm', 'x'],
   // preflight
   ['preflight'], ['preflight', '--help'], ['preflight', 'bogus'], ['preflight', 'worker'], ['preflight', 'worker', 'add', 'my-blog'],
   ['preflight', 'worker', 'list'], ['preflight', 'wfp', 'site', 'list'], ['preflight', 'wfp', 'setup'],

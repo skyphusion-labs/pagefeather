@@ -39,6 +39,7 @@ import { waitForDns, DNS_FLUSH_HINT } from './dns-wait.mjs';
 import { printEffective } from './effective.mjs';
 import { isMain } from './is-main.mjs';
 import { scrubError } from './scrub.mjs';
+import { decideRemove, NO_FLAG_NOTE } from './remove-rule.mjs';
 
 // genSecret lives in shared.mjs (the Worker uses it too); re-export so the CLI
 // surface and cli-test are unchanged.
@@ -120,7 +121,7 @@ export function operatorSiteRefusal(cmd, name, env) {
 // An empty value after = is a missing value (undefined), so the refusal downstream is the one a missing value gets. A switch
 // (a flag that takes no value) given `=value` is refused here, never read as a name. Returns the flag, and a function that
 // reads the flag's value: the inline one, else the next word.
-const SWITCHES = new Set(['--delete-data', '--no-entry', '--keep-database', '--read-only', '--dcv-delegation']);
+const SWITCHES = new Set(['--delete-data', '--keep-data', '--no-entry', '--keep-database', '--read-only', '--dcv-delegation']);
 function splitFlag(words, i) {
   let a = words[i];
   let inline;
@@ -137,13 +138,13 @@ export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === 'hostname') return parseHostnameArgs(rest);
   if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
-    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]');
+    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--keep-data | --delete-data --confirm <name>] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]');
   }
   if (cmd === 'list') {
     if (rest.length) throw new Error('usage: site list');
     return { cmd };
   }
-  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, noEntry = false, keepDatabase = false, compatDate, compatFlags, tokenFile, adminFile;
+  let kind, name, hyperdrive, hyperdriveSqlMode, provider, placement, deleteData = false, keepData = false, confirmName, confirmSeen = false, noFlagNote = false, noEntry = false, keepDatabase = false, compatDate, compatFlags, tokenFile, adminFile;
   for (let i = 0; i < rest.length; i++) {
     const cur = { i };
     const { a, value } = splitFlag(rest, i);
@@ -158,9 +159,18 @@ export function parseArgs(argv) {
     else if (cmd === 'update' && a === '--compat-date') compatDate = next();
     else if (cmd === 'update' && a === '--compat-flags') compatFlags = next();
     else if (cmd === 'remove' && a === '--delete-data') deleteData = true;
+    else if (cmd === 'remove' && a === '--keep-data') keepData = true;
+    else if (cmd === 'remove' && a === '--confirm') {
+      if (confirmSeen) throw Object.assign(new Error('site remove: --confirm is given once. Nothing was changed.'), { exitCode: 2 });
+      confirmSeen = true;
+      confirmName = next();
+    }
     else if (cmd === 'remove' && a === '--no-entry') noEntry = true;
     else if (cmd === 'remove' && a === '--keep-database') keepDatabase = true; // #2053
-    else if (!a.startsWith('--')) name = a;
+    else if (!a.startsWith('--')) {
+      if (cmd === 'remove' && name !== undefined) throw Object.assign(new Error(`site remove: one site name only, got "${name}" and "${a}". Nothing was changed.`), { exitCode: 2 });
+      name = a;
+    }
     else throw new Error(`unknown flag ${a}`);
   }
   if (cmd === 'add') {
@@ -190,7 +200,12 @@ export function parseArgs(argv) {
   }
   if (cmd === 'remove') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('remove needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
-    return { cmd, name, deleteData, noEntry, keepDatabase };
+    // pagefeather#3156: the one remove rule, before any request. --keep-database, alone, is the old spelling of --keep-data. Next to
+    // --delete-data it stays what it was (#2053): delete the site, keep the Hyperdrive config and the database onboarding made.
+    decideRemove({ label: `site remove ${name}`, site: name, keep: keepData || (keepDatabase && !deleteData), del: deleteData, confirm: confirmName,
+      noFlag: 'keep', warn: () => { noFlagNote = true; }, example: `pagefeather wfp site remove ${name} --delete-data --confirm ${name}`,
+      refuse: (message) => { throw Object.assign(new Error(message), { exitCode: 2 }); } });
+    return { cmd, name, deleteData, noEntry, keepDatabase, noFlagNote };
   }
   if (cmd === 'update') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('update needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
@@ -607,9 +622,9 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
       // never remove the site and report it checked while a custom hostname may stay live (ernst B1).
       for (let i = 0; i < 18 && !entry; i++) { await kvPause(env); entry = await readSite(ctx, { kvId, hostname }); }
       if (entry) assertEntryIsSite('remove', entry, parsed.name, hostname);
-      if (!entry) throw new Error(`site remove: the site code site-${parsed.name} is there but its registry entry ${hostname} still reads absent after about 90 s (KV lag). The entry names the custom hostname and the media bucket, so they cannot be found without it. Nothing was changed. Retry later; or, only if the site never had a custom hostname or a non-default media bucket, rerun with --delete-data --no-entry.`);
+      if (!entry) throw new Error(`site remove: the site code site-${parsed.name} is there but its registry entry ${hostname} still reads absent after about 90 s (KV lag). The entry names the custom hostname and the media bucket, so they cannot be found without it. Nothing was changed. Retry later; or, only if the site never had a custom hostname or a non-default media bucket, rerun with --delete-data --confirm ${parsed.name} --no-entry.`);
     }
-    else throw new Error(`site remove: ${hostname} has no registry entry and no site code. For a half-made site, rerun with --delete-data --no-entry to remove its parts by their derived names. Nothing was changed.`);
+    else throw new Error(`site remove: ${hostname} has no registry entry and no site code. For a half-made site, rerun with --delete-data --confirm ${parsed.name} --no-entry to remove its parts by their derived names. Nothing was changed.`);
   }
   // #2053: the Hyperdrive config and the PlanetScale database onboarding made are PROVEN to be this site's before the first delete
   // of the whole remove (a refusal changes nothing), and deleted after the site code is gone. --keep-database leaves both alone.
@@ -640,9 +655,9 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
     const kept = r.plan.filter((x) => x.part === 'site code and database' || x.part === 'media bucket');
     for (const x of kept) out(`  kept: ${x.part} (${x.what})`);
     out('  kept: the Hyperdrive config and the PlanetScale database that onboarding made (a kind a site). --delete-data deletes them too, after it proves they are this site\'s and you confirm the database by name; --keep-database leaves them.');
-    out('  nothing was deleted. Rerun with --delete-data to remove the site and its data.');
+    out(`  nothing was deleted. Rerun with --delete-data --confirm ${parsed.name} to remove the site and its data.`);
     const what = kept.map((x) => `${x.part} (${x.what})`).join('; ');
-    throw new Error(`site remove: stopped before deleting data. Kept: ${what}. Nothing was deleted. Rerun with --delete-data to remove the site and its data.`);
+    throw new Error(`site remove: stopped before deleting data. Kept: ${what}. Nothing was deleted. Rerun with --delete-data --confirm ${parsed.name} to remove the site and its data.`);
   }
   // #2053: after the site code, the Hyperdrive config, then the database; each read back gone. A step that fails is reported, not "done".
   let dataLeft = [];
@@ -772,7 +787,7 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   let placementNote = '';
   if (placement && entry.placementRegion !== placement.region) {
     try { await updateSite(ctx, { kvId, hostname, patch: { placementRegion: placement.region } }); }
-    catch (e) { placementNote = `  warning: the registry entry could not record placementRegion ${placement.region}: ${e && e.message ? e.message : e}`; }
+    catch { placementNote = `  warning: the registry entry could not record placementRegion ${placement.region}. The upload itself succeeded; rerun site update to record it.`; }
   }
   out(`site update ${parsed.name} (${hostname}): uploaded ${r.script}`);
   out(`  kept bindings: ${r.bindings.map((b) => b.name).join(' ')}`);
@@ -844,7 +859,7 @@ export function installFinishCommand(hostname, tokenFile) {
 export function installFinishHint(name, hostname, tokenFile) {
   if (!tokenFile) {
     return `The site token was not saved (no --token-file) and cannot be read back from the Worker, so the install cannot be finished by hand. `
-      + `Remove the site and add it again with a token file: site remove ${name} --delete-data, then site add ... --token-file <new file>.`;
+      + `Remove the site and add it again with a token file: site remove ${name} --delete-data --confirm ${name}, then site add ... --token-file <new file>.`;
   }
   return `Finish it by hand. The cli has no install command; the step is POST https://${hostname}/_install with the headers x-spike-token (the token in ${tokenFile}) and x-admin-password (a password you choose, 12 or more characters). `
     + `Run this, then type the new password (it is not echoed or kept in history): ${installFinishCommand(hostname, tokenFile)} . `
@@ -998,8 +1013,9 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
 }
 
 // The entry point. The bin (bin/shell.mjs) calls this directly; it never relies on the isMain guard below (#1733 T2).
-export async function main(argv = process.argv.slice(2), processEnv = process.env) {
+export async function main(argv = process.argv.slice(2), processEnv = process.env, io = {}) {
   const parsed = parseArgs(argv);
+  if (parsed.noFlagNote) (io.err || console.error)(NO_FLAG_NOTE);
   let env = processEnv;
   // pagefeather#2004: the release bundle is fetched and verified against the pin before ANY Cloudflare call (the account
   // lookup is one). add --kind a does it whenever A_BUNDLE_DIR is unset. update does not know the kind until it reads the

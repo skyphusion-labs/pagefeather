@@ -2279,6 +2279,7 @@ jobs:
           node tests/package/cli-golden-test.mjs
           node tests/package/cli-docs-test.mjs
           node tests/package/edge-adapter-test.mjs
+          node tests/package/remove-rule-test.mjs
       # secret-scan.sh is a git grep over tracked files and cannot see the tarball. This unpacks `npm pack` output and scans the files in it.
       - name: pagefeather npm package, tarball secret scan, with its negative control (pagefeather#2003)
         run: |

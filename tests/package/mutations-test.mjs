@@ -31,7 +31,7 @@ const plant = (rel, from = null) => (copy) => { mkdirSync(dirname(join(copy, rel
 const addFile = (rel) => ['package.json', '    "bin/pagefeather.mjs",', `    "bin/pagefeather.mjs",\n    "${rel}",`];
 
 // Controls: the unmutated copy is green for each test.
-for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs']) {
+for (const f of ['pack-files-test.mjs', 'shell-test.mjs', 'main-guard-test.mjs', 'standalone-test.mjs', 'cli-golden-test.mjs', 'cli-docs-test.mjs', 'edge-adapter-test.mjs', 'remove-rule-test.mjs']) {
   const copy = mkdtempSync(join(tmpdir(), 'pf-ctl-'));
   try { copyPackage(repoRoot, copy); const r = testRun(f, copy); ok(`control: ${f} is green on an unmutated copy`, r.status === 0, (r.stdout + r.stderr).slice(-300)); }
   finally { rmSync(copy, { recursive: true, force: true }); }
@@ -281,6 +281,7 @@ mutant('worker preview ignores an existing --report path', SA, [[SF,
 
 // pagefeather#3155: the edge adapter contract and the one shell parser. Each edit removes one check; edge-adapter-test.mjs (or the golden record) goes red.
 const EA = 'deploy/provision/edge-adapter.mjs';
+const RR = 'deploy/provision/remove-rule.mjs';
 mutant('an adapter with an unknown tier loads', 'edge-adapter-test.mjs', [[EA, 'if (!TIERS.includes(spec.tier)) bad(', 'if (false) bad(']]);
 mutant('an adapter without needsCheckout loads', 'edge-adapter-test.mjs', [[EA, "if (typeof spec.needsCheckout !== 'boolean') bad(", 'if (false) bad(']]);
 mutant('an adapter without credentials loads', 'edge-adapter-test.mjs', [[EA, 'if (!Array.isArray(spec.credentials)', 'if (false && !Array.isArray(spec.credentials)']]);
@@ -295,7 +296,34 @@ mutant('a missing installer is not refused', 'edge-adapter-test.mjs', [[EA, 'if 
 mutant('--help runs the verb', 'edge-adapter-test.mjs', [[EA, "if (args.length === 1 && ['--help', '-h'].includes(args[0])) { io.out(usage); return EXIT.DONE; }", '']]);
 mutant('a refusal exits 1, not 2', 'edge-adapter-test.mjs', [[EA, '{ exitCode: EXIT.REFUSED }', '{ exitCode: EXIT.FAILED }']]);
 mutant('the shell drops the verb the wfp group already consumed', 'cli-golden-test.mjs', [['bin/shell.mjs', 'verb === undefined ? argv : [verb, ...argv]', 'argv']]);
-mutant('a changed Bunny remove refusal (golden record)', 'cli-golden-test.mjs', [['deploy/bunny/cli.mjs', 'Bunny remove requires exactly one', 'Bunny remove wants one']]);
+mutant('a changed remove refusal (golden record)', 'cli-golden-test.mjs', [[RR, '${label} requires exactly one of', '${label} wants one of']]);
 mutant('a changed Wasmer repeat refusal (golden record)', 'cli-golden-test.mjs', [['deploy/wasmer/cli.mjs', 'Each Wasmer option takes one non-empty setting.', 'Each Wasmer option takes one setting.']]);
+
+// pagefeather#3156: the one remove rule. Each edit removes one check or one edge's use of it; remove-rule-test.mjs (or the golden record) goes red.
+const RR_T = 'remove-rule-test.mjs';
+mutant('--delete-data needs no --confirm', RR_T, [[RR, "if (confirm === undefined || confirm === '') refuse(`${label}: --delete-data also", "if (false) refuse(`${label}: --delete-data also"]]);
+mutant('--confirm may name another site', RR_T, [[RR, 'if (site !== null && confirm !== site) refuse(', 'if (false) refuse(']]);
+mutant('both flags are accepted', RR_T, [[RR, 'if (keep && del) refuse(', 'if (false) refuse(']]);
+mutant('an edge that cannot delete accepts --delete-data', RR_T, [[RR, 'if (del && !canDelete) refuse(', 'if (false) refuse(']]);
+mutant('a stray --confirm is accepted', RR_T, [[RR, '} else if (confirm !== undefined && !confirmAlways) {', '} else if (false) {']]);
+mutant('no flag is accepted where the edge has no default', RR_T, [[RR, "if (!keep && !del && noFlag === 'refuse') {", 'if (false) {']]);
+mutant('the old --keep-database spelling adds --delete-data', RR_T, [['deploy/provision/cli.mjs', 'del: deleteData, confirm: confirmName,', 'del: deleteData || keepDatabase, confirm: confirmName,']]);
+mutant('the old --discard-database spelling is dropped', RR_T, [['deploy/wasmer/cli.mjs', "Boolean(values['delete-data'] || values['discard-database'])", "Boolean(values['delete-data'])"]]);
+mutant('the Wasmer keep forwards the deletion flag', RR_T, [['deploy/wasmer/cli.mjs', "values['discard-database'] = mode === 'delete';", "values['discard-database'] = true;"]]);
+mutant('worker remove checks the rule after the first request', RR_T, [['deploy/provision/standalone.mjs', "if (verb === 'remove') {\n    decideRemove(", "if (verb === 'remove-after-the-first-request') {\n    decideRemove("]]);
+mutant('Bunny remove checks the rule after the installer is found', RR_T, [['deploy/bunny/cli.mjs', 'extend(values, installerArgs, resolve(positionals[0]));\n\n    const { root, script } = await site.requireCheckout();', 'const { root, script } = await site.requireCheckout();\n    extend(values, installerArgs, resolve(positionals[0]));']]);
+mutant('FastEdge remove skips the rule', RR_T, [['deploy/fastedge/cli.mjs', "if (command === 'remove') {\n      // FastEdge", "if (command === 'remove-never') {\n      // FastEdge"]]);
+mutant('Azion remove skips the rule', RR_T, [['deploy/azion/cli.mjs', "decideRemove({ label: 'Azion remove',", "void ({ label: 'Azion remove',"]]);
+mutant('Bunny forwards --confirm to the installer', RR_T, [['deploy/bunny/cli.mjs', "installerArgs.push('--keep-data')", "installerArgs.push('--keep-data', '--confirm', 'x')"]]);
+mutant('Bunny --confirm is compared to the path basename, not the ledger name', RR_T, [['deploy/bunny/cli.mjs', "site = JSON.parse(readFileSync(resolve(runDir, 'run.json'), 'utf8')).name;", "site = basename(runDir);"], ['deploy/bunny/cli.mjs', "import { resolve } from 'node:path';", "import { basename, resolve } from 'node:path';"]]);
+mutant('Bunny delete with no ledger name goes on', RR_T, [['deploy/bunny/cli.mjs', "if (typeof site !== 'string' || site === '') refuse(", "if (false) refuse("]]);
+mutant('Wasmer refuses --keep-data with --discard-uploads again', RR_T, [['deploy/wasmer/cli.mjs', "values['discard-database'] = mode === 'delete';", "if (mode === 'keep' && values['discard-uploads']) refuse('no');\n        values['discard-database'] = mode === 'delete';"]]);
+mutant('worker remove takes the last --confirm', RR_T, [['deploy/provision/standalone.mjs', "if (a === '--confirm' && confirmSeen) refuse(", "if (false) refuse("]]);
+mutant('wfp remove takes the last name', RR_T, [['deploy/provision/cli.mjs', "if (cmd === 'remove' && name !== undefined) throw", "if (false) throw"]]);
+mutant('wfp remove takes the last --confirm', RR_T, [['deploy/provision/cli.mjs', "if (confirmSeen) throw Object.assign(", "if (false) throw Object.assign("]]);
+mutant('the no-flag note is not printed by the worker', RR_T, [['deploy/provision/standalone.mjs', "if (a.noFlagNote) err(NO_FLAG_NOTE);", ""]]);
+mutant('the no-flag note is not printed by wfp', RR_T, [['deploy/provision/cli.mjs', "if (parsed.noFlagNote) (io.err || console.error)(NO_FLAG_NOTE);", ""]]);
+mutant('the no-flag note is not printed by FastEdge', 'cli-golden-test.mjs', [['deploy/fastedge/cli.mjs', "warn: () => io.err(NO_FLAG_NOTE),", ""]]);
+mutant('an empty site name is accepted', RR_T, [[RR, "if (del && site === '') refuse(", "if (false) refuse("]]);
 
 done();

@@ -244,7 +244,7 @@ Look for `"cloudflare_billed": true` in the answer. Measured on 2026-12-05 (#174
   ```
 
   `--force` skips the confirmation prompt. Without a terminal (a script, CI), the command fails with `cannot confirm deletion ... (run with --force to override)`, exits 2, and deletes nothing. With `--force` it deletes at once and it cannot be undone, so check the database name first. The last command must answer that the database does not exist (exit 2; measured on 2026-12-11 with pscale 0.362.0). If it shows the database, it is still running, and it still costs money.
-- **The npm CLI does the same (#2053).** `node deploy/provision/cli.mjs remove my-store --delete-data` (a SaaS-zone site) deletes the Hyperdrive config and the database, with the proofs, the confirmation by name and the read-back described in [the operator guide](operator.md#a-saas-zone-site-the-provisioning-cli). It needs `PSCALE_ORG`, `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` with the three accesses below. With no token it keeps the database, prints the hand command above and exits 3. The package does the same from version 0.4.2; see [the npm package](#the-npm-package-no-clone).
+- **The npm CLI does the same (#2053).** `node deploy/provision/cli.mjs remove my-store --delete-data --confirm my-store` (a SaaS-zone site) deletes the Hyperdrive config and the database, with the proofs, the confirmation by name and the read-back described in [the operator guide](operator.md#a-saas-zone-site-the-provisioning-cli). It needs `PSCALE_ORG`, `PLANETSCALE_SERVICE_TOKEN_ID` and `PLANETSCALE_SERVICE_TOKEN` with the three accesses below. With no token it keeps the database, prints the hand command above and exits 3. The package does the same from version 0.4.2; see [the npm package](#the-npm-package-no-clone).
 - **The login for the delete.** The token from step 3 gains permission to delete the database it creates. We did not test `site remove` with that token ([#1971](https://github.com/skyphusion-labs/pagefeather/issues/1971)). Log in with `pscale auth login`. Or make a separate service token for this one remove, and delete that token after. The remove passes `PLANETSCALE_SERVICE_TOKEN` and `PLANETSCALE_SERVICE_TOKEN_ID` to `pscale` when they are set, so unset both in that shell if you use `pscale auth login`.
 
   The separate token needs three accesses, because the remove must read the database (HTTP 200) and list its branch passwords before it deletes it. Measured on 2026-12-08 with pscale 0.360.0: with `delete_databases` alone the read answers HTTP 404 and the remove stops with "could not check", and nothing is deleted. Adding `read_database` for the one database makes the read answer 200. With `delete_databases` and `read_database` the remove then stops with "could not read the password list", and nothing is deleted. Adding `read_branch` for the one database makes the list answer. Use `--ttl` short; replace the dots with your values:
@@ -442,7 +442,7 @@ To remove the site and its data, first change the PlanetScale token to the remov
 
 ```sh
 export WFP_KV_ID=<the id from setup> WFP_NAMESPACE=wp-wfp DELETE_DATABASE=my-store
-npx pagefeather@<version> wfp site remove my-store --delete-data
+npx pagefeather@<version> wfp site remove my-store --delete-data --confirm my-store
 ```
 
 With no PlanetScale token, no organization or no confirmation, the command keeps the database. It prints the hand command and exits 3. A database that is kept still bills. When no site is left in the zone, make the shared pieces go away:

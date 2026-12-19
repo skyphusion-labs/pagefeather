@@ -1,5 +1,6 @@
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { defineEdge, refuse, runEdge, spawnChild } from '../provision/edge-adapter.mjs';
+import { decideRemove } from '../provision/remove-rule.mjs';
 
 export const USAGE = `usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
          [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
@@ -33,10 +34,11 @@ const toolEnvironment = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'SSL_CERT_F
   'NODE_EXTRA_CA_CERTS', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy'];
 
 // One verb: its parseArgs options, the staging.py action, the options it must carry, and a check that runs before the lookup.
-const verb = (action, options, required, check = () => {}) => ({
+const verb = (action, options, required, check = () => {}, before = () => {}) => ({
   options,
   run: async (site) => {
     const { options: values, positionals, env, io } = site;
+    before(values, positionals);
     if (required.some((name) => !values[name])) refuse(USAGE);
     check(values);
     const { root, script } = await site.requireCheckout();
@@ -84,8 +86,13 @@ const edge = defineEdge({
       if (Boolean(values.out) === Boolean(values['archive-dir'])) refuse(USAGE);
     }),
     remove: {
-      ...verb('remove', { ...source, ...azion, ...cloudflare, 'keep-data': { type: 'boolean' } },
-        [...Object.keys(azion), ...Object.keys(cloudflare), 'keep-data']),
+      ...verb('remove', { ...source, ...azion, ...cloudflare, 'keep-data': { type: 'boolean' }, 'delete-data': { type: 'boolean' }, confirm: { type: 'string' } },
+        [...Object.keys(azion), ...Object.keys(cloudflare)], () => {}, (values, positionals) => {
+          // Azion cannot delete its data: --delete-data is refused plainly, before the lookup and the child.
+          decideRemove({ label: 'Azion remove', site: basename(resolve(positionals[0])), keep: Boolean(values['keep-data']),
+            del: Boolean(values['delete-data']), confirm: values.confirm, canDelete: false,
+            example: 'pagefeather azion remove <run-dir> --keep-data', refuse });
+        }),
       deletes: true,
     },
   },

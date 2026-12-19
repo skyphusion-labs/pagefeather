@@ -139,7 +139,7 @@ Stage the app before running backup or restore. The workstation
 needs network access to the managed database endpoint. The transfer
 commands retrieve its credentials from the recorded app. Removing
 the app also removes its database. After exporting its data, use
-`remove --discard-database` in addition to any upload removal option.
+`remove --delete-data --confirm <owner/app>` (`--discard-database` is the old spelling of `--delete-data`) in addition to any upload removal option.
 
 ## Prepare and deploy
 
@@ -401,6 +401,6 @@ python3 research/wasmer-edge/deploy-example.py remove "$scratch/site" \
   --confirm your-account/your-app
 ```
 
-For a run with a volume, removal also requires `--discard-uploads`.
+For a run with a volume, removal also requires `--discard-uploads`. Through the npm package that is `--keep-data --discard-uploads` for external MySQL, or `--delete-data --discard-uploads` for managed MySQL (the installer refuses `--discard-database` for external MySQL; that line is unchanged here, pagefeather#3156).
 Removal checks the recorded app ID and confirms that the app disappeared
 from Wasmer. The Azure resources remain available for a later deployment.
