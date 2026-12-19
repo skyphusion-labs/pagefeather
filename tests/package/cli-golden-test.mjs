@@ -70,6 +70,8 @@ export const CORPUS = [
   ['bunny'], ['bunny', '--help'], ['bunny', 'bogus'], ['bunny', 'add'], ['bunny', 'add', 'run-dir'], ['bunny', 'add', '--kind', 'sqlite', 'run-dir'],
   ['bunny', 'add', '--kind=sqlite', 'run-dir'], ['bunny', 'add', '--unknown-flag', 'run-dir'], ['bunny', 'remove'], ['bunny', 'remove', 'run-dir'],
   ['bunny', 'remove', 'run-dir', '--keep-data', '--delete-data'], ['bunny', 'backup', 'run-dir'],
+  // with a key file, so the exactly-one refusal is reached (the case above stops earlier, at the missing key file)
+  ['bunny', 'remove', 'run-dir', '--bunny-key-file', 'key', '--keep-data', '--delete-data'], ['bunny', 'remove', 'run-dir', '--bunny-key-file', 'key'],
   ['bunny-jobs'], ['bunny-jobs', '--help'], ['bunny-jobs', 'bogus'], ['bunny-jobs', 'start'], ['bunny-jobs', 'check'], ['bunny-jobs', 'stop'], ['bunny-jobs', 'start', '--ledger'],
   // azion
   ['azion'], ['azion', '--help'], ['azion', 'bogus'], ['azion', 'setup'], ['azion', 'setup', 'run-dir'], ['azion', 'build'], ['azion', 'backup'], ['azion', 'restore'],
@@ -79,6 +81,8 @@ export const CORPUS = [
   // wasmer
   ['wasmer'], ['wasmer', '--help'], ['wasmer', 'bogus'], ['wasmer', 'add'], ['wasmer', 'add', 'run-dir'], ['wasmer', 'resume'], ['wasmer', 'backup'], ['wasmer', 'restore'],
   ['wasmer', 'remove'], ['wasmer', 'remove', 'run-dir'],
+  // a repeated option, and an empty value: the repeat refusal
+  ['wasmer', 'add', 'run-dir', '--owner', 'a', '--owner', 'b'], ['wasmer', 'add', 'run-dir', '--owner', ''],
   // preflight
   ['preflight'], ['preflight', '--help'], ['preflight', 'bogus'], ['preflight', 'worker'], ['preflight', 'worker', 'add', 'my-blog'],
   ['preflight', 'worker', 'list'], ['preflight', 'wfp', 'site', 'list'], ['preflight', 'wfp', 'setup'],

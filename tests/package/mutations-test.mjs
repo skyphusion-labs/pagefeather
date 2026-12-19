@@ -44,7 +44,7 @@ mutant('wfp site no longer splits --flag=value', 'shell-test.mjs', [['deploy/pro
 
 // pagefeather#3153: the command surface is frozen by a golden record, and the docs command lines are read against the dispatch
 mutant('a changed refusal text of the dispatcher (golden record)', 'cli-golden-test.mjs', [['bin/shell.mjs', 'unknown command ${JSON', 'unknown cmd ${JSON']]);
-mutant('a dropped subcommand (golden record)', 'cli-golden-test.mjs', [['bin/shell.mjs', "  wasmer: {\n    about: 'operate a private experimental Wasmer Edge site',", "  wasmer2: {\n    about: 'operate a private experimental Wasmer Edge site',"]]);
+mutant('a dropped subcommand (golden record)', 'cli-golden-test.mjs', [['bin/shell.mjs', "  wasmer: edgeCommand(", "  wasmer2: edgeCommand("]]);
 mutant('a renamed subcommand that the docs name (docs command lines)', 'cli-docs-test.mjs', [['bin/shell.mjs', "  onboard: {\n    about:", "  onboard2: {\n    about:"]]);
 
 // ernst #2020: the bin hands setup and teardown scrubbed sinks
@@ -219,7 +219,7 @@ mutant('worker add: the default admin file is not ./<name>.admin.json', SA, [[SF
 
 mutant('worker: the module starts a child process (T1 to T3)', SA, [[SF, "import { randomBytes } from 'node:crypto';", "import { randomBytes } from 'node:crypto';\nimport { spawn } from 'node:child_process';"]]);
 mutant('worker: the secret-on-argv guard is off (T2)', SA, [['bin/shell.mjs', 'return argv.some(', 'return false && argv.some(']]);
-mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: {', '  workerx: {']]);
+mutant('worker: not in the one dispatcher (T5)', SA, [['bin/shell.mjs', '  worker: edgeCommand(', '  workerx: edgeCommand(']]);
 
 mutant('CLI preflight does not refuse a zone in another account', 'shell-test.mjs', [['deploy/provision/preflight-command.mjs',
   "if (z?.account?.id && z.account.id !== account)", "if (false)"]]);

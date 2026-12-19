@@ -85,8 +85,8 @@ ok('a flag declared multiple may repeat', !r.thrown && r.ran === 1, JSON.stringi
 r = await refusal(['pair', 'a', 'b']);
 ok('a verb with two positionals runs with two', !r.thrown && r.ran === 1, JSON.stringify(r));
 const s1 = sink();
-const helped = await A.runEdge(demo, ['add', '--help'], {}, s1);
-ok('--help prints the usage and runs nothing', helped === 0 && s1.outL.join('') === 'usage: demo add <dir>');
+const helped = await A.runEdge(demo, ['add', '--help'], {}, s1).catch((e) => `threw: ${e.message}`);
+ok('--help prints the usage and runs nothing', helped === 0 && s1.outL.join('') === 'usage: demo add <dir>', String(helped));
 const code = await A.runEdge(demo, ['add', 'dir', '--name', 'x'], {}, sink());
 ok('the verb run code is the result', code === 5);
 
