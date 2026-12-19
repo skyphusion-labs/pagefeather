@@ -32,3 +32,11 @@ retry cannot enqueue another operation. Failed, partial and unknown
 operations retain their evidence for reconciliation. Removing a store
 also removes its retry protection. An operator must reconcile outstanding
 operations before replacing the store.
+
+## Local HTTP service
+
+Initialize schema.sql in the database selected by PF_MANAGEMENT_SQLITE.
+Grant Deno read and write access to the database directory for SQLite
+journal files. Bind network access to 127.0.0.1 and the selected port.
+The current routes expose health, OpenAPI and authorized operation reads.
+Submission remains disabled pending the CLI metadata and approval contracts.
