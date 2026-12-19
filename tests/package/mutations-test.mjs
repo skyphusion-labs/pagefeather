@@ -396,4 +396,5 @@ mutant('onboard.mjs run directly accepts --json', 'main-guard-test.mjs', [['depl
 mutant('the old --keep-database spelling adds --delete-data', RR_T, [['deploy/provision/cli.mjs', 'del: deleteData, confirm: confirmName,', 'del: deleteData || keepDatabase, confirm: confirmName,']]);
 mutant('the no-flag note is not printed by wfp', RR_T, [['deploy/provision/cli.mjs', 'if (parsed.noFlagNote) (io.err || console.error)(NO_FLAG_NOTE);', '']]);
 
+mutant('ps prints a start time in the system zone and it is read in the zone of the command', SG_T, [[SS, "LC_ALL: 'C', TZ: 'UTC' }", "LC_ALL: 'C' }"], [SS, "Date.parse(`${r.stdout.trim().replace(/\\s+/g, ' ')} UTC`)", "Date.parse(r.stdout.trim().replace(/\\s+/g, ' '))"]]);
 done();

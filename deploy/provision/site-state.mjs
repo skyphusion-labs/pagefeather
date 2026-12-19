@@ -107,15 +107,17 @@ export function removeRecord(dir, site) {
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // A pid names a process only together with its start time: after a reboot or a wrap a different process can hold the same pid
-// (pagefeather#3250 N1). Our own start time is computed, with no spawn. A foreign one is read from ps (NaN when it cannot be).
+// (pagefeather#3250 N1). Every start time, ours and a holder's, is read the same way, from ps, in UTC: ps prints the start in the
+// zone of ITS environment and Date.parse would read it in the zone of this one, so two commands with different TZ would disagree
+// (and a derived start would drift, since process.uptime() does not count sleep on macOS). NaN when it cannot be read.
 const SAME_START_MS = 3000;
-export const ownStart = () => new Date(Date.now() - process.uptime() * 1000).toISOString();
 export const startOf = (pid) => {
   try {
-    const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { PATH: '/bin:/usr/bin', LC_ALL: 'C' }, timeout: 3000 });
-    return r.status === 0 ? Date.parse(r.stdout.trim().replace(/\s+/g, ' ')) : NaN;
+    const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { PATH: '/bin:/usr/bin', LC_ALL: 'C', TZ: 'UTC' }, timeout: 3000 });
+    return r.status === 0 && r.stdout.trim() ? Date.parse(`${r.stdout.trim().replace(/\s+/g, ' ')} UTC`) : NaN;
   } catch { return NaN; }
 };
+export const ownStart = () => { const t = startOf(process.pid); return Number.isNaN(t) ? '' : new Date(t).toISOString(); };
 
 // A lock file holds three lines: the pid, the start time of that process and a token that is the owner's alone. A file that
 // cannot be read or has no pid is HELD, never stolen. The older one-line form (a pid only) still counts, with no start time.

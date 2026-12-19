@@ -4,7 +4,9 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { harness, imp } from './lib.mjs';
+import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { harness, imp, pkgRoot } from './lib.mjs';
 
 const { ok, done } = harness();
 const G = await imp('deploy/provision/grammar.mjs');
@@ -460,6 +462,23 @@ try {
     let lk8;
     await S.withLock(d8, 'a', async () => { lk8 = join(d8, 'sites', 'a.lock'); writeFileSync(lk8, `${process.ppid}\n${startIso(process.ppid)}\nsomeone-else\n`); });
     ok('3250 N1 the owner never removes a lock that now carries another command token', existsSync(lk8) && readFileSync(lk8, 'utf8').endsWith('someone-else\n'));
+    // B1 (ernst, #3300): start times are read in UTC whatever TZ the command runs under
+    {
+      const ref = S.startOf(process.pid);
+      const realTz = process.env.TZ;
+      const seen = [];
+      try { for (const tz of ['Pacific/Kiritimati', 'Pacific/Pago_Pago', 'America/New_York', 'Asia/Tokyo']) { process.env.TZ = tz; seen.push(S.startOf(process.pid)); } } finally { if (realTz === undefined) delete process.env.TZ; else process.env.TZ = realTz; }
+      ok('3250 B1 startOf of our own pid is the same instant under any TZ, and is a recent past instant', !Number.isNaN(ref) && seen.every((t) => t === ref) && ref <= Date.now() && Date.now() - ref < 86_400_000 * 3650, `${ref} ${seen}`);
+      ok('3250 B1 the start we record for ourselves is the one startOf reads', Math.abs(Date.parse(S.ownStart()) - ref) <= 1000);
+      const dh = join(tmp, 'l3250tz');
+      const url = pathToFileURL(join(pkgRoot, 'deploy/provision/site-state.mjs')).href;
+      let childKind = 'none';
+      await S.withLock(dh, 'a', async () => {
+        const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { withLock } from ${JSON.stringify(url)}; try { await withLock(${JSON.stringify(dh)}, 'a', async () => { console.log('ran'); }); } catch (e) { console.log(e.kind); }`], { encoding: 'utf8', env: { PATH: process.env.PATH, TZ: 'Pacific/Kiritimati' } });
+        childKind = r.stdout.trim() || r.stderr.slice(0, 200);
+      });
+      ok('3250 B1 a second command under another TZ finds the first one live and does not steal its lock', childKind === 'locked', childKind);
+    }
     // the steal race: one stealer at a time, and the lock is read again under the guard
     const d5 = join(tmp, 'l3250e');
     const lk5 = mkLock(d5, 'a', '2147483646\n\nold\n');
