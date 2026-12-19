@@ -231,7 +231,9 @@ by `ISRG Root X2`; `ISRG Root X2` cross-signed by `ISRG Root X1`. So X1 validate
 two cross-signs. If PlanetScale stops sending them (Let's Encrypt retires a cross-sign, or PlanetScale trims the chain or
 changes CA), the chain stops reaching X1 and Hyperdrive refuses the origin: every site on such a config fails to connect.
 The fix is then a new vendored root in `ps-ca.mjs` (with its pinned hash and tests) and `--tls-upgrade` on each config. Run
-the command above and read the last `i:` line before you change the root.
+the command above and read the last `i:` line to learn the NAME of the root. That output is not authenticated, so never vendor
+a certificate from it: take the root from a system bundle (`/etc/ssl/cert.pem`) or the CA's own site, and compare its SHA-256
+with the value the CA publishes.
 
 Then add the site by ADOPTING the config this step made: `ONBOARD_ENV=build/a2.onboard.env KIND=a
 deploy/wfp/site add <name>` (the placement is in the file). No `MYSQL_USER` or `MYSQL_PASSWORD` is needed: the login stays inside Hyperdrive. The
