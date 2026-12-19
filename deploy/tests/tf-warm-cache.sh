@@ -42,11 +42,12 @@ write_rc() {
 
 fails=0
 # #3140: each registry try runs under a per-try time limit (retry_limit_words); CI with no timeout command is refused.
-TF_LIM=$(retry_limit_words "${TF_INIT_TIMEOUT_S:-180}") || { echo "FAIL no per-try time limit for the provider download (see the line above)"; exit 1; }
+TF_LIM=$(retry_limit_words "${TF_INIT_TIMEOUT_S:-180}") || { rc=$?; echo "FAIL no per-try time limit for the provider download (see the line above)"; exit "$rc"; }
 write_rc
 for r in $ROOTS; do
   mkdir -p "$T/$r" && cp "$ROOT/$r"/*.tf "$ROOT/$r/.terraform.lock.hcl" "$T/$r/" || { echo "FAIL $r: cannot copy the root"; fails=$((fails + 1)); continue; }
-  if [ -f "$RC" ] && TF_CLI_CONFIG_FILE="$RC" terraform -chdir="$T/$r" init -backend=false -input=false -no-color -lockfile=readonly > "$T/out" 2>&1; then
+  # shellcheck disable=SC2086 # $TF_LIM is two words on purpose
+  if [ -f "$RC" ] && TF_CLI_CONFIG_FILE="$RC" $TF_LIM terraform -chdir="$T/$r" init -backend=false -input=false -no-color -lockfile=readonly > "$T/out" 2>&1; then
     echo "warm $r: from the mirror (no registry call)"
     continue
   fi
