@@ -4,15 +4,18 @@
 Run by the `boxlog-deploy` job of .github/workflows/conformance-start.yml, before the START job. That job holds ONE secret,
 CF_BOXLOG_DEPLOY_TOKEN, and nothing else. Steps: the secret through its pin (pins.load_secret), wrangler at the version of
 the Worker's own lockfile (installed by `npm ci --ignore-scripts`, called by path, never npx) builds a bundle with --dry-run, deploys,
-the deployed script is read back and compared byte for byte with the bundle, and its settings are read back (N14: no tail consumer, no logpush, invocation logs off, exactly the two bindings). The job result is ONE word on the step output
+the deployed script is read back (content/v2, a multipart answer with one module part) and compared byte for byte with the bundle, and its settings are read back (N14: no tail consumer, no logpush, invocation logs off, exactly the two bindings). The job result is ONE word on the step output
 `result`: `ok` or `failed`. It never fails the job: a failed deploy means no stream for the round, never a stream through an old Worker (N4).
 The output holds no wrangler text, no API text and no value: only `result` and a fixed code on stdout.
 
   python3 -I tests/conformance/boxlog/deploy.py
 """
+import email
+import email.policy
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -70,6 +73,31 @@ def wrangler_env(token, environ):
     return env
 
 
+BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
+
+
+def readback_module(body):
+    """The bytes of the deployed module, or None. content/v2 answers multipart/form-data with one part per module (measured
+    live on 2026-12-19, wrangler 4.107.0: one part, form-data name "index.js", type application/javascript+module). The
+    answer must hold exactly ONE part, named index.js: an extra module part would be code the dry-run bundle never had."""
+    if not isinstance(body, bytes) or len(body) > READBACK_MAX or not body.startswith(b"--"):
+        return None
+    nl = body.find(b"\r\n")
+    if nl < 3 or not BOUNDARY.fullmatch(body[2:nl]):
+        return None
+    try:
+        msg = email.message_from_bytes(b'Content-Type: multipart/form-data; boundary="' + body[2:nl] + b'"\r\n\r\n' + body, policy=email.policy.HTTP)
+        if not msg.is_multipart() or msg.defects:
+            return None
+        parts = list(msg.iter_parts())
+        if len(parts) != 1 or parts[0].get_param("name", header="content-disposition") != "index.js" or parts[0].is_multipart():
+            return None
+        got = parts[0].get_payload(decode=True)
+    except Exception:   # a hostile or odd answer is a failed read-back, never an exception out of deploy()
+        return None
+    return got if isinstance(got, bytes) and got else None
+
+
 def settings_problem(body):
     """N14: the deployed Worker's settings, read back. None when clean, else a reason word. A tail consumer or a logpush left by an
     older round would copy every boxline out of Workers Logs, and a bytes-only read-back cannot see either."""
@@ -118,7 +146,8 @@ def deploy(environ, wrangler=run_wrangler, get=http_get, pins_path=None, outdir=
         if wrangler(["deploy"], env) != 0:
             return "failed", "BOXLOG_DEPLOY_FAILED:deploy"
         status, got = get("%s/accounts/%s/workers/scripts/%s/content/v2" % (API, C.ACCOUNT, C.SCRIPT), token)
-    if status != 200 or hashlib.sha256(got).digest() != hashlib.sha256(want).digest():
+    got = readback_module(got) if status == 200 else None
+    if got is None or hashlib.sha256(got).digest() != hashlib.sha256(want).digest():
         return "failed", "BOXLOG_DEPLOY_FAILED:readback"
     status, body = get("%s/accounts/%s/workers/scripts/%s/settings" % (API, C.ACCOUNT, C.SCRIPT), token)
     if status != 200 or settings_problem(body) is not None:

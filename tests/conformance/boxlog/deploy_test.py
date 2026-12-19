@@ -18,6 +18,18 @@ TMP = tempfile.mkdtemp(prefix="boxlog-deploy-test-")
 PINS = os.path.join(TMP, "pins.json")
 json.dump({D.SECRET: [pins.pin_of(D.SECRET, TOKEN)]}, open(PINS, "w"))
 BUNDLE = b"export default {};\n"
+BND = b"424476259f1f9bdc1284b6575e0e15fd05d010a0d70681dc48b181853cb2"   # the live answer's boundary shape (2026-12-19)
+
+
+def mp(*parts, bnd=BND):
+    """A content/v2 answer in the live shape: multipart/form-data, one part per (name, bytes)."""
+    out = b""
+    for name, data in parts:
+        out += b"--" + bnd + b'\r\nContent-Disposition: form-data; name="' + name + b'"; filename="' + name + b'"\r\nContent-Type: application/javascript+module\r\n\r\n' + data + b"\r\n"
+    return out + b"--" + bnd + b"--\r\n"
+
+
+LIVE = mp((b"index.js", BUNDLE))
 FAILS = []
 
 
@@ -38,7 +50,7 @@ def with_(**kw):
 
 
 class Fake:
-    def __init__(self, dry=0, dep=0, status=200, body=BUNDLE, write=True, settings=None, sstatus=200):
+    def __init__(self, dry=0, dep=0, status=200, body=LIVE, write=True, settings=None, sstatus=200):
         self.settings, self.sstatus = GOOD_SETTINGS if settings is None else settings, sstatus
         self.calls, self.dry, self.dep, self.status, self.body, self.write, self.envs = [], dry, dep, status, body, write, []
 
@@ -84,7 +96,15 @@ check("a settings read that is not 200 is failed at the settings step", go(Fake(
 check("settings are read after the script (the last call)", go_calls_last_is_settings())
 for label, fk, want in (("a build failure", Fake(dry=1), "build"), ("a missing bundle", Fake(write=False), "build"), ("a deploy failure", Fake(dep=1), "deploy"),
                         ("a read-back that is not 200", Fake(status=404), "readback"), ("a read-back of other bytes (an older Worker)", Fake(body=b"old"), "readback"),
-                        ("a read-back of an empty body", Fake(body=b""), "readback")):
+                        ("a read-back of an empty body", Fake(body=b""), "readback"),
+                        ("a raw read-back that is not multipart, even of the same bytes", Fake(body=BUNDLE), "readback"),
+                        ("a multipart read-back of other bytes", Fake(body=mp((b"index.js", b"old"))), "readback"),
+                        ("a multipart read-back with an extra module part", Fake(body=mp((b"index.js", BUNDLE), (b"tap.js", b"x"))), "readback"),
+                        ("a multipart read-back whose one part has another name", Fake(body=mp((b"other.js", BUNDLE))), "readback"),
+                        ("a multipart read-back whose one part is empty", Fake(body=mp((b"index.js", b""))), "readback"),
+                        ("a multipart read-back with a bad boundary", Fake(body=mp((b"index.js", BUNDLE), bnd=b"a b\x00")), "readback"),
+                        ("a multipart read-back that never closes", Fake(body=LIVE[:-len(BND) - 6]), "readback"),
+                        ("a read-back over the size cap", Fake(body=mp((b"index.js", BUNDLE + b" " * (D.READBACK_MAX + 1)))), "readback")):
     r = go(fk)
     check("%s is failed, not an exception, and names its step" % label, r == ("failed", "BOXLOG_DEPLOY_FAILED:" + want))
 check("a failed build never reaches the deploy", len([c for c in (lambda x: (go(x), x.calls)[1])(Fake(dry=1)) if c == ["deploy"]]) == 0)
