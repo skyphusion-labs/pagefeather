@@ -48,6 +48,14 @@ def validate(manifest):
     for package in manifest["packages"]:
         if "parent" in package and ("theme", package["parent"]) not in seen:
             raise ValueError("missing parent theme")
+    parents = {p["slug"]: p["parent"] for p in manifest["packages"] if "parent" in p}
+    for slug in parents:
+        visited = set()
+        while slug in parents:
+            if slug in visited:
+                raise ValueError("cyclic theme parent")
+            visited.add(slug)
+            slug = parents[slug]
     return manifest
 
 
@@ -81,3 +89,65 @@ def plan(manifest, revision, changes):
     if not diff:
         candidate = copy.deepcopy(manifest)
     return {"base_revision": revision, "revision": digest(candidate), "manifest": candidate, "changes": diff}
+
+
+def enroll(site, build_record, settings_record, database_ref, base_release, wordpress, packages):
+    """Construct an inventory from supplied original records and verified package metadata.
+
+    Old records contain names, not package digests. The caller must supply the
+    original package inventory. Missing inputs require operator enrollment.
+    """
+    if not isinstance(build_record, dict) or build_record.get("v") != 1:
+        raise ValueError("original build record required")
+    inputs = build_record.get("inputs")
+    if not isinstance(inputs, dict) or not all(k in inputs for k in (
+            "PLUGINS", "THEMES", "IMPORT_PLUGINS", "IMPORT_THEMES",
+            "IMPORT_MU_PLUGINS", "WOO_ACTIVE", "SUITE", "THEME_SUITE")):
+        raise ValueError("complete original build inputs required")
+    if not all(isinstance(value, str) for value in inputs.values()):
+        raise ValueError("invalid original build inputs")
+    if not isinstance(settings_record, dict) or settings_record.get("v") != 1 or not isinstance(settings_record.get("settings"), dict):
+        raise ValueError("original settings record required")
+    if not isinstance(database_ref, str) or not database_ref:
+        raise ValueError("database reference required")
+    manifest = dict(version=1, site=site, base_release=base_release,
+                    engine=build_record.get("engine") or "npm", wordpress=wordpress,
+                    build_inputs=copy.deepcopy(build_record),
+                    settings=copy.deepcopy(settings_record),
+                    database={"ref": database_ref}, packages=copy.deepcopy(packages))
+    validate(manifest)
+    available = {(p["kind"], p["slug"]) for p in packages}
+    for kind, keys in (("plugin", ("PLUGINS", "IMPORT_PLUGINS")),
+                       ("theme", ("THEMES", "IMPORT_THEMES"))):
+        for key in keys:
+            for slug in inputs[key].split():
+                if slug == "sqlite-database-integration" and key == "IMPORT_PLUGINS":
+                    continue
+                if (kind, slug) not in available:
+                    raise ValueError("original package metadata required: " + slug)
+    return manifest
+
+
+def attach(build_record, manifest):
+    """Add the inventory to a copy of the existing build record for persistence."""
+    validate(manifest)
+    original = copy.deepcopy(build_record)
+    original.pop("package_manifest", None)
+    if original != manifest["build_inputs"]:
+        raise ValueError("build record changed")
+    original["package_manifest"] = {"revision": digest(manifest), "manifest": copy.deepcopy(manifest)}
+    return original
+
+
+def restore(build_record, settings_record):
+    """Read an attached inventory and reject stale surrounding records."""
+    original = copy.deepcopy(build_record)
+    entry = original.pop("package_manifest", None)
+    if not isinstance(entry, dict) or "manifest" not in entry:
+        raise ValueError("site requires enrollment")
+    manifest = validate(entry["manifest"])
+    if digest(manifest) != entry.get("revision"):
+        raise ValueError("manifest revision mismatch")
+    if manifest["build_inputs"] != original or manifest["settings"] != settings_record:
+        raise ValueError("site records changed")
+    return copy.deepcopy(manifest)

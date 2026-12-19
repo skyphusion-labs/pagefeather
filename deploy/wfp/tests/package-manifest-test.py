@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from package_manifest import digest, plan, validate
+from package_manifest import attach, digest, enroll, plan, restore, validate
 
 
 def package(kind, slug, **extra):
@@ -34,6 +34,32 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(result["changes"], [dict(kind="plugin", slug="alpha", action="update")])
         self.assertEqual(len(result["manifest"]["packages"]), 3)
         self.assertEqual(result["revision"], digest(result["manifest"]))
+
+    def test_record_roundtrip(self):
+        inputs = dict(PLUGINS="alpha", THEMES="child parent", IMPORT_PLUGINS="",
+                      IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="1",
+                      SUITE="", THEME_SUITE="")
+        build = dict(v=1, inputs=inputs, engine="engine-1", tree="", content_id="", build="release-1")
+        settings = dict(v=1, settings={"PHP_INI": "memory"}, secrets=["TURNSTILE_SECRET"])
+        manifest = enroll("example", build, settings, "db-1", "release-1", "7.2", fixture()["packages"])
+        stored = attach(build, manifest)
+        self.assertEqual(restore(stored, settings), manifest)
+        self.assertNotIn("package_manifest", build)
+        stored["inputs"]["WOO_ACTIVE"] = "0"
+        with self.assertRaisesRegex(ValueError, "changed"):
+            restore(stored, settings)
+
+    def test_enrollment_requires_originals(self):
+        with self.assertRaisesRegex(ValueError, "build record"):
+            enroll("example", None, {}, "db", "r", "wp", [])
+        with self.assertRaisesRegex(ValueError, "enrollment"):
+            restore({"v": 1}, {})
+        inputs = dict(PLUGINS="missing", THEMES="", IMPORT_PLUGINS="",
+                      IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="",
+                      SUITE="", THEME_SUITE="")
+        with self.assertRaisesRegex(ValueError, "metadata required"):
+            enroll("example", dict(v=1, inputs=inputs), dict(v=1, settings={}),
+                   "db", "r", "wp", [])
 
     def test_noop_keeps_revision(self):
         base = fixture()
