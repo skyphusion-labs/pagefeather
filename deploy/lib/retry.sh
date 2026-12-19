@@ -11,8 +11,9 @@ retry_bounded() {
   local tries=${1-} delay=${2-} i=1 rc
   # A count or a delay that is not a plain integer in range is REFUSED (rc 2, the command never runs): with a typo the "i >= tries"
   # test below would fail on every loop and a persistent failure would retry forever (#3092 review). Tries 1 to 6, delay 0 to 20.
-  case $tries in 0 | "" | *[!0-9]* | ?????*) tries=bad ;; esac
-  case $delay in "" | *[!0-9]* | ?????*) delay=bad ;; esac
+  # No leading zero: Bash reads 08 as octal (an arithmetic error on 3.2) and 010 as 8. Only 1 to 3 plain digits pass; a plain 0 is a delay.
+  case $tries in [1-9] | [1-9][0-9] | [1-9][0-9][0-9]) ;; *) tries=bad ;; esac
+  case $delay in 0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9]) ;; *) delay=bad ;; esac
   if [ "$tries" = bad ] || [ "$tries" -lt 1 ] || [ "$tries" -gt 6 ]; then echo "retry_bounded: tries must be a plain integer from 1 to 6; refused" >&2; return 2; fi
   if [ "$delay" = bad ] || [ "$delay" -gt 20 ]; then echo "retry_bounded: delay must be a plain integer from 0 to 20; refused" >&2; return 2; fi
   shift 2

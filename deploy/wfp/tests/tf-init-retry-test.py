@@ -133,6 +133,37 @@ if mod is not None:
     ok("a try that times out every time: rc not 0 after exactly 4 calls, the text says it timed out", p.returncode != 0 and len(calls) == 4 and "timed out" in (p.stdout + p.stderr), (p.returncode, len(calls), p.stderr))
     ok("the per-try limit has a default (180 s) and a bound", mod.INIT_TIMEOUT_S == 180 or os.environ.get("PF_TF_INIT_TIMEOUT_S"), getattr(mod, "INIT_TIMEOUT_S", None))
 
+def assigned_names(lines):
+    """[(index, name)] for each `NAME = init_retry(` line that is code (not a comment)."""
+    out = []
+    for i, l in enumerate(lines):
+        m = re.match(r"\s*(\w+)\s*=\s*init_retry\(", l)
+        if m:
+            out.append((i, m.group(1)))
+    return out
+
+
+def unchecked_names(lines):
+    """The assigned names with no later code line that reads NAME.returncode."""
+    bad = []
+    for i, n in assigned_names(lines):
+        used = any(re.search(r"\b%s\.returncode\b" % re.escape(n), l) and not l.lstrip().startswith("#") for l in lines[i + 1:])
+        if not used:
+            bad.append(n)
+    return bad
+
+
+# The control of the checker: it refuses an assigned-and-never-checked result, a result read only in a message or a comment, and
+# a `True` put in place of the returncode test; it accepts a real check.
+CTL_BAD = ['bi = init_retry(lambda: x())', 'ok("init", True, bi.stdout + bi.stderr)']
+CTL_MSG = ['ci = init_retry(lambda: x())', 'got = [ci.stdout + ci.stderr]']
+CTL_CMT = ['ci = init_retry(lambda: x())', '# ci.returncode is checked elsewhere']
+CTL_OK = ['bi = init_retry(lambda: x())', 'ok("init", bi.returncode == 0, bi.stdout)']
+ok("the checker refuses a result that is assigned and never checked (ok(..., True, ...))", unchecked_names(CTL_BAD) == ["bi"], unchecked_names(CTL_BAD))
+ok("the checker refuses a result read only in a message", unchecked_names(CTL_MSG) == ["ci"], unchecked_names(CTL_MSG))
+ok("the checker refuses a check that only a comment names", unchecked_names(CTL_CMT) == ["ci"], unchecked_names(CTL_CMT))
+ok("the checker accepts a real .returncode check", unchecked_names(CTL_OK) == [], unchecked_names(CTL_OK))
+
 # Wiring. A line that runs a real init must go through the helper on the same line.
 for name in PY_TESTS:
     path = os.path.join(HERE, name)
@@ -146,6 +177,10 @@ for name in PY_TESTS:
     # #3092 review items 1 and 3: the result of init_retry is used (a bare statement drops a failed init), and every try has a limit.
     dropped = [l.strip() for l in lines if l.lstrip().startswith("init_retry(")]
     ok("%s: no init_retry result is dropped" % name, not dropped, dropped)
+    # #3092 round 2: every init result is CHECKED, not only assigned. A name that init_retry's result is assigned to must be read as
+    # NAME.returncode on a later code line (a comment does not count; neither does NAME.stdout in a message).
+    unchecked = unchecked_names(lines)
+    ok("%s: every init_retry result is checked with .returncode (%d assigned)" % (name, len(assigned_names(lines))), not unchecked, unchecked)
     nolimit = [l.strip() for l in init_lines if "timeout=INIT_TIMEOUT_S" not in l]
     ok("%s: every init try has the per-try limit (timeout=INIT_TIMEOUT_S)" % name, not nolimit, nolimit)
 

@@ -79,6 +79,13 @@ ok "GIT_CLONE_TRIES=abc is refused (rc 2, no clone)" "$([ "$RC" = 2 ] && [ "$CAL
 DEST=f; run 0 GIT_CLONE_DELAY_S=21
 ok "GIT_CLONE_DELAY_S=21 is refused (rc 2, no clone)" "$([ "$RC" = 2 ] && [ "$CALLS" = 0 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS"
 
+DEST=z1; run 0 GIT_CLONE_TRIES=08
+ok "GIT_CLONE_TRIES=08 (leading zero, octal in Bash) is refused: rc 2, no clone" "$([ "$RC" = 2 ] && [ "$CALLS" = 0 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS"
+DEST=z2; run 0 GIT_CLONE_DELAY_S=010
+ok "GIT_CLONE_DELAY_S=010 (leading zero) is refused: rc 2, no clone" "$([ "$RC" = 2 ] && [ "$CALLS" = 0 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS"
+DEST=z3; run 0 GIT_CLONE_TIMEOUT_S=020
+ok "GIT_CLONE_TIMEOUT_S=020 (leading zero) is refused: rc 2, no clone" "$([ "$RC" = 2 ] && [ "$CALLS" = 0 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS"
+
 mkdir -p "$T/out/g"
 DEST=g; run 0 GIT_CLONE_TRIES=4
 ok "an existing destination is refused (rc 2, no clone)" "$([ "$RC" = 2 ] && [ "$CALLS" = 0 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS"
@@ -108,6 +115,9 @@ for spec in "$CI:raw.githubusercontent.com" "$ROOT/.github/workflows/workflow-li
   ok "$(basename "$f"): the curl of $pat is there (the control; $n found)" "$([ "$n" -ge 1 ] && echo 1 || echo 0)"
   while IFS= read -r line; do
     good=1
+    for opt in '--retry [0-9]+' '--max-time [0-9]+' '--retry-max-time [0-9]+' '--connect-timeout [0-9]+'; do
+      [ "$(printf '%s\n' "$line" | grep -oE -e "$opt( |$)" | wc -l | tr -d ' ')" = 1 ] || good=0   # curl obeys the LAST one: exactly one of each
+    done
     printf '%s\n' "$line" | grep -qE -e '--retry [1-9]( |$)' || good=0
     printf '%s\n' "$line" | grep -q -e '--retry-all-errors' || good=0
     printf '%s\n' "$line" | grep -qE -e '--connect-timeout [0-9]+' || good=0
@@ -120,12 +130,55 @@ for spec in "$CI:raw.githubusercontent.com" "$ROOT/.github/workflows/workflow-li
 done
 # The control of the checker: a line with --retry 0, or with no --max-time, is refused by the same tests.
 for bad in 'curl -q -fsSL --retry 0 --retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 x raw.githubusercontent.com' \
-           'curl -q -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --retry-max-time 90 x raw.githubusercontent.com'; do
+           'curl -q -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --retry-max-time 90 x raw.githubusercontent.com' \
+           'curl -q -fsSL --retry 3 --retry 0 --retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 x raw.githubusercontent.com' \
+           'curl -q -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 --max-time 600 --retry-max-time 90 x raw.githubusercontent.com'; do
   good=1
+  for opt in '--retry [0-9]+' '--max-time [0-9]+'; do
+    [ "$(printf '%s\n' "$bad" | grep -oE -e "$opt( |$)" | wc -l | tr -d ' ')" = 1 ] || good=0
+  done
   printf '%s\n' "$bad" | grep -qE -e '--retry [1-9]( |$)' || good=0
   mt=$(printf '%s\n' "$bad" | sed -n 's/.*--max-time \([0-9][0-9]*\).*/\1/p'); [ -n "$mt" ] || good=0
   ok "the checker refuses: ${bad:0:60}..." "$([ "$good" = 0 ] && echo 1 || echo 0)"
 done
+
+# #3092 round 2: with no `timeout` or `gtimeout` on PATH (macOS), GIT_CLONE_TIMEOUT_S is still obeyed: a watchdog ends a git that hangs,
+# the try counts as failed (status 124) and is retried. PATH holds only symlinks to the tools the function uses, plus a stub git.
+NT="$T/nt"; mkdir -p "$NT"
+for tool in mktemp mv rm mkdir dirname sleep pkill kill cat date; do
+  src=$(command -v "$tool" 2>/dev/null) && [ -x "$src" ] && ln -sf "$src" "$NT/$tool"
+done
+cat > "$NT/git" <<STUB
+#!/bin/bash
+# A hang on the first STUB_HANG clones (a unique sleep so the test can look for a leftover), then the real git.
+case " \$* " in *" clone "*)
+  n=\$(cat "\$STUB_COUNT" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "\$STUB_COUNT"
+  if [ "\$n" -le "\${STUB_HANG:-0}" ]; then exec sleep 297; fi ;;
+esac
+exec "$REAL_GIT" "\$@"
+STUB
+chmod +x "$NT/git"
+ok "the control: timeout and gtimeout are not on the test's PATH" "$(PATH="$NT" command -v timeout gtimeout >/dev/null 2>&1 && echo 0 || echo 1)"
+BASH_BIN=$(command -v bash)
+# nt_run <hang count> <tries> <dest>: a hard outer limit of 40 s stops a watchdog that does not work.
+nt_run() {
+  rm -f "$T/count"; S0=$(date +%s)
+  ( PATH="$NT" STUB_HANG="$1" STUB_COUNT="$T/count" GIT_CLONE_TRIES="$2" GIT_CLONE_DELAY_S=0 GIT_CLONE_TIMEOUT_S=2 \
+      "$BASH_BIN" -c ". '$ROOT/runtime/git-clone-retry.sh' && git_clone_retry 'file://$T/src' '$T/out/$3'" ) >"$T/log" 2>&1 &
+  P=$!
+  ( sleep 40; kill -9 "$P" 2>/dev/null; pkill -f "sleep 297" 2>/dev/null ) >/dev/null 2>&1 &
+  W=$!
+  wait "$P"; RC=$?
+  kill "$W" 2>/dev/null; wait "$W" 2>/dev/null
+  EL=$(( $(date +%s) - S0 )); CALLS=$(cat "$T/count" 2>/dev/null || echo 0)
+}
+nt_run 99 2 w1
+ok "no timeout command, git hangs on every try: rc not 0 after exactly 2 tries, each cut near the 2 s limit (took ${EL} s)" "$([ "$RC" != 0 ] && [ "$RC" != 137 ] && [ "$CALLS" = 2 ] && [ "$EL" -lt 15 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS el=$EL"
+ok "no timeout command: nothing is left behind (no half-made directory, no stray hung git)" "$([ ! -e "$T/out/w1" ] && [ "$(find "$T/out" -name '*.try.*' | wc -l | tr -d ' ')" = 0 ] && ! pgrep -f 'sleep 297' >/dev/null 2>&1 && echo 1 || echo 0)"
+nt_run 1 4 w2
+ok "no timeout command: one hang then success: rc 0 after 2 clones, the files are there" "$([ "$RC" = 0 ] && [ "$CALLS" = 2 ] && [ -f "$T/out/w2/f.txt" ] && [ "$EL" -lt 15 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS el=$EL"
+nt_run 0 4 w3
+ok "no timeout command: a clone that does not hang passes at once, and no watchdog is left" "$([ "$RC" = 0 ] && [ "$CALLS" = 1 ] && [ "$EL" -lt 5 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS el=$EL"
 
 echo "$fails failed"
 [ "$fails" = 0 ]
