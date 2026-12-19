@@ -179,7 +179,10 @@ admin may on PlanetScale; an admin login can drop the database's tables). It goe
     PS_PASSWORD_NAME    default hyperdrive
     PS_DIRECT_HOST      default <PS_REGION>.connect.psdb.cloud. It must be exactly <label>.connect.psdb.cloud
                         (one label; the same rule as --tls-upgrade, PS_HOST_RE in hyperdrive.mjs), else the run
-                        exits 2 before any request, also with --dry-run (pagefeather#3112).
+                        exits 2 before any request, also with --dry-run (pagefeather#3112). When its label is a
+                        region in the table (deploy/onboard/derive.mjs), it must be the PS_REGION in effect (the
+                        us-east default included), else the run exits 2 before any request: the database, the host
+                        and PLACEMENT name one region (pagefeather#3119). Other labels are not compared.
     HYPERDRIVE_ID       only with --tls-upgrade (below). Set without the flag, the run exits 2 before any request
                         or pscale call, also with --dry-run, and names the flag: without it the run would make a
                         new database, which bills from creation (pagefeather#3111). Set but EMPTY

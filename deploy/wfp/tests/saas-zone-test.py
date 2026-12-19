@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I drops the script directory
-from tf_init_retry import INIT_TIMEOUT_S, init_ok  # noqa: E402  (#3084)
+from tf_init_retry import INIT_TIMEOUT_S, base_env, init_ok  # noqa: E402  (#3084)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WFP = os.path.normpath(os.path.join(HERE, ".."))
@@ -39,7 +39,7 @@ LIB = os.path.join(WFP, "lib.sh")
 TFSRC = os.path.join(WFP, "terraform", "shared")
 REFENV = os.path.join(WFP, "reference.env")
 IN_CI = bool(os.environ.get("CI"))
-BASE_ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
+BASE_ENV = base_env()
 
 fails = 0
 

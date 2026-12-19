@@ -39,7 +39,7 @@ import { scrubError } from '../provision/scrub.mjs';
 import { isMain } from '../provision/is-main.mjs';
 import { overridesSet } from '../provision/effective.mjs';
 import { preflight, formatReport, checkTool, loadTools } from './preflight.mjs';
-import { deriveAccount, deriveOrg, derivePlacement, placementFromHost, checkDbName, PLACEMENT_RE, pscaleEnv, azDbEnv, tfInitEnv, terraformEnv } from './derive.mjs';
+import { deriveAccount, deriveOrg, derivePlacement, placementFromHost, checkDbName, PLACEMENT_RE, PS_REGION_PLACEMENT, pscaleEnv, azDbEnv, tfInitEnv, terraformEnv } from './derive.mjs';
 
 // Variables that move an onboard write target or a credential (names only are printed).
 const ONBOARD_OVERRIDES = ['CLOUDFLARE_ACCOUNT_ID', 'ACCOUNT_ID', 'ONBOARD_NAME', 'ONBOARD_OUT', 'PS_DB_NAME', 'PSCALE_ORG', 'PS_REGION', 'PLACEMENT', 'HYPERDRIVE_ID', 'HYPERDRIVE_SQL_MODE', 'PLANETSCALE_SERVICE_TOKEN', 'PLANETSCALE_SERVICE_TOKEN_ID',
@@ -403,6 +403,16 @@ export function psCreateHost(env) {
   }
   if (!PS_HOST_RE.test(host)) {
     throw Object.assign(new Error(`PS_DIRECT_HOST ${JSON.stringify(String(raw).slice(0, 80))} is not a PlanetScale direct host (<region>.connect.psdb.cloud); nothing was made`), { exitCode: 2 });
+  }
+  // pagefeather#3119: the database is made in PS_REGION (else the default) and PLACEMENT comes from it, so a PS_DIRECT_HOST whose
+  // label is a known region must name that same region (the rule the --tls-upgrade path applies, #3112). A label that is not in the
+  // region table keeps the old behavior: it names no region this tool can compare.
+  if (env.PS_DIRECT_HOST) {
+    const label = host.slice(0, -'.connect.psdb.cloud'.length);
+    const region = envOr(env, 'PS_REGION', PS_DEFAULT_REGION);
+    if (Object.prototype.hasOwnProperty.call(PS_REGION_PLACEMENT, label) && label !== region) {
+      throw Object.assign(new Error(`PS_DIRECT_HOST ${host} names region ${label}, but the database would be made in PS_REGION ${region}${env.PS_REGION ? '' : ' (the default)'}; set PS_REGION=${label}, or unset PS_DIRECT_HOST. Nothing was made.`), { exitCode: 2 });
+    }
   }
   return host;
 }
