@@ -31,11 +31,17 @@ The arm runs after the last suite arm, so on the two `WOO=1` tiers the store is 
 
 The two `WOO=1` tiers need a product the Store API lists as purchasable; if the site has none, `load.py` ends and all six cells read `ARM_FAILED` (an honest "not measured", not a number). The `WOO=0` tiers ask the Store API nothing.
 
+## Which pages are measured, and the 4xx of each (#3318)
+
+The suite arms run first and can delete content (the wp suite deletes posts and pages). A fixed page that is gone answers 404, and that 404 is the suite's, not the site's. So the plain profile (`WOO=0`) asks each of its six pages once before the load, after `resolve_plain` has followed the redirects (`PLAIN_PROBE=1`, set by the arm). A page whose settled answer is not 2xx is dropped from the profile, and `load.py` prints one `plain-probe` line that names it with the status it gave. If no page answers 2xx, nothing is measured and the cells read `ARM_FAILED`; the dropped pages are still named. The WooCommerce pages (`WOO=1`) are not probed (the arm refuses a store with no product already).
+
+Every page has a fixed label, a constant of the repo, never text from the site: `home`, `p1` (`/?p=1`), `page2` (`/?page_id=2`), `search`, `cat`, `feed`, and for the store `home`, `shop`, `product` (`PATH_LABELS` in `round/latency.py`; a test compares it with `load.py`). `load.py` counts the 4xx answers of each label (`p4xx` in a step). A step whose per-label counts do not add up to its 4xx column is not a cell.
+
 ## What ships and what COLLECT does
 
-The box ships one file, `latency.txt`, 4 KiB at most: one `cell <route> <clients> <p50 ms> <p95 ms> <requests> <4xx> <5xx> <timeouts>` line per measured cell and at most one `state ARM_TIMEOUT` or `state ARM_FAILED` line. `round/latency.py` reads it after the output scan released it, one fullmatch regex per line. "Timeouts" counts requests that got no answer (a timeout or a broken connection).
+The box ships one file, `latency.txt`, 4 KiB at most: one `cell <route> <clients> <p50 ms> <p95 ms> <requests> <4xx> <5xx> <timeouts>` line per measured cell at most one `p4xx <label> <count>` line per page (the 4xx answers of that page over the measured cells), at most one `drop <label> <status or EXC>` line per page the profile left out, and at most one `state ARM_TIMEOUT` or `state ARM_FAILED` line. A label named twice, a label that is not in the closed list, or more 4xx named by page than the cells count refuses the whole file (code `PARSE` for every cell). `round/latency.py` reads it after the output scan released it, one fullmatch regex per line. "Timeouts" counts requests that got no answer (a timeout or a broken connection).
 
-A cell with no valid numbers reads `not measured` with a code (`ARM_NOT_RUN`, `ARM_TIMEOUT`, `ARM_FAILED`, `LOW_SAMPLE`, `PARSE`, `SCAN_HOLD`, `DEADLINE`). COLLECT writes `docs/results/latency/<tag>.md` in the row form of `docs/engineering/latency-rows.md` whenever the round carried the arm. The results PR creates that file (create only: the path must be absent at the head of `main`, and the commit has no `sha`).
+A cell with no valid numbers reads `not measured` with a code (`ARM_NOT_RUN`, `ARM_TIMEOUT`, `ARM_FAILED`, `LOW_SAMPLE`, `PARSE`, `SCAN_HOLD`, `DEADLINE`). The page lines go into the stored verdict of the box (`paths`); the run file form does not carry them yet (follow-up issue). COLLECT writes `docs/results/latency/<tag>.md` in the row form of `docs/engineering/latency-rows.md` whenever the round carried the arm. The results PR creates that file (create only: the path must be absent at the head of `main`, and the commit has no `sha`).
 
 ## Failure channel and time
 
