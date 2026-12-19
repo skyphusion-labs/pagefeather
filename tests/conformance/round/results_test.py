@@ -321,12 +321,15 @@ class ReadmeMarker(unittest.TestCase):   # the REAL generator, the real README a
         self.assertIn(",#2548 -->", out)
 
     def run_file_split(self, d, tag="rc1212-b13"):
-        """Moves the rows of one README tag out of docs/results.md into a run file under d/runs/. Returns (results without them, runs dir, empty dir)."""
+        """Moves the rows of one README tag out of docs/results.md into a run file under d/runs/. Returns (results without them, runs dir, base dir). Both dirs hold a copy of the repo's
+        own docs/results/runs/ files, because the README marker may name a run that lives only there (#3133:stock); the base dir lacks only the moved tag."""
+        import shutil
         rows = [l for l in self.results.split("\n") if l.startswith("| %s " % tag)]
         self.assertTrue(rows)
         runs, empty = os.path.join(d, "runs"), os.path.join(d, "empty")
-        os.makedirs(runs)
-        os.makedirs(empty)
+        real = os.path.join(REPO_ROOT, "docs", "results", "runs")
+        shutil.copytree(real, runs)
+        shutil.copytree(real, empty)
         with open(os.path.join(runs, "1212-%s.md" % tag), "w") as f:
             f.write("# %s\n\n| Id | Tier | Date | Build | Setup | Result |\n| --- | --- | --- | --- | --- | --- |\n%s\n" % (tag, "\n".join(rows)))
         rest = "\n".join(l for l in self.results.split("\n") if l not in rows)
