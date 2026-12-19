@@ -759,6 +759,11 @@ woo_extras_var() {
     *) echo "WOO_EXTRAS must be off or unset, not ${WOO_EXTRAS}" >&2; return 1 ;;
   esac
 }
+# PACK_STORE (#3212): on, off or unset (deploy/lib/pack-store.sh). The pack store in the site's Durable Object (#3176). Unset renders
+# nothing here: Workers for Platforms is Paid, so the Free default of deploy.sh does not apply. Recorded (#558).
+pack_store_wfp_var() {
+  ( PACK_STORE_DEFAULT=; . "$WFP/../lib/pack-store.sh"; pack_store_var )
+}
 # DEMO_LOCK: on marks a public demo store. The runtime sets PAGEFEATHER_DEMO_STORE
 # (site-lock.mjs) so php/demo-store-notice.php prints the Pagefeather demo copy on
 # the home page. Mail is refused (sendEmail). Unset renders nothing. Recorded (#558).
@@ -851,6 +856,8 @@ render_user_parts() {
   ( . "$WFP/../pdf-invoice.sh"; pdf_invoice_check b-dosql ) || return 1
   local woo_extras; woo_extras=$(woo_extras_var) || return 1
   [ -z "$woo_extras" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$woo_extras
+  local pack_store; pack_store=$(pack_store_wfp_var) || return 1
+  [ -z "$pack_store" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$pack_store
   local demo_lock; demo_lock=$(demo_lock_var "$s") || return 1
   [ -z "$demo_lock" ] || ts_vars=${ts_vars:+$ts_vars$'\n'}$demo_lock
   # FAULT_INJECT (#730): the throwaway-only post-INSERT fault, the same rule as deploy.sh (deploy/fault-inject.sh).
@@ -979,7 +986,8 @@ render_user_a() {
   if wfp_demo_site "$s"; then demo_lock=on; fi
   # #1526: site update's local -x turns an unset HTTP_ALLOW_HOSTS into an empty one, and render-conf.sh writes a
   # set-but-empty value (empty denies every host). http_allow_mode=unset (#564) means the list is unset: hide it here, as render_user does.
-  conf=$( { [ "${http_allow_mode:-env}" != unset ] || unset HTTP_ALLOW_HOSTS; } && . "$WFP/../a-settings.sh" && . "$WFP/../observability.sh" && . "$WFP/../render-conf.sh" &&
+  # PACK_STORE_DEFAULT is deploy.sh's, never this door's (Workers for Platforms is Paid): clear it here, as pack_store_wfp_var does for kind b (#3222).
+  conf=$( { [ "${http_allow_mode:-env}" != unset ] || unset HTTP_ALLOW_HOSTS; } && PACK_STORE_DEFAULT= && . "$WFP/../a-settings.sh" && . "$WFP/../observability.sh" && . "$WFP/../render-conf.sh" &&
     DEMO_LOCK=$demo_lock NAME=$s VARIANT=a LOCATION=${PHP_LOCATION:-enam} SITE_ORIGIN=$origin COMPAT=$(compat_date) BUCKET=$(media_bucket "$s") AI=0 \
       RENDER_WFP=1 RENDER_SCRIPT=$(user_script "$s") && cd "$APP" && render_conf ) || rc=$?
   [ "$rc" = 0 ] || return "$rc"
@@ -1316,7 +1324,7 @@ use_recorded_inputs() {
 # unset is the default list, and set, including empty, is that exact list. site update
 # remembers which one this run is, in http_allow_mode, before local -x collapses unset
 # into empty. Empty denies every host, so a drop sets the mode to unset.
-SITE_SETTINGS="PHP_INI LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE CRON_INTERVAL_MS TURNSTILE_SITEKEY TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_ALLOWED_TO SMTP_PLUGIN_RELAY PHP_LOCATION WP_VECTORIZE_SEARCH OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PAGE_CACHE_PRODUCT_TTL HTTP_ALLOW_HOSTS OBJECT_CALL_DEADLINE_S OBJECT_START_BY_S OBJECT_DISCONNECT_SHED PDF_INVOICE PAGE_CACHE_TTL OBSERVABILITY SITE_TITLE DB_QUERY_TIMEOUT_MS DEMO_LOCK HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER"
+SITE_SETTINGS="PHP_INI LAZY_CACHE_MB LAZY_ARENA LAZY_ARENA_MB PHP_RECYCLE RECYCLE_WASM_MIB PHP_MEMORY_REUSE BOOT_GATE CRON_INTERVAL_MS TURNSTILE_SITEKEY TURNSTILE_WOO TURNSTILE_LOGIN TURNSTILE_COMMENTS TURNSTILE_REGISTER TURNSTILE_WOO_REGISTER TURNSTILE_LOSTPASSWORD MAIL_FROM MAIL_FROM_NAME MAIL_ALLOWED_TO SMTP_PLUGIN_RELAY PHP_LOCATION WP_VECTORIZE_SEARCH OPCACHE_SPLIT OPCACHE_REMOTE SITE_REMOTE REMOTE_FETCH_CAP REMOTE_HOLD_KIB SITE_FETCH_CAP SITE_HOLD_KIB SITE_RETRY_MS REQUEST_FRAMES WOO_EXTRAS PACK_STORE PAGE_CACHE_PRODUCT_TTL HTTP_ALLOW_HOSTS OBJECT_CALL_DEADLINE_S OBJECT_START_BY_S OBJECT_DISCONNECT_SHED PDF_INVOICE PAGE_CACHE_TTL OBSERVABILITY SITE_TITLE DB_QUERY_TIMEOUT_MS DEMO_LOCK HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER"
 # The measurement flags (HEADROOM_PROBE MEM_LEDGER WFP_PHP_ENV, site_settings.py MEASUREMENT) are
 # never recorded: ON only for the run that exports them; the next update without one turns it off.
 # A setting render_user reads that is not in this list is DROPPED by an update that does not export

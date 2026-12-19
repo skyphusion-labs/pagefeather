@@ -13,7 +13,7 @@
 set -u
 unset MAIL_FROM MAIL_FROM_NAME SITE_TITLE DEMO_LOCK SMTP_PLUGIN_RELAY
 unset HTTP_ALLOW_HOSTS
-unset WOO_EXTRAS
+unset WOO_EXTRAS PACK_STORE PACK_STORE_DEFAULT
 unset OBJECT_START_BY_S OBJECT_CALL_DEADLINE_S OBJECT_DISCONNECT_SHED
 unset DB_QUERY_TIMEOUT_MS
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -319,6 +319,13 @@ wex() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.
 ok "no WOO_EXTRAS var by default" "$(env -u WOO_EXTRAS bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | wex | grep -qx 'null' && echo 1 || echo 0)"
 ok "WOO_EXTRAS=off renders it" "$(WOO_EXTRAS=off render_user one https://wp-one.sub.workers.dev | wex | grep -qx '"off"' && echo 1 || echo 0)"
 for bad in on yes 0 1 NO; do ok "WOO_EXTRAS=$bad fails the render" "$(WOO_EXTRAS=$bad render_user one https://wp-one.sub.workers.dev >/dev/null 2>&1 && echo 0 || echo 1)"; done
+# PACK_STORE (#3212): on, off, or unset (no var: Workers for Platforms is Paid, so the Free default does not apply). Anything else fails.
+psv() { "$PY" -c 'import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())["vars"].get("PACK_STORE")))'; }
+ok "no PACK_STORE var by default" "$(env -u PACK_STORE bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | psv | grep -qx 'null' && echo 1 || echo 0)"
+ok "PACK_STORE_DEFAULT in the environment is not a setting: still no var" "$(PACK_STORE_DEFAULT=on bash -c ". '$LIB'; render_user one https://wp-one.sub.workers.dev" | psv | grep -qx 'null' && echo 1 || echo 0)"
+ok "PACK_STORE=on renders it" "$(PACK_STORE=on render_user one https://wp-one.sub.workers.dev | psv | grep -qx '"on"' && echo 1 || echo 0)"
+ok "PACK_STORE=off renders it" "$(PACK_STORE=off render_user one https://wp-one.sub.workers.dev | psv | grep -qx '"off"' && echo 1 || echo 0)"
+for bad in yes 1 ON bogus; do ok "PACK_STORE=$bad fails the render and names the variable" "$(PACK_STORE=$bad render_user one https://wp-one.sub.workers.dev 2>&1 >/dev/null | grep -q 'PACK_STORE must be on, off or unset' && echo 1 || echo 0)"; done
 B2=$(cd "$HERE/../../../runtime" && pwd)
 ENGF="$T/engine.js"; sh "$B2/tests/engine-src.sh" > "$ENGF"
 ok "woo-extras.php forces the four pinned options off and does not filter analytics" "$(
