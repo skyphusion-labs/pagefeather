@@ -1,0 +1,2176 @@
+# Golden record of the npx pagefeather command surface (pagefeather#3153).
+# Written by tests/package/cli-golden-test.mjs; read back and compared byte for byte.
+# Do not edit by hand. To change it on purpose: PF_GOLDEN_REGENERATE=1 node tests/package/cli-golden-test.mjs
+# A regenerated diff is a change of what users type and read. Review every line of it before you commit it.
+# <VERSION>, <HOME> and <REPO> stand for the package version, the empty test HOME and the checkout.
+=== []
+code: 1
+--- out
+pagefeather <VERSION>
+
+usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
+
+One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
+Many sites with Workers for Platforms: npx pagefeather wfp --help
+
+commands:
+  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
+  wasmer      operate a private experimental Wasmer Edge site
+  preflight   check the Cloudflare account and target of a command before it writes
+  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
+  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
+  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
+
+  --version  print the version
+
+Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+--- err
+
+
+=== ["--help"]
+code: 0
+--- out
+pagefeather <VERSION>
+
+usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
+
+One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
+Many sites with Workers for Platforms: npx pagefeather wfp --help
+
+commands:
+  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
+  wasmer      operate a private experimental Wasmer Edge site
+  preflight   check the Cloudflare account and target of a command before it writes
+  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
+  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
+  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
+
+  --version  print the version
+
+Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+--- err
+
+
+=== ["-h"]
+code: 0
+--- out
+pagefeather <VERSION>
+
+usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
+
+One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
+Many sites with Workers for Platforms: npx pagefeather wfp --help
+
+commands:
+  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
+  wasmer      operate a private experimental Wasmer Edge site
+  preflight   check the Cloudflare account and target of a command before it writes
+  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
+  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
+  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
+
+  --version  print the version
+
+Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+--- err
+
+
+=== ["help"]
+code: 0
+--- out
+pagefeather <VERSION>
+
+usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
+
+One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
+Many sites with Workers for Platforms: npx pagefeather wfp --help
+
+commands:
+  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
+  wasmer      operate a private experimental Wasmer Edge site
+  preflight   check the Cloudflare account and target of a command before it writes
+  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
+  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
+  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
+
+  --version  print the version
+
+Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+--- err
+
+
+=== ["--version"]
+code: 0
+--- out
+<VERSION>
+--- err
+
+
+=== ["-v"]
+code: 0
+--- out
+<VERSION>
+--- err
+
+
+=== ["frobnicate"]
+code: 1
+--- out
+
+--- err
+error: unknown command "frobnicate"
+pagefeather <VERSION>
+
+usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
+
+One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
+Many sites with Workers for Platforms: npx pagefeather wfp --help
+
+commands:
+  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
+  wasmer      operate a private experimental Wasmer Edge site
+  preflight   check the Cloudflare account and target of a command before it writes
+  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
+  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
+  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
+
+  --version  print the version
+
+Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+
+=== ["-x"]
+code: 1
+--- out
+
+--- err
+error: unknown command "-x"
+pagefeather <VERSION>
+
+usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
+
+One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
+Many sites with Workers for Platforms: npx pagefeather wfp --help
+
+commands:
+  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
+  wasmer      operate a private experimental Wasmer Edge site
+  preflight   check the Cloudflare account and target of a command before it writes
+  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
+  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
+  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
+
+  --version  print the version
+
+Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+
+=== ["","x"]
+code: 1
+--- out
+pagefeather <VERSION>
+
+usage: pagefeather <command> [args]   (pagefeather <command> --help shows that command)
+
+One WordPress site with built-in SQLite: npx pagefeather worker add my-blog
+Many sites with Workers for Platforms: npx pagefeather wfp --help
+
+commands:
+  auth        sign in to Cloudflare from this machine or check a local Wrangler session
+  azion       operate a private Azion site with MySQL or SQLite (Preview)
+  wfp         Workers for Platforms: setup, teardown and site (pagefeather wfp --help)
+  bunny       add or remove a Bunny Edge site with MySQL or SQLite (Preview)
+  fastedge    operate a FastEdge WordPress fixture (Research)
+  bunny-jobs  start, check, and stop schedules for a Bunny site
+  onboard     make a Hyperdrive config for a shared Azure MySQL server (azure), your own MySQL (external) or PlanetScale (one Cloudflare bill, but slower)
+  wasmer      operate a private experimental Wasmer Edge site
+  preflight   check the Cloudflare account and target of a command before it writes
+  worker      add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)
+  site        add, remove, update, hostname and list sites (a SaaS-zone site) (alias of "wfp site", removed in 0.6.0)
+  setup       make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route) (alias of "wfp setup", removed in 0.6.0)
+  teardown    remove what setup made (a dry run unless --yes) (alias of "wfp teardown", removed in 0.6.0)
+
+  --version  print the version
+
+Secrets are read from the environment (CLOUDFLARE_API_TOKEN and others), never from the command line.
+--- err
+
+
+=== ["worker","add","my-blog","--token","<KEY-SHAPED>"]
+code: 1
+--- out
+
+--- err
+error: a secret value is on the command line, where `ps` and the shell history keep it. Nothing was run. Put it in the environment (or a mode 600 file the command names) and run again.
+
+=== ["worker"]
+code: 2
+--- out
+
+--- err
+usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove-status <name> --report <file>
+       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
+       pagefeather worker list
+       pagefeather worker status <name>
+       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
+       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker rollback <name> --version <id> --keep-data
+A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
+add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
+A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
+  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
+remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+
+=== ["worker","--help"]
+code: 0
+--- out
+usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove-status <name> --report <file>
+       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
+       pagefeather worker list
+       pagefeather worker status <name>
+       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
+       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker rollback <name> --version <id> --keep-data
+A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
+add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
+A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
+  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
+remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+--- err
+
+
+=== ["worker","-h"]
+code: 0
+--- out
+usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove-status <name> --report <file>
+       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
+       pagefeather worker list
+       pagefeather worker status <name>
+       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
+       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker rollback <name> --version <id> --keep-data
+A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
+add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
+A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
+  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
+remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+--- err
+
+
+=== ["worker","bogus"]
+code: 2
+--- out
+
+--- err
+usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove-status <name> --report <file>
+       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
+       pagefeather worker list
+       pagefeather worker status <name>
+       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
+       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker rollback <name> --version <id> --keep-data
+A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
+add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
+A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
+  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
+remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+
+=== ["worker","bogus","--help"]
+code: 0
+--- out
+usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove-status <name> --report <file>
+       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
+       pagefeather worker list
+       pagefeather worker status <name>
+       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
+       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker rollback <name> --version <id> --keep-data
+A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
+add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
+A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
+  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
+remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+--- err
+
+
+=== ["worker","add"]
+code: 2
+--- out
+
+--- err
+"" is not a valid <name> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.
+
+=== ["worker","add","--help"]
+code: 0
+--- out
+usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove-status <name> --report <file>
+       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
+       pagefeather worker list
+       pagefeather worker status <name>
+       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
+       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker rollback <name> --version <id> --keep-data
+A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
+add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
+A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
+  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
+remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+--- err
+
+
+=== ["worker","add","UPPER"]
+code: 2
+--- out
+
+--- err
+"UPPER" is not a valid <name> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.
+
+=== ["worker","add","-bad"]
+code: 2
+--- out
+
+--- err
+"-bad" is not a valid <name> (lower case letters, digits and hyphens, 1 to 30, no hyphen at either end). Nothing was run.
+
+=== ["worker","add","my-blog"]
+code: 2
+--- out
+
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["worker","add","my-blog","--kind","wp"]
+code: 2
+--- out
+
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["worker","add","--kind=a","my-blog"]
+code: 2
+--- out
+
+--- err
+add --kind a needs one explicit choice for the database. Nothing was run.
+  --hyperdrive <id>   use a Hyperdrive config you already have (from pagefeather onboard external, onboard azure, or by hand)
+  --planetscale       make a PlanetScale database: one Cloudflare bill, but slower (about twice the queries a page; pagefeather#2083)
+usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove-status <name> --report <file>
+       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
+       pagefeather worker list
+       pagefeather worker status <name>
+       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
+       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker rollback <name> --version <id> --keep-data
+A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
+add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
+A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
+  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
+remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+
+=== ["worker","add","my-blog","--unknown-flag"]
+code: 2
+--- out
+
+--- err
+an argument is not understood (an unknown flag, or a second name).
+usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove-status <name> --report <file>
+       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
+       pagefeather worker list
+       pagefeather worker status <name>
+       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
+       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker rollback <name> --version <id> --keep-data
+A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
+add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
+A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
+  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
+remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+
+=== ["worker","add","my-blog","--hyperdrive"]
+code: 2
+--- out
+
+--- err
+--hyperdrive needs a value.
+usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove-status <name> --report <file>
+       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
+       pagefeather worker list
+       pagefeather worker status <name>
+       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
+       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker rollback <name> --version <id> --keep-data
+A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
+add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
+A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
+  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
+remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+
+=== ["worker","list"]
+code: 2
+--- out
+
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["worker","doctor"]
+code: 2
+--- out
+
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["worker","doctor","my-blog"]
+code: 2
+--- out
+
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["worker","update","my-blog"]
+code: 2
+--- out
+
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["worker","remove","my-blog"]
+code: 2
+--- out
+
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["worker","remove","my-blog","--delete-data"]
+code: 2
+--- out
+
+--- err
+Create a Cloudflare API token for this account, export it as CLOUDFLARE_API_TOKEN, and run the command again. See https://developers.cloudflare.com/fundamentals/api/get-started/create-token/.
+
+=== ["worker","remove","my-blog","--keep-data"]
+code: 2
+--- out
+
+--- err
+an argument is not understood (an unknown flag, or a second name).
+usage: pagefeather worker add <name>   (built-in SQLite with a saved site token)
+       pagefeather worker add --kind wp|a <name> [--hyperdrive <id> --placement <aws|gcp|azure>:<region>|none | --planetscale] [--token-file <new file>] [--admin-file <new file>] [--retry-file <path>]
+       pagefeather worker update <name> [--placement <aws|gcp|azure>:<region>|none]
+       pagefeather worker remove <name> [--delete-data] [--report <new file>]
+       pagefeather worker remove-status <name> --report <file>
+       pagefeather worker preview <add|update|remove> [operation arguments] [--json]
+       pagefeather worker list
+       pagefeather worker status <name>
+       pagefeather worker doctor [<name>] [--kind wp|a] [--backup]
+       pagefeather worker backup <name> --out <new directory> --writes-paused [--token-file <file>]
+       pagefeather worker restore <new name> --from <directory> --keep-source --token-file <new file> [--hyperdrive <id> --placement <region|none>]
+       pagefeather worker rollback <name> --version <id> --keep-data
+A site is one Worker on your account, marked with the tag pagefeather-standalone. remove and update act only on a marked Worker.
+add saves the site token to ./<name>.token (mode 600), or to the new file --token-file names. Keep it: it is the only copy.
+To finish an interrupted install, repeat the original add with its retry, token and admin files and append --resume.
+A new MySQL site (--kind a, Workers Paid) needs one explicit choice for its database:
+  --hyperdrive <id> --placement <aws|gcp|azure>:<region>|none   use a Hyperdrive config you already have (pagefeather onboard external, onboard azure, or by hand)
+  --planetscale   add makes a PlanetScale database and the Hyperdrive config first (pagefeather onboard planetscale, with its own checks). A supported option: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083).
+  With neither flag, or both, add exits 2 before it makes anything. It checks the plan (Free is refused before anything is billed), makes the site, runs the post-install check, then prints the site URL and how to log in.
+remove of a --kind wp site needs --delete-data: its database is inside the Worker and is deleted with it (there is no undo).
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account); BDOSQL_BUNDLE_DIR or A_BUNDLE_DIR for a local bundle.
+
+=== ["worker","backup","my-blog","--out","out-dir"]
+code: 2
+--- out
+
+--- err
+worker backup requires --out <new directory> and --writes-paused.
+
+=== ["worker","restore","new-blog","--from","out-dir"]
+code: 2
+--- out
+
+--- err
+worker restore requires --from <directory>, --token-file <new file> and --keep-source.
+
+=== ["worker","rollback","my-blog","--version","abc","--keep-data"]
+code: 2
+--- out
+
+--- err
+worker rollback requires --version <version UUID> and --keep-data.
+
+=== ["worker","--profile"]
+code: 2
+--- out
+
+--- err
+error: A Wrangler profile name needs 1 to 63 letters, digits, underscores or hyphens and must start with a letter or digit.
+
+=== ["worker","--profile","bad name","list"]
+code: 2
+--- out
+
+--- err
+error: A Wrangler profile name needs 1 to 63 letters, digits, underscores or hyphens and must start with a letter or digit.
+
+=== ["auth"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather auth <login|status> [--profile <name>]
+Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
+Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
+Browser session: worker --profile <name> list | worker --profile <name> add --kind wp <name>
+
+=== ["auth","--help"]
+code: 0
+--- out
+usage: pagefeather auth <login|status> [--profile <name>]
+Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
+Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
+Browser session: worker --profile <name> list | worker --profile <name> add --kind wp <name>
+--- err
+
+
+=== ["auth","bogus"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather auth <login|status> [--profile <name>]
+Use an installed Wrangler and OS credential storage to sign in to Cloudflare. The default profile name is pagefeather.
+Set CLOUDFLARE_ACCOUNT_ID if the session can access several accounts.
+Browser session: worker --profile <name> list | worker --profile <name> add --kind wp <name>
+
+=== ["auth","login","--profile","bad name"]
+code: 2
+--- out
+
+--- err
+error: A Wrangler profile name needs 1 to 63 letters, digits, underscores or hyphens and must start with a letter or digit.
+
+=== ["wfp"]
+code: 1
+--- out
+usage: pagefeather wfp <command> [args]   (pagefeather wfp <command> --help shows that command)
+
+commands:
+  site      add, remove, update, hostname and list sites (a SaaS-zone site)
+  setup     make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route)
+  teardown  remove what setup made (a dry run unless --yes)
+--- err
+
+
+=== ["wfp","--help"]
+code: 0
+--- out
+usage: pagefeather wfp <command> [args]   (pagefeather wfp <command> --help shows that command)
+
+commands:
+  site      add, remove, update, hostname and list sites (a SaaS-zone site)
+  setup     make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route)
+  teardown  remove what setup made (a dry run unless --yes)
+--- err
+
+
+=== ["wfp","bogus"]
+code: 1
+--- out
+
+--- err
+error: unknown wfp command "bogus"
+usage: pagefeather wfp <command> [args]   (pagefeather wfp <command> --help shows that command)
+
+commands:
+  site      add, remove, update, hostname and list sites (a SaaS-zone site)
+  setup     make the shared pieces of a SaaS zone (namespace, site map, dispatcher, floor WAF, route)
+  teardown  remove what setup made (a dry run unless --yes)
+
+=== ["wfp","site"]
+code: 1
+--- out
+
+--- err
+error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+
+=== ["wfp","site","--help"]
+code: 0
+--- out
+usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+--- err
+
+
+=== ["wfp","site","bogus"]
+code: 1
+--- out
+
+--- err
+error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+
+=== ["wfp","site","add"]
+code: 1
+--- out
+
+--- err
+error: add needs --kind wp (b-dosql) or --kind a (approach A)
+
+=== ["wfp","site","add","--kind","wp","my-blog"]
+code: 1
+--- out
+
+--- err
+error: site add: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site add my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+
+=== ["wfp","site","add","--kind","a","my-blog"]
+code: 1
+--- out
+
+--- err
+error: add --kind a needs --hyperdrive <HYPERDRIVE_ID> (the Hyperdrive config id from onboarding)
+
+=== ["wfp","site","add","--kind=wp","my-blog"]
+code: 1
+--- out
+
+--- err
+error: unknown flag --kind=wp
+
+=== ["wfp","site","add","--kind","zz","my-blog"]
+code: 1
+--- out
+
+--- err
+error: add needs --kind wp (b-dosql) or --kind a (approach A)
+
+=== ["wfp","site","list"]
+code: 1
+--- out
+
+--- err
+error: site list: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site list (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+
+=== ["wfp","site","remove"]
+code: 1
+--- out
+
+--- err
+error: remove needs a valid <name> (lower case, digits, hyphens, 1 to 30)
+
+=== ["wfp","site","remove","my-blog"]
+code: 1
+--- out
+
+--- err
+error: site remove: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site remove my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+
+=== ["wfp","site","remove","my-blog","--delete-data","--keep-database"]
+code: 1
+--- out
+
+--- err
+error: site remove: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site remove my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+
+=== ["wfp","site","update"]
+code: 1
+--- out
+
+--- err
+error: update needs a valid <name> (lower case, digits, hyphens, 1 to 30)
+
+=== ["wfp","site","update","my-blog"]
+code: 1
+--- out
+
+--- err
+error: site update: Set WFP_SAAS_ZONE_ID to your SaaS zone ID. On the reference deployment the one operator surface is deploy/wfp/site: run deploy/wfp/site update my-blog (docs/guide/operator.md). This CLI makes SaaS-zone sites only (#294, #328). Nothing was changed.
+
+=== ["wfp","site","hostname"]
+code: 1
+--- out
+
+--- err
+error: usage: site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+
+=== ["wfp","site","hostname","add"]
+code: 1
+--- out
+
+--- err
+error: site hostname needs a valid <name> (the tenant site, lower case, digits, hyphens, 1 to 30)
+
+=== ["wfp","site","hostname","status"]
+code: 1
+--- out
+
+--- err
+error: site hostname needs a valid <name> (the tenant site, lower case, digits, hyphens, 1 to 30)
+
+=== ["wfp","setup"]
+code: 2
+--- out
+
+--- err
+REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+Nothing was changed.
+
+=== ["wfp","setup","--help"]
+code: 0
+--- out
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+--- err
+
+
+=== ["wfp","setup","--zone-name"]
+code: 2
+--- out
+
+--- err
+REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+Nothing was changed.
+
+=== ["wfp","setup","--bogus"]
+code: 2
+--- out
+
+--- err
+REFUSED: an argument is not understood (positional values and unknown flags are refused).
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+Nothing was changed.
+
+=== ["wfp","teardown"]
+code: 2
+--- out
+
+--- err
+REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+Nothing was changed.
+
+=== ["wfp","teardown","--help"]
+code: 0
+--- out
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+--- err
+
+
+=== ["wfp","teardown","--yes"]
+code: 2
+--- out
+
+--- err
+REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+Nothing was changed.
+
+=== ["site"]
+code: 1
+--- out
+
+--- err
+note: "pagefeather site" is now "pagefeather wfp site"; the bare form is removed in 0.6.0
+error: usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+
+=== ["site","--help"]
+code: 0
+--- out
+usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--delete-data] [--no-entry] [--keep-database] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]
+--- err
+
+
+=== ["site","add"]
+code: 1
+--- out
+
+--- err
+note: "pagefeather site" is now "pagefeather wfp site"; the bare form is removed in 0.6.0
+error: add needs --kind wp (b-dosql) or --kind a (approach A)
+
+=== ["setup"]
+code: 2
+--- out
+
+--- err
+note: "pagefeather setup" is now "pagefeather wfp setup"; the bare form is removed in 0.6.0
+REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+Nothing was changed.
+
+=== ["setup","--help"]
+code: 0
+--- out
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+--- err
+
+
+=== ["teardown"]
+code: 2
+--- out
+
+--- err
+note: "pagefeather teardown" is now "pagefeather wfp teardown"; the bare form is removed in 0.6.0
+REFUSED: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+Nothing was changed.
+
+=== ["teardown","--help"]
+code: 0
+--- out
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
+--- err
+
+
+=== ["onboard"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+The provider is required. There is no default.
+  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
+               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
+  external     your own MySQL, reached through Hyperdrive
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
+vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+
+=== ["onboard","--help"]
+code: 0
+--- out
+usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+The provider is required. There is no default.
+  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
+               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
+  external     your own MySQL, reached through Hyperdrive
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
+vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+--- err
+
+
+=== ["onboard","bogus"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+The provider is required. There is no default.
+  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
+               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
+  external     your own MySQL, reached through Hyperdrive
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
+vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+
+=== ["onboard","vultr"]
+code: 2
+--- out
+
+--- err
+error: onboard vultr is not available through the package. usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+The provider is required. There is no default.
+  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
+               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
+  external     your own MySQL, reached through Hyperdrive
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
+vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+
+=== ["onboard","aws"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+The provider is required. There is no default.
+  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
+               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
+  external     your own MySQL, reached through Hyperdrive
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
+vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+
+=== ["onboard","gcp"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+The provider is required. There is no default.
+  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
+               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
+  external     your own MySQL, reached through Hyperdrive
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
+vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+
+=== ["onboard","azure"]
+code: 1
+--- out
+
+--- err
+error: set --name <config-name> (or ONBOARD_NAME)
+
+=== ["onboard","external"]
+code: 1
+--- out
+
+--- err
+error: set --name <config-name> (or ONBOARD_NAME)
+
+=== ["onboard","planetscale"]
+code: 1
+--- out
+
+--- err
+error: set --name <config-name> (or ONBOARD_NAME)
+
+=== ["onboard","azure","--help"]
+code: 0
+--- out
+usage: pagefeather onboard <azure|external|planetscale> --name <config-name> [--out FILE] [--dry-run | --check]
+The provider is required. There is no default.
+  azure        creates a database and user on your existing Azure MySQL server. The npm package uses the MySQL client.
+               For a new database, set AZ_MYSQL_HOST (or --host), --placement azure:<region>, AZ_MYSQL_ADMIN_USER and AZ_MYSQL_ADMIN_PASSWORD.
+  external     your own MySQL, reached through Hyperdrive
+  planetscale  supported: one Cloudflare bill, but slower (no triggers, so a page runs about twice the queries; pagefeather#2083)
+The Cloudflare token and the PlanetScale service token are read from the environment, never from the command line.
+vultr is not available through the package: it needs a clone of the repository (deploy/onboard).
+--- err
+
+
+=== ["onboard","azure","--name"]
+code: 1
+--- out
+
+--- err
+error: set --name <config-name> (or ONBOARD_NAME)
+
+=== ["onboard","external","--name","bad name"]
+code: 1
+--- out
+
+--- err
+error: config name "bad name": lower case, digits, hyphens, 1 to 40, no leading or trailing hyphen
+
+=== ["bunny"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny","--help"]
+code: 0
+--- out
+usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+--- err
+
+
+=== ["bunny","bogus"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny","add"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny","add","run-dir"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny","add","--kind","sqlite","run-dir"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny","add","--kind=sqlite","run-dir"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny","add","--unknown-flag","run-dir"]
+code: 2
+--- out
+
+--- err
+error: Unknown option '--unknown-flag'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "--unknown-flag"
+
+=== ["bunny","remove"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny","remove","run-dir"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny","remove","run-dir","--keep-data","--delete-data"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny","backup","run-dir"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather bunny add --kind mysql|sqlite <run-dir> --assets <dir> --bunny-key-file <file>
+         [--source <checkout>] [--public-assets <dir>] [--public] [--woocommerce] [--smtp-plugin-relay <host:port>]
+         [--terraform-upstash <dir>] [--qstash-token-file <file>] [--qstash-region <region>]
+         [--qstash-external-schedules] [--snapshot]
+         [--guest-cache] [--restore-bundle <file>] [--hostname <name>] [--prepare-only | --resume]
+         MySQL requires --mysql-config <file> --mysql-ca <pem>.
+       pagefeather bunny check <run-dir> --bunny-key-file <file> [--qstash-token-file <file>] [--verify-admin] [--backup-max-age-hours <hours>]
+         [--admin-user <name> --admin-app-password-file <file>]
+         [--azure-firewall-id <resource-id> --bunny-network <CIDR>] [--alert-url-file <file>]
+       pagefeather bunny update <run-dir> --bunny-key-file <file> --assets <dir> [--public-assets <dir>]
+       pagefeather bunny rollback <run-dir> --bunny-key-file <file>
+       pagefeather bunny backup <run-dir> --bunny-key-file <file> (--out <file> | --archive-dir <dir>) [--quiesce-script <file>] [--alert-url-file <file>]
+       pagefeather bunny remove <run-dir> --bunny-key-file <file> (--keep-data | --delete-data) [--source <checkout>] [--qstash-token-file <file>]
+
+Bunny Edge sites (Preview). Use --source to point npx at a trusted Pagefeather checkout.
+Add installs WordPress by default. Use a fresh private run path and keep it for removal.
+Remove deletes fixture-owned data, including SQLite data or an Azure MySQL fixture server. It keeps operator-owned MySQL data.
+
+=== ["bunny-jobs"]
+code: 1
+--- out
+
+--- err
+error: usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]
+
+=== ["bunny-jobs","--help"]
+code: 0
+--- out
+usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]
+--- err
+
+
+=== ["bunny-jobs","bogus"]
+code: 1
+--- out
+
+--- err
+error: usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]
+
+=== ["bunny-jobs","start"]
+code: 1
+--- out
+
+--- err
+error: usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]
+
+=== ["bunny-jobs","check"]
+code: 1
+--- out
+
+--- err
+error: usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]
+
+=== ["bunny-jobs","stop"]
+code: 1
+--- out
+
+--- err
+error: usage: pagefeather bunny-jobs <start|check|stop> --ledger FILE [--region us-east-1|eu-central-1] [--cron "*/2 * * * *"] [--snapshot] [--max-age-seconds 900]
+
+=== ["bunny-jobs","start","--ledger"]
+code: 1
+--- out
+
+--- err
+error: Option '--ledger <value>' argument missing
+
+=== ["azion"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","--help"]
+code: 0
+--- out
+usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+--- err
+
+
+=== ["azion","bogus"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","setup"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","setup","run-dir"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","build"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","backup"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","restore"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","check"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","rollback"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","remove"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","remove","run-dir"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["azion","remove","run-dir","--keep-data"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather azion setup <run-dir> --source <checkout> --wordpress-archive <file>
+         [--mysql-config <file>] [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion restore <new-run-dir> --source <checkout> --wordpress-archive <file>
+         --snapshot <file> --login-file <file> [--site-url <url>]
+         [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion build <run-dir> --source <checkout> --wordpress-archive <file> --out <file>
+         [--site-url <url>] [--woocommerce-archive <file> --woocommerce-url <url>]
+       pagefeather azion add|update <run-dir> --source <checkout>
+         --azion-token-file <file> --cloudflare-token-file <file> [--bundle <file>]
+       pagefeather azion status <run-dir> --source <checkout>
+       pagefeather azion check <run-dir> --source <checkout> [--archive-dir <dir> --backup-max-age-hours <hours>]
+       pagefeather azion rollback <run-dir> --source <checkout> --azion-token-file <file>
+       pagefeather azion backup <run-dir> --source <checkout> (--out <file> | --archive-dir <dir>)
+       pagefeather azion remove <run-dir> --source <checkout> --keep-data
+         --azion-token-file <file> --cloudflare-token-file <file>
+
+Private Azion staging (Preview). Set up SQLite from an archive or supply a
+dedicated MySQL schema and Hyperdrive binding. SQLite backups can seed a fresh
+run. Removal keeps database, snapshot, media, and backup data.
+
+=== ["fastedge"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
+         --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
+         SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
+       pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
+Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.
+
+=== ["fastedge","--help"]
+code: 0
+--- out
+usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
+         --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
+         SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
+       pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
+Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.
+--- err
+
+
+=== ["fastedge","bogus"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
+         --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
+         SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
+       pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
+Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.
+
+=== ["fastedge","add"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
+         --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
+         SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
+       pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
+Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.
+
+=== ["fastedge","add","run-dir"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
+         --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
+         SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
+       pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
+Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.
+
+=== ["fastedge","check"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
+         --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
+         SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
+       pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
+Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.
+
+=== ["fastedge","rollback"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
+         --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
+         SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
+       pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
+Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.
+
+=== ["fastedge","remove"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather fastedge add <run-dir> --kind sqlite|mysql --artifact <wasm> --build <id>
+         --bridge-config <file> --gcore-token-file <file> [--source <checkout>]
+         SQLite also needs --wordpress <staged-wordpress> for local admin password hashing.
+       pagefeather fastedge setup <run-dir> --wordpress <staged-wordpress> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge check|rollback|remove <run-dir> --gcore-token-file <file> [--source <checkout>]
+       pagefeather fastedge update <run-dir> --artifact <wasm> --build <id> --gcore-token-file <file> [--source <checkout>]
+
+FastEdge fixtures (Research). Supply an existing dedicated relay and database.
+Use --source to point npx at a trusted Pagefeather checkout. Removal keeps database data.
+
+=== ["wasmer"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-email <email>
+                            (--managed-mysql | --mysql-config <file> --mysql-ca <pem>)
+                            [--region <region>] [--woocommerce] [--persistent-uploads] [--cron] [--prepare-only]
+       pagefeather wasmer resume <run-dir> [--stage-only]
+       pagefeather wasmer check <run-dir> [--diagnose]
+       pagefeather wasmer update <run-dir> <candidate-dir>
+       pagefeather wasmer rollback <run-dir>
+       pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
+       pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
+       pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+
+Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
+Managed MySQL requires TLS with certificate-chain verification disabled.
+External MySQL requires a TLS CA and verifies the server identity.
+Requires Wasmer CLI 7.6 or later, Python 3, curl and tar on macOS or Linux.
+Set WASMER_TOKEN in the environment for Wasmer operations.
+
+=== ["wasmer","--help"]
+code: 0
+--- out
+usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-email <email>
+                            (--managed-mysql | --mysql-config <file> --mysql-ca <pem>)
+                            [--region <region>] [--woocommerce] [--persistent-uploads] [--cron] [--prepare-only]
+       pagefeather wasmer resume <run-dir> [--stage-only]
+       pagefeather wasmer check <run-dir> [--diagnose]
+       pagefeather wasmer update <run-dir> <candidate-dir>
+       pagefeather wasmer rollback <run-dir>
+       pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
+       pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
+       pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+
+Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
+Managed MySQL requires TLS with certificate-chain verification disabled.
+External MySQL requires a TLS CA and verifies the server identity.
+Requires Wasmer CLI 7.6 or later, Python 3, curl and tar on macOS or Linux.
+Set WASMER_TOKEN in the environment for Wasmer operations.
+--- err
+
+
+=== ["wasmer","bogus"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-email <email>
+                            (--managed-mysql | --mysql-config <file> --mysql-ca <pem>)
+                            [--region <region>] [--woocommerce] [--persistent-uploads] [--cron] [--prepare-only]
+       pagefeather wasmer resume <run-dir> [--stage-only]
+       pagefeather wasmer check <run-dir> [--diagnose]
+       pagefeather wasmer update <run-dir> <candidate-dir>
+       pagefeather wasmer rollback <run-dir>
+       pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
+       pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
+       pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+
+Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
+Managed MySQL requires TLS with certificate-chain verification disabled.
+External MySQL requires a TLS CA and verifies the server identity.
+Requires Wasmer CLI 7.6 or later, Python 3, curl and tar on macOS or Linux.
+Set WASMER_TOKEN in the environment for Wasmer operations.
+
+=== ["wasmer","add"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-email <email>
+                            (--managed-mysql | --mysql-config <file> --mysql-ca <pem>)
+                            [--region <region>] [--woocommerce] [--persistent-uploads] [--cron] [--prepare-only]
+       pagefeather wasmer resume <run-dir> [--stage-only]
+       pagefeather wasmer check <run-dir> [--diagnose]
+       pagefeather wasmer update <run-dir> <candidate-dir>
+       pagefeather wasmer rollback <run-dir>
+       pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
+       pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
+       pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+
+Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
+Managed MySQL requires TLS with certificate-chain verification disabled.
+External MySQL requires a TLS CA and verifies the server identity.
+Requires Wasmer CLI 7.6 or later, Python 3, curl and tar on macOS or Linux.
+Set WASMER_TOKEN in the environment for Wasmer operations.
+
+=== ["wasmer","add","run-dir"]
+code: 2
+--- out
+
+--- err
+error: Wasmer add requires --owner, --name, --admin-email and either --managed-mysql or both --mysql-config and --mysql-ca.
+
+=== ["wasmer","resume"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-email <email>
+                            (--managed-mysql | --mysql-config <file> --mysql-ca <pem>)
+                            [--region <region>] [--woocommerce] [--persistent-uploads] [--cron] [--prepare-only]
+       pagefeather wasmer resume <run-dir> [--stage-only]
+       pagefeather wasmer check <run-dir> [--diagnose]
+       pagefeather wasmer update <run-dir> <candidate-dir>
+       pagefeather wasmer rollback <run-dir>
+       pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
+       pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
+       pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+
+Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
+Managed MySQL requires TLS with certificate-chain verification disabled.
+External MySQL requires a TLS CA and verifies the server identity.
+Requires Wasmer CLI 7.6 or later, Python 3, curl and tar on macOS or Linux.
+Set WASMER_TOKEN in the environment for Wasmer operations.
+
+=== ["wasmer","backup"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-email <email>
+                            (--managed-mysql | --mysql-config <file> --mysql-ca <pem>)
+                            [--region <region>] [--woocommerce] [--persistent-uploads] [--cron] [--prepare-only]
+       pagefeather wasmer resume <run-dir> [--stage-only]
+       pagefeather wasmer check <run-dir> [--diagnose]
+       pagefeather wasmer update <run-dir> <candidate-dir>
+       pagefeather wasmer rollback <run-dir>
+       pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
+       pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
+       pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+
+Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
+Managed MySQL requires TLS with certificate-chain verification disabled.
+External MySQL requires a TLS CA and verifies the server identity.
+Requires Wasmer CLI 7.6 or later, Python 3, curl and tar on macOS or Linux.
+Set WASMER_TOKEN in the environment for Wasmer operations.
+
+=== ["wasmer","restore"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-email <email>
+                            (--managed-mysql | --mysql-config <file> --mysql-ca <pem>)
+                            [--region <region>] [--woocommerce] [--persistent-uploads] [--cron] [--prepare-only]
+       pagefeather wasmer resume <run-dir> [--stage-only]
+       pagefeather wasmer check <run-dir> [--diagnose]
+       pagefeather wasmer update <run-dir> <candidate-dir>
+       pagefeather wasmer rollback <run-dir>
+       pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
+       pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
+       pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+
+Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
+Managed MySQL requires TLS with certificate-chain verification disabled.
+External MySQL requires a TLS CA and verifies the server identity.
+Requires Wasmer CLI 7.6 or later, Python 3, curl and tar on macOS or Linux.
+Set WASMER_TOKEN in the environment for Wasmer operations.
+
+=== ["wasmer","remove"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather wasmer add <run-dir> --owner <account> --name <app> --admin-email <email>
+                            (--managed-mysql | --mysql-config <file> --mysql-ca <pem>)
+                            [--region <region>] [--woocommerce] [--persistent-uploads] [--cron] [--prepare-only]
+       pagefeather wasmer resume <run-dir> [--stage-only]
+       pagefeather wasmer check <run-dir> [--diagnose]
+       pagefeather wasmer update <run-dir> <candidate-dir>
+       pagefeather wasmer rollback <run-dir>
+       pagefeather wasmer backup <run-dir> --out <file> [--uploads-dir <dir> | --wasmer-volume]
+       pagefeather wasmer restore <run-dir> <bundle> [--uploads-out <dir>] [--from-origin <url>]
+       pagefeather wasmer restore-uploads <run-dir> <uploads-dir> [--verify-only]
+       pagefeather wasmer remove <run-dir> --confirm <owner/app> (--discard-database | --keep-data) [--discard-uploads]
+
+Experimental private WordPress on Wasmer Edge. Defaults to Roubaix.
+Managed MySQL requires TLS with certificate-chain verification disabled.
+External MySQL requires a TLS CA and verifies the server identity.
+Requires Wasmer CLI 7.6 or later, Python 3, curl and tar on macOS or Linux.
+Set WASMER_TOKEN in the environment for Wasmer operations.
+
+=== ["wasmer","remove","run-dir"]
+code: 2
+--- out
+
+--- err
+error: Wasmer remove requires --confirm <owner/app> and exactly one of --discard-database and --keep-data.
+
+=== ["preflight"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather preflight worker <add|list|doctor|update|remove> [arguments]
+       pagefeather preflight wfp site <add|list|update|remove|hostname> [arguments]
+       pagefeather preflight wfp <setup|teardown> --zone-name <zone>
+Use the same arguments and Cloudflare environment as the operation. Preflight uses read requests only.
+
+=== ["preflight","--help"]
+code: 0
+--- out
+usage: pagefeather preflight worker <add|list|doctor|update|remove> [arguments]
+       pagefeather preflight wfp site <add|list|update|remove|hostname> [arguments]
+       pagefeather preflight wfp <setup|teardown> --zone-name <zone>
+Use the same arguments and Cloudflare environment as the operation. Preflight uses read requests only.
+--- err
+
+
+=== ["preflight","bogus"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather preflight worker <add|list|doctor|update|remove> [arguments]
+       pagefeather preflight wfp site <add|list|update|remove|hostname> [arguments]
+       pagefeather preflight wfp <setup|teardown> --zone-name <zone>
+Use the same arguments and Cloudflare environment as the operation. Preflight uses read requests only.
+
+=== ["preflight","worker"]
+code: 2
+--- out
+
+--- err
+error: usage: pagefeather preflight worker <add|list|doctor|update|remove> [arguments]
+       pagefeather preflight wfp site <add|list|update|remove|hostname> [arguments]
+       pagefeather preflight wfp <setup|teardown> --zone-name <zone>
+Use the same arguments and Cloudflare environment as the operation. Preflight uses read requests only.
+
+=== ["preflight","worker","add","my-blog"]
+code: 2
+--- out
+{
+  "state": "missing-credential",
+  "scope": "worker",
+  "operation": "add",
+  "account": null,
+  "credential": null,
+  "target": {
+    "site": "my-blog"
+  },
+  "checks": [],
+  "writes": "unverified"
+}
+--- err
+
+
+=== ["preflight","worker","list"]
+code: 2
+--- out
+{
+  "state": "missing-credential",
+  "scope": "worker",
+  "operation": "list",
+  "account": null,
+  "credential": null,
+  "target": {
+    "site": null
+  },
+  "checks": [],
+  "writes": "none"
+}
+--- err
+
+
+=== ["preflight","wfp","site","list"]
+code: 2
+--- out
+{
+  "state": "missing-credential",
+  "scope": "wfp",
+  "operation": "site list",
+  "account": null,
+  "credential": null,
+  "target": {
+    "site": null
+  },
+  "checks": [],
+  "writes": "none"
+}
+--- err
+
+
+=== ["preflight","wfp","setup"]
+code: 1
+--- out
+
+--- err
+error: --zone-name is required: the SaaS zone's NAME, which must equal the name WFP_SAAS_ZONE_ID resolves to (an id alone is not accepted).
+usage: setup --zone-name <the SaaS zone name> | teardown --zone-name <the SaaS zone name> [--yes]
+env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (when the token sees more than one account), WFP_SAAS_ZONE_ID, WFP_SAAS_FALLBACK
+optional env: PF_READBACK_S, how long each read-back after a write or a delete is polled: a whole number of seconds, 10 to 900, default 180
+  (PF_TEARDOWN_READBACK_S, the name of 0.4.2, is still read when PF_READBACK_S is not set)
+  (measured upper bounds of the lag, np1209 run 1 on 0.4.1: fallback origin ~80 s, rate-limit rules ~25 s, custom rules ~25 s)
