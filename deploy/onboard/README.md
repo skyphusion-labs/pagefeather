@@ -21,7 +21,8 @@ This is ONE step with ONE output contract. It does not build or deploy a Worker.
 - `--host <server>.mysql.database.azure.com`: the Azure server (azure only; the same as `AZ_MYSQL_HOST`; the flag wins). There is no default server.
 - `--placement azure:<region>`: the Azure region of the server (azure only; the same as `PLACEMENT`; the flag wins). **Required for azure** (#2367): the region is not in the host name, so it cannot be derived. It is checked with the same pattern as `PLACEMENT` elsewhere (`host`, `smart`, or `<aws|gcp|azure>:<region>`). With none, or a bad value, the run exits 2 before any request, secret or database, also with `--dry-run`. It is written to the `--out` file as `PLACEMENT=...`.
 - `--name`: the Hyperdrive config name (lower case, digits, hyphens, 1 to 40).
-  May also be given as `ONBOARD_NAME`.
+  May also be given as `ONBOARD_NAME`. `--name` and `--out` need a value: a missing one, or one that starts with `--`
+  (such as `--out --tls-upgrade`), exits 2 before anything runs, so a flag is never taken as the value and lost (pagefeather#3121).
 - `--out FILE`: also write `HYPERDRIVE_ID=...`, `SQL_MODE=...`, `PROVIDER=...` (and `PLACEMENT=...` for `planetscale` (derived from the region) and `azure` (from `--placement`), and `PS_ORG=...`, `PS_DATABASE=...` and `MADE_BY=onboard` for the database it made: `site remove` can then offer to delete it, #1749; for `azure`, `AZ_DATABASE=...`, `AZ_USER=...` and `MADE_BY=onboard` for the database and user it made, #2306) to FILE, for Phase 2
   (`deploy/wfp/site add`, `ONBOARD_ENV=FILE`) to READ. May also be given as `ONBOARD_OUT`. The file holds
   no secret. It is made with exclusive create (an existing file, a symlink or a path that is not a regular file is
@@ -181,7 +182,8 @@ admin may on PlanetScale; an admin login can drop the database's tables). It goe
                         exits 2 before any request, also with --dry-run (pagefeather#3112).
     HYPERDRIVE_ID       only with --tls-upgrade (below). Set without the flag, the run exits 2 before any request
                         or pscale call, also with --dry-run, and names the flag: without it the run would make a
-                        new database, which bills from creation (pagefeather#3111).
+                        new database, which bills from creation (pagefeather#3111). Set but EMPTY
+                        (HYPERDRIVE_ID=) is refused the same way, exit 2, never read as unset (pagefeather#3121).
 
 The anycast "optimized" host `aws.connect.psdb.cloud` is about 27 ms per query
 slower through Hyperdrive (`docs/research/approach-a2.md`, result 1); the step REFUSES it. The Worker placement

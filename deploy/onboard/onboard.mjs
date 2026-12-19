@@ -89,8 +89,13 @@ export function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (a === '--name') opts.name = rest[++i];
-    else if (a === '--out') opts.out = rest[++i];
+    // pagefeather#3121: --name and --out refuse a missing value or one that starts with -- (the --host rule), so a flag such as
+    // --tls-upgrade is never taken as their value and lost. Exit 2: a refusal, nothing was run.
+    if (a === '--name' || a === '--out') {
+      const v = rest[++i];
+      if (!v || v.startsWith('--')) throw Object.assign(new Error(`${a} needs a value${a === '--name' ? ': <config-name>' : ': <file>'}${v ? ` (got ${JSON.stringify(v.slice(0, 40))}, a flag)` : ''}; nothing was run`), { exitCode: 2 });
+      opts[a.slice(2)] = v;
+    }
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--check') opts.check = true;
     else if (a === '--tls-upgrade') { if (provider !== 'azure' && provider !== 'planetscale') throw new Error('--tls-upgrade is only for the azure and planetscale providers'); opts.tlsUpgrade = true; }
@@ -478,7 +483,11 @@ export async function onboard(provider, io) {
   const psUpgrade = provider === 'planetscale' && Boolean(io.tlsUpgrade);
   // pagefeather#3111: for planetscale, HYPERDRIVE_ID has a meaning only with --tls-upgrade. Without the flag the run would make a
   // new (billed) database, so a set HYPERDRIVE_ID is a refusal here, before any request, secret or pscale call (dry run too).
-  if (provider === 'planetscale' && io.env.HYPERDRIVE_ID && !io.tlsUpgrade) {
+  // pagefeather#3121: a HYPERDRIVE_ID that is set but empty (an unset variable in a script) is a refusal too, never "unset".
+  if (provider === 'planetscale' && io.env.HYPERDRIVE_ID === '' && !io.tlsUpgrade) {
+    throw Object.assign(new Error('planetscale: HYPERDRIVE_ID is set but empty, refused. Unset HYPERDRIVE_ID to make a new database (it bills from creation), or set it to the config id with --tls-upgrade to upgrade that config. Nothing was made.'), { exitCode: 2 });
+  }
+  if (provider === 'planetscale' && io.env.HYPERDRIVE_ID !== undefined && !io.tlsUpgrade) {
     throw Object.assign(new Error('planetscale with HYPERDRIVE_ID set changes an existing config only with --tls-upgrade. Add --tls-upgrade to upgrade the TLS of that config, or unset HYPERDRIVE_ID to make a new database (it bills from creation). Nothing was made.'), { exitCode: 2 });
   }
   if (!name) throw new Error('set --name <config-name> (or ONBOARD_NAME)');
