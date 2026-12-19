@@ -228,7 +228,7 @@ def suite(JOBT, label=""):
     chk("happy: the JOB deletes nothing: no Cloudflare DELETE call and no pscale database delete", [l for l in r["ev"] if l.startswith("curl DELETE") or "database delete" in l], [])
     remove_argv = os.path.join(r["R"], "remove.argv")
     chk("happy: the site remove argv is exact", open(remove_argv, "rb").read().split(b"\0") if os.path.isfile(remove_argv) else [],
-        [b"site", b"remove", SITE.encode(), b"--delete-data", b"--confirm", SITE.encode(), b""])
+        [b"site", b"remove", SITE.encode(), b"--delete-data", b""])
     chk("happy: the remove ran with the SITE constant as DELETE_DATABASE, the org, the token id and the site-map ids", [l for l in r["ev"] if l.startswith("RM ")], ["RM DD=%s ORG=org1 TID=SET KV=SET NS=wp-wfp" % SITE])
     chk("happy: the Hyperdrive config is read (GET) after the remove and answers gone", (idx(r["ev"], "site remove") or 99) < (idx(r["ev"], "curl GET https://api.cloudflare.com/client/v4/accounts/%s/hyperdrive/configs/%s" % (ACCT, HD)) or -1), True)
     chk("happy: the teardown ran exactly once", len([l for l in r["ev"] if " teardown " in l + " "]), 1)
@@ -496,7 +496,7 @@ MUT = (
     ("N-db-from-env", "DELETE_DATABASE is read from onboard.env, not the constant SITE", [('DELETE_DATABASE="$SITE"', """DELETE_DATABASE="$(sed -n 's/^PS_DATABASE=//p' "$WORK/onboard.env")\"""")]),
     ("N-creds2-rm", "creds2.env is not removed when the remove ends", [('  rm -f "$RT/creds2.env"\n  exit "$rc"\n', '  exit "$rc"\n')]),
     ("N-remove-rc", "a site remove that exits 3 is accepted", [('  exit "$rc"\n)\nstep site-remove', '  exit 0\n)\nstep site-remove')]),
-    ("N-keep-database", "site remove is called with an extra keep-database flag", [('npx --yes "$SPEC" site remove "$SITE" --delete-data --confirm "$SITE"', 'npx --yes "$SPEC" site remove "$SITE" --delete-data --keep-database --confirm "$SITE"')]),
+    ("N-keep-database", "site remove is called with an extra keep-database flag", [('npx --yes "$SPEC" site remove "$SITE" --delete-data', 'npx --yes "$SPEC" site remove "$SITE" --delete-data --keep-database')]),
     ("N-said-hd", "the remove output need not say the Hyperdrive config was deleted", [('grep -qF "  deleted: Hyperdrive config $HID is gone (read back HTTP 404)" "$RMLOG" ||', 'true ||')]),
     ("N-said-db", "the remove output need not say the database was deleted", [('grep -qF "  deleted: PlanetScale database $SITE (organization $PSCALE_ORG) is gone (read back HTTP 404" "$RMLOG" ||', 'true ||')]),
     ("N-said-left", "a left-behind part in the remove output is accepted", [("! grep -q 'LEFT BEHIND' \"$RMLOG\" ||", 'true ||')]),
