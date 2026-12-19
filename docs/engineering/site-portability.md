@@ -4,9 +4,9 @@ A Pagefeather site needs to move between database backends without losing its Wo
 
 ## Command contract
 
-The proposed standalone interface has three operations. These commands describe the goal for the npm package.
+The proposed standalone interface has three operations. These commands do not exist yet. They describe the goal for the npm package.
 
-```sh
+```text
 npx pagefeather worker export old-site --out site.tar.gz
 npx pagefeather worker import new-site --bundle site.tar.gz
 npx pagefeather worker move old-site new-site
