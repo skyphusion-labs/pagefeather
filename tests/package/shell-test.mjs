@@ -703,4 +703,12 @@ if (/^0\.[0-5]\./.test(shell.version())) {
   ok('wfp with an unknown command exits 1 and names the wfp commands', gb.code === 1 && /unknown wfp command/.test(gb.err) && /teardown/.test(gb.err), gb.err);
 }
 
+// ernst #2020: the sinks the bin hands a subcommand scrub every line themselves (the edge commands scrub a second time, so only a
+// subcommand that prints raw shows it): a stand-in that writes the token and a secret-shaped value to both sinks.
+{
+  const leaky = { about: 'fixture', usage: async () => 'usage: leaky', run: async (_argv, _env, io) => { io.out(`out says ${TOKEN}`); io.err(`err says ${TOKEN}`); return 0; } };
+  const g = await go(['leaky'], { CLOUDFLARE_API_TOKEN: TOKEN }, { leaky });
+  ok('a subcommand that prints the token to either sink is scrubbed by the bin', g.code === 0 && !(g.out + g.err).includes(TOKEN) && /out says \[hidden\]/.test(g.out) && /err says \[hidden\]/.test(g.err), `${g.code} ${g.out} ${g.err}`);
+}
+
 done();

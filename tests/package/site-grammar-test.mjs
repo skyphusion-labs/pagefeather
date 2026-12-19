@@ -396,7 +396,7 @@ try {
   g = await go(['setup', '--zone-name', 'z']);
   ok('bare setup names the new spelling', g.code === 1 && g.err.includes('pagefeather edge setup --edge cloudflare-wfp'));
   g = await go(['--json', 'frobnicate']);
-  ok('S6 a shell-level refusal under --json is ONE envelope, exit 2, kind refused, no argv copied', g.code === 2 && (() => { const j = JSON.parse(g.out); return j.ok === false && j.code === 2 && j.error.kind === 'refused' && !g.out.includes('frobnicate'); })(), g.out);
+  ok('S6 a shell-level refusal under --json is ONE envelope, exit 2, kind refused, no argv copied', g.code === 2 && (() => { let j; try { j = JSON.parse(g.out); } catch { return false; } return j.ok === false && j.code === 2 && j.error.kind === 'refused' && !g.out.includes('frobnicate'); })(), g.out);
   const KEY = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
   g = await go(['worker', 'add', 'x', '--token', KEY]);
   ok('S6 the secret-on-argv guard exits 2', g.code === 2 && !g.err.includes(KEY) && g.out === '');
