@@ -86,3 +86,11 @@ def init_retry(run, tries=None, delay=None, sleep=time.sleep, log=None):
         log("tf_init_retry: try %d of %d failed (registry or network error); next in %d s" % (i, tries, wait))
         sleep(wait)
         i += 1
+
+
+def init_ok(ok, name, run, **kw):
+    """init_retry(run), then report it through the CALLER'S ok(name, cond, detail): a failed init FAILS THE TEST there, so a test
+    cannot drop or weaken the check of an init (#3092). Returns the last CompletedProcess. Tests call this and never init_retry."""
+    p = init_retry(run, **kw)
+    ok(name, p.returncode == 0, (p.stdout or "") + (p.stderr or ""))
+    return p

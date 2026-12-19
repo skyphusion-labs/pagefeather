@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I drops the script directory
-from tf_init_retry import INIT_TIMEOUT_S, init_retry  # noqa: E402  (#3084)
+from tf_init_retry import INIT_TIMEOUT_S, init_ok  # noqa: E402  (#3084)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WFP = os.path.normpath(os.path.join(HERE, ".."))
@@ -182,8 +182,8 @@ def tf_dir(name, mutate=None):
     return d
 
 
-def tf_init(d):
-    p = init_retry(lambda: subprocess.run([TF, "init", "-input=false", "-no-color"], cwd=d, env=dict(BASE_ENV, **TFENV), capture_output=True, text=True, timeout=INIT_TIMEOUT_S))
+def tf_init(d, name):
+    p = init_ok(ok, name, lambda: subprocess.run([TF, "init", "-input=false", "-no-color"], cwd=d, env=dict(BASE_ENV, **TFENV), capture_output=True, text=True, timeout=INIT_TIMEOUT_S))
     return p.returncode == 0, p.stdout + p.stderr
 
 
@@ -235,8 +235,7 @@ elif TF is None:
     ok("terraform is on PATH under CI (section 3 needs it)", False)
 else:
     d0 = tf_dir("main")
-    good, log = tf_init(d0)
-    ok("terraform init of the shared root (the provider downloads here; CI must reach it)", good, log)
+    good, log = tf_init(d0, "terraform init of the shared root (the provider downloads here; CI must reach it)")
     if good:
         write_state(d0, REF_SAAS, REF_FALLBACK, True, REF_ACCOUNT)
         # B3: the reference state (zone and hostname of reference.env, taken through the real saas_inputs) plans with
@@ -269,7 +268,7 @@ else:
             assert s2 != s
             open(p, "w").write(s2)
         dm = tf_dir("drift", rename_custom)
-        good2, log2 = tf_init(dm)
+        good2, log2 = tf_init(dm, "terraform init of the drifted-ruleset copy")
         write_state(dm, REF_SAAS, REF_FALLBACK, True, REF_ACCOUNT)
         rc, ch2, txt = plan_json(dm, tfv) if good2 else (1, None, log2)
         bad2 = sorted(c["address"] + str(c["change"]["actions"]) for c in (ch2 or []) if ("create" in c["change"]["actions"] and c["address"] != FO) or "delete" in c["change"]["actions"])

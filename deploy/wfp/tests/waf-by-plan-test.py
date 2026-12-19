@@ -27,7 +27,7 @@ import tempfile
 import threading
 import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I drops the script directory
-from tf_init_retry import INIT_TIMEOUT_S, init_retry  # noqa: E402  (#3084)
+from tf_init_retry import INIT_TIMEOUT_S, init_ok  # noqa: E402  (#3084)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WFP = os.path.normpath(os.path.join(HERE, ".."))
@@ -224,8 +224,7 @@ elif TF is None:
 else:
     d = os.path.join(T, "shared")
     shutil.copytree(TFSRC, d, ignore=shutil.ignore_patterns(".terraform", "*.tfstate*", "backend_override.tf", ".terraform.lock.hcl"))
-    i = init_retry(lambda: tf_run(d, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
-    ok("terraform init of the shared root", i.returncode == 0, i.stdout + i.stderr)
+    i = init_ok(ok, "terraform init of the shared root", lambda: tf_run(d, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
     if i.returncode == 0:
         zone = {"TF_VAR_account_id": ACC, "TF_VAR_saas_zone_id": Z, "TF_VAR_saas_fallback_hostname": FB}
         rc, ch, txt = plan(d, dict(zone, TF_VAR_saas_zone_plan="free"))

@@ -111,6 +111,20 @@ if mod is not None:
     ok("a PF_TF_INIT_TRIES that is not an integer falls back to the default", mod.bound_int("PF_TF_INIT_TRIES", 4, 1, 6) == 4, mod.bound_int("PF_TF_INIT_TRIES", 4, 1, 6))
     del os.environ["PF_TF_INIT_TRIES"]
 
+# init_ok: the shared checked init. It reports through the CALLER'S ok(), passes or fails, and returns the result.
+if mod is not None:
+    seen = []
+    pk = mod.init_ok(lambda name, cond, detail="": seen.append((name, cond, detail)), "init A", fake([(0, "fine")])[0])
+    ok("init_ok: a passing init reports ok(name, True) and returns the result", pk.returncode == 0 and len(seen) == 1 and seen[0][0] == "init A" and seen[0][1] is True, seen)
+    seen.clear()
+    run, calls = fake([(1, CONFIG)])
+    pk = mod.init_ok(lambda name, cond, detail="": seen.append((name, cond, detail)), "init B", run)
+    ok("init_ok: a failing init reports ok(name, False, its text) and returns the failed result", pk.returncode == 1 and len(seen) == 1 and seen[0][1] is False and "Unsupported argument" in seen[0][2], seen)
+    seen.clear()
+    run, calls = fake([(1, TRANSIENT), (0, "ok")])
+    pk = mod.init_ok(lambda name, cond, detail="": seen.append((name, cond, detail)), "init C", run, sleep=lambda s: None, log=lambda m: None)
+    ok("init_ok: a transient failure then success reports True after the retry", pk.returncode == 0 and len(calls) == 2 and seen[0][1] is True, (len(calls), seen))
+
 # #3092 review item 3: one stalled try is cut off at a limit and counts as a retryable failure.
 if mod is not None:
     def stall_then(n_stall, final_rc):
@@ -133,54 +147,20 @@ if mod is not None:
     ok("a try that times out every time: rc not 0 after exactly 4 calls, the text says it timed out", p.returncode != 0 and len(calls) == 4 and "timed out" in (p.stdout + p.stderr), (p.returncode, len(calls), p.stderr))
     ok("the per-try limit has a default (180 s) and a bound", mod.INIT_TIMEOUT_S == 180 or os.environ.get("PF_TF_INIT_TIMEOUT_S"), getattr(mod, "INIT_TIMEOUT_S", None))
 
-def assigned_names(lines):
-    """[(index, name)] for each `NAME = init_retry(` line that is code (not a comment)."""
-    out = []
-    for i, l in enumerate(lines):
-        m = re.match(r"\s*(\w+)\s*=\s*init_retry\(", l)
-        if m:
-            out.append((i, m.group(1)))
-    return out
-
-
-def unchecked_names(lines):
-    """The assigned names with no later code line that reads NAME.returncode."""
-    bad = []
-    for i, n in assigned_names(lines):
-        used = any(re.search(r"\b%s\.returncode\b" % re.escape(n), l) and not l.lstrip().startswith("#") for l in lines[i + 1:])
-        if not used:
-            bad.append(n)
-    return bad
-
-
-# The control of the checker: it refuses an assigned-and-never-checked result, a result read only in a message or a comment, and
-# a `True` put in place of the returncode test; it accepts a real check.
-CTL_BAD = ['bi = init_retry(lambda: x())', 'ok("init", True, bi.stdout + bi.stderr)']
-CTL_MSG = ['ci = init_retry(lambda: x())', 'got = [ci.stdout + ci.stderr]']
-CTL_CMT = ['ci = init_retry(lambda: x())', '# ci.returncode is checked elsewhere']
-CTL_OK = ['bi = init_retry(lambda: x())', 'ok("init", bi.returncode == 0, bi.stdout)']
-ok("the checker refuses a result that is assigned and never checked (ok(..., True, ...))", unchecked_names(CTL_BAD) == ["bi"], unchecked_names(CTL_BAD))
-ok("the checker refuses a result read only in a message", unchecked_names(CTL_MSG) == ["ci"], unchecked_names(CTL_MSG))
-ok("the checker refuses a check that only a comment names", unchecked_names(CTL_CMT) == ["ci"], unchecked_names(CTL_CMT))
-ok("the checker accepts a real .returncode check", unchecked_names(CTL_OK) == [], unchecked_names(CTL_OK))
-
 # Wiring. A line that runs a real init must go through the helper on the same line.
 for name in PY_TESTS:
     path = os.path.join(HERE, name)
     text = open(path).read()
     lines = text.splitlines()
     init_lines = [l for l in lines if re.search(r"""["']init["']""", l) and not l.lstrip().startswith("#")]
-    bare = [l.strip() for l in init_lines if "init_retry(" not in l]
-    ok("%s: it imports tf_init_retry" % name, re.search(r"^import tf_init_retry|^from tf_init_retry import", text, re.M) is not None)
     ok("%s: it runs init (the control: the scan sees at least one init line)" % name, len(init_lines) >= 1, len(init_lines))
-    ok("%s: no init runs outside init_retry (%d init lines)" % (name, len(init_lines)), not bare, bare)
-    # #3092 review items 1 and 3: the result of init_retry is used (a bare statement drops a failed init), and every try has a limit.
-    dropped = [l.strip() for l in lines if l.lstrip().startswith("init_retry(")]
-    ok("%s: no init_retry result is dropped" % name, not dropped, dropped)
-    # #3092 round 2: every init result is CHECKED, not only assigned. A name that init_retry's result is assigned to must be read as
-    # NAME.returncode on a later code line (a comment does not count; neither does NAME.stdout in a message).
-    unchecked = unchecked_names(lines)
-    ok("%s: every init_retry result is checked with .returncode (%d assigned)" % (name, len(assigned_names(lines))), not unchecked, unchecked)
+    # #3092 round 4: a test never calls init_retry itself. Every init goes through init_ok(ok, name, run), which runs init_retry and FAILS
+    # THE TEST through the file's own ok() when init did not succeed, so no per-file check of the result can be weakened or forgotten.
+    direct = [l.strip() for l in lines if "init_retry(" in l and not l.lstrip().startswith("#")]
+    ok("%s: it never calls init_retry( itself (the result of a bare call is dropped)" % name, not direct, direct)
+    notok = [l.strip() for l in init_lines if "init_ok(" not in l]
+    ok("%s: every init line goes through init_ok( (%d init lines)" % (name, len(init_lines)), not notok, notok)
+    ok("%s: it imports init_ok" % name, re.search(r"^from tf_init_retry import .*\binit_ok\b", text, re.M) is not None)
     nolimit = [l.strip() for l in init_lines if "timeout=INIT_TIMEOUT_S" not in l]
     ok("%s: every init try has the per-try limit (timeout=INIT_TIMEOUT_S)" % name, not nolimit, nolimit)
 

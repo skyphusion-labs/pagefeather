@@ -40,7 +40,7 @@ chmod +x "$T/stub/git"
 run() {
   local nfail=$1; shift
   rm -f "$T/count"
-  ( export STUB_FAIL="$nfail" STUB_COUNT="$T/count" PATH="$T/stub:$PATH" GIT_CLONE_DELAY_S=0; export "$@"; . "$ROOT/runtime/git-clone-retry.sh" && git_clone_retry "file://$T/src" "$T/out/$DEST" ) >"$T/log" 2>&1
+  ( unset CI; export STUB_FAIL="$nfail" STUB_COUNT="$T/count" PATH="$T/stub:$PATH" GIT_CLONE_DELAY_S=0; export "$@"; . "$ROOT/runtime/git-clone-retry.sh" && git_clone_retry "file://$T/src" "$T/out/$DEST" ) >"$T/log" 2>&1
   RC=$?
   CALLS=$(cat "$T/count" 2>/dev/null || echo 0)
   LEFT=$(find "$T/out" -name '*.try.*' 2>/dev/null | wc -l | tr -d ' ')
@@ -92,7 +92,7 @@ ok "an existing destination is refused (rc 2, no clone)" "$([ "$RC" = 2 ] && [ "
 
 # Run as a script, not sourced.
 rm -f "$T/count"
-STUB_FAIL=1 STUB_COUNT="$T/count" PATH="$T/stub:$PATH" GIT_CLONE_DELAY_S=0 bash "$ROOT/runtime/git-clone-retry.sh" "file://$T/src" "$T/out/h" >"$T/log" 2>&1
+env -u CI STUB_FAIL=1 STUB_COUNT="$T/count" PATH="$T/stub:$PATH" GIT_CLONE_DELAY_S=0 bash "$ROOT/runtime/git-clone-retry.sh" "file://$T/src" "$T/out/h" >"$T/log" 2>&1
 rc=$?
 ok "run as a script: one failure then success, rc 0, two clones" "$([ "$rc" = 0 ] && [ "$(cat "$T/count")" = 2 ] && [ -f "$T/out/h/f.txt" ] && echo 1 || echo 0)" "rc=$rc"
 
@@ -109,76 +109,87 @@ ok "ci.yml: every one of them sources runtime/git-clone-retry.sh ($nsrc of $nste
 ok "runtime/build.sh clones through git_clone_retry" "$(grep -qE '^[[:space:]]*git_clone_retry https://github\.com/WordPress/sqlite-database-integration ' "$ROOT/runtime/build.sh" && ! grep -qE '^[[:space:]]*git clone ' "$ROOT/runtime/build.sh" && echo 1 || echo 0)"
 # The curl fetches of a github.com file: each carries --retry N (N from 1 to 9), --retry-all-errors, --connect-timeout, --max-time and
 # --retry-max-time, and the numbers keep one file's worst case small: --max-time 60 or less, --retry-max-time 120 or less.
+# curl obeys the LAST of a repeated option, and takes `--opt N` with any white space, or `--opt=N`. So the one function below counts each
+# option in both spellings (exactly one is allowed) and reads its value; real lines and control lines go through it.
+curl_opt_count() { printf '%s\n' "$1" | grep -oE -e "$2([[:space:]]+|=)[0-9]+" | wc -l | tr -d ' '; }
+curl_opt_val() { printf '%s\n' "$1" | sed -nE "s/.*$2([[:space:]]+|=)([0-9]+).*/\2/p"; }
+# curl_good <line>: 0 when the line meets every rule.
+curl_good() {
+  local line=$1 o v
+  for o in --retry --max-time --retry-max-time --connect-timeout; do
+    [ "$(curl_opt_count "$line" "$o")" = 1 ] || return 1
+  done
+  printf '%s\n' "$line" | grep -qE -e '--retry-all-errors([[:space:]]|$)' || return 1
+  v=$(curl_opt_val "$line" --retry); [ -n "$v" ] && [ "$v" -ge 1 ] && [ "$v" -le 9 ] || return 1
+  v=$(curl_opt_val "$line" --max-time); [ -n "$v" ] && [ "$v" -ge 1 ] && [ "$v" -le 60 ] || return 1
+  v=$(curl_opt_val "$line" --retry-max-time); [ -n "$v" ] && [ "$v" -ge 1 ] && [ "$v" -le 120 ] || return 1
+  return 0
+}
 for spec in "$CI:raw.githubusercontent.com" "$ROOT/.github/workflows/workflow-lint.yml:github.com/rhysd/actionlint"; do
   f=${spec%%:*}; pat=${spec#*:}
   n=$(grep -c "curl .*$pat" "$f")
   ok "$(basename "$f"): the curl of $pat is there (the control; $n found)" "$([ "$n" -ge 1 ] && echo 1 || echo 0)"
   while IFS= read -r line; do
-    good=1
-    for opt in '--retry [0-9]+' '--max-time [0-9]+' '--retry-max-time [0-9]+' '--connect-timeout [0-9]+'; do
-      [ "$(printf '%s\n' "$line" | grep -oE -e "$opt( |$)" | wc -l | tr -d ' ')" = 1 ] || good=0   # curl obeys the LAST one: exactly one of each
-    done
-    printf '%s\n' "$line" | grep -qE -e '--retry [1-9]( |$)' || good=0
-    printf '%s\n' "$line" | grep -q -e '--retry-all-errors' || good=0
-    printf '%s\n' "$line" | grep -qE -e '--connect-timeout [0-9]+' || good=0
-    mt=$(printf '%s\n' "$line" | sed -n 's/.*--max-time \([0-9][0-9]*\).*/\1/p')
-    rm_=$(printf '%s\n' "$line" | sed -n 's/.*--retry-max-time \([0-9][0-9]*\).*/\1/p')
-    { [ -n "$mt" ] && [ "$mt" -ge 1 ] && [ "$mt" -le 60 ]; } || good=0
-    { [ -n "$rm_" ] && [ "$rm_" -ge 1 ] && [ "$rm_" -le 120 ]; } || good=0
-    ok "$(basename "$f"): the curl of $pat has --retry 1-9, --retry-all-errors, --connect-timeout, --max-time <= 60, --retry-max-time <= 120" "$good" "$line"
+    curl_good "$line" && good=1 || good=0
+    ok "$(basename "$f"): the curl of $pat has one --retry 1-9, --retry-all-errors, one --connect-timeout, one --max-time <= 60, one --retry-max-time <= 120" "$good" "$line"
   done < <(grep "curl .*$pat" "$f")
 done
-# The control of the checker: a line with --retry 0, or with no --max-time, is refused by the same tests.
-for bad in 'curl -q -fsSL --retry 0 --retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 x raw.githubusercontent.com' \
+# The controls of the checker (the same function): a good line passes, each of these is refused.
+G='--retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 x raw.githubusercontent.com'
+curl_good "curl -q -fsSL --retry 3 $G" && r=1 || r=0
+ok "the checker accepts a good line" "$r"
+for bad in "curl -q -fsSL --retry 0 $G" "curl -q -fsSL --retry 3 --retry 0 $G" "curl -q -fsSL --retry 3 --retry  0 $G" "curl -q -fsSL --retry 3 --retry=0 $G" \
+           "curl -q -fsSL --retry=0 $G" "curl -q -fsSL --retry  0 $G" "curl -q -fsSL --retry 3 $G --max-time 600" "curl -q -fsSL --retry 3 $G --max-time  600" \
+           "curl -q -fsSL --retry 3 $G --max-time=600" "curl -q -fsSL --retry 3 $G --retry-max-time 900" \
            'curl -q -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --retry-max-time 90 x raw.githubusercontent.com' \
-           'curl -q -fsSL --retry 3 --retry 0 --retry-all-errors --connect-timeout 10 --max-time 30 --retry-max-time 90 x raw.githubusercontent.com' \
-           'curl -q -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 --max-time 600 --retry-max-time 90 x raw.githubusercontent.com'; do
-  good=1
-  for opt in '--retry [0-9]+' '--max-time [0-9]+'; do
-    [ "$(printf '%s\n' "$bad" | grep -oE -e "$opt( |$)" | wc -l | tr -d ' ')" = 1 ] || good=0
-  done
-  printf '%s\n' "$bad" | grep -qE -e '--retry [1-9]( |$)' || good=0
-  mt=$(printf '%s\n' "$bad" | sed -n 's/.*--max-time \([0-9][0-9]*\).*/\1/p'); [ -n "$mt" ] || good=0
-  ok "the checker refuses: ${bad:0:60}..." "$([ "$good" = 0 ] && echo 1 || echo 0)"
+           'curl -q -fsSL --retry 3 --retry-all-errors --max-time 30 --retry-max-time 90 x raw.githubusercontent.com' \
+           "curl -q -fsSL --retry 3 --connect-timeout 10 --max-time 30 --retry-max-time 90 x raw.githubusercontent.com"; do
+  curl_good "$bad" && r=0 || r=1
+  ok "the checker refuses: ${bad:0:78}" "$r"
 done
+# The spellings with white space or = that are fine are read right: a tab, and --opt=N.
+curl_good "$(printf 'curl -q --retry\t3 --retry-all-errors --connect-timeout=10 --max-time=30 --retry-max-time 90 x')" && r=1 || r=0
+ok "the checker reads a tab and the --opt=N form (one of each is accepted)" "$r"
 
-# #3092 round 2: with no `timeout` or `gtimeout` on PATH (macOS), GIT_CLONE_TIMEOUT_S is still obeyed: a watchdog ends a git that hangs,
-# the try counts as failed (status 124) and is retried. PATH holds only symlinks to the tools the function uses, plus a stub git.
+# #3092 round 4: with no `timeout` or `gtimeout` on PATH (macOS, or a bare image) the clone has only git's low-speed limit. Under CI
+# (CI is set, as on GitHub runners) that is REFUSED (rc 2, git never runs); off CI it prints one warning line and clones.
+# PATH holds only symlinks to the tools the function uses, plus a stub git that counts its clone calls and runs the real git.
 NT="$T/nt"; mkdir -p "$NT"
-for tool in mktemp mv rm mkdir dirname sleep pkill kill cat date; do
+for tool in mktemp mv rm mkdir dirname sleep cat; do
   src=$(command -v "$tool" 2>/dev/null) && [ -x "$src" ] && ln -sf "$src" "$NT/$tool"
 done
 cat > "$NT/git" <<STUB
 #!/bin/bash
-# A hang on the first STUB_HANG clones (a unique sleep so the test can look for a leftover), then the real git.
-case " \$* " in *" clone "*)
-  n=\$(cat "\$STUB_COUNT" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" > "\$STUB_COUNT"
-  if [ "\$n" -le "\${STUB_HANG:-0}" ]; then exec sleep 297; fi ;;
-esac
+case " \$* " in *" clone "*) n=\$(cat "\$STUB_COUNT" 2>/dev/null || echo 0); echo \$((n + 1)) > "\$STUB_COUNT" ;; esac
 exec "$REAL_GIT" "\$@"
 STUB
 chmod +x "$NT/git"
 ok "the control: timeout and gtimeout are not on the test's PATH" "$(PATH="$NT" command -v timeout gtimeout >/dev/null 2>&1 && echo 0 || echo 1)"
-BASH_BIN=$(command -v bash)
-# nt_run <hang count> <tries> <dest>: a hard outer limit of 40 s stops a watchdog that does not work.
+BASH_BIN=$(command -v bash); ENV_BIN=$(command -v env)
+# nt_run <dest> <env words...>: git_clone_retry with the hidden-timeout PATH.
 nt_run() {
-  rm -f "$T/count"; S0=$(date +%s)
-  ( PATH="$NT" STUB_HANG="$1" STUB_COUNT="$T/count" GIT_CLONE_TRIES="$2" GIT_CLONE_DELAY_S=0 GIT_CLONE_TIMEOUT_S=2 \
-      "$BASH_BIN" -c ". '$ROOT/runtime/git-clone-retry.sh' && git_clone_retry 'file://$T/src' '$T/out/$3'" ) >"$T/log" 2>&1 &
-  P=$!
-  ( sleep 40; kill -9 "$P" 2>/dev/null; pkill -f "sleep 297" 2>/dev/null ) >/dev/null 2>&1 &
-  W=$!
-  wait "$P"; RC=$?
-  kill "$W" 2>/dev/null; wait "$W" 2>/dev/null
-  EL=$(( $(date +%s) - S0 )); CALLS=$(cat "$T/count" 2>/dev/null || echo 0)
+  local dest=$1; shift
+  rm -f "$T/count"
+  "$ENV_BIN" -u CI "$@" PATH="$NT" STUB_COUNT="$T/count" GIT_CLONE_TRIES=2 GIT_CLONE_DELAY_S=0 \
+    "$BASH_BIN" -c ". '$ROOT/runtime/git-clone-retry.sh' && git_clone_retry 'file://$T/src' '$T/out/$dest'" >"$T/log" 2>&1
+  RC=$?
+  CALLS=$(cat "$T/count" 2>/dev/null || echo 0)
 }
-nt_run 99 2 w1
-ok "no timeout command, git hangs on every try: rc not 0 after exactly 2 tries, each cut near the 2 s limit (took ${EL} s)" "$([ "$RC" != 0 ] && [ "$RC" != 137 ] && [ "$CALLS" = 2 ] && [ "$EL" -lt 15 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS el=$EL"
-ok "no timeout command: nothing is left behind (no half-made directory, no stray hung git)" "$([ ! -e "$T/out/w1" ] && [ "$(find "$T/out" -name '*.try.*' | wc -l | tr -d ' ')" = 0 ] && ! pgrep -f 'sleep 297' >/dev/null 2>&1 && echo 1 || echo 0)"
-nt_run 1 4 w2
-ok "no timeout command: one hang then success: rc 0 after 2 clones, the files are there" "$([ "$RC" = 0 ] && [ "$CALLS" = 2 ] && [ -f "$T/out/w2/f.txt" ] && [ "$EL" -lt 15 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS el=$EL"
-nt_run 0 4 w3
-ok "no timeout command: a clone that does not hang passes at once, and no watchdog is left" "$([ "$RC" = 0 ] && [ "$CALLS" = 1 ] && [ "$EL" -lt 5 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS el=$EL"
+nt_run n1 CI=true
+ok "no timeout command and CI=true: refused, rc 2" "$([ "$RC" = 2 ] && echo 1 || echo 0)" "rc=$RC"
+ok "no timeout command and CI=true: git never ran (stub clone count 0)" "$([ "$CALLS" = 0 ] && [ ! -e "$T/out/n1" ] && echo 1 || echo 0)" "calls=$CALLS"
+ok "no timeout command and CI=true: the message says why" "$(grep -q 'no timeout or gtimeout command and CI is set' "$T/log" && echo 1 || echo 0)" "$(cat "$T/log")"
+nt_run n2
+ok "no timeout command, CI unset: clones, rc 0, the files are there" "$([ "$RC" = 0 ] && [ "$CALLS" = 1 ] && [ -f "$T/out/n2/f.txt" ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS"
+ok "no timeout command, CI unset: exactly one warning line about git's low-speed limit" "$([ "$(grep -c "no timeout command; this clone is bounded only by git's low-speed limit" "$T/log")" = 1 ] && echo 1 || echo 0)" "$(cat "$T/log")"
+nt_run n3 CI=
+ok "no timeout command, CI set but empty counts as unset: clones" "$([ "$RC" = 0 ] && [ "$CALLS" = 1 ] && echo 1 || echo 0)" "rc=$RC calls=$CALLS"
+# With a timeout command present there is no warning and no refusal, even under CI.
+mkdir -p "$T/wt"; cp -P "$NT"/* "$T/wt/"; printf '#!/bin/bash\nshift\nexec "$@"\n' > "$T/wt/timeout"; chmod +x "$T/wt/timeout"
+rm -f "$T/count"
+"$ENV_BIN" CI=true PATH="$T/wt" STUB_COUNT="$T/count" GIT_CLONE_TRIES=1 "$BASH_BIN" -c ". '$ROOT/runtime/git-clone-retry.sh' && git_clone_retry 'file://$T/src' '$T/out/w1'" >"$T/log" 2>&1
+rc=$?
+ok "a timeout command on PATH and CI=true: clones with no warning" "$([ "$rc" = 0 ] && [ -f "$T/out/w1/f.txt" ] && ! grep -q 'low-speed' "$T/log" && echo 1 || echo 0)" "rc=$rc $(cat "$T/log")"
 
 echo "$fails failed"
 [ "$fails" = 0 ]

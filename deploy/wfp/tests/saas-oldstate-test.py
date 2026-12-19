@@ -23,7 +23,7 @@ import sys
 import tempfile
 import threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I drops the script directory
-from tf_init_retry import INIT_TIMEOUT_S, init_retry  # noqa: E402  (#3084)
+from tf_init_retry import INIT_TIMEOUT_S, init_ok  # noqa: E402  (#3084)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WFP = os.path.normpath(os.path.join(HERE, ".."))
@@ -97,8 +97,7 @@ def fresh(name):
 
 
 d = fresh("old")
-i = init_retry(lambda: tf(d, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
-ok("terraform init of the shared root", i.returncode == 0, i.stdout + i.stderr)
+i = init_ok(ok, "terraform init of the shared root", lambda: tf(d, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
 if i.returncode != 0:
     print("%d failed" % fails)
     sys.exit(1)
@@ -170,8 +169,7 @@ ok("settling a settled state changes nothing", rc == 0 and "state: moving" not i
 
 print("== 4. N1: an unreadable state is never read as empty")
 bad_d = fresh("bad")
-bi = init_retry(lambda: tf(bad_d, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
-ok("terraform init of the corrupt-state root (a failed init must not pass the read-failure checks below)", bi.returncode == 0, bi.stdout + bi.stderr)
+init_ok(ok, "terraform init of the corrupt-state root (a failed init must not pass the read-failure checks below)", lambda: tf(bad_d, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
 with open(os.path.join(bad_d, "terraform.tfstate"), "w") as f:
     f.write("this is not a state file")
 rc, out, err = lib("shared_state_addrs", bad_d)
@@ -179,8 +177,7 @@ ok("shared_state_addrs on a corrupt state: non-zero, says why, prints no address
 rc, out, err = lib("shared_settle_moves", bad_d)
 ok("shared_settle_moves on a corrupt state: exit 2", rc == 2, (rc, out, err))
 empty = fresh("empty")
-ei = init_retry(lambda: tf(empty, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
-ok("terraform init of the empty-state root", ei.returncode == 0, ei.stdout + ei.stderr)
+init_ok(ok, "terraform init of the empty-state root", lambda: tf(empty, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
 rc, out, err = lib("shared_state_addrs", empty)
 ok("control: a state with nothing in it is rc 0 and prints nothing (the instrument can say none)", rc == 0 and out == "", (rc, out, err))
 
@@ -211,8 +208,7 @@ ok("mutant: state-addrs unreadable branch returns 0: RED (%d case(s) differ)" % 
 
 # settle: a failed `state mv` is exit 2 (not ignored). tfr is a stub that fails any state mv and answers show -json from the real state.
 d2 = fresh("mvfail")
-mi = init_retry(lambda: tf(d2, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
-ok("terraform init of the failed-move root", mi.returncode == 0, mi.stdout + mi.stderr)
+init_ok(ok, "terraform init of the failed-move root", lambda: tf(d2, ["init", "-input=false", "-no-color"], timeout=INIT_TIMEOUT_S))
 write_old_state(d2)
 MVFAIL = ('. "$0"; tfr() { shift; if [ "$1 $2" = "state mv" ]; then echo mv-failed >&2; return 1; fi; terraform -chdir="$D" "$@"; }; ' + 'eval "$1"')
 
