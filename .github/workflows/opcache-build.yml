@@ -326,6 +326,19 @@ jobs:
             echo "::error::remote-e2e.sh (site) failed; last lines of dev.log:"; tail -40 dev.log 2>/dev/null || true; exit 1
           fi
           echo "remote steps took $(( $(date +%s) - s )) s"
+      - name: The pack store (PACK_STORE=on), end to end on workerd (pagefeather#3176, TM-MP1219 N7; wires pagefeather#3194 item 3)
+        if: matrix.suite == 'packs'
+        # On the same build, after the remote steps above (OPcache and site both served from packs): the first cold page copies packs
+        # into the object's key-value storage, the next after a recycle reads them with no fetch, every SQL statement aimed at the
+        # platform table _cf_KV is refused by the authorizer, and a cold page after that still reads from the store.
+        working-directory: runtime
+        run: |
+          set -euo pipefail
+          s=$(date +%s)
+          if ! bash tests/pack-store-e2e.sh; then
+            echo "::error::pack-store-e2e.sh failed"; tail -40 dev.log 2>/dev/null || true; exit 1
+          fi
+          echo "pack store step took $(( $(date +%s) - s )) s"
       - name: The l1-e2e per-case logs, kept when a step fails (issue #1851)
         if: failure() && matrix.suite == 'packs'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

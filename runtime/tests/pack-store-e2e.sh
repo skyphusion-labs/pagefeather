@@ -1,7 +1,7 @@
 #!/bin/bash
 # pagefeather#3176, TM-MP1219 N7 on real local workerd: the SQL door (/_dbimport, the raw statements of a snapshot restore) cannot
 # read or change the pack store. Needs a remote-pack build (DEV_ENV=dosql-local ./build.sh, ./opcache.sh, ./file-trace.sh,
-# opcache-remote.py) and runs from runtime/. Not in CI yet: it needs the build that opcache-build.yml makes.
+# opcache-remote.py) and runs from runtime/. CI runs it in opcache-build.yml (suite packs), after the remote-e2e steps, on that build.
 #   bash tests/pack-store-e2e.sh
 # Exit 0 only if (1) the first cold page copies packs, (2) the next cold page after a runtime recycle reads them with no
 # fetch, (3) every statement that names the platform table _cf_KV is refused by the authorizer (never answered no such table), and a replace=1 import leaves the store alone,
