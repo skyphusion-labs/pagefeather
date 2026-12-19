@@ -16,22 +16,15 @@ async function fixture() {
   const node = (await new Deno.Command('node', { args: ['-p', 'process.execPath'] }).output());
   assert.equal(node.success, true);
   const executable = new TextDecoder().decode(node.stdout).trim();
-  const wrapper = join(dir, 'runner.mjs');
+  const wrapper = join(dir, 'runner.sh');
   const log = join(dir, 'starts');
   const gate = join(dir, 'release');
   const fail = join(dir, 'fail');
   const ignoreTerm = join(dir, 'ignore-term');
   const termSeen = join(dir, 'term-seen');
-  await Deno.writeTextFile(wrapper, `#!${executable}
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
-if (existsSync(${JSON.stringify(ignoreTerm)})) process.on('SIGTERM', () => writeFileSync(${JSON.stringify(termSeen)}, ''));
-appendFileSync(${JSON.stringify(log)}, 'start ' + process.pid + '\\n');
-const deadline = Date.now() + 15000;
-while (!existsSync(${JSON.stringify(gate)}) && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
-if (!existsSync(${JSON.stringify(gate)})) process.exit(1);
-if (existsSync(${JSON.stringify(fail)})) process.exit(1);
-console.log(JSON.stringify({ schema: 1, command: 'site status', code: 0, ok: true, error: null }));
-`);
+  await Deno.copyFile(new URL('./fixtures/status-runner.sh', import.meta.url), wrapper);
+  await Deno.copyFile(new URL('./fixtures/status-runner.mjs', import.meta.url), join(dir, 'status-runner.mjs'));
+  await Deno.symlink(executable, join(dir, 'node'));
   await Deno.chmod(wrapper, 0o700);
   const sites = ['a', 'b', 'c', 'd', 'e'].flatMap(tenant =>
     ['s'].map(id => ({ tenant, id, name: 'site', edge: 'cloudflare', stateDir: dir,
