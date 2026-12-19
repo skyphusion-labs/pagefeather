@@ -49,3 +49,21 @@ test('retention preserves retry identity and unresolved effects', () => {
     }
   } finally { db.close(); }
 });
+
+test('history pages retain stable order across equal timestamps and scope', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const store = operationStore(db);
+    for (const key of ['a', 'b', 'c']) {
+      store.submit({ tenant: 't', principal: 'p', site: 's', key, request: '{}' }, 1);
+    }
+    store.submit({ tenant: 'other', principal: 'p', site: 's', key: 'x', request: '{}' }, 1);
+    const first = store.historyPage('t', 's', { limit: 2 });
+    const second = store.historyPage('t', 's', { limit: 2, cursor: first.nextCursor });
+    assert.equal(first.operations.length, 2);
+    assert.equal(second.operations.length, 1);
+    assert.equal(second.nextCursor, null);
+    assert.equal(new Set([...first.operations, ...second.operations].map(row => row.id)).size, 3);
+    assert.throws(() => store.historyPage('t', 's', { cursor: 'bad' }));
+  } finally { db.close(); }
+});
