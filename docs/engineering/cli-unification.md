@@ -255,3 +255,5 @@ Each step is one PR and leaves main releasable.
   `needsCheckout` makes that a per-edge flag flip when it happens.
 - Not measured here: how many published-package users run each spelling. There is no telemetry by design, so the alias
   window is a guess at one MINOR.
+
+See the [management API architecture](management-api.md) for hosted consumers.
