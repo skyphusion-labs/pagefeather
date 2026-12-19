@@ -401,7 +401,7 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   ok('status finds SQLite and the active version and deployment using only the account and site name',
     wp.code === 0 && blog.site.accountId === ACCT && blog.site.name === 'blog' && blog.database.namespaceId === 'sqlite-namespace'
       && blog.deployment.id === 'deployment-1' && blog.deployment.versionId === 'v1'
-      && blog.health.check === 'public-homepage' && blog.health.state === 'healthy' && blog.backup.state === 'unrecorded', wp.err);
+      && blog.health.check === 'public-homepage' && blog.health.state === 'healthy' && blog.backup.state === 'unreadable' && /R2 inventory failed/.test(blog.backup.reason), wp.err);
   ok('status finds the bound Hyperdrive and reports an unhealthy homepage',
     a.code === 1 && store.database.hyperdriveId === HD && store.health.state === 'unhealthy'
       && store.health.httpStatus === 503, a.err);
@@ -1809,6 +1809,11 @@ function recoveryMedia(cf, sourceBucket) {
     if (init.headers['x-spike-token'] !== 'site-recovery-fixture-token') return new Response(null, { status: 403 });
     return new Response(metadata);
   };
+  // pagefeather#2967: status reads the same record as doctor --backup (inspectWorkerBackup), and reports verified, unrecorded or unreadable.
+  const homepage = { siteFetchImpl: async () => new Response('homepage', { status: 200 }) };
+  const statusBefore = await go(['status', 'blog'], cf, { extra: homepage });
+  ok('status reports an unrecorded backup when the bucket holds no inspection record',
+    statusBefore.code === 0 && JSON.parse(statusBefore.out).backup.state === 'unrecorded', statusBefore.thrown?.message || statusBefore.err);
   const backup = await go(['backup', 'blog', '--out', archive, '--token-file', tokenFile, '--writes-paused'], cf, { extra: { siteFetchImpl: pub } });
   ok('backup stores and verifies one data export and one binary upload for an owned Worker',
     backup.code === 0 && backup.out && JSON.parse(backup.out).objects === 1
@@ -1820,6 +1825,20 @@ function recoveryMedia(cf, sourceBucket) {
   const inspect = await go(['doctor', 'blog', '--backup'], cf);
   ok('inspection reads the provider backup record from the owned media bucket',
     inspect.code === 0 && JSON.parse(inspect.out).backup.state === 'verified', inspect.thrown?.message || inspect.err);
+  const statusVerified = await go(['status', 'blog'], cf, { extra: homepage });
+  const sv = statusVerified.out ? JSON.parse(statusVerified.out) : {};
+  ok('status reports the verified backup, the same record doctor --backup reads, with its time',
+    statusVerified.code === 0 && sv.backup?.state === 'verified' && typeof sv.backup.verifiedAt === 'string'
+    && JSON.stringify(sv.backup) === JSON.stringify(JSON.parse(inspect.out).backup), statusVerified.thrown?.message || statusVerified.err);
+  const markerKey = [...getBucket('pf-sa-blog-media').keys()].find((k) => k.startsWith('_snapshots/worker-backup-'));
+  const markerBytes = getBucket('pf-sa-blog-media').get(markerKey);
+  getBucket('pf-sa-blog-media').set(markerKey, Buffer.from('{"not":"a record"}'));
+  const statusBad = await go(['status', 'blog'], cf, { extra: homepage });
+  const sb = statusBad.out ? JSON.parse(statusBad.out) : {};
+  ok('status reports an unreadable backup record with the reason, and still reports the site',
+    statusBad.code === 0 && sb.state === 'present' && sb.backup?.state === 'unreadable' && typeof sb.backup.reason === 'string' && sb.backup.reason.length > 0,
+    statusBad.thrown?.message || statusBad.err);
+  getBucket('pf-sa-blog-media').set(markerKey, markerBytes);
   const copied = join(archive, 'media-00000000');
   writeFileSync(copied, Buffer.from([0, 2, 255]));
   const before = cf.writes().length;
