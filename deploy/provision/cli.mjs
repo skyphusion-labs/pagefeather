@@ -84,7 +84,7 @@ function compatLine(label, oldValue, newValue, changed) {
 // sets it to <name>.skyphusionwp.dev); the default is the workers.dev vanity.
 export function siteHostname(name, env) {
   // #1781: with a SaaS zone there is no workers.dev default; a caller reaches here after bindSaasHost has set WP_HOSTNAME.
-  if (!env.WP_HOSTNAME && env.WFP_SAAS_ZONE_ID) throw new Error('the site host name is not set and was not derived from the SaaS zone name. Nothing was made.');
+  if (!env.WP_HOSTNAME && env.WFP_SAAS_ZONE_ID) throw refused('the site host name is not set and was not derived from the SaaS zone name. Nothing was made.');
   return env.WP_HOSTNAME || `wp-${name}.${env.WFP_SUBDOMAIN}.workers.dev`;
 }
 
@@ -92,7 +92,7 @@ export function siteHostname(name, env) {
 // and an unset one derives <name>.<zone name> (printed on stderr). Returns env with WP_HOSTNAME set. One call per command.
 export async function withBoundHost(ctx, name, env, log = (m) => console.error(m)) {
   const b = await bindSaasHost(ctx, name, env);
-  if (b.stop) throw new Error(`${b.stop}. Nothing was changed.`);
+  if (b.stop) throw stopped(b, `${b.stop}. Nothing was changed.`);
   if (b.derived) log(`derived: WP_HOSTNAME=${b.host} (<name>.<the SaaS zone name>)`);
   return { ...env, WP_HOSTNAME: b.host };
 }
@@ -134,11 +134,24 @@ function splitFlag(words, i) {
   return { a, value: (cursor) => (inline !== undefined ? (inline === '' ? undefined : inline) : words[++cursor.i]) };
 }
 
+// pagefeather#3207: the shell's exit codes are 0 done, 1 failed, 2 refused before any write, 3 partly done. A bad argument is a
+// refusal that comes before any request, so every plain Error the parse throws leaves with exit code 2 (a Deno API reads it).
 export function parseArgs(argv) {
+  try { return parseArgsBody(argv); } catch (e) {
+    if (e instanceof Error && e.constructor === Error && e.exitCode === undefined) e.exitCode = 2;
+    throw e;
+  }
+}
+// A refusal made after the parse but before the first write: exit 2.
+const refused = (message) => Object.assign(new Error(message), { exitCode: 2 });
+// A `stop` from preflight.mjs: a read that FAILED (stop.failed) is exit 1; every other stop is a refusal made before any write: exit 2.
+const stopped = (b, message = b.stop) => (b.failed ? new Error(message) : refused(message));
+
+function parseArgsBody(argv) {
   const [cmd, ...rest] = argv;
   if (cmd === 'hostname') return parseHostnameArgs(rest);
   if (!['add', 'remove', 'list', 'update'].includes(cmd)) {
-    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> [--keep-data | --delete-data --confirm <name>] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]');
+    throw new Error('usage: site add --kind wp|a <name> [--token-file <new file>] [--admin-file <new file>] ... | site list | site remove <name> --delete-data --confirm <name> [--keep-database] [--no-entry] | site update <name> [--placement <aws|gcp|azure>:<region>] [--compat-date <YYYY-MM-DD>] [--compat-flags <a,b>] | site hostname add <name> --domain <d> --mode delegated|managed [--dcv-delegation] [--cust-zone <id>] | site hostname status <name> [--read-only]');
   }
   if (cmd === 'list') {
     if (rest.length) throw new Error('usage: site list');
@@ -205,7 +218,7 @@ export function parseArgs(argv) {
     decideRemove({ label: `site remove ${name}`, site: name, keep: keepData || (keepDatabase && !deleteData), del: deleteData, confirm: confirmName,
       noFlag: 'keep', warn: () => { noFlagNote = true; }, example: `pagefeather site remove ${name} --edge cloudflare-wfp --delete-data --confirm ${name}`,
       refuse: (message) => { throw Object.assign(new Error(message), { exitCode: 2 }); } });
-    return { cmd, name, deleteData, noEntry, keepDatabase, noFlagNote };
+    return { cmd, name, deleteData, keepData, noEntry, keepDatabase, noFlagNote };
   }
   if (cmd === 'update') {
     if (!name || !SITE_NAME_RE.test(name)) throw new Error('update needs a valid <name> (lower case, digits, hyphens, 1 to 30)');
@@ -266,7 +279,7 @@ function moduleType(f) {
   return 'application/octet-stream';
 }
 export async function loadModules(dir) {
-  if (!dir) throw new Error('no bundle dir set (BDOSQL_BUNDLE_DIR for kind wp, A_BUNDLE_DIR for kind a)');
+  if (!dir) throw refused('no bundle dir set (BDOSQL_BUNDLE_DIR for kind wp, A_BUNDLE_DIR for kind a)');
   const files = (await readdir(dir)).filter((f) => !f.endsWith('.map') && f !== 'README.md' && /\.(m?js|wasm|zip|bin|dat|data)$/.test(f));
   const mods = [];
   for (const f of files) {
@@ -274,7 +287,7 @@ export async function loadModules(dir) {
     const text = type === 'application/javascript+module';
     mods.push({ name: f, content: await readFile(join(dir, f), text ? 'utf8' : undefined), type });
   }
-  if (!mods.length) throw new Error(`no module files in bundle dir ${dir}`);
+  if (!mods.length) throw refused(`no module files in bundle dir ${dir}`);
   return mods;
 }
 
@@ -331,7 +344,7 @@ function parseJsonEnv(name, text) {
 
 // #1779: the site host name reaches URLs and, in a hint, a shell line: refuse anything but an FQDN before anything is made.
 function assertSiteHostname(h) {
-  if (typeof h !== 'string' || !DOMAIN_RE.test(h)) throw new Error(`the site host name ${JSON.stringify(String(h).slice(0, 80))} (WP_HOSTNAME) is not a valid FQDN. Nothing was made.`);
+  if (typeof h !== 'string' || !DOMAIN_RE.test(h)) throw refused(`the site host name ${JSON.stringify(String(h).slice(0, 80))} (WP_HOSTNAME) is not a valid FQDN. Nothing was made.`);
   return h;
 }
 
@@ -344,9 +357,9 @@ export function spikeTokenFor(env, warn = (m) => console.error(m)) {
   const t = env.PF_HARNESS_SPIKE_TOKEN;
   if (t === undefined || t === '') return genSecret(24);
   if (!String(env.WFP_NAMESPACE || '').startsWith('pfthrow-')) {
-    throw new Error('PF_HARNESS_SPIKE_TOKEN is set, but WFP_NAMESPACE is not a pfthrow- throwaway namespace. It is for the round trip harness only. Unset it to add this site with a generated token.');
+    throw refused('PF_HARNESS_SPIKE_TOKEN is set, but WFP_NAMESPACE is not a pfthrow- throwaway namespace. It is for the round trip harness only. Unset it to add this site with a generated token.');
   }
-  if (!/^[0-9a-f]{32,128}$/.test(t)) throw new Error('PF_HARNESS_SPIKE_TOKEN must be 32 to 128 lower-case hex characters');
+  if (!/^[0-9a-f]{32,128}$/.test(t)) throw refused('PF_HARNESS_SPIKE_TOKEN must be 32 to 128 lower-case hex characters');
   warn('note: this site SPIKE_TOKEN comes from PF_HARNESS_SPIKE_TOKEN (the caller), not generated; the namespace is a pfthrow- throwaway.');
   return t;
 }
@@ -364,7 +377,7 @@ async function buildCfg(parsed, env, fetched) {
   const namespace = env.WFP_NAMESPACE || 'wp-wfp';
   const kvId = env.WFP_KV_ID;
   const compatibilityDate = env.WFP_COMPAT || '2026-07-01';
-  if (!kvId) throw new Error('set WFP_KV_ID (the wp-wfp-sites map id)');
+  if (!kvId) throw refused('set WFP_KV_ID (the wp-wfp-sites map id)');
   const common = { name, namespace, kvId, compatibilityDate, compatibilityFlags: ['nodejs_compat', 'enable_request_signal'] }; // #721
   if (kind === 'wp') {
     const mediaBucket = mediaBucketName(name);
@@ -508,19 +521,19 @@ function printDelegatedRecords(records, name, printFn) {
 export async function hostnameCommand(ctx, parsed, env, { out = console.log, err = console.error } = {}) {
   const kvId = env.WFP_KV_ID;
   const saasZoneId = env.WFP_SAAS_ZONE_ID;
-  if (!kvId) throw new Error('set WFP_KV_ID (the wp-wfp-sites map id)');
-  if (!saasZoneId) throw new Error('set WFP_SAAS_ZONE_ID (the SaaS home zone, e.g. skyphusionwp.dev)');
+  if (!kvId) throw refused('set WFP_KV_ID (the wp-wfp-sites map id)');
+  if (!saasZoneId) throw refused('set WFP_SAAS_ZONE_ID (the SaaS home zone, e.g. skyphusionwp.dev)');
   env = await withBoundHost(ctx, parsed.name, env, err);
   const siteKey = siteHostname(parsed.name, env);
   // #1781: the entry at siteKey must be THIS site's (script exactly site-<name>) before any write, add or status.
   const own = await readSite(ctx, { kvId, hostname: siteKey });
   if (!own || own.script !== `site-${parsed.name}`) {
-    throw new Error(`site hostname ${parsed.sub}: the registry entry ${siteKey} ${own ? `has script ${JSON.stringify(own.script)}, not site-${parsed.name}` : 'is absent'}. It is not this site's entry. Nothing was changed.`);
+    throw refused(`site hostname ${parsed.sub}: the registry entry ${siteKey} ${own ? `has script ${JSON.stringify(own.script)}, not site-${parsed.name}` : 'is absent'}. It is not this site's entry. Nothing was changed.`);
   }
 
   if (parsed.sub === 'add') {
     const fallbackHostname = env.WFP_SAAS_FALLBACK;
-    if (!fallbackHostname) throw new Error('set WFP_SAAS_FALLBACK (the SaaS fallback origin, e.g. fallback.skyphusionwp.dev)');
+    if (!fallbackHostname) throw refused('set WFP_SAAS_FALLBACK (the SaaS fallback origin, e.g. fallback.skyphusionwp.dev)');
     const r = await addCustomHostname(ctx, {
       saasZoneId, hostname: parsed.domain, fallbackHostname,
       mode: parsed.mode, dcvDelegation: parsed.dcvDelegation, custZoneId: parsed.custZone,
@@ -546,7 +559,7 @@ export async function hostnameCommand(ctx, parsed, env, { out = console.log, err
   // status: read the recorded entry, poll the live state, persist and print.
   const cur = own;
   if (!cur.customHostnameId) {
-    throw new Error(`no custom hostname recorded for site ${parsed.name} (${siteKey}); run: site hostname add ${parsed.name} --domain <d> --mode delegated|managed`);
+    throw refused(`no custom hostname recorded for site ${parsed.name} (${siteKey}); run: site hostname add ${parsed.name} --domain <d> --mode delegated|managed`);
   }
   const status = await getCustomHostnameStatus(ctx, { saasZoneId, id: cur.customHostnameId });
   const state = stateOf(status);
@@ -569,7 +582,7 @@ export async function hostnameCommand(ctx, parsed, env, { out = console.log, err
 // another site's entry stops here, before the first delete. A null entry is fine (--no-entry and a half-made site).
 function assertEntryIsSite(verb, entry, name, hostname) {
   if (entry && entry.script !== `site-${name}`) {
-    throw new Error(`site ${verb}: the registry entry ${hostname} has script ${JSON.stringify(entry.script)}, not site-${name}. It is another site's entry (is WP_HOSTNAME left from another site?). Nothing was changed.`);
+    throw refused(`site ${verb}: the registry entry ${hostname} has script ${JSON.stringify(entry.script)}, not site-${name}. It is another site's entry (is WP_HOSTNAME left from another site?). Nothing was changed.`);
   }
 }
 
@@ -604,8 +617,20 @@ async function stillThere(ctx, env, { kvId, hostname, script, ns }) {
 // --delete-data. After a real removal it reads back the entry and the script, and fails if either is still there.
 // #1484: the exit code of a removal that finished every part but one it could not delete (a Vectorize index; it holds content).
 export const REMOVE_PARTIAL_EXIT = 3;
+// pagefeather#3207: the removal stopped on a step, and removeNamespaceSite says which parts it had already deleted (e.removeProgress).
+// Something deleted is PARTLY done: exit 3, naming what is gone and what is left. Nothing deleted is a plain failure, exit 1.
+function removalPartial(name, e, out) {
+  const prog = e && e.removeProgress;
+  if (!prog || !prog.done.length) return e;
+  const words = (xs) => xs.map((x) => `${x.part} (${x.what})`).join(', ');
+  for (const x of prog.done) out(`  deleted: ${x.part} (${x.what})`);
+  for (const x of prog.left) out(`  LEFT BEHIND: ${x.part} (${x.what})`);
+  const m = new Error(`site remove ${name}: PARTIAL. Deleted: ${words(prog.done)}. It stopped on ${prog.failed.part} (${prog.failed.what}): ${(e && e.message) || e}. Not deleted: ${words(prog.left)}. Rerun the same command to finish it (a step that is already gone counts as done).`);
+  m.exitCode = REMOVE_PARTIAL_EXIT;
+  return m;
+}
 export async function removeCommand(ctx, parsed, env, { out = console.log, psFetch, confirm, sleep } = {}) {
-  if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw new Error('site remove: set WFP_KV_ID and WFP_NAMESPACE');
+  if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw refused('site remove: set WFP_KV_ID and WFP_NAMESPACE. Nothing was changed.');
   env = await withBoundHost(ctx, parsed.name, env, (m) => console.error(m)); // #1781, also for --no-entry
   const hostname = siteHostname(parsed.name, env);
   const kvId = env.WFP_KV_ID, ns = env.WFP_NAMESPACE;
@@ -622,9 +647,9 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
       // never remove the site and report it checked while a custom hostname may stay live (ernst B1).
       for (let i = 0; i < 18 && !entry; i++) { await kvPause(env); entry = await readSite(ctx, { kvId, hostname }); }
       if (entry) assertEntryIsSite('remove', entry, parsed.name, hostname);
-      if (!entry) throw new Error(`site remove: the site code site-${parsed.name} is there but its registry entry ${hostname} still reads absent after about 90 s (KV lag). The entry names the custom hostname and the media bucket, so they cannot be found without it. Nothing was changed. Retry later; or, only if the site never had a custom hostname or a non-default media bucket, rerun with --delete-data --confirm ${parsed.name} --no-entry.`);
+      if (!entry) throw refused(`site remove: the site code site-${parsed.name} is there but its registry entry ${hostname} still reads absent after about 90 s (KV lag). The entry names the custom hostname and the media bucket, so they cannot be found without it. Nothing was changed. Retry later; or, only if the site never had a custom hostname or a non-default media bucket, rerun with --delete-data --confirm ${parsed.name} --no-entry.`);
     }
-    else throw new Error(`site remove: ${hostname} has no registry entry and no site code. For a half-made site, rerun with --delete-data --confirm ${parsed.name} --no-entry to remove its parts by their derived names. Nothing was changed.`);
+    else throw refused(`site remove: ${hostname} has no registry entry and no site code. For a half-made site, rerun with --delete-data --confirm ${parsed.name} --no-entry to remove its parts by their derived names. Nothing was changed.`);
   }
   // #2053: the Hyperdrive config and the PlanetScale database onboarding made are PROVEN to be this site's before the first delete
   // of the whole remove (a refusal changes nothing), and deleted after the site code is gone. --keep-database leaves both alone.
@@ -640,7 +665,8 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
   } catch (e) {
     // The site code may be gone by now, and it was the only link to the config id. The plan in hand has both: name them (nothing of them is deleted on this path).
     const items = plannedLeft(dataPlan, 'the site removal stopped part way');
-    if (!items.length) throw e;
+    // pagefeather#3207: with nothing of the database to name, a removal that already deleted a part is still PARTLY done (exit 3), not failed.
+    if (!items.length) throw removalPartial(parsed.name, e, out);
     for (const l of leftLines(items)) out(l);
     throw dataPartial(`${(e && e.message) || e} ALSO:`, items);
   }
@@ -657,7 +683,11 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
     out('  kept: the Hyperdrive config and the PlanetScale database that onboarding made (a kind a site). --delete-data deletes them too, after it proves they are this site\'s and you confirm the database by name; --keep-database leaves them.');
     out(`  nothing was deleted. Rerun with --delete-data --confirm ${parsed.name} to remove the site and its data.`);
     const what = kept.map((x) => `${x.part} (${x.what})`).join('; ');
-    throw new Error(`site remove: stopped before deleting data. Kept: ${what}. Nothing was deleted. Rerun with --delete-data --confirm ${parsed.name} to remove the site and its data.`);
+    // pagefeather#3207: a refusal before any write is exit 2. --keep-data cannot be honoured on this edge: the site code IS the database.
+    if (parsed.keepData || (parsed.keepDatabase && !parsed.deleteData)) {
+      throw refused(`site remove ${parsed.name}: --keep-data cannot remove a site and keep its data on this edge. The site code holds the database and the media bucket holds the uploads, so removing the site deletes both. Kept: ${what}. Nothing was deleted. To keep the data, leave the site as it is. To remove the site and its data run: pagefeather site remove ${parsed.name} --edge cloudflare-wfp --delete-data --confirm ${parsed.name}`);
+    }
+    throw refused(`site remove: stopped before deleting data. Kept: ${what}. Nothing was deleted. Rerun with --delete-data --confirm ${parsed.name} to remove the site and its data.`);
   }
   // #2053: after the site code, the Hyperdrive config, then the database; each read back gone. A step that fails is reported, not "done".
   let dataLeft = [];
@@ -702,22 +732,22 @@ export async function removeCommand(ctx, parsed, env, { out = console.log, psFet
 // (namespaceScriptCompat). They are not taken from WFP_COMPAT or from a file in
 // the bundle directory. --compat-date and --compat-flags change them on purpose.
 export async function updateCommand(ctx, parsed, env, { out = console.log, err = console.error, fetched, bundleOpts = {} } = {}) {
-  if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw new Error('site update: set WFP_KV_ID and WFP_NAMESPACE');
+  if (!env.WFP_KV_ID || !env.WFP_NAMESPACE) throw refused('site update: set WFP_KV_ID and WFP_NAMESPACE. Nothing was uploaded.');
   env = await withBoundHost(ctx, parsed.name, env, (m) => console.error(m)); // #1781
   const hostname = siteHostname(parsed.name, env);
   const kvId = env.WFP_KV_ID, ns = env.WFP_NAMESPACE;
   const entry = await readSite(ctx, { kvId, hostname });
   if (!entry || typeof entry.script !== 'string') {
-    throw new Error(`site update: ${hostname} has no registry entry, so there is no site to update. Nothing was uploaded.`);
+    throw refused(`site update: ${hostname} has no registry entry, so there is no site to update. Nothing was uploaded.`);
   }
   const kind = entry.kind;
   if (kind !== 'wp' && kind !== 'a') {
-    throw new Error(`site update: ${hostname} is kind ${JSON.stringify(kind)}, not wp or a. Nothing was uploaded.`);
+    throw refused(`site update: ${hostname} is kind ${JSON.stringify(kind)}, not wp or a. Nothing was uploaded.`);
   }
   // pagefeather#2004: a kind a site with no A_BUNDLE_DIR updates from the verified release bundle. The kind is known only from the
   // registry entry just read, so this is the earliest point if main() did not fetch it first; it is before every write.
   if (kind === 'wp' && !env.BDOSQL_BUNDLE_DIR) {
-    throw new Error('site update: BDOSQL_BUNDLE_DIR is not set (the folder of the built b-dosql bundle; only approach A sites are fetched). Nothing was uploaded.');
+    throw refused('site update: BDOSQL_BUNDLE_DIR is not set (the folder of the built b-dosql bundle; only approach A sites are fetched). Nothing was uploaded.');
   }
   if (kind === 'a') {
     if (env.A_BUNDLE_DIR) err(LOCAL_BUNDLE_NOTICE);
@@ -725,23 +755,23 @@ export async function updateCommand(ctx, parsed, env, { out = console.log, err =
   }
   const script = `site-${parsed.name}`;
   if (entry.script !== script) {
-    throw new Error(`site update: the registry script is ${entry.script}, not ${script}. Nothing was uploaded.`);
+    throw refused(`site update: the registry script is ${entry.script}, not ${script}. Nothing was uploaded.`);
   }
   if (!await scriptExists(ctx, { name: script, ns })) {
-    throw new Error(`site update: ${script} is not in the namespace ${ns}. Nothing was uploaded.`);
+    throw refused(`site update: ${script} is not in the namespace ${ns}. Nothing was uploaded.`);
   }
   if (parsed.placement === 'none') {
-    throw new Error('site update: --placement none is refused. An update that omits placement can clear a live placement, and that was not measured. Nothing was uploaded.');
+    throw refused('site update: --placement none is refused. An update that omits placement can clear a live placement, and that was not measured. Nothing was uploaded.');
   }
   let placement;
   if (kind === 'a') {
     const region = parsed.placement || (typeof entry.placementRegion === 'string' ? entry.placementRegion : '');
     if (!region || !PLACEMENT_REGION_RE.test(region)) {
-      throw new Error('site update: an approach A site needs --placement <aws|gcp|azure>:<region> (or a placementRegion on its registry entry) so the upload does not un-place the store (#1063). Nothing was uploaded.');
+      throw refused('site update: an approach A site needs --placement <aws|gcp|azure>:<region> (or a placementRegion on its registry entry) so the upload does not un-place the store (#1063). Nothing was uploaded.');
     }
     placement = { mode: 'targeted', region };
   } else if (parsed.placement) {
-    throw new Error('site update: --placement is for an approach A site only. Nothing was uploaded.');
+    throw refused('site update: --placement is for an approach A site only. Nothing was uploaded.');
   }
   let live;
   try { live = await namespaceScriptBindings(ctx, { ns, name: script }); }
@@ -808,7 +838,7 @@ async function readKindA(ctx, parsed, env) {
   const hd = await assertApproachAHyperdrive(ctx, parsed.hyperdrive);
   const stated = parsed.provider || env.HYPERDRIVE_PROVIDER || undefined;
   let provider;
-  try { provider = resolveProvider(stated, hd.host); } catch (e) { throw new Error(`add --kind a: ${e.message}`); }
+  try { provider = resolveProvider(stated, hd.host); } catch (e) { throw refused(`add --kind a: ${e.message}`); }
   return { hd, stated, provider };
 }
 
@@ -823,7 +853,7 @@ export async function resolveCliKindA(ctx, parsed, env, log = (m) => console.err
   if (placement === undefined) {
     const d = placementFromHost(hd.host);
     if (d.value) { placement = d.value; log(`derived: --placement ${placement} (the PlanetScale region of the Hyperdrive origin host)`); }
-    else throw new Error(`add --kind a needs --placement <aws|gcp|azure>:<region> (the database's region, for example aws:us-east-1), or --placement none to place none on purpose (#1063)${d.stop ? `; ${d.stop}` : ''}`);
+    else throw refused(`add --kind a needs --placement <aws|gcp|azure>:<region> (the database's region, for example aws:us-east-1), or --placement none to place none on purpose (#1063)${d.stop ? `; ${d.stop}` : ''}`);
   }
   return { provider, placement, databaseHost: hd.host };
 }
@@ -835,7 +865,7 @@ export async function resolveCliKindA(ctx, parsed, env, log = (m) => console.err
 export function openTokenFile(path) {
   try { return openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600); }
   catch (e) {
-    if (e && e.code === 'EEXIST') throw new Error(`add: --token-file ${path} already exists. Name a new file; the site token is never written over an existing one. Nothing was made.`);
+    if (e && e.code === 'EEXIST') throw refused(`add: --token-file ${path} already exists. Name a new file; the site token is never written over an existing one. Nothing was made.`);
     throw new Error(`add: --token-file ${path} could not be created (${(e && e.code) || 'error'}). Nothing was made.`);
   }
 }
@@ -843,7 +873,7 @@ function openAdminCredential(path) {
   try {
     return openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0), 0o600);
   } catch (e) {
-    if (e.code === 'EEXIST') throw new Error(`--admin-file ${path} already exists. Choose a new path. Nothing was made.`);
+    if (e.code === 'EEXIST') throw refused(`--admin-file ${path} already exists. Choose a new path. Nothing was made.`);
     throw new Error(`--admin-file ${path} could not be created (${e.code || 'error'}). Nothing was made.`);
   }
 }
@@ -872,7 +902,7 @@ export function installFinishHint(name, hostname, tokenFile) {
 export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch, checkClock, dnsFetch, dnsOpts = {}, fetched, bundleOpts = {} } = {}) {
   // POST_CHECK_WAIT_S is whole seconds (0 or more), checked before anything is made: "90s" would never end the wait (pagefeather#1784).
   if (env.POST_CHECK_WAIT_S !== undefined && env.POST_CHECK_WAIT_S !== '' && !/^[0-9]{1,5}$/.test(env.POST_CHECK_WAIT_S)) {
-    throw new Error(`POST_CHECK_WAIT_S must be a whole number of seconds (0 to 99999), not "${String(env.POST_CHECK_WAIT_S).slice(0, 20).replace(/[^\x20-\x7e]/g, '')}"; nothing was made`);
+    throw refused(`POST_CHECK_WAIT_S must be a whole number of seconds (0 to 99999), not "${String(env.POST_CHECK_WAIT_S).slice(0, 20).replace(/[^\x20-\x7e]/g, '')}"; nothing was made`);
   }
   // pagefeather#2004: kind a with no A_BUNDLE_DIR runs the release bundle for this package version, fetched and verified against
   // the pin BEFORE the first Cloudflare call (main() does it earlier still, ahead of the account lookup and the preflight).
@@ -887,7 +917,7 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
   // fetch (ctx.fetchImpl, a test) gets no real DoH call unless it passes dnsFetch.
   let dnsTimedOut = false;
   const dnsWaitS = env.DNS_WAIT_S === undefined || env.DNS_WAIT_S === '' ? 180 : Number(env.DNS_WAIT_S);
-  if (!Number.isFinite(dnsWaitS) || dnsWaitS < 0) throw new Error('DNS_WAIT_S must be a number of seconds, 0 or more (0 skips the wait). Nothing was made.');
+  if (!Number.isFinite(dnsWaitS) || dnsWaitS < 0) throw refused('DNS_WAIT_S must be a number of seconds, 0 or more (0 skips the wait). Nothing was made.');
   const dohFetch = dnsFetch || (ctx.fetchImpl ? null : fetch);
   if (cfg.saasZoneId && dnsWaitS > 0 && dohFetch) {
     cfg.beforeInstall = async () => {
@@ -1027,11 +1057,11 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   // Before any API call: a reference-deployment site belongs to deploy/wfp/site (#294).
   if (parsed.cmd !== 'hostname') {
     const refusal = operatorSiteRefusal(parsed.cmd, parsed.name, env);
-    if (refusal) throw new Error(refusal);
+    if (refusal) throw refused(refusal);
   }
   // #1777: the account is CLOUDFLARE_ACCOUNT_ID, else the one account the token sees (as `site add` does, #1745).
   const acct = await resolveAccount(env);
-  if (acct.stop) throw new Error(acct.stop);
+  if (acct.stop) throw stopped(acct);
   if (acct.derived) console.error(`derived: CLOUDFLARE_ACCOUNT_ID=${acct.value} (the only account this token sees)`);
   const ctx = { acct: acct.value, token: env.CLOUDFLARE_API_TOKEN };
   // TM-NP1209-24: where this will write, before the first write. The site host name is bound first (#1781: read from the SaaS zone,
@@ -1043,7 +1073,7 @@ export async function main(argv = process.argv.slice(2), processEnv = process.en
   if (parsed.cmd === 'update') { env = await withBoundHost(ctx, parsed.name, env); await effective(env); await updateCommand(ctx, parsed, env); return; }
   if (parsed.cmd === 'list') {
     const map = await resolveSiteMap(ctx, env);
-    if (map.stop) throw new Error(map.stop);
+    if (map.stop) throw stopped(map);
     const hosts = await listSites(ctx, { kvId: map.value });
     console.log(JSON.stringify([...new Set(hosts)].sort()));
     return;

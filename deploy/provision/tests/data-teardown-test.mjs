@@ -272,7 +272,7 @@ const hand = (x) => /KEPT and KEEPS BILLING/.test(x.text) && /pscale database de
 }
 {
   const w = world({ r2Fails: true, bindings: [{ type: 'r2_bucket', name: 'MEDIA' }] }); const x = await run(w, DEL, ENV());
-  ok('7 a removal that throws with nothing to name (b-dosql) is the plain error: no exit 3, no ALSO', x.threw && x.threw.exitCode !== 3 && !/ALSO/.test(x.threw.message) && /deleteR2Bucket/.test(x.threw.message));
+  ok('7 a removal that throws part way with nothing of the database to name (b-dosql): PARTIAL, exit 3 (pagefeather#3207), no ALSO', x.threw && x.threw.exitCode === 3 && !/ALSO/.test(x.threw.message) && /PARTIAL/.test(x.threw.message) && /deleteR2Bucket/.test(x.threw.message));
 }
 
 // ---- 8. the database that is deleted is the one that was proven (ernst MUST 4) ----
@@ -340,6 +340,44 @@ const hand = (x) => /KEPT and KEEPS BILLING/.test(x.text) && /pscale database de
   ok('2057 a shared binding on the second page refuses removal before any delete',
     w.calls.some((c) => c.endsWith('/scripts?per_page=100&page=2')) && /also bound by site-shared/.test(x.threw?.message)
     && cfDeletes(w).length === 0 && w.ps.length === 0);
+}
+
+// ---- 10. pagefeather#3207: the exit codes of a remove. 0 done, 1 failed, 2 refused before any write, 3 partly done ----
+{
+  const w = world({ r2Fails: true }); const x = await run(w, [...DEL, '--keep-database'], ENV());
+  ok('10 --keep-database --delete-data that fails part way: exit 3 (it removed the site code first)', x.threw && x.threw.exitCode === 3);
+  ok('10 ... it says PARTIAL, what was removed, and what is left (the media bucket and the entry)', /PARTIAL/.test(x.text) && /site code and database/.test(x.text) && /media bucket/.test(x.text) && /site entry/.test(x.text));
+  ok('10 ... the Hyperdrive config and the database are untouched (--keep-database)', !!w.st.configs[HD] && !!w.st.dbs.acme && w.ps.length === 0);
+}
+{
+  const w = world({ bindings: [{ type: 'r2_bucket', name: 'MEDIA' }] });
+  const f = w.ctx.fetchImpl;
+  w.ctx.fetchImpl = async (url, init) => (/\/dns_records/.test(url) ? res(500, { success: false, errors: [{ code: 1, message: 'stand-in' }] }) : f(url, init));
+  const x = await run(w, DEL, ENV());
+  ok('10 a remove that fails on its first step, before it deleted anything, is a plain failure: exit 1, not 3', x.threw && x.threw.exitCode === undefined && !!w.st.scripts['site-acme'] && cfDeletes(w).length === 0);
+}
+for (const flags of [['--keep-data'], [], ['--keep-database']]) {
+  const w = world(); const x = await run(w, ['remove', 'acme', ...flags], ENV());
+  ok(`10 remove ${flags.join(' ') || '(no flag)'}: a refusal, exit 2, nothing deleted`, x.threw && x.threw.exitCode === 2 && cfDeletes(w).length === 0 && w.ps.length === 0);
+  ok(`10 remove ${flags.join(' ') || '(no flag)'}: the message says what to run instead`, /--delete-data --confirm acme/.test(x.threw ? x.threw.message : ''));
+}
+{
+  const w = world(); const x = await run(w, ['remove', 'acme', '--keep-data'], ENV());
+  ok('10 --keep-data says why: the site code holds the database, so a site cannot be removed and its data kept', /cannot remove a site and keep its data/.test(x.threw ? x.threw.message : '') && /Durable Object|site code/.test(x.threw ? x.threw.message : ''));
+}
+for (const miss of ['WFP_KV_ID', 'WFP_NAMESPACE']) {
+  const w = world(); const x = await run(w, DEL, ENV({ [miss]: '' }));
+  ok(`10 a missing ${miss} is a refusal, exit 2, no request`, x.threw && x.threw.exitCode === 2 && w.calls.length === 0);
+}
+{
+  const w = world({ otherEntries: {} }); w.st.entries['acme.skyphusionwp.dev'] = { script: 'site-other', kind: 'a' };
+  const x = await run(w, DEL, ENV());
+  ok('10 a registry entry that is another site: a refusal, exit 2, nothing deleted', x.threw && x.threw.exitCode === 2 && cfDeletes(w).length === 0);
+}
+{
+  const w = world(); delete w.st.entries['acme.skyphusionwp.dev']; delete w.st.scripts['site-acme'];
+  const x = await run(w, DEL, ENV());
+  ok('10 a site with no entry and no code: a refusal, exit 2, nothing deleted', x.threw && x.threw.exitCode === 2 && cfDeletes(w).length === 0);
 }
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');

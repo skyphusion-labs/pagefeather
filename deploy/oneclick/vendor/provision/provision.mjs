@@ -358,7 +358,18 @@ export async function removeNamespaceSite(ctx, { ns, kvId, hostname, name, entry
         leftBehind.push({ part: st.part, what: st.what, why: 'the token cannot delete it (Cloudflare 10000, no Vectorize write scope)' });
         continue;
       }
-      if (!keepGoing) throw err;
+      if (!keepGoing) {
+        // pagefeather#3207: say what this run had already deleted, so a caller can tell a failed remove (nothing gone) from a partly done one.
+        if (err && typeof err === 'object') {
+          const gone = new Set([...done.map((d) => d.part), ...leftBehind.map((d) => d.part)]);
+          err.removeProgress = {
+            done: done.map(({ part, what }) => ({ part, what })),
+            failed: { part: st.part, what: st.what },
+            left: steps.filter((x) => !gone.has(x.part)).map(({ part, what }) => ({ part, what })),
+          };
+        }
+        throw err;
+      }
       left.push({ part: st.part, what: st.what, error: (err && err.message) || String(err) });
     }
   }

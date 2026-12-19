@@ -369,4 +369,7 @@ mutant('a shell-level refusal under --json prints no envelope', SG_T, [['bin/she
 mutant('a thrown error without --json keeps the file token', SG_T, [[SC, 'e.message = scrubText(String(e.message), eff());', 'e.message = e.message;']]);
 mutant('a thrown error under --json loses its own code and prints a second object', SG_T, [['bin/shell.mjs', "exitCodeOf(e && e.exitCode) || 1;\n    if (argv.includes('--json') && !printedObject)", "2;\n    if (argv.includes('--json'))"]]);
 
+// pagefeather#3207: a usage or parse refusal of wfp site is exit 2, not 1. shell-test.mjs reads the exit code of the real site code.
+mutant('a wfp parse refusal exits 1 again', 'shell-test.mjs', [['deploy/provision/cli.mjs', 'e.constructor === Error && e.exitCode === undefined) e.exitCode = 2;', 'e.constructor === Error && e.exitCode === undefined) e.exitCode = 1;']]);
+
 done();
