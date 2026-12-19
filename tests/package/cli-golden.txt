@@ -1104,11 +1104,11 @@ vultr is not available through the package: it needs a clone of the repository (
 
 
 === ["onboard","azure","--name"]
-code: 1
+code: 2
 --- out
 
 --- err
-error: set --name <config-name> (or ONBOARD_NAME)
+error: --name needs a value: <config-name>; nothing was run
 
 === ["onboard","external","--name","bad name"]
 code: 1

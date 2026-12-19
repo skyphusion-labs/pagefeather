@@ -62,7 +62,7 @@ then `wasmer resume`.
 
 1. **Three provider lists that disagree.** `bin/shell.mjs` `ONBOARD_PROVIDERS` is `azure external planetscale`.
    `deploy/onboard/onboard.mjs` `PROVIDERS` is `aws azure external gcp planetscale vultr`. `provider-caps.mjs`
-   `PROVIDER_CAPS` has the same six. So `npx pagefeather onboard aws` and `onboard gcp` are refused at the shell even
+   `PROVIDER_CAPS` has the same six. So `onboard aws` and `onboard gcp` are refused at the shell even
    though `onboard.mjs` implements them. This needs checking on its own: either the gate is stale, or the refusal is on
    purpose and has no comment.
 2. **Two flag syntaxes.** `wfp site` does not accept `--flag=value`; `worker` and the four edge commands do.
