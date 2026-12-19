@@ -1,7 +1,7 @@
 // The new grammar, the site record, the lock, the --json envelope and every alias row (pagefeather#3157, #3203; design
 // docs/engineering/cli-unification.md 3 and 4). Offline: the edges are stubbed, so this proves the decision path; the golden
 // test (cli-golden-test.mjs) proves the real refusals. tests/package/mutations-test.mjs turns each check red.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { harness, imp } from './lib.mjs';
@@ -147,6 +147,7 @@ try {
     try { r = await C.siteMain(argv, o.env ?? env, io, { load }); } catch (x) { thrown = x; }
     return { r, thrown, io, ran: calls.length - before, last: calls.at(-1) };
   };
+  const HD1 = "0123456789abcdef0123456789abcdef"; // a Hyperdrive config id
   const go2 = async (m) => m; // the message is what the shell prints after its own scrub
   const state = join(tmp, 'state');
   let s = await site(['add', 'blog', '--state', state]);
@@ -160,8 +161,8 @@ try {
   ok('a record with a value in a credential slot is refused at write time', refuses(() => S.writeRecord(state, { schema: 1, site: 'x', edge: 'cloudflare', db: { engine: 'sqlite' }, credentials: { cloudflare: TOKEN } })) instanceof TypeError);
   ok('no lock file is left behind', !existsSync(join(state, 'sites', 'blog.lock')));
 
-  s = await site(['add', 'shop', '--state', state, '--db', 'mysql', '--attach', 'hd1', '--placement', 'aws:us-east-1']);
-  ok('MySQL attach records the engine, the mode and the reference', (() => { const r = JSON.parse(readFileSync(join(state, 'sites', 'shop.json'), 'utf8')); return r.db.engine === 'mysql' && r.db.mode === 'attach' && r.db.ref === 'hd1'; })());
+  s = await site(['add', 'shop', '--state', state, '--db', 'mysql', '--attach', HD1, '--placement', 'aws:us-east-1']);
+  ok('MySQL attach records the engine, the mode and the reference', (() => { const r = JSON.parse(readFileSync(join(state, 'sites', 'shop.json'), 'utf8')); return r.db.engine === 'mysql' && r.db.mode === 'attach' && r.db.ref === HD1; })());
   s = await site(['add', 'bad', '--state', state, '--db', 'mysql']);
   ok('MySQL with no database choice: refused before the edge runs, no record', s.thrown?.kind === 'usage' && s.ran === 0 && !existsSync(join(state, 'sites', 'bad.json')));
   s = await site(['add', 'Bad_Name', '--state', state]);
@@ -253,6 +254,7 @@ try {
   ok('site jobs on bunny runs bunny-jobs with the ledger in the run dir', s.last.command === 'bunny-jobs' && same(s.last.argv, ['check', '--ledger', join(tmp, 'run', 'rd', 'run.json')]));
   s = await site(['list', '--edge', 'bunny']);
   ok('site list on a run-dir edge lists its records', s.r === 0 && s.io.outL.join().startsWith('rd\t'), s.io.outL.join());
+  chmodSync(tf, 0o600);
   s = await site(['add', 'azz', '--edge', 'azion', '--state', join(tmp, 'run', 'azz'), '--cloudflare-token-file', tf]);
   ok('azion keeps its own --cloudflare-token-file', s.last.argv.includes('--cloudflare-token-file'));
   s = await site(['add', 'bz', '--edge', 'bunny', '--cloudflare-token-file', tf]);
@@ -331,7 +333,7 @@ try {
       rmSync(join(s2, 'sites', 'x.lock'));
     }
     await S.withLock(s2, 'y', async () => { writeFileSync(join(s2, 'sites', 'y.lock'), '2147483646\n'); });
-    ok('S2 a lock now held by another pid is not removed by the old owner', readFileSync(join(s2, 'sites', 'y.lock'), 'utf8').startsWith('2147483646'));
+    ok('S2 a lock now held by another pid is not removed by the old owner', existsSync(join(s2, 'sites', 'y.lock')) && readFileSync(join(s2, 'sites', 'y.lock'), 'utf8').startsWith('2147483646'));
     rmSync(join(s2, 'sites', 'y.lock'));
     await S.withLock(s2, 'z', async () => {});
     ok('S2 no temp file is left behind', readdirSync(join(s2, 'sites')).length === 0);
@@ -420,6 +422,148 @@ try {
   g = await go(['worker', 'add', '--help']);
   ok('worker add --help keeps the old usage (no rewrite on --help)', g.code === 0 && g.out.includes('pagefeather worker add'));
   ok('the working directory has no stray .pagefeather beyond the run-dir record', readdirSync(join(tmp, '.pagefeather')).join() === 'sites');
+
+  // ---------- pagefeather#3250: the review nits of #3241
+  const TK = 'tok-3250-secret-value-5e2d'; // a token that must never reach an output
+  const tf3 = join(tmp, 'token3250.txt');
+  writeFileSync(tf3, `${TK}\n`, { mode: 0o600 });
+  const throwsKind = async (fn) => { try { await fn(); return null; } catch (x) { return x; } };
+  const mkLock = (dir, name, text) => { mkdirSync(join(dir, 'sites'), { recursive: true, mode: 0o700 }); writeFileSync(join(dir, 'sites', `${name}.lock`), text); return join(dir, 'sites', `${name}.lock`); };
+  const startIso = (pid) => new Date(S.startOf(pid)).toISOString();
+  {
+    // N1: a pid names a process only with its start time
+    const d1 = join(tmp, 'l3250a');
+    const lk = mkLock(d1, 'a', `${process.pid}\n2001-01-01T00:00:00.000Z\nold-token\n`);
+    let ran = false;
+    let x = await throwsKind(() => S.withLock(d1, 'a', async () => { ran = true; }));
+    ok('3250 N1 a lock whose pid is live but whose recorded start time differs is stale (a reused pid) and is taken', x === null && ran);
+    ok('3250 N1 the lock is gone after', !existsSync(lk));
+    const d2 = join(tmp, 'l3250b');
+    mkLock(d2, 'a', `${process.ppid}\n${startIso(process.ppid)}\nt\n`);
+    x = await throwsKind(() => S.withLock(d2, 'a', async () => {}));
+    ok('3250 N1 a live pid with the matching start time is held', x?.kind === 'locked' && existsSync(join(d2, 'sites', 'a.lock')));
+    ok('3250 N1 the locked message names the lock path and how to clear it', /remove .*a\.lock/.test(x?.message ?? '') && x.message.includes(join(d2, 'sites', 'a.lock')), x?.message);
+    const d3 = join(tmp, 'l3250c');
+    mkLock(d3, 'a', `${process.ppid}\n`);
+    x = await throwsKind(() => S.withLock(d3, 'a', async () => {}));
+    ok('3250 N1 an older one-line lock (a pid only) on a live process is held', x?.kind === 'locked');
+    const d3b = join(tmp, 'l3250c2');
+    mkLock(d3b, 'a', `${process.ppid}\nnot-a-time\nt\n`);
+    x = await throwsKind(() => S.withLock(d3b, 'a', async () => {}));
+    ok('3250 N1 a start time that cannot be read counts as held', x?.kind === 'locked');
+    let inside = '';
+    const d4 = join(tmp, 'l3250d');
+    await S.withLock(d4, 'a', async () => { inside = readFileSync(join(d4, 'sites', 'a.lock'), 'utf8'); });
+    const [lp, ls, lt] = inside.split('\n');
+    ok('3250 N1 the lock holds the pid, the start time and a token', Number(lp) === process.pid && !Number.isNaN(Date.parse(ls)) && /^[0-9a-f]{16}$/.test(lt), inside);
+    const d8 = join(tmp, 'l3250h');
+    let lk8;
+    await S.withLock(d8, 'a', async () => { lk8 = join(d8, 'sites', 'a.lock'); writeFileSync(lk8, `${process.ppid}\n${startIso(process.ppid)}\nsomeone-else\n`); });
+    ok('3250 N1 the owner never removes a lock that now carries another command token', existsSync(lk8) && readFileSync(lk8, 'utf8').endsWith('someone-else\n'));
+    // the steal race: one stealer at a time, and the lock is read again under the guard
+    const d5 = join(tmp, 'l3250e');
+    const lk5 = mkLock(d5, 'a', '2147483646\n\nold\n');
+    writeFileSync(`${lk5}.steal`, '');
+    x = await throwsKind(() => S.withLock(d5, 'a', async () => {}));
+    ok('3250 race: a stale lock is not stolen while another command holds the steal guard', x?.kind === 'locked' && existsSync(lk5));
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(`${lk5}.steal`, old, old);
+    x = await throwsKind(() => S.withLock(d5, 'a', async () => {}));
+    ok('3250 race: a steal guard left by a dead command is cleared, and the stale lock is taken', x === null && !existsSync(`${lk5}.steal`) && !existsSync(lk5), x?.message);
+    const d6 = join(tmp, 'l3250f');
+    const lk6 = mkLock(d6, 'a', '2147483646\n\nold\n');
+    x = await throwsKind(() => S.withLock(d6, 'a', async () => {}, { between: () => { writeFileSync(lk6, `${process.ppid}\n${startIso(process.ppid)}\nnew\n`); } }));
+    ok('3250 race: a lock made by another command between the look and the steal is NOT removed', x?.kind === 'locked' && readFileSync(lk6, 'utf8').endsWith('new\n') && !existsSync(`${lk6}.steal`), x?.message);
+    // N-new-4: a file system that cannot link
+    const d7 = join(tmp, 'l3250g');
+    const eperm = () => { throw Object.assign(new Error('no links here'), { code: 'EPERM' }); };
+    let held7 = '';
+    x = await throwsKind(() => S.withLock(d7, 'a', async () => { held7 = readFileSync(join(d7, 'sites', 'a.lock'), 'utf8'); }, { link: eperm }));
+    ok('3250 N-new-4 where link is not supported the lock is made by an exclusive create', x === null && held7.startsWith(`${process.pid}\n`) && !existsSync(join(d7, 'sites', 'a.lock')), x?.message);
+    mkLock(d7, 'b', `${process.ppid}\n${startIso(process.ppid)}\nt\n`);
+    x = await throwsKind(() => S.withLock(d7, 'b', async () => {}, { link: eperm }));
+    ok('3250 N-new-4 the fallback still refuses a lock a live command holds', x?.kind === 'locked');
+    x = await throwsKind(() => S.withLock(d7, 'c', async () => {}, { link: () => { throw Object.assign(new Error('disk'), { code: 'EIO' }); } }));
+    ok('3250 N-new-4 any other link error is a refusal, not a raw error', x?.kind === 'refused' && !/disk/.test(x.message), x?.message);
+    ok('3250 N-new-4 no temp file is left behind', readdirSync(join(d7, 'sites')).every((f) => f === 'b.lock'), readdirSync(join(d7, 'sites')).join());
+  }
+  {
+    // N2: the shape of --attach
+    const sa = join(tmp, 's3250a');
+    s = await site(['add', 'dsn', '--state', sa, '--db', 'mysql', '--attach', 'mysql://user:pw@db.example.com/app']);
+    ok('3250 N2 a connection string as --attach is refused before the edge runs, and nothing is recorded', s.thrown?.kind === 'usage' && s.ran === 0 && !existsSync(join(sa, 'sites', 'dsn.json')) && !/pw@/.test(s.thrown.message), s.thrown?.message);
+    s = await site(['add', 'dsn2', '--edge', 'fastedge', '--state', join(tmp, 'run', 'dsn2'), '--db', 'mysql', '--attach', 'https://u:p@host/cfg']);
+    ok('3250 N2 the same on a run-dir edge', s.thrown?.kind === 'usage' && s.ran === 0);
+    s = await site(['add', 'nothex', '--state', sa, '--db', 'mysql', '--attach', 'not-a-hyperdrive-id']);
+    ok('3250 N2 an --attach that is not a Hyperdrive id is never written as db.ref', s.r === 0 && JSON.parse(readFileSync(join(sa, 'sites', 'nothex.json'), 'utf8')).db.ref === undefined);
+    s = await site(['add', 'okhex', '--state', sa, '--db', 'mysql', '--attach', HD1]);
+    ok('3250 N2 a Hyperdrive id is recorded', JSON.parse(readFileSync(join(sa, 'sites', 'okhex.json'), 'utf8')).db.ref === HD1);
+  }
+  {
+    // N3: --x-file=path is the same flag as --x-file path
+    s = await site(['add', 'eq1', '--edge', 'bunny', '--state', join(tmp, 'run', 'eq1'), '--assets', 'a', `--bunny-key-file=${join(tmp, 'bk3250')}`]);
+    ok('3250 N3 --bunny-key-file=path is recorded by reference like the two-token form', s.r === 0 && JSON.parse(readFileSync(join(tmp, '.pagefeather', 'sites', 'eq1.json'), 'utf8')).credentials.bunny === `file:${join(tmp, 'bk3250')}`, s.thrown?.message);
+  }
+  {
+    // N4: site list writes a record only under the site's lock
+    const ls = join(tmp, 'liststate3250');
+    const lister = async () => async (argv, cenv, io) => { io.out('beta\ta'); io.out('delta\twp'); return 0; };
+    await S.withLock(ls, 'beta', async () => { await C.siteMain(['list', '--state', ls], env, sink(), { load: lister }); });
+    ok('3250 N4 a site another command holds is not written by site list; the others are', S.readRecord(ls, 'beta') === null && S.readRecord(ls, 'delta')?.db.engine === 'sqlite');
+    await C.siteMain(['list', '--state', ls], env, sink(), { load: lister });
+    ok('3250 N4 once the lock is free the record is made', S.readRecord(ls, 'beta')?.db.engine === 'mysql' && !existsSync(join(ls, 'sites', 'beta.lock')));
+  }
+  {
+    // N5: one open, checks and read on that one file
+    const log = [];
+    const fsx = { openSync: (p) => { log.push(['open', p]); return 41; }, fstatSync: (fd) => { log.push(['fstat', fd]); return { isFile: () => true, mode: 0o100600 }; }, readFileSync: (fd) => { log.push(['read', fd]); return ' tok \n'; }, closeSync: (fd) => log.push(['close', fd]) };
+    ok('3250 N5 readTokenFile opens once, checks the open file and reads it', typeof C.readTokenFile === 'function' && C.readTokenFile('/x/t', fsx) === 'tok' && same(log, [['open', '/x/t'], ['fstat', 41], ['read', 41], ['close', 41]]), JSON.stringify(log));
+    const fsx2 = { ...fsx, fstatSync: () => ({ isFile: () => true, mode: 0o100644 }) };
+    ok('3250 N5 a mode 644 file is refused, and the descriptor is closed', refuses(() => C.readTokenFile('/x/t', fsx2))?.kind === 'auth');
+  }
+  {
+    // N-new-2: --state that is a run dir, with no --edge
+    const rd3 = join(tmp, 'run775'); mkdirSync(rd3, { recursive: true }); chmodSync(rd3, 0o775);
+    S.writeRecord(join(tmp, '.pagefeather'), { schema: 1, site: 'rdx', edge: 'bunny', runDir: rd3, db: { engine: 'sqlite' }, credentials: {} });
+    s = await site(['check', 'rdx', '--state', rd3]);
+    ok('3250 N-new-2 --state naming a run dir (not a state dir) finds the recorded edge in the default dir', s.last?.command === 'bunny' && s.thrown === null, s.thrown?.message);
+    s = await site(['check', 'nosuch3250', '--state', rd3]);
+    ok('3250 N-new-2 and when there is no record the refusal says to add --edge', /--edge/.test(s.thrown?.message ?? '') && s.ran === 0, s.thrown?.message);
+  }
+  {
+    // the azion token file: read for the scrub only
+    const run = join(tmp, 'run', 'azq');
+    const leaky = async () => async (a, cenv, io) => { io.out(`t:${TK}`); io.err(`e:${TK}`); throw new Error(`boom ${TK}`); };
+    let io = sink(); let x = await throwsKind(() => C.siteMain(['add', 'azq', '--edge', 'azion', '--state', run, '--cloudflare-token-file', tf3], { HOME: tmp }, io, { load: leaky }));
+    ok('3250 azion: a token read from --cloudflare-token-file is scrubbed from the lines the edge prints and from its error', !io.outL.concat(io.errL).join('\n').includes(TK) && x && !String(x.message).includes(TK), `${io.outL.join()} ${x?.message}`);
+    let seen;
+    await throwsKind(() => C.siteMain(['add', 'azq2', '--edge', 'azion', '--state', join(tmp, 'run', 'azq2'), '--cloudflare-token-file', tf3], { HOME: tmp }, sink(), { load: async () => async (a, cenv) => { seen = cenv; return 0; } }));
+    ok('3250 azion: the token is not put in the environment given to azion', seen && !Object.values(seen).includes(TK));
+  }
+  {
+    // N-a: whatever is thrown leaves scrubbed
+    for (const [what, make] of [['a string', () => `bad ${TK}`], ['a plain object', () => ({ message: `bad ${TK}`, exitCode: 1 })], ['a frozen Error', () => Object.freeze(new Error(`bad ${TK}`))]]) {
+      const x = await throwsKind(() => C.siteMain(['update', 'blog', '--state', join(tmp, 's1'), '--cloudflare-token-file', tf3], { HOME: tmp }, sink(), { load: async () => async () => { throw make(); } }));
+      ok(`3250 N-a ${what} thrown by the edge is rethrown scrubbed`, x instanceof Error && !String(x.message).includes(TK) && !/[\s\S]*tok-3250/.test(String(x.message)), String(x?.message ?? x));
+    }
+  }
+  {
+    // N-b, N-c, N-d: the shell
+    const run3 = async (argv, subcommands) => { const o = []; const e = []; const code2 = await shell.run(argv, { HOME: tmp }, { out: (m) => o.push(m), err: (m) => e.push(m), subcommands }); return { code: code2, out: o.join('\n'), err: e.join('\n') }; };
+    const sc = (run) => ({ x: { about: 'x', usage: async () => 'x usage', run } });
+    let r = await run3(['x', '--json'], sc(async () => { throw Object.assign(new Error('mine'), { refusal: true, exitCode: 1 }); }));
+    ok('3250 N-b an error from a subcommand that carries refusal:true keeps its own code under --json', r.code === 1 && JSON.parse(r.out).code === 1, `${r.code} ${r.out}`);
+    r = await run3(['x', '--json'], sc(async (a, e, io) => { io.out('{\n  "a": 1,\n  "b": 2\n}'); throw Object.assign(new Error('late'), { exitCode: 1 }); }));
+    ok('3250 N-c a multi-line JSON object the command printed is not followed by a second envelope', r.code === 1 && r.out.trim().startsWith('{') && !r.out.includes('"schema"'), r.out);
+    r = await run3(['x', '--json'], sc(async (a, e, io) => { io.out('{progress: started}'); throw Object.assign(new Error('late'), { exitCode: 1 }); }));
+    ok('3250 N-c a line that only looks like an object does not stop the envelope', (() => { try { return JSON.parse(r.out.split('\n').at(-1)).ok === false; } catch { return false; } })(), r.out);
+    for (const bad of ['__proto__', 'constructor', 'toString']) {
+      r = await run3([bad, '--json']);
+      ok(`3250 N-d "${bad}" is an unknown command, not a crash`, r.code === 2 && /unknown command/.test(r.err) && !/is not a function/.test(r.err), r.err);
+    }
+    r = await run3(['wfp', '__proto__']);
+    ok('3250 N-d a group subcommand named __proto__ is unknown', r.code !== 0 && /unknown wfp command/.test(r.err) && !/is not a function/.test(r.err), r.err);
+  }
 } finally {
   process.chdir(cwd0);
   rmSync(tmp, { recursive: true, force: true });
