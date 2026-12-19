@@ -26,10 +26,6 @@ export function operationStore(db) {
       return { kind: 'accepted', operation: row };
     },
     get(tenant, site, id) { return get.get(tenant, site, id) ?? null; },
-    claim(id, now = Date.now()) {
-      return db.prepare("UPDATE operations SET state = 'running', updated = ? WHERE id = ? AND state = 'queued'")
-        .run(now, id).changes === 1;
-    },
     finish(id, state, result, now = Date.now()) {
       if (!['completed', 'refused', 'failed', 'partial', 'unknown'].includes(state)) {
         throw new Error('Invalid terminal state');

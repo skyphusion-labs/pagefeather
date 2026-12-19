@@ -58,20 +58,26 @@ process and credential boundaries and resource limits are verified.
 
 ## Independent approval
 
-Pending #3278. An approver must be a different principal from the
-requester and hold operations.approve on the same site. Require a
-separate authenticated approval request. A confirmation string cannot
-grant approval. Store the approval ID, approver, requester, tenant,
-site, operation ID, expiry, consumed time and approval digest.
+The internal SQLite approval store implements independent approval.
+There is no HTTP approval or submission route. An approver must be a
+different principal from the requester and hold operations.approve on the
+same site. A separate authenticated request supplies the approver token.
+A confirmation string cannot grant approval.
 
-The approval digest must cover the canonical tenant, requester, site,
-operation ID, expiry, validated request and server configuration
-revision. Recheck the configuration revision at dispatch. Reject a
-changed configuration. Verify and consume the approval and claim the
-operation atomically in one transaction. Reject expired, reused or
-mismatched approvals without starting the CLI. CLI confirmation remains
-required. Test self-approval, cross-tenant reuse, different operation IDs,
-configuration changes and concurrent claims before enabling writes.
+The record holds the approval ID, approver, requester, tenant, site,
+operation ID, expiry, consumed time, digest and configuration revision.
+The digest is lowercase SHA-256 hex of the UTF-8 JSON encoding of
+`[1, tenant, requester, site, operationId, expiresAt, request, configRevision]`.
+The request is the exact validated canonical JSON string stored with the
+operation. The server supplies the configuration revision at approval
+and dispatch. It must change when execution configuration changes.
+
+The SQLite transaction checks the binding, expiry and current approver
+site grant, consumes the approval and changes the queued operation to
+running. A failed check changes neither record. A failed update rolls
+back both changes. Only a successful claim permits execution. The
+unconditional operation claim helper has been removed. CLI confirmation
+remains required. Submission and execution integration remain disabled.
 
 ## Evidence and recovery
 

@@ -55,7 +55,7 @@ test('real store denies revoked, expired and cross-scope requests and projects r
     insert.run(b.digest, 't', 'q', Date.now() + 10000);
     const operations = operationStore(auth.db);
     const id = operations.submit({ tenant: 't', principal: 'p', site: 's', key: 'k', request: '{}' }).operation.id;
-    operations.claim(id);
+    auth.db.prepare("UPDATE operations SET state = 'running' WHERE id = ?").run(id);
     operations.finish(id, 'failed', { code: 1, ok: false, error: { kind: 'provider', message: 'private' } });
     const handler = managementHandler({ auth, operations });
     const call = (token, tenant = 't', site = 's', suffix = '/' + id) => handler(new Request(
