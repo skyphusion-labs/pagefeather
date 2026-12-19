@@ -65,7 +65,7 @@ const asBytes = (v) => (v instanceof Uint8Array ? v : v instanceof ArrayBuffer ?
 // NOW ({ kv, transactionSync }, or null). It is read again on every call. The runtime is module scope and outlives its object
 // (ctx.abort() and a platform reset make a new object in the same isolate), so a handle taken once at boot goes dead: every
 // call threw, and every pack of the request counted Bad twice and cost a fetch (psBad 88 on the first cold page, #3212).
-// No handle now: a miss, and nothing is written (no Bad). The handle is set only inside the PHP lock (REVIEW-3255-ERNST F2).
+// No handle now: a miss, and nothing is written (no Bad), logged once. The handle is set only inside the PHP lock (REVIEW-3255-ERNST F2).
 // tag (optional): () => a short name of the object serving the request now, for the logs. log (optional): told once each time the
 // handle changes ({ m: 'pack-store', handle: n, obj }), so a live tail shows which object each store call used.
 export function createPackStore({ kv, atomically, handle, id, maxBytes = PACK_STORE_MAX_BYTES, keepBuilds = KEEP_BUILDS, now = Date.now, tag = null, log = null }) {
@@ -74,10 +74,16 @@ export function createPackStore({ kv, atomically, handle, id, maxBytes = PACK_ST
 	let last = null; // the storage the current listing was read from
 	let viaOf = null;
 	let seq = 0; // handles seen by this store
+	let offLogged = false;
 	function cur() {
 		if (fixed) return fixed;
 		const s = handle();
-		if (!s || !s.kv || typeof s.transactionSync !== 'function') return null;
+		if (!s || !s.kv || typeof s.transactionSync !== 'function') {
+			// Once per store (REVIEW-3255-ERNST): PACK_STORE=on with no usable storage (a Worker with no Durable Object, an object with no
+			// key-value API) says so, rather than reading psHit 0, psPut 0, psBad 0 on every request as if the store worked.
+			if (log && !offLogged) { offLogged = true; log({ m: 'pack-store', off: 'no object storage for this call', kv: typeof (s ? s.kv : undefined), txn: typeof (s ? s.transactionSync : undefined) }); }
+			return null;
+		}
 		if (viaOf && viaOf.of === s) return viaOf;
 		seq++;
 		viaOf = { kv: s.kv, atomically: (f) => s.transactionSync(f), of: s, seq, obj: tag ? tag() : null };
@@ -130,11 +136,17 @@ export function createPackStore({ kv, atomically, handle, id, maxBytes = PACK_ST
 		if (at !== m.len) bad('parts do not tile the pack');
 		return out;
 	}
-	// bytes: a pack the caller has already checked against the index. Returns 'ok', 'cap' (not stored), or 'have'.
-	function write(pk, bytes) {
+	// The handle of NOW, for a caller that awaits before it writes (REVIEW-3255-ERNST D3): remote-packs takes it when a fetch starts and
+	// writes the fetched pack to THAT object, so a late read-ahead is still stored, and never into the object whose turn runs when it lands.
+	function pin() {
+		return cur();
+	}
+	// bytes: a pack the caller has already checked against the index. Returns 'ok', 'cap' (not stored), 'have', or 'off' (no storage).
+	// pinned (optional): a handle from pin(); undefined means the handle of now.
+	function write(pk, bytes, pinned) {
 		if (!(bytes instanceof Uint8Array) || bytes.length !== pk.bytes || bytes.length < 1) throw new PackStoreError(pk.name + ': not the index length, nothing stored');
 		const key = markerKey(id, pk.name, pk.sha256);
-		const h = cur();
+		const h = pinned === undefined ? cur() : pinned;
 		if (!h) return 'off'; // no object storage for this request: not stored
 		const { kv, atomically } = h;
 		const seen = markers(h);
@@ -163,9 +175,9 @@ export function createPackStore({ kv, atomically, handle, id, maxBytes = PACK_ST
 	}
 	// A pack that failed a check on read is removed (parts, then the marker, in one transaction) so the next checked fetch stores it
 	// again: without this a bad pack stays 'have' for good and costs a hash and a budget unit on every boot (pagefeather#3194, 1).
-	function drop(pk) {
+	function drop(pk, pinned) {
 		const key = markerKey(id, pk.name, pk.sha256);
-		const h = cur();
+		const h = pinned === undefined ? cur() : pinned;
 		if (!h) return;
 		const { kv, atomically } = h;
 		const seen = markers(h);
@@ -191,7 +203,7 @@ export function createPackStore({ kv, atomically, handle, id, maxBytes = PACK_ST
 		for (const v of seen.values()) { bytes += v.bytes; ids.add(v.id); }
 		return { packs: seen.size, bytes, builds: ids.size };
 	}
-	return { read, write, drop, stats, where };
+	return { read, write, drop, stats, where, pin };
 }
 
 // The boot's switch (pagefeather#3176): the store when PACK_STORE=on and this object has the key-value API, else null (off, or off with a loud

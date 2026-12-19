@@ -291,6 +291,7 @@ A recycled runtime hands its memory to the next boot; the boot gate is bounded a
 The allocator reading of /_memprobe and the memory trace (issue #547)
 The heap instrument reads a known allocation on the real engine (hb1202, #1591)
 OPcache files fetched while PHP pauses in open(), fail clean, a streaming held budget, default off (issue #563)
+The pack store follows the object's storage per PHP turn, mutants (pagefeather#3221, REVIEW-3255-ERNST)
 site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)
 php-wasm calls no export that cannot suspend; our code reads no site .php directly (issue #569)
 The undo log and the request frame on node:sqlite, #60's first CI coverage (issue #352)

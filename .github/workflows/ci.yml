@@ -2240,8 +2240,9 @@ jobs:
         working-directory: runtime
         run: node --test tests/opcache-remote.test.mjs tests/remote-packs.test.mjs tests/pack-store.test.mjs tests/remote-segments.test.mjs tests/boot-node-budget.test.mjs
       - name: The pack store follows the object's storage per PHP turn, mutants (pagefeather#3221, REVIEW-3255-ERNST)
-        # Six mutants, each must turn its test red: the store keeps its first handle, a null handle is read, a partial marker list is
-        # kept (the byte cap), a late fetch is stored into the next turn's object, the cron leg or the request binds outside the lock.
+        # Eight mutants, each must make its NAMED test not ok: the store keeps its first handle, a null handle is read, a partial marker
+        # list is kept (the byte cap), a late fetch goes to the next turn's object or is thrown away, no usable storage is silent, the
+        # cron leg or the request binds outside the lock.
         working-directory: runtime
         run: bash tests/pack-store-mutations.sh
       - name: site files fetched while PHP pauses in open(), one retry, pinned while open, stat makes no fetch (issue #569)

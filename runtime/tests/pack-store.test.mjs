@@ -271,7 +271,7 @@ test('#3221 F1 (REVIEW-3255-ERNST): a marker list that throws part way is not ke
 	assert.equal(s.write(pk('oc-0.zip', a), a), 'have', 'a stored pack is still known');
 });
 
-test('#3221 F2 (REVIEW-3255-ERNST): a fetch that ends after its request writes into no object, the next object turn least of all', async () => {
+test('#3221 F2 (REVIEW-3255-ERNST): a fetch that ends after its request writes only into the object it started under, never the next turn', async () => {
 	const { openPackStore } = await import('../pack-store.mjs');
 	const rowsA = fakeKv(), rowsB = fakeKv();
 	const A = objectStorage(rowsA), B = objectStorage(rowsB);
@@ -290,15 +290,15 @@ test('#3221 F2 (REVIEW-3255-ERNST): a fetch that ends after its request writes i
 	packs.storage = B; packs.storageOf = 'php-1';
 	gates.shift()();
 	await assert.rejects(p, /its request ended/);
-	assert.equal(rowsA.m.size, 0, 'nothing stored in A');
-	assert.equal(rowsB.m.size, 0, 'and nothing in B: the late pack is not B\'s request');
-	assert.equal(stats.rfPut || 0, 0);
-	assert.equal(stats.rfBad || 0, 0);
-	// B's own request stores the pack in B, and the log names B.
-	const q = r.open('f0'); gates.shift()(); await q;
+	const mk = markerKey('b1', 'oc-0.zip', index.packs[0].sha256);
+	assert.ok(rowsA.m.has(mk), 'D3: the late pack is stored in A, the object its fetch started under');
+	assert.equal(rowsB.m.size, 0, 'and nothing in B: B\'s turn holds the handle now');
 	assert.equal(stats.rfPut, 1);
-	assert.ok(rowsB.m.has(markerKey('b1', 'oc-0.zip', index.packs[0].sha256)));
-	assert.equal(rowsA.m.size, 0);
+	assert.equal(stats.rfBad || 0, 0);
+	// B's own request misses in B, fetches, and stores the pack in B; the log names B.
+	const q = r.open('f0'); gates.shift()(); await q;
+	assert.equal(stats.rfPut, 2);
+	assert.ok(rowsB.m.has(mk));
 	assert.deepEqual(logs.filter((l) => l.m === 'pack-store').map((l) => [l.handle, l.obj]).at(-1), [logs.filter((l) => l.m === 'pack-store').length, 'php-1']);
 });
 
@@ -321,7 +321,7 @@ test('#3221: a store error log names the handle and the object the call used (th
 	assert.deepEqual(logs.find((l) => l.m === 'pack-store'), { m: 'pack-store', handle: 1, obj: 'php-0' });
 });
 
-test('#3221: openPackStore with a getter that has no storage yet makes the store (each call a miss), and stays quiet', async () => {
+test('#3221: openPackStore with a getter that has no storage yet makes the store (each call a miss), and logs that once', async () => {
 	const { openPackStore } = await import('../pack-store.mjs');
 	const packs = { storage: null };
 	const logs = [];
@@ -329,7 +329,30 @@ test('#3221: openPackStore with a getter that has no storage yet makes the store
 	assert.equal(typeof s.read, 'function');
 	assert.equal(s.read(pk('oc-0.zip', pack(1, 10))), null);
 	assert.equal(s.write(pk('oc-0.zip', pack(1, 10)), pack(1, 10)), 'off');
-	assert.deepEqual(logs, []);
+	assert.deepEqual(logs, [{ m: 'pack-store', off: 'no object storage for this call', kv: 'undefined', txn: 'undefined' }], 'said once per store, not once per call');
 	packs.storage = { kv: fakeKv(), transactionSync: (f) => f() };
 	assert.equal(s.write(pk('oc-0.zip', pack(1, 10)), pack(1, 10)), 'ok', 'the first object turn gives it a handle');
+});
+
+test('#3221 D3 (REVIEW-3255-ERNST): a read-ahead that lands after its request is stored once, not fetched again on every request', async () => {
+	const rows = fakeKv();
+	const objects = { now: objectStorage(rows) };
+	const s = createPackStore({ handle: () => objects.now, id: 'b1' });
+	const bytes = [0, 1, 2].map((n) => pack(n + 1, 1000));
+	const index = { id: 'b1', packs: bytes.map((b, n) => pk('oc-' + n + '.zip', b)), files: { f0: [0, 4], f1: [1, 4], f2: [2, 4] } };
+	const fetched = [0, 0, 0]; const late = []; const stats = {};
+	const parse = (b) => [{ name: 'f' + bytes.findIndex((x) => sha(x) === sha(b)), data: () => b.subarray(0, 4) }];
+	const r = createRemotePacks({ index, parse, stats, local: s, ahead: 1, budget: createFetchBudget({ soft: 8, hard: 8 }),
+		fetchPack: (name) => { const n = Number(name.slice(3, 4)); fetched[n]++; return n === 0 ? Promise.resolve(bytes[0].slice()) : new Promise((res) => late.push(() => res(bytes[n].slice()))); } });
+	for (let i = 0; i < 6; i++) {
+		await open(r, 'f0'); // pack 0; the read-ahead of pack 1 is still in flight when the request ends
+		r.endRequest();
+		while (late.length) late.shift()();
+		// The late pack is checked (SHA-256, async) and written after it lands; wait for that write, bounded, not for one tick (a loaded
+		// box needs more than one). With the write gated off it never comes, and the loop ends at the bound.
+		for (let t = 0; t < 200 && (stats.rfPut || 0) < 2; t++) await new Promise((res) => setTimeout(res, 1));
+	}
+	assert.deepEqual(fetched, [1, 1, 0], 'pack 0 and pack 1 are each fetched once in 6 requests (the epoch gate fetched pack 1 six times)');
+	assert.equal(stats.rfPut, 2);
+	assert.equal([...rows.m.keys()].filter((k) => k.startsWith('pfpk-m:')).length, 2);
 });
