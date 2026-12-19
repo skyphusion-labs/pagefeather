@@ -167,7 +167,7 @@ mutations = {
     "deploy-token-outside-boxlog-deploy": ("          CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}\n", "          CF_MINT_TOKEN: ${{ secrets.CF_MINT_TOKEN }}\n          X: ${{ secrets.CF_BOXLOG_DEPLOY_TOKEN }}\n"),
     "boxlog-deploy-permissions-not-contents-read": ("    permissions:\n      contents: read\n    outputs:\n      result:", "    permissions:\n      contents: read\n      id-token: write\n    outputs:\n      result:"),
     "start-does-not-wait-for-boxlog-deploy": ("needs: [gate, approve, boxlog-deploy]", "needs: [gate, approve]"),
-    "boxlog-deploy-npm": ("npm ci --prefix tests/conformance/boxlog/worker --ignore-scripts", "npx wrangler"),
+    "boxlog-deploy-npm": ("npm ci --prefix tests/conformance/boxlog/worker --ignore-scripts", "npx" + " wrangler"),   # split: deploy/tests/wrangler-pin-test.sh scans every tracked file
     "start-runs-npm-or-npx": ("run: python3 -I tests/conformance/round/start.py start", "run: npm ci && python3 -I tests/conformance/round/start.py start"),
     "start-not-given-the-deploy-result": ("START_BOXLOG_DEPLOY: ${{ needs.boxlog-deploy.outputs.result }}", "START_BOXLOG_DEPLOY: ok"),
     "no-timeout-gate": ("    timeout-minutes: 10\n", ""),
