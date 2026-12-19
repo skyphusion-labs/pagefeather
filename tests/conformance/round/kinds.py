@@ -55,6 +55,9 @@ MEASURED_ARM_S = {
     "w-b-dosql": {"wp": 314},
 }
 CANARY_MARGIN = 1.25   # the canary cap must stay at least this far above the longest measured suite arm (a test pins it)
+# #3376: the box knows its mode by the MODE job input (plan._job writes it on every job), never by ARM_SECS: the cap moves (#3320 raised it from 1800 to 9000).
+# A canary aborts at its first defect: every other box ends `aborted`, and its stored line is "<first stem> <its CODE>" in exactly this shape (cstate, collect, results).
+ABORT_LINE_RE = re.compile(r"(cq[a-z0-9]{4}[pw]-b[0-9]{2}) ([A-Z0-9_]{1,40})")
 
 # Caps (MUST 26): boxes per round are the planned boxes plus retries, one automatic re-run per box, and never more than these numbers.
 RERUNS_PER_BOX = 1

@@ -243,7 +243,7 @@ class Classes(unittest.TestCase):
         ops.td.vultr["firewall"]["00000008-0000-0000-0000-000000000008"] = "pfbox-%s sentinel" % STEM
         ops.td.vultr["instance"]["00000007-0000-0000-0000-000000000007"] = "postern-mail"
         o = run(st, ops)
-        self.assertEqual(o["codes"], ["START_KILLED"])
+        self.assertEqual(o["codes"], ["START_KILLED", STEM + ":START_KILLED"])   # #3376: a canary names its first defect as <stem>:<CODE>
         self.assertEqual(ops.td.tokens, {})
         self.assertEqual(list(ops.td.vultr["instance"].values()), ["postern-mail"])   # the resident is still there
         self.assertEqual(ops.td.vultr["firewall"], {})
@@ -254,7 +254,7 @@ class Classes(unittest.TestCase):
     def test_a_planned_stem_that_START_never_reached_is_cleaned_and_reported(self):
         st, ops, rec = F.build(state="planned")
         o = run(st, ops)
-        self.assertEqual(o["codes"], ["START_KILLED"])
+        self.assertEqual(o["codes"], ["START_KILLED", STEM + ":START_KILLED"])   # #3376: a canary names its first defect as <stem>:<CODE>
         self.assertTrue(o["closed"] and o["rows"] == [])
 
     def test_kept_items_hold_the_round_open_and_an_issue_names_them_once(self):   # MUST 29, #2763 KEPT
@@ -532,6 +532,103 @@ class EndBeforeTeardown(unittest.TestCase):
         self.assertTrue(seen and seen[0] and seen[0]["code"] == "DONE", seen)
 
 
+class CanaryAbort(unittest.TestCase):
+    """#3376: in a canary the first box end classified as a defect ends the round in that same pass; a round keeps waiting for every box."""
+    P, W = "cq7k2mp-b01", "cq7k2mw-b02"
+
+    def two(self, mode="canary"):
+        st, ops, rec = F.build(kinds=("p-approach-a", "w-b-dosql"), mode=mode)
+        ops.status[self.W], ops.outputs[self.W] = "FAILED", F.stop_output("node FAILED: reads [v18.1.0]", 11)   # the w box ends in a defect; the p box still runs
+        return st, ops, rec
+
+    def test_the_first_defect_tears_down_every_other_box_and_closes_the_round_in_one_pass(self):   # red without _canary_abort
+        st, ops, rec = self.two()
+        o = run(st, ops)
+        self.assertEqual((o["status"], o["closed"]), ("closed", True))
+        self.assertIn("CANARY_ABORT", o["codes"])
+        self.assertIn(self.W + ":NODE_V18", o["codes"])
+        self.assertEqual(st.cstate()["boxes"][self.P]["end"], {"end": "aborted", "code": "ABORTED", "line": self.W + " NODE_V18", "arms": {}, "rc": None})
+        self.assertNotIn(self.P + "-cf", list(ops.td.tokens.values()))   # its token is revoked ...
+        self.assertNotIn("pfbox-" + self.P, list(ops.td.vultr["instance"].values()))   # ... and its instance is gone, by the normal teardown
+        self.assertFalse([c for c in ops.log if c[0] == "fetch_scan" and c[1] == self.P])   # nothing is read from an aborted box
+        p_rows = [r for r in o["rows"] if self.P in r]
+        self.assertTrue(p_rows and all(r.endswith("| **NOT RUN, aborted: %s NODE_V18.** |" % self.W) for r in p_rows), o["rows"])
+        self.assertEqual(o["issues"][0]["code"], "CANARY_ABORT")
+        self.assertIn("%s NODE_V18" % self.W, o["issues"][0]["title"])   # the stop issue names the first defect
+        self.assertIn("NODE_V18", [i["code"] for i in o["issues"]])
+        R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
+
+    def test_a_round_does_not_abort_the_other_box_keeps_running(self):
+        st, ops, rec = self.two(mode="round")
+        o = run(st, ops)
+        self.assertFalse(o["closed"])
+        self.assertNotIn("CANARY_ABORT", o["codes"])
+        self.assertFalse([c for c in o["codes"] if ":" in c], o["codes"])
+        self.assertIsNone(st.cstate()["boxes"][self.P]["end"])
+        self.assertIn(self.P + "-cf", list(ops.td.tokens.values()))
+
+    def test_the_aborted_end_is_saved_before_the_teardown_of_the_box(self):   # red without the _persist_end call in _canary_abort (#3319 order)
+        st, ops, rec = self.two()
+        seen, real = [], ops.td.vultr_delete
+
+        def spy(what, vid):
+            if ops.td.vultr["instance"].get(vid) == "pfbox-" + self.P:
+                seen.append(st.cstate()["boxes"][self.P]["end"])
+            return real(what, vid)
+        ops.td.vultr_delete = spy
+        run(st, ops)
+        self.assertTrue(seen and seen[0] and seen[0]["end"] == "aborted", seen)
+
+    def test_a_refused_abort_save_tears_nothing_down_and_the_next_pass_aborts(self):
+        st, ops, rec = self.two()
+        real, n = st.save, [0]
+
+        def save(rec_, cs):
+            n[0] += 1
+            if n[0] == 2:   # the first save is the defect box's own end (#3319); the second is the abort
+                raise Refused("CSTATE_BOX", "fake")
+            return real(rec_, cs)
+        st.save = save
+        o = run(st, ops)
+        self.assertIn("ABORT_SAVE_FAILED", o["codes"])
+        self.assertIn("pfbox-" + self.P, list(ops.td.vultr["instance"].values()))
+        self.assertIsNone(st.cstate()["boxes"][self.P]["end"])
+        o = run(st, ops)   # the cause is read again from the saved defect end
+        self.assertTrue(o["closed"])
+        self.assertEqual(st.cstate()["boxes"][self.P]["end"]["end"], "aborted")
+
+    def test_a_rerun_started_earlier_in_the_same_pass_is_aborted_too(self):   # the p box (sorted first) ends transient and takes its rerun before the w defect is read
+        st, ops, rec = self.two()
+        ops.status[self.P], ops.outputs[self.P] = "FAILED", F.stop_output("apt failed", 10)
+        o = run(st, ops)
+        spare = "cq7k2mp-b11"
+        self.assertEqual(ops.started, [spare])
+        self.assertEqual(st.cstate()["boxes"][spare]["end"]["end"], "aborted")
+        self.assertNotIn(spare + "-cf", list(ops.td.tokens.values()))
+        self.assertTrue(o["closed"])
+
+    def test_no_rerun_once_the_canary_is_aborted(self):   # red without the _abort_cause check in _maybe_rerun
+        st, ops, rec = self.two()
+        ent = {e["stem"]: e for e in rec["stems"]}
+        cs = F.CS.empty(rec["run_id"], "")
+        for s_ in ent:
+            cs["boxes"][s_] = F.CS.box_entry()
+        cs["boxes"][self.W]["end"] = {"end": "defect", "code": "NODE_V18", "line": "", "arms": {}, "rc": None}
+        cs["boxes"][self.P]["end"] = {"end": "transient", "code": "APT_LOCK", "line": "", "arms": {}, "rc": None}
+        _, V = CO.views(rec)
+        o = {"codes": [], "issues": []}
+        CO._maybe_rerun(rec, cs, self.P, V, ent, ops, o, F.NOW, F.TAG)
+        self.assertEqual(ops.started, [])
+
+    def test_a_state_with_an_aborted_end_of_another_shape_is_refused(self):
+        st, ops, rec = self.two()
+        run(st, ops)
+        cs = st.cstate()
+        cs["boxes"][self.P]["end"]["line"] = "not a stem"
+        with self.assertRaises(Refused):
+            F.CS.seal(cs, st.key)
+
+
 class KeptGuards(unittest.TestCase):
     """#2897: the two kept-code guards of collect.py each have a case that goes red without them."""
 
@@ -579,4 +676,4 @@ if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
     print("COLLECT TESTS: ran %d" % n)
-    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 31 else 1)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 38 else 1)

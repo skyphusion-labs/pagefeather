@@ -163,6 +163,7 @@ def run_collect(store, ops, now, *, log_kept=None):
         except Exception as e:   # ONE box never stops the others (MUST 27, 29): the failure is a fixed code, the box is KEPT, the next pass tries again; never the exception text
             errors[stem] = (e.step, e.name) if isinstance(e, _StepError) else ("box", type(e).__name__)
             _one_failed(ent[stem], cs["boxes"][stem], stem, out)
+    _canary_abort(rec, cs, V, ent, td, ops, out, now, tag, firsts, store, errors)
     _finish(rec, cs, V, ent, td, out, tag, firsts, now, store)
     cs["hold"] = any(e["state"] == "kept" and cs["boxes"][s]["kept_tries"] > T.RETRY_LIMIT for s, e in ent.items())
     if _meaningful(rec, rec0, cs, cs0):
@@ -314,6 +315,54 @@ def round_proof(rec, cs, ops):
     return {"closed": closed, "torn_down": sorted(e["stem"] for e in rec["stems"] if e["state"] == "torn_down"), "sha_on_main": on_main}
 
 
+def _abort_cause(rec, cs, ent):
+    """#3376: (stem, code) of the first defect of a canary, or None. Read again from the state on every pass: an `aborted` end names it; else the first stem (sorted) whose end is a
+    defect. OPS_ERROR is COLLECT's own failure, not a box end, and aborts nothing. A round never aborts."""
+    if rec["mode"] != "canary":
+        return None
+    for s in sorted(ent):
+        en = cs["boxes"][s]["end"] or {}
+        m = K.ABORT_LINE_RE.fullmatch(en.get("line") or "") if en.get("end") == "aborted" else None
+        if m:
+            return m.group(1), m.group(2)
+    for s in sorted(ent):
+        en = cs["boxes"][s]["end"] or {}
+        if en.get("end") == "defect" and en.get("code") != "OPS_ERROR":
+            return s, en["code"]
+    return None
+
+
+def _canary_abort(rec, cs, V, ent, td, ops, out, now, tag, firsts, store, errors):
+    """#3376: in a canary, the first box end classified as a defect ends the round in the same pass. Every other released box that has no end gets the end `aborted` (no read of the
+    box: its outputs are not needed), the ends are SAVED before any teardown (#3319 order, _persist_end and its counter step-back), then each box goes down by the normal path of
+    _one (token revoked, every item read back gone); a KEPT item is retried by the next pass as for any box. A refused save takes the ends back and tears nothing down: the next
+    pass reads the same cause from the defect box and tries again."""
+    cause = _abort_cause(rec, cs, ent)
+    if cause is None:
+        return
+    out["codes"].append("%s:%s" % cause)   # the summary line names the first defect (round-wait fleet-chezmoi 3015 ends its watch on it); main_test pins the line
+    line = "%s %s" % cause
+    hit = [s for s in sorted(ent) if s != cause[0] and ent[s]["state"] == "released" and not cs["boxes"][s]["end"]]
+    if not hit:
+        return
+    for s in hit:
+        cs["boxes"][s]["end"] = {"end": "aborted", "code": "ABORTED", "line": line, "arms": {}, "rc": None}
+    try:
+        _persist_end(rec, cs, store, now)
+    except Exception:
+        for s in hit:
+            cs["boxes"][s]["end"] = None
+        out["codes"].append("ABORT_SAVE_FAILED")
+        return
+    out["codes"].append("CANARY_ABORT")
+    for s in hit:
+        try:
+            _one(s, rec, cs, V, ent, td, ops, out, now, tag, firsts, store)
+        except Exception as e:
+            errors[s] = (e.step, e.name) if isinstance(e, _StepError) else ("box", type(e).__name__)
+            _one_failed(ent[s], cs["boxes"][s], s, out)
+
+
 def _persist_end(rec, cs, store, now):
     """Save the record and the state with the end just classified, BEFORE teardown (#3319). A save that fails after the teardown loses the end for good: the prefix is purged, the box
     reads `running` on every later pass and the deadline files it as DEADLINE. Saved first, a refusal raises here, the box is not torn down, and the next pass classifies it again."""
@@ -406,7 +455,7 @@ def _maybe_rerun(rec, cs, stem, V, ent, ops, out, now, tag):
     """One automatic re-run of a transient end, on the next spare stem of the same kind, logged (MUST 26). No spare, no time, or the cap: the end becomes a defect with a code."""
     c = cs["boxes"][stem]
     en = c["end"] or {}
-    if en.get("end") != "transient":
+    if en.get("end") != "transient" or _abort_cause(rec, cs, ent):   # #3376: an aborted canary starts no new box
         return
 
     def refuse(code):

@@ -67,6 +67,18 @@ class Cloud(unittest.TestCase):
         R.validate_out(out)
         no_secret_in(self, log + json.dumps(out))
 
+    def test_a_canary_abort_names_the_first_defect_in_the_summary_line(self):   # #3376: round-wait (fleet-chezmoi 3015) reads `codes` of this exact line as <stem>:<CODE>
+        st, ops, rec = F.build(kinds=("p-approach-a", "w-b-dosql"), mode="canary")
+        w = "cq7k2mw-b02"
+        ops.status[w], ops.outputs[w] = "FAILED", F.stop_output("node FAILED: reads [v18.1.0]", 11)
+        rc, out, log = self.run_cloud(make_store=lambda sec: st, make_ops=lambda sec: ops)
+        first = log.splitlines()[0]
+        self.assertEqual(rc, 0)
+        self.assertRegex(first, r"^COLLECT closed tag cq7k2m codes [A-Za-z0-9_:,-]+ rows [0-9]+ issues [0-9]+$")
+        codes = first.split(" codes ", 1)[1].split(" rows ", 1)[0].split(",")
+        self.assertIn(w + ":NODE_V18", codes)
+        self.assertEqual(first, "COLLECT %s tag %s codes %s rows %d issues %d" % (out["status"], out["tag"], ",".join(out["codes"]), len(out["rows"]), len(out["issues"])))
+
     def test_each_secret_replaced_in_turn_means_no_cloud_call_at_all(self):   # MUST 31, red case of the addendum
         for name in M.CLOUD_SECRETS:
             seen = []
@@ -941,4 +953,4 @@ if __name__ == "__main__":
     r = unittest.main(exit=False, verbosity=1).result
     n = r.testsRun
     print("MAIN TESTS: ran %d" % n)
-    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 35 else 1)
+    sys.exit(0 if r.wasSuccessful() and not r.skipped and n >= 36 else 1)
