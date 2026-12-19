@@ -26,4 +26,4 @@ jobs:
           unzip -q "$deno_dir/deno.zip" -d "$deno_dir"
           echo "$deno_dir" >> "$GITHUB_PATH"
       - name: Test management components
-        run: deno test -A management/auth_test.mjs management/remote-store_test.mjs
+        run: deno test -A management/auth_test.mjs management/remote-store_test.mjs management/operations_test.mjs
