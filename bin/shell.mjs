@@ -106,7 +106,10 @@ export const SUBCOMMANDS = {
     usage: async () => (await import('../deploy/provision/preflight-command.mjs')).USAGE,
     run: async (argv, env, io) => (await import('../deploy/provision/preflight-command.mjs')).main(argv, env, io),
   },
-  worker: edgeCommand('add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)', cloudflareEdge),
+  worker: {
+    ...edgeCommand('add, preview, inspect, back up, restore, update, roll back, remove and list sites that each have their own Worker on your account (b-dosql on Free or Paid, approach A on Paid)', cloudflareEdge),
+    run: async (argv, env, io) => (await import('../deploy/provision/cloudflare-edges.mjs')).runCloudflare(argv, env, io),
+  },
   // The 0.4.x spelling, kept for one MINOR: one stderr line, then the same function as `wfp <name>`.
   ...(bareWfpSupported ? Object.fromEntries(Object.entries(WFP_SUBCOMMANDS).map(([k, v]) => [k, aliasOf(k, v)])) : {}),
 };
