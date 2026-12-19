@@ -1516,6 +1516,7 @@ jobs:
           python3 -I deploy/wfp/tests/bucket-listing-test.py
           deploy/wfp/tests/rollback-slim-test.sh
           deploy/wfp/tests/build-inputs-test.sh
+          python3 -I deploy/wfp/tests/package-manifest-test.py
           deploy/wfp/tests/kv-build-test.sh
           deploy/wfp/tests/config-hash-test.sh
           bash -n deploy/wfp/site

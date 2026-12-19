@@ -44,8 +44,26 @@ __stub() {
     media_bucket) echo bkt ;;
     save_rollback_tree) echo "no artifact (stub)"; return 1 ;;
     search_on) return 1 ;;
+    use_recorded_inputs)
+      if [ "${ENROLLED_TEST:-0}" = 1 ] || [ "${AUTO_MANIFEST_TEST:-0}" = 1 ]; then
+        cp "$FIXTURE/previous.json" "$3/inputs.json"
+      fi
+      return 0 ;;
+    record_build_inputs)
+      [ "${ENROLLED_TEST:-0}" != 1 ] || {
+        python3 -I "$WFP/build_inputs.py" manifest-retain "$4/inputs.json" "$FIXTURE/current.json" > "$4/record.json" &&
+        python3 -I "$WFP/build_inputs.py" put "$2" "$4/record.json"
+      }; return $? ;;
+    record_settings)
+      [ "${ENROLLED_TEST:-0}" != 1 ] || cp "$FIXTURE/settings.json" "$3/settings-rec.json"
+      return $? ;;
     build_a|build_dosql)
-      mkdir -p "$APP/build"; echo 'export default "rebuilt-a-1";' > "$APP/build/build-id.js"; return 0 ;;
+      mkdir -p "$APP/build"; echo 'export default "rebuilt-a-1";' > "$APP/build/build-id.js"
+      if [ "${AUTO_MANIFEST_TEST:-0}" = 1 ]; then
+        printf '%s\n' 'import os; print(os.environ["CONTENT_ID_TEST"])' > "$APP/content-id.py"
+        echo 0 > "$APP/build/build-woo"
+      fi
+      return 0 ;;
     *) return 0 ;;
   esac
 }
@@ -53,10 +71,11 @@ curl() { echo 200; }
 H
 # every function the real files define is a stub (bash 3.2 on the laptop has no command_not_found_handle)
 for n in $(grep -hoE '^[a-z_0-9]+\(\)' "$LIB" "$WFP/kind-a.sh" "$WFP/../lib/remote-packs.sh" "$WFP/../lib/provider.sh" "$SITE" | tr -d '()' | sort -u); do
-  case "$n" in update_one_inner|update_one|staged_build_check|a_build_check) continue ;; esac
+  case "$n" in update_one_inner|update_one|staged_build_check|a_build_check|carry_package_manifest) continue ;; esac
   printf '%s() { __stub %s "$@"; }\n' "$n" "$n"
 done
 printf '%s\n' "$abc" "$sbc" "$body"
+awk '/^carry_package_manifest\(\)/,/^}/' "$LIB"
 } > "$T/h-common.sh"
 
 # mk_app <dir> <kind a|b> <variant>: a staged build. variants: good none notA noopc engine
@@ -85,7 +104,7 @@ run_case() {
   printf 'import sys\nopen("%s/calls", "a").write("dbsnapshot " + " ".join(sys.argv[1:]) + "\\n")\n' "$d" > "$d/snap"
   local benv=(); [ "$bld" = UNSET ] || benv=("BUILD=$bld")
   env -u BUILD -u BUILD_ID ${benv[@]+"${benv[@]}"} ${ienv[@]+"${ienv[@]}"} APP="$d/app" WR="$d/wr" WFP_SNAPSHOT="$d/snap" CALLS="$d/calls" KIND_TEST="$kind" NAMESPACE=ns WFP="$WFP" WDIR="$d/w" \
-    bash -c 'mkdir -p "$WDIR"; . "'"$T"'/h-common.sh"; update_one_inner shop; echo "RC=$?"' > "$d/out" 2>&1
+    bash -c 'mkdir -p "$WDIR"; . "'"$T"'/h-common.sh"; if [ "${AUTO_MANIFEST_TEST:-0}" = 1 ]; then . "$AUTO_FUNCTIONS"; fi; update_one_inner shop; echo "RC=$?"' > "$d/out" 2>&1
   [ -z "${DBG:-}" ] || { echo "--- $kind $v $bld"; cat "$d/out" "$d/calls"; }
   OUT=$(cat "$d/out"); rc=$(sed -n 's/^RC=//p' "$d/out" | tail -1); CALLS_TXT=$(cat "$d/calls")
   [ -f "$d/deployed" ] && DEPLOYED=1 || DEPLOYED=0
@@ -146,9 +165,20 @@ build0_all_check "$1" 2> /dev/null; echo $?' x "$2"
 run_all_script() {  # run_all_script <BUILD value or UNSET> <arg>: sets rc and OUT of the real script, and STUBBED=1 when a step past the check ran
   local d s benv=(); d=$(mktemp -d -p "$T"); mkdir -p "$d/bin"; printf '#!/bin/sh\necho "TERRAFORM STUB $*" >&2\nexit 99\n' > "$d/bin/terraform"; chmod +x "$d/bin/terraform"
   [ "$1" = UNSET ] || benv=("BUILD=$1")
-  s="$WFP/.b0-site-$$"; cp "$SITE" "$s"
+  # Use an isolated deploy tree so an existing backend override cannot affect
+  # this local test. Link read-only dependencies and leave Terraform state empty.
+  mkdir -p "$d/deploy/wfp/terraform/shared"
+  local item
+  for item in "$WFP/../"*; do
+    [ "$(basename "$item")" = wfp ] || ln -s "$item" "$d/deploy/$(basename "$item")"
+  done
+  for item in "$WFP/"*; do
+    [ "$(basename "$item")" = terraform ] || ln -s "$item" "$d/deploy/wfp/$(basename "$item")"
+  done
+  cp "$SITE" "$d/deploy/wfp/site-test"
+  s="$d/deploy/wfp/site-test"
   env -u BUILD ${benv[@]+"${benv[@]}"} PATH="$d/bin:$PATH" ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLOUDFLARE_API_TOKEN=x WFP_STATE=local bash "$s" update "$2" > "$d/out" 2>&1; rc=$?
-  rm -f "$s"; OUT=$(cat "$d/out"); STUBBED=0; grep -q 'TERRAFORM STUB' "$d/out" && STUBBED=1
+  OUT=$(cat "$d/out"); STUBBED=0; grep -q 'TERRAFORM STUB' "$d/out" && STUBBED=1
 }
 run_all_cases() {
   echo "update --all and BUILD=0"
@@ -162,9 +192,64 @@ run_all_cases() {
   run_all_script UNSET --all
   ok "the real site script: update --all without BUILD=0 is NOT refused by this check (it goes on to the terraform stub)" "$([ "$STUBBED" = 1 ] && ! printf '%s\n' "$OUT" | grep -q 'update --all with BUILD=0 is refused' && echo 1 || echo 0)"
 }
+# Run the real update function with enrolled records and fake object storage.
+# Infrastructure helpers remain stubs, as in the other update cases.
+enrolled_case() {
+  local server port
+  python3 -I "$HERE/fake-s3.py" "$T/port" > "$T/s3.log" 2>&1 & server=$!
+  for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
+  if [ ! -s "$T/port" ]; then
+    echo "  FAIL fake storage did not start"; fails=$((fails + 1))
+    kill "$server" 2>/dev/null; return
+  fi
+  port=$(cat "$T/port")
+  export WFP_S3_ENDPOINT="http://127.0.0.1:$port" WFP_S3_KEY_ID=test WFP_S3_SECRET=test
+  export ENROLLED_TEST=1 FIXTURE="$T/enrolled"
+  mkdir -p "$FIXTURE"
+  python3 -I - "$WFP" "$FIXTURE" <<'PYFIX'
+import json, pathlib, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+from package_manifest import enroll, attach
+d = pathlib.Path(sys.argv[2])
+inputs = dict(PLUGINS="alpha", THEMES="", IMPORT_PLUGINS="", IMPORT_THEMES="",
+              IMPORT_MU_PLUGINS="", WOO_ACTIVE="", SUITE="", THEME_SUITE="")
+build = dict(v=1, inputs=inputs, engine="", build="r1", written="old", tree="", content_id="")
+settings = dict(v=1, settings={}, secrets=[])
+packages = [dict(kind="plugin", slug="alpha", version="1", source="local:alpha", sha256="a"*64)]
+manifest = enroll("example", build, settings, "db", "r1", "wp", packages)
+for name, data in (("previous", attach(build, manifest)), ("current", dict(build, build="r2")),
+                   ("settings", settings)):
+    (d / (name + ".json")).write_text(json.dumps(data))
+PYFIX
+  run_case b good UNSET
+  if [ "${rc:-}" != 0 ] || [ "$DEPLOYED" != 1 ]; then
+    echo "  FAIL enrolled update did not finish (rc ${rc:-none})"; echo "$OUT"; fails=$((fails + 1))
+  elif python3 -I "$WFP/build_inputs.py" get bkt "$FIXTURE/stored.json" &&
+       python3 -I "$WFP/build_inputs.py" manifest-read "$FIXTURE/stored.json" "$FIXTURE/settings.json" > "$FIXTURE/read.json" &&
+       python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["base_release"] != "r2")' "$FIXTURE/read.json"; then
+    echo "  ok   enrolled update deploys and stores the verified inventory"
+  else
+    echo "  FAIL enrolled update did not store the verified inventory"; fails=$((fails + 1))
+  fi
+  python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["settings"]["PHP_INI"]="changed"; json.dump(d, open(p,"w"))' "$FIXTURE/settings.json"
+  run_case b good UNSET
+  if [ "${rc:-}" = 1 ] && [ "$DEPLOYED" = 1 ] &&
+     python3 -I "$WFP/build_inputs.py" get bkt "$FIXTURE/stale.json" &&
+     python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(d["package_manifest"]["manifest"]["base_release"] != "r1")' "$FIXTURE/stale.json"; then
+    echo "  ok   changed settings report incomplete recording and retain the prior inventory"
+  else
+    echo "  FAIL changed settings did not retain the prior inventory (rc ${rc:-none})"; echo "$OUT"; fails=$((fails + 1))
+  fi
+  kill "$server"; wait "$server" 2>/dev/null
+  unset ENROLLED_TEST FIXTURE WFP_S3_ENDPOINT WFP_S3_KEY_ID WFP_S3_SECRET
+}
 echo "== cases on $SITE"
 run_cases
 run_all_cases
+enrolled_case
+. "$HERE/manifest-update-cases.sh"
+auto_manifest_case
 if [ "${1:-}" = --cases ]; then
   [ "$fails" = 0 ] && { echo "all cases pass"; exit 0; } || { echo "$fails case(s) FAIL"; exit 1; }
 fi
