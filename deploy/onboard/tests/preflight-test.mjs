@@ -377,12 +377,19 @@ for (const [kind, tok] of [['LF', 'DUMMYTOK\nEN'], ['CR', 'DUMMYTOK\rEN']]) {
     return r.status === 1 && r.stderr.includes('malformed') && !/DUMMYTOK/.test(r.stdout + r.stderr);
   });
 }
-await ok('CLI: main prints through describeError (a message that echoes a secret value is shown with it removed)', () => {
-  // The config-name error echoes the name; here the name is the token value, so only the redaction in main hides it.
+await ok('CLI: a secret value on argv is refused by the shell guard at the direct door (exit 2, value absent)', () => {
+  // The direct door runs the shell secret-on-argv guard before any command code, so the value never reaches the config-name error.
   const r = spawnSync(process.execPath, [ONBOARD, 'azure', '--name', 'Abc123SECRETxyz'], {
     env: { PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: 'ACCT', CLOUDFLARE_API_TOKEN: 'Abc123SECRETxyz' }, encoding: 'utf8', // gitleaks:allow (a dummy value, not a credential)
   });
-  return r.status === 1 && r.stderr.includes('config name') && !/Abc123SECRETxyz/.test(r.stdout + r.stderr);
+  return r.status === 2 && !/Abc123SECRETxyz/.test(r.stdout + r.stderr);
+});
+await ok('CLI: a thrown error at the direct door is scrubbed (the token is in the env, not on argv, and the message echoes it)', () => {
+  // The unknown option echoes its own text. The token is a short dummy, under the guard's length floor, so it reaches the error and only the scrub hides it.
+  const r = spawnSync(process.execPath, [ONBOARD, 'azure', '--name', 'wp-x', '--tokval'], {
+    env: { PATH: process.env.PATH, CLOUDFLARE_ACCOUNT_ID: 'ACCT', CLOUDFLARE_API_TOKEN: 'tokval' }, encoding: 'utf8',
+  });
+  return r.status === 1 && r.stderr.includes('unknown option') && !r.stderr.includes('tokval') && /\[hidden\]/.test(r.stderr);
 });
 
 // ---- version probes get a minimal environment (review of #1755, finding 2) -------------
