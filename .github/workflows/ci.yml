@@ -1772,7 +1772,8 @@ jobs:
           bash deploy/provision/tests/setup-mutations.sh
           deploy/tests/tf-init-mutations.sh
           # TM-SM1218 A1 (pagefeather#3082): one mutant per guard of the shopdemo AI Search and AI Gateway scripts, each red.
-          bash deploy/wfp/tests/shopdemo-ai-search-mutations.sh
+          bash deploy/wfp/tests/shopdemo-ai-search-mutations.sh main
+          bash deploy/wfp/tests/shopdemo-ai-search-mutations.sh close
           deploy/wfp/tests/r2-temp-test.sh
           bash deploy/wfp/tests/provider-settings-test.sh
           bash deploy/wfp/tests/ocv-install-test.sh

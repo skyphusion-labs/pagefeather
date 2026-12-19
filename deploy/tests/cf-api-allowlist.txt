@@ -66,3 +66,4 @@ deploy/provision/cli.mjs | curl -sS -H @- -X POST | 1 | a printed install comman
 
 # ---- end Node files.
 deploy/provision/standalone.mjs | res = await fetchImpl(`${origin}/wp-login.php`, { | 1 | the admin login probe (#2576): a call to the site itself, not to the Cloudflare API
+deploy/ai-search/shopdemo-ai-search.sh | pc=$(curl -q -s -m 20 -X POST | 1 | window-close's stranger probe of the public AI Search endpoint (<id>.search.ai.cloudflare.com), not api.cloudflare.com: it must carry NO token, so it cannot go through cf_curl (#3113)

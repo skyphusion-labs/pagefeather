@@ -58,6 +58,12 @@ if body is not None:
 state = d + "/state.json"
 code, payload = 200, {"success": True}
 force = os.environ.get("FAKE_CODE_" + method)
+if method == "PUT" and os.environ.get("FAKE_FAIL_PUT_N"):
+    # Fail only the Nth PUT of the case (#3113 review B2: the second close PUT fails).
+    pn = int(open(d + "/put.n").read()) + 1 if os.path.exists(d + "/put.n") else 1
+    open(d + "/put.n", "w").write(str(pn))
+    if pn == int(os.environ["FAKE_FAIL_PUT_N"]):
+        force = "500"
 if force and not (os.environ.get("FAKE_OKBODY") and (os.path.exists(state) or method == "POST")):
     code = int(force)
     payload = {"success": False, "errors": [{"code": 9999, "message": "fake refusal"}]}
@@ -130,6 +136,10 @@ run() {
 calls() { if [ -f "$RUN_DIR/calls.log" ]; then wc -l < "$RUN_DIR/calls.log" | tr -d ' '; else echo 0; fi; }
 TOKV="SHOPDEMO_AI_SEARCH_TOKEN=$TOK"
 
+# SHOPDEMO_ONLY=base runs only the cases above the window-close section (the suite as it was before #3113), SHOPDEMO_ONLY=close
+# only the window-close cases. The mutation run uses them so a mutant costs the half that can kill it, not the whole suite (the
+# 900 s limit of par_run). The full run is the default and is the gate; the mutation run also runs it before and after.
+if [ "${SHOPDEMO_ONLY:-}" != close ]; then
 # Green: create, update, window open and close, status. The fake keeps state across them in one directory.
 export FAKE_DIR="$T/green"; mkdir -p "$FAKE_DIR"
 run g1 "$TOKV" bash "$SCRIPT" apply
@@ -378,15 +388,24 @@ ok "green: status prints both the model and the gateway id" "$(grep -cE '^(ai_se
 chatcase c-m4 "$TOKV" FAKE_RL=60,3600000 bash "$SCRIPT" status
 ok "red: status with the chat limit exits non-zero" "$([ "$RUN_RC" -ne 0 ] && echo yes || echo no)" "yes"
 
+fi
+if [ "${SHOPDEMO_ONLY:-}" != base ]; then
 # window-close waits for the GET read-back and then probes the live endpoint (#3113). The fake sleep logs each wait; the fake
 # GET can lag the PUT (FAKE_STALE_GETS); the fake endpoint answers FAKE_PROBE codes. Constants of the script: 15 s steps, 300 s
 # max, so one round is 1 GET + 20 waits + 20 more GETs = 21 GETs. Each case starts from an OPEN window, then clears the logs.
 closecase() { # closecase <name> <env...> -- args
   local name=$1; shift
   export FAKE_DIR="$T/$name"; mkdir -p "$FAKE_DIR"
-  run "$name-a" "$TOKV" bash "$SCRIPT" apply
-  run "$name-o" "$TOKV" bash "$SCRIPT" window-open
-  rm -f "$FAKE_DIR/calls.log" "$FAKE_DIR/stdin.log" "$FAKE_DIR/sleep.log" "$FAKE_DIR/probe.n" "$FAKE_DIR/probe.log"
+  # Every case starts from the same OPEN instance. It is made once (apply, then window-open, through the script under test)
+  # and its state file is copied, so a case does not pay for two more script runs.
+  if [ ! -f "$T/open-seed/state.json" ]; then
+    mkdir -p "$T/open-seed"
+    FAKE_DIR="$T/open-seed" run seed-a "$TOKV" bash "$SCRIPT" apply
+    FAKE_DIR="$T/open-seed" run seed-o "$TOKV" bash "$SCRIPT" window-open
+    ok "control: the seed instance for the close cases is OPEN" "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["public_endpoint_params"]["enabled"])' "$T/open-seed/state.json")" "True"
+  fi
+  cp "$T/open-seed/state.json" "$FAKE_DIR/state.json"
+  rm -f "$FAKE_DIR/calls.log" "$FAKE_DIR/stdin.log" "$FAKE_DIR/sleep.log" "$FAKE_DIR/probe.n" "$FAKE_DIR/probe.log" "$FAKE_DIR/put.n"
   run "$name" "$@"
   unset FAKE_DIR
 }
@@ -399,6 +418,7 @@ closecase w-ok "$TOKV" bash "$SCRIPT" window-close
 ok "green: a close that reads back at once exits 0" "$RUN_RC" "0"
 ok "green: ... with 1 PUT, 1 GET, no wait, 1 probe" "$(nverb PUT)/$(nverb GET)/$(nsleep)/$(nprobe)" "1/1/0/1"
 ok "green: ... and prints the closed read-back" "$(grep -c '^enabled: False$' <<<"$RUN_OUT")" "1"
+ok "green: ... and a proven close does not say the endpoint may still be OPEN" "$(grep -c 'may still be OPEN' <<<"$RUN_OUT")" "0"
 ok "green: the probe is a POST to the chat URL of the endpoint id from the read-back" "$(cat "$RUN_DIR/probe.log")" "POST https://epfake0123.search.ai.cloudflare.com/chat/completions"
 ok "the probe carries no token (every token on stdin belongs to an API call)" "$(grep -c "$TOK" "$RUN_DIR/stdin.log")" "$(grep -c . "$RUN_DIR/calls.log")"
 ok "the probe puts no token in argv" "$(grep -c "$TOK" "$RUN_DIR/argv.log")" "0"
@@ -415,6 +435,7 @@ ok "... 2 PUTs, 2 x 21 GETs, 2 x 20 waits, no probe" "$(nverb PUT)/$(nverb GET)/
 ok "... the loud warning says the window may still be OPEN" "$(grep -c 'WARNING the window may still be OPEN' <<<"$RUN_OUT")" "1"
 ok "... and says the close PUT was sent once more" "$(grep -c 'sending the close PUT once more' <<<"$RUN_OUT")" "1"
 ok "... and names the disagreement" "$(grep -c 'enabled is True, wanted false' <<<"$RUN_OUT")" "1"
+ok "... and the exit trap says the endpoint may still be OPEN (once)" "$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1"
 
 closecase w-second "$TOKV" FAKE_STALE_GETS=999 FAKE_STALE_FIRST_PUT=1 bash "$SCRIPT" window-close
 ok "a GET that stays stale after the first PUT, fixed by the second PUT: exit 0" "$RUN_RC" "0"
@@ -428,23 +449,42 @@ ok "... and names the HTTP code" "$(grep -c 'read-back GET: HTTP 500' <<<"$RUN_O
 
 closecase w-put500 "$TOKV" FAKE_CODE_PUT=500 bash "$SCRIPT" window-close
 ok "red: a close PUT that fails stops at once" "$(yes_no "$RUN_RC")/$(calls)/$(nsleep)/$(nprobe)" "yes/1/0/0"
+ok "... and says the endpoint may still be OPEN (a failed first PUT can have landed)" "$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1"
+
+closecase w-put2 "$TOKV" FAKE_STALE_GETS=999 FAKE_FAIL_PUT_N=2 bash "$SCRIPT" window-close
+ok "red: a SECOND close PUT that fails exits non-zero: 2 PUTs, 21 GETs, 20 waits, no probe" "$(yes_no "$RUN_RC")/$(nverb PUT)/$(nverb GET)/$(nsleep)/$(nprobe)" "yes/2/21/20/0"
+ok "... and says the endpoint may still be OPEN (the path where the window is most likely open)" "$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1"
 
 closecase w-live "$TOKV" FAKE_PROBE=200 bash "$SCRIPT" window-close
 ok "red: a live probe that answers 200 exits non-zero" "$(yes_no "$RUN_RC")" "yes"
 ok "... 1 probe, then 20 more after 20 waits (21 probes)" "$(nprobe)/$(nsleep)" "21/20"
 ok "... the warning says the LIVE endpoint is not proven closed" "$(grep -c 'the stored config says closed but the LIVE endpoint is not proven closed' <<<"$RUN_OUT")" "1"
 ok "... and says the probe got 200" "$(grep -c 'answered HTTP 200' <<<"$RUN_OUT")" "1"
+ok "... and the exit trap says the endpoint may still be OPEN (once)" "$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1"
 ok "... and no PUT beyond the first (the stored config already says closed)" "$(nverb PUT)" "1"
 
 closecase w-live2 "$TOKV" FAKE_PROBE=200,200,404 bash "$SCRIPT" window-close
 ok "a live probe that answers 200 twice, then 404: exit 0 after 3 probes and 2 waits" "$RUN_RC/$(nprobe)/$(nsleep)" "0/3/2"
+ok "... and a close that was proven in the end does not say the endpoint may still be OPEN" "$(grep -c 'may still be OPEN' <<<"$RUN_OUT")" "0"
 
 closecase w-live3 "$TOKV" FAKE_PROBE=000 bash "$SCRIPT" window-close
 ok "red: a probe that never completes (000) is not proof of closed" "$(yes_no "$RUN_RC")/$(nprobe)" "yes/21"
 ok "... and says it did not complete" "$(grep -c 'the live probe did not complete' <<<"$RUN_OUT")" "1"
+ok "... and says the endpoint may still be OPEN" "$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1"
 
-closecase w-live4 "$TOKV" FAKE_PROBE=503 bash "$SCRIPT" window-close
-ok "a probe that answers 503 is not a 200 (exit 0, 1 probe)" "$RUN_RC/$(nprobe)" "0/1"
+# Deny by default (review of #3115, B1): only a 404 is proof. 5xx, 429, 3xx and the rest keep waiting, then fail naming the code.
+for code in 503 429 302 403 520 201; do
+  closecase "w-live-$code" "$TOKV" FAKE_PROBE=$code bash "$SCRIPT" window-close
+  ok "red: a probe that answers $code forever is not proof of closed: exit non-zero after 21 probes and 20 waits" "$(yes_no "$RUN_RC")/$(nprobe)/$(nsleep)" "yes/21/20"
+  ok "... it names the code $code" "$(grep -c "the live probe answered HTTP '$code'" <<<"$RUN_OUT")" "1"
+  ok "... and the warning says the LIVE endpoint is not proven closed, and the endpoint may still be OPEN" "$(grep -c 'the LIVE endpoint is not proven closed' <<<"$RUN_OUT")/$(grep -c 'the endpoint may still be OPEN' <<<"$RUN_OUT")" "1/1"
+  ok "... and it never says closed" "$(grep -c 'answered HTTP 404 (closed)' <<<"$RUN_OUT")" "0"
+done
+closecase w-live5 "$TOKV" FAKE_PROBE=503,503,404 bash "$SCRIPT" window-close
+ok "a probe that answers 503, 503, then 404: exit 0 after 3 probes and 2 waits" "$RUN_RC/$(nprobe)/$(nsleep)" "0/3/2"
+ok "... and says the endpoint answered 404" "$(grep -c 'answered HTTP 404 (closed)' <<<"$RUN_OUT")" "1"
+closecase w-live6 "$TOKV" FAKE_PROBE=404 bash "$SCRIPT" window-close
+ok "a probe that answers 404 at once: exit 0 after 1 probe and no wait" "$RUN_RC/$(nprobe)/$(nsleep)" "0/1/0"
 
 closecase w-noid "$TOKV" FAKE_EPID=- bash "$SCRIPT" window-close
 ok "red: a read-back with no public_endpoint_id cannot be probed: exit non-zero, no probe" "$(yes_no "$RUN_RC")/$(nprobe)" "yes/0"
@@ -455,6 +495,7 @@ ok "red: a public_endpoint_id that is not an id never reaches a URL: exit non-ze
 closecase w-chat "$TOKV" FAKE_CHAT_ON=1 bash "$SCRIPT" window-close
 ok "red: a close whose read-back keeps chat on exits non-zero and never probes" "$(yes_no "$RUN_RC")/$(nprobe)" "yes/0"
 
+fi
 # The token is in no output and no argv of ANY run, red paths included (need200 prints API error text).
 ok "control: the collected output holds the red paths (an HTTP 500 refusal is in it)" "$([ "$(grep -c 'HTTP 500' "$T/all-output.log")" -gt 0 ] && echo yes || echo no)" "yes"
 ok "the token is in no run output, red paths included" "$(grep -c "$TOK" "$T/all-output.log")" "0"
