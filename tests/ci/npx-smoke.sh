@@ -265,6 +265,7 @@ cat > "$work/auth-fetch.mjs" <<'JS'
 import assert from 'node:assert/strict';
 const provisioning = process.env.PF_AUTH_CASE === 'provision';
 const steps = [];
+let probe = '';
 const account = '/client/v4/accounts/' + '1'.repeat(32);
 const site = account + '/workers/scripts/fixture-blog';
 const ok = (result) => Response.json({success: true, result});
@@ -300,6 +301,16 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.pathname === account + '/workers/scripts' && init.method === 'GET') return ok([]);
   assert.equal(provisioning, true);
+  // The plan probe (pagefeather#2197): on Workers Paid Cloudflare takes the probe Worker (PUT 200), deletes it (DELETE 200) and then
+  // answers 404 code 10007 for it. The probe never touches the site steps, so the order check above stays exact.
+  if (url.pathname.startsWith(account + '/workers/scripts/pf-plancheck-')) {
+    if (init.method === 'PUT') { probe = 'put'; return ok({}); }
+    if (init.method === 'DELETE') { assert.equal(probe, 'put'); probe = 'deleted'; return ok({}); }
+    if (init.method === 'GET') {
+      assert.equal(probe, 'deleted');
+      return Response.json({success: false, errors: [{code: 10007}]}, {status: 404});
+    }
+  }
   switch (init.method + ' ' + url.pathname) {
     case 'GET ' + site + '/settings':
       if (steps.includes('upload')) return ok({tags: ['pagefeather-standalone']});
@@ -386,6 +397,7 @@ out=$(PF_AUTH_CASE=provision BDOSQL_BUNDLE_DIR="$work/local-bundle" \
   private_cli worker --profile fixture add --kind wp fixture-blog --admin-file "$work/auth-admin.json"); rc=$?
 check "npx worker add provisions WordPress through the verified browser session" 0 "$rc"
 case "$out" in *'https://fixture-blog.fixture-account.workers.dev'*) echo "PASS browser session provisions the expected site";; *) echo "FAIL browser session site result"; cat "$work/auth-err"; fail=1;; esac
+case "$(cat "$work/auth-err")" in *'object cache OBJECT_CACHE='*'The plan read is Workers Paid'*) echo "PASS browser session add reports the object cache on a Paid plan";; *) echo "FAIL browser session add reports the object cache on a Paid plan"; cat "$work/auth-err"; fail=1;; esac
 
 # Nothing was written inside the package folder: the npx copy holds exactly the golden list (plus what npm itself adds).
 pkgdir=$(find "$work/npm-cache/_npx" -type d -path '*/node_modules/pagefeather' | head -n 1)
