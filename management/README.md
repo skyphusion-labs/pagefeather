@@ -40,3 +40,45 @@ Grant Deno read and write access to the database directory for SQLite
 journal files. Bind network access to 127.0.0.1 and the selected port.
 The current routes expose health, OpenAPI and authorized operation reads.
 Submission remains disabled pending the CLI metadata and approval contracts.
+
+## Read-only site status
+
+Set PF_MANAGEMENT_STATUS_CONFIG to an operator-owned JSON file to enable
+the status route. The file supplies an absolute packageRoot, exact
+package version, absolute Node executable, and a sites array. Each site
+has tenant, id, name, edge, stateDir, accountId and tokenEnv fields.
+The current adapter permits only the cloudflare edge. tokenEnv names
+an environment variable containing a read-only provider token scoped to
+that account. Use a separate token from deployment credentials. Grant Deno
+access only to the configured variables, package files, database
+directory, state directory and Node executable. The service requires
+sites.read on the target site.
+
+The route is GET /api/v1/tenants/{tenant}/sites/{site}/status.
+A valid CLI result returns HTTP 200 even for CLI refusal or failure.
+The response contains the CLI schema, command, code, ok and error kind.
+It exposes only the recognized site state from the CLI output.
+An interrupted or invalid result returns HTTP 503 with kind unknown.
+The service does not accept caller arguments, paths or credentials.
+
+After authorization, concurrent requests for the same tenant and site
+share one execution. At most four status executions run at once per
+service process. A new site request at the limit returns HTTP 503 with
+kind busy. Joined requests receive the same result. The service does
+not cache results after execution ends, including on failure. Multiple
+service processes each have their own limit. Status executions have a
+10 second timeout and a 64 KiB output limit. A disconnected caller
+leaves the shared execution. When no callers remain, the service
+stops the execution and releases its slot after the supervisor exits.
+
+The service checks the installed CLI grammar and Cloudflare edge
+definition. Versioned command discovery remains pending in #3230.
+Pin the installed package artifact and verify its digest at installation.
+The configured version check alone does not authenticate an artifact.
+
+The offline packed smoke test takes a task-owned scratch directory
+containing install/node_modules/pagefeather and an absolute Node path.
+It creates a test-only Node wrapper and a fetch stub in that directory.
+Run it with Deno permissions for local files, processes and loopback.
+The stub rejects writes and unexpected origins. It exercises a real
+HTTP listener and the installed CLI with simulated provider responses.

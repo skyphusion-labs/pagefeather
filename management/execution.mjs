@@ -14,7 +14,7 @@ export function validateResult(text, exitCode) {
 }
 
 export async function execute(config) {
-  const { node, entry, args, cwd, env, allowedEnv = [], timeout = 30000, maxBytes = 1048576 } = config ?? {};
+  const { node, entry, args, cwd, env, allowedEnv = [], timeout = 30000, maxBytes = 1048576, signal } = config ?? {};
   if (![node, entry, cwd].every(path => typeof path === 'string' && isAbsolute(path)) ||
       !Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0')) ||
       !env || typeof env !== 'object' || Array.isArray(env) || !Array.isArray(allowedEnv) ||
@@ -25,6 +25,7 @@ export async function execute(config) {
       !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16777216) {
     return { kind: 'invalid_configuration' };
   }
+  if (signal?.aborted) return { kind: 'unknown' };
   let child;
   try {
     const runner = fileURLToPath(new URL('./node-runner.mjs', import.meta.url));
@@ -45,11 +46,24 @@ export async function execute(config) {
       stopped = true;
       try { child.kill('SIGTERM'); } catch { /* already exited */ }
       for (const reader of readers) void reader.cancel().catch(() => {});
-      resolve({ kind: 'unknown' });
+      // Keep the execution slot until the supervisor has exited.
+      const force = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* already exited */ }
+      }, 1000);
+      void child.status.then(() => {
+        clearTimeout(force);
+        resolve({ kind: 'unknown' });
+      }, () => {
+        clearTimeout(force);
+        resolve({ kind: 'unknown' });
+      });
     };
     deadline = setTimeout(stop, timeout + 1000);
     interrupt = stop;
   });
+  const onAbort = () => interrupt();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) onAbort();
   async function capture(stream, retain) {
     const reader = stream.getReader();
     readers.push(reader);
@@ -78,9 +92,12 @@ export async function execute(config) {
       return result.kind === 'result' ? result : { kind: 'unknown' };
     } catch {
       interrupt();
-      return { kind: 'unknown' };
+      return await interruption;
     }
   }
   try { return await Promise.race([collect(), interruption]); }
-  finally { clearTimeout(deadline); }
+  finally {
+    clearTimeout(deadline);
+    signal?.removeEventListener('abort', onAbort);
+  }
 }

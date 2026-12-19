@@ -1,7 +1,8 @@
 # Management authorization boundaries
 
 Design for #3229. The architecture is tracked in #3228. The current
-service exposes only health, OpenAPI and authorized operation reads.
+service exposes health, OpenAPI, authorized operation reads and the
+configured read-only site status route. Submission remains disabled.
 The remaining controls below are requirements for future submission.
 
 ## Grants
@@ -14,7 +15,7 @@ action. Missing grants deny access.
 | Action | Scope | Status |
 | --- | --- | --- |
 | operations.read | Site | Enforced by HTTP read routes |
-| sites.read | Site | Pending site routes, #3234 |
+| sites.read | Site | Enforced by the site status route |
 | sites.preflight | Site | Pending preflight, #3234 |
 | sites.write | Site | Pending submission, #3234 |
 | sites.restore | Site | Pending recovery, #3234 |
@@ -34,10 +35,21 @@ authority and has no hosted authorization guarantee.
 
 The runner uses a separate POSIX process group and bounds output and
 wall time. It accepts only server-supplied configuration and an explicit
-environment allowlist. The HTTP service does not expose execution.
-Server selection of state roots, credentials, paths and commands
-remains pending in #3232 and #3234. Remote agent read-only defaults
+environment allowlist. The HTTP service exposes only the configured
+read-only site status command. It selects the package, executable, state
+directory, site name, edge and provider credentials from operator
+configuration. Callers cannot supply arguments, paths or credentials.
+Pin and verify the CLI artifact at installation. Use a separate read-only
+provider token scoped to the account. Other execution and submission
+routes remain pending in #3232 and #3234. Remote agent read-only defaults
 require a session policy that is not yet implemented.
+
+After authorization, status requests for the same tenant and site share
+one run. Each service process permits four concurrent runs. A new run
+at capacity gets 503 busy. A cancelling run holds its slot until the
+supervisor exits. The last disconnected caller cancels the run. Status
+sets a 10 second timeout and a 64 KiB output limit. These limits apply
+per service process. There is no per-tenant share or request rate limit.
 
 Keep API tokens separate from provider credentials. A separate process
 does not isolate a hostile tenant. Restrict deployment to one trusted
