@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { publicResult } from './public-result.mjs';
 
 export function operationStore(db) {
   db.exec(`
@@ -33,9 +34,9 @@ export function operationStore(db) {
       if (!['completed', 'refused', 'failed', 'partial', 'unknown'].includes(state)) {
         throw new Error('Invalid terminal state');
       }
-      // The executor must provide a sanitized structured result.
+      // Store only the public projection. Raw CLI output never enters this table.
       return db.prepare("UPDATE operations SET state = ?, result = ?, updated = ? WHERE id = ? AND state = 'running'")
-        .run(state, JSON.stringify(result), now, id).changes === 1;
+        .run(state, JSON.stringify(publicResult(result)), now, id).changes === 1;
     },
     recover(now = Date.now()) {
       // Call only after exclusive ownership of the executor is established.

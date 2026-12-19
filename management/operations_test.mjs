@@ -67,3 +67,14 @@ test('history pages retain stable order across equal timestamps and scope', () =
     assert.throws(() => store.historyPage('t', 's', { cursor: 'bad' }));
   } finally { db.close(); }
 });
+
+test('stored results exclude provider messages and arbitrary fields', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const store = operationStore(db);
+    const id = store.submit({ tenant: 't', principal: 'p', site: 's', key: 'k', request: '{}' }).operation.id;
+    store.claim(id);
+    store.finish(id, 'failed', { code: 1, ok: false, error: { kind: 'provider', message: 'private' }, extra: 'private' });
+    assert.deepEqual(JSON.parse(store.get('t', 's', id).result), { code: 1, ok: false, error: { kind: 'provider' } });
+  } finally { db.close(); }
+});

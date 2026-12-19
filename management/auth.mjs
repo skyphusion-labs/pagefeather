@@ -20,13 +20,20 @@ export async function authorize(store, token, { tenant, site, action }, now = Da
   } catch {
     return { allowed: false, kind: 'store_unavailable' };
   }
-  if (!record || record.revokedAt != null ||
+  if (!record || record.revokedAt !== null ||
       !Number.isFinite(record.expiresAt) || record.expiresAt <= now) {
     return { allowed: false, kind: 'unauthenticated' };
   }
-  if (!tenant || record.tenant !== tenant || !action ||
-      !Array.isArray(record.grants) || !record.grants.some(grant =>
-        grant.action === action && (site ? grant.site === site : grant.site === null))) {
+  const nonempty = value => typeof value === 'string' && value.length > 0;
+  if (!nonempty(record.tenant) || !nonempty(record.principal) ||
+      !Array.isArray(record.grants) || record.grants.some(grant =>
+        !grant || typeof grant !== 'object' || !nonempty(grant.action) ||
+        !(grant.site === null || nonempty(grant.site)))) {
+    return { allowed: false, kind: 'store_unavailable' };
+  }
+  if (!nonempty(tenant) || record.tenant !== tenant || !nonempty(action) ||
+      !(site === null || nonempty(site)) || !record.grants.some(grant =>
+        grant.action === action && grant.site === site)) {
     return { allowed: false, kind: 'forbidden' };
   }
   return { allowed: true, principal: record.principal, tenant: record.tenant };

@@ -25,3 +25,18 @@ test('SQLite grants, expiry and revocation', async () => {
     store.close();
   }
 });
+
+test('malformed authorization records and explicit scopes fail closed', async () => {
+  const { token } = issueToken();
+  const record = { tenant: 't', principal: 'p', expiresAt: 100, revokedAt: null,
+    grants: [{ site: null, action: 'read' }] };
+  const check = (row, site) => authorize({ lookup: () => row }, token, { tenant: 't', site, action: 'read' }, 99);
+  assert.equal((await check(record, null)).allowed, true);
+  for (const site of ['', undefined, false, 0, 's']) assert.equal((await check(record, site)).allowed, false);
+  const { revokedAt, ...missing } = record;
+  assert.equal((await check(missing, null)).allowed, false);
+  for (const row of [{ ...record, principal: '' }, { ...record, grants: [null] },
+    { ...record, grants: [{ action: 'read' }] }]) {
+    assert.equal((await check(row, null)).kind, 'store_unavailable');
+  }
+});
