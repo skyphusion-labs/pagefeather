@@ -13,6 +13,12 @@ export function openapi() {
     const parameters = [...route.path.matchAll(/\{(\w+)\}/g)].map(match => ({
       name: match[1], in: 'path', required: true, schema: { type: 'string' },
     }));
+    if (route.path.endsWith('/operations')) {
+      parameters.push(
+        { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } },
+        { name: 'cursor', in: 'query', schema: { type: 'string', maxLength: 256 } },
+      );
+    }
     paths[route.path] = { [route.method.toLowerCase()]: {
       parameters, security: route.public ? [] : [{ bearer: [] }],
       responses: { '200': { description: 'Success' }, '401': { description: 'Invalid token' },
