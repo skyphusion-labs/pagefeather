@@ -899,6 +899,17 @@ export function installFinishHint(name, hostname, tokenFile) {
 // site add (#1779): build the config, save the token, provision, then say what happened. stdout is JSON, and it carries the
 // admin login location. A failed install exits 1 and names the way to finish.
 // The result is returned too, so a test asserts on the value. out/err/provision are injectable.
+// pagefeather#3207: one plain line per step a failed add had finished, for the `made:` list.
+function madeList(steps, cfg, tokenFile) {
+  const list = (Array.isArray(steps) ? steps : []).map((st) => {
+    const [k, v] = Object.entries(st || {}).find(([, x]) => typeof x === 'string' || typeof x === 'number') || [Object.keys(st || {})[0] || 'step', ''];
+    return v === '' ? String(k) : `${k} ${v}`;
+  });
+  list.push(`Worker upload started: site-${cfg.name}`);
+  if (tokenFile) list.push(`token file ${tokenFile}`);
+  return list;
+}
+
 export async function addCommand(ctx, parsed, env, { out = console.log, err = console.error, provisionOverrides = {}, checkFetch, checkClock, dnsFetch, dnsOpts = {}, fetched, bundleOpts = {} } = {}) {
   // POST_CHECK_WAIT_S is whole seconds (0 or more), checked before anything is made: "90s" would never end the wait (pagefeather#1784).
   if (env.POST_CHECK_WAIT_S !== undefined && env.POST_CHECK_WAIT_S !== '' && !/^[0-9]{1,5}$/.test(env.POST_CHECK_WAIT_S)) {
@@ -972,6 +983,14 @@ export async function addCommand(ctx, parsed, env, { out = console.log, err = co
       err(`site add ${parsed.name}: the provision stopped before any Worker upload was started, so the token in ${tokenFile} was never deployed. The file was removed.${indexCleanup ? '' : ' Run the same command again.'}`);
     } else if (tokenFile) {
       err(`site add ${parsed.name}: the provision stopped after the Worker upload was started, so the site may exist with the token in ${tokenFile}. KEEP that file. Do not delete it.`);
+    }
+    // pagefeather#3207: once the upload started the site may exist, so this is PARTLY done (exit 3), with what was made.
+    if (uploadStarted && e instanceof Error) {
+      const made = madeList(e.provisionSteps, cfg, tokenFile);
+      err('made:'); for (const m of made) err(`  ${m}`);
+      const p = new Error(`site add ${parsed.name}: PARTIAL. ${cfg.hostname} may exist: the provision stopped after the Worker upload was started (${e.message}). Made so far: ${made.join('; ')}. Rerun the same command to finish it, or run site remove ${parsed.name} to take it away.`);
+      p.exitCode = 3; p.cause = e;
+      throw p;
     }
     throw e;
   }

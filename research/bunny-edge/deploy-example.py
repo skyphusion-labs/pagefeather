@@ -103,6 +103,25 @@ def secret_file(path):
     return value
 
 
+RESOURCE_KEYS = ('script_id', 'script_zone_id', 'asset_id', 'asset_zone_id', 'media_id', 'jobs')
+
+
+def failure_code(error, action, path):
+    """Exit code of a command that stopped: 2 refused before any write, 3 partly done, 1 failed."""
+    if isinstance(error, Refused):
+        return 2
+    if isinstance(error, PartialTeardown):
+        return 3
+    if action == 'up':
+        try:
+            state = json.loads((path / 'run.json').read_text())
+        except (OSError, ValueError):
+            return 1
+        if isinstance(state, dict) and any(state.get(key) for key in RESOURCE_KEYS):
+            return 3
+    return 1
+
+
 @contextmanager
 def lock_run(path):
     info = path.stat()
@@ -1442,7 +1461,7 @@ def main():
         print(f'{args.action} stopped: {error}', file=sys.stderr)
         if args.action in ('up', 'down') and (path / 'run.json').is_file():
             print(f'Keep the run ledger at {path}.', file=sys.stderr)
-        return 2 if isinstance(error, Refused) else 3 if isinstance(error, PartialTeardown) else 1
+        return failure_code(error, args.action, path)
     if alert:
         try:
             http('POST', alert, body={}, statuses=(200, 201, 202, 204))

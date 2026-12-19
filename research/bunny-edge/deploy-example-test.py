@@ -733,6 +733,24 @@ class ExampleTest(unittest.TestCase):
               patch('sys.stderr', io.StringIO())):
             self.assertEqual(example.main(), 2)
 
+    # pagefeather#3207: `up` that stops after it made something is PARTLY done (exit 3); one that made nothing is a plain failure.
+    def test_an_up_that_stops_after_it_made_resources_exits_3(self):
+        self.run.save(script_id=3, asset_id=4)
+        self.assertEqual(example.failure_code(RuntimeError('Bunny error'), 'up', self.directory), 3)
+
+    def test_an_up_that_stops_before_it_made_anything_exits_1(self):
+        self.run.save(install_intent='x')
+        self.assertEqual(example.failure_code(RuntimeError('Bunny error'), 'up', self.directory), 1)
+        self.assertEqual(example.failure_code(RuntimeError('x'), 'up', self.directory / 'missing'), 1)
+
+    def test_a_refused_up_stays_exit_2_even_with_a_ledger(self):
+        self.run.save(script_id=3)
+        self.assertEqual(example.failure_code(example.Refused('no'), 'up', self.directory), 2)
+
+    def test_a_failed_check_with_a_ledger_is_not_a_partial_install(self):
+        self.run.save(script_id=3)
+        self.assertEqual(example.failure_code(RuntimeError('check'), 'check', self.directory), 1)
+
     def test_teardown_refuses_unowned_resources(self):
         with patch.object(self.run, 'bunny_api', return_value=(200, {'Name': 'different'})) as api:
             with self.assertRaisesRegex(RuntimeError, 'unexpected name'):

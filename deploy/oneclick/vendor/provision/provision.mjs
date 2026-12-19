@@ -117,9 +117,12 @@ export function searchIndexCleanupMessage(error) {
 // the error (`indexLeftBehind`), never hidden.
 async function provisionNamespaceSite(ctx, cfg) {
   const made = [];
+  const steps = [];
   try {
-    return await provisionNamespaceSiteRun(ctx, cfg, made);
+    return await provisionNamespaceSiteRun(ctx, cfg, made, steps);
   } catch (e) {
+    // pagefeather#3207: what the run had made when it stopped, so the CLI can say it (exit 3) instead of hiding it.
+    if (e && typeof e === 'object') e.provisionSteps = steps;
     const left = [];
     for (const name of made) {
       try { await deleteVectorizeIndex(ctx, name); } catch { left.push(name); }
@@ -129,7 +132,7 @@ async function provisionNamespaceSite(ctx, cfg) {
   }
 }
 
-async function provisionNamespaceSiteRun(ctx, cfg, made) {
+async function provisionNamespaceSiteRun(ctx, cfg, made, steps = []) {
   assertValidName(cfg.name);
   // #650: before ANY read or write of the site, an approach-A site with OBJECT_CACHE_VERSIONS=on must be bound to
   // a Hyperdrive config that does not cache queries (hyperdrive-gate.mjs; fail closed). Nothing is created first.
@@ -137,7 +140,6 @@ async function provisionNamespaceSiteRun(ctx, cfg, made) {
     const hd = (cfg.resourceBindings || []).find((b) => b && b.type === 'hyperdrive');
     await versionsGate(ctx, { hyperdriveId: hd && hd.id, flagOn: versionsFlagOn(cfg.resourceBindings) });
   }
-  const steps = [];
   const script = `site-${cfg.name}`;
   const found = await existingSite(ctx, { kvId: cfg.kvId, hostname: cfg.hostname });
   let takenOver = null;

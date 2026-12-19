@@ -422,10 +422,10 @@ async function runWith(api, tf, over = {}) {
   const failing = (api, pred, how) => { const inner = api.fetchImpl; api.fetchImpl = async (url, init = {}) => (pred(url, init.method || 'GET') ? how() : inner(url, init)); return api; };
   const runCap = async (api, tf) => {
     const outs = [], errs = [];
-    let msg = null;
+    let msg = null; let code;
     try { await addCommand({ acct: 'ACCT', token: 'CFTOK', fetchImpl: api.fetchImpl }, parsedFor(tf), env(), { out: (x) => outs.push(x), err: (x) => errs.push(x), provisionOverrides: { installRetries: 1, installIntervalMs: 0, installBudgetMs: 0 } }); }
-    catch (e) { msg = e.message; }
-    return { msg, errText: errs.join('\n') };
+    catch (e) { msg = e.message; code = e.exitCode; }
+    return { msg, code, errText: errs.join('\n') };
   };
   const is500 = () => res500();
   const res500 = () => ({ ok: false, status: 500, json: async () => ({ success: false, errors: [{ code: 1, message: 'stand-in' }] }), text: async () => JSON.stringify({ success: false, errors: [{ code: 1, message: 'stand-in' }] }) });
@@ -433,6 +433,7 @@ async function runWith(api, tf, over = {}) {
   const tf = join(dir, 'early.token');
   const early = await runCap(failing(fakeApi(), (u, m) => m === 'POST' && /\/r2\/buckets$/.test(u), is500), tf);
   ok('1802 before the upload: the provision fails', early.msg !== null);
+  ok('3207 before the upload nothing was made: a plain failure, not exit 3', early.code !== 3 && !/made:/.test(early.errText));
   ok('1802 before the upload: the token file is removed and the message says so', !existsSync(tf) && /before any Worker upload was started/.test(early.errText) && /was removed/.test(early.errText));
   const again = await runCap(fakeApi(), tf);
   ok('1802 before the upload: a rerun with the same --token-file path works (no EEXIST)', again.msg === null && existsSync(tf));
@@ -441,6 +442,7 @@ async function runWith(api, tf, over = {}) {
     const tf2 = join(dir, `late-${label.replace(/ /g, '-')}.token`);
     const late = await runCap(failing(fakeApi(), (u, m) => m === 'PUT' && /\/scripts\/site-atest$/.test(u), how), tf2);
     ok(`1802 ${label}: the provision fails`, late.msg !== null);
+    ok(`3207 ${label}: the site may exist, so it is PARTLY done: exit 3 and a made: list`, late.code === 3 && /made:/.test(late.errText) && /PARTIAL/.test(late.msg));
     ok(`1802 ${label}: the token file is KEPT, mode 600, and the message names it`, existsSync(tf2) && (statSync(tf2).mode & 0o777) === 0o600 && late.errText.includes(tf2) && /KEEP/.test(late.errText));
     ok(`1802 ${label}: the message does not say the file was removed`, !/was removed/.test(late.errText));
   }
