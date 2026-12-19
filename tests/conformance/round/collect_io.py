@@ -314,7 +314,7 @@ class BrokerOps:
                 res.update(decision="hold", patterns={"unscannable": len(held) or 1}, hits=0, files={})
             return res
         finally:
-            shutil.rmtree(dest, ignore_errors=True)   # a held output stays in R2 (the box prefix), never in an artifact (MUST 25d)
+            shutil.rmtree(dest, ignore_errors=True)   # a held output is never in an artifact (MUST 25d); teardown then purges the box prefix in R2 (pagefeather#3168)
 
     def start_box(self, stem, view):
         if self._start is None:

@@ -210,7 +210,7 @@ class Classes(unittest.TestCase):
             self.assertNotIn(bad, body)
         R.validate_out({k: o[k] for k in ("status", "tag", "codes", "rows", "issues", "closed")})
 
-    def test_a_scan_hit_holds_the_outputs_and_names_families_and_counts_only(self):
+    def test_a_scan_hit_names_families_and_counts_only_and_the_outputs_are_purged(self):   # pagefeather#3168: the code removes the outputs; the issue carries the evidence
         st, ops, rec = F.build()
         ops.status[STEM] = "done"
         ops.outputs[STEM] = {"decision": "hold", "hits": 2, "patterns": {"cloudflare-token": 1, "mysql-url": 1}, "files": {"STOP.txt": b"SECRET-VALUE-XYZ"}}
@@ -219,6 +219,11 @@ class Classes(unittest.TestCase):
         self.assertEqual((cs["end"]["code"], cs["scan"]), ("SCAN_HIT", {"hits": 2, "patterns": {"cloudflare-token": 1, "mysql-url": 1}}))
         self.assertNotIn("SECRET-VALUE-XYZ", repr(o) + repr(st.cs_bytes))
         self.assertEqual(o["rows"], [])
+        body = next(i["body"] for i in o["issues"] if i["code"] == "SCAN_HIT")
+        self.assertIn("cloudflare-token 1", body)
+        self.assertIn("mysql-url 1", body)
+        self.assertNotIn("SECRET-VALUE-XYZ", body)   # a planted value in the scan result never reaches the issue body
+        self.assertIn(("r2_purge", STEM), ops.td.calls)   # the box prefix, outputs included, is purged at teardown: nothing is held
 
     def test_a_deadline_removes_the_box_without_reading_it_and_the_row_reads_deadline(self):   # MUST 27
         st, ops, rec = F.build()

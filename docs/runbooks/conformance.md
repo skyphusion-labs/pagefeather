@@ -279,7 +279,7 @@ The lead's duty while a round is open (MUST 28, no outside alert yet): see "Open
 | early transient death | exit codes 10, 12, 13, 14, 15, 24, 25 with no arm measured | `APT_LOCK`, `TF_DOWNLOAD`, `CLONE`, `TOKEN_VERIFY`, `FIXTURE_PRESIGN`, `AZURE_HOST_WAIT`, `BOX_STACK` | one re-run on a spare stem; a second is `TRANSIENT_REPEAT`; no spare `NO_SPARE_STEM`; no time `RERUN_NO_TIME`; not wired `RERUN_NOT_WIRED` (defects) |
 | other defect | exit 19, 20, 21, 22, 23 or measured failure | `PREFLIGHT_REFUSED`, `SITE_STILL_UP`, `JOB_FAILED`, `BOX_JOB`, `MEASURED_FAILURE`, `UNCLASSIFIED` | issue with the cause, no row |
 | KEPT or LEFT BEHIND | `teardown.py` read-back and the final listing | `kept:<CODE>`, `LEFTOVERS` | retried each run; past 3 tries the round holds and one issue names the items (`KEPT_PAST_LIMIT`) |
-| scan hit | broker `scan_outputs` | `SCAN_HIT` | outputs stay in R2; family names and counts only; issue |
+| scan hit | broker `scan_outputs` | `SCAN_HIT` | the outputs are NOT held: teardown purges the box prefix in R2 like any box (the files may hold the very value that hit, and a round closes only when nothing of ours is left). The issue lists each family and its count (names and counts only); to find the file and line, re-run the box. |
 | token not proven 404 | `teardown.revoke` | `REVOKE_NOT_PROVEN` | nothing fetched; box KEPT |
 | Cloudflare sweep not clean (for example D1 unreadable) | broker sweep read | `CF_NOT_CLEAN`, with `detail=<words>` on the kept line | KEPT |
 | deadline passed | `collect.run_collect` | `DEADLINE` | teardown without reading the box; row "deadline" |
