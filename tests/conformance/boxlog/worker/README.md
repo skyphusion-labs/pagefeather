@@ -12,7 +12,7 @@ Run the checks from this directory: `npm ci --ignore-scripts && npm run typechec
 The most one stem can write in 24 hours is a product of repo constants, so it is a fixed number:
 12 requests per 60 s x 1440 minutes = 17280 requests; x 50 lines; x (240 bytes of line + 84 bytes of event envelope).
 
-    BYTE_CEILING_24H = 279936000
+    BYTE_CEILING_24H = 279072000
 
 That is 0.28 GB per stem per day, about $0.07 at the Workers Logs price of $0.25 per GB ingested (Cloudflare Observability
 pricing, read 2026-12-19; the first 50 GB a month are inside the Workers Paid allowance). The envelope is the size of the

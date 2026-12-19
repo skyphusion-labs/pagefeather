@@ -16,7 +16,7 @@ import contract as C  # noqa: E402
 
 W = os.path.join(HERE, "worker")
 PROD_ACCOUNT_PREFIX = "fabcb25d"
-ALLOWED_TOP = {"name", "main", "compatibility_date", "account_id", "workers_dev", "observability", "kv_namespaces", "ratelimits"}
+ALLOWED_TOP = {"name", "main", "compatibility_date", "account_id", "workers_dev", "tail_consumers", "streaming_tail_consumers", "logpush", "observability", "kv_namespaces", "ratelimits"}
 FAILS = []
 
 
@@ -42,25 +42,27 @@ def toml_problems(text):
         bad.append("account-id-not-the-conformance-account")
     if PROD_ACCOUNT_PREFIX in text:
         bad.append("production-account-named")
-    for k in ("routes", "route", "zone_id", "custom_domain", "services", "tail_consumers", "logpush", "vars", "define", "triggers", "env"):
+    for k in ("routes", "route", "zone_id", "custom_domain", "services", "vars", "define", "triggers", "env"):
         if k in t:
             bad.append("forbidden-key-" + k)
     if set(t) - ALLOWED_TOP:
         bad.append("key-outside-the-allowed-set")
     if t.get("name") != C.SCRIPT:
         bad.append("script-name")
+    if t.get("tail_consumers") != [] or t.get("streaming_tail_consumers") != [] or t.get("logpush") is not False:
+        bad.append("tail-or-logpush-not-explicitly-off")
     if t.get("workers_dev") is not True:
         bad.append("workers-dev-not-true")
     kv = t.get("kv_namespaces", [])
     if len(kv) != 1 or kv[0].get("binding") != "BOXLOG_LIVE" or kv[0].get("id") != C.KV_NAMESPACE_ID or set(kv[0]) != {"binding", "id"}:
         bad.append("kv-binding")
     rl = t.get("ratelimits", [])
-    if len(rl) != 1 or rl[0].get("name") != "BOXLOG_RATE" or rl[0].get("simple") != {"limit": C.RATE_LIMIT, "period": C.RATE_PERIOD}:
+    if len(rl) != 1 or rl[0].get("name") != "BOXLOG_RATE" or rl[0].get("simple") != {"limit": C.RATE_LIMIT, "period": C.RATE_PERIOD} or rl[0].get("namespace_id") != "3322":
         bad.append("ratelimit-binding")
     obs = t.get("observability", {})
     if obs.get("enabled") is not True or obs.get("logs", {}).get("invocation_logs") is not False or obs.get("logs", {}).get("enabled") is not True:
         bad.append("invocation-logs-not-false")
-    if set(obs) - {"enabled", "head_sampling_rate", "logs"} or set(obs.get("logs", {})) - {"enabled", "head_sampling_rate", "invocation_logs", "persist"}:
+    if set(obs) - {"enabled", "head_sampling_rate", "logs", "traces"} or obs.get("traces") != {"enabled": False} or set(obs.get("logs", {})) - {"enabled", "head_sampling_rate", "invocation_logs", "persist"}:
         bad.append("observability-extra-key (a destination or export)")
     if re.search(r"^\s*\[\[?(?!kv_namespaces|ratelimits|observability)[a-z_.]+\]\]?", text, re.M):
         bad.append("table-outside-the-allowed-set")
@@ -92,7 +94,7 @@ def source_problems(src):
 
 
 def n7_problems(readme):
-    envelope = len(json.dumps({"k": "boxline", "stem": "cq0000p-b01", "run": "run000000000000", "seq": C.SEQ_MAX + C.MAX_LINES - 1, "line": ""}, separators=(",", ":")))
+    envelope = len(json.dumps({"k": "boxline", "stem": "cq0000p-b01", "run": "run000000000000", "seq": C.SEQ_MAX, "line": ""}, separators=(",", ":")))
     per_day = C.RATE_LIMIT * (86400 // C.RATE_PERIOD) * C.MAX_LINES * (C.MAX_LINE + envelope)
     m = re.search(r"^\s+BYTE_CEILING_24H = (\d+)$", readme, re.M)
     return [] if m and int(m.group(1)) == per_day else ["byte-ceiling-differs-from-the-constants (computed %d)" % per_day]
@@ -123,13 +125,17 @@ mutations = {
     "forbidden-key-routes": ("workers_dev = true", 'workers_dev = true\nroutes = ["x.example.com/*"]'),
     "forbidden-key-route": ("workers_dev = true", 'workers_dev = true\nroute = "x.example.com/*"'),
     "forbidden-key-services": ("[observability]", '[[services]]\nbinding = "X"\nservice = "y"\n\n[observability]'),
-    "forbidden-key-tail_consumers": ("workers_dev = true", 'workers_dev = true\ntail_consumers = [{service = "x"}]'),
-    "forbidden-key-logpush": ("workers_dev = true", "workers_dev = true\nlogpush = true"),
+    "tail-or-logpush-not-explicitly-off": ("tail_consumers = []", 'tail_consumers = [{service = "x"}]'),
     "forbidden-key-vars": ("workers_dev = true", "workers_dev = true\nvars = { A = \"b\" }"),
     "key-outside-the-allowed-set": ("[observability]", '[[d1_databases]]\nbinding = "DB"\ndatabase_id = "x"\n\n[observability]'),
+    "tail-or-logpush-not-explicitly-off|streaming": ("streaming_tail_consumers = []", 'streaming_tail_consumers = [{service = "x"}]'),
+    "tail-or-logpush-not-explicitly-off|logpush on": ("logpush = false", "logpush = true"),
+    "tail-or-logpush-not-explicitly-off|logpush absent": ("logpush = false\n", ""),
+    "observability-extra-key (a destination or export)|traces on": ("[observability.traces]\nenabled = false", "[observability.traces]\nenabled = true"),
     "invocation-logs-not-false": ("invocation_logs = false", "invocation_logs = true"),
     "kv-binding": ("567fbbdcfcb641fcaa5c2d5cd7699356", "0" * 32),
     "ratelimit-binding": ("limit = 12", "limit = 120"),
+    "ratelimit-binding|namespace": ('namespace_id = "3322"', 'namespace_id = "3323"'),
     "workers-dev-not-true": ("workers_dev = true", "workers_dev = false"),
     "observability-extra-key (a destination or export)": ("persist = true", 'persist = true\ndestinations = ["x"]'),
     "production-account-named": ("# Account:", "# Account fabcb25d:"),
@@ -138,11 +144,11 @@ for rule, (a, b) in mutations.items():
     ok = a in toml
     check("mutation %s: the needle exists" % rule, ok)
     if ok:
-        check("mutation %s: the rule goes red" % rule, rule in toml_problems(toml.replace(a, b, 1)))
+        check("mutation %s: the rule goes red" % rule, rule.split("|")[0] in toml_problems(toml.replace(a, b, 1)))
 check("mutation: an extra binding in wrangler.toml with no Env entry goes red", env_problems(env_t, toml + '\n[[kv_namespaces]]\nbinding = "EXTRA"\nid = "x"\n') != [])
 check("mutation: a second console call goes red", source_problems(src.replace("return answer(500", "console.error(1); return answer(500", 1)) != [])
 check("mutation: a changed constant goes red", source_problems(src.replace("const MAX_LINES = 50;", "const MAX_LINES = 51;")) != [])
-check("mutation: a changed byte ceiling goes red", n7_problems(readme.replace("279936000", "279936001")) != [])
-check("mutation: a grown constant (rate 13) changes the computed ceiling", C.RATE_LIMIT * 2 != C.RATE_LIMIT and n7_problems(readme.replace("279936000", str(13 * 1440 * 50 * 324))) != [])
+check("mutation: a changed byte ceiling goes red", n7_problems(readme.replace("279072000", "279072001")) != [])
+check("mutation: a grown constant (rate 13) changes the computed ceiling", C.RATE_LIMIT * 2 != C.RATE_LIMIT and n7_problems(readme.replace("279072000", str(13 * 1440 * 50 * 323))) != [])
 print("\n%s: %d failed" % ("FAILED" if FAILS else "all passed", len(FAILS)))
 sys.exit(1 if FAILS else 0)

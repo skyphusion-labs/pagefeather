@@ -68,14 +68,22 @@ test("N5 (2): a missing or malformed bearer is 401 and never reaches the ratelim
   }
 });
 
-test("N5 (3): over the rate is 429, keyed by the stem, before the KV read", async () => {
+test("N5 (3): the registry is read and compared BEFORE the ratelimit; a wrong bearer never spends the stem's budget", async () => {
+  for (const [opts, e] of [[{ auth: "Bearer " + "c".repeat(64) }, env()], [{}, env({ rec: null })], [{}, env({ raw: "not json" })]]) {
+    await refused(req(good, opts), 401, e);
+    assert.equal(e.calls.rate.length, 0);
+    assert.equal(e.calls.kv.length, 1);
+  }
+});
+
+test("N5 (4): over the rate is 429 for a caller that holds the bearer, keyed by the stem, after the KV read", async () => {
   const e = env({ rate: false });
   await refused(req(good), 429, e);
   assert.deepEqual(e.calls.rate, [{ key: S }]);
-  assert.equal(e.calls.kv.length, 0);
+  assert.equal(e.calls.kv.length, 1);
 });
 
-test("N5 (4): an unknown stem, a wrong bearer and a malformed record are 401 with the SAME body as a bad shape", async () => {
+test("N5 (3b): an unknown stem, a wrong bearer and a malformed record are 401 with the SAME body as a bad shape", async () => {
   const shape = (await refused(req(good, { auth: null }), 401)).text;
   const wrong = await refused(req(good, { auth: "Bearer " + "c".repeat(64) }), 401);
   const unknown = await refused(req(good), 401, env({ rec: null }));
@@ -111,10 +119,16 @@ test("N5 (7): one bad line refuses the whole batch with 400, and nothing is logg
 
 test("seq0 range edges and a 50 line batch are accepted", async () => {
   for (const seq0 of [0, 999999]) assert.equal((await run(req({ seq0, lines: ["a"] }))).res.status, 204);
-  const r = await run(req({ seq0: 999999, lines: Array.from({ length: 50 }, (_, i) => "line " + i) }));
+  const r = await run(req({ seq0: 999950, lines: Array.from({ length: 50 }, (_, i) => "line " + i) }));
   assert.equal(r.res.status, 204);
   assert.equal(r.logged.length, 50);
-  assert.equal(r.logged[49][1].seq, 1000048);
+  assert.equal(r.logged[49][1].seq, 999999);
+  // a batch that would run past SEQ_MAX is refused whole, and nothing is logged
+  for (const [seq0, n] of [[999999, 2], [999951, 50]]) {
+    if (seq0 + n - 1 <= 999999) continue;
+    const bad = await refused(req({ seq0, lines: Array.from({ length: n }, () => "line") }), 400);
+    assert.equal(bad.text, "bad request\n");
+  }
 });
 
 test("a thrown error is 500 with fixed text and ZERO console calls, and the error text is never echoed", async () => {

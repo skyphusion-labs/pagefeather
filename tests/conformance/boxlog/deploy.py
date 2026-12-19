@@ -4,13 +4,14 @@
 Run by the `boxlog-deploy` job of .github/workflows/conformance-start.yml, before the START job. That job holds ONE secret,
 CF_BOXLOG_DEPLOY_TOKEN, and nothing else. Steps: the secret through its pin (pins.load_secret), wrangler at the version of
 the Worker's own lockfile (installed by `npm ci --ignore-scripts`, called by path, never npx) builds a bundle with --dry-run, deploys,
-and the deployed script is read back and compared byte for byte with the bundle. The job result is ONE word on the step output
+the deployed script is read back and compared byte for byte with the bundle, and its settings are read back (N14: no tail consumer, no logpush, invocation logs off, exactly the two bindings). The job result is ONE word on the step output
 `result`: `ok` or `failed`. It never fails the job: a failed deploy means no stream for the round, never a stream through an old Worker (N4).
 The output holds no wrangler text, no API text and no value: only `result` and a fixed code on stdout.
 
   python3 -I tests/conformance/boxlog/deploy.py
 """
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -61,9 +62,40 @@ def run_wrangler(args, env):
 
 
 def wrangler_env(token, environ):
+    """The deploy env. token None is the dry-run build env: the build needs no credential (pf#3354)."""
     env = {k: environ[k] for k in ("PATH", "HOME", "TMPDIR", "RUNNER_TEMP") if environ.get(k)}
-    env.update({"CLOUDFLARE_API_TOKEN": token, "CLOUDFLARE_ACCOUNT_ID": C.ACCOUNT, "WRANGLER_SEND_METRICS": "false", "CI": "1", "NO_COLOR": "1"})
+    if token is not None:
+        env["CLOUDFLARE_API_TOKEN"] = token
+    env.update({"CLOUDFLARE_ACCOUNT_ID": C.ACCOUNT, "WRANGLER_SEND_METRICS": "false", "CI": "1", "NO_COLOR": "1"})
     return env
+
+
+def settings_problem(body):
+    """N14: the deployed Worker's settings, read back. None when clean, else a reason word. A tail consumer or a logpush left by an
+    older round would copy every boxline out of Workers Logs, and a bytes-only read-back cannot see either."""
+    try:
+        r = json.loads(body)["result"]
+    except (ValueError, KeyError, TypeError):
+        return "unreadable"
+    if not isinstance(r, dict):
+        return "unreadable"
+    for k in ("tail_consumers", "streaming_tail_consumers"):
+        if r.get(k) not in (None, []):
+            return k
+    if r.get("logpush") not in (None, False):
+        return "logpush"
+    logs = (r.get("observability") or {}).get("logs") or {}
+    if logs.get("invocation_logs") is not False:
+        return "invocation_logs"
+    want = {("kv_namespace", "BOXLOG_LIVE"), ("ratelimit", "BOXLOG_RATE")}
+    bindings = r.get("bindings")
+    if not isinstance(bindings, list) or not all(isinstance(b, dict) for b in bindings):
+        return "bindings"
+    if {(b.get("type"), b.get("name")) for b in bindings} != want or len(bindings) != len(want):
+        return "bindings"
+    if [b.get("namespace_id") for b in bindings if b.get("type") == "kv_namespace"] != [C.KV_NAMESPACE_ID]:
+        return "bindings"
+    return None
 
 
 def deploy(environ, wrangler=run_wrangler, get=http_get, pins_path=None, outdir=None):
@@ -74,7 +106,7 @@ def deploy(environ, wrangler=run_wrangler, get=http_get, pins_path=None, outdir=
         return "failed", "BOXLOG_DEPLOY_FAILED:pin"
     env = wrangler_env(token, environ)
     with tempfile.TemporaryDirectory(prefix="boxlog-dry-", dir=outdir) as out:
-        if wrangler(["deploy", "--dry-run", "--outdir", out], env) != 0:
+        if wrangler(["deploy", "--dry-run", "--outdir", out], wrangler_env(None, environ)) != 0:
             return "failed", "BOXLOG_DEPLOY_FAILED:build"
         try:
             with open(os.path.join(out, "index.js"), "rb") as fh:
@@ -88,6 +120,9 @@ def deploy(environ, wrangler=run_wrangler, get=http_get, pins_path=None, outdir=
         status, got = get("%s/accounts/%s/workers/scripts/%s/content/v2" % (API, C.ACCOUNT, C.SCRIPT), token)
     if status != 200 or hashlib.sha256(got).digest() != hashlib.sha256(want).digest():
         return "failed", "BOXLOG_DEPLOY_FAILED:readback"
+    status, body = get("%s/accounts/%s/workers/scripts/%s/settings" % (API, C.ACCOUNT, C.SCRIPT), token)
+    if status != 200 or settings_problem(body) is not None:
+        return "failed", "BOXLOG_DEPLOY_FAILED:settings"
     return "ok", "BOXLOG_DEPLOYED"
 
 

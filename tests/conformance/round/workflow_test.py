@@ -3,6 +3,7 @@
 
 A line-level reading (no YAML library: the CI step runs with the stdlib only). Each rule is also run against a MUTATED copy of the file to prove the rule can fail.
 """
+import json
 import os
 import re
 import sys
@@ -195,7 +196,17 @@ for rule, a, b in [(rule, a, b) for rule, (a, b) in mutations.items()] + job_mut
     if ok:
         check("mutation %s: the rule goes red" % rule, rule in problems(text.replace(a, b)))
 _pins = os.path.join(HERE, "secret_pins.json")
-if DEPLOY_SECRET not in open(_pins).read():
-    print("NOTE: %s has no pin in secret_pins.json yet: the lead adds it when the token is minted; until then the deploy job reports failed and the round streams nothing (N4)" % DEPLOY_SECRET)
+
+
+def pin_problems(text, pins):
+    """Every secret the workflow passes has a pin in secret_pins.json, the deploy token too (a missing pin must fail, not print a note)."""
+    names = set(re.findall(r"secrets\.([A-Z0-9_]+)", text)) - {"GITHUB_TOKEN"}
+    return ["no-pin-for-" + n for n in sorted(names) if not pins.get(n)]
+
+
+_pj = json.load(open(_pins))
+check("every secret the workflow passes has a pin, the deploy token included" + (": " + ", ".join(pin_problems(text, _pj)) if pin_problems(text, _pj) else ""), not pin_problems(text, _pj))
+check("mutation: the deploy token without its pin goes red", pin_problems(text, {k: v for k, v in _pj.items() if k != DEPLOY_SECRET}) == ["no-pin-for-" + DEPLOY_SECRET])
+check("mutation: a deploy token with an empty pin list goes red", pin_problems(text, dict(_pj, **{DEPLOY_SECRET: []})) == ["no-pin-for-" + DEPLOY_SECRET])
 print("\n%s: %d failed" % ("FAILED" if FAILS else "all passed", len(FAILS)))
 sys.exit(1 if FAILS else 0)

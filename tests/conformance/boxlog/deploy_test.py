@@ -27,8 +27,19 @@ def check(label, cond):
         FAILS.append(label)
 
 
+GOOD_SETTINGS = {"tail_consumers": [], "streaming_tail_consumers": [], "logpush": False, "observability": {"enabled": True, "logs": {"invocation_logs": False}},
+                 "bindings": [{"type": "kv_namespace", "name": "BOXLOG_LIVE", "namespace_id": D.C.KV_NAMESPACE_ID}, {"type": "ratelimit", "name": "BOXLOG_RATE", "namespace_id": "3322"}]}
+
+
+def with_(**kw):
+    d = json.loads(json.dumps(GOOD_SETTINGS))
+    d.update(kw)
+    return d
+
+
 class Fake:
-    def __init__(self, dry=0, dep=0, status=200, body=BUNDLE, write=True):
+    def __init__(self, dry=0, dep=0, status=200, body=BUNDLE, write=True, settings=None, sstatus=200):
+        self.settings, self.sstatus = GOOD_SETTINGS if settings is None else settings, sstatus
         self.calls, self.dry, self.dep, self.status, self.body, self.write, self.envs = [], dry, dep, status, body, write, []
 
     def wrangler(self, args, env):
@@ -42,6 +53,8 @@ class Fake:
 
     def get(self, url, token):
         self.calls.append(["GET", url])
+        if url.endswith("/settings"):
+            return self.sstatus, json.dumps({"result": self.settings}).encode()
         return self.status, self.body
 
 
@@ -49,12 +62,26 @@ def go(f, environ=None, pins_path=PINS):
     return D.deploy({"PATH": "/usr/bin", "HOME": "/h", D.SECRET: TOKEN} if environ is None else environ, f.wrangler, f.get, pins_path, TMP)
 
 
+def go_calls_last_is_settings():
+    x = Fake()
+    go(x)
+    return x.calls[-1][1].endswith("/workers/scripts/%s/settings" % D.C.SCRIPT)
+
+
 f = Fake()
 check("a good deploy reads back the same bytes: ok", go(f) == ("ok", "BOXLOG_DEPLOYED"))
 check("it builds, then deploys, then reads the script of the constant account and name",
-      [c[0:2] for c in f.calls][:2] == [["deploy", "--dry-run"], ["deploy"]] and f.calls[-1] == ["GET", "https://api.cloudflare.com/client/v4/accounts/%s/workers/scripts/%s/content/v2" % (D.C.ACCOUNT, D.C.SCRIPT)])
+      [c[0:2] for c in f.calls][:2] == [["deploy", "--dry-run"], ["deploy"]] and f.calls[-2] == ["GET", "https://api.cloudflare.com/client/v4/accounts/%s/workers/scripts/%s/content/v2" % (D.C.ACCOUNT, D.C.SCRIPT)])
+check("the dry-run build gets no token at all (pf#3354)", "CLOUDFLARE_API_TOKEN" not in f.envs[0] and f.envs[1].get("CLOUDFLARE_API_TOKEN") == TOKEN)
 check("wrangler gets the token and the constant account and no other secret-shaped variable",
       all(set(e) <= {"PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "WRANGLER_SEND_METRICS", "CI", "NO_COLOR"} and e["CLOUDFLARE_ACCOUNT_ID"] == D.C.ACCOUNT for e in f.envs))
+for label, st in (("a tail consumer left by an older round", with_(tail_consumers=[{"service": "x"}])), ("a streaming tail consumer", with_(streaming_tail_consumers=[{"service": "x"}])),
+                  ("logpush on", with_(logpush=True)), ("invocation logs on", with_(observability={"logs": {"invocation_logs": True}})), ("invocation logs not stated", with_(observability={})),
+                  ("an extra binding", with_(bindings=GOOD_SETTINGS["bindings"] + [{"type": "plain_text", "name": "X"}])), ("a missing binding", with_(bindings=GOOD_SETTINGS["bindings"][:1])),
+                  ("a KV binding to another namespace", with_(bindings=[dict(GOOD_SETTINGS["bindings"][0], namespace_id="0" * 32), GOOD_SETTINGS["bindings"][1]])), ("settings that are not a dict", "x")):
+    check("%s is failed at the settings step" % label, go(Fake(settings=st)) == ("failed", "BOXLOG_DEPLOY_FAILED:settings"))
+check("a settings read that is not 200 is failed at the settings step", go(Fake(sstatus=500)) == ("failed", "BOXLOG_DEPLOY_FAILED:settings"))
+check("settings are read after the script (the last call)", go_calls_last_is_settings())
 for label, fk, want in (("a build failure", Fake(dry=1), "build"), ("a missing bundle", Fake(write=False), "build"), ("a deploy failure", Fake(dep=1), "deploy"),
                         ("a read-back that is not 200", Fake(status=404), "readback"), ("a read-back of other bytes (an older Worker)", Fake(body=b"old"), "readback"),
                         ("a read-back of an empty body", Fake(body=b""), "readback")):

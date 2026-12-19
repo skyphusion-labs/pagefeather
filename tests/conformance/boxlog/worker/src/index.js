@@ -104,6 +104,7 @@ function parseBatch(bytes) {
   const { seq0, lines } = o;
   if (!Number.isInteger(seq0) || seq0 < 0 || seq0 > SEQ_MAX) return null;
   if (!Array.isArray(lines) || lines.length < 1 || lines.length > MAX_LINES) return null;
+  if (seq0 + lines.length - 1 > SEQ_MAX) return null;   // the reader takes seq 0..SEQ_MAX only (N11)
   for (const l of lines) if (!lineOk(l)) return null;
   return { seq0: /** @type {number} */ (seq0), lines: /** @type {string[]} */ (lines) };
 }
@@ -121,13 +122,13 @@ export default {
       // (2) bearer shape
       const m = BEARER_RE.exec(request.headers.get("authorization") ?? "");
       if (!m) return UNAUTH();
-      // (3) rate, by stem
-      const rate = await env.BOXLOG_RATE.limit({ key: stem });
-      if (!rate.success) return answer(429, "too many requests\n");
-      // (4) the registry: one read, constant-time compare of sha256(bearer) to h
+      // (3) the registry: one read, constant-time compare of sha256(bearer) to h
       const rec = parseRecord(await env.BOXLOG_LIVE.get("box:" + stem, "text"));
       const got = await sha256Hex(m[1]);
       if (rec === null || !equalConst(got, rec.h)) return UNAUTH();
+      // (4) rate, by stem, only for a caller that holds the bearer: a stranger who knows a stem cannot spend its budget (TM-BS1219 N5, modified)
+      const rate = await env.BOXLOG_RATE.limit({ key: stem });
+      if (!rate.success) return answer(429, "too many requests\n");
       // (5) body, hard cap
       const bytes = await readCapped(request);
       if (bytes === null) return answer(413, "too large\n");
