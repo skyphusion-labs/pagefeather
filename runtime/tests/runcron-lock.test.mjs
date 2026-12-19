@@ -96,7 +96,7 @@ function holdMode(code) {
 	const runCron = runCronFn >= 0 && runCronEnd > runCronFn ? code.slice(runCronFn, runCronEnd) : '';
 	const forwards = /\},\s*\{\s*held\s*\}\s*\);/.test(runCron);
 	const alarm = engineModuleSrc('alarm-driver');
-	const alarmPlain = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);') && !alarm.includes('{ held');
+	const alarmPlain = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, cronCtx);') && !alarm.includes('{ held');
 	if (explicit && forwards && alarmPlain) return 'explicit';
 	return 'unknown';
 }
@@ -198,7 +198,7 @@ function lockShape(code) {
 	const workerNests = code.includes('const workerRun = await withPhp(() => withRunCall(callId, () => handle(req, env, url, spikeOk, maxBody, ctx), Date.now() - lockT0)');
 
 	const alarm = engineModuleSrc('alarm-driver');
-	const alarmUntouched = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn } }, cronCtx);')
+	const alarmUntouched = alarm.includes('cr = await runCron(() => (rt.bootPromise ??= boot(cronOrigin)), cleanDue, mail, { frame: { env: this.env, sql, storage: this.ctx.storage, realTxn, ctx: this.ctx } }, cronCtx);')
 		&& !alarm.includes('runcronHoldsLock')
 		&& !alarm.includes('{ held')
 		&& !alarm.includes('withPhp(');

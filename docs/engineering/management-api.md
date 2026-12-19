@@ -49,11 +49,11 @@ Illustrative transport envelopes follow. These are proposed API shapes,
 not captured CLI output.
 
 ```json
-{"operationId":"example-id","state":"completed","cli":{"schema":1,"code":0,"ok":true,"command":"site status","result":{}}}
+{"operationId":"example-id","state":"completed","created":1,"updated":2,"result":{"code":0,"ok":true}}
 ```
 
 ```json
-{"error":{"kind":"permission_denied","message":"Action is not authorized"}}
+{"error":{"kind":"forbidden"}}
 ```
 
 The second response has HTTP 403 and no CLI result. A CLI refusal

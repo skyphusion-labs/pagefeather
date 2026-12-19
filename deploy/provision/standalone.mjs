@@ -625,6 +625,18 @@ function requireAbsent(own, a) {
 // spends them, so on Free (or an unknown plan, the safe side of the cap) both switches default OFF and no OC_KV namespace is made.
 // Paid is unchanged. OBJECT_CACHE and OBJECT_CACHE_L2 in the environment win over the default, each on its own; there is no new flag.
 const CACHE_SWITCH = /^(on|off)$/;
+// pagefeather#3212: the PACK_STORE default by plan, the CLI copy of deploy/deploy.sh's rule (deploy/lib/pack-store.sh; the message below is
+// that file's, word for word). Free or an unknown plan: on (the store is what lets WooCommerce activate under the fetch cap of 50, #3196).
+// Paid: not sent, as today (off). PACK_STORE in the environment, on or off, always wins. It rides the object cache notice; no new flag.
+export function packStoreDefault(state, env = {}) {
+  const v = env.PACK_STORE;
+  if (v !== undefined && v !== '' && !CACHE_SWITCH.test(v)) refuse(`PACK_STORE must be on, off or unset, not ${v}`);
+  if (v === 'on' || v === 'off') return { value: v, note: `PACK_STORE=${v} (from your environment)` };
+  if (state === 'paid') return { value: undefined, note: 'PACK_STORE is unchanged (off) on Workers Paid; PACK_STORE=on turns the pack store on and bills its storage' };
+  return { value: 'on', note: state === 'free'
+    ? 'PACK_STORE defaults on (the pack store lets WooCommerce activate under the Free fetch cap of 50; PACK_STORE=off turns it off)'
+    : 'PACK_STORE defaults on because the plan could not be read (the Free side, which can bill a Paid account for the stored packs; PACK_STORE=off turns it off)' };
+}
 export function objectCacheDefaults(state, env = {}) {
   for (const name of ['OBJECT_CACHE', 'OBJECT_CACHE_L2']) {
     const v = env[name];
@@ -639,15 +651,17 @@ export function objectCacheDefaults(state, env = {}) {
     + (state === 'paid' ? 'The plan read is Workers Paid: the defaults are unchanged.'
       : state === 'free' ? 'The plan read is Workers Free, whose KV allows 1,000 writes and 1,000 deletes a day and the object cache spends them, so it defaults off here (docs/guide/start-here.md).'
         : 'The plan could not be read, so the object cache defaults off, the safe side of the KV daily cap.');
-  return { cache, l2, line };
+  const ps = packStoreDefault(state, env);
+  return { cache, l2, packStore: ps.value, line: `${line} ${ps.note}.` };
 }
 
 // Applies the switches to a b-dosql binding set: the L2 var, the optional OBJECT_CACHE var, and no OC_KV binding when L2 is off.
-export function applyObjectCache(bindings, { cache, l2 }) {
-  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2')));
+export function applyObjectCache(bindings, { cache, l2, packStore }) {
+  let out = bindings.filter((b) => !(b.type === 'plain_text' && (b.name === 'OBJECT_CACHE' || b.name === 'OBJECT_CACHE_L2' || b.name === 'PACK_STORE')));
   if (l2 === 'off') out = out.filter((b) => !(b.type === 'kv_namespace' && b.name === 'OC_KV'));
   const vars = [{ type: 'plain_text', name: 'OBJECT_CACHE_L2', text: l2 }];
   if (cache) vars.unshift({ type: 'plain_text', name: 'OBJECT_CACHE', text: cache });
+  if (packStore) vars.push({ type: 'plain_text', name: 'PACK_STORE', text: packStore }); // #3212
   const at = out.findIndex((b) => b.type !== 'plain_text');
   out.splice(at < 0 ? out.length : at, 0, ...vars);
   return out;
@@ -1279,6 +1293,10 @@ async function removeCmd(ctx, a, io) {
   const latest = await ownership(ctx, name);
   requireOurs(latest, 'remove', name);
   if (nonce && !latest.tags.includes(retryTagPrefix + nonce)) refuse('The Worker retry tag changed during removal. Nothing was deleted.');
+  // pagefeather#3206: read the kind again. A Worker replaced or edited since the first read may now hold its database in the Durable Object.
+  const again = await activeVersionBindings(ctx, name, 'worker remove');
+  const kindNow = Array.isArray(again) ? kindOf(again) : null;
+  if (kindNow !== kind) refuse(`worker remove: ${name} changed while this command ran. It was kind ${kind}; its bindings now read as ${kindNow ? `kind ${kindNow}` : 'a kind that cannot be told'}. Nothing was deleted. Check the Worker (pagefeather worker status ${name}), then run worker remove again.`);
   if (a.report) {
     try {
       newRetryRecord(resolve(a.report), { version: 1, account: ctx.acct, name, kind,
