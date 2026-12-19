@@ -45,7 +45,9 @@ __stub() {
     save_rollback_tree) echo "no artifact (stub)"; return 1 ;;
     search_on) return 1 ;;
     use_recorded_inputs)
-      [ "${ENROLLED_TEST:-0}" != 1 ] || cp "$FIXTURE/previous.json" "$3/inputs.json"
+      if [ "${ENROLLED_TEST:-0}" = 1 ] || [ "${AUTO_MANIFEST_TEST:-0}" = 1 ]; then
+        cp "$FIXTURE/previous.json" "$3/inputs.json"
+      fi
       return 0 ;;
     record_build_inputs)
       [ "${ENROLLED_TEST:-0}" != 1 ] || {
@@ -56,7 +58,12 @@ __stub() {
       [ "${ENROLLED_TEST:-0}" != 1 ] || cp "$FIXTURE/settings.json" "$3/settings-rec.json"
       return $? ;;
     build_a|build_dosql)
-      mkdir -p "$APP/build"; echo 'export default "rebuilt-a-1";' > "$APP/build/build-id.js"; return 0 ;;
+      mkdir -p "$APP/build"; echo 'export default "rebuilt-a-1";' > "$APP/build/build-id.js"
+      if [ "${AUTO_MANIFEST_TEST:-0}" = 1 ]; then
+        printf '%s\n' 'import os; print(os.environ["CONTENT_ID_TEST"])' > "$APP/content-id.py"
+        echo 0 > "$APP/build/build-woo"
+      fi
+      return 0 ;;
     *) return 0 ;;
   esac
 }
@@ -97,7 +104,7 @@ run_case() {
   printf 'import sys\nopen("%s/calls", "a").write("dbsnapshot " + " ".join(sys.argv[1:]) + "\\n")\n' "$d" > "$d/snap"
   local benv=(); [ "$bld" = UNSET ] || benv=("BUILD=$bld")
   env -u BUILD -u BUILD_ID ${benv[@]+"${benv[@]}"} ${ienv[@]+"${ienv[@]}"} APP="$d/app" WR="$d/wr" WFP_SNAPSHOT="$d/snap" CALLS="$d/calls" KIND_TEST="$kind" NAMESPACE=ns WFP="$WFP" WDIR="$d/w" \
-    bash -c 'mkdir -p "$WDIR"; . "'"$T"'/h-common.sh"; update_one_inner shop; echo "RC=$?"' > "$d/out" 2>&1
+    bash -c 'mkdir -p "$WDIR"; . "'"$T"'/h-common.sh"; if [ "${AUTO_MANIFEST_TEST:-0}" = 1 ]; then . "$AUTO_FUNCTIONS"; fi; update_one_inner shop; echo "RC=$?"' > "$d/out" 2>&1
   [ -z "${DBG:-}" ] || { echo "--- $kind $v $bld"; cat "$d/out" "$d/calls"; }
   OUT=$(cat "$d/out"); rc=$(sed -n 's/^RC=//p' "$d/out" | tail -1); CALLS_TXT=$(cat "$d/calls")
   [ -f "$d/deployed" ] && DEPLOYED=1 || DEPLOYED=0
@@ -158,9 +165,20 @@ build0_all_check "$1" 2> /dev/null; echo $?' x "$2"
 run_all_script() {  # run_all_script <BUILD value or UNSET> <arg>: sets rc and OUT of the real script, and STUBBED=1 when a step past the check ran
   local d s benv=(); d=$(mktemp -d -p "$T"); mkdir -p "$d/bin"; printf '#!/bin/sh\necho "TERRAFORM STUB $*" >&2\nexit 99\n' > "$d/bin/terraform"; chmod +x "$d/bin/terraform"
   [ "$1" = UNSET ] || benv=("BUILD=$1")
-  s="$WFP/.b0-site-$$"; cp "$SITE" "$s"
+  # Use an isolated deploy tree so an existing backend override cannot affect
+  # this local test. Link read-only dependencies and leave Terraform state empty.
+  mkdir -p "$d/deploy/wfp/terraform/shared"
+  local item
+  for item in "$WFP/../"*; do
+    [ "$(basename "$item")" = wfp ] || ln -s "$item" "$d/deploy/$(basename "$item")"
+  done
+  for item in "$WFP/"*; do
+    [ "$(basename "$item")" = terraform ] || ln -s "$item" "$d/deploy/wfp/$(basename "$item")"
+  done
+  cp "$SITE" "$d/deploy/wfp/site-test"
+  s="$d/deploy/wfp/site-test"
   env -u BUILD ${benv[@]+"${benv[@]}"} PATH="$d/bin:$PATH" ACCOUNT_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa CLOUDFLARE_API_TOKEN=x WFP_STATE=local bash "$s" update "$2" > "$d/out" 2>&1; rc=$?
-  rm -f "$s"; OUT=$(cat "$d/out"); STUBBED=0; grep -q 'TERRAFORM STUB' "$d/out" && STUBBED=1
+  OUT=$(cat "$d/out"); STUBBED=0; grep -q 'TERRAFORM STUB' "$d/out" && STUBBED=1
 }
 run_all_cases() {
   echo "update --all and BUILD=0"
@@ -230,6 +248,8 @@ echo "== cases on $SITE"
 run_cases
 run_all_cases
 enrolled_case
+. "$HERE/manifest-update-cases.sh"
+auto_manifest_case
 if [ "${1:-}" = --cases ]; then
   [ "$fails" = 0 ] && { echo "all cases pass"; exit 0; } || { echo "$fails case(s) FAIL"; exit 1; }
 fi
