@@ -2102,6 +2102,8 @@ jobs:
         run: |
           node deploy/onboard/tests/hyperdrive-test.mjs
           node deploy/onboard/tests/onboard-test.mjs
+          # pagefeather#3122: the planetscale spend and TLS-upgrade guards (#3111, #3112, #3119, #3121, #3123); 9 mutants, each red.
+          bash deploy/onboard/tests/onboard-mutations.sh
           node deploy/onboard/tests/child-env-test.mjs
           node deploy/onboard/tests/preflight-test.mjs
       - name: Licence tarballs are read from a local directory, and a missing one names the row (issue #604)

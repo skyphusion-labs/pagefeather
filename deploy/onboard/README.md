@@ -302,6 +302,12 @@ name, local by default.
     node deploy/onboard/tests/hyperdrive-test.mjs
     node deploy/onboard/tests/onboard-test.mjs
     node deploy/onboard/tests/preflight-test.mjs
+    bash deploy/onboard/tests/onboard-mutations.sh   # CI runs it (ci-rest-b2)
+
+`onboard-mutations.sh` breaks each `onboard planetscale` spend and TLS-upgrade guard in a copy (the #3111 and #3121
+`HYPERDRIVE_ID` refusals, the `--name`/`--out` value rule, the create host checks of #3112 and #3119, the upgrade
+`PS_REGION` and moved-host checks, the `psUpgradePlacement` host check) and fails unless `onboard-test.mjs` goes red for
+every one (pagefeather#3122).
 
 All are offline: a fake CF fetch and a fake CLI runner drive every provider
 path, so no network, no `az`, no `pscale`, no `terraform`, no spend. They assert
