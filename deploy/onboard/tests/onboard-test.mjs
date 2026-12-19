@@ -1289,6 +1289,52 @@ await ok('#3111: planetscale with HYPERDRIVE_ID and no --tls-upgrade stops befor
   return true;
 });
 
+// ---- pagefeather#3121: an empty HYPERDRIVE_ID, or --name/--out that takes the next flag, never reaches the billed create ----
+await ok('#3121 reproduction: env -i PATH HYPERDRIVE_ID= onboard.mjs planetscale --name wp-x --dry-run exits 2, says HYPERDRIVE_ID is empty, prints no create plan', () => {
+  const r = spawnSync(process.execPath, [join(repoRoot, 'deploy/onboard/onboard.mjs'), 'planetscale', '--name', 'wp-x', '--dry-run'],
+    { env: { PATH: process.env.PATH, HYPERDRIVE_ID: '' }, encoding: 'utf8' });
+  return r.status === 2 && /HYPERDRIVE_ID is set but empty/.test(r.stderr) && !/pscale database\+password create/.test(r.stdout + r.stderr) && r.stdout.trim() === '';
+});
+await ok('#3121: planetscale with HYPERDRIVE_ID set but empty stops before any request: zero fetch calls and zero pscale calls, real run and --dry-run, with or without --tls-upgrade', async () => {
+  for (const dryRun of [false, true]) {
+    for (const tlsUpgrade of [false, true]) {
+      const f = fakeFetch(cfHandler), run = psRun();
+      let e = null;
+      try { await onboard('planetscale', { ...makeIo({ env: { HYPERDRIVE_ID: '', PSCALE_ORG: 'org', PS_DB_NAME: 'wp-site' }, fetchImpl: f, run, dryRun }), tlsUpgrade }); } catch (x) { e = x; }
+      if (!e || f.calls.length !== 0 || run.calls.length !== 0) return false;
+      // without the flag it is the #3121 refusal (exit 2); with it the existing --tls-upgrade rule stops the run, as before
+      if (!tlsUpgrade && (e.exitCode !== 2 || !/HYPERDRIVE_ID is set but empty/.test(e.message))) return false;
+      if (tlsUpgrade && !/needs the azure or planetscale provider and HYPERDRIVE_ID/.test(e.message)) return false;
+    }
+  }
+  return true;
+});
+await ok('#3121 reproduction: env -i PATH onboard.mjs planetscale --dry-run --name wp-x --out --tls-upgrade exits 2 and prints no create plan', () => {
+  const r = spawnSync(process.execPath, [join(repoRoot, 'deploy/onboard/onboard.mjs'), 'planetscale', '--dry-run', '--name', 'wp-x', '--out', '--tls-upgrade'],
+    { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+  return r.status === 2 && /--out needs a value/.test(r.stderr) && !/pscale database\+password create/.test(r.stdout + r.stderr) && r.stdout.trim() === '';
+});
+await ok('#3121: --name and --out refuse a missing value or a value that starts with -- (exit 2), and a parsed --out --tls-upgrade run makes zero fetch calls and zero pscale calls', async () => {
+  const cases = [['--name'], ['--name', '--tls-upgrade'], ['--name', '--dry-run'], ['--out'], ['--out', '--tls-upgrade'], ['--out', '--dry-run'], ['--name', 'wp-x', '--out']];
+  for (const tail of cases) {
+    let e = null;
+    try { parseArgs(['planetscale', ...tail]); } catch (x) { e = x; }
+    if (!e || e.exitCode !== 2 || !/(--name|--out) needs a value/.test(e.message)) return false;
+  }
+  // A real run (fake fetch, fake runner) driven by what parseArgs returns: the flag is never lost into --out, so no create.
+  // It runs in a temp directory, so a regression that took the create path writes its --out file there, not in the repo.
+  const f = fakeFetch(cfHandler), run = psRun();
+  const cwd = process.cwd(), dir = await mkdtemp(join(tmpdir(), 'pf-3121-'));
+  process.chdir(dir);
+  try {
+    const { opts } = parseArgs(['planetscale', '--name', 'wp-x', '--out', '--tls-upgrade']);
+    await onboard('planetscale', { ...makeIo({ env: { PSCALE_ORG: 'org', PS_DB_NAME: 'wp-site' }, fetchImpl: f, run, name: opts.name, out: opts.out }), tlsUpgrade: Boolean(opts.tlsUpgrade) });
+  } catch { /* the refusal */ } finally { process.chdir(cwd); await rm(dir, { recursive: true, force: true }); }
+  // the accepted forms still parse
+  const good = parseArgs(['planetscale', '--name', 'wp-x', '--out', 'onboard.env']).opts;
+  return f.calls.length === 0 && run.calls.length === 0 && good.name === 'wp-x' && good.out === 'onboard.env';
+});
+
 // ---- pagefeather#3112: the upgrade PLACEMENT comes from the existing config host; one host rule for create and upgrade ----
 const EU_HOST = 'eu-west.connect.psdb.cloud';
 const psUpEnvIo = (fetchImpl, env, out) => ({ ...makeIo({ env: { HYPERDRIVE_ID: UP_ID, ...env }, fetchImpl, run: psRun(), out }), tlsUpgrade: true });
