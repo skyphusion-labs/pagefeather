@@ -58,6 +58,8 @@ function makeCf(init = {}) {
       }
     }
     if (path === `${A}/workers/scripts` && method === 'GET') {
+      // pagefeather#3214: scriptsListDeniedOnce answers the first plain list read after a version read with 403 code 10000 (the others-read of worker remove).
+      if (st.scriptsListDeniedOnce && !query && st.calls.some((c) => c.includes('/versions/'))) { st.scriptsListDeniedOnce = false; return bad(403, 10000); }
       if (st.listFail && !query) return bad(500, 10001);
       if (st.filterFail && query) return bad(500, 10001);
       const want = /tags=([^:]+):yes/.exec(query);
@@ -117,7 +119,11 @@ function makeCf(init = {}) {
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)/versions/v1$`).exec(path))) {
       if (st.unreadable && st.unreadable.includes(m[1])) return bad(500, 10001);
-      const s = st.scripts.get(m[1]); return okJ({ resources: { bindings: s.bindings || [] } });
+      const s = st.scripts.get(m[1]);
+      // pagefeather#3206: swapAfter { name, reads, bindings } answers other bindings once the name was read that many times.
+      st.verReads = st.verReads || {}; st.verReads[m[1]] = (st.verReads[m[1]] || 0) + 1;
+      if (st.swapAfter && st.swapAfter.name === m[1] && st.verReads[m[1]] > st.swapAfter.reads) return okJ({ resources: { bindings: st.swapAfter.bindings } });
+      return okJ({ resources: { bindings: s.bindings || [] } });
     }
     if ((m = new RegExp(`^${A}/workers/scripts/([^/]+)$`).exec(path))) {
       const n = m[1]; const s = st.scripts.get(n);
@@ -577,15 +583,47 @@ const putsOf = (st) => st.calls.filter((c) => c.startsWith('PUT ') || c.startsWi
   const free = makeCf({ plan: 'free' }); await go(['add', '--kind', 'wp', 'blog'], free);
   ok('Free keeps the SQLite Durable Object, the bucket, the DO binding and the page cache config', free.scripts.get('blog').meta.migrations.new_sqlite_classes[0] === 'PhpRuntime' && free.buckets.has('pf-sa-blog-media')
     && free.scripts.get('blog').meta.bindings.some((b) => b.type === 'durable_object_namespace') && JSON.stringify(free.scripts.get('blog').meta.cache) === JSON.stringify(paid.scripts.get('blog').meta.cache), JSON.stringify(free.scripts.get('blog').meta.cache));
-  ok('Paid binds exactly the old set plus nothing: the only difference to Free is the two switches and OC_KV',
-    JSON.stringify(free.scripts.get('blog').meta.bindings.filter((b) => !['OBJECT_CACHE', 'OBJECT_CACHE_L2', 'OC_KV'].includes(b.name)).map((b) => b.name).filter((n) => !/^(WP_SALT|SPIKE_TOKEN)$/.test(n)))
-      === JSON.stringify(paid.scripts.get('blog').meta.bindings.filter((b) => !['OBJECT_CACHE', 'OBJECT_CACHE_L2', 'OC_KV'].includes(b.name)).map((b) => b.name).filter((n) => !/^(WP_SALT|SPIKE_TOKEN)$/.test(n))));
+  ok('Paid binds exactly the old set plus nothing: the only difference to Free is the two switches, OC_KV and PACK_STORE',
+    JSON.stringify(free.scripts.get('blog').meta.bindings.filter((b) => !['OBJECT_CACHE', 'OBJECT_CACHE_L2', 'OC_KV', 'PACK_STORE'].includes(b.name)).map((b) => b.name).filter((n) => !/^(WP_SALT|SPIKE_TOKEN)$/.test(n)))
+      === JSON.stringify(paid.scripts.get('blog').meta.bindings.filter((b) => !['OBJECT_CACHE', 'OBJECT_CACHE_L2', 'OC_KV', 'PACK_STORE'].includes(b.name)).map((b) => b.name).filter((n) => !/^(WP_SALT|SPIKE_TOKEN)$/.test(n))));
   const badv = makeCf({ plan: 'free' });
   const rb = await go(['add', '--kind', 'wp', 'blog'], badv, { env: { ...baseEnv, OBJECT_CACHE_L2: 'maybe' } });
   ok('a value that is not on or off is refused before any write', rb.code === 2 && /OBJECT_CACHE_L2 must be on or off/.test(rb.err) && badv.writes().length === 0, `${rb.code} ${rb.err}`);
   // a Free site has no OC_KV: remove leaves nothing behind and exits 0
   const rem = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], free);
   ok('a Free site (no OC_KV) is removed whole: Worker and bucket deleted, exit 0', rem.code === 0 && !free.scripts.has('blog') && !free.buckets.has('pf-sa-blog-media') && !/LEFT BEHIND/.test(rem.err), `${rem.code} ${rem.err}`);
+}
+
+// ---- pagefeather#3212: PACK_STORE defaults on for Free or an unknown plan, unchanged on Paid; the environment wins; a bad value is refused before a write
+{
+  const packOf = (st) => st.scripts.get('blog')?.meta.bindings.find((b) => b.type === 'plain_text' && b.name === 'PACK_STORE')?.text;
+  const cases = [
+    // [label, plan, env, PACK_STORE, note]
+    ['Free', 'free', {}, 'on', /PACK_STORE defaults on \(the pack store lets WooCommerce activate/],
+    ['an unknown plan', 'weird', {}, 'on', /PACK_STORE defaults on because the plan could not be read/],
+    ['Paid', 'paid', {}, undefined, /PACK_STORE is unchanged \(off\) on Workers Paid/],
+    ['Free with PACK_STORE=off in the environment', 'free', { PACK_STORE: 'off' }, 'off', /PACK_STORE=off \(from your environment\)/],
+    ['an unknown plan with PACK_STORE=off in the environment', 'weird', { PACK_STORE: 'off' }, 'off', /PACK_STORE=off \(from your environment\)/],
+    ['Paid with PACK_STORE=on in the environment', 'paid', { PACK_STORE: 'on' }, 'on', /PACK_STORE=on \(from your environment\)/],
+  ];
+  for (const [label, plan, extraEnv, want, note] of cases) {
+    const st = makeCf({ plan });
+    const r = await go(['add', '--kind', 'wp', 'blog'], st, { env: { ...baseEnv, ...extraEnv } });
+    ok(`add --kind wp on ${label}: PACK_STORE=${want ?? '(not sent)'}, said in the one notice line`, r.code === 0 && st.scripts.has('blog') && packOf(st) === want && note.test(r.err) && r.err.split('\n').filter((l) => /^worker add: object cache/.test(l)).length === 1,
+      `${r.code} ${r.thrown && r.thrown.message} ${r.err} pack=${packOf(st)}`);
+  }
+  for (const bad of ['maybe', 'ON', '1']) {
+    const st = makeCf({ plan: 'free' });
+    const r = await go(['add', '--kind', 'wp', 'blog'], st, { env: { ...baseEnv, PACK_STORE: bad } });
+    ok(`add --kind wp with PACK_STORE=${bad}: refused (exit 2) before any write, the probe included, the variable named`, r.code === 2 && st.writes().length === 0 && st.scripts.size === 0 && r.err.includes(`PACK_STORE must be on, off or unset, not ${bad}`), `${r.code} ${r.err} ${st.writes().length}`);
+  }
+  // The text is deploy/lib/pack-store.sh's (pagefeather#3216), word for word; that file is not on this branch, so the exact line is pinned here.
+  const exact = makeCf({ plan: 'free' });
+  const re = await go(['add', '--kind', 'wp', 'blog'], exact, { env: { ...baseEnv, PACK_STORE: 'maybe' } });
+  ok('the refusal line is exactly "PACK_STORE must be on, off or unset, not maybe"', re.err.split('\n').some((l) => l.replace(/^[^:]*: ?/, '') === 'PACK_STORE must be on, off or unset, not maybe' || l === 'PACK_STORE must be on, off or unset, not maybe'), re.err);
+  const pv = makeCf({ plan: 'free' });
+  const rp = await go(['preview', 'add', '--kind', 'wp', 'blog'], pv, { env: { ...baseEnv, PACK_STORE: 'maybe' } });
+  ok('preview add --kind wp with PACK_STORE=maybe is refused too, before any request', rp.code === 2 && pv.calls.length === 0 && /PACK_STORE must be on, off or unset, not maybe/.test(rp.err) && pv.writes().length === 0, `${rp.code} ${rp.err}`);
 }
 
 // ---- the admin password goes to a new file (mode 600), never to stdout or stderr
@@ -1470,6 +1508,52 @@ for (const [kind, inventory] of [
       r.code === 3 && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && !deletes(cf).some((c) => c.includes('/r2/') || c.includes('/storage/kv/'))
       && /could not be read/.test(r.err), `${r.code} ${r.err}`);
   }
+}
+
+// pagefeather#3214: a list that could not be read is named (which list, the HTTP status, the Cloudflare code, the token permission to
+// grant). The behavior is unchanged: the bucket and the KV namespace are kept, exit 3.
+{
+  const kvId = 'kv' + '1'.padStart(30, '0');
+  const cases = [
+    ['the Workers scripts list', { scriptsListDeniedOnce: true }, /the Workers scripts list could not be read \(HTTP 403, Cloudflare code 10000\)/, /Workers Scripts Read/],
+    ['the dispatch namespaces list', { dispatchAnswer: { status: 403, code: 10000 } }, /dispatch namespaces list could not be read \(HTTP 403, Cloudflare code 10000\)/, /Workers Scripts Read/],
+    ['the dispatch namespaces list (a 500)', { dispatchAnswer: { status: 500, code: 10001 } }, /dispatch namespaces list could not be read \(HTTP 500, Cloudflare code 10001\)/, /Workers Scripts Read/],
+    ['the Pages projects list', { pagesDenied: true }, /the Pages projects list could not be read \(HTTP 403, Cloudflare code 10000\)/, /"Pages Read"/],
+  ];
+  for (const [label, init, shape, grant] of cases) {
+    const cf = makeCf(init); seed(cf, 'blog', [sa.TAG], [...WP, { type: 'kv_namespace', name: 'OC_KV', namespace_id: kvId }]);
+    cf.buckets.add('pf-sa-blog-media'); cf.kvs.set(kvId, 'pf-sa-blog-oc');
+    const r = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], cf);
+    ok(`${label} unread: kept, exit 3, and the message names the list, the status, the code and the permission`,
+      r.code === 3 && cf.buckets.has('pf-sa-blog-media') && cf.kvs.has(kvId) && shape.test(r.err) && grant.test(r.err), `${r.code} ${r.err}`);
+  }
+  const pagesDeployed = makeCf({ pages: [{ deployment_configs: {}, latest_deployment: { id: 'd' } }] });
+  seed(pagesDeployed, 'blog', [sa.TAG], WP); pagesDeployed.buckets.add('pf-sa-blog-media');
+  const rp = await go(['remove', 'blog', '--delete-data', '--confirm', 'blog'], pagesDeployed);
+  ok('a Pages project with deployments is named as the reason sharing cannot be ruled out',
+    rp.code === 3 && pagesDeployed.buckets.has('pf-sa-blog-media') && /Pages project has deployments/.test(rp.err), `${rp.code} ${rp.err}`);
+}
+
+// pagefeather#3206: the kind is read again right before the DELETE. A name that turns into another kind between the two reads is refused,
+// exit 2, nothing deleted, and nothing is sent after the first read of the kind changed.
+{
+  const HDB = [{ type: 'hyperdrive', name: 'HYPERDRIVE', id: HD }];
+  const flips = [
+    ['an approach A site that becomes a kind wp Worker (--keep-data)', A, WP, ['remove', 'mystore', '--keep-data'], 'mystore'],
+    ['a kind wp Worker that becomes approach A (--delete-data)', WP, A, ['remove', 'blog', '--delete-data', '--confirm', 'blog'], 'blog'],
+    ['an approach A site whose Hyperdrive binding is replaced by a PhpRuntime and a Hyperdrive binding (no kind)', A, [...WP, ...HDB], ['remove', 'mystore', '--keep-data'], 'mystore'],
+  ];
+  for (const [label, before, after, argv, name] of flips) {
+    const cf = makeCf({ swapAfter: { name, reads: 1, bindings: after } });
+    seed(cf, name, [sa.TAG], before);
+    const r = await go(argv, cf);
+    ok(`worker remove refuses ${label} between the reads: exit 2, no DELETE, names the change`,
+      r.code === 2 && deletes(cf).length === 0 && /changed|kind/.test(r.err) && /Nothing was deleted/.test(r.err), `${r.code} ${r.err}`);
+  }
+  const same = makeCf();
+  seed(same, 'mystore', [sa.TAG], A);
+  const rs = await go(['remove', 'mystore', '--keep-data'], same);
+  ok('worker remove still deletes when the kind is the same on the second read', !/changed/.test(rs.err) && deletes(same).some((c) => c.includes('/workers/scripts/mystore')), `${rs.code} ${rs.err}`);
 }
 
 // The explicit retry file scopes resource names to a single add and survives a refusal before upload.

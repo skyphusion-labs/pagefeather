@@ -40,6 +40,32 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(len(result["manifest"]["packages"]), 3)
         self.assertEqual(result["revision"], digest(result["manifest"]))
 
+    def test_plugin_add_and_theme_update_share_one_candidate(self):
+        base = fixture()
+        original = copy.deepcopy(base)
+        added = dict(package("plugin", "beta"), sha256="b" * 64)
+        updated = dict(package("theme", "child", parent="parent"),
+                       version="2", sha256="c" * 64)
+        result = plan(base, digest(base), [updated, added])
+        self.assertEqual(base, original)
+        self.assertEqual(result["base_revision"], digest(base))
+        self.assertEqual(result["revision"], digest(result["manifest"]))
+        self.assertNotEqual(result["revision"], result["base_revision"])
+        self.assertNotIn(result["revision"], (added["sha256"], updated["sha256"]))
+        self.assertEqual(result["changes"], [
+            dict(kind="plugin", slug="beta", action="add"),
+            dict(kind="theme", slug="child", action="update")])
+        stored = {(p["kind"], p["slug"]): p for p in result["manifest"]["packages"]}
+        self.assertEqual(stored["plugin", "beta"], added)
+        self.assertEqual(stored["theme", "child"], updated)
+        self.assertEqual(stored["plugin", "alpha"], base["packages"][0])
+        self.assertEqual(stored["theme", "parent"], base["packages"][1])
+        for key in ("settings", "database", "build_inputs", "engine", "base_release"):
+            self.assertEqual(result["manifest"][key], base[key])
+        self.assertEqual(set(result), {"base_revision", "revision", "manifest", "changes"})
+        with self.assertRaisesRegex(ValueError, "stale"):
+            plan(result["manifest"], result["base_revision"], [added])
+
     def test_record_roundtrip(self):
         inputs = dict(PLUGINS="alpha", THEMES="child parent", IMPORT_PLUGINS="",
                       IMPORT_THEMES="", IMPORT_MU_PLUGINS="", WOO_ACTIVE="1",
