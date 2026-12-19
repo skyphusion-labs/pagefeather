@@ -39,7 +39,7 @@ call() {
   local method=$1 route=$2 data=${3-}
   local args=()
   if [ -n "$data" ]; then args=(-d "$data"); fi
-  status=$(curl -q -sS -b "$jar" -X "$method" -H "x-spike-token: local-spike-token" -H "X-WP-Nonce: $nonce" -H 'Content-Type: application/json' "${args[@]}" -D "$PERSIST_TO/response-headers" -o "$result" -w '%{http_code}' "$base/?rest_route=/wp/v2/plugins$route")
+  status=$(curl -q -sS -b "$jar" -X "$method" -H "x-spike-token: local-spike-token" -H "X-WP-Nonce: $nonce" -H 'Content-Type: application/json' ${args[@]+"${args[@]}"} -D "$PERSIST_TO/response-headers" -o "$result" -w '%{http_code}' "$base/?rest_route=/wp/v2/plugins$route")  # gitleaks:allow (the fixed local-dev spike token of this runner, public in the repo)
 }
 expect() {
   if [ "$status" = "$1" ]; then

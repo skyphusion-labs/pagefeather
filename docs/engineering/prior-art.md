@@ -39,7 +39,14 @@ Repository: [saadkamal/monpress](https://github.com/saadkamal/monpress). GPL-2.0
 
 It publishes no WooCommerce, conformance or load figures. Its memory figure (64 MiB of WebAssembly memory through 9 wp-admin screens) is for core and Twenty Twenty-Five only.
 
-Issues that take its ideas: #3176 (packs in Durable Object storage), #3177 (one request at a time, one commit), #3178 (migration plugin), #3179 (credentials on a cross-origin redirect), #3180 (the #2779 pilot gaps). Any code we copy keeps its copyright notice. Thank you, MonPress.
+What we took, and the state of each (2026-12-19):
+- #3179, credentials on a cross-origin redirect: taken. PR #3187 keeps an allow list of headers on a cross-origin hop.
+- #3176, packs in Durable Object storage: taken, behind a default-off `PACK_STORE` switch. PR #3193.
+- #3177, one request at a time and one commit: compared, not taken. We already serialize PHP, and one transaction per request is not possible on our database path. See the [results run](../results/runs/3177-commit-model.md).
+- #3178, the migration plugin: designed. The build is a later sprint.
+- #3180, the #2779 pilot gaps: researched. A no-go is recommended to Conrad, and #458 stays in effect. See the [results run](../results/runs/3180-plugin-store-cost.md).
+
+Any code we copy keeps its copyright notice. Thank you, MonPress.
 
 ## EmDash
 

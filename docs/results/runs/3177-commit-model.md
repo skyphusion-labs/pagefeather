@@ -1,0 +1,7 @@
+## #3177 MonPress commit model against the b-dosql write path (sprint mp1219)
+
+Run 2026-12-19 UTC on a local workerd. No Cloudflare account was used. The write path read is main `f0a90fff937e59ea5d2fb29f96f52b077f72e747`. MonPress was read as data at commit `17088c0` through the GitHub API (`src/site.ts`, `src/file-store.ts`); nothing of it was cloned or run. The full comparison is the [#3177 comment](https://github.com/skyphusion-labs/pagefeather/issues/3177#issuecomment-7865716262).
+
+| Id | Plan | Date (UTC) | Wrangler | Command | Result |
+| --- | --- | --- | --- | --- | --- |
+| #3177 commit model and transaction probe | local workerd only | 2026-12-19 | 4.107.0 | Read MonPress `17088c0` `src/site.ts` and `src/file-store.ts` as data, and the b-dosql write path at main `f0a90fff937e`. `node --test runtime/tests/php-lock.test.mjs runtime/tests/undo-log.test.mjs` (97 pass, 0 fail). A transaction probe: a Durable Object with SQLite on `wrangler dev --local` ran `BEGIN`, `transactionSync` with a sync callback, a sync throw, an async callback, and an async callback that throws. | PHP already runs one unit at a time per site on b-dosql. A b-dosql lost write is a whole request lost and reported, except after a commit point or a failed recovery. `BEGIN` is refused. `transactionSync` with an async callback commits at its first return and does not roll back a later throw, so one transaction per request cannot be built on our database path. No load run: no second build was made. A strict one-at-a-time build is a no-go. |

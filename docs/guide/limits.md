@@ -310,6 +310,14 @@ oEmbed of the site's own posts and pages is NOT a self-fetch: core resolves it i
 
 **Measured so far:** the decision path only, in `tests/url-details-self-test.php` (23 checks) and `tests/self-fetch.test.mjs`. 16 mutants of the guards each turn one of them red. The live proof on `cf759hw` (pool off) and the two gb navigation specs ("can update page link to a new page link" and "Focus management when using the navigation link appender") are on #1157.
 
+## Outbound HTTP from PHP: redirects and private addresses (#3179, PR #3187)
+
+PHP's outbound HTTP follows redirects in the Worker. PR #3187 changed three things, and each has a limit.
+
+- **A cross-origin redirect drops most headers.** A hop to another scheme, host or port keeps only `accept`, `accept-language`, `user-agent` and, while the body goes, `content-type`. Cookies, `authorization` and every other header are dropped, and they do not come back on a later hop. WordPress's own HTTP library (Requests) re-sends all request headers on a redirect, so a plugin that relies on a custom header surviving a cross-origin redirect will see it missing. This is the intended change.
+- **A DNS check for a public address cannot pin the address that is used.** When a caller sets `reject_unsafe_urls`, each hop's host must resolve to a public address. The Worker then calls `fetch()`, which looks the host up again and picks its own address. Between the two lookups the answer can change. The check refuses most private targets. It does not prove which address `fetch()` connects to, and Workers gives no way to pin it.
+- **Cloudflare's own outbound protection is the second layer.** This is from the Cloudflare documentation, not a measurement on our Worker: [Outbound fetch() IP protections](https://developers.cloudflare.com/workers/runtime-apis/fetch/). A deployed Worker's `fetch()` returns 403 (error 1003) for a private, loopback or link-local IP literal. It returns 530 (error 1016) for a host that resolves to 0.0.0.0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, 255.255.255.255/32, ::1, fc00::/7 or fe80::/10. It returns 409 (error 1024) for a host that resolves to a Cloudflare-owned IP. We did not test this on a Cloudflare account, and the documented ranges are the only ones we rely on it for.
+
 ## A new tag added just before Publish can be lost when the site answers slowly (#1403)
 
 **What you see:** in the block editor, you type a NEW tag (one that does not exist yet), press Enter, and click Publish at once. The tag shows in the Tags box, but after a reload the post has no tag. The tag itself was created. Only the post did not get it.
@@ -485,6 +493,17 @@ What does not fit:
 Yoast SEO (67.94 MiB), All in One SEO (67.53 MiB) and Elementor (83.84 MiB) were over the 64 MiB Worker bundle limit, and SEOPress (63.05 MiB) was over the 62 MiB upload gate. Those figures were measured before remote packs (#279); not re-measured under the default remote packs (#634). Remote packs (SITE_REMOTE) became the default in #595.
 
 #1022 and #1253 are open. #1022 is the memory reset when `post-new.php` runs on a hot isolate. #1253 is the compiled-script set a cold boot opens.
+
+## A lost write on the built-in database is a whole request (#3177)
+
+On b-dosql PHP runs one unit of work at a time per site, so two requests never interleave their writes. When the isolate is reset in the middle of a request, the next isolate undoes that request's open frame. A lost write is therefore a whole request lost, and the client is told (an HTTP 500 with `x-write-loss`), not a half-saved request.
+
+It is not whole-or-nothing in three cases:
+- After a commit point. A DDL statement, a non-GET outbound HTTP call, or an R2 copy or delete closes the frame, and what ran before it is kept.
+- When recovery fails. The frame is then stranded and PHP is refused until a recovery works.
+- For R2 files. They are outside the Durable Object's transaction.
+
+One transaction for a whole request cannot be built on this path: `BEGIN` is refused and `transactionSync` cannot span the awaits of a request. This was measured on a local workerd (wrangler 4.107.0, 2026-12-19), with the write path read at main `f0a90fff937e`. See the [#3177 comment](https://github.com/skyphusion-labs/pagefeather/issues/3177#issuecomment-7865716262) and the [results run](../results/runs/3177-commit-model.md).
 
 ## Database move checks row counts (#2374)
 
