@@ -35,6 +35,9 @@ export function operationStore(db) {
     submit({ tenant, principal, site, key, request, requesterDigest = null }, now = Date.now()) {
       if (![tenant, principal, site, key, request].every(x => typeof x === 'string' && x.length > 0) ||
           key.length > 128 || request.length > 65536) throw new Error('Invalid submission');
+      try {
+        if (JSON.stringify(JSON.parse(request)) !== request) throw new Error();
+      } catch { throw new Error('Invalid canonical request'); }
       const action = requesterDigest === null ? null : requiredAction(request);
       if (requesterDigest !== null && (!action || typeof requesterDigest !== 'string' ||
           !/^[a-f0-9]{64}$/.test(requesterDigest))) throw new Error('Invalid authorized submission');

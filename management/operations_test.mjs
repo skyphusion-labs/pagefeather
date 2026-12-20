@@ -84,3 +84,21 @@ test('stored results exclude provider messages and arbitrary fields', () => {
     assert.deepEqual(JSON.parse(store.get('t', 's', id).result), { code: 1, ok: false, error: { kind: 'provider' } });
   } finally { db.close(); }
 });
+
+test('submission requires canonical JSON and binds retry credential', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const store = operationStore(db);
+    const input = { tenant: 't', principal: 'p', site: 's', key: 'k',
+      request: '{"command":"write"}', requesterDigest: 'a'.repeat(64) };
+    for (const request of ['{"command":"remove","command":"write"}',
+      '{"command":"\\u0077rite"}', '{ "command": "write" }', '{']) {
+      assert.throws(() => store.submit({ ...input, request }), /canonical request/);
+    }
+    const first = store.submit(input);
+    assert.equal(first.kind, 'accepted');
+    assert.equal(first.operation.required_action, 'sites.write');
+    assert.equal(store.submit(input).operation.id, first.operation.id);
+    assert.equal(store.submit({ ...input, requesterDigest: 'b'.repeat(64) }).kind, 'conflict');
+  } finally { db.close(); }
+});
