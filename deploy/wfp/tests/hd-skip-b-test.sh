@@ -20,14 +20,14 @@ hd_delete shop >/dev/null 2>&1; rc=$?
 ok "kind unknown or a, 403: hd_delete FAILS closed (rc $rc)" "$([ "$rc" != 0 ] && echo 1 || echo 0)"
 SITE_B_KNOWN=1
 out=$(hd_delete shop 2>&1); rc=$?
-ok "b-dosql known, 403: hd_delete passes and says it did not read (rc $rc)" "$([ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'not read' && echo 1 || echo 0)"
+ok "b-dosql known, 403: hd_delete passes and says it did not read (rc $rc)" "$([ "$rc" = 0 ] && grep -q 'not read' <<<"$out" && echo 1 || echo 0)"
 ok "b-dosql known, 403: no write was sent" "$([ "$WRITES" = 0 ] && echo 1 || echo 0)"
 LIST_CODE=500
 hd_delete shop >/dev/null 2>&1; rc=$?
 ok "b-dosql known, 500: still FAILS closed (rc $rc)" "$([ "$rc" != 0 ] && echo 1 || echo 0)"
 LIST_CODE=200
 out=$(hd_delete shop 2>&1); rc=$?
-ok "b-dosql known, list readable: it is read (rc $rc)" "$([ "$rc" = 0 ] && printf '%s' "$out" | grep -q ': none' && echo 1 || echo 0)"
+ok "b-dosql known, list readable: it is read (rc $rc)" "$([ "$rc" = 0 ] && grep -q ': none' <<<"$out" && echo 1 || echo 0)"
 hd_skip_b; rc=$?
 ok "readable list is never skipped (rc $rc)" "$([ "$rc" != 0 ] && echo 1 || echo 0)"
 [ "$fails" = 0 ] && echo "hd-skip-b: all checks pass" || echo "hd-skip-b: $fails failing check(s)"

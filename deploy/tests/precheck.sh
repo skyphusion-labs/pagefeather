@@ -57,6 +57,8 @@ check "Shell syntax" bash tests/ci/shell-syntax.sh
 check "JS syntax" bash tests/ci/js-syntax.sh
 check "No em or en dashes" bash tests/ci/no-em-en-dash-test.sh
 check "No em or en dashes" bash tests/ci/no-em-en-dash.sh
+check "No echo, printf or cat piped into grep -q under pipefail (#3405, #3401, #3386)" python3 -I tests/ci/pipe_grep_q_test.py
+check "No echo, printf or cat piped into grep -q under pipefail (#3405, #3401, #3386)" python3 -I tests/ci/pipe_grep_q.py
 check "Secret scan" bash tests/ci/secret-scan.sh
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links_test.py
 check "Docs links resolve (#1305, #1377)" python3 -I tests/ci/doc_links.py .

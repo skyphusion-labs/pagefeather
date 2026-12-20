@@ -191,7 +191,7 @@ mutant down-keeps-dispatcher down 's.replace("if [ \"$DISP_DELETE\" = 1 ]; then\
 mutant down-route-not-first down 's.replace("-target=cloudflare_workers_route.saas_dispatch", "-target=cloudflare_dns_record.saas_fallback", 1)'
 
 # 7: stage 1 always runs (the d8e3fbfd behavior: it fails on a pre-#1889 state)
-mutant stage-1-always up 's.replace("kv_namespace.sites\x27; then", "kv_namespace.nope\x27; then", 1)'
+mutant stage-1-always up 's.replace("kv_namespace.sites\x27 <<<\"$STATE_ADDRS\"; then", "kv_namespace.nope\x27 <<<\"$STATE_ADDRS\"; then", 1)'
 # 8: down does not settle the moves first
 mutant down-no-settle down 's.replace("shared_settle_moves || {", "true || {", 1)'
 # 9: an unreadable state reads as "no route" (N1)

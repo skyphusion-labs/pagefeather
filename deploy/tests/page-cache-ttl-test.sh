@@ -42,7 +42,7 @@ o=$(ru PAGE_CACHE_TTL=); ok "empty (site update's local -x of an unset setting):
 ok "0 (off): the line, once" "$([ "$(ru PAGE_CACHE_TTL=0 | grep -cxF 'PAGE_CACHE_TTL = "0"')" = 1 ] && echo 1 || echo 0)"
 ok "300: the line" "$([ "$(ru PAGE_CACHE_TTL=300 | grep -cxF 'PAGE_CACHE_TTL = "300"')" = 1 ] && echo 1 || echo 0)"
 for bad in -1 86401 abc 007; do ru PAGE_CACHE_TTL=$bad > /dev/null; ok "PAGE_CACHE_TTL=$bad: the render fails, named" "$([ $? != 0 ] && grep -q 'PAGE_CACHE_TTL must be an integer from 0 to 86400' "$T/ru.err" && echo 1 || echo 0)"; done
-ok "a recorded setting (lib.sh SITE_SETTINGS)" "$(env -i PATH="$PATH" HOME="$T" bash -c ". '$ROOT/deploy/wfp/lib.sh' >/dev/null 2>&1; echo \" \$SITE_SETTINGS \"" | grep -q ' PAGE_CACHE_TTL ' && echo 1 || echo 0)"
+ok "a recorded setting (lib.sh SITE_SETTINGS)" "$(grep -q ' PAGE_CACHE_TTL ' <<<"$(env -i PATH="$PATH" HOME="$T" bash -c ". '$ROOT/deploy/wfp/lib.sh' >/dev/null 2>&1; echo \" \$SITE_SETTINGS \"")" && echo 1 || echo 0)"
 ok "  site_settings.py SETTINGS and DROPPABLE_VARS" "$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import site_settings as s; print(int("PAGE_CACHE_TTL" in s.SETTINGS and "PAGE_CACHE_TTL" in s.DROPPABLE_VARS))' "$ROOT/deploy/wfp" 2>/dev/null)"
 echo "$fails failing case(s)"
 [ "$fails" = 0 ]

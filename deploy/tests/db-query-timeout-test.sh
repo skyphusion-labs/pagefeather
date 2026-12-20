@@ -98,7 +98,7 @@ ok "unset is not in the record" "$(printf '%s' "$U" | base64 -d | grep -q DB_QUE
 
 echo "5. deploy/wfp records it, keeps it, and refuses a drop"
 ok "SITE_SETTINGS, site_settings.py and the update local -x list it" "$(
-  (. "$WFP/lib.sh" >/dev/null 2>&1; echo " $SITE_SETTINGS ") | grep -q ' DB_QUERY_TIMEOUT_MS ' &&
+  grep -q ' DB_QUERY_TIMEOUT_MS ' <<<"$(. "$WFP/lib.sh" >/dev/null 2>&1; echo " $SITE_SETTINGS ")" &&
   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import site_settings as s; sys.exit(0 if "DB_QUERY_TIMEOUT_MS" in s.SETTINGS and "DB_QUERY_TIMEOUT_MS" in s.DROPPABLE_VARS and "DB_QUERY_TIMEOUT_MS" not in s.MEASUREMENT else 1)' "$WFP" &&
   grep -q 'DB_QUERY_TIMEOUT_MS="${DB_QUERY_TIMEOUT_MS:-}"' "$WFP/site" && echo 1 || echo 0
 )"

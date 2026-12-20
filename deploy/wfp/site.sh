@@ -77,7 +77,7 @@ ws_state() { # ws_state <site>
   local l
   if tfr site workspace select "$1" >/dev/null 2>&1; then return 0; fi
   l=$(list_sites) || return 2
-  if printf '%s\n' "$l" | grep -qx "$1"; then return 2; fi
+  if grep -qx "$1" <<<"$l"; then return 2; fi
   return 1
 }
 # The stop for answer 2: before the next delete, what this run removed, what is still up (read by name), how to run it again.

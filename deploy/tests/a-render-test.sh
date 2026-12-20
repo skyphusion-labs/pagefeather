@@ -270,7 +270,7 @@ render "$T/pbd.toml" VARIANT=b-dosql PURGE_BUDGET_BIND=1; rc=$?
 ok "#1339 b-dosql with PURGE_BUDGET_BIND=1 still binds it once (rc $rc)" "$([ $rc = 0 ] && [ "$(budgets "$T/pbd.toml")" = "$want" ] && echo 1 || echo 0)"
 # deploy.sh's decision: variant a and b-dosql ask budget.sh (purge_budget_decide); every other variant deploys without it.
 dline=$(grep -nE 'purge_budget_decide "deploy\.sh \$NAME"' "$ROOT/deploy/deploy.sh")
-ok "#1339 deploy.sh decides the purge budget for variant a and b-dosql, and only there" "$(printf '%s\n' "$dline" | grep -qE 'case "\$VARIANT" in a\|b-dosql\) purge_budget_decide "deploy\.sh \$NAME" ;; \*\) PURGE_BUDGET_BIND=0 ;; esac' && echo 1 || echo 0)"
+ok "#1339 deploy.sh decides the purge budget for variant a and b-dosql, and only there" "$(grep -qE 'case "\$VARIANT" in a\|b-dosql\) purge_budget_decide "deploy\.sh \$NAME" ;; \*\) PURGE_BUDGET_BIND=0 ;; esac' <<<"$dline" && echo 1 || echo 0)"
 # #1339 with #1319: deploy/wfp's kind a site uses this same render (RENDER_WFP=1), so it carries the binding too.
 render "$T/pbw1.toml" RENDER_WFP=1 RENDER_SCRIPT=site-pfa-render NAMESPACE=wp-wfp PURGE_BUDGET_BIND=1; rc=$?
 ok "#1339 the WfP kind a render (RENDER_WFP=1) with PURGE_BUDGET_BIND=1: exactly one PURGE_BUDGET binding (rc $rc)" "$([ $rc = 0 ] && [ "$(budgets "$T/pbw1.toml")" = "$want" ] && echo 1 || echo 0)"

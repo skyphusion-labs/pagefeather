@@ -14,10 +14,10 @@ run() { # run <env assignments...>: source local-creds.sh in a clean shell, prin
 }
 
 o=$(run SPIKE_TOKEN=realsitetoken123 ADMIN_PASSWORD=realsitepass456)
-ok "a caller's values are replaced by the local ones, for children too" "$(echo "$o" | grep -qx 'T=local-spike-token P=local-spike-password' && echo 1 || echo 0)"
-ok "the note names SPIKE_TOKEN" "$(echo "$o" | grep -q 'SPIKE_TOKEN' && echo 1 || echo 0)"
-ok "the note names ADMIN_PASSWORD" "$(echo "$o" | grep -q 'ADMIN_PASSWORD .*ignored\|ignored.*ADMIN_PASSWORD' && echo 1 || echo 0)"
-ok "no value is printed" "$(echo "$o" | grep -q 'realsitetoken123\|realsitepass456' && echo 0 || echo 1)"
+ok "a caller's values are replaced by the local ones, for children too" "$(grep -qx 'T=local-spike-token P=local-spike-password' <<<"$o" && echo 1 || echo 0)"
+ok "the note names SPIKE_TOKEN" "$(grep -q 'SPIKE_TOKEN' <<<"$o" && echo 1 || echo 0)"
+ok "the note names ADMIN_PASSWORD" "$(grep -q 'ADMIN_PASSWORD .*ignored\|ignored.*ADMIN_PASSWORD' <<<"$o" && echo 1 || echo 0)"
+ok "no value is printed" "$(grep -q 'realsitetoken123\|realsitepass456' <<<"$o" && echo 0 || echo 1)"
 
 o=$(run)
 ok "nothing set: the local values, no note" "$([ "$o" = 'T=local-spike-token P=local-spike-password' ] && echo 1 || echo 0)"

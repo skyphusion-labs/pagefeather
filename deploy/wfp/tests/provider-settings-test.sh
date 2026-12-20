@@ -162,19 +162,19 @@ echo "5. CANARY: no login in the rendered config, the secrets JSON, the record o
 render "$T/can.toml" a HYPERDRIVE_SQL_MODE="$PS_MODE" HYPERDRIVE_PROVIDER=planetscale OBJECT_CACHE_VERSIONS=0 MYSQL_PASSWORD="$CANARY" MYSQL_USER=canary-user MYSQL_HOST=h.example MYSQL_DATABASE=d
 envrun HYPERDRIVE_PROVIDER=planetscale HYPERDRIVE_SQL_MODE="$PS_MODE" OBJECT_CACHE_VERSIONS=0 MYSQL_PASSWORD="$CANARY" MYSQL_USER=canary-user python3 -I "$SS" env-json > "$T/can-rec.json"
 python3 -I "$WFP/config_hash.py" "$T/can.toml" > "$T/can.hash" 2>&1 || true
-ok "the canary is in none of: the config, the record, the hash output" "$(cat "$T/can.toml" "$T/can-rec.json" "$T/can.hash" | grep -q "$CANARY" && echo 0 || echo 1)"
+ok "the canary is in none of: the config, the record, the hash output" "$(grep -q "$CANARY" "$T/can.toml" "$T/can-rec.json" "$T/can.hash" && echo 0 || echo 1)"
 ok "MYSQL_PASSWORD, MYSQL_USER are not settings (no name in the record)" "$(grep -q 'MYSQL_' "$T/can-rec.json" && echo 0 || echo 1)"
 
 echo "6. provider_apply: the table, derived once, for add, update and deploy.sh"
 pa() { ( . "$ROOT/deploy/lib/provider.sh"; unset HYPERDRIVE_PROVIDER HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS; for a in "${@:2}"; do export "$a"; done; provider_apply "$1" >/dev/null 2>"$T/pa.err"; rc=$?; echo "rc=$rc mode=${HYPERDRIVE_SQL_MODE:-} ocv=${OBJECT_CACHE_VERSIONS:-} prov=${HYPERDRIVE_PROVIDER:-}" ); }
 export ROOT
 r=$(pa a HYPERDRIVE_PROVIDER=planetscale); ok "planetscale derives the mode and OCV=0 ($r)" "$([ "$r" = "rc=0 mode=$PS_MODE ocv=0 prov=planetscale" ] && echo 1 || echo 0)"
-r=$(pa a HYPERDRIVE_PROVIDER=planetscale OBJECT_CACHE_VERSIONS=1); ok "planetscale with OBJECT_CACHE_VERSIONS=1 is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
+r=$(pa a HYPERDRIVE_PROVIDER=planetscale OBJECT_CACHE_VERSIONS=1); ok "planetscale with OBJECT_CACHE_VERSIONS=1 is refused ($r)" "$(grep -q '^rc=2' <<<"$r" && echo 1 || echo 0)"
 r=$(pa a HYPERDRIVE_PROVIDER=planetscale OBJECT_CACHE_VERSIONS=0 HYPERDRIVE_SQL_MODE=STRICT_TRANS_TABLES); ok "a mode the run sets is kept ($r)" "$([ "$r" = "rc=0 mode=STRICT_TRANS_TABLES ocv=0 prov=planetscale" ] && echo 1 || echo 0)"
 r=$(pa a HYPERDRIVE_PROVIDER=azure); ok "azure: no mode, OCV untouched ($r)" "$([ "$r" = "rc=0 mode= ocv= prov=azure" ] && echo 1 || echo 0)"
-r=$(pa a HYPERDRIVE_PROVIDER=__proto__); ok "an unknown provider is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
-r=$(pa a HYPERDRIVE_SQL_MODE=NO_BACKSLASH_ESCAPES); ok "a bad mode with no provider is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
-r=$(pa b-dosql HYPERDRIVE_PROVIDER=planetscale); ok "b-dosql refuses the provider ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
+r=$(pa a HYPERDRIVE_PROVIDER=__proto__); ok "an unknown provider is refused ($r)" "$(grep -q '^rc=2' <<<"$r" && echo 1 || echo 0)"
+r=$(pa a HYPERDRIVE_SQL_MODE=NO_BACKSLASH_ESCAPES); ok "a bad mode with no provider is refused ($r)" "$(grep -q '^rc=2' <<<"$r" && echo 1 || echo 0)"
+r=$(pa b-dosql HYPERDRIVE_PROVIDER=planetscale); ok "b-dosql refuses the provider ($r)" "$(grep -q '^rc=2' <<<"$r" && echo 1 || echo 0)"
 r=$(pa b-dosql); ok "b-dosql with none of them is untouched ($r)" "$([ "$r" = "rc=0 mode= ocv= prov=" ] && echo 1 || echo 0)"
 
 echo "7. the dropcheck and the rollback"
@@ -310,18 +310,18 @@ echo "9. R1: a_adopt_resolve, hd_state and hd_delete (the API is a stub)"
   r=$(A ONBOARD_ENV="$T/o.env" MYSQL_PASSWORD="$CANARY")
   ok "adopt from the file: id, host, database, user and port read back; no login needed; the password is removed from the run ($r)" "$([ "$r" = "rc=0 id=$ID host=us-east.connect.psdb.cloud db=shop user=psuser port=3306 pw=gone mode=$PS_MODE prov=planetscale" ] && echo 1 || echo 0)"
   ok "the password is in no output line" "$(grep -q "$CANARY" "$T/ad.out" "$T/ad.err" && echo 0 || echo 1)"
-  r=$(A HYPERDRIVE_ID="$ID" HYPERDRIVE_PROVIDER=planetscale); ok "adopt from the environment id ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID " && echo 1 || echo 0)"
-  r=$(A); ok "no id and no file: nothing adopted, rc 0, the old MYSQL_* path ($r)" "$(printf '%s' "$r" | grep -q '^rc=0 id= ' && echo 1 || echo 0)"
+  r=$(A HYPERDRIVE_ID="$ID" HYPERDRIVE_PROVIDER=planetscale); ok "adopt from the environment id ($r)" "$(grep -q "^rc=0 id=$ID " <<<"$r" && echo 1 || echo 0)"
+  r=$(A); ok "no id and no file: nothing adopted, rc 0, the old MYSQL_* path ($r)" "$(grep -q '^rc=0 id= ' <<<"$r" && echo 1 || echo 0)"
   BODY=$(cfg false); r=$(A ONBOARD_ENV="$T/o.env")
-  ok "a config with query caching ON is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && echo 1 || echo 0)"
+  ok "a config with query caching ON is refused ($r)" "$(grep -q '^rc=2 id= ' <<<"$r" && echo 1 || echo 0)"
   BODY=$(cfg true); CODE=404; r=$(A ONBOARD_ENV="$T/o.env")
-  ok "a config that does not read back is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && echo 1 || echo 0)"
+  ok "a config that does not read back is refused ($r)" "$(grep -q '^rc=2 id= ' <<<"$r" && echo 1 || echo 0)"
   CODE=200
-  r=$(A ONBOARD_ENV="$T/o.env" MYSQL_HOST=other.example); ok "a MYSQL_HOST that differs from the config is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && echo 1 || echo 0)"
-  r=$(A ONBOARD_ENV="$T/o.env" HYPERDRIVE_SQL_MODE=NO_ZERO_DATE); ok "a mode that differs from the file's is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && echo 1 || echo 0)"
+  r=$(A ONBOARD_ENV="$T/o.env" MYSQL_HOST=other.example); ok "a MYSQL_HOST that differs from the config is refused ($r)" "$(grep -q '^rc=2 id= ' <<<"$r" && echo 1 || echo 0)"
+  r=$(A ONBOARD_ENV="$T/o.env" HYPERDRIVE_SQL_MODE=NO_ZERO_DATE); ok "a mode that differs from the file's is refused ($r)" "$(grep -q '^rc=2 id= ' <<<"$r" && echo 1 || echo 0)"
   printf 'HYPERDRIVE_ID=%s\nSQL_MODE=%s\n' "$ID" "$PS_MODE" > "$T/o-old.env"; chmod 600 "$T/o-old.env"
-  r=$(A ONBOARD_ENV="$T/o-old.env"); ok "a file with a mode and no provider is refused: OBJECT_CACHE_VERSIONS could not be derived ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id= ' && grep -q 'no PROVIDER' "$T/ad.err" && echo 1 || echo 0)"
-  r=$(A ONBOARD_ENV="$T/o-old.env" HYPERDRIVE_PROVIDER=planetscale); ok "...unless the run names the provider ($r)" "$(printf '%s' "$r" | grep -q '^rc=0 id=' && echo 1 || echo 0)"
+  r=$(A ONBOARD_ENV="$T/o-old.env"); ok "a file with a mode and no provider is refused: OBJECT_CACHE_VERSIONS could not be derived ($r)" "$(grep -q '^rc=2 id= ' <<<"$r" && grep -q 'no PROVIDER' "$T/ad.err" && echo 1 || echo 0)"
+  r=$(A ONBOARD_ENV="$T/o-old.env" HYPERDRIVE_PROVIDER=planetscale); ok "...unless the run names the provider ($r)" "$(grep -q '^rc=0 id=' <<<"$r" && echo 1 || echo 0)"
   # psi1205 (#1745): PLACEMENT from the onboard file when the run set none; the run's own wins; none anywhere stays empty
   P() { ( for a in "$@"; do export "$a"; done; a_adopt_resolve > "$T/pl.out" 2> "$T/pl.err"; echo "rc=$? placement=${PLACEMENT:-}" ); }
   BODY=$(cfg true)
@@ -367,7 +367,7 @@ ok "site add adopts BEFORE the inputs check, then applies the provider" "$(awk '
 ok "site add keeps the login out of the build: unset after the check, passed to hd_create only" "$(grep -q 'SITE_HD_PW=${MYSQL_PASSWORD:-}; unset MYSQL_PASSWORD' "$WFP/site" && grep -q 'SITE_HD_ID=$(MYSQL_PASSWORD=$SITE_HD_PW hd_create "$s")' "$WFP/site" && echo 1 || echo 0)"
 ok "an adopted add makes no config (hd_create is on the else branch only)" "$(awk '/if \[ -n "\$ADOPT_HD_ID" \]; then/{f=1} f&&/hd_readback "\$s" "\$SITE_HD_ID" adopted/{a=1} f&&/else/{e=1} f&&e&&/hd_create/{c=1} END{exit !(a&&c)}' "$WFP/site" && echo 1 || echo 0)"
 ok "site update applies the provider after the record is merged and before the render" "$(awk '/keep_settings "\$bucket"/{k=NR} /provider_apply "\$SITE_KIND"/{p=NR} /conformance_var "\$s"/{c=NR} END{exit !(k && p && c && k<p && p<c)}' "$WFP/site" && echo 1 || echo 0)"
-ok "SITE_SETTINGS (lib.sh), the update's local -x line (site) and SETTINGS (site_settings.py) all carry the three" "$(for k in HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER; do grep -q "SITE_SETTINGS=.*\b$k\b" "$WFP/lib.sh" && grep -q "$k=\"\${$k:-}\"" "$WFP/site" && grep -q "\"$k\"" "$SS" || echo bad; done | grep -q bad && echo 0 || echo 1)"
+ok "SITE_SETTINGS (lib.sh), the update's local -x line (site) and SETTINGS (site_settings.py) all carry the three" "$(grep -q bad <<<"$(for k in HYPERDRIVE_SQL_MODE OBJECT_CACHE_VERSIONS HYPERDRIVE_PROVIDER; do grep -q "SITE_SETTINGS=.*\b$k\b" "$WFP/lib.sh" && grep -q "$k=\"\${$k:-}\"" "$WFP/site" && grep -q "\"$k\"" "$SS" || echo bad; done)" && echo 0 || echo 1)"
 ok "HYPERDRIVE_SQL_MODE is in DROPPABLE_VARS" "$(python3 -I -c 'import sys; sys.dont_write_bytecode=True; sys.path.insert(0, sys.argv[1]); import site_settings as s; sys.exit(0 if "HYPERDRIVE_SQL_MODE" in s.DROPPABLE_VARS else 1)' "$WFP" && echo 1 || echo 0)"
 ok "deploy.sh runs provider_apply and has no [A-Za-z_,]* check left" "$(grep -q 'provider_apply a || exit 2' "$ROOT/deploy/deploy.sh" && ! grep -q 'A-Za-z_,\]\*' "$ROOT/deploy/deploy.sh" && echo 1 || echo 0)"
 ok "no door keeps the old [A-Za-z_,]* class for the mode (cli, server-config, aVars)" "$(grep -n 'A-Za-z_,\]\*' "$ROOT"/deploy/provision/cli.mjs "$ROOT"/deploy/provision/server-config.mjs "$ROOT"/deploy/provision/wp-site-config.mjs "$ROOT"/deploy/onboard/onboard.mjs | grep -v '^[^:]*:[0-9]*:\s*//' | grep -q . && echo 0 || echo 1)"
@@ -443,27 +443,27 @@ ok "the canary is in no output line of the add" "$(grep -q "$CANARY" "$T/n4.out"
   list_sites() { :; }  # #1786: no other site records anything (the workspaces are read before an adopt)
   nm() { printf '{"success":true,"result":{"id":"%s","name":"%s","origin":{"scheme":"mysql","host":"h.psdb.cloud","port":3306,"database":"shop","user":"psuser"},"caching":{"disabled":true}}}' "$ID" "$1"; }
   A7() { ADOPT_HD_ID=; ( ONBOARD_ENV="$T/o.env"; export ONBOARD_ENV; a_adopt_resolve "$1" >/dev/null 2>"$T/a7.err"; echo "rc=$? id=${ADOPT_HD_ID:-}" ); }
-  BODY=$(nm wp-wfp-other); r=$(A7 mine); ok "a config named wp-wfp-other is refused for site mine ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id=$' && grep -q 'belongs to another site' "$T/a7.err" && echo 1 || echo 0)"
-  BODY=$(nm wp-wfp-mine); r=$(A7 mine); ok "a config named wp-wfp-mine is the site's own: adopted ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
-  BODY=$(nm onboard-x); r=$(A7 mine); ok "a config with another name (onboard's) is adopted ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
-  BODY=$(nm wp-wfp-); r=$(A7 mine); ok "the bare prefix wp-wfp- is refused ($r)" "$(printf '%s' "$r" | grep -q '^rc=2' && echo 1 || echo 0)"
+  BODY=$(nm wp-wfp-other); r=$(A7 mine); ok "a config named wp-wfp-other is refused for site mine ($r)" "$(grep -q '^rc=2 id=$' <<<"$r" && grep -q 'belongs to another site' "$T/a7.err" && echo 1 || echo 0)"
+  BODY=$(nm wp-wfp-mine); r=$(A7 mine); ok "a config named wp-wfp-mine is the site's own: adopted ($r)" "$(grep -q "^rc=0 id=$ID" <<<"$r" && echo 1 || echo 0)"
+  BODY=$(nm onboard-x); r=$(A7 mine); ok "a config with another name (onboard's) is adopted ($r)" "$(grep -q "^rc=0 id=$ID" <<<"$r" && echo 1 || echo 0)"
+  BODY=$(nm wp-wfp-); r=$(A7 mine); ok "the bare prefix wp-wfp- is refused ($r)" "$(grep -q '^rc=2' <<<"$r" && echo 1 || echo 0)"
   # #1786: a config id another workspace records is not adopted (two sites on one login; a remove would delete the other's config)
   BODY=$(nm onboard-x)
   list_sites() { printf 'blog\nmine\nshop\n'; }
   hdj() { printf '{"hyperdrive_id":{"value":"%s"}}' "$1"; }
   tfr() { case "$TF_WORKSPACE" in blog) hdj "$ID2" ;; shop) hdj "$ID" ;; mine) hdj "$ID" ;; esac; }
-  r=$(A7 mine); ok "#1786 an id another workspace (shop) records is refused, naming it ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id=$' && grep -q 'already recorded by site shop' "$T/a7.err" && echo 1 || echo 0)"
+  r=$(A7 mine); ok "#1786 an id another workspace (shop) records is refused, naming it ($r)" "$(grep -q '^rc=2 id=$' <<<"$r" && grep -q 'already recorded by site shop' "$T/a7.err" && echo 1 || echo 0)"
   tfr() { case "$TF_WORKSPACE" in blog) hdj "$ID2" ;; shop) hdj "$ID2" ;; mine) hdj "$ID" ;; esac; }
-  r=$(A7 mine); ok "#1786 the site's OWN workspace recording the id is not a conflict (a re-add) ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
+  r=$(A7 mine); ok "#1786 the site's OWN workspace recording the id is not a conflict (a re-add) ($r)" "$(grep -q "^rc=0 id=$ID" <<<"$r" && echo 1 || echo 0)"
   # G1 (ernst): output -json is rc 0 for every honest none; a non-zero rc is a state that cannot be read: refused.
   tfr() { case "$TF_WORKSPACE" in shop) return 1 ;; *) hdj "$ID2" ;; esac; }
-  r=$(A7 mine); ok "#1786 a workspace whose state cannot be read (rc 1) is refused, fail closed ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id=$' && grep -q 'fail closed' "$T/a7.err" && echo 1 || echo 0)"
+  r=$(A7 mine); ok "#1786 a workspace whose state cannot be read (rc 1) is refused, fail closed ($r)" "$(grep -q '^rc=2 id=$' <<<"$r" && grep -q 'fail closed' "$T/a7.err" && echo 1 || echo 0)"
   tfr() { case "$TF_WORKSPACE" in shop) printf 'not json' ;; *) hdj "$ID2" ;; esac; }
-  r=$(A7 mine); ok "#1786 an answer that is not JSON is refused, fail closed ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id=$' && echo 1 || echo 0)"
+  r=$(A7 mine); ok "#1786 an answer that is not JSON is refused, fail closed ($r)" "$(grep -q '^rc=2 id=$' <<<"$r" && echo 1 || echo 0)"
   tfr() { case "$TF_WORKSPACE" in shop) printf '{"kind":{"value":"b"},"snapshot_token":{"value":"x"}}' ;; blog) printf '{}' ;; *) hdj "" ;; esac; }
-  r=$(A7 mine); ok "#1786 the honest none (outputs with no hyperdrive_id, an empty state, a kind b empty value) still adopts ($r)" "$(printf '%s' "$r" | grep -q "^rc=0 id=$ID" && echo 1 || echo 0)"
+  r=$(A7 mine); ok "#1786 the honest none (outputs with no hyperdrive_id, an empty state, a kind b empty value) still adopts ($r)" "$(grep -q "^rc=0 id=$ID" <<<"$r" && echo 1 || echo 0)"
   list_sites() { return 1; }
-  r=$(A7 mine); ok "#1786 workspaces that cannot be listed: refused, fail closed ($r)" "$(printf '%s' "$r" | grep -q '^rc=2 id=$' && grep -q 'fail closed' "$T/a7.err" && echo 1 || echo 0)"
+  r=$(A7 mine); ok "#1786 workspaces that cannot be listed: refused, fail closed ($r)" "$(grep -q '^rc=2 id=$' <<<"$r" && grep -q 'fail closed' "$T/a7.err" && echo 1 || echo 0)"
   # G2 (ernst): the REAL list_sites (lib.sh text), with a stub tfr. A failed `workspace list` is rc 1, never an empty list.
   eval "$(sed -n '/^list_sites() {/,/^}/p' "$WFP/lib.sh")"
   tfr() { case "$2" in init) return "${INIT_RC:-0}" ;; workspace) [ "${LIST_RC:-0}" = 0 ] || return 1; printf '%s' "$LIST_OUT" ;; esac; }

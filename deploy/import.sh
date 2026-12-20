@@ -105,7 +105,7 @@ esac
 # c1 phase 2 (VERIFY) runs no PHP. The pipe is read from a variable so grep -q cannot SIGPIPE php under pipefail.
 if [ -z "${VERIFY:-}" ]; then
   php_mods=$(php -m 2>/dev/null) || { echo "php (the CLI) is not installed or does not run: install php-cli and php-sqlite3 (Ubuntu or Debian), or Homebrew php (macOS)" >&2; exit 2; }
-  printf '%s\n' "$php_mods" | grep -qx pdo_sqlite || { echo "php has no pdo_sqlite extension, which import needs. Ubuntu or Debian: sudo apt-get install -y php-sqlite3. macOS: Homebrew php includes it. Check: php -m | grep -x pdo_sqlite" >&2; exit 2; }
+  grep -qx pdo_sqlite <<<"$php_mods" || { echo "php has no pdo_sqlite extension, which import needs. Ubuntu or Debian: sudo apt-get install -y php-sqlite3. macOS: Homebrew php includes it. Check: php -m | grep -x pdo_sqlite" >&2; exit 2; }
 fi
 
 : "${URL:?set URL to the site address that deploy.sh printed}"

@@ -32,7 +32,7 @@ sj "$T/a.json" "$tf"; ok "unset: no INVOICE_TOKEN in the secrets JSON" "$([ $? =
 sj "$T/b.json" "$tf" PDF_INVOICE=on; ok "on: INVOICE_TOKEN is the workspace's invoice_token" "$([ $? = 0 ] && python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("INVOICE_TOKEN") == "inv-1" and d["WP_SALT"] == "salt-1" else 1)' "$T/b.json" && echo 1 || echo 0)"
 ok "  and nothing is printed to stdout" "$([ ! -s "$T/sj.out" ] && echo 1 || echo 0)"
 sj "$T/c.json" "$tf_old" PDF_INVOICE=on; ok "on, but the workspace has no invoice_token: refused, named (a PDF with no link is not a pass)" "$([ $? != 0 ] && grep -q "has no invoice_token output" "$T/sj.err" && echo 1 || echo 0)"
-ok "PDF_INVOICE is a recorded setting (lib.sh SITE_SETTINGS)" "$(env -i PATH="$PATH" HOME="$T" bash -c ". '$LIB' >/dev/null 2>&1; echo \" \$SITE_SETTINGS \"" | grep -q ' PDF_INVOICE ' && echo 1 || echo 0)"
+ok "PDF_INVOICE is a recorded setting (lib.sh SITE_SETTINGS)" "$(grep -q ' PDF_INVOICE ' <<<"$(env -i PATH="$PATH" HOME="$T" bash -c ". '$LIB' >/dev/null 2>&1; echo \" \$SITE_SETTINGS \"")" && echo 1 || echo 0)"
 ok "  and site_settings.py SETTINGS" "$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import site_settings as s; print(int("PDF_INVOICE" in s.SETTINGS))' "$ROOT/deploy/wfp" 2>/dev/null)"
 ok "bindings.py allows the secret INVOICE_TOKEN and the binding type browser" "$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import bindings as b; print(int("INVOICE_TOKEN" in b.SECRETS_OK and "browser" in b.USER_OK))' "$ROOT/deploy/wfp" 2>/dev/null)"
 ok "the site workspace makes invoice_token and outputs it as sensitive" "$(python3 -I - "$ROOT/deploy/wfp/terraform/site/main.tf" <<'PY'

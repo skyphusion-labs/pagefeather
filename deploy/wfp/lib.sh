@@ -350,7 +350,7 @@ render_site_dispatcher() { # render_site_dispatcher <site> <kv namespace id> [cr
   t=$(snapshot_timeout_ms) || return 1
   if [ "${3:-}" = cron-only ]; then
     local r; r=$(render_dispatcher "$1" "$2") || return 1
-    printf '%s\n' "$r" | grep -qx 'workers_dev = true' || { echo "render_site_dispatcher: the template has no workers_dev = true line to turn off" >&2; return 1; }
+    grep -qx 'workers_dev = true' <<<"$r" || { echo "render_site_dispatcher: the template has no workers_dev = true line to turn off" >&2; return 1; }
     printf '%s\n' "$r" | sed 's/^workers_dev = true$/# Phase B cron-only copy (#533): no workers.dev and no route; it only runs the cron.\nworkers_dev = false/'
   else
     render_dispatcher "$1" "$2"
@@ -1133,7 +1133,7 @@ search_index_create() { # search_index_create <site> <marker>
   case "$c" in
     200|201) ;;
     409) echo "search index $n: the create answered 409, so the index exists and this run did not make it; refused" >&2; return 2 ;;
-    *) if printf '%s' "$b" | grep -qi 'already exist'; then echo "search index $n: the create answered $c (already exists), so this run did not make it; refused" >&2; return 2; fi
+    *) if grep -qi 'already exist' <<<"$b"; then echo "search index $n: the create answered $c (already exists), so this run did not make it; refused" >&2; return 2; fi
        echo "search index $n: create answered $c; stopping" >&2; return 1 ;;
   esac
   st=$(search_index_state "$1"); d=$(search_index_desc "$1") || d=""
@@ -1957,7 +1957,7 @@ site_footprint() { # site_footprint <name>
     local dout dcode
     dout=$(api GET "/workers/domains"); dcode=${dout##*$'\n'}
     if [ "$dcode" != 200 ]; then echo "domain unknown $dcode"
-    elif printf '%s\n' "${dout%$'\n'*}" | grep -q "\"$(site_key "$s")\""; then echo "domain yes"; else echo "domain no"; fi
+    elif grep -q "\"$(site_key "$s")\"" <<<"${dout%$'\n'*}"; then echo "domain yes"; else echo "domain no"; fi
     c=$(api_code GET "/workers/scripts/$(dispatcher_name "$s")")
     case "$c" in 200) echo "cron yes" ;; 404) echo "cron no" ;; *) echo "cron unknown $c" ;; esac
   else
@@ -2077,7 +2077,7 @@ site_vars() { # site_vars <site> <workers.dev subdomain> <kv id>
   REC_KIND=b-dosql; REC_STATE_LISTED=0; REC_HD_ID=""
   local sl
   if sl=$(tfr site state list 2>/dev/null); then REC_STATE_LISTED=1; fi
-  if printf '%s\n' "$sl" | grep -qxF 'cloudflare_workers_kv_namespace.oc[0]'; then
+  if grep -qxF 'cloudflare_workers_kv_namespace.oc[0]' <<<"$sl"; then
     REC_KIND=a
     local hd; hd=$(tfr site output -raw hyperdrive_id 2>/dev/null) || hd=""
     [[ "$hd" =~ ^[0-9a-f]{32}$ ]] || { echo "site_vars: a kind a site with no recorded Hyperdrive id; stopping" >&2; return 1; }
@@ -2309,7 +2309,7 @@ shared_settle_moves() {
   local addrs a
   addrs=$(shared_state_addrs) || return 2
   for a in $SAAS_OLD_ADDRS; do
-    if printf '%s\n' "$addrs" | grep -qx "$a"; then
+    if grep -qx "$a" <<<"$addrs"; then
       echo "  state: moving $a to $a[0] (made before #1889; the moved block does the same on the next apply)"
       tfr shared state mv "$a" "$a[0]" >/dev/null || return 2
     fi
