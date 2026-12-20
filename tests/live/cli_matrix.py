@@ -21,6 +21,15 @@ about itself (`writes`, `verb`), and it never finds a delete by a list of spelli
       (execute_delete) runs every delete-class write.
   N7  Render reads a closed set of fields and refuses a 32-hex string. Scan looks for staged secret values, their
       base64 and 32-hex strings in files.
+  N3  On the prod account (read from the frozen hash) edge setup and edge teardown --yes are refused.
+  N4  A cloudflare-wfp write on prod needs the header cr_zone, an OPEN CR issue, the zone id in WFP_SAAS_ZONE_ID, and an
+      allowlisted environment; a prod site write names its --edge; --domain is a subdomain of cr_zone.zone and
+      --cust-zone hashes to the cr_zone (cr_zone.repo is in skyphusion-labs).
+  N5  A Bunny add needs sqlite, or a planetscale-test labelled MySQL config. An --azure* flag is refused.
+  N6  --source is a clean git checkout at the header source_sha; the pagefeather tarball matches tarball_shasum.
+  N8  The case cwd and every path flag resolve (realpath) under the header scratch_root.
+  N10 An upstash-management credential runs only with --vantage lead; a QStash delete needs a schedule id of the ledger name
+      in its own run directory; PlanetScale delete variables need header hashes and a database that an add row of this run made.
   SM-19  The driver writes a `started` row for a write before it starts the child, and never truncates the out file.
 No environment value is ever written to the out file, the logs or the rendered table."""
 import argparse
@@ -30,13 +39,19 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
 
 # Frozen account hashes (sha256 of the lowercase 32-hex Cloudflare account id). The labels are for messages only.
+# The tables below are the grammar of this one CLI release (#3496). A run with another --version is refused until the
+# tables are read again for that release and this constant changes in the same pull request.
+GRAMMAR_VERSION = "0.7.1"
+
 FROZEN_ALLOWED = {
     "teststrummer": "5cfe31e3e5e6ff1e5a312bbd3847345284821c5c3d2624b411e608c65f88fce8",
     "testmackaye": "4f253fa0d5762336f46b8863a8a1f22d7acb3a4552f684150ef6c88c5dd732d8",
@@ -73,13 +88,32 @@ RUNDIR_EDGES = ("bunny", "azion", "fastedge", "wasmer")
 CF_EDGES = ("cloudflare", "cloudflare-wfp", "azion")  # an edge that takes a Cloudflare credential
 VALUE_FLAGS = ("--edge", "--db", "--attach", "--create", "--state", "--profile", "--cloudflare-token-file", "--confirm",
                "--name", "--report", "--zone-name", "--ledger", "--out", "--version", "--from", "--token-file",
-               "--admin-file", "--retry-file", "--placement", "--hyperdrive", "--domain", "--mode", "--cust-zone")
+               "--admin-file", "--retry-file", "--placement", "--hyperdrive", "--domain", "--mode", "--cust-zone",
+               "--kind", "--mysql-config", "--source", "--qstash-token-file", "--owner", "--admin-email", "--mysql-ca")
 BOOL_FLAGS = ("--preflight", "--json", "--yes", "--keep-data", "--delete-data", "--discard-database", "--discard-uploads",
               "--writes-paused", "--keep-source", "--resume", "--backup", "--dry-run", "--check", "--read-only", "--help",
-              "--dcv-delegation")
+              "--dcv-delegation", "--managed-mysql")
 DESTRUCTIVE_FLAGS = ("--yes", "--delete-data", "--keep-data", "--discard-database", "--discard-uploads")
 SENSITIVE_VALUE_FLAGS = ("--confirm", "--name", "--state", "--ledger", "--edge")
 READ, ADD, DELETE = "read", "add", "delete"
+# Flags whose value is a path the CLI writes or reads in the run. Each must resolve under the header scratch_root (N8).
+PATH_FLAGS = ("--state", "--out", "--token-file", "--admin-file", "--retry-file", "--report", "--ledger")
+SRC_SHA_RE = re.compile(r"[0-9a-f]{40}")
+TARBALL_RE = re.compile(r"[0-9a-f]{64}")
+ZONE_RE = re.compile(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?")
+OWNER_RE = re.compile(r"[a-z0-9-]{1,39}")
+LABEL_PS = "planetscale-test"
+LABEL_UPSTASH = "upstash-management"
+REPO_RE = re.compile(r"skyphusion-labs/[A-Za-z0-9_.-]{1,100}")
+CR_REPO_DEFAULT = "skyphusion-labs/pagefeather"
+# The QStash schedule ids that `bunny-jobs` makes in 0.7.1 are <ledger name>-wp-cron and <ledger name>-snapshot, and a
+# ledger name is pf-edge- and 16 hex characters (the CLI refuses any other ledger).
+SCHED_RE = re.compile(r"(pf-edge-[a-f0-9]{16})-(wp-cron|snapshot)")
+UPSTASH_MEMBER_OK = ("UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN")
+PS_VAR_RE = re.compile(r"DELETE_DATABASE|PSCALE_ORG|(PSCALE|PLANETSCALE)_[A-Z0-9_]*(DELETE|CONFIRM|ORG)[A-Z0-9_]*")
+WFP_VAR_RE = re.compile(r"WFP_[A-Z0-9_]*|WP_HOSTNAME")
+# The only names a prod WfP write may carry in its environment, besides the names that the header hashes (prod_env_sha256).
+PROD_ENV_OK = BASE_ENV + ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "WFP_SAAS_ZONE_ID")
 
 
 class FileRefused(Exception):
@@ -195,6 +229,10 @@ class Parsed:
         self.cf = cf
         self.flags = flags
         self.sens = sens
+        self.pos = []
+        self.cmd = None
+        self.tag = None
+        self.edge_flag = None
 
     def first(self, flag):
         v = self.flags.get(flag)
@@ -218,6 +256,8 @@ def scan_words(words):
             name, eq, inline = a.partition("=")
             if name in flags:
                 raise ParseError("flag %s is given twice" % name)
+            if name.lower().startswith("--azure"):
+                raise ParseError("an Azure fixture flag is refused (N5)")
             if name in VALUE_FLAGS:
                 if eq:
                     v = inline
@@ -247,6 +287,49 @@ def base_of(path):
 
 
 def classify(words):
+    """classify_core plus the facts the cell rules (N3 to N10) need: the positionals, the command word, and setup or
+    teardown as the CLI reads it."""
+    p = _classify(words)
+    flags, pos, _ = scan_words(words)
+    p.pos = pos
+    p.cmd = pos[0] if pos else None
+    tag = None
+    if pos and pos[0] == "edge" and len(pos) > 1:
+        tag = pos[1]
+    elif pos and pos[0] == "wfp" and len(pos) > 1 and pos[1] in ("setup", "teardown"):
+        tag = pos[1]
+    elif pos and pos[0] in RUNDIR_EDGES and len(pos) > 1 and pos[1] == "setup":
+        tag = "setup"
+    p.tag = tag
+    p.edge_flag = flags["--edge"][0] if "--edge" in flags else None
+    _scope_check(p)
+    return p
+
+
+def _scope_check(p):
+    """#3496: --preflight, --dry-run and --check make a command a read only where 0.7.1 has that path. Elsewhere the
+    CLI refuses the flag; the driver must not depend on that, so it refuses too."""
+    fl, pos, cmd = p.flags, p.pos, p.cmd
+    if "--preflight" in fl:
+        if cmd in ("site", "worker"):
+            ok_ = p.edge in ("cloudflare", "cloudflare-wfp")
+        elif cmd == "wfp" and len(pos) > 1 and pos[1] == "site":
+            ok_ = p.edge in ("cloudflare", "cloudflare-wfp")
+        elif cmd == "edge" or (cmd == "wfp" and len(pos) > 1 and pos[1] in ("setup", "teardown")):
+            ok_ = p.edge == "cloudflare-wfp"
+        elif cmd == "db":
+            ok_ = len(pos) >= 3 and pos[1] in ("create", "attach") and pos[2] in ("planetscale", "azure")
+        else:
+            ok_ = cmd == "preflight"
+        if not ok_:
+            raise ParseError("--preflight is a read only where 0.7.1 has a preflight path")
+    if "--dry-run" in fl and cmd not in ("db", "onboard"):
+        raise ParseError("--dry-run is accepted only by db and onboard")
+    if "--check" in fl and not (cmd == "onboard" and len(pos) > 1 and pos[1] in ("planetscale", "azure")):
+        raise ParseError("--check is accepted only by onboard planetscale and onboard azure")
+
+
+def _classify(words):
     """Read argv (without the leading word `pagefeather`) as the CLI does. Returns Parsed. Raises ParseError when argv is
     not in the closed grammar. Only the READ cases below are read-only; everything else is a write."""
     flags, pos, sens = scan_words(words)
@@ -410,7 +493,71 @@ def load_cases(path):
     accounts = doc.get("accounts", {})
     if not isinstance(accounts, dict):
         raise FileRefused("accounts must be an object of label to id")
-    return accounts, doc["cases"]
+    header = {k: doc[k] for k in ("scratch_root", "source_sha", "tarball_shasum", "cr_zone", "wasmer_owner", "prod_env_sha256",
+                                   "planetscale_org_sha256") if k in doc}
+    return accounts, doc["cases"], header
+
+
+def in_git_tree(path):
+    d = path
+    while True:
+        if os.path.exists(os.path.join(d, ".git")):
+            return True
+        up = os.path.dirname(d)
+        if up == d:
+            return False
+        d = up
+
+
+def validate_header(header):
+    """The header facts the cell rules need. Returns a normalised copy (scratch_root resolved with realpath)."""
+    out = {}
+    root = header.get("scratch_root")
+    if root is not None:
+        if not isinstance(root, str) or "${" in root or not os.path.isabs(os.path.expanduser(root)):
+            raise FileRefused("scratch_root must be an absolute path")
+        real = os.path.realpath(os.path.expanduser(root))
+        if real == os.sep or not os.path.isdir(real):
+            raise FileRefused("scratch_root must be an existing directory that is not /")
+        if in_git_tree(real):
+            raise FileRefused("scratch_root is inside a git work tree (N8)")
+        out["scratch_root"] = real
+    sh = header.get("source_sha")
+    if sh is not None:
+        if not isinstance(sh, str) or not SRC_SHA_RE.fullmatch(sh):
+            raise FileRefused("source_sha must be 40 lowercase hex characters")
+        out["source_sha"] = sh
+    ts = header.get("tarball_shasum")
+    if ts is not None:
+        if not isinstance(ts, str) or not TARBALL_RE.fullmatch(ts):
+            raise FileRefused("tarball_shasum must be a sha256 (64 lowercase hex characters)")
+        out["tarball_shasum"] = ts
+    cz = header.get("cr_zone")
+    if cz is not None:
+        base = {"zone", "issue", "zone_id_sha256"}
+        if not isinstance(cz, dict) or set(cz) not in (base, base | {"repo"}) or not isinstance(cz["zone"], str) \
+                or not ZONE_RE.fullmatch(cz["zone"]) or isinstance(cz["issue"], bool) or not isinstance(cz["issue"], int) \
+                or cz["issue"] < 1 or not isinstance(cz["zone_id_sha256"], str) or not TARBALL_RE.fullmatch(cz["zone_id_sha256"]) \
+                or ("repo" in cz and (not isinstance(cz["repo"], str) or not REPO_RE.fullmatch(cz["repo"]))):
+            raise FileRefused("cr_zone must be {zone: a DNS name, issue: a number, zone_id_sha256: 64 hex, repo: optional owner/name}")
+        out["cr_zone"] = cz
+    pe = header.get("prod_env_sha256")
+    if pe is not None:
+        if not isinstance(pe, dict) or not all(isinstance(k, str) and NAME_RE.fullmatch(k) and isinstance(v, str)
+                                               and TARBALL_RE.fullmatch(v) for k, v in pe.items()):
+            raise FileRefused("prod_env_sha256 must map variable names to sha256 values")
+        out["prod_env_sha256"] = pe
+    po = header.get("planetscale_org_sha256")
+    if po is not None:
+        if not isinstance(po, str) or not TARBALL_RE.fullmatch(po):
+            raise FileRefused("planetscale_org_sha256 must be a sha256 (64 lowercase hex characters)")
+        out["planetscale_org_sha256"] = po
+    wo = header.get("wasmer_owner")
+    if wo is not None:
+        if not isinstance(wo, str) or not OWNER_RE.fullmatch(wo):
+            raise FileRefused("wasmer_owner must match [a-z0-9-]{1,39}")
+        out["wasmer_owner"] = wo
+    return out
 
 
 def check_accounts(accounts):
@@ -432,7 +579,279 @@ def env_file_paths(case):
     return out
 
 
-def check_write(case, p, raw_argv):
+def is_prod(accounts, label):
+    """Prod is read from the frozen hash of the id, never from the label the header gives it."""
+    aid = accounts.get(label) if label is not None else None
+    return isinstance(aid, str) and "prod" in ALLOWED_HASHES and sha(aid) == ALLOWED_HASHES["prod"]
+
+
+def labelled_paths(case, label):
+    out = []
+    for spec in case.get("env_files", []) or []:
+        if isinstance(spec, dict) and spec.get("label") == label and isinstance(spec.get("path"), str):
+            out.append(os.path.expanduser(spec["path"]))
+    return out
+
+
+def under_problem(header, raw):
+    root = header.get("scratch_root")
+    if root is None:
+        return "the cases header has no scratch_root"
+    if not isinstance(raw, str) or "${" in raw:
+        return "a path may not hold a variable"
+    path = os.path.expanduser(raw)
+    if not os.path.isabs(path):
+        return "a path must be absolute"
+    real = os.path.realpath(path)
+    if real != root and not real.startswith(root + os.sep):
+        return "a path is outside the scratch_root"
+    return None
+
+
+def path_problem(case, p, header):
+    """N8: the case cwd and every path flag resolve (realpath) under the header scratch_root."""
+    items = []
+    if case.get("cwd") is not None:
+        items.append(("cwd", case["cwd"]))
+    for f in PATH_FLAGS:
+        if p.first(f) is not None:
+            items.append((f, p.first(f)))
+    if p.cmd in RUNDIR_EDGES and len(p.pos) > 2:
+        items.append(("run directory", p.pos[2]))
+    for what, raw in items:
+        bad = under_problem(header, raw)
+        if bad:
+            return "%s: %s (N8)" % (what, bad)
+    return None
+
+
+def jobs_verb(p):
+    """start, check or stop when p is bunny-jobs or site jobs, else None."""
+    if p.cmd == "bunny-jobs" and len(p.pos) > 1:
+        return p.pos[1]
+    if p.cmd in ("site", "worker") and len(p.pos) > 2 and p.pos[1] == "jobs":
+        return p.pos[2]
+    if p.cmd == "wfp" and len(p.pos) > 3 and p.pos[1] == "site" and p.pos[2] == "jobs":
+        return p.pos[3]
+    return None
+
+
+def is_upstash_delete(case, p, env=None):
+    """A delete-class command that can remove a QStash schedule: bunny-jobs stop, site jobs stop, --qstash-token-file,
+    the family upstash, or (at spawn) QSTASH_TOKEN in the environment (#3507)."""
+    if p.kind != DELETE:
+        return False
+    if "--qstash-token-file" in p.flags or case.get("family") == "upstash" or jobs_verb(p) == "stop":
+        return True
+    return bool(env) and "QSTASH_TOKEN" in env and jobs_verb(p) != "start"
+
+
+def is_hostname_write(p):
+    if p.kind == READ:
+        return False
+    return (p.cmd in ("site", "worker") and len(p.pos) > 1 and p.pos[1] == "hostname") or \
+        (p.cmd == "wfp" and len(p.pos) > 2 and p.pos[1] == "site" and p.pos[2] == "hostname")
+
+
+def edge_problem(p, prod):
+    """N4 (ernst M2): the 0.7.1 CLI reads the edge of a site from its record, so a prod site write with no --edge may be WfP."""
+    if prod and p.kind != READ and p.cmd == "site" and p.edge_flag is None:
+        return "a site write on prod needs an explicit --edge: the CLI reads the edge from the site record, so none may be WfP (N4)"
+    return None
+
+
+def cust_problem(p, header, prod):
+    """N4 (ernst M5): on prod, --cust-zone is the zone of the cr_zone, shown by its hash (a literal value; no variable)."""
+    v = p.first("--cust-zone")
+    if not prod or v is None:
+        return None
+    cz = header.get("cr_zone")
+    if not cz or sha(v) != cz["zone_id_sha256"]:
+        return "--cust-zone on prod must hash to cr_zone.zone_id_sha256 (N4)"
+    return None
+
+
+def domain_problem(p, header, prod):
+    """N4 (ernst M3): on prod, --domain is a subdomain of the cr_zone, and a hostname write has one."""
+    if not prod or p.kind == READ:
+        return None
+    dom = p.first("--domain")
+    if dom is None and not is_hostname_write(p):
+        return None
+    cz = header.get("cr_zone")
+    if not cz:
+        return "a hostname write on prod needs a cr_zone in the cases header (N4)"
+    if dom is None:
+        return "a hostname write on prod needs --domain (N4)"
+    if not ZONE_RE.fullmatch(dom) or not dom.endswith("." + cz["zone"]):
+        return "--domain on prod must be a subdomain of the cr_zone (N4)"
+    return None
+
+
+def env_problem(p, env, prod, header):
+    """N4 (ernst M2, M3): what a prod write may carry in its environment. Names only are printed."""
+    if not prod or p.kind == READ:
+        return None
+    if p.edge != "cloudflare-wfp":
+        for k in env:
+            if WFP_VAR_RE.fullmatch(k):
+                return "a prod write that is not WfP may not carry %s in its environment (N4)" % k
+        return None
+    cz = header.get("cr_zone")
+    zid = env.get("WFP_SAAS_ZONE_ID")
+    if not cz or not zid or sha(zid) != cz["zone_id_sha256"]:
+        return "a WfP write on prod needs WFP_SAAS_ZONE_ID in its environment to hash to the cr_zone (N4)"
+    allow = header.get("prod_env_sha256") or {}
+    for k, v in env.items():
+        if k in PROD_ENV_OK or (k in allow and sha(v) == allow[k]):
+            continue
+        return "%s is not allowed in the environment of a prod WfP write (N4)" % k
+    return None
+
+
+def created_database(p):
+    """The database a PlanetScale create or add of this run makes: --name of `db create planetscale` and `onboard
+    planetscale`, and the site of `site add --create planetscale` (the 0.7.1 teardown wants a database named like the site)."""
+    if p.kind != ADD:
+        return None
+    if p.cmd == "db" and len(p.pos) > 2 and p.pos[1] == "create" and p.pos[2] == "planetscale":
+        name = p.first("--name")
+    elif p.cmd == "onboard" and len(p.pos) > 1 and p.pos[1] == "planetscale":
+        name = p.first("--name")
+    elif p.first("--create") == "planetscale":
+        name = p.target
+    else:
+        return None
+    return name if isinstance(name, str) and name and "${" not in name else None
+
+
+def ps_problem(p, env, header, databases):
+    """N10 (ernst M4, #3508): the PlanetScale delete confirmation variables. DELETE_DATABASE must equal a database that the
+    driver rows of this run recorded as made by its own db create or site add --create planetscale."""
+    names = [k for k in env if PS_VAR_RE.fullmatch(k)]
+    if not names:
+        return None
+    for k in names:
+        if k not in ("DELETE_DATABASE", "PSCALE_ORG"):
+            return "the PlanetScale variable %s is refused (N10)" % k
+    want = header.get("planetscale_org_sha256")
+    if want is None or "PSCALE_ORG" not in env or sha(env["PSCALE_ORG"]) != want:
+        return "PSCALE_ORG must be set and hash to planetscale_org_sha256 in the cases header (N10)"
+    if "DELETE_DATABASE" in env and env["DELETE_DATABASE"] not in databases:
+        return "DELETE_DATABASE is not a database that an add row of this run created (N10)"
+    return None
+
+
+def cell_problem(case, p, accounts, header):
+    """N3, N4, N5, N6, N8, N10 at read time of the file. Returns the first problem or None."""
+    prod = is_prod(accounts, case.get("account"))
+    if prod and p.kind != READ and p.tag in ("setup", "teardown"):
+        return "edge setup and edge teardown --yes are refused on the prod account (N3)"
+    if prod and p.kind != READ and p.edge == "cloudflare-wfp":
+        if not header.get("cr_zone"):
+            return "a WfP write on prod needs a cr_zone in the cases header (N4)"
+    bad = edge_problem(p, prod) or cust_problem(p, header, prod) or domain_problem(p, header, prod)
+    if bad:
+        return bad
+    if p.tag is None and p.first("--zone-name") is not None:
+        return "a site verb takes its zone from WFP_SAAS_ZONE_ID, not --zone-name (N4)"
+    if p.edge == "wasmer" and p.kind == ADD and p.first("--managed-mysql") is None:
+        cfg = p.first("--mysql-config")
+        if cfg is None or os.path.expanduser(cfg) not in labelled_paths(case, LABEL_PS):
+            return "a Wasmer add needs --managed-mysql, or a --mysql-config file labelled %s in env_files (N5)" % LABEL_PS
+    if p.edge == "bunny" and p.kind == ADD:
+        sqlite = (p.first("--kind") == "sqlite" or p.first("--db") == "sqlite") and p.first("--mysql-config") is None
+        if not sqlite:
+            cfg = p.first("--mysql-config") or (p.first("--attach") if p.first("--db") == "mysql" else None)
+            if cfg is None or os.path.expanduser(cfg) not in labelled_paths(case, LABEL_PS):
+                return "a Bunny add needs sqlite, or a --mysql-config file labelled %s in env_files (N5)" % LABEL_PS
+    bad = path_problem(case, p, header)
+    if bad:
+        return bad
+    if p.first("--source") is not None:
+        if "source_sha" not in header:
+            return "--source needs a source_sha in the cases header (N6)"
+        if "${" in p.first("--source"):
+            return "--source may not hold a variable (N6)"
+    if "--qstash-token-file" in p.flags and os.path.expanduser(p.first("--qstash-token-file")) not in \
+            [os.path.expanduser(x) for x in env_file_paths(case) if isinstance(x, str)]:
+        return "--qstash-token-file must be one of the case env_files (N10)"
+    if is_upstash_delete(case, p):
+        uid = case.get("upstash_id")
+        if not isinstance(uid, str) or not SCHED_RE.fullmatch(uid):
+            return "a QStash delete needs an upstash_id of the form pf-edge-<16 hex>-wp-cron or -snapshot (N10)"
+    return None
+
+
+def run_git(d, args):
+    env = {"PATH": os.environ.get("PATH", ""), "GIT_OPTIONAL_LOCKS": "0"}
+    try:
+        r = subprocess.run(["git", "-C", d] + args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else None
+
+
+def source_problem(raw, want):
+    """N6: --source is a clean git checkout (its own top level) whose HEAD is the pinned sha."""
+    d = os.path.realpath(os.path.expanduser(raw))
+    if run_git(d, ["rev-parse", "--show-toplevel"]) is None or os.path.realpath(run_git(d, ["rev-parse", "--show-toplevel"])) != d:
+        return "--source is not the top level of a git checkout (N6)"
+    if run_git(d, ["status", "--porcelain"]) != "":
+        return "--source is not a clean checkout (N6)"
+    if run_git(d, ["rev-parse", "HEAD"]) != want:
+        return "--source HEAD is not the pinned source_sha (N6)"
+    return None
+
+
+def deep_has(obj, needle):
+    if isinstance(obj, str):
+        return obj == needle
+    if isinstance(obj, dict):
+        return any(deep_has(v, needle) for v in obj.values())
+    if isinstance(obj, list):
+        return any(deep_has(v, needle) for v in obj)
+    return False
+
+
+def ledger_file(p):
+    """The run ledger a command works on: --ledger for bunny-jobs, else run.json of the run directory or --state."""
+    if p.cmd == "bunny-jobs":
+        return p.first("--ledger")
+    d = p.pos[2] if p.cmd in RUNDIR_EDGES and len(p.pos) > 2 else p.first("--state")
+    return os.path.join(d, "run.json") if d is not None else None
+
+
+def load_ledger(p, header):
+    path = ledger_file(p)
+    if path is None:
+        return None, "a delete needs a run directory or a ledger path to read the run record (N10)"
+    bad = under_problem(header, path)
+    if bad:
+        return None, "ledger: %s (N10)" % bad
+    try:
+        with open(os.path.expanduser(path), "r", encoding="utf-8") as f:
+            return json.load(f), None
+    except (OSError, ValueError):
+        return None, "the run ledger could not be read (N10)"
+
+
+def ledger_problem(case, p, header):
+    """N10: a QStash delete names a schedule id <ledger name>-wp-cron or -snapshot, and that name is the `name` field of the
+    ledger in the run directory of the case itself (N8 pins that directory; the add row of the site ties it to this run)."""
+    uid = case.get("upstash_id")
+    m = SCHED_RE.fullmatch(uid) if isinstance(uid, str) else None
+    if not m:
+        return "a QStash delete needs an upstash_id of the form pf-edge-<16 hex>-wp-cron or -snapshot (N10)"
+    ledger, bad = load_ledger(p, header)
+    if bad:
+        return bad
+    if not isinstance(ledger, dict) or ledger.get("name") != m.group(1):
+        return "the name in the run ledger is not the name in the QStash id (N10)"
+    return None
+
+
+def check_write(case, p, raw_argv, header=None):
     """N2: a write names an account and an ls1220 site, and the parsed target, --confirm and --name equal it."""
     cid = case["id"]
     site = case.get("site")
@@ -440,10 +859,27 @@ def check_write(case, p, raw_argv):
         raise CaseRefused("case %s is a write and needs a site named ls1220-<1 to 16 of a-z0-9>" % cid)
     if p.target != site:
         raise CaseRefused("case %s: the target the CLI reads is not its site" % cid)
+    owner = (header or {}).get("wasmer_owner")
     for flag in ("--confirm", "--name"):
         v = p.first(flag)
-        if v is not None and v != site:
-            raise CaseRefused("case %s: %s is not its site" % (cid, flag))
+        want = site
+        if flag == "--confirm" and p.edge == "wasmer":
+            if owner is None:
+                raise CaseRefused("case %s: a Wasmer write needs wasmer_owner in the cases header" % cid)
+            want = owner + "/" + site
+        if v is not None and v != want:
+            raise CaseRefused("case %s: %s is not its %s" % (cid, flag, "owner/site" if want != site else "site"))
+    if p.edge == "wasmer":
+        if owner is None:
+            raise CaseRefused("case %s: a Wasmer write needs wasmer_owner in the cases header" % cid)
+        if p.kind == DELETE and p.first("--confirm") is None:
+            raise CaseRefused("case %s: wasmer remove needs --confirm <owner>/<site>" % cid)
+        if p.kind == ADD and p.first("--owner") != owner:
+            raise CaseRefused("case %s: wasmer add needs --owner equal to wasmer_owner" % cid)
+    if p.first("--owner") is not None and p.edge != "wasmer":
+        raise CaseRefused("case %s: --owner is a Wasmer flag" % cid)
+    if p.first("--owner") is not None and p.first("--owner") != owner:
+        raise CaseRefused("case %s: --owner is not wasmer_owner" % cid)
     if case.get("account") is None:
         raise CaseRefused("case %s is a write and needs an account" % cid)
     for t in p.sens:
@@ -451,7 +887,7 @@ def check_write(case, p, raw_argv):
             raise CaseRefused("case %s: a write may not take its target from a variable" % cid)
 
 
-def validate_argv(case, argv, what, accounts):
+def validate_argv(case, argv, what, accounts, header):
     cid = case["id"]
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) or argv[0] != "pagefeather":
         raise FileRefused("case %s %s must be a list that starts with the word pagefeather" % (cid, what))
@@ -466,15 +902,18 @@ def validate_argv(case, argv, what, accounts):
         raise FileRefused("case %s: a Cloudflare command or a write needs an account" % cid)
     if what == "readback" and p.kind != READ:
         raise FileRefused("case %s: a read-back must be read-only" % cid)
+    bad = cell_problem(case, p, accounts, header)
+    if bad:
+        raise FileRefused("case %s: %s" % (cid, bad))
     if p.kind != READ:
         try:
-            check_write(case, p, argv)
+            check_write(case, p, argv, header)
         except CaseRefused as e:
             raise FileRefused(str(e))
     return p
 
 
-def validate_cases(accounts, cases):
+def validate_cases(accounts, cases, header):
     seen = set()
     for c in cases:
         if not isinstance(c, dict):
@@ -499,9 +938,11 @@ def validate_cases(accounts, cases):
             raise FileRefused("case %s argv must be a list that starts with the word pagefeather" % cid)
         if c.get("not_run"):
             continue
-        c["_p"] = validate_argv(c, c.get("argv"), "argv", accounts)
+        if "scratch_root" not in header:
+            raise FileRefused("case %s runs a command and the cases header has no scratch_root (N8)" % cid)
+        c["_p"] = validate_argv(c, c.get("argv"), "argv", accounts, header)
         if c.get("readback") is not None:
-            validate_argv(c, c["readback"], "readback", accounts)
+            validate_argv(c, c["readback"], "readback", accounts, header)
 
 
 # ---- running one command -------------------------------------------------------------------------------------
@@ -532,7 +973,7 @@ def run_child(cmd, env, cwd, timeout):
 
 
 class Run:
-    def __init__(self, npx_cmd, scrub, record_sites, version, accounts):
+    def __init__(self, npx_cmd, scrub, record_sites, version, accounts, header=None):
         self.npx = shlex.split(npx_cmd)
         self.scrub = scrub
         self.added = set(record_sites)
@@ -540,15 +981,36 @@ class Run:
         self.version = version
         self.accounts = accounts
         self.checked = set()
+        self.header = header or {}
+        self.tarball = None
+        self.cr_issue = None
+        self.databases = set()
+        self.overrides = None
+
+    def guard(self, case, p, env=None):
+        """N4, N6, N8 and N10 at the moment of the spawn: the disk and the environment may differ from the file."""
+        prod = is_prod(self.accounts, case.get("account"))
+        bad = path_problem(case, p, self.header)
+        if bad is None and p.first("--source") is not None:
+            bad = source_problem(p.first("--source"), self.header.get("source_sha"))
+        if bad is None:
+            bad = edge_problem(p, prod) or cust_problem(p, self.header, prod) or domain_problem(p, self.header, prod)
+        if bad is None and env is not None:
+            bad = env_problem(p, env, prod, self.header) or ps_problem(p, env, self.header, self.databases)
+        if bad is None and is_upstash_delete(case, p, env):
+            bad = ledger_problem(case, p, self.header)
+        if bad:
+            raise CaseRefused("refused: " + bad)
 
     def command(self, argv):
         return self.npx + argv[1:]
 
-    def execute(self, argv, json_flag, env, cwd, timeout, allow=(READ, ADD)):
+    def execute(self, argv, json_flag, env, cwd, timeout, allow=(READ, ADD), case=None):
         """Run a read or an add. A delete-class command is refused here and runs only in execute_delete."""
         p = classify(argv[1:])
         if p.kind not in allow:
             raise CaseRefused("refused: this command is not allowed in this place")
+        self.guard(case or {}, p, env)
         return run_child(self.command(argv + (["--json"] if json_flag else [])), env, cwd, timeout)
 
     def execute_delete(self, case, argv, json_flag, env, cwd, timeout):
@@ -556,7 +1018,8 @@ class Run:
         p = classify(argv[1:])
         if p.kind != DELETE:
             raise CaseRefused("refused: not a delete-class command")
-        check_write(case, p, argv)
+        check_write(case, p, argv, self.header)
+        self.guard(case, p, env)
         acct = case.get("account")
         if acct not in self.accounts or env.get("CLOUDFLARE_ACCOUNT_ID") != self.accounts[acct]:
             raise CaseRefused("refused: the delete has no checked account")
@@ -625,7 +1088,7 @@ def base_row(case, vantage, version):
         "exit_ok": False, "envelope_ok": None, "envelope_reason": "", "error_kind": None, "error_message": None,
         "readback": "none", "readback_note": None, "vantage": vantage, "version": version,
         "started_utc": utc_now(), "duration_s": 0.0, "status": "fail", "site": case.get("site"), "not_run_reason": None,
-        "kind": None,
+        "kind": None, "tarball": None, "cr_issue": None, "database": None, "overrides": None,
     }
 
 
@@ -715,6 +1178,9 @@ def write_log(logdir, cid, suffix, text):
 
 def run_case(case, run, cf_api, vantage, logdir, emit):
     row = base_row(case, vantage, run.version)
+    row["tarball"] = run.tarball
+    row["cr_issue"] = run.cr_issue
+    row["overrides"] = run.overrides
     scrub = run.scrub
     accounts = run.accounts
     if case.get("not_run"):
@@ -739,7 +1205,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         if p.key() != static.key():
             raise CaseRefused("refused: the expanded argv reads differently from the file")
         if p.kind != READ:
-            check_write(case, p, argv)
+            check_write(case, p, argv, run.header)
         acct = case.get("account")
         if acct is not None:
             key = (acct, env.get("CLOUDFLARE_API_TOKEN", ""))
@@ -748,20 +1214,23 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
                 run.checked.add(key)
         elif p.cf or p.kind != READ:
             raise CaseRefused("refused: this command needs an account")
-        cwd = case.get("cwd")
+        cwd = case.get("cwd") or run.header.get("scratch_root")
         timeout = case.get("timeout_s", 900)
         if p.kind != READ:
             if p.kind == DELETE and case["site"] not in run.added:
                 raise CaseRefused("refused: delete of a site that no earlier case of this run added and no record lists")
+            row["database"] = created_database(p)
             started = dict(row)
             started["status"] = "started"
             emit(started)  # SM-19: the intent row is on disk before the child starts
             if p.kind == ADD:
                 run.added.add(case["site"])
+                if row["database"]:
+                    run.databases.add(row["database"])
         if p.kind == DELETE:
             rc, so, se, dur, err = run.execute_delete(case, argv, jflag, env, cwd, timeout)
         else:
-            rc, so, se, dur, err = run.execute(argv, jflag, env, cwd, timeout)
+            rc, so, se, dur, err = run.execute(argv, jflag, env, cwd, timeout, case=case)
     except CaseRefused as e:
         row["error_kind"] = "refused"
         row["error_message"] = scrub(str(e))[:200]
@@ -794,7 +1263,7 @@ def run_case(case, run, cf_api, vantage, logdir, emit):
         if row["exit_ok"]:
             try:
                 rbargv = expand(rb, lookup, scrub)
-                rrc, rso, rse, _, rerr = run.execute(rbargv, False, env, cwd, timeout, allow=(READ,))
+                rrc, rso, rse, _, rerr = run.execute(rbargv, False, env, cwd, timeout, allow=(READ,), case=case)
                 row["readback"] = "pass" if rrc == 0 and not rerr else "fail"
                 first = (rso.splitlines() or [""])[0]
                 row["readback_note"] = scrub(first)[:200]
@@ -821,6 +1290,80 @@ def load_record(path):
     return sites
 
 
+def record_databases(path):
+    """Databases from rows of an ADD (by the driver own `database` field), with status started, pass or fail."""
+    out = set()
+    with open(path, "r", encoding="utf-8") as f:
+        for ln in f:
+            if ln.strip():
+                r = json.loads(ln)
+                if r.get("kind") == ADD and r.get("status") in ("started", "pass", "fail") and isinstance(r.get("database"), str):
+                    out.add(r["database"])
+    return out
+
+
+def pack_sha(version, words, root):
+    """N6: sha256 of the tarball that `npm pack pagefeather@<version>` fetches into a new temp directory. Returns None
+    when the pack failed (the caller compares it with the header and so refuses)."""
+    d = tempfile.mkdtemp(prefix="cli-matrix-pack-", dir=root)
+    try:
+        env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
+        env["TMPDIR"] = d
+        rc, _, _, _, err = run_child(words + ["pagefeather@" + version, "--ignore-scripts", "--pack-destination", d], env, d, 600)
+        files = [f for f in os.listdir(d) if f.endswith(".tgz")]
+        if err or rc != 0 or len(files) != 1:
+            return None
+        with open(os.path.join(d, files[0]), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def cr_issue_check(cz, ghwords, root):
+    """N4 (ernst M3): the CR issue of cr_zone is a real OPEN issue labelled or titled CR. Returns (owner/name#n, problem)."""
+    repo = cz.get("repo", CR_REPO_DEFAULT)
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
+    rc, so, _, _, err = run_child(ghwords + ["issue", "view", str(cz["issue"]), "--repo", repo, "--json", "state,title,labels"],
+                                  env, root, 60)
+    if err or rc != 0:
+        return None, "the CR issue could not be read with gh"
+    try:
+        o = json.loads(so)
+    except ValueError:
+        return None, "the CR issue reply is not JSON"
+    if not isinstance(o, dict) or o.get("state") != "OPEN":
+        return None, "the CR issue is not open"
+    labels = [str(x.get("name", "")).lower() for x in (o.get("labels") or []) if isinstance(x, dict)]
+    title = o.get("title")
+    if "cr" not in labels and not (isinstance(title, str) and re.search(r"\bCR\b", title)):
+        return None, "the issue is not labelled or titled CR"
+    return "%s#%d" % (repo, cz["issue"]), None
+
+
+def is_mgmt_name(k):
+    """Any name that holds `upstash` (any case, so TF_VAR_upstash_* too), except the two Redis REST names members may hold."""
+    return isinstance(k, str) and "upstash" in k.lower() and k not in UPSTASH_MEMBER_OK
+
+
+def management_problem(cases, vantage):
+    """N10 (#3507, #3508). A name that is a management credential needs the label upstash-management on its env file and
+    --vantage lead; in env_pass it needs --vantage lead. A bare token under a free env_name cannot be found by a name rule:
+    custody of the file is the control, and this is a second net."""
+    for c in cases:
+        for k in c.get("env_pass") or []:
+            if is_mgmt_name(k) and vantage != "lead":
+                return "case %s passes %s; a management credential runs only with --vantage lead (N10)" % (c["id"], k)
+        for spec in c.get("env_files") or []:
+            path, name, label = (spec, None, None) if isinstance(spec, str) else (spec.get("path"), spec.get("env_name"), spec.get("label"))
+            try:
+                names = [k for k, _ in parse_env_file(os.path.expanduser(path), name)]
+            except (OSError, TypeError, FileRefused):
+                continue
+            if any(is_mgmt_name(k) for k in names) and label != LABEL_UPSTASH:
+                return "case %s has an env file with an upstash name and no label %s (N10)" % (c["id"], LABEL_UPSTASH)
+    return None
+
+
 def cmd_run(a):
     if not VANTAGE_RE.fullmatch(a.vantage):
         eprint("vantage has bad characters")
@@ -828,20 +1371,26 @@ def cmd_run(a):
     if not VERSION_RE.fullmatch(a.version):
         eprint("version is not a release number")
         return 2
+    if a.version != GRAMMAR_VERSION:
+        eprint("the tables of this driver read CLI %s only; --version %s is refused (#3496)" % (GRAMMAR_VERSION, a.version))
+        return 2
     if not cf_api_ok(a.cf_api):
         eprint("--cf-api may only be the default or a loopback http address")
         return 2
     try:
-        accounts, cases = load_cases(a.cases)
+        accounts, cases, header = load_cases(a.cases)
         check_accounts(accounts)
-        validate_cases(accounts, cases)
+        header = validate_header(header)
+        validate_cases(accounts, cases, header)
     except (FileRefused, OSError, ValueError) as e:
         eprint("cases file refused: %s" % (e if isinstance(e, FileRefused) else type(e).__name__))
         return 2
     record_sites = set()
+    record_dbs = set()
     if a.record:
         try:
             record_sites = load_record(a.record)
+            record_dbs = record_databases(a.record)
         except (OSError, ValueError):
             eprint("record file could not be read")
             return 2
@@ -851,10 +1400,42 @@ def cmd_run(a):
         if unknown:
             eprint("--only names an id that is not in the file")
             return 2
+    chosen = [c for c in cases if not c.get("not_run") and (only is None or c["id"] in only)]
+    if a.vantage != "lead" and any(LABEL_UPSTASH in [s.get("label") for s in (c.get("env_files") or [])
+                                                      if isinstance(s, dict)] for c in chosen):
+        eprint("a case holds an Upstash management credential (label %s); it runs only with --vantage lead (N10)" % LABEL_UPSTASH)
+        return 2
+    why = management_problem(chosen, a.vantage)
+    if why is not None:
+        eprint(why)
+        return 2
+    cr_issue = None
+    cz = header.get("cr_zone")
+    if cz and any(is_prod(accounts, c.get("account")) and c["_p"].kind != READ
+                  and (c["_p"].edge == "cloudflare-wfp" or c["_p"].first("--domain") is not None) for c in chosen):
+        cr_issue, why = cr_issue_check(cz, shlex.split(a.gh_cmd or "gh"), header.get("scratch_root"))
+        if why:
+            eprint("cr_zone: %s; nothing ran (N4)" % why)
+            return 2
+    tarball = None
+    if chosen:
+        want = header.get("tarball_shasum")
+        if want is None:
+            eprint("the cases header needs tarball_shasum (the sha256 of the pagefeather tarball) (N6)")
+            return 2
+        tarball = pack_sha(a.version, shlex.split(a.pack_cmd) if a.pack_cmd else ["npm", "pack"], header.get("scratch_root"))
+        if tarball != want:
+            eprint("the tarball of pagefeather@%s does not match tarball_shasum; nothing ran (N6)" % a.version)
+            return 2
     npx = a.npx_cmd or ("npx -y pagefeather@%s" % a.version)
     scrub = Scrubber()
     preload_needles(cases, scrub)
-    run = Run(npx, scrub, record_sites, a.version, accounts)
+    run = Run(npx, scrub, record_sites, a.version, accounts, header)
+    run.tarball = tarball
+    run.cr_issue = cr_issue
+    run.databases = record_dbs
+    run.overrides = [n for n, v in (("npx-cmd", a.npx_cmd), ("pack-cmd", a.pack_cmd), ("gh-cmd", a.gh_cmd),
+                                    ("cf-api", a.cf_api if a.cf_api != CF_API_DEFAULT else None)) if v] or None
     logdir = a.out + ".logs"
     try:
         fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # never truncate an earlier run
@@ -911,6 +1492,9 @@ def cmd_render(a):
             eprint("could not read %s" % os.path.basename(p))
             return 2
     rows = [last[k] for k in order]
+    if len({r.get("version") for r in rows}) > 1:
+        eprint("render refused: the rows come from more than one CLI version (#3496)")
+        return 2
     ran = [r for r in rows if r.get("status") != "not_run"]
     skipped = [r for r in rows if r.get("status") == "not_run"]
     lines = ["# CLI matrix", "", "| Id | Edge | Plan | Command | Expected exit | Exit | Envelope ok | Read-back | Vantage | Status |",
@@ -988,6 +1572,8 @@ def main(argv=None):
     r.add_argument("--version", default="0.7.1")
     r.add_argument("--npx-cmd", dest="npx_cmd")
     r.add_argument("--record")
+    r.add_argument("--pack-cmd", dest="pack_cmd")
+    r.add_argument("--gh-cmd", dest="gh_cmd")
     r.add_argument("--cf-api", dest="cf_api", default=CF_API_DEFAULT)
     d = sub.add_parser("render")
     d.add_argument("--in", dest="inputs", nargs="+", required=True)

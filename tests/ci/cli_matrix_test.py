@@ -38,6 +38,7 @@ def sha(s):
 ID_A = "a" * 32
 ID_B = "b" * 32
 ID_DENY = "d" * 32
+ID_P = "c" * 32
 SECRET = "sekrit-token-value-0123456789"
 SECRET_B64 = base64.b64encode(SECRET.encode()).decode()
 ERRTEXT = "UNIQUE-ERROR-TEXT-xyzzy"
@@ -88,6 +89,8 @@ if mode == "cap":
     out(env(0, True, None, {"info": {"site": "ls1220-cap1"}})); sys.exit(0)
 if mode == "noleak":
     sys.exit(3 if "LEAK_PARENT" in os.environ else 0)
+if mode == "cwd":
+    out(env(0, True, None, {"cwd": os.getcwd()})); sys.exit(0)
 if mode == "exit1":
     sys.exit(1)
 if mode == "exit0":
@@ -105,7 +108,7 @@ class CfHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         tok = (self.headers.get("Authorization") or "").replace("Bearer ", "")
         CfHandler.hits.append((self.path, tok))
-        table = {"tokgood": [ID_A], "tokwrong": [ID_B], "tokmulti": [ID_A, ID_B], "tokdeny": [ID_DENY]}
+        table = {"tokgood": [ID_A], "tokwrong": [ID_B], "tokmulti": [ID_A, ID_B], "tokdeny": [ID_DENY], "tokprod": [ID_P]}
         if self.path != "/accounts" or tok not in table:
             self.send_response(403)
             self.end_headers()
@@ -142,7 +145,8 @@ cred_wrong = mkenv("cred-wrong.env", "CLOUDFLARE_API_TOKEN=tokwrong\n")
 cred_multi = mkenv("cred-multi.env", "CLOUDFLARE_API_TOKEN=tokmulti\n")
 cred_deny = mkenv("cred-deny.env", "CLOUDFLARE_API_TOKEN=tokdeny\n")
 
-cm.ALLOWED_HASHES = {"acct-a": sha(ID_A), "acct-b": sha(ID_B)}
+cred_prod = mkenv("cred-prod.env", "CLOUDFLARE_API_TOKEN=tokprod\n")
+cm.ALLOWED_HASHES = {"acct-a": sha(ID_A), "acct-b": sha(ID_B), "prod": sha(ID_P)}
 cm.DENY_HASHES = {"denied": sha(ID_DENY)}
 
 n = [0]
@@ -165,7 +169,32 @@ def wcase(cid, argv, site, **kw):
     return c
 
 
-def drive(cases, accounts=None, extra=None, vantage="test-vantage", out=None):
+STUB_PACK = "import os, sys\nopen(os.path.join(sys.argv[-1], 'pagefeather-0.7.1.tgz'), 'wb').write(b'stub tarball bytes')\n"
+pack_py = os.path.join(tmp, "stub_pack.py")
+with open(pack_py, "w") as f:
+    f.write(STUB_PACK)
+PACK = "%s %s" % (sys.executable, pack_py)
+TARBALL = hashlib.sha256(b"stub tarball bytes").hexdigest()
+STUB_GH = r'''
+import json, sys
+n = sys.argv[sys.argv.index("view") + 1]
+tbl = {"3485": {"state": "OPEN", "title": "x", "labels": [{"name": "CR"}]},
+       "3486": {"state": "CLOSED", "title": "x", "labels": [{"name": "CR"}]},
+       "3487": {"state": "OPEN", "title": "plain", "labels": []},
+       "3488": {"state": "OPEN", "title": "CR: change the zone", "labels": []}}
+if n not in tbl:
+    sys.exit(1)
+print(json.dumps(tbl[n]))
+'''
+gh_py = os.path.join(tmp, "stub_gh.py")
+with open(gh_py, "w") as f:
+    f.write(STUB_GH)
+GH = "%s %s" % (sys.executable, gh_py)
+SCR = os.path.realpath(os.path.join(tmp, "scratch"))
+os.makedirs(SCR)
+
+
+def drive(cases, accounts=None, extra=None, vantage="test-vantage", out=None, header=None):
     n[0] += 1
     if out is None:
         d = os.path.join(tmp, "run%d" % n[0])
@@ -174,8 +203,12 @@ def drive(cases, accounts=None, extra=None, vantage="test-vantage", out=None):
     cf = out + ".cases%d.json" % n[0]
     hdr = accounts if accounts is not None else {"A": ID_A, "B": ID_B}
     with open(cf, "w") as f:
-        json.dump({"accounts": hdr, "cases": cases}, f)
-    argv = ["run", "--cases", cf, "--out", out, "--vantage", vantage, "--npx-cmd", NPX, "--cf-api", CF] + (extra or [])
+        doc = {"accounts": hdr, "cases": cases, "scratch_root": SCR, "tarball_shasum": TARBALL, "wasmer_owner": "own"}
+        doc.update(header or {})
+        doc = {k: v for k, v in doc.items() if v is not None}
+        json.dump(doc, f)
+    argv = ["run", "--cases", cf, "--out", out, "--vantage", vantage, "--npx-cmd", NPX, "--cf-api", CF,
+            "--pack-cmd", PACK, "--gh-cmd", GH] + (extra or [])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
         rc = cm.main(argv)
@@ -379,7 +412,7 @@ ok("the API is asked once per group", len(CfHandler.hits) == 1 and r["g-2"]["sta
 ok("a deny-listed id refuses the file", refused_file([case("d-1", "ok", account="D", env_files=[cred_deny])],
                                                       "deny list", accounts={"D": ID_DENY}))
 ok("an id not on the allowlist refuses the file", refused_file([case("u-1", "ok", account="U")], "allowlist",
-                                                              accounts={"U": "c" * 32}))
+                                                              accounts={"U": "e" * 32}))
 ok("a case naming an unknown account refuses the file", refused_file([case("u-2", "ok", account="NOPE")]))
 ok("an id with a trailing newline is not an id", refused_file([case("u-3", "ok", account="U")], accounts={"U": ID_A + "\n"}))
 bad_api = io.StringIO()
@@ -398,16 +431,16 @@ ok("site --edge cloudflare-wfp remove ggc, no account: refused", refused_file([
 ok("a read on a Cloudflare edge with no account: refused", refused_file([
     {"id": "na-list", "argv": ["pagefeather", "site", "list"]}], "needs an account"))
 ok("a write on a run-dir edge with no account: refused", refused_file([
-    wcase("na-b", ["bunny", "add", "/d/ls1220-a"], "ls1220-a", account=None, env_files=[])]))
+    wcase("na-b", ["bunny", "add", SCR + "/d/ls1220-a"], "ls1220-a", account=None, env_files=[])]))
 reset_log()
-rc, r, _, _ = drive([{"id": "na-ok", "argv": ["pagefeather", "bunny", "status", "/d/x"], "env_pass": ["STUB_LOG"]}])
+rc, r, _, _ = drive([{"id": "na-ok", "argv": ["pagefeather", "bunny", "status", SCR + "/d/x"], "env_pass": ["STUB_LOG"]}])
 ok("a non-Cloudflare read with no account and no Cloudflare variable runs", r["na-ok"]["status"] == "pass" and "bunny status" in stub_calls())
 reset_log()
-rc, r, _, _ = drive([{"id": "na-env", "argv": ["pagefeather", "bunny", "status", "/d/x"], "env_files": [cred], "env_pass": ["STUB_LOG"]}])
+rc, r, _, _ = drive([{"id": "na-env", "argv": ["pagefeather", "bunny", "status", SCR + "/d/x"], "env_files": [cred], "env_pass": ["STUB_LOG"]}])
 ok("no account and a Cloudflare variable in the env: refused, not run",
    r["na-env"]["error_kind"] == "refused" and stub_calls() == "")
 ok("env_pass of a CLOUDFLARE_ name with no account refuses the file", refused_file([
-    {"id": "na-pass", "argv": ["pagefeather", "bunny", "status", "/d/x"], "env_pass": ["CLOUDFLARE_API_TOKEN"]}]))
+    {"id": "na-pass", "argv": ["pagefeather", "bunny", "status", SCR + "/d/x"], "env_pass": ["CLOUDFLARE_API_TOKEN"]}]))
 ok("--cloudflare-token-file outside env_files refuses the file", refused_file([
     case("tf-1", "ok", argv=["pagefeather", "site", "status", "x", "--cloudflare-token-file", "/etc/some-other-token"])]))
 reset_log()
@@ -456,19 +489,19 @@ SPELLINGS = [
     ["worker", "remove", "T", "--keep-data"],
     ["site", "--edge", "cloudflare-wfp", "remove", "T", "--keep-data"],
     ["site", "--json", "remove", "T", "--keep-data"],
-    ["bunny", "remove", "/d/T", "--keep-data"],
-    ["azion", "remove", "/d/T", "--keep-data"],
-    ["fastedge", "remove", "/d/T"],
-    ["wasmer", "remove", "/d/T", "--discard-database", "--confirm", "T"],
-    ["wasmer", "remove", "/d/T", "--keep-data", "--discard-uploads", "--confirm", "T"],
-    ["bunny-jobs", "stop", "--ledger", "/d/T/run.json"],
+    ["bunny", "remove", SCR + "/d/T", "--keep-data"],
+    ["azion", "remove", SCR + "/d/T", "--keep-data"],
+    ["fastedge", "remove", SCR + "/d/T"],
+    ["wasmer", "remove", SCR + "/d/T", "--discard-database", "--confirm", "own/T"],
+    ["wasmer", "remove", SCR + "/d/T", "--keep-data", "--discard-uploads", "--confirm", "own/T"],
+    ["bunny-jobs", "stop", "--ledger", SCR + "/d/T/run.json"],
     ["site", "jobs", "stop", "T", "--edge", "bunny"],
     ["site", "update", "T"],
     ["site", "rollback", "T", "--version", "v1", "--keep-data"],
     ["site", "hostname", "T", "add", "--edge", "cloudflare-wfp"],
     ["site", "hostname", "T", "status", "--edge", "cloudflare-wfp"],
     ["wfp", "site", "remove", "T", "--keep-data"],
-    ["edge", "teardown", "--edge", "azion", "--yes", "--state", "/d/T"],
+    ["edge", "teardown", "--edge", "azion", "--yes", "--state", SCR + "/d/T"],
 ]
 for sp in SPELLINGS:
     label = " ".join(sp)
@@ -478,11 +511,12 @@ for sp in SPELLINGS:
     real = [("ls1220-a" if w == "T" else w.replace("/T", "/ls1220-a").replace("T/", "ls1220-a/")) for w in sp]
     real = [w if w != "--confirm" else w for w in real]
     ok("0.7.1 delete spelling, site not added: refused before spawn: %s" % label,
-       refused_row([wcase("sp", real, "ls1220-a", json=("--json" not in sp))], "sp") and stub_calls() == "")
+       refused_row([wcase("sp", real, "ls1220-a", json=("--json" not in sp),
+                          **({"upstash_id": "pf-edge-0123456789abcdef-wp-cron"} if "jobs" in " ".join(sp) else {}))], "sp") and stub_calls() == "")
 ok("site hostname status with --read-only is a read", cm.classify(["site", "hostname", "x", "status", "--read-only",
                                                                   "--edge", "cloudflare-wfp"]).kind == "read")
 ok("site jobs check is a read", cm.classify(["site", "jobs", "check", "x", "--edge", "bunny"]).kind == "read")
-ok("edge teardown without --yes is a read", cm.classify(["edge", "teardown", "--edge", "azion", "--state", "/d/x"]).kind == "read")
+ok("edge teardown without --yes is a read", cm.classify(["edge", "teardown", "--edge", "azion", "--state", SCR + "/d/x"]).kind == "read")
 ok("site hostname status WITHOUT --read-only is a delete-class write", cm.classify(
     ["site", "hostname", "x", "status", "--edge", "cloudflare-wfp"]).kind == "delete")
 ok("site restore is an add", cm.classify(["site", "restore", "x", "--from", "/b", "--keep-source"]).kind == "add")
@@ -501,7 +535,7 @@ rc, r, _, _ = drive([
     wcase("z-add", ["site", "add", "ls1220-del3"], "ls1220-del3")])
 ok("a delete BEFORE the add is refused", r["z-del"]["status"] == "fail" and "refused" in r["z-del"]["error_message"])
 reset_log()
-rc, r, _, _ = drive([wcase("v-yes", ["edge", "teardown", "--edge", "azion", "--yes", "--state", "/s/ls1220-del5"], "ls1220-del5")])
+rc, r, _, _ = drive([wcase("v-yes", ["edge", "teardown", "--edge", "azion", "--yes", "--state", SCR + "/s/ls1220-del5"], "ls1220-del5")])
 ok("edge teardown --yes is a delete and is refused when not added", r["v-yes"]["status"] == "fail" and stub_calls() == "")
 run_o = cm.Run("python3 x", cm.Scrubber(), set(), "0.7.1", {"A": ID_A})
 dcase = {"id": "d", "site": "ls1220-a", "account": None}
@@ -560,10 +594,11 @@ kdir = os.path.join(tmp, "kill")
 os.makedirs(kdir)
 kcases = os.path.join(kdir, "cases.json")
 with open(kcases, "w") as f:
-    json.dump({"accounts": {"A": ID_A}, "cases": [wcase("kill-add", ["site", "add", "ls1220-kill1"], "ls1220-kill1")]}, f)
+    json.dump({"accounts": {"A": ID_A}, "scratch_root": SCR, "tarball_shasum": TARBALL,
+               "cases": [wcase("kill-add", ["site", "add", "ls1220-kill1"], "ls1220-kill1")]}, f)
 kout = os.path.join(kdir, "out.jsonl")
 p = subprocess.run([sys.executable, "-I", wrap, "run", "--cases", kcases, "--out", kout, "--vantage", "v", "--npx-cmd", NPX,
-                    "--cf-api", CF], capture_output=True, timeout=60)
+                    "--cf-api", CF, "--pack-cmd", PACK], capture_output=True, timeout=60)
 kr = raw_rows(kout)
 ok("a driver killed during an add leaves the intent row", p.returncode == -9 and len(kr) == 1 and kr[0]["status"] == "started"
    and kr[0]["site"] == "ls1220-kill1" and kr[0]["kind"] == "add")
@@ -588,6 +623,503 @@ rc, r, _, _ = drive([wcase("rec-del3", ["site", "remove", "ls1220-f", "--delete-
 ok("a FAILED add in --record still permits the delete of its leftovers", r["rec-del3"]["status"] == "pass")
 rend = os.path.join(tmp, "k.md")
 ok("render shows a started row", cm.main(["render", "--in", kout, "--out", rend]) == 0 and "started" in open(rend).read())
+
+print("cell rules: shared helpers")
+OUTSIDE = os.path.join(tmp, "outside")
+os.makedirs(OUTSIDE, exist_ok=True)
+PS = {"A": ID_A, "P": ID_P}
+DD = SCR + "/d/"
+
+
+def pcase(cid, argv, site, **kw):
+    kw.setdefault("account", "P")
+    kw.setdefault("env_files", [cred_prod])
+    return wcase(cid, argv, site, **kw)
+
+
+def rcase(cid, argv, **kw):
+    """A read case on a chosen argv."""
+    kw.setdefault("account", "A")
+    return case(cid, "x", argv=["pagefeather"] + argv, **kw)
+
+
+def row_refused(cases, cid, why, **kw):
+    """One case is refused at run time with a message that holds `why`, and the stub CLI never started."""
+    reset_log()
+    rc, r, out, msg = drive(cases, **kw)
+    return cid in r and r[cid]["status"] == "fail" and r[cid]["error_kind"] == "refused" \
+        and why in (r[cid]["error_message"] or "") and stub_calls() == ""
+
+
+print("N3 edge setup and edge teardown --yes on the prod account")
+ok("edge setup on prod is refused", refused_file([pcase("n3-a", [
+    "edge", "setup", "--edge", "cloudflare-wfp", "--zone-name", "example.com", "--state", DD + "ls1220-a"], "ls1220-a")],
+    "N3", accounts=PS))
+ok("edge teardown --yes on prod is refused (the ernst probe)", refused_file([pcase("n3-b", [
+    "edge", "teardown", "--edge", "cloudflare-wfp", "--zone-name", "example.com", "--yes", "--state", DD + "ls1220-a"],
+    "ls1220-a")], "N3", accounts=PS))
+ok("wfp setup on prod is refused", refused_file([pcase("n3-c", [
+    "wfp", "setup", "--zone-name", "example.com", "--state", DD + "ls1220-a"], "ls1220-a")], "N3", accounts=PS))
+ok("bunny setup on prod is refused", refused_file([pcase("n3-d", [
+    "bunny", "setup", DD + "ls1220-a", "--kind", "sqlite"], "ls1220-a")], "N3", accounts=PS))
+ok("prod is read from the hash, not from the label", refused_file([pcase("n3-e", [
+    "edge", "setup", "--edge", "cloudflare-wfp", "--zone-name", "example.com", "--state", DD + "ls1220-a"], "ls1220-a",
+    account="notprod")], "N3", accounts={"notprod": ID_P}))
+reset_log()
+rc, r, _, _ = drive([
+    rcase("n3-dry", ["edge", "teardown", "--edge", "cloudflare-wfp", "--zone-name", "example.com", "--state", DD + "ls1220-a"],
+          account="P", env_files=[cred_prod]),
+    rcase("n3-pre", ["edge", "setup", "--edge", "cloudflare-wfp", "--zone-name", "example.com", "--preflight"],
+          account="P", env_files=[cred_prod]),
+    rcase("n3-help", ["edge", "teardown", "--help"], account="P", env_files=[cred_prod])], accounts=PS)
+ok("a dry run, --preflight and --help run on prod", all(r[i]["status"] == "pass" for i in ("n3-dry", "n3-pre", "n3-help")))
+reset_log()
+rc, r, _, _ = drive([wcase("n3-ok", ["edge", "setup", "--edge", "cloudflare-wfp", "--zone-name", "example.com",
+                                      "--state", DD + "ls1220-a"], "ls1220-a")], accounts=PS)
+ok("edge setup on a test account still runs", r["n3-ok"]["status"] == "pass")
+
+print("N4 WfP writes on prod need the cr_zone and the zone id")
+ZID = "zone-id-value-for-test-0123456789"
+cred_prodz = mkenv("cred-prodz.env", "CLOUDFLARE_API_TOKEN=tokprod\nWFP_SAAS_ZONE_ID=%s\n" % ZID)
+cred_prodz2 = mkenv("cred-prodz2.env", "CLOUDFLARE_API_TOKEN=tokprod\nWFP_SAAS_ZONE_ID=another-zone-id-value-9876543210\n")
+CZ = {"zone": "example.com", "issue": 3485, "zone_id_sha256": sha(ZID)}
+PEH = {"STUB_LOG": sha(STUB_LOG)}
+w_add = ["site", "add", "ls1220-w1", "--edge", "cloudflare-wfp"]
+ok("a WfP write on prod with no cr_zone is refused", refused_file([pcase("n4-a", w_add, "ls1220-w1", env_files=[cred_prodz])], "N4", accounts=PS))
+ok("wfp site add on prod with no cr_zone is refused", refused_file(
+    [pcase("n4-d", ["wfp", "site", "add", "ls1220-w1"], "ls1220-w1", env_files=[cred_prodz])], "N4", accounts=PS))
+ok("a WfP write on prod whose environment has no WFP_SAAS_ZONE_ID is refused before the child", row_refused(
+    [pcase("n4-b", w_add, "ls1220-w1")], "n4-b", "N4", accounts=PS, header={"cr_zone": CZ}))
+ok("a WfP write on prod whose zone id is another zone is refused before the child", row_refused(
+    [pcase("n4-c", w_add, "ls1220-w1", env_files=[cred_prodz2])], "n4-c", "N4", accounts=PS, header={"cr_zone": CZ}))
+ok("--zone-name on a site verb is refused (the 0.7.1 site verbs have no such flag)", refused_file(
+    [pcase("n4-z", w_add + ["--zone-name", "example.com"], "ls1220-w1", env_files=[cred_prodz])], "--zone-name", accounts=PS,
+    header={"cr_zone": CZ}))
+ok("a cr_zone with an issue that is a string is refused", refused_file(
+    [pcase("n4-e", w_add, "ls1220-w1", env_files=[cred_prodz])], "cr_zone", accounts=PS,
+    header={"cr_zone": dict(CZ, issue="3485")}))
+ok("a cr_zone with no zone_id_sha256 is refused", refused_file(
+    [pcase("n4-f", w_add, "ls1220-w1", env_files=[cred_prodz])], "cr_zone", accounts=PS,
+    header={"cr_zone": {"zone": "example.com", "issue": 3485}}))
+reset_log()
+rc, r, _, _ = drive([
+    pcase("n4-ok", w_add, "ls1220-w1", env_files=[cred_prodz]),
+    pcase("n4-ok2", ["wfp", "site", "add", "ls1220-w2"], "ls1220-w2", env_files=[cred_prodz]),
+    rcase("n4-read", ["site", "status", "ls1220-w1", "--edge", "cloudflare-wfp"], account="P", env_files=[cred_prod])],
+    accounts=PS, header={"cr_zone": CZ, "prod_env_sha256": PEH})
+ok("with the cr_zone and the matching zone id a WfP write on prod runs", r["n4-ok"]["status"] == "pass" and r["n4-ok2"]["status"] == "pass")
+reset_log()
+rc, r, _, _ = drive([wcase("n4-test", w_add, "ls1220-w1"), rcase("n4-read2", ["site", "status", "ls1220-w1", "--edge", "cloudflare-wfp"],
+                                                                account="P", env_files=[cred_prod])], accounts=PS)
+ok("a WfP write on a test account and a WfP read on prod need no cr_zone",
+   r["n4-test"]["status"] == "pass" and r["n4-read2"]["status"] == "pass")
+
+print("N5 Bunny add and Azure fixture flags")
+psfile = mkenv("ps.env", "PSCALE_TEST_X=planetscale-test-value-123\n")
+ps_lab = {"path": psfile, "label": "planetscale-test"}
+b1 = DD + "ls1220-b1"
+ok("bunny add with no --kind is refused", refused_file([wcase("n5-a", ["bunny", "add", b1], "ls1220-b1")], "N5"))
+ok("bunny add --kind mysql with no --mysql-config is refused", refused_file(
+    [wcase("n5-b", ["bunny", "add", "--kind", "mysql", b1], "ls1220-b1")], "N5"))
+ok("a --mysql-config that is not an env_file is refused", refused_file(
+    [wcase("n5-c", ["bunny", "add", "--kind", "mysql", b1, "--mysql-config", psfile], "ls1220-b1")], "N5"))
+ok("a --mysql-config env_file with no planetscale-test label is refused", refused_file(
+    [wcase("n5-d", ["bunny", "add", "--kind", "mysql", b1, "--mysql-config", psfile], "ls1220-b1", env_files=[cred, psfile])], "N5"))
+ok("site add --edge bunny with no sqlite and no mysql flags is refused", refused_file(
+    [wcase("n5-e", ["site", "add", "ls1220-b1", "--edge", "bunny", "--state", b1], "ls1220-b1")], "N5"))
+ok("site add --edge bunny with an unlabelled --attach is refused", refused_file(
+    [wcase("n5-f", ["site", "add", "ls1220-b1", "--edge", "bunny", "--state", b1, "--db", "mysql", "--attach", psfile], "ls1220-b1",
+           env_files=[cred, psfile])], "N5"))
+ok("an Azure fixture flag is refused", refused_file(
+    [rcase("n5-g", ["bunny", "check", b1, "--azure-firewall-id", "x"])], "Azure"))
+reset_log()
+rc, r, _, _ = drive([
+    wcase("n5-ok1", ["bunny", "add", "--kind", "sqlite", b1], "ls1220-b1"),
+    wcase("n5-ok2", ["bunny", "add", "--kind", "mysql", DD + "ls1220-b2", "--mysql-config", psfile], "ls1220-b2",
+          env_files=[cred, ps_lab]),
+    wcase("n5-ok3", ["site", "add", "ls1220-b3", "--edge", "bunny", "--state", DD + "ls1220-b3", "--db", "sqlite"], "ls1220-b3"),
+    wcase("n5-ok4", ["site", "add", "ls1220-b4", "--edge", "bunny", "--state", DD + "ls1220-b4", "--db", "mysql", "--attach", psfile],
+          "ls1220-b4", env_files=[cred, ps_lab])])
+ok("sqlite and a planetscale-test config run", all(r[i]["status"] == "pass" for i in ("n5-ok1", "n5-ok2", "n5-ok3", "n5-ok4")))
+
+print("N6 the source checkout and the tarball")
+SRC = os.path.join(SCR, "src")
+os.makedirs(SRC)
+
+
+def git(*a):
+    r_ = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"] + list(a), cwd=SRC, capture_output=True,
+                        env={"PATH": os.environ.get("PATH", ""), "HOME": tmp})
+    assert r_.returncode == 0, a
+    return r_.stdout.decode().strip()
+
+
+git("init", "-q")
+with open(os.path.join(SRC, "f.txt"), "w") as f:
+    f.write("x\n")
+git("add", ".")
+git("commit", "-q", "-m", "x")
+SRCSHA = git("rev-parse", "HEAD")
+src_case = lambda cid, d, src=SRC: wcase(cid, ["bunny", "add", "--kind", "sqlite", DD + d, "--source", src], d)
+ok("--source with no source_sha in the header is refused", refused_file([src_case("n6-a", "ls1220-s1")], "N6"))
+reset_log()
+rc, r, _, _ = drive([src_case("n6-ok", "ls1220-s1")], header={"source_sha": SRCSHA})
+ok("a clean checkout at the pinned sha runs", r["n6-ok"]["status"] == "pass")
+dirty = os.path.join(SRC, "dirty.txt")
+with open(dirty, "w") as f:
+    f.write("y\n")
+ok("a dirty checkout is refused before the case", row_refused([src_case("n6-b", "ls1220-s2")], "n6-b", "clean", header={"source_sha": SRCSHA}))
+os.unlink(dirty)
+ok("a checkout at another sha is refused before the case", row_refused(
+    [src_case("n6-c", "ls1220-s3")], "n6-c", "pinned", header={"source_sha": "0" * 40}))
+os.makedirs(os.path.join(SRC, "sub"), exist_ok=True)
+ok("a subdirectory of a checkout is refused", row_refused(
+    [src_case("n6-d", "ls1220-s4", src=os.path.join(SRC, "sub"))], "n6-d", "top level", header={"source_sha": SRCSHA}))
+ok("a source_sha that is not 40 hex is refused", refused_file([src_case("n6-e", "ls1220-s5")], "source_sha", header={"source_sha": "abc"}))
+reset_log()
+rc, r, _, _ = drive([case("tb-1", "ok")])
+ok("the row records the tarball sha256", r["tb-1"]["tarball"] == TARBALL)
+reset_log()
+rc, r, _, msg = drive([case("tb-2", "ok")], header={"tarball_shasum": "0" * 64})
+ok("a tarball that does not match refuses the run before any case", rc == 2 and r == {} and stub_calls() == "" and "tarball" in msg)
+reset_log()
+rc, r, _, msg = drive([case("tb-3", "ok")], header={"tarball_shasum": None})
+ok("no tarball_shasum in the header refuses the run", rc == 2 and r == {} and stub_calls() == "" and "tarball_shasum" in msg)
+reset_log()
+rc, r, _, msg = drive([case("tb-4", "ok")], extra=["--pack-cmd", "false"])
+ok("a pack that fails refuses the run", rc == 2 and r == {} and stub_calls() == "")
+reset_log()
+rc, r, _, _ = drive([{"id": "tb-5", "argv": ["pagefeather", "site", "status", "x"], "not_run": "no account"}], header={"tarball_shasum": None})
+ok("a file of only not-run cases needs no tarball", rc == 0 and r["tb-5"]["status"] == "not_run")
+
+print("N8 every path is under the scratch_root")
+bad_paths = [
+    ("--state", ["site", "add", "ls1220-p1", "--state", OUTSIDE + "/ls1220-p1"]),
+    ("--token-file", ["site", "add", "ls1220-p1", "--token-file", OUTSIDE + "/t"]),
+    ("--admin-file", ["site", "add", "ls1220-p1", "--admin-file", OUTSIDE + "/a"]),
+    ("--retry-file", ["site", "add", "ls1220-p1", "--retry-file", OUTSIDE + "/r"]),
+    ("--report", ["site", "add", "ls1220-p1", "--report", OUTSIDE + "/r"]),
+    ("--out", ["site", "backup", "ls1220-p1", "--out", OUTSIDE + "/o"]),
+    ("--ledger", ["bunny-jobs", "stop", "--ledger", OUTSIDE + "/ls1220-p1/run.json"]),
+    ("a run directory", ["bunny", "add", "--kind", "sqlite", OUTSIDE + "/ls1220-p1"]),
+    ("a .. path", ["site", "add", "ls1220-p1", "--state", DD + "../../outside/ls1220-p1"]),
+    ("a relative path", ["site", "add", "ls1220-p1", "--state", "ls1220-p1"]),
+    ("a variable", ["site", "add", "ls1220-p1", "--state", "${HOME}/ls1220-p1"]),
+]
+os.symlink(OUTSIDE, os.path.join(SCR, "link"))
+bad_paths.append(("a symlink that leaves", ["site", "add", "ls1220-p1", "--state", SCR + "/link/ls1220-p1"]))
+for name, av in bad_paths:
+    ok("N8 refuses %s" % name, refused_file([wcase("n8-x", av, "ls1220-p1")], "N8"))
+ok("N8 refuses a case cwd outside", refused_file([wcase("n8-cwd", ["site", "add", "ls1220-p1"], "ls1220-p1", cwd=OUTSIDE)], "N8"))
+ok("N8 refuses a path when the header has no scratch_root", refused_file(
+    [wcase("n8-none", ["site", "add", "ls1220-p1", "--state", DD + "ls1220-p1"], "ls1220-p1")], "scratch_root", header={"scratch_root": None}))
+gitroot = os.path.join(tmp, "gitroot")
+os.makedirs(os.path.join(gitroot, ".git"))
+os.makedirs(os.path.join(gitroot, "s"))
+ok("a scratch_root inside a git work tree is refused", refused_file([case("n8-git", "ok")], "git work tree",
+                                                                    header={"scratch_root": os.path.join(gitroot, "s")}))
+run_g = cm.Run("python3 x", cm.Scrubber(), set(), "0.7.1", {"A": ID_A}, {"scratch_root": SCR})
+try:
+    run_g.execute(["pagefeather", "site", "add", "ls1220-p1", "--state", SCR + "/link/ls1220-p1"], True, {}, None, 5,
+                  case={"id": "g"})
+    guarded = False
+except cm.CaseRefused:
+    guarded = True
+ok("the spawn guard checks the path again (a link that appears after the file was read)", guarded)
+reset_log()
+rc, r, out, _ = drive([case("cwd-1", "cwd")])
+ok("a case with no cwd runs in the scratch_root", SCR in open(out + ".logs/cwd-1.out").read())
+
+print("N10 Upstash and QStash")
+upcred = mkenv("up.env", "UPSTASH_MGMT_X=upstash-mgmt-value-123\n")
+up_lab = {"path": upcred, "label": "upstash-management"}
+reset_log()
+rc, r, _, msg = drive([case("up-1", "ok", env_files=[cred, up_lab])])
+ok("an upstash-management credential refuses the file for a crew vantage", rc == 2 and r == {} and stub_calls() == "" and "lead" in msg)
+reset_log()
+rc, r, _, _ = drive([case("up-1", "ok", env_files=[cred, up_lab])], vantage="lead")
+ok("the same file runs with --vantage lead", r["up-1"]["status"] == "pass")
+reset_log()
+rc, r, _, _ = drive([case("up-1", "ok", env_files=[cred, up_lab]), case("up-2", "ok")], extra=["--only", "up-2"])
+ok("a crew run that does not select the lead-only case runs", r["up-2"]["status"] == "pass" and "up-1" not in r)
+qs = mkenv("qs.env", "QSTASH_TOKEN_X=qstash-token-value-123\n")
+os.makedirs(DD + "ls1220-u1")
+with open(DD + "ls1220-u1/run.json", "w") as f:
+    json.dump({"name": "pf-edge-0123456789abcdef"}, f)
+os.makedirs(DD + "ls1220-u2")
+UD, UD2 = DD + "ls1220-u1", DD + "ls1220-u2"
+
+
+def up_pair(upid, d="ls1220-u1"):
+    dd = DD + d
+    kw = {"upstash_id": upid} if upid is not None else {}
+    return [wcase("u-add", ["bunny", "add", "--kind", "sqlite", dd], d),
+            wcase("u-del", ["bunny", "remove", dd, "--delete-data", "--confirm", d, "--qstash-token-file", qs], d,
+                  env_files=[cred, qs], **kw)]
+
+
+ok("an Upstash delete with no upstash_id is refused", refused_file(up_pair(None), "N10"))
+ok("a --qstash-token-file that is not an env_file is refused", refused_file(
+    [wcase("u-nf", ["bunny", "remove", UD, "--delete-data", "--confirm", "ls1220-u1", "--qstash-token-file", qs], "ls1220-u1",
+           upstash_id="pf-edge-0123456789abcdef-wp-cron")], "N10"))
+ok("a delete of the family upstash with no upstash_id is refused", refused_file(
+    [wcase("u-fam", ["site", "remove", "ls1220-u3", "--delete-data", "--confirm", "ls1220-u3"], "ls1220-u3", family="upstash")], "N10"))
+reset_log()
+ok("an id that is not a schedule id of the site is refused", refused_file(up_pair("sch_999"), "N10"))
+ok("a schedule id of the old site form is refused", refused_file(up_pair("ls1220-u1-wp-cron"), "N10"))
+os.makedirs(DD + "ls1220-u4")
+with open(DD + "ls1220-u4/run.json", "w") as f:
+    json.dump({"name": "pf-edge-fedcba9876543210"}, f)
+rc, r, _, _ = drive(up_pair("pf-edge-0123456789abcdef-wp-cron", "ls1220-u4"))
+ok("a ledger that has another name is refused before the child", r["u-add"]["status"] == "pass" and r["u-del"]["status"] == "fail"
+   and r["u-del"]["error_kind"] == "refused" and "ledger" in r["u-del"]["error_message"] and "remove" not in stub_calls())
+reset_log()
+rc, r, _, _ = drive(up_pair("pf-edge-0123456789abcdef-wp-cron", "ls1220-u2"))
+ok("a missing run ledger is refused", r["u-del"]["status"] == "fail" and r["u-del"]["error_kind"] == "refused" and "remove" not in stub_calls())
+reset_log()
+rc, r, _, _ = drive(up_pair("pf-edge-0123456789abcdef-wp-cron"))
+ok("an id that the ledger names runs", r["u-del"]["status"] == "pass" and "remove" in stub_calls())
+
+
+
+print("ernst M1 to M4 and #3507")
+ok("M1: a runnable case and no scratch_root is refused", refused_file([case("m1", "ok")], "scratch_root", header={"scratch_root": None}))
+reset_log()
+rc, r, _, _ = drive([{"id": "m1-nr", "argv": ["pagefeather", "site", "status", "x"], "not_run": "no account"}], header={"scratch_root": None})
+ok("M1: a file of only not-run cases needs no scratch_root", rc == 0 and r["m1-nr"]["status"] == "not_run")
+HP = {"cr_zone": CZ, "prod_env_sha256": PEH}
+ok("M2: a prod site write with no --edge is refused", refused_file(
+    [pcase("m2-a", ["site", "add", "ls1220-m2"], "ls1220-m2", env_files=[cred_prodz])], "--edge", accounts=PS, header=HP))
+ok("M2: a prod site remove with no --edge is refused", refused_file(
+    [pcase("m2-b", ["site", "remove", "ls1220-m2", "--keep-data"], "ls1220-m2", env_files=[cred_prodz])], "--edge", accounts=PS, header=HP))
+reset_log()
+rc, r, _, _ = drive([
+    pcase("m2-ok", ["site", "add", "ls1220-m2", "--edge", "cloudflare"], "ls1220-m2", env_files=[cred_prod]),
+    rcase("m2-read", ["site", "status", "ls1220-m2"], account="P", env_files=[cred_prod])], accounts=PS, header=HP)
+ok("M2: an explicit --edge cloudflare runs on prod, and a read needs no --edge", r["m2-ok"]["status"] == "pass" and r["m2-read"]["status"] == "pass")
+for nm in ("WFP_KV_ID", "WFP_NAMESPACE", "WP_HOSTNAME", "WFP_OTHER"):
+    f_ = mkenv("prod-%s.env" % nm, "CLOUDFLARE_API_TOKEN=tokprod\n%s=value-of-%s\n" % (nm, nm))
+    ok("M2: %s in the environment of an explicit --edge cloudflare prod write is refused" % nm, row_refused(
+        [pcase("m2-env", ["site", "add", "ls1220-m2", "--edge", "cloudflare"], "ls1220-m2", env_files=[f_])], "m2-env", nm,
+        accounts=PS, header=HP))
+    f2 = mkenv("prodz-%s.env" % nm, "CLOUDFLARE_API_TOKEN=tokprod\nWFP_SAAS_ZONE_ID=%s\n%s=value-of-%s\n" % (ZID, nm, nm))
+    ok("M3: %s in the environment of a prod WfP write is refused" % nm, row_refused(
+        [pcase("m3-env", w_add, "ls1220-w1", env_files=[f2])], "m3-env", nm, accounts=PS, header=HP))
+    ok("M3: %s with a hash that is not the header hash is refused" % nm, row_refused(
+        [pcase("m3-env", w_add, "ls1220-w1", env_files=[f2])], "m3-env", nm, accounts=PS,
+        header=dict(HP, prod_env_sha256=dict(PEH, **{nm: sha("another")}))))
+    reset_log()
+    rc, r, _, _ = drive([pcase("m3-ok", w_add, "ls1220-w1", env_files=[f2])], accounts=PS,
+                        header=dict(HP, prod_env_sha256=dict(PEH, **{nm: sha("value-of-" + nm)})))
+    ok("M3: %s that hashes to the header value runs" % nm, r["m3-ok"]["status"] == "pass")
+host = lambda dom: ["site", "hostname", "ls1220-w1", "add", "--edge", "cloudflare-wfp"] + (["--domain", dom] if dom else [])
+for why, dom in (("another zone", "a.evil.com"), ("the apex", "example.com"), ("a suffix that is no subdomain", "notexample.com"),
+                 ("the zone inside another name", "a.example.com.evil.com"), ("a variable", "${X}.example.com"), ("no --domain", None)):
+    ok("M3: site hostname add with %s is refused" % why, refused_file(
+        [pcase("m3-h", host(dom), "ls1220-w1", env_files=[cred_prodz])], "N4", accounts=PS, header=HP))
+reset_log()
+rc, r, _, _ = drive([pcase("m3-add", w_add, "ls1220-w1", env_files=[cred_prodz]),
+                     pcase("m3-host", host("shop.example.com"), "ls1220-w1", env_files=[cred_prodz])], accounts=PS, header=HP)
+ok("M3: site hostname add --domain of a subdomain of the zone runs", r["m3-host"]["status"] == "pass")
+ok("M3: the row records the CR issue", r["m3-add"]["cr_issue"] == "skyphusion-labs/pagefeather#3485")
+for why, iss in (("a closed issue", 3486), ("an issue with no CR label or title", 3487), ("an issue that does not exist", 9999)):
+    reset_log()
+    rc, r, _, msg = drive([pcase("m3-cr", w_add, "ls1220-w1", env_files=[cred_prodz])], accounts=PS,
+                          header=dict(HP, cr_zone=dict(CZ, issue=iss)))
+    ok("M3: cr_zone naming %s refuses the run" % why, rc == 2 and r == {} and stub_calls() == "" and "cr_zone" in msg)
+reset_log()
+rc, r, _, _ = drive([pcase("m3-cr2", w_add, "ls1220-w1", env_files=[cred_prodz])], accounts=PS, header=dict(HP, cr_zone=dict(CZ, issue=3488)))
+ok("M3: an issue titled CR is accepted", r["m3-cr2"]["status"] == "pass")
+reset_log()
+rc, r, _, _ = drive([wcase("m3-t", w_add, "ls1220-w1")], accounts=PS, header=dict(HP, cr_zone=dict(CZ, issue=9999)))
+ok("M3: the CR issue is read only when a prod write needs it", r["m3-t"]["status"] == "pass")
+
+psdel = mkenv("psdel.env", "DELETE_DATABASE=ls1220-u1\nPSCALE_ORG=org-x\n")
+psdel2 = mkenv("psdel2.env", "DELETE_DATABASE=db-not-made\nPSCALE_ORG=org-x\n")
+psdel3 = mkenv("psdel3.env", "PSCALE_DELETE_CONFIRM=yes\nPSCALE_ORG=org-x\n")
+psorg = mkenv("psorg.env", "PSCALE_ORG=org-x\n")
+
+
+def ps_run(envf, header, cid="m4-del"):
+    reset_log()
+    rc_, r_, _, _ = drive([wcase("m4-add", ["site", "add", "ls1220-u1", "--db", "mysql", "--create", "planetscale"], "ls1220-u1"),
+                           wcase(cid, ["site", "remove", "ls1220-u1", "--delete-data", "--confirm", "ls1220-u1", "--state", UD],
+                                 "ls1220-u1", env_files=[cred, envf])], header=header)
+    return r_[cid]
+
+
+def ps_refused(envf, header, why="N10"):
+    row = ps_run(envf, header)
+    return row["status"] == "fail" and row["error_kind"] == "refused" and why in row["error_message"] and "remove" not in stub_calls()
+
+
+ok("M4: DELETE_DATABASE and PSCALE_ORG with no header hash are refused", ps_refused(psdel, {}))
+ok("M4: a PSCALE_ORG that does not hash to the header is refused", ps_refused(psdel, {"planetscale_org_sha256": sha("another")}))
+ok("M4: a database that the run record does not show is refused", ps_refused(psdel2, {"planetscale_org_sha256": sha("org-x")}, "created"))
+ok("M4: another PlanetScale confirmation variable is refused", ps_refused(psdel3, {"planetscale_org_sha256": sha("org-x")}, "PSCALE_DELETE_CONFIRM"))
+ok("M4: PSCALE_ORG alone with no header hash is refused", ps_refused(psorg, {}))
+reset_log()
+rc, r, _, _ = drive([wcase("m4-add", ["site", "add", "ls1220-u1"], "ls1220-u1"),
+                     wcase("m4-nodb", ["site", "remove", "ls1220-u1", "--delete-data", "--confirm", "ls1220-u1", "--state", UD], "ls1220-u1",
+                           env_files=[cred, psdel])], header={"planetscale_org_sha256": sha("org-x")})
+ok("M4: a site added with no PlanetScale create makes no database to delete", r["m4-nodb"]["status"] == "fail"
+   and "created" in r["m4-nodb"]["error_message"] and "remove" not in stub_calls())
+reset_log()
+rc, r, _, _ = drive([wcase("m4-c", ["db", "create", "planetscale", "--name", "ls1220-u1"], "ls1220-u1"),
+                     wcase("m4-add", ["site", "add", "ls1220-u1"], "ls1220-u1"),
+                     wcase("m4-del", ["site", "remove", "ls1220-u1", "--delete-data", "--confirm", "ls1220-u1", "--state", UD], "ls1220-u1",
+                           env_files=[cred, psdel])], header={"planetscale_org_sha256": sha("org-x")})
+ok("M4: a database made by this run's db create planetscale --name is the row database", r["m4-c"]["database"] == "ls1220-u1" and r["m4-del"]["status"] == "pass")
+ok("M4: the row has no database for another command", r["m4-add"]["database"] is None)
+ok("M4: a database of this run and the right org hash run", ps_run(psdel, {"planetscale_org_sha256": sha("org-x")})["status"] == "pass")
+ok("M4: a planetscale_org_sha256 that is not a sha256 is refused", refused_file([case("m4-h", "ok")], "planetscale_org_sha256",
+                                                                               header={"planetscale_org_sha256": "abc"}))
+
+
+print("ernst M5, the CR repo, upstash names, overrides")
+ok("M5: --cust-zone on prod that does not hash to the cr_zone is refused", refused_file(
+    [pcase("m5-a", w_add + ["--cust-zone", "another-zone"], "ls1220-w1", env_files=[cred_prodz])], "cust-zone", accounts=PS, header=HP))
+ok("M5: --cust-zone on prod with no cr_zone is refused", refused_file(
+    [pcase("m5-b", ["site", "add", "ls1220-w1", "--edge", "cloudflare", "--cust-zone", ZID], "ls1220-w1")], "cust-zone", accounts=PS))
+ok("M5: a --cust-zone variable on prod is refused", refused_file(
+    [pcase("m5-c", w_add + ["--cust-zone", "${ZONE}"], "ls1220-w1", env_files=[cred_prodz])], "cust-zone", accounts=PS, header=HP))
+ok("M5: --cust-zone on a prod READ that does not hash is refused", refused_file(
+    [rcase("m5-r", ["site", "status", "ls1220-w1", "--edge", "cloudflare-wfp", "--cust-zone", "x"], account="P", env_files=[cred_prod])],
+    "cust-zone", accounts=PS, header=HP))
+reset_log()
+rc, r, _, _ = drive([pcase("m5-ok", w_add + ["--cust-zone", ZID], "ls1220-w1", env_files=[cred_prodz])], accounts=PS, header=HP)
+ok("M5: --cust-zone that hashes to the cr_zone runs", r["m5-ok"]["status"] == "pass")
+reset_log()
+rc, r, _, _ = drive([wcase("m5-t", ["site", "add", "ls1220-w1", "--cust-zone", "anything"], "ls1220-w1")])
+ok("M5: --cust-zone on a test account is not checked", r["m5-t"]["status"] == "pass")
+ok("the CR repo outside skyphusion-labs is refused", refused_file(
+    [pcase("c-r", w_add, "ls1220-w1", env_files=[cred_prodz])], "cr_zone", accounts=PS, header=dict(HP, cr_zone=dict(CZ, repo="someone/else"))))
+reset_log()
+rc, r, _, _ = drive([pcase("c-r2", w_add, "ls1220-w1", env_files=[cred_prodz])], accounts=PS,
+                    header=dict(HP, cr_zone=dict(CZ, repo="skyphusion-labs/other")))
+ok("a CR repo in skyphusion-labs is read and recorded", r["c-r2"]["status"] == "pass" and r["c-r2"]["cr_issue"] == "skyphusion-labs/other#3485")
+ok("the row marks every test-only override", r["c-r2"]["overrides"] == ["npx-cmd", "pack-cmd", "gh-cmd", "cf-api"])
+
+tfv = mkenv("tfv.env", "TF_VAR_upstash_api_key=management-key-456\n")
+bare = mkenv("bare.env", "management-key-789\n")
+redis = mkenv("redis.env", "UPSTASH_REDIS_REST_URL=https://x.example.invalid\nUPSTASH_REDIS_REST_TOKEN=redis-rest-token-123\n")
+for v_ in ("test-vantage", "lead"):
+    reset_log()
+    rc, r, _, msg = drive([case("u-tf", "ok", env_files=[cred, tfv])], vantage=v_)
+    ok("a TF_VAR_upstash_ name with no label is refused (vantage %s)" % v_, rc == 2 and r == {} and stub_calls() == "")
+    reset_log()
+    rc, r, _, msg = drive([case("u-bare", "ok", env_files=[cred, {"path": bare, "env_name": "UPSTASH_TOKEN_Z"}])], vantage=v_)
+    ok("a bare token under an upstash env_name with no label is refused (vantage %s)" % v_, rc == 2 and r == {} and stub_calls() == "")
+os.environ["UPSTASH_API_KEY"] = "mgmt-from-parent-env-123"
+reset_log()
+rc, r, _, msg = drive([case("u-pass", "ok", env_pass=["STUB_LOG", "UPSTASH_API_KEY"])])
+ok("UPSTASH_API_KEY in env_pass is refused for a member", rc == 2 and r == {} and stub_calls() == "" and "lead" in msg)
+reset_log()
+rc, r, _, msg = drive([case("u-pass", "ok", env_pass=["STUB_LOG", "UPSTASH_API_KEY"])], vantage="lead")
+ok("UPSTASH_API_KEY in env_pass runs for the lead", r["u-pass"]["status"] == "pass")
+del os.environ["UPSTASH_API_KEY"]
+reset_log()
+rc, r, _, _ = drive([case("u-redis", "ok", env_files=[cred, redis])])
+ok("the two Redis REST names run for a member with no label", r["u-redis"]["status"] == "pass")
+
+print("#3507 QStash deletes")
+ok("bunny-jobs stop with no upstash_id is refused", refused_file(
+    [wcase("q-a", ["bunny-jobs", "stop", "--ledger", UD + "/run.json"], "ls1220-u1")], "N10"))
+ok("site jobs stop with no upstash_id is refused", refused_file(
+    [wcase("q-b", ["site", "jobs", "stop", "ls1220-u1", "--edge", "bunny", "--state", UD], "ls1220-u1")], "N10"))
+ok("a bunny-jobs stop id that is no schedule id is refused", refused_file(
+    [wcase("q-c", ["bunny-jobs", "stop", "--ledger", UD + "/run.json"], "ls1220-u1", upstash_id="ls1220-u1-wp-cron")], "N10"))
+reset_log()
+rc, r, _, _ = drive([wcase("q-add", ["site", "add", "ls1220-u1"], "ls1220-u1"),
+                     wcase("q-stop", ["bunny-jobs", "stop", "--ledger", UD + "/run.json"], "ls1220-u1", upstash_id="pf-edge-0123456789abcdef-snapshot"),
+                     wcase("q-stop2", ["site", "jobs", "stop", "ls1220-u1", "--edge", "bunny", "--state", UD], "ls1220-u1",
+                           upstash_id="pf-edge-0123456789abcdef-wp-cron")])
+ok("bunny-jobs stop and site jobs stop with a ledger id run", r["q-stop"]["status"] == "pass" and r["q-stop2"]["status"] == "pass")
+ok("bunny-jobs start needs no upstash_id", refused_file([wcase("q-s", ["bunny-jobs", "start", "--ledger", UD + "/run.json"], "ls1220-u1")]) is False)
+qsenv = mkenv("qsenv.env", "QSTASH_TOKEN=qstash-token-from-env-123\n")
+reset_log()
+rc, r, _, _ = drive([wcase("q-add", ["site", "add", "ls1220-u1"], "ls1220-u1"),
+                     wcase("q-env", ["site", "remove", "ls1220-u1", "--delete-data", "--confirm", "ls1220-u1", "--state", UD], "ls1220-u1",
+                           env_files=[cred, qsenv])])
+ok("QSTASH_TOKEN in the environment of a delete with no upstash_id is refused before the child",
+   r["q-env"]["status"] == "fail" and r["q-env"]["error_kind"] == "refused" and "upstash_id" in r["q-env"]["error_message"]
+   and "remove" not in stub_calls())
+reset_log()
+rc, r, _, _ = drive([wcase("q-add", ["site", "add", "ls1220-u1"], "ls1220-u1"),
+                     wcase("q-env2", ["site", "remove", "ls1220-u1", "--delete-data", "--confirm", "ls1220-u1", "--state", UD], "ls1220-u1",
+                           env_files=[cred, qsenv], upstash_id="pf-edge-0123456789abcdef-wp-cron")])
+ok("the same delete with a ledger id runs", r["q-env2"]["status"] == "pass")
+upun = mkenv("upun.env", "UPSTASH_API_KEY=management-key-123\n")
+for v_ in ("test-vantage", "lead"):
+    reset_log()
+    rc, r, _, msg = drive([case("q-un", "ok", env_files=[cred, upun])], vantage=v_)
+    ok("an unlabelled file with an UPSTASH_ name is refused (vantage %s)" % v_, rc == 2 and r == {} and stub_calls() == "" and "label" in msg)
+
+print("wasmer owner and confirm (#3495)")
+WD = DD + "ls1220-wa"
+W_ADD = ["wasmer", "add", WD, "--owner", "own", "--name", "ls1220-wa", "--admin-email", "a@example.invalid", "--managed-mysql"]
+w_rm = lambda confirm, keep="--keep-data", d="ls1220-wa": ["wasmer", "remove", DD + d, "--confirm", confirm, keep]
+reset_log()
+rc, r, _, _ = drive([
+    wcase("w-add", W_ADD, "ls1220-wa"),
+    wcase("w-keep", w_rm("own/ls1220-wa"), "ls1220-wa"),
+    wcase("w-add2", ["wasmer", "add", DD + "ls1220-wb", "--owner", "own", "--name", "ls1220-wb", "--admin-email", "a@example.invalid",
+                     "--managed-mysql"], "ls1220-wb"),
+    wcase("w-del", w_rm("own/ls1220-wb", "--delete-data", "ls1220-wb"), "ls1220-wb")])
+ok("wasmer add then remove with --confirm owner/site runs, for --keep-data and --delete-data",
+   all(r[i]["status"] == "pass" for i in ("w-add", "w-keep", "w-add2", "w-del")))
+for why, cf in (("a wrong owner", "other/ls1220-wa"), ("a site that is a prefix", "own/ls1220-wab"), ("another site", "own/ggc"),
+                ("the site alone", "ls1220-wa"), ("a variable", "${OWN}/ls1220-wa")):
+    ok("wasmer remove with %s in --confirm is refused" % why, refused_file([wcase("w-bad", w_rm(cf), "ls1220-wa")]))
+ok("--confirm owner/site on a non-wasmer edge is refused", refused_file(
+    [wcase("w-bun", ["bunny", "remove", WD, "--keep-data", "--confirm", "own/ls1220-wa"], "ls1220-wa")]))
+ok("wasmer remove with no --confirm is refused", refused_file(
+    [wcase("w-nc", ["wasmer", "remove", WD, "--keep-data"], "ls1220-wa")]))
+ok("wasmer add with another --owner is refused", refused_file(
+    [wcase("w-o", [w if w != "own" else "other" for w in W_ADD], "ls1220-wa")]))
+ok("wasmer add with no --owner is refused", refused_file(
+    [wcase("w-no", [w for i, w in enumerate(W_ADD) if i not in (3, 4)], "ls1220-wa")]))
+ok("--owner on another edge is refused", refused_file(
+    [wcase("w-ob", ["bunny", "add", "--kind", "sqlite", WD, "--owner", "own"], "ls1220-wa")]))
+ok("wasmer add with neither --managed-mysql nor a labelled --mysql-config is refused", refused_file(
+    [wcase("w-m", [w for w in W_ADD if w != "--managed-mysql"], "ls1220-wa")], "N5"))
+ok("wasmer add with a labelled --mysql-config and a --mysql-ca runs", drive([wcase("w-ext", [w for w in W_ADD if w != "--managed-mysql"] + [
+    "--mysql-config", psfile, "--mysql-ca", SCR + "/ca.pem"], "ls1220-wa", env_files=[cred, ps_lab])])[1]["w-ext"]["status"] == "pass")
+ok("a wasmer write with no wasmer_owner in the header is refused", refused_file(
+    [wcase("w-h", W_ADD, "ls1220-wa")], "wasmer_owner", header={"wasmer_owner": None}))
+ok("a wasmer_owner with bad characters is refused", refused_file([wcase("w-h2", W_ADD, "ls1220-wa")], "wasmer_owner", header={"wasmer_owner": "Own/x"}))
+
+print("the read-only class is tied to the 0.7.1 tables (#3496)")
+reset_log()
+rc, r, _, msg = drive([case("v-1", "ok")], extra=["--version", "0.8.0"])
+ok("run --version 0.8.0 is refused before any case", rc == 2 and r == {} and stub_calls() == "" and "0.7.1" in msg)
+for label, av in (("azion remove --preflight", ["azion", "remove", DD + "ls1220-a", "--preflight"]),
+                  ("bunny-jobs stop --preflight", ["bunny-jobs", "stop", "--ledger", DD + "ls1220-a/run.json", "--preflight"]),
+                  ("site remove --edge bunny --preflight", ["site", "remove", "ls1220-a", "--edge", "bunny", "--keep-data", "--preflight"]),
+                  ("wasmer remove --preflight", ["wasmer", "remove", WD, "--keep-data", "--preflight"]),
+                  ("edge setup --edge azion --preflight", ["edge", "setup", "--edge", "azion", "--preflight"]),
+                  ("onboard --preflight", ["onboard", "planetscale", "--preflight"]),
+                  ("db create external --preflight", ["db", "create", "external", "--name", "x", "--preflight"]),
+                  ("site status --dry-run", ["site", "status", "x", "--dry-run"]),
+                  ("db create planetscale --check", ["db", "create", "planetscale", "--name", "x", "--check"]),
+                  ("onboard external --check", ["onboard", "external", "--check"])):
+    try:
+        cm.classify(av)
+        refused = False
+    except cm.ParseError:
+        refused = True
+    ok("%s is refused as a read" % label, refused)
+ok("site add --preflight on cloudflare stays a read", cm.classify(["site", "add", "x", "--preflight"]).kind == "read")
+ok("wfp site add --preflight stays a read", cm.classify(["wfp", "site", "add", "x", "--preflight"]).kind == "read")
+ok("edge setup --edge cloudflare-wfp --preflight stays a read", cm.classify(["edge", "setup", "--edge", "cloudflare-wfp", "--preflight"]).kind == "read")
+ok("db create planetscale --preflight stays a read", cm.classify(["db", "create", "planetscale", "--name", "x", "--preflight"]).kind == "read")
+ok("onboard azure --check stays a read", cm.classify(["onboard", "azure", "--check"]).kind == "read")
+ok("db create x --dry-run stays a read", cm.classify(["db", "create", "x", "--name", "y", "--dry-run"]).kind == "read")
+mix1 = mkenv("mix1.jsonl", json.dumps({"id": "a", "status": "pass", "version": "0.7.1"}) + "\n")
+mix2 = mkenv("mix2.jsonl", json.dumps({"id": "b", "status": "pass", "version": "0.8.0"}) + "\n")
+mixmd = os.path.join(tmp, "mix.md")
+ok("render refuses rows of two CLI versions", cm.main(["render", "--in", mix1, mix2, "--out", mixmd]) == 2 and not os.path.exists(mixmd))
+ok("render takes rows of one version", cm.main(["render", "--in", mix1, "--out", mixmd]) == 0)
 
 print("env and logs")
 os.environ["LEAK_PARENT"] = "parent-secret-zzz"
