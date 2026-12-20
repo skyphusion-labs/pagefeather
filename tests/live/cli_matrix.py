@@ -68,6 +68,7 @@ ALLOWED_HASHES = dict(FROZEN_ALLOWED)
 DENY_HASHES = dict(FROZEN_DENY)
 
 CF_API_DEFAULT = "https://api.cloudflare.com/client/v4"
+OVERRIDE_NAMES = ("npx-cmd", "pack-cmd", "gh-cmd", "cf-api")
 SITE_RE = re.compile(r"ls1220-[a-z0-9]{1,16}")
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 VANTAGE_RE = re.compile(r"[A-Za-z0-9 _.:-]{1,64}")
@@ -1913,10 +1914,22 @@ def cmd_render(a):
     if len({r.get("version") for r in rows}) > 1:
         eprint("render refused: the rows come from more than one CLI version (#3496)")
         return 2
+    for r in rows:
+        overrides = r.get("overrides")
+        if overrides is not None and (not isinstance(overrides, list) or
+                                      any(n not in OVERRIDE_NAMES for n in overrides)):
+            eprint("render refused: a row has invalid override names (#3482)")
+            return 2
+
+    def provenance(r):
+        if "overrides" not in r:
+            return "unknown"
+        return ", ".join(r["overrides"]) if r.get("overrides") else "none"
+
     ran = [r for r in rows if r.get("status") != "not_run"]
     skipped = [r for r in rows if r.get("status") == "not_run"]
-    lines = ["# CLI matrix", "", "| Id | Edge | Plan | Command | Expected exit | Exit | Envelope ok | Read-back | Vantage | Status |",
-             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    lines = ["# CLI matrix", "", "| Id | Edge | Plan | Command | Expected exit | Exit | Envelope ok | Read-back | Overrides | Vantage | Status |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for r in ran:
         ee = r.get("expect_exit")
         ee = ",".join(str(x) for x in ee) if isinstance(ee, list) else ee
@@ -1925,7 +1938,7 @@ def cmd_render(a):
             cell(r.get("id")), cell(r.get("edge")), cell(r.get("plan")), "`%s`" % cell(r.get("command")),
             cell(ee), cell(r.get("exit")), "n/a" if env is None else cell(env),
             cell(r.get("readback") if r.get("readback") in ("pass", "fail", "none", "not_run") else None),
-            cell(r.get("vantage")), cell(r.get("status") if r.get("status") in ROW_STATUS_WORDS else None)]) + " |")
+            cell(provenance(r)), cell(r.get("vantage")), cell(r.get("status") if r.get("status") in ROW_STATUS_WORDS else None)]) + " |")
     lines += ["", "## Not run", "", "| Id | Edge | Plan | Verb | Reason |", "| --- | --- | --- | --- | --- |"]
     for r in skipped:
         lines.append("| " + " | ".join([cell(r.get("id")), cell(r.get("edge")), cell(r.get("plan")), cell(r.get("verb")),

@@ -24,6 +24,10 @@ Case fields: `id` (unique), `edge`, `plan` (a label), `family` (site, db, auth, 
 
 `env_files` lists credential files: `KEY=VALUE` lines, or `{"path": "...", "env_name": "NAME", "label": "..."}` for a file with one bare token. The `label` is optional; the driver reads two: `planetscale-test` and `upstash-management`. `upstash_id` (a case field) names the Upstash or QStash resource a delete case removes. The values go to the child environment only. The child gets no other variable except PATH, HOME, TMPDIR, LANG and the names in `env_pass`.
 
+## Row provenance
+
+The rendered table lists the names of command and API overrides recorded in each executed row. A row without the field shows `unknown`. A row with no overrides shows `none`. Override values are never printed.
+
 ## Envelope check
 
 stdout must be one JSON object with exactly the keys `schema`, `ok`, `code`, `command`, `site`, `result`, `error`. `schema` is 1. `ok` is true exactly when the exit status is 0. `code` equals the exit status. When `ok` is true, `error` is null. When `ok` is false, `error` is an object with a string `kind` and a string `message`. Anything else sets `envelope_ok` to false.
