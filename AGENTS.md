@@ -95,6 +95,14 @@ At sprint close, every pull request the sprint opened is merged or closed. Name 
 
 The pull request flow is in [CONTRIBUTING.md](CONTRIBUTING.md). Read [Changing the base branch](CONTRIBUTING.md#changing-the-base-branch) before you change the base branch of a pull request.
 
+## Rehearsal
+
+A pull request that changes `tests/conformance/**`, `tools/box/**` or `deploy/azure-mysql/**` needs a rehearsal before review. These changes merged on stub tests alone and then failed live in a canary that takes about 20 minutes, so each defect cost hours. A stub encodes the author's own assumption; only the real dependency can disagree with it.
+
+A rehearsal is a run of the changed code against the real dependency (real WordPress, real Azure MySQL, real Cloudflare API), on conformance-owned or throwaway resources, outside a full round. Paste the command, the exit code, and the read-back that shows the result in the real system. A unit test, a stub, or a dry run is not a rehearsal.
+
+Put it in the pull request body, under a `## Rehearsal` heading: a line `rehearsal-target: <what real dependency>` and at least one fenced block with the pasted run. If a rehearsal is impossible, write one line instead: `rehearsal: none -- <reason, at least ten characters>`. Docs-only changes (`*.md`, `docs/**`) and test-only changes (`*_test.py`, `*-test.*`, `*.test.*`, `*.tftest.hcl`, `tools/box/tests/**`, `deploy/azure-mysql/tests/**`) are exempt. The check is `.github/workflows/rehearsal-gate.yml` (check name `rehearsal-gate`); its rules are the header of `tests/ci/rehearsal_gate.py`. It runs on `edited`, so fixing the body turns it green without a push. It reads only the body and the changed paths: it cannot tell a true paste from an invented one, so review does. It is not a required status check; branch protection is the lead's decision.
+
 ## Safety
 
 A test deploy goes to a `workers.dev` address only. Routing a zone needs a CR issue (a change request).

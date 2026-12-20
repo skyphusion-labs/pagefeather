@@ -658,6 +658,11 @@ jobs:
         run: |
           python3 -I tests/ci/pipe_grep_q_test.py
           python3 -I tests/ci/pipe_grep_q.py
+      - name: The rehearsal gate judges a PR body from the event payload (#3474)
+        # tests/ci/rehearsal_gate.py is the check behind .github/workflows/rehearsal-gate.yml: a PR that changes tests/conformance,
+        # tools/box or deploy/azure-mysql needs a `## Rehearsal` section (a run against the real dependency) or `rehearsal: none -- <reason>`.
+        # Its test runs the cases and then its mutants in about a second; each mutant must turn a case red. The mutant loop is CI only (AGENTS.md).
+        run: python3 -I tests/ci/rehearsal_gate_test.py
       - name: Engine tests read the engine source through one helper (#1994)
         # The engine is split into runtime/index/*.mjs (sp1209, #1320). engineSrc() (engine-src.mjs, with engine-src.sh and
         # engine-src.php) returns runtime/index.js and then each module in sorted order. The guard fails on a test that reads

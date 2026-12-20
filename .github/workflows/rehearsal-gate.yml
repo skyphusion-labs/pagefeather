@@ -1,0 +1,41 @@
+name: rehearsal-gate
+
+# #3474. Conrad, 2026-12-20: "can we actually run our shit in a controlled test before we deploy and pray it works please?"
+# A PR that changes tests/conformance/**, tools/box/** or deploy/azure-mysql/** (docs and test-only diffs excepted) must carry
+# a `## Rehearsal` section in its body: a run of the changed code against the real dependency, with exit codes and read-backs,
+# or `rehearsal: none -- <reason>`. The rule, the exemptions and what counts as a rehearsal are in tests/ci/rehearsal_gate.py
+# and in AGENTS.md ("Rehearsal").
+#
+# THE CHECK CONTEXT is `rehearsal-gate` (the job name below). It is NOT a required status check today; adding it to branch
+# protection is a separate decision (see the note in AGENTS.md about the merge queue and a rerun after a body edit).
+#
+# `edited` re-runs the check when the PR body, title or base is edited, so a fixed body turns it green without a push.
+# The PR body is untrusted input: this workflow never interpolates it. The script reads it from the event payload JSON file
+# ($GITHUB_EVENT_PATH). Only the two commit shas (hex, set by GitHub) reach the shell, through env.
+#
+# No network beyond the checkout, no secrets, read-only token. On merge_group the event has no pull_request and the
+# script passes (the PR was judged at its head); the job still runs there, so the context is never skipped.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The merge commit and its first parent (the base tip) are enough: the PR's changed paths are HEAD^1..HEAD.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: List the changed paths
+        # NUL-separated and rename-free, so a rename counts on both sides and a path with a space or a newline is read whole.
+        run: git diff --name-only -z --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed-files.nul"
+      - name: Judge the PR body from the event payload
+        run: python3 -I tests/ci/rehearsal_gate.py --event "$GITHUB_EVENT_PATH" --files "$RUNNER_TEMP/changed-files.nul"
